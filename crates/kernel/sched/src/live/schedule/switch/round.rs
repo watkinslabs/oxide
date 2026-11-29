@@ -44,7 +44,7 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
         crate::live::rq_locate::finish_terminal_deadline(prev_ref);
         rq.account_blocked(prev_ref);
         if !matches!(prev_ref.sched_class(), SchedClass::Idle)
-            && matches!(prev_ref.state(), TaskState::Runnable | TaskState::Waking)
+            && prev_ref.switch_requeues()
         {
             if prev_ref.yield_pending.swap(false, Ordering::AcqRel) {
                 inner.yield_current_task(prev_ref);
