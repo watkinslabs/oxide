@@ -1,0 +1,33 @@
+diff --git a/crates/kernel/mm-vmm/src/tests_pagecache.rs b/crates/kernel/mm-vmm/src/tests_pagecache.rs
+index 9500b1873..6f7780f39 100644
+--- a/crates/kernel/mm-vmm/src/tests_pagecache.rs
++++ b/crates/kernel/mm-vmm/src/tests_pagecache.rs
+@@ -551,0 +552,28 @@
++
++#[test]
++fn fault_does_not_publish_write_after_mprotect() {
++    reset();
++    let root = 0x1000;
++    let va = 0x90_0000;
++    let addr = UserVirtAddr::new(va).unwrap();
++    let mm = AddressSpace::new(root).unwrap();
++    mm.mmap(Some(addr), PG as usize, VmaProt::READ | VmaProt::WRITE,
++        VmaFlags::PRIVATE, VmaBacking::Anonymous, true).unwrap();
++    activate_root(root);
++    // Allocation runs after the production fault path captured its VMA.
++    let result = unsafe {
++        mm.handle_page_fault_cow_rmap::<MultiMmu, _, _, _, _, _, _, _, _, _>(
++            addr, FaultKind::NotPresent { access: FaultAccess::Read }, 0, false,
++            || {
++                mm.mprotect(addr, PG as usize, VmaProt::READ).unwrap();
++                Some(fresh_pa())
++            },
++            rc_get_u32, rc_dec, |_p, _av, _i| {}, rc_inc, |_p| false,
++            || Ok(()), || {}, |_p| {},
++        )
++    };
++    if let Some((_, flags)) = MultiMmu::translate(Va(va)) {
++        assert!(!flags.contains(PageFlags::WRITE), "fault published stale writable permissions");
++    }
++    let _ = result;
++}
