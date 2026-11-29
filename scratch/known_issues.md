@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 647** — 631 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 648** — 631 `OPEN`, 17 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1101,3 +1101,4 @@ representation, including every subauthority.
 | KI-0946 | OPEN | DEFECT | med | Pseudo-filesystem stat and mountinfo device numbers reuse filesystem magic constants. | cgroup2 and sysfs supply fixed magic constants through FileSystem::dev_id. Internal filesystem type identity is distinct from the anonymous superblock device number. | vfs |
 | KI-0947 | OPEN | PERF | med | x86 vDSO CLOCK_MONOTONIC takes the syscall fallback on every sampled call. | C1582 paired guest traces counted roughly 16000 monotonic clock syscalls per Oxide GNOME launch. A direct 100-call entry-point control produced 100 syscalls for Oxide and zero for Linux. | vdso |
 | KI-0957 | OPEN | MISSING | high | Oxide rejects enabling per-inode data journaling with chattr +j. | Unchanged ext4/039 passed Linux. Oxide returned Operation not supported on the first journal-data flag transition. The ext4 inode file-attribute setter explicitly rejects a change to EXT4_JOURNAL_DATA_FL. | ext4 |
+| KI-0960 | IN-PROGRESS B3641-preserve-dentry-identity-across-rename | DEFECT | high | [CLAIMED B3641-preserve-dentry-identity-across-rename 2026-11-29] Renaming a retained working directory makes getcwd return ENOENT. | Identical Linux/Oxide x86 guest changed cwd to held-before, renamed it held-after and verified that stat of dot and the new name still identify the original inode. Linux getcwd returned /root/stat-cost/held-after (27 including NUL); Oxide returned errno 2. d_move unhashed the retained dentry and allocated a replacement. Guest controls are in tools/conformance/renamed-cwd.c. | vfs |
