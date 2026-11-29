@@ -310,7 +310,10 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
     // reports its mount's block size. `blksize()` is only the fallback for
     // SB-less anon inodes (pidfd/pipe/socket — pending D35's anon SB). The same
     // effective allocation unit also drives `st_blocks` (see `blocks_for`).
-    let bsize: u32 = inode.i_sb().map(|s| s.s_blocksize).unwrap_or_else(|| inode.blksize());
+    let sb = inode.i_sb();
+    let bsize = sb.as_ref().map(|s| s.s_blocksize).unwrap_or_else(|| inode.blksize());
+    let size = inode.size();
+    let blocks = inode.blocks();
     // `stx_btime` is only valid when the inode stores a real creation time.
     // Linux omits `STATX_BTIME` from `stx_mask` otherwise (it does NOT fall
     // back to ctime) — pseudo-fs without an `i_crtime` leave the bit clear.
@@ -332,7 +335,7 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         uid:      idmap.map_out_uid(raw_uid),
         gid:      idmap.map_out_gid(raw_gid),
         rdev,
-        size:     inode.size(),
+        size,
         blksize:  bsize,
         // Linux `generic_fillattr`: `stat->blocks = inode->i_blocks`. A backend
         // that maintains a real `i_blocks` (sparse/preallocated extents) reports
@@ -340,12 +343,12 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         // size-rounded estimate (`blocks_for`). The old code ALWAYS estimated,
         // silently discarding a stored `i_blocks` — wrong for a sparse file
         // (over-count) or a file with preallocation past EOF (under-count). D20.
-        blocks:   if inode.blocks() != 0 { inode.blocks() } else { blocks_for(inode.size(), bsize) },
+        blocks:   if blocks != 0 { blocks } else { blocks_for(size, bsize) },
         atime:    inode.atime().unwrap_or_default(),
         mtime:    inode.mtime().unwrap_or_default(),
         ctime:    inode.ctime().unwrap_or_default(),
         btime,
-        dev:      inode.stat_dev(),
+        dev:      inode.stat_dev_with_super(sb.as_deref()),
         // `change_cookie` is NOT filled here: querying the i_version latches the
         // QUERIED flag, a side effect a plain stat must avoid. Only the
         // request-mask-gated `vfs_getattr_mask` populates it (Linux gates the

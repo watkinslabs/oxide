@@ -121,3 +121,18 @@ musl-gcc -O2 -Wall -Wextra -Werror -static -no-pie tools/perf/stat-path-cost-ini
 ```
 
 The guest executable SHA-256 was `11d14629203bfa689b692d721334ba882975231948e68c898775127316e6c940`. The matched Linux kernel SHA-256 was `76fc31fad7d79dcfa29a7d2603d98171a3a57704bffa1734c510813b25bb1587` and the Oxide ELF SHA-256 was `c94e6fb20c537a0b51ae45f982a4ff7f4dce6a7ee57f32004585d863653471d2`.
+
+### Empty-path descriptor stat on B3643
+
+The same static stat-path-cost executable ran on Fedora Linux 6.19.14 and on two uninstrumented Oxide releases. Each guest used four vCPUs and a fresh copy of the same filesystem, with the worker pinned to guest CPU 0 and QEMU on host CPUs 10–13. Baseline and candidate ran twice in alternating order. Each boot contributed six rounds of 100,000 calls per operation. The table reports median ns/call across 12 samples per Oxide build and six for Linux. The final row subtracts gettid within each round before taking the median. [Raw timings](B3643-fd-stat-cost.csv)
+
+| Operation | Linux | Oxide baseline | Oxide B3643 |
+|---|---:|---:|---:|
+| gettid | 41.60 | 244.02 | 248.55 |
+| newfstatat on retained O_PATH fd and empty name | 113.52 | 663.60 | 609.45 |
+| newfstatat on file-000 | 239.00 | 1266.23 | 1265.90 |
+| Descriptor stat minus gettid | 72.05 | 421.42 | 361.26 |
+
+The two baseline boot medians for descriptor stat were 660.00 and 663.90 ns. The candidate boot medians were 608.47 and 609.83 ns. Descriptor stat improved 8.16% across all rounds. The change defers pathname-search credentials until a named walk, pins only the inode and mount identity needed for the legacy stat record on the empty-fd path, and reads the device and block size from one live superblock reference. The output still goes through writable-VMA validation and fault-recovering copyout. A hosted control observed two unnecessary credential snapshots on the baseline and zero on the candidate. The guard tests also cover null and invalid path pointers, closed descriptors and AT_FDCWD.
+
+The baseline ELF SHA-256 was `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c`, the candidate ELF was `46e2fd64f1f1d0c124ff9b564cd00e9cf76a56342aeaa02a14812e941a0ff5ac`, and the static guest program was `11d14629203bfa689b692d721334ba882975231948e68c898775127316e6c940`.
