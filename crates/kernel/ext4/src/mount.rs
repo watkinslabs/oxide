@@ -265,6 +265,8 @@ pub struct Mount {
     pub(crate) self_ref: Spinlock<Weak<Mount>, SuperblockLockClass>,
     pub sb: Superblock,
     pub(crate) system_zones: Vec<(u64, u64)>,
+    /// Metadata and internal journal blocks excluded by BSD statfs.
+    pub(crate) overhead_blocks: u64,
     pub(crate) state: Spinlock<MountState, SuperblockLockClass>,
     /// Sleepable ownership locks for allocation groups. Linux's
     /// `ext4_lock_group()` protects one group's bitmap and descriptor while

@@ -111,6 +111,20 @@
     }
 
     #[test]
+    fn statfs_df_modes_sparse_super2_and_distributed_descriptors() {
+        // 32 descriptors per 1KiB block. In each metagroup the first,
+        // second and last groups carry descriptor copies even without a super.
+        let mut b = make_sb(64 * 8, 64 * 128 + 1, 0, 128, 8, EXT4_SUPER_MAGIC, INCOMPAT_META_BG, 128);
+        b[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+        b[0x5c..0x60].copy_from_slice(&COMPAT_SPARSE_SUPER2.to_le_bytes());
+        b[0x24c..0x250].copy_from_slice(&5u32.to_le_bytes());
+        b[0x250..0x254].copy_from_slice(&63u32.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.group_count(), 64);
+        assert_eq!(sb.group_metadata_overhead(), 1 + 64 * 3 + 3 + 6);
+    }
+
+    #[test]
     fn group_count_zero_bpg_safe() {
         let b = make_sb(0, 100, 0, 0, 0, EXT4_SUPER_MAGIC, 0, 128);
         let sb = Superblock::parse(&b).expect("parse");

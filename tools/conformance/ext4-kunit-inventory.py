@@ -8,6 +8,13 @@ from pathlib import Path
 # generators identify cases even when several registrations use one function.
 PIN = "4f069ab1ec243e6b60dc438772905855c60774e8"
 MAPPINGS = {
+    "test_release_system_zone_lifecycle": ("adapted, effective enable/disable transitions", "lifecycle_changes_zone_checks_but_retains_geometry"),
+    "test_setup_multigroup_sparse_super_and_flex_bg": ("ported", "multigroup_sparse_super_and_flex_bg_placements"),
+    "test_rbtree_left_right_and_bridge_merges": ("adapted, observable zone boundaries", "adjacent_and_bridging_metadata_keep_their_64bit_boundaries"),
+    "test_sb_block_valid_interval_overlaps": ("ported", "ten_half_open_interval_overlaps"),
+    "test_journal_inode_protection_and_ino_isolation": ("partial, real journal and data extents", "journal_extent_owner_separates_journal_and_regular_data"),
+    "test_check_blockref_valid_and_sparse": ("adapted, per-slot sparse and data lookup", "ordinary_direct_block_references_and_sparse_slots"),
+    "test_ind_check_inode_and_indirect_blockref": ("partial, ordinary direct and indirect slots", "ordinary_indirect_references_cover_middle_and_final_slots"),
     "test_sb_block_valid_bounds": ("ported", "test_sb_block_valid_bounds"),
     "test_ext4fs_dirhash_vectors": ("ported", "directory_hash_vectors"),
     "test_ext4fs_dirhash_seed_changes_result": ("ported", "explicit_seed_changes_name_hash"),

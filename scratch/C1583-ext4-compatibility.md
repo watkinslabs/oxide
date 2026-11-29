@@ -2,17 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through C1589
+## Verified coverage through B3637
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 9 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 339 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 3 | 3 | 65 unrun |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
+| ext4-specific fstests | 71 | 4 | 2 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
+| C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed seven and failed three, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed eight and failed two on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -23,7 +24,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Status | Branch | Test area | Upstream registrations | Evidence |
 |---|---|---|---:|---|
 | Open | C1583 | balloc | 29 | Unmapped. |
-| Partial | C1585 | block_validity | 17 | One direct port covers 13 bounds vectors, including the first data block when the metadata zone table is empty. |
+| Partial | C1586 | block_validity | 17 | Three direct, three adapted and two partial cases cover block bounds, zone layout and lifecycle, sparse references, and journal ownership. Nine remain unmapped. |
 | Open | C1583 | dir | 6 | Unmapped. |
 | Open | C1583 | extents | 34 | Unmapped. |
 | Open | C1583 | extents_status | 33 | Unmapped. |
@@ -54,7 +55,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Nine registrations have direct mappings, two use a different cluster geometry, and 339 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eleven have direct mappings, five have adapted coverage, two have partial coverage and 332 await comparison. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -68,9 +69,13 @@ C1589 ran ext4/026, ext4/039 and ext4/042 in that order using identical fresh fi
 | ext4/039 | The first chattr +j returned Operation not supported before journal-mode switching could proceed (KI-0957). |
 | ext4/042 | Mounting the scratch device with minixdf failed before either statfs assertion ran (KI-0958). |
 
+B3637 reran unchanged ext4/042 with the B3636 exec change on an x86 ELF with SHA-256 `f04fef18548f4f9b125c47deeb42ff45fc335c1990d2433f155003506f49af6b`. Both guests passed. Both returned 131072 total blocks in MINIX mode and 124725 in BSD mode. The same image had 124687 free blocks immediately after format. A separate production statfs test on the journaled 1 KiB fixture returned 2048 instead of 940 before B3637 and passed afterward, including both option orders and unchanged free/available counts.
+
 The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
+
+The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. The case stays red pending the separate EA-inode repair. The CSV retains the initial and repaired paired outcomes in execution order.
 
 ## Verified cross-kernel cases
 
@@ -102,7 +107,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
@@ -125,6 +130,19 @@ The 2026-11-29 x86-64 baseline used the same sealed Fedora ext4 image and worklo
 | stat | private | 4 | 5,822,451 (3,988,410–7,124,711) | 914,958 (873,472–926,039) | 6.36× |
 
 The largest observed gap was 9.08× with two workers opening separate files. The measurements include the syscall and VFS pathname paths. They do not isolate an ext4 bottleneck.
+
+### Single-worker syscall and pathname control
+
+The matched C1582 Linux and ext4-only Oxide guests ran the same static binary. Each value is the median of six rotated 100,000-call samples on one pinned vCPU. The two stat calls used the same syscall, flags, output structure and inode. [Raw samples](C1587-warm-stat-cost.csv) · [Method and kernel identities](C1582-desktop-vfs-baseline.md#warm-syscall-and-pathname-control)
+
+| Operation | Linux ns/call | Oxide ns/call |
+|---|---:|---:|
+| gettid | 42.16 | 224.08 |
+| newfstatat by open fd | 115.72 | 623.99 |
+| newfstatat by name | 249.73 | 1,402.25 |
+| Within-round named stat minus fd stat | 133.65 | 770.81 |
+
+The extra cost of using a name differs by 637.16 ns between kernels, about 55% of the 1,152.52 ns named-stat gap. The 181.92 ns gettid gap includes the syscall handler and return. Individual pathname functions and multiworker scaling require separate attribution.
 
 ### Terminal startup
 

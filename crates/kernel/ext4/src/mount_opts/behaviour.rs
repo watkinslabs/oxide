@@ -198,6 +198,8 @@ pub struct Ext4Behaviour {
     pub discard: bool,
     /// `delalloc`/`nodelalloc` — whether allocation is deferred to writeback.
     pub delalloc: bool,
+    /// Include metadata blocks in the total returned by statfs.
+    pub minix_df: bool,
     /// `block_validity`/`noblock_validity` — whether block ranges are checked
     /// against the filesystem's own metadata before use.
     pub block_validity: bool,
@@ -256,6 +258,7 @@ impl Default for Ext4Behaviour {
             barrier: true,
             discard: false,
             delalloc: true,
+            minix_df: false,
             block_validity: true,
             noload: false,
             warn_on_error: false,

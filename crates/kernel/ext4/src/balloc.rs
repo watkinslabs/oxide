@@ -717,7 +717,7 @@ fn mark_tail_used(bitmap: &mut [u8], blocks: u32) {
 }
 
 fn mark_group_backups(sb: &Superblock, group: u32, bitmap: &mut [u8]) {
-    if !group_has_super(sb, group) { return; }
+    if !sb.group_has_super(group) { return; }
     let gdt_blocks = div_ceil_u64(sb.group_count() as u64 * gdt::desc_size_for(sb) as u64, sb.block_size as u64);
     let meta = 1 + gdt_blocks + sb.reserved_gdt_blocks as u64;
     let blocks = blocks_in_group_sb(sb, group) as u64;
@@ -739,17 +739,6 @@ fn mark_descriptor_owned_metadata(sb: &Superblock, gdt_buf: &[u8], group: u32, b
 
 fn mark_phys_if_in_group(bitmap: &mut [u8], first: u64, end: u64, phys: u64) {
     if phys >= first && phys < end { set_bit(bitmap, (phys - first) as usize); }
-}
-
-fn group_has_super(sb: &Superblock, group: u32) -> bool {
-    if !sb.has_sparse_super() { return true; }
-    group == 0 || group == 1 || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7)
-}
-
-fn is_power_of(mut n: u32, base: u32) -> bool {
-    if n < 1 { return false; }
-    while n % base == 0 { n /= base; }
-    n == 1
 }
 
 fn div_ceil_u64(n: u64, d: u64) -> u64 {
