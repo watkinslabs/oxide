@@ -21,7 +21,7 @@ impl TimerTable {
     /// Reserve storage and choose the public ID before validating the
     /// notification or copying out. Caller holds the backend lock through
     /// insertion or cancellation. # C: O((1 + collisions) log N), plus O(N) on growth
-    pub(super) fn reserve(&mut self, requested: Option<u32>) -> Result<usize, Errno> {
+    pub(crate) fn reserve(&mut self, requested: Option<u32>) -> Result<usize, Errno> {
         self.entries.try_reserve(1).map_err(|_| Errno::Eagain)?;
         if let Some(id) = requested {
             let id = id as usize;
@@ -41,7 +41,7 @@ impl TimerTable {
 
     /// A blocked thread can own one private CPU sleep, outside the public ID
     /// range and independent of the process's allocation cursor. # C: O(N)
-    pub(super) fn arm_sleep(&mut self, tid: u32, timer: PosixTimer) -> Option<usize> {
+    pub(crate) fn arm_sleep(&mut self, tid: u32, timer: PosixTimer) -> Option<usize> {
         let id = MAX_ID + 1 + tid as usize;
         self.entries.try_reserve(1).ok()?;
         self.insert(id, timer);
@@ -49,7 +49,7 @@ impl TimerTable {
     }
 
     /// Publish a reserved key before releasing the backend lock. # C: O(N)
-    pub(super) fn insert(&mut self, id: usize, timer: PosixTimer) {
+    pub(crate) fn insert(&mut self, id: usize, timer: PosixTimer) {
         let index = self.position(id).expect_err("timer key already owned");
         self.entries.insert(index, (id, timer));
     }
@@ -60,22 +60,22 @@ impl TimerTable {
     }
 
     /// Borrow the timer at the matching key. # C: O(log N)
-    pub(super) fn get_mut(&mut self, id: usize) -> Option<&mut PosixTimer> {
+    pub(crate) fn get_mut(&mut self, id: usize) -> Option<&mut PosixTimer> {
         self.position(id).ok().map(|index| &mut self.entries[index].1)
     }
 
     /// Visit live timers in key order. # C: O(1) per item, O(N) for the full walk
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &mut PosixTimer)> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (usize, &mut PosixTimer)> {
         self.entries.iter_mut().map(|(id, t)| (*id, t))
     }
 
     /// Locate the ID and shift the remaining suffix. # C: O(N)
-    pub(super) fn remove(&mut self, id: usize) -> Option<PosixTimer> {
+    pub(crate) fn remove(&mut self, id: usize) -> Option<PosixTimer> {
         self.position(id).ok().map(|index| self.entries.remove(index).1)
     }
 
     /// Exec releases all timers. The shared process owner retains its cursor. # C: O(N)
-    pub(super) fn clear(&mut self) { self.entries = Vec::new(); }
+    pub(crate) fn clear(&mut self) { self.entries = Vec::new(); }
 }
 
 #[cfg(test)]
