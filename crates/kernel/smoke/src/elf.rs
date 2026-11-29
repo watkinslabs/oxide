@@ -42,13 +42,12 @@ fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
 }
 
 /// Boot PID 1: install the runqueue + user-fault handler, arm the LAPIC timer,
-/// load the real init from the rootfs, and spawn it as PID 1, then schedule
-/// forever. No kernel-embedded init (51§2 invariant 1).
+/// load the configured init from the rootfs and enqueue PID 1.
 /// # SAFETY: boot path; pmm::user_as::init ran; PMM+GDT+TSS+IDT+syscall MSRs
 /// up; single-CPU; IRQs masked.
 /// # C: O(phdrs) parse + O(log N) enqueue
-/// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! {
+/// # Ctx: boot task, IRQ-off
+pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     if !sched::live::runqueue_active() {
         // SAFETY: boot path; allocator up; no concurrent runqueue users.
         unsafe { sched::live::install_default_runqueue(); }
@@ -121,24 +120,10 @@ pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! 
         );
     }
     // PID 1 is now fully formed (fd table installed). Enable IRQs: the
-    // idle anchor's first schedule() drops into ring 3 with IF=1, and the
+    // boot task's final schedule() drops into ring 3 with IF=1, and the
     // periodic timer drives preemption + UART poll from here on.
     // SAFETY: STI legal at CPL=0; runqueue + PID 1 fully set up above.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)); }
-
-    // Idle anchor. schedule() runs any runnable task (diverging into it); it
-    // returns here only when nothing is runnable — then sti+hlt parks the CPU
-    // with IRQs ENABLED so the periodic timer keeps firing. UART IRQs deliver
-    // stdin bytes, while the timer tick runs tick_wake_expired for tasks parked
-    // on poll/select deadlines (e.g. systemd's terminal-query ppoll).
-    // A bare `loop { schedule() }` spins with IF=0 after the first switch-back,
-    // so no timer IRQ fires and deadline waits hang forever.
-    loop {
-        // SAFETY: dispatch ctx; runqueue installed; preempt-off.
-        unsafe { sched::live::schedule(); }
-        // SAFETY: STI+HLT at CPL=0 idles with IRQs on until the next IRQ.
-        unsafe { core::arch::asm!("sti; hlt", options(nomem, nostack, preserves_flags)); }
-    }
 }
 
 /// Variant of this fn that stamps explicit

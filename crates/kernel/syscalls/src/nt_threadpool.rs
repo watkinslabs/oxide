@@ -1,5 +1,6 @@
 //! Native NT thread-pool and timer-queue lifecycle boundaries.
 #![cfg(target_os = "oxide-kernel")]
+use core::time::Duration;
 use syscall::nt::{NtCall, NtService};
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -88,7 +89,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if let Some(deadline) = (call.args.a1 != 0).then_some(deadline) {
             let now = timekeeper::monotonic_ns();
             if !sched::live::queue_delayed_work_on(0, timer_work, call.args.a0 as usize, now,
-                deadline.saturating_sub(now)) { return Some(STATUS_NO_MEMORY); }
+                Duration::from_nanos(deadline.saturating_sub(now))) { return Some(STATUS_NO_MEMORY); }
         }
         return Some(STATUS_SUCCESS);
     }
@@ -253,9 +254,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         cur.thread_group.nt_callbacks.lock().retain(|entry| entry.token != token);
         return Some(STATUS_INVALID_PARAMETER);
     }
-    let delay_ns = (call.args.a4 as u64).saturating_mul(1_000_000);
+    let delay = Duration::from_millis(call.args.a4 as u64);
     if !sched::live::queue_delayed_work_on(0, timer_work, token as usize,
-        timekeeper::monotonic_ns(), delay_ns) {
+        timekeeper::monotonic_ns(), delay) {
         cur.thread_group.nt_callbacks.lock().retain(|entry| entry.token != token);
         return Some(STATUS_NO_MEMORY);
     }
@@ -285,7 +286,7 @@ fn timer_work(token: usize) {
     }
     if period_ms != 0 {
         let _ = sched::live::queue_delayed_work_on(0, timer_work, token as usize,
-            timekeeper::monotonic_ns(), (period_ms as u64).saturating_mul(1_000_000));
+            timekeeper::monotonic_ns(), Duration::from_millis(period_ms.into()));
     } else {
         let mut callbacks = task.thread_group.nt_callbacks.lock();
         if let Some(entry) = callbacks.iter_mut().find(|entry| entry.token == token) {
