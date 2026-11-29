@@ -87,6 +87,8 @@ The ordinary repeated-mount control failed on C1583. The merged B3633 repair now
 
 B3639 verifies the data path for an already-flagged inode on a writeback mount. The disk staging and journal replay controls distinguish it from an unflagged neighbour before and after commit. Live flag changes still need an exclusion protocol across direct I/O completion, dirty-page writeback, shared writable faults and journal commit. ext4/039 remains red under KI-0957.
 
+Linux and B3641 both kept the calling process in a renamed directory. Before B3641, the original directory inode remained reachable but getcwd returned ENOENT. With the repaired dentry the raw getcwd return was 27 bytes for `/root/stat-cost/held-after` and 22 bytes for `/root/stat-cost/other` after exchanging directories and returning through the open directory fd. The retained regular fd and the child reached through the new path identified the same inode. The former child name was absent. These checks used identical static guest code on Fedora Linux and Oxide ELF `3f6a59392d2e4a68a452723b6ccdc3d6c8ce29c9b86931609117b08ed55aa8f3`. An additional hosted control verifies that reconnecting a directory to a casefolded filesystem preserves Unicode name lookup for the directory and its children. [Guest control](../tools/conformance/renamed-cwd.c) · [Casefolded alias](../crates/kernel/vfs/tests/casefold.rs)
+
 ## Filesystem lifecycle and competing owners
 
 | Operation | Current evidence | Outstanding verification or repair |
