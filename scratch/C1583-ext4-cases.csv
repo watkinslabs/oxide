@@ -373,7 +373,7 @@ fstests,ext4,ext4/022,,applicability unassessed,not run,not run,,auto quick attr
 fstests,ext4,ext4/023,,applicability unassessed,not run,not run,,auto quick scrub,_exclude_fs _require_scratch,
 fstests,ext4,ext4/024,,applicability unassessed,not run,not run,,auto quick encrypt dangerous,_exclude_fs _require_command _require_scratch_encryption,
 fstests,ext4,ext4/025,,applicability unassessed,not run,not run,,auto quick fuzzers dangerous,_exclude_fs _require_command _require_scratch_ext4_feature _require_scratch_nocheck,
-fstests,ext4,ext4/026,,paired,pass,fail,unchanged upstream script,auto quick attr,_exclude_fs _require_attrs _require_scratch _require_scratch_ext4_feature,initial pass/fail; B3637 pass/fail
+fstests,ext4,ext4/026,,paired,pass,pass,unchanged upstream script,auto quick attr,_exclude_fs _require_attrs _require_scratch _require_scratch_ext4_feature,initial pass/fail; B3637 pass/fail; B3640 pass/pass
 fstests,ext4,ext4/027,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_scratch _require_xfs_io_command,
 fstests,ext4,ext4/028,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_populate_commands _require_scratch _require_scratch_ext4_feature_enabled _require_xfs_io_command,
 fstests,ext4,ext4/029,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_logdev _require_scratch _require_xfs_io_command,
