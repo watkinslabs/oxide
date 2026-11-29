@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 649** — 633 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 650** — 633 `OPEN`, 17 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1103,3 +1103,4 @@ representation, including every subauthority.
 | KI-0956 | OPEN | DEFECT | high | Oxide rejects normal ext4/026 setfattr invocations with long command-line values. | Paired ext4/026 passed Linux. On Oxide the shell reported E2BIG on 26 launches of setfattr, beginning at the 4096-byte attribute value, and the subsequent reads found no attribute. These invocations did not reach setxattr. | syscalls |
 | KI-0957 | OPEN | MISSING | high | Oxide rejects enabling per-inode data journaling with chattr +j. | Unchanged ext4/039 passed Linux. Oxide returned Operation not supported on the first journal-data flag transition. The ext4 inode file-attribute setter explicitly rejects a change to EXT4_JOURNAL_DATA_FL. | ext4 |
 | KI-0958 | OPEN | DEFECT | med | The ext4/042 comparison fails to mount minixdf and leaves ext4 statfs overhead semantics unverified. | Linux passed the paired test. On Oxide mount with acl,user_xattr,minixdf failed before either f_blocks assertion. The ext4 option parser accepts both df modes without retaining them and statfs always reports the raw total. A fresh-device control is needed to separate this from the previous test. | ext4 |
+| KI-0959 | IN-PROGRESS B3640-ext4-ea-inode-boundary | DEFECT | high | [CLAIMED B3640-ext4-ea-inode-boundary 2026-11-29] EA-inode xattrs at one block get ENOSPC and deletion leaves hidden-inode references. | With the exec fix, paired ext4/026 passed on Linux. Oxide accepted 8000 and 65536 bytes, but all six 4096-byte attributes failed with ENOSPC. The read-only filesystem check aborted in pass 4 on inode 14. The write path compares value length to block size and inode deletion drops only the xattr block. | ext4 |
