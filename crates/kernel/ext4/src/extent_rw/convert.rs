@@ -216,7 +216,7 @@ impl Mount {
         // Zero only what actually becomes written: the whole run when it is
         // small enough to convert wholesale, otherwise just the target block.
         let (zero_from, zero_len) = if split { (file_blk, 1) } else { (es, len) };
-        self.zero_extent_blocks(phys + (zero_from - es) as u64, zero_len)?;
+        self.zero_extent_blocks(inode, phys + (zero_from - es) as u64, zero_len)?;
 
         let mut out: Vec<Extent> = Vec::with_capacity(runs.len() + 2);
         for (i, run) in runs.iter().enumerate() {
@@ -269,11 +269,11 @@ impl Mount {
     /// Zero `len` filesystem blocks starting at physical LBA `start_lba` —
     /// direct data write, not journaled: the not-yet-written blocks of an
     /// unwritten extent being initialized. # C: O(len) block I/O
-    pub(super) fn zero_extent_blocks(&self, start_lba: u64, len: u32) -> Result<(), MountError> {
+    pub(super) fn zero_extent_blocks(&self, inode: &crate::inode::Inode, start_lba: u64, len: u32) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
         let zero = alloc::vec![0u8; bs];
         for i in 0..len as u64 {
-            self.write_data_byte_range((start_lba + i) * (bs as u64), &zero)?;
+            self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), (start_lba + i) * (bs as u64), &zero)?;
         }
         Ok(())
     }

@@ -194,6 +194,15 @@ fn a_mount_naming_no_priority_submits_at_the_default() {
 
 // ── data= ──────────────────────────────────────────────────────────────────
 
+fn home_block(dev: &SpyDev, mount: &ext4::Mount, ino: u32) -> Vec<u8> {
+    let bytes = u64::from(mount.sb.block_size);
+    let (_, physical, _, _) = mount.extent_map(ino).unwrap()[0];
+    let mut req = BlockRequest { op: BlockOp::Read, start_block: physical * bytes / u64::from(SECTOR),
+        len_blocks: (bytes / u64::from(SECTOR)) as u32, buffer: alloc::vec![0; bytes as usize], ..Default::default() };
+    dev.submit_sync(&mut req).unwrap();
+    req.buffer
+}
+
 /// `data=journal` puts file data THROUGH the journal: the write is staged in
 /// the running transaction instead of going straight to its target, so nothing
 /// reaches the data block until the transaction commits.
@@ -209,12 +218,11 @@ fn data_journal_keeps_file_data_out_of_its_target_until_the_commit() {
     mount.begin_batch();
     let node = mount.read_inode(ino).expect("inode");
     mount.write_file_block(&node, 0, &payload).expect("write");
-    // `read_file_block` goes to the DEVICE, never to the running transaction's
-    // shadow, so it answers "is this block on disk yet".
-    assert_ne!(mount.read_file_block(&node, 0).expect("read"), payload,
+    assert_eq!(mount.read_file_block(&node, 0).unwrap(), payload);
+    assert_ne!(home_block(&dev, &mount, ino), payload,
         "journalled data must not reach its target before the commit");
     mount.commit_batch().expect("commit");
-    assert_eq!(mount.read_file_block(&node, 0).expect("read"), payload,
+    assert_eq!(home_block(&dev, &mount, ino), payload,
         "and must reach it after");
 }
 
@@ -476,4 +484,44 @@ fn suppressed_recovery_on_a_dirty_log_refuses_the_writable_mount() {
 #[test]
 fn the_same_dirty_log_mounts_when_recovery_is_not_suppressed() {
     assert!(Ext4Mount::open_with_data(dirty_log_dev(), None, "").is_ok());
+}
+
+/// Compare the home block before commit after loading an on-disk +j inode.
+/// This uses nodelalloc, the regular-file case where Linux selects journaled
+/// data even on a writeback mount.
+#[test]
+fn per_file_journal_mode_home_block_before_commit() {
+    let mut observations = Vec::new();
+    for (options, flagged, expect_staging) in [
+        ("data=writeback,nodelalloc", false, false),
+        ("data=journal,nodelalloc", false, true),
+        ("data=writeback,nodelalloc", true, true),
+        ("data=writeback,delalloc", true, false),
+    ] {
+        let dev = spy(false);
+        let fs = mount(dev.clone(), options);
+        let mount = &fs.state().mount;
+        let ino = one_block_file(mount, b"mode-control");
+        let initial = mount.read_inode(ino).unwrap();
+        if flagged {
+            mount.persist_inode_flags(ino, initial.i_flags | 0x4000, vfs::Timespec64::ZERO).unwrap();
+        }
+        let inode = mount.read_inode(ino).unwrap();
+        assert_eq!(inode.i_flags & 0x4000 != 0, flagged);
+        let payload = alloc::vec![0xA5; mount.sb.block_size as usize];
+        mount.begin_batch();
+        // Buffered writeback calls write_at_joined; write_at enters the same
+        // extent-write body through an explicit active transaction.
+        mount.write_at(ino, 0, &payload).unwrap();
+        let staged = home_block(&dev, mount, ino) != payload;
+        assert_eq!(mount.read_file_block(&inode, 0).unwrap(), payload);
+        let mut payload = payload;
+        payload[5] = 0x77;
+        mount.write_at(ino, 5, &[0x77]).unwrap();
+        mount.commit_batch().unwrap();
+        assert_eq!(home_block(&dev, mount, ino), payload);
+        observations.push((options, flagged, staged, expect_staging));
+    }
+    assert!(observations.iter().all(|&(_, _, actual, expected)| actual == expected),
+        "mount mode / inode +j / staged before commit / Linux expectation: {observations:?}");
 }

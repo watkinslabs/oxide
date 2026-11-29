@@ -223,7 +223,10 @@ impl Mount {
         let off = phys * u64::from(self.sb.block_size);
         let mode = u16::from_le_bytes([ino_bytes[0], ino_bytes[1]]);
         if mode & inode::S_IFMT == inode::S_IFDIR { self.metadata_write(off, data) }
-        else { self.write_data_byte_range(off, data) }
+        else {
+            let flags = u32::from_le_bytes(ino_bytes[0x20..0x24].try_into().unwrap());
+            self.write_data_byte_range(self.inode_data_mode(mode, flags), off, data)
+        }
     }
 
     /// `unwritten`: map the block as a preallocated UNWRITTEN extent — allocate

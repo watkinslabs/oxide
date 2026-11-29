@@ -382,7 +382,7 @@ impl Mount {
         let regular = u32::from(mode) & u32::from(crate::inode::S_IFMT) == u32::from(crate::inode::S_IFREG);
         regular && dax_layout_supported(flags) && self.dax_region().is_some()
             && self.behaviour().dax != crate::mount_opts::DaxMode::Never
-            && self.behaviour().data != crate::mount_opts::DataMode::Journal
+            && !self.inode_data_mode(mode, flags).journals_data()
             && (self.behaviour().dax == crate::mount_opts::DaxMode::Always
                 || flags & vfs::inode::FS_DAX_FL != 0)
     }

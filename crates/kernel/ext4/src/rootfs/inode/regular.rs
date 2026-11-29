@@ -289,7 +289,7 @@ impl FileOps for Ext4RegFileOps {
         inode.private::<Ext4FileData>().is_some_and(|d| {
             let flags = d.raw_flags.load(Ordering::Acquire);
             dio_inode_supported(flags)
-                && d.st.mount.behaviour().data != crate::mount_opts::DataMode::Journal
+                && !d.st.mount.inode_data_mode(inode.i_mode(), flags).journals_data()
         })
     }
 

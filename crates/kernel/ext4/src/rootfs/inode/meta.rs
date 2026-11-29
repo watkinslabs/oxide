@@ -8,7 +8,7 @@ use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_OFFSET};
 
 // ext4 on-disk `i_flags` (@0x20) bits — IDENTICAL to the `FS_*_FL` chattr view.
 use crate::inode::flags::{EXT4_APPEND_FL, EXT4_IMMUTABLE_FL, EXT4_NOATIME_FL, EXT4_SYNC_FL};
-const EXT4_JOURNAL_DATA_FL: u32 = 0x0000_4000;
+use crate::inode::flags::EXT4_JOURNAL_DATA_FL;
 const EXT4_EXTENTS_FL:   u32 = 0x0008_0000;
 const EXT4_ENCRYPT_FL:   u32 = 0x0000_0800;
 const EXT4_VERITY_FL:    u32 = 0x0010_0000;
