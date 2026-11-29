@@ -1,7 +1,7 @@
 //! Hosted end-to-end out-of-memory selection over real tasks.
 //
 // The pure decision is proved in `select.rs`. This file proves the wiring
-// around it: that the badness an installed observer reports reaches the
+// around it: that per-mm resident and swap accounting reaches the
 // selector, that the process the selector names is the one that receives
 // SIGKILL, that the protections hold against a live registry, and that a
 // second event over the same scope does not choose a second victim.
@@ -12,7 +12,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use super::score::{install_managed_pages, install_memory_observer, OomMemory};
+use super::score::install_managed_pages;
 use super::{out_of_memory, Outcome, Scope};
 use crate::signum::Signum;
 use crate::task::{SchedClass, Task};
@@ -32,30 +32,20 @@ const TOTAL_PAGES: u64 = 1 << 20;
 /// A control group id with no members, for the scope-narrowing test.
 const EMPTY_CGID: u64 = 4_242_424;
 
-/// Resident units the stub observer reports, keyed by address-space identity.
-/// A test installs its own table; the observer itself is the one PMM would
-/// install, so selection reads exactly the path the kernel reads.
-fn table() -> &'static std::sync::Mutex<Vec<(usize, u64)>> {
-    static TABLE: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
-    &TABLE
-}
-
-fn observe(mm: &vmm::AddressSpace) -> Option<OomMemory> {
-    let key = mm as *const vmm::AddressSpace as usize;
-    let units = table().lock().unwrap_or_else(|e| e.into_inner())
-        .iter().find(|(addr, _)| *addr == key).map(|(_, units)| *units)?;
-    Some(OomMemory { proportional_resident_units: units, ..OomMemory::default() })
-}
-
-/// A live single-threaded user process holding `resident` PSS units, published
-/// in the registry exactly as a spawn would publish it.
-fn process(tid: u32, resident: u64) -> Arc<Task> {
+/// Build a real resident set in the per-mm accounting used by the selector.
+fn process(tid: u32, resident_bytes: u64) -> Arc<Task> {
     let task = Arc::new(Task::new(tid, "victim", SchedClass::Normal { weight: 1024 }));
     task.tgid.store(tid, Ordering::Release);
     task.security.vtgid.store(tid, Ordering::Release);
     let mm = vmm::AddressSpace::new(0).expect("hosted address space");
-    table().lock().unwrap_or_else(|e| e.into_inner())
-        .push((Arc::as_ptr(&mm) as *const vmm::AddressSpace as usize, resident));
+    let pages = resident_bytes.div_ceil(4096);
+    if pages != 0 {
+        let start = mm.mmap(None, pages as usize * 4096, vmm::VmaProt::READ,
+            vmm::VmaFlags::empty(), vmm::VmaBacking::Anonymous, false).unwrap();
+        for i in 0..pages {
+            mm.account_pte_install_at(hal::UserVirtAddr::new(start.as_u64() + i * 4096).unwrap());
+        }
+    }
     // SAFETY: the task is not published, not running and not on any runqueue, so this test thread is its only mutator for the mm slot.
     unsafe { task.replace_mm(Some(mm)); }
     crate::registry::insert(&task);
@@ -67,13 +57,11 @@ fn killed(task: &Arc<Task>) -> bool {
 }
 
 /// Reset every global this file touches, so one test cannot see another's
-/// registry, observer table or managed-page total.
+/// registry or managed-page total.
 fn fixture() -> std::sync::MutexGuard<'static, ()> {
     let guard = registry_test_lock();
     crate::registry::clear_for_tests();
-    table().lock().unwrap_or_else(|e| e.into_inner()).clear();
     install_managed_pages(TOTAL_PAGES);
-    install_memory_observer(observe);
     super::reap::clear_queue_for_tests();
     reports().lock().unwrap_or_else(|e| e.into_inner()).clear();
     super::kill::install_report_observer_for_tests(remember_report);
@@ -83,6 +71,20 @@ fn fixture() -> std::sync::MutexGuard<'static, ()> {
 /// This process's address space, for the tests that speak to the reaper's
 /// verdict directly.
 fn mm_of(task: &Arc<Task>) -> Arc<vmm::AddressSpace> { task.clone_mm_for_oom().expect("test process holds an mm") }
+
+#[test]
+fn shared_residency_and_swap_entries_each_count_once_per_mm() {
+    let _guard = fixture();
+    let mm = vmm::AddressSpace::new(0).unwrap();
+    let va = mm.mmap(None, 4096, vmm::VmaProt::READ, vmm::VmaFlags::SHARED,
+        vmm::VmaBacking::Anonymous, false).unwrap();
+    let base = super::score::badness(&mm, 0, 2499);
+    mm.account_pte_install_at(va);
+    assert_eq!(super::score::badness(&mm, 0, 2499), base + 1);
+    mm.account_present_to_swap_at(va);
+    assert_eq!(super::score::badness(&mm, 0, 2499), base + 1);
+    assert_eq!(super::score::badness(&mm, 2, 2499), base + 5);
+}
 
 #[test]
 fn the_largest_process_is_the_one_killed() {

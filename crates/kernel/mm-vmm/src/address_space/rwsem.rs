@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use sync::{AddressSpace as AddressSpaceClass, Spinlock};
+use sync::{lock_order::{self, Mode}, AddressSpace as AddressSpaceClass, Mmap, Spinlock};
 
 const WRITER: u32 = 1 << 31;
 const READERS: u32 = !WRITER;
@@ -84,7 +84,9 @@ impl<T> MmapRwsem<T> {
     /// Acquire shared, sleeping behind an active or queued writer.
     /// # C: O(contention)
     /// # Sleeps: yes, on contention after runtime hooks are installed
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub fn read(&self) -> MmapReadGuard<'_, T> {
+        lock_order::acquire::<Mmap, _>(self, Mode::Read, false);
         loop {
             let gate = self.wait_lock.lock();
             let state = self.state.load(Ordering::Relaxed);
@@ -104,11 +106,13 @@ impl<T> MmapRwsem<T> {
     /// `interrupted` is checked before each wait and after every wake; an
     /// interrupted caller never owns a partial reader reservation.
     /// # C: O(contention)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub fn read_killable(&self, interrupted: fn() -> bool)
         -> Result<MmapReadGuard<'_, T>, ()>
     {
+        lock_order::acquire::<Mmap, _>(self, Mode::Read, false);
         loop {
-            if interrupted() { return Err(()); }
+            if interrupted() { lock_order::release::<Mmap, _>(self); return Err(()); }
             let gate = self.wait_lock.lock();
             let state = self.state.load(Ordering::Relaxed);
             if state & WRITER == 0
@@ -126,7 +130,9 @@ impl<T> MmapRwsem<T> {
     /// Acquire exclusive, sleeping until readers and the writer drain.
     /// # C: O(contention)
     /// # Sleeps: yes, on contention after runtime hooks are installed
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub fn write(&self) -> MmapWriteGuard<'_, T> {
+        lock_order::acquire::<Mmap, _>(self, Mode::Write, false);
         let mut queued = false;
         loop {
             let gate = self.wait_lock.lock();
@@ -144,6 +150,30 @@ impl<T> MmapRwsem<T> {
         }
     }
 
+    /// Take an uncontended read without waiting on the gate or a writer. # C: O(1)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
+    pub fn try_read(&self) -> Option<MmapReadGuard<'_, T>> {
+        let gate = self.wait_lock.try_lock()?;
+        let state = self.state.load(Ordering::Relaxed);
+        if state & WRITER != 0 || state & READERS == READERS
+            || self.writers_waiting.load(Ordering::Relaxed) != 0 { return None; }
+        self.state.store(state + 1, Ordering::Release);
+        drop(gate);
+        lock_order::acquire::<Mmap, _>(self, Mode::Read, true);
+        Some(MmapReadGuard { lock: self })
+    }
+
+    /// Take an uncontended write without waiting on the gate or any owner. # C: O(1)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
+    pub fn try_write(&self) -> Option<MmapWriteGuard<'_, T>> {
+        let gate = self.wait_lock.try_lock()?;
+        if self.state.load(Ordering::Relaxed) != 0 || self.writers_waiting.load(Ordering::Relaxed) != 0 { return None; }
+        self.state.store(WRITER, Ordering::Release);
+        drop(gate);
+        lock_order::acquire::<Mmap, _>(self, Mode::Write, true);
+        Some(MmapWriteGuard { lock: self })
+    }
+
     fn wake(&self) {
         if let Some(wake) = load_hook::<WakeHook>(&WAKE_HOOK) {
             wake(self.key(), self.writers_waiting.load(Ordering::Relaxed) != 0);
@@ -151,6 +181,7 @@ impl<T> MmapRwsem<T> {
     }
 
     fn read_unlock(&self) {
+        lock_order::release::<Mmap, _>(self);
         let gate = self.wait_lock.lock();
         let state = self.state.load(Ordering::Relaxed);
         self.state.store(state - 1, Ordering::Release);
@@ -159,6 +190,7 @@ impl<T> MmapRwsem<T> {
     }
 
     fn write_unlock(&self) {
+        lock_order::release::<Mmap, _>(self);
         let gate = self.wait_lock.lock();
         self.state.store(0, Ordering::Release);
         self.wake();
@@ -273,6 +305,60 @@ mod tests {
         reader.join().unwrap();
         assert_eq!(sem.debug_state(), (0, false));
         clear_mmap_rwsem_wait_hooks();
+    }
+
+    #[test]
+    fn try_paths_never_wait_for_the_internal_gate_or_a_conflicting_owner() {
+        let _serial = serial().lock().unwrap();
+        let sem = MmapRwsem::new(0u32);
+        let gate = sem.wait_lock.lock();
+        assert!(sem.try_read().is_none() && sem.try_write().is_none());
+        drop(gate);
+        let writer = sem.try_write().unwrap();
+        assert!(sem.try_read().is_none() && sem.try_write().is_none());
+        drop(writer);
+        let read = sem.try_read().unwrap();
+        assert!(sem.try_write().is_none());
+        sem.writers_waiting.store(1, Ordering::Release);
+        assert!(sem.try_read().is_none());
+        sem.writers_waiting.store(0, Ordering::Release);
+        drop(read);
+        assert!(sem.try_write().is_some());
+    }
+
+    #[cfg(feature = "debug-lockdep")]
+    #[test]
+    fn dependency_checks_cover_the_logical_mmap_guard_and_spinlocks() {
+        use core::cell::Cell;
+        use sync::{lock_order::{cycle_count, set_hook, TaskLocks}, lockdep::Ctx};
+        std::thread_local! {
+            static ENABLED: Cell<bool> = const { Cell::new(false) };
+            static TASK: TaskLocks = const { TaskLocks::new() };
+        }
+        let _serial = serial().lock().unwrap();
+        set_hook(|ev| ENABLED.with(|on| {
+            if on.get() { TASK.with(|task| task.observe(ev, Ctx::Process)); }
+        }));
+        ENABLED.with(|on| on.set(true));
+        let sem = MmapRwsem::new(());
+        let page_table = Spinlock::<(), sync::PageTable>::new(());
+        let count = cycle_count();
+        {
+            let _m = sem.read();
+            drop(page_table.lock());
+        }
+        {
+            let _p = page_table.lock();
+            assert!(sem.try_write().is_some());
+        }
+        assert_eq!(cycle_count(), count, "successful trylock adds no incoming dependency");
+        assert!(sem.read_killable(interrupted).is_err());
+        {
+            let _p = page_table.lock();
+            drop(sem.write());
+        }
+        assert!(cycle_count() > count, "opposite blocking order closes the observed dependency");
+        ENABLED.with(|on| on.set(false));
     }
 
     fn interrupted() -> bool { true }

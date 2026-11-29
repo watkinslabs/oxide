@@ -49,7 +49,7 @@ pub struct Candidate {
     /// memory is coming back from it, so the scan neither waits on it nor
     /// picks it.
     pub reap_skipped: bool,
-    /// Badness in PSS fixed-point units, or `None` for a process that cannot
+    /// Badness in pages, or `None` for a process that cannot
     /// be scored at all — no user mm left, or pinned at the minimum score
     /// adjustment.
     pub badness: Option<i128>,

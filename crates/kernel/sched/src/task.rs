@@ -114,6 +114,8 @@ pub use uapi::{MCE_KILL_EARLY, MCE_KILL_PROCESS, SUID_DUMP_DISABLE, SUID_DUMP_RO
     THP_DISABLE_OFF};
 
 pub struct Task {
+    #[cfg(feature = "debug-lockdep")]
+    pub(crate) lockdep: alloc::boxed::Box<sync::lock_order::TaskLocks>,
     pub core: TaskCore,
 
     /// Per-thread nested native NT callback continuations.

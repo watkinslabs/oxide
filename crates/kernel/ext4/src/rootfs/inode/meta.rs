@@ -164,7 +164,6 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
             inode.file_rmap().unmap_truncate_range(0, u64::MAX);
             data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
             data.frames.invalidate_range(0, u64::MAX);
-            data.frames.invalidate_inode_cache();
         }
         st.mount.persist_journal_mode(ino, new, ctime).map_err(|e|
             if e == crate::MountError::JournalAborted { VfsError::Erofs } else { VfsError::Eio })?;
@@ -345,6 +344,8 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         }
     }
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
+    // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
+    let _invalidate = inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() });
     st.mount.truncate_inode_with_meta(ino, ia.size, meta)
         .map_err(super::regular::vfs_error_from_mount)?;
     refresh_after_size_setattr(inode, ino, ia.size);
@@ -388,7 +389,6 @@ fn size_setattr_meta(
 
 fn refresh_after_size_setattr(inode: &Inode, _ino: u32, new_size: u64) {
     if let Some(d) = inode.private::<Ext4FileData>() {
-        d.frames.invalidate_inode_cache();
         d.frames.invalidate_range(new_size & !(4095u64), u64::MAX);
         d.refresh_inode_usage(inode);
     }

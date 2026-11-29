@@ -58,3 +58,32 @@ fn an_unmovable_request_cannot_rise_into_the_movable_zone() {
     // SAFETY: pfn is the allocation returned above.
     unsafe { pmm.free(pfn, Order(0)); }
 }
+
+#[test]
+fn fragmented_fallback_refills_requested_pageset_and_drains_to_source_type() {
+    use crate::zone::PAGEBLOCK_PAGES;
+    // Leave one PFN unavailable in each pageblock. The zone has a multi-page
+    // refill batch but no complete pageblock that a movable request can claim.
+    let regions: Vec<_> = (0..32).map(|i| UsableRegion {
+        start: Pfn(i * PAGEBLOCK_PAGES), len_pfn: PAGEBLOCK_PAGES - 1,
+    }).collect();
+    let pmm = Pmm::<HostedBacking>::init_zoned(
+        HostedBacking::new(32 * PAGEBLOCK_PAGES), &regions,
+        Some(ZoneLimits { dma_end_pfn: 0, dma32_end_pfn: 0, movable_start_pfn: None }),
+    ).unwrap();
+    let first = pmm.alloc_gfp(Order(0), GFP_MOVABLE).unwrap();
+    assert_eq!(pmm.pageblock_migratetype(first), MigrateType::Unmovable);
+    let cached = pmm.pcp_cached_pages().iter().sum::<u64>();
+    assert!(cached >= 2);
+    // SAFETY: the test has exclusive access between allocator transitions.
+    unsafe { pmm.audit(); }
+    let second = pmm.alloc_gfp(Order(0), GFP_MOVABLE).unwrap();
+    assert_eq!(pmm.pcp_cached_pages().iter().sum::<u64>(), cached - 1);
+    assert_eq!(pmm.pageblock_migratetype(second), MigrateType::Unmovable);
+    // SAFETY: first and second are distinct live allocations from this PMM.
+    unsafe { pmm.free(first, Order(0)); pmm.free(second, Order(0)); }
+    pmm.drain_pcp_for_test();
+    assert_eq!(pmm.pcp_cached_pages().iter().sum::<u64>(), 0);
+    // SAFETY: all cached pages returned to Buddy before this exclusive audit.
+    unsafe { pmm.audit(); }
+}

@@ -8,7 +8,6 @@ use super::reader::Image;
 use crate::coredump::elf::build::CORE_PAGE_SIZE;
 use crate::coredump::elf::input::{CoreImageInput, CoreSegment};
 use crate::coredump::elf::layout::CoreArch;
-use crate::coredump::elf::notes;
 use crate::coredump::elf::uapi::NT_FILE;
 
 /// The table read back the way a debugger reads it.
@@ -65,7 +64,6 @@ fn a_dump_with_no_file_backed_mapping_omits_the_note() {
         start: fixture::STACK_START, end: fixture::STACK_START + CORE_PAGE_SIZE,
         prot: crate::coredump::elf::input::SEG_READ, dump_size: 0, file: None,
     }];
-    assert!(notes::files(CORE_PAGE_SIZE, &segs).is_none());
 
     let arch = CoreArch::X86_64;
     let r = fixture::regs(arch, 0);
@@ -92,8 +90,8 @@ fn an_elided_mapping_still_names_its_file() {
 
 #[test]
 fn the_descriptor_length_matches_its_content() {
-    let segs = fixture::segments();
-    let d = notes::files(CORE_PAGE_SIZE, &segs).expect("two file-backed mappings");
+    let img = fixture::image(CoreArch::X86_64);
+    let d = Image::new(&img).note(NT_FILE).desc;
     let count = 2usize;
     let expect = (2 + 3 * count) * 8 + fixture::EXE_PATH.len() + 1 + fixture::LIBC_PATH.len() + 1;
     assert_eq!(d.len(), expect);

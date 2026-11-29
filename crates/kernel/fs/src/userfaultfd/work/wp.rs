@@ -17,19 +17,20 @@ use super::arch::{hhdm, Walker};
 /// Apply the transition to every page in `[start, end)` and invalidate the
 /// range on this CPU and every peer.
 /// # C: O((end - start) / 4096 * walk depth)
-pub fn wp_range(mm: &vmm::AddressSpace, start: u64, end: u64, protect: bool, markers: bool) {
-    {
-        let _pt = mm.lock_page_table();
-        // SAFETY: the page-table lock is held across the whole walk, so no table along it can be freed and no peer resolve can interleave; HHDM covers page-table memory; every leaf rewritten belongs to this address space's own tree, and the frames the walk may take are used only for intermediate tables under a non-present leaf.
-        unsafe {
-            hal::pt_walker::uffd_wp_range_at_root::<Walker, _>(
-                mm.root_pa(), start, end, protect, markers, hhdm(),
-                &mut (|| pmm::setup::alloc_one_frame()));
-        }
-    }
+pub fn wp_range(mm: &vmm::AddressSpace, start: u64, end: u64, protect: bool, markers: bool)
+    -> Result<(), syscall::errno::Errno> {
     let mut va = start;
     while va < end {
-        super::arch::flush(mm, va);
+        if protect && markers { super::arch::ensure_slot(mm, va)?; }
+        let _pt = mm.lock_page_table();
+        // SAFETY: the ioctl holds its validated mapping layout across this call. The PTE
+        // guard covers this single leaf and table allocations cannot recurse into reclaim.
+        let changed = unsafe { hal::pt_walker::uffd_wp_range_at_root::<Walker, _>(
+            mm.root_pa(), va, va + hal::PAGE_SIZE_BYTES, protect, markers, hhdm(),
+            &mut || None)
+        }.map_err(|_| syscall::errno::Errno::Enomem)?;
+        if changed != 0 { super::arch::flush(mm, va); }
         va += hal::PAGE_SIZE_BYTES;
     }
+    Ok(())
 }

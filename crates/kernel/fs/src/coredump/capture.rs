@@ -12,11 +12,12 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use super::elf::{
-    build_core_image, CoreArch, CoreIdentity, CoreImageInput, CoreSegFile, CoreSegment, CoreState,
+    emit_core_image, CoreArch, CoreIdentity, CoreImageInput, CoreSegFile, CoreSegment, CoreState,
     CoreThread, CoreTimeval, CoreTimes,
 };
 use super::gregset;
 use super::pattern::CoreContext;
+use super::stream::{Delivery, Sink};
 use super::plan::{plan_mappings, PlannedSegment};
 use crate::sig_dispatch::UserRegs;
 
@@ -96,34 +97,40 @@ fn fpregs_block(cur: &sched::Task) -> (Vec<u8>, Option<Vec<u8>>) {
     }
 }
 
-/// Mapping list and a reader for their contents, or nothing at all when the
-/// process has already given up its address space.
-fn plan_for(cur: &sched::Task) -> (Vec<PlannedSegment>, u64, Vec<u8>) {
-    // SAFETY: `cur` is the running task, so its mm slot cannot be replaced under us; the reference is used only for the duration of this snapshot.
-    let Some(mm) = (unsafe { cur.mm_ref() }) else { return (Vec::new(), 0, Vec::new()) };
-    let root_pa = mm.root_pa();
-    let vmas = mm.snapshot_vmas();
-    let mut head = |va: u64, buf: &mut [u8]| -> usize {
-        // SAFETY: `root_pa` is the running task's own page-table root, held live by its mm; the walk only reads present leaves through the HHDM.
-        unsafe { pmm::user_as::read_foreign_user(root_pa, va, buf) }
-    };
-    let (vdso_start, vdso_end) = mm.vdso_range();
-    let segs = plan_mappings(&vmas, vdso_start, vdso_end, mm.coredump_filter(), PAGE, &mut head);
-    (segs, root_pa, mm.auxv().unwrap_or_default())
+fn read_dump_page(mm: &vmm::AddressSpace, va: u64, dst: &mut [u8]) -> usize {
+    let Some(addr) = hal::UserVirtAddr::new(va & !(PAGE - 1)) else { return 0 };
+    let Some(page) = pmm::user_as::get_dump_page(mm, addr) else { return 0 };
+    page.copy_into((va % PAGE) as usize, dst)
 }
 
-/// Assemble the image for the dying process.
+/// Mapping list and a reader for their contents, or nothing at all when the
+/// process has already given up its address space.
+fn plan_for(cur: &sched::Task) -> (Vec<PlannedSegment>, Option<alloc::sync::Arc<vmm::AddressSpace>>, Vec<u8>) {
+    let Some(mm) = cur.clone_mm() else { return (Vec::new(), None, Vec::new()) };
+    let vmas = mm.snapshot_vmas();
+    let mut head = |va, buf: &mut [u8]| read_dump_page(&mm, va, buf);
+    let (vdso_start, vdso_end) = mm.vdso_range();
+    let segs = plan_mappings(&vmas, vdso_start, vdso_end, mm.coredump_filter(), PAGE, &mut head);
+    let auxv = mm.auxv().unwrap_or_default();
+    (segs, Some(mm), auxv)
+}
+
+/// Stream the admitted prefix of the dying process’s image.
 /// # SAFETY: `regs` is the calling thread's live entry frame, or null.
 /// # C: O(dump size)
-pub unsafe fn build_image(
+pub unsafe fn emit_image(
     cx: &CoreContext, regs: *const UserRegs, payload: Option<hal::SigPayload>,
-) -> Vec<u8> {
-    let Some(cur) = sched::live::current() else { return Vec::new() };
+    limit: u64, sink: &mut dyn Sink,
+) -> Delivery {
+    let empty = Delivery { written: 0, complete: false };
+    let Some(cur) = sched::live::current() else { return empty };
+    let mut interrupted = || super::limits::task_interrupted(cur);
+    if interrupted() { return empty }
     let arch = CoreArch::native();
     // SAFETY: caller's contract — `regs` is this thread's live entry frame.
     let gregs = unsafe { regs_block(&cur, regs) };
     let (fpregs, xstate) = fpregs_block(&cur);
-    let (planned, root_pa, auxv) = plan_for(&cur);
+    let (planned, mm, auxv) = plan_for(&cur);
     let segs: Vec<CoreSegment<'_>> = planned.iter().map(|p| CoreSegment {
         start: p.start, end: p.end, prot: p.prot, dump_size: p.dump_size,
         file: p.file.as_ref().map(|f| CoreSegFile { path: &f.path, pgoff_pages: f.pgoff_pages }),
@@ -173,15 +180,14 @@ pub unsafe fn build_image(
         siginfo: Some(&si),
     };
     let mut mem = |va: u64, buf: &mut [u8]| -> usize {
-        if root_pa == 0 { return 0 }
-        // SAFETY: `root_pa` is the running task's own page-table root, held live by its mm; the walk only reads present leaves through the HHDM, and a page it cannot resolve becomes a hole.
-        unsafe { pmm::user_as::read_foreign_user(root_pa, va, buf) }
+        sched::live::schedule::cond_resched();
+        mm.as_deref().map_or(0, |mm| read_dump_page(mm, va, buf))
     };
-    match build_core_image(&input, &mut mem) {
+    match emit_core_image(&input, &mut mem, limit, sink, &mut interrupted) {
         Ok(v) => v,
         // A dump has no caller to report to, so an image the assembler refused
         // would otherwise be indistinguishable from one it never built.
-        Err(e) => { image_refused(e, segs.len(), gregs.len()); Vec::new() }
+        Err(e) => { image_refused(e, segs.len(), gregs.len()); empty }
     }
 }
 

@@ -96,6 +96,16 @@ pub trait MmuOps {
         Self::translate(va).map(|(pa, f)| (pa, f, PageSize::P4K))
     }
 
+    /// Can this fault publish its leaf while preserving any existing software entry?
+    /// # Safety
+    /// The caller holds the page-table lock for the live, active root.
+    /// # C: O(walk depth)
+    unsafe fn fault_slot_available(root: u64, va: Va, _size: PageSize, protected: bool) -> bool {
+        Self::translate(va).is_none() && Self::swap_entry_at(root, va).is_none()
+            && Self::migration_entry_at(root, va).is_none()
+            && Self::pte_marker_at(root, va) == protected.then_some(pt_walker::PteMarker::UFFD_WP)
+    }
+
     /// Issue a TLB shootdown for `va` (size = single page).
     /// # SAFETY: caller ensures cross-CPU IPI delivery as needed per 22.
     /// # C: O(1) local; O(N_cpus) cross-CPU

@@ -15,11 +15,9 @@ fn the_first_character_chooses_the_destination() {
 }
 
 #[test]
-fn a_relative_file_pattern_is_rooted() {
-    // The dying process's working directory is not a dependable place to leave
-    // a dump, so a bare name is resolved from the root.
-    assert_eq!(file_path(b"core", &victim()), "/core");
-    assert_eq!(file_path(b"core.%e.%p\n", &victim()), "/core.bash.42");
+fn a_relative_file_pattern_remains_relative() {
+    assert_eq!(file_path(b"core", &victim()), "core");
+    assert_eq!(file_path(b"core.%e.%p\n", &victim()), "core.bash.42");
 }
 
 #[test]
@@ -28,9 +26,9 @@ fn an_absolute_file_pattern_is_kept() {
 }
 
 #[test]
-fn a_pattern_that_expands_to_nothing_falls_back_to_a_named_dump() {
-    assert_eq!(file_path(b"", &victim()), "/core.42");
-    assert_eq!(file_path(b"%z\n", &victim()), "/core.42");
+fn an_empty_expansion_names_no_file() {
+    assert_eq!(file_path(b"", &victim()), "");
+    assert_eq!(file_path(b"%z\n", &victim()), "");
 }
 
 #[test]

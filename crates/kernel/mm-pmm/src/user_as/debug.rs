@@ -29,12 +29,6 @@ pub(super) fn dump_arm_vmas(mm: &vmm::AddressSpace) {
 }
 
 #[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
-pub(super) static STEP_VA:   AtomicU64 = AtomicU64::new(0);
-#[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
-pub(super) static STEP_RIP:  AtomicU64 = AtomicU64::new(0);
-#[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
-pub(super) static STEP_ROOT: AtomicU64 = AtomicU64::new(0);
-#[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
 static PREV_TRAP_HOOK: AtomicU64 = AtomicU64::new(0);
 
 /// Linear address of glibc's `initial` atexit list (next page after the

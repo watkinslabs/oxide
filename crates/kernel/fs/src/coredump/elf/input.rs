@@ -161,4 +161,8 @@ pub enum CoreImageError {
     SegmentAlign,
     /// More contents requested than the mapping spans.
     SegmentDumpSize,
+    /// The offsets of the serialized image exceed the ELF64 address range.
+    ImageSize,
+    /// A staging page could not be allocated.
+    NoMemory,
 }

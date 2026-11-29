@@ -29,6 +29,10 @@ use sync::IrqGate;
 
 mod context;
 pub mod cpuid;
+mod el0_access;
+pub mod user_cache;
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub use el0_access::init_el0_access;
 mod fault;
 mod exception_table;
 mod fpu;
@@ -89,6 +93,7 @@ pub use hw_breakpoint::{
     HwBreakpointState, RegFile,
 };
 pub use mmu::{
+    flush_user_asid,
     flush_local_all, flush_local_va, va_to_indices, PteArm64, PteFlags, PtIndices,
     ENTRIES_PER_TABLE, L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT, PTE_PHYS_MASK,
 };

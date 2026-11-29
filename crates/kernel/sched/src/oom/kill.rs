@@ -5,7 +5,7 @@
 // carries selection rules of its own.
 //
 // Ungated: nothing here needs a live CPU. Without a runqueue there is no
-// current task and without an installed observer nothing scores, which is
+// current task and an uninitialized managed-page total prevents scoring, which is
 // exactly what the hosted tests drive.
 
 use alloc::collections::BTreeMap;
@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use cgroup::MemoryEvent;
 
-use super::score::{badness, managed_pages, memory_observer};
+use super::score::{badness, managed_pages};
 use super::select::{select_victim, Candidate, Selection};
 use crate::{signum::Signum, Task};
 
@@ -300,15 +300,13 @@ fn candidate(threads: Vec<Arc<Task>>) -> (Candidate, Arc<Task>) {
     (candidate, named)
 }
 
-/// This process's badness, or `None` when it cannot be scored: no observer or
-/// no total to normalise against, no mm, or a pin at the minimum adjustment.
+/// This process's badness, or `None` when it cannot be scored: no total to normalise against, no mm, or a pin at the minimum adjustment.
 /// # C: O(1)
 fn score(task: &Arc<Task>) -> Option<i128> {
     let adjustment = task.oom_score_adj();
     if adjustment == super::OOM_SCORE_ADJ_MIN { return None; }
     let total = managed_pages();
     if total == 0 { return None; }
-    let observer = memory_observer()?;
     let mm = task.clone_mm_for_oom()?;
-    Some(badness(observer(&mm)?, adjustment, total))
+    Some(badness(&mm, adjustment, total))
 }

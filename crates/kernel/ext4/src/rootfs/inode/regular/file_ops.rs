@@ -45,21 +45,21 @@ impl FileOps for Ext4RegFileOps {
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
         let _dio = d.begin_dio();
-        // SAFETY: direct read runs in process context and holds no spinlock;
-        // the Linux-shaped invalidate semaphore may sleep under contention.
-        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
-        let end = match off.checked_add(buf.len() as u64) {
-            Some(end) => end,
-            None => return Some(Err(VfsError::Einval)),
-        };
-        if d.frames.writeback_range(off, end).is_err() {
-            return Some(Err(VfsError::Eio));
-        }
         let _inode_lock = if d.st.mount.behaviour().dio_read_nolock_enabled() {
             None
         } else {
             Some(file.inode().inode_lock_shared())
         };
+        // SAFETY: direct read runs in process context and holds no spinlock;
+        // the Linux-shaped invalidate semaphore may sleep under contention.
+        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
+        let end = match off.checked_add(buf.len() as u64) {
+            Some(end) => end,
+            None => return Some(Err(VfsError::Einval)),
+        };
+        if d.frames.writeback_range_locked(off, end).is_err() {
+            return Some(Err(VfsError::Eio));
+        }
         let inode = match d.st.mount.read_inode(d.ino) {
             Ok(inode) => inode,
             Err(e) => return Some(Err(fs_err(&d.st, e))),
@@ -90,7 +90,7 @@ impl FileOps for Ext4RegFileOps {
             Some(end) => end,
             None => return Some(Err(VfsError::Einval)),
         };
-        if d.frames.writeback_range(off, end).is_err() {
+        if d.frames.writeback_range_locked(off, end).is_err() {
             return Some(Err(VfsError::Eio));
         }
         let result = d.st.mount.direct_write(d.ino, off, buf)
@@ -193,23 +193,18 @@ impl FileOps for Ext4RegFileOps {
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
-        // SAFETY: buffered writes may sleep here before reserving or dirtying a page.
-        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         let behaviour = d.st.mount.behaviour();
         let immediate = !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal;
-        let written = d.frames.write_buffered(inode, off, buf, immediate)?;
-        // Delayed-allocation buffered writes change the in-core page cache and
-        // i_size only. Linux's ext4 buffered path does not reread the inode
-        // table before returning; writeback owns the later extent publication.
-        // Keep the refresh for modes that allocate/modify extents before the
-        // data page is written, where i_blocks and the fill snapshot really do
-        // change during this call.
-        if immediate && written != 0 {
-            if let Ok(mut i) = d.st.mount.read_inode(d.ino) {
-                i.size = i.size.max(d.size_hint.load(Ordering::Acquire));
-                d.frames.refresh_inode_cache(i);
-                inode.set_blocks(i.i_blocks as u64);
-            }
+        if !immediate {
+            // SAFETY: buffered dirtying may sleep, holding no frame or spin lock.
+            let _invalidate = unsafe { d.frames.invalidate_lock.read() };
+            return d.frames.write_buffered(inode, off, buf, false);
+        }
+        // SAFETY: immediate allocation can replace the root of the extent tree.
+        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
+        let written = d.frames.write_buffered(inode, off, buf, true)?;
+        if written != 0 {
+            if let Ok(i) = d.st.mount.read_inode(d.ino) { inode.set_blocks(i.i_blocks as u64); }
         }
         Ok(written)
     }

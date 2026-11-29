@@ -95,7 +95,6 @@ impl Ext4FrameStore {
         let idx = off / PG as u64;
         let offset = (off % PG as u64) as usize;
         if immediate {
-            self.invalidate_inode_cache();
             self.st.mount.prepare_nodelalloc(self.ino, off, src.len())
                 .map_err(|e| super::super::fserror::report(&self.st, e))?;
         }

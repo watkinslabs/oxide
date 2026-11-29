@@ -240,18 +240,20 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
         core::cmp::min(end, io.off.saturating_add(
             ((result_len as u64 + bs - 1) / bs) * bs))
     };
-    // Linux drains dirty cache pages before handing an extent snapshot to the
-    // device. The shared invalidate lock keeps truncate/remap from changing
-    // that snapshot while it is assembled; `DioToken` carries the lifetime
-    // after this short process-context preparation phase.
-    let _invalidate = unsafe { data.frames.invalidate_lock.read() };
-    if data.frames.writeback_range(io.off, end).is_err() {
-        return DirectSubmit::Failed(VfsError::Eio);
-    }
     let _inode_lock = if io.write || data.st.mount.behaviour().dio_read_nolock_enabled() {
         None
     } else {
         Some(file.inode().inode_lock_shared())
+    };
+    // SAFETY: direct preparation may flush dirty pages and replace the extent
+    // root. Lookup must use the inode published after this writeback.
+    let _invalidate = unsafe { data.frames.invalidate_lock.write() };
+    if data.frames.writeback_range_locked(io.off, end).is_err() {
+        return DirectSubmit::Failed(VfsError::Eio);
+    }
+    let inode = match data.st.mount.read_inode(data.ino) {
+        Ok(inode) => inode,
+        Err(_) => return DirectSubmit::Failed(VfsError::Eio),
     };
     let legacy = inode.i_flags & crate::inode::EXT4_EXTENTS_FL == 0;
     let mut extents = match data.st.mount.collect_inode_phys_extents(&inode) {
@@ -293,7 +295,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
                 // SAFETY: preparation is process context, no spinlock is
                 // held, and this is the canonical extent/cache gate.
                 let _invalidate = unsafe { data.frames.invalidate_lock.write() };
-                if data.frames.writeback_range(io.off, end).is_err() {
+                if data.frames.writeback_range_locked(io.off, end).is_err() {
                     return DirectSubmit::Failed(VfsError::Eio);
                 }
                 if legacy {

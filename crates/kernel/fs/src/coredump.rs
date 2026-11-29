@@ -7,6 +7,7 @@
 //   socket_uapi coredump socket request/ack wire ABI
 //   socket_protocol hosted request/ack validation and ownership decision
 //   socket_target target-side connection, handshake, delivery and wait
+//   socket_write  bounded send to an AF_UNIX collector
 //   limits      `kernel.core_pipe_limit` — how many collectors may run at once
 //   stream      chunked delivery shared by every destination
 //   file        the file destination's admission rules
@@ -36,6 +37,8 @@ mod file_target;
 mod capture;
 #[cfg(target_os = "oxide-kernel")]
 mod socket_target;
+#[cfg(any(test, target_os = "oxide-kernel"))]
+mod socket_write;
 #[cfg(target_os = "oxide-kernel")]
 mod current;
 

@@ -328,6 +328,12 @@ impl MmuOps for ArmMmu {
         }
     }
 
+    unsafe fn fault_slot_available(root: u64, va: Va, size: PageSize, protected: bool) -> bool {
+        let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
+        // SAFETY: the caller holds the target root stable under its page-table lock.
+        hhdm != 0 && unsafe { pt_walker::fault_slot_available::<PtWalkerArm>(root, va.0, hhdm, size, protected) }
+    }
+
     fn swap_entry_at(root_pa: u64, va: Va) -> Option<hal::pt_walker::SwapEntry> {
         let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
         if hhdm == 0 { return None; }

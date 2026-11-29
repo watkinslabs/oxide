@@ -65,3 +65,16 @@ fn forced_marker_and_store_failure_restore_the_same_resident_index_and_token() {
         |token| super::super::reclaim::store_page_for_test(&[0; 1], token.token()).is_some(),
     );
 }
+
+#[test]
+fn uffd_shmem_insert_preserves_a_winner_and_rolls_back_a_rejected_pte() {
+    let data = fixture(BTreeMap::new());
+    let first = ShmemPage::Resident { pa: 0x1000, cgid: 1 };
+    let second = ShmemPage::Resident { pa: 0x2000, cgid: 2 };
+    let insert = super::super::page::insert_hole;
+    assert!(!insert(&data, 0, first, (|| false) as fn() -> bool));
+    assert!(data.pages.lock().is_empty());
+    assert!(insert(&data, 0, second, || true));
+    assert!(!insert(&data, 0, first, || panic!("occupied inode index accepted a PTE")));
+    assert_eq!(data.pages.lock().remove(&0).unwrap().resident_pa(), Some(0x2000));
+}

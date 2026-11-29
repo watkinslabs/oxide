@@ -147,17 +147,7 @@ pub fn tagged_addr_report(enabled: bool) -> i64 {
     if enabled { PR_TAGGED_ADDR_ENABLE as i64 } else { 0 }
 }
 
-/// `untagged_addr(addr)` — Linux `sign_extend64(addr, 55)` used as a mask, so
-/// bits 63:56 are forced to copies of bit 55.
-///
-/// A user address has bit 55 clear, so this clears the top byte; a kernel
-/// address has it set, so this leaves the address alone rather than turning it
-/// into a different kernel address. Applying a blanket `& 0x00ff_ffff_...`
-/// instead would silently rewrite kernel pointers.
-/// # C: O(1)
-pub fn untagged_addr(addr: u64) -> u64 {
-    addr & (((addr as i64) << 8 >> 8) as u64)
-}
+pub use hal::uregs::aarch64::untagged_addr;
 
 /// The address `access_ok` should range-check for `cur`.
 ///

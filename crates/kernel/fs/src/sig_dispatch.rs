@@ -131,6 +131,7 @@ pub unsafe fn deliver_with_info(regs: *mut UserRegs, handler: u64, restorer: u64
     #[cfg(target_arch = "aarch64")]
     {
         let frame = regs;
+        let payload = payload.map(|p| hal::uregs::aarch64::handler_payload(p, sig, sa_flags));
         // SAFETY: return-to-user path; `frame` is the caller's live entry
         // frame; `fpu_snapshot` has just synced the live FP/SIMD state.
         let ok = unsafe {

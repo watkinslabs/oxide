@@ -35,7 +35,7 @@ fn pseudo_dir(inode: &Inode) -> Option<&PseudoDir> { inode.private::<PseudoDir>(
 /// object instead of the evicted one. No-op for a tree with no superblock (the
 /// devtmpfs shape), which caches nothing by inode number. # C: O(N)
 pub(crate) fn forget_detached(dir: &PseudoDir, detached: &[InodeRef]) {
-    let sb = dir.sb.lock().clone();
+    let sb = dir.sb_weak();
     let Some(sb) = sb.upgrade() else { return };
     for inode in detached { sb.iforget(inode.ino()); }
 }

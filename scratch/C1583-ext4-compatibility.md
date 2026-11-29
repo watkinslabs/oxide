@@ -130,6 +130,8 @@ python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" 
 
 The current merged kernel was compared with Linux across 16 syscall workload shapes in [B3656 paired syscall survey](B3656-syscall-survey.md). The paired runs include raw batch timings, kernel and fixture hashes, and explicit coverage limits.
 
+The B3657 working candidate repeated the 16 operations on x86 KVM. Its [candidate timings](B3657-syscall-survey.csv) and [upstream MM, ARM and desktop results](B3657-mprotect-investigation.md) are separate from the merged baseline.
+
 The 2026-11-29 x86-64 baseline used the same sealed Fedora ext4 image and workload binary in sequential four-vCPU, four-GiB Q35/KVM guests pinned to host CPUs 2–5. Linux ran Fedora 6.19.14-108. Oxide ran the B3631 ext4 repair at `a04052ec3`. Both completed 60/60 trials. Each worker warmed the pathname with 100 successful operations, then ran 10,000 timed operations per trial. Each row gives the median aggregate operations per second over five trials, with the minimum and maximum in parentheses. “Open” includes close, and “stat” uses newfstatat. The ratio divides the Linux median by the Oxide median. These measurements predate the C1583 changes. [Inputs, hashes and reproduction](C1582-desktop-vfs-baseline.md)
 
 | Operation | Files | Workers | Linux ops/s (range) | Oxide ops/s (range) | Linux / Oxide |

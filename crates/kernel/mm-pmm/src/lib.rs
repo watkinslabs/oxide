@@ -196,5 +196,9 @@ pub mod tlb_gather;
 
 pub use munmap_range::{validate_munmap_range, MunmapRange};
 
+#[cfg(all(test, not(target_os = "oxide-kernel")))]
+#[path = "user_as/pageout/window.rs"]
+mod pageout_window;
+
 #[cfg(target_os = "oxide-kernel")]
 pub mod user_as;

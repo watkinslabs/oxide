@@ -39,7 +39,7 @@ impl VmaTree {
                                home_node: i32) -> Result<(), HomeNodeErr> {
         let mut err = Err(HomeNodeErr::NoEnt);
         let mut ranges: Vec<(UserVirtAddr, UserVirtAddr)> = Vec::new();
-        for (_, v) in self.map.range(..end) {
+        for (_, v) in self.overlapping(start, end) {
             if v.end.as_u64() <= start.as_u64() { continue; }
             match v.mempolicy {
                 None => continue,
@@ -66,29 +66,31 @@ impl VmaTree {
                                                      end: UserVirtAddr, mut f: F) {
         if start.as_u64() >= end.as_u64() { return; }
         let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end) {
+        for (k, v) in self.overlapping(start, end) {
             if v.end.as_u64() > start.as_u64() { keys.push(*k); }
         }
         for k in keys {
-            let v = self.map.remove(&k).expect("collected key");
+            let v = self.map_take(&k).expect("collected key");
             let (v_start, v_end) = (v.start.as_u64(), v.end.as_u64());
             let s = start.as_u64().max(v_start);
             let e = end.as_u64().min(v_end);
             if v_start < s {
                 let lend = UserVirtAddr::new(s).expect("UVA in range");
                 let left = v.clone_subrange(v.start, lend);
-                self.map.insert(left.start, left);
+                self.map_put(left.start, left);
             }
             let ms = UserVirtAddr::new(s).expect("UVA in range");
             let me = UserVirtAddr::new(e).expect("UVA in range");
             let mut mid = v.clone_subrange(ms, me);
             f(&mut mid);
-            self.map.insert(mid.start, mid);
+            self.map_put(mid.start, mid);
             if e < v_end {
                 let rstart = UserVirtAddr::new(e).expect("UVA in range");
                 let right = v.clone_subrange(rstart, v.end);
-                self.map.insert(right.start, right);
+                self.map_put(right.start, right);
             }
+            crate::vm_ops::vma_closed(&v);
         }
+        self.publish();
     }
 }

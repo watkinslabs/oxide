@@ -110,6 +110,8 @@ impl PmmInner {
     pub(super) unsafe fn pop_free<B: PageBacking>(&mut self, backing: &B, zone: usize, order: u8, mt: MigrateType) -> u64 {
         let head = self.free_heads[zone][mt.index()][order as usize];
         debug_assert!(head != PFN_NULL);
+        kassert!(self.zi(head) == zone, "pmm free-list head wrong zone");
+        kassert!(self.migratetype(head) == mt, "pmm free-list head wrong migratetype");
         // SAFETY: head belongs to the selected intrusive free list.
         let page = unsafe { backing.page_ptr(Pfn(head)) };
         // SAFETY: read the stable intrusive links before unlinking head.

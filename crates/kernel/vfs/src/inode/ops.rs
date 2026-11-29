@@ -192,8 +192,11 @@ impl Inode {
     /// (`hstate_inode`). # C: O(1)
     pub fn huge_page_size(&self) -> u64 { self.i_fop.huge_page_size(self) }
     /// A private copy of the huge page at `off`. # C: O(huge page)
-    pub fn huge_cow_frame(&self, off: u64) -> KResult<Option<crate::SharedFrame>> {
-        self.i_fop.huge_cow_frame(self, off)
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    pub unsafe fn huge_cow_frame(&self, source_pa: u64) -> KResult<Option<crate::SharedFrame>> {
+        // SAFETY: the caller retains the source for this inode and granule.
+        unsafe { self.i_fop.huge_cow_frame(self, source_pa) }
     }
     /// Release one reference to a huge page this inode handed out. # C: O(log nr)
     pub fn huge_put_frame(&self, pa: u64) { self.i_fop.huge_put_frame(self, pa) }

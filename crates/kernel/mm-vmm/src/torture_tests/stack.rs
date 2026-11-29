@@ -217,10 +217,10 @@ fn growsdown_within_one_page_of_lower_neighbor() {
 // ---------------------------------------------------------------
 
 #[test]
-fn page_flags_carry_user_bit_always() {
+fn prot_none_leaves_are_supervisor_only() {
     use hal::PageFlags;
     let pf = VmaProt::empty().to_page_flags();
-    assert!(pf.contains(PageFlags::USER), "USER bit always set on user VMA");
+    assert!(!pf.contains(PageFlags::USER), "PROT_NONE forbids userspace data access");
     let pf2 = (VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC).to_page_flags();
     assert!(pf2.contains(PageFlags::USER));
     assert!(pf2.contains(PageFlags::READ));

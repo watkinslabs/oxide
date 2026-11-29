@@ -61,26 +61,38 @@ pub unsafe fn clear_swap_4k_at_root<W: PtWalker>(
 /// # C: O(walk depth) = O(4)
 /// # Ctx: pre-init or under PT-write lock.
 pub unsafe fn unmap_at_va<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<(u64, u8)> {
-    // SAFETY: privileged read; legal in kernel mode.
-    let mut current_pa = unsafe { W::read_pt_base(va) };
-    let shifts = [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT];
-    for level in 0..4u8 {
-        let idx = ((va >> shifts[level as usize]) & TABLE_IDX_MASK) as usize;
-        // SAFETY: HHDM covers page-table memory; va exclusively owned per fn contract.
+    // SAFETY: the caller owns the active tree, including its local invalidation.
+    unsafe {
+        let root = W::read_pt_base(va);
+        let removed = take_leaf_if::<W>(root, va, hhdm_offset, |entry, _| W::is_valid(entry))?;
+        W::flush_va(va);
+        Some(removed)
+    }
+}
+
+/// Take a present block/page or an accepted software leaf from an explicit root.
+/// Validation and removal share one walk, and the caller owns TLB completion.
+/// # Safety
+/// The target page-table lock stabilizes the tree and HHDM covers its tables.
+/// The predicate must accept only leaf encodings the caller can retire.
+/// # C: O(walk depth)
+pub unsafe fn take_leaf_if<W: PtWalker>(
+    root: u64, va: u64, hhdm_offset: u64, accept: impl Fn(u64, u8) -> bool,
+) -> Option<(u64, u8)> {
+    let mut table_pa = root;
+    for (level, shift) in [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT].into_iter().enumerate() {
+        let index = ((va >> shift) & TABLE_IDX_MASK) as usize;
+        // SAFETY: the caller holds the target tree stable for the entire walk.
         unsafe {
-            let table = (hhdm_offset.wrapping_add(current_pa)) as *mut u64;
-            let slot = table.add(idx);
+            let slot = (hhdm_offset.wrapping_add(table_pa) as *mut u64).add(index);
             let entry = ptr::read_volatile(slot);
-            if !W::is_valid(entry) { return None; }
-            let is_leaf = level == 3 || (W::is_huge_or_block(entry) && level != 0);
-            if is_leaf {
+            if level == 3 || (level != 0 && W::is_valid(entry) && W::is_huge_or_block(entry)) {
+                if entry == 0 || !accept(entry, level as u8) { return None; }
                 ptr::write_volatile(slot, 0);
-                W::flush_va(va);
-                return Some((entry, level));
+                return Some((entry, level as u8));
             }
-            // L0 with huge bit set is malformed; bail.
-            if W::is_huge_or_block(entry) { return None; }
-            current_pa = entry & W::PHYS_MASK;
+            if !W::is_valid(entry) || W::is_huge_or_block(entry) { return None; }
+            table_pa = entry & W::PHYS_MASK;
         }
     }
     None
@@ -105,30 +117,9 @@ pub unsafe fn unmap_at_va<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<(u64
 /// # C: O(walk depth) = O(4)
 /// # Ctx: UP single-CPU, target not scheduled.
 pub unsafe fn unmap_4k_at_root<W: PtWalker>(root_pa: u64, va: u64, hhdm_offset: u64) -> Option<u64> {
-    let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-    // SAFETY: HHDM covers page-table memory; `root_pa` is a live
-    // non-active root exclusively owned per fn contract; only the L3
-    // leaf slot is written.
-    unsafe {
-        let l0 = (hhdm_offset.wrapping_add(root_pa)) as *const u64;
-        let e0 = ptr::read_volatile(l0.add(i_l0));
-        if !W::is_valid(e0) || W::is_huge_or_block(e0) { return None; }
-        let l1 = (hhdm_offset.wrapping_add(e0 & W::PHYS_MASK)) as *const u64;
-        let e1 = ptr::read_volatile(l1.add(i_l1));
-        if !W::is_valid(e1) || W::is_huge_or_block(e1) { return None; }
-        let l2 = (hhdm_offset.wrapping_add(e1 & W::PHYS_MASK)) as *const u64;
-        let e2 = ptr::read_volatile(l2.add(i_l2));
-        if !W::is_valid(e2) || W::is_huge_or_block(e2) { return None; }
-        let l3 = (hhdm_offset.wrapping_add(e2 & W::PHYS_MASK)) as *mut u64;
-        let slot = l3.add(i_l3);
-        let leaf = ptr::read_volatile(slot);
-        if !W::is_valid(leaf) { return None; }
-        ptr::write_volatile(slot, 0);
-        Some(leaf & W::PHYS_MASK)
-    }
+    // SAFETY: the caller stabilizes this root and owns invalidation.
+    unsafe { take_leaf_if::<W>(root_pa, va, hhdm_offset, |entry, level| level == 3 && W::is_valid(entry)) }
+        .map(|(entry, _)| entry & W::PHYS_MASK)
 }
 
 /// Replace a present 4 KiB leaf with an architecture-encoded non-present swap
@@ -227,6 +218,30 @@ pub unsafe fn replace_present_4k_with_swap_if_pa_at_root<W: PtWalker>(
 pub unsafe fn replace_present_4k_flags_if_pa_at_root<W: PtWalker>(
     root_pa: u64, va: u64, expected_pa: u64, flags: crate::PageFlags, hhdm_offset: u64,
 ) -> bool {
+    // SAFETY: caller pins and serializes the explicit root through this operation.
+    unsafe { update_present_if_pa::<W>(root_pa, va, expected_pa, hhdm_offset,
+        |old| Some(super::protection::modified::<W>(old, flags))) }
+}
+
+/// Change only the hardware write permission on the expected resident page.
+/// An active write monitor refuses writable restoration.
+/// # SAFETY: caller holds the live mm's page-table lock, pins the root and
+/// frame, and may restore writability only for a mapping it write-protected.
+/// # C: O(walk depth + hardware A/D races)
+pub unsafe fn set_leaf_writable_if_pa_at_root<W: PtWalker>(
+    root_pa: u64, va: u64, expected_pa: u64, writable: bool, hhdm_offset: u64,
+) -> bool {
+    let write = W::pack_4k_leaf(0, crate::PageFlags::USER | crate::PageFlags::WRITE);
+    let mask = write ^ W::leaf_wrprotect(write);
+    // SAFETY: the caller serializes the target mapping and owns the write restoration.
+    unsafe { update_present_if_pa::<W>(root_pa, va, expected_pa, hhdm_offset, |old| {
+        if writable && W::leaf_is_uffd_wp(old) { return None; }
+        Some(if writable { (old & !mask) | (write & mask) } else { W::leaf_wrprotect(old) })
+    }) }
+}
+
+unsafe fn update_present_if_pa<W: PtWalker>(root_pa: u64, va: u64, expected_pa: u64,
+    hhdm_offset: u64, update: impl Fn(u64) -> Option<u64>) -> bool {
     let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
     let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
     let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
@@ -244,15 +259,17 @@ pub unsafe fn replace_present_4k_flags_if_pa_at_root<W: PtWalker>(
         if !W::is_valid(e2) || W::is_huge_or_block(e2) { return false; }
         let l3 = (hhdm_offset.wrapping_add(e2 & W::PHYS_MASK)) as *mut u64;
         let slot = l3.add(i_l3);
-        let leaf = ptr::read_volatile(slot);
-        if !W::is_valid(leaf) || leaf & W::PHYS_MASK != expected_pa & W::PHYS_MASK { return false; }
-        // A protection rewrite changes the mapping's permissions; it does not
-        // decide whether a monitor is watching the page. Rebuilding the leaf
-        // from VMA-derived flags alone would drop the barrier, so it is carried
-        // across explicitly — which also keeps the leaf unwritable.
-        let kept = if W::leaf_is_uffd_wp(leaf) { flags | crate::PageFlags::UFFD_WP } else { flags };
-        ptr::write_volatile(slot, W::pack_4k_leaf(expected_pa, kept));
-        true
+        let slot = &*slot.cast::<core::sync::atomic::AtomicU64>();
+        let mut leaf = slot.load(core::sync::atomic::Ordering::Acquire);
+        loop {
+            if !W::is_valid(leaf) || leaf & W::PHYS_MASK != expected_pa & W::PHYS_MASK { return false; }
+            let Some(next) = update(leaf) else { return false };
+            if next == leaf { return true; }
+            match slot.compare_exchange_weak(leaf, next, core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire) {
+                Ok(_) => return true, Err(actual) => leaf = actual,
+            }
+        }
     }
 }
 

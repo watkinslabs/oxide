@@ -158,7 +158,6 @@ impl Ext4FileData {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
             publish_size(inode, i.size);
             inode.set_blocks(i.i_blocks as u64);
-            self.frames.refresh_inode_cache(i);
         }
     }
 }

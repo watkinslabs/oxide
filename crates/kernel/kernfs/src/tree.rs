@@ -50,6 +50,7 @@ impl PseudoSymlink {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum PseudoEntry {
     Dir(Arc<PseudoDir>),
     Leaf(InodeRef),
@@ -74,20 +75,28 @@ impl PseudoEntry {
         match self {
             PseudoEntry::Leaf(i) => out.push(Arc::clone(i)),
             PseudoEntry::Dir(d) => {
-                for child in d.children.lock().values() { child.collect_inodes(out); }
+                let children: Vec<_> = d.children.lock().values().cloned().collect();
+                for child in children { child.collect_inodes(out); }
                 out.push(d.as_inode());
             }
         }
     }
 }
 
+/// Shared by all directory nodes of one pseudo-filesystem tree.
+#[derive(Clone, Default)]
+struct TreeBinding {
+    sb: Weak<SuperBlock>,
+    generation: u64,
+}
+
 pub struct PseudoDir {
     pub(crate) ino: Ino,
     pub(crate) path: String,
     pub(crate) fsid: u64,
-    pub(crate) sb: Spinlock<Weak<SuperBlock>, KernfsClass>,
+    binding: Arc<Spinlock<TreeBinding, KernfsClass>>,
     pub(crate) children: Spinlock<BTreeMap<String, PseudoEntry>, KernfsClass>,
-    pub(crate) inode: Spinlock<Weak<Inode>, KernfsClass>,
+    bootstrap_inode: Spinlock<(u64, Weak<Inode>), KernfsClass>,
     pub(crate) hooks: Spinlock<Option<Arc<dyn PseudoDirHooks>>, KernfsClass>,
     /// Immutable filesystem-owned state carried by this tree's root. It is
     /// intentionally attached to the owning tree, not kept in a registry.
@@ -164,9 +173,9 @@ impl PseudoDir {
             ino: root_ino,
             path: String::new(),
             fsid,
-            sb: Spinlock::new(Weak::new()),
+            binding: Arc::new(Spinlock::new(TreeBinding::default())),
             children: Spinlock::new(BTreeMap::new()),
-            inode: Spinlock::new(Weak::new()),
+            bootstrap_inode: Spinlock::new((0, Weak::new())),
             hooks: Spinlock::new(None),
             fs_private: Spinlock::new(None),
             attr: Spinlock::new(DirAttr::default()),
@@ -175,15 +184,15 @@ impl PseudoDir {
         })
     }
 
-    fn child_at(path: String, fsid: u64, sb: Weak<SuperBlock>,
+    fn child_at(path: String, fsid: u64, binding: Arc<Spinlock<TreeBinding, KernfsClass>>,
                 dir_iops: Arc<dyn vfs::InodeOps>, dir_xattrs: bool) -> Arc<PseudoDir> {
         Arc::new(PseudoDir {
             ino: dir_ino(&path),
             path,
             fsid,
-            sb: Spinlock::new(sb),
+            binding,
             children: Spinlock::new(BTreeMap::new()),
-            inode: Spinlock::new(Weak::new()),
+            bootstrap_inode: Spinlock::new((0, Weak::new())),
             hooks: Spinlock::new(None),
             fs_private: Spinlock::new(None),
             attr: Spinlock::new(DirAttr::default()),
@@ -216,19 +225,15 @@ impl PseudoDir {
         let _ = inode.set_perm(attr.perm);
     }
 
+    /// Publish the owning superblock to existing and future children. # C: O(1)
     pub fn set_sb(&self, sb: Weak<SuperBlock>) {
-        *self.sb.lock() = sb.clone();
-        *self.inode.lock() = Weak::new();
-        let g = self.children.lock();
-        for v in g.values() {
-            if let PseudoEntry::Dir(d) = v {
-                d.set_sb(sb.clone());
-            }
-        }
+        let mut binding = self.binding.lock();
+        binding.sb = sb;
+        binding.generation = binding.generation.wrapping_add(1);
     }
 
     pub fn as_inode(self: &Arc<PseudoDir>) -> InodeRef {
-        let sbw = self.sb.lock().clone();
+        let TreeBinding { sb: sbw, generation } = self.binding.lock().clone();
         let me = Arc::clone(self);
         let sbw2 = sbw.clone();
         let build = move || {
@@ -253,19 +258,19 @@ impl PseudoDir {
         match sbw.upgrade() {
             Some(sb) => sb.iget(self.ino, build),
             None => {
-                let mut g = self.inode.lock();
-                if let Some(i) = g.upgrade() {
-                    return i;
+                let mut cached = self.bootstrap_inode.lock();
+                if cached.0 == generation {
+                    if let Some(inode) = cached.1.upgrade() { return inode; }
                 }
                 let inode = build();
-                *g = Arc::downgrade(&inode);
+                *cached = (generation, Arc::downgrade(&inode));
                 inode
             }
         }
     }
 
     pub(crate) fn leaf_iget(&self, leaf: &InodeRef) -> InodeRef {
-        match self.sb.lock().clone().upgrade() {
+        match self.sb_weak().upgrade() {
             Some(sb) => {
                 let l = Arc::clone(leaf);
                 let owner = Arc::clone(&sb);
@@ -279,7 +284,7 @@ impl PseudoDir {
     }
 
     pub(crate) fn sb_weak(&self) -> Weak<SuperBlock> {
-        self.sb.lock().clone()
+        self.binding.lock().sb.clone()
     }
 
     pub fn path(&self) -> &str { &self.path }
@@ -302,7 +307,7 @@ impl PseudoDir {
         cp.push('/');
         cp.push_str(name);
         let d = PseudoDir::child_at(
-            cp, self.fsid, self.sb_weak(), Arc::clone(&self.dir_iops), self.dir_xattrs,
+            cp, self.fsid, Arc::clone(&self.binding), Arc::clone(&self.dir_iops), self.dir_xattrs,
         );
         g.insert(String::from(name), PseudoEntry::Dir(Arc::clone(&d)));
         d

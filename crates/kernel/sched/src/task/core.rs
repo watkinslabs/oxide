@@ -136,6 +136,8 @@ pub struct TaskCore {
     /// One-way OOM exit claim.  It closes concurrent memcg OOM selection so
     /// a task already being fatally exited cannot be selected a second time.
     pub oom_victim: AtomicBool,
+    /// The task is already reclaiming memory and cannot recursively enter reclaim from a charge.
+    pub reclaim_active: AtomicBool,
     /// Lockless wake-list linkage (Linux `task_struct.wake_entry`, an
     /// `llist_node`). Owned by whichever CPU's wake list currently holds this
     /// task; touched only between a successful `on_wake_list` claim and the

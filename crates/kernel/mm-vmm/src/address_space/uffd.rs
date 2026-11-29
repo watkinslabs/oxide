@@ -1,16 +1,8 @@
 // userfaultfd(2) view of the VMA tree — the per-VMA context set/clear plus the
 // read-only lookups the fault path and every UFFDIO_* handler need.
 //
-// These lookups exist instead of `find_vma`/`snapshot_vmas` because
-// `Vma::clone` IS the fork-dup path: it deliberately drops `uffd` and clears
-// the whole mode mask, and [`dup_uffd_registrations`] then re-installs a
-// registration on the child only for a monitor that tracks forks. Any caller
-// that clones a VMA out of the tree therefore sees
-// `uffd == None` no matter what is registered, which would make "is this
-// destination uffd-registered?" answer "no" for every address — exactly the
-// kind of silently-wrong authorization fact `docs/02` rule 3 calls a split
-// source of truth. Everything here reads the live VMA under the tree lock and
-// copies out only scalars plus the ctx `Arc`.
+// Query registration under the VMA lock and copy only the requested fields.
+// Fork installs a separate child registration for monitors tracking forks.
 //
 // The registration is the ONE owner of "which modes are armed on this range":
 // the mode flags and the context pointer are written together by
@@ -25,13 +17,15 @@ use alloc::vec::Vec;
 use hal::UserVirtAddr;
 
 use crate::uffd::UffdContext;
-use crate::vma::{FileBacking, VmaBacking, VmaFlags, VmaProt};
+use crate::vma::{FileBacking, Vma, VmaBacking, VmaFlags, VmaProt};
 
 use super::AddressSpace;
 
 /// The uffd-relevant facts about one VMA, lifted out so every ladder can be
 /// decided without holding the tree lock.
 pub struct UffdVma {
+    flags: VmaFlags,
+    pkey: u8,
     pub start: u64,
     pub end:   u64,
     /// The protection an installed page inherits.
@@ -68,6 +62,41 @@ impl UffdVma {
     /// # C: O(1)
     pub fn file_off(&self, va: u64) -> Option<u64> {
         self.file.as_ref().map(|(_, off)| off + (va - self.start))
+    }
+}
+
+/// A validated destination (and optional source) under the mmap guard.
+/// Backing selection may sleep before commit. The final invalidation check,
+/// PTE changes and accounting share the page-table lock.
+pub struct UffdPage<'a> {
+    mm: &'a AddressSpace,
+    pub dst: &'a Vma,
+    pub src: Option<&'a Vma>,
+    snapshot: crate::file_rmap::FileFaultSnapshot<'a>,
+}
+
+impl UffdPage<'_> {
+    pub fn commit<T>(&self, op: impl FnOnce() -> T) -> Option<T> {
+        let _pt = self.mm.lock_page_table();
+        (self.snapshot.current() && !self.dst.uffd.as_ref().is_some_and(|c| c.change_pending())).then(op)
+    }
+
+    pub fn account_install(&self) {
+        self.mm.accounting.install_pte(self.dst);
+    }
+}
+
+impl UffdVma {
+    fn matches(&self, live: &Vma) -> bool {
+        let same_backing = match (&self.file, &live.backing) {
+            (Some((saved, off)), VmaBacking::File { backing, off: current }) =>
+                off == current && Arc::ptr_eq(saved, backing),
+            (None, VmaBacking::Anonymous) => self.anonymous,
+            _ => false,
+        };
+        self.start == live.start.as_u64() && self.end == live.end.as_u64() &&
+            self.flags == live.flags && self.prot == live.prot && self.pkey == live.pkey &&
+            crate::uffd::uffd_ptr_eq(&self.ctx, &live.uffd) && same_backing
     }
 }
 
@@ -129,36 +158,39 @@ impl AddressSpace {
     /// are simply absent.
     /// # C: O(N)
     pub fn uffd_vmas_in(&self, start: u64, end: u64) -> Vec<UffdVma> {
-        let g = self.vmas.read();
-        g.iter()
-            .filter(|v| v.end.as_u64() > start && v.start.as_u64() < end)
-            .map(project)
-            .collect()
+        self.with_uffd_vmas_in(start, end, |views| views)
     }
 
-    /// The anonymous-page owner of the VMA containing `va`, establishing it on
-    /// first use. A page moved into an anonymous VMA must join THAT VMA's rmap
-    /// family, so the move path needs the same owner the fault path would have
-    /// created.
-    /// # C: O(log N)
-    pub fn uffd_anon_vma(&self, va: UserVirtAddr) -> Option<Arc<crate::anon_vma::AnonVma>> {
+    /// Recheck the ioctl's authorization and mapping identity after any monitor
+    /// copy. Keep the same live VMAs through frame selection and PTE publication.
+    pub fn with_uffd_page<T>(&self, dst: u64, expected: &UffdVma,
+        source: Option<(u64, &UffdVma)>, anon_owner: bool, op: impl FnOnce(UffdPage<'_>) -> T,
+    ) -> Option<T> {
+        let dst = UserVirtAddr::new(dst)?;
         let mut tree = self.vmas.write();
-        let vma = tree.find_containing_mut(va)?;
-        if let Some(anon) = vma.anon_vma.as_ref() { return Some(Arc::clone(anon)); }
-        let anon = crate::anon_vma::AnonVma::new();
-        anon.attach(self.self_weak.clone(), vma.start.as_u64(), vma.end.as_u64());
-        vma.anon_vma = Some(Arc::clone(&anon));
-        Some(anon)
+        let src_addr = match source {
+            Some((va, snapshot)) => {
+                let va = UserVirtAddr::new(va)?;
+                if !snapshot.matches(tree.find_containing(va)?) { return None; }
+                Some(va)
+            }
+            None => None,
+        };
+        let live = tree.find_containing_mut(dst)?;
+        if !expected.matches(live) { return None; }
+        if anon_owner { self.ensure_anon_owner(live); }
+        let live = tree.find_containing(dst)?;
+        let src = src_addr.and_then(|va| tree.find_containing(va));
+        let snapshot = crate::file_rmap::FileFaultSnapshot::new(live.file_rmap.as_deref());
+        Some(op(UffdPage { mm: self, dst: live, src, snapshot }))
     }
 
-    /// Record that a range acquired anonymous data (a moved-in page counts, so
-    /// the VMA is not later treated as never-written).
-    /// # C: O(log N)
-    pub fn uffd_mark_anon(&self, va: UserVirtAddr) {
-        let mut tree = self.vmas.write();
-        if let Some(vma) = tree.find_containing_mut(va) {
-            vma.anon_pages.store(true, core::sync::atomic::Ordering::Release);
-        }
+    /// Validate and apply range operations against one stable mapping layout.
+    pub fn with_uffd_vmas_in<T>(&self, start: u64, end: u64, op: impl FnOnce(Vec<UffdVma>) -> T) -> T {
+        let tree = self.vmas.read();
+        let views: Vec<_> = tree.iter().filter(|v| v.end.as_u64() > start && v.start.as_u64() < end)
+            .map(project).collect();
+        op(views)
     }
 
     /// Invalidate `[start, end)` on every other CPU running this address
@@ -187,10 +219,15 @@ impl AddressSpace {
     /// # C: O(N_vmas)
     pub fn uffd_change_begin(&self, start: u64, end: u64, kind: crate::uffd::UffdEventKind)
         -> Vec<Arc<dyn UffdContext>> {
+        self.uffd_change_begin_locked(&self.vmas.read(), start, end, kind)
+    }
+
+    pub(super) fn uffd_change_begin_locked(&self, tree: &crate::VmaTree, start: u64, end: u64,
+        kind: crate::uffd::UffdEventKind) -> Vec<Arc<dyn UffdContext>> {
         let mut out: Vec<Arc<dyn UffdContext>> = Vec::new();
         if !self.maybe_uffd() { return out; }
-        let g = self.vmas.read();
-        for v in g.iter().filter(|v| v.end.as_u64() > start && v.start.as_u64() < end) {
+        let Some(first) = hal::UserVirtAddr::new(start) else { return out };
+        for v in tree.intersecting(first, end) {
             let Some(ctx) = v.uffd.as_ref() else { continue };
             if !ctx.wants_event(kind) { continue; }
             if out.iter().any(|c| Arc::ptr_eq(c, ctx)) { continue; }
@@ -263,6 +300,7 @@ fn project(v: &crate::vma::Vma) -> UffdVma {
         _ => None,
     };
     UffdVma {
+        flags: v.flags, pkey: v.pkey,
         start: v.start.as_u64(),
         end:   v.end.as_u64(),
         prot:  v.prot,

@@ -6,79 +6,34 @@
 // marker, the rmap edge and the accounting — is identical, so a new fill mode
 // cannot acquire a second, subtly different install.
 
-use hal::{MmuOps, Pa, PageSize, Va};
+use core::sync::atomic::Ordering;
+use hal::pt_walker::PtWalker;
 use syscall::errno::Errno;
+use vmm::address_space::uffd::{UffdPage, UffdVma};
 
-use vmm::address_space::uffd::UffdVma;
-
-use super::arch::{flush, hhdm, leaf, Mmu, Walker};
+use super::arch::{flush, hhdm, leaf, Walker};
 use super::leaf::{fill_dst_ok, fill_page_flags, fill_source, FillSource};
 use super::{FillReq, Progress};
+use crate::userfaultfd::policy::FillKind;
 
-/// 4 KiB granule of the fill loop.
 const PAGE: u64 = hal::PAGE_SIZE_BYTES;
 
-/// Where one page's contents come from.
-enum Source {
-    /// A fresh frame this path allocated and must free if the install fails.
-    Fresh(u64),
-    /// A frame owned by the backing, carrying one mapping reference already.
-    Backing(u64),
-}
-
-impl Source {
-    fn pa(&self) -> u64 { match *self { Source::Fresh(pa) | Source::Backing(pa) => pa } }
-}
-
-/// Drop the prospective mapping reference on a frame no PTE was installed
-/// from. Reached when the source copy faults part-way through a fill: without
-/// it the frame this page would have carried is leaked, which the old
-/// infallible `fill_frame` hid because it could never fail.
-/// # C: O(1)
-fn release(pa: u64) {
-    // SAFETY: `pa` carries only the reference this fill took and no PTE was installed from it.
-    unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(pa); }
-}
-
-/// Obtain the frame for one page, already carrying its contents.
-/// # C: O(1) + O(page) copy
-fn source_for(req: &FillReq, vma: &UffdVma, va: u64, done: u64) -> Result<Source, Errno> {
-    let Some((backing, _)) = vma.file.as_ref() else {
-        // No object behind the mapping: the only source is a private frame.
-        fill_source(req.kind, false, false)?;
-        let pa = pmm::setup::alloc_one_frame().ok_or(Errno::Enomem)?;
-        fill_frame(pa, req, done).inspect_err(|_| release(pa))?;
-        return Ok(Source::Fresh(pa));
-    };
-    let off = vma.file_off(va).ok_or(Errno::Efault)?;
-    // The probe RETAINS a mapping reference, so it is taken once and released
-    // on the arms that do not install a PTE from it.
-    let held = match backing.fault_around_frame(off) { Ok(Some(f)) => Some(f.pa), _ => None };
-    let decided = fill_source(req.kind, true, held.is_some());
-    if !matches!(decided, Ok(FillSource::Existing)) {
-        if let Some(pa) = held {
-            // SAFETY: `pa` carries only the prospective mapping reference this probe took, and no PTE was installed from it.
-            unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(pa); }
-        }
+/// One prospective PTE reference. Every losing or interrupted preparation
+/// returns it, including a monitor source fault before the mmap guard is held.
+struct Frame(u64);
+impl Drop for Frame {
+    fn drop(&mut self) {
+        // SAFETY: only an unpublished prospective mapping reference reaches Drop.
+        unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(self.0); }
     }
-    match decided? {
-        FillSource::Existing => Ok(Source::Backing(held.expect("the object holds the page"))),
-        // A fill into an object must land IN the object, or the monitor would
-        // populate a private page while every other mapper still sees a hole.
-        FillSource::IntoObject => {
-            let pa = match backing.shared_frame(off) {
-                Ok(Some(f)) => f.pa,
-                Ok(None) => return Err(Errno::Einval),
-                Err(_) => return Err(Errno::Enomem),
-            };
-            fill_frame(pa, req, done).inspect_err(|_| release(pa))?;
-            Ok(Source::Backing(pa))
-        }
-        FillSource::Fresh => {
-            let pa = pmm::setup::alloc_one_frame().ok_or(Errno::Enomem)?;
-            fill_frame(pa, req, done).inspect_err(|_| release(pa))?;
-            Ok(Source::Fresh(pa))
-        }
+}
+
+fn backing_error(e: vmm::FileBackingError) -> Errno {
+    match e {
+        vmm::FileBackingError::NoMem => Errno::Enomem,
+        vmm::FileBackingError::Again => Errno::Eagain,
+        vmm::FileBackingError::OpNotSupp => Errno::Einval,
+        _ => Errno::Eio,
     }
 }
 
@@ -108,53 +63,93 @@ fn fill_frame(pa: u64, req: &FillReq, done: u64) -> Result<(), Errno> {
     }
 }
 
-/// Give an anonymous page its reverse-mapping edge and admit it for reclaim,
-/// so a monitor-installed page is as tracked as a demand-faulted one. Without
-/// the edge, an rmap walk over the mapping cannot find the page at all.
-/// # C: O(log N)
-fn anon_rmap(mm: &vmm::AddressSpace, vma: &UffdVma, va: u64, pa: u64) {
-    let Some(uva) = hal::UserVirtAddr::new(va) else { return };
-    let Some(anon) = mm.uffd_anon_vma(uva) else { return };
-    let idx = ((va - vma.start) / PAGE) as u32;
-    // SAFETY: `pa` is the frame installed at `va` by the map just above, and `anon` is that VMA's live anonymous owner; this records the same rmap edge the demand-fault path records.
-    unsafe { pmm::setup::set_anon_rmap_for_pa(pa, &anon, idx); }
-    let _ = pmm::setup::admit_anon_lru(pa);
-    mm.uffd_mark_anon(uva);
+/// # C: O(page copy + backing selection + page-table walk)
+fn install_one(mm: &vmm::AddressSpace, req: &FillReq, expected: &UffdVma, va: u64,
+               page: UffdPage<'_>, prepared: Option<Frame>) -> Result<(), Errno> {
+    super::arch::ensure_slot(mm, va)?;
+    page.commit(|| fill_dst_ok::<Walker>(leaf(mm, va))).ok_or(Errno::Eagain)??;
+    let file = expected.file.as_ref();
+    let off = expected.file_off(va);
+    if let (Some((backing, _)), Some(off)) = (file, off) {
+        if off >= backing.size_hint() { return Err(Errno::Efault); }
+    }
+    let private = !expected.shared && req.kind != FillKind::Continue;
+    if expected.anonymous || private {
+        let frame = prepared.ok_or(Errno::Efault)?;
+        publish(mm, req, &page, va, frame.0, true)?;
+        core::mem::forget(frame);
+        return Ok(());
+    }
+    let (backing, _) = file.ok_or(Errno::Efault)?;
+    let off = off.ok_or(Errno::Efault)?;
+    match fill_source(req.kind, true, backing.backing_holds_page(off))? {
+        FillSource::Existing => {
+            let selected = backing.fault_around_frame(off).map_err(backing_error)?.ok_or(Errno::Eagain)?;
+            if !selected.map_ref_held {
+                // SAFETY: the backing returned a live frame for installation.
+                unsafe { pmm::setup::inc_ref(selected.pa); }
+            }
+            let frame = Frame(selected.pa);
+            publish(mm, req, &page, va, frame.0, false)?;
+            core::mem::forget(frame);
+            Ok(())
+        }
+        FillSource::IntoObject => {
+            let buffer = prepared.ok_or(Errno::Efault)?;
+            // SAFETY: the staged frame is private and covers one initialized page.
+            let bytes = unsafe { core::slice::from_raw_parts((hhdm() + buffer.0) as *const u8, PAGE as usize) };
+            let mut result = Err(Errno::Eexist);
+            backing.fill_hole(off, bytes, &mut |pa| {
+                result = publish(mm, req, &page, va, pa, false);
+                result.is_ok()
+            }).map_err(backing_error)?;
+            result
+        }
+        FillSource::Fresh => unreachable!(),
+    }
 }
 
-/// Install `[req.dst, req.dst+req.len)`, stopping at the first per-page
-/// failure and reporting how far it got: the caller turns that into the byte
-/// count and the short-fill return.
-/// # C: O(len/PAGE) walks + frame work
+fn publish(mm: &vmm::AddressSpace, req: &FillReq, page: &UffdPage<'_>, va: u64,
+           pa: u64, anonymous: bool) -> Result<(), Errno> {
+    let mut flags = fill_page_flags(page.dst.page_flags(), req.wp);
+    if !anonymous && !page.dst.flags.contains(vmm::VmaFlags::SHARED) { flags.remove(hal::PageFlags::WRITE); }
+    let raw = Walker::pack_4k_leaf(pa, flags);
+    page.commit(|| {
+        fill_dst_ok::<Walker>(leaf(mm, va))?;
+        // SAFETY: live mapping and PTE lock cover the checked hole and explicit root.
+        unsafe { hal::pt_walker::map_at_level_with_root::<Walker, _>(
+            mm.root_pa(), va, 3, raw, hhdm(), &mut || None)
+        }.map_err(|_| Errno::Enomem)?;
+        if anonymous {
+            let owner = page.dst.anon_vma.as_ref().expect("prepared anonymous owner");
+            let idx = page.dst.anon_page_index(hal::UserVirtAddr::new(va).unwrap()).unwrap();
+            // SAFETY: the just-installed PTE retains this frame and the mapping guard pins the owner.
+            unsafe { pmm::setup::set_anon_rmap_for_pa(pa, owner, idx); }
+            let _ = pmm::setup::admit_anon_lru(pa);
+            page.dst.anon_pages.store(true, Ordering::Release);
+        }
+        page.account_install();
+        flush(mm, va);
+        Ok(())
+    }).ok_or(Errno::Eagain)?
+}
+
+/// # C: O(len/PAGE) walks and frame preparation
 pub fn fill_pages(mm: &vmm::AddressSpace, req: &FillReq, vma: &UffdVma) -> Progress {
-    let flags = fill_page_flags(vma.prot.to_page_flags(), req.wp);
-    let mut done = 0u64;
+    let mut done = 0;
     while done < req.len {
         let va = req.dst + done;
-        let _pt = mm.lock_page_table();
-        // The destination must be a hole or a marker this monitor left there:
-        // a fill must never overwrite a page the process is already using, and
-        // a write-protected address with no page is exactly where the monitor
-        // is expected to supply one.
-        if let Err(e) = fill_dst_ok::<Walker>(leaf(mm, va)) { return (done, Some(e)); }
-        let source = match source_for(req, vma, va, done) { Ok(s) => s, Err(e) => return (done, Some(e)) };
-        let pa = source.pa();
-        // SAFETY: `pa` carries this page's contents and one reference for the mapping about to be installed; `va` is page-aligned and inside `vma`, which belongs to the address space rooted at `mm.root_pa()`; map_at installs the leaf, allocating intermediate tables from the PMM.
-        let displaced = unsafe { <Mmu as MmuOps>::map_at(mm.root_pa(), Va(va), Pa(pa), flags, PageSize::P4K) };
-        if let Some(old) = displaced {
-            // Lost the race against a concurrent installer between the hole
-            // probe and this map: the leaf we tore down still holds its
-            // mapping reference, so drop it rather than leak.
-            // SAFETY: `old` was reachable only through the leaf map_at just replaced, so its mapping reference is ours to drop.
-            unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(old.0); }
-        }
-        flush(mm, va);
-        if matches!(source, Source::Fresh(_)) { anon_rmap(mm, vma, va, pa); }
-        // A displaced leaf (the lost-race arm above) was already counted, so
-        // its replacement is a net zero and must not double-count.
-        if displaced.is_none() {
-            if let Some(uva) = hal::UserVirtAddr::new(va) { mm.account_pte_install_at(uva); }
-        }
+        let result = (|| {
+            let prepared = if req.kind == FillKind::Continue { None }
+            else {
+                let frame = Frame(pmm::setup::alloc_one_frame().ok_or(Errno::Enomem)?);
+                fill_frame(frame.0, req, done)?;
+                Some(frame)
+            };
+            mm.with_uffd_page(va, vma, None, vma.anonymous || (!vma.shared && req.kind != FillKind::Continue),
+                |page| install_one(mm, req, vma, va, page, prepared)).ok_or(Errno::Enoent)?
+        })();
+        if let Err(e) = result { return (done, Some(e)); }
         done += PAGE;
     }
     (done, None)

@@ -82,6 +82,7 @@ const ADDR: u64 = 0x000f_ffff_ffff_f000;
 struct TestWalker;
 
 impl PtWalker for TestWalker {
+    const PROTECTION_MASK: u64 = W | NX;
     const PHYS_MASK: u64 = ADDR;
     unsafe fn read_pt_base(_va: u64) -> u64 { 0 }
     unsafe fn flush_va(_va: u64) {}

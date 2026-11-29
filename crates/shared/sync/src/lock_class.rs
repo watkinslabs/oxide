@@ -53,6 +53,7 @@ decl_lock_class! {
     // below the address-space VMA tree (30); pageout never holds it while
     // taking a page-table lock or while sleeping.
     Migration    = 26,
+    Mmap         = 29,
     AddressSpace = 30,
     Inode        = 40,
     // Global blocked-record-lock graph (Linux `blocked_lock_lock` guarding

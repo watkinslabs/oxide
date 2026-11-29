@@ -292,11 +292,10 @@ pub const DEFAULT_GPU_YRES: u32 = 800;
 
 /// `-device` argument for the primary virtio-gpu, carrying the scanout size.
 /// # C: O(1)
-pub fn virtio_gpu_device_arg(id: Option<&str>) -> String {
+pub fn virtio_gpu_device_arg() -> String {
     let xres = env_dim("OXIDE_GPU_XRES", DEFAULT_GPU_XRES);
     let yres = env_dim("OXIDE_GPU_YRES", DEFAULT_GPU_YRES);
-    let id = match id { Some(i) => format!(",id={i}"), None => String::new() };
-    format!("virtio-gpu-pci{id},bus=pcie.0,xres={xres},yres={yres}")
+    format!("virtio-gpu-pci,id=gpu0,bus=pcie.0,xres={xres},yres={yres}")
 }
 
 fn env_dim(key: &str, dflt: u32) -> u32 {

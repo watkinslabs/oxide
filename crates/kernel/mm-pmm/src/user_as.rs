@@ -28,6 +28,10 @@ mod swapoff;
 pub(crate) mod pageout;
 mod state;
 mod foreign;
+mod dump_page;
+mod mprotect;
+mod tlb;
+use tlb::flush_user_range;
 mod teardown;
 #[cfg(any(feature = "debug-cow", feature = "debug-displaystack", all(feature = "debug-mount", target_arch = "x86_64")))]
 mod debug;
@@ -40,7 +44,7 @@ mod diag;
 mod prefault;
 mod rlimit_as;
 
-pub use accounting::{oom_memory, range_memory_stats, RangeMemoryStats};
+pub use accounting::{range_memory_stats, RangeMemoryStats};
 pub use rlimit_as::{admit_as_growth, admit_current_as_growth, stack_growth_caps};
 #[cfg(target_arch = "x86_64")]
 pub use signal::force_user_fault_x86;
@@ -49,9 +53,10 @@ pub use signal::force_user_fault_arm;
 
 #[cfg(feature = "debug-cow")]
 use state::current_cpu_idx;
-use state::{current_mm_cpumask_full, HHDM_OFFSET};
+use state::HHDM_OFFSET;
 pub use state::{clone_global_arc, hhdm_offset, init, with};
-pub use foreign::{evict_foreign_pages_in_range, mprotect_pages, read_foreign_user, rmap_walk_anon_pa, unmap_truncated_file_range, write_foreign_user};
+pub use dump_page::{get_dump_page, DumpPage};
+pub use foreign::{ pin_writable_user_page, read_foreign_user, rmap_walk_anon_pa, unmap_truncated_file_range, write_foreign_user};
 #[cfg(feature = "debug-cow")]
 use foreign::read_foreign_leaf;
 #[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
@@ -75,7 +80,7 @@ pub use mmap::glue_mmap;
 pub use mmap::populate_current_range;
 pub use pageout::{flush_reclaim_mapping, pageout_anon_range};
 pub use crate::munmap_range::validate_munmap_range;
-pub use unmap::{evict_pages_in_range, glue_munmap, munmap_in};
+pub use unmap::{zap_vma_leaves, evict_foreign_pages_in_range, evict_pages_in_range, glue_munmap, munmap_in};
 pub use mremap::move_pages;
 #[cfg(target_arch = "x86_64")]
 pub use diag::diag_verify_file_pages;

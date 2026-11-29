@@ -29,13 +29,13 @@ impl AddressSpace {
         RC: FnMut(u64) -> u32,
         DR: FnMut(u64),
         IR: FnMut(u64),
-        SR: FnMut(u64, &alloc::sync::Arc<crate::AnonVma>, u32),
+        SR: FnMut(u64, &alloc::sync::Arc<crate::AnonVma>, u64),
         XR: FnMut(u64) -> bool,
         CA: FnMut() -> KResult<()>,
         UA: FnMut(),
     {
             let _ = &frame_refcount; // read only by the debug-mount / debug-cow probes below
-            let vma = match self.vmas.read().find_containing(va) {
+            let mut vma = match self.vmas.read().find_containing(va) {
                 Some(v) => v.clone(),
                 None    => return Err(Error::Inval),
             };
@@ -52,12 +52,15 @@ impl AddressSpace {
                 let huge_bytes = backing.huge_page_size();
                 if huge_bytes != 0 {
                     // SAFETY: forwards the live MMU; no page-table lock is held here.
-                    return unsafe { self.rewrite_huge_leaf::<M>(va, &vma, backing, *off, huge_bytes) };
+                    return unsafe { self.rewrite_huge_leaf::<M>(va, &vma, backing, *off, huge_bytes, inc_ref) };
                 }
             }
             let va_page = va.as_u64() & !(PAGE_SIZE_BYTES - 1);
             // va_page is in user-half; M::translate reads the active PT for the running task's CR3 / TTBR0; vma is the live snapshot for `va`.
             let cur = M::translate(Va(va_page));
+            if cur.is_some_and(|(_, flags)| flags.contains(hal::PageFlags::UFFD_WP)) {
+                return Ok(()); // Retry through the monitor dispatch on the next fault.
+            }
             // DIAG (debug-mount): trace COW write to the libc lock page. If a
             // fork-shared lock page takes the fast path (refcount<=1 → flip W
             // in place) while a peer still maps it, the write corrupts the
@@ -110,20 +113,22 @@ impl AddressSpace {
             if matches!(vma.backing, VmaBacking::Anonymous) {
                 if let Some((src_pa, _)) = cur {
                     let cur_pa = src_pa.0 & !(PAGE_SIZE_BYTES - 1);
-                    if reuse_ok(cur_pa) {
-                        let pte_flags = vma.page_flags();
-                        let restored = {
-                            let _pt = self.lock_page_table();
-                            let still_current = M::translate(Va(va_page))
-                                .map(|(pa, _)| pa.0 & !(PAGE_SIZE_BYTES - 1)) == Some(cur_pa);
-                            if still_current {
-                                // SAFETY: the held per-mm PTE lock validates and rewrites
-                                // the same leaf without admitting a peer replacement.
-                                unsafe { M::map(Va(va_page), Pa(cur_pa), pte_flags, PageSize::P4K); }
-                            }
-                            still_current
-                        };
-                        if !restored { return Ok(()); }
+                    let reused = {
+                        let tree = self.vmas.read();
+                        if !tree.find_containing(va)
+                            .is_some_and(|live| super::commit::vma_matches(live, &vma)) {
+                            return Ok(());
+                        }
+                        let _pt = self.lock_page_table();
+                        if M::translate(Va(va_page)) != cur { return Ok(()); }
+                        if reuse_ok(cur_pa) {
+                            // SAFETY: the leaf and its exclusive ownership were checked while fork
+                            // and page-table replacement are excluded by the two guards.
+                            unsafe { M::map(Va(va_page), Pa(cur_pa), vma.page_flags(), PageSize::P4K); }
+                            true
+                        } else { false }
+                    };
+                    if reused {
                         // debug-cow: the frame is now writable + exclusively
                         // owned (Linux wp_page_reuse) — it will legitimately be
                         // mutated, so drop any RO-shared snapshot to avoid a
@@ -175,9 +180,11 @@ impl AddressSpace {
                         let replace = frame.pa != cur_pa;
                         if replace && !frame.map_ref_held { inc_ref(frame.pa); }
                         let installed = {
+                            let tree = self.vmas.read();
+                            let valid_vma = tree.find_containing(va)
+                                .is_some_and(|live| super::commit::vma_matches(live, &vma));
                             let _pt = self.lock_page_table();
-                            let still_current = snapshot.current() && M::translate(Va(va_page))
-                                .map(|(pa, _)| pa.0 & !(PAGE_SIZE_BYTES - 1)) == Some(cur_pa);
+                            let still_current = valid_vma && snapshot.current() && M::translate(Va(va_page)) == cur;
                             if still_current {
                                 // SAFETY: this PTE still owns cur_pa and the backing
                                 // frame remains referenced throughout the replacement.
@@ -239,6 +246,12 @@ impl AddressSpace {
             };
             // Shared frame (refcount > 1): alloc fresh + copy the current bytes
             // + install writable + dec_ref the shared source below.
+            if vma.flags.contains(VmaFlags::PRIVATE) && vma.anon_vma.is_none() {
+                let mut tree = self.vmas.write();
+                let Some(live) = tree.find_containing_mut(va) else { return Ok(()); };
+                if !super::commit::vma_matches(live, &vma) { return Ok(()); }
+                vma.anon_vma = Some(self.ensure_anon_owner(live));
+            }
             charge_anon()?;
             let new_pa = match alloc_frame() {
                 Some(pa) => pa,
@@ -261,12 +274,10 @@ impl AddressSpace {
             // this stale COW result.  Allocation and all backing work happened
             // before this short non-sleeping critical section.
             let displaced = {
+                let tree = self.vmas.read();
+                let live = tree.find_containing(va).filter(|live| super::commit::vma_matches(live, &vma));
                 let _pt = self.lock_page_table();
-                let still_current = M::translate(Va(va_page))
-                    .map(|(pa, _)| pa.0 & !(PAGE_SIZE_BYTES - 1)) == Some(source_pa);
-                if !still_current {
-                    None
-                } else {
+                if let Some(live) = live.filter(|_| M::translate(Va(va_page)) == cur) {
                     // SAFETY: source_pa remains PTE-owned until this lock is
                     // released; new_pa is private to this fault and both HHDM
                     // ranges are one page, non-overlapping mappings.
@@ -276,25 +287,21 @@ impl AddressSpace {
                             (hhdm_offset + new_pa) as *mut u8,
                             PAGE_SIZE_BYTES as usize,
                         );
-                        Some(M::map(Va(va_page), Pa(new_pa), pte_flags, PageSize::P4K))
+                        let old = M::map(Va(va_page), Pa(new_pa), pte_flags, PageSize::P4K);
+                        if let Some(owner) = live.anon_vma.as_ref().filter(|_| live.flags.contains(VmaFlags::PRIVATE)) {
+                            let idx = live.anon_page_index(va).expect("covered fault address");
+                            set_rmap(new_pa, owner, idx);
+                            live.anon_pages.store(true, core::sync::atomic::Ordering::Release);
+                        }
+                        Some(old)
                     }
-                }
+                } else { None }
             };
             let Some(displaced) = displaced else {
                 dec_ref(new_pa);
                 uncharge_anon();
                 return Ok(());
             };
-            // F156-rmap: bind new private page to the VMA's anon_vma
-            // family with the page-offset index per Linux
-            // `page_add_anon_rmap`. Caller's `set_rmap` is the kernel
-            // adapter that bumps the Arc and stashes it in PageMeta.
-            if vma.flags.contains(VmaFlags::PRIVATE) {
-                let av = self.prepare_anon_vma(va)?;
-                let idx = ((va_page - vma.start.as_u64()) / PAGE_SIZE_BYTES) as u32;
-                set_rmap(new_pa, &av, idx);
-                self.mark_anon_page(va)?;
-            }
             // SMP TLB coherence (`20§5`): this COW split rewrote the shared
             // page-table entry `va_page -> new_pa` (writable). Peer threads of
             // the SAME mm on other CPUs still cache `va_page -> old` (the

@@ -39,6 +39,7 @@ use crate::Error;
 /// through unmap-then-map so this stays satisfied.
 #[derive(Default)]
 struct HostPt {
+    marker: Option<u64>,
     leaves: HashMap<u64, (u64, u64)>, // va -> (pa, flags)
 }
 
@@ -82,9 +83,14 @@ impl MmuOps for HostMmu {
         // F157-A1: return the displaced PA (different frame) so the COW handler
         // can dec_ref it, matching the production trait contract.
         pt_with(|pt| {
+            if pt.marker == Some(va.0) { pt.marker = None; }
             let prev = pt.leaves.insert(va.0, (pa.0, flags.bits()));
             prev.filter(|(old, _)| (old >> 12) != (pa.0 >> 12)).map(|(old, _)| Pa(old))
         })
+    }
+
+    fn pte_marker_at(_: u64, va: Va) -> Option<hal::pt_walker::PteMarker> {
+        pt_with(|pt| (pt.marker == Some(va.0)).then_some(hal::pt_walker::PteMarker::UFFD_WP))
     }
 
     unsafe fn unmap(va: Va, _size: PageSize) {
@@ -105,6 +111,7 @@ impl MmuOps for HostMmu {
         // different PA is at the slot, overwrite (Linux semantics) and
         // return the displaced PA per the F157-A1 trait contract.
         pt_with(|pt| {
+            if pt.marker == Some(va.0) { pt.marker = None; }
             let prev = pt.leaves.insert(va.0, (pa.0, flags.bits()));
             prev.filter(|(old, _)| (old >> 12) != (pa.0 >> 12)).map(|(old, _)| Pa(old))
         })
@@ -114,7 +121,7 @@ impl MmuOps for HostMmu {
 }
 
 fn reset_pt() {
-    pt_with(|pt| pt.leaves.clear());
+    pt_with(|pt| *pt = HostPt::default());
     ALLOC_PA_NEXT.with(|n| *n.borrow_mut() = 0x1_0000_0000);
 }
 
@@ -325,7 +332,8 @@ fn repeat_fork_cow_chain_grows_then_settles() {
 fn a_read_fault_over_a_protected_hole_installs_the_page_already_protected() {
     reset_pt();
     let mm = mk_anon_as(0x50_0000, 0x50_2000);
-    // SAFETY: hosted PT is empty; the allocator hands out real host pages.
+    pt_with(|pt| pt.marker = Some(0x50_0000));
+    // SAFETY: the hosted slot carries the marker and allocation returns real host pages.
     let r = unsafe {
         mm.handle_page_fault_cow_rmap::<HostMmu, _, _, _, _, _, _, _, _, _>(
             hal::UserVirtAddr::new(0x50_0000).unwrap(),

@@ -281,3 +281,16 @@ mod sysret {
         assert!(!ok(RIP, RIP, rf, rf, UCS, USS));
     }
 }
+
+#[test]
+fn arm_handler_tag_exposure_depends_on_disposition_and_trap_code() {
+    use crate::siginfo::{code::{SEGV_ACCERR, TRAP_BRKPT}, signo::{SIGSEGV, SIGTRAP}};
+    use crate::uregs::aarch64::{handler_payload, SA_EXPOSE_TAGBITS};
+    let tagged = 0xab00_0000_0000_9876;
+    let record = crate::SigPayload { code: SEGV_ACCERR,
+        fault: Some(crate::SigFault { addr: tagged, ..Default::default() }), ..Default::default() };
+    assert_eq!(handler_payload(record, SIGSEGV, 0).fault.unwrap().addr, 0x9876);
+    assert_eq!(handler_payload(record, SIGSEGV, SA_EXPOSE_TAGBITS), record);
+    let debug = crate::SigPayload { code: TRAP_BRKPT, ..record };
+    assert_eq!(handler_payload(debug, SIGTRAP, 0), debug);
+}

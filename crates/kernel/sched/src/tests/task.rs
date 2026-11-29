@@ -341,7 +341,7 @@ fn try_wake_stopped_flips_only_stopped_tasks() {
     assert_eq!(t.state(), TaskState::Runnable);
     t.set_state(TaskState::Stopped);
     assert!(crate::registry::try_wake_stopped(&t, WakeKind::Cont));
-    assert_eq!(t.state(), TaskState::Runnable);
+    assert_eq!(t.state(), TaskState::Waking);
     assert!(!crate::registry::try_wake_stopped(&t, WakeKind::Cont));
 }
 

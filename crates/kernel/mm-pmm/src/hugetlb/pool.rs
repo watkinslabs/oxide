@@ -184,6 +184,13 @@ pub fn unreserve(size: HugePageSize, owner: crate::hugetlb::ReservationToken, de
 /// # C: O(1)
 pub fn alloc_huge_frame(size: HugePageSize, reserved: bool,
                         reservation: Option<crate::hugetlb::ReservationToken>) -> Option<u64> {
+    alloc_huge_frame_in_subpool(size, reserved, reservation, None)
+}
+
+/// A handed-out folio retains its mount charge until the final reference is dropped.
+/// # C: O(log pages)
+pub fn alloc_huge_frame_in_subpool(size: HugePageSize, reserved: bool,
+    reservation: Option<crate::hugetlb::ReservationToken>, subpool: Option<charge::SubpoolRef>) -> Option<u64> {
     // Charged before the page is taken, with the pool lock not yet held: a
     // cgroup at its limit must not consume a page it cannot be charged for.
     let charged = charge::charge_alloc(size, reserved, reservation).ok()?;
@@ -196,7 +203,7 @@ pub fn alloc_huge_frame(size: HugePageSize, reserved: bool,
         return None;
     };
     drop(g);
-    charge::commit_alloc(size, pa, charged);
+    charge::commit_alloc(size, pa, charged, subpool);
     // Seed the owner reference the caller now holds. A free-list page carries
     // none, so this is the only place a hugetlb page acquires one.
     // SAFETY: `pa` heads a pool-owned run that is off the free list and
@@ -225,7 +232,7 @@ pub fn huge_frame_inc_ref(pa: u64) {
     unsafe { crate::setup::inc_ref(pa); }
 }
 
-/// Drop the OWNER's reference to a huge page and, when the last reference goes,
+/// Drop one mapping reference to a huge page and, when the last reference goes,
 /// return the page to the pool free list.
 ///
 /// The pool, not the buddy allocator, is where a hugetlb page goes when its
@@ -234,16 +241,26 @@ pub fn huge_frame_inc_ref(pa: u64) {
 /// Returns whether the page went back on the free list.
 /// # C: O(log nr)
 pub fn huge_frame_dec_and_maybe_release(size: HugePageSize, pa: u64) -> bool {
-    // SAFETY: `pa` is a pool-owned head frame and the caller holds the owner
-    // reference `alloc_huge_frame` handed out; the pool decides where the page
+    // SAFETY: `pa` is a pool-owned head frame and the caller owns one mapping reference; the pool decides where the page
     // goes when the count reaches zero, which is what this primitive requires.
     let rest = unsafe { crate::setup::dec_ref_no_free(pa) };
+    release_if_last(size, pa, rest)
+}
+
+/// Drop one non-PTE reference without changing the head page's mapping count.
+/// # C: O(log pool size) on final release
+pub fn put_huge_object(size: HugePageSize, pa: u64) -> bool {
+    let rest = crate::setup::page_meta().and_then(|m| m.dec_ref(hal::Pfn(pa / hal::PAGE_SIZE_BYTES))).unwrap_or(0);
+    release_if_last(size, pa, rest)
+}
+
+fn release_if_last(size: HugePageSize, pa: u64, rest: u32) -> bool {
     if rest != 0 { return false; }
-    free_huge_frame(size, pa);
     // The charge is released where the page is released, against the cgroup
     // recorded when it was handed out — not against whoever happens to be
     // running now, which is routinely a different one.
     charge::uncharge_page(size, pa);
+    free_huge_frame(size, pa);
     true
 }
 
@@ -297,13 +314,17 @@ mod tests {
         assert_eq!(free_hugepages(size), 1);
 
         let reservation = reserve(size, 1).expect("hosted buddy run should satisfy reservation");
-        let pa = alloc_huge_frame(size, true, Some(reservation))
+        let subpool: charge::SubpoolRef = alloc::sync::Arc::new(Spinlock::new(super::super::Subpool::new(1, super::super::NO_LIMIT)));
+        subpool.lock().get_pages(1).unwrap();
+        let pa = alloc_huge_frame_in_subpool(size, true, Some(reservation), Some(subpool.clone()))
             .expect("reserved HugeTLB allocation should consume the pool page");
         assert!(owns(size, pa));
         assert_eq!(free_hugepages(size), 0);
         assert_eq!(resv_hugepages(size), 0);
 
-        assert!(huge_frame_dec_and_maybe_release(size, pa));
+        assert_eq!(subpool.lock().blocks_free(), Some(0));
+        assert!(put_huge_object(size, pa));
+        assert_eq!(subpool.lock().blocks_free(), Some(1));
         assert_eq!(free_hugepages(size), 1);
         assert_eq!(set_nr_hugepages(size, 0), 0);
         assert_eq!(nr_hugepages(size), 0);

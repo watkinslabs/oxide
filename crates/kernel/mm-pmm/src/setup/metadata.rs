@@ -220,7 +220,7 @@ pub fn isolate_inactive_anon_lru() -> Result<Option<crate::reclaim::Isolation>, 
     let ptr = RECLAIM_PTR.load(core::sync::atomic::Ordering::Acquire);
     if ptr.is_null() { return Err(crate::reclaim::ReclaimError::State); }
     // SAFETY: init_page_meta publishes the heap allocation once and PMM never frees it.
-    unsafe { (&*ptr).isolate(meta, crate::reclaim::Lru::InactiveAnon) }
+    unsafe { (&*ptr).isolate_with_pin(meta, crate::reclaim::Lru::InactiveAnon, true) }
 }
 
 /// Isolate an inactive anonymous page charged to exactly `memcg`.  This is
@@ -232,7 +232,7 @@ pub fn isolate_inactive_anon_lru_memcg(memcg: u64) -> Result<Option<crate::recla
     let ptr = RECLAIM_PTR.load(core::sync::atomic::Ordering::Acquire);
     if ptr.is_null() { return Err(crate::reclaim::ReclaimError::State); }
     // SAFETY: init_page_meta publishes the heap allocation once and PMM never frees it.
-    unsafe { (&*ptr).isolate_memcg(meta, crate::reclaim::Lru::InactiveAnon, memcg) }
+    unsafe { (&*ptr).isolate_memcg_with_pin(meta, crate::reclaim::Lru::InactiveAnon, memcg, true) }
 }
 
 /// Isolate the oldest inactive regular file-cache page for a clean-eviction
@@ -256,11 +256,17 @@ pub fn frame_mapcount(pa: u64) -> u32 {
 /// membership; nonresident, unevictable, and non-anonymous pages are skipped.
 /// # C: O(1); # Lk: TaskList
 pub fn isolate_anon_lru_pfn(pa: u64) -> Result<Option<crate::reclaim::Isolation>, crate::reclaim::ReclaimError> {
+    isolate_anon_pfn_with_pin(pa, false)
+}
+
+/// Select one mapped PFN and take a physical reference before leaving the LRU gate.
+/// # C: O(1)
+pub(crate) fn isolate_anon_pfn_with_pin(pa: u64, pin: bool) -> Result<Option<crate::reclaim::Isolation>, crate::reclaim::ReclaimError> {
     let meta = page_meta().ok_or(crate::reclaim::ReclaimError::OutOfRange)?;
     let ptr = RECLAIM_PTR.load(core::sync::atomic::Ordering::Acquire);
     if ptr.is_null() { return Err(crate::reclaim::ReclaimError::State); }
     // SAFETY: init_page_meta publishes the heap allocation once and PMM never frees it.
-    unsafe { (&*ptr).isolate_anon_pfn(meta, hal::Pfn(pa / hal::PAGE_SIZE_BYTES)) }
+    unsafe { (&*ptr).isolate_anon_pfn_with_pin(meta, hal::Pfn(pa / hal::PAGE_SIZE_BYTES), pin) }
 }
 
 /// Return an unchanged direct-reclaim candidate to its original LRU.
@@ -312,7 +318,7 @@ pub fn memcg_for_pa(pa: u64) -> u64 {
 
 /// Snapshot the page_index stored at `pa`. 0 pre-init or out-of-range.
 /// # C: O(1)
-pub fn page_index_for_pa(pa: u64) -> u32 {
+pub fn page_index_for_pa(pa: u64) -> u64 {
     page_meta()
         .and_then(|m| m.page_index(hal::Pfn(pa / hal::PAGE_SIZE_BYTES)))
         .unwrap_or(0)

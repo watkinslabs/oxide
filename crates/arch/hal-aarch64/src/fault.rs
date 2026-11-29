@@ -140,6 +140,19 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
         let from_user = hal::uregs::aarch64::user_mode(spsr);
         from_kernel = !from_user;
     }
+    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+    {
+        const CACHE_MAINT: u64 = 1 << 8;
+        if from_kernel && ((esr >> 26) & 0x3f) as u32 == EC_DATA_ABORT_SAME && esr & CACHE_MAINT != 0 {
+            // A faultable cache instruction holds the validated PTE lock. Its
+            // caller handles demand paging after releasing the mapping.
+            if let Some(fixup) = crate::exception_table::lookup(elr) {
+                // SAFETY: the vector supplied the interrupted EL1 frame; the fixup belongs to this PC.
+                unsafe { (*(frame as *mut crate::SvcFrame)).elr_el1 = fixup; }
+                return true;
+            }
+        }
+    }
     // Runaway guard, BEFORE the resolver is consulted. An abort already in
     // flight at this address on this kernel stack cannot be resolved by running
     // the same resolver again; doing so is what walked the stack down into its

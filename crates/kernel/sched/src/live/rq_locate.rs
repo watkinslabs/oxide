@@ -316,12 +316,34 @@ where
     }
 }
 
+/// A current task can cancel a wait before its own CPU consumes the wake.
+/// Settle this callback before publishing a stop or exit, retaining the
+/// stable ownership guard through the state write. # C: O(pending * log N)
+pub(super) fn current_transition_lock_with<'a, F>(get_rq: &F, task: &'a Task)
+    -> IrqGuard<'a, TaskPiState, TaskPi, RqIrq>
+where F: Fn(u32) -> Option<&'a Runqueue> {
+    loop {
+        let pi = task.pi_lock.lock_irqsave::<RqIrq>();
+        if !task.on_wake_list.load(Ordering::Acquire) { return pi; }
+        let cpu = task.cpu.load(Ordering::Acquire) as u32;
+        let rq = get_rq(cpu).expect("wake-list owner needs its installed runqueue");
+        hal::kassert!(rq.current.load(Ordering::Acquire).cast_const() == core::ptr::from_ref(task),
+            "stop or exit must run on the wake owner's current task");
+        let _pin = crate::preempt::PreemptGuard::new();
+        drop(pi);
+        // A wake drainer takes rq and can reacquire TaskPi while requeueing a
+        // different node. Release TaskPi before running the local callback.
+        super::ttwu::sched_ttwu_pending(rq.cpu as u32, rq.current.load(Ordering::Acquire), rq);
+    }
+}
+
 /// Publish terminal state under the stable task ownership guard. A running
 /// deadline task is charged through `now` before zero lag is calculated.
 /// # C: O(contention + migration + log N)
 pub(crate) fn terminal_with<'a, F>(get_rq: &F, task: &'a Task, _now: u64)
 where F: Fn(u32) -> Option<&'a Runqueue> {
-    match task_rq_lock_with(get_rq, task) {
+    let pi = current_transition_lock_with(get_rq, task);
+    match __task_rq_lock_with(get_rq, task, pi) {
         StableTaskGuard::Owned(mut lock) => {
             let running = lock.is_current_donor(task);
             let removed = if !running && task.on_class_rq.load(Ordering::Acquire) {

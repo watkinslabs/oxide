@@ -91,8 +91,8 @@ impl PcpList {
 
 }
 
-/// Permanent pageset storage. Each mobility class has its own cache so a
-/// local reuse cannot blur the allocator's free-list partition.
+/// Refills use the requested mobility class, including pages stolen from a
+/// fallback class. A drain returns each PFN to its current pageblock class.
 pub struct PcpStorage { lists: [Spinlock<PcpList, Buddy>; PCP_SLOTS] }
 
 impl PcpStorage {
@@ -166,7 +166,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
     fn pop_current_pcp(&self, zone: usize, mt: MigrateType) -> Option<u64> {
         let pfn = self.with_current_pcp(zone, mt, |pcp| {
             let pfn = unsafe { pcp.pop(&self.backing, self.pfn_max) }?;
-            self.verify_pcp_page(pfn, zone, mt); self.pcp_unmark(pfn); Some(pfn)
+            self.verify_pcp_page(pfn, zone); self.pcp_unmark(pfn); Some(pfn)
         })?;
         self.pcp_free[zone].fetch_sub(1, Ordering::AcqRel); self.zone_free[zone].fetch_sub(1, Ordering::AcqRel);
         self.pcp_alloc_events.fetch_add(1, Ordering::Relaxed); self.pcp_alloc_event_pages.fetch_add(1, Ordering::Relaxed); Some(pfn)
@@ -207,7 +207,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
             self.pcp_free[zone].fetch_add(count - 1, Ordering::AcqRel);
             self.zone_free[zone].fetch_sub(1, Ordering::AcqRel); pfn
         });
-        self.verify_pcp_node(pfn, zone, mt);
+        self.verify_pcp_node(pfn, zone);
         self.pcp_alloc_events.fetch_add(1, Ordering::Relaxed); self.pcp_alloc_event_pages.fetch_add(1, Ordering::Relaxed); Some(pfn)
     }
 
@@ -222,14 +222,14 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
             unsafe { pcp.push(&self.backing, pfn) };
             let drain = if pcp.count() > high {
                 let list = unsafe { pcp.take(&self.backing, self.pfn_max, batch) };
-                self.release_pcp_batch(zone, mt, list)
+                self.release_pcp_batch(zone, list)
             } else { PcpList::empty() };
             self.zone_free[zone].fetch_add(1, Ordering::AcqRel);
             self.pcp_free[zone].fetch_add(1, Ordering::AcqRel);
             self.pcp_free[zone].fetch_sub(drain.count(), Ordering::AcqRel); drain
         });
         self.pcp_free_events.fetch_add(1, Ordering::Relaxed); self.pcp_free_event_pages.fetch_add(1, Ordering::Relaxed);
-        if drain.count() != 0 { self.drain_pcp_list(zone, mt, drain); }
+        if drain.count() != 0 { self.drain_pcp_list(zone, drain); }
     }
 
     pub(super) fn drain_pcp_below(&self, highest: usize) -> bool {
@@ -241,19 +241,19 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
                 let list = {
                     let mut pcp = self.pcp.list(cpu, zi, mt).lock_irqsave::<I>();
                     let list = unsafe { pcp.take(&self.backing, self.pfn_max, u64::MAX) };
-                    self.release_pcp_batch(zi, mt, list)
+                    self.release_pcp_batch(zi, list)
                 };
                 if list.count() == 0 { continue; }
-                drained = true; self.pcp_free[zi].fetch_sub(list.count(), Ordering::AcqRel); self.drain_pcp_list(zi, mt, list);
+                drained = true; self.pcp_free[zi].fetch_sub(list.count(), Ordering::AcqRel); self.drain_pcp_list(zi, list);
             }}
         }
         drained
     }
 
-    fn drain_pcp_list(&self, zone: usize, mt: MigrateType, mut list: PcpList) {
+    fn drain_pcp_list(&self, zone: usize, mut list: PcpList) {
         let drained = list.count(); let mut g = self.inner.lock_irqsave::<I>();
         while let Some(pfn) = unsafe { list.pop(&self.backing, self.pfn_max) } {
-            self.verify_pcp_node(pfn, zone, mt);
+            self.verify_pcp_node(pfn, zone);
             // SAFETY: pfn is detached and Buddy owns the global transition.
             unsafe { self.return_to_buddy(&mut g, pfn, 0, core::panic::Location::caller()) };
         }
@@ -264,24 +264,23 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
     /// PCP lock still excludes every list publisher. The returned intrusive
     /// list is private staging and may subsequently enter Buddy without an
     /// interval in which both owners claim the PFN.
-    fn release_pcp_batch(&self, zone: usize, mt: MigrateType, mut list: PcpList) -> PcpList {
+    fn release_pcp_batch(&self, zone: usize, mut list: PcpList) -> PcpList {
         let mut private = PcpList::empty();
         while let Some(pfn) = unsafe { list.pop(&self.backing, self.pfn_max) } {
-            self.verify_pcp_page(pfn, zone, mt); self.pcp_unmark(pfn);
+            self.verify_pcp_page(pfn, zone); self.pcp_unmark(pfn);
             // SAFETY: pfn is private after its list removal and bitmap clear.
             unsafe { private.push(&self.backing, pfn) };
         }
         private
     }
 
-    fn verify_pcp_page(&self, pfn: u64, zone: usize, mt: MigrateType) {
-        self.verify_pcp_node(pfn, zone, mt);
+    fn verify_pcp_page(&self, pfn: u64, zone: usize) {
+        self.verify_pcp_node(pfn, zone);
         kassert!(self.pcp_marked(pfn), "pmm pcp list page absent from bitmap");
     }
 
-    fn verify_pcp_node(&self, pfn: u64, zone: usize, mt: MigrateType) {
+    fn verify_pcp_node(&self, pfn: u64, zone: usize) {
         kassert!(self.layout.index_of(pfn) == zone, "pmm pcp page in wrong zone");
-        kassert!(self.pcp_type(pfn) == mt, "pmm pcp page wrong migratetype");
         // SAFETY: PCP membership makes this free node PMM-owned.
         let page = unsafe { self.backing.page_ptr(Pfn(pfn)) };
         // SAFETY: inspect only the fixed free-node header.

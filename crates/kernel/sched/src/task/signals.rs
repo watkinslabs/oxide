@@ -18,8 +18,12 @@ const SA_ONSTACK:   u64 = 0x08000000;
 const SA_RESTART:   u64 = 0x10000000;
 const SA_NODEFER:   u64 = 0x40000000;
 const SA_RESETHAND: u64 = 0x80000000;
+#[cfg(target_arch = "aarch64")]
+const ARCH_SA_FLAGS: u64 = hal::uregs::aarch64::SA_EXPOSE_TAGBITS;
+#[cfg(not(target_arch = "aarch64"))]
+const ARCH_SA_FLAGS: u64 = 0;
 const UAPI_SA_FLAGS: u64 = SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_RESTORER
-    | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND;
+    | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND | ARCH_SA_FLAGS;
 /// `SA_IMMUTABLE` — KERNEL-INTERNAL, deliberately absent from `UAPI_SA_FLAGS`
 /// so `rt_sigaction` can neither set it nor read it back. The uapi reserves
 /// this bit for exactly this use. A signal forced with `HANDLER_EXIT` marks

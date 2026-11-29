@@ -6,7 +6,7 @@ use crate::gdt;
 use crate::jbd2::StagedBlock;
 use super::{gdt_block_byte_offset_for, gdt_byte_offset_for};
 use super::super::{GroupDesc, Mount, MountError};
-use super::super::MetadataBuffer;
+use super::super::{MetadataBuffer, MetadataRead};
 use super::super::io::read_byte_range;
 
 pub(crate) struct MetadataWriteGuard {
@@ -51,7 +51,7 @@ impl Mount {
         let owners: Vec<Arc<MetadataBuffer>> = {
             let mut s = self.state.lock();
             (0..count).map(|i| {
-                Arc::clone(s.metadata_buffers.entry(first + i).or_insert_with(|| Arc::new(MetadataBuffer::new())))
+                Arc::clone(&s.metadata_buffers.entry(first + i).or_default().buffer)
             }).collect()
         };
         owners.into_iter().map(|owner| owner.write_lock(id)).collect()
@@ -62,7 +62,7 @@ impl Mount {
         let owners: Vec<Arc<MetadataBuffer>> = {
             let mut s = self.state.lock();
             lbas.iter().map(|lba| {
-                Arc::clone(s.metadata_buffers.entry(*lba).or_insert_with(|| Arc::new(MetadataBuffer::new())))
+                Arc::clone(&s.metadata_buffers.entry(*lba).or_default().buffer)
             }).collect()
         };
         owners.into_iter().map(|owner| owner.write_lock(id)).collect()
@@ -170,8 +170,8 @@ impl Mount {
                         }
                     }
                     s.shadow.as_mut().unwrap().insert(lba, full_buf[lo..hi].to_vec());
-                    if let Some(buffer) = s.metadata_buffers.get(&lba) {
-                        buffer.transaction_owner.store(id, Ordering::Release);
+                    if let Some(entry) = s.metadata_buffers.get(&lba) {
+                        entry.buffer.transaction_owner.store(id, Ordering::Release);
                     }
                 }
                 return Ok(());
@@ -261,14 +261,8 @@ impl Mount {
             };
             if cached.is_some() { (cached, None, false, s.metadata_epoch) }
             else {
-                let buffer = Arc::clone(s.metadata_buffers.entry(lba)
-                    .or_insert_with(|| Arc::new(MetadataBuffer::new())));
-                let created = !buffer.read_active.swap(true, Ordering::AcqRel);
-                if created {
-                    buffer.done.store(false, Ordering::Relaxed);
-                    *buffer.result.lock() = None;
-                }
-                (None, Some(buffer), created, s.metadata_epoch)
+                let (read, created) = s.metadata_buffers.entry(lba).or_default().start_read();
+                (None, Some(read), created, s.metadata_epoch)
             }
         };
         if let Some(buf) = cached { return Ok(buf); }
@@ -301,8 +295,10 @@ impl Mount {
         // before the lookup can be retried, so the failed request remains the
         // source of truth for every waiter already admitted to it.
         read.complete(epoch, result);
-        owner.as_ref().unwrap().read_active.store(false, Ordering::Release);
-        if self.state.lock().metadata_epoch != epoch { continue; }
+        let mut state = self.state.lock();
+        let buffer = state.metadata_buffers.get_mut(&lba).expect("in-flight metadata buffer");
+        buffer.read = None;
+        if state.metadata_epoch != epoch { continue; }
         break returned;
         }
     }
@@ -321,7 +317,7 @@ impl Mount {
 
 }
 
-fn wait_metadata_read(read: Arc<MetadataBuffer>) -> (u64, Result<Arc<Vec<u8>>, MountError>) {
+fn wait_metadata_read(read: Arc<MetadataRead>) -> (u64, Result<Arc<Vec<u8>>, MountError>) {
     #[cfg(target_os = "oxide-kernel")]
     if sched::current().is_some() && !sched::preempt::in_atomic() {
         let _ = unsafe { sched::live::wait_event_uninterruptible(&read.wait, || {
@@ -480,8 +476,24 @@ mod tests {
     }
 
     #[test]
+    fn delayed_reader_keeps_its_completion_when_a_new_read_starts() {
+        let mut entry = crate::mount::MetadataEntry::default();
+        let (first, created) = entry.start_read();
+        assert!(created);
+        let (waiter, created) = entry.start_read();
+        assert!(!created);
+        first.complete(1, Err(MountError::BlockIo));
+        entry.read = None;
+        let (second, created) = entry.start_read();
+        assert!(created);
+        second.complete(2, Ok(Arc::new(vec![42])));
+        assert_eq!(wait_metadata_read(waiter), (1, Err(MountError::BlockIo)));
+        assert_eq!(wait_metadata_read(second).0, 2);
+    }
+
+    #[test]
     fn metadata_read_publishes_error_after_done() {
-        let read = Arc::new(MetadataBuffer::new());
+        let read = Arc::new(MetadataRead::new());
         read.complete(7, Err(MountError::BlockIo));
         assert!(read.done.load(Ordering::Acquire));
         assert_eq!(read.result.lock().as_ref().cloned(), Some((7, Err(MountError::BlockIo))));
@@ -489,7 +501,7 @@ mod tests {
 
     #[test]
     fn metadata_read_publishes_owned_buffer_after_done() {
-        let read = Arc::new(MetadataBuffer::new());
+        let read = Arc::new(MetadataRead::new());
         let bytes = Arc::new(vec![0x5a; 4096]);
         read.complete(9, Ok(Arc::clone(&bytes)));
         assert!(read.done.load(Ordering::Acquire));
@@ -498,7 +510,7 @@ mod tests {
 
     #[test]
     fn duplicate_metadata_completion_preserves_the_first_result() {
-        let read = Arc::new(MetadataBuffer::new());
+        let read = Arc::new(MetadataRead::new());
         let bytes = Arc::new(vec![0x5a; 4096]);
         read.complete(9, Ok(Arc::clone(&bytes)));
         read.complete(10, Err(MountError::BlockIo));
@@ -551,8 +563,7 @@ mod tests {
         disk.failed.store(true, Ordering::Release);
 
         assert_eq!(mount.read_metadata_block(lba), Err(MountError::BlockIo));
-        let buffer = mount.state.lock().metadata_buffers.get(&lba).cloned().unwrap();
-        assert!(!buffer.read_active.load(Ordering::Acquire),
+        assert!(mount.state.lock().metadata_buffers.get(&lba).unwrap().read.is_none(),
                 "a failed owner must leave the buffer available for retry");
         assert!(mount.read_metadata_block(lba).is_ok(),
                 "a later reader must be able to retry after the failed completion");

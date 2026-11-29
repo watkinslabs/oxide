@@ -71,27 +71,6 @@ pub(in crate::user_as) fn do_handle(as_: &AddressSpace, uva: UserVirtAddr, fault
     // names the window in which the watched tail page went zero ([TAILZAP]).
     #[cfg(feature = "debug-atexit")]
     vmm::tailwatch::check(sched::live::current().map(|c| c.tid).unwrap_or(0));
-    // RANK-1 decisive test (graph analysis): a fault resolves against `as_`'s
-    // VMA tree but installs into the ACTIVE root. If active CR3 != as_.root_pa
-    // the install lands in the WRONG address space — the deterministic-target /
-    // random-victim geometry. Log both roots + the faulting VA; do not panic
-    // (boot continues so the corruption still reproduces for correlation).
-    #[cfg(all(feature = "debug-atexit", target_arch = "x86_64"))]
-    {
-        let cr3 = hal_x86_64::read_cr3() & !PAGE_MASK;
-        let mmroot = as_.root_pa() & !PAGE_MASK;
-        if cr3 != mmroot {
-            klog::write_raw(b"[CR3-DESYNC] va=");
-            klog::write_hex_u64(uva.as_u64());
-            klog::write_raw(b" cr3=");
-            klog::write_hex_u64(cr3);
-            klog::write_raw(b" mm-root=");
-            klog::write_hex_u64(mmroot);
-            klog::write_raw(b" tid=");
-            klog::write_dec_u64(sched::live::current().map(|c| c.tid as u64).unwrap_or(0));
-            klog::write_raw(b"\n");
-        }
-    }
     // debug-cow item 2: task-struct integrity. Validate the running task's
     // head fields on every fault entry (the cheapest place that already has
     // `current()`); a clobbered struct head (the sched task corruption
@@ -262,45 +241,32 @@ fn do_handle_admitted(as_: &AddressSpace, uva: UserVirtAddr, fault: FaultKind, h
                 }
             },
             |pa| { let _ = crate::setup::mark_lru_referenced(pa); });
-        // Shared file/shmem pages are owned by the backing inode's i_mmap
-        // reverse-map tree.  Bind PageMeta only after the PTE commit succeeded;
-        // a failed/stale fault must not leave a frame pointing at an unrelated
-        // file owner.  The VMA supplies the canonical file-page index.
+        // Recheck the owning VMA and leaf together. Successful retry returns
+        // can also observe another thread's publication. A private COW copy
+        // keeps its anonymous owner even when its VMA originates in a file.
         if r.is_ok() {
-            if let Some(vma) = as_.find_vma(uva) {
-                if let (Some(rmap), VmaBacking::File { off, .. }) = (vma.file_rmap.as_ref(), &vma.backing) {
-                    use hal::MmuOps;
-                    let va_page = uva.as_u64() & !PAGE_MASK;
-                    #[cfg(target_arch = "x86_64")]
-                    let mapped = hal_x86_64::mmu_ops::X86Mmu::translate(hal::Va(va_page));
-                    #[cfg(target_arch = "aarch64")]
-                    let mapped = hal_aarch64::mmu_ops::ArmMmu::translate(hal::Va(va_page));
-                    if let Some((pa, _)) = mapped {
-                        let index = off.saturating_add(va_page - vma.start.as_u64()) / PAGE_BYTES;
-                        // Successful shared-file PTE install retains this frame; PageMeta
-                        // becomes the matching file-rmap owner (unsafe context inherited
-                        // from the enclosing block).
-                        crate::setup::set_file_rmap_for_pa(pa.0 & !PAGE_MASK, rmap, index as u32);
-                    }
+            as_.with_mapping_pte(uva, |live| {
+                let locked = live.flags.contains(VmaFlags::LOCKED);
+                let file = if live.flags.contains(VmaFlags::SHARED) {
+                    live.file_rmap.as_ref().zip(match &live.backing {
+                        VmaBacking::File { off, .. } => Some(*off),
+                        _ => None,
+                    })
+                } else { None };
+                if !locked && file.is_none() { return; }
+                let page = uva.as_u64() & !PAGE_MASK;
+                #[cfg(target_arch = "x86_64")]
+                type Walker = hal_x86_64::vmm::PtWalkerX86;
+                #[cfg(target_arch = "aarch64")]
+                type Walker = hal_aarch64::vmm::PtWalkerArm;
+                // Parent unsafe block: the live mm and both its locks cover this explicit-root walk.
+                let Some((pa, _)) = hal::pt_walker::translate_4k_at_root::<Walker>(as_.root_pa(), page, hhdm) else { return };
+                if let Some((owner, off)) = file {
+                    let index = off / PAGE_BYTES + (page - live.start.as_u64()) / PAGE_BYTES;
+                    crate::setup::set_file_rmap_for_pa(pa, owner, index);
                 }
-            }
-        }
-        // A VM_LOCKED mapping must move an already-admitted resident page to
-        // PMM's unevictable LRU only after the fault transaction has installed
-        // its PTE and all backing/accounting ownership is valid. This also
-        // covers MCL_ONFAULT without making VMM own PageMeta transitions.
-        if r.is_ok() && as_.find_vma(uva).map(|v| v.flags.contains(VmaFlags::LOCKED)).unwrap_or(false) {
-            use hal::MmuOps;
-            let va_page = uva.as_u64() & !PAGE_MASK;
-            // The successful fault installed this leaf in the active current
-            // address space; this is a read-only translation.
-            #[cfg(target_arch = "x86_64")]
-            let mapped = hal_x86_64::mmu_ops::X86Mmu::translate(hal::Va(va_page));
-            #[cfg(target_arch = "aarch64")]
-            let mapped = hal_aarch64::mmu_ops::ArmMmu::translate(hal::Va(va_page));
-            if let Some((pa, _)) = mapped {
-                let _ = crate::setup::set_lru_unevictable(pa.0 & !PAGE_MASK, true);
-            }
+                if locked { let _ = crate::setup::set_lru_unevictable(pa, true); }
+            });
         }
         r
     }
@@ -315,14 +281,17 @@ fn handle_swap_fault(
     as_: &AddressSpace, uva: UserVirtAddr, access: FaultAccess, hhdm: u64,
 ) -> Result<bool, vmm::Error> {
     let va_page = uva.as_u64() & !PAGE_MASK;
-    // SAFETY: `as_` is live for this fault; HHDM covers its page tables.
-    let entry = unsafe {
-        #[cfg(target_arch = "x86_64")]
-        { hal::pt_walker::swap_entry_4k_at_root::<hal_x86_64::vmm::PtWalkerX86>(as_.root_pa(), va_page, hhdm) }
-        #[cfg(target_arch = "aarch64")]
-        { hal::pt_walker::swap_entry_4k_at_root::<hal_aarch64::vmm::PtWalkerArm>(as_.root_pa(), va_page, hhdm) }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        { None }
+    let entry = {
+        let _pt = as_.lock_page_table();
+        // SAFETY: this live mm and its PTE lock cover each subordinate table during the walk.
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            { hal::pt_walker::swap_entry_4k_at_root::<hal_x86_64::vmm::PtWalkerX86>(as_.root_pa(), va_page, hhdm) }
+            #[cfg(target_arch = "aarch64")]
+            { hal::pt_walker::swap_entry_4k_at_root::<hal_aarch64::vmm::PtWalkerArm>(as_.root_pa(), va_page, hhdm) }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            { None }
+        }
     };
     let Some(entry) = entry else { return Ok(false); };
     crate::user_as::swap_in::restore_swap_entry(as_, uva, entry, Some(access), hhdm)

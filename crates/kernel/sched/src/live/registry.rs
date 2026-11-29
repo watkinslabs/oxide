@@ -29,19 +29,8 @@ use alloc::sync::Arc;
 /// the resume is a `wait4(WCONTINUED)` / `CLD_CONTINUED` event.
 /// # C: O(log N)
 pub fn wake_if_stopped(task: &Arc<Task>, wake: crate::jobctl::WakeKind) {
-    if !try_wake_stopped(task, wake) {
-        return;
-    }
-    // Placement goes through `place_runnable` (Linux `ttwu`'s
-    // `select_task_rq`), not a raw local enqueue: a task pinned away from the
-    // CPU that delivered SIGCONT must not be resumed on it.
-    // SAFETY: wake site — the caller owns an Arc and `try_wake_stopped` just
-    // claimed the Stopped->Runnable transition, so the task is on no runqueue.
-    unsafe { super::ttwu::place_runnable(Arc::clone(task), false); }
-    // try_wake_stopped already set need_resched per 13§9; the
-    // post-enqueue set here is redundant on this CPU but harmless,
-    // and stays correct after the future cross-CPU IPI wakeup
-    // path lands (P4-12+) where the wakeup-issuing CPU also wants
-    // its own reschedule check on syscall return.
+    let _pi = task.pi_lock.lock_irqsave::<super::runqueue::RqIrq>();
+    if !try_wake_stopped(task, wake) { return; }
+    super::ttwu::place_runnable_pi_locked(Arc::clone(task));
     crate::preempt::set_need_resched();
 }

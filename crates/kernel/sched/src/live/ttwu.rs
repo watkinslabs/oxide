@@ -292,6 +292,7 @@ where F: Fn(u32) -> Option<&'a Runqueue>, A: Fn(u32) -> bool,
     // callback runs. TaskPi serializes producers. The outstanding callback
     // already owns activation, even after detaching its list for traversal.
     if task.on_wake_list.load(Ordering::Acquire) { return; }
+    if !matches!(task.state(), crate::TaskState::Waking | crate::TaskState::Runnable) { return; }
     // CPU-down clears ACTIVE and then waits for this read-side section before
     // evacuation. Therefore a target sampled active below remains a legal
     // destination until either its rq-locked enqueue or wake-list publication
@@ -379,6 +380,11 @@ fn publish_deferred<F>(cpu: u32, task: Arc<Task>, publish: F) -> bool
 where F: FnOnce(Arc<Task>) -> bool {
     // The caller holds TaskPi. Once the list node is visible, task-rq locking
     // and affinity must already resolve to the list's target CPU.
+    // Birth and thaw enter placement as unqueued Runnable tasks. A sleeping
+    // wake already owns Waking. Both must retain that state until activation.
+    if let Err(state) = task.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking) {
+        if state != crate::TaskState::Waking { return false; }
+    }
     task.cpu.store(cpu as u16, Ordering::Release);
     publish(task)
 }

@@ -152,13 +152,22 @@ impl Mount {
             true
         }).map_err(MountError::Dir)?;
         ents.push((hasher.major(new_name), new_ino, new_ft, new_name.to_vec()));
-        // Total order: hash, then name. Equal major hashes are ordinary in an
-        // htree (that is what the collision bit exists for), so hash alone
-        // leaves the order of a collision run to the sort's stability. Naming
-        // the tie explicitly makes the split deterministic AND lets this use
-        // the unstable sort, whose 4 KiB scratch frame the stable one would
-        // otherwise put on an ext4 write path.
-        ents.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
+        // Shrink the gap, then finish adjacent passes. Stack use is constant
+        // even in a nested directory transaction. The name orders hash ties.
+        let mut gap = ents.len();
+        let mut swapped = true;
+        while gap > 1 || swapped {
+            gap = (gap * 10 / 13).max(1);
+            if gap == 9 || gap == 10 { gap = 11; }
+            swapped = false;
+            for i in gap..ents.len() {
+                let lo = i - gap;
+                if (ents[lo].0, &ents[lo].3) > (ents[i].0, &ents[i].3) {
+                    ents.swap(lo, i);
+                    swapped = true;
+                }
+            }
+        }
 
         // Split near the middle, keeping equal-hash entries together (the new
         // dx boundary hash must not fall inside a run of identical hashes).

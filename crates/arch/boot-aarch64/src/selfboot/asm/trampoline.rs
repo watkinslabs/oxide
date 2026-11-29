@@ -15,7 +15,12 @@ _arm_entry:
        leaves boot services exited; then drop the MMU and join booti. */
     mrs     x9, sctlr_el1
     tbz     x9, #0, 1f            /* M==0 -> booti, x0 already = DTB     */
+    str     x30, [sp, #-16]!
     bl      efi_stub_setup        /* (x0=handle,x1=systab) -> x0 = DTB   */
+    ldr     x30, [sp], #16
+    tbz     x0, #63, .Lefi_handoff_ok
+    ret                               /* EFI_STATUS, firmware still owns entry context */
+.Lefi_handoff_ok:
     mov     x21, x0               /* save DTB across the cache flush     */
     /* GRUB/UEFI copied the image into RAM with the D-cache ON, so the
        loaded code + the page tables we are about to build can sit dirty
@@ -153,6 +158,28 @@ _arm_entry:
     add     x2, x2, #1
     cmp     x2, #{ram_slots}
     b.lt    16b
+
+    /* The PE loader, raw Image and firmware blobs may be above 4 GiB.
+       Give their physical slots a temporary Normal identity/HHDM alias
+       until the RAM descriptor walk installs the final page tables. */
+    adrp    x0, _arm_image_start
+    movz    x1, #:abs_g0_nc:__image_size
+    movk    x1, #:abs_g1_nc:__image_size
+    movk    x1, #:abs_g2_nc:__image_size
+    bl      .Lboot_normal_span
+    cbz     x19, .Lmap_efi_blob
+    mov     x0, x19
+    ldr     w1, [x19, #4]        /* FDT totalsize is big-endian */
+    rev     w1, w1
+    bl      .Lboot_normal_span
+.Lmap_efi_blob:
+    adrp    x0, SB_EFI_MAP_PA
+    ldr     x0, [x0, #:lo12:SB_EFI_MAP_PA]
+    adrp    x1, SB_EFI_MAP_SIZE
+    ldr     w1, [x1, #:lo12:SB_EFI_MAP_SIZE]
+    bl      .Lboot_normal_span
+    adrp    x1, _sb_l1_ident
+    add     x1, x1, #:lo12:_sb_l1_ident
 
     /* ttbr0_l0[0] = l1_ident | table(0b11)                           */
     adrp    x0, _sb_ttbr0_l0
@@ -326,6 +353,33 @@ _arm_high:
     mov     x0, x19
     b       _start
 
+.Lboot_normal_span:
+    cbz     x1, .Lspan_done
+    add     x1, x0, x1
+    sub     x1, x1, #1
+    lsr     x0, x0, #30
+    lsr     x1, x1, #30
+    cmp     x1, #{l1_entries}
+    b.hs    .Lbad_boot_span
+    adrp    x2, _sb_l1_ident
+    add     x2, x2, #:lo12:_sb_l1_ident
+.Lspan_slot:
+    ldr     x3, [x2, x0, lsl #3]
+    tbnz    x3, #1, .Lspan_next     /* existing 4 KiB leaves */
+    lsl     x3, x0, #30
+    mov     x4, #{normal_block}
+    orr     x3, x3, x4
+    str     x3, [x2, x0, lsl #3]
+.Lspan_next:
+    add     x0, x0, #1
+    cmp     x0, x1
+    b.ls    .Lspan_slot
+.Lspan_done:
+    ret
+.Lbad_boot_span:
+    wfi
+    b       .Lbad_boot_span
+
     /* Clean+invalidate the entire data cache to PoC by set/way, then
        invalidate the I-cache. Standard ARMv8 routine (mirrors Linux
        __flush_dcache_all). Clobbers x0-x11; preserves nothing else.
@@ -390,6 +444,7 @@ __efi_dcache_flush_all:
     table_bits        = const crate::linear_map::TABLE_BITS,
     ram_base          = const crate::linear_map::RAM_BASE_PA,
     ram_first_slot    = const crate::linear_map::RAM_FIRST_L1_SLOT,
+    normal_block      = const crate::linear_map::NORMAL_BLOCK_BITS,
     ram_slots         = const crate::linear_map::RAM_L1_SLOTS,
     device_first_slot = const crate::linear_map::DEVICE_FIRST_L1_SLOT,
     l1_entries        = const crate::linear_map::L1_ENTRIES,

@@ -68,27 +68,30 @@ fn collect_swap_ptes(kind: u8) -> Result<Vec<SwapPte>, vmm::Error> {
     let spaces = vmm::address_space::live_address_spaces()?;
     let mut work = Vec::<SwapPte>::new();
     for mm in spaces {
-        let _pt = mm.lock_page_table();
-        let mut allocation_failed = false;
-        // SAFETY: the PTE lock is held, the mm Arc pins its root, and HHDM
-        // covers all page-table frames.
-        unsafe {
-            #[cfg(target_arch = "x86_64")]
-            hal::pt_walker::walk_user_swap_entries_at_root::<hal_x86_64::vmm::PtWalkerX86, _>(mm.root_pa(), hhdm_offset(), |va, entry| {
-                if entry.kind() == kind && !allocation_failed {
-                    if work.try_reserve(1).is_err() { allocation_failed = true; }
-                    else { work.push(SwapPte { mm: Arc::clone(&mm), va, entry }); }
-                }
+        #[cfg(target_arch = "x86_64")]
+        type Walker = hal_x86_64::vmm::PtWalkerX86;
+        #[cfg(target_arch = "aarch64")]
+        type Walker = hal_aarch64::vmm::PtWalkerArm;
+        let start = work.len();
+        let mut wanted = mm.accounting_snapshot().swap_pte_mappings as usize;
+        loop {
+            work.truncate(start);
+            work.try_reserve(wanted).map_err(|_| vmm::Error::NoMem)?;
+            let mut count = 0;
+            mm.with_live_page_table(|| {
+                // SAFETY: both the mmap and PTE guards pin all tables through this walk.
+                unsafe { hal::pt_walker::walk_user_swap_entries_at_root::<Walker, _>(
+                    mm.root_pa(), hhdm_offset(), |va, entry| {
+                        if entry.kind() != kind { return; }
+                        count += 1;
+                        if work.len() < work.capacity() {
+                            work.push(SwapPte { mm: Arc::clone(&mm), va, entry });
+                        }
+                    }) };
             });
-            #[cfg(target_arch = "aarch64")]
-            hal::pt_walker::walk_user_swap_entries_at_root::<hal_aarch64::vmm::PtWalkerArm, _>(mm.root_pa(), hhdm_offset(), |va, entry| {
-                if entry.kind() == kind && !allocation_failed {
-                    if work.try_reserve(1).is_err() { allocation_failed = true; }
-                    else { work.push(SwapPte { mm: Arc::clone(&mm), va, entry }); }
-                }
-            });
+            if count == work.len() - start { break; }
+            wanted = count;
         }
-        if allocation_failed { return Err(vmm::Error::NoMem); }
     }
     Ok(work)
 }

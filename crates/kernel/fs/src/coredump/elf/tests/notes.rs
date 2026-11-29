@@ -76,7 +76,15 @@ fn note_sizes_match_the_padding_rule() {
 #[test]
 fn an_odd_descriptor_is_padded_not_truncated() {
     let mut buf = alloc::vec::Vec::new();
-    notes::push_note(&mut buf, NOTE_NAME_CORE, NT_AUXV, &[1, 2, 3]);
+    let mut sink = |bytes: &[u8]| {
+        buf.extend_from_slice(bytes);
+        crate::coredump::stream::Chunk::Took(bytes.len())
+    };
+    let mut interrupt = || false;
+    let mut out = super::super::output::Output::new(&mut sink, u64::MAX, &mut interrupt).unwrap();
+    notes::emit_note(&mut out, super::super::uapi::NOTE_NAME_CORE_Z, NT_AUXV,
+        notes::Descriptor::Bytes(&[1, 2, 3])).unwrap();
+    assert!(out.finish(Ok(())).complete);
     assert_eq!(rd32(&buf, 0), NOTE_NAME_CORE.len() as u32 + 1, "namesz counts the terminator");
     assert_eq!(rd32(&buf, 4), 3, "descsz is the unpadded length");
     assert_eq!(buf.len(), notes::note_bytes(NOTE_NAME_CORE, 3));

@@ -106,10 +106,6 @@ pub enum MountError {
 /// as Linux keeps lock/completion and JBD2 membership on the buffer head
 /// rather than creating separate read and write owners.
 pub(crate) struct MetadataBuffer {
-    pub(crate) done: AtomicBool,
-    pub(crate) result: Spinlock<Option<(u64, Result<Arc<Vec<u8>>, MountError>)>, SuperblockLockClass>,
-    pub(crate) wait: sched::live::WaitList,
-    pub(crate) read_active: ::core::sync::atomic::AtomicBool,
     /// Context that most recently dirtied this buffer in the running
     /// transaction. This is JBD2 buffer membership, not a second byte image;
     /// rollback uses it to avoid restoring an older handle over a newer one.
@@ -117,6 +113,31 @@ pub(crate) struct MetadataBuffer {
     pub(crate) write_owner: ::core::sync::atomic::AtomicU64,
     pub(crate) write_depth: ::core::sync::atomic::AtomicU32,
     pub(crate) write_wait: sched::live::WaitList,
+}
+
+/// One read request. Waiters retain their exact result across invalidation or retry.
+pub(crate) struct MetadataRead {
+    pub(crate) done: AtomicBool,
+    pub(crate) result: Spinlock<Option<(u64, Result<Arc<Vec<u8>>, MountError>)>, SuperblockLockClass>,
+    pub(crate) wait: sched::live::WaitList,
+}
+
+/// The mount lock owns the in-flight read pointer for this persistent buffer.
+/// Completion takes its own lock only after releasing the mount lock.
+pub(crate) struct MetadataEntry {
+    buffer: Arc<MetadataBuffer>,
+    read: Option<Arc<MetadataRead>>,
+}
+impl Default for MetadataEntry {
+    fn default() -> Self { Self { buffer: Arc::new(MetadataBuffer::new()), read: None } }
+}
+impl MetadataEntry {
+    fn start_read(&mut self) -> (Arc<MetadataRead>, bool) {
+        if let Some(pending) = &self.read { return (pending.clone(), false); }
+        let read = Arc::new(MetadataRead::new());
+        self.read = Some(read.clone());
+        (read, true)
+    }
 }
 
 /// The in-memory equivalent of Linux's `handle_t`. The handle owns operation
@@ -128,14 +149,18 @@ pub(crate) struct JournalHandle {
 
 impl MetadataBuffer {
     pub(crate) fn new() -> Self {
-        Self { done: AtomicBool::new(false), result: Spinlock::new(None), wait: sched::live::WaitList::new(),
-               read_active: ::core::sync::atomic::AtomicBool::new(false),
-               transaction_owner: ::core::sync::atomic::AtomicU64::new(0),
+        Self { transaction_owner: ::core::sync::atomic::AtomicU64::new(0),
                write_owner: ::core::sync::atomic::AtomicU64::new(0),
                write_depth: ::core::sync::atomic::AtomicU32::new(0),
                write_wait: sched::live::WaitList::new() }
     }
 
+}
+
+impl MetadataRead {
+    fn new() -> Self {
+        Self { done: AtomicBool::new(false), result: Spinlock::new(None), wait: sched::live::WaitList::new() }
+    }
     pub(crate) fn complete(&self, epoch: u64, result: Result<Arc<Vec<u8>>, MountError>) {
         let mut slot = self.result.lock();
         // Completion is a one-shot ownership transfer. A broken lower layer
@@ -195,7 +220,7 @@ pub struct MountState {
     /// One persistent buffer identity per metadata LBA. Read completion and
     /// journal write ownership both use this object, matching Linux's
     /// buffer_head/JBD2 ownership boundary.
-    pub(crate) metadata_buffers: alloc::collections::BTreeMap<u64, alloc::sync::Arc<MetadataBuffer>>,
+    pub(crate) metadata_buffers: alloc::collections::BTreeMap<u64, MetadataEntry>,
     /// Inode-table windows already queued for asynchronous warming. The
     /// metadata cache remains the byte owner; this set only suppresses
     /// duplicate work items until their owner completes.

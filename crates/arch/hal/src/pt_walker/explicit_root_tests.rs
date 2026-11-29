@@ -23,6 +23,7 @@ struct Table([u64; ENTRIES_PER_TABLE]);
 struct RootWalker;
 
 impl PtWalker for RootWalker {
+    const PROTECTION_MASK: u64 = TEST_WRITE;
     const PHYS_MASK: u64 = 0xffff_ffff_ffff_f000;
     unsafe fn read_pt_base(_: u64) -> u64 { 0 }
     unsafe fn flush_va(_: u64) {}
@@ -76,6 +77,16 @@ impl PtWalker for RootWalker {
     }
 }
 
+#[test]
+fn uffd_wp_reports_marker_allocation_failure() {
+    let mut root = alloc::boxed::Box::new(Table([0; ENTRIES_PER_TABLE]));
+    let root_pa = root.0.as_mut_ptr() as u64;
+    // SAFETY: the fresh root is aligned and remains owned by this test.
+    let result = unsafe { uffd_wp_range_at_root::<RootWalker, _>(
+        root_pa, TEST_VA, TEST_VA + (1 << L3_SHIFT), true, true, 0, &mut || None) };
+    assert_eq!(result, Err(WalkErr::AllocFailed));
+}
+
 /// The write-protect walk must take write permission away and leave the marker
 /// the fault path keys on, and the resolve walk must clear the marker WITHOUT
 /// handing write permission back — an unprotect that re-granted write would let
@@ -96,13 +107,13 @@ fn uffd_wp_walk_drops_write_then_resolve_clears_marker_only() {
     assert_eq!(unsafe { map_at_level_with_root::<RootWalker, _>(root_pa, TEST_VA, 3, RootWalker::pack_4k_leaf(TEST_PA, rw), 0, &mut alloc) }, Ok(()));
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the test owns the root and serializes the range rewrite.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     // SAFETY: read-only walk of the live root.
     let leaf = unsafe { read_leaf_4k_at_root::<RootWalker>(root_pa, TEST_VA, 0) }.unwrap();
     assert_eq!(leaf & TEST_WRITE, 0, "protect must drop write permission");
     assert!(RootWalker::leaf_is_uffd_wp(leaf), "protect must set the marker");
     // SAFETY: same owned root; the resolve pass.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }.unwrap(), 1);
     // SAFETY: read-only walk of the live root.
     let leaf = unsafe { read_leaf_4k_at_root::<RootWalker>(root_pa, TEST_VA, 0) }.unwrap();
     assert!(!RootWalker::leaf_is_uffd_wp(leaf), "resolve must clear the marker");
@@ -125,7 +136,7 @@ fn uffd_wp_walk_skips_absent_leaves_unless_markers_are_in_use() {
     let root_pa = root.0.as_mut_ptr() as u64;
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the boxed root is live and has no populated tables.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, false, 0, &mut alloc) }, 0);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, false, 0, &mut alloc) }.unwrap(), 0);
     // SAFETY: read-only walk of the live root.
     assert!(unsafe { read_leaf_4k_at_root::<RootWalker>(root_pa, TEST_VA, 0) }.is_none());
 }
@@ -147,13 +158,13 @@ fn uffd_wp_walk_plants_a_marker_on_an_untouched_address_and_resolving_removes_it
     let root_pa = root.0.as_mut_ptr() as u64;
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the boxed root and every table the walk allocates live for the test.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     // SAFETY: read-only walk of the live root.
     let leaf = unsafe { read_leaf_4k_at_root::<RootWalker>(root_pa, TEST_VA, 0) }.unwrap();
     assert!(RootWalker::is_uffd_wp_marker(leaf), "the address must now carry the marker");
     assert!(!RootWalker::is_valid(leaf), "and must still be non-present");
     // SAFETY: same owned root; the resolve pass.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }.unwrap(), 1);
     // SAFETY: read-only walk of the live root.
     let leaf = unsafe { read_leaf_4k_at_root::<RootWalker>(root_pa, TEST_VA, 0) }.unwrap();
     assert_eq!(leaf, 0, "resolving must leave an ordinary hole, not a marker that means nothing");
@@ -252,7 +263,7 @@ fn a_write_protected_page_that_is_evicted_comes_back_write_protected() {
     let mut alloc = || -> Option<u64> { None };
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the test owns the root and serializes the range rewrite.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     assert!(RootWalker::leaf_is_uffd_wp(tree.leaf()));
 
     // Evict: the present leaf becomes a slot reference.
@@ -304,11 +315,11 @@ fn arming_a_range_reaches_a_page_that_is_already_out_in_swap() {
     let mut alloc = || -> Option<u64> { None };
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the test owns the root and serializes the range rewrite.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     assert!(RootWalker::nonpresent_is_uffd_wp(tree.leaf()));
     assert_eq!(RootWalker::unpack_swap_entry(tree.leaf()), Some(TEST_SLOT));
     // SAFETY: same owned root; the resolve pass.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, false, true, 0, &mut alloc) }.unwrap(), 1);
     assert_eq!(tree.leaf(), bare, "resolving must restore the exact entry it armed");
 }
 
@@ -324,7 +335,7 @@ fn tearing_down_a_protected_swap_leaf_still_releases_its_slot() {
     let mut alloc = || -> Option<u64> { None };
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the test owns the root and serializes the range rewrite.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     // SAFETY: the test owns the root; the helper checks the exact entry first.
     assert!(unsafe { clear_swap_4k_at_root::<RootWalker>(root_pa, TEST_VA, TEST_SLOT, 0) },
             "a protected swap leaf must still be recognised as its own entry");
@@ -342,7 +353,7 @@ fn a_protection_rewrite_keeps_the_barrier_the_leaf_already_carried() {
     let mut alloc = || -> Option<u64> { None };
     let page = 1u64 << L3_SHIFT;
     // SAFETY: the test owns the root and serializes the range rewrite.
-    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+    assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
     let ro = crate::PageFlags::READ | crate::PageFlags::USER;
     // SAFETY: the test owns the root and serializes its exact-leaf rewrite.
     assert!(unsafe { replace_present_4k_flags_if_pa_at_root::<RootWalker>(root_pa, TEST_VA, TEST_PA, ro, 0) });
@@ -362,7 +373,7 @@ fn a_page_in_transit_carries_the_barrier_through_every_migration_outcome() {
         let root_pa = tree.with_writable_page();
         let mut alloc = || -> Option<u64> { None };
         // SAFETY: the test owns the root and serializes the range rewrite.
-        assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }, 1);
+        assert_eq!(unsafe { uffd_wp_range_at_root::<RootWalker, _>(root_pa, TEST_VA, TEST_VA + page, true, true, 0, &mut alloc) }.unwrap(), 1);
         // SAFETY: the test owns the root and no other party walks it.
         assert!(unsafe { replace_present_4k_with_migration_if_pa_at_root::<RootWalker>(root_pa, TEST_VA, TEST_PA, token, 0) });
         assert!(RootWalker::nonpresent_is_uffd_wp(tree.leaf()), "the move must not disarm the barrier");
@@ -422,4 +433,67 @@ fn a_leaf_asked_for_protected_is_built_protected_not_protected_afterwards() {
     // reached without ever publishing the writable one.
     assert_eq!(built, RootWalker::leaf_set_uffd_wp(RootWalker::leaf_wrprotect(
         RootWalker::pack_4k_leaf(TEST_PA, rw))));
+}
+
+#[test]
+fn permission_transition_preserves_descriptor_state_and_requires_write_ownership() {
+    let mut tree = Tree::new();
+    let root = tree.with_writable_page();
+    let end = TEST_VA + crate::PAGE_SIZE_BYTES;
+    let ro = crate::PageFlags::READ | crate::PageFlags::USER;
+    let rw = ro | crate::PageFlags::WRITE;
+    const ACCESSED_DIRTY: u64 = (1 << 3) | (1 << 4);
+    let initial = tree.leaf() | ACCESSED_DIRTY;
+    // SAFETY: all walks below use this test's private, aligned, pinned tables.
+    unsafe {
+        assert!(write_leaf_4k_at_root::<RootWalker>(root, TEST_VA, initial, 0).is_some());
+        assert!(protect_leaf_at_root::<RootWalker>(root, TEST_VA, end, 0, ro, |_, _| false).changed);
+        assert_eq!(tree.leaf(), initial & !TEST_WRITE);
+        assert!(!protect_leaf_at_root::<RootWalker>(root, TEST_VA, end, 0, rw, |_, _| false).changed);
+        assert!(protect_leaf_at_root::<RootWalker>(root, TEST_VA, end, 0, rw, |_, _| true).changed);
+        assert_eq!(tree.leaf(), initial);
+        assert!(set_leaf_writable_if_pa_at_root::<RootWalker>(root, TEST_VA, TEST_PA, false, 0));
+        assert_eq!(tree.leaf(), initial & !TEST_WRITE);
+        assert!(set_leaf_writable_if_pa_at_root::<RootWalker>(root, TEST_VA, TEST_PA, true, 0));
+        let monitored = (initial & !TEST_WRITE) | TEST_UFFD_WP;
+        assert!(write_leaf_4k_at_root::<RootWalker>(root, TEST_VA, monitored, 0).is_some());
+        assert!(!protect_leaf_at_root::<RootWalker>(root, TEST_VA, end, 0, rw, |_, _| true).changed);
+        assert!(!set_leaf_writable_if_pa_at_root::<RootWalker>(root, TEST_VA, TEST_PA, true, 0));
+        assert_eq!(tree.leaf(), monitored);
+    }
+}
+
+#[test]
+fn fault_publication_and_zap_distinguish_slots_in_the_target_root() {
+    let mut tree = Tree::new();
+    let root = tree.root_pa();
+    let open = |size, wp| {
+        // SAFETY: Tree owns the explicit root and every intermediate table throughout the test.
+        unsafe { fault_slot_available::<RootWalker>(root, TEST_VA, 0, size, wp) }
+    };
+    use crate::PageSize::{P4K, P2M};
+    assert!(open(P4K, false));
+    assert!(!open(P4K, true));
+    assert!(open(P2M, false));
+    tree.with_writable_page();
+    assert!(!open(P4K, false));
+    assert!(!open(P2M, false));
+    let mut before = tree.leaf();
+    for (raw, protected_available) in [
+        (RootWalker::pack_swap_entry(TEST_SLOT), false),
+        (RootWalker::pack_pte_marker(PteMarker::POISON), false),
+        (RootWalker::pack_pte_marker(PteMarker::UFFD_WP), true),
+    ] {
+        // SAFETY: the explicit test root has exclusive access to this populated leaf.
+        assert!(unsafe { swap_leaf_if_4k_at_root::<RootWalker>(root, TEST_VA, before, raw, 0) });
+        assert!(!open(P4K, false));
+        assert_eq!(open(P4K, true), protected_available);
+        before = raw;
+    }
+    // SAFETY: the test owns this root and simulates an acknowledged teardown.
+    let taken = unsafe { take_leaf_if::<RootWalker>(root, TEST_VA, 0, |e, level|
+        level == 3 && RootWalker::unpack_pte_marker(e).is_some()) };
+    assert_eq!(taken, Some((before, 3)));
+    assert!(open(P4K, false));
+    assert!(!open(P2M, false));
 }

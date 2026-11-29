@@ -35,6 +35,8 @@ use crate::address_space::AddressSpace;
 /// AS doesn't keep the rmap alive; `walk` upgrades on visit and
 /// silently skips dangling entries.
 pub struct RmapTarget {
+    first: u64,
+    seq: u64,
     pub mm:    Weak<AddressSpace>,
     pub start: u64,
     pub end:   u64,
@@ -42,8 +44,10 @@ pub struct RmapTarget {
 
 /// Anon-VMA. Tracks every VMA that references the
 /// anonymous family; stored on each VMA via `Vma::anon_vma`.
+struct Chain { next: u64, targets: Vec<RmapTarget> }
+
 pub struct AnonVma {
-    chain: Spinlock<Vec<RmapTarget>, AnonVmaClass>,
+    chain: Spinlock<Chain, AnonVmaClass>,
     /// Stable family id (debug/audit).
     pub id: u64,
 }
@@ -57,19 +61,40 @@ impl AnonVma {
     pub fn new() -> Arc<Self> {
         let id = ANON_VMA_NEXT_ID.fetch_add(1, Ordering::Relaxed) as u64;
         Arc::new(Self {
-            chain: Spinlock::new(Vec::new()),
+            chain: Spinlock::new(Chain { next: 1, targets: Vec::new() }),
             id,
         })
     }
 
-    /// Push a new (mm, [start,end)) edge. Idempotent: callers may
-    /// re-attach without checking — the walker tolerates duplicates
-    /// (rmap_walk hits each VMA's PTE chain anyway), but `detach`
-    /// removes only one matching edge per call.
-    /// # C: O(1) push
-    pub fn attach(&self, mm: Weak<AddressSpace>, start: u64, end: u64) {
+    /// Attach an isolated anonymous family starting at page zero. # C: O(N_edges)
+    #[cfg(test)]
+    fn attach(&self, mm: Weak<AddressSpace>, start: u64, end: u64) {
+        self.attach_at(mm, start, end, 0);
+    }
+
+    /// Publish an exact VMA range and its first family page. # C: O(N_edges)
+    pub fn attach_at(&self, mm: Weak<AddressSpace>, start: u64, end: u64, first: u64) {
         let mut g = self.chain.lock();
-        g.push(RmapTarget { mm, start, end });
+        if let Some(t) = g.targets.iter_mut().find(|t| t.mm.ptr_eq(&mm) && t.start == start && t.end == end) {
+            t.first = first;
+            return;
+        }
+        let seq = g.next;
+        g.next = seq.checked_add(1).expect("anon rmap sequence exhausted");
+        g.targets.push(RmapTarget { seq, mm, start, end, first });
+    }
+
+    /// Publish a tree mutation under one chain lock. # C: O(N log K + K)
+    pub(crate) fn replace(&self, mm: &Weak<AddressSpace>, old: &[u64], new: &[crate::tree::Span]) {
+        let mut chain = self.chain.lock();
+        if !old.is_empty() {
+            chain.targets.retain(|t| !t.mm.ptr_eq(mm) || old.binary_search(&t.start).is_err());
+        }
+        for s in new {
+            let seq = chain.next;
+            chain.next = seq.checked_add(1).expect("anon rmap sequence exhausted");
+            chain.targets.push(RmapTarget { seq, mm: mm.clone(), start: s.start, end: s.end, first: s.first });
+        }
     }
 
     /// Remove the first edge matching `(mm, start, end)`. Used by
@@ -79,22 +104,41 @@ impl AnonVma {
     pub fn detach(&self, mm: &Weak<AddressSpace>, start: u64, end: u64) {
         let mm_ptr = mm.as_ptr();
         let mut g = self.chain.lock();
-        if let Some(idx) = g.iter().position(|t| {
+        if let Some(idx) = g.targets.iter().position(|t| {
             t.mm.as_ptr() == mm_ptr && t.start == start && t.end == end
         }) {
-            g.swap_remove(idx);
+            g.targets.remove(idx);
         }
     }
 
-    /// Visit every live target. Drops stale Weak entries lazily.
-    /// `f` receives the upgraded `Arc<AddressSpace>` and the VMA range.
-    /// # C: O(N_edges)
+    /// Visit surviving edges attached at the beginning of this walk. Pin each
+    /// target mm and release the index before entering the mapping or PTE locks.
+    /// Detach and reattach can run inside a callback. # C: O(N_edges log N_edges)
     pub fn walk<F: FnMut(&Arc<AddressSpace>, u64, u64)>(&self, mut f: F) {
-        let g = self.chain.lock();
-        for t in g.iter() {
-            if let Some(mm) = t.mm.upgrade() {
-                f(&mm, t.start, t.end);
-            }
+        self.walk_targets(|mm, start, end, _| f(mm, start, end));
+    }
+
+    /// Lookup one family page across split or relocated mappings. # C: O(N_edges log N_edges)
+    pub fn walk_page(&self, index: u64, mut f: impl FnMut(&Arc<AddressSpace>, u64)) {
+        self.walk_targets(|mm, start, end, first| {
+            let Some(delta) = index.checked_sub(first) else { return; };
+            if delta < (end - start) / hal::PAGE_SIZE_BYTES { f(mm, start + delta * hal::PAGE_SIZE_BYTES); }
+        });
+    }
+
+    fn walk_targets(&self, mut f: impl FnMut(&Arc<AddressSpace>, u64, u64, u64)) {
+        let end = self.chain.lock().next;
+        let mut after = 0;
+        loop {
+            let candidate = {
+                let g = self.chain.lock();
+                let index = g.targets.partition_point(|t| t.seq <= after);
+                g.targets[index..].iter().take_while(|t| t.seq < end)
+                    .find_map(|t| Some((t.seq, t.mm.upgrade()?, t.start, t.end, t.first)))
+            };
+            let Some((seq, mm, start, end, first)) = candidate else { break; };
+            after = seq;
+            f(&mm, start, end, first);
         }
     }
 
@@ -103,14 +147,14 @@ impl AnonVma {
     /// # C: O(N_edges)
     pub fn live_target_count(&self) -> usize {
         let g = self.chain.lock();
-        g.iter().filter(|t| t.mm.upgrade().is_some()).count()
+        g.targets.iter().filter(|t| t.mm.strong_count() != 0).count()
     }
 
     /// Total chain length including dangling entries. Used by
     /// `gc_dangling` to decide whether a compaction pass is worth it.
     /// # C: O(1)
     pub fn raw_chain_len(&self) -> usize {
-        self.chain.lock().len()
+        self.chain.lock().targets.len()
     }
 
     /// Sweep dangling Weak entries out of the chain. Called on
@@ -118,88 +162,9 @@ impl AnonVma {
     /// # C: O(N_edges)
     pub fn gc_dangling(&self) {
         let mut g = self.chain.lock();
-        g.retain(|t| t.mm.upgrade().is_some());
+        g.targets.retain(|t| t.mm.strong_count() != 0);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::address_space::AddressSpace;
-    use alloc::vec;
-    use alloc::vec::Vec;
-
-    fn fresh_as() -> Arc<AddressSpace> {
-        AddressSpace::new(0xdead_0000).expect("AS::new for hosted test")
-    }
-
-    #[test]
-    fn attach_walk_yields_target() {
-        let av = AnonVma::new();
-        let mm = fresh_as();
-        av.attach(Arc::downgrade(&mm), 0x1000, 0x2000);
-        let mut hits: Vec<(u64, u64)> = Vec::new();
-        av.walk(|_, s, e| hits.push((s, e)));
-        assert_eq!(hits, vec![(0x1000, 0x2000)]);
-    }
-
-    #[test]
-    fn dangling_weak_skipped_by_walk() {
-        let av = AnonVma::new();
-        {
-            let mm = fresh_as();
-            av.attach(Arc::downgrade(&mm), 0x4000, 0x5000);
-        } // mm Arc dropped here; weak now dangling.
-        let mut hits = 0;
-        av.walk(|_, _, _| hits += 1);
-        assert_eq!(hits, 0);
-        assert_eq!(av.live_target_count(), 0);
-    }
-
-    #[test]
-    fn detach_removes_one_matching_edge() {
-        let av = AnonVma::new();
-        let mm = fresh_as();
-        av.attach(Arc::downgrade(&mm), 0x1000, 0x2000);
-        av.attach(Arc::downgrade(&mm), 0x2000, 0x3000);
-        av.detach(&Arc::downgrade(&mm), 0x1000, 0x2000);
-        assert_eq!(av.live_target_count(), 1);
-        let mut starts: Vec<u64> = Vec::new();
-        av.walk(|_, s, _| starts.push(s));
-        assert_eq!(starts, vec![0x2000]);
-    }
-
-    #[test]
-    fn fork_chain_two_mms_walked() {
-        let av = AnonVma::new();
-        let parent = fresh_as();
-        let child  = fresh_as();
-        av.attach(Arc::downgrade(&parent), 0x10_0000, 0x11_0000);
-        av.attach(Arc::downgrade(&child),  0x10_0000, 0x11_0000);
-        let mut count = 0;
-        av.walk(|_, _, _| count += 1);
-        assert_eq!(count, 2);
-        assert_eq!(av.live_target_count(), 2);
-    }
-
-    #[test]
-    fn gc_dangling_compacts() {
-        let av = AnonVma::new();
-        {
-            let dead = fresh_as();
-            av.attach(Arc::downgrade(&dead), 0, 0x1000);
-        }
-        let live = fresh_as();
-        av.attach(Arc::downgrade(&live), 0x1000, 0x2000);
-        assert_eq!(av.raw_chain_len(), 2);
-        av.gc_dangling();
-        assert_eq!(av.raw_chain_len(), 1);
-    }
-
-    #[test]
-    fn unique_id_per_anon_vma() {
-        let a = AnonVma::new();
-        let b = AnonVma::new();
-        assert_ne!(a.id, b.id);
-    }
-}
+mod tests;

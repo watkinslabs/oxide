@@ -21,6 +21,8 @@ use crate::Error;
 
 mod anon_name;
 mod lookup;
+mod links;
+pub(crate) use links::Span;
 // Module manifest: anon_name = PR_SET_VMA_ANON_NAME range writer;
 // policy = mbind(2)/set_mempolicy_home_node(2) range writers.
 mod policy;
@@ -36,6 +38,8 @@ fn raw_end_key(end: u64) -> Option<UserVirtAddr> {
 /// virtual address space. Lookup `O(log N)` (`11§4`); insert worst-case
 /// `O(log N)` plus up to two adjacent merges.
 pub struct VmaTree {
+    owner: Option<alloc::sync::Weak<crate::AddressSpace>>,
+    before: BTreeMap<UserVirtAddr, Option<links::Links>>,
     pub(crate) map: BTreeMap<UserVirtAddr, Vma>,
 }
 
@@ -47,19 +51,26 @@ impl Drop for VmaTree {
     /// reclaimed and `ipcs -m` reports attachers that no longer exist.
     /// # C: O(N_vmas)
     fn drop(&mut self) {
-        for v in self.map.values() { crate::vm_ops::vma_closed(v); }
+        for v in self.map.values() {
+            if let Some(mm) = &self.owner {
+                if let Some(a) = &v.anon_vma { a.detach(mm, v.start.as_u64(), v.end.as_u64()); }
+                if let Some(f) = &v.file_rmap { f.detach(mm, v.start.as_u64(), v.end.as_u64(), 0); }
+            }
+            crate::vm_ops::vma_closed(v);
+        }
     }
 }
 
 impl VmaTree {
     /// # C: O(1)
-    pub fn new() -> Self { Self { map: BTreeMap::new() } }
+    pub fn new() -> Self { Self { map: BTreeMap::new(), owner: None, before: BTreeMap::new() } }
 
     /// Every VMA that enters the tree goes through here, so Linux's
     /// `vm_ops->open` runs exactly once per VMA birth — `shmat`'s mmap, a
     /// fork copy, and each fragment of a split alike.
     /// # C: O(log N)
     fn map_put(&mut self, key: UserVirtAddr, vma: Vma) {
+        self.mark(key);
         crate::vm_ops::vma_opened(&vma);
         self.map.insert(key, vma);
     }
@@ -67,7 +78,7 @@ impl VmaTree {
     /// Put a VMA back that never left as far as `vm_ops` is concerned — a
     /// re-key, not a birth. Pairs with [`VmaTree::map_take`].
     /// # C: O(log N)
-    fn map_reinsert(&mut self, key: UserVirtAddr, vma: Vma) { self.map.insert(key, vma); }
+    fn map_reinsert(&mut self, key: UserVirtAddr, vma: Vma) { self.mark(key); self.map.insert(key, vma); }
 
     /// Take a VMA out WITHOUT running `vm_ops->close`. Every caller either
     /// re-keys it or replaces it with fragments and then closes it
@@ -76,7 +87,7 @@ impl VmaTree {
     /// segment to zero mid-mprotect, destroying it under the fragments that
     /// are about to reference it.
     /// # C: O(log N)
-    fn map_take(&mut self, key: &UserVirtAddr) -> Option<Vma> { self.map.remove(key) }
+    fn map_take(&mut self, key: &UserVirtAddr) -> Option<Vma> { self.mark(*key); self.map.remove(key) }
 
     /// # C: O(1)
     pub fn len(&self) -> usize { self.map.len() }
@@ -125,20 +136,40 @@ impl VmaTree {
             if lower.end.as_u64() > new_start.as_u64() { return Err(Error::Inval); }
         }
         // Take the VMA out, mutate, re-insert under the new key.
-        let mut v = self.map_take(&current_start).ok_or(Error::Inval)?;
+        let v = self.map.get(&current_start).ok_or(Error::Inval)?;
         if !v.flags.contains(crate::vma::VmaFlags::GROWSDOWN) {
-            // Re-insert unchanged on misuse.
-            self.map_reinsert(current_start, v);
+
             return Err(Error::Inval);
         }
+        let base = v.anon_pgoff.checked_sub((current_start.as_u64() - new_start.as_u64()) / hal::PAGE_SIZE_BYTES).ok_or(Error::Inval)?;
+        let mut v = self.map_take(&current_start).expect("validated stack");
+        v.anon_pgoff = base;
         v.start = new_start;
         self.map_reinsert(new_start, v);
+        self.publish();
         Ok(())
+    }
+
+    fn overlapping(&self, start: UserVirtAddr, end: UserVirtAddr) -> alloc::collections::btree_map::Range<'_, UserVirtAddr, Vma> {
+        let first = self.map.range(..=start).next_back().filter(|(_, v)| v.end > start).map_or(start, |(k, _)| *k);
+        self.map.range(first..end.max(first))
+    }
+
+    /// Mappings intersecting a validated byte range, including its predecessor.
+    pub(crate) fn intersecting(&self, start: UserVirtAddr, end: u64) -> impl Iterator<Item = &Vma> {
+        self.overlapping(start, raw_end_key(end).expect("validated user range")).map(|(_, v)| v)
+    }
+
+    pub(crate) fn expand_end(&mut self, start: UserVirtAddr, end: UserVirtAddr) {
+        self.mark(start);
+        self.map.get_mut(&start).expect("validated source VMA").end = end;
+        self.try_merge_right(start);
+        self.publish();
     }
 
     /// Iterator over VMAs in ascending address order.
     /// # C: O(N) total
-    pub fn iter(&self) -> impl Iterator<Item = &Vma> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Vma> {
         self.map.values()
     }
 
@@ -173,20 +204,15 @@ impl VmaTree {
         }
         let key = vma.start;
         self.map_put(key, vma);
-        self.try_merge_left(key);
-        // After a left-merge, the entry now lives under the left key;
-        // try_merge_right needs to operate from whichever key still
-        // exists. Easiest correct path: scan once more from `key` or
-        // its predecessor.
-        let after_left = if self.map.contains_key(&key) {
-            key
-        } else {
-            // Left-merge consumed `key`; its content now lives under
-            // the floor of `key`.
-            self.map.range(..key).next_back().map(|(k, _)| *k).unwrap_or(key)
-        };
-        self.try_merge_right(after_left);
+        self.merge_neighbors(key);
+        self.publish();
         Ok(())
+    }
+
+    fn merge_neighbors(&mut self, key: UserVirtAddr) {
+        self.try_merge_left(key);
+        let survivor = *self.map.range(..=key).next_back().expect("merged VMA").0;
+        self.try_merge_right(survivor);
     }
 
     fn try_merge_left(&mut self, key: UserVirtAddr) {
@@ -201,8 +227,10 @@ impl VmaTree {
         // its `vm_ops->close` runs even though the range stays mapped.
         let cur = self.map_take(&key).expect("just-inserted key");
         crate::vm_ops::vma_closed(&cur);
+        self.mark(lk);
         let left = self.map.get_mut(&lk).expect("left-floor key");
         left.end = cur.end;
+        if cur.anon_pages.load(core::sync::atomic::Ordering::Relaxed) { left.anon_pages.store(true, core::sync::atomic::Ordering::Relaxed); }
         let combined = left.rss.load(core::sync::atomic::Ordering::Relaxed)
             + cur.rss.load(core::sync::atomic::Ordering::Relaxed);
         left.rss.store(combined, core::sync::atomic::Ordering::Relaxed);
@@ -221,8 +249,10 @@ impl VmaTree {
         if !mergeable { return; }
         let right = self.map_take(&rk).expect("right-ceil key");
         crate::vm_ops::vma_closed(&right);
+        self.mark(key);
         let cur = self.map.get_mut(&key).expect("merge-target key");
         cur.end = right.end;
+        if right.anon_pages.load(core::sync::atomic::Ordering::Relaxed) { cur.anon_pages.store(true, core::sync::atomic::Ordering::Relaxed); }
         let combined = cur.rss.load(core::sync::atomic::Ordering::Relaxed)
             + right.rss.load(core::sync::atomic::Ordering::Relaxed);
         cur.rss.store(combined, core::sync::atomic::Ordering::Relaxed);

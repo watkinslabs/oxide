@@ -81,7 +81,13 @@ impl From<WalkErr> for MapErr {
 /// x86_64 walker bit semantics.
 pub struct PtWalkerX86;
 
+impl PtWalkerX86 {
+    /// Hardware dirty bit shared by base-page and block descriptors. # C: O(1)
+    pub fn leaf_is_dirty(raw: u64) -> bool { raw & DIRTY_BIT != 0 }
+}
+
 impl PtWalker for PtWalkerX86 {
+    const PROTECTION_MASK: u64 = RW_BIT | (1 << 2) | (0xf << 59) | NX_BIT;
     const PHYS_MASK: u64 = PHYS_MASK_X86;
 
     /// `mov {}, cr3` — privileged but legal at CPL=0.

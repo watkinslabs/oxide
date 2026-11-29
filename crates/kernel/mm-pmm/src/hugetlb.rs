@@ -28,9 +28,9 @@ mod tests;
 pub use sizes::{HugePageSize, size_from_log, DEFAULT_HUGE_SHIFT, HUGE_FLAG_ENCODE_MASK, HUGE_FLAG_ENCODE_SHIFT};
 pub use hstate::{HstateCounts, ResizePlan};
 pub use subpool::{Subpool, SubpoolCharge, NO_LIMIT};
-pub use charge::{PageCharge, ReservationToken, granule_of};
+pub use charge::{PageCharge, ReservationToken, SubpoolRef, granule_of};
 pub use pool::{
-    alloc_huge_frame, free_huge_frame, huge_frame_dec_and_maybe_release, huge_frame_inc_ref,
+    alloc_huge_frame, alloc_huge_frame_in_subpool, free_huge_frame, huge_frame_dec_and_maybe_release, huge_frame_inc_ref, put_huge_object,
     nr_hugepages, free_hugepages, resv_hugepages, surplus_hugepages,
     nr_overcommit_hugepages, set_nr_overcommit_hugepages, set_nr_hugepages, reserve, unreserve,
     owns,

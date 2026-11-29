@@ -220,19 +220,22 @@ core::arch::global_asm!(
     "    mov  x0, sp",
     "    bl   oxide_arm_software_step_handler",
     "    str  x0,       [sp, #0xc8]",
-    // The synchronous EL0 traps that are NOT syscalls reach userspace through
-    // this block, which — unlike the SVC path — never ran the return-to-user
-    // work loop. A SIGILL/SIGTRAP the hook above queued therefore waited for
-    // the task's NEXT kernel entry, which for a `siglongjmp`-style probe
-    // handler is never. Linux `el0_undef`/`el0_dbg` both end in
-    // `arm64_exit_to_user_mode(regs)`; so do we now. The x0 slot is refreshed
-    // from the frame afterwards because a delivered signal re-seeds gp[0] with
-    // the handler's first AAPCS64 argument.
+    "oxide_sync_exit_to_user:",
+    "    mov  x19, xzr",
+    "oxide_sysreg_exit_to_user:",
     "    mov  x0,  sp",
     "    bl   oxide_irq_exit_to_user",
     "    ldr  x0,       [sp, #0x00]",
     "    str  x0,       [sp, #0xc8]",
+    // A caught signal can replace the PC during the work loop.
+    "    ldr  x1, [sp, #0xb0]",
+    "    cmp  x19, x1",
+    "    ccmp x19, #0, #4, eq",
+    "    cset x1, ne",
+    "    b    oxide_sync_restore_step",
     "oxide_lower_sync_restore:",
+    "    mov  x1, xzr",
+    "oxide_sync_restore_step:",
     // F51: arm SS bits if Task.singlestep is set. Hook ORs (1<<21)
     // into the saved SPSR slot at [sp+0xb8] and writes MDSCR_EL1.SS.
     // Hook clobbers x0..x15; the post-hook restores reload
@@ -308,19 +311,7 @@ core::arch::global_asm!(
     "    mov  x0, sp",
     "    bl   oxide_arm_undef_handler",
     "    str  x0,       [sp, #0xc8]",
-    // The synchronous EL0 traps that are NOT syscalls reach userspace through
-    // this block, which — unlike the SVC path — never ran the return-to-user
-    // work loop. A SIGILL/SIGTRAP the hook above queued therefore waited for
-    // the task's NEXT kernel entry, which for a `siglongjmp`-style probe
-    // handler is never. Linux `el0_undef`/`el0_dbg` both end in
-    // `arm64_exit_to_user_mode(regs)`; so do we now. The x0 slot is refreshed
-    // from the frame afterwards because a delivered signal re-seeds gp[0] with
-    // the handler's first AAPCS64 argument.
-    "    mov  x0,  sp",
-    "    bl   oxide_irq_exit_to_user",
-    "    ldr  x0,       [sp, #0x00]",
-    "    str  x0,       [sp, #0xc8]",
-    "    b    oxide_lower_sync_restore",
+    "    b    oxide_sync_exit_to_user",
     "oxide_sysreg_save_block:",
     "    ldr  x9, [sp]",
     "    add  sp, sp, #16",
@@ -351,9 +342,14 @@ core::arch::global_asm!(
     "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    mrs  x1, esr_el1",
+    // A trapped operation can demand-page and block on I/O.
+    "    msr  daifclr, #2",
     "    bl   oxide_arm_sysreg_trap_handler",
-    "    str  x0,       [sp, #0xc8]",
-    "    b    oxide_lower_sync_restore",
+    "    msr  daifset, #2",
+    "    ldr  x19, [sp, #0xb0]",
+    "    cmp  w0, #0",
+    "    csel x19, x19, xzr, ne",
+    "    b    oxide_sysreg_exit_to_user",
     ".size oxide_lower_el_sync_handler, . - oxide_lower_el_sync_handler",
 
     // IRQ entry per `22§5` + `14§6.5`. Frame = 288 B: x0..x18,

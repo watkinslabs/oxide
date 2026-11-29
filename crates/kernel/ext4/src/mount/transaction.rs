@@ -255,8 +255,8 @@ impl Mount {
                         }
                         self.cache_committed(&staged);
                         let mut s = self.state.lock();
-                        for buffer in s.metadata_buffers.values() {
-                            buffer.transaction_owner.store(0, ::core::sync::atomic::Ordering::Release);
+                        for entry in s.metadata_buffers.values() {
+                            entry.buffer.transaction_owner.store(0, ::core::sync::atomic::Ordering::Release);
                         }
                         s.block_bitmap_cache.clear();
                         s.group_free_order.clear();

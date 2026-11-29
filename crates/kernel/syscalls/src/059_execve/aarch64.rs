@@ -299,7 +299,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);
     }
-    let layout = match elf_load::stack::build_user_stack(
+    let layout = match elf_load::stack::build_user_stack_in(mm,
             stack_plan,
             &argv_slices[..argc],
             &envp_slices[..envc],

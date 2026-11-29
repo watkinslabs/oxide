@@ -87,11 +87,9 @@ impl AddressSpace {
             // start and `frame.pa` is a 4 KiB page-cache frame this iteration holds a
             // reference on (taken above when the backing did not already hold one).
             let installed = unsafe {
-                self.map_if_absent_when::<M>(Va(va), Pa(frame.pa), flags, PageSize::P4K, || snapshot.current())
+                self.map_if_absent_when::<M>(vma, Va(va), Pa(frame.pa), flags, PageSize::P4K, || snapshot.current())
             };
-            if installed {
-                self.accounting.install_pte(vma);
-            } else {
+            if !installed {
                 dec_ref(frame.pa);
             }
             va += PAGE_SIZE_BYTES;

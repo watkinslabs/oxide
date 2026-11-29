@@ -65,7 +65,7 @@ unsafe fn drop_previous(owner: PreviousOwner) {
     }
 }
 
-fn replace_locked(meta: &crate::PageMetaArr, pfn: hal::Pfn, raw: *mut (), index: u32) -> PreviousOwner {
+fn replace_locked(meta: &crate::PageMetaArr, pfn: hal::Pfn, raw: *mut (), index: u64) -> PreviousOwner {
     let old = meta.swap_mapping(pfn, raw).unwrap_or(core::ptr::null_mut());
     let _ = meta.set_page_index(pfn, index);
     previous(old)
@@ -101,7 +101,7 @@ fn clone_file_locked(meta: &crate::PageMetaArr, pfn: hal::Pfn) -> Option<Arc<vmm
 /// # Ctx: process
 /// # Sleeps: no
 /// # C: O(1)
-pub unsafe fn set_anon_rmap_for_pa(pa: u64, av: &Arc<vmm::AnonVma>, page_index: u32) {
+pub unsafe fn set_anon_rmap_for_pa(pa: u64, av: &Arc<vmm::AnonVma>, page_index: u64) {
     let Some(meta) = page_meta() else { return; };
     let pfn = pfn(pa);
     let old = {
@@ -121,7 +121,7 @@ pub unsafe fn set_anon_rmap_for_pa(pa: u64, av: &Arc<vmm::AnonVma>, page_index: 
 /// # Ctx: process
 /// # Sleeps: no
 /// # C: O(1)
-pub unsafe fn set_file_rmap_for_pa(pa: u64, rmap: &Arc<vmm::FileRmap>, page_index: u32) {
+pub unsafe fn set_file_rmap_for_pa(pa: u64, rmap: &Arc<vmm::FileRmap>, page_index: u64) {
     let Some(meta) = page_meta() else { return; };
     let pfn = pfn(pa);
     let old = {
@@ -151,10 +151,16 @@ pub fn file_rmap_for_pa(pa: u64) -> Option<Arc<vmm::FileRmap>> {
 /// # Sleeps: no
 /// # C: O(1)
 pub fn anon_vma_for_pa(pa: u64) -> Option<Arc<vmm::AnonVma>> {
+    anon_owner_and_index(pa).map(|(owner, _)| owner)
+}
+
+/// Snapshot both fields of the frame's anonymous mapping under its owner lock.
+/// # C: O(1)
+pub(crate) fn anon_owner_and_index(pa: u64) -> Option<(Arc<vmm::AnonVma>, u64)> {
     let meta = page_meta()?;
     let pfn = pfn(pa);
     let _owner = lock_owner(pfn);
-    clone_anon_locked(meta, pfn)
+    Some((clone_anon_locked(meta, pfn)?, meta.page_index(pfn)?))
 }
 
 fn clear_locked(meta: &crate::PageMetaArr, pfn: hal::Pfn, file: bool) -> PreviousOwner {

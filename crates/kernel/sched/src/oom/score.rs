@@ -1,4 +1,4 @@
-//! `oom_score_adj` ABI, the PMM memory observer, and the badness function.
+//! `oom_score_adj` ABI,  the badness function.
 
 use core::sync::atomic::Ordering;
 
@@ -10,23 +10,7 @@ pub const OOM_SCORE_ADJ_MAX: i32 = 1000;
 const OOM_SCORE_ADJ_SCALE: i64 = 1000;
 /// PID of the globally protected init task.
 pub(super) const INITIAL_PID: u32 = 1;
-/// Linux smaps-style fixed-point PSS precision (`PSS_SHIFT = 12`).
-pub const PSS_UNITS_PER_PAGE: u64 = 1 << 12;
-
-/// Concrete mm facts supplied by PMM.  Resident pages are PSS fixed-point
-/// units derived from the canonical frame mapcount; swap entries remain
-/// mappings until swap exposes its own canonical mapcount.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct OomMemory {
-    pub proportional_resident_units: u64,
-    pub proportional_swap_units: u64,
-    pub page_table_pages: u64,
-}
-
-pub type OomMemoryObserver = fn(&vmm::AddressSpace) -> Option<OomMemory>;
-
 static MANAGED_PAGES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-static MEMORY_OBSERVER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Install the PMM-derived count of managed physical pages.  OOM score
 /// adjustment is undefined without this Linux `totalpages` equivalent, so no
@@ -35,22 +19,7 @@ pub fn install_managed_pages(managed_pages: u64) {
     MANAGED_PAGES.store(managed_pages, Ordering::Release);
 }
 
-/// Install the sole observer that may translate an mm into proportional
-/// resident usage. PMM owns physical mapcounts, preventing VMM accounting
-/// counters from becoming a competing truth source.
-pub fn install_memory_observer(observer: OomMemoryObserver) {
-    MEMORY_OBSERVER.store(observer as usize as u64, Ordering::Release);
-}
-
 pub(super) fn managed_pages() -> u64 { MANAGED_PAGES.load(Ordering::Acquire) }
-
-pub(super) fn memory_observer() -> Option<OomMemoryObserver> {
-    let raw = MEMORY_OBSERVER.load(Ordering::Acquire);
-    if raw == 0 { return None; }
-    // SAFETY: only `install_memory_observer` stores this atomic, from a
-    // same-process function pointer with the exact declared signature.
-    Some(unsafe { core::mem::transmute::<usize, OomMemoryObserver>(raw as usize) })
-}
 
 impl Task {
     /// Set the Linux OOM score adjustment. Values outside the kernel ABI
@@ -88,26 +57,19 @@ impl Task {
     }
 }
 
-/// The reference's badness score in PSS fixed-point units: proportional
-/// resident set plus swap plus page tables, biased by `oom_score_adj` scaled
-/// against total managed memory.
-pub(super) fn badness(memory: OomMemory, adjustment: i32, managed_pages: u64) -> i128 {
-    let resident = i128::from(memory.proportional_resident_units);
-    let swap = i128::from(memory.proportional_swap_units);
-    let page_tables = i128::from(memory.page_table_pages) * i128::from(PSS_UNITS_PER_PAGE);
-    let adjustment = i128::from(adjustment) * i128::from(managed_pages)
-        * i128::from(PSS_UNITS_PER_PAGE) / i128::from(OOM_SCORE_ADJ_SCALE);
-    resident.saturating_add(swap).saturating_add(page_tables).saturating_add(adjustment)
+/// Count this mm's resident mappings, swap entries and page-table frames.
+pub(super) fn badness(mm: &vmm::AddressSpace, adjustment: i32, managed_pages: u64) -> i128 {
+    let counters = mm.accounting_snapshot();
+    let rss = counters.rss_pages();
+    i128::from(rss.total()) + i128::from(rss.swapents) + i128::from(counters.page_table_frames)
+        + i128::from(adjustment) * i128::from(managed_pages / OOM_SCORE_ADJ_SCALE as u64)
 }
 
-/// Linux `/proc/<pid>/oom_score` normalized to the documented 0..=1000
-/// scale. It is derived from the same PMM observer used for selection.
+/// Normalized task score for procfs. # C: O(1)
 pub fn task_score(task: &Task) -> Option<u64> {
-    let managed_pages = managed_pages();
-    let observer = memory_observer()?;
-    if managed_pages == 0 { return None; }
+    let total = managed_pages();
+    if total == 0 { return None; }
     let mm = task.clone_mm_for_oom()?;
-    let score = badness(observer(&mm)?, task.oom_score_adj(), managed_pages).max(0);
-    let total = i128::from(managed_pages) * i128::from(PSS_UNITS_PER_PAGE);
-    Some((score.saturating_mul(i128::from(OOM_SCORE_ADJ_SCALE)) / total) as u64)
+    let score = badness(&mm, task.oom_score_adj(), total).max(0);
+    Some((score * i128::from(OOM_SCORE_ADJ_SCALE) / i128::from(total)) as u64)
 }

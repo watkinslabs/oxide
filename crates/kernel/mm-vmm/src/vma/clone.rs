@@ -1,4 +1,4 @@
-use super::{Vma, VmaBacking, VmaFlags};
+use super::{Vma, VmaBacking};
 use hal::UserVirtAddr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use alloc::sync::Arc;
@@ -7,14 +7,8 @@ impl Clone for Vma {
     fn clone(&self) -> Self {
         Vma {
             start: self.start, end: self.end, prot: self.prot, may_prot: self.may_prot, pkey: self.pkey,
-            // The child does NOT inherit the uffd registration: we advertise
-            // no UFFD_FEATURE_EVENT_FORK, so Linux `dup_userfaultfd` clears
-            // `vm_userfaultfd_ctx` + the `__VM_UFFD_FLAGS` on the child (the
-            // parent's monitor owns the fd and would `UFFDIO_COPY` into the
-            // WRONG mm). Strip EVERY mode flag here; `uffd` is dropped below.
-            // (`Vma::clone` is the fork-dup path exclusively; splits use
-            // `clone_subrange`.)
-            flags: self.flags.difference(VmaFlags::UFFD_MASK),
+            anon_pgoff: self.anon_pgoff,
+            flags: self.flags,
             backing: self.backing.clone(),
             rss: AtomicU64::new(self.rss.load(Ordering::Relaxed)),
             anon_pages: AtomicBool::new(self.anon_pages.load(Ordering::Relaxed)),
@@ -25,7 +19,7 @@ impl Clone for Vma {
             file_rmap: self.file_rmap.as_ref().map(Arc::clone),
             // Linux dup_mmap preserves the VMA's anon-name across fork.
             anon_name: self.anon_name.as_ref().map(Arc::clone),
-            uffd: None,
+            uffd: self.uffd.clone(),
             // Linux `vma_dup_policy` → `mpol_dup`: the child VMA keeps the
             // parent's mbind(2) policy across fork.
             mempolicy: self.mempolicy,
@@ -63,6 +57,7 @@ impl Vma {
             other => other.clone(),
         };
         Vma {
+            anon_pgoff: self.anon_pgoff + off_delta / hal::PAGE_SIZE_BYTES,
             start: new_start,
             end:   new_end,
             prot:  self.prot,

@@ -30,10 +30,12 @@ impl AddressSpace {
     /// Whether `[start, end)` cuts any huge mapping off a huge-page boundary.
     /// # C: O(N_vmas in range)
     pub fn huge_split_refused(&self, start: UserVirtAddr, end: u64) -> bool {
+        Self::huge_split_refused_in(&self.vmas.read(), start, end)
+    }
+
+    pub(super) fn huge_split_refused_in(tree: &crate::VmaTree, start: UserVirtAddr, end: u64) -> bool {
         let s = start.as_u64();
-        for vma in self.vmas.read().iter() {
-            if vma.start.as_u64() >= end { break; }
-            if vma.end.as_u64() <= s { continue; }
+        for vma in tree.intersecting(start, end) {
             let huge = match &vma.backing {
                 VmaBacking::File { backing, .. } => backing.huge_page_size(),
                 _ => 0,

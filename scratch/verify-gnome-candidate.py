@@ -12,12 +12,13 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def wait_changed_frame(runner, qmp, uart, data, log, before, deadline, label):
+def wait_changed_frame(runner, qmp, reader, before, deadline, label, overview):
     while time.monotonic() < deadline:
+        runner.guest_output(reader, runner.qemu, label)
         path, digest = runner.screenshot(qmp, label)
-        if digest != before:
+        if digest != before and runner.overview_on_screen(path) == overview:
             return path, digest
-        runner.uart_pump(uart, data, log, min(1, max(0, deadline - time.monotonic())))
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
     runner.die("frame unchanged before verification deadline; inspect retained evidence")
 
 
@@ -50,18 +51,20 @@ def main():
     qmp = runner.QmpTransactions(lambda: runner.wait_socket(runner.QMP, deadline, "QMP"))
     try:
         with runner.wait_socket(runner.UART, deadline, "UART") as uart, runner.UART_LOG.open("wb") as log:
-            data = bytearray()
-            runner.wait_marker(uart, data, log, "Entering running state", deadline)
-            runner.uart_pump(uart, data, log, 2)
-            _, before = runner.screenshot(qmp, "gnome")
-            runner.keys(qmp, "meta_l")
-            _, after = wait_changed_frame(runner, qmp, uart, data, log,
-                                          before, deadline, "overview")
-            runner.keys(qmp, "meta_l")
-            wait_changed_frame(runner, qmp, uart, data, log, after, deadline, "response")
-            uart.sendall(b"uname -a\n")
-            runner.uart_pump(uart, data, log, 1)
-            print("gnome-verification: session and changed frame captured; visual review required", flush=True)
+            reader = runner.UartReader(uart, log)
+            try:
+                runner.wait_marker(reader, "Entering running state", deadline, runner.qemu)
+                runner.wait_marker(reader, "GNOME Shell started at", deadline, runner.qemu)
+                runner.wait_for_rendered_desktop(qmp, deadline, reader=reader)
+                first, before = runner.screenshot(qmp, "gnome")
+                initial_overview = runner.overview_on_screen(first)
+                runner.keys(qmp, "meta_l")
+                _, after = wait_changed_frame(runner, qmp, reader, before, deadline, "toggle", not initial_overview)
+                runner.keys(qmp, "meta_l")
+                wait_changed_frame(runner, qmp, reader, after, deadline, "response", initial_overview)
+                print("gnome-verification: session reached and frames captured", flush=True)
+            finally:
+                reader.stop()
         runner.qmp(qmp, "quit")
         runner.qemu.wait(timeout=20)
     except BaseException:

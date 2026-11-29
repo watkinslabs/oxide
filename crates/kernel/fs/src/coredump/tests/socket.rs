@@ -107,3 +107,14 @@ fn exchange_marks_an_ack_that_is_too_small_without_reading_a_body() {
     expected.extend_from_slice(&socket_uapi::mark_bytes(Mark::MinSize));
     assert_eq!(output, expected);
 }
+
+#[test]
+fn socket_writer_observes_sndbuf_and_partial_interrupt() {
+    use crate::coredump::{socket_write::send, stream::Chunk};
+    let pair = net::UnixPair::new();
+    let n = send(&pair, net::UnixEnd::A, 4, b"abcdef", || true);
+    assert_eq!(n, Chunk::Took(4));
+    assert_eq!(pair.read(net::UnixEnd::B, 6), b"abcd");
+    assert_eq!(send(&pair, net::UnixEnd::A, 4, b"ef", || false), Chunk::Took(2));
+    assert_eq!(pair.read(net::UnixEnd::B, 6), b"ef");
+}

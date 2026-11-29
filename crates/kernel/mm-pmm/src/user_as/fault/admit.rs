@@ -18,7 +18,7 @@ where
     if present() {
         return Ok(Admitted(()));
     }
-    if matches!(fault, FaultKind::NotPresent { .. }) {
+    if matches!(fault, FaultKind::NotPresent { access } if access != vmm::FaultAccess::Dump) {
         grow();
         if present() {
             return Ok(Admitted(()));

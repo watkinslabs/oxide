@@ -7,6 +7,7 @@ use super::super::alloc::vec::Vec;
 
 const T_VALID: u64 = 1;
 const T_BLOCK: u64 = 1 << 1;
+const T_WRITE: u64 = 1 << 2;
 /// Stands in for an attribute that must survive a split unchanged.
 const T_ATTR: u64 = 1 << 5;
 
@@ -16,6 +17,7 @@ struct Table([u64; ENTRIES_PER_TABLE]);
 struct SplitWalker;
 
 impl PtWalker for SplitWalker {
+    const PROTECTION_MASK: u64 = T_WRITE;
     const PHYS_MASK: u64 = 0xffff_ffff_ffff_f000;
     unsafe fn read_pt_base(_: u64) -> u64 { 0 }
     unsafe fn flush_va(_: u64) {}
@@ -23,7 +25,9 @@ impl PtWalker for SplitWalker {
     fn is_huge_or_block(e: u64) -> bool { e & T_BLOCK != 0 }
     fn pack_table(pa: u64) -> u64 { (pa & Self::PHYS_MASK) | T_VALID }
     fn pack_device_leaf(pa: u64) -> u64 { (pa & Self::PHYS_MASK) | T_VALID }
-    fn pack_4k_leaf(pa: u64, _f: crate::PageFlags) -> u64 { (pa & Self::PHYS_MASK) | T_VALID }
+    fn pack_4k_leaf(pa: u64, f: crate::PageFlags) -> u64 {
+        (pa & Self::PHYS_MASK) | T_VALID | if f.contains(crate::PageFlags::WRITE) { T_WRITE } else { 0 }
+    }
     fn pack_block_leaf(pa: u64, _f: crate::PageFlags) -> u64 {
         (pa & Self::PHYS_MASK) | T_VALID | T_BLOCK | T_ATTR
     }
@@ -39,7 +43,7 @@ impl PtWalker for SplitWalker {
     fn leaf_set_present(raw: u64, present: bool) -> u64 {
         if present { raw | T_VALID } else { raw & !T_VALID }
     }
-    fn leaf_wrprotect(raw: u64) -> u64 { raw }
+    fn leaf_wrprotect(raw: u64) -> u64 { raw & !T_WRITE }
     fn leaf_set_uffd_wp(raw: u64) -> u64 { raw }
     fn leaf_clear_uffd_wp(raw: u64) -> u64 { raw }
     fn leaf_is_uffd_wp(_: u64) -> bool { false }
@@ -194,6 +198,7 @@ fn clearing_and_restoring_one_leaf_is_exactly_reversible() {
 fn a_refusing_architecture_reports_the_block_it_would_not_split() {
     struct NoSplit;
     impl PtWalker for NoSplit {
+        const PROTECTION_MASK: u64 = 0;
         const PHYS_MASK: u64 = SplitWalker::PHYS_MASK;
         unsafe fn read_pt_base(_: u64) -> u64 { 0 }
         unsafe fn flush_va(_: u64) {}
@@ -301,4 +306,45 @@ fn children_tile_the_parent_block_exactly() {
     let m = 6u64 << 21;
     assert_eq!(child_output_pa(m, 2, 0), m);
     assert_eq!(child_output_pa(m, 2, ENTRIES_PER_TABLE - 1), m + (2 << 20) - (4 << 10));
+}
+
+
+#[test]
+fn protection_changes_a_whole_block_and_rejects_a_partial_descriptor_update() {
+    let va = 5 << L1_SHIFT;
+    let span = super::level_span_bytes(1);
+    let mut tree = block_tree(va, span);
+    let idx = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
+    tree._l1.0[idx] |= T_WRITE;
+    let original = tree._l1.0[idx];
+    // SAFETY: this test exclusively owns all aligned page-table allocations.
+    unsafe {
+        let partial = crate::pt_walker::protect_leaf_at_root::<SplitWalker>(
+            tree.root_pa, va, va + crate::PAGE_SIZE_BYTES, 0, crate::PageFlags::READ, |_, _| false);
+        assert!(partial.partial);
+        assert_eq!(tree._l1.0[idx], original);
+        let block = crate::pt_walker::protect_leaf_at_root::<SplitWalker>(
+            tree.root_pa, va, va + span, 0, crate::PageFlags::READ, |_, _| false);
+        assert!(block.changed);
+        assert_eq!(block.next_va, va + span);
+        assert_eq!(tree._l1.0[idx], original & !T_WRITE);
+        let hole = crate::pt_walker::protect_leaf_at_root::<SplitWalker>(
+            tree.root_pa, va + span, va + 2 * span, 0, crate::PageFlags::READ, |_, _| false);
+        assert!(hole.old.is_none() && !hole.changed);
+        assert_eq!(hole.next_va, va + 2 * span);
+    }
+}
+
+#[test]
+fn explicit_root_walk_preserves_the_offset_within_a_huge_leaf() {
+    let head = 2 << L1_SHIFT;
+    let va = (3 << L1_SHIFT) + 12 * (1 << L3_SHIFT);
+    let mut tree = block_tree(va, head);
+    let slot = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
+    // A low physical-mask bit may encode a block attribute (e.g. large-page PAT).
+    tree._l1.0[slot] |= 1 << L3_SHIFT;
+    let raw = tree._l1.0[slot];
+    // SAFETY: the test owns both table pages and no sibling mutates them.
+    let got = unsafe { super::super::translate_at_root::<SplitWalker>(tree.root_pa, va, 0) };
+    assert_eq!(got, Some((head + 12 * (1 << L3_SHIFT), raw, 1)));
 }

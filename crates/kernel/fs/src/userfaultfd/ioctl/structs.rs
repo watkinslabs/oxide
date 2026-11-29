@@ -94,8 +94,8 @@ pub fn cur_cap_sys_ptrace() -> bool {
 /// an op that publishes pages at an address must be issued by the monitor
 /// responsible for that address.
 /// # C: O(1)
-pub fn ctx_is(vma_ctx: &Arc<dyn vmm::UffdContext>, ufd: &Arc<UfData>) -> bool {
-    core::ptr::eq(Arc::as_ptr(vma_ctx) as *const u8, Arc::as_ptr(ufd) as *const u8)
+pub fn ctx_is(vma_ctx: &Arc<dyn vmm::UffdContext>, ufd: &UfData) -> bool {
+    core::ptr::eq(Arc::as_ptr(vma_ctx) as *const u8, ufd as *const UfData as *const u8)
 }
 
 #[cfg(test)]

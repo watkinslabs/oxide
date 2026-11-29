@@ -84,9 +84,6 @@ fn mapcount_inc_dec_roundtrip() {
 
 #[test]
 fn meta_size_matches_spec() {
-    #[cfg(not(feature = "debug-watchdog"))]
-    assert_eq!(core::mem::size_of::<PageMeta>(), 48);
-    #[cfg(feature = "debug-watchdog")]
     assert_eq!(core::mem::size_of::<PageMeta>(), 56);
 }
 
@@ -97,4 +94,19 @@ fn pagetable_context_uses_mapping_slot_without_layout_growth() {
     assert!(a.flags(pfn).unwrap().contains(PageFlags::PAGETABLE)); assert_eq!(a.mapping(pfn).unwrap() as usize as u64, root_pa);
     a.clear_flags(pfn, PageFlags::PAGETABLE).unwrap(); a.set_mapping(pfn, core::ptr::null_mut()).unwrap();
     assert!(!a.flags(pfn).unwrap().contains(PageFlags::PAGETABLE)); assert!(a.mapping(pfn).unwrap().is_null());
+}
+
+#[test]
+fn follow_reference_outlives_a_removed_pte_without_counting_as_a_mapping() {
+    let meta = leak_arr(0, 1);
+    let pfn = Pfn(0);
+    assert!(!meta.try_get_live_ref(pfn));
+    meta.inc_ref(pfn).unwrap();
+    meta.inc_map(pfn).unwrap();
+    assert!(meta.try_get_live_ref(pfn));
+    assert_eq!(meta.mapcount(pfn), Some(1));
+    meta.dec_map(pfn).unwrap();
+    assert_eq!(meta.dec_ref(pfn), Some(1));
+    assert_eq!(meta.mapcount(pfn), Some(0));
+    assert_eq!(meta.dec_ref(pfn), Some(0));
 }

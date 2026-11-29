@@ -226,7 +226,7 @@ pub(super) fn qemu_run_grub_x86_64(
         std::env::var_os("OXIDE_QEMU_VIRTIO_GPU").is_some(),
         std::env::var_os("OXIDE_QEMU_SIMPLEFB").is_some(),
     );
-    let gpu_dev = display.primary_virtio_gpu.then(|| super::common::virtio_gpu_device_arg(None));
+    let gpu_dev = display.primary_virtio_gpu.then(|| super::common::virtio_gpu_device_arg());
     let uart_chardev = match std::env::var("OXIDE_QEMU_UART_SOCK") {
         Ok(p) if !p.is_empty() => {
             let _ = std::fs::remove_file(&p);

@@ -6,6 +6,7 @@ use alloc::sync::Arc;
 
 use super::pattern::{self, CoreContext, SocketProtocol};
 use super::socket_protocol::{self, Owner};
+use super::stream::{Chunk, Delivery, Sink};
 
 /// Prepared destination, selected before any core image is generated.
 pub enum Target {
@@ -38,21 +39,28 @@ pub fn prepare(raw: &[u8], cx: &CoreContext) -> Option<Target> {
 }
 
 /// Finish kernel-owned delivery and the optional collector wait. # C: O(body.len() + wait)
-pub fn deliver(sock: &Arc<net::sock::InetSocket>, body: &[u8], wait: bool) {
-    if !write_all(sock, body) { return }
+pub fn deliver(sock: &Arc<net::sock::InetSocket>, wait: bool, emit: impl FnOnce(&mut dyn Sink) -> Delivery) {
+    emit(&mut |bytes: &[u8]| send(sock, bytes));
     finish(sock, wait);
 }
 
 /// Finish userspace-owned handling without constructing or sending an image. # C: O(wait)
 pub fn finish_userspace(sock: &Arc<net::sock::InetSocket>, wait: bool) { finish(sock, wait); }
 
-fn write_all(sock: &Arc<net::sock::InetSocket>, mut bytes: &[u8]) -> bool {
-    while !bytes.is_empty() {
-        let Ok(n) = sock.write_kernel(bytes) else { return false };
-        if n == 0 { return false }
-        bytes = &bytes[n..];
-    }
-    true
+fn send(sock: &net::sock::InetSocket, bytes: &[u8]) -> Chunk {
+    if net::sock_opts::check_send(sock).is_err() { return Chunk::Refused }
+    let (pair, end) = match &*sock.kind.lock() {
+        net::sock::SockKind::Unix(pair, end) => (pair.clone(), *end),
+        _ => return Chunk::Refused,
+    };
+    let cap = sock.opts.base.sndbuf.load(core::sync::atomic::Ordering::Acquire) as usize;
+    super::socket_write::send(&pair, end, cap, bytes, || {
+        sched::live::current().is_some_and(super::limits::task_interrupted)
+    })
+}
+
+fn write_all(sock: &net::sock::InetSocket, bytes: &[u8]) -> bool {
+    send(sock, bytes) == Chunk::Took(bytes.len())
 }
 
 fn read_exact(sock: &Arc<net::sock::InetSocket>, mut bytes: &mut [u8]) -> bool {

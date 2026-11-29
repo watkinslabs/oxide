@@ -156,7 +156,7 @@ fn load_image(mm: &Arc<vmm::AddressSpace>, program: &[u8], info: &SubprocessInfo
         return Err(-(Errno::Enomem.as_i32()));
     }
     stage!(b"stack-prefaulted");
-    let layout = elf_load::stack::build_user_stack(
+    let layout = elf_load::stack::build_user_stack_in(mm,
             stack_plan, &argv_slices, &envp_slices, &img,
             &random16, info.path_bytes(), 0, arch::cpu_hwcap(), arch::cpu_hwcap2(),
             // A helper runs with the full kernel credential set and gains no

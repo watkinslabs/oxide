@@ -32,21 +32,8 @@ unsafe extern "C" fn _start_rust() -> ! {
     // writes VBAR_EL1 to a kernel-owned 0x800-aligned vector table.
     unsafe { hal_aarch64::install_default_vbar(); }
 
-    // Enable FP/SIMD at EL0/EL1 globally. v1 doesn't do lazy
-    // FP context switch (the per-task FpuStateAArch64 + trap-on-
-    // first-use machinery in hal_aarch64::fpu exists but is unused);
-    // enable unconditionally so user binaries built with NEON
-    // intrinsics (memcpy, glibc strxx, etc.) don't trap.
-    hal_aarch64::fpu_enable();
-    // Stage-1 permission overlay (protection keys). The BSP is the CPU that
-    // decides: it reads the ID registers and latches the answer, and every
-    // secondary CPU then follows that latch instead of re-deciding, so a
-    // big.LITTLE package cannot end up applying the overlay on some cores and
-    // ignoring it on others. Must follow fpu_enable — both write CPACR_EL1.
-    // SAFETY: BSP bring-up at EL1 before EL0 starts; TCR2_EL1/CPACR_EL1 are per-CPU and this CPU is their sole writer.
-    unsafe { hal_aarch64::setup_poe(true); }
-    // SAFETY: BSP bring-up before EL0 starts; enables architected counter reads for userspace.
-    unsafe { hal_aarch64::timer::enable_el0_counter_access(); }
+    // SAFETY: this CPU is at EL1, before its first return to userspace.
+    unsafe { hal_aarch64::init_el0_access(true); }
     // Latch how many hardware breakpoint / watchpoint slots this CPU actually
     // implements, from its own feature register. A tracer is told the real
     // number through the debug regsets, and the count varies by implementation

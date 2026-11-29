@@ -95,7 +95,7 @@ fn kill_group_sigsys(s: &Sigsys) -> ! {
     unsafe {
         ::fs::coredump::write_for_current(Signum::Sigsys as i32,
             crate::arch_frame::current_user_regs(),
-            Some(info.payload(Signum::Sigsys as u32)));
+            Some(info.payload(Signum::Sigsys as u32)), crate::signal_dispatch::core_file::open);
     }
     sched::live::terminate_current_with_signal(Signum::Sigsys.as_u8())
 }

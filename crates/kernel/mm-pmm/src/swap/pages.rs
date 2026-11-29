@@ -6,6 +6,16 @@ use super::*;
 /// # C: O(area slots + page I/O)
 pub fn store_page(page: &[u8], memcg: u64) -> Result<SwapEntry> {
     if page.len() != hal::PAGE_SIZE_BYTES as usize { return Err(SwapError::Inval); }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(page.len()).map_err(|_| SwapError::NoMem)?;
+    buffer.extend_from_slice(page);
+    store_owned_page(buffer, memcg).map(|(entry, _)| entry)
+}
+
+/// Submit an owned snapshot and return its buffer for optional post-I/O validation.
+/// # C: O(area slots + page I/O)
+pub(crate) fn store_owned_page(page: Vec<u8>, memcg: u64) -> Result<(SwapEntry, Vec<u8>)> {
+    if page.len() != hal::PAGE_SIZE_BYTES as usize { return Err(SwapError::Inval); }
     let (kind, offset, device, start_block, len_blocks) = {
         let mut areas = AREAS.lock();
         let priority = areas.areas.iter().flatten()
@@ -22,7 +32,7 @@ pub fn store_page(page: &[u8], memcg: u64) -> Result<SwapEntry> {
         area.set_slot(offset, Slot::Writing)?;
         (kind as u8, offset as u64, area.device.clone(), area.page_block(offset as u64)?, area.blocks_per_page)
     };
-    let mut request = BlockRequest::new_write(start_block, len_blocks, page.to_vec());
+    let mut request = BlockRequest::new_write(start_block, len_blocks, page);
     if let Err(error) = device.submit_sync(&mut request) {
         let mut areas = AREAS.lock();
         if let Some(area) = areas.areas.get_mut(kind as usize).and_then(Option::as_mut) {
@@ -33,8 +43,8 @@ pub fn store_page(page: &[u8], memcg: u64) -> Result<SwapEntry> {
     let mut areas = AREAS.lock();
     let area = areas.areas.get_mut(kind as usize).and_then(Option::as_mut).ok_or(SwapError::NoSuchArea)?;
     if area.slot(offset as usize) != Some(Slot::Writing) { return Err(SwapError::Io); }
-    area.set_slot(offset as usize, Slot::Used { refs: INITIAL_SLOT_PTE_REFS, memcg })?;
-    SwapEntry::new(kind, offset).ok_or(SwapError::Inval)
+    area.set_slot(offset as usize, Slot::Used { refs: INITIAL_SLOT_PTE_REFS, readers: 0, memcg })?;
+    Ok((SwapEntry::new(kind, offset).ok_or(SwapError::Inval)?, request.buffer))
 }
 /// Read a complete swapped page without releasing its slot. The fault handler
 /// frees it only after it has installed the replacement present PTE.
@@ -65,9 +75,9 @@ pub fn retain_page(entry: SwapEntry) -> Result<()> {
     // parent leaf and retrying from RAM, preserving the Linux drain contract.
     if area.draining { return Err(SwapError::Busy); }
     match area.slot(entry.offset() as usize) {
-        Some(Slot::Used { refs, memcg }) => {
+        Some(Slot::Used { refs, readers, memcg }) if refs != 0 => {
             area.set_slot(entry.offset() as usize,
-                Slot::Used { refs: refs.checked_add(1).ok_or(SwapError::NoSpace)?, memcg })
+                Slot::Used { refs: refs.checked_add(1).ok_or(SwapError::NoSpace)?, readers, memcg })
         }
         _ => Err(SwapError::Inval),
     }
@@ -86,34 +96,53 @@ pub fn pte_mapcount(entry: SwapEntry) -> Result<u32> {
     }
 }
 
+/// Pin one in-flight read independently of PTE references, including during swapoff.
+pub(crate) struct SwapReadPin { entry: SwapEntry, pub(crate) memcg: u64 }
+
+pub(crate) fn pin_swap_read(entry: SwapEntry) -> Result<SwapReadPin> {
+    let mut areas = AREAS.lock();
+    let area = areas.areas.get_mut(entry.kind() as usize).and_then(Option::as_mut).ok_or(SwapError::NoSuchArea)?;
+    let slot = entry.offset() as usize;
+    let Some(Slot::Used { refs, readers, memcg }) = area.slot(slot) else { return Err(SwapError::Inval); };
+    if refs == 0 { return Err(SwapError::Inval); }
+    area.set_slot(slot, Slot::Used { refs, readers: readers.checked_add(1).ok_or(SwapError::NoSpace)?, memcg })?;
+    Ok(SwapReadPin { entry, memcg })
+}
+
+impl Drop for SwapReadPin {
+    fn drop(&mut self) { let _ = release_page(self.entry, true); }
+}
+
 /// Drop one PTE reference after its data has been made resident again or the
 /// swapped PTE is unmapped. The slot is reusable only after its final PTE.
 /// # C: O(1)
-pub fn free_page(entry: SwapEntry) -> Result<()> {
+pub fn free_page(entry: SwapEntry) -> Result<()> { release_page(entry, false) }
+
+fn release_page(entry: SwapEntry, reader: bool) -> Result<()> {
     let release = {
         let mut areas = AREAS.lock();
         let area = areas.areas.get_mut(entry.kind() as usize).and_then(Option::as_mut).ok_or(SwapError::NoSuchArea)?;
-        match area.slot(entry.offset() as usize) {
-            Some(Slot::Used { refs: INITIAL_SLOT_PTE_REFS, memcg }) => {
-                area.set_slot(entry.offset() as usize, Slot::Releasing)?;
-                Some((area.device.clone(), area.page_block(entry.offset())?, area.blocks_per_page, area.discard, memcg))
-            }
-            Some(Slot::Used { refs, memcg }) => {
-                area.set_slot(entry.offset() as usize, Slot::Used { refs: refs - 1, memcg })?;
-                None
-            }
-            _ => return Err(SwapError::Inval),
+        let offset = entry.offset() as usize;
+        let Some(Slot::Used { refs, readers, memcg }) = area.slot(offset) else { return Err(SwapError::Inval); };
+        let refs = refs.checked_sub(u32::from(!reader)).ok_or(SwapError::Inval)?;
+        let readers = readers.checked_sub(u32::from(reader)).ok_or(SwapError::Inval)?;
+        if refs == 0 && readers == 0 {
+            area.set_slot(offset, Slot::Releasing)?;
+            Some((area.device.clone(), area.page_block(entry.offset())?, area.blocks_per_page, area.discard, memcg))
+        } else {
+            area.set_slot(offset, Slot::Used { refs, readers, memcg })?;
+            None
         }
     };
     let Some((device, start_block, len_blocks, policy, memcg)) = release else { return Ok(()); };
     let result = device.swap_slot_free_notify(start_block, len_blocks).map_err(SwapError::from);
+    if policy.pages() { let _ = discard::discard_range(device.as_ref(), start_block, len_blocks); }
     let mut areas = AREAS.lock();
     let area = areas.areas.get_mut(entry.kind() as usize).and_then(Option::as_mut).ok_or(SwapError::NoSuchArea)?;
     if area.slot(entry.offset() as usize) != Some(Slot::Releasing) { return Err(SwapError::Io); }
     area.set_slot(entry.offset() as usize, Slot::Free)?;
     cgroup::uncharge_swap(memcg, hal::PAGE_SIZE_BYTES);
     drop(areas);
-    if policy.pages() { let _ = discard::discard_range(device.as_ref(), start_block, len_blocks); }
     result
 }
 

@@ -61,6 +61,13 @@ impl Ext4FrameStore {
     /// (journaled), clamped to i_size. `fsync`/`msync`/inode-drop driver.
     /// # C: O(N_dirty)
     pub(crate) fn writeback(&self) -> Result<(), ()> {
+        // SAFETY: writeback may replace and free extent leaves; wait for all
+        // readers of the old inode root before starting a transaction.
+        let _invalidate = unsafe { self.invalidate_lock.write() };
+        self.writeback_locked()
+    }
+
+    pub(crate) fn writeback_locked(&self) -> Result<(), ()> {
         let Some(_active) = self.begin_writeback() else { return Ok(()); };
         self.writeback_idxs(self.take_dirty_all())
     }
@@ -69,6 +76,12 @@ impl Ext4FrameStore {
     /// dirty pages intersecting `[start, end)` (`end == u64::MAX` = to EOF).
     /// Pages outside the window stay dirty. # C: O(N_dirty in range)
     pub(crate) fn writeback_range(&self, start: u64, end: u64) -> Result<(), ()> {
+        // SAFETY: callers enter without a mapping lock; extent mutation can sleep.
+        let _invalidate = unsafe { self.invalidate_lock.write() };
+        self.writeback_range_locked(start, end)
+    }
+
+    pub(crate) fn writeback_range_locked(&self, start: u64, end: u64) -> Result<(), ()> {
         let Some(_active) = self.begin_writeback() else { return Ok(()); };
         let lo = start / PG as u64;
         let hi = if end == u64::MAX { u64::MAX } else { (end + PG as u64 - 1) / PG as u64 };
@@ -79,7 +92,7 @@ impl Ext4FrameStore {
     /// any dirtied or failed pages that another writer returned to the store.
     pub(crate) fn writeback_and_wait(&self) -> Result<(), ()> {
         loop {
-            self.writeback()?;
+            self.writeback_locked()?;
             // SAFETY: waiters hold no frame, transaction or page-table locks.
             let _ = unsafe { sched::live::wait_event_uninterruptible(&self.writeback_wait,
                 || self.active_writebacks.load(Ordering::Acquire) == 0) };

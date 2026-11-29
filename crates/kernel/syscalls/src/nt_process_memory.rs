@@ -88,12 +88,12 @@ fn copy_remote_process(read: bool, target: &vmm::AddressSpace, source: u64,
             else if read { vmm::FaultAccess::Read } else { vmm::FaultAccess::Write };
         if pmm::user_as::prefault_user_range_with_access(target, remote & !(PAGE as u64 - 1), count as u64, access).is_err() { break; }
         let n = if read {
-            let n = unsafe { pmm::user_as::read_foreign_user(target.root_pa(), src, &mut scratch[..count]) };
+            let n = unsafe { pmm::user_as::read_foreign_user(&target, src, &mut scratch[..count]) };
             if n != 0 && uaccess::copy_to_user(dst, &scratch[..n]).is_err() { break; }
             n
         } else {
             if uaccess::copy_from_user(&mut scratch[..count], src).is_err() { break; }
-            unsafe { pmm::user_as::write_foreign_user(target.root_pa(), dst, &scratch[..count]) }
+            unsafe { pmm::user_as::write_foreign_user(&target, dst, &scratch[..count]) }
         };
         if n == 0 { break; }
         copied += n;
