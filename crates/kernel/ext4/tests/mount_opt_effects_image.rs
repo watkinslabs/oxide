@@ -6,6 +6,7 @@
 //! than looking correct in the option state.
 
 extern crate alloc;
+mod common;
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -524,4 +525,53 @@ fn per_file_journal_mode_home_block_before_commit() {
     }
     assert!(observations.iter().all(|&(_, _, actual, expected)| actual == expected),
         "mount mode / inode +j / staged before commit / Linux expectation: {observations:?}");
+}
+
+#[test]
+fn per_file_journal_replays_committed_data_before_home_checkpoint() {
+    use common::crash::{CrashDisk, CrashPoint};
+
+    let options = "data=writeback,nodelalloc";
+    for (cut, expect_replay) in [
+        (CrashPoint::BeforeCommit, false),
+        (CrashPoint::AfterPublish, true),
+    ] {
+        let disk = CrashDisk::new(IMAGE, SECTOR);
+        let fs = Ext4Mount::open_with_data(disk.clone(), None, options).unwrap();
+        let mount = &fs.state().mount;
+        let ino = one_block_file(mount, b"journaled");
+        let plain = one_block_file(mount, b"plain");
+        let initial = mount.read_inode(ino).unwrap();
+        mount.persist_inode_flags(ino, initial.i_flags | 0x4000, vfs::Timespec64::ZERO).unwrap();
+        mount.commit_batch().unwrap();
+
+        let bs = mount.sb.block_size as usize;
+        let file_offset = mount.extent_map(ino).unwrap()[0].1 as usize * bs;
+        let plain_offset = mount.extent_map(plain).unwrap()[0].1 as usize * bs;
+        let journal = mount.extent_map(mount.sb.journal_inum).unwrap()[0].1;
+        let old = alloc::vec![0u8; bs];
+        let new = alloc::vec![0xa5; bs];
+        let ordinary = alloc::vec![0x57; bs];
+        mount.begin_batch();
+        mount.write_at(plain, 0, &ordinary).unwrap();
+        mount.write_at(ino, 0, &new).unwrap();
+        disk.arm(journal * u64::from(mount.sb.block_size / SECTOR), cut);
+        let commit = mount.commit_batch();
+        if expect_replay {
+            commit.unwrap();
+        } else {
+            assert_eq!(commit, Err(ext4::MountError::BlockIo));
+        }
+        assert!(disk.crashed());
+
+        let media = disk.snapshot();
+        assert_eq!(media[file_offset..file_offset + bs], old);
+        assert_eq!(media[plain_offset..plain_offset + bs], ordinary);
+        let reboot = Ext4Mount::open_with_data(CrashDisk::new(&media, SECTOR), None, options).unwrap();
+        let restored = &reboot.state().mount;
+        let inode = restored.read_inode(ino).unwrap();
+        assert_ne!(inode.i_flags & 0x4000, 0);
+        assert_eq!(restored.read_file_block(&inode, 0).unwrap(), if expect_replay { new } else { old });
+        assert_eq!(restored.read_file_block(&restored.read_inode(plain).unwrap(), 0).unwrap(), ordinary);
+    }
 }
