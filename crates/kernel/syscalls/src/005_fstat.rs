@@ -3,8 +3,7 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
-use crate::stat_common::{STAT_BYTES, new_stat_from_kstat, write_new_stat_user};
-use crate::userbuf::validate_user_buf_writable;
+use crate::stat_common::{new_stat_from_kstat, write_new_stat_user};
 
 #[cfg(target_os = "oxide-kernel")]
 fn current_task() -> Option<&'static sched::Task> { sched::live::current() }
@@ -62,7 +61,6 @@ pub fn sys_fstat(args: &SyscallArgs) -> i64 {
         Err(rv) => return rv,
     };
     // Linux vfs_fstat and cp_new_stat conversion run before the output buffer fault.
-    if let Err(rv) = validate_user_buf_writable(buf, STAT_BYTES, 1) { return rv; }
     if let Err(rv) = write_new_stat_user(buf, &out) { return rv; }
     0
 }

@@ -7,8 +7,7 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
-use crate::stat_common::{STAT_BYTES, new_stat_from_kstat, write_new_stat_user};
-use crate::userbuf::validate_user_buf_writable;
+use crate::stat_common::{new_stat_from_kstat, write_new_stat_user};
 
 const AT_EMPTY_PATH: u32       = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -71,7 +70,6 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
     };
 
     // Linux vfs_fstatat and cp_new_stat conversion run before the output buffer fault.
-    if let Err(rv) = validate_user_buf_writable(buf, STAT_BYTES, 1) { return rv; }
 
     if let Err(rv) = write_new_stat_user(buf, &out) { return rv; }
     #[cfg(feature = "debug-syscost")]
