@@ -38,14 +38,12 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
         empty: (flags & AT_EMPTY_PATH) != 0,
         no_follow_final: nofollow,
         follow: !nofollow,
-        // Keep the proven reference walk until the Arc-backed dcache has a
-        // complete RCU lifetime handoff at the final component.
         ..Default::default()
     };
     #[cfg(feature = "debug-syscost")]
     let __ph_resolve = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE);
-    let (inode, mnt_id) = match crate::pathresolve::resolve_at_lookup_maybe_null(dirfd, path_ptr, lf) {
-        Ok(p)  => (p.inode, p.mnt_id),
+    let (inode, mnt_id) = match crate::pathresolve::resolve_stat_inode_at(dirfd, path_ptr, lf) {
+        Ok(target) => target,
         Err(rv) => {
             #[cfg(feature = "debug-mount")]
             if let Ok(path) = crate::namei_common::read_user_path(path_ptr) {

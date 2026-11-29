@@ -106,8 +106,12 @@ fn decode_entries(buf: &[u8], first_off: usize, base_off: usize, end_off: usize,
         if let Some(value) = value {
             let name = xattr_suffix_from_bytes(&buf[name_start..name_end]);
             if let Some(full) = join_name(name_index, &name) {
-                if value_inum == 0 || external::entry_hash(name.as_bytes(), &value)
-                    == u32::from_le_bytes([buf[p + 12], buf[p + 13], buf[p + 14], buf[p + 15]]) {
+                let valid_hash = value_inum == 0 || ea_mount.is_some_and(|mount| {
+                    let value_hash = mount.ea_value_hash(&value).to_le_bytes();
+                    let stored = u32::from_le_bytes(buf[p + 12..p + 16].try_into().unwrap());
+                    external::entry_hash(&buf[name_start..name_end], &value_hash) == stored
+                });
+                if valid_hash {
                     out.push((full, value));
                 }
             }
@@ -236,7 +240,7 @@ impl Mount {
     }
 
     /// Add one block to the mbcache index. The index contains block identities
-    /// only; callers still compare canonical decoded entries before sharing.
+    /// only; callers still compare the on-disk entries and values before sharing.
     /// # C: O(log N)
     fn xattr_cache_insert(&self, block: u64, image: &[u8]) {
         if !self.behaviour().mbcache { return; }
@@ -265,9 +269,8 @@ impl Mount {
         if !self.behaviour().mbcache { return None; }
         let key = Self::xattr_block_hash(image);
         let candidates = self.state.lock().xattr_block_cache.get(&key).cloned()?;
-        let wanted = decode_block(image);
         candidates.into_iter().find(|block| {
-            self.read_metadata_block(*block).map(|old| decode_block(&old) == wanted).unwrap_or(false)
+            self.read_metadata_block(*block).map(|old| old.get(BLOCK_HDR_LEN..) == image.get(BLOCK_HDR_LEN..)).unwrap_or(false)
         })
     }
 
@@ -348,7 +351,8 @@ impl Mount {
             };
             let original_sectors = Self::i_blocks_of(&bytes);
             let mut old_ea = Vec::new();
-            collect_ea_inode_refs(&bytes, hdr_off + 4, isize, &mut old_ea);
+            m.collect_ibody_ea_refs(&bytes, &mut old_ea);
+            let ibody_refs = old_ea.len();
             if let Some(image) = old_image.as_ref() {
                 collect_ea_inode_refs(image, BLOCK_HDR_LEN, image.len(), &mut old_ea);
             }
@@ -366,16 +370,9 @@ impl Mount {
                     return Err(m.rollback_i_blocks_delta(ino, new_sectors, original_sectors, e));
                 }
                 if old_facl != 0 {
-                    let old_image = m.read_metadata_block(old_facl)?;
-                    let last = m.xattr_block_put(old_facl)?;
-                    if last {
-                        m.xattr_cache_remove(old_facl, &old_image);
-                        if let Err(e) = m.free_block(old_facl) {
-                            return Err(m.rollback_i_blocks_delta(ino, new_sectors, original_sectors, e));
-                        }
-                    }
+                    m.release_xattr_block(old_facl, old_image.as_ref().expect("old xattr image"))?;
                 }
-                for ea_ino in old_ea { m.put_ea_inode(ea_ino)?; }
+                for &ea_ino in &old_ea[..ibody_refs] { m.put_ea_inode(ea_ino)?; }
                 return Ok(());
             }
             // IBODY overflow → external block. Re-read to drop the partial encode.
@@ -383,11 +380,9 @@ impl Mount {
             encode_ibody(&mut bytes, hdr_off, isize, &[]).map_err(|_| MountError::NoSpace)?;
             let mut ea = Vec::new();
             let mut new_ea_sectors = 0u32;
-            for (name, value) in entries {
-                if value.len() > bs {
-                    if m.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE == 0 {
-                        return Err(MountError::NoSpace);
-                    }
+            if m.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+                for index in external::external_value_indices(entries, bs)? {
+                    let (name, value) = &entries[index];
                     let (ea_ino, _) = m.lookup_create_ea_inode(ino, value)?;
                     let hash = m.ea_value_hash(value);
                     ea.push((name.clone(), ea_ino, hash));
@@ -404,7 +399,7 @@ impl Mount {
             let shared = cached.filter(|block| *block != old_facl);
             let same_old = cached == Some(old_facl);
             let mut allocated = false;
-            let block_nr = if old_facl != 0 && (old_refs <= 1 || same_old) {
+            let block_nr = if old_facl != 0 && (same_old || (old_refs == 1 && shared.is_none())) {
                 // An unshared block is the inode's private xattr storage and
                 // may be rewritten in place. Byte-identical shared storage
                 // needs no mutation and remains attached as-is.
@@ -460,10 +455,14 @@ impl Mount {
                 m.write_inode_bytes(ino, &bytes)?;
             }
             if old_facl != 0 && block_nr != old_facl {
-                if m.xattr_block_put(old_facl)? {
-                    m.xattr_cache_remove(old_facl, old_image.as_ref().expect("old xattr image"));
-                    m.free_block(old_facl)?;
-                }
+                m.release_xattr_block(old_facl, old_image.as_ref().expect("old xattr image"))?;
+            }
+            // A physical entry owns an EA inode reference. Reusing an existing
+            // xattr block created no entries; discard the provisional references.
+            if !rewrite {
+                for (_, ea_ino, _) in ea { m.put_ea_inode(ea_ino)?; }
+            } else if block_nr == old_facl {
+                for &ea_ino in &old_ea[ibody_refs..] { m.put_ea_inode(ea_ino)?; }
             }
             if rewrite {
                 if block_nr != old_facl {
@@ -473,7 +472,7 @@ impl Mount {
                     m.xattr_cache_insert(block_nr, &blk);
                 }
             }
-            for ea_ino in old_ea { m.put_ea_inode(ea_ino)?; }
+            for &ea_ino in &old_ea[..ibody_refs] { m.put_ea_inode(ea_ino)?; }
             Ok(())
         })
     }

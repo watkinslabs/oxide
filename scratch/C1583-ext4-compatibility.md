@@ -2,18 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through B3637
+## Verified coverage through B3640
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 4 | 2 | 65 unrun |
+| ext4-specific fstests | 71 | 5 | 1 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed eight and failed two on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed nine and failed one on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -75,7 +75,7 @@ The corrected x86 guest passed all three original cases with their post-test fil
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
 
-The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. The case stays red pending the separate EA-inode repair. The CSV retains the initial and repaired paired outcomes in execution order.
+The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. B3640 repaired EA-inode placement and reference accounting. The unchanged case passed in three seconds, and an independent read-only e2fsck accepted the final disk. The CSV retains the initial and repaired paired outcomes in execution order.
 
 ## Verified cross-kernel cases
 
@@ -99,6 +99,8 @@ B3642 switched a live inode between journal and writeback modes on x86. The orig
 
 Raw evidence under `/home/nd/ai/KI-0957/` includes `B3642-fstests/oxide/serial.log`, `B3642-fstests-retry/oxide/serial.log`, `B3642-fstests-retry/scratch-at-watchdog.ls`, `B3642-fstests-old-control/oxide/results/ext4/039.out.bad`, `B3642-live-modes-final.log`, and `space-admission/{baseline,candidate}.log`. The tested production commit was `bba81a224`; `d8bb4c386` adds the mapped-data disk control.
 
+Linux and B3641 both kept the calling process in a renamed directory. Before B3641, the original directory inode remained reachable but getcwd returned ENOENT. With the repaired dentry the raw getcwd return was 27 bytes for `/root/stat-cost/held-after` and 22 bytes for `/root/stat-cost/other` after exchanging directories and returning through the open directory fd. The retained regular fd and the child reached through the new path identified the same inode. The former child name was absent. These checks used identical static guest code on Fedora Linux and Oxide ELF `3f6a59392d2e4a68a452723b6ccdc3d6c8ce29c9b86931609117b08ed55aa8f3`. An additional hosted control verifies that reconnecting a directory to a casefolded filesystem preserves Unicode name lookup for the directory and its children. [Guest control](../tools/conformance/renamed-cwd.c) · [Casefolded alias](../crates/kernel/vfs/tests/casefold.rs)
+
 ## Filesystem lifecycle and competing owners
 
 | Operation | Current evidence | Outstanding verification or repair |
@@ -121,7 +123,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3642 "$LINUX_039" "$OXIDE_039" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" --paired-retest B3642 "$LINUX_039" "$OXIDE_039" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
@@ -169,6 +171,25 @@ Each accepted trace covers the successful start exec through the first foregroun
 
 Linux's third GNOME trace contained an unknown syscall. The ext4-only Oxide control yielded 0/6 valid terminal traces. The revised Oxide kernel yielded 6/6, including two GNOME traces whose split prompt writes were verified by replaying the raw records. Oxide GNOME made 15,988–16,323 CLOCK_MONOTONIC syscalls per launch, versus zero in the accepted Linux traces. A 100-call vDSO control reproduced the fallback. The effect on elapsed startup time remains unmeasured.
 
+### Cache-hit pathname profile and repair
+
+The same C1587 executable ran on uninstrumented Oxide main (`3edd22039`), the B3638 candidate (`e209746c6`) and the identical main ELF again. Each guest used a private copy of the same root image, one pinned worker and six rotated rounds of 100,000 successful calls per operation. The first baseline ran during compilation on other physical cores. The reverse-order control followed the candidate after compilation ended. [All 54 raw samples](B3638-path-cost.csv)
+
+| Median ns/call | Main first | Candidate | Main last |
+|---|---:|---:|---:|
+| gettid | 250.44 | 232.50 | 224.80 |
+| Stat by open fd | 695.19 | 633.06 | 617.63 |
+| Stat by name | 1,573.50 | 1,232.48 | 1,366.49 |
+| Within-round name minus fd | 876.71 | 589.67 | 743.20 |
+
+Against the quieter final baseline, named stat took 9.8% less time and the extra cost of using a name fell by 20.7%. The raw gettid and fd-stat controls were 3.4% and 2.5% slower on the candidate. These figures cover a warm one-component pathname on one worker. Default release ELF SHA-256 values were `2f8d20970a21bc69eb8f722923846937c389f10275d45b774b8830acbed56d11` for main and `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c` for the candidate.
+
+A separate instrumented main guest recorded 605,000 additional positive dcache hits between its first and last profiler dumps. Backend lookups stayed at 17 and ext4 directory lookups stayed at 14. Its final cumulative means were 296 ns for the parent directory search-permission check, 171 ns for root selection, 100 ns for child lookup and 82 ns for the nested dcache probe. The permission check copied the registered hook vector for each component. B3638 publishes one ordered list on registration and invokes the retained providers on every check. The ordinary resolver now reads the task's mounted root before consulting namespace or boot fallback state. Cached inode acquisition keeps its RCU guard through the reference handoff. The combined timing does not isolate each change's contribution. [Permission dispatch](../crates/kernel/security/src/lsm/hooks.rs) · [Root selection](../crates/kernel/syscalls/src/pathresolve/root.rs) · [Dentry lookup](../crates/kernel/vfs/src/dcache/alloc.rs)
+
+After the B3641 rename repair, the same single-worker control on Oxide ELF `841cd819bb218b8aba28314a1557d34a396edb561d2135cc18df66d6d40d7fed` measured 233.88 ns for gettid, 616.18 ns for fd stat and 1195.45 ns for named stat. The paired pathname increment was 578.37 ns (range 557.71–594.00 ns), overlapping the earlier B3638 range. This regression check includes intervening main changes. [All 18 raw samples](B3641-path-cost.csv)
+
+The regular stat and open paths share the VFS component hash keyed by parent dentry and name. Directory children also have a per-parent enumeration and teardown index. Create publishes the canonical dentry, unlink removes or negates the binding and rename updates the old and new hash keys. The profile recorded no additional backend directory work in the measured interval. [Component lookup](../crates/kernel/vfs/src/namei/child.rs) · [Rename](../crates/kernel/vfs/src/dcache/rename.rs)
+
 ### Written performance targets and open measurements
 
 | Project specification | p99 cycle budget |
@@ -183,3 +204,47 @@ Linux's third GNOME trace contained an unknown syscall. The ext4-only Oxide cont
 The reference platform is a frequency-locked Zen 4 or Cortex-X3. The general no-I/O syscall entry/dispatch/return budget is 800 p99 cycles. The CI hot-path regression rule flags a change greater than 5% absent a justification trailer. Worker throughput and traced wall time cannot establish these p99 budgets. [VFS §9](../docs/16-vfs.md) · [Block and page cache §6](../docs/17-block-and-pagecache.md) · [Performance §1](../docs/04-performance.md)
 
 Paired p99 cycle measurements remain open for the listed paths. The evidence here also leaves cold pathname/cache misses, buffered and direct read/write throughput, dirty fsync/fdatasync latency, journal commit/checkpoint latency, mount/replay time, ARM performance, and the final C1583 kernel's performance unmeasured. The block specification treats disk-bound work as hardware-limited. Filesystem conformance passes and offline e2fsck establish separate correctness outcomes.
+
+
+### Common syscall costs
+
+Matched guest controls take 42.16 ns for Linux gettid, 115.72 ns for descriptor stat and 249.73 ns for one-component pathname stat. On B3638 those same operations took 232.50, 633.06 and 1,232.48 ns. The remaining ratios are 5.51×, 5.47× and 4.94× respectively. These are single-worker warmed calls with six 100,000-call samples in each guest.
+
+C1592 timed gettid subphases on x86 in the kernel built with debug-syscost. The final dump includes roughly 606,000 on-CPU observations in each row. An empty measurement span averaged 7 ns. The table reports unadjusted means. Debug timing adds work, so adding its rows or subtracting them from the uninstrumented median would misattribute costs.
+
+| Scope | Instrumented mean ns |
+|---|---:|
+| Close user CPU-accounting interval | 17 |
+| Entry setup through recording the user register snapshot | 49 |
+| Entry work before routing the call | 29 |
+| Return work after dispatch, before the return-to-user loop | 19 |
+| Prepare return to userspace, including pending-work checks | 103 |
+| Open user CPU-accounting interval | 17 |
+
+The return-to-user loop is the largest measured common span. Its entry also serves IRQ, exception and NT returns. Any optimization must preserve those paths and measure an uninstrumented guest.
+
+The release repair takes one current-task reference per return-work pass and consults callback readiness only for NT tasks. Native termination, signal and restart handling keep their existing owners. Each column below is a median over six rotated samples of 100,000 successful calls. The unchanged middle run brackets the change in run order. Identical x86 QEMU configuration, guest init, filesystem input and host CPU affinity were used throughout. [Raw samples](C1592-syscall-cost.csv)
+
+| Release ns/call | Candidate first | Original | Candidate last |
+|---|---:|---:|---:|
+| gettid | 201.80 | 233.57 | 199.65 |
+| Descriptor stat | 629.07 | 643.61 | 609.63 |
+| Named stat | 1,193.52 | 1,223.85 | 1,194.18 |
+
+Relative to the original build, gettid latency fell 13.6–14.5%, descriptor stat 2.3–5.3%, and named stat 2.4–2.5%. The candidate still took about 4.7–4.8 times the earlier Linux gettid median. B3643 independently reduced descriptor stat from 663.60 to 609.45 ns, with essentially unchanged named stat. Those separate experiments do not establish an additive speedup. [B3643 measurements](B3643-fd-stat-cost.csv)
+
+### User pathname import
+
+One pinned x86 guest worker used `newfstatat` on three hard links to the same inode. Each name and its terminating NUL fit at the beginning or end of a 4 KiB page. Both placements have the same 8-byte alignment. The values are whole-syscall median ns/call at page start / page end, over six rotated 50,000-call samples per placement. All guests used identical userspace and a fresh copy of the same filesystem on host CPUs 6–9. [Probe](../tools/perf/path-import-cost.c) · [Raw timings including the intermediate candidate](B3645-path-import.csv)
+
+| Name bytes | Fedora Linux | Oxide before | Oxide final |
+|---:|---:|---:|---:|
+| 7 | 243.16 / 244.27 | 1,242.11 / 1,242.64 | 1,224.28 / 1,228.59 |
+| 39 | 248.90 / 246.73 | 1,493.47 / 1,439.67 | 1,276.19 / 1,282.33 |
+| 255 | 295.47 / 296.26 | 1,955.67 / 1,913.64 | 1,874.67 / 1,872.43 |
+
+The baseline's 39-byte page-start name caused a 32-byte prefix copy, then a second copy starting at byte zero. Its owned buffer grew to 4,096 bytes and was zero-filled before the second copy. The same name at page end required a 40-byte second copy. The Fedora guest binary tests eight bytes for NUL at a time. B3645 reads 40 bytes for this aligned name in either position and reuses the result allocation for UTF-8. It applies length limits to the original bytes and uses the existing VFS codec for other input. The seven-byte case already fit the previous inline prefix. Both production x86 kernels pass exactly 144 bytes to the stat copyout. Oxide also looks up writable VMA coverage before the fault-recovering copy. The cost of that preflight was not isolated.
+
+The first word-bounded version still searched each word byte by byte. Its 255-byte end-of-page median rose from 1,913.64 ns to 1,964.74 ns. The final version tests a whole word for NUL and checks the page boundary once per segment. The mount-family pathname reader separately checks VMA read permission and imports individual bytes. Its filesystem-option reader also validates UTF-8 and has a separate truncation contract. The mount-family paths were outside this workload. [Shared string reader](../crates/kernel/uaccess/src/cstr.rs) · [Mount-family reader](../crates/kernel/syscalls/src/mount_common.rs)
+
+The default-release baseline SHA-256 is `8226a21e27672e04522337fc347d1b61bcdf7ca11ed05a07cd7eeca54f55346f`. The final SHA-256 is `8e6b9dfd65eecdb5c02891c6d7b1b153f18a9299e31854ef655f68df14156a36`. Guest init SHA-256 `eb214a41114be763039db8edbada9453db6b0814fa1a122baaa287a1bcae7098`. Fedora Linux 6.19.14-108.fc42.x86_64.

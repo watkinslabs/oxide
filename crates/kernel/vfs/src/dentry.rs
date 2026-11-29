@@ -29,6 +29,7 @@ pub mod casefold;
 pub mod flags;
 mod constructors;
 mod lifecycle;
+mod location;
 mod lockref;
 mod ops;
 mod paths;
@@ -76,10 +77,8 @@ fn type_bits_for(inode: &Option<InodeRef>) -> u32 {
 /// `(d_parent, d_name.hash)` in the global `dentry_hashtable` (`dcache.rs`);
 /// NEVER by an absolute path string.
 pub struct Dentry {
-    /// `d_parent`. None = root / floating.
-    parent: Option<Arc<Dentry>>,
-    /// `d_name` — Linux `qstr` (name + precomputed `full_name_hash`).
-    name:   QStr,
+    /// Parent, component name and salted hash are published as one binding.
+    location: location::Location,
     /// `d_inode`. None = NEGATIVE dentry (`16§4`).
     inode:  RwLock<Option<InodeRef>, InodeClass>,
     /// RCU-readable mirror of `d_inode`; replaced owners are retained through
@@ -159,6 +158,14 @@ impl Dentry {
         }
     }
 
+    /// If a rename is in flight the bucket walker may miss and retry without
+    /// waiting under a bucket lock that the writer may itself need.
+    /// # C: O(1)
+    pub(crate) fn try_read_seqbegin(&self) -> Option<u32> {
+        let seq = self.d_seq.load(Ordering::Acquire);
+        (seq & 1 == 0).then_some(seq)
+    }
+
     /// Validate a lock-free read (Linux `read_seqcount_retry`): `true` ⇒ a
     /// `d_move` raced the read (seqcount advanced or is mid-write), so the caller
     /// must retry the walk. # C: O(1)
@@ -222,11 +229,12 @@ impl Dentry {
     pub fn set_d_op(self: &Arc<Self>, ops: &'static DentryOps) -> Arc<Self> {
         // Rebuild is unnecessary: d_op is set at construction in real use; this
         // helper rebuilds a root-like dentry with ops for tests/fs setup.
-        Self::build(self.parent.clone(), self.name.name(), self.inode.read().clone(), self.sb.clone(), Some(ops), self.flags() & (D_ROOT | D_NEGATIVE))
+        let (parent, name) = self.parent_and_name();
+        Self::build(parent, &name, self.inode.read().clone(), self.sb.clone(), Some(ops), self.flags() & (D_ROOT | D_NEGATIVE))
     }
 
     /// `d_name.hash` — precomputed `full_name_hash`. # C: O(1)
-    pub fn d_hash(&self) -> u32 { self.name.hash }
+    pub fn d_hash(&self) -> u32 { self.location.read(&sync::rcu_read_lock()).name.hash }
 
     /// `d_flags` snapshot. # C: O(1)
     pub fn flags(&self) -> u32 { self.d_flags.load(Ordering::Relaxed) }
@@ -250,7 +258,13 @@ impl Dentry {
     /// keeps its parent link but drops out of the hash; `dentry_path` suffixes
     /// its reconstructed name with " (deleted)". A superblock root is never
     /// "unlinked" even while unhashed. # C: O(1)
-    pub fn is_unlinked(&self) -> bool { self.is_unhashed() && !self.is_root() }
+    pub fn is_unlinked(&self) -> bool {
+        loop {
+            let seq = self.read_seqbegin();
+            let unlinked = self.is_unhashed() && !self.is_root();
+            if !self.read_seqretry(seq) { return unlinked; }
+        }
+    }
 
     /// LRU bookkeeping bits (`16§98`). # C: O(1)
     pub fn set_on_lru(&self, on: bool) { self.set_flag(D_LRU, on); }
@@ -356,10 +370,10 @@ impl Dentry {
     pub fn d_is_special(&self) -> bool { self.d_type() == D_SPECIAL_TYPE }
 
     /// # C: O(1)
-    pub fn name(&self) -> &str { self.name.name() }
+    pub fn name(&self) -> String { String::from(self.location.read(&sync::rcu_read_lock()).name.name()) }
 
     /// # C: O(1)
-    pub fn parent(&self) -> Option<&Arc<Dentry>> { self.parent.as_ref() }
+    pub fn parent(&self) -> Option<Arc<Dentry>> { self.location.read(&sync::rcu_read_lock()).parent.clone() }
 
     /// `d_ancestor(p1, p2)`: if `self` (`p1`) is a STRICT
     /// ancestor of `descendant` (`p2`) in the same dentry tree, return the
@@ -369,7 +383,7 @@ impl Dentry {
     /// (not a strict ancestor) — mirrors the reference `!IS_ROOT(p)` loop. # C: O(depth)
     pub fn d_ancestor(self: &Arc<Self>, descendant: &Arc<Self>) -> Option<Arc<Self>> {
         let mut p = descendant.clone();
-        while let Some(parent) = p.parent.clone() {
+        while let Some(parent) = p.parent() {
             if Arc::ptr_eq(&parent, self) { return Some(p); }
             p = parent;
         }
@@ -390,31 +404,36 @@ impl Dentry {
     /// `parent` is the raw `*const Dentry` of the query parent.
     /// # C: O(name.len())
     pub fn key_matches(&self, parent: *const Dentry, qhash: u32, name: &str) -> bool {
-        if self.name.hash != qhash { return false; }
-        match self.parent.as_ref() {
+        self.key_matches_rcu(&sync::rcu_read_lock(), parent, qhash, name)
+    }
+
+    /// Compare the indexed name using the caller’s existing read guard. # C: O(name length)
+    pub(crate) fn key_matches_rcu(&self, guard: &sync::RcuReadGuard, parent: *const Dentry, qhash: u32, name: &str) -> bool {
+        let binding = self.location.read(guard);
+        if binding.name.hash != qhash { return false; }
+        match binding.parent.as_ref() {
             Some(p) => if Arc::as_ptr(p) != parent { return false; },
             None    => return false, // root/floating dentries aren't parent-keyed
         }
         // Fast path branches on the `D_OP_COMPARE` presence bit (Linux
         // `__d_lookup`: `parent->d_flags & DCACHE_OP_COMPARE`), skipping the
         // `d_op` deref entirely for the all-default common case.
-        if self.flags() & D_OP_COMPARE == 0 { return self.name.name() == name; }
+        if self.flags() & D_OP_COMPARE == 0 { return binding.name.name() == name; }
         match self.d_op.and_then(|o| o.d_compare) {
             Some(cmp) => cmp(name, self),
-            None      => self.name.name() == name,
+            None      => binding.name.name() == name,
         }
     }
 
     /// Cached inode, if positive. Read-locks the slot. # C: O(1)
     pub fn inode(&self) -> Option<InodeRef> { self.inode.read().clone() }
 
-    /// Clone the RCU-readable inode while the caller's existing RCU read-side
-    /// section is active. The dcache probe owns that section, so callers do not
-    /// pay a second preemption gate merely to obtain the inode Arc. # C: O(1)
-    pub(crate) fn inode_rcu_held(&self) -> Option<InodeRef> {
+    /// Clone the RCU-published inode. The guard pins replaced owners until
+    /// the reader has acquired an independent Arc reference. # C: O(1)
+    pub(crate) fn inode_rcu_held(&self, _guard: &sync::RcuReadGuard) -> Option<InodeRef> {
         let ptr = self.inode_ptr.load(Ordering::Acquire);
         if ptr.is_null() { return None; }
-        // SAFETY: the caller holds the dcache RCU section, and every replaced
+        // SAFETY: the borrowed guard covers this load and clone. Every replaced
         // inode owner remains alive through that grace period before release.
         unsafe {
             Arc::increment_strong_count(ptr);
@@ -489,6 +508,17 @@ impl Dentry {
     pub fn cache_child(&self, name: &str, child: Arc<Dentry>) -> Arc<Dentry> {
         let mut g = self.children.write();
         g.entry(String::from(name)).or_insert(child).clone()
+    }
+
+    /// Publish the entry in the parent’s child map. # C: O(log(number of children)) string comparisons
+    pub(crate) fn replace_child(&self, name: String, dentry: Arc<Dentry>) {
+        self.children.write().insert(name, dentry);
+    }
+
+    /// Remove a child only if the name still identifies it. # C: O(log(number of children)) string comparisons
+    pub(crate) fn forget_child_if(&self, name: &str, expected: &Arc<Dentry>) {
+        let mut children = self.children.write();
+        if children.get(name).is_some_and(|d| Arc::ptr_eq(d, expected)) { children.remove(name); }
     }
 
     /// Drop a cached child (e.g. on unlink/rename so a stale positive

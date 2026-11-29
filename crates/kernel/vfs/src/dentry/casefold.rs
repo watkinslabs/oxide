@@ -48,13 +48,16 @@ pub fn generic_ci_d_hash(dir: &Dentry, name: &str) -> u32 {
 /// `cand` if the two fold to the same normalized sequence. # C: O(name.len())
 pub fn generic_ci_d_compare(name: &str, cand: &Dentry) -> bool {
     // Byte-exact first: cheaper, and it is what most lookups are.
-    if cand.name() == name { return true; }
-    let Some(dir) = cand.parent().and_then(|p| p.inode()) else { return false; };
+    let guard = sync::rcu_read_lock();
+    let binding = cand.location.read(&guard);
+    let cached = binding.name.name();
+    if cached == name { return true; }
+    let Some(dir) = binding.parent.as_ref().and_then(|p| p.inode()) else { return false; };
     if !is_casefolded(&dir) { return false; }
     let Some(enc) = cand.d_sb().and_then(|sb| sb.s_encoding()) else { return false; };
     // A name that does not normalize matches nothing but its own bytes, which
     // the byte-exact test above already answered.
-    utf8::casefold_eq(&enc, name.as_bytes(), cand.name().as_bytes()).unwrap_or(false)
+    utf8::casefold_eq(&enc, name.as_bytes(), cached.as_bytes()).unwrap_or(false)
 }
 
 /// May `name` be created in, or looked up in, directory `dir`?
