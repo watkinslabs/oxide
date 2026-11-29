@@ -42,7 +42,7 @@ const SCAFFOLD_VECTOR: u64 = crate::irq::VEC_TIMER as u64;
 /// kernel stack with at least `SCAFFOLD_BYTES` below it; the caller owns
 /// that stack until the task is scheduled.
 /// # C: O(1)
-unsafe fn write_scaffold(stack_top: *mut u8, regs: PtRegs) -> u64 {
+unsafe fn write_scaffold(stack_top: *mut u8, regs: PtRegs, trampoline: u64) -> u64 {
     // SAFETY: per fn contract — `[stack_top - SCAFFOLD_BYTES, stack_top)` is
     // writable kernel stack we exclusively own here. `stack_top` is
     // 16-aligned and `PT_REGS_BYTES` is a multiple of 16, so the `PtRegs`
@@ -52,7 +52,7 @@ unsafe fn write_scaffold(stack_top: *mut u8, regs: PtRegs) -> u64 {
         core::ptr::write(base.add(core::mem::size_of::<u64>()).cast::<PtRegs>(), regs);
         // Saved RIP for `oxide_context_switch`'s `ret`: the finish-switch
         // trampoline pays the switch handoff, then jmps the shared epilogue.
-        core::ptr::write(base.cast::<u64>(), finish_switch_tramp_addr());
+        core::ptr::write(base.cast::<u64>(), trampoline);
         base as u64
     }
 }
@@ -254,7 +254,7 @@ impl Context for ContextX86_64 {
         };
         // SAFETY: caller asserts `stack_top` is the high end of a writable,
         // 16-byte-aligned kernel stack of at least SCAFFOLD_BYTES.
-        let sp = unsafe { write_scaffold(stack_top, regs) };
+        let sp = unsafe { write_scaffold(stack_top, regs, finish_switch_tramp_addr()) };
         Self {
             rsp: sp,
             rbp: 0,
@@ -411,7 +411,7 @@ impl ContextX86_64 {
         };
         // SAFETY: caller asserts `stack_top` is the high end of a writable,
         // 16-byte-aligned kernel stack of at least SCAFFOLD_BYTES.
-        let sp = unsafe { write_scaffold(stack_top, regs) };
+        let sp = unsafe { write_scaffold(stack_top, regs, finish_switch_tramp_addr()) };
         Self {
             rsp: sp,
             rbp: 0,
@@ -460,7 +460,7 @@ impl ContextX86_64 {
             ss:     crate::gdt::USER_SS_SELECTOR,
         };
         // SAFETY: same as `new_user_with_irq_frame`.
-        let sp = unsafe { write_scaffold(stack_top, frame) };
+        let sp = unsafe { write_scaffold(stack_top, frame, fork_return::address()) };
         Self {
             rsp: sp,
             rbp: regs.rbp,
@@ -486,6 +486,8 @@ pub struct ForkRegs {
     pub rbx: u64, pub rbp: u64,
     pub r13: u64, pub r14: u64, pub r15: u64,
 }
+
+mod fork_return;
 
 #[cfg(test)]
 mod tests;
