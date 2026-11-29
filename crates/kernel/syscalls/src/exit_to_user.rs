@@ -171,7 +171,9 @@ unsafe fn deliver_nt_apc(_regs: *mut UserRegs) -> bool { false }
 /// Deliver one pending Windows exception into the user dispatcher. The frame
 /// build lives in its own module; this loop only owns the decision to run it.
 /// # SAFETY: `regs` is the live return-to-user frame of the current task.
+// Keep the exception context off ordinary signal, IRQ, and fork-return stacks.
 #[cfg(target_arch = "x86_64")]
+#[inline(never)]
 unsafe fn deliver_nt_exception(regs: *mut UserRegs) -> bool {
     // SAFETY: forwarding this pass's live entry frame to the one frame builder.
     unsafe { crate::nt_exception_frame::deliver(regs) }

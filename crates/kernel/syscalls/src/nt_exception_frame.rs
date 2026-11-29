@@ -59,10 +59,25 @@ unsafe fn capture(task: &sched::Task, regs: *const UserRegs) -> [u8; CONTEXT_BYT
 pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
     let Some(task) = sched::live::current() else { return false; };
     if !task.is_nt_personality() { return false; }
-    let Some(pending) = task.nt_exception.begin_delivery() else { return false; };
+    // SAFETY: forwards the live return frame to the exception-frame builder.
+    match unsafe { build_dispatch_frame(task, regs) } {
+        Ok(delivered) => delivered,
+        Err(status) => {
+            let _ = task.nt_exception.fail_delivery();
+            let _ = crate::s060_exit::do_group_exit(status);
+            false
+        }
+    }
+}
+
+/// Release exception context and user-frame buffers before group termination.
+/// # SAFETY: the caller owns the task's live return frame.
+#[inline(never)]
+unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Result<bool, i32> {
+    let Some(pending) = task.nt_exception.begin_delivery() else { return Ok(false); };
     // SAFETY: caller's contract — `regs` is this pass's live entry frame and no other consumer owns it.
     let mut context = match pending.context { Some(context) => context, None => unsafe { capture(&task, regs) } };
-    let refuse = || refuse_delivery(&task, &pending.record);
+    let refuse = || decide(&pending.record, false, None).map(|_| false);
     if !sched::nt_exception::prepare_dispatch_context(&pending.record, &mut context) { return refuse(); }
     let Ok(image) = crate::nt_context_image::decode(&context) else { return refuse(); };
     if image.validate_user_return(hal_x86_64::USER_CS_SELECTOR, hal_x86_64::USER_SS_SELECTOR).is_err() { return refuse(); }
@@ -76,7 +91,7 @@ pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
                                                                          stack.prot.contains(vmm::VmaProt::WRITE)));
     let dispatcher = crate::nt_loader_proc::module_base_by_name(&task, b"ntdll.dll")
         .and_then(|ntdll| crate::nt_loader_proc::resolve_exported_routine_by_name(&task, ntdll, b"KiUserExceptionDispatcher"));
-    let Some(dispatcher) = decide(&task, &pending.record, writable, dispatcher) else { return false; };
+    let Some(dispatcher) = decide(&pending.record, writable, dispatcher)? else { return Ok(false); };
     let mut user_frame = [0u8; pe::nt_stub::X64_EXCEPTION_FRAME_BYTES as usize];
     user_frame[..context.len()].copy_from_slice(&context);
     if !x64_write_context_ex(&mut user_frame) { return refuse(); }
@@ -95,36 +110,18 @@ pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
     regs.rsp = frame.stack;
     regs.rflags = x64_dispatch_rflags(regs.rflags);
     let _ = task.nt_exception.complete_delivery();
-    true
+    Ok(true)
 }
 
-/// Ask the one delivery decision whether this pass may enter the dispatcher,
-/// and end the thread group when it may not.
-///
-/// `Some(entry)` is the resolved dispatcher; `None` means the group is exiting
-/// and this pass has nothing left to do. Retiring the record before the exit
-/// keeps the invariant the work loop depends on: no return from `deliver`
-/// leaves a reservation armed.
-/// # C: O(N_threads) on the terminal answer, O(1) otherwise
-fn decide(task: &sched::Task, record: &[u8; sched::nt_exception::EXCEPTION_RECORD_BYTES],
-          writable: bool, dispatcher: Option<u64>) -> Option<u64> {
+/// Return the dispatcher or the termination status for an undeliverable frame.
+/// # C: O(1)
+fn decide(record: &[u8; sched::nt_exception::EXCEPTION_RECORD_BYTES], writable: bool,
+    dispatcher: Option<u64>) -> Result<Option<u64>, i32>
+{
     match sched::nt_exception::delivery_outcome(record, writable, dispatcher) {
-        sched::nt_exception::Disposition::Dispatch => dispatcher,
-        sched::nt_exception::Disposition::Terminate(status) => {
-            let _ = task.nt_exception.fail_delivery();
-            let _ = crate::s060_exit::do_group_exit(status);
-            None
-        }
+        sched::nt_exception::Disposition::Dispatch => Ok(dispatcher),
+        sched::nt_exception::Disposition::Terminate(status) => Err(status),
     }
-}
-
-/// Terminal answer for a refusal that never reached the resolved-memory
-/// decision: a malformed context, no address space, or a user-frame write
-/// that faulted. The reference has no recoverable arm here either.
-/// # C: O(N_threads)
-fn refuse_delivery(task: &sched::Task, record: &[u8; sched::nt_exception::EXCEPTION_RECORD_BYTES]) -> bool {
-    let _ = decide(task, record, false, None);
-    false
 }
 
 /// `CONTEXT.EFlags`, whose value the machine frame reports unchanged: the
