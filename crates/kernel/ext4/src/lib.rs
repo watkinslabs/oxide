@@ -50,6 +50,9 @@ pub mod errstat;
 /// `/sys/fs/ext4` entry descriptions, in terms `/sys` does not have to know.
 pub mod fsattr;
 pub mod mount;
+#[cfg(test)]
+#[path = "tests/block_validity.rs"]
+mod block_validity_kunit;
 pub use mount::{Mount, MountError, MountState, MountStateGuard};
 
 pub mod balloc;
