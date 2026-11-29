@@ -50,16 +50,6 @@ fn consume_tick(slot: &AtomicU64, now: u64) -> bool {
         Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
-fn pending(current: &Task, notify: Notify) -> bool {
-    let Notify::Signal { signo, target_tid, .. } = notify else { return false };
-    let Some(bit) = crate::bit_for(signo) else { return false; };
-    if target_tid == 0 {
-        return current.pending_signals() & bit != 0;
-    }
-    crate::registry::lookup(target_tid).map(|task|
-        task.pending_signals() & bit != 0).unwrap_or(false)
-}
-
 /// Linux `posix_timer_queue_signal`'s send: the record the timer has owned
 /// since `timer_create` goes onto the target set through the ONE enqueue.
 ///
@@ -70,14 +60,14 @@ fn pending(current: &Task, notify: Notify) -> bool {
 /// happened to interrupt hid it from every sibling.
 /// # C: O(1)
 /// # Ctx: IRQ
-fn post(current: &Task, event: Expiration, timer_id: usize, wake: bool) {
+fn post(current: &Task, event: Expiration, timer_id: usize, stamp: &crate::sigqueue::TimerStamp, wake: bool) {
     let info = super::signal::timer_record(event.signo, timer_id, event.value);
     let (target, tid) = if event.target_tid == 0 {
         (current, current.tid)
     } else {
         match crate::registry::lookup(event.target_tid) {
             Some(t) => {
-                if crate::live::send::send_signal_irq(&t, info, crate::sigsend::SigTarget::Thread)
+                if crate::live::send::send_timer_signal_irq(&t, info, crate::sigsend::SigTarget::Thread, stamp)
                     && wake
                 {
                     // SAFETY: timer tick is an IRQ wake site and the registry Arc pins the target.
@@ -88,7 +78,7 @@ fn post(current: &Task, event: Expiration, timer_id: usize, wake: bool) {
             None => return,
         }
     };
-    if !crate::live::send::send_signal_irq(target, info, crate::sigsend::SigTarget::Process) { return; }
+    if !crate::live::send::send_timer_signal_irq(target, info, crate::sigsend::SigTarget::Process, stamp) { return; }
     if !wake { return; }
     if let Some(t) = crate::registry::lookup(tid) {
         // SAFETY: timer tick is an IRQ wake site and the registry Arc pins the target.
@@ -113,8 +103,8 @@ fn service_wake(timer: &mut PosixTimer, timer_id: usize, current: &Task, wake: b
         }
         return;
     }
-    if let Some(event) = timer.expire(now, pending(current, timer.notify)) {
-        post(current, event, timer_id, wake);
+    if let Some(event) = timer.expire(now, timer.stamp.is_pending()) {
+        post(current, event, timer_id, &timer.stamp, wake);
     }
 }
 
@@ -131,7 +121,7 @@ fn wake_sleeper(tid: u32) {
 fn wall_entry(owner_tid: u32, timer_id: usize, timer: &PosixTimer,
     owner: alloc::sync::Weak<Task>) -> Option<backend::WallEntry>
 {
-    if !timer.allocated || super::cpu_nanosleep::is_cpu_clock(timer.domain) { return None; }
+    if super::cpu_nanosleep::is_cpu_clock(timer.domain) { return None; }
     let deadline = timer.armed_deadline();
     if deadline == 0 { return None; }
     let now = clock::now_ns(timer.domain)?;
@@ -158,13 +148,13 @@ pub(super) fn setting(timer: &mut PosixTimer, timer_id: usize, current: &Task)
 {
     service(timer, timer_id, current);
     let now = clock::now_ns(timer.domain).unwrap_or(0);
-    timer.setting(now, pending(current, timer.notify))
+    timer.setting(now, timer.stamp.is_pending())
 }
 
 pub(super) fn overrun(timer: &mut PosixTimer, timer_id: usize, current: &Task) -> i64 {
     service(timer, timer_id, current);
     let now = clock::now_ns(timer.domain).unwrap_or(0);
-    timer.overrun_last(now, pending(current, timer.notify))
+    timer.overrun_last(now, timer.stamp.is_pending())
 }
 
 /// Linux `posixtimer_rearm`: a `SI_TIMER` record being handed to a consumer
@@ -180,15 +170,15 @@ pub(super) fn overrun(timer: &mut PosixTimer, timer_id: usize, current: &Task) -
 /// lock order.
 /// # C: O(1)
 /// # Ctx: process
-pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo) {
-    if !super::signal::is_timer_record(rec) { return; }
+pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo, tag: &crate::sigqueue::TimerStamp) -> bool {
     let id = super::signal::timer_id(rec);
     let timer_owner = clock::timer_owner(owner);
     let mut guard = backend::lock();
     // SAFETY: backend STATE serializes every process timer slot access.
     let slots = unsafe { &mut *owner.thread_group.posix_timers.get() };
-    let Some(timer) = slots.get_mut(id) else { return };
-    if !timer.allocated { return; }
+    let Some(timer) = slots.get_mut(id) else { return false };
+    if !timer.stamp.matches(tag) { return false; }
+    tag.consume();
     let now = clock::now_ns(timer.domain).unwrap_or(0);
     // `false`: the record is being TAKEN right now, so the delivery is no
     // longer pending no matter what the bitmap still says.
@@ -200,6 +190,7 @@ pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo) {
     sync_wall_locked(&mut guard, timer_owner.task().tid, id, timer, timer_owner.weak());
     drop(guard);
     reprogram_posix_timers();
+    true
 }
 
 /// One owner with [`clock::now_ns_for`]'s registry-free branch: the filter
@@ -222,8 +213,8 @@ pub fn account_cpu_tick(current: &Task) {
     let Some(_guard) = backend::try_lock() else { return };
     // SAFETY: STATE try-lock serializes process timer slots without blocking IRQ context.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    for (timer_id, timer) in slots.iter_mut().enumerate().filter(|(_, timer)|
-        timer.allocated && cpu_clock_runs_for(timer.domain, current))
+    for (timer_id, timer) in slots.iter_mut().filter(|(_, timer)|
+        cpu_clock_runs_for(timer.domain, current))
     {
         service_wake(timer, timer_id, current, true);
     }
@@ -301,8 +292,8 @@ fn current_cpu_deadline(mono_ns: u64) -> u64 {
     // SAFETY: STATE try-lock serializes process timer slots in IRQ and process contexts.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
     let mut earliest = u64::MAX;
-    for timer in slots.iter_mut().filter(|timer|
-        timer.allocated && cpu_clock_runs_for(timer.domain, current))
+    for (_, timer) in slots.iter_mut().filter(|(_, timer)|
+        cpu_clock_runs_for(timer.domain, current))
     {
         let deadline = timer.armed_deadline();
         if deadline == 0 { continue; }
@@ -328,7 +319,7 @@ pub fn wall_timer_interrupt() {
         // SAFETY: backend STATE serializes every process timer slot access.
         let slots = unsafe { &mut *owner.thread_group.posix_timers.get() };
         let Some(timer) = slots.get_mut(entry.timer_id) else { continue };
-        if !timer.allocated || super::cpu_nanosleep::is_cpu_clock(timer.domain) { continue; }
+        if super::cpu_nanosleep::is_cpu_clock(timer.domain) { continue; }
         service_wake(timer, entry.timer_id, &owner, true);
         if let Some(restart) =
             wall_entry(entry.owner_tid, entry.timer_id, timer, entry.owner.clone())
@@ -340,21 +331,15 @@ pub fn wall_timer_interrupt() {
 }
 
 /// Delete every process-owned POSIX timer at exec or final process exit.
+/// # C: O(N_timers * (1 + N_wall_timers))
 pub fn clear_process_timers(current: &Task) {
     let owner = clock::timer_owner(current);
     let owner_tid = owner.task().tid;
     let mut guard = backend::lock();
     // SAFETY: backend STATE serializes every process timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    for (timer_id, timer) in slots.iter_mut().enumerate() {
-        guard.wall.remove(owner_tid, timer_id);
-        *timer = PosixTimer::default();
-    }
-    // Release anything the process grew beyond the base working set; the next
-    // `timer_create` grows again from a clean table (Linux frees every
-    // `k_itimer` back to its slab in `exit_itimers`).
-    slots.truncate(PosixTimer::SLOTS);
-    slots.shrink_to_fit();
+    for (timer_id, _) in slots.iter_mut() { guard.wall.remove(owner_tid, timer_id); }
+    slots.clear();
     publish_earliest(guard.wall.earliest_ns());
     drop(guard);
     program(next_interrupt_deadline());

@@ -48,6 +48,9 @@ impl SignalPending {
         Self { bits: AtomicU64::new(0), poll }
     }
 
+    /// Backing bitmap for operations serialized by the pending queue. # C: O(1)
+    pub(crate) fn bits(&self) -> &AtomicU64 { &self.bits }
+
     /// Atomic pending-set snapshot. # C: O(1)
     pub fn load(&self, order: Ordering) -> u64 { self.bits.load(order) }
 
@@ -366,11 +369,16 @@ impl Task {
         self.flush_pending_signal(sig);
     }
 
+    /// Discard selected thread-directed deliveries. # C: O(mask population + discarded)
+    pub(crate) fn flush_private_mask(&self, mask: u64) {
+        crate::sigqueue::flush_pending_mask(&self.sigqueue, self.sigpending.bits(), mask);
+    }
+
     /// Clear one pending signal and its queued payloads. # C: O(1)
     pub fn flush_pending_signal(&self, sig: usize) {
-        if sig == 0 || sig > SIGACTION_COUNT { return; }
-        self.sigpending.fetch_and(!(1u64 << (sig - 1)), Ordering::Release);
-        if let Some(idx) = crate::signum::sigq_index(sig as u32) { self.sigqueue.lock()[idx].clear(); }
+        if let Some(bit) = crate::signum::bit_for(sig as u32) {
+            self.flush_private_mask(bit);
+        }
     }
 
     /// `flush_sigqueue_mask` over BOTH pending sets this thread can see — its

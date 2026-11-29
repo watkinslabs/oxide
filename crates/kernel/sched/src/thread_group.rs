@@ -8,7 +8,7 @@ mod exec;
 pub mod group_acct;
 pub mod shared_signal;
 use crate::pid::PidIdentity;
-use crate::task::PosixTimer;
+use crate::timers::slots::TimerTable;
 use crate::Task;
 /// Reserved initial bit for the native Windows diagnostic event set.
 pub const NT_WINDOWS_MILESTONE_INITIAL: u8 = 1;
@@ -47,7 +47,7 @@ pub struct ThreadGroup {
     /// its own slab with no per-process ceiling, so a fixed array would EAGAIN
     /// a process that legitimately holds more timers than the initial working
     /// set.
-    pub posix_timers: UnsafeCell<Vec<PosixTimer>>,
+    pub posix_timers: UnsafeCell<TimerTable>,
     /// Process-wide resource limits (Linux `signal_struct.rlim`). 16 slots
     /// indexed by `RLIMIT_*`, each `(cur, max)`.
     ///
@@ -289,7 +289,7 @@ impl ThreadGroup {
             pgrp: Spinlock::new(Arc::clone(&leader)),
             session: Spinlock::new(Arc::clone(&leader)),
             leader,
-            posix_timers: UnsafeCell::new(alloc::vec![PosixTimer::default(); PosixTimer::SLOTS]),
+            posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_window_station: Spinlock::new(None),

@@ -73,7 +73,7 @@ pub(crate) fn reset_caught_signals(cur: &sched::Task) {
 /// execve(2) "the set of signals pending is preserved across execve".
 /// # SAFETY: running task on this CPU, preempt-off; sole writer to
 /// every slot per `13§5` single-mutator invariant.
-/// # C: O(N_timers) — bounded by `PosixTimer::SLOTS` (32).
+/// # C: O(N_timers + wall queue removals).
 pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     use core::sync::atomic::Ordering;
     // Linux `begin_new_exec`: `me->flags &= ~PF_FORKNOEXEC`. A parent may only
@@ -112,13 +112,7 @@ pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     // POSIX timers do not survive execve. Remove their ordered deadline
     // entries before clearing process-owned timer state.
     sched::timers::clear_process_timers(cur);
-    // RT signal queues — drain. The siginfos hold sigval_t.ptr values
-    // that would point into the old AS. SAFETY: spinlock locks here,
-    // single-CPU UP; the lock guards the per-task queue array.
-    {
-        let mut g = cur.sigqueue.lock();
-        for q in g.iter_mut() { q.clear(); }
-    }
+    cur.clear_queued_records();
 }
 
 /// Linux `PATH_MAX` (`limits.h`): the largest pathname execve accepts,

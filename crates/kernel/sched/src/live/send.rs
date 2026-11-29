@@ -86,12 +86,22 @@ pub fn send_signal(t: &Arc<Task>, sig: u32, src: SigSource, target: SigTarget)
 /// # C: O(1)
 /// # Ctx: IRQ
 pub fn send_signal_irq(t: &Task, info: SigInfo, target: SigTarget) -> bool {
+    send_irq(t, info, target, None)
+}
+
+/// Publish the preallocated timer notification at expiry. # C: O(queued + subscribers)
+pub(crate) fn send_timer_signal_irq(t: &Task, info: SigInfo, target: SigTarget, stamp: &crate::sigqueue::TimerStamp) -> bool {
+    send_irq(t, info, target, Some(stamp))
+}
+
+fn send_irq(t: &Task, info: SigInfo, target: SigTarget, stamp: Option<&crate::sigqueue::TimerStamp>) -> bool {
     let sig = info.signo;
     let Some(bit) = signum::bit_for(sig) else { return false };
     let src = SigSource::Info(info);
     let flush = sigsend::prepare_flush(sig);
     if flush != 0 { flush_local(t, flush); }
     if sig_ignored_for(t, sig, &src) { return false; }
+    if let Some(tag) = stamp { return t.publish_timer_signal(info, target, tag); }
     if legacy_collapse(t, sig, target) { return false; }
     // A dropped record is Linux's silent "loss of information": the bit is
     // still published, so the signal is delivered without its `siginfo_t`.
@@ -101,7 +111,7 @@ pub fn send_signal_irq(t: &Task, info: SigInfo, target: SigTarget) -> bool {
         // table, which process context holds with IRQs enabled (`06§3.1`).
         // Linux's expiry path is allocation- and charge-free for the same
         // reason — its record was accounted at `timer_create`.
-        SigTarget::Thread  => t.sigq_push(info, crate::sigqueue::Charge::Prealloc),
+        SigTarget::Thread => t.sigq_push(info, crate::sigqueue::Charge::Prealloc),
     };
     match target {
         // `SignalPending::fetch_or` raises the signalfd `POLLIN` edge itself.
@@ -116,13 +126,7 @@ pub fn send_signal_irq(t: &Task, info: SigInfo, target: SigTarget) -> bool {
 /// # Ctx: IRQ
 fn flush_local(t: &Task, mask: u64) {
     t.thread_group.flush_shared_mask(mask);
-    let cleared = t.sigpending.fetch_and(!mask, Ordering::AcqRel) & mask;
-    let mut rest = cleared;
-    while rest != 0 {
-        let sig = rest.trailing_zeros() + 1;
-        rest &= rest - 1;
-        t.flush_pending_signal(sig as usize);
-    }
+    t.flush_private_mask(mask);
 }
 
 /// Linux `force_sig_info_to_task`: deliver a signal the receiver cannot dodge.
@@ -308,13 +312,7 @@ fn flush_group(t: &Task, mask: u64) {
     let tgid = t.tgid.load(Ordering::Acquire);
     for (_vtid, tid) in crate::registry::thread_entries(tgid) {
         if let Some(m) = crate::registry::lookup(tid) {
-            let cleared = m.sigpending.fetch_and(!mask, Ordering::AcqRel) & mask;
-            let mut rest = cleared;
-            while rest != 0 {
-                let sig = rest.trailing_zeros() + 1;
-                rest &= rest - 1;
-                m.flush_pending_signal(sig as usize);
-            }
+            m.flush_private_mask(mask);
         }
     }
 }

@@ -21,8 +21,11 @@ fn clock_error(error: ClockError) -> i64 {
 }
 
 /// `lock_timer()` — an id naming no timer of this process is EINVAL.
-fn slot_id(slots: &[PosixTimer], id: u64) -> Result<usize, i64> {
-    slots::slot_index(slots, id as i64).ok_or(err(Errno::Einval))
+fn lookup(slots: &mut slots::TimerTable, id: u64) -> Result<(usize, &mut PosixTimer), i64> {
+    let id = id as i32;
+    if id < 0 { return Err(err(Errno::Einval)); }
+    let id = id as usize;
+    slots.get_mut(id).map(|t| (id, t)).ok_or(err(Errno::Einval))
 }
 
 fn thread_id_target(current: &Task, tid: i32) -> Option<u32> {
@@ -46,13 +49,20 @@ fn notification(event: Option<sigevent::Sigevent>, current: &Task, id: usize)
 /// `SIGEV_THREAD_ID` posts to the named thread's private set, everything else
 /// to the process' shared set.
 /// # C: O(RT_QUEUE_CAP)
-fn reserve_notification(notify: Notify, owner: &Task) {
-    let Notify::Signal { signo, target_tid, .. } = notify else { return };
-    if target_tid == 0 { owner.thread_group.reserve_shared(signo); return; }
-    if let Some(target) = crate::registry::lookup(target_tid) { target.sigq_reserve(signo); }
+fn reserve_notification(notify: Notify, owner: &Task, slots: &mut slots::TimerTable) -> Result<(), i64> {
+    let Notify::Signal { signo, target_tid, .. } = notify else { return Ok(()) };
+    let count = 1 + slots.iter_mut().filter(|(_, timer)| matches!(timer.notify,
+        Notify::Signal { signo: sig, target_tid: tid, .. } if sig == signo && tid == target_tid)).count();
+    let ok = if target_tid == 0 {
+        owner.thread_group.reserve_timers(signo, count)
+    } else {
+        let target = crate::registry::lookup(target_tid).ok_or(err(Errno::Einval))?;
+        crate::sigqueue::reserve_timers(&target.sigqueue, signo, count)
+    };
+    if ok { Ok(()) } else { Err(err(Errno::Eagain)) }
 }
 
-/// Linux timer_create work function. # C: O(SLOTS + N_tasks)
+/// Linux timer_create work function. # C: O(N_tasks + N_timers + (1 + collisions) log N_timers)
 pub fn sys_timer_create(args: &SyscallArgs) -> i64 {
     // The sigevent copy happens in the syscall wrapper, BEFORE do_timer_create
     // classifies the clock: a bad sigevent pointer is EFAULT even for a
@@ -67,10 +77,6 @@ pub fn sys_timer_create(args: &SyscallArgs) -> i64 {
     // `!kc->timer_create` is EOPNOTSUPP, not EINVAL.
     if let Err(error) = posix_clock::timer_creatable(clock) { return clock_error(error); }
     let current = match current() { Ok(current) => current, Err(error) => return error };
-    // `alarm_timer_create()` gates the RTC-wakeup clocks on CAP_WAKE_ALARM.
-    if posix_clock::needs_wake_alarm(clock) && !current.has_cap(crate::cap::WAKE_ALARM) {
-        return err(Errno::Eperm);
-    }
     // `prctl(PR_TIMER_CREATE_RESTORE_IDS)`: while armed, the `timer_t __user *`
     // OUT parameter is read as an IN parameter naming the id the caller wants
     // this timer to get. The read and its 0..INT_MAX validity test happen
@@ -87,32 +93,28 @@ pub fn sys_timer_create(args: &SyscallArgs) -> i64 {
     let _guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = match req_id {
-        // `posix_timer_add_at()` failing means the id names a live timer.
-        Some(want) => match slots::allocate_id_at(slots, want) {
-            slots::Reserve::Taken(id) => id,
-            slots::Reserve::Busy => return err(Errno::Ebusy),
-            slots::Reserve::NoSpace => return err(Errno::Eagain),
-        },
-        None => match slots::allocate_id(slots) { Some(id) => id, None => return err(Errno::Eagain) },
-    };
+    let id = match slots.reserve(req_id) { Ok(id) => id, Err(errno) => return err(errno) };
     let notify = match notification(event, current, id) {
         Ok(notify) => notify, Err(error) => return error,
     };
+    // The id copy-out precedes any state the timer owns, so an EFAULT here
+    // cannot leak an rt-signal reservation on a timer that was never created.
+    if let Err(error) = uapi::write_timer_id(args.a2, id as i32) { return error; }
+    // `alarm_timer_create()` gates the RTC-wakeup clocks on CAP_WAKE_ALARM.
+    if posix_clock::needs_wake_alarm(clock) && !current.has_cap(crate::cap::WAKE_ALARM) {
+        return err(Errno::Eperm);
+    }
     // `posix_cpu_timer_create()` validates the encoded CPU target.
     let clock = match clock::resolve_clock(current, clock, false) {
         Some(clock) => clock,
         None => return err(Errno::Einval),
     };
-    // The id copy-out precedes any state the timer owns, so an EFAULT here
-    // cannot leak an rt-signal reservation on a timer that was never created.
-    if let Err(error) = uapi::write_timer_id(args.a2, id as i32) { return error; }
-    reserve_notification(notify, owner.task());
-    slots[id] = PosixTimer::allocate(clock, notify);
+    if let Err(e) = reserve_notification(notify, owner.task(), slots) { return e; }
+    slots.insert(id, PosixTimer::allocate(clock, notify));
     0
 }
 
-/// Linux timer_settime work function. # C: O(1)
+/// Linux timer_settime work function. # C: O(log N + wall queue update)
 pub fn sys_timer_settime(args: &SyscallArgs) -> i64 {
     if args.a2 == 0 { return err(Errno::Einval); }
     let new = match uapi::read_itimerspec(args.a2) { Ok(new) => new, Err(error) => return error };
@@ -121,8 +123,7 @@ pub fn sys_timer_settime(args: &SyscallArgs) -> i64 {
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = match slot_id(slots, args.a0) { Ok(id) => id, Err(error) => return error };
-    let timer = &mut slots[id];
+    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
     let old = runtime::setting(timer, id, owner.task());
     let absolute = args.a1 & uapi::TIMER_ABSTIME != 0;
     let domain = arm_domain(timer.clock, absolute);
@@ -148,15 +149,14 @@ pub fn sys_timer_settime(args: &SyscallArgs) -> i64 {
     0
 }
 
-/// Linux timer_gettime work function. # C: O(1)
+/// Linux timer_gettime work function. # C: O(log N + wall queue update)
 pub fn sys_timer_gettime(args: &SyscallArgs) -> i64 {
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = match slot_id(slots, args.a0) { Ok(id) => id, Err(error) => return error };
-    let timer = &mut slots[id];
+    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
     let setting = runtime::setting(timer, id, owner.task());
     runtime::sync_wall_locked(&mut guard, owner.task().tid, id, timer, owner.weak());
     drop(guard);
@@ -166,15 +166,14 @@ pub fn sys_timer_gettime(args: &SyscallArgs) -> i64 {
     }
 }
 
-/// Linux timer_getoverrun cached last-delivered read. # C: O(1)
+/// Linux timer_getoverrun cached last-delivered read. # C: O(log N + wall queue update)
 pub fn sys_timer_getoverrun(args: &SyscallArgs) -> i64 {
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = match slot_id(slots, args.a0) { Ok(id) => id, Err(error) => return error };
-    let timer = &mut slots[id];
+    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
     let overrun = runtime::overrun(timer, id, owner.task());
     runtime::sync_wall_locked(&mut guard, owner.task().tid, id, timer, owner.weak());
     drop(guard);
@@ -182,17 +181,16 @@ pub fn sys_timer_getoverrun(args: &SyscallArgs) -> i64 {
     overrun
 }
 
-/// Linux timer_delete work function. # C: O(1)
+/// Linux timer_delete work function. # C: O(N + wall queue update)
 pub fn sys_timer_delete(args: &SyscallArgs) -> i64 {
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = match slot_id(slots, args.a0) { Ok(id) => id, Err(error) => return error };
-    let timer = &mut slots[id];
-    *timer = PosixTimer::default();
-    runtime::sync_wall_locked(&mut guard, owner.task().tid, id, timer, owner.weak());
+    let id = args.a0 as i32;
+    if id < 0 || slots.remove(id as usize).is_none() { return err(Errno::Einval); }
+    guard.wall.remove(owner.task().tid, id as usize);
     drop(guard);
     runtime::reprogram_posix_timers();
     0

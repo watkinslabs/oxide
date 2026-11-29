@@ -148,11 +148,7 @@ pub fn sys_rt_sigtimedwait(args: &SyscallArgs) -> i64 {
 /// pending, or when a concurrent consumer won the claim (caller re-loops).
 /// # C: O(1)
 fn dequeue_wanted(cur: &sched::Task, wanted: u64) -> Option<(u32, Option<sched::SigInfo>)> {
-    let pending = sched::live::sigpend::all_pending(cur);
-    // Same selection rule signalfd uses (`next_signal`): lowest-numbered,
-    // except a pending synchronous fault signal is taken first.
-    let sig = sched::signum::next_signal(pending, wanted)?;
-    sched::live::sigpend::dequeue_signal(cur, sig).map(|rec| (sig, rec))
+    cur.dequeue_matching(wanted)
 }
 
 /// `copy_siginfo_to_user` for a successfully dequeued signal. Validated HERE

@@ -45,6 +45,41 @@ pub enum Charge {
     Prealloc,
 }
 
+/// Kernel-only queue provenance. The timer and its queued record share the
+/// pending generation until dequeue or flush, even if timer_delete reuses the ID.
+#[derive(Clone, Debug, Default)]
+pub struct TimerStamp {
+    pending: Option<alloc::sync::Arc<core::sync::atomic::AtomicU64>>,
+    setting: u64,
+}
+
+impl TimerStamp {
+    /// Fresh timer queue identity. # C: O(1)
+    pub(crate) fn new() -> Self {
+        Self { pending: Some(alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0))), setting: 1 }
+    }
+    fn same_owner(&self, other: &Self) -> bool {
+        self.pending.as_ref().zip(other.pending.as_ref()).is_some_and(|(a,b)| alloc::sync::Arc::ptr_eq(a, b))
+    }
+    /// Check allocation and arm generation together. # C: O(1)
+    pub(crate) fn matches(&self, other: &Self) -> bool { self.same_owner(other) && self.setting == other.setting }
+    /// Invalidate signals queued by the previous setting. # C: O(1)
+    pub(crate) fn advance(&mut self) { self.setting = self.setting.wrapping_add(1).max(1); }
+    /// Include a delivery already claimed by a consumer. # C: O(1)
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.load(core::sync::atomic::Ordering::Acquire) == self.setting)
+    }
+    fn publish(&self) {
+        if let Some(p) = &self.pending { p.store(self.setting, core::sync::atomic::Ordering::Release); }
+    }
+    /// Release only the generation held by this record. # C: O(1)
+    pub(crate) fn consume(&self) {
+        if let Some(p) = &self.pending {
+            let _ = p.compare_exchange(self.setting, 0, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// One queued record and the account holding its slot — Linux `struct sigqueue`
 /// with its `ucounts` back-pointer.
 ///
@@ -52,6 +87,7 @@ pub enum Charge {
 /// that only one `Drop` would ever release.
 pub struct Queued {
     info: SigInfo,
+    timer: Option<TimerStamp>,
     /// `None` is `SIGQUEUE_PREALLOC` — nothing to release.
     charge: Option<UcountKey>,
 }
@@ -67,6 +103,7 @@ impl Drop for Queued {
     /// teardown, task exit dropping the whole array — runs this exactly once.
     /// # C: O(chain * log N); # Lk: TaskList
     fn drop(&mut self) {
+        if let Some(tag) = &self.timer { tag.consume(); }
         if let Some(key) = self.charge { ucounts::dec_rlimit(key, Counter::Sigpending, 1); }
     }
 }
@@ -77,11 +114,34 @@ impl Drop for Queued {
 /// already 4.2 KiB on a 16 KiB guard-paged kstack, and the clone path overflowed
 /// into the guard page (`#DF`, caught by the boot gate). `vec![…]` builds on the
 /// heap directly, so no stack temporary is ever materialised.
-pub type SigQueues = Spinlock<alloc::boxed::Box<[VecDeque<Queued>]>, TaskListClass>;
+pub type SigQueues = Spinlock<alloc::boxed::Box<[SignalQueue]>, TaskListClass>;
+
+#[derive(Default)]
+pub struct SignalQueue {
+    records: VecDeque<Queued>,
+    bitmap_first: bool,
+    /// Capacity protected from ordinary senders for timers targeting this queue.
+    timer_spare: usize,
+}
+
+impl SignalQueue {
+    /// Release queued records and bitmap-only delivery state. # C: O(queued)
+    pub fn clear(&mut self) { self.records.clear(); self.bitmap_first = false; }
+}
+
+/// Reserve IRQ publication capacity in process context. # C: O(queued) on growth
+pub(crate) fn reserve_timers(q: &SigQueues, signo: u32, count: usize) -> bool {
+    let Some(idx) = signum::sigq_index(signo) else { return false; };
+    let mut queues = q.lock_irqsave::<crate::registry::RegIrq>();
+    let queue = &mut queues[idx];
+    if queue.records.try_reserve(count).is_err() { return false; }
+    queue.timer_spare = count;
+    true
+}
 
 /// Heap-build an empty record array. # C: O(SIGQ_SLOTS)
 pub fn new_queues() -> SigQueues {
-    Spinlock::new((0..SIGQ_SLOTS).map(|_| VecDeque::new())
+    Spinlock::new((0..SIGQ_SLOTS).map(|_| SignalQueue::default())
         .collect::<alloc::vec::Vec<_>>().into_boxed_slice())
 }
 
@@ -89,12 +149,44 @@ pub fn new_queues() -> SigQueues {
 /// without allocating — Linux allocates a POSIX timer's record once at
 /// `timer_create` for the same reason. # C: O(RT_QUEUE_CAP)
 /// # Ctx: process
-pub fn queues_reserve<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>, signo: u32) {
+pub fn queues_reserve<A: AsMut<[SignalQueue]>>(q: &Spinlock<A, TaskListClass>, signo: u32) {
     let Some(idx) = signum::sigq_index(signo) else { return };
-    let mut g = q.lock();
+    let mut g = q.lock_irqsave::<crate::registry::RegIrq>();
     let queues = g.as_mut();
-    let additional = prealloc_depth(signo).saturating_sub(queues[idx].len());
-    queues[idx].reserve(additional);
+    let additional = prealloc_depth(signo).saturating_sub(queues[idx].records.len());
+    queues[idx].records.reserve(additional);
+}
+
+/// Publish the record and bit under one queue lock. Wake pollers after unlock.
+fn publish_timer(q: &SigQueues, bits: &core::sync::atomic::AtomicU64, info: SigInfo, tag: &TimerStamp) -> Option<bool> {
+    use core::sync::atomic::Ordering;
+    let idx = signum::sigq_index(info.signo)?;
+    let bit = signum::bit_for(info.signo)?;
+    let mut queues = q.lock_irqsave::<crate::registry::RegIrq>();
+    let queue = &mut queues[idx];
+    let records = &mut queue.records;
+    if let Some(record) = records.iter_mut().find(|r| r.timer.as_ref().is_some_and(|t| t.same_owner(tag))) {
+        record.info = info;
+        record.timer = Some(tag.clone());
+    } else {
+        if records.len() == records.capacity() { return None; }
+        if records.is_empty() && bits.load(Ordering::Acquire) & bit != 0 { queue.bitmap_first = true; }
+        records.push_back(Queued { info, timer: Some(tag.clone()), charge: None });
+    }
+    tag.publish();
+    Some(bits.fetch_or(bit, Ordering::Release) & bit == 0)
+}
+
+fn claim_record(q: &SigQueues, bits: &core::sync::atomic::AtomicU64, sig: u32) -> Option<Option<Queued>> {
+    use core::sync::atomic::Ordering;
+    let bit = signum::bit_for(sig)?;
+    let mut queues = q.lock_irqsave::<crate::registry::RegIrq>();
+    if bits.load(Ordering::Acquire) & bit == 0 { return None; }
+    let queue = &mut queues[signum::sigq_index(sig)?];
+    if core::mem::take(&mut queue.bitmap_first) { return Some(None); }
+    let record = queue.records.pop_front();
+    if queue.records.is_empty() { bits.fetch_and(!bit, Ordering::AcqRel); }
+    Some(record)
 }
 
 /// Enqueue `info`. `false` = the record was refused — by `legacy_queue`'s
@@ -106,13 +198,15 @@ pub fn queues_reserve<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClas
 /// The charge is taken UNDER the queue lock and released again on refusal, so
 /// the account and the queue cannot desync even under a concurrent send.
 /// # C: O(chain * log N) charged, O(1) prealloc
-pub fn queues_push<A: AsMut<[VecDeque<Queued>]>>(
+pub fn queues_push<A: AsMut<[SignalQueue]>>(
     q: &Spinlock<A, TaskListClass>, info: SigInfo, charge: Charge) -> bool
 {
     let Some(idx) = signum::sigq_index(info.signo) else { return false };
-    let mut gg = q.lock();
+    let mut gg = q.lock_irqsave::<crate::registry::RegIrq>();
     let g = gg.as_mut();
-    if !structurally_admits(&g[idx], info.signo, charge) { return false; }
+    let queue = &mut g[idx];
+    let records = &mut queue.records;
+    if !structurally_admits(records, info.signo, charge) { return false; }
     let held = match charge {
         Charge::Prealloc => None,
         // A standard signal's record is not charged here — see
@@ -128,7 +222,8 @@ pub fn queues_push<A: AsMut<[VecDeque<Queued>]>>(
             Some(key)
         }
     };
-    g[idx].push_back(Queued { info, charge: held });
+    if matches!(charge, Charge::Account { .. }) { records.reserve(queue.timer_spare + 1); }
+    records.push_back(Queued { info, timer: None, charge: held });
     true
 }
 
@@ -174,12 +269,18 @@ fn structurally_admits(queue: &VecDeque<Queued>, signo: u32, charge: Charge) -> 
 /// the pop", which is what keeps a real-time signal's pending bit set while
 /// records remain. The popped `Queued` is dropped here, which is what releases
 /// its `RLIMIT_SIGPENDING` slot. # C: O(1)
-pub fn queues_pop<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>, signo: u32) -> (Option<SigInfo>, bool) {
+pub fn queues_pop<A: AsMut<[SignalQueue]>>(q: &Spinlock<A, TaskListClass>, signo: u32) -> (Option<SigInfo>, bool) {
+    let (record, empty) = pop_record(q, signo);
+    (record.map(|r| r.info), empty)
+}
+
+/// Remove one FIFO record, transferring its lifetime to the claimant. # C: O(1)
+pub(crate) fn pop_record(q: &Spinlock<impl AsMut<[SignalQueue]>, TaskListClass>, signo: u32) -> (Option<Queued>, bool) {
     let Some(idx) = signum::sigq_index(signo) else { return (None, true) };
-    let mut gg = q.lock();
+    let mut gg = q.lock_irqsave::<crate::registry::RegIrq>();
     let g = gg.as_mut();
-    let info = g[idx].pop_front().map(|rec| rec.info());
-    let empty = g[idx].is_empty();
+    let info = g[idx].records.pop_front();
+    let empty = g[idx].records.is_empty();
     (info, empty)
 }
 
@@ -189,27 +290,40 @@ pub fn queues_pop<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>, 
 /// list in arrival order; this kernel keeps a queue per signal, so the stable
 /// enumeration order it can offer is by signal number.
 /// # C: O(SIGQ_SLOTS + queued)
-pub fn queues_snapshot<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>)
+pub fn queues_snapshot<A: AsMut<[SignalQueue]>>(q: &Spinlock<A, TaskListClass>)
     -> alloc::vec::Vec<SigInfo>
 {
     let mut out = alloc::vec::Vec::new();
-    let mut gg = q.lock();
-    for queue in gg.as_mut().iter() { out.extend(queue.iter().map(Queued::info)); }
+    let mut gg = q.lock_irqsave::<crate::registry::RegIrq>();
+    for queue in gg.as_mut().iter() { out.extend(queue.records.iter().map(Queued::info)); }
     out
 }
 
 /// Linux `flush_sigqueue_mask` for one signal: discard every queued record.
 /// Dropping them here is what releases their slots.
 /// # C: O(queued)
-pub fn queues_clear<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>, signo: u32) {
+pub fn queues_clear<A: AsMut<[SignalQueue]>>(q: &Spinlock<A, TaskListClass>, signo: u32) {
     let Some(idx) = signum::sigq_index(signo) else { return };
-    q.lock().as_mut()[idx].clear();
+    q.lock_irqsave::<crate::registry::RegIrq>().as_mut()[idx].clear();
+}
+
+/// Discard selected records together with their pending bits. # C: O(mask population + discarded)
+pub(crate) fn flush_pending_mask(q: &SigQueues, bits: &core::sync::atomic::AtomicU64, mask: u64) {
+    use core::sync::atomic::Ordering;
+    let mut queues = q.lock_irqsave::<crate::registry::RegIrq>();
+    bits.fetch_and(!mask, Ordering::AcqRel);
+    let mut rest = mask;
+    while rest != 0 {
+        let idx = rest.trailing_zeros() as usize;
+        rest &= rest - 1;
+        queues[idx].clear();
+    }
 }
 
 /// Records currently queued for `signo`. # C: O(1)
-pub fn queues_len<A: AsMut<[VecDeque<Queued>]>>(q: &Spinlock<A, TaskListClass>, signo: u32) -> usize {
+pub fn queues_len<A: AsMut<[SignalQueue]>>(q: &Spinlock<A, TaskListClass>, signo: u32) -> usize {
     let Some(idx) = signum::sigq_index(signo) else { return 0 };
-    q.lock().as_mut()[idx].len()
+    q.lock_irqsave::<crate::registry::RegIrq>().as_mut()[idx].records.len()
 }
 
 /// `legacy_queue` depth for a standard (non-real-time) signal: Linux keeps at
@@ -228,6 +342,12 @@ const fn prealloc_depth(signo: u32) -> usize {
 }
 
 impl Task {
+    /// Drop this thread's queued payloads across exec. # C: O(queued + SIGQ_SLOTS)
+    pub fn clear_queued_records(&self) {
+        let mut queues = self.sigqueue.lock_irqsave::<crate::registry::RegIrq>();
+        for queue in queues.iter_mut() { queue.clear(); }
+    }
+
     /// Reserve the complete bounded queue before an IRQ-context producer can
     /// publish this signal. # C: O(RT_QUEUE_CAP)
     /// # Ctx: process
@@ -273,6 +393,17 @@ impl Task {
     /// # C: O(SIGQ_SLOTS + queued)
     pub fn sigq_snapshot(&self) -> alloc::vec::Vec<SigInfo> { queues_snapshot(&self.sigqueue) }
 
+    /// Retry selection after a stale timer or a concurrently consumed signal.
+    /// Private signals take precedence over the shared set. # C: O(stale + 1)
+    pub fn dequeue_matching(&self, wanted: u64) -> Option<(u32, Option<SigInfo>)> {
+        use core::sync::atomic::Ordering;
+        loop {
+            let sig = signum::next_signal(self.sigpending.load(Ordering::Acquire), wanted)
+                .or_else(|| signum::next_signal(self.thread_group.shared_pending(), wanted))?;
+            if let Some(info) = self.dequeue_pending(sig) { return Some((sig, info)); }
+        }
+    }
+
     /// Linux `dequeue_signal`: consume `sig` for this thread, trying the
     /// thread-private set first and then the process-wide `shared_pending`,
     /// exactly as `__dequeue_signal(&tsk->pending, …)` then
@@ -286,47 +417,35 @@ impl Task {
     /// copy that could disagree about which set was consumed.
     /// # C: O(1)
     pub fn dequeue_pending(&self, sig: u32) -> Option<Option<SigInfo>> {
-        let mut claimed = self.claim_pending(sig)?;
-        // Linux `dequeue_signal` -> `posixtimer_rearm(&ksig->info)`: a POSIX
-        // timer's record is completed at the moment it is taken, not when it is
-        // queued, because `si_overrun` counts the expirations missed while it
-        // sat pending. Runs with no queue lock held — the record is already
-        // popped — so the timer lock never enters the dequeue's lock order.
-        if let Some(rec) = claimed.as_mut() { self.rearm_timer_record(rec); }
-        Some(claimed)
+        loop {
+            let Some(mut record) = self.claim_pending(sig)? else { return Some(None); };
+            if let Some(tag) = record.timer.take() {
+                #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+                if !crate::timers::posixtimer_rearm(self, &mut record.info, &tag) { continue; }
+                let _ = tag;
+            }
+            return Some(Some(record.info));
+        }
     }
-
-    /// [`crate::timers::posixtimer_rearm`], where the POSIX timer table exists.
-    /// # C: O(1)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    fn rearm_timer_record(&self, rec: &mut SigInfo) { crate::timers::posixtimer_rearm(self, rec) }
-
-    /// Builds without the timer table (`sched` as a plain dependency) have no
-    /// POSIX timer to rearm, so a queued record is handed over unchanged.
-    /// # C: O(1)
-    #[cfg(not(any(target_os = "oxide-kernel", test, feature = "hosted")))]
-    fn rearm_timer_record(&self, _rec: &mut SigInfo) {}
 
     /// The claim protocol itself: private set first, then the process-wide
     /// shared one. Split from [`Task::dequeue_pending`] so the `posixtimer_rearm`
     /// stamp runs strictly after both queue locks are released.
     /// # C: O(1)
-    fn claim_pending(&self, sig: u32) -> Option<Option<SigInfo>> {
-        let bit = signum::bit_for(sig)?;
-        if self.sigpending.load(core::sync::atomic::Ordering::Acquire) & bit != 0 {
-            let (rec, empty) = self.dequeue_siginfo(sig);
-            if rec.is_some() {
-                // Popping a record IS the claim — no other consumer can pop it.
-                if empty { self.sigpending.fetch_and(!bit, core::sync::atomic::Ordering::Release); }
-                return Some(rec);
-            }
-            // Bitmap-only: the bit is the token, and exactly one clearer
-            // observes it set in the prior value.
-            if self.sigpending.fetch_and(!bit, core::sync::atomic::Ordering::AcqRel) & bit != 0 {
-                return Some(None);
-            }
-        }
-        self.thread_group.claim_shared(sig)
+    fn claim_pending(&self, sig: u32) -> Option<Option<Queued>> {
+        let (queue, bits) = self.thread_group.shared_signal_queue();
+        claim_record(&self.sigqueue, self.sigpending.bits(), sig).or_else(|| claim_record(queue, bits, sig))
+    }
+
+    /// Queue one record per timer and wake on a readiness edge. # C: O(queued + subscribers)
+    pub(crate) fn publish_timer_signal(&self, info: SigInfo, target: crate::sigsend::SigTarget, tag: &TimerStamp) -> bool {
+        let (queue, bits) = match target {
+            crate::sigsend::SigTarget::Thread => (&self.sigqueue, self.sigpending.bits()),
+            crate::sigsend::SigTarget::Process => self.thread_group.shared_signal_queue(),
+        };
+        let Some(edge) = publish_timer(queue, bits, info, tag) else { return false; };
+        if edge { self.thread_group.signalfd_poll().notify_mask(vfs::POLL_IN); }
+        true
     }
 
     /// Dequeue one signal's queued record and report whether its pending bit
@@ -335,7 +454,6 @@ impl Task {
     /// `signalfd` can never disagree about it.
     /// # C: O(1)
     pub fn dequeue_siginfo(&self, signo: u32) -> (Option<SigInfo>, bool) {
-        if signum::is_realtime(signo) { self.sigq_pop(signo) }
-        else { (self.sigq_pop(signo).0, true) }
+        self.sigq_pop(signo)
     }
 }
