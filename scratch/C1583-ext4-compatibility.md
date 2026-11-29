@@ -48,10 +48,18 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eight registrations have direct mappings, two use a different cluster geometry, and 340 await comparison. An unmapped case can overlap existing hosted coverage.
 
-Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The candidate that fixed cached partial-page zeroing passed 955 tests with nine ignored.
+Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
 The paired guest runner uses a pinned fstests checkout, one prepared guest root, fresh disk copies, identical named cases and independent guest results. See the usage in `tools/conformance/fstests/prepare.sh` and `run.sh`. The initial Fedora Linux comparison passed ext4/001, generic/360 and generic/423. After mount source discovery was fixed, the first Oxide comparison ran all three and failed all three. It exposed unwritten-extent and bitmap errors, unreclaimed short symlinks, procfs truncating-open behavior and missing inode timestamps.
 
 The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
+
+## Verified cross-kernel cases
+
+Both x86 kernels passed ext4/001 (zero range), generic/360 (long symlink), generic/423 (statx), ext4/043 and ext4/044 (inode timestamp precision), generic/080 (shared mapped write times), and generic/141 (mapped reads at an offset). Seven passed, zero skips on both. Separate paired fixtures use the same upstream tests, goldens and initial disks for each kernel. The shared-write path first failed on Oxide while the mapped-read control passed. After repair both passed, including on the final ext4 ownership build.
+
+On the reformatted device the root-directory, journal-superblock and indirect blocks remained intact through a six-second wait with normal lazy initialization. Linux e2fsck accepted the final Oxide image. File stat, fstat, newfstatat, and statx agreed with mountinfo on the ext3 filesystem and its bind alias (253:16) and on procfs, sysfs and tmpfs mounts.
+
+A separate ordinary repeated-mount control remains red under KI-0954. Oxide constructs the filesystem before superblock reuse. A second mount of a live writable device increases the on-disk mount count and clears the journal recovery flag. The Linux control keeps the first count and recovery flag until last unmount. An offline check alone misses the discrepancy. Boot root and internal home mounts also have separate device-identity coverage under KI-0945.

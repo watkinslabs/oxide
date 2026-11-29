@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 652** — 631 `OPEN`, 21 `IN-PROGRESS`.
+**Live issue count: 647** — 631 `OPEN`, 16 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1100,9 +1100,4 @@ representation, including every subauthority.
 | KI-0945 | OPEN | DEFECT | med | Internal ext4 boot mounts omit the backing device identity. | Rootfs and boot /home use internal constructors with anonymous device numbers. The sys_mount and bind regression covers user-created mounts. | vfs |
 | KI-0946 | OPEN | DEFECT | med | Pseudo-filesystem stat and mountinfo device numbers reuse filesystem magic constants. | cgroup2 and sysfs supply fixed magic constants through FileSystem::dev_id. Internal filesystem type identity is distinct from the anonymous superblock device number. | vfs |
 | KI-0947 | OPEN | PERF | med | x86 vDSO CLOCK_MONOTONIC takes the syscall fallback on every sampled call. | C1582 paired guest traces counted roughly 16000 monotonic clock syscalls per Oxide GNOME launch. A direct 100-call entry-point control produced 100 syscalls for Oxide and zero for Linux. | vdso |
-| KI-0949 | IN-PROGRESS C1583-ext4-upstream-tests | DEFECT | high | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] An ext3-formatted filesystem mounted through ext4 loses directory and journal contents in the upstream timestamp test. | ext4/044 Linux passes on the paired 256-byte-inode scratch geometry. Oxide touch and stat return EIO; root, journal superblock and indirect data blocks in the retained guest image are zero while inode pointers remain present. | ext4 |
-| KI-0950 | IN-PROGRESS C1583-ext4-upstream-tests | DEFECT | high | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] New regular inodes use extent format on a filesystem without the EXTENTS feature. | An Oxide touch on a known-clean Linux-created ext3-format image succeeds, then offline e2fsck reports EXTENTS_FL on inode 13 while the feature is disabled. | ext4 |
-| KI-0951 | IN-PROGRESS C1583-ext4-upstream-tests | DEFECT | med | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] The ext4 driver lacks registration for the ext3 mount type. | The ext4/044 guest attempts mount -t ext3 on an ext3-format filesystem and receives unknown filesystem type. The Linux reference guest completes that step. | fs |
-| KI-0952 | IN-PROGRESS C1583-ext4-upstream-tests | DEFECT | med | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] Shared mapped writes leave ext4 modification and change times untouched. | On identical inputs generic/080 reads a page then writes it through MAP_SHARED. Both times advance in Linux and stay unchanged in Oxide. Plain mmap range reads in generic/141 pass in both. | vfs |
-| KI-0953 | IN-PROGRESS C1583-ext4-upstream-tests | DEFECT | med | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] Stat and mountinfo compute different device numbers for the same block-backed file. | In the mounted and bind-alias guest checks the file st_dev was 0:13 while the mountinfo device and the block node st_rdev both showed 253:16. Linux reports 253:16 for all three. | vfs |
 | KI-0954 | OPEN | DEFECT | high | Ordinary repeated mounts open an ext4 device before consulting the live-superblock registry. | Mount syscall calls the filesystem constructor first, then superblock_from_filesystem performs keyed reuse. Linux two-mount guest control shows one on-disk mount count and retains the recovery flag until the last unmount; compare the same Oxide workload. | vfs |
