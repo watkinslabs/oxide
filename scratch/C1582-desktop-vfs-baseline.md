@@ -99,3 +99,25 @@ strace -qq -e trace=clock_gettime -o "$runs/clock-linux.trace" "$runs/clock-cont
 strace -qq -e trace=clock_gettime -o "$runs/clock-oxide.trace" "$runs/clock-control" "$vdso" "$entry"
 wc -l "$runs"/clock-{linux,oxide}.trace
 ```
+
+### Warm syscall and pathname control
+
+The C1587 follow-up ran a single worker on guest CPU 0 against the same file with the ext4-only C1582 Oxide kernel and the Fedora Linux control. Both ran the same static executable from private copies of the same prepared image. Raw syscall numbers bypass libc wrappers for all three operations. A stable O_PATH fd and the name `file-000` refer to the same inode. Both stat calls use newfstatat and AT_EMPTY_PATH. Each of six rounds warms every operation 1,000 times, rotates the timed order and records 100,000 successful calls per operation. [Raw elapsed nanoseconds](C1587-warm-stat-cost.csv)
+
+| Median ns/call | Linux | Oxide |
+|---|---:|---:|
+| gettid | 42.16 | 224.08 |
+| Stat by open fd | 115.72 | 623.99 |
+| Stat by name | 249.73 | 1,402.25 |
+| Within-round name minus fd | 133.65 | 770.81 |
+
+The name-minus-fd difference between kernels is 637.16 ns, about 55% of the 1,152.52 ns named-stat gap. The raw gettid difference includes the handler, return and loop. These timings cannot assign cost to individual functions. The named path acquires the resolution root and cwd and uses a reference-counted VFS walk. The empty path resolves through the retained fd. Both return the same stat fields. [Path resolution](../crates/kernel/syscalls/src/pathresolve/at.rs)
+
+For ordinary userspace, compile `tools/perf/stat-path-cost.c` and pass the name of a regular file in the working directory. The guest pair used a static PID 1 launcher after two Oxide dynamic PID 1 attempts faulted before starting the benchmark. Neither failed boot supplied timing samples. Build the identical guest program with the following commands, install it at the fixture's existing init override and use the C1582 guest and CPU configuration above.
+
+```sh
+musl-gcc -O2 -Wall -Wextra -Werror -Dmain=benchmark -c tools/perf/stat-path-cost.c -o benchmark.o
+musl-gcc -O2 -Wall -Wextra -Werror -static -no-pie tools/perf/stat-path-cost-init.c benchmark.o -o static-init
+```
+
+The guest executable SHA-256 was `11d14629203bfa689b692d721334ba882975231948e68c898775127316e6c940`. The matched Linux kernel SHA-256 was `76fc31fad7d79dcfa29a7d2603d98171a3a57704bffa1734c510813b25bb1587` and the Oxide ELF SHA-256 was `c94e6fb20c537a0b51ae45f982a4ff7f4dce6a7ee57f32004585d863653471d2`.
