@@ -274,7 +274,9 @@ impl FileOps for Ext4RegFileOps {
         super::dax::mmap_frame(inode, off)
     }
 
-    fn mmap_page_mkwrite(&self, inode: &Inode, off: u64) -> KResult<()> {
+    fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
+        if inode.i_flags() & vfs::inode::S_IMMUTABLE != 0 { return Err(VfsError::Eperm); }
+        vfs::inode_times::file_update_time(inode);
         if inode.i_flags() & vfs::inode::S_DAX != 0 {
             return super::dax::page_mkwrite(inode, off);
         }

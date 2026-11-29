@@ -218,9 +218,9 @@ impl AddressSpace {
         if let FaultKind::Protection { access: FaultAccess::Write } = fault {
             // SAFETY: same fault-context and callback contracts as this dispatcher.
             return unsafe {
-                self.handle_write_protection::<M, _, _, _, _, _, _, _>(
+                self.handle_write_protection::<M, _, _, _, _, _, _, _, _>(
                     va, hhdm_offset, &mut alloc_frame, &mut frame_refcount,
-                    &mut dec_ref, &mut set_rmap, &mut reuse_ok,
+                    &mut dec_ref, &mut inc_ref, &mut set_rmap, &mut reuse_ok,
                     &mut charge_anon, &mut uncharge_anon,
                 )
             };

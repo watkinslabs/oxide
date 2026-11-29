@@ -497,3 +497,52 @@ fn shared_neighbor_write_fault_reuses_and_enables_the_cache_frame() {
     assert!(MultiMmu::translate(Va(va + PG)).unwrap().1.contains(PageFlags::WRITE));
     assert_eq!(rc_get(neighbor), 1, "transient shared lookup reference is balanced");
 }
+
+/// Track exactly when a filesystem sees a write. The DAX form starts with a
+/// hole backed by a cache page and gains persistent storage at the first store.
+struct WriteFaultMapping {
+    cache: Arc<MockMapping>,
+    dax: Option<u64>,
+    writes: core::sync::atomic::AtomicUsize,
+}
+impl FileBacking for WriteFaultMapping {
+    fn size_hint(&self) -> u64 { PG }
+    fn read_at(&self, off: u64, dst: &mut [u8]) -> Result<usize, FileBackingError> {
+        self.cache.read_at(off, dst)
+    }
+    fn shared_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
+        self.cache.shared_frame(off)
+    }
+    fn dax_frame(&self, _off: u64) -> Option<u64> {
+        (self.writes.load(core::sync::atomic::Ordering::Relaxed) != 0).then_some(self.dax).flatten()
+    }
+    fn page_mkwrite(&self, _off: u64) -> Result<(), FileBackingError> {
+        self.writes.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn shared_read_then_store_notifies_backing_while_private_store_cows() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    for (flags, dax) in [(VmaFlags::SHARED, None), (VmaFlags::SHARED, Some(fresh_pa())),
+                         (VmaFlags::PRIVATE, None)] {
+        reset();
+        let (root, va) = (0x1000, 0x60_0000);
+        let backing = Arc::new(WriteFaultMapping { cache: MockMapping::new(), dax, writes: AtomicUsize::new(0) });
+        let space = mmap_file(root, va, backing.clone(), flags);
+        fault(&space, root, va, RD);
+        assert_eq!(backing.writes.load(Ordering::Relaxed), 0);
+        if flags == VmaFlags::SHARED {
+            assert!(!MultiMmu::translate(Va(va)).unwrap().1.contains(PageFlags::WRITE));
+            fault(&space, root, va, WR);
+            assert_eq!(cur_pa(root, va), dax.unwrap_or_else(|| backing.cache.frame(0)));
+            assert_eq!(backing.writes.load(Ordering::Relaxed), 1);
+        } else {
+            write_tag(cur_pa(root, va), b"PRIV");
+            assert_ne!(cur_pa(root, va), backing.cache.frame(0));
+            assert_eq!(backing.writes.load(Ordering::Relaxed), 0);
+        }
+        assert!(MultiMmu::translate(Va(va)).unwrap().1.contains(PageFlags::WRITE));
+    }
+}

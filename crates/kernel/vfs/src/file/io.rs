@@ -213,12 +213,7 @@ impl File {
     /// bump. No clock installed yet (early boot) → `current_time` floors 0 and
     /// the op is skipped. # C: O(1) + one backend inode writeback
     pub fn file_update_time(&self) {
-        if !matches!(self.inode.file_type(), FileType::Regular) { return; }
-        let raw = crate::inode_times::realtime_now_ns();
-        if raw == 0 { return; }
-        let now = crate::inode_times::current_time(&*self.inode, raw);
-        let _ = crate::writeback::inode_update_time(
-            &self.inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
+        crate::inode_times::file_update_time(&self.inode);
     }
 
     /// `lseek(2)` SEEK_SET / CUR / END. Returns the new position.
