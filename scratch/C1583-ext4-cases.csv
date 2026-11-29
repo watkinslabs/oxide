@@ -386,7 +386,7 @@ fstests,ext4,ext4/035,,applicability unassessed,not run,not run,,auto quick resi
 fstests,ext4,ext4/036,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch,
 fstests,ext4,ext4/037,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch_nocheck,
 fstests,ext4,ext4/038,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_command _require_scratch,
-fstests,ext4,ext4/039,,paired,pass,fail,unchanged upstream script,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch,
+fstests,ext4,ext4/039,,paired,pass,partial,unchanged upstream script,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch,initial pass/fail; B3642 pass/partial
 fstests,ext4,ext4/040,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck,
 fstests,ext4,ext4/041,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck,
 fstests,ext4,ext4/042,,paired,pass,pass,unchanged upstream script,auto quick,_require_scratch,initial pass/fail; B3637 pass/pass
