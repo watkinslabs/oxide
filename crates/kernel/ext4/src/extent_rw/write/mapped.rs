@@ -230,7 +230,7 @@ impl Mount {
             pending.push((phys, blk));
             written += copy_len;
         }
-        if let Err(e) = self.flush_pending_data_writes(pending) {
+        if let Err(e) = self.flush_pending_data_writes(inode, pending) {
             return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
         }
         // Persist the (potentially partial-block) i_size.

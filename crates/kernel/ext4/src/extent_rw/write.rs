@@ -280,7 +280,7 @@ impl Mount {
     /// must have already mapped the WRITTEN extents (data=ordered — the writes
     /// land before the batch commit persists the metadata).
     /// # C: O(N log N) sort + O(N/COALESCE) device requests
-    fn flush_pending_data_writes(&self, mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>) -> Result<(), MountError> {
+    fn flush_pending_data_writes(&self, inode: &inode::Inode, mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>) -> Result<(), MountError> {
         if pending.is_empty() { return Ok(()); }
         let bs = self.sb.block_size as u64;
         // Match the virtio-blk single-request data cap (BOUNCE_DATA_BYTES) so
@@ -305,7 +305,7 @@ impl Mount {
                 next += 1;
                 j += 1;
             }
-            self.write_data_byte_range(start * bs, &buf)?;
+            self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), start * bs, &buf)?;
             i = j;
         }
         Ok(())

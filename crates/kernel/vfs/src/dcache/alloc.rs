@@ -139,10 +139,9 @@ pub(crate) fn d_lookup_reval_rcu_with_hash(
         .map(|(d, _)| d)
 }
 
-/// Hash lookup variant that returns the inode snapshot while the existing
-/// dcache RCU section is still active. The pathname walker needs both objects;
-/// taking the inode after this function returned would add a second RCU/lock
-/// boundary to every cached hit. # C: O(bucket_len)
+/// Probe the component hash and return owned dentry and inode snapshots.
+/// A revalidation hook may replace the inode, so acquire its snapshot after
+/// revalidation, under the read-side protection for that inode. # C: O(bucket_len)
 pub(crate) fn d_lookup_reval_rcu_with_hash_and_inode(
     parent: &Arc<Dentry>,
     name: &str,
@@ -159,12 +158,17 @@ pub(crate) fn d_lookup_reval_rcu_with_hash_and_inode(
     // the caller falls through to the serialized filesystem lookup. Keep the
     // explicit RCU argument for the walk's other semantics, but use the same
     // lockless dcache probe for both modes.
-    let cand = if rcu {
-        DENTRY_HASHTABLE.lookup_rcu(pptr, qhash, name)
-    } else {
-        DENTRY_HASHTABLE.lookup_unlocked(pptr, qhash, name)
-    };
-    let d = cand?;
+    let guard = sync::rcu_read_lock();
+    let d = DENTRY_HASHTABLE.lookup_rcu(&guard, pptr, qhash, name)?;
+    if rcu && !d.d_has_op_revalidate() {
+        #[cfg(feature = "debug-resolve-cost")]
+        let _inode_cost = crate::resolve_cost::inode_snapshot();
+        let inode = d.inode_rcu_held(&guard);
+        return Some((d, inode));
+    }
+    // Filesystem revalidation may block or replace the binding. Pin the
+    // dentry across the hook and read its current inode under the slot lock.
+    drop(guard);
     // Linux `__d_lookup` lockref gate (`lockref_get_not_dead`): atomically
     // pin-unless-dead. `dentry_kill` stamps `LOCKREF_DEAD` BEFORE a dying dentry
     // leaves the hash table, so a probe that still found it in the bucket must
@@ -185,7 +189,7 @@ pub(crate) fn d_lookup_reval_rcu_with_hash_and_inode(
     if !rcu { d.dec_count(); }
     #[cfg(feature = "debug-resolve-cost")]
     let _inode_cost = crate::resolve_cost::inode_snapshot();
-    let inode = if rcu { d.inode_rcu_held() } else { d.inode() };
+    let inode = d.inode();
     Some((d, inode))
 }
 

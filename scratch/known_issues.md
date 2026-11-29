@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 649** — 633 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 647** — 631 `OPEN`, 16 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1100,6 +1100,4 @@ representation, including every subauthority.
 | KI-0945 | OPEN | DEFECT | med | Internal ext4 boot mounts omit the backing device identity. | Rootfs and boot /home use internal constructors with anonymous device numbers. The sys_mount and bind regression covers user-created mounts. | vfs |
 | KI-0946 | OPEN | DEFECT | med | Pseudo-filesystem stat and mountinfo device numbers reuse filesystem magic constants. | cgroup2 and sysfs supply fixed magic constants through FileSystem::dev_id. Internal filesystem type identity is distinct from the anonymous superblock device number. | vfs |
 | KI-0947 | OPEN | PERF | med | x86 vDSO CLOCK_MONOTONIC takes the syscall fallback on every sampled call. | C1582 paired guest traces counted roughly 16000 monotonic clock syscalls per Oxide GNOME launch. A direct 100-call entry-point control produced 100 syscalls for Oxide and zero for Linux. | vdso |
-| KI-0956 | OPEN | DEFECT | high | Oxide rejects normal ext4/026 setfattr invocations with long command-line values. | Paired ext4/026 passed Linux. On Oxide the shell reported E2BIG on 26 launches of setfattr, beginning at the 4096-byte attribute value, and the subsequent reads found no attribute. These invocations did not reach setxattr. | syscalls |
 | KI-0957 | OPEN | MISSING | high | Oxide rejects enabling per-inode data journaling with chattr +j. | Unchanged ext4/039 passed Linux. Oxide returned Operation not supported on the first journal-data flag transition. The ext4 inode file-attribute setter explicitly rejects a change to EXT4_JOURNAL_DATA_FL. | ext4 |
-| KI-0958 | OPEN | DEFECT | med | The ext4/042 comparison fails to mount minixdf and leaves ext4 statfs overhead semantics unverified. | Linux passed the paired test. On Oxide mount with acl,user_xattr,minixdf failed before either f_blocks assertion. The ext4 option parser accepts both df modes without retaining them and statfs always reports the raw total. A fresh-device control is needed to separate this from the previous test. | ext4 |

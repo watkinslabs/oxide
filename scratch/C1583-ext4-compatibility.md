@@ -2,18 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through C1589
+## Verified coverage through B3637
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 3 | 3 | 65 unrun |
+| ext4-specific fstests | 71 | 4 | 2 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed seven and failed three, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed eight and failed two on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -69,9 +69,13 @@ C1589 ran ext4/026, ext4/039 and ext4/042 in that order using identical fresh fi
 | ext4/039 | The first chattr +j returned Operation not supported before journal-mode switching could proceed (KI-0957). |
 | ext4/042 | Mounting the scratch device with minixdf failed before either statfs assertion ran (KI-0958). |
 
+B3637 reran unchanged ext4/042 with the B3636 exec change on an x86 ELF with SHA-256 `f04fef18548f4f9b125c47deeb42ff45fc335c1990d2433f155003506f49af6b`. Both guests passed. Both returned 131072 total blocks in MINIX mode and 124725 in BSD mode. The same image had 124687 free blocks immediately after format. A separate production statfs test on the journaled 1 KiB fixture returned 2048 instead of 940 before B3637 and passed afterward, including both option orders and unchanged free/available counts.
+
 The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
+
+The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. The case stays red pending the separate EA-inode repair. The CSV retains the initial and repaired paired outcomes in execution order.
 
 ## Verified cross-kernel cases
 
@@ -80,6 +84,8 @@ Both x86 kernels passed ext4/001 (zero range), generic/360 (long symlink), gener
 On the reformatted device the root-directory, journal-superblock and indirect blocks remained intact through a six-second wait with normal lazy initialization. Linux e2fsck accepted the final Oxide image. File stat, fstat, newfstatat, and statx agreed with mountinfo on the ext3 filesystem and its bind alias (253:16) and on procfs, sysfs and tmpfs mounts.
 
 The ordinary repeated-mount control failed on C1583. The merged B3633 repair now keeps the on-disk mount count and recovery flag consistent through final detach. The offline check passed on both old and repaired images, so the live flag observations are essential. Boot root and internal home mount identities remain open under KI-0945.
+
+B3639 verifies the data path for an already-flagged inode on a writeback mount. The disk staging and journal replay controls distinguish it from an unflagged neighbour before and after commit. Live flag changes still need an exclusion protocol across direct I/O completion, dirty-page writeback, shared writable faults and journal commit. ext4/039 remains red under KI-0957.
 
 ## Filesystem lifecycle and competing owners
 
@@ -103,7 +109,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
@@ -150,6 +156,23 @@ Each accepted trace covers the successful start exec through the first foregroun
 | PTY Bash | 3/3 | 3/3 | 6,431 | 6,075 | 0.345022 | 1.090229 |
 
 Linux's third GNOME trace contained an unknown syscall. The ext4-only Oxide control yielded 0/6 valid terminal traces. The revised Oxide kernel yielded 6/6, including two GNOME traces whose split prompt writes were verified by replaying the raw records. Oxide GNOME made 15,988–16,323 CLOCK_MONOTONIC syscalls per launch, versus zero in the accepted Linux traces. A 100-call vDSO control reproduced the fallback. The effect on elapsed startup time remains unmeasured.
+
+### Cache-hit pathname profile and repair
+
+The same C1587 executable ran on uninstrumented Oxide main (`3edd22039`), the B3638 candidate (`e209746c6`) and the identical main ELF again. Each guest used a private copy of the same root image, one pinned worker and six rotated rounds of 100,000 successful calls per operation. The first baseline ran during compilation on other physical cores. The reverse-order control followed the candidate after compilation ended. [All 54 raw samples](B3638-path-cost.csv)
+
+| Median ns/call | Main first | Candidate | Main last |
+|---|---:|---:|---:|
+| gettid | 250.44 | 232.50 | 224.80 |
+| Stat by open fd | 695.19 | 633.06 | 617.63 |
+| Stat by name | 1,573.50 | 1,232.48 | 1,366.49 |
+| Within-round name minus fd | 876.71 | 589.67 | 743.20 |
+
+Against the quieter final baseline, named stat took 9.8% less time and the extra cost of using a name fell by 20.7%. The raw gettid and fd-stat controls were 3.4% and 2.5% slower on the candidate. These figures cover a warm one-component pathname on one worker. Default release ELF SHA-256 values were `2f8d20970a21bc69eb8f722923846937c389f10275d45b774b8830acbed56d11` for main and `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c` for the candidate.
+
+A separate instrumented main guest recorded 605,000 additional positive dcache hits between its first and last profiler dumps. Backend lookups stayed at 17 and ext4 directory lookups stayed at 14. Its final cumulative means were 296 ns for the parent directory search-permission check, 171 ns for root selection, 100 ns for child lookup and 82 ns for the nested dcache probe. The permission check copied the registered hook vector for each component. B3638 publishes one ordered list on registration and invokes the retained providers on every check. The ordinary resolver now reads the task's mounted root before consulting namespace or boot fallback state. Cached inode acquisition keeps its RCU guard through the reference handoff. The combined timing does not isolate each change's contribution. [Permission dispatch](../crates/kernel/security/src/lsm/hooks.rs) · [Root selection](../crates/kernel/syscalls/src/pathresolve/root.rs) · [Dentry lookup](../crates/kernel/vfs/src/dcache/alloc.rs)
+
+The regular stat and open paths share the VFS component hash keyed by parent dentry and name. Directory children also have a per-parent enumeration and teardown index. Create publishes the canonical dentry, unlink removes or negates the binding and rename updates the old and new hash keys. The profile recorded no additional backend directory work in the measured interval. [Component lookup](../crates/kernel/vfs/src/namei/child.rs) · [Rename](../crates/kernel/vfs/src/dcache/rename.rs)
 
 ### Written performance targets and open measurements
 

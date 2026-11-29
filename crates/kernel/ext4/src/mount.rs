@@ -265,6 +265,8 @@ pub struct Mount {
     pub(crate) self_ref: Spinlock<Weak<Mount>, SuperblockLockClass>,
     pub sb: Superblock,
     pub(crate) system_zones: Vec<(u64, u64)>,
+    /// Metadata and internal journal blocks excluded by BSD statfs.
+    pub(crate) overhead_blocks: u64,
     pub(crate) state: Spinlock<MountState, SuperblockLockClass>,
     /// Sleepable ownership locks for allocation groups. Linux's
     /// `ext4_lock_group()` protects one group's bitmap and descriptor while
@@ -382,7 +384,7 @@ impl Mount {
         let regular = u32::from(mode) & u32::from(crate::inode::S_IFMT) == u32::from(crate::inode::S_IFREG);
         regular && dax_layout_supported(flags) && self.dax_region().is_some()
             && self.behaviour().dax != crate::mount_opts::DaxMode::Never
-            && self.behaviour().data != crate::mount_opts::DataMode::Journal
+            && !self.inode_data_mode(mode, flags).journals_data()
             && (self.behaviour().dax == crate::mount_opts::DaxMode::Always
                 || flags & vfs::inode::FS_DAX_FL != 0)
     }

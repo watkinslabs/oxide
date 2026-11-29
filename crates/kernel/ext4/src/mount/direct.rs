@@ -69,7 +69,7 @@ impl Mount {
             for (source, physical, length) in plan {
                 let byte_off = physical.checked_mul(fs_bs)
                     .ok_or(MountError::Inode(InodeError::BadLen))?;
-                self.write_data_byte_range(byte_off, &src[source .. source + length])?;
+                self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), byte_off, &src[source .. source + length])?;
             }
             return Ok(src.len());
         }

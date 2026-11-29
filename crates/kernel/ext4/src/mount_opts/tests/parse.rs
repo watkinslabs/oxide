@@ -180,7 +180,7 @@ fn mixing_a_quota_file_with_the_other_class_plain_option_is_einval() {
 #[test]
 fn known_unowned_ext4_options_are_refused_instead_of_collected() {
     for token in [
-        "bsddf", "grpid", "oldalloc", "orlov", "bh", "min_batch_time=1",
+        "grpid", "oldalloc", "orlov", "bh", "min_batch_time=1",
         "journal_dev=1", "journal_path=/dev/sda", "data_err=abort", "abort",
         "i_version", "mblk_io_submit", "test_dummy_encryption", "inlinecrypt",
         "check=none", "reservation", "journal=1",

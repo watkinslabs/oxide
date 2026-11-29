@@ -129,7 +129,7 @@ impl Ext4MountOpts {
 /// caller cannot mistake admission for an applied filesystem policy.
 fn unsupported_ext4_option(key: &str) -> bool {
     matches!(key,
-        "bsddf" | "minixdf" | "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups" |
+        "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups" |
         "sb" | "nouid32" | "debug" | "oldalloc" | "orlov" | "bh" | "nobh" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
         "data_err" | "abort" | "i_version" | "debug_want_extra_isize" |

@@ -36,6 +36,7 @@ pub const COMPAT_DIR_INDEX: u32 = 0x0020;
 pub(crate) const SB_OFF_FLAGS: usize = 0x160;
 pub(crate) const SIGNED_HASH: u32 = 1;
 pub(crate) const UNSIGNED_HASH: u32 = 2;
+const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 pub const COMPAT_ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat` METADATA_CSUM bit.
@@ -82,6 +83,8 @@ pub enum SuperblockError {
     BadBlockSize,
     /// `s_inode_size` was outside [128, block_size].
     BadInodeSize,
+    /// Group descriptors must fit in one filesystem block.
+    BadDescriptorSize,
 }
 
 /// `s_uuid` byte offset in the superblock.
@@ -131,6 +134,8 @@ pub struct Superblock {
     /// placement. Zero is also the valid value for a filesystem whose first
     /// descriptor group is in the meta layout.
     pub first_meta_bg: u32,
+    /// Groups containing the two sparse_super2 backups.
+    backup_bgs: [u32; 2],
     /// Filesystem block size in bytes. Computed from
     /// `1024 << s_log_block_size`.
     pub block_size:      u32,
@@ -277,6 +282,9 @@ impl Superblock {
         let is_64bit = (rd_u32(buf, 0x60) & INCOMPAT_64BIT) != 0;
         let first_ino = { let v = rd_u32(buf, 0x54); if v < 11 { 11 } else { v } };
         let desc_size = if is_64bit { let d = rd_u16(buf, 0xFE); if d < 64 { 64 } else { d } } else { 32 };
+        if u32::from(desc_size) > block_size || !desc_size.is_power_of_two() {
+            return Err(SuperblockError::BadDescriptorSize);
+        }
         Ok(Superblock {
             inodes_count:      rd_u32(buf, 0x00),
             blocks_count_lo:   rd_u32(buf, 0x04),
@@ -286,6 +294,7 @@ impl Superblock {
             first_ino,
             desc_size,
             first_meta_bg: rd_u32(buf, 0x104),
+            backup_bgs: [rd_u32(buf, 0x24c), rd_u32(buf, 0x250)],
             block_size,
             blocks_per_group:  rd_u32(buf, 0x20),
             inodes_per_group:  rd_u32(buf, 0x28),
@@ -347,8 +356,8 @@ impl Superblock {
 
     pub fn group_count(&self) -> u32 {
         if self.blocks_per_group == 0 { return 0; }
-        let total = self.blocks_count();
-        ((total + self.blocks_per_group as u64 - 1) / self.blocks_per_group as u64) as u32
+        self.blocks_count().saturating_sub(u64::from(self.first_data_block))
+            .div_ceil(u64::from(self.blocks_per_group)) as u32
     }
 
     /// True iff the FS was built with metadata_csum.
@@ -360,6 +369,43 @@ impl Superblock {
     /// Inode checksum words occupy creator-specific fields. # C: O(1)
     pub(crate) fn has_inode_csum(&self) -> bool {
         self.linux_inode_layout && self.has_metadata_csum()
+    }
+
+    /// Location of primary and backup superblocks (ext4_bg_has_super). # C: O(log group)
+    pub(crate) fn group_has_super(&self, group: u32) -> bool {
+        if group == 0 { return true; }
+        if self.feature_compat & COMPAT_SPARSE_SUPER2 != 0 { return self.backup_bgs.contains(&group); }
+        if group == 1 || !self.has_sparse_super() { return true; }
+        if group % 2 == 0 { return false; }
+        [3, 5, 7].into_iter().any(|base| {
+            let mut n = group;
+            while n % base == 0 { n /= base; }
+            n == 1
+        })
+    }
+
+    /// Non-bigalloc ext4_calculate_overhead, excluding the internal journal.
+    /// Group descriptor copies may live in groups without superblocks on META_BG.
+    /// # C: O(groups × log(groups))
+    pub(crate) fn group_metadata_overhead(&self) -> u64 {
+        let groups = self.group_count();
+        let per_block = self.block_size / u32::from(self.desc_size);
+        let meta = self.feature_incompat & INCOMPAT_META_BG != 0;
+        let copies = if meta { self.first_meta_bg } else { groups.div_ceil(per_block) };
+        let table = (u64::from(self.inodes_per_group) * u64::from(self.inode_size))
+            .div_ceil(u64::from(self.block_size));
+        let mut overhead = u64::from(self.first_data_block) + u64::from(groups) * (table + 2);
+        for group in 0..groups {
+            let has_super = self.group_has_super(group);
+            if has_super { overhead += 1 + u64::from(self.reserved_gdt_blocks); }
+            if meta && group / per_block >= self.first_meta_bg {
+                let position = group % per_block;
+                overhead += u64::from(position <= 1 || position == per_block - 1);
+            } else if has_super {
+                overhead += u64::from(copies);
+            }
+        }
+        overhead
     }
 
     /// True iff sparse-super backup layout is enabled. # C: O(1)

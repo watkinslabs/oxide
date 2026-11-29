@@ -105,8 +105,7 @@ impl Mount {
         if inode.is_dir() { return self.read_file_block_meta(inode, file_blk); }
         match self.resolve_pblock(inode, file_blk) {
             Ok(phys) => {
-                let byte_off = phys * (self.sb.block_size as u64);
-                read_byte_range(&*self.dev, byte_off, self.sb.block_size as usize)
+                self.read_inode_data_blocks(inode, phys, 1)
             }
             // A hole (no extent) OR an UNWRITTEN (fallocate-preallocated) block
             // reads as zeros — Linux sparse/unwritten file-data semantics. This
@@ -115,6 +114,20 @@ impl Mount {
             Err(MountError::NotFound) => Ok(alloc::vec![0u8; self.sb.block_size as usize]),
             Err(e) => Err(e),
         }
+    }
+
+    /// Read the current transaction image when file data is journaled; a
+    /// partial overwrite must preserve preceding writes before checkpoint.
+    /// # C: O(blocks)
+    fn read_inode_data_blocks(&self, inode: &Inode, phys: u64, blocks: u32) -> Result<Vec<u8>, MountError> {
+        let bs = self.sb.block_size as usize;
+        if !self.inode_data_mode(inode.mode, inode.i_flags).journals_data() {
+            return read_byte_range(&*self.dev, phys * bs as u64, blocks as usize * bs);
+        }
+        if blocks == 1 { return self.read_metadata_block(phys); }
+        let mut data = Vec::with_capacity(blocks as usize * bs);
+        for index in 0..blocks { data.extend_from_slice(&self.read_metadata_block_shared(phys + u64::from(index))?); }
+        Ok(data)
     }
 
     /// Read up to `n_blks` file blocks starting at `first_blk`, coalescing each
@@ -157,7 +170,7 @@ impl Mount {
                     // it was.
                     #[cfg(feature = "debug-faultcost")]
                     let data_t0 = pmm::faultcost::stamp();
-                    let data = match read_byte_range(&*self.dev, phys * bs as u64, run as usize * bs)
+                    let data = match self.read_inode_data_blocks(inode, phys, run)
                         .inspect_err(|_| super::super::rootfs::framecache::fill_err(
                             b"run-read", inode.ino, blk as u64))
                     {
@@ -406,7 +419,7 @@ impl Mount {
         }
         let phys = self.resolve_pblock(inode, file_blk)?;
         let byte_off = phys * (self.sb.block_size as u64);
-        self.write_data_byte_range(byte_off, data)
+        self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), byte_off, data)
     }
 
     /// Shadow-aware companion to `read_file_block`: walks the
