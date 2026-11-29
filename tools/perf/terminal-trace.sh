@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: terminal-trace.sh {gnome|pty} NEW_OUTPUT_DIRECTORY
+# Usage: terminal-trace.sh [--replay] {gnome|pty} DIRECTORY
 # Each run uses a fresh session bus (GNOME) or a controlling PTY (bash only).
 exec python3 - "$@" <<'PY'
 import collections
@@ -16,16 +16,26 @@ import termios
 import time
 import uuid
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("gnome", "pty"):
-    sys.exit("usage: terminal-trace.sh {gnome|pty} NEW_OUTPUT_DIRECTORY")
-mode = sys.argv[1]
-out = Path(sys.argv[2]).absolute()
+args = sys.argv[1:]
+replay = args[:1] == ["--replay"]
+if replay:
+    args = args[1:]
+if len(args) != 2 or args[0] not in ("gnome", "pty"):
+    sys.exit("usage: terminal-trace.sh [--replay] {gnome|pty} DIRECTORY")
+mode, directory = args
+out = Path(directory).absolute()
 os.umask(0o077)
-out.mkdir(parents=True, exist_ok=False)
 raw = out / "strace.log"
-marker = "OXIDE_READY_" + uuid.uuid4().hex
 rc = out / "bashrc"
-rc.write_text('[[ -r ~/.bashrc ]] && source ~/.bashrc\nPS1=' + marker + '\n')
+if replay:
+    match = re.search(r"^PS1=(OXIDE_READY_[0-9a-f]{32})$", rc.read_text(), re.MULTILINE)
+    if not match:
+        sys.exit("captured bashrc has no benchmark prompt")
+    marker = match[1]
+else:
+    out.mkdir(parents=True, exist_ok=False)
+    marker = "OXIDE_READY_" + uuid.uuid4().hex
+    rc.write_text('[[ -r ~/.bashrc ]] && source ~/.bashrc\nPS1=' + marker + '\n')
 shell = ["bash", "--noprofile", "--rcfile", str(rc), "-i"]
 start_exe = "gnome-terminal" if mode == "gnome" else "bash"
 cmd = ["dbus-run-session", "--", "gnome-terminal", "--wait", "--", *shell] if mode == "gnome" else shell
@@ -62,7 +72,7 @@ def take(line):
             raise ValueError("unrecognized syscall: " + body[:150])
         name, started = call[1], timestamp
         if body.endswith("<unfinished ...>"):
-            pending[tid] = (name, body.removesuffix("<unfinished ...>"), started)
+            pending[tid] = (name, body.removesuffix(" <unfinished ...>"), started)
             return
     _, delimiter, result = body.rpartition(" = ")
     if not delimiter:
@@ -137,8 +147,6 @@ def measure():
                             stop = take(fragment.rstrip("\n"))
                             fragment = ""
                             if stop:
-                                if mode == "gnome" and not executed["gnome-terminal-server"]:
-                                    raise ValueError("missing successful traced GNOME server exec")
                                 return stop
                     elif proc.poll() is not None:
                         raise ValueError("tracer exited before prompt, status " + str(proc.returncode))
@@ -153,13 +161,24 @@ def measure():
         os.close(slave)
         os.close(master)
 
+def replay_capture():
+    with raw.open() as trace:
+        for line in trace:
+            stop = take(line.rstrip("\n"))
+            if stop:
+                return stop
+    raise ValueError("trace ended before verified bash prompt")
+
+prefix = "replayed-" if replay else ""
 try:
-    stop = measure()
+    stop = replay_capture() if replay else measure()
+    if mode == "gnome" and not executed["gnome-terminal-server"]:
+        raise ValueError("missing successful traced GNOME server exec")
     with (out / "launcher.log").open("rb") as diagnostics:
         for line in diagnostics:
             if b"strace: " in line:
                 raise ValueError("tracer diagnostic: " + line.strip().decode(errors="replace")[:240])
-    with (out / "syscalls.tsv").open("w") as file:
+    with (out / (prefix + "syscalls.tsv")).open("w") as file:
         table = csv.writer(file, delimiter="\t", lineterminator="\n")
         table.writerow(("pid", "tid", "comm", "syscall", "result", "count"))
         for key, value in sorted(counts.items()):
@@ -171,7 +190,7 @@ try:
                    execs={k: sorted(v) for k, v in executed.items() if v}, raw=str(raw))
 except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
     summary = dict(status="failed", mode=mode, error=str(exc), raw=str(raw))
-(out / "summary.json").write_text(json.dumps(summary, sort_keys=True) + "\n")
+(out / (prefix + "summary.json")).write_text(json.dumps(summary, sort_keys=True) + "\n")
 print(json.dumps(summary, sort_keys=True), flush=True)
 sys.exit(summary["status"] != "ok")
 PY
