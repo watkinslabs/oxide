@@ -206,14 +206,15 @@ fn stat_empty_fd_uses_pinned_inode_without_a_directory_search_credential() {
         assert_eq!(at::resolve_at_lookup_maybe_null(fd, name, flags).unwrap().inode.ino(), TARGET_INO);
         assert_eq!(at::resolve_at_lookup_maybe_null(812, name, flags).err(), Some(ebadf()));
     }
+    let stat_ino = |fd, name, flags| at::with_stat_target_at(fd, name, flags, |_, i, _| i.ino());
     for name in [namei_common::EMPTY, 0] {
-        assert_eq!(at::resolve_stat_inode_at(fd, name, flags).unwrap().0.ino(), TARGET_INO);
-        assert_eq!(at::resolve_stat_inode_at(at::AT_FDCWD, name, flags).unwrap().0.ino(), ROOT_INO);
-        assert_eq!(at::resolve_stat_inode_at(812, name, flags).err(), Some(ebadf()));
+        assert_eq!(stat_ino(fd, name, flags).unwrap(), TARGET_INO);
+        assert_eq!(stat_ino(at::AT_FDCWD, name, flags).unwrap(), ROOT_INO);
+        assert_eq!(stat_ino(812, name, flags).err(), Some(ebadf()));
     }
-    assert_eq!(at::resolve_stat_inode_at(812, 912, flags).err(), Some(efault()));
-    assert_eq!(at::resolve_stat_inode_at(fd, 0, Default::default()).err(), Some(efault()));
-    assert_eq!(at::resolve_stat_inode_at(fd, namei_common::EMPTY, Default::default()).err(),
+    assert_eq!(stat_ino(812, 912, flags).err(), Some(efault()));
+    assert_eq!(stat_ino(fd, 0, Default::default()).err(), Some(efault()));
+    assert_eq!(stat_ino(fd, namei_common::EMPTY, Default::default()).err(),
                Some(-(Errno::Enoent.as_i32() as i64)));
     assert_eq!(cred::SNAPSHOTS.load(Ordering::Relaxed), 0);
 }

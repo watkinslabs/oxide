@@ -70,8 +70,8 @@ pub fn sys_statx(args: &SyscallArgs) -> i64 {
     let idmap = vfs::mount::idmap_for(p.mnt_id);
     // `AT_STATX_SYNC_TYPE` reaches the backend: validating it and then dropping
     // it cost a full attribute round trip on every `AT_STATX_DONT_SYNC` stat.
-    let mut st = vfs::getattr::vfs_getattr_mask(&p.inode, &idmap, request_mask,
-                                                flags & AT_STATX_SYNC_TYPE);
+    let mut st = match vfs::getattr::vfs_getattr_mask(&p.dentry, &p.inode, &idmap, request_mask,
+                                                flags & AT_STATX_SYNC_TYPE) { Ok(st) => st, Err(e) => return -(e as i64) };
     st.uid = stat_uid(st.uid);
     st.gid = stat_gid(st.gid);
     let rdevt = vfs::Devt::from_raw(st.rdev);

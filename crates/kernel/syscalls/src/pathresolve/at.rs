@@ -229,10 +229,11 @@ pub fn resolve_at_lookup_maybe_null(dirfd: i32, path_ptr: u64, flags: vfs::Looku
     }, |path| path)
 }
 
-/// The legacy stat record only needs an inode pin and the mount id. # C: O(path depth)
-pub fn resolve_stat_inode_at(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags) -> Result<(vfs::InodeRef, u64), i64> {
-    stat_at_target(dirfd, path_ptr, flags, |file| (file.inode().clone(), file.mnt_id()),
-        |path| (path.inode, path.mnt_id))
+/// Consume the pinned target and its dentry without taking extra references on the fd path.
+pub fn with_stat_target_at<T>(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags,
+                             consume: impl Fn(&vfs::Dentry, &vfs::InodeRef, u64) -> T) -> Result<T, i64> {
+    stat_at_target(dirfd, path_ptr, flags, |file| consume(file.dentry(), file.inode(), file.mnt_id()),
+        |path| consume(&path.dentry, &path.inode, path.mnt_id))
 }
 
 /// Fetch the filename once. An empty pathname on an fd uses the pinned file,

@@ -94,7 +94,7 @@ fn getattr_keeps_one_superblock_across_backend_and_vfs_mask() {
     let ops = Arc::new(DropOwner(Mutex::new(Some(owner))));
     let inode = InodeBuilder::new(7, mk_mode(FileType::Regular, 0), ops, default_file_ops())
         .sb(weak.clone()).build();
-    let st = vfs::vfs_getattr(&inode, &IDENTITY);
+    let st = vfs::vfs_getattr(&vfs::Dentry::new_root(inode.clone()), &inode, &IDENTITY).unwrap();
     assert_eq!(st.blksize, 2048);
     assert_eq!(st.result_mask & STATX_ATIME, 0);
     assert!(weak.upgrade().is_none());

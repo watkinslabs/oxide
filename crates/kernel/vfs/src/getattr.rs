@@ -410,23 +410,30 @@ fn vfs_getattr_post(inode: &Inode, sb: Option<&SuperBlock>, st: &mut Kstat) {
     st.attributes_mask |= KSTAT_ATTR_VFS_LEVEL;
 }
 
-/// `vfs_getattr`: the stat-family entry that dispatches to
-/// `i_op->getattr` (override) or `generic_fillattr` (default), then applies the
-/// VFS-level mask/attribute rules in [`vfs_getattr_post`]. # C: O(1)
-pub fn vfs_getattr(inode: &crate::inode::InodeRef, idmap: &Idmap) -> Kstat {
-    vfs_getattr_mask(inode, idmap, STATX_BASIC_STATS, 0)
+/// Target inode metadata authorization for stat-family operations.
+pub type InodeGetattrHook = fn(&crate::Dentry, &crate::InodeRef) -> crate::KResult<()>;
+static GETATTR_HOOK: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Publish the LSM dispatcher during filesystem initialization. # C: O(1)
+pub fn set_inode_getattr_hook(hook: InodeGetattrHook) {
+    GETATTR_HOOK.store(hook as *mut (), core::sync::atomic::Ordering::Release);
 }
 
-/// `vfs_getattr` with the statx `request_mask` honored for the request-gated
-/// fields (Linux `vfs_getattr_nosec`). Runs the base `i_op->getattr` then, when
-/// `STATX_CHANGE_COOKIE` is requested AND the inode carries an `i_version`
-/// (`IS_I_VERSION`), fills `change_cookie` from `inode_query_iversion` and sets
-/// the result bit. The query LATCHES the inode's QUERIED flag so the next
-/// modification is guaranteed to bump the version — which is exactly why this is
-/// gated on the request mask and not done in the unconditional
-/// `generic_fillattr`. # C: O(1)
-pub fn vfs_getattr_mask(inode: &crate::inode::InodeRef, idmap: &Idmap,
-                        request_mask: u32, query_flags: u32) -> Kstat {
+/// Read basic stat fields after checking the resolved target. # C: O(1) cached
+pub fn vfs_getattr(dentry: &crate::Dentry, inode: &crate::InodeRef, idmap: &Idmap) -> crate::KResult<Kstat> {
+    vfs_getattr_mask(dentry, inode, idmap, STATX_BASIC_STATS, 0)
+}
+
+/// Authorize metadata access before calling the filesystem or latching a queried version.
+pub fn vfs_getattr_mask(dentry: &crate::Dentry, inode: &crate::InodeRef, idmap: &Idmap,
+                        request_mask: u32, query_flags: u32) -> crate::KResult<Kstat> {
+    let hook = GETATTR_HOOK.load(core::sync::atomic::Ordering::Acquire);
+    if !hook.is_null() && inode.i_flags() & crate::inode::S_PRIVATE == 0 {
+        // SAFETY: the installer publishes only permanent InodeGetattrHook function pointers.
+        let check: InodeGetattrHook = unsafe { core::mem::transmute(hook) };
+        check(dentry, inode)?;
+    }
     let sb = inode.i_sb();
     let mut st = inode.i_op().getattr(inode, idmap, sb.as_deref(), request_mask, query_flags);
     vfs_getattr_post(inode, sb.as_deref(), &mut st);
@@ -434,5 +441,5 @@ pub fn vfs_getattr_mask(inode: &crate::inode::InodeRef, idmap: &Idmap,
         st.change_cookie = crate::inode::inode_query_iversion(inode.as_ref());
         st.result_mask |= STATX_CHANGE_COOKIE;
     }
-    st
+    Ok(st)
 }
