@@ -15,7 +15,7 @@ mod runtime;
 // the user-visible half of `timer_create(2)`.
 pub mod signal;
 pub(crate) mod sigevent;
-pub mod slots;
+pub use crate::timer_model::slots;
 // CPU-time clock_nanosleep rules. NOT gated: the admission ladder and the
 // interrupted-return split are the user-visible contract.
 pub mod cpu_nanosleep;

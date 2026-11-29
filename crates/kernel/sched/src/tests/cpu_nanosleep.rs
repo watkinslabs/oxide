@@ -46,7 +46,7 @@ fn sibling_of(leader: &Task, tid: u32, name: &'static str) -> Task {
 fn armed_deadline(task: &Task, id: usize) -> u64 {
     // SAFETY: hosted single-threaded test; no timer IRQ contends the slot table.
     let slots = unsafe { &*task.thread_group.posix_timers.get() };
-    slots[id].deadline_ns
+    slots.get(id).unwrap().deadline_ns
 }
 
 #[test]

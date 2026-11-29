@@ -225,7 +225,7 @@ pub fn next_signal(pending: u64, accepted: u64) -> Option<u32> {
 }
 
 /// Bitmask of the unblockable signals (SIGKILL | SIGSTOP).
-const UNBLOCKABLE_MASK: u64 = Signum::Sigkill.bit() | Signum::Sigstop.bit();
+pub const UNBLOCKABLE_MASK: u64 = Signum::Sigkill.bit() | Signum::Sigstop.bit();
 
 /// Lowest-numbered signal eligible for delivery from `pending` given the
 /// current `masked` set, or `None` when nothing is deliverable. SIGKILL and

@@ -188,7 +188,7 @@ pub enum CpuArm {
 pub enum CpuArmError {
     /// `pid_for_clock` named no live task — `-EINVAL`.
     Invalid,
-    /// The slot table is at its cap; Linux's allocation-failure errno.
+    /// The timer table could not allocate storage.
     NoSlot,
 }
 
@@ -201,7 +201,7 @@ pub enum CpuArmError {
 pub fn arm(current: &Task, clock: ClockSpec, absolute: bool, value_ns: u64)
     -> Result<CpuArm, CpuArmError>
 {
-    use super::{backend, clock as clockmod, slots};
+    use super::{backend, clock as clockmod};
     use crate::timer_model::{Notify, PosixTimer};
     let Some(resolved) = sleep_clock(current, clock) else { return Err(CpuArmError::Invalid) };
     let Some(now) = clockmod::now_ns(resolved) else { return Err(CpuArmError::Invalid) };
@@ -211,19 +211,17 @@ pub fn arm(current: &Task, clock: ClockSpec, absolute: bool, value_ns: u64)
     let _guard = backend::lock();
     // SAFETY: the backend lock serializes all process-wide timer slot access.
     let table = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let Some(id) = slots::allocate_id(table) else { return Err(CpuArmError::NoSlot) };
     let mut timer = PosixTimer::allocate(resolved, Notify::Wake { tid: current.tid });
     timer.set(resolved, deadline, 0);
-    table[id] = timer;
+    let id = table.arm_sleep(current.tid, timer).ok_or(CpuArmError::NoSlot)?;
     Ok(CpuArm::Armed(CpuSleep { id, clock: resolved, deadline_ns: deadline }))
 }
 
 /// `it.it_value` after the wait — the CPU time still owed — and
 /// release the slot (`posix_cpu_timer_del`). 0 means the sleep completed.
-/// # C: O(N_tasks)
+/// # C: O(N_tasks + N_timers)
 pub fn disarm(current: &Task, sleep: CpuSleep) -> u64 {
     use super::{backend, clock as clockmod};
-    use crate::timer_model::PosixTimer;
     let _guard = backend::lock();
     // SAFETY: the backend lock serializes all process-wide timer slot access.
     let table = unsafe { &mut *current.thread_group.posix_timers.get() };
@@ -232,7 +230,7 @@ pub fn disarm(current: &Task, sleep: CpuSleep) -> u64 {
     let left = sampled
         .map(|now| sleep.deadline_ns.saturating_sub(now))
         .unwrap_or(0);
-    if let Some(slot) = table.get_mut(sleep.id) { *slot = PosixTimer::default(); }
+    table.remove(sleep.id);
     left
 }
 

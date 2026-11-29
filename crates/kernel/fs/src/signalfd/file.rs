@@ -136,13 +136,7 @@ fn dequeue(cur: &sched::Task, mask: u64, blocking: bool)
     -> Result<(u32, Option<sched::SigInfo>), VfsError>
 {
     loop {
-        if let Some(sig) = sched::signum::next_signal(all_pending(cur), mask) {
-            // One owner of the private-then-shared claim protocol, shared with
-            // `rt_sigtimedwait` and handler delivery. `None` = a concurrent
-            // consumer won the claim; re-loop.
-            if let Some(rec) = cur.dequeue_pending(sig) { return Ok((sig, rec)); }
-            continue;
-        }
+        if let Some(delivery) = cur.dequeue_matching(mask) { return Ok(delivery); }
         if !blocking { return Err(VfsError::Eagain); }
         #[cfg(target_os = "oxide-kernel")]
         {

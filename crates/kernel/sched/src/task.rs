@@ -28,7 +28,6 @@
 // - uapi: TASK_COMM_LEN / SUID_DUMP_* constants.
 
 extern crate alloc;
-use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -240,7 +239,7 @@ pub struct Task {
     /// child-exit record is queued on the PROCESS' shared set by
     /// `do_notify_parent`, so any thread can collect it.
     /// # C: O(1) push / O(1) pop
-    pub sigqueue: Spinlock<[VecDeque<crate::sigqueue::Queued>; 64], TaskListClass>,
+    pub sigqueue: crate::sigqueue::SigQueues,
 
     /// Per-task signal mask per `27§3`. Bit i set ⇔ signal i+1
     /// blocked. `rt_sigprocmask` writes; signal-delivery checks.

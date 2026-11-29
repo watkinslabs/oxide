@@ -259,7 +259,7 @@ impl Task {
             fd_table: UnsafeCell::new(None),
             fd_table_pin_lock: Spinlock::new(()),
             sigpending: SignalPending::with_poll(signalfd_poll),
-            sigqueue: Spinlock::new(core::array::from_fn(|_| VecDeque::new())),
+            sigqueue: crate::sigqueue::new_queues(),
             sigmask:    AtomicU64::new(0),
             saved_sigmask:   AtomicU64::new(0),
             restore_sigmask: core::sync::atomic::AtomicBool::new(false),
