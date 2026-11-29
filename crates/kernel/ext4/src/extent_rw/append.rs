@@ -209,6 +209,17 @@ impl Mount {
         self.insert_logical_block_with_inode_bytes(ino, ino_bytes, ino_byte_off, logical, &[], new_size, false, true, physical)
     }
 
+    /// Directory entries belong to the transaction which publishes their extent.
+    /// # C: O(one filesystem block)
+    pub(super) fn write_new_extent_block(&self, ino_bytes: &[u8], phys: u64, data: &[u8])
+        -> Result<(), MountError>
+    {
+        let off = phys * u64::from(self.sb.block_size);
+        let mode = u16::from_le_bytes([ino_bytes[0], ino_bytes[1]]);
+        if mode & inode::S_IFMT == inode::S_IFDIR { self.metadata_write(off, data) }
+        else { self.write_data_byte_range(off, data) }
+    }
+
     /// `unwritten`: map the block as a preallocated UNWRITTEN extent — allocate
     /// the block but do NOT write `data` (reads serve zeros until a later write
     /// converts it). This is the O(1)-I/O fallocate path (Linux
@@ -239,7 +250,6 @@ impl Mount {
             return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, physical);
         }
 
-        let bs = self.sb.block_size as usize;
         let gen = Self::inode_generation(ino_bytes);
         let leaf_extents = self.leaf_extents_for_insert(&i_block, &hdr, logical)?;
         if Self::extent_vec_contains(&leaf_extents, logical) {
@@ -276,7 +286,7 @@ impl Mount {
             Self::extent_for_unwritten(logical, phys, 1)
         } else {
             if !defer_data {
-                if let Err(e) = self.write_data_byte_range(phys * bs as u64, data) {
+                if let Err(e) = self.write_new_extent_block(ino_bytes, phys, data) {
                     return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
                 }
             }
