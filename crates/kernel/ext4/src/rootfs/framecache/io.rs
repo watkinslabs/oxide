@@ -65,36 +65,51 @@ impl Ext4FrameStore {
     /// (fsync/msync/sync/inode-drop). Replaces the old per-write `write_at`
     /// write-through, which cost one synchronous block RMW + inode round-trip
     /// per write(2) (systemd-hwdb-update: ~11.6k writes ≈ 56s). # C: O(src.len)
-    pub(crate) fn write_buffered(&self, off: u64, src: &[u8]) -> KResult<usize> {
-        if src.is_empty() { return Ok(0); }
-        // Do NOT read the on-disk inode on the hot path. A write that lands in an
-        // already-resident page needs nothing from it — Linux writes go through
-        // the in-core inode, never a per-write disk read. `ensure_page` now reads
-        // the inode (an UNCACHED, busy-polled inode-table block read) only on a
-        // genuine page miss that must be RMW-filled from disk.
+    pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool)
+        -> KResult<usize>
+    {
         let mut done = 0usize;
         while done < src.len() {
-            let cur = off + done as u64;
-            let idx = cur / PG as u64;
-            let pgoff = (cur % PG as u64) as usize;
-            let chunk = (PG - pgoff).min(src.len() - done);
-            let pa = self.lock_cache_page(idx)?;
-            let Some(base) = pmm::setup::frame_ptr(pa) else {
-                self.unlock_cache_page(pa);
-                return Err(VfsError::Eio);
-            };
-            // Publish dirty state before the first byte can change. A clean
-            // shrinker holding this same page lock can therefore never evict
-            // a page concurrently being modified.
-            self.mark_dirty(idx);
-            // SAFETY: pa is an inode-owned resident frame (resident or just
-            // filled); [pgoff, pgoff+chunk) ⊆ [0, PG); src is a distinct caller
-            // slice, non-overlapping with the HHDM frame mirror.
-            unsafe { core::ptr::copy_nonoverlapping(src[done..].as_ptr(), base.add(pgoff), chunk); }
-            self.unlock_cache_page(pa);
-            done += chunk;
+            let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
+            let offset = (cur % PG as u64) as usize;
+            let mut chunk = (PG - offset).min(src.len() - done);
+            if immediate {
+                // Each allocated block can carry a successful prefix even if
+                // the following block would cross the filesystem reserve.
+                let bs = self.st.mount.sb.block_size as usize;
+                chunk = chunk.min(bs - (cur % bs as u64) as usize);
+            }
+            match self.write_buffered_chunk(inode, cur, &src[done..done + chunk], immediate) {
+                Ok(()) => done += chunk,
+                Err(_) if done != 0 => break,
+                Err(err) => return Err(err),
+            }
         }
         Ok(done)
     }
 
+    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool)
+        -> KResult<()>
+    {
+        let end = off.checked_add(src.len() as u64).ok_or(VfsError::Einval)?;
+        let idx = off / PG as u64;
+        let offset = (off % PG as u64) as usize;
+        if immediate {
+            self.invalidate_inode_cache();
+            self.st.mount.prepare_nodelalloc(self.ino, off, src.len())
+                .map_err(|e| super::super::fserror::report(&self.st, e))?;
+        }
+        let pa = self.lock_cache_page(idx)?;
+        let result = (|| {
+            let base = pmm::setup::frame_ptr(pa).ok_or(VfsError::Eio)?;
+            self.mark_dirty(idx);
+            // SAFETY: the page lock pins this frame, and the caller split the
+            // source at the page boundary. The source and frame do not alias.
+            unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(offset), src.len()); }
+            super::super::inode::publish_size_max(inode, end);
+            Ok(())
+        })();
+        self.unlock_cache_page(pa);
+        result
+    }
 }

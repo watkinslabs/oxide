@@ -457,34 +457,22 @@ impl FileOps for Ext4RegFileOps {
         // SAFETY: buffered writes may sleep here before reserving or dirtying a page.
         let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         let behaviour = d.st.mount.behaviour();
-        if !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal {
-            // Nodelalloc and data=journal can change the on-disk extent tree
-            // before the buffered bytes land. Invalidate that fill snapshot
-            // at the mutation boundary. Plain delayed allocation changes
-            // only the in-core page cache and keeps the cached inode valid,
-            // matching Linux's single in-core inode authority.
-            d.frames.invalidate_inode_cache();
-            d.st.mount.prepare_nodelalloc(d.ino, off, buf.len()).map_err(|e| fs_err(&d.st, e))?;
-        }
-        // Linux buffered write: land bytes in the one inode frame store and
-        // return; disk I/O is deferred to writeback (fsync/msync/sync/drop).
-        d.frames.write_buffered(off, buf)?;
-        let end = off.saturating_add(buf.len() as u64);
-        super::data::publish_size_max(inode, end);
+        let immediate = !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal;
+        let written = d.frames.write_buffered(inode, off, buf, immediate)?;
         // Delayed-allocation buffered writes change the in-core page cache and
         // i_size only. Linux's ext4 buffered path does not reread the inode
         // table before returning; writeback owns the later extent publication.
         // Keep the refresh for modes that allocate/modify extents before the
         // data page is written, where i_blocks and the fill snapshot really do
         // change during this call.
-        if !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal {
+        if immediate && written != 0 {
             if let Ok(mut i) = d.st.mount.read_inode(d.ino) {
                 i.size = i.size.max(d.size_hint.load(Ordering::Acquire));
                 d.frames.refresh_inode_cache(i);
                 inode.set_blocks(i.i_blocks as u64);
             }
         }
-        Ok(buf.len())
+        Ok(written)
     }
 
     fn seek_hole_data(&self, inode: &Inode, offset: u64, which: HoleOrData) -> KResult<u64> {
