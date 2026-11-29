@@ -134,10 +134,10 @@ pub fn report(info: &core::panic::PanicInfo) {
     crate::write_primary_raw(b"\n");
 }
 
-/// Report `info`, then take the action the boot line asked for. Never
-/// returns: either the restart callback takes the machine, or this CPU stops.
-/// # C: O(infinity) — by definition
-pub fn panic_and_stop(info: &core::panic::PanicInfo) -> ! {
+/// Report the panic, save the crash log, and attempt the requested restart.
+/// Returns to the architecture halt path if the machine still runs.
+/// # C: O(log bytes + restart delay)
+pub fn finish_panic_report(info: &core::panic::PanicInfo) {
     // Before a single byte of the report. Everything this function prints is
     // the only account of why the machine stopped, and a console whose queue is
     // drained by an interrupt publishes none of it once the panic path silences
@@ -169,7 +169,6 @@ pub fn panic_and_stop(info: &core::panic::PanicInfo) -> ! {
             if let Some(restart) = restart_hook() { restart(); }
         }
     }
-    loop { core::hint::spin_loop(); }
 }
 
 /// Spin until `secs` have elapsed on the monotonic clock. Falls through

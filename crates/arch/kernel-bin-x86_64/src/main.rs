@@ -31,7 +31,7 @@ extern crate boot_x86_64 as _boot;
 /// # C: O(infinity) — by definition
 #[cfg(target_os = "oxide-kernel")]
 #[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! { klog::oops::panic_and_stop(info) }
+fn panic(info: &core::panic::PanicInfo) -> ! { power::machine::panic(info) }
 
 /// Host-only stub `main` so `cargo test --workspace` can exercise the
 /// rest of the workspace without choking on the bin's no_main.
