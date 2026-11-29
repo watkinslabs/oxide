@@ -28,4 +28,12 @@ fn dispatch_finishes_its_snapshot_and_next_lookup_checks_new_provider() {
         assert_eq!(lsm::inode_permission(&inode, vfs::MAY_EXEC), Err(VfsError::Eacces));
         assert_eq!(CALLS.load(Ordering::Relaxed), expected);
     }
+
+    let cred = vfs::Cred::root();
+    vfs::set_inode_mac_hook(lsm::inode_permission);
+    assert_eq!(vfs::inode_permission(&inode, vfs::MAY_EXEC, &cred), Err(VfsError::Eacces));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 7);
+    vfs::set_inode_mac_hook(deny);
+    assert_eq!(vfs::inode_permission(&inode, vfs::MAY_EXEC, &cred), Err(VfsError::Eacces));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 8);
 }

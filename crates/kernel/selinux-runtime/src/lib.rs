@@ -79,13 +79,26 @@ pub fn with<R>(f: impl FnOnce(&mut SecurityServer) -> R) -> Option<R> {
     Some(result)
 }
 
+/// Read the current boot and policy status without transferring ownership of
+/// the policy engine. A writer may have checked the server out of the slot;
+/// wait for its publication just as a mutable server operation would. # C: O(1)
+fn security_state() -> Option<selinux::SecurityState> {
+    if !installed() { return None; }
+    loop {
+        let slot = SERVER.lock();
+        if let Some(server) = slot.as_ref() { return Some(*server.state()); }
+        drop(slot);
+        core::hint::spin_loop();
+    }
+}
+
 /// Whether the module runs and has a policy loaded. # C: O(1)
 ///
 /// A caller that only needs to know whether to bother asking uses this; it is
 /// not a permission answer and must never be used as one.
 pub fn active() -> bool {
-    with(|s| s.state().consults_policy()).unwrap_or(false)
+    security_state().is_some_and(|state| state.consults_policy())
 }
 
 /// Return the policy generation for object-label caches. # C: O(1)
-pub fn policy_seq() -> u32 { with(|s| s.state().seqno).unwrap_or(0) }
+pub fn policy_seq() -> u32 { security_state().map_or(0, |state| state.seqno) }
