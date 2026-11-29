@@ -85,6 +85,8 @@ On the reformatted device the root-directory, journal-superblock and indirect bl
 
 The ordinary repeated-mount control failed on C1583. The merged B3633 repair now keeps the on-disk mount count and recovery flag consistent through final detach. The offline check passed on both old and repaired images, so the live flag observations are essential. Boot root and internal home mount identities remain open under KI-0945.
 
+B3639 verifies the data path for an already-flagged inode on a writeback mount. The disk staging and journal replay controls distinguish it from an unflagged neighbour before and after commit. Live flag changes still need an exclusion protocol across direct I/O completion, dirty-page writeback, shared writable faults and journal commit. ext4/039 remains red under KI-0957.
+
 ## Filesystem lifecycle and competing owners
 
 | Operation | Current evidence | Outstanding verification or repair |

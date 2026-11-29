@@ -52,7 +52,7 @@ impl Mount {
             let mut block = self.read_file_block(&inode, logical)?;
             let start = if logical as u64 == offset / bs { (offset % bs) as usize } else { 0 };
             let finish = if logical as u64 == end.saturating_sub(1) / bs { (end % bs) as usize } else { bs as usize };
-            if start < finish { block[start..finish].fill(0); self.write_data_byte_range(phys * bs, &block)?; }
+            if start < finish { block[start..finish].fill(0); self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), phys * bs, &block)?; }
         }
         if first_full >= last_full { return Ok(()); }
 
@@ -137,7 +137,7 @@ impl Mount {
             if let Ok(phys) = self.resolve_pblock(&inode, logical) {
                 let mut block = self.read_file_block(&inode, logical)?;
                 block[(new_len % bs) as usize..].fill(0);
-                self.write_data_byte_range(phys * bs, &block)?;
+                self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), phys * bs, &block)?;
             }
         }
         self.release_inode_prealloc(ino)?;
@@ -280,7 +280,7 @@ impl Mount {
             };
             block[in_off..in_off + copy_len]
                 .copy_from_slice(&data[written..written + copy_len]);
-            if let Err(error) = self.write_data_byte_range(mapped * bs, &block) {
+            if let Err(error) = self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), mapped * bs, &block) {
                 return self.rollback_legacy_allocations(&allocated, error);
             }
             written += copy_len;

@@ -21,7 +21,7 @@ impl Mount {
         let mut data = self.read_metadata_block(physical)?;
         let start = (pos % bs) as usize;
         data[start..start + count as usize].fill(0);
-        self.write_data_byte_range(physical * bs, &data)
+        self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), physical * bs, &data)
     }
 
     /// Zero partial blocks and update the aligned extent mappings. # C: O(blocks + extent-tree size)
@@ -51,7 +51,7 @@ impl Mount {
                     let start = first.max(u64::from(run.logical));
                     let stop = after.min(u64::from(run.logical) + u64::from(run.len));
                     if start < stop {
-                        m.zero_extent_blocks(run.phys + start - u64::from(run.logical), (stop - start) as u32)?;
+                        m.zero_extent_blocks(&inode, run.phys + start - u64::from(run.logical), (stop - start) as u32)?;
                     }
                 }
             }

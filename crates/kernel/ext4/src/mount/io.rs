@@ -7,7 +7,24 @@ use core::sync::atomic::Ordering;
 use super::{Mount, MountError};
 
 impl Mount {
-    pub(crate) fn write_data_byte_range(&self, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
+    /// Linux ext4_inode_journal_mode selects a policy for each inode.
+    /// # C: O(1)
+    pub(crate) fn inode_data_mode(&self, mode: u16, flags: u32) -> crate::DataMode {
+        use crate::inode::{flags::{EXT4_EA_INODE_FL, EXT4_ENCRYPT_FL, EXT4_JOURNAL_DATA_FL}, S_IFMT, S_IFREG};
+        let options = self.behaviour();
+        if self.sb.journal_inum == 0 || self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL == 0 {
+            return crate::DataMode::Writeback;
+        }
+        let regular = mode & S_IFMT == S_IFREG;
+        if !regular || flags & EXT4_EA_INODE_FL != 0 || options.data.journals_data()
+            || (flags & EXT4_JOURNAL_DATA_FL != 0 && !options.delalloc) {
+            if regular && flags & EXT4_ENCRYPT_FL != 0 { crate::DataMode::Ordered } else { crate::DataMode::Journal }
+        } else {
+            options.data
+        }
+    }
+
+    pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_data_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
         // `data=journal`: file data goes through the journal WITH the metadata
@@ -15,7 +32,7 @@ impl Mount {
         // crash can then never expose a block whose extent committed but whose
         // contents never reached the disk. The other two modes write the data
         // straight to its target and differ only in when.
-        if self.behaviour().data.journals_data() { return self.metadata_write(byte_off, data); }
+        if mode.journals_data() { return self.metadata_write(byte_off, data); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_direct();
         write_byte_range(&*self.dev, byte_off, data)?;

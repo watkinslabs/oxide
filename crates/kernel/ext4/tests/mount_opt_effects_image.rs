@@ -6,6 +6,7 @@
 //! than looking correct in the option state.
 
 extern crate alloc;
+mod common;
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -194,6 +195,15 @@ fn a_mount_naming_no_priority_submits_at_the_default() {
 
 // ── data= ──────────────────────────────────────────────────────────────────
 
+fn home_block(dev: &SpyDev, mount: &ext4::Mount, ino: u32) -> Vec<u8> {
+    let bytes = u64::from(mount.sb.block_size);
+    let (_, physical, _, _) = mount.extent_map(ino).unwrap()[0];
+    let mut req = BlockRequest { op: BlockOp::Read, start_block: physical * bytes / u64::from(SECTOR),
+        len_blocks: (bytes / u64::from(SECTOR)) as u32, buffer: alloc::vec![0; bytes as usize], ..Default::default() };
+    dev.submit_sync(&mut req).unwrap();
+    req.buffer
+}
+
 /// `data=journal` puts file data THROUGH the journal: the write is staged in
 /// the running transaction instead of going straight to its target, so nothing
 /// reaches the data block until the transaction commits.
@@ -209,12 +219,11 @@ fn data_journal_keeps_file_data_out_of_its_target_until_the_commit() {
     mount.begin_batch();
     let node = mount.read_inode(ino).expect("inode");
     mount.write_file_block(&node, 0, &payload).expect("write");
-    // `read_file_block` goes to the DEVICE, never to the running transaction's
-    // shadow, so it answers "is this block on disk yet".
-    assert_ne!(mount.read_file_block(&node, 0).expect("read"), payload,
+    assert_eq!(mount.read_file_block(&node, 0).unwrap(), payload);
+    assert_ne!(home_block(&dev, &mount, ino), payload,
         "journalled data must not reach its target before the commit");
     mount.commit_batch().expect("commit");
-    assert_eq!(mount.read_file_block(&node, 0).expect("read"), payload,
+    assert_eq!(home_block(&dev, &mount, ino), payload,
         "and must reach it after");
 }
 
@@ -476,4 +485,93 @@ fn suppressed_recovery_on_a_dirty_log_refuses_the_writable_mount() {
 #[test]
 fn the_same_dirty_log_mounts_when_recovery_is_not_suppressed() {
     assert!(Ext4Mount::open_with_data(dirty_log_dev(), None, "").is_ok());
+}
+
+/// Compare the home block before commit after loading an on-disk +j inode.
+/// This uses nodelalloc, the regular-file case where Linux selects journaled
+/// data even on a writeback mount.
+#[test]
+fn per_file_journal_mode_home_block_before_commit() {
+    let mut observations = Vec::new();
+    for (options, flagged, expect_staging) in [
+        ("data=writeback,nodelalloc", false, false),
+        ("data=journal,nodelalloc", false, true),
+        ("data=writeback,nodelalloc", true, true),
+        ("data=writeback,delalloc", true, false),
+    ] {
+        let dev = spy(false);
+        let fs = mount(dev.clone(), options);
+        let mount = &fs.state().mount;
+        let ino = one_block_file(mount, b"mode-control");
+        let initial = mount.read_inode(ino).unwrap();
+        if flagged {
+            mount.persist_inode_flags(ino, initial.i_flags | 0x4000, vfs::Timespec64::ZERO).unwrap();
+        }
+        let inode = mount.read_inode(ino).unwrap();
+        assert_eq!(inode.i_flags & 0x4000 != 0, flagged);
+        let payload = alloc::vec![0xA5; mount.sb.block_size as usize];
+        mount.begin_batch();
+        // Buffered writeback calls write_at_joined; write_at enters the same
+        // extent-write body through an explicit active transaction.
+        mount.write_at(ino, 0, &payload).unwrap();
+        let staged = home_block(&dev, mount, ino) != payload;
+        assert_eq!(mount.read_file_block(&inode, 0).unwrap(), payload);
+        let mut payload = payload;
+        payload[5] = 0x77;
+        mount.write_at(ino, 5, &[0x77]).unwrap();
+        mount.commit_batch().unwrap();
+        assert_eq!(home_block(&dev, mount, ino), payload);
+        observations.push((options, flagged, staged, expect_staging));
+    }
+    assert!(observations.iter().all(|&(_, _, actual, expected)| actual == expected),
+        "mount mode / inode +j / staged before commit / Linux expectation: {observations:?}");
+}
+
+#[test]
+fn per_file_journal_replays_committed_data_before_home_checkpoint() {
+    use common::crash::{CrashDisk, CrashPoint};
+
+    let options = "data=writeback,nodelalloc";
+    for (cut, expect_replay) in [
+        (CrashPoint::BeforeCommit, false),
+        (CrashPoint::AfterPublish, true),
+    ] {
+        let disk = CrashDisk::new(IMAGE, SECTOR);
+        let fs = Ext4Mount::open_with_data(disk.clone(), None, options).unwrap();
+        let mount = &fs.state().mount;
+        let ino = one_block_file(mount, b"journaled");
+        let plain = one_block_file(mount, b"plain");
+        let initial = mount.read_inode(ino).unwrap();
+        mount.persist_inode_flags(ino, initial.i_flags | 0x4000, vfs::Timespec64::ZERO).unwrap();
+        mount.commit_batch().unwrap();
+
+        let bs = mount.sb.block_size as usize;
+        let file_offset = mount.extent_map(ino).unwrap()[0].1 as usize * bs;
+        let plain_offset = mount.extent_map(plain).unwrap()[0].1 as usize * bs;
+        let journal = mount.extent_map(mount.sb.journal_inum).unwrap()[0].1;
+        let old = alloc::vec![0u8; bs];
+        let new = alloc::vec![0xa5; bs];
+        let ordinary = alloc::vec![0x57; bs];
+        mount.begin_batch();
+        mount.write_at(plain, 0, &ordinary).unwrap();
+        mount.write_at(ino, 0, &new).unwrap();
+        disk.arm(journal * u64::from(mount.sb.block_size / SECTOR), cut);
+        let commit = mount.commit_batch();
+        if expect_replay {
+            commit.unwrap();
+        } else {
+            assert_eq!(commit, Err(ext4::MountError::BlockIo));
+        }
+        assert!(disk.crashed());
+
+        let media = disk.snapshot();
+        assert_eq!(media[file_offset..file_offset + bs], old);
+        assert_eq!(media[plain_offset..plain_offset + bs], ordinary);
+        let reboot = Ext4Mount::open_with_data(CrashDisk::new(&media, SECTOR), None, options).unwrap();
+        let restored = &reboot.state().mount;
+        let inode = restored.read_inode(ino).unwrap();
+        assert_ne!(inode.i_flags & 0x4000, 0);
+        assert_eq!(restored.read_file_block(&inode, 0).unwrap(), if expect_replay { new } else { old });
+        assert_eq!(restored.read_file_block(&restored.read_inode(plain).unwrap(), 0).unwrap(), ordinary);
+    }
 }
