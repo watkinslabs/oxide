@@ -416,7 +416,7 @@ impl ContextAArch64 {
             x27: regs.x[27],
             x28: regs.x[28],
             x29: regs.x[29],
-            lr:    finish_switch_tramp_addr(),
+            lr:    fork_return::address(),
             tpidr: parent_tpidr,
         }
     }
@@ -433,6 +433,8 @@ pub struct ForkRegs {
     pub spsr_el1: u64,
     pub sp_el0:   u64,
 }
+
+mod fork_return;
 
 #[cfg(test)]
 #[path = "context/tests/mod.rs"]

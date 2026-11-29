@@ -121,19 +121,6 @@ pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     }
 }
 
-/// Linux `begin_new_exec`'s tail: `ptrace_event(PTRACE_EVENT_EXEC, old_vpid)`.
-/// A tracer that set `PTRACE_O_TRACEEXEC` stops here with the pre-exec pid as
-/// the event message; a classically-attached tracee whose tracer did not set
-/// it gets the legacy bare `SIGTRAP` instead. Runs at the very end of the
-/// arch execve so the tracer inspects the FULLY installed image.
-/// # Sleeps: yes when the tracer is listening.
-/// # C: O(N_schedule) when the event is reported
-pub(crate) fn ptrace_exec_event(cur: &sched::Task) {
-    use core::sync::atomic::Ordering;
-    let old_vpid = cur.security.vtgid.load(Ordering::Acquire) as u64;
-    crate::ptrace::stop::ptrace_event(crate::s101_ptrace_uapi::EVENT_EXEC, old_vpid);
-}
-
 /// Linux `PATH_MAX` (`limits.h`): the largest pathname execve accepts,
 /// NUL included. A pathname whose length reaches this bound without a
 /// terminating NUL is rejected with `ENAMETOOLONG`, exactly as Linux's

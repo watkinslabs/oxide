@@ -180,22 +180,7 @@ pub fn init_task(parent: &Task, child: &Arc<Task>, reported_event: Option<u32>) 
     child.traced_by.store(inherited.tracer, Ordering::Release);
     child.ptrace_options.store(inherited.opts, Ordering::Release);
     child.security.ptrace_seized.store(inherited.seized, Ordering::Release);
-    let code = inherited.child_stop_code();
-    child.security.stop_code.store(code as u32, Ordering::Release);
-    // The record names the CHILD, the task it describes, exactly as the stop it
-    // comes to rest in would have built it.
-    let vpid = child.security.vtid.load(Ordering::Acquire);
-    let vpid = if vpid != 0 { vpid } else { child.tid };
-    *child.ptrace_siginfo.lock() =
-        Some(event::notify_record(vpid, child.security.creds.ruid.load(Ordering::Acquire), code));
-    // A SEIZED child is trapped by `JOBCTL_TRAP_STOP`, which has no signal
-    // behind it; a classic attach adds SIGSTOP to the child's pending set and
-    // the child stops at its first signal-delivery point.
-    if !inherited.seized {
-        child.sigpending.fetch_or(Signum::Sigstop.bit(), Ordering::Release);
-    } else {
-        child.security.stop_pending.store(true, Ordering::Release);
-    }
+    inherited.arm_child_stop(child);
 }
 
 /// Linux `exit_ptrace`: every tracee of a dying tracer is detached, and one

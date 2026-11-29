@@ -32,7 +32,8 @@ Repository text must not name, path-link, or quote external implementation files
 3. **No deferrals — there is no v2**: every spec describes the full Linux-equivalent surface. No "deferred", no "subset" framing.
    - **Syscalls (HARD RULE):** every syscall is `IMPL` (full Linux semantics) per `docs/15`. **Never** stub/`ENOSYS`/strawman citing a "tier" (`V1/V2/NEVER` labels abolished, `15` R06). Only the 17 `docs/15` OBSOLETE numbers return `ENOSYS`. Implement fully or say honestly it's not done.
    - **Kernel = hollow shell (`docs/53`):** `kernel/src/syscalls/` is the ABI shim ONLY — parse/validate/fetch/call-one-work-fn/encode, zero work logic. Real work lives in exactly one subsystem work-fn crate (`crates/kernel/<sub>`).
-   - **No split source of truth (HARD RULE):** behavior lives in the Linux-shaped owner. No parallel registries, fallback paths, shadow state, string-key side channels, or compatibility shortcuts that can disagree with canonical subsystem state.
+   - **One owner for each kernel invariant (HARD RULE).** Trace the production entry points to the state they read or change. Identify the Linux owner, its lifetime and locking contract, and where each caller enters it. Check alternate paths such as buffered I/O and shared mmap, mount and bind, or syscall and background writeback. Verify the call graph in code. Correct stale hot-path comments when they describe a retired implementation.
+   - When two paths decide the same policy or maintain competing authoritative state, **report the divergence**, identify both callers and the observable consequence, then route every affected caller through the canonical owner. Remove the superseded implementation, registry, or fallback after migrating its callers. Audit shadow state, string-key side channels, and compatibility shortcuts for remaining independent decisions. Preserve distinct operations with distinct semantics. For example, bind aliases share a superblock device number and retain separate mount IDs.
 4. **AI-density** (`docs/08`): docs and code optimized for AI re-reading. Drop articles, prose intros, restated titles, redundant doc-comments. Keep invariants, ABI tables, test contracts, OQ at full fidelity.
 5. **MANIFEST authoritative** (`docs/MANIFEST.md`): every spec listed; status matches file.
 6. **Structure contract** (`docs/52`): layout/ownership changes follow `52` and update it in the same PR.
@@ -45,6 +46,8 @@ Form: `<doc>§<sec>` (e.g. `13§4`). Every reference must resolve. When user say
 ## Semantic verification (HARD RULE)
 
 Verify externally defined behavior (errno values, error ordering, capability checks, layouts, flag masks) against complete primary reference material before claiming it. Never assert from memory or summaries. Repository comments/docs state only the resulting ABI, observable behavior, invariant, or standard section — never name, path-link, quote, or cite external implementation source files. Tests are the durable provenance: encode verified behavior and error ordering so the contract is re-checkable without citing another codebase.
+
+**Validate the kernel from outside the implementation.** For a changed cross-subsystem contract, exercise the actual userspace entry points together. Run the applicable unmodified upstream test on Linux and Oxide with matched inputs. Where no upstream case covers the interaction, use the same focused userspace probe on both. Check the observation the caller depends on, including errors and ordering. For storage and lifetime changes, verify persistence with an independent reader or offline checker. When asynchronous work is involved, cover both queued and in-flight work across teardown and reuse. A hosted test can isolate the cause. Report guest results, skips, and unverified cases separately.
 
 ## Code style hard rules (`docs/07§5`)
 
@@ -327,6 +330,8 @@ name=$(tools/next-branch.sh --claim B my-fix-title)
 git worktree add -b "$name" ../kernel-${name%%-*} origin/main
 ```
 `--claim` pushes a `claim/<T><NN>` ref so the number is yours atomically; reading (`--dry-run`, `metadata/index.md`) is NOT claiming — three lanes once drew the same number and one implementation was discarded. Never invent or hand-pick a number; git refs are the only source of truth. `make counters` prints next free per type.
+
+**Parallel work has exclusive ownership.** Before fan-out, inspect existing branches, worktrees and active issue claims. Assign one owner to each defect or invariant, name the code and tests each owner may change, and designate who builds and runs the integrated candidate. Coordinate overlap before editing. Share the pinned inputs, reference results, kernel hashes and logs. Repeat a run when a changed input or a specific diagnostic question makes the new result meaningful.
 
 **Worktree reconciliation rule (HARD RULE):** fan-out is allowed for independent lanes, but every linked worktree must be merged, refreshed from current `origin/main`, or explicitly closed before it exceeds 2 hours. No abandoned dirty branches, omnibus branches, or hidden WIP. `tools/worktree-guard.sh` runs on commit, checkout, and push; it rejects any linked worktree older than 2 hours and prints its path, branch, and age. Set the threshold only in the repository policy change, not as a per-lane bypass.
 

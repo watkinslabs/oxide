@@ -428,10 +428,6 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         flags, exit_signal as u64, cur.traced_by.load(Ordering::Acquire) != 0,
         cur.ptrace_options.load(Ordering::Acquire));
     crate::ptrace::stop::init_task(cur, &child, traced_event);
-    // The message `PTRACE_GETEVENTMSG` reports for a fork/vfork/clone event is
-    // the CHILD's pid as the tracer's pid namespace numbers it.
-    let child_event_msg = child.security.vtid.load(Ordering::Acquire) as u64;
-
     // Linux `wake_up_new_task`: the child is now fully built — vtgid, fd
     // table, sigmask, CLONE_SETTLS FS_BASE, and the set_child_tid writes are
     // all final. ONLY now make it schedulable, so no CPU (SMP) can pick it up
@@ -465,9 +461,9 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // ptracer" — the fork/vfork/clone event stop is reported AFTER
     // `wake_up_new_task`, so a tracer that resumes us on the event finds the
     // child already alive and already stopped at its own attach point.
-    if let Some(ev) = traced_event { crate::ptrace::stop::ptrace_event(ev, child_event_msg); }
+    if let Some(ev) = traced_event { crate::ptrace::stop::ptrace_event(ev, cur.ptrace_pid_message(&child)); }
 
-    publication::finish(child, (flags & CLONE_VFORK) != 0, child_event_msg);
+    publication::finish(cur, child, (flags & CLONE_VFORK) != 0);
 
     // Return the child's vpid to the parent (Linux: clone/fork returns the
     // child's TID == its PID for a new process). vtid==vtgid for a forked

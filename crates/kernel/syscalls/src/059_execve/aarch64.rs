@@ -48,15 +48,10 @@ fn trace_sshd_exec_success(tid: u32, path: &[u8]) {
 /// aarch64 execve body. See x86_64 doc for the contract.
 /// # C: O(argv+envp+ELF segments)
 pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> i64 {
-    use core::sync::atomic::Ordering;
-    use hal::{MmuOps, UserVirtAddr};
-    use vmm::{AddressSpace, VmaBacking, VmaProt};
-
     let cur = match sched::live::current() {
         Some(c) => c,
         None => return -(Errno::Einval.as_i32() as i64),
     };
-    // Linux runs this before `alloc_bprm`, so a refused exec touches nothing.
     if let Some(rc) = crate::execve_common::nproc_admits(&cur) { return rc; }
     #[cfg(feature = "debug-execload")]
     {
@@ -96,10 +91,22 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
     if let Some(result) = crate::pe_exec::try_commit(cur, &path_owned, &blob_vec, exec_vp.as_ref()) {
         return match result { Ok(()) => 0, Err(rc) => rc };
     }
+    exec_elf(cur, &path_owned, &blob_vec, exec_vp.as_ref(), &argv_vec, &envp_vec)
+}
+
+/// Keep ELF image construction off the script and PE execution paths.
+/// # C: O(ELF segments + argument bytes)
+#[inline(never)]
+fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>,
+    argv_vec: &[alloc::vec::Vec<u8>], envp_vec: &[alloc::vec::Vec<u8>]) -> i64
+{
+    use core::sync::atomic::Ordering;
+    use hal::{MmuOps, UserVirtAddr};
+    use vmm::{AddressSpace, VmaBacking, VmaProt};
     // Linux `bprm_creds_from_file` — computed on the FINAL image (the
     // interpreter for a `#!` chain, which is why a setuid script confers
     // nothing) and BEFORE the point of no return, so EPERM is still returnable.
-    let mut creds = match crate::exec_transition::decide(cur, exec_vp.as_ref()) {
+    let mut creds = match crate::exec_transition::decide(cur, exec_vp) {
         Ok(t) => t,
         Err(e) => return -(e.as_i32() as i64),
     };
@@ -107,12 +114,11 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
     // and for the same reason: past this, a refusal has nowhere to go. A
     // domain change is a privilege boundary unless the policy exempts it, so
     // its verdict folds into the secure-exec flag the credential half set.
-    let selinux = match crate::exec_transition::selinux_decide(cur, exec_vp.as_ref()) {
+    let selinux = match crate::exec_transition::selinux_decide(cur, exec_vp) {
         Ok(p) => p,
         Err(e) => return -(e.as_i32() as i64),
     };
     creds.secure_exec |= selinux.secure_exec;
-    let blob: &[u8] = &blob_vec;
     let argc = argv_vec.len();
     let envc = envp_vec.len();
     if ::fs::inotify::perm_marks_present() {
@@ -174,10 +180,10 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
     new_as.set_mmap_layout(layout.base, layout.top_down);
     let exec_image = elf_load::Image {
         blob,
-        file: exec_vp.as_ref().map(crate::execve_common::image_backing),
+        file: exec_vp.map(crate::execve_common::image_backing),
         // `st_dev` of the image's filesystem, which the mapping record reports
         // so a consumer can match it against the object it opens.
-        dev: exec_vp.as_ref().map_or(0, |vp| vp.inode.fsid()),
+        dev: exec_vp.map_or(0, |vp| vp.inode.fsid()),
     };
     let img = match elf_load::load_image(
         exec_image, Some(&crate::execve_common::open_interp), &new_as, &rnd) {
@@ -194,6 +200,7 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
     // Linux `load_elf_binary` tail: SVr4 `MMAP_PAGE_ZERO` emulation, mapped
     // after every PT_LOAD so a segment can never be displaced by it.
     crate::exec_persona::map_page_zero(&cur, &new_as, creds.per_clear);
+    let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
     let me = { use hal::CpuOps; (hal_aarch64::ArmCpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1) };
     new_as.mark_cpu(me);
@@ -257,7 +264,7 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
             // so a failure here means someone opened it for write in between —
             // rare, and non-fatal: the exec has already committed, so we keep
             // the old deny rather than unwind a live image.
-            if let Some(vp) = exec_vp.as_ref() { let _ = cur.set_exe_inode(Some(vp.inode.clone())); }
+            if let Some(vp) = exec_vp { let _ = cur.set_exe_inode(Some(vp.inode.clone())); }
             // Linux `load_elf_binary`/`set_task_comm`: execve always resets
             // comm to the basename of the newly-exec'd file, overriding any
             // prior prctl(PR_SET_NAME) rename — a fresh program image gets a
@@ -287,7 +294,7 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
     // (Linux `commit_creds(bprm->cred)` inside `begin_new_exec`).
     crate::exec_transition::commit(cur, &creds);
     crate::exec_transition::selinux_commit(cur, &selinux);
-    if let Some(vp) = exec_vp.as_ref() { ::fs::inotify::fire_open_exec(&vp.inode); }
+    if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(&vp.inode); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);
     }
@@ -379,6 +386,6 @@ pub fn execve_inner(args: &SyscallArgs, mut path_owned: alloc::vec::Vec<u8>) -> 
         klog::write_hex_u64(bad_op);
         klog::write_raw(b"\n");
     }
-    crate::execve_common::ptrace_exec_event(cur);
+    crate::ptrace::stop::ptrace_event(crate::s101_ptrace_uapi::EVENT_EXEC, old_tid);
     0
 }

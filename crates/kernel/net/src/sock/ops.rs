@@ -190,10 +190,17 @@ pub fn connect(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, nonblock: 
 /// socket I/O and shutdown owners without manufacturing a second transport.
 /// # C: O(1) or O(wait)
 pub fn connect_kernel_unix(addr: crate::UnixAddr) -> Result<alloc::sync::Arc<InetSocket>, NetError> {
-    let sock = alloc::sync::Arc::new(InetSocket::new_unix_in(network_namespace::initial()));
+    let sock = kernel_unix_socket();
     let _admission = super::admit_connect(&sock)?;
     super::unix::connect(&sock, addr, true)?;
     Ok(sock)
+}
+
+/// Finish constructing the socket before the blocking connect path starts.
+/// # C: O(1)
+#[inline(never)]
+fn kernel_unix_socket() -> alloc::sync::Arc<InetSocket> {
+    alloc::sync::Arc::new(InetSocket::new_unix_in(network_namespace::initial()))
 }
 
 /// Connect after canonical generic security admission. # C: O(1) or O(wait)
