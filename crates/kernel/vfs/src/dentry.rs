@@ -160,6 +160,7 @@ impl Dentry {
 
     /// If a rename is in flight the bucket walker may miss and retry without
     /// waiting under a bucket lock that the writer may itself need.
+    /// # C: O(1)
     pub(crate) fn try_read_seqbegin(&self) -> Option<u32> {
         let seq = self.d_seq.load(Ordering::Acquire);
         (seq & 1 == 0).then_some(seq)
@@ -406,6 +407,7 @@ impl Dentry {
         self.key_matches_rcu(&sync::rcu_read_lock(), parent, qhash, name)
     }
 
+    /// Compare the indexed name using the caller’s existing read guard. # C: O(name length)
     pub(crate) fn key_matches_rcu(&self, guard: &sync::RcuReadGuard, parent: *const Dentry, qhash: u32, name: &str) -> bool {
         let binding = self.location.read(guard);
         if binding.name.hash != qhash { return false; }
@@ -508,10 +510,12 @@ impl Dentry {
         g.entry(String::from(name)).or_insert(child).clone()
     }
 
+    /// Publish the entry in the parent’s child map. # C: O(log(number of children)) string comparisons
     pub(crate) fn replace_child(&self, name: String, dentry: Arc<Dentry>) {
         self.children.write().insert(name, dentry);
     }
 
+    /// Remove a child only if the name still identifies it. # C: O(log(number of children)) string comparisons
     pub(crate) fn forget_child_if(&self, name: &str, expected: &Arc<Dentry>) {
         let mut children = self.children.write();
         if children.get(name).is_some_and(|d| Arc::ptr_eq(d, expected)) { children.remove(name); }

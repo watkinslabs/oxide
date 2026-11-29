@@ -41,6 +41,7 @@ pub fn rename_lock_retry(start: u32) -> bool {
 
 /// A rendered path spans multiple dentries. Retry if their bindings came
 /// from different rename generations.
+/// # C: O(cost of read) per attempt
 pub(crate) fn read_rename_consistent<T>(mut read: impl FnMut() -> T) -> T {
     loop {
         let seq = rename_lock_read_begin();
@@ -89,6 +90,7 @@ pub fn d_move(old: &Arc<Dentry>, new_parent: &Arc<Dentry>, new_name: &str) -> Ar
 }
 
 /// Exchange two live bindings under the same rename sequence window.
+/// # C: O(bucket length + log(number of children)) index operations
 pub fn d_exchange(first: &Arc<Dentry>, second: &Arc<Dentry>) {
     let _writer = RENAME_WRITER.lock();
     if Arc::ptr_eq(first, second) { return; }

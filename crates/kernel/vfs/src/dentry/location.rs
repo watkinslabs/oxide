@@ -16,10 +16,12 @@ pub(super) struct Binding {
 pub(super) struct Location(AtomicPtr<Binding>);
 
 impl Location {
+    /// Allocate the initial immutable binding. # C: O(1)
     pub fn new(parent: Option<Arc<Dentry>>, name: QStr) -> Self {
         Self(AtomicPtr::new(Box::into_raw(Box::new(Binding { parent, name }))))
     }
 
+    /// Borrow the current binding under the caller’s RCU guard. # C: O(1)
     pub fn read<'a>(&'a self, _guard: &'a sync::RcuReadGuard) -> &'a Binding {
         // SAFETY: initialized at construction. An acquired pointer is immutable
         // and replacement defers destruction past all overlapping readers.
@@ -46,12 +48,14 @@ impl Drop for Location {
 impl Dentry {
     /// Take a coherent parent/name snapshot for mount rendering and namespace
     /// mutations. The owned pair may outlive the read-side critical section.
+    /// # C: O(name length)
     pub fn parent_and_name(&self) -> (Option<Arc<Dentry>>, String) {
         let guard = sync::rcu_read_lock();
         let binding = self.location.read(&guard);
         (binding.parent.clone(), String::from(binding.name.name()))
     }
 
+    /// Publish a new parent and component as a pair. # C: O(name length) plus RCU retirement
     pub(crate) fn set_location(&self, parent: Arc<Dentry>, name: &str, hash: u32) {
         let name = QStr::with_hash(hash, name);
         self.location.replace(Binding { parent: Some(parent), name });
