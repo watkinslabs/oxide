@@ -14,7 +14,7 @@ fn mntcreate_log(via: &str, new_id: u64, parent: u64, mp: Option<&Arc<Dentry>>,
     klog::write_raw(b" mp_dentry=ptr:0x");
     klog::write_hex_u64(mp.map(|d| dptr(d) as u64).unwrap_or(0));
     klog::write_raw(b" name:");
-    klog::write_raw(mp.map(|d| d.name()).unwrap_or("<none>").as_bytes());
+    klog::write_raw(mp.map(|d| d.name()).unwrap_or_else(|| String::from("<none>")).as_bytes());
     klog::write_raw(b" root_dentry=ptr:0x");
     klog::write_hex_u64(root.map(|d| dptr(d) as u64).unwrap_or(0));
     klog::write_raw(b" sb=ptr:0x");
@@ -146,6 +146,10 @@ fn rendered_path_for(parent_id: u64, d: &Arc<Dentry>) -> String {
 /// Render a full `struct path` (`mnt_id`, dentry) for user-visible path text
 /// such as `getcwd`, using mount identity as authority. # C: O(depth)
 pub fn render_path_for_mount(mnt_id: u64, d: &Arc<Dentry>) -> String {
+    crate::dcache::read_rename_consistent(|| render_path_for_mount_once(mnt_id, d))
+}
+
+fn render_path_for_mount_once(mnt_id: u64, d: &Arc<Dentry>) -> String {
     if mnt_id == MNT_ID_NONE { return abs_string(d); }
     let d_ap = d.absolute_path();
     let Some(m) = mount_by_id(mnt_id) else { return abs_string(d); };
@@ -277,14 +281,14 @@ fn parent_by_dentry(ns: u64, mp_d: &Arc<Dentry>) -> u64 {
     if mp_d.is_root() {
         if let Some(id) = visible_mnt_id_of_root_dentry(ns, mp_d) { return id; }
     }
-    let mut cur = mp_d.parent().cloned();
+    let mut cur = mp_d.parent();
     while let Some(a) = cur {
         if let Some(id) = top_mount_on(ns, &a) { return id; }
         if a.is_root() {
             if let Some(id) = visible_mnt_id_of_root_dentry(ns, &a) { return id; }
             match cross_up(ns, &a) { Some(p) => { cur = Some(p); continue; } None => break }
         }
-        cur = a.parent().cloned();
+        cur = a.parent();
     }
     root_mount_id(ns).unwrap_or(0)
 }
@@ -382,7 +386,7 @@ fn plain_rel_under(mp: &Arc<Dentry>, stop: &Arc<Dentry>) -> Option<String> {
     while let Some(d) = cur {
         if Arc::ptr_eq(&d, stop) { return Some(join_names(&names)); }
         if !d.name().is_empty() { names.push(d.name().to_string()); }
-        cur = d.parent().cloned();
+        cur = d.parent();
     }
     None
 }

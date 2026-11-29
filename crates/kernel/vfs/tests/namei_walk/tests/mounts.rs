@@ -26,7 +26,7 @@ fn crossing_returns_mounted_s_root_not_underlay() {
     let (ci, cd) = vfs::path_lookup(root.clone(), root, "/mnt/file", LookupFlags::default())
         .expect("resolve child in mount");
     assert_eq!(ci.ino(), 99);
-    assert!(Arc::ptr_eq(cd.parent().expect("child parent"), &s_root),
+    assert!(Arc::ptr_eq(&cd.parent().expect("child parent"), &s_root),
         "child's parent is the mount s_root, not the underlay");
 }
 

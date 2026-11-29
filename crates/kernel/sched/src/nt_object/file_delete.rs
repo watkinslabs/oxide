@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Deferred deletion attached to one NT file object, not one handle.
 pub struct NtDeleteOnClose {
+    dentry: Arc<vfs::Dentry>,
     victim: vfs::InodeRef,
     armed: AtomicBool,
 }
@@ -16,7 +17,7 @@ impl NtDeleteOnClose {
     pub fn new(file: &vfs::File, armed: bool) -> Option<Arc<Self>> {
         if !matches!(file.inode().file_type(), vfs::FileType::Regular | vfs::FileType::Directory) { return None; }
         file.dentry().parent()?;
-        Some(Arc::new(Self { victim: file.inode().clone(), armed: AtomicBool::new(armed) }))
+        Some(Arc::new(Self { dentry: file.dentry().clone(), victim: file.inode().clone(), armed: AtomicBool::new(armed) }))
     }
 
     /// Change whether final object close removes the name. # C: O(1)
@@ -29,22 +30,26 @@ impl NtDeleteOnClose {
 impl Drop for NtDeleteOnClose {
     fn drop(&mut self) {
         if !self.is_armed() { return; }
-        // Rename publishes a new dentry and removes the old alias. Repeat
-        // after a failed recheck so a concurrent rename can hand us its new
-        // current alias without ever unlinking a replacement inode.
-        for _ in 0..2 {
-            let Some(dentry) = vfs::d_find_hashed_alias(&self.victim) else { return; };
-            let Some(parent_dentry) = dentry.parent().cloned() else { continue; };
+        // A hard link to the same inode is a different name. Follow only the
+        // opened dentry, retrying if it changed parents before we locked one.
+        let dentry = &self.dentry;
+        loop {
+            let (Some(parent_dentry), name) = dentry.parent_and_name() else { return };
             let Some(parent) = parent_dentry.inode() else { return; };
             let _guard = parent.inode_lock();
-            let current = dentry.is_hashed()
-                && dentry.inode().is_some_and(|i| Arc::ptr_eq(&i, &self.victim))
-                && parent_dentry.cached_child(dentry.name()).is_some_and(|c| Arc::ptr_eq(&c, &dentry));
-            if !current { continue; }
+            let (current_parent, current_name) = dentry.parent_and_name();
+            if !current_parent.is_some_and(|p| Arc::ptr_eq(&parent_dentry, &p)) || name != current_name {
+                continue;
+            }
+            if !dentry.is_hashed()
+                || !dentry.inode().is_some_and(|i| Arc::ptr_eq(&i, &self.victim))
+                || !parent_dentry.cached_child(&name).is_some_and(|c| Arc::ptr_eq(&c, dentry)) {
+                return;
+            }
             let result = if self.victim.file_type() == vfs::FileType::Directory {
-                parent.rmdir_with_victim(dentry.name(), &self.victim)
-            } else { parent.unlink_child_with_victim(dentry.name(), &self.victim) };
-            if result.is_ok() { vfs::dcache::d_unlink(&dentry); }
+                parent.rmdir_with_victim(&name, &self.victim)
+            } else { parent.unlink_child_with_victim(&name, &self.victim) };
+            if result.is_ok() { vfs::dcache::d_unlink(dentry); }
             return;
         }
     }
@@ -109,6 +114,22 @@ mod tests {
         drop(state);
         assert!(vfs::d_lookup(&root, "old").and_then(|d| d.inode()).is_none());
         assert!(vfs::d_lookup(&root, "current").and_then(|d| d.inode()).is_none(), "final close removes renamed alias");
+    }
+
+    #[test]
+    fn final_close_keeps_another_hard_link() {
+        let sb = test_sb();
+        let root = test_root(&sb);
+        let inode = vfs::make_static_file_inode(b"victim");
+        inode.bind_superblock(&sb);
+        let sibling = vfs::d_add(&root, "sibling", inode.clone());
+        let opened = vfs::d_add(&root, "opened", inode.clone());
+        let file = vfs::File::new(inode, opened, vfs::OpenFlags::O_RDONLY);
+        let state = NtDeleteOnClose::new(file.as_ref(), true).unwrap();
+        vfs::d_move(file.dentry(), &root, "new-name");
+        drop(state);
+        assert!(sibling.inode().is_some());
+        assert!(vfs::d_lookup(&root, "new-name").and_then(|d| d.inode()).is_none());
     }
 
     #[test]

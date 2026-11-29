@@ -296,11 +296,11 @@ fn fire_with_parent(inode: &InodeRef, mask_bit: u32, dentry: &Arc<vfs::Dentry>) 
     let unlinked = d_unlinked(dentry);
     if self_match { fire_self_path(inode, mask_bit, unlinked); }
     if !child_match { return; }
-    let Some(parent) = dentry.parent() else { return };
+    let (Some(parent), name) = dentry.parent_and_name() else { return };
     let Some(pino) = parent.inode() else { return };
     if !pino.fsnotify_has_mask(mask_bit | FAN_EVENT_ON_CHILD) { return; }
     let child_dir = inode.file_type() == FileType::Directory;
-    fire_child_path(&pino, mask_bit, dentry.name(), child_dir, unlinked);
+    fire_child_path(&pino, mask_bit, &name, child_dir, unlinked);
 }
 
 #[cfg(test)]

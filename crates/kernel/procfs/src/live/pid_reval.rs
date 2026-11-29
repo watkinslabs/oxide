@@ -36,15 +36,16 @@ pub static PID_DENTRY_OPS: DentryOps = DentryOps {
 /// `d_delete` runs from `dput` and must not reach for the task registry lock.
 /// # C: O(depth below the pid directory)
 fn dentry_task(d: &Dentry) -> Option<Arc<sched::Task>> {
-    let mut cur: Option<&Dentry> = Some(d);
-    while let Some(node) = cur {
+    let mut node = d;
+    let mut parent;
+    loop {
         if let Some(inode) = node.inode() {
             if let Some(p) = inode.private::<ProcPidDirInode>() { return p.task.upgrade(); }
             if let Some(p) = inode.private::<ProcPidTaskDirInode>() { return p.task.upgrade(); }
         }
-        cur = node.parent().map(|p| p.as_ref());
+        parent = node.parent();
+        node = parent.as_deref()?;
     }
-    None
 }
 
 /// Live credential facts for the dentry's task. # C: O(1)

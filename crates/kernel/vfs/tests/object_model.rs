@@ -182,12 +182,31 @@ fn t6_d_move_rehomes_by_parent_name() {
     assert!(vfs::d_lookup(&a, "old").is_some());
 
     let moved = vfs::d_move(&old, &b, "new");
+    assert!(Arc::ptr_eq(&old, &moved), "rename must keep the original dentry");
     assert!(vfs::d_lookup(&a, "old").is_none(), "unhashed from old parent");
     let got = vfs::d_lookup(&b, "new").expect("hashed under new parent");
     assert!(Arc::ptr_eq(&got, &moved));
     assert_eq!(moved.name(), "new", "name updated");
-    assert!(Arc::ptr_eq(moved.parent().unwrap(), &b), "parent reparented");
+    assert!(Arc::ptr_eq(&moved.parent().unwrap(), &b), "parent reparented");
     assert_eq!(moved.inode().unwrap().ino(), 11, "inode carried across");
+}
+
+#[test]
+fn exchanging_directories_keeps_their_open_children_and_parent_links() {
+    let sb = mount_ramfs(1);
+    let root = sb.s_root().unwrap();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let left = vfs::d_add(&root, "left", dir(&sb, 3, &lookups));
+    let right = vfs::d_add(&root, "right", dir(&sb, 4, &lookups));
+    let a = vfs::d_add(&left, "a", dir(&sb, 5, &lookups));
+    let b = vfs::d_add(&right, "b", dir(&sb, 6, &lookups));
+    let child = vfs::d_add(&a, "child", file(&sb, 11));
+    vfs::dcache::d_exchange(&a, &b);
+    assert!(Arc::ptr_eq(&vfs::d_lookup(&left, "a").unwrap(), &b));
+    assert!(Arc::ptr_eq(&vfs::d_lookup(&right, "b").unwrap(), &a));
+    assert!(Arc::ptr_eq(&child.parent().unwrap(), &a));
+    assert_eq!(child.absolute_path(), b"/right/b/child");
+    assert!(vfs::d_lookup(&b, "child").is_none());
 }
 
 #[test]

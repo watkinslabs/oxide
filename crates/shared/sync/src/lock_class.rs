@@ -62,6 +62,8 @@ decl_lock_class! {
     // context has been released — never nested inside one — and takes no
     // nested tracked lock itself, so it is a leaf just above `Inode`.
     FileLockBlocked = 45,
+    // Writers re-key existing dentries under the parent inode locks.
+    Rename       = 49,
     Dentry       = 50,
     // Pseudo-fs (kernfs) directory-structure locks: held during VFS lookup/
     // readdir (under `Dentry`/`Inode`) and call `SuperBlock::iget` (the icache

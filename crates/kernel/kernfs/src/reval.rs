@@ -75,7 +75,7 @@ fn kernfs_revalidate(d: &Arc<Dentry>, _reval: bool) -> bool {
     let Some(parent) = d.parent() else { return true };
     let Some(parent_inode) = parent.inode() else { return false };
     let Some(dir) = pseudo_dir(&parent_inode) else { return true };
-    entry_is_current(dir, d.name(), d.inode().as_ref())
+    entry_is_current(dir, &d.name(), d.inode().as_ref())
 }
 
 #[cfg(test)]

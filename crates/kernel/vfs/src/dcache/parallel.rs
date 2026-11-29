@@ -87,7 +87,7 @@ pub fn d_lookup_done(placeholder: &Arc<Dentry>) -> Arc<Dentry> {
         g.retain(|w| match w.upgrade() { Some(e) => Arc::as_ptr(&e) != dptr, None => false });
     }
     let canon = match placeholder.parent() {
-        Some(p) => p.cache_child(placeholder.name(), placeholder.clone()),
+        Some(p) => p.cache_child(&placeholder.name(), placeholder.clone()),
         None    => placeholder.clone(),
     };
     DENTRY_HASHTABLE.insert(&canon);
