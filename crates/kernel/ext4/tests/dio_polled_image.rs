@@ -327,3 +327,46 @@ fn journal_data_regular_inode_falls_back_at_each_direct_io_entry() {
     }), DirectSubmit::Unsupported(_)));
     assert!(disk.parked.lock().is_empty());
 }
+
+#[test]
+fn per_file_journal_mode_waits_for_submitted_direct_write() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    common::boot_hosted_pmm();
+    let disk = PollDisk::seed(include_bytes!("mini-j.img"));
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk.clone(), None, "data=writeback,nodelalloc").unwrap();
+    let mounted: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mounted.clone(), mounted.root(), 0xd10, String::from("ext4"));
+    let bs = fs.state().mount.sb.block_size as usize;
+    let file = seeded_file(&fs, bs);
+    let inode = file.inode().clone();
+    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let (io_tx, io_done) = mpsc::channel();
+    assert!(matches!(direct.submit_direct(DirectIo {
+        write: true, off: 0, buf: vec![0xe7; bs], sync_mode: SyncMode { dsync: false, sync: false },
+        done: Box::new(move |_, r, _| io_tx.send(r).unwrap()),
+    }), DirectSubmit::Queued));
+
+    let bit = ext4::inode::flags::EXT4_JOURNAL_DATA_FL;
+    let node = inode.clone();
+    let flags = node.fileattr_get().unwrap().flags;
+    let (started_tx, started) = mpsc::channel();
+    let (changed_tx, changed) = mpsc::channel();
+    let setter = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        changed_tx.send(node.fileattr_set(&vfs::FileAttr { flags: flags | bit, ..Default::default() })).unwrap();
+    });
+    started.recv().unwrap();
+    assert_eq!(changed.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(inode.fileattr_get().unwrap().flags & bit, 0);
+    assert!(disk.poll_completions() > 0);
+    assert_eq!(io_done.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(bs));
+    assert_eq!(changed.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+    setter.join().unwrap();
+    assert_ne!(inode.fileattr_get().unwrap().flags & bit, 0);
+    let mut buf = vec![0; bs];
+    inode.read(0, &mut buf).unwrap();
+    assert_eq!(buf, vec![0xe7; bs]);
+    assert!(direct.f_op().direct_read_file(&direct, 0, &mut buf).is_none());
+}

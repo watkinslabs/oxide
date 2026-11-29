@@ -101,6 +101,8 @@ pub(crate) struct Ext4FrameStore {
     pub(crate) st:  Arc<RootfsState>,
     /// ext4 inode number this store backs.
     pub(crate) ino: u32,
+    /// One mapping lock covers buffered, mmap, DIO and queued readahead access.
+    pub(crate) invalidate_lock: sched::rwsem::RwSem<()>,
     /// Authoritative in-memory file size (bytes). A buffered `write(2)` grows
     /// this WITHOUT touching disk (Linux page-cache / delayed writeback); the
     /// on-disk `i_size` catches up only at `writeback`. `writeback_idxs` clamps
@@ -176,6 +178,7 @@ impl Ext4FrameStore {
     pub(crate) fn new(st: Arc<RootfsState>, ino: u32, size: u64) -> Arc<Ext4FrameStore> {
         let s = Arc::new(Ext4FrameStore {
             st, ino,
+            invalidate_lock: sched::rwsem::RwSem::new(()),
             size: AtomicU64::new(size),
             readahead_queued: AtomicBool::new(false),
             disk_inode: Spinlock::new(None),
@@ -290,6 +293,8 @@ impl Ext4FrameStore {
     /// Synchronous worker body for readahead. The public entry queues this
     /// after the foreground read, matching Linux's page-cache workers.
     pub(super) fn readahead_sync(&self, start: u64, nr_pages: u64) {
+        // SAFETY: the executing worker owns no page lock while acquiring the mapping semaphore.
+        let _invalidate = unsafe { self.invalidate_lock.read() };
         if nr_pages == 0 { return; }
         let total = self.size.load(Ordering::Acquire);
         let last_page = (total + PG as u64 - 1) / PG as u64;

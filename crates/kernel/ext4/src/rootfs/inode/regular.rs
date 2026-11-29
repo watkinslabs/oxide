@@ -122,7 +122,7 @@ impl InodeOps for Ext4RegInodeOps {
         d.wait_dio();
         // SAFETY: truncate runs in process context and holds no spinlock; the
         // invalidate semaphore may sleep while an mmap/cache reader drains.
-        let _invalidate = unsafe { d.invalidate_lock.write() };
+        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
         d.frames.invalidate_inode_cache();
         d.st.mount.truncate_inode(d.ino, len).map_err(|e| fs_err(&d.st, e))?;
         d.frames.invalidate_range(len & !(4095u64), u64::MAX);
@@ -302,11 +302,13 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
+        let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
         let _dio = d.begin_dio();
         // SAFETY: direct read runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
-        let _invalidate = unsafe { d.invalidate_lock.read() };
+        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         let end = match off.checked_add(buf.len() as u64) {
             Some(end) => end,
             None => return Some(Err(VfsError::Einval)),
@@ -332,6 +334,8 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
+        let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
         let _mutation = match d.begin_swap_mutation(file.inode()) {
             Ok(m) => m,
@@ -342,7 +346,7 @@ impl FileOps for Ext4RegFileOps {
         let _inode_lock = file.inode().inode_lock();
         // SAFETY: direct write runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
-        let _invalidate = unsafe { d.invalidate_lock.write() };
+        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
         let end = match off.checked_add(buf.len() as u64) {
             Some(end) => end,
             None => return Some(Err(VfsError::Einval)),
@@ -441,6 +445,8 @@ impl FileOps for Ext4RegFileOps {
     fn read(&self, inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return super::dax::read(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        // SAFETY: buffered reads may sleep here before taking any frame lock.
+        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         d.frames.read_framed(off, buf)
     }
 
@@ -448,6 +454,8 @@ impl FileOps for Ext4RegFileOps {
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return super::dax::write(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
+        // SAFETY: buffered writes may sleep here before reserving or dirtying a page.
+        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         let behaviour = d.st.mount.behaviour();
         if !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal {
             // Nodelalloc and data=journal can change the on-disk extent tree
@@ -551,14 +559,14 @@ impl AddressSpaceOps for Ext4FileMapping {
     fn shared_frame(&self, off: u64) -> KResult<Option<vfs::SharedFrame>> {
         // SAFETY: mmap fault handling runs in process context and holds no
         // spinlock while acquiring the sleeping invalidate semaphore.
-        let _invalidate = unsafe { self.data.invalidate_lock.read() };
+        let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
         self.data.frames.shared_frame(off)
     }
 
     fn fault_around_frame(&self, off: u64) -> KResult<Option<vfs::SharedFrame>> {
         // SAFETY: fault-around runs in process context and holds no spinlock;
         // this acquire may sleep behind an extent invalidation.
-        let _invalidate = unsafe { self.data.invalidate_lock.read() };
+        let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
         self.data.frames.fault_around_frame(off)
     }
 
@@ -566,14 +574,14 @@ impl AddressSpaceOps for Ext4FileMapping {
         // Linux dirties a medium-backed page in page_mkwrite, not in the
         // read-side shared-frame lookup. This is the sole owner for a
         // buffered MAP_SHARED write fault.
-        let _invalidate = unsafe { self.data.invalidate_lock.read() };
+        let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
         self.data.frames.page_mkwrite(inode, off)
     }
 
     fn read_at(&self, off: u64, dst: &mut [u8]) -> KResult<usize> {
         // SAFETY: buffered file reads run in process context and hold no
         // spinlock while acquiring the sleeping invalidate semaphore.
-        let _invalidate = unsafe { self.data.invalidate_lock.read() };
+        let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
         self.data.frames.read_framed(off, dst)
     }
 
@@ -602,16 +610,13 @@ impl AddressSpaceOps for Ext4FileMapping {
     /// page-at-a-time loop: a contiguous file maps to one physical run, so the
     /// caller's whole readahead window is a single block request.
     fn readahead(&self, start: u64, nr_pages: u64) {
-        // SAFETY: readahead runs in process context and holds no spinlock;
-        // the shared invalidate acquire may sleep under DIO contention.
-        let _invalidate = unsafe { self.data.invalidate_lock.read() };
         self.data.frames.readahead(start, nr_pages);
     }
 
     fn invalidate_range(&self, start: u64, end: u64) -> usize {
         // SAFETY: truncate invalidation runs in process context and holds no
         // spinlock while taking the sleeping exclusive semaphore.
-        let _invalidate = unsafe { self.data.invalidate_lock.write() };
+        let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
         self.data.frames.invalidate_range(start, end)
     }
 
@@ -635,7 +640,7 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
     let dax = st.mount.inode_dax_enabled(mode, _raw_flags);
     let frames = st.frame_store(ino, generation, size);
     let data = Arc::new(Ext4FileData { st, ino,
-        invalidate_lock: sched::rwsem::RwSem::new(()),
+        dio_admission: sched::rwsem::RwSem::new(()),
         raw_flags: core::sync::atomic::AtomicU32::new(_raw_flags), size_hint: AtomicU64::new(size),
         timestamp_staged: core::sync::atomic::AtomicBool::new(false), frames,
         swap_mutations: Arc::new(AtomicU64::new(0)), swap_wait: sched::live::WaitList::new(),

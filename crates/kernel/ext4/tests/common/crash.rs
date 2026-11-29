@@ -42,6 +42,8 @@ pub enum CrashPoint {
     /// Power fails immediately before the separately submitted JBD2 commit
     /// record. The journal body is present, but no commit record is durable.
     BeforeCommit,
+    /// Device refuses the commit write and reports an I/O error to JBD2.
+    ErrorAtCommit,
     /// The JBD2 commit record reaches media, but the journal superblock
     /// publish does not. This is the commit/publish ordering boundary.
     AfterCommit,
@@ -73,6 +75,7 @@ const POINT_BEFORE: u64 = 0;
 const POINT_AFTER: u64 = 1;
 const POINT_AFTER_CHECKPOINT: u64 = 3;
 const POINT_AFTER_FIRST_HOME: u64 = 4;
+const POINT_ERROR_AT_COMMIT: u64 = 11;
 const POINT_BEFORE_COMMIT: u64 = 5;
 const POINT_AFTER_COMMIT: u64 = 6;
 const POINT_AFTER_FIRST_COMMIT_BLOCK: u64 = 10;
@@ -111,6 +114,7 @@ impl CrashDisk {
             CrashPoint::AfterCheckpoint => POINT_AFTER_CHECKPOINT,
             CrashPoint::AfterFirstHome => POINT_AFTER_FIRST_HOME,
             CrashPoint::BeforeCommit => POINT_BEFORE_COMMIT,
+            CrashPoint::ErrorAtCommit => POINT_ERROR_AT_COMMIT,
             CrashPoint::AfterCommit => POINT_AFTER_COMMIT,
             CrashPoint::AfterFirstCommitBlock => POINT_AFTER_FIRST_COMMIT_BLOCK,
             CrashPoint::BeforeDescriptor => POINT_BEFORE_DESCRIPTOR,
@@ -227,6 +231,10 @@ impl BlockDevice for CrashDisk {
         }
         if self.is_commit_record(req) {
             match self.point.load(Ordering::Acquire) {
+                POINT_ERROR_AT_COMMIT => {
+                    self.crashed.store(true, Ordering::Release);
+                    return Err(block::BlockError::Eio);
+                }
                 POINT_BEFORE_COMMIT => {
                     self.crashed.store(true, Ordering::Release);
                     return Ok(());

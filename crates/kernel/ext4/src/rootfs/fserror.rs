@@ -125,6 +125,7 @@ fn act_on_error(st: &RootfsState) {
 pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
     match e {
         MountError::BlockIo => b"block-io",
+        MountError::JournalAborted => b"journal-aborted",
         MountError::Superblock(_) => b"superblock",
         MountError::Gdt(_) => b"gdt",
         MountError::Inode(_) => b"inode",

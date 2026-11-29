@@ -362,18 +362,32 @@ fn ext4_persists_dax_flag_without_enabling_non_dax_storage() {
 }
 
 #[test]
-fn ext4_rejects_journal_data_flag_toggle_without_noop_success() {
-    let disk = shared_disk();
-    let (m, _sb) = mount(disk);
-    let inode = m.state().create_at(b"/journal-data.txt", 0o644).expect("create");
-    let ino = m.state().mount.lookup_path(b"/journal-data.txt").expect("lookup");
-    let flags = inode.fileattr_get().unwrap().flags;
-
-    assert_eq!(flags & FS_JOURNAL_DATA_FL, 0);
-    assert_eq!(inode.fileattr_set(&FileAttr { flags: flags | FS_JOURNAL_DATA_FL, ..Default::default() }),
-        Err(VfsError::Eopnotsupp));
-    assert_eq!(m.state().mount.read_inode(ino).unwrap().i_flags & FS_JOURNAL_DATA_FL, 0);
-    assert_eq!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL, 0);
+fn ext4_journal_data_toggle_drains_writes_and_persists_each_requested_mode() {
+    common::boot_hosted_pmm();
+    for (image, journal) in [(IMAGE, true), (include_bytes!("mini.img").as_slice(), false)] {
+        let disk = common::crash::CrashDisk::new(image, SECTOR);
+        let fs = ext4::rootfs::Ext4Mount::open_with_data(disk.clone(), None, "nodelalloc").unwrap();
+        let mount: Arc<dyn FileSystem> = fs.clone();
+        let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, String::from("ext4"));
+        let st = fs.state();
+        let inode = st.create_at(b"/journal-data.txt", 0o600).unwrap();
+        let ino = st.lookup_path(b"/journal-data.txt").unwrap();
+        let flags = inode.fileattr_get().unwrap().flags;
+        for (enable, byte) in [(true, 0xa5), (false, 0x67)] {
+            inode.write(0, &[byte; 512]).unwrap();
+            let requested = if enable { flags | FS_JOURNAL_DATA_FL } else { flags };
+            inode.fileattr_set(&FileAttr { flags: requested, ..Default::default() }).unwrap_or_else(|e| panic!("journal={journal}, enable={enable}: {e:?}"));
+            let raw = st.mount.read_inode(ino).unwrap();
+            assert_eq!(raw.i_flags & FS_JOURNAL_DATA_FL != 0, enable && journal);
+            assert_eq!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL != 0, enable && journal);
+            if journal {
+                let reopened = ext4::Mount::open(common::crash::CrashDisk::new(&disk.snapshot(), SECTOR)).unwrap();
+                let durable = reopened.read_inode(ino).unwrap();
+                assert_eq!(durable.i_flags & FS_JOURNAL_DATA_FL != 0, enable);
+                assert_eq!(&reopened.read_file_block(&durable, 0).unwrap()[..512], &[byte; 512]);
+            }
+        }
+    }
 }
 
 #[test]
@@ -468,4 +482,68 @@ fn project_inherit_rejects_cross_project_link_and_rename() {
     assert_eq!(m.state().rename_at(b"/p1/file", b"/p2/file"), Err(VfsError::Exdev));
     assert!(m.state().mount.lookup_path(b"/p1/file").is_ok());
     assert!(m.state().mount.lookup_path(b"/p2/file").is_err());
+}
+
+#[test]
+fn journal_mode_write_failure_preserves_flags_and_dirty_data_for_retry() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(IMAGE, SECTOR);
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk.clone(), None, "data=writeback,nodelalloc").unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, String::from("ext4"));
+    let st = fs.state();
+    let inode = st.create_at(b"/retry", 0o600).unwrap();
+    let ino = st.lookup_path(b"/retry").unwrap();
+    st.mount.begin_batch();
+    let flags = inode.fileattr_get().unwrap().flags;
+    let on = FileAttr { flags: flags | FS_JOURNAL_DATA_FL, ..Default::default() };
+    let off = FileAttr { flags, ..Default::default() };
+    inode.write(0, &[0x44; 512]).unwrap();
+    st.mount.fail_next_data_write_for_tests();
+    assert_eq!(inode.fileattr_set(&on), Err(VfsError::Eio));
+    assert_eq!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL, 0);
+    inode.fileattr_set(&on).unwrap();
+    st.mount.fail_next_inode_write_for_tests();
+    assert_eq!(inode.fileattr_set(&off), Err(VfsError::Eio));
+    assert_ne!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL, 0);
+    inode.fileattr_set(&off).unwrap();
+    let restored = ext4::Mount::open(common::crash::CrashDisk::new(&disk.snapshot(), SECTOR)).unwrap();
+    let raw = restored.read_inode(ino).unwrap();
+    assert_eq!(raw.i_flags & FS_JOURNAL_DATA_FL, 0);
+    assert_eq!(&restored.read_file_block(&raw, 0).unwrap()[..512], &[0x44; 512]);
+}
+
+#[test]
+fn journal_mode_after_failed_journal_commit_stays_read_only() {
+    use common::crash::{CrashDisk, CrashPoint};
+    common::boot_hosted_pmm();
+    let disk = CrashDisk::new(IMAGE, SECTOR);
+    let (fs, _sb) = mount(disk.clone());
+    let st = fs.state();
+    let inode = st.create_at(b"/aborted", 0o600).unwrap();
+    let ino = st.lookup_path(b"/aborted").unwrap();
+    st.mount.commit_batch().unwrap();
+    let base = inode.fileattr_get().unwrap().flags;
+    let want = FileAttr { flags: base | FS_JOURNAL_DATA_FL, ..Default::default() };
+    let jsb = st.mount.extent_map(st.mount.sb.journal_inum).unwrap()[0].1;
+    disk.arm(jsb * u64::from(st.mount.sb.block_size / SECTOR), CrashPoint::ErrorAtCommit);
+    assert_eq!(inode.fileattr_set(&want), Err(VfsError::Eio));
+    assert!(disk.crashed());
+    assert_eq!(inode.fileattr_set(&want), Err(VfsError::Erofs));
+    let restored = ext4::Mount::open(CrashDisk::new(&disk.snapshot(), SECTOR)).unwrap();
+    assert_eq!(restored.read_inode(ino).unwrap().i_flags & FS_JOURNAL_DATA_FL, 0);
+}
+
+#[test]
+fn journal_mode_and_dax_refuse_incompatible_transitions() {
+    let (fs, _sb) = mount(shared_disk());
+    let inode = fs.state().create_at(b"/dax-mode", 0o600).unwrap();
+    let flags = inode.fileattr_get().unwrap().flags;
+    let want = FileAttr { flags: flags | FS_JOURNAL_DATA_FL, ..Default::default() };
+    inode.set_i_flags(inode.i_flags() | vfs::inode::S_DAX);
+    assert_eq!(inode.fileattr_set(&want), Err(VfsError::Ebusy));
+    inode.set_i_flags(inode.i_flags() & !vfs::inode::S_DAX);
+    inode.fileattr_set(&FileAttr { flags: flags | FS_DAX_FL, ..Default::default() }).unwrap();
+    assert_eq!(inode.fileattr_set(&want), Err(VfsError::Eopnotsupp));
+    assert_eq!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL, 0);
 }

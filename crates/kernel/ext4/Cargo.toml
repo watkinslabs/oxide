@@ -22,6 +22,7 @@ timer = { path = "../timer" }
 timekeeper = { path = "../timekeeper" }
 
 [dev-dependencies]
+namespace-identity = { path = "../namespace-identity" }
 vmm       = { path = "../mm-vmm" }
 boot-info = { path = "../../shared/boot-info" }
 pmm       = { path = "../mm-pmm" }
