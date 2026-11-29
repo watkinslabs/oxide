@@ -2,7 +2,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use super::{ReservedRun, reserve_hole_runs, restore_group_reservations, take_reserved};
-use crate::extent_rw::meta::InodeMetaUpdate;
 use crate::inode;
 use crate::mount::{Mount, MountError};
 
@@ -20,6 +19,8 @@ impl WriteError {
     /// Release mappings and reservations inside the caller's transaction after
     /// the planner's inode and per-block state leave the stack.
     /// # C: O(allocated blocks + reserved blocks) mapping and bitmap updates
+    #[cold]
+    #[inline(never)]
     pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
         let (cause, old_size, allocated, reserved, unused_from) = match self {
             Self::Direct(error) => return error,
@@ -39,10 +40,23 @@ impl WriteError {
 }
 
 impl Mount {
+    // The temporary decoded inode is only needed when its mapping changes.
+    // Keep that storage off the write planner's allocation and I/O paths.
+    #[inline(never)]
+    fn refresh_write_inode(&self, ino: u32, inode: &mut inode::Inode, raw: Option<&[u8]>)
+        -> Result<(), MountError>
+    {
+        *inode = match raw {
+            Some(bytes) => inode::Inode::parse(bytes, &self.sb)?,
+            None => self.read_inode(ino)?,
+        };
+        Ok(())
+    }
+
     // Keep the extent allocation plan off inline-conversion and legacy-write stacks.
     #[inline(never)]
     pub(super) fn write_extent_data(&self, ino: u32, inode: &mut inode::Inode, off: u64,
-        data: &[u8], meta: Option<InodeMetaUpdate>) -> Result<(), WriteError>
+        data: &[u8]) -> Result<(), WriteError>
     {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
@@ -127,7 +141,7 @@ impl Mount {
             // written extent before write_file_block (else it rejects with
             // NotFound). No-op for a written extent or a hole.
             let converted = self.convert_unwritten_at_cached(ino, lb, inode)?;
-            if converted { *inode = self.read_inode(ino)?; }
+            if converted { self.refresh_write_inode(ino, inode, None)?; }
             let blk_start_byte = (lb as u64) * bs;
             let in_blk_off = if blk_start_byte >= off { 0usize }
                              else { (off - blk_start_byte) as usize };
@@ -202,7 +216,7 @@ impl Mount {
                 // inode image it publishes. Re-parse that image directly;
                 // rereading the inode table here duplicated one metadata read
                 // for every newly mapped block in a clustered writeback.
-                *inode = inode::Inode::parse(&ib, &self.sb).map_err(MountError::Inode)?;
+                self.refresh_write_inode(ino, inode, Some(&ib))?;
                 if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
                     if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
                     if from_group_pa {
@@ -220,7 +234,7 @@ impl Mount {
             return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
         }
         // Persist the (potentially partial-block) i_size.
-        if let Err(e) = self.set_inode_size_with_meta(ino, new_size, meta) {
+        if let Err(e) = self.set_inode_size(ino, new_size) {
             return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
         }
         for run in &reserved {

@@ -335,13 +335,13 @@ impl Mount {
     /// Caller invalidates any page cache.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled(|m| m.write_at_inner(ino, off, data, None))
+        self.run_journaled(|m| m.write_at_inner(ino, off, data))
     }
 
     /// Write a page-cache cluster inside the active writeback transaction.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None))
+        self.run_journaled_joined(|m| m.write_at_inner(ino, off, data))
     }
 
     /// Allocate the blocks touched by a buffered write when delayed allocation
@@ -459,25 +459,26 @@ impl Mount {
         Ok(())
     }
 
-    pub(super) fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)
+    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8])
         -> Result<(), MountError>
     {
-        self.write_by_layout(ino, off, data, meta).map_err(|error| error.finish(self, ino))
+        if data.is_empty() { return Ok(()); }
+        self.write_by_layout(ino, off, data).map_err(|error| error.finish(self, ino))
     }
 
     // Keep the decoded inode off the subsequent extent rollback stack.
     #[inline(never)]
-    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)
+    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8])
         -> Result<(), mapped::WriteError>
     {
-        if data.is_empty() { return Ok(()); }
-        let mut inode = self.read_inode(ino)?;
-        if super::super::mount::inline::write_inline_data(self, ino, &inode, off, data)? {
+        let mut snapshot = self.read_inode(ino);
+        let inode = snapshot.as_mut().map_err(|error| *error)?;
+        if super::super::mount::inline::write_inline_data(self, ino, inode, off, data)? {
             return Ok(());
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.write_legacy_at_inner(ino, off, data, meta).map_err(Into::into);
+            return self.write_legacy_at_inner(ino, off, data, None).map_err(Into::into);
         }
-        self.write_extent_data(ino, &mut inode, off, data, meta)
+        self.write_extent_data(ino, inode, off, data)
     }
 }
