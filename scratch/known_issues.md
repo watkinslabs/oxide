@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 644** — 627 `OPEN`, 17 `IN-PROGRESS`.
+**Live issue count: 643** — 627 `OPEN`, 16 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1097,4 +1097,3 @@ representation, including every subauthority.
 | KI-0929 | OPEN | DEFECT | med | Reparent publication leaves a32byte increase in the raw window router static stack path | Final1438c3913 x86 release/frame checks pass; stack report /tmp/B3630-reparent-final-stack.log retains334 primary failures but syscalls::nt_wine_window::window_raw::kernel::route increases18184 to18216bytes versus desktop-bootstrap baseline. Shared Snapshot correction removes the other18-path16byte growth; this one route remains increased. Not a clean static gate or an unchanged KI0019 baseline. Full reparent guest verification remains pending. | B3630-paint-region-collapse |
 | KI-0930 | IN-PROGRESS C1582-desktop-vfs-baseline | COVERAGE | med | [CLAIMED C1582-desktop-vfs-baseline 2026-11-29] Desktop boot costs mix workloads across kernels. Terminal-start syscall counts and identical warm pathname probes lack a paired guest baseline. | tools/perf/perf-report.py compares all-task boot samples to a host tight loop. No per-launch result grouping or matched concurrent path probe in tools/perf. | perf |
 | KI-0931 | OPEN | DEFECT | high | Creating a file inside a new directory returns EIO after a prior directory is removed on the Fedora root image. | C1582 guest, pristine template passes e2fsck -fn. First fixture create/open/unlink/rmdir passed, next 59 samples failed during create. Offline e2fsck finds trace-gnome inode 90586 dot and parent inconsistent and block checksum wrong. Raw serial, fixture and post-run images retained. | ext4 |
-| KI-0932 | IN-PROGRESS B3632-ptrace-exec-identity | DEFECT | high | [CLAIMED B3632-ptrace-exec-identity 2026-11-29] strace following the PTY shell reports stray exec events and out-of-order syscall entry/exit stops, invalidating the prompt-bound count. | C1582 real guest: launcher.log emitted Stray PTRACE_EVENT_EXEC and phase diagnostics; guest Fedora Bash reaches a prompt but trace omits expected child execs. Linux comparator has child execs. Preserve original capture; reject count. | ptrace |
