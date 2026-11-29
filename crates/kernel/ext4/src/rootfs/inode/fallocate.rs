@@ -50,16 +50,18 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         }
         // Deallocate the range → holes, which read as zeros. Size unchanged
         // (the VFS ladder already required KEEP_SIZE for this mode).
-        FALLOC_FL_PUNCH_HOLE => {
-            d.st.mount.punch_hole_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
-        }
-        FALLOC_FL_ZERO_RANGE | FALLOC_FL_WRITE_ZEROES => {
-            grow_check(inode, d, keep_size, off, len)?;
-            d.frames.writeback().map_err(|_| VfsError::Eio)?;
-            let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
+        FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE | FALLOC_FL_WRITE_ZEROES => {
+            let punch = mode & FALLOC_FL_PUNCH_HOLE != 0;
+            if !punch { grow_check(inode, d, keep_size, off, len)?; }
             let end = off.checked_add(len).ok_or(VfsError::Einval)?;
-            d.st.mount.zero_range_inode(d.ino, off, len, keep_size, write_zeroes)
-                .map_err(|e| fs_err(&d.st, e))?;
+            d.frames.writeback().map_err(|_| VfsError::Eio)?;
+            if punch {
+                d.st.mount.punch_hole_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
+            } else {
+                let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
+                d.st.mount.zero_range_inode(d.ino, off, len, keep_size, write_zeroes)
+                    .map_err(|e| fs_err(&d.st, e))?;
+            }
             d.refresh_inode_usage(inode);
             return d.frames.zero_cached_range(off, end);
         }

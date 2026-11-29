@@ -6,7 +6,7 @@ mod common;
 use common::crash::CrashDisk;
 use ext4::rootfs::Ext4Mount;
 use std::{fs, io::Write, process::Command, sync::Arc};
-use vfs::{fs::FileSystem, uapi::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_WRITE_ZEROES, FALLOC_FL_ZERO_RANGE}};
+use vfs::{fs::FileSystem, uapi::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_WRITE_ZEROES, FALLOC_FL_ZERO_RANGE}};
 
 const IMAGE: &[u8] = include_bytes!("mini.img");
 const SECTOR: u32 = 512;
@@ -65,6 +65,15 @@ fn zero_ranges_preserve_edge_bytes_and_physical_allocation() {
 
 #[test]
 fn buffered_partial_zero_reaches_readers_and_shared_frames() {
+    check_buffered_partial_zero(FALLOC_FL_ZERO_RANGE);
+}
+
+#[test]
+fn buffered_partial_punch_reaches_readers_and_shared_frames() {
+    check_buffered_partial_zero(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE);
+}
+
+fn check_buffered_partial_zero(mode: u32) {
     common::boot_hosted_pmm();
     let fs = Ext4Mount::open(CrashDisk::new(IMAGE, SECTOR)).unwrap();
     let vfs: Arc<dyn FileSystem> = fs.clone();
@@ -76,7 +85,7 @@ fn buffered_partial_zero_reaches_readers_and_shared_frames() {
     inode.write(0, &expected).unwrap();
     let mapping = inode.i_mapping().unwrap();
     let pa = mapping.shared_frame(0).unwrap().unwrap().pa;
-    inode.fallocate(FALLOC_FL_ZERO_RANGE, 128, 128).unwrap();
+    inode.fallocate(mode, 128, 128).unwrap();
     expected[128..256].fill(0);
     let mut data = vec![0; expected.len()];
     assert_eq!(inode.read(0, &mut data).unwrap(), data.len());
@@ -84,4 +93,24 @@ fn buffered_partial_zero_reaches_readers_and_shared_frames() {
     assert_eq!(data, expected);
     assert_eq!(mapping.shared_frame(0).unwrap().unwrap().pa, pa);
     assert_eq!(m.read_file_block(&m.read_inode(ino).unwrap(), 0).unwrap(), expected);
+}
+
+#[test]
+fn partial_punch_preserves_holes_and_unwritten_mappings() {
+    let mount = ext4::Mount::open(CrashDisk::new(IMAGE, SECTOR)).unwrap();
+    let bs = u64::from(mount.sb.block_size);
+    let ino = mount.create_file(2, b"punch-edges", 0o644, 0, 0).unwrap();
+    mount.write_at(ino, 0, &vec![0xab; bs as usize]).unwrap();
+    mount.truncate_inode(ino, bs * 3).unwrap();
+    mount.fallocate_inode(ino, bs * 2, bs, true).unwrap();
+    let before = mount.extent_map(ino).unwrap();
+    for block in 0..3 {
+        mount.punch_hole_inode(ino, block * bs + 7, 12).unwrap();
+        assert_eq!(mount.extent_map(ino).unwrap(), before, "block {block} changed allocation or state");
+    }
+    let mut data = vec![0xab; bs as usize];
+    data[7..19].fill(0);
+    let raw = mount.read_inode(ino).unwrap();
+    assert_eq!(mount.read_file_block(&raw, 0).unwrap(), data);
+    assert_eq!(raw.size, bs * 3);
 }

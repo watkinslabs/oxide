@@ -22,7 +22,7 @@ impl Mount {
             let current = self.read_inode(ino)?;
             match self.resolve_pblock(&current, logical as u32) {
                 Ok(_) => {}
-                Err(MountError::NotFound) => self.write_at_inner(ino, logical * bs, &zero, None)?,
+                Err(MountError::NotFound) => self.write_legacy_at_inner(ino, logical * bs, &zero, None)?,
                 Err(error) => return Err(error),
             }
         }
@@ -130,7 +130,7 @@ impl Mount {
         let inode = self.read_inode(ino)?;
         if new_len >= inode.size {
             if new_len == inode.size { return Ok(()); }
-            return self.write_at_inner(ino, new_len - 1, &[0], meta);
+            return self.write_legacy_at_inner(ino, new_len - 1, &[0], meta);
         }
         if new_len % bs != 0 && new_len != 0 {
             let logical = (new_len / bs) as u32;

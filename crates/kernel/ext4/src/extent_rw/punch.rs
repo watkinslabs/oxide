@@ -48,13 +48,9 @@ impl Mount {
         let first_full = offset.div_ceil(bs);
         let last_full_excl = end / bs;
         let left_end = core::cmp::min(end, first_full * bs);
-        if offset < left_end {
-            self.write_at(ino, offset, &alloc::vec![0u8; (left_end - offset) as usize])?;
-        }
-        let right_start = core::cmp::max(offset, last_full_excl * bs);
-        if right_start < end {
-            self.write_at(ino, right_start, &alloc::vec![0u8; (end - right_start) as usize])?;
-        }
+        self.zero_block_part(&inode, offset, left_end - offset)?;
+        let right_start = left_end.max(last_full_excl * bs);
+        self.zero_block_part(&inode, right_start, end - right_start)?;
 
         if first_full < last_full_excl {
             self.punch_blocks_rebuild(ino, first_full as u32, (last_full_excl - 1) as u32)?;
