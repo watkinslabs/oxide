@@ -21,9 +21,9 @@ use vfs::Dentry;
 pub use crate::mount_capable::{mount_capable, MountCaps};
 
 fn graft_mount(sb: Arc<vfs::SuperBlock>, target_d: &Arc<Dentry>, parent_hint: Option<u64>,
-    mnt_flags: u64, lock_flags: u32) -> i64 {
-    match vfs::mount::attach_sb_locked_at(Some(target_d.clone()), sb, mnt_flags, lock_flags,
-        parent_hint) {
+    mnt_flags: u64, lock_flags: u32, source: Arc<str>) -> i64 {
+    match vfs::mount::attach_sb_with_source_at(Some(target_d.clone()), sb, mnt_flags, lock_flags,
+        parent_hint, Some(source)) {
         Ok(()) => { let _ = vfs::mount::propagate_mount(target_d); 0 }
         Err(vfs::VfsError::Eexist) => -(Errno::Ebusy.as_i32() as i64),
         Err(e) => crate::vfs_errno::errno_from_vfs(e),
@@ -99,6 +99,7 @@ pub fn dispatch_mount(source: Option<&str>, fstype: &str, target: &str, target_d
         };
         // Release the context BEFORE grafting so the mount holds the same
         // superblock reference count the pre-context path handed it.
+        let devname = Arc::from(fc.source().unwrap_or("none"));
         vfs::fs::put_fs_context(fc);
         let mnt_flags = vfs::mount::ms_to_mnt(ms_flags);
         // Linux `do_new_mount_fc`: after the superblock exists and BEFORE
@@ -120,7 +121,7 @@ pub fn dispatch_mount(source: Option<&str>, fstype: &str, target: &str, target_d
                 return -(Errno::Eperm.as_i32() as i64);
             }
         };
-        return graft_mount(sb, target_d, parent_hint, mnt_flags, lock_flags);
+        return graft_mount(sb, target_d, parent_hint, mnt_flags, lock_flags, devname);
     }
     -(Errno::Enodev.as_i32() as i64)
 }

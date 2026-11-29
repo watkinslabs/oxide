@@ -442,7 +442,8 @@ impl Mount {
             bitmap
         };
         let mut disk_bitmap = bitmap.clone();
-        self.clear_group_prealloc(group, &mut disk_bitmap);
+        // The bitmap contains durable claims, including a data PA currently
+        // being inserted. Only the scan copy needs the reservation mask.
         self.mask_group_prealloc(group, &mut bitmap);
         let blocks_in_group = self.blocks_in_group(group);
         let bit = match find_first_clear(&bitmap, blocks_in_group) {
@@ -546,7 +547,8 @@ impl Mount {
             bitmap
         };
         let mut disk_bitmap = bitmap.clone();
-        self.clear_group_prealloc(group, &mut disk_bitmap);
+        // The bitmap contains durable claims, including a data PA currently
+        // being inserted. Only the scan copy needs the reservation mask.
         self.mask_group_prealloc(group, &mut bitmap);
         let blocks = self.blocks_in_group(group);
         let stripe = self.behaviour().stripe;

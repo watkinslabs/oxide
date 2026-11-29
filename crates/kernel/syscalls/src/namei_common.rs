@@ -157,25 +157,6 @@ pub(crate) fn read_user_path_bytes(ptr: u64) -> Result<Vec<u8>, i64> {
     Ok(bytes)
 }
 
-pub(crate) fn dev_major(dev: u64) -> u32 {
-    (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)) as u32
-}
-
-pub(crate) fn dev_minor(dev: u64) -> u32 {
-    ((dev & 0xff) | ((dev >> 12) & !0xff)) as u32
-}
-
-/// Encode a filesystem identity into Linux `dev_t`. The source identity is
-/// owned by the filesystem (`Inode::fsid()`); this helper only gives it the
-/// ABI shape expected by stat/statx.
-/// # C: O(1)
-pub(crate) fn fsid_to_dev(fsid: u64) -> u64 {
-    // Single source of truth in `vfs::fsid_to_dev` so autofs OPENMOUNT (which
-    // must reproduce the `st_dev` userspace stat'd) can never drift from the
-    // value this stat path encodes.
-    vfs::fsid_to_dev(fsid)
-}
-
 /// Boot diagnostic for namespace mutation failures during systemd setup.
 ///
 /// Armed only under `debug-namei`. Every caller sits on an ordinary syscall

@@ -37,7 +37,7 @@ use super::{mounts_publish_anon, mounts_unpublish_anon, new_mount_for_anon, Moun
 pub fn create_anon_mount(sb: Arc<SuperBlock>, mnt_flags: u64, lock_flags: u32,
     idmap: Option<Arc<crate::idmap::Idmap>>) -> KResult<Arc<Mount>>
 {
-    create_mount_in_anon_ns(sb, mnt_flags, lock_flags, idmap)
+    create_anon_mount_with_source(sb, mnt_flags, lock_flags, idmap, None)
 }
 
 /// Create a real mount for `sb` inside a fresh NAMED mount namespace — the
@@ -54,19 +54,20 @@ pub fn create_ns_mount(sb: Arc<SuperBlock>, mnt_flags: u64, lock_flags: u32,
     -> KResult<(Arc<Mount>, mntns::MntNamespaceRef)>
 {
     super::create_new_namespace(super::NsMountSource::NewSuperblock {
-        sb, mnt_flags, lock_flags, idmap,
+        sb, mnt_flags, lock_flags, idmap, source: None,
     })
 }
 
-fn create_mount_in_anon_ns(sb: Arc<SuperBlock>, mnt_flags: u64, lock_flags: u32,
-    idmap: Option<Arc<crate::idmap::Idmap>>) -> KResult<Arc<Mount>>
+/// Create a detached mount carrying its filesystem-context source. # C: O(log N)
+pub fn create_anon_mount_with_source(sb: Arc<SuperBlock>, mnt_flags: u64, lock_flags: u32,
+    idmap: Option<Arc<crate::idmap::Idmap>>, source: Option<Arc<str>>) -> KResult<Arc<Mount>>
 {
     // The namespace is owned by the caller's user namespace, as the reference's
     // `alloc_mnt_ns(current->nsproxy->mnt_ns->user_ns, …)` is.
     let owner = mntns::current_namespace().owner_user_namespace();
     let ns = mntns::allocate_anon(owner).map_err(|_| VfsError::Enomem)?;
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
-    let m = new_mount_for_anon(sb, String::from("/"), mnt_id, ns.id());
+    let m = new_mount_for_anon(sb, String::from("/"), mnt_id, ns.id(), source);
     if mnt_flags != 0 { m.flags.store(mnt_flags & super::MNT_OPTION_MASK, Ordering::Release); }
     if lock_flags != 0 { m.set_internal_flag(lock_flags); }
     if let Some(map) = idmap { m.install_idmap(map); }

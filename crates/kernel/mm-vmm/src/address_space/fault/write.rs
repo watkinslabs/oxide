@@ -10,13 +10,14 @@ impl AddressSpace {
     /// shmem write-enable, and stale-leaf retry handling.
     /// # SAFETY: caller supplies the live MMU implementation and valid PMM/rmap callbacks.
     /// # C: O(log N_vmas) + O(page) on COW-copy.
-    pub(super) unsafe fn handle_write_protection<M, A, RC, DR, SR, XR, CA, UA>(
+    pub(super) unsafe fn handle_write_protection<M, A, RC, DR, IR, SR, XR, CA, UA>(
         &self,
         va: UserVirtAddr,
         hhdm_offset: u64,
         alloc_frame: &mut A,
         frame_refcount: &mut RC,
         dec_ref: &mut DR,
+        inc_ref: &mut IR,
         set_rmap: &mut SR,
         reuse_ok: &mut XR,
         charge_anon: &mut CA,
@@ -27,6 +28,7 @@ impl AddressSpace {
         A:  FnMut() -> Option<u64>,
         RC: FnMut(u64) -> u32,
         DR: FnMut(u64),
+        IR: FnMut(u64),
         SR: FnMut(u64, &alloc::sync::Arc<crate::AnonVma>, u32),
         XR: FnMut(u64) -> bool,
         CA: FnMut() -> KResult<()>,
@@ -153,33 +155,41 @@ impl AddressSpace {
                     match backing.page_mkwrite(foff) {
                         Ok(()) => {}
                         Err(crate::vma::FileBackingError::NoMem) => return Err(Error::NoMem),
+                        Err(crate::vma::FileBackingError::Again) => return Err(Error::Again),
                         Err(_) => return Err(Error::Io),
                     }
-                    let shared = match backing.shared_frame(foff) {
+                    let shared = match backing.dax_frame(foff) {
+                        Some(pa) => Ok(Some(crate::vma::SharedFrame { pa, map_ref_held: false })),
+                        None => backing.shared_frame(foff),
+                    };
+                    let shared = match shared {
                         Ok(shared) => shared,
                         Err(crate::vma::FileBackingError::NoMem) => return Err(Error::NoMem),
+                        Err(crate::vma::FileBackingError::Again) => return Err(Error::Again),
                         Err(_) => return Err(Error::Io),
                     };
-                    let matches_current = shared.map(|frame| frame.pa) == Some(cur_pa);
-                    if let Some(frame) = shared.filter(|frame| frame.map_ref_held) {
-                        // This is a lookup while retaining the existing PTE, not a
-                        // mapping install. Return the transient page-cache hold.
-                        dec_ref(frame.pa);
-                    }
-                    if matches_current {
-                        let pte_flags = vma.page_flags();
-                        let restored = {
+                    if let Some(frame) = shared {
+                        // A DAX write can allocate storage where a read previously
+                        // mapped a hole. Retain the new frame across the PTE swap.
+                        let replace = frame.pa != cur_pa;
+                        if replace && !frame.map_ref_held { inc_ref(frame.pa); }
+                        let installed = {
                             let _pt = self.lock_page_table();
                             let still_current = M::translate(Va(va_page))
                                 .map(|(pa, _)| pa.0 & !(PAGE_SIZE_BYTES - 1)) == Some(cur_pa);
                             if still_current {
-                                // SAFETY: validation and permission rewrite are serialized
-                                // with all other writers of this mm's leaf.
-                                unsafe { M::map(Va(va_page), Pa(cur_pa), pte_flags, PageSize::P4K); }
+                                // SAFETY: this PTE still owns cur_pa and the backing
+                                // frame remains referenced throughout the replacement.
+                                unsafe { M::map(Va(va_page), Pa(frame.pa), vma.page_flags(), PageSize::P4K); }
                             }
                             still_current
                         };
-                        if !restored { return Ok(()); }
+                        if replace && installed {
+                            hal::tlb::shootdown_others_va(va_page, self.cpumask_full().as_words());
+                            dec_ref(cur_pa);
+                        } else if replace || frame.map_ref_held {
+                            dec_ref(frame.pa);
+                        }
                         return Ok(());
                     }
                 }

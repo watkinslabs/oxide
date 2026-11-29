@@ -23,6 +23,32 @@ pub(crate) fn evictable(mapped: bool, dirty: bool, under_writeback: bool) -> boo
 }
 
 impl Ext4FrameStore {
+    /// Reflect a committed zero range into resident frames, including a
+    /// partial page or a frame already mapped by a shared reader.
+    /// # C: O(resident pages in range + resident bytes zeroed)
+    pub(crate) fn zero_cached_range(&self, start: u64, end: u64) -> vfs::KResult<()> {
+        let first = start / PG as u64;
+        let after = end.div_ceil(PG as u64);
+        let indices: Vec<u64> = self.pages.lock().range(first..after).map(|(&idx, _)| idx).collect();
+        for idx in indices {
+            let pa = self.lock_cache_page(idx)?;
+            let Some(base) = pmm::setup::frame_ptr(pa) else {
+                self.unlock_cache_page(pa);
+                return Err(vfs::VfsError::Eio);
+            };
+            let origin = idx * PG as u64;
+            let left = start.saturating_sub(origin) as usize;
+            let right = (end - origin).min(PG as u64) as usize;
+            // SAFETY: the page lock and transient object reference keep this
+            // frame stable. Both offsets are bounded by the intersected page.
+            unsafe { core::ptr::write_bytes(base.add(left), 0, right - left); }
+            #[cfg(feature = "debug-fillverify")]
+            self.sums.lock().insert(idx, super::debug::page_sum(base));
+            self.unlock_cache_page(pa);
+        }
+        Ok(())
+    }
+
     /// Drop+`dec_ref` every resident frame whose whole page lies in
     /// `[start, end)` (Linux `truncate_inode_pages_range`), clearing dirty
     /// tags. A page is a victim iff `i·PG >= start && (i+1)·PG <= end`; pass a

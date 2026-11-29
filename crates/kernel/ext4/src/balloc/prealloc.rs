@@ -516,37 +516,6 @@ impl Mount {
         }
     }
 
-    /// Remove inode-PA masks, producing the actual on-disk bitmap view.
-    pub(crate) fn clear_group_prealloc(&self, group: u32, bitmap: &mut [u8]) {
-        let first = super::group_first_block(&self.sb, group);
-        let s = self.state.lock();
-        for pas in s.inode_prealloc.values() {
-            for pa in pas {
-                if pa.blocks.first().map(|&block| self.group_of_block(block)) != Some(group) { continue; }
-                for (&block, &used) in pa.blocks.iter().zip(&pa.used) {
-                    if used { continue; }
-                    if let Some(bit) = block.checked_sub(first) {
-                        if bit < u64::from(self.blocks_in_group(group)) {
-                            bitmap[bit as usize >> 3] &= !(1 << (bit & 7));
-                        }
-                    }
-                }
-            }
-        }
-        for ((_, pa_group, _), pas) in &s.group_prealloc {
-            if *pa_group != group { continue; }
-            for pa in pas {
-                for &block in &pa.blocks {
-                    if let Some(bit) = block.checked_sub(first) {
-                        if bit < u64::from(self.blocks_in_group(group)) {
-                            bitmap[bit as usize >> 3] &= !(1 << (bit & 7));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Convert one in-memory inode or locality PA block into a durable
     /// allocation.
     ///

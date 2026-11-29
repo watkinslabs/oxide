@@ -178,6 +178,16 @@ fn extent_backed_60_byte_symlink_is_not_fast() {
 }
 
 #[test]
+fn external_xattr_sectors_do_not_make_a_short_symlink_block_mapped() {
+    let sb = fake_sb_inode_size(256);
+    let mut buf = make_inode_buf(256, S_IFLNK | 0o777, 3, 1, [0; I_BLOCK_LEN]);
+    buf[0x1c..0x20].copy_from_slice(&(sb.block_size / 512).to_le_bytes());
+    buf[0x68..0x6c].copy_from_slice(&100u32.to_le_bytes());
+    buf[0x28..0x2b].copy_from_slice(b"foo");
+    assert_eq!(Inode::parse(&buf, &sb).unwrap().fast_symlink_target(), Some(&b"foo"[..]));
+}
+
+#[test]
 fn inline_data_symlink_is_not_fast() {
     let sb = fake_sb_inode_size(256);
     let mut buf = make_inode_buf(256, S_IFLNK | 0o777, 5, 0, [0; I_BLOCK_LEN]);

@@ -288,6 +288,10 @@ fn place_runnable_locked_with_clock<'a, F, A, P, C>(get_rq: &F, me: u32,
     task: Arc<Task>, force_defer: bool, active: &A, probe: &mut P, clock: C)
 where F: Fn(u32) -> Option<&'a Runqueue>, A: Fn(u32) -> bool,
       P: FnMut(PlacementPoint, u32), C: FnOnce() -> u64 {
+    // A canceled wait can park and receive another wake before the first
+    // callback runs. TaskPi serializes producers. The outstanding callback
+    // already owns activation, even after detaching its list for traversal.
+    if task.on_wake_list.load(Ordering::Acquire) { return; }
     // CPU-down clears ACTIVE and then waits for this read-side section before
     // evacuation. Therefore a target sampled active below remains a legal
     // destination until either its rq-locked enqueue or wake-list publication

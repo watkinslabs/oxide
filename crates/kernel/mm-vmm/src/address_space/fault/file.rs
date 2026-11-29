@@ -75,7 +75,8 @@ impl AddressSpace {
                 // Device mappings install their owner frame for both mapping
                 // types. Page-cache frames do so only for MAP_SHARED; private
                 // file mappings retain the read-copy COW path below.
-                let direct = if let Some(pa) = backing.direct_frame(file_off) {
+                let device_frame = backing.direct_frame(file_off);
+                let direct = if let Some(pa) = device_frame {
                     Some((pa, false))
                 } else if vma.flags.contains(VmaFlags::SHARED) {
                     // A DAX frame is already the persistent object, so it has
@@ -127,7 +128,13 @@ impl AddressSpace {
                     if crate::recency::vma_has_recency(vma.flags, backing.noreuse()) {
                         mark_referenced(spa);
                     }
-                    let pte_flags = vma.page_flags() | wp;
+                    let mut pte_flags = vma.page_flags() | wp;
+                    // A shared file read installs a clean leaf. Its first store
+                    // must fault so the filesystem can admit and dirty the page.
+                    if device_frame.is_none() && vma.flags.contains(VmaFlags::SHARED)
+                        && !matches!(access, FaultAccess::Write) {
+                        pte_flags.remove(hal::PageFlags::WRITE);
+                    }
                     // SAFETY: `va_page` is page-aligned and `spa` is a resident page-cache frame
                     // this fault holds a reference on — either already held by the backing lookup
                     // or taken by the `inc_ref` above — so it stays live until the install wins.

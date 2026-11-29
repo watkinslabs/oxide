@@ -57,3 +57,16 @@ fn sget_distinct_dev_distinct_instance() {
     assert!(supers.iter().any(|s| Arc::ptr_eq(s, &a)), "fs_supers lists instance a");
     assert!(supers.iter().any(|s| Arc::ptr_eq(s, &c)), "fs_supers lists instance c");
 }
+
+/// A failed fill leaves the slot available for the next mount on that device.
+#[test]
+fn failed_constructor_can_be_retried_without_publishing_a_superblock() {
+    use vfs::superblock::{sb_by_dev, sget_result};
+    let dev = 0x9876_0033;
+    assert!(matches!(sget_result(dev, || Err(VfsError::Eio)), Err(VfsError::Eio)));
+    assert!(sb_by_dev(dev).is_none());
+    let sb = sget_result(dev, || Ok(build(dev))).unwrap();
+    assert!(Arc::ptr_eq(&sb, &sb_by_dev(dev).unwrap()));
+    assert_eq!(sb.s_active(), 1);
+    assert!(sb.deactivate_super());
+}

@@ -189,6 +189,12 @@ impl SuperBlock {
     /// deactivate is a no-op returning `false`, never an unsigned underflow), so
     /// the teardown body fires exactly once. # C: O(tree) on last, else O(1)
     pub fn deactivate_super(&self) -> bool {
+        if self.s_active.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |n| (n > 1).then(|| n - 1)).is_ok() { return false; }
+        super::registry::with_device_teardown(self.s_dev, || self.deactivate_last())
+    }
+
+    fn deactivate_last(&self) -> bool {
         let mut cur = self.s_active.load(Ordering::Acquire);
         loop {
             if cur == 0 { return false; }

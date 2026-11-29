@@ -8,6 +8,7 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+utf8 = { path = "../../shared/utf8" }
 block = { path = "../../kernel/block" }
 sync  = { path = "../../shared/sync" }
 crc   = { path = "../../shared/crc" }

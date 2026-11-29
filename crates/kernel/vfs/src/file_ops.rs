@@ -311,7 +311,7 @@ pub trait FileOps: Send + Sync {
     /// [`crate::AddressSpaceOps::page_mkwrite`] for what a filesystem on a
     /// medium has to do there and why nothing else can do it.
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    fn mmap_page_mkwrite(&self, inode: &Inode, off: u64) -> KResult<()> {
+    fn mmap_page_mkwrite(&self, inode: &crate::InodeRef, off: u64) -> KResult<()> {
         inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(off))
     }
 

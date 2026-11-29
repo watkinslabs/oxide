@@ -314,7 +314,7 @@ impl Mount {
 
     /// Read `i_file_acl` (external xattr block LBA) from a raw inode buffer:
     /// `i_file_acl_lo` @0x68 merged with `l_i_file_acl_high` @0x76. # C: O(1)
-    fn file_acl_of(ino_bytes: &[u8]) -> u64 {
+    pub(crate) fn file_acl_of(ino_bytes: &[u8]) -> u64 {
         let lo = u32::from_le_bytes([ino_bytes[0x68], ino_bytes[0x69], ino_bytes[0x6A], ino_bytes[0x6B]]) as u64;
         let hi = u16::from_le_bytes([ino_bytes[0x76], ino_bytes[0x77]]) as u64;
         lo | (hi << 32)

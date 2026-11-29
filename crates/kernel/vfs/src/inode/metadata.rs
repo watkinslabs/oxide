@@ -226,7 +226,14 @@ impl Inode {
             _ => { *owner = Arc::downgrade(sb); true }
         }
     }
-    /// Superblock/mount identity (`st_dev`). # C: O(1)
+    /// Mounted inodes share the superblock device, including through bind aliases.
+    /// Detached synthetic inodes retain their backend identity. # C: O(log N_fs)
+    pub fn stat_dev(&self) -> crate::Devt {
+        if let Some(sb) = self.i_sb() { return sb.dev_t(); }
+        let fsid = self.i_fsid.load(Ordering::Relaxed);
+        crate::Devt::from_kdev(crate::getattr::st_dev_for_fsid(fsid))
+    }
+    /// Backend filesystem identity. # C: O(1)
     pub fn fsid(&self) -> u64 {
         let f = self.i_fsid.load(Ordering::Relaxed);
         if f != 0 { f } else { self.i_sb().map(|s| s.s_dev).unwrap_or(0) }

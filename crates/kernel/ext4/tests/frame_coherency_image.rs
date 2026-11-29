@@ -264,6 +264,26 @@ fn buffered_growing_write_persists_full_extent_across_remount() {
 }
 
 #[test]
+fn directly_owned_mount_flushes_dirty_frames_before_release() {
+    common::boot_hosted_pmm();
+    let disk = fresh_disk();
+    const BYTES: &[u8] = b"data held in a dirty frame";
+    {
+        let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+        let st = fs.state();
+        let ino = st.mount.create_file(2, b"direct", 0o644, 0, 0).unwrap();
+        let file = st.wrap_file(ino).unwrap();
+        assert_eq!(file.write(0, BYTES).unwrap(), BYTES.len());
+    }
+    let (fs, _sb) = open_with_sb(disk);
+    let st = fs.state();
+    let file = st.wrap_file(st.lookup_path(b"/direct").unwrap()).unwrap();
+    let mut actual = [0; BYTES.len()];
+    assert_eq!(file.read(0, &mut actual).unwrap(), BYTES.len());
+    assert_eq!(&actual, BYTES);
+}
+
+#[test]
 fn buffered_partial_overwrite_preserves_untouched_bytes() {
     // Partial-page RMW: overwrite bytes in the MIDDLE of an existing file via a
     // buffered write. The untouched head/tail of the page must be faulted in

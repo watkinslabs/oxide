@@ -178,9 +178,10 @@ fn build_mountinfo(namespace: &vfs::mntns::MntNamespaceRef, root_prefix: Option<
             census.opts += t_src - t_opts;
             census.src  += t_fmt - t_src;
         }
+        let (major, minor) = m.sb().device_number();
         let _ = write!(s,
-            "{} {} 0:{} {} {} {}{} - {} {} {}\n",
-            id, parent, id, root, mp, opts, opt, name, src, sb_opts,
+            "{} {} {}:{} {} {} {}{} - {} {} {}\n",
+            id, parent, major, minor, root, mp, opts, opt, name, src, sb_opts,
         );
         #[cfg(feature = "debug-mntcost")]
         { census.fmt += crate::mnt_cost::now_ns() - t_fmt; }

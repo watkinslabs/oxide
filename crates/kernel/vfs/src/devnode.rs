@@ -34,7 +34,7 @@ use device_file::DeviceFileOps;
 /// `dev_t` (Linux `MKDEV`/`MAJOR`/`MINOR`, glibc 12:20 encoding). Stored as
 /// the 32-bit value `mknod(2)` passes: minor in bits `[0..8)`+`[20..32)`,
 /// major in `[8..20)`.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Debug)]
+#[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd, Debug)]
 pub struct Devt(pub u32);
 
 impl Devt {

@@ -345,7 +345,7 @@ impl Mount {
     /// tree, size=0, blocks=0). `uid`/`gid` are the fs-domain owner ids
     /// (Linux `ext4_new_inode` stamps `current_fsuid`/`current_fsgid` mapped
     /// through the mount idmap) — split into the low u16 (0x02/0x18) and the
-    /// osd2 high u16 (0x78/0x7A). Other timestamps stay 0.
+    /// osd2 high u16 (0x78/0x7A).
     ///
     /// Returns the parsed in-memory `Inode` matching the bytes just written, so
     /// a caller can instantiate the VFS inode from it WITHOUT reading the slot
@@ -378,6 +378,25 @@ impl Mount {
     pub(crate) fn init_inode_with_parent_bytes(
         &self, parent: &Inode, ino: u32, mode: u16, nlink: u16, uid: u32, gid: u32,
     ) -> Result<(Inode, Vec<u8>), MountError> {
+        let mut bytes = self.new_inode_bytes(mode, nlink, uid, gid);
+        // A legacy filesystem starts with zero block pointers. An extent
+        // filesystem gives mapped files a valid empty tree in i_block.
+        if self.sb.has_extents() && matches!(mode & S_IFMT, S_IFREG | S_IFDIR | inode::S_IFLNK) {
+            bytes[0x20..0x24].copy_from_slice(&inode::EXT4_EXTENTS_FL.to_le_bytes());
+            let hdr = ExtentHeader { magic: EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
+            let mut i_block = [0u8; I_BLOCK_LEN];
+            inode::write_extent_header(&mut i_block, &hdr);
+            bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
+        }
+        self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?;
+        self.write_inode_bytes(ino, &bytes)?;
+        let mut node = Inode::parse(&bytes, &self.sb)?;
+        node.ino = ino; // stamp so dir/extent-block verify can key the inode seed
+        Ok((node, bytes))
+    }
+
+    /// Common on-disk state before type-specific data or device numbers are installed.
+    fn new_inode_bytes(&self, mode: u16, nlink: u16, uid: u32, gid: u32) -> Vec<u8> {
         let mut bytes = vec![0u8; self.sb.inode_size as usize];
         bytes[0x00..0x02].copy_from_slice(&mode.to_le_bytes());
         bytes[0x1A..0x1C].copy_from_slice(&nlink.to_le_bytes());
@@ -386,32 +405,13 @@ impl Mount {
         // EXTRA_ISIZE). 32 is the universal value for 256-byte inodes and
         // is what mke2fs writes; it also makes i_checksum_hi covered.
         if self.sb.inode_size as usize > crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
-            bytes[0x80..0x82].copy_from_slice(&32u16.to_le_bytes());
-        }
-        // EXT4_EXTENTS_FL (0x80000): set only for regular files and
-        // directories — they map data via the extent tree rooted in
-        // i_block. Fast symlinks + device nodes store data inline and
-        // must NOT carry the flag (create_symlink sets it on the slow
-        // path; create_mknod never does).
-        let ftype = mode & S_IFMT;
-        if ftype == S_IFREG || ftype == S_IFDIR {
-            bytes[0x20..0x24].copy_from_slice(&0x0008_0000u32.to_le_bytes());
+            let offset = crate::layout::I_EXTRA_ISIZE;
+            let extra = crate::timestamp::EXT4_INODE_EXTRA_ISIZE_DEFAULT as u16;
+            bytes[offset..offset + 2].copy_from_slice(&extra.to_le_bytes());
         }
         stamp_new_inode_generation(&mut bytes);
-        self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?;
-        let hdr = ExtentHeader { magic: EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
-        let mut i_block = [0u8; I_BLOCK_LEN];
-        inode::write_extent_header(&mut i_block, &hdr);
-        bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
-        // ext4_new_inode stamps atime = ctime = mtime = crtime = current_time
-        // (Linux). Without this a new inode carries the zero-filled epoch and
-        // every file created under oxide shows mtime 1970 until first utimes.
         crate::extent_rw::meta::stamp_new_inode_times(&mut bytes, self.sb.inode_size as usize,
             vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns()));
-        self.write_inode_bytes(ino, &bytes)?;
-        let mut node = Inode::parse(&bytes, &self.sb)?;
-        node.ino = ino; // stamp so dir/extent-block verify can key the inode seed
-        Ok((node, bytes))
+        bytes
     }
-
 }

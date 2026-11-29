@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 boot-x86_64 = { path = "../../arch/boot-x86_64" }
-klog        = { path = "../../shared/klog" }
+power = { path = "../../kernel/power" }
 
 [features]
 debug-getdents = ["boot-x86_64/debug-getdents"]
