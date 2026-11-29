@@ -123,7 +123,7 @@ pub struct Kstat {
     /// Creation time; `None` (and no `STATX_BTIME` in `result_mask`) on a
     /// backend that stores none.
     pub btime: Option<Timespec64>,
-    pub fsid: u64,
+    pub dev: crate::Devt,
     pub change_cookie: u64,
     /// Direct-I/O memory-buffer alignment, valid only with `STATX_DIOALIGN` in
     /// `result_mask`.
@@ -149,21 +149,8 @@ pub const fn encode_dev(major: u32, minor: u32) -> u32 {
     (minor & 0xff) | ((major & 0xfff) << 8) | ((minor & !0xff) << 12)
 }
 
-/// Map a filesystem identity (`Inode::fsid()` / `SuperBlock::s_dev`) to the
-/// Linux `dev_t` userspace sees in `st_dev` — THE single transform `stat`/
-/// `statx` apply (`syscalls::namei_common::fsid_to_dev` delegates here).
-/// Reproducing it outside the stat path lets a subsystem match the `st_dev`
-/// userspace holds: autofs `AUTOFS_DEV_IOCTL_OPENMOUNT` carries the `devid`
-/// systemd took from `fstat`, so the autofs registry MUST key on this
-/// user-visible dev — not the raw identity, which neither equals the encoded
-/// `st_dev` nor fits the ioctl's `__u32` devid field.
-///
-/// Linux-faithful path (no more hash): the identity is resolved to a REAL anon
-/// `dev_t` `(major 0, unique minor)` by [`crate::superblock::st_dev_for_fsid`]
-/// (the `get_anon_bdev`/`unnamed_dev_ida` model every nodev filesystem uses),
-/// then `huge_encode_dev`'d to the 64-bit user wire form — exactly what
-/// `/proc/mounts` shows as `0:NN` for a nodev fs. Distinct per filesystem,
-/// stable across a boot, always `<= u32::MAX`. # C: O(log N_fs)
+/// Encode a detached synthetic inode's filesystem identity for userspace.
+/// Mounted inodes use their superblock's device directly. # C: O(log N_fs)
 pub fn fsid_to_dev(fsid: u64) -> u64 {
     crate::devnode::huge_encode_dev(st_dev_for_fsid(fsid))
 }
@@ -358,7 +345,7 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         mtime:    inode.mtime().unwrap_or_default(),
         ctime:    inode.ctime().unwrap_or_default(),
         btime,
-        fsid:     inode.fsid(),
+        dev:      inode.stat_dev(),
         // `change_cookie` is NOT filled here: querying the i_version latches the
         // QUERIED flag, a side effect a plain stat must avoid. Only the
         // request-mask-gated `vfs_getattr_mask` populates it (Linux gates the

@@ -78,16 +78,10 @@ impl vfs::fs::FileSystem for AutofsFs {
     fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
     fn set_sb(&self, sb: alloc::sync::Weak<vfs::superblock::SuperBlock>) -> vfs::KResult<()> {
         if let Some(sb) = sb.upgrade() {
-            // `state.dev` holds the RAW `s_dev` so `AutofsRoot::fsid` reports it
-            // and `fstat(mountpoint)` yields `fsid_to_dev(s_dev)` (the stat ABI).
-            // The registry is keyed on that SAME user-visible dev: systemd's
-            // `AUTOFS_DEV_IOCTL_OPENMOUNT` passes the `devid` it took from
-            // `fstat`, so keying on the raw 64-bit anon `s_dev` never matched —
-            // the ioctl returned ENOENT and wedged PID1 in an endless umount
-            // retry of `proc-sys-fs-binfmt_misc.automount`.
+            // OPENMOUNT receives the same encoded device that fstat exports.
             self.state.dev.store(sb.s_dev, Ordering::Release);
             self.root.set_fsid(sb.s_dev);
-            register_mount(vfs::fsid_to_dev(sb.s_dev), Arc::clone(&self.state));
+            register_mount(u64::from(sb.dev_t().raw()), Arc::clone(&self.state));
         }
         Ok(())
     }

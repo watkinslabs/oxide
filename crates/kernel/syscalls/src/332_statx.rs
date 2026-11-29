@@ -74,13 +74,12 @@ pub fn sys_statx(args: &SyscallArgs) -> i64 {
                                                 flags & AT_STATX_SYNC_TYPE);
     st.uid = stat_uid(st.uid);
     st.gid = stat_gid(st.gid);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
     let rdevt = vfs::Devt::from_raw(st.rdev);
     let info = StatxPathInfo {
         mnt_id: p.mnt_id,
         mount_root,
-        dev_major: crate::namei_common::dev_major(dev),
-        dev_minor: crate::namei_common::dev_minor(dev),
+        dev_major: st.dev.major(),
+        dev_minor: st.dev.minor(),
         rdev_major: rdevt.major(),
         rdev_minor: rdevt.minor(),
     };

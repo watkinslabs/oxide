@@ -5,10 +5,13 @@ use crate::types::KResult;
 use super::{SbStatFs, SuperBlock};
 
 impl SuperBlock {
+    /// Device number exported by every mount and inode on this superblock. # C: O(1)
+    pub fn dev_t(&self) -> crate::Devt { crate::Devt::from_kdev(self.s_dev as u32) }
+
     /// Major and minor of this filesystem for mountinfo and statmount. # C: O(1)
     pub fn device_number(&self) -> (u32, u32) {
-        let dev = self.s_dev as u32;
-        (crate::kdev_major(dev), crate::kdev_minor(dev))
+        let dev = self.dev_t();
+        (dev.major(), dev.minor())
     }
 
     /// `statfs_by_dentry`: run `s_op->statfs`, then apply the

@@ -66,7 +66,7 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
     let st = vfs::vfs_getattr(&inode, &idmap);
     #[cfg(feature = "debug-syscost")]
     let __ph_out = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_STAT_OUT);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
+    let dev = u64::from(st.dev.raw());
     let out = match new_stat_from_kstat(&st, dev) {
         Ok(o) => o,
         Err(rv) => return rv,

@@ -40,7 +40,7 @@ pub fn sys_fstat(args: &SyscallArgs) -> i64 {
     // stat-family handlers. The fd carries the owning mount for the idmap.
     let idmap = vfs::mount::idmap_for(file.mnt_id());
     let st = vfs::vfs_getattr(inode, &idmap);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
+    let dev = u64::from(st.dev.raw());
     // DIAG (debug-atexit): ld.so dedups DSOs by fstat (st_dev, st_ino) — log
     // every ext4-file fstat so unstable dev or colliding ino shows in the boot log.
     #[cfg(feature = "debug-atexit")]
