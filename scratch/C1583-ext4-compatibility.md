@@ -304,4 +304,21 @@ ARM PID 1 and its forked children now inherit a mapped vDSO and signal restorer.
 
 The diagnostic run on old x86 returned timer ID 0 after restoring and deleting ID 8. Rearm and delete each delivered one stale signal. In the monotonic overrun case, an expiration from a deleted timer still supplied the signal payload. The new kernel keeps each timer's identity and arm generation through dequeue. The same-signo regression returned both live timer records and the replacement payload 44 on Linux and Oxide. Old Oxide lost one record and returned the deleted timer's payload 33.
 
-The ARM wall-time test compares a 2-second user-CPU timer with elapsed wall time. Pinned two-vCPU TCG probes fired after 2.00–2.03 seconds of raw user CPU despite substantially longer wall time. Matched Fedora had 3–5 involuntary context switches in the cited controls, while Oxide had 963–17,142. Separate procfs deltas identify heavy kworker and kworkermgr activity. KI-0967 tracks the unresolved scheduling overhead.
+The ARM wall-time test compares a 2-second user-CPU timer with elapsed wall time. Pinned two-vCPU TCG probes fired after 2.00–2.03 seconds of raw user CPU despite substantially longer wall time. Matched Fedora had 3–5 involuntary context switches in the cited controls, while Oxide had 963–17,142. Separate procfs deltas identify heavy kworker and kworkermgr activity. B3654 resolved KI-0967 as measured below.
+
+### ARM virtual timer after B3654
+
+| Unmodified Linux POSIX timer suite | B3653 | B3654 |
+|---|---:|---:|
+| Oxide ARM64, two-vCPU Cortex-A72 QEMU TCG | 18/19 | 19/19 on two successive boots |
+| Oxide x86-64 | 19/19 | 19/19 |
+
+The thermal worker rearmed a one-second delay as one microsecond. Using typed durations corrected the cadence, but case 2 still took 3.267 seconds. The HDA controller also stalled during codec enumeration and repeatedly slept for 10 microseconds. The driver now acknowledges responses and wakes the waiting command through the IRQ path. A separate ARM guest identified the HDA codec at `/dev/snd/controlC1`. The boot thread now exits after starting PID 1, leaving idle handling to the scheduler.
+
+| Pinned vCPU 0 probe, two-second user timer | Thermal fix alone | All fixes |
+|---|---:|---:|
+| Wall time | 4.580 s | 2.098 s |
+| Involuntary switches | 21,622 | 3 |
+| User CPU time at delivery | 2.020 s | 2.090 s |
+
+The probe values are one run per build. The upstream suite used its original 0.5-second tolerance on both ARM boots.
