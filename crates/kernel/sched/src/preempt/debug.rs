@@ -95,32 +95,32 @@ pub fn check_irq_exit(pc: u32) {
     if !is_irq_exit_underflow(pc) { return; }
     let cpu = this_cpu();
     if !take(&IRQ_EXIT_REPORTED, cpu) { return; }
-    klog::write_raw(b"\n[PREEMPT-LEAK] irq_exit underflow cpu=");
-    klog::write_dec_u64(cpu as u64);
+    klog::write_primary_raw(b"\n[PREEMPT-LEAK] irq_exit underflow cpu=");
+    klog::write_primary_dec_u64(cpu as u64);
     #[cfg(feature = "debug-preempt")]
     {
-        klog::write_raw(b" entry_depth=");
-        klog::write_dec_u64(entry_depth.unwrap_or(0) as u64);
+        klog::write_primary_raw(b" entry_depth=");
+        klog::write_primary_dec_u64(entry_depth.unwrap_or(0) as u64);
     }
-    klog::write_raw(b" preempt_count=0x");
-    klog::write_hex_u64(pc as u64);
-    klog::write_raw(b" (HARDIRQ field already clear: the sub borrows into SOFTIRQ and pins in_interrupt() true)\n");
+    klog::write_primary_raw(b" preempt_count=0x");
+    klog::write_primary_hex_u64(pc as u64);
+    klog::write_primary_raw(b" (HARDIRQ field already clear: the sub borrows into SOFTIRQ and pins in_interrupt() true)\n");
 }
 
 /// Report a recovery that erases a live hard-IRQ field. # C: O(1)
 #[track_caller]
 pub fn check_count_set(old: u32, new: u32) {
     if old & HARDIRQ_MASK == 0 || new & HARDIRQ_MASK != 0 { return; }
-    klog::write_raw(b"\n[PREEMPT-LEAK] count recovery erased HARDIRQ old=0x");
-    klog::write_hex_u64(old as u64);
-    klog::write_raw(b" new=0x");
-    klog::write_hex_u64(new as u64);
-    klog::write_raw(b" caller=");
+    klog::write_primary_raw(b"\n[PREEMPT-LEAK] count recovery erased HARDIRQ old=0x");
+    klog::write_primary_hex_u64(old as u64);
+    klog::write_primary_raw(b" new=0x");
+    klog::write_primary_hex_u64(new as u64);
+    klog::write_primary_raw(b" caller=");
     let caller = core::panic::Location::caller();
-    klog::write_raw(caller.file().as_bytes());
-    klog::write_raw(b":");
-    klog::write_dec_u64(caller.line() as u64);
-    klog::write_raw(b"\n");
+    klog::write_primary_raw(caller.file().as_bytes());
+    klog::write_primary_raw(b":");
+    klog::write_primary_dec_u64(caller.line() as u64);
+    klog::write_primary_raw(b"\n");
 }
 
 /// Pure decision: subtracting `n` borrows out of the PREEMPT field (or out of
@@ -154,17 +154,17 @@ fn report_preempt_sub(pc: u32, n: u32) {
     let cpu = this_cpu();
     if !take(&PREEMPT_SUB_REPORTED, cpu) { return; }
     let caller = core::panic::Location::caller();
-    klog::write_raw(b"\n[PREEMPT-LEAK] unpaired decrement cpu=");
-    klog::write_dec_u64(cpu as u64);
-    klog::write_raw(b" preempt_count=0x");
-    klog::write_hex_u64(pc as u64);
-    klog::write_raw(b" sub=0x");
-    klog::write_hex_u64(n as u64);
-    klog::write_raw(b" caller=");
-    klog::write_raw(caller.file().as_bytes());
-    klog::write_raw(b":");
-    klog::write_dec_u64(caller.line() as u64);
-    klog::write_raw(b" (count wraps below zero: every later schedule() reads a false zero)\n");
+    klog::write_primary_raw(b"\n[PREEMPT-LEAK] unpaired decrement cpu=");
+    klog::write_primary_dec_u64(cpu as u64);
+    klog::write_primary_raw(b" preempt_count=0x");
+    klog::write_primary_hex_u64(pc as u64);
+    klog::write_primary_raw(b" sub=0x");
+    klog::write_primary_hex_u64(n as u64);
+    klog::write_primary_raw(b" caller=");
+    klog::write_primary_raw(caller.file().as_bytes());
+    klog::write_primary_raw(b":");
+    klog::write_primary_dec_u64(caller.line() as u64);
+    klog::write_primary_raw(b" (count wraps below zero: every later schedule() reads a false zero)\n");
 }
 
 /// Called from the idle loop just before parking, with the live count.
@@ -173,13 +173,13 @@ pub fn check_idle(pc: u32) {
     if (pc & (super::SOFTIRQ_MASK | HARDIRQ_MASK)) == 0 { return; }
     let cpu = this_cpu();
     if !take(&IDLE_LEAK_REPORTED, cpu) { return; }
-    klog::write_raw(b"\n[PREEMPT-LEAK] idle with in_interrupt() cpu=");
-    klog::write_dec_u64(cpu as u64);
-    klog::write_raw(b" preempt_count=0x");
-    klog::write_hex_u64(pc as u64);
-    klog::write_raw(b" need_resched=");
-    klog::write_dec_u64(super::need_resched() as u64);
-    klog::write_raw(b" (leaked field: this CPU can no longer reschedule)\n");
+    klog::write_primary_raw(b"\n[PREEMPT-LEAK] idle with in_interrupt() cpu=");
+    klog::write_primary_dec_u64(cpu as u64);
+    klog::write_primary_raw(b" preempt_count=0x");
+    klog::write_primary_hex_u64(pc as u64);
+    klog::write_primary_raw(b" need_resched=");
+    klog::write_primary_dec_u64(super::need_resched() as u64);
+    klog::write_primary_raw(b" (leaked field: this CPU can no longer reschedule)\n");
 }
 
 /// Hosted-test-only latch reset — production never clears these.

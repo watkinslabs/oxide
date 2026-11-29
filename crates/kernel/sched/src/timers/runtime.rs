@@ -34,6 +34,7 @@ fn tick_deadline(slot: &AtomicU64, now_ns: u64) -> u64 {
     match slot.compare_exchange(0, first, Ordering::AcqRel, Ordering::Acquire) { Ok(_) => first, Err(v) => v }
 }
 
+/// Advance the local periodic deadline when its timer interrupt arrives. # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) fn consume_accounting_tick() -> bool {
     let now = clock::monotonic_now_ns();

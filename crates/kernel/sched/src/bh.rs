@@ -45,11 +45,11 @@ impl softirq::HandlerAccounting for SchedHandlerAccounting {
     fn after(expected: u32) {
         let actual = preempt::preempt_count();
         if actual == expected { return; }
-        klog::write_raw(b"[BUG] softirq changed preempt_count: entered=");
-        klog::write_hex_u64(expected as u64);
-        klog::write_raw(b" exited=");
-        klog::write_hex_u64(actual as u64);
-        klog::write_raw(b"\n");
+        klog::write_primary_raw(b"[BUG] softirq changed preempt_count: entered=");
+        klog::write_primary_hex_u64(expected as u64);
+        klog::write_primary_raw(b" exited=");
+        klog::write_primary_hex_u64(actual as u64);
+        klog::write_primary_raw(b"\n");
         preempt::preempt_count_set(expected);
     }
 }
@@ -246,17 +246,17 @@ impl sync::BhGate for SchedBh {
         let count = preempt::preempt_count();
         if count & preempt::SOFTIRQ_MASK < SOFTIRQ_DISABLE_OFFSET
             || count & preempt::PREEMPT_MASK == 0 {
-            klog::write_raw(b"[PREEMPT-LEAK] lock_bh enable lost disable credit preempt_count=0x");
-            klog::write_hex_u64(count as u64);
-            klog::write_raw(b" lock=");
-            klog::write_dec_u64(rank as u64);
-            klog::write_raw(b"@");
-            klog::write_raw(site.file().as_bytes());
-            klog::write_raw(b":");
-            klog::write_dec_u64(site.line() as u64);
+            klog::write_primary_raw(b"[PREEMPT-LEAK] lock_bh enable lost disable credit preempt_count=0x");
+            klog::write_primary_hex_u64(count as u64);
+            klog::write_primary_raw(b" lock=");
+            klog::write_primary_dec_u64(rank as u64);
+            klog::write_primary_raw(b"@");
+            klog::write_primary_raw(site.file().as_bytes());
+            klog::write_primary_raw(b":");
+            klog::write_primary_dec_u64(site.line() as u64);
             #[cfg(feature = "debug-preempt")]
             sync::preempt_gate::write_held_stack();
-            klog::write_raw(b"\n");
+            klog::write_primary_raw(b"\n");
         }
     }
     /// # SAFETY: `lock_bh`'s guard releases the lock before calling this, so the
