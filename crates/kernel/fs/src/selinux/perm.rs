@@ -24,6 +24,18 @@ pub fn inode_permission(inode: &InodeRef, mask: u32) -> KResult<()> {
     selinux_runtime::check::has_perm(ssid, isid, class, av).map_err(|_| VfsError::Eacces)
 }
 
+/// Check the resolved inode's metadata with the current subject and object labels.
+fn inode_getattr(dentry: &vfs::Dentry, inode: &InodeRef) -> KResult<()> {
+    if !selinux_runtime::active() { return Ok(()); }
+    let seq = selinux_runtime::policy_seq();
+    if inode.security_sid_at(seq).is_none() { super::label::label_instantiated(dentry, inode); }
+    let sid = inode.security_sid_at(seq).unwrap_or_else(selinux_runtime::label::unlabeled_sid);
+    let class = super::label::inode_security_class(inode).ok_or(VfsError::Eacces)?;
+    let bit = selinux::uapi::classmap::perm_bit(class, "getattr").ok_or(VfsError::Eacces)?;
+    selinux_runtime::check::has_perm(selinux_runtime::task::current_sid(), sid, class, bit)
+        .map_err(|_| VfsError::Eacces)
+}
+
 /// Linux `security_mmap_file`: mapping is a distinct file permission, not a
 /// read/write pathname check. Executable mappings additionally need execute.
 pub fn mmap_file(inode: &InodeRef, shared_write: bool, executable: bool) -> KResult<()> {
@@ -128,6 +140,8 @@ pub fn mmap_addr(addr: u64) -> bool {
 pub fn install() {
     vmm::set_mmap_addr_hook(mmap_addr);
     security::lsm::register_inode_permission(inode_permission);
+    security::lsm::register_inode_getattr_for(security::lsm::LSM_ID_SELINUX, inode_getattr);
+    vfs::getattr::set_inode_getattr_hook(security::lsm::inode_getattr);
     security::lsm::register_file_ioctl(file_ioctl);
     security::lsm::register_inode_create(label_created);
     security::lsm::register_inode_instantiate(super::label::label_instantiated);

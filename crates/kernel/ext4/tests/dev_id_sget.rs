@@ -65,7 +65,7 @@ fn same_dev_two_mounts_share_superblock_via_sget() {
     assert_eq!(sa.s_dev, kdev);
     assert_eq!(sa.device_number(), (259, 0x345));
     let root = sa.s_root().unwrap().inode().unwrap();
-    let attr = vfs::vfs_getattr(&root, &vfs::idmap::IDENTITY);
+    let attr = vfs::vfs_getattr(&sa.s_root().unwrap(), &root, &vfs::idmap::IDENTITY).unwrap();
     assert_eq!((attr.dev.major(), attr.dev.minor()), sa.device_number());
     assert_eq!(u64::from(attr.dev.raw()), dev_t);
     assert!(sa.s_active() >= 2, "each sget reference holds one s_active");

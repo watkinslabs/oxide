@@ -40,9 +40,16 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
         ..Default::default()
     };
     #[cfg(feature = "debug-syscost")]
-    let __ph_resolve = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE);
-    let (inode, mnt_id) = match crate::pathresolve::resolve_stat_inode_at(dirfd, path_ptr, lf) {
-        Ok(target) => target,
+    let __ph_resolve = core::cell::Cell::new(Some(crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE)));
+    let st = match crate::pathresolve::with_stat_target_at(dirfd, path_ptr, lf, |dentry, inode, mnt_id| {
+        #[cfg(feature = "debug-syscost")]
+        drop(__ph_resolve.take());
+        #[cfg(feature = "debug-syscost")]
+        let _attr = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_GETATTR);
+        vfs::vfs_getattr(dentry, inode, &vfs::mount::idmap_for(mnt_id))
+    }) {
+        Ok(Ok(st)) => st,
+        Ok(Err(e)) => return -(e as i64),
         Err(rv) => {
             #[cfg(feature = "debug-mount")]
             if let Ok(path) = crate::namei_common::read_user_path(path_ptr) {
@@ -54,13 +61,6 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
         }
     };
 
-    #[cfg(feature = "debug-syscost")]
-    drop(__ph_resolve);
-    #[cfg(feature = "debug-syscost")]
-    let __ph_attr = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_GETATTR);
-    // vfs_getattr → i_op->getattr: S_IF* mapping + native metadata + idmap-out.
-    let idmap = vfs::mount::idmap_for(mnt_id);
-    let st = vfs::vfs_getattr(&inode, &idmap);
     #[cfg(feature = "debug-syscost")]
     let __ph_out = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_STAT_OUT);
     let dev = u64::from(st.dev.raw());
