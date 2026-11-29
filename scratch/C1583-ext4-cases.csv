@@ -373,7 +373,7 @@ fstests,ext4,ext4/022,,applicability unassessed,not run,not run,,auto quick attr
 fstests,ext4,ext4/023,,applicability unassessed,not run,not run,,auto quick scrub,_exclude_fs _require_scratch
 fstests,ext4,ext4/024,,applicability unassessed,not run,not run,,auto quick encrypt dangerous,_exclude_fs _require_command _require_scratch_encryption
 fstests,ext4,ext4/025,,applicability unassessed,not run,not run,,auto quick fuzzers dangerous,_exclude_fs _require_command _require_scratch_ext4_feature _require_scratch_nocheck
-fstests,ext4,ext4/026,,applicability unassessed,not run,not run,,auto quick attr,_exclude_fs _require_attrs _require_scratch _require_scratch_ext4_feature
+fstests,ext4,ext4/026,,paired,pass,fail,unchanged upstream script,auto quick attr,_exclude_fs _require_attrs _require_scratch _require_scratch_ext4_feature
 fstests,ext4,ext4/027,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_scratch _require_xfs_io_command
 fstests,ext4,ext4/028,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_populate_commands _require_scratch _require_scratch_ext4_feature_enabled _require_xfs_io_command
 fstests,ext4,ext4/029,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_logdev _require_scratch _require_xfs_io_command
@@ -386,10 +386,10 @@ fstests,ext4,ext4/035,,applicability unassessed,not run,not run,,auto quick resi
 fstests,ext4,ext4/036,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch
 fstests,ext4,ext4/037,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch_nocheck
 fstests,ext4,ext4/038,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_command _require_scratch
-fstests,ext4,ext4/039,,applicability unassessed,not run,not run,,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch
+fstests,ext4,ext4/039,,paired,pass,fail,unchanged upstream script,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch
 fstests,ext4,ext4/040,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck
 fstests,ext4,ext4/041,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck
-fstests,ext4,ext4/042,,applicability unassessed,not run,not run,,auto quick,_require_scratch
+fstests,ext4,ext4/042,,paired,pass,fail,unchanged upstream script,auto quick,_require_scratch
 fstests,ext4,ext4/043,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_scratch _require_test_program
 fstests,ext4,ext4/044,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_metadata_journaling _require_scratch _require_test_program
 fstests,ext4,ext4/045,,applicability unassessed,not run,not run,,auto dir,_exclude_fs _require_dumpe2fs _require_scratch _require_scratch_ext4_feature _require_test_program

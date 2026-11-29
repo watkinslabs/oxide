@@ -2,17 +2,17 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through C1585
+## Verified coverage through C1589
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 350 across 23 objects | 9 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 339 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 3 | 0 | 68 unrun |
+| ext4-specific fstests | 71 | 3 | 3 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-All seven executed fstests passed unchanged on both guest kernels with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed seven and failed three, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -50,7 +50,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 ### Selecting the next guest cases
 
-The case CSV now includes the upstream group tags and directly invoked prerequisite helpers for all 880 numbered guest tests. Among unrun ext4-specific cases, 36 of 68 carry the upstream quick tag and 49 directly call the scratch-device requirement. Among unrun generic cases, 646 of 805 carry the quick tag and 303 directly call the scratch-device requirement. These categories overlap. Use them to select batches with a shared fixture. Conditional checks, helper arguments and dependencies inside imported functions still need inspection before classifying a test as applicable or unsupported.
+The case CSV now includes the upstream group tags and directly invoked prerequisite helpers for all 880 numbered guest tests. Among unrun ext4-specific cases, 34 of 65 carry the upstream quick tag and 46 directly call the scratch-device requirement. Among unrun generic cases, 646 of 805 carry the quick tag and 303 directly call the scratch-device requirement. These categories overlap. Use them to select batches with a shared fixture. Conditional checks, helper arguments and dependencies inside imported functions still need inspection before classifying a test as applicable or unsupported.
 
 ## Reproducible runs
 
@@ -59,6 +59,14 @@ Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-invento
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
 The paired guest runner uses a pinned fstests checkout, one prepared guest root, fresh disk copies, identical named cases and independent guest results. See the usage in `tools/conformance/fstests/prepare.sh` and `run.sh`. The initial Fedora Linux comparison passed ext4/001, generic/360 and generic/423. After mount source discovery was fixed, the first Oxide comparison ran all three and failed all three. It exposed unwritten-extent and bitmap errors, unreclaimed short symlinks, procfs truncating-open behavior and missing inode timestamps.
+
+C1589 ran ext4/026, ext4/039 and ext4/042 in that order using identical fresh filesystem copies, Fedora Linux 6.19.14-108 and the same Oxide x86 ELF recorded above. Both completed the upstream xUnit report. Linux passed all three. Oxide failed all three.
+
+| Upstream case | First observed divergence on Oxide |
+|---|---|
+| ext4/026 | The shell could not launch setfattr with the 4,096-byte value. It reported 26 argument-list-too-long failures across the case, and subsequent reads found missing attributes (KI-0956). |
+| ext4/039 | The first chattr +j returned Operation not supported before journal-mode switching could proceed (KI-0957). |
+| ext4/042 | Mounting the scratch device with minixdf failed before either statfs assertion ran (KI-0958). |
 
 The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
 
