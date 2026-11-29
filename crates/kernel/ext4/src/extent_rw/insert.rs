@@ -403,7 +403,7 @@ impl Mount {
             // content later coalesced with adjacent blocks (phys IS the final
             // location; written before the batch commit → data=ordered).
             if !defer_data {
-                if let Err(e) = self.write_data_byte_range(phys * bs as u64, data) {
+                if let Err(e) = self.write_new_extent_block(ino_bytes, phys, data) {
                     return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
                 }
             }
