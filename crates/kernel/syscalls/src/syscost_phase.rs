@@ -33,12 +33,21 @@ pub const PH_RECV_IMPORT: usize = 12;
 pub const PH_RECV_LOOKUP: usize = 13;
 pub const PH_RECV_ADMIT: usize = 14;
 pub const PH_RECV_BACKEND: usize = 15;
-const PHASES: usize = 16;
+pub const PH_CLOCK_CONTROL: usize = 16;
+pub const PH_ACCOUNT_IN: usize = 17;
+pub const PH_ENTRY_SETUP: usize = 18;
+pub const PH_ENTRY_WORK: usize = 19;
+pub const PH_RETURN_WORK: usize = 20;
+pub const PH_RETURN_LOOP: usize = 21;
+pub const PH_ACCOUNT_OUT: usize = 22;
+const PHASES: usize = 23;
 const NAME: [&[u8]; PHASES] =
     [b"getname", b"resolve", b"open", b"install-fd", b"getattr", b"stat-writeback",
      b"send-import", b"send-prepare", b"send-payload", b"send-transport",
      b"read-backend", b"read-copyout", b"recv-import", b"recv-lookup",
-     b"recv-admit", b"recv-backend"];
+     b"recv-admit", b"recv-backend", b"gettid-probe-control", b"gettid-account-in",
+     b"gettid-entry-setup", b"gettid-entry-work", b"gettid-return-work", b"gettid-return-loop",
+     b"gettid-account-out"];
 
 static NS:  [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
 static CNT: [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
