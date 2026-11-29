@@ -299,6 +299,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     // Linux `load_elf_binary` tail: SVr4 `MMAP_PAGE_ZERO` emulation, mapped
     // after every PT_LOAD so a segment can never be displaced by it.
     crate::exec_persona::map_page_zero(&cur, &new_as, creds.per_clear);
+    let Some(vdso_ehdr) = crate::vdso::map_into(&new_as) else { return -(Errno::Enomem.as_i32() as i64) };
     let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
     use hal::MmuOps;
@@ -410,7 +411,6 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);
     }
-    let vdso_ehdr = crate::vdso::map_into_current().unwrap_or(0);
     #[cfg(feature = "debug-swap")]
     trace_swap_exec_stage(&path_owned, b"after-vdso-map");
     let layout = match elf_load::stack::build_user_stack(

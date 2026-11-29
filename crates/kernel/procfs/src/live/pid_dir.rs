@@ -34,10 +34,10 @@ pub struct ProcPidDirInode {
 enum PidCtor {
     Fixed(fn(u32, bool) -> InodeRef),
     Status,
+    Stat,
 }
 
 fn pc_cmdline(t: u32, _s: bool) -> InodeRef { make_pid_cmdline(t) }
-fn pc_stat(t: u32, _s: bool) -> InodeRef { make_pid_stat(t) }
 fn pc_maps(t: u32, _s: bool) -> InodeRef { make_pid_maps(t) }
 fn pc_smaps(t: u32, _s: bool) -> InodeRef { crate::smaps::make_proc_pid_smaps(t) }
 fn pc_comm(t: u32, _s: bool) -> InodeRef { make_pid_comm(t) }
@@ -86,7 +86,7 @@ const TASK_DIR: &str = "task";
 const PID_ENTRIES: &[(&str, FileType, PidCtor)] = &[
     ("status", FileType::Regular, PidCtor::Status),
     ("cmdline", FileType::Regular, PidCtor::Fixed(pc_cmdline)),
-    ("stat", FileType::Regular, PidCtor::Fixed(pc_stat)),
+    ("stat", FileType::Regular, PidCtor::Stat),
     ("maps", FileType::Regular, PidCtor::Fixed(pc_maps)),
     ("smaps", FileType::Regular, PidCtor::Fixed(pc_smaps)),
     ("smaps_rollup", FileType::Regular, PidCtor::Fixed(pc_smaps)),
@@ -148,6 +148,7 @@ fn pid_entry_inode(d: &ProcPidDirInode, tid: u32, name: &str) -> KResult<InodeRe
     if let Some((_, _, ctor)) = PID_ENTRIES.iter().find(|(n, _, _)| *n == name) {
         return Ok(match ctor {
             PidCtor::Fixed(ctor) => ctor(tid, d.is_self),
+            PidCtor::Stat => make_pid_stat(tid, d.allow_task_dir),
             PidCtor::Status => make_pid_status(tid, d.user_ns.clone()),
         });
     }

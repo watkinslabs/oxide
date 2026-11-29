@@ -30,6 +30,12 @@ fn mapped_image_keeps_metadata(blob: &[u8], machine: u16) {
     assert_eq!(vvar.prot, VmaProt::READ);
     assert!(matches!(vvar.backing, VmaBacking::KernelFrame { pa } if pa == PAGE as u64));
     assert_eq!(mm.vma_count(), 2);
+    if machine == elf::EM_AARCH64 {
+        let address = mm.vdso_rt_sigreturn();
+        let offset = usize::try_from(address.checked_sub(base).expect("restorer belongs to image")).unwrap();
+        // mov x8, #139; svc #0 is the AArch64 rt_sigreturn entry.
+        assert_eq!(bytes.get(offset..offset + 8), Some(&[0x68, 0x11, 0x80, 0xd2, 1, 0, 0, 0xd4][..]));
+    } else { assert_eq!(mm.vdso_rt_sigreturn(), 0); }
 }
 
 #[test]
@@ -71,5 +77,21 @@ fn unsupported_image_layout_is_refused_before_mapping() {
 fn missing_data_page_does_not_publish_an_image() {
     let mm = AddressSpace::new(0).unwrap();
     assert_eq!(map_into(&mm, X86, elf::EM_X86_64, 0), None);
+    assert_eq!(mm.vma_count(), 0);
+}
+
+#[test]
+fn arm_image_without_the_restorer_is_rejected_before_publication() {
+    let mut blob = ARM.to_vec();
+    let name = b"__kernel_rt_sigreturn";
+    let strings = elf::find_section(&blob, ".dynstr").unwrap().unwrap();
+    let start = strings.offset as usize;
+    let end = start + strings.size as usize;
+    let i = blob[start..end].windows(name.len()).position(|s| s == name).unwrap();
+    blob[start + i] = b'X';
+    let mm = AddressSpace::new(0).unwrap();
+    assert_eq!(map_into(&mm, &blob, elf::EM_AARCH64, PAGE as u64), None);
+    assert_eq!(mm.vdso_range(), (0, 0));
+    assert_eq!(mm.vdso_rt_sigreturn(), 0);
     assert_eq!(mm.vma_count(), 0);
 }

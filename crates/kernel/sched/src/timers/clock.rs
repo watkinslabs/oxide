@@ -167,7 +167,11 @@ pub(super) fn now_ns(clock: ClockSpec) -> Option<u64> {
 /// backwards (Linux `thread_group_cputime` includes reaped threads).
 /// # C: O(N_tasks)
 pub fn cpu_clock_sample_ns(current: &Task, clock: ClockSpec) -> Option<u64> {
-    now_ns(resolve_clock(current, clock, true)?)
+    let clock = resolve_clock(current, clock, true)?;
+    #[cfg(target_os = "oxide-kernel")]
+    if matches!(clock, ClockSpec::Cpu(CpuClock { measure: CpuMeasure::Sched, .. }))
+        && cpu_clock_names(clock, current) { crate::cpustat::settle_current_runtime(); }
+    now_ns_for(clock, current)
 }
 
 /// Validate a CPU clock target without sampling it —

@@ -121,7 +121,7 @@ fn act_on_error(st: &RootfsState) {
 /// is the only one whose entire observable effect is a message.
 /// Stable error-only diagnostic kind; no pathname or transient allocation.
 /// # C: O(1)
-#[cfg(any(feature = "debug-boot", feature = "debug-eio", test))]
+#[cfg(any(feature = "debug-boot", feature = "debug-eio", feature = "debug-fillverify", test))]
 pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
     match e {
         MountError::BlockIo => b"block-io",

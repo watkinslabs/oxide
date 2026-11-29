@@ -60,7 +60,7 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(enable < route, "IRQs enabled before ordinary syscall work");
     assert!(route < close, "IRQs stay enabled through syscall work");
     assert!(close < exit, "IRQs masked before return-work flag checks");
-    assert!(dispatch.contains("drop(process_irqs);\n        sched::cpustat::user_enter();\n        return rv;"),
+    assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
         "early user-dispatch return closes the IRQ guard");
 }
 

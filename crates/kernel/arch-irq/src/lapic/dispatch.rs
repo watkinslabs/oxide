@@ -62,13 +62,6 @@ unsafe extern "C" fn oxide_irq_dispatch(regs: *mut hal_x86_64::PtRegs) {
         klog::write_hex_u64(r.rdx);
         klog::write_raw(b"\n");
     }
-    if r.from_user() && r.vector != hal_x86_64::PT_REGS_VECTOR_NMI {
-        // Linux `irqtime_account_irq` + generic vtime: close the user interval
-        // before any hardirq work. The common return hook begins user time
-        // again immediately before iretq.
-        sched::cpustat::user_exit();
-    }
-
     // B1347: stamp the IRQ arrival BEFORE any handler runs, so kalloc can tell an
     // IRQ fired in the corruption window and name its vector.
     IRQ_LAST_VEC.store(vec_tag as u64, Ordering::Release);
@@ -88,19 +81,12 @@ unsafe extern "C" fn oxide_irq_dispatch(regs: *mut hal_x86_64::PtRegs) {
             // Per-CPU heartbeat + cross-CPU hard-lockup scan (runs on every
             // CPU that ticks, so a frozen CPU is observed by another).
             sched::diag::percpu::tick();
-            sched::live::preempt::task_tick();
             // /proc/stat per-CPU cputime accounting runs on EVERY CPU — each
             // charges its OWN tick to its own `cpuN` bucket (Linux per-CPU
             // kcpustat). Was the timer taken in user mode? Linux
             // `user_mode(regs)` — the interrupted frame's CS RPL.
             let from_user = r.from_user();
-            sched::cpustat::account(sched::cpustat::tick_kind(from_user));
-            // G3: per-task utime/stime — charge the real inter-tick delta to
-            // the interrupted task's user/kernel CPU-time bucket (getrusage/
-            // times). Hard-IRQ safe: per-task atomics plus a NON-BLOCKING
-            // try_lock on the POSIX-timer backend (F703 removed the
-            // registry::lookup that used to make this reach REG).
-            sched::cpustat::charge_current_tick(from_user);
+            sched::cpustat::account_timer_irq(from_user);
             // DIAG (debug-wakelat): `[USERIP]` — sample the interrupted USER rip
             // so a pure-userspace busy-spin (a task stuck in a userspace loop with
             // stime=0, invisible to /proc/<pid>/syscall which is stubbed) reveals

@@ -348,8 +348,9 @@ must use grouped paths from day one.
     other crate keeps heap block state.
 
 26. `exec::vdso` owns complete auxiliary ELF image publication through `vmm`;
-    `syscalls::vdso` supplies the current address space, native image and data
-    page. `elf` owns parsing; syscall tests inspect both shipped image backings.
+    it publishes the ARM signal restorer in the target mm. PID 1 and execve
+    pass their new mm to the same native image/data-page adapter.
+    `elf` owns dynamic symbol resolution. Mapping tests cover both images.
 
 27. `sched::live::ptrace_attach` owns authorized trace relationship publication
     and initial attach signal routing through the canonical signal sender;

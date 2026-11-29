@@ -1,0 +1,159 @@
+operation,machine_function,single_step_instructions,entry_visits,pc_samples,estimated_exclusive_ns_per_call
+fd-stat,<ext4::rootfs::inode::data::Ext4FileData as core::any::Any>::type_id,9,1,807,5.272
+fd-stat,<ext4::rootfs::inode::regular::inode_ops::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,47,1,1083,7.075
+fd-stat,<fs::ninep_fs::file::NinepFileOps as vfs::file_ops::FileOps>::can_poll,5,1,738,4.821
+fd-stat,"<kmain::kmain::runtime::init_runtime_subsystems::{closure#4} as core::ops::function::FnOnce<(&sched::task::Task, bool)>>::call_once",,,1,0.007
+fd-stat,<sched::cfs::CfsRunqueue>::best_queued,,,1,0.007
+fd-stat,<sched::cfs::CfsRunqueue>::min_vruntime,,,1,0.007
+fd-stat,<sched::cfs::CfsRunqueue>::remove_local,,,1,0.007
+fd-stat,<sched::live::wait_list::WaitList>::park_with_wait_state_range,,,1,0.007
+fd-stat,<sched::perf_sw::init_softirq::{closure#0} as core::ops::function::FnOnce<()>>::call_once,,,1,0.007
+fd-stat,<sched::runqueue::RunqueueInner>::enqueue_at,,,1,0.007
+fd-stat,<sched::runqueue::RunqueueInner>::enqueue_raw,,,2,0.013
+fd-stat,<sched::task::sched_state::TaskSched>::priority_snapshot,,,1,0.007
+fd-stat,<vmm::vma::Vma as core::clone::Clone>::clone,,,1,0.007
+fd-stat,arch_irq::deadline::program,,,14,0.091
+fd-stat,arch_irq::lapic::bringup::send_resched_ipi,,,12,0.078
+fd-stat,core::ptr::drop_in_place::<vmm::vma::Vma>,,,1,0.007
+fd-stat,core::str::converts::from_utf8,19,1,80,0.523
+fd-stat,kmain::kmain::hooks::tick_poll_combined,,,2,0.013
+fd-stat,memcpy,38,1,1980,12.935
+fd-stat,oxide_finish_task_switch,,,4,0.026
+fd-stat,oxide_irq_dispatch,,,40,0.261
+fd-stat,oxide_irq_vec_40,,,3,0.02
+fd-stat,oxide_raw_copy_from_user,,,534,3.489
+fd-stat,oxide_raw_copy_to_user,147,1,1302,8.506
+fd-stat,oxide_raw_get_user_u64,4,1,,
+fd-stat,oxide_syscall_dispatch,128,1,1575,10.289
+fd-stat,oxide_syscall_entry,64,1,3180,20.774
+fd-stat,oxide_x86_arm_singlestep,10,1,66,0.431
+fd-stat,oxide_x86_sysret_ok,22,1,105,0.686
+fd-stat,sched::hrtimeout::queue::disarm,,,1,0.007
+fd-stat,sched::intrusive_tree::rotate_right::<sched::cfs::FairTree>,,,1,0.007
+fd-stat,sched::live::kthread::park_if_requested,,,1,0.007
+fd-stat,sched::live::preempt::tick_rq_locked::<sched::live::schedule::switch::change_clock_now>,,,1,0.007
+fd-stat,sched::live::schedule::switch::handoff::update_curr,,,2,0.013
+fd-stat,sched::live::schedule::switch::round::schedule_once,,,145,0.947
+fd-stat,sched::live::ttwu::sched_ttwu_pending,,,1,0.007
+fd-stat,sched::live::ttwu::ttwu_inner,,,4,0.026
+fd-stat,sched::live::workqueue::kworker,,,1,0.007
+fd-stat,sched::preempt::preempt_enable_no_check::{shim:reify#0},36,4,3215,21.003
+fd-stat,sched::sched_enc::wakeup::cand_of,,,2,0.013
+fd-stat,sched::timers::runtime::next_interrupt_deadline,,,2,0.013
+fd-stat,softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>,,,1,0.007
+fd-stat,syscalls::dispatch::core::dispatch_routed_syscall,49,1,1871,12.223
+fd-stat,syscalls::dispatch::core::raw_nt_ordinals_claimed,23,1,267,1.744
+fd-stat,syscalls::dispatch::core::syscall_entry_work,49,1,187,1.222
+fd-stat,syscalls::exit_to_user::exit_to_user_mode_loop,148,1,666,4.351
+fd-stat,syscalls::namei_common::read_user_path_buffered,44,1,506,3.306
+fd-stat,syscalls::newfstatat::sys_newfstatat,199,1,2572,16.802
+fd-stat,syscalls::s228_clock_gettime::kernel_clock_gettime,,,1,0.007
+fd-stat,uaccess::cstr::scan_buffered::<uaccess::cstr::read_chunk>,46,1,409,2.672
+fd-stat,uaccess::cstr::scan_prefix::<uaccess::cstr::read_chunk>,105,1,914,5.971
+fd-stat,vfs::getattr::generic_fillattr_with_super,141,1,1150,7.513
+fd-stat,vfs::getattr::vfs_getattr_mask,101,1,1634,10.675
+fd-stat,vfs::mount::idmap_for,77,1,1280,8.362
+gettid,"<alloc::collections::btree::map::BTreeMap<hal::types::UserVirtAddr, vmm::vma::Vma>>::range::<hal::types::UserVirtAddr, core::ops::range::RangeToInclusive<hal::types::UserVirtAddr>>",,,2,0.004
+gettid,<namespace_identity::identity::NamespaceRef as core::ops::drop::Drop>::drop,,,1,0.002
+gettid,<sched::cfs::CfsRunqueue>::pick_one,,,1,0.002
+gettid,<sched::cfs::CfsRunqueue>::remove_local,,,1,0.002
+gettid,<sched::cfs::CfsRunqueue>::stats,,,1,0.002
+gettid,"<sched::live::keyed_wait::KeyedWaitQueues<(usize, bool)>>::wake_all",,,2,0.004
+gettid,<sched::runqueue::RunqueueInner>::enqueue_raw,,,2,0.004
+gettid,<sched::task::sched_state::TaskSched>::priority_snapshot,,,1,0.002
+gettid,<vmm::vma::Vma as core::clone::Clone>::clone,,,1,0.002
+gettid,arch_irq::deadline::program,,,17,0.036
+gettid,arch_irq::lapic::bringup::send_resched_ipi,,,13,0.028
+gettid,core::ptr::drop_in_place::<vmm::vma::Vma>,,,2,0.004
+gettid,cpufreq::util::update_util,,,1,0.002
+gettid,kmain::kmain::hooks::tick_poll_combined,,,1,0.002
+gettid,memcpy,,,1,0.002
+gettid,oxide_context_switch,,,1,0.002
+gettid,oxide_irq_dispatch,,,20,0.043
+gettid,oxide_irq_vec_40,,,7,0.015
+gettid,oxide_syscall_dispatch,128,1,5285,11.323
+gettid,oxide_syscall_entry,64,1,9935,21.285
+gettid,oxide_x86_arm_singlestep,10,1,598,1.281
+gettid,oxide_x86_sysret_ok,22,1,516,1.105
+gettid,sched::hrtimeout::queue::disarm,,,1,0.002
+gettid,sched::intrusive_tree::rebalance::<sched::cfs::FairTree>,,,1,0.002
+gettid,sched::live::schedule::switch::handoff::update_curr,,,1,0.002
+gettid,sched::live::schedule::switch::round::schedule_once,,,150,0.321
+gettid,sched::live::ttwu::ttwu_inner,,,4,0.009
+gettid,sched::live::workqueue::kworker_manager,,,2,0.004
+gettid,sched::preempt::preempt_enable_no_check::{shim:reify#0},,,4,0.009
+gettid,syscalls::dispatch::core::dispatch_routed_syscall,46,1,2989,6.404
+gettid,syscalls::dispatch::core::raw_nt_ordinals_claimed,23,1,437,0.936
+gettid,syscalls::dispatch::core::syscall_entry_work,49,1,559,1.198
+gettid,syscalls::exit_to_user::exit_to_user_mode_loop,148,1,2594,5.557
+gettid,syscalls::s228_clock_gettime::kernel_clock_gettime,,,2,0.004
+gettid,syscalls::userbuf::covered_by,,,1,0.002
+named-stat,<core::str::iter::SplitInternal<char>>::next_back,27,1,108,1.3
+named-stat,<core::str::pattern::CharSearcher as core::str::pattern::ReverseSearcher>::next_match_back,56,1,146,1.757
+named-stat,<ext4::rootfs::inode::data::Ext4FileData as core::any::Any>::type_id,9,1,475,5.716
+named-stat,<ext4::rootfs::inode::regular::inode_ops::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,47,1,591,7.112
+named-stat,<fs::ninep_fs::file::NinepFileOps as vfs::file_ops::FileOps>::can_poll,10,2,805,9.688
+named-stat,<namespace_identity::identity::NamespaceRef as core::ops::drop::Drop>::drop,,,2,0.024
+named-stat,<net::stack::types::net_stack::NetStack>::bridge_stp_tick,,,1,0.012
+named-stat,<sched::cfs::CfsRunqueue>::enqueue,,,1,0.012
+named-stat,<sched::cfs::CfsRunqueue>::min_vruntime,,,1,0.012
+named-stat,<sched::cfs::CfsRunqueue>::pick_one,,,1,0.012
+named-stat,<sched::cfs::CfsRunqueue>::remove_local,,,1,0.012
+named-stat,<sched::cfs::CfsRunqueue>::stats,,,1,0.012
+named-stat,<sched::perf_sw::init_softirq::{closure#0} as core::ops::function::FnOnce<()>>::call_once,,,2,0.024
+named-stat,<sched::runqueue::RunqueueInner>::enqueue_raw,,,2,0.024
+named-stat,<sched::task::sched_state::TaskSched>::priority_snapshot,,,2,0.024
+named-stat,<sysfs::SymlinkOps as vfs::inode_ops::InodeOps>::permission,9,1,474,5.704
+named-stat,<vfs::namei::state::Nameidata>::new_at,98,1,568,6.836
+named-stat,<vfs::namei::state::Nameidata>::walk,559,1,3205,38.571
+named-stat,<vmm::vma::Vma as core::clone::Clone>::clone,,,1,0.012
+named-stat,__divti3,,,1,0.012
+named-stat,arch_irq::deadline::program,,,13,0.156
+named-stat,arch_irq::lapic::bringup::send_resched_ipi,,,13,0.156
+named-stat,cgroup::cgroup_of,,,2,0.024
+named-stat,compiler_builtins::mem::impls::compare_bytes::{closure#3},32,1,65,0.782
+named-stat,core::ptr::drop_in_place::<vfs::namei::state::Nameidata>,25,1,504,6.065
+named-stat,core::slice::memchr::memrchr,96,1,171,2.058
+named-stat,core::str::converts::from_utf8,78,1,259,3.117
+named-stat,fs::perf::emit::on_sw_event,,,1,0.012
+named-stat,fs::selinux::perm::inode_permission,49,1,619,7.449
+named-stat,memcmp,24,1,50,0.602
+named-stat,memcpy,38,1,1058,12.733
+named-stat,oxide_finish_task_switch,,,1,0.012
+named-stat,oxide_irq_dispatch,,,31,0.373
+named-stat,oxide_raw_copy_from_user,22,2,666,8.015
+named-stat,oxide_raw_copy_to_user,147,1,608,7.317
+named-stat,oxide_syscall_dispatch,128,1,807,9.712
+named-stat,oxide_syscall_entry,64,1,1787,21.506
+named-stat,oxide_x86_arm_singlestep,10,1,38,0.457
+named-stat,oxide_x86_sysret_ok,22,1,69,0.83
+named-stat,sched::cred::snapshot::current_vfs_cred,71,1,248,2.985
+named-stat,"sched::intrusive_tree::find_best::<sched::cfs::FairTree, <sched::cfs::CfsRunqueue>::best_queued::{closure#1}>",,,1,0.012
+named-stat,sched::intrusive_tree::rebalance::<sched::cfs::FairTree>,,,2,0.024
+named-stat,sched::live::kthread::park_if_requested,,,1,0.012
+named-stat,sched::live::schedule::switch::handoff::update_curr,,,1,0.012
+named-stat,sched::live::schedule::switch::round::schedule_once,,,127,1.528
+named-stat,sched::live::ttwu::preempt::wake_preempts,,,1,0.012
+named-stat,sched::live::ttwu::ttwu_inner,,,2,0.024
+named-stat,sched::live::workqueue::kworker,,,1,0.012
+named-stat,sched::preempt::preempt_enable_no_check::{shim:reify#0},99,11,3942,47.44
+named-stat,sched::sched_enc::wakeup::cand_of,,,2,0.024
+named-stat,security::lsm::hooks::inode_permission,61,1,545,6.559
+named-stat,softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>,,,1,0.012
+named-stat,syscalls::dispatch::core::dispatch_routed_syscall,49,1,1047,12.6
+named-stat,syscalls::dispatch::core::raw_nt_ordinals_claimed,23,1,136,1.637
+named-stat,syscalls::dispatch::core::syscall_entry_work,49,1,120,1.444
+named-stat,syscalls::exit_to_user::exit_to_user_mode_loop,148,1,357,4.296
+named-stat,syscalls::namei_common::read_user_path_buffered,44,1,155,1.865
+named-stat,syscalls::newfstatat::sys_newfstatat,176,1,1101,13.25
+named-stat,syscalls::pathresolve::at::resolve_at_path_cred,264,1,2200,26.476
+named-stat,thermal::poll::thermal_work,,,1,0.012
+named-stat,time_namespace::state::apply_display_offset,,,1,0.012
+named-stat,uaccess::cstr::scan_buffered::<uaccess::cstr::read_chunk>,46,1,223,2.684
+named-stat,uaccess::cstr::scan_prefix::<uaccess::cstr::read_chunk>,154,1,657,7.907
+named-stat,vfs::dcache::alloc::d_lookup_reval_rcu_with_hash_and_inode,108,1,530,6.378
+named-stat,vfs::getattr::generic_fillattr_with_super,141,1,643,7.738
+named-stat,vfs::getattr::vfs_getattr_mask,101,1,853,10.265
+named-stat,vfs::mount::idmap_for,77,1,698,8.4
+named-stat,vfs::namei::permission::generic_permission,33,1,72,0.866
+named-stat,vfs::namei::permission::inode_permission,47,1,285,3.43

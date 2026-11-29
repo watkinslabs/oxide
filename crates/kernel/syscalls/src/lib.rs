@@ -196,10 +196,6 @@ pub(crate) mod siocgif_decide;
 #[cfg(test)]
 #[path = "siocgif/hosted.rs"]
 mod siocgif_hosted;
-// The vDSO image's dynamic-symbol walk. Ungated because `vdso.rs` is
-// kernel-only AND its one case carried an aarch64 arch gate on top, so it
-// could never have compiled in any build that runs tests.
-pub(crate) mod vdso_elf;
 #[cfg(test)]
 #[path = "vdso/tests.rs"] mod vdso_mapping_tests;
 mod sigaltstack_abi;

@@ -31,7 +31,7 @@ pub struct ThreadGroup {
     /// They previously lived on the *leader's* `Task` and every access resolved
     /// the leader through the global task registry: `timer_owner` →
     /// `registry::lookup` → `REG.lock()` plus an O(N) scan. Two hard-IRQ paths
-    /// did that on EVERY tick (`deadline::rearm_local`, `cpustat::charge_current_tick`)
+    /// did that on EVERY tick (`deadline::rearm_local`, `cpustat::account_timer_irq`)
     /// for any thread that is not its group leader — i.e. constantly. `REG` is a
     /// plain lock held by fork/exit/execve with IRQs enabled, so the tick could
     /// preempt a holder and wedge that CPU permanently (`06§3.1`).
@@ -244,6 +244,7 @@ pub struct ThreadGroup {
     /// which owes that group SIGHUP+SIGCONT — without it a job stopped at the
     /// instant of a carrier drop stays stopped with nothing able to resume it.
     tty_old_pgrp: Spinlock<Option<Arc<PidIdentity>>, TaskListClass>,
+    pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     user_ns: AtomicU64,
     system_ns: AtomicU64,
     /// Linux `signal_struct::sum_sched_runtime` — the process-wide scheduler
@@ -332,6 +333,7 @@ impl ThreadGroup {
             signalfd_poll: alloc::sync::Arc::new(vfs::PollSubscribers::new()),
             ctty: Spinlock::new(None),
             tty_old_pgrp: Spinlock::new(None),
+            prev_cputime: crate::cpustat::PreviousCpuTime::new(),
             user_ns: AtomicU64::new(0),
             system_ns: AtomicU64::new(0),
             sched_runtime_ns: AtomicU64::new(0),

@@ -167,7 +167,7 @@ pub(crate) fn d_lookup_reval_rcu_with_hash_and_inode(
         return Some((d, inode));
     }
     // Filesystem revalidation may block or replace the binding. Pin the
-    // dentry across the hook and read its current inode under the slot lock.
+    // dentry across the hook and pin its currently published inode after the hook returns.
     drop(guard);
     // Linux `__d_lookup` lockref gate (`lockref_get_not_dead`): atomically
     // pin-unless-dead. `dentry_kill` stamps `LOCKREF_DEAD` BEFORE a dying dentry
@@ -224,8 +224,7 @@ pub fn d_instantiate(dentry: &Arc<Dentry>, inode: InodeRef) {
         _ => inode,
     };
     if let Some(sb) = inode.i_sb() { sb.i_add_alias(&inode, dentry); }
-    dentry.set_inode(Some(inode));
-    dentry.grab_inode_hold(); // D3/D37: positive dentry counts its inode hold
+    dentry.replace_inode(Some(inode), true);
     if let Some(inode) = dentry.inode() { crate::namei::inode_instantiated(dentry, &inode); }
 }
 

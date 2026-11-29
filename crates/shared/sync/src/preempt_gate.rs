@@ -174,18 +174,18 @@ pub fn held_depth_on(cpu: usize) -> usize {
 /// # C: O(depth)
 #[cfg(feature = "debug-preempt")]
 pub fn write_held_stack_on(cpu: usize) {
-    klog::write_raw(b" held=[");
+    klog::write_primary_raw(b" held=[");
     for i in 0..held_depth_on(cpu) {
         let Some((rank, site)) = held_frame_on(cpu, i) else { break };
-        if i != 0 { klog::write_raw(b" "); }
-        klog::write_dec_u64(rank as u64);
+        if i != 0 { klog::write_primary_raw(b" "); }
+        klog::write_primary_dec_u64(rank as u64);
         let Some(site) = site else { continue };
-        klog::write_raw(b"@");
-        klog::write_raw(site.file().as_bytes());
-        klog::write_raw(b":");
-        klog::write_dec_u64(site.line() as u64);
+        klog::write_primary_raw(b"@");
+        klog::write_primary_raw(site.file().as_bytes());
+        klog::write_primary_raw(b":");
+        klog::write_primary_dec_u64(site.line() as u64);
     }
-    klog::write_raw(b"]");
+    klog::write_primary_raw(b"]");
 }
 
 /// Snapshot the current CPU's diagnostic lock trace: innermost rank, tracked
@@ -370,16 +370,16 @@ pub(crate) fn release_forgotten(expected_rank: u16) {
             0, 1, Ordering::AcqRel, Ordering::Relaxed,
         ).is_ok()
     {
-        klog::write_raw(b"[PREEMPT-PROVENANCE] forgotten-release cpu=");
-        klog::write_dec_u64(cpu as u64);
-        klog::write_raw(b" expected_rank=");
-        klog::write_dec_u64(expected_rank as u64);
-        klog::write_raw(b" actual_rank=");
-        klog::write_dec_u64(actual_rank as u64);
-        klog::write_raw(b" ops_installed=");
-        klog::write_dec_u64((!OPS.load(Ordering::Acquire).is_null()) as u64);
+        klog::write_primary_raw(b"[PREEMPT-PROVENANCE] forgotten-release cpu=");
+        klog::write_primary_dec_u64(cpu as u64);
+        klog::write_primary_raw(b" expected_rank=");
+        klog::write_primary_dec_u64(expected_rank as u64);
+        klog::write_primary_raw(b" actual_rank=");
+        klog::write_primary_dec_u64(actual_rank as u64);
+        klog::write_primary_raw(b" ops_installed=");
+        klog::write_primary_dec_u64((!OPS.load(Ordering::Acquire).is_null()) as u64);
         write_held_stack_on(cpu);
-        klog::write_raw(b"\n");
+        klog::write_primary_raw(b"\n");
     }
     trace_pop(installed_cpu());
     let p = OPS.load(Ordering::Acquire);

@@ -4,7 +4,7 @@
 /// # C: O(1) typical; O(xres*yres) on dirty fbcon repaint.
 #[cfg(target_os = "oxide-kernel")]
 pub unsafe fn tick_poll_combined(_from_user: bool) {
-    // NOTE: /proc/stat per-CPU cputime accounting (cpustat::account) moved to
+    // NOTE: /proc/stat per-CPU cputime accounting (cpustat::account_timer_irq) moved to
     // the timer ISR (arch_irq lapic/gic) so it runs on EVERY CPU — this hook
     // is BSP-only (device polling), which left APs' cpuN buckets at zero.
     // Load average (1/5/15 min EWMA, resampled ~every 5s — self-gated on the

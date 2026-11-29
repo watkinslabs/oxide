@@ -266,3 +266,28 @@ The table gives ns/call. Each entry is the median of six rotated 100,000-call ba
 Single-step traces through one successful call per workload counted 1,027 → 596 kernel instructions for gettid, 2,541 → 1,887 for fd-stat, and 5,245 → 4,032 for named stat, previous candidate to integrated. Gettid now enters zero spinning-lock trace frames. Single-step durations are excluded. Function times are exclusive estimates from separate release runs using host CPU-clock sampling of the pinned vCPU. The table retains every function executed by either stepped kernel. Zero instruction count means absent from that trace. A function with no timing samples is marked unobserved. [Executed functions, entry counts and timing estimates](B3650-stat-functions.csv)
 
 Both builds retained preemption diagnostics. The workload used the boot security state before policy load and a single cached pathname component. Loaded-policy costs, cold walks and concurrent access are outside these ratios. KI-0035 tracks the remaining syscall performance gap.
+
+
+### Housekeeping CPU accounting, lock tracing and cached inode binding
+
+The x86 release comparison used a warm single-component ext4 pathname before security policy load. Four vCPUs were pinned to host CPUs 2–5 and the worker to guest CPU 0. Each cell lists two boot medians in ns/call, each from six rotated batches of 100,000 calls. Ratios use all twelve batches. Fedora used its normal housekeeping CPU accounting. The previous build is the B3650 integrated release used above.
+
+| Operation | Fedora | Previous Oxide | New Oxide with lock tracing | New Oxide default | Default / Fedora |
+|---|---:|---:|---:|---:|---:|
+| gettid | 56.0, 43.6 | 87.5, 89.2 | 80.0, 56.1 | 58.9, 59.9 | 1.20× |
+| fd-stat | 173.1, 118.8 | 221.8, 228.5 | 253.2, 192.9 | 176.6, 182.2 | 1.19× |
+| path-stat | 418.0, 255.5 | 427.0, 443.7 | 504.9, 364.5 | 325.8, 337.5 | 0.99× |
+
+The first Fedora and tracing boots show substantial host variance. The pooled ratios are descriptive only. Relative to the faster Fedora boot, Oxide took 1.35–1.37× for gettid, 1.49–1.53× for fd-stat and 1.28–1.32× for path-stat. These runs do not establish parity.
+
+Periodic timer interrupts classify CPU time from the interrupted privilege level. Reported task and group times use scheduler execution time. Early one-shot deadlines service timers independently of the scheduler quantum. The default retains preemption fault detection. Optional lock-site tracing uses the same code revision. Cached inode reads pin a shared RCU binding. Reentrant replacement retains the incoming icache hold.
+
+[B3652 function measurements](B3652-stat-functions.csv) records executed instructions and function-entry visits for one syscall per case and exclusive sampled costs from a separate run. Blank timings mean no sample resolved to that function. Blank instruction counts denote functions seen only during sampling. Neither measurement gives an exact duration for an individual invocation.
+
+| Focused guest check | Linux x86 | Oxide x86 | Oxide ARM64 |
+|---|---|---|---|
+| Virtual timer with handler, sleeping thread CPU clock, child system time through wait4, nonzero matching process stat aliases | Pass | Pass | Pass |
+| Upstream POSIX timers | 19/19 | 15/19, same four failures on the previous release (KI-0965) | Unmeasured |
+| Blocked syscall snapshot, six-argument mmap, seccomp and mount identity probes | Prior controls above | Pass | Unmeasured for this change |
+
+ARM PID 1 and its forked children now inherit a mapped vDSO and signal restorer. The original direct-fork handler probe exited with signal 11 on the prior ARM kernel. KI-0035 remains open for the syscall latency gap.

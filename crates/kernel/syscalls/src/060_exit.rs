@@ -81,7 +81,7 @@ pub fn do_exit(status: i32) -> i64 {
             task.nt_exception.clear();
             crate::nt_window::cleanup_thread_at_exit(task);
             crate::nt_native_thread::cleanup_at_exit(task);
-            sched::cpustat::exit_current(task);
+            sched::cpustat::settle_current_runtime();
             if task.thread_group.is_single_member() {
                 sched::timers::clear_process_timers(task);
             }

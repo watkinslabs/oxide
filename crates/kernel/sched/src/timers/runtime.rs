@@ -21,29 +21,33 @@ static EARLIEST_WALL_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 static PROGRAM_DEADLINE: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static CLOCK_WAS_SET_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Per-CPU absolute expiry of the accounting tick (Linux `ts->sched_timer`).
-/// Owned by [`tick_deadline`], which only ever moves it FORWARD past a `now`
-/// that has already reached it — the property that makes a reprogram from an
-/// unrelated caller unable to postpone the tick (B1455).
+/// Per-CPU expiry shared between the one-shot programmer and its IRQ.
 static NEXT_TICK_NS: [AtomicU64; cpu::MAX_CPUS] =
     [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 
-/// This CPU's accounting-tick expiry, advanced when `now` has reached it.
-/// # C: O(1)
-/// # Ctx: IRQ or process, local CPU
-fn tick_deadline(now_ns: u64) -> u64 {
+/// Reprogramming may arm the first periodic expiry, but only its interrupt
+/// consumes it. A process-context rearm racing a due tick leaves it pending.
+fn tick_deadline(slot: &AtomicU64, now_ns: u64) -> u64 {
+    let cur = slot.load(Ordering::Acquire);
+    if cur != 0 { return cur; }
+    let first = advance_tick(0, now_ns, ACCOUNTING_TICK_NS);
+    match slot.compare_exchange(0, first, Ordering::AcqRel, Ordering::Acquire) { Ok(_) => first, Err(v) => v }
+}
+
+/// Advance the local periodic deadline when its timer interrupt arrives. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn consume_accounting_tick() -> bool {
+    let now = clock::monotonic_now_ns();
     let slot = &NEXT_TICK_NS[crate::cpustat::this_cpu()];
-    let mut cur = slot.load(Ordering::Relaxed);
-    loop {
-        let next = advance_tick(cur, now_ns, ACCOUNTING_TICK_NS);
-        if next == cur { return cur; }
-        match slot.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return next,
-            // A concurrent tick on this CPU already advanced it; re-read rather
-            // than clobber, so the deadline never moves backwards.
-            Err(observed) => cur = observed,
-        }
-    }
+    crate::cputime_trace::tick_entry(now, slot.load(Ordering::Relaxed), crate::live::current().is_some());
+    consume_tick(slot, now)
+}
+
+fn consume_tick(slot: &AtomicU64, now: u64) -> bool {
+    let expiry = tick_deadline(slot, now);
+    if now < expiry { return false; }
+    slot.compare_exchange(expiry, advance_tick(expiry, now, ACCOUNTING_TICK_NS),
+        Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
 fn pending(current: &Task, notify: Notify) -> bool {
@@ -302,7 +306,7 @@ fn current_cpu_deadline(mono_ns: u64) -> u64 {
     {
         let deadline = timer.armed_deadline();
         if deadline == 0 { continue; }
-        let Some(now) = clock::now_ns(timer.domain) else { continue };
+        let Some(now) = clock::now_ns_for(timer.domain, current) else { continue };
         earliest = earliest.min(project_deadline(deadline, now, mono_ns));
     }
     earliest
@@ -361,7 +365,8 @@ pub fn next_interrupt_deadline() -> u64 {
     let now = clock::monotonic_now_ns();
     let advancing = EARLIEST_WALL_NS.load(Ordering::Acquire)
         .min(current_cpu_deadline(now));
-    let programmed = next_programmed_interrupt(now, advancing, tick_deadline(now));
+    let tick = tick_deadline(&NEXT_TICK_NS[crate::cpustat::this_cpu()], now);
+    let programmed = next_programmed_interrupt(now, advancing, tick);
     // B1460: armed WAIT expiries are part of the next event too — Linux
     // `__hrtimer_get_next_event` mins over every active base, and a blocking
     // wait's timeout is an hrtimer like any other. Folded here rather than into

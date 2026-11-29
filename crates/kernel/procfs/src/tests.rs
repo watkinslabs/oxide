@@ -342,8 +342,7 @@ fn procfs_fsid_distinct_from_dev_and_sys() {
 #[test]
 fn pid_stat_projects_the_split_cpu_clocks_not_scheduler_runtime() {
     let source = include_str!("pid_stat.rs");
-    assert!(source.contains("task.utime_ns.load"));
-    assert!(source.contains("task.stime_ns.load"));
+    assert!(source.contains("task.adjusted_cputime()"));
     assert!(source.contains("else if f == 15"));
     assert!(!source.contains("ns_to_clk_tck(task.sum_exec_runtime_ns"));
 }
@@ -362,8 +361,15 @@ fn pid_stat_reads_job_control_from_the_canonical_pid_identities() {
     sched::registry::insert(&leader);
     sched::registry::insert(&member);
 
-    let body = String::from_utf8(crate::pid_stat::body(member.tid)).expect("ASCII stat");
+    sched::cputime::charge_exec_runtime(&member, 20_000_000);
+    member.thread_group.charge_sched_runtime(30_000_000);
+    member.thread_group.charge_cpu(false, 10_000_000);
+    let thread = String::from_utf8(crate::pid_stat::body(member.tid, false)).unwrap();
+    let clock: Vec<_> = thread.split_whitespace().collect();
+    assert_eq!(&clock[13..15], &["2", "0"]);
+    let body = String::from_utf8(crate::pid_stat::body(member.tid, true)).expect("ASCII stat");
     let fields: Vec<&str> = body.split_whitespace().collect();
+    assert_eq!(&fields[13..15], &["0", "5"]);
     assert_eq!(fields[4], "42", "field 5 is pgrp");
     assert_eq!(fields[5], "42", "field 6 is session");
 }
