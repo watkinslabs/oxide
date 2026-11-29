@@ -294,7 +294,7 @@ pub unsafe fn run() -> ! {
 }
 
 /// aarch64 mirror of `crate::elf::spawn_user_blob_smoke` for the
-/// init blob. Looks up /sbin/init (then /init) in the mounted ext4
+/// init blob. Selects PID 1 through the common reader on the mounted
 /// rootfs, allocates a fresh per-task L0 page table, builds an
 /// AddressSpace, activates it (TTBR0 swap), loads the static-PIE
 /// init binary, mmaps a user stack, spawns a user task on the
@@ -304,30 +304,9 @@ fn spawn_init_from_rootfs_arm() {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
     use hal::{MmuOps, UserVirtAddr};
 
-    let init_candidates: &[&[u8]] = &[
-        b"/init",
-        b"/lib/systemd/systemd",
-        b"/sbin/init",
-    ];
-    let mut init_path: &[u8] = b"/init";
-    let mut init_blob_opt = None;
-    // Through the VFS, so init is found on whatever filesystem `rootfstype=`
-    // mounted and through the symlinks `/lib` and `/sbin` are — same reader
-    // the x86 path uses.
-    for path in init_candidates {
-        let Ok(p) = core::str::from_utf8(path) else { continue };
-        if let Ok(bytes) = vfs::read_abs(p) {
-            init_path = path;
-            init_blob_opt = Some(bytes);
-            break;
-        }
-    }
-    let mut init_blob: &'static [u8] = match init_blob_opt {
-        Some(b) => alloc::boxed::Box::leak(b.into_boxed_slice()),
-        None => {
-            debug_irq! { klog::kinfo!("elf-smoke-arm: no /init, /lib/systemd/systemd or /sbin/init in rootfs; halting"); }
-            return;
-        }
+    let Some((init_path, mut init_blob)) = crate::init_image::from_rootfs() else {
+        debug_irq! { klog::kinfo!("elf-smoke-arm: no init executable in rootfs; halting"); }
+        return;
     };
 
     // SAFETY: PMM + MmuOps up; new_user_l0 returns a fresh frame zeroed and populated with the kernel half.
@@ -375,13 +354,12 @@ fn spawn_init_from_rootfs_arm() {
     let mut argv: [&[u8]; 3] = [init_path, b"", b""];
     let mut argc = 1usize;
     if let Some(sb) = elf_load::shebang::parse(init_blob) {
-        let interp = core::str::from_utf8(sb.interp).ok().and_then(|p| vfs::read_abs(p).ok());
-        match interp {
-            Some(bytes) => {
+        match crate::init_image::lookup_blob_by_path(sb.interp) {
+            Some(interp_blob) => {
                 argv[0] = sb.interp;
                 if let Some(a) = sb.arg { argv[argc] = a; argc += 1; }
                 argv[argc] = init_path; argc += 1;
-                init_blob = alloc::boxed::Box::leak(bytes.into_boxed_slice());
+                init_blob = interp_blob;
             }
             None => {
                 debug_irq! { klog::kinfo!("elf-smoke-arm: init script interpreter not in rootfs; halting"); }
@@ -483,10 +461,6 @@ fn spawn_init_from_rootfs_arm() {
     debug_irq! { klog::kinfo!("init-arm: spawned"); }
 }
 
-/// arm-side init lookup helper. Tries /sbin/init first, then /init,
-/// falling back to the embedded INIT_REAL_BLOB which is x86-only —
-/// so on aarch64 if the rootfs has no init we return None and
-/// caller halts.
 fn halt_forever() -> ! {
     loop {
         // SAFETY: msr daifset masks IRQs; wfi parks the core; no wake — terminal halt.
