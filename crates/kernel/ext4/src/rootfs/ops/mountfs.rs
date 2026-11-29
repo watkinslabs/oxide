@@ -17,6 +17,16 @@ impl Ext4SuperOps {
     pub fn new(st: Arc<RootfsState>) -> Self {
         Self { st }
     }
+
+    /// Borrow the state owned by this mount. # C: O(1)
+    pub(crate) fn state(&self) -> &Arc<RootfsState> { &self.st }
+}
+
+impl Drop for Ext4SuperOps {
+    fn drop(&mut self) {
+        // Direct mount owners may release the final handle without a VFS umount.
+        self.st.shutdown();
+    }
 }
 
 impl vfs::SuperOps for Ext4SuperOps {
@@ -226,7 +236,7 @@ impl vfs::SuperOps for Ext4SuperOps {
 }
 
 pub struct Ext4Mount {
-    pub(super) st: Arc<RootfsState>,
+    ops: Arc<Ext4SuperOps>,
     /// Device-node number in the block registry's userspace encoding.
     dev_t: Option<u64>,
 }
@@ -258,11 +268,11 @@ impl Ext4Mount {
         // Best-effort — a marginal SB write must not fail an otherwise-good
         // mount (Linux logs and continues).
         let _ = st.mount.mark_state_dirty();
-        let fs = Arc::new(Self { st, dev_t });
+        let fs = Arc::new(Self { ops: Arc::new(Ext4SuperOps::new(st)), dev_t });
         // `commit=` is a promise about a filesystem nobody is syncing, so the
         // timer that keeps it is armed by the first mount rather than by boot.
         crate::commit_timer::arm();
-        crate::commit_timer::register(&fs.st.mount);
+        crate::commit_timer::register(&fs.state().mount);
         Ok(fs)
     }
 
@@ -297,12 +307,12 @@ impl Ext4Mount {
         let mut ctx = crate::mount_opts::parse_data(data, defaults)?;
         let fs = Self::open_with_behaviour(dev, dev_t, ctx.behaviour)
             .map_err(|_| vfs::VfsError::Einval)?;
-        fs.st.apply_parsed_mount_opts(&mut ctx)?;
+        fs.state().apply_parsed_mount_opts(&mut ctx)?;
         Ok(fs)
     }
 
     pub fn state(&self) -> &Arc<RootfsState> {
-        &self.st
+        self.ops.state()
     }
 }
 
@@ -313,38 +323,35 @@ impl vfs::fs::FileSystem for Ext4Mount {
         vfs::fs::FsFlags::FS_REQUIRES_DEV | vfs::fs::FsFlags::FS_ALLOW_IDMAP
     }
     fn sb_flags(&self) -> u64 {
-        if self.st.mount.behaviour().posix_acl { vfs::superblock::SB_POSIXACL } else { 0 }
+        if self.state().mount.behaviour().posix_acl { vfs::superblock::SB_POSIXACL } else { 0 }
     }
     fn dev_id(&self) -> Option<u64> { self.dev_t.map(|dev| u64::from(vfs::new_decode_dev(dev as u32))) }
     fn sysfs_name(&self) -> Option<String> {
         self.dev_t.and_then(|dt| block::registry::by_dev(dt as u32).map(|d| d.name.clone()))
     }
-    fn block_size(&self) -> u32 { self.st.mount.sb.block_size }
+    fn block_size(&self) -> u32 { self.state().mount.sb.block_size }
     fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {
-        Some(Arc::new(Ext4SuperOps::new(self.st.clone())))
+        Some(self.ops.clone())
     }
-    fn root(&self) -> Option<vfs::InodeRef> { self.st.wrap_any_ino(2) }
-    fn set_sb(&self, sb: alloc::sync::Weak<vfs::SuperBlock>) -> vfs::KResult<()> { self.st.set_sb(sb) }
-}
-
-impl core::ops::Drop for Ext4Mount {
-    fn drop(&mut self) {
-        // The VFS owns shutdown after fill-super. A direct, unpublished mount
-        // has no superblock to deliver put_super.
-        if self.st.sb.lock().ptr_eq(&alloc::sync::Weak::new()) { self.st.shutdown(); }
-    }
+    fn root(&self) -> Option<vfs::InodeRef> { self.state().wrap_any_ino(2) }
+    fn set_sb(&self, sb: alloc::sync::Weak<vfs::SuperBlock>) -> vfs::KResult<()> { self.state().set_sb(sb) }
 }
 
 impl RootfsState {
     fn shutdown(self: &Arc<Self>) {
         if !crate::commit_timer::unregister(&self.mount) { return; }
+        // The mount is no longer reachable, including when its last writeback fails.
+        if let Some(dev) = crate::sysfs::mount_dir(self) {
+            crate::surfaces::run_withdraw(&dev);
+        }
         // Linux `generic_shutdown_super` → `put_super` writes back before the
         // final clean mark. Under cross-op batching the whole session's metadata
         // sits in `MountState.shadow`; if the mount drops without an explicit
         // sync it would be LOST. Drain it first, then reap orphans + mark clean,
         // then drain again so the clean bit itself is a durable commit (not
         // staged behind data in a shadow that dies with the mount).
-        let _ = self.mount.commit_batch();
+        if crate::rootfs::framecache::writeback_dirty(Some(&self.mount)).is_err()
+            || self.mount.commit_batch().is_err() { return; }
         let orphans: alloc::vec::Vec<u32> = self.orphans.lock().drain(..).collect();
         for ino in orphans {
             if let Ok(inode) = self.mount.read_inode(ino) {
@@ -362,13 +369,6 @@ impl RootfsState {
         // cleanly unmounted. Best-effort on teardown.
         let _ = self.mount.mark_state_clean();
         let _ = self.mount.commit_batch();
-        // The reports this mount published describe a volume that is no longer
-        // reachable. Withdrawing them here is the only place it can happen:
-        // the trees that host them cannot be named from a superblock
-        // operation, so the integrator left the withdrawal behind at mount.
-        if let Some(dev) = crate::sysfs::mount_dir(self) {
-            crate::surfaces::run_withdraw(&dev);
-        }
     }
 }
 
@@ -462,13 +462,13 @@ mod tests {
     fn batched_commit_does_not_repeat_the_checkpoint_barrier() {
         let dev = fresh_dev();
         let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
-        m.st.mount.begin_batch();
-        let root = m.st.mount.lookup_path(b"/").expect("root");
+        m.state().mount.begin_batch();
+        let root = m.state().mount.lookup_path(b"/").expect("root");
         dev.flushes.store(0, Ordering::SeqCst);
 
-        m.st.mount.create_file(root, b"barrier-once", 0o644, 0, 0)
+        m.state().mount.create_file(root, b"barrier-once", 0o644, 0, 0)
             .expect("create");
-        m.st.mount.commit_batch().expect("commit");
+        m.state().mount.commit_batch().expect("commit");
 
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
             "checkpoint target durability is fenced once");
@@ -481,17 +481,17 @@ mod tests {
     fn background_commit_defers_home_checkpoint_until_explicit_wait() {
         let dev = fresh_dev();
         let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
-        m.st.mount.begin_batch();
-        let root = m.st.mount.lookup_path(b"/").expect("root");
+        m.state().mount.begin_batch();
+        let root = m.state().mount.lookup_path(b"/").expect("root");
         dev.flushes.store(0, Ordering::SeqCst);
 
-        m.st.mount.create_file(root, b"checkpoint-later", 0o644, 0, 0)
+        m.state().mount.create_file(root, b"checkpoint-later", 0o644, 0, 0)
             .expect("create");
-        m.st.mount.commit_batch_background().expect("background commit");
+        m.state().mount.commit_batch_background().expect("background commit");
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
             "write-through publication needs no device barrier");
 
-        m.st.mount.commit_batch().expect("explicit checkpoint");
+        m.state().mount.commit_batch().expect("explicit checkpoint");
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
             "explicit durability adds the retained home-block barrier");
     }
@@ -504,32 +504,32 @@ mod tests {
     fn multiple_background_commits_checkpoint_in_order() {
         let dev = fresh_dev();
         let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
-        let root = m.st.mount.lookup_path(b"/").expect("root");
+        let root = m.state().mount.lookup_path(b"/").expect("root");
         dev.flushes.store(0, Ordering::SeqCst);
 
-        m.st.mount.begin_batch();
-        m.st.mount.create_file(root, b"checkpoint-first", 0o644, 0, 0)
+        m.state().mount.begin_batch();
+        m.state().mount.create_file(root, b"checkpoint-first", 0o644, 0, 0)
             .expect("first create");
-        m.st.mount.commit_batch_background().expect("first background commit");
+        m.state().mount.commit_batch_background().expect("first background commit");
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
             "the first background commit needs no explicit device flush on MemDisk");
 
-        m.st.mount.begin_batch();
-        m.st.mount.create_file(root, b"checkpoint-second", 0o644, 0, 0)
+        m.state().mount.begin_batch();
+        m.state().mount.create_file(root, b"checkpoint-second", 0o644, 0, 0)
             .expect("second create");
-        m.st.mount.commit_batch_background().expect("second background commit");
+        m.state().mount.commit_batch_background().expect("second background commit");
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
             "the later background commit makes its publication durable without checkpointing homes");
 
-        m.st.mount.commit_batch().expect("checkpoint all background commits");
+        m.state().mount.commit_batch().expect("checkpoint all background commits");
         assert_eq!(dev.flushes.load(Ordering::SeqCst), 2,
             "one explicit checkpoint drains the whole pending list");
         drop(m);
 
         let reopened = Ext4Mount::open(dev as Arc<dyn BlockDevice>).expect("reopen");
-        assert!(reopened.st.mount.lookup_path(b"/checkpoint-first").is_ok(),
+        assert!(reopened.state().mount.lookup_path(b"/checkpoint-first").is_ok(),
             "the oldest pending transaction reached its home directory block");
-        assert!(reopened.st.mount.lookup_path(b"/checkpoint-second").is_ok(),
+        assert!(reopened.state().mount.lookup_path(b"/checkpoint-second").is_ok(),
             "the newest pending transaction reached its home directory block");
     }
 

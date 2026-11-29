@@ -354,6 +354,7 @@ impl RootfsState {
         self.add_hard_link(parent_ino, name, target, dirent_dt(&inode), None).map_err(namei_error_from_mount)
     }
 
+    /// Publish the directory entry and updated target link metadata. # C: O(directory lookup + journal I/O)
     pub(crate) fn add_hard_link(
         &self, parent: u32, name: &[u8], ino: u32, ftype: u8, live: Option<&vfs::InodeRef>,
     ) -> Result<(), crate::MountError> {

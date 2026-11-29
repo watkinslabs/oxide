@@ -307,12 +307,21 @@ fn rw_mount_flags_recovery_and_clean_unmount_clears_it() {
     // transactions skipped, which is what makes every assertion above testable.
     let image = seeded_image();
     assert!(!needs_recovery(&image), "a cleanly unmounted image is not flagged");
-    let disk = plain_disk(&image);
-    let (m, sb) = mount(disk.clone());
-    assert!(needs_recovery(&dump(&disk)), "a live rw mount is flagged for recovery");
-    drop(sb);
-    drop(m);
-    assert!(!needs_recovery(&dump(&disk)), "a clean unmount clears the flag");
+    for release_filesystem_first in [false, true] {
+        let disk = plain_disk(&image);
+        let (m, sb) = mount(disk.clone());
+        assert!(needs_recovery(&dump(&disk)), "a live rw mount is flagged for recovery");
+        if release_filesystem_first {
+            drop(m);
+            assert!(needs_recovery(&dump(&disk)), "the superblock still owns the mount");
+            drop(sb);
+        } else {
+            drop(sb);
+            assert!(needs_recovery(&dump(&disk)), "the direct handle still owns the mount");
+            drop(m);
+        }
+        assert!(!needs_recovery(&dump(&disk)), "a clean unmount clears the flag");
+    }
 }
 
 #[test]

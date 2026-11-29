@@ -37,26 +37,23 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 #[cfg(target_os = "oxide-kernel")]
 use block::BlockDevice;
 
-/// Published root `RootfsState` (leaked `&'static`, filled by
-/// `init`/`set_test_mount`). The free-fn API + `Ext4RootfsFs` resolve
-/// through this. Non-root mounts use their own `Arc<RootfsState>` via
-/// `Ext4Mount` and never touch this pointer.
-static ROOT: AtomicPtr<Arc<RootfsState>> = AtomicPtr::new(core::ptr::null_mut());
+/// The root's mount owner lives for the kernel lifetime and serves both
+/// the root helpers and the mounted superblock.
+static ROOT: AtomicPtr<Arc<ops::Ext4SuperOps>> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Resolve the published root state, or None if not yet mounted.
-/// # C: O(1)
-fn root() -> Option<&'static Arc<RootfsState>> {
+fn root_owner() -> Option<&'static Arc<ops::Ext4SuperOps>> {
     let p = ROOT.load(Ordering::Acquire);
-    if p.is_null() { return None; }
-    // SAFETY: ROOT is published once via init()/set_test_mount() with a leaked Arc<RootfsState>; the pointee is stable for the kernel lifetime and only ever read here.
-    Some(unsafe { &*p })
+    // SAFETY: the successful publisher retains the boxed Arc for the kernel lifetime.
+    unsafe { p.as_ref() }
 }
 
-/// Publish `st` as the root state (idempotent — first writer wins).
-/// Atomic `compare_exchange`: a losing writer drops its just-leaked box
-/// rather than racing the `store`, so ROOT is published exactly once.
+/// Resolve the published root state. # C: O(1)
+fn root() -> Option<&'static Arc<RootfsState>> { root_owner().map(|owner| owner.state()) }
+
+/// Publish the root mount owner. The first writer wins. # C: O(1)
 fn publish_root(st: Arc<RootfsState>) {
-    let leaked: *mut Arc<RootfsState> = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(st));
+    let owner = Arc::new(ops::Ext4SuperOps::new(st));
+    let leaked = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(owner));
     if ROOT
         .compare_exchange(core::ptr::null_mut(), leaked, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -221,7 +218,7 @@ impl vfs::fs::FileSystem for Ext4RootfsFs {
     /// Install live ext4 statfs accounting (root mount's state) as `s_op`.
     /// # C: O(1)
     fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {
-        root().map(|st| Arc::new(ops::Ext4SuperOps::new(st.clone())) as Arc<dyn vfs::SuperOps>)
+        root_owner().map(|owner| owner.clone() as Arc<dyn vfs::SuperOps>)
     }
     /// ext4 root is always inode 2 (`docs/16§2`).
     fn root(&self) -> Option<vfs::InodeRef> { wrap_any_ino(2) }
