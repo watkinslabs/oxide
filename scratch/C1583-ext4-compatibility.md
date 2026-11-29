@@ -188,3 +188,31 @@ The regular stat and open paths share the VFS component hash keyed by parent den
 The reference platform is a frequency-locked Zen 4 or Cortex-X3. The general no-I/O syscall entry/dispatch/return budget is 800 p99 cycles. The CI hot-path regression rule flags a change greater than 5% absent a justification trailer. Worker throughput and traced wall time cannot establish these p99 budgets. [VFS §9](../docs/16-vfs.md) · [Block and page cache §6](../docs/17-block-and-pagecache.md) · [Performance §1](../docs/04-performance.md)
 
 Paired p99 cycle measurements remain open for the listed paths. The evidence here also leaves cold pathname/cache misses, buffered and direct read/write throughput, dirty fsync/fdatasync latency, journal commit/checkpoint latency, mount/replay time, ARM performance, and the final C1583 kernel's performance unmeasured. The block specification treats disk-bound work as hardware-limited. Filesystem conformance passes and offline e2fsck establish separate correctness outcomes.
+
+
+### Common syscall costs
+
+Matched guest controls take 42.16 ns for Linux gettid, 115.72 ns for descriptor stat and 249.73 ns for one-component pathname stat. On B3638 those same operations took 232.50, 633.06 and 1,232.48 ns. The remaining ratios are 5.51×, 5.47× and 4.94× respectively. These are single-worker warmed calls with six 100,000-call samples in each guest.
+
+C1592 timed gettid subphases on x86 in the kernel built with debug-syscost. The final dump includes roughly 606,000 on-CPU observations in each row. An empty measurement span averaged 7 ns. The table reports unadjusted means. Debug timing adds work, so adding its rows or subtracting them from the uninstrumented median would misattribute costs.
+
+| Scope | Instrumented mean ns |
+|---|---:|
+| Close user CPU-accounting interval | 17 |
+| Entry setup through recording the user register snapshot | 49 |
+| Entry work before routing the call | 29 |
+| Return work after dispatch, before the return-to-user loop | 19 |
+| Prepare return to userspace, including pending-work checks | 103 |
+| Open user CPU-accounting interval | 17 |
+
+The return-to-user loop is the largest measured common span. Its entry also serves IRQ, exception and NT returns. Any optimization must preserve those paths and measure an uninstrumented guest.
+
+The release repair takes one current-task reference per return-work pass and consults callback readiness only for NT tasks. Native termination, signal and restart handling keep their existing owners. Each column below is a median over six rotated samples of 100,000 successful calls. The unchanged middle run brackets the change in run order. Identical x86 QEMU configuration, guest init, filesystem input and host CPU affinity were used throughout. [Raw samples](C1592-syscall-cost.csv)
+
+| Release ns/call | Candidate first | Original | Candidate last |
+|---|---:|---:|---:|
+| gettid | 201.80 | 233.57 | 199.65 |
+| Descriptor stat | 629.07 | 643.61 | 609.63 |
+| Named stat | 1,193.52 | 1,223.85 | 1,194.18 |
+
+Relative to the original build, gettid latency fell 13.6–14.5%, descriptor stat 2.3–5.3%, and named stat 2.4–2.5%. The candidate still took about 4.7–4.8 times the earlier Linux gettid median. B3643 independently reduced descriptor stat from 663.60 to 609.45 ns, with essentially unchanged named stat. Those separate experiments do not establish an additive speedup. [B3643 measurements](B3643-fd-stat-cost.csv)
