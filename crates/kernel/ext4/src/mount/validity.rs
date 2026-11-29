@@ -108,3 +108,7 @@ mod tests {
         assert_eq!(crate::mount::gdt_block_byte_offset_for(&sb, 1), 32768u64 * 64 * 4096);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/block_validity_zones.rs"]
+mod block_validity_zones;
