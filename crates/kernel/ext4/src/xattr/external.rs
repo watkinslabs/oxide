@@ -59,6 +59,40 @@ pub fn encode_block(entries: &[(String, Vec<u8>)], bs: usize) -> Result<Vec<u8>,
     encode_block_with_ea(entries, &[], bs)
 }
 
+/// Linux first externalizes values above EXT4_XATTR_MIN_LARGE_EA_SIZE.
+/// When the names and remaining inline values do not fit together, move
+/// the largest remaining values until a single external block fits.
+/// # C: O(N log N)
+pub(super) fn external_value_indices(entries: &[(String, Vec<u8>)], bs: usize)
+    -> Result<Vec<usize>, crate::mount::MountError>
+{
+    let threshold = bs - BLOCK_HDR_LEN - xattr_entry_len(3) - 4;
+    let mut used = BLOCK_HDR_LEN + 4;
+    let mut inline = Vec::new();
+    let mut external = Vec::new();
+    for (index, (full, value)) in entries.iter().enumerate() {
+        let Some((_, suffix)) = split_name(full) else { continue };
+        used += xattr_entry_len(xattr_suffix_bytes(suffix).len());
+        let size = xattr_value_size(value.len());
+        if size > threshold {
+            external.push(index);
+        } else if size != 0 {
+            used += size;
+            inline.push((size, index));
+        }
+    }
+    if used > bs {
+        inline.sort_unstable();
+        for (size, index) in inline.into_iter().rev() {
+            external.push(index);
+            used -= size;
+            if used <= bs { break; }
+        }
+    }
+    if used > bs { return Err(crate::mount::MountError::NoSpace); }
+    Ok(external)
+}
+
 /// Encode an external xattr block with selected values stored in EA inodes.
 /// Each tuple maps the full xattr name to its hidden inode and content hash.
 /// # C: O(N² + N log N)
@@ -100,7 +134,7 @@ pub fn encode_block_with_ea(entries: &[(String, Vec<u8>)], ea: &[(String, u32, u
         let value_pos = if ea_inode.is_some() { 0 } else { value_end - vsize };
         // Entry headers (up) + the 4-byte terminator must not overrun the
         // values (down).
-        if ea_inode.is_none() && entry_ptr + elen + 4 > value_pos { return Err(()); }
+        if entry_ptr + elen + 4 > value_end - vsize { return Err(()); }
         // e_value_offs is relative to the block start (base_off = 0).
         if ea_inode.is_none() { blk[value_pos..value_pos + val.len()].copy_from_slice(val); }
         blk[entry_ptr] = name_len as u8;
