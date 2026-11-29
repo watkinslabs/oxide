@@ -264,7 +264,7 @@ impl Ext4FrameStore {
                 klog::write_raw(b"[FILLVERIFY] read-inode failed ino=");
                 klog::write_dec_u64(self.ino as u64);
                 klog::write_raw(b" page="); klog::write_dec_u64(idx);
-                klog::write_raw(b" why="); klog::write_raw(debug::fill_error_label(_e));
+                klog::write_raw(b" why="); klog::write_raw(super::fserror::error_kind(&_e));
                 klog::write_raw(b"\n");
             }
             fill_err(b"read-inode", self.ino, idx);
@@ -347,7 +347,7 @@ impl Ext4FrameStore {
                 klog::write_dec_u64(self.ino as u64);
                 klog::write_raw(b" first-blk="); klog::write_dec_u64(first_blk as u64);
                 klog::write_raw(b" n-blks=");    klog::write_dec_u64(n_blks as u64);
-                klog::write_raw(b" why=");       klog::write_raw(debug::fill_error_label(_e));
+                klog::write_raw(b" why=");       klog::write_raw(super::fserror::error_kind(&_e));
                 klog::write_raw(b"\n");
             }
             VfsError::Eio

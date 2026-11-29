@@ -187,7 +187,7 @@ fn connectable_handle_reconnects_child_under_its_parent() {
     let cd = vfs::export::reconnect_child(&pd, &name, &decoded_child).expect("reconnects");
     assert_eq!(cd.name(), "file.bin", "the reconnected dentry carries the real name");
     let cd_parent = cd.parent().expect("reconnected dentry has a parent");
-    assert!(Arc::ptr_eq(cd_parent, &pd), "…and it is the parent the handle named");
+    assert!(Arc::ptr_eq(&cd_parent, &pd), "…and it is the parent the handle named");
     assert_eq!(cd.inode().expect("positive").ino(), child.ino());
 }
 
