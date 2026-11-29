@@ -302,6 +302,7 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        if !self.can_odirect(file.inode()) { return None; }
         let _dio = d.begin_dio();
         // SAFETY: direct read runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
@@ -331,6 +332,7 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        if !self.can_odirect(file.inode()) { return None; }
         let _mutation = match d.begin_swap_mutation(file.inode()) {
             Ok(m) => m,
             Err(e) => return Some(Err(e)),

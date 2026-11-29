@@ -205,7 +205,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
     let Some(data) = file.inode().private_arc::<Ext4FileData>() else {
         return DirectSubmit::Unsupported(io);
     };
-    if !can_poll(file) {
+    if !can_poll(file) || !file.f_op().can_odirect(file.inode()) {
         return DirectSubmit::Unsupported(io);
     }
     let bs = data.st.mount.sb.block_size as u64;

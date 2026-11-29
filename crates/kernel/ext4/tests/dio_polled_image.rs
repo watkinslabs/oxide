@@ -26,11 +26,15 @@ struct PollDisk {
 
 impl PollDisk {
     fn from_image() -> Arc<Self> {
-        let cap = IMAGE.len() as u64 / SECTOR as u64;
+        Self::seed(IMAGE)
+    }
+
+    fn seed(image: &[u8]) -> Arc<Self> {
+        let cap = image.len() as u64 / SECTOR as u64;
         let inner = MemDisk::new(SECTOR, cap);
         let mut seed = BlockRequest {
             op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
-            buffer: IMAGE.to_vec(), ..Default::default()
+            buffer: image.to_vec(), ..Default::default()
         };
         inner.submit_sync(&mut seed).expect("seed poll disk");
         Arc::new(Self { inner, parked: Spinlock::new(Vec::new()), fail: AtomicBool::new(false), flushes: AtomicU32::new(0) })
@@ -300,4 +304,26 @@ fn polled_write_allocates_and_converts_an_in_file_hole() {
         logical == 1 && len >= 1 && !unwritten));
     assert!(runs.iter().any(|&(logical, _phys, len, unwritten)|
         logical == 2 && len >= 1 && !unwritten));
+}
+
+#[test]
+fn journal_data_regular_inode_falls_back_at_each_direct_io_entry() {
+    common::boot_hosted_pmm();
+    let disk = PollDisk::seed(include_bytes!("mini-j.img"));
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk.clone(), None, "data=writeback,nodelalloc").unwrap();
+    let st = fs.state();
+    let ino = st.mount.create_file(2, b"journal-direct", 0o600, 0, 0).unwrap();
+    let raw = st.mount.read_inode(ino).unwrap();
+    st.mount.persist_inode_flags(ino, raw.i_flags | ext4::inode::flags::EXT4_JOURNAL_DATA_FL,
+        vfs::Timespec64::ZERO).unwrap();
+    let inode = st.wrap_file(ino).unwrap();
+    let file = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let mut buf = alloc::vec![0; SECTOR as usize];
+    assert!(file.f_op().direct_read_file(&file, 0, &mut buf).is_none());
+    assert!(file.f_op().direct_write_file(&file, 0, &buf).is_none());
+    assert!(matches!(file.f_op().submit_direct(&file, DirectIo {
+        write: true, off: 0, buf, sync_mode: SyncMode { dsync: false, sync: false },
+        done: alloc::boxed::Box::new(|_, _, _| panic!("buffered fallback must retain the request")),
+    }), DirectSubmit::Unsupported(_)));
+    assert!(disk.parked.lock().is_empty());
 }
