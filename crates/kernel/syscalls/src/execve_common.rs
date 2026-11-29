@@ -272,12 +272,12 @@ pub(crate) fn open_interp(path: &[u8]) -> Option<elf_load::InterpImage> {
     Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp)), dev })
 }
 
-/// Total argv+envp payload accepted, matching the reference's per-exec budget.
+/// Aggregate payload ceiling enforced by this argument-vector reader.
 const ARG_MAX_BYTES: usize = 128 * 1024;
 /// Pointers walked in one argv/envp array before the walk is refused.
 const ARG_MAX_ENTRIES: usize = 1024;
-/// Longest single argument or environment string.
-const ARG_MAX_STR: u64 = 4096;
+/// Per-string limit including the terminating NUL for both argv and envp.
+const ARG_MAX_STR: u64 = 32 * hal::PAGE_SIZE_BYTES;
 
 /// Walk one NULL-terminated user array of string pointers (argv or envp) and
 /// copy every string it names into kernel storage, accumulating the shared byte
