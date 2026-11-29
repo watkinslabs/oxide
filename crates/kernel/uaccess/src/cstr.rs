@@ -1,26 +1,6 @@
-// `strncpy_from_user` — the NUL-terminated user-string read.
-//
-// WHY THIS LIVES HERE AND NOT BESIDE THE POINTER TYPES
-//
-// A range check answers "is this address in the user half". It does NOT answer
-// "will loading from it fault". The two are only interchangeable when the
-// faulting instruction carries an exception-table fixup, so a fault at it
-// resumes at a recovery label and reports how much was left instead of killing
-// the kernel. `crates/arch/hal-{x86_64,aarch64}/src/uaccess.rs` provide exactly
-// that: hand-written copy loops whose load and store are registered in
-// `__ex_table`, recovered by the fault dispatcher.
-//
-// A compiler-generated `read_volatile` on a user address has NO such entry.
-// Range-checking one and then reading it raw is a kernel-mode fault waiting for
-// an address that is merely inside the user half and mapped by nothing — which
-// is any pointer a program is free to pass. That shape killed a boot on both
-// arches from a syscall argument.
-//
-// So the scan copies through `raw_copy_from_user` and treats a short copy as
-// the fault it is. The policy — how far to walk, which errno each stopping
-// condition earns — is `scan_cstr`, which takes the copy as a parameter and is
-// therefore drivable, and breakable, from a hosted test with no user memory and
-// no target.
+//! Bounded user-string import. Every load goes through an exception-table
+//! primitive. A short read succeeds if its readable prefix contains NUL.
+//! Both owned and caller-buffer forms use the same page and length bounds.
 
 use alloc::vec::Vec;
 
@@ -42,31 +22,42 @@ use crate::copy::raw_copy_from_user;
 /// pointer with a non-zero length, so no caller has to test for it first.
 /// # C: O(count)
 pub fn strncpy_from_user(base: u64, count: u64) -> Result<Vec<u8>, Errno> {
-    scan_cstr(base, count, |dst, src| {
-        // SAFETY: `raw_copy_from_user` range-checks `src` itself and recovers a user fault through the exception table; `dst` is a live kernel-owned slice writable for its whole length.
-        unsafe { raw_copy_from_user(dst.as_mut_ptr(), src, dst.len()) }
-    })
+    scan_cstr(base, count, read_chunk)
 }
 
-/// Copy a bounded prefix into caller-owned storage, stopping at its first NUL.
-/// The return value is the byte count before NUL, or `dst.len()` when the
-/// prefix contains no terminator. Page-sized copies preserve Linux's
-/// `strncpy_from_user` fault boundary without allocating a temporary `Vec`.
-/// # C: O(dst.len())
+const WORD: usize = size_of::<u64>();
+
+fn read_chunk(dst: &mut [u8], src: u64) -> usize {
+    if dst.len() == WORD && src.is_multiple_of(WORD as u64) {
+        if let Ok(word) = crate::get_user_u64(src) {
+            dst.copy_from_slice(&word.to_ne_bytes());
+            return 0;
+        }
+    }
+    // SAFETY: the raw reader checks the user range and recovers partial reads;
+    // dst is kernel-owned and writable for exactly the requested length.
+    unsafe { raw_copy_from_user(dst.as_mut_ptr(), src, dst.len()) }
+}
+
+/// Copy a bounded prefix, including NUL when present. # C: O(bytes read)
 pub fn strncpy_from_user_into(dst: &mut [u8], base: u64) -> Result<usize, Errno> {
+    scan_prefix(dst, base, &mut read_chunk)
+}
+
+fn scan_prefix(dst: &mut [u8], base: u64, copy: &mut impl FnMut(&mut [u8], u64) -> usize) -> Result<usize, Errno> {
     if base >= USER_VA_END { return Err(Errno::Efault); }
-    let mut done = 0usize;
+    let mut done = 0;
     while done < dst.len() {
-        let cur = base.checked_add(done as u64).ok_or(Errno::Efault)?;
+        let cur = base + done as u64;
         if cur >= USER_VA_END { return Err(Errno::Efault); }
-        let to_page_end = PAGE_SIZE_BYTES - (cur & (PAGE_SIZE_BYTES - 1));
-        let chunk = (dst.len() - done).min(to_page_end as usize).min((USER_VA_END - cur) as usize);
-        // SAFETY: raw_copy_from_user validates the user range and exception-table recovery protects this kernel-owned destination from user faults.
-        let left = unsafe { raw_copy_from_user(dst[done..].as_mut_ptr(), cur, chunk) };
-        let got = chunk.saturating_sub(left);
-        if let Some(i) = dst[done..done + got].iter().position(|&b| b == 0) { return Ok(done + i); }
+        let page_left = PAGE_SIZE_BYTES - (cur & (PAGE_SIZE_BYTES - 1));
+        let size = WORD.min(dst.len() - done).min(page_left as usize).min((USER_VA_END - cur) as usize);
+        let chunk = &mut dst[done..done + size];
+        let left = copy(chunk, cur);
+        let got = size.saturating_sub(left);
+        if let Some(nul) = chunk[..got].iter().position(|&b| b == 0) { return Ok(done + nul); }
         if left != 0 { return Err(Errno::Efault); }
-        done += got;
+        done += size;
     }
     Ok(done)
 }
@@ -94,36 +85,24 @@ pub fn strndup_verdict(b: Vec<u8>, n: u64) -> Result<Vec<u8>, Errno> {
 /// NOT transfer — the same contract `raw_copy_from_user` has, so a fault is
 /// distinguishable from a short but complete read.
 ///
-/// Reads advance one page at a time and never straddle `USER_VA_END`. Page
-/// granularity is not an optimisation detail: it keeps the scan from touching a
-/// page the string does not reach into, and it bounds how much a single
-/// recovered fault has to unwind.
-/// # C: O(count)
+/// Examine at most one word at a time, bounded by the current user page.
+/// Accumulate in a small kernel buffer so short results allocate once, only
+/// for bytes belonging to the string. # C: O(bytes read)
 pub fn scan_cstr(
     base: u64,
     count: u64,
     mut copy: impl FnMut(&mut [u8], u64) -> usize,
 ) -> Result<Vec<u8>, Errno> {
     if base >= USER_VA_END { return Err(Errno::Efault); }
-    let mut out: Vec<u8> = Vec::new();
-    let mut done: u64 = 0;
-    while done < count {
-        let cur = base.checked_add(done).ok_or(Errno::Efault)?;
-        if cur >= USER_VA_END { return Err(Errno::Efault); }
-        let to_page_end = PAGE_SIZE_BYTES - (cur & (PAGE_SIZE_BYTES - 1));
-        let chunk = (count - done).min(to_page_end).min(USER_VA_END - cur) as usize;
-        let at = out.len();
-        out.resize(at + chunk, 0);
-        let left = copy(&mut out[at..], cur);
-        let got = chunk.saturating_sub(left);
-        if let Some(i) = out[at..at + got].iter().position(|&b| b == 0) {
-            out.truncate(at + i);
-            return Ok(out);
-        }
-        // Nothing terminated the string inside what was readable, so the byte
-        // that stopped the copy is the answer: a short copy is a fault.
-        if left != 0 { return Err(Errno::Efault); }
-        done += chunk as u64;
+    const BUFFER: usize = 64;
+    let mut buf = [0; BUFFER];
+    let mut out = Vec::new();
+    while (out.len() as u64) < count {
+        let done = out.len() as u64;
+        let size = (count - done).min(BUFFER as u64) as usize;
+        let read = scan_prefix(&mut buf[..size], base + done, &mut copy)?;
+        out.extend_from_slice(&buf[..read]);
+        if read < size { break; }
     }
     Ok(out)
 }
