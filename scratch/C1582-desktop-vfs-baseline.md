@@ -153,3 +153,17 @@ In a separate instrumented baseline boot, 606,040 inode-permission checks averag
 Each kernel contributed 12 samples of 100,000 calls per operation. The boots ran baseline, candidate, candidate, baseline. The two baseline named-stat medians were 1259.86 and 1276.14 ns and the two candidate medians were 1164.35 and 1158.75 ns. Named stat improved 8.19%, and the incremental pathname work improved 15.41%. The previously measured Linux control on the same fixture and host cores reported 239.00 ns for named stat. Timing a loaded desktop policy remains open. [Raw release samples](B3644-stat-name-cost.csv)
 
 The uninstrumented baseline ELF SHA-256 was `33955a7a02c4753bc8b3c8d78ebe50e1ba1f350fa20ff6eb5ae73be6c8add1bf`, the candidate was `8a4dc229dc5048a9fb0f763de982c97632b2de5a90fd398b69e31f75336a13f4` and the separate attribution ELF was `ea7053124f37dfc71dfb71c378e12ba5f4cb044386e8296de174b5b08b7ae96c`.
+
+### x86 local preemption count on B3646
+
+The static warm syscall control ran on four-vCPU Haswell-v4 KVM guests with the worker pinned to guest CPU 0 and QEMU on host CPUs 2–5. Baseline and candidate used private copies of the same ext4 image. Each boot contributed six rotated samples of 100,000 calls per operation. The table gives median ns/call for each boot in launch order. The final column compares the pooled median of 12 samples per build. [Raw elapsed nanoseconds](B3646-x86-preempt-count.csv)
+
+| Operation | Baseline 1 | GS-local 1 | GS-local 2 | Baseline 2 | Pooled reduction |
+|---|---:|---:|---:|---:|---:|
+| gettid | 213.63 | 168.62 | 168.00 | 200.95 | 21.21% |
+| Stat by open fd | 568.43 | 395.79 | 395.64 | 550.71 | 30.37% |
+| Stat by name | 1247.24 | 833.69 | 828.63 | 1170.53 | 32.98% |
+
+The baseline ELF SHA-256 was `8226a21e27672e04522337fc347d1b61bcdf7ca11ed05a07cd7eeca54f55346f`. The measured candidate was `55a4175c7e4e7db1d07f53f256e939e58fee92b5a74cbd210e02c2963569c823`. The candidate moved local preemption-count operations into aligned GS-relative instructions. The subsequent boot-CPU topology correction and diagnostic-read changes postdate these measurements.
+
+The revised x86 ELF SHA-256 was `20a560df1d8e585f782816a9c6233c871d6edd33221c1c5d2d0432f5abf5fbdb`. On host CPUs 10–13 the warm syscall guest completed all 18 samples. A separate four-worker guest completed 64 affinity changes and 64,000 stat/yield/getcpu loops, with every worker observing all four guest CPUs. Disassembly of the registered spinlock callbacks showed the count updates as GS-relative ADD and XADD at offset four. Hosted tests exercised firmware listing the BSP last in a full topology and decoding extended APIC IDs. The guests exercised migration while all CPUs were online.

@@ -12,6 +12,8 @@ mod cpu;
 mod cpuid;
 mod cpuid_fault;
 pub mod cpufreq;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub mod preempt_count;
 pub mod pkru;
 pub mod debugreg;
 mod fault;
