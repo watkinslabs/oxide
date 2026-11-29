@@ -116,8 +116,12 @@ impl Dentry {
 
     /// Construct an anonymous disconnected dentry. # C: O(1)
     pub fn new_anon(inode: InodeRef) -> Arc<Self> {
-        let sb = match inode.i_sb() { Some(s) => Arc::downgrade(&s), None => Weak::new() };
-        Self::build(None, "/", Some(inode), sb, None, D_DISCONNECTED)
+        let sb = inode.i_sb();
+        // Export handles can later connect this same object to a name. Give
+        // it the filesystem's operations at allocation, like a named dentry.
+        let ops = sb.as_ref().and_then(|s| s.s_root()).and_then(|root| root.d_op());
+        let owner = sb.as_ref().map_or_else(Weak::new, Arc::downgrade);
+        Self::build(None, "/", Some(inode), owner, ops, D_DISCONNECTED)
     }
 
     /// Construct a pseudo dentry with dynamic `d_dname`. # C: O(name.len())

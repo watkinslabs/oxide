@@ -153,3 +153,17 @@ fn without_strict_mode_a_malformed_name_is_opaque_bytes() {
     assert!(generic_ci_validate_strict_name(&folded, &[0xff, 0xfe]));
     assert_eq!(sb.strict_name_ok(&[0xff, 0xfe]), Ok(()));
 }
+
+#[test]
+fn reconnected_directory_keeps_the_superblocks_name_operations() {
+    let _g = guard();
+    let (sb, root) = casefolded_root(0x80, "utf8", false);
+    let inode = dir(&sb, 20, true);
+    let retained = vfs::d_obtain_alias(inode.clone());
+    let target = vfs::d_alloc(&root, "École");
+    let connected = vfs::d_splice_alias(inode, &target);
+    assert!(Arc::ptr_eq(&connected, &retained));
+    assert!(Arc::ptr_eq(&d_lookup(&root, "ÉCOLE").unwrap(), &retained));
+    let child = d_add(&connected, "Child", file(&sb, 21));
+    assert!(Arc::ptr_eq(&d_lookup(&connected, "CHILD").unwrap(), &child));
+}
