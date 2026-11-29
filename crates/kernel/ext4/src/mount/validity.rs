@@ -27,8 +27,7 @@ pub(crate) fn build_system_zones(sb: &Superblock, gdt_buf: &[u8]) -> Vec<(u64, u
     let inode_blocks = (u64::from(sb.inodes_per_group) * u64::from(sb.inode_size) + bs - 1) / bs;
     for group in 0..sb.group_count() {
         let first = u64::from(sb.first_data_block) + u64::from(group) * u64::from(sb.blocks_per_group);
-        let has_super = !sb.has_sparse_super() || group == 0 || group == 1 || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7);
-        if has_super {
+        if sb.group_has_super(group) {
             add(first, 1);
             if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
                 add(first + 1, gdt_blocks);
@@ -41,12 +40,6 @@ pub(crate) fn build_system_zones(sb: &Superblock, gdt_buf: &[u8]) -> Vec<(u64, u
     }
     zones.sort_unstable_by_key(|zone| zone.0);
     zones
-}
-
-fn is_power_of(mut value: u32, base: u32) -> bool {
-    if value < base { return false; }
-    while value % base == 0 { value /= base; }
-    value == 1
 }
 
 impl crate::mount::Mount {

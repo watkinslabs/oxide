@@ -180,7 +180,8 @@ impl Mount {
             inode_generations: alloc::collections::BTreeMap::new(),
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
-        let mut m = Self { dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+        let overhead_blocks = sb.group_metadata_overhead();
+        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        background_active: sched::live::Mutex::new(true), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        faults: super::super::faults::HostedFaults::new(),
@@ -202,6 +203,18 @@ impl Mount {
             // Linux rejects the mount when the journal inode cannot be loaded.
             let journal = m.read_inode(m.sb.journal_inum)?;
             let runs = m.collect_inode_phys_extents(&journal)?;
+            if m.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0 {
+                let bs = u64::from(m.sb.block_size);
+                let inode_blocks = journal.size / bs;
+                let journal_blocks = if behaviour.noload { inode_blocks } else {
+                    let first = runs.iter().find(|run| run.logical == 0).ok_or(MountError::BadBlock)?;
+                    let bytes = read_byte_range(&*m.dev, first.phys * bs, bs as usize)?;
+                    let jsb = crate::jbd2::superblock::JournalSuperblock::parse(&bytes)
+                        .map_err(crate::journal::map_journal_superblock_error)?;
+                    inode_blocks.min(u64::from(jsb.maxlen))
+                };
+                m.overhead_blocks += journal_blocks;
+            }
             for run in runs {
                 m.system_zones.push((run.phys, run.phys.saturating_add(u64::from(run.len))));
             }

@@ -64,14 +64,7 @@ pub(crate) fn gdt_block_byte_offset_for(sb: &Superblock, desc_block: u32) -> u64
     let group = u64::from(desc_block) * desc_per_block;
     let first = u64::from(sb.first_data_block)
         .saturating_add(group.saturating_mul(u64::from(sb.blocks_per_group)));
-    let mut has_super = !sb.has_sparse_super()
-        || group == 0 || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7);
+    let mut has_super = u32::try_from(group).is_ok_and(|g| sb.group_has_super(g));
     if sb.block_size == 1024 && desc_block == 0 && sb.first_data_block == 0 { has_super = true; }
     first.saturating_add(if has_super { 1 } else { 0 }) * u64::from(sb.block_size)
-}
-
-fn is_power_of(mut n: u64, base: u64) -> bool {
-    if n == 0 { return false; }
-    while n % base == 0 { n /= base; }
-    n == 1
 }

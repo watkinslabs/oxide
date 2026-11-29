@@ -494,7 +494,7 @@ impl<'a, 'm> JournalBodyWriter<'a, 'm> {
     }
 }
 
-fn map_journal_superblock_error(error: JournalSuperblockError) -> MountError {
+pub(crate) fn map_journal_superblock_error(error: JournalSuperblockError) -> MountError {
     match error {
         JournalSuperblockError::BadChecksum => MountError::BadChecksum,
         JournalSuperblockError::BadFeatures | JournalSuperblockError::BadChecksumType => {
