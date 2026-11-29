@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 649** — 633 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 650** — 634 `OPEN`, 16 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1103,3 +1103,4 @@ representation, including every subauthority.
 | KI-0957 | OPEN | COVERAGE | high | Per-file journal-mode transitions are verified for ordinary writes. The full ext4/039 run remains partial at its first full-disk write (KI-0961). | Matched C1589 rejected the first +j. B3642 completed twelve flag changes on three 4-MiB files and reached file.4. Guest OOM and a watchdog stall prevented an upstream result. Hosted controls verify data and flags across commit, replay, direct I/O completion, mapped writeback, DAX rejection and failed journal updates. See B3642 in scratch/C1583-ext4-compatibility.md. | ext4 |
 | KI-0961 | OPEN | DEFECT | high | Delayed buffered writes can accept more new file data than the filesystem can back, without returning ENOSPC. | On a 1,048,576-byte image, B3639 and B3642 both accepted 1,049,600 delayed bytes. Immediate allocation on each returned ENOSPC at 988,160 bytes. B3647 preserves the copied prefix and i_size for immediate writes. The bounded opt-in test `buffered_space_image::delalloc_rejects_new_dirty_blocks_at_capacity` reproduces the same overcommit. Outstanding work includes shared space reservation at dirtying, transfer during writeback, release on invalidation, and reporting through statfs. Buffered writes dirty new pages without reserving clusters against available free space. Unmodified ext4/039 reached its first full-disk write on B3642 and the guest OOM killer ran. See B3642 in scratch/C1583-ext4-compatibility.md. | ext4 |
 | KI-0965 | OPEN | DEFECT | med | POSIX timer exact-disable, signal rearm/delete, and monotonic overrun differ in the upstream timers selftest. | Unmodified timers/posix_timers on pinned Fedora Linux passed 19/19. Pre-B3652 Oxide guest passed 15/19 and failed cases 1, 10, 11, 17. Hosted tests do not cover these observed results. | sched |
+| KI-0966 | OPEN | DEFECT | high | A user task catching SIGVTALRM terminates with SIGSEGV on AArch64. | Old and candidate two-CPU ARM guests using the same static glibc binary return wait status 139 before completing the virtual timer handler test. Both pass sigaction and setitimer; x86 handler test passes. Evidence in the B3652 accounting matrix. | arm64 |

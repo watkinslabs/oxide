@@ -48,7 +48,7 @@ fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
 /// up; single-CPU; IRQs masked.
 /// # C: O(phdrs) parse + O(log N) enqueue
 /// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
+pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! {
     if !sched::live::runqueue_active() {
         // SAFETY: boot path; allocator up; no concurrent runqueue users.
         unsafe { sched::live::install_default_runqueue(); }
@@ -117,7 +117,7 @@ pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
         spawn_user_blob_with_vpid(
             init_blob, "init",
             0xC0DE_0002, /* vtgid */ 1, /* vtid */ 1,
-            init_argv,
+            init_argv, map_vdso,
         );
     }
     // PID 1 is now fully formed (fd table installed). Enable IRQs: the
@@ -164,6 +164,7 @@ unsafe fn spawn_user_blob_with_vpid(
     vpid_tgid: u32,
     vpid_tid:  u32,
     argv:      &[&[u8]],
+    map_vdso: fn(&vmm::AddressSpace) -> Option<u64>,
 ) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
     use hal::{MmuOps, UserVirtAddr};
@@ -277,13 +278,17 @@ unsafe fn spawn_user_blob_with_vpid(
     }
     #[cfg(feature = "debug-boot")]
     klog::write_raw(b"[INFO]  user-blob: stack prefault ok\n");
+    let Some(vdso_ehdr) = map_vdso(&mm) else {
+        klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
+        return;
+    };
     let layout = match elf_load::stack::build_user_stack(
             stack_plan,
             argv_ref, &[b"TERM=vt100" as &[u8]],
             &img,
             &random16,
             argv_ref.first().copied().unwrap_or(b""),
-            0, // smoke: no vDSO mapped
+            vdso_ehdr,
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap(),
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap2(),
             // The smoke loader runs before any credential exists: uid 0,

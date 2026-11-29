@@ -353,12 +353,12 @@ fn handoff_to_userspace(info: &BootInfo) {
         fs::ptrace::install();
         #[cfg(feature = "debug-wrotelock")]
         pmm::user_as::install_lock_step_hook();
-        smoke::elf::run_as_task(info.hhdm_offset);
+        smoke::elf::run_as_task(syscalls::vdso::map_into);
     }
     // SAFETY: same mounted-rootfs, scheduler-running handoff point as the
     // x86_64 arm above.
     #[cfg(target_arch = "aarch64")]
-    unsafe { smoke::elf_arm::run(); }
+    unsafe { smoke::elf_arm::run(syscalls::vdso::map_into); }
 }
 
 /// Boot mount registration: do the single namei walk to the mountpoint

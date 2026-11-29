@@ -159,7 +159,7 @@ fn elf_smoke_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
 /// CPU; DAIF.I masked.
 /// # C: O(phdrs) parse + O(1) drop
 /// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run() -> ! {
+pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! {
     use vmm::{VmaBacking, VmaFlags, VmaProt};
     use hal::UserVirtAddr;
 
@@ -267,7 +267,7 @@ pub unsafe fn run() -> ! {
     // post-smoke behavior. Without this the arm boot path halted
     // forever right here, leaving the user staring at a kernel-only
     // log with no way to interact (`make qemu-arm` was useless).
-    spawn_init_from_rootfs_arm();
+    spawn_init_from_rootfs_arm(map_vdso);
 
     // F152-arm: re-arm CNTV periodic timer for the userland phase.
     // The canary smoke disarmed CNTV; without re-arming, the only
@@ -300,7 +300,7 @@ pub unsafe fn run() -> ! {
 /// init binary, mmaps a user stack, spawns a user task on the
 /// runqueue. Returns when the spawn machinery is done; the task
 /// runs on the next schedule().
-fn spawn_init_from_rootfs_arm() {
+fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
     use hal::{MmuOps, UserVirtAddr};
 
@@ -391,13 +391,17 @@ fn spawn_init_from_rootfs_arm() {
         debug_irq! { klog::kerror!("init-arm: stack populate failed"); }
         return;
     }
+    let Some(vdso_ehdr) = map_vdso(&mm) else {
+        klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
+        return;
+    };
     let layout = match elf_load::stack::build_user_stack(
             stack_plan,
             argv0, &[b"TERM=vt100" as &[u8]],
             &img,
             &random16,
             init_path,
-            0, // smoke: no vDSO mapped
+            vdso_ehdr,
             <hal_aarch64::ArmCpuOps as hal::CpuOps>::cpu_hwcap(),
             <hal_aarch64::ArmCpuOps as hal::CpuOps>::cpu_hwcap2(),
             // The smoke loader runs before any credential exists: uid 0,
