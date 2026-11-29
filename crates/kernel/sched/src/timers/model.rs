@@ -1,6 +1,9 @@
 // Hosted POSIX timer state model. Kernel glue supplies native clock samples and signal state.
 // Clock-id decode and the per-clock callback tables belong to `posix_clock`.
 
+#[path = "slots.rs"]
+pub mod slots;
+
 pub(crate) use crate::posix_clock::ClockSpec;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub(crate) use crate::posix_clock::{ClockError, CpuClock, CpuMeasure};

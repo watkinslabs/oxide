@@ -8,7 +8,7 @@ mod exec;
 pub mod group_acct;
 pub mod shared_signal;
 use crate::pid::PidIdentity;
-use crate::timers::slots::TimerTable;
+use crate::timer_model::slots::TimerTable;
 use crate::Task;
 /// Reserved initial bit for the native Windows diagnostic event set.
 pub const NT_WINDOWS_MILESTONE_INITIAL: u8 = 1;
