@@ -231,7 +231,7 @@ impl InodeOps for OvlOps {
         ovl(inode)?.real().ok_or(VfsError::Einval)?.get_link()
     }
 
-    fn getattr(&self, inode: &Inode, idmap: &Idmap, mask: u32, flags: u32) -> vfs::getattr::Kstat {
+    fn getattr(&self, inode: &Inode, idmap: &Idmap, _sb: Option<&vfs::superblock::SuperBlock>, mask: u32, flags: u32) -> vfs::getattr::Kstat {
         let mut st = match ovl_of(inode).and_then(|o| o.real()) {
             Some(r) => r.getattr_mask(idmap, mask, flags),
             None => return vfs::getattr::Kstat::default(),

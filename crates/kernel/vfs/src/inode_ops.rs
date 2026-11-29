@@ -256,6 +256,7 @@ pub trait InodeOps: Send + Sync {
     /// `i_op->getattr` — assemble the stat/statx `Kstat`. Default
     /// `generic_fillattr` over the concrete inode fields + mount idmap.
     ///
+    /// `sb` pins this inode's owning superblock through VFS post-processing.
     /// `request_mask` is the statx mask the caller asked for and `query_flags`
     /// carries the sync-type selector. Both are part of the backend contract,
     /// not decoration: the request-gated `STATX_*` fields cost real work (an
@@ -264,9 +265,9 @@ pub trait InodeOps: Send + Sync {
     /// filesystem can be told to answer from cache. Omitting them from this
     /// signature made every such field unimplementable and silently discarded
     /// the sync-type selector after validating it. # C: O(1)
-    fn getattr(&self, inode: &Inode, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
+    fn getattr(&self, inode: &Inode, idmap: &Idmap, sb: Option<&crate::superblock::SuperBlock>, request_mask: u32, query_flags: u32) -> Kstat {
         let _ = (request_mask, query_flags);
-        crate::getattr::generic_fillattr(inode, idmap)
+        crate::getattr::generic_fillattr_with_super(inode, idmap, sb)
     }
 
     /// Filesystem-specific relaxation for non-owner timestamp updates, the

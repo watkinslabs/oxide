@@ -1,4 +1,5 @@
-use super::{dio_inode_supported, HoleOrData, seek_in_runs};
+use super::file_ops::{dio_inode_supported, seek_in_runs};
+use vfs::file_ops::HoleOrData;
 use crate::inode::{self, flags};
 use vfs::VfsError;
 

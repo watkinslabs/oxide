@@ -43,7 +43,13 @@ fn syscost_profiler_does_not_enable_serial_workload_traces() {
 #[test]
 fn syscall_process_irqs_close_before_return_work() {
     let dispatch = include_str!("dispatch/core.rs");
-    let enable = dispatch.find("ProcessIrqs::enable()").expect("process IRQ guard");
+    let bind = dispatch.find("let process_irqs = crate::dispatch_frame_order::bind_then_enable(")
+        .expect("single entry publication before enabling process IRQs");
+    let frame = dispatch.find("task.security.svc_frame.store(").expect("ARM task frame");
+    let snapshot = dispatch.find("task.record_syscall_snapshot(").expect("procfs entry snapshot");
+    let enable = dispatch.find("super::process_irq::ProcessIrqs::enable").expect("process IRQ guard");
+    assert!(bind < frame && frame < snapshot && snapshot < enable);
+    assert_eq!(dispatch.matches("ProcessIrqs::enable").count(), 1, "one IRQ enable on both architectures");
     let route = dispatch.find("dispatch_routed_syscall(entry, nr, &args)").expect("syscall routes");
     let close = dispatch.rfind("drop(process_irqs);").expect("IRQ guard close");
     // Match the call by receiver and leading arguments, not its whole signature:

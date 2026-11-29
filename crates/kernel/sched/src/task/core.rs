@@ -17,7 +17,7 @@ pub struct TaskCore {
     pub nt_teb: AtomicU64,
     /// Handle-visible NT creation has not committed its task publication yet.
     pub nt_creation_pending: AtomicBool,
-    pub nt_native_thread: Spinlock<crate::nt_native_thread::State, TaskListClass>,
+    pub nt_native_thread: crate::nt_native_thread::Attachment,
     /// Win32 thread entry address published at native NT thread creation.
     pub nt_start_address: AtomicU64,
     /// Thread-local Windows preferred UI-language multi-string and input mode.
@@ -167,7 +167,7 @@ pub struct TaskCore {
     pub vtime_state: AtomicU8,
     pub last_syscall_nr: AtomicU32, // diag: last syscall nr entered (u32::MAX=none); stamped in diag::note_syscall
     pub nsyscalls: AtomicU64,        // diag: monotonic syscall-entry count (sysrq/watchdog dump)
-    pub syscall_snapshot: Spinlock<SyscallSnapshot, TaskListClass>,
+    pub(crate) syscall_snapshot: super::syscall_snapshot::EntrySnapshot,
     /// Linux `task_struct::min_flt` / `maj_flt` — page faults resolved without
     /// and with a backing-store read. Feed `/proc/<pid>/stat` fields 10/12 and
     /// `PERF_COUNT_SW_PAGE_FAULTS{,_MIN,_MAJ}`.

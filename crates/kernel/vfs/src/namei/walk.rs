@@ -359,16 +359,14 @@ impl Nameidata {
             if self.rcu && (is_final || child.is_mounted())
                 && !self.unlazy_walk(&child, cseq, m_seq) { return Ok(WalkOutcome::Restart); }
 
-            // KEYSTONE — mount crossing (Linux `__follow_mount`): switch the
-            // current dentry to the mounted fs's `s_root`, looping for stacked
-            // overmounts. `VfsPath.dentry` thus becomes the mounted-fs dentry.
-            let (nd, ni, nm) = follow_mount_down(child.clone(), self.cur_mnt_id)?;
-            // RESOLVE_NO_XDEV: a component that descends INTO a mount (the
-            // crossed mount id differs) is rejected (Linux `LOOKUP_NO_XDEV`).
-            if self.flags.no_xdev && nm != self.cur_mnt_id { return Err(VfsError::Exdev); }
-            // D22: validate the child's binding survived our use (name read +
-            // mount crossing) before committing it as the new walk position.
+            // Ordinary children already carry a pinned inode from lookup.
+            // A managed or rebound child needs the current mount and inode.
+            let crossed = if child.is_mounted() || !child.references_inode(&child_inode) {
+                Some(follow_mount_down(child.clone(), self.cur_mnt_id)?)
+            } else { None };
             if renamed(&child, cseq) { return Ok(WalkOutcome::Restart); }
+            let (nd, ni, nm) = crossed.unwrap_or((child, child_inode, self.cur_mnt_id));
+            if self.flags.no_xdev && nm != self.cur_mnt_id { return Err(VfsError::Exdev); }
             self.cur_dentry = nd;
             self.cur_inode = ni;
             self.cur_mnt_id = nm;

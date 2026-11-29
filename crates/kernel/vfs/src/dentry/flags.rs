@@ -89,3 +89,84 @@ pub const D_REGULAR_TYPE:   u32 = 0x0040_0000;
 pub const D_SPECIAL_TYPE:   u32 = 0x0050_0000;
 /// Symlink (Linux `DCACHE_SYMLINK_TYPE`).
 pub const D_SYMLINK_TYPE:   u32 = 0x0060_0000;
+
+use super::Dentry;
+use core::sync::atomic::Ordering;
+
+impl Dentry {
+    /// `d_flags` snapshot. # C: O(1)
+    pub fn flags(&self) -> u32 { self.d_flags.load(Ordering::Relaxed) }
+
+    pub(super) fn set_flag(&self, bit: u32, on: bool) {
+        if on { self.d_flags.fetch_or(bit, Ordering::Relaxed); }
+        else { self.d_flags.fetch_and(!bit, Ordering::Relaxed); }
+    }
+
+    /// Mark/clear presence in the global `dentry_hashtable` (`D_HASHED`).
+    /// # C: O(1)
+    pub fn set_hashed(&self, on: bool) { self.set_flag(D_HASHED, on); }
+    /// # C: O(1)
+    pub fn is_hashed(&self) -> bool { self.flags() & D_HASHED != 0 }
+    /// True iff this dentry is absent from the global hashtable (Linux
+    /// `d_unhashed` — `!(d_flags & DCACHE_HASHED)`). # C: O(1)
+    pub fn is_unhashed(&self) -> bool { self.flags() & D_HASHED == 0 }
+    /// True iff this dentry was unlinked while still pinned open (Linux
+    /// `d_unlinked`: `d_unhashed(d) && !IS_ROOT(d)`). A removed-but-open file
+    /// keeps its parent link but drops out of the hash; `dentry_path` suffixes
+    /// its reconstructed name with " (deleted)". A superblock root is never
+    /// "unlinked" even while unhashed. # C: O(1)
+    pub fn is_unlinked(&self) -> bool {
+        loop {
+            let seq = self.read_seqbegin();
+            let unlinked = self.is_unhashed() && !self.is_root();
+            if !self.read_seqretry(seq) { return unlinked; }
+        }
+    }
+
+    /// LRU bookkeeping bits (`16§98`). # C: O(1)
+    pub fn set_on_lru(&self, on: bool) { self.set_flag(D_LRU, on); }
+    /// # C: O(1)
+    pub fn is_on_lru(&self) -> bool { self.flags() & D_LRU != 0 }
+    /// # C: O(1)
+    pub fn set_referenced(&self, on: bool) { self.set_flag(D_REFERENCED, on); }
+    /// # C: O(1)
+    pub fn is_referenced(&self) -> bool { self.flags() & D_REFERENCED != 0 }
+
+    /// `d_op->d_hash` present, from the `D_OP_HASH` presence bit — no `d_op`
+    /// deref (Linux `d_flags & DCACHE_OP_HASH`). # C: O(1)
+    pub fn d_has_op_hash(&self) -> bool { self.flags() & D_OP_HASH != 0 }
+    /// `d_op->d_compare` present (Linux `DCACHE_OP_COMPARE`). The `__d_lookup`
+    /// hot path tests this before calling `d_compare`. # C: O(1)
+    pub fn d_has_op_compare(&self) -> bool { self.flags() & D_OP_COMPARE != 0 }
+    /// `d_op->d_revalidate` present (Linux `DCACHE_OP_REVALIDATE`). # C: O(1)
+    pub fn d_has_op_revalidate(&self) -> bool { self.flags() & D_OP_REVALIDATE != 0 }
+    /// `d_op->d_weak_revalidate` present (Linux `DCACHE_OP_WEAK_REVALIDATE`).
+    /// `complete_walk` tests this on the final dentry before the one-shot weak
+    /// revalidation. # C: O(1)
+    pub fn d_has_op_weak_revalidate(&self) -> bool { self.flags() & D_OP_WEAK_REVALIDATE != 0 }
+    /// `d_op->d_delete` present (Linux `DCACHE_OP_DELETE`). `dput` tests this
+    /// before consulting `d_delete` on the final put. # C: O(1)
+    pub fn d_has_op_delete(&self) -> bool { self.flags() & D_OP_DELETE != 0 }
+    /// `d_op->d_dname` present (Linux `DCACHE_OP_DNAME`). `d_path`/`dentry_path`
+    /// test this to render the name dynamically instead of parent-walking — set
+    /// only on `d_alloc_pseudo` dentries (pipe/socket/anon-inode). # C: O(1)
+    pub fn d_has_op_dname(&self) -> bool { self.flags() & D_OP_DNAME != 0 }
+    /// `d_op->d_prune` present (Linux `DCACHE_OP_PRUNE`). `dentry_kill` tests
+    /// this before firing `d_prune` on a dentry about to leave the cache.
+    /// # C: O(1)
+    pub fn d_has_op_prune(&self) -> bool { self.flags() & D_OP_PRUNE != 0 }
+
+    /// `D_MOUNTED` hint — true iff ≥1 mount (any namespace) is attached on this
+    /// dentry (Linux `d_mountpoint`: `d_flags & DCACHE_MOUNTED`). Refcounted via
+    /// the `struct mountpoint` `m_count` in [`crate::mntns`]. # C: O(1)
+    pub fn is_mounted(&self) -> bool { self.flags() & D_MOUNTED != 0 }
+
+    /// Set `D_MOUNTED` (Linux `d_set_mounted`). Called on the `m_count` 0→1
+    /// create path in [`crate::mntns::get_mountpoint`]. # C: O(1)
+    pub(crate) fn set_mounted(&self) { self.d_flags.fetch_or(D_MOUNTED, Ordering::Relaxed); }
+
+    /// Clear `D_MOUNTED` (Linux `__put_mountpoint` last drop). Called on the
+    /// `m_count` 1→0 drop in [`crate::mntns::put_mountpoint`]. # C: O(1)
+    pub(crate) fn clear_mounted(&self) { self.d_flags.fetch_and(!D_MOUNTED, Ordering::Relaxed); }
+
+}

@@ -191,30 +191,6 @@ impl Dentry {
     /// `d_op` — per-dentry operation vector, if any. # C: O(1)
     pub fn d_op(&self) -> Option<&'static DentryOps> { self.d_op }
 
-    /// `d_op->d_hash` present, from the `D_OP_HASH` presence bit — no `d_op`
-    /// deref (Linux `d_flags & DCACHE_OP_HASH`). # C: O(1)
-    pub fn d_has_op_hash(&self) -> bool { self.flags() & D_OP_HASH != 0 }
-    /// `d_op->d_compare` present (Linux `DCACHE_OP_COMPARE`). The `__d_lookup`
-    /// hot path tests this before calling `d_compare`. # C: O(1)
-    pub fn d_has_op_compare(&self) -> bool { self.flags() & D_OP_COMPARE != 0 }
-    /// `d_op->d_revalidate` present (Linux `DCACHE_OP_REVALIDATE`). # C: O(1)
-    pub fn d_has_op_revalidate(&self) -> bool { self.flags() & D_OP_REVALIDATE != 0 }
-    /// `d_op->d_weak_revalidate` present (Linux `DCACHE_OP_WEAK_REVALIDATE`).
-    /// `complete_walk` tests this on the final dentry before the one-shot weak
-    /// revalidation. # C: O(1)
-    pub fn d_has_op_weak_revalidate(&self) -> bool { self.flags() & D_OP_WEAK_REVALIDATE != 0 }
-    /// `d_op->d_delete` present (Linux `DCACHE_OP_DELETE`). `dput` tests this
-    /// before consulting `d_delete` on the final put. # C: O(1)
-    pub fn d_has_op_delete(&self) -> bool { self.flags() & D_OP_DELETE != 0 }
-    /// `d_op->d_dname` present (Linux `DCACHE_OP_DNAME`). `d_path`/`dentry_path`
-    /// test this to render the name dynamically instead of parent-walking — set
-    /// only on `d_alloc_pseudo` dentries (pipe/socket/anon-inode). # C: O(1)
-    pub fn d_has_op_dname(&self) -> bool { self.flags() & D_OP_DNAME != 0 }
-    /// `d_op->d_prune` present (Linux `DCACHE_OP_PRUNE`). `dentry_kill` tests
-    /// this before firing `d_prune` on a dentry about to leave the cache.
-    /// # C: O(1)
-    pub fn d_has_op_prune(&self) -> bool { self.flags() & D_OP_PRUNE != 0 }
-
     /// Dynamic path string from `d_op->d_dname`, if this is a pseudo dentry that
     /// renders its own name (Linux `dentry->d_op->d_dname`). `None` ⇒ ordinary
     /// dentry, reconstruct by the parent walk. # C: O(d_dname)
@@ -235,45 +211,6 @@ impl Dentry {
 
     /// `d_name.hash` — precomputed `full_name_hash`. # C: O(1)
     pub fn d_hash(&self) -> u32 { self.location.read(&sync::rcu_read_lock()).name.hash }
-
-    /// `d_flags` snapshot. # C: O(1)
-    pub fn flags(&self) -> u32 { self.d_flags.load(Ordering::Relaxed) }
-
-    fn set_flag(&self, bit: u32, on: bool) {
-        let mut f = self.d_flags.load(Ordering::Relaxed);
-        if on { f |= bit; } else { f &= !bit; }
-        self.d_flags.store(f, Ordering::Relaxed);
-    }
-
-    /// Mark/clear presence in the global `dentry_hashtable` (`D_HASHED`).
-    /// # C: O(1)
-    pub fn set_hashed(&self, on: bool) { self.set_flag(D_HASHED, on); }
-    /// # C: O(1)
-    pub fn is_hashed(&self) -> bool { self.flags() & D_HASHED != 0 }
-    /// True iff this dentry is absent from the global hashtable (Linux
-    /// `d_unhashed` — `!(d_flags & DCACHE_HASHED)`). # C: O(1)
-    pub fn is_unhashed(&self) -> bool { self.flags() & D_HASHED == 0 }
-    /// True iff this dentry was unlinked while still pinned open (Linux
-    /// `d_unlinked`: `d_unhashed(d) && !IS_ROOT(d)`). A removed-but-open file
-    /// keeps its parent link but drops out of the hash; `dentry_path` suffixes
-    /// its reconstructed name with " (deleted)". A superblock root is never
-    /// "unlinked" even while unhashed. # C: O(1)
-    pub fn is_unlinked(&self) -> bool {
-        loop {
-            let seq = self.read_seqbegin();
-            let unlinked = self.is_unhashed() && !self.is_root();
-            if !self.read_seqretry(seq) { return unlinked; }
-        }
-    }
-
-    /// LRU bookkeeping bits (`16§98`). # C: O(1)
-    pub fn set_on_lru(&self, on: bool) { self.set_flag(D_LRU, on); }
-    /// # C: O(1)
-    pub fn is_on_lru(&self) -> bool { self.flags() & D_LRU != 0 }
-    /// # C: O(1)
-    pub fn set_referenced(&self, on: bool) { self.set_flag(D_REFERENCED, on); }
-    /// # C: O(1)
-    pub fn is_referenced(&self) -> bool { self.flags() & D_REFERENCED != 0 }
 
     /// `d_count` (lockref) snapshot. # C: O(1)
     pub fn d_count(&self) -> i64 { self.d_count.read() }
@@ -342,9 +279,8 @@ impl Dentry {
     /// preserving every other `d_flags` bit. Linux `__d_set_inode_and_type`.
     /// # C: O(1)
     fn set_type(&self, bits: u32) {
-        let mut f = self.d_flags.load(Ordering::Relaxed);
-        f = (f & !D_TYPE_MASK) | (bits & D_TYPE_MASK);
-        self.d_flags.store(f, Ordering::Relaxed);
+        let _ = self.d_flags.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |flags| Some((flags & !D_TYPE_MASK) | (bits & D_TYPE_MASK)));
     }
 
     /// Cached `DCACHE_ENTRY_TYPE` field — a `D_*_TYPE` value. # C: O(1)
@@ -427,6 +363,11 @@ impl Dentry {
 
     /// Cached inode, if positive. Read-locks the slot. # C: O(1)
     pub fn inode(&self) -> Option<InodeRef> { self.inode.read().clone() }
+
+    /// Compare an independently pinned inode with the published binding. # C: O(1)
+    pub(crate) fn references_inode(&self, inode: &InodeRef) -> bool {
+        core::ptr::eq(self.inode_ptr.load(Ordering::Acquire), Arc::as_ptr(inode))
+    }
 
     /// Clone the RCU-published inode. The guard pins replaced owners until
     /// the reader has acquired an independent Arc reference. # C: O(1)
@@ -533,17 +474,5 @@ impl Dentry {
         self.children.read().values().cloned().collect()
     }
 
-    /// `D_MOUNTED` hint — true iff ≥1 mount (any namespace) is attached on this
-    /// dentry (Linux `d_mountpoint`: `d_flags & DCACHE_MOUNTED`). Refcounted via
-    /// the `struct mountpoint` `m_count` in [`crate::mntns`]. # C: O(1)
-    pub fn is_mounted(&self) -> bool { self.flags() & D_MOUNTED != 0 }
-
-    /// Set `D_MOUNTED` (Linux `d_set_mounted`). Called on the `m_count` 0→1
-    /// create path in [`crate::mntns::get_mountpoint`]. # C: O(1)
-    pub(crate) fn set_mounted(&self) { self.d_flags.fetch_or(D_MOUNTED, Ordering::Relaxed); }
-
-    /// Clear `D_MOUNTED` (Linux `__put_mountpoint` last drop). Called on the
-    /// `m_count` 1→0 drop in [`crate::mntns::put_mountpoint`]. # C: O(1)
-    pub(crate) fn clear_mounted(&self) { self.d_flags.fetch_and(!D_MOUNTED, Ordering::Relaxed); }
 
 }

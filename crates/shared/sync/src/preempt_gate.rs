@@ -60,24 +60,32 @@ static CPU_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 #[cfg(feature = "debug-preempt")]
 const HELD_LOCK_DEPTH: usize = 48;
 
+/// The owning CPU updates its depth on every spinning lock. Keep that word
+/// and its frames together and off the cache lines updated by other CPUs.
 #[cfg(feature = "debug-preempt")]
-static HELD_RANKS: [[AtomicU16; HELD_LOCK_DEPTH]; crate::MAX_CPUS] =
-    [const { [const { AtomicU16::new(0) }; HELD_LOCK_DEPTH] }; crate::MAX_CPUS];
+#[repr(C, align(64))]
+struct HeldLocks {
+    depth: AtomicU8,
+    overflow: AtomicU8,
+    frames: [HeldFrame; HELD_LOCK_DEPTH],
+}
+
 #[cfg(feature = "debug-preempt")]
-static HELD_DEPTH: [AtomicU8; crate::MAX_CPUS] = [const { AtomicU8::new(0) }; crate::MAX_CPUS];
+struct HeldFrame {
+    rank: AtomicU16,
+    site: AtomicPtr<Location<'static>>,
+}
+
 #[cfg(feature = "debug-preempt")]
-static HELD_OVERFLOW: [AtomicU8; crate::MAX_CPUS] = [const { AtomicU8::new(0) }; crate::MAX_CPUS];
+static HELD: [HeldLocks; crate::MAX_CPUS] = [const { HeldLocks {
+    depth: AtomicU8::new(0),
+    overflow: AtomicU8::new(0),
+    frames: [const { HeldFrame {
+        rank: AtomicU16::new(0), site: AtomicPtr::new(core::ptr::null_mut()),
+    } }; HELD_LOCK_DEPTH],
+} }; crate::MAX_CPUS];
 #[cfg(feature = "debug-preempt")]
 static FORGOTTEN_MISMATCH_REPORTED: AtomicU8 = AtomicU8::new(0);
-
-/// Where each held frame was acquired, as a `&'static Location` the compiler
-/// supplies through `#[track_caller]`. A rank names a lock CLASS, and a class
-/// has many call sites — the site is what turns "something at rank 100" into
-/// the line to read. Captured with no stack walking: a frame-pointer walk from
-/// inside the allocator faulted the guest twice before this shape replaced it.
-#[cfg(feature = "debug-preempt")]
-static HELD_SITES: [[AtomicPtr<Location<'static>>; HELD_LOCK_DEPTH]; crate::MAX_CPUS] =
-    [const { [const { AtomicPtr::new(core::ptr::null_mut()) }; HELD_LOCK_DEPTH] }; crate::MAX_CPUS];
 
 #[cfg(feature = "debug-preempt")]
 fn cpu_slot(cpu: usize) -> usize { cpu.min(crate::MAX_CPUS - 1) }
@@ -86,13 +94,13 @@ fn cpu_slot(cpu: usize) -> usize { cpu.min(crate::MAX_CPUS - 1) }
 #[inline(never)]
 fn trace_push(cpu: usize, rank: u16, site: &'static Location<'static>) {
     let cpu = cpu_slot(cpu);
-    let depth = HELD_DEPTH[cpu].load(Ordering::Relaxed) as usize;
+    let depth = HELD[cpu].depth.load(Ordering::Relaxed) as usize;
     if depth < HELD_LOCK_DEPTH {
-        HELD_RANKS[cpu][depth].store(rank, Ordering::Relaxed);
-        HELD_SITES[cpu][depth].store(site as *const _ as *mut _, Ordering::Relaxed);
-        HELD_DEPTH[cpu].store((depth + 1) as u8, Ordering::Relaxed);
+        HELD[cpu].frames[depth].rank.store(rank, Ordering::Relaxed);
+        HELD[cpu].frames[depth].site.store(site as *const _ as *mut _, Ordering::Relaxed);
+        HELD[cpu].depth.store((depth + 1) as u8, Ordering::Relaxed);
     } else {
-        HELD_OVERFLOW[cpu].fetch_add(1, Ordering::Relaxed);
+        HELD[cpu].overflow.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -100,14 +108,14 @@ fn trace_push(cpu: usize, rank: u16, site: &'static Location<'static>) {
 #[inline(never)]
 fn trace_pop(cpu: usize) {
     let cpu = cpu_slot(cpu);
-    let overflow = HELD_OVERFLOW[cpu].load(Ordering::Relaxed);
+    let overflow = HELD[cpu].overflow.load(Ordering::Relaxed);
     if overflow != 0 {
-        HELD_OVERFLOW[cpu].store(overflow - 1, Ordering::Relaxed);
+        HELD[cpu].overflow.store(overflow - 1, Ordering::Relaxed);
         return;
     }
-    let depth = HELD_DEPTH[cpu].load(Ordering::Relaxed);
+    let depth = HELD[cpu].depth.load(Ordering::Relaxed);
     if depth == 0 { return; }
-    HELD_DEPTH[cpu].store(depth - 1, Ordering::Relaxed);
+    HELD[cpu].depth.store(depth - 1, Ordering::Relaxed);
 }
 
 #[cfg(feature = "debug-preempt")]
@@ -123,9 +131,9 @@ fn installed_cpu() -> usize {
 #[cfg(feature = "debug-preempt")]
 pub fn held_rank() -> u16 {
     let cpu = cpu_slot(installed_cpu());
-    let depth = HELD_DEPTH[cpu].load(Ordering::Relaxed);
+    let depth = HELD[cpu].depth.load(Ordering::Relaxed);
     if depth == 0 { return 0; }
-    HELD_RANKS[cpu][(depth - 1) as usize].load(Ordering::Relaxed)
+    HELD[cpu].frames[(depth - 1) as usize].rank.load(Ordering::Relaxed)
 }
 
 /// Print every held frame on this CPU as `rank@file:line`, outermost first.
@@ -147,19 +155,19 @@ pub fn write_held_stack() { write_held_stack_on(installed_cpu()); }
 #[cfg(feature = "debug-preempt")]
 pub fn held_frame_on(cpu: usize, i: usize) -> Option<(u16, Option<&'static Location<'static>>)> {
     let cpu = cpu_slot(cpu);
-    if i >= (HELD_DEPTH[cpu].load(Ordering::Relaxed) as usize).min(HELD_LOCK_DEPTH) { return None; }
-    let site = HELD_SITES[cpu][i].load(Ordering::Relaxed);
-    // SAFETY: held_frame_on reads HELD_SITES, whose slots only ever hold a
+    if i >= (HELD[cpu].depth.load(Ordering::Relaxed) as usize).min(HELD_LOCK_DEPTH) { return None; }
+    let site = HELD[cpu].frames[i].site.load(Ordering::Relaxed);
+    // SAFETY: held_frame_on reads an atomic site slot which only ever holds a
     // `&'static Location` the compiler materialised for a `#[track_caller]`
     // call site; such a value lives for the whole program and is never freed.
     let site = if site.is_null() { None } else { Some(unsafe { &*site }) };
-    Some((HELD_RANKS[cpu][i].load(Ordering::Relaxed), site))
+    Some((HELD[cpu].frames[i].rank.load(Ordering::Relaxed), site))
 }
 
 /// Tracked depth on `cpu`, clamped to the trace capacity. # C: O(1)
 #[cfg(feature = "debug-preempt")]
 pub fn held_depth_on(cpu: usize) -> usize {
-    (HELD_DEPTH[cpu_slot(cpu)].load(Ordering::Relaxed) as usize).min(HELD_LOCK_DEPTH)
+    (HELD[cpu_slot(cpu)].depth.load(Ordering::Relaxed) as usize).min(HELD_LOCK_DEPTH)
 }
 
 /// Print every held frame on `cpu` as `rank@file:line`, outermost first.
@@ -185,8 +193,8 @@ pub fn write_held_stack_on(cpu: usize) {
 #[cfg(feature = "debug-preempt")]
 pub fn held_trace() -> (u16, u8, u8) {
     let cpu = cpu_slot(installed_cpu());
-    (held_rank(), HELD_DEPTH[cpu].load(Ordering::Relaxed),
-     HELD_OVERFLOW[cpu].load(Ordering::Relaxed))
+    (held_rank(), HELD[cpu].depth.load(Ordering::Relaxed),
+     HELD[cpu].overflow.load(Ordering::Relaxed))
 }
 
 /// Diagnostic gate state paired with one spinning-lock acquisition.
@@ -278,8 +286,7 @@ pub(crate) fn acquire(rank: u16) -> PreemptToken {
     // struct of fn pointers.
     let ops = unsafe { *p };
     (ops.disable)();
-    let cpu = cpu_slot(installed_cpu());
-    trace_push(cpu, rank, site);
+    trace_push(installed_cpu(), rank, site);
     PreemptToken { enable: Some(ops.enable) }
 }
 
@@ -297,7 +304,7 @@ pub(crate) fn acquire(rank: u16) -> PreemptToken {
 #[inline]
 #[track_caller]
 pub(crate) fn acquire_trace_only(rank: u16) -> PreemptToken {
-    trace_push(cpu_slot(installed_cpu()), rank, Location::caller());
+    trace_push(installed_cpu(), rank, Location::caller());
     PreemptToken { enable: None }
 }
 

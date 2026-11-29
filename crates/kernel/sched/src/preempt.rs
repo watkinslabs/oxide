@@ -273,8 +273,7 @@ pub fn preempt_count_add(n: u32) { preempt_count_add_local(n); }
 /// Raw subtract from this CPU's count (Linux `preempt_count_sub`). No
 /// reschedule check — the bh layer decides when to resched. # C: O(1)
 #[track_caller] pub fn preempt_count_sub(n: u32) {
-    let prev = preempt_count_sub_local(n);
-    debug_assert!(prev >= n, "preempt_count_sub underflow");
+    local::sub_without_reschedule(n);
 }
 
 /// The single resched decision: a reschedule was requested AND this is a
@@ -328,11 +327,7 @@ pub fn preempt_disable() {
 /// switching back into a preempt-off region).
 /// # C: O(1)
 #[track_caller] pub fn preempt_enable_no_check() {
-    let prev = preempt_count_sub_local(1);
-    // Underflow check in debug; in release the saturating_sub
-    // semantics on AtomicU32::fetch_sub wrap, which would surface
-    // as a wedged scheduler — so refuse in debug.
-    debug_assert!(prev != 0, "preempt_enable_no_check underflow");
+    local::sub_without_reschedule(1);
 }
 
 /// Decrement and, if the count returns to zero with `need_resched`

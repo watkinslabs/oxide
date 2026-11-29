@@ -99,6 +99,8 @@ pub use regs::{read_clear_dr6, set_data_watchpoint};
 pub use regs::{arm_hole_watchpoint, disarm_hole_watchpoint, read_dr0_dr1};
 pub use regs::{clear_cr4_fsgsbase, enable_cpu_features, enable_sse, read_cr0, read_cr3, read_cr4, read_efer};
 pub use signal::{build_signal_frame, min_sigstksz, current_user_sp, sigframe_base, sigframe_range, restart_ignored_syscall, restart_via_restart_syscall, restore_signal_frame, rt_sigreturn_frame_range};
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub use syscall::linux_current_task;
 pub use syscall::{
     boot_syscall_kstack_top, current_kstack_top, current_pt_regs,
     init_percpu_syscall_kstack, install_syscall_msrs, set_linux_current_task, set_syscall_kstack,

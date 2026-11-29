@@ -176,9 +176,20 @@ mod tests {
 /// (boot phase before `install_default_runqueue`).
 /// # C: O(1)
 pub fn current() -> Option<&'static Task> {
-    let rq = global()?;
-    // SAFETY: borrow is short-lived; current is non-null after install; the underlying Arc strong ref keeps the task alive until the next swap_current.
-    Some(unsafe { rq.current_ref() })
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    {
+        // SAFETY: the local runqueue publishes its owned Task in the CPU page and
+        // clears it before teardown. This task resumes on its own kernel stack.
+        let task = unsafe { hal_x86_64::linux_current_task().cast::<Task>().as_ref() }?;
+        task.debug_check_canary("current_ref");
+        Some(task)
+    }
+    #[cfg(not(all(target_os = "oxide-kernel", target_arch = "x86_64")))]
+    {
+        let rq = global()?;
+        // SAFETY: the installed local runqueue owns the currently executing task.
+        Some(unsafe { rq.current_ref() })
+    }
 }
 
 /// Current task's mount-namespace id (0 if no current task).

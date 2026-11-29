@@ -96,6 +96,10 @@ mod namei_common {
     pub(crate) fn read_user_path(_ptr: u64) -> Result<alloc::string::String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
+    pub(crate) fn read_user_path_buffered(ptr: u64, _buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+        read_user_path_allow_empty(ptr).map(alloc::borrow::Cow::Owned)
+    }
+
     pub(crate) fn read_user_path_allow_empty(_ptr: u64) -> Result<alloc::string::String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }

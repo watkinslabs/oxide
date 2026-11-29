@@ -438,18 +438,15 @@ pub fn get_mountpoint(d: &Arc<Dentry>) -> Arc<Mountpoint> {
 /// Drop a mount's hold on `mp`, removing the `Mountpoint` at `m_count == 0`
 /// (Linux `put_mountpoint`). # C: O(log N)
 pub fn put_mountpoint(mp: &Arc<Mountpoint>) {
-    let prev = mp.m_count.fetch_sub(1, Ordering::AcqRel);
-    // Last drop (1→0): clear the `D_MOUNTED` hint (Linux `__put_mountpoint`)
-    // and remove the registry entry.
-    if prev <= 1 {
-        // Clear the hint FIRST so `is_mounted()` reads false, then release the
-        // `d_count` pin taken in `get_mountpoint` through a real `dput`: now
-        // that the dentry is no longer mounted, `dput` correctly retains it on
-        // the LRU or kills+unhashes it (the `d_drop` guard no longer blocks).
+    {
+        let mut points = MOUNTPOINTS.lock();
+        if mp.m_count.fetch_sub(1, Ordering::AcqRel) != 1 { return; }
         mp.m_dentry.clear_mounted();
-        MOUNTPOINTS.lock().remove(&dptr(&mp.m_dentry));
-        crate::dcache::dput(mp.m_dentry.clone());
+        points.remove(&dptr(&mp.m_dentry));
     }
+    // The final put and the next get serialize registry and flag publication.
+    // Release the old dentry pin outside the registry lock.
+    crate::dcache::dput(mp.m_dentry.clone());
 }
 
 /// True iff dentry `d` is a registered mountpoint (Linux `d_mountpoint`).

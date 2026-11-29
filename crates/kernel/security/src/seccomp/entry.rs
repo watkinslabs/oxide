@@ -37,26 +37,35 @@ pub fn mode_of_current() -> u32 {
 /// (`docs/53`): `security` cannot reach `do_exit` without a dependency cycle.
 /// # C: O(F x I)
 pub fn check(nr: u64, args: &[u64; 6], ip: u64) -> Verdict {
-    let cur = match sched::current() { Some(c) => c, None => return Verdict::Allow };
+    let Some(task) = sched::current() else { return Verdict::Allow; };
+    check_task(task, nr, args, || ip)
+}
+
+/// Evaluate the calling task's live policy after any tracer stop. The filter
+/// consumes the trapped PC only when it actually builds its operand.
+/// # C: O(F x I)
+pub fn check_task(cur: &sched::Task, nr: u64, args: &[u64; 6], user_pc: impl FnOnce() -> u64) -> Verdict {
+    let mode = cur.security.seccomp_mode.load(Ordering::Acquire) as u32;
+    if mode == SECCOMP_MODE_DISABLED { return Verdict::Allow; }
     // `if (IS_ENABLED(CONFIG_CHECKPOINT_RESTORE) && current->ptrace &
     // PT_SUSPEND_SECCOMP) return 0;` — a CAP_SYS_ADMIN tracer has suspended
     // filtering entirely for this tracee (checkpoint/restore).
     let opts = cur.ptrace_options.load(Ordering::Acquire);
     if opts & PTRACE_O_SUSPEND_SECCOMP != 0 { return Verdict::Allow; }
 
-    match cur.security.seccomp_mode.load(Ordering::Acquire) as u32 {
-        SECCOMP_MODE_DISABLED => Verdict::Allow,
+    match mode {
         SECCOMP_MODE_STRICT => {
             if action::strict_allows(nr as i32) { Verdict::Allow }
-            else { die(&cur) }
+            else { die(cur) }
         }
         SECCOMP_MODE_FILTER => {
+            let ip = user_pc();
             let d = SeccompData { nr: nr as i32, arch: native_audit_arch(), ip, args: *args };
             let (ret, listener) = {
                 let chain = cur.security.seccomp_filters.lock();
                 // `WARN_ON(f == NULL) return SECCOMP_RET_KILL_PROCESS` —
                 // "Ensure unexpected behavior doesn't result in failing open".
-                if chain.is_empty() { drop(chain); return kill_process(&cur, nr, ip); }
+                if chain.is_empty() { drop(chain); return kill_process(cur, nr, ip); }
                 interp::run_chain_match(&chain, &d)
             };
             let tracer_armed = cur.traced_by.load(Ordering::Acquire) != 0

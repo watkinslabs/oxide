@@ -108,17 +108,8 @@ pub use types::WakeDiagPhase;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PendingWake { Drop, Ready, Defer }
 
-/// The last syscall entry saved for `/proc/<pid>/syscall`. The snapshot is
-/// replaced at entry and remains readable after the task blocks or is
-/// descheduled, matching Linux's `task_current_syscall` source. # C: O(1)
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SyscallSnapshot {
-    pub nr: u32,
-    pub args: [u64; 6],
-    pub sp: u64,
-    pub ip: u64,
-}
-
+mod syscall_snapshot;
+pub use syscall_snapshot::SyscallSnapshot;
 pub use uapi::{MCE_KILL_EARLY, MCE_KILL_PROCESS, SUID_DUMP_DISABLE, SUID_DUMP_ROOT,
     SUID_DUMP_USER, TASK_COMM_LEN, THP_DISABLE_COMPLETELY, THP_DISABLE_EXCEPT_ADVISED,
     THP_DISABLE_OFF};

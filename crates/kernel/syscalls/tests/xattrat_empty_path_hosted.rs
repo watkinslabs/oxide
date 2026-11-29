@@ -71,6 +71,10 @@ mod namei_common {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
     pub(crate) const EMPTY: u64 = 1;
+    pub(crate) fn read_user_path_buffered(ptr: u64, _buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+        read_user_path_allow_empty(ptr).map(alloc::borrow::Cow::Owned)
+    }
+
     pub(crate) fn read_user_path_allow_empty(ptr: u64) -> Result<alloc::string::String, i64> {
         if ptr == EMPTY { return Ok(alloc::string::String::new()); }
         Err(-(syscall::Errno::Efault.as_i32() as i64))

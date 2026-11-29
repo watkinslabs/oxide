@@ -252,3 +252,17 @@ The default-release baseline SHA-256 is `8226a21e27672e04522337fc347d1b61bcdf7ca
 ### B3649 stat copyout
 
 Legacy stat-family calls now use their existing fault-recoverable usercopy directly after metadata conversion. On x86, two alternating pairs of release guest runs measured fd-stat at 373–418 ns before and 293–295 ns after. Warm named stat took 720–802 ns before and 638–639 ns after. The gettid control varied from 151 to 174 ns. Each boot ran six rotated 100,000-call samples per operation on fixed vCPUs. The corrected guest passed demand paging, copy-on-write, cross-page buffers, read-only and unmapped outputs, and error ordering. The target-inode authorization change was outside this comparison. [Raw samples](B3649-stat-copyout.csv)
+
+### Warm syscall attribution (B3650)
+
+The table gives ns/call. Each entry is the median of six rotated 100,000-call batches in one x86-64 KVM boot. The worker ran on guest CPU 0 with each vCPU pinned to its own host CPU. Each boot used the same static probe and a fresh image of the same ext4 fixture. The previous candidate includes the borrowed name, paired cwd/root lookup, I/O bitmap return gate and scheduler policy read. The merged source includes those changes. Ratios use the mean of the two boot medians on each kernel. Compiler and emulator jobs using sibling hardware threads were excluded from these timing runs. [Individual batches](B3650-stat-trials.csv)
+
+| Warm operation | Main before this branch | Previous candidate A / B | Integrated A / B | Linux A / B | Integrated / Linux |
+|---|---:|---:|---:|---:|---:|
+| gettid | 164.54 | 142.38 / 145.50 | 86.99 / 85.38 | 41.24 / 42.15 | 2.07× |
+| fd-stat | 315.35 | 290.41 / 290.27 | 221.38 / 213.14 | 116.12 / 113.01 | 1.90× |
+| path-stat | 671.84 | 538.64 / 543.18 | 413.98 / 400.31 | 243.50 / 247.54 | 1.66× |
+
+Single-step traces through one successful call per workload counted 1,027 → 596 kernel instructions for gettid, 2,541 → 1,887 for fd-stat, and 5,245 → 4,032 for named stat, previous candidate to integrated. Gettid now enters zero spinning-lock trace frames. Single-step durations are excluded. Function times are exclusive estimates from separate release runs using host CPU-clock sampling of the pinned vCPU. The table retains every function executed by either stepped kernel. Zero instruction count means absent from that trace. A function with no timing samples is marked unobserved. [Executed functions, entry counts and timing estimates](B3650-stat-functions.csv)
+
+Both builds retained preemption diagnostics. The workload used the boot security state before policy load and a single cached pathname component. Loaded-policy costs, cold walks and concurrent access are outside these ratios. KI-0035 tracks the remaining syscall performance gap.
