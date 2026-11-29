@@ -45,7 +45,12 @@ mod at;
 mod estale_retry;
 
 mod cred {
-    pub(crate) fn current_cred() -> vfs::Cred { vfs::Cred::root() }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    pub(crate) static SNAPSHOTS: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) fn current_cred() -> vfs::Cred {
+        SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
+        vfs::Cred::root()
+    }
 }
 
 mod root {
@@ -65,7 +70,9 @@ mod namei_common {
     pub(crate) fn read_user_path(_ptr: u64) -> Result<alloc::string::String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
-    pub(crate) fn read_user_path_allow_empty(_ptr: u64) -> Result<alloc::string::String, i64> {
+    pub(crate) const EMPTY: u64 = 1;
+    pub(crate) fn read_user_path_allow_empty(ptr: u64) -> Result<alloc::string::String, i64> {
+        if ptr == EMPTY { return Ok(alloc::string::String::new()); }
         Err(-(syscall::Errno::Efault.as_i32() as i64))
     }
 }
@@ -182,4 +189,27 @@ fn list_and_remove_send_a_null_path_to_the_fd_table_even_for_at_fdcwd() {
     assert_eq!(at::resolve_at_or_fd(fd, 0, 0).err(), Some(efault()), "no AT_EMPTY_PATH, NULL is EFAULT");
     assert_eq!(at::resolve_at_or_fd(-7, 0, AT_EMPTY_PATH).err(), Some(ebadf()));
     reset();
+}
+
+#[test]
+fn stat_empty_fd_uses_pinned_inode_without_a_directory_search_credential() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let fd = setup();
+    let flags = vfs::LookupFlags { empty: true, ..Default::default() };
+    cred::SNAPSHOTS.store(0, Ordering::Relaxed);
+    for name in [namei_common::EMPTY, 0] {
+        assert_eq!(at::resolve_at_lookup_maybe_null(fd, name, flags).unwrap().inode.ino(), TARGET_INO);
+        assert_eq!(at::resolve_at_lookup_maybe_null(812, name, flags).err(), Some(ebadf()));
+    }
+    for name in [namei_common::EMPTY, 0] {
+        assert_eq!(at::resolve_stat_inode_at(fd, name, flags).unwrap().0.ino(), TARGET_INO);
+        assert_eq!(at::resolve_stat_inode_at(at::AT_FDCWD, name, flags).unwrap().0.ino(), ROOT_INO);
+        assert_eq!(at::resolve_stat_inode_at(812, name, flags).err(), Some(ebadf()));
+    }
+    assert_eq!(at::resolve_stat_inode_at(812, 912, flags).err(), Some(efault()));
+    assert_eq!(at::resolve_stat_inode_at(fd, 0, Default::default()).err(), Some(efault()));
+    assert_eq!(at::resolve_stat_inode_at(fd, namei_common::EMPTY, Default::default()).err(),
+               Some(-(Errno::Enoent.as_i32() as i64)));
+    assert_eq!(cred::SNAPSHOTS.load(Ordering::Relaxed), 0);
 }

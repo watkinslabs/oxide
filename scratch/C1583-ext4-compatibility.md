@@ -2,18 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through B3637
+## Verified coverage through B3640
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 4 | 2 | 65 unrun |
+| ext4-specific fstests | 71 | 5 | 1 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed eight and failed two on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed nine and failed one on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -75,7 +75,7 @@ The corrected x86 guest passed all three original cases with their post-test fil
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
 
-The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. The case stays red pending the separate EA-inode repair. The CSV retains the initial and repaired paired outcomes in execution order.
+The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. B3640 repaired EA-inode placement and reference accounting. The unchanged case passed in three seconds, and an independent read-only e2fsck accepted the final disk. The CSV retains the initial and repaired paired outcomes in execution order.
 
 ## Verified cross-kernel cases
 
@@ -109,7 +109,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
