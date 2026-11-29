@@ -169,8 +169,7 @@ impl DentryHashTable {
     /// candidate alive until the read-side critical section ends. A concurrent
     /// unhash can therefore cause a false negative, which callers handle by
     /// taking the normal filesystem lookup path. # C: O(bucket_len)
-    pub(super) fn lookup_unlocked(&self, parent: *const Dentry, qhash: u32, name: &str) -> Option<Arc<Dentry>> {
-        let _rcu = sync::rcu_read_lock();
+    pub(super) fn lookup_rcu(&self, _guard: &sync::RcuReadGuard, parent: *const Dentry, qhash: u32, name: &str) -> Option<Arc<Dentry>> {
         let b = self.bucket(qhash);
         let mut node = b.head.load(core::sync::atomic::Ordering::Acquire);
         while !node.is_null() {
@@ -194,11 +193,6 @@ impl DentryHashTable {
         None
     }
 
-    /// RCU dentry probe retained as the explicit lazy-walk spelling.
-    /// # C: O(bucket_len)
-    pub(super) fn lookup_rcu(&self, parent: *const Dentry, qhash: u32, name: &str) -> Option<Arc<Dentry>> {
-        self.lookup_unlocked(parent, qhash, name)
-    }
 
 }
 

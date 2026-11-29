@@ -408,13 +408,12 @@ impl Dentry {
     /// Cached inode, if positive. Read-locks the slot. # C: O(1)
     pub fn inode(&self) -> Option<InodeRef> { self.inode.read().clone() }
 
-    /// Clone the RCU-readable inode while the caller's existing RCU read-side
-    /// section is active. The dcache probe owns that section, so callers do not
-    /// pay a second preemption gate merely to obtain the inode Arc. # C: O(1)
-    pub(crate) fn inode_rcu_held(&self) -> Option<InodeRef> {
+    /// Clone the RCU-published inode. The guard pins replaced owners until
+    /// the reader has acquired an independent Arc reference. # C: O(1)
+    pub(crate) fn inode_rcu_held(&self, _guard: &sync::RcuReadGuard) -> Option<InodeRef> {
         let ptr = self.inode_ptr.load(Ordering::Acquire);
         if ptr.is_null() { return None; }
-        // SAFETY: the caller holds the dcache RCU section, and every replaced
+        // SAFETY: the borrowed guard covers this load and clone. Every replaced
         // inode owner remains alive through that grace period before release.
         unsafe {
             Arc::increment_strong_count(ptr);
