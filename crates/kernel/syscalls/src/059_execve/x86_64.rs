@@ -32,7 +32,7 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 
         Some(c) => c,
         None => return -(Errno::Einval.as_i32() as i64),
     };
-    // Linux runs this before `alloc_bprm`, so a refused exec touches nothing.
+    let old_tid = cur.ptrace_pid_message(cur);
     if let Some(rc) = crate::execve_common::nproc_admits(&cur) { return rc; }
     if path_owned.is_empty() { return -(Errno::Enoent.as_i32() as i64); }
     #[cfg(feature = "debug-execload")]
@@ -495,6 +495,6 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 
         klog::write_hex_u64(bad_op);
         klog::write_raw(b"\n");
     }
-    crate::execve_common::ptrace_exec_event(cur);
+    crate::ptrace::stop::ptrace_event(crate::s101_ptrace_uapi::EVENT_EXEC, old_tid);
     0
 }

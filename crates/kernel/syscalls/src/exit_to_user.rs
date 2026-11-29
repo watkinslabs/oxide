@@ -117,8 +117,10 @@ fn work_flags() -> u32 {
     // directly before this loop, so a return with no other work still gets it.
     let rseq = cur.security.rseq_ptr.load(Ordering::Acquire) != 0;
     let freeze = sched::live::freezer::freeze_requested(&cur);
-    sched::exit_to_user::work_flags(need_resched, pending, blocked,
-                                    notify_signal, false, rseq, freeze)
+    let trace_trap = cur.security.jobctl.load(Ordering::Acquire) & sched::jobctl::TRAP_STOP != 0;
+    let flags = sched::exit_to_user::work_flags(need_resched, pending, blocked,
+                                    notify_signal, false, rseq, freeze);
+    if trace_trap { flags | work::SIGPENDING } else { flags }
 }
 
 /// Build the native x86-64 user APC trampoline on the target's user stack.
@@ -369,6 +371,18 @@ pub unsafe extern "C" fn irqentry_exit(regs: *mut u8) {
     // SAFETY: this fn's own contract is forwarded unchanged — `regs` is a live
     // entry frame, checked non-null and user-mode above, with a current task.
     let _ = unsafe { exit_to_user_mode_loop(regs, None, true) };
+    sched::cpustat::user_enter();
+}
+
+/// Return a fork child through its initial register frame.
+///
+/// # SAFETY: both fork trampolines mask interrupts after releasing the
+/// scheduler handoff and pass their complete return frame on the task stack.
+/// # C: O(1) plus the work serviced
+#[no_mangle]
+pub unsafe extern "C" fn oxide_fork_user_return(regs: *mut UserRegs) {
+    // SAFETY: interrupts are masked and the incoming task owns its kernel stack.
+    unsafe { exit_to_user_mode_loop(regs, None, false); }
     sched::cpustat::user_enter();
 }
 

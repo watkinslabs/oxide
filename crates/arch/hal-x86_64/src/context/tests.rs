@@ -103,6 +103,8 @@ use hal::Context;
         let mut stack = alloc::vec![0u8; 4096];
         let top = stack.as_mut_ptr_range().end;
         let ctx = ContextX86_64::new_user_with_irq_frame(top, 0x4000_1234, 0x7fff_0000);
+        // SAFETY: the saved PC is within the initialized stack owned by this test.
+        assert_eq!(unsafe { *(ctx.rsp as *const u64) }, finish_switch_tramp_addr());
         assert_eq!(ctx.rsp as usize, (top as usize) - super::SCAFFOLD_BYTES);
         // SAFETY: we own `stack`; the scaffold lies inside the buffer.
         let r = unsafe { scaffold_regs(&ctx) };
@@ -132,6 +134,9 @@ use hal::Context;
         assert_eq!((r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9), (1, 2, 3, 4, 5, 6));
         assert_eq!((r.rcx, r.r11), (7, 8));
         assert_eq!((r.r12, r.rbx, r.rbp, r.r13, r.r14, r.r15), (12, 13, 14, 15, 16, 17));
+        // SAFETY: this test owns the backing stack and the constructor wrote the return slot.
+        assert_eq!(unsafe { *(ctx.rsp as *const u64) }, super::fork_return::address());
+        assert_ne!(super::fork_return::address(), finish_switch_tramp_addr());
         assert_eq!(r.rax, 0, "child sees fork() == 0");
         assert_eq!(r.rflags, 0x246, "parent's RFLAGS carried through");
         assert!(r.from_user());
