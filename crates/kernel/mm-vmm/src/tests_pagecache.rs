@@ -546,3 +546,6 @@ fn shared_read_then_store_notifies_backing_while_private_store_cows() {
         assert!(MultiMmu::translate(Va(va)).unwrap().1.contains(PageFlags::WRITE));
     }
 }
+
+#[path = "tests/file_fault_invalidation.rs"]
+mod invalidation;

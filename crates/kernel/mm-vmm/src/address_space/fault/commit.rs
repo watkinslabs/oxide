@@ -27,8 +27,18 @@ impl AddressSpace {
         flags: PageFlags,
         size: PageSize,
     ) -> bool {
+        // SAFETY: caller transfers the aligned leaf and mapping reference.
+        unsafe { self.map_if_absent_when::<M>(va, pa, flags, size, || true) }
+    }
+
+    /// The final backing check shares the PTE lock with invalidation.
+    /// # SAFETY: same frame lifetime and alignment as map_if_absent.
+    pub(super) unsafe fn map_if_absent_when<M: MmuOps>(
+        &self, va: Va, pa: Pa, flags: PageFlags, size: PageSize,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
         let _pt = self.lock_page_table();
-        if M::translate(va).is_some() {
+        if !current() || M::translate(va).is_some() {
             return false;
         }
         // SAFETY: the held per-mm lock serializes the empty-slot check and

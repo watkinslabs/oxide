@@ -7,7 +7,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use sync::{AnonVma as FileRmapClass, Spinlock};
 
 use crate::{address_space::AddressSpace, Error, KResult};
@@ -52,6 +52,7 @@ struct FileRmapState {
 /// Weak mms avoid pinning a dead process through an inode.
 pub struct FileRmap {
     state: Spinlock<FileRmapState, FileRmapClass>,
+    invalidation: AtomicU64,
 }
 
 /// A writable shared mmap admitted before VMA placement. Its lifetime covers
@@ -74,10 +75,28 @@ pub enum WriteSealError {
     Busy,
 }
 
+/// Frame selection may sleep. Revalidate this snapshot under the destination
+/// page-table lock so invalidation either wins or tears down the new PTE.
+pub(crate) struct FileFaultSnapshot(Option<(Arc<FileRmap>, u64)>);
+
+impl FileFaultSnapshot {
+    pub(crate) fn new(backing: &dyn crate::FileBacking) -> Self {
+        Self(backing.file_rmap().map(|owner| {
+            let sequence = owner.invalidation.load(Ordering::Acquire);
+            (owner, sequence)
+        }))
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.0.as_ref().is_none_or(|(owner, seq)| owner.invalidation.load(Ordering::Acquire) == *seq)
+    }
+}
+
 impl FileRmap {
     /// # C: O(1)
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            invalidation: AtomicU64::new(0),
             state: Spinlock::new(FileRmapState {
                 targets: Vec::new(),
                 next_seq: 1,
@@ -196,6 +215,9 @@ impl FileRmap {
     /// truncate drops those file pages. PMM supplies TLB/refcount effects.
     /// # C: O(N_vmas + mapped pages)
     pub fn unmap_truncate_range(&self, first: u64, end: u64) -> usize {
+        // In-flight faults must discard frames selected before the PTE walk.
+        // The walk takes the same page-table lock as each final install.
+        self.invalidation.fetch_add(1, Ordering::AcqRel);
         let raw = TRUNCATE_UNMAP.load(Ordering::Acquire);
         if raw.is_null() { return 0; }
         // SAFETY: the slot is written only by `set_truncate_unmap_hook` from
