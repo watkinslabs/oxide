@@ -68,17 +68,19 @@ impl AddressSpace {
         let first = self.exit_done.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok();
         hal::kassert!(first, "address-space last-user teardown repeated");
         unregister_live_address_space(self.root_pa);
-        if let Some(exit) = callback(self.exit_mmap.load(Ordering::Acquire)) {
-            // SAFETY: the last task user is gone; structural `Arc` pins retain
-            // this mm and its root while the installed walker removes leaves.
-            unsafe { exit(self.root_pa); }
-        }
-        // Run vm_ops close and backing destruction only after every leaf is
-        // gone, with no mmap lock held across a potentially sleeping Drop.
+        // Drain VMA readers before freeing tables. A later truncate visitor
+        // may still hold an Arc from a reverse mapping. It sees an empty tree
+        // and cannot enter the page-table callback. Retain all backing owners
+        // until the leaf walker has released their mapping references.
         let tree = {
             let mut vmas = self.vmas.write();
             core::mem::take(&mut *vmas)
         };
+        if let Some(exit) = callback(self.exit_mmap.load(Ordering::Acquire)) {
+            // SAFETY: the VMA tree is detached and prior VMA readers have drained. Structural pins retain
+            // this mm and its root while the installed walker removes leaves.
+            unsafe { exit(self.root_pa); }
+        }
         drop(tree);
     }
 }

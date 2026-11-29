@@ -181,6 +181,15 @@ pub trait AddressSpaceOps: Send + Sync {
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
     fn page_mkwrite(&self, _inode: &crate::InodeRef, off: u64) -> KResult<()> { let _ = off; Ok(()) }
 
+    /// Publish a new shmem page only if the inode index was empty and the
+    /// nonblocking PTE commit accepted its prospective mapping reference.
+    /// Returns false when another index owner won. The callback consumes the
+    /// mapping reference on success; the backing releases it on failure.
+    fn fill_hole(&self, _off: u64, _bytes: &[u8], _install: &mut dyn FnMut(u64) -> bool) -> KResult<bool> { Err(crate::VfsError::Eopnotsupp) }
+
+    /// Retain an existing huge page without growing or consuming a reservation. # C: O(log pages)
+    fn resident_huge_frame(&self, _off: u64) -> KResult<Option<SharedFrame>> { Ok(None) }
+
     /// Retained, already-resident cache frame for fault-around. This lookup
     /// MUST NOT allocate, swap in, or issue backing I/O: `None` is the normal
     /// cache-miss answer. A returned frame carries one prospective PTE

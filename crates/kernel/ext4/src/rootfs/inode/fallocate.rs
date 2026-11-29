@@ -37,7 +37,8 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     if mode & !EXT4_SUPPORTED_MODES != 0 { return Err(VfsError::Eopnotsupp); }
     let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
     let _mutation = d.begin_swap_mutation(inode)?;
-    d.frames.invalidate_inode_cache();
+    // SAFETY: range changes replace extent roots and may wait for old readers.
+    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let keep_size = mode & FALLOC_FL_KEEP_SIZE != 0;
     // A range shift moves every byte from `off` to EOF, so the cached tail is
     // stale everywhere past `off`, not just across the request.
@@ -54,7 +55,7 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             let punch = mode & FALLOC_FL_PUNCH_HOLE != 0;
             if !punch { grow_check(inode, d, keep_size, off, len)?; }
             let end = off.checked_add(len).ok_or(VfsError::Einval)?;
-            d.frames.writeback().map_err(|_| VfsError::Eio)?;
+            d.frames.writeback_locked().map_err(|_| VfsError::Eio)?;
             if punch {
                 d.st.mount.punch_hole_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
             } else {
@@ -114,6 +115,6 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
 /// is on disk the cached copies are dropped by the invalidation in the caller.
 /// # C: O(dirty pages) I/O
 fn flush_before_shift(d: &Ext4FileData) -> KResult<()> {
-    d.frames.writeback().map_err(|_| VfsError::Eio)?;
+    d.frames.writeback_locked().map_err(|_| VfsError::Eio)?;
     Ok(())
 }

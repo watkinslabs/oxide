@@ -152,7 +152,7 @@ unsafe fn spawn_user_blob_with_vpid(
     map_vdso: fn(&vmm::AddressSpace) -> Option<u64>,
 ) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
-    use hal::{MmuOps, UserVirtAddr};
+    use hal::UserVirtAddr;
 
     // Fresh per-task AS so back-to-back smokes don't overlap PIE
     // pages. Kernel-half is shared (entries 256..512 copied from
@@ -174,17 +174,8 @@ unsafe fn spawn_user_blob_with_vpid(
         }
     };
 
-    // Activate the new AS BEFORE load_static_blob — that function
-    // applies DT_RELA self-relocations by writing through user
-    // VAs (e.g. 0x10003000 GOT slots). Those writes only land
-    // in the right page table if the task's AS is the active CR3;
-    // otherwise the kernel page-faults on a not-present user page
-    // in whatever AS happened to be active. Pre-fix this worked
-    // by luck when the previous task's AS had compatible pages
-    // mapped at the same VAs.
-    // SAFETY: per-AS PML4 was constructed with kernel-half shared from master so kernel mappings remain valid; CR3 swap legal at CPL=0 IRQ-off.
-    unsafe { <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(root_pa); }
-
+    // The boot task retains its own hardware root while preparing this mm.
+    // The scheduler installs the child's root on its first context switch.
     #[cfg(feature = "debug-boot")]
     {
         klog::write_raw(b"[INFO]  user-blob: load begin ");
@@ -267,7 +258,7 @@ unsafe fn spawn_user_blob_with_vpid(
         klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
         return;
     };
-    let layout = match elf_load::stack::build_user_stack(
+    let layout = match elf_load::stack::build_user_stack_in(&mm,
             stack_plan,
             argv_ref, &[b"TERM=vt100" as &[u8]],
             &img,

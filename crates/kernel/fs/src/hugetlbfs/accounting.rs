@@ -9,7 +9,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicI64, Ordering};
 
 use pmm::hugetlb::{self, HugePageSize, Subpool};
-use sync::{Inode as InodeClass, Spinlock};
+use sync::Spinlock;
 use vfs::{KResult, VfsError};
 
 use super::limits::{DEFAULT_ROOT_GID, DEFAULT_ROOT_MODE, DEFAULT_ROOT_UID, NO_LIMIT};
@@ -20,7 +20,7 @@ pub struct HugetlbfsSb {
     size:        HugePageSize,
     /// `size=`/`min_size=` accounting. Absent when the mount named neither, in
     /// which case it charges straight through to the global pool.
-    spool:       Option<Spinlock<Subpool, InodeClass>>,
+    pub(super) spool: Option<hugetlb::SubpoolRef>,
     min_owner:   Option<pmm::hugetlb::ReservationToken>,
     /// `nr_inodes=`, or [`NO_LIMIT`].
     max_inodes:  i64,
@@ -49,7 +49,7 @@ impl HugetlbfsSb {
                 min_owner = Some(hugetlb::reserve(size, sizes.min_hpages as u64)
                     .map_err(|()| VfsError::Enomem)?);
             }
-            Some(Spinlock::new(Subpool::new(sizes.max_hpages, sizes.min_hpages)))
+            Some(Arc::new(Spinlock::new(Subpool::new(sizes.max_hpages, sizes.min_hpages))))
         } else { None };
         Ok(Arc::new(Self {
             size, spool, min_owner, max_inodes,

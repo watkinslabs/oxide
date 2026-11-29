@@ -17,8 +17,13 @@ impl AddressSpaceOps for HugetlbfsFileData {
     /// code that clears it — one owner for both halves of the pair.
     /// # C: O(log N_pages)
     fn shared_frame(&self, off: u64) -> KResult<Option<vfs::SharedFrame>> {
-        let pa = self.ensure_page(off / self.huge_bytes())?;
-        Ok(Some(vfs::SharedFrame { pa, map_ref_held: false }))
+        let pa = self.pin_page(off / self.huge_bytes())?;
+        Ok(Some(vfs::SharedFrame { pa, map_ref_held: true }))
+    }
+
+    fn resident_huge_frame(&self, off: u64) -> KResult<Option<vfs::SharedFrame>> {
+        Ok(self.pin_resident_page(off / self.huge_bytes())
+            .map(|pa| vfs::SharedFrame { pa, map_ref_held: true }))
     }
 
     /// No speculative neighbours: one leaf already covers a whole huge page,

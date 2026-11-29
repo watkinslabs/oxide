@@ -106,6 +106,24 @@ fn ensure_dir_path_creates_empty_mountpoint() {
 }
 
 #[test]
+fn mounting_a_tree_binds_existing_and_future_children_and_isolates_clones() {
+    let fs = PseudoFs::new("binding-test", 0xBEEF);
+    let tree = fs.root_dir();
+    tree.ensure_dir_path("/old/child");
+    let child = tree.lookup_dir("/old/child").unwrap();
+    let bootstrap = child.as_inode();
+    let copy = tree.deep_clone();
+    let sb = test_sb(&fs, tree.as_inode());
+    tree.ensure_dir_path("/new/child");
+    for dir in [child.clone(), tree.lookup_dir("/new/child").unwrap()] {
+        assert!(Arc::ptr_eq(&dir.as_inode().i_sb().unwrap(), &sb));
+    }
+    assert!(copy.lookup_dir("/old/child").unwrap().as_inode().i_sb().is_none());
+    tree.set_sb(alloc::sync::Weak::new());
+    assert!(!Arc::ptr_eq(&bootstrap, &child.as_inode()));
+}
+
+#[test]
 fn deep_clone_is_independent() {
     let r = root();
     r.insert_path("/dev/null", PseudoSymlink::new(6, 0, b"n"));

@@ -2,15 +2,11 @@ use super::*;
 
 impl PseudoDir {
     pub(crate) fn op_lookup(&self, name: &str) -> KResult<InodeRef> {
-        let leaf = {
-            let g = self.children.lock();
-            match g.get(name) {
-                None => return Err(VfsError::Enoent),
-                Some(PseudoEntry::Dir(d)) => return Ok(d.as_inode()),
-                Some(PseudoEntry::Leaf(i)) => Arc::clone(i),
-            }
-        };
-        Ok(self.leaf_iget(&leaf))
+        let entry = self.children.lock().get(name).cloned().ok_or(VfsError::Enoent)?;
+        Ok(match entry {
+            PseudoEntry::Dir(dir) => dir.as_inode(),
+            PseudoEntry::Leaf(inode) => self.leaf_iget(&inode),
+        })
     }
 
     pub(crate) fn op_mkdir(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
@@ -21,7 +17,7 @@ impl PseudoDir {
         let mut g = self.children.lock();
         if g.contains_key(name) { return Err(VfsError::Eexist); }
         let mut cp = self.path.clone(); cp.push('/'); cp.push_str(name);
-        let d = PseudoDir::child_at(cp, self.fsid, self.sb_weak(),
+        let d = PseudoDir::child_at(cp, self.fsid, Arc::clone(&self.binding),
             Arc::clone(&self.dir_iops), self.dir_xattrs);
         g.insert(String::from(name), PseudoEntry::Dir(Arc::clone(&d)));
         Ok(d.as_inode())

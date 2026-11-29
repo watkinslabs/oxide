@@ -33,12 +33,11 @@ bitflags::bitflags! {
 }
 
 impl VmaProt {
-    /// Translate to `hal::PageFlags` for an installed PTE. The USER
-    /// bit is added by the caller (every VMA-backed PTE is U=1 per
-    /// `11§4`/§5). NX semantics: PTE.NX = !VMA.X (x86 NX bit; arm UXN).
+    /// Translate to `hal::PageFlags` for an installed PTE. A PROT_NONE
+    /// leaf is retained supervisor-only. Other user mappings carry USER.
     /// # C: O(1)
     pub fn to_page_flags(self) -> hal::PageFlags {
-        let mut pf = hal::PageFlags::USER;
+        let mut pf = if self.is_empty() { hal::PageFlags::empty() } else { hal::PageFlags::USER };
         if self.contains(Self::READ)  { pf |= hal::PageFlags::READ;  }
         if self.contains(Self::WRITE) { pf |= hal::PageFlags::WRITE; }
         if self.contains(Self::EXEC)  { pf |= hal::PageFlags::EXEC;  }
@@ -50,7 +49,13 @@ impl VmaProt {
     /// # C: O(1)
     pub fn permits(self, access: FaultAccess) -> bool {
         match access {
+            // The installed ARM user descriptors allow data reads for writable
+            // or executable user pages. Match that permission on first fault.
+            #[cfg(target_arch = "aarch64")]
+            FaultAccess::Read  => !self.is_empty(),
+            #[cfg(not(target_arch = "aarch64"))]
             FaultAccess::Read  => self.contains(Self::READ),
+            FaultAccess::Dump  => self.contains(Self::READ),
             FaultAccess::Write => self.contains(Self::WRITE),
             FaultAccess::Exec  => self.contains(Self::EXEC),
         }
@@ -60,6 +65,8 @@ impl VmaProt {
 /// Access kind that produced a page fault, per `11§5`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum FaultAccess {
+    /// Forced kernel read on behalf of the core dumper.
+    Dump,
     Read,
     Write,
     Exec,
@@ -308,6 +315,8 @@ pub struct Vma {
     pub flags: VmaFlags,
     pub backing: VmaBacking,
     pub rss: AtomicU64,
+    /// Family page index at start, stable across split, fork and relocation.
+    pub(crate) anon_pgoff: u64,
     pub anon_vma: Option<Arc<crate::anon_vma::AnonVma>>,
     pub anon_pages: AtomicBool,
     /// File-backed counterpart of `anon_vma`: one shared inode owner whose
@@ -388,8 +397,9 @@ impl Vma {
             VmaBacking::File { backing, .. } => backing.file_rmap(),
             _ => None,
         };
+        let anon_pgoff = match &backing { VmaBacking::File { off, .. } => *off, _ => start.as_u64() } / hal::PAGE_SIZE_BYTES;
         Self {
-            start, end, prot, may_prot, pkey: 0, flags, backing,
+            anon_pgoff, start, end, prot, may_prot, pkey: 0, flags, backing,
             rss: AtomicU64::new(0),
             anon_vma,
             anon_pages: AtomicBool::new(false),
@@ -401,6 +411,12 @@ impl Vma {
         }
     }
 
+    /// Family page number of the base page containing this address. # C: O(1)
+    pub fn anon_page_index(&self, va: UserVirtAddr) -> Option<u64> {
+        if !self.contains(va) { return None; }
+        self.anon_pgoff.checked_add((va.as_u64() - self.start.as_u64()) / hal::PAGE_SIZE_BYTES)
+    }
+
     /// # C: O(1)
     pub fn contains(&self, va: UserVirtAddr) -> bool {
         let v = va.as_u64();
@@ -408,9 +424,14 @@ impl Vma {
     }
 
     /// True iff this VMA permits the access kind that triggered the
-    /// fault, per `11§5`. Forwards to `prot.permits`.
+    /// fault, per `11§5`. Forced dump reads consult mapping-time rights.
     /// # C: O(1)
     pub fn permits(&self, access: FaultAccess) -> bool {
+        if access == FaultAccess::Dump {
+            return (self.prot | self.may_prot).contains(VmaProt::READ)
+                && !self.flags.intersects(VmaFlags::SECRETMEM | VmaFlags::NT_RESERVED)
+                && !matches!(self.backing, VmaBacking::PhysRange { .. } | VmaBacking::Special);
+        }
         self.prot.permits(access)
     }
 
@@ -432,6 +453,18 @@ impl Vma {
         if self.end != next.start { return false; }
         if self.prot != next.prot { return false; }
         if self.may_prot != next.may_prot { return false; }
+        if self.mapping_origin != next.mapping_origin { return false; }
+        if self.anon_pgoff.checked_add(self.len_bytes() / hal::PAGE_SIZE_BYTES) != Some(next.anon_pgoff) {
+            return false;
+        }
+        let same_family = match (&self.anon_vma, &next.anon_vma) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_family && (self.anon_pages.load(Ordering::Relaxed) || next.anon_pages.load(Ordering::Relaxed)) {
+            return false;
+        }
         if self.pkey != next.pkey { return false; }
         if self.flags != next.flags { return false; }
         if self.anon_name != next.anon_name { return false; }

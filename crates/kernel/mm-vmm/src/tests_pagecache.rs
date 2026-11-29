@@ -549,3 +549,6 @@ fn shared_read_then_store_notifies_backing_while_private_store_cows() {
 
 #[path = "tests/file_fault_invalidation.rs"]
 mod invalidation;
+
+#[path = "tests/mprotect_fault.rs"]
+mod mprotect_fault;

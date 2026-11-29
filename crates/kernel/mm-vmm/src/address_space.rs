@@ -122,7 +122,7 @@ pub mod pkeys;
 pub use limits::{MIN_USER_VA, MMAP_TOP};
 pub use mdwe::{MdweAdmission, MdweRequest, MdweSetError};
 pub use saved_auxv::{saved_auxv_blob, SAVED_AUXV_BYTES};
-pub use ops::{MprotectOutcome, MprotectStep};
+pub use ops::{install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep};
 pub use mlock::{LockedSpan, MlockOutcome};
 pub use rwsem::set_mmap_rwsem_wait_hooks;
 pub use uffd::UffdVma;
@@ -304,8 +304,8 @@ impl AddressSpace {
     /// # C: O(1)
     pub fn new(root_pa: u64) -> KResult<Arc<Self>> {
         let as_ = Arc::new_cyclic(|w| Self {
-            vmas: rwsem::MmapRwsem::new(VmaTree::new()),
-            pt_lock: Spinlock::new(()),
+            vmas: rwsem::MmapRwsem::new({ let mut tree = VmaTree::new(); tree.bind_owner(w.clone()); tree }),
+            pt_lock: Spinlock::new_classed(()),
             root_pa,
             brk:     core::sync::atomic::AtomicU64::new(0),
             brk_max: core::sync::atomic::AtomicU64::new(0),

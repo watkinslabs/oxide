@@ -218,7 +218,9 @@ pub fn classify_arm_abort(esr: u64, far: u64) -> Option<FaultKind> {
         0x20 | 0x21 => FaultAccess::Exec,
         0x24 | 0x25 => {
             // ISS bit 6 = WnR: 0=read, 1=write.
-            if esr & (1 << 6) != 0 { FaultAccess::Write } else { FaultAccess::Read }
+            const WNR: u64 = 1 << 6;
+            const CACHE_MAINT: u64 = 1 << 8;
+            if esr & (WNR | CACHE_MAINT) == WNR { FaultAccess::Write } else { FaultAccess::Read }
         }
         _ => return None,
     };

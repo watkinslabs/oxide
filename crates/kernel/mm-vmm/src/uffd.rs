@@ -141,6 +141,9 @@ pub trait UffdContext: Send + Sync {
     /// # C: O(1)
     fn change_begin(&self) {}
 
+    /// Observe outstanding layout-change notifications at the final resolve.
+    fn change_pending(&self) -> bool { false }
+
     /// Publish `ev`, BLOCK until the monitor has read it, then release the
     /// charge [`Self::change_begin`] took.
     /// # C: O(1) enqueue + block

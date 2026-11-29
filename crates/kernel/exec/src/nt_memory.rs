@@ -209,13 +209,9 @@ pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>,
 pub fn allocate_or_commit(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize,
     protection: VmaProt) -> Result<NtAllocation, NtStatus> {
     let Some(base) = base else { return allocate(as_, None, size, protection, true); };
-    if size == 0 || size % PAGE != 0 { return Err(NtStatus::InvalidParameter); }
-    let vma = as_.find_vma(base).ok_or(NtStatus::NotMapped)?;
-    if !vma.flags.contains(VmaFlags::NT_RESERVED) { return Err(NtStatus::InvalidParameter); }
-    let end = base.as_u64().checked_add(size as u64).ok_or(NtStatus::InvalidParameter)?;
-    if end > vma.end.as_u64() { return Err(NtStatus::InvalidParameter); }
-    as_.mprotect(base, size, protection).map_err(|_| NtStatus::InvalidParameter)?;
-    as_.update_flags_range(base, size, VmaFlags::empty(), VmaFlags::NT_RESERVED);
+    as_.commit_reserved(base, size, protection).map_err(|error| match error {
+        vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter,
+    })?;
     Ok(NtAllocation { base, size, protection, reserved: false })
 }
 
@@ -237,26 +233,11 @@ pub fn free(as_: &AddressSpace, allocation: NtAllocation) -> NtStatus {
 
 /// Change protection and return the previous protection.
 /// # C: O(log N_vmas)
-pub fn protect(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: VmaProt) -> Result<VmaProt, NtStatus> {
-    if size == 0 || size % PAGE != 0 { return Err(NtStatus::InvalidParameter); }
-    if base.as_u64() as usize % PAGE != 0 { return Err(NtStatus::InvalidParameter); }
-    let vma = as_.find_vma(base).ok_or(NtStatus::NotMapped)?;
-    let end = base.as_u64().checked_add(size as u64).ok_or(NtStatus::InvalidParameter)?;
-    // The range is bounded by the region it belongs to, not by the VMA the
-    // base happens to land in: reprotecting a mapped image walks section by
-    // section, and a region's protections have already split it into one VMA
-    // per distinct protection. A range that leaves the region is refused; one
-    // that crosses a split inside it is the ordinary case.
-    let region_end = match vma.mapping_origin {
-        Some(origin) => as_.mapping_origin_extent(origin).map(|(start, len)| start.as_u64() + len as u64)
-            .map_err(|_| NtStatus::InvalidParameter)?,
-        None => vma.end.as_u64(),
-    };
-    if end > region_end { return Err(NtStatus::InvalidParameter); }
-    // The reported previous protection is the one the first page carried.
-    let old = vma.prot;
-    if as_.mprotect(base, size, protection).is_err() { return Err(NtStatus::InvalidParameter); }
-    Ok(old)
+pub fn protect(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: VmaProt)
+    -> Result<VmaProt, NtStatus> {
+    as_.mprotect_region(base, size, protection).map_err(|error| match error {
+        vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter,
+    })
 }
 
 /// Query the VMA containing an address.
@@ -281,6 +262,31 @@ pub fn query_free(as_: &AddressSpace, address: UserVirtAddr) -> Result<NtMemoryI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_applies_the_shared_page_table_transition() {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        const ROOT: u64 = 0xb365_7000;
+        const BASE: u64 = 0x4000_0000;
+        static FLUSHED: AtomicU64 = AtomicU64::new(0);
+        static BACKEND: vmm::MprotectBackend = vmm::MprotectBackend {
+            change: |mm, step| {
+                if mm.root_pa() != ROOT { return None; }
+                assert_eq!(step.prot, VmaProt::READ);
+                assert_eq!(step.start.as_u64(), BASE);
+                Some(BASE..BASE + PAGE as u64)
+            },
+            flush: |mm, range| {
+                if mm.root_pa() == ROOT { FLUSHED.store(range.end, Ordering::Release); }
+            },
+        };
+        vmm::install_mprotect_backend(&BACKEND);
+        let as_ = AddressSpace::new(ROOT).unwrap();
+        let a = allocate(&as_, Some(UserVirtAddr::new(BASE).unwrap()), PAGE,
+            VmaProt::READ | VmaProt::WRITE, true).unwrap();
+        protect(&as_, a.base, a.size, VmaProt::READ).unwrap();
+        assert_eq!(FLUSHED.load(Ordering::Acquire), BASE + PAGE as u64);
+    }
 
     #[test]
     fn allocation_query_protect_and_exact_free_follow_one_vma() {

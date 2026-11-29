@@ -2,7 +2,7 @@ use super::*;
 use super::free_node::{read_u64, OFF_NEXT, OFF_ORDER, OFF_POISON};
 
 impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
-    /// Walk every global and per-CPU list, including its migratetype owner.
+    /// Verify physical pageblock classes on Buddy lists and per-CPU ownership.
     /// # SAFETY: allocator transitions must be quiescent for the full walk.
     /// # C: O(N)
     pub unsafe fn audit(&self) {
@@ -47,7 +47,6 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
             while cur != PFN_NULL {
                 kassert!(cur < self.pfn_max, "I8: pageset node out of range");
                 kassert!(self.layout.index_of(cur) == zone, "I8: pageset node wrong zone");
-                kassert!(self.pageblocks.get(cur) == mt, "I8: pageset node wrong migratetype");
                 kassert!(self.pcp_marked(cur), "I8: pageset node absent from bitmap");
                 for order in 0..ORDERS { kassert!(!g.bitmap_get(order as u8, cur >> order), "I8: pageset node globally free"); }
                 // SAFETY: cur is owned by the held pageset list.

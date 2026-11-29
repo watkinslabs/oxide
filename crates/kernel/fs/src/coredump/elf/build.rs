@@ -8,20 +8,22 @@
 use alloc::vec::Vec;
 
 use super::input::{
-    CoreImageError, CoreImageInput, CoreMem, CoreSegment, SEG_EXEC, SEG_READ, SEG_WRITE,
+    CoreImageError, CoreImageInput, CoreMem, SEG_EXEC, SEG_READ, SEG_WRITE,
 };
 use super::layout::{SH_INFO_OFF, SH_LINK_OFF, SH_SIZE_OFF, SH_TYPE_OFF};
 use super::notes;
+use super::output::Output;
+use crate::coredump::stream::{Chunk, Delivery, Sink};
 use super::uapi::{
     EHDR64_BYTES, EI_CLASS, EI_DATA, EI_NIDENT, EI_OSABI, EI_VERSION, ELFCLASS64, ELFDATA2LSB,
-    ELFOSABI_SYSV, ELF_MAGIC, ET_CORE, EV_CURRENT, NOTE_NAME_CORE, NOTE_PHDR_ALIGN, NT_PRSTATUS,
+    ELFOSABI_SYSV, ELF_MAGIC, ET_CORE, EV_CURRENT, NOTE_PHDR_ALIGN,
     PF_R, PF_W, PF_X, PHDR64_BYTES, PN_XNUM, PT_LOAD, PT_NOTE, SHDR64_BYTES, SHN_UNDEF,
     SHT_NULL, SIGINFO_NOTE_BYTES,
 };
 
 /// Page granularity the memory half of a dump is aligned and read in, and the
 /// unit `NT_FILE` expresses mapping offsets in.
-pub const CORE_PAGE_SIZE: u64 = 4096;
+pub const CORE_PAGE_SIZE: u64 = hal::PAGE_SIZE_BYTES;
 
 /// Version word of the ELF header, distinct from the `e_ident` byte.
 const E_VERSION: u32 = 1;
@@ -29,8 +31,6 @@ const E_VERSION: u32 = 1;
 /// Sections a core file carries when it needs the extended-numbering escape:
 /// the one at index 0 whose `sh_info` holds the real program-header count.
 const EXTNUM_SHNUM: u16 = 1;
-
-fn round_up_u64(v: u64, align: u64) -> u64 { (v + align - 1) / align * align }
 
 fn seg_flags(prot: u32) -> u32 {
     let mut f = 0;
@@ -59,24 +59,6 @@ fn check(input: &CoreImageInput<'_>) -> Result<(), CoreImageError> {
         if s.dump_size > s.memsz() { return Err(CoreImageError::SegmentDumpSize) }
     }
     Ok(())
-}
-
-/// Note segment, in the order a debugger reads it: the crashing thread's
-/// registers, the process-wide notes, that thread's remaining state, then the
-/// other threads.
-fn build_notes(input: &CoreImageInput<'_>) -> Vec<u8> {
-    let mut buf: Vec<u8> = Vec::new();
-    let Some((first, rest)) = input.threads.split_first() else { return buf };
-    notes::push_note(
-        &mut buf, NOTE_NAME_CORE, NT_PRSTATUS,
-        &notes::prstatus(input.arch, &input.identity, first),
-    );
-    notes::push_process_notes(
-        &mut buf, &input.identity, input.auxv, input.siginfo, CORE_PAGE_SIZE, input.segments,
-    );
-    notes::push_fp_notes(&mut buf, first);
-    for t in rest.iter() { notes::push_thread_notes(&mut buf, input.arch, &input.identity, t) }
-    buf
 }
 
 fn push_ehdr(buf: &mut Vec<u8>, machine: u16, phnum: u16, shoff: u64) {
@@ -131,63 +113,67 @@ fn push_extnum_shdr(buf: &mut Vec<u8>, phdr_count: u64) {
     buf.extend_from_slice(&shdr);
 }
 
-fn push_segment_data<M: CoreMem>(buf: &mut Vec<u8>, seg: &CoreSegment<'_>, mem: &mut M) {
-    let mut done: u64 = 0;
-    while done < seg.dump_size {
-        let want = (seg.dump_size - done).min(CORE_PAGE_SIZE) as usize;
-        let at = buf.len();
-        buf.resize(at + want, 0);
-        let got = mem.read(seg.start + done, &mut buf[at..at + want]).min(want);
-        // A hole stays zero-filled: the program header already promised these
-        // bytes, so shortening the write would desynchronise every later offset.
-        for b in buf[at + got..at + want].iter_mut() { *b = 0 }
-        done += want as u64;
-    }
-}
-
-/// Assemble the `ET_CORE` image for a dying process.
-///
-/// Contents of every dumped mapping are pulled through `mem`; a mapping it
-/// cannot produce becomes zeroes rather than a short segment.
-/// # C: O(image bytes)
-pub fn build_core_image<M: CoreMem>(
-    input: &CoreImageInput<'_>, mem: &mut M,
-) -> Result<Vec<u8>, CoreImageError> {
+/// Emit the ELF image through one staging page, accounting each ELF record and present page.
+/// # C: O(threads + mappings + emitted bytes)
+pub fn emit_core_image(
+    input: &CoreImageInput<'_>, mem: &mut impl CoreMem, limit: u64, sink: &mut dyn Sink,
+    interrupted: &mut dyn FnMut() -> bool,
+) -> Result<Delivery, CoreImageError> {
     check(input)?;
+    let mut notes_len = 0u64;
+    notes::visit(input, CORE_PAGE_SIZE, |name, _, desc| {
+        let n = notes::note_bytes(&name[..name.len() - 1], desc.len());
+        notes_len = notes_len.checked_add(n as u64).ok_or(())?;
+        Ok(())
+    }).map_err(|_| CoreImageError::ImageSize)?;
 
-    let note_blob = build_notes(input);
-
-    // One program header for the notes, then one per mapping.
     let phdr_count = input.segments.len() as u64 + 1;
     let extnum = phdr_count >= PN_XNUM as u64;
     let e_phnum = if extnum { PN_XNUM } else { phdr_count as u16 };
+    let note_off = EHDR64_BYTES as u64 + phdr_count * PHDR64_BYTES as u64;
+    let notes_end = note_off.checked_add(notes_len).ok_or(CoreImageError::ImageSize)?;
+    let dataoff = notes_end.checked_next_multiple_of(CORE_PAGE_SIZE).ok_or(CoreImageError::ImageSize)?;
+    let data_end = input.segments.iter().try_fold(dataoff, |off, s| off.checked_add(s.dump_size))
+        .ok_or(CoreImageError::ImageSize)?;
+    let e_shoff = if extnum { data_end } else { 0 };
+    let mut out = Output::new(sink, limit, interrupted)?;
+    let emitted = (|| {
+        let mut hdr = Vec::with_capacity(EHDR64_BYTES);
+        push_ehdr(&mut hdr, input.arch.machine(), e_phnum, e_shoff);
+        out.bytes(&hdr)?;
+        hdr.clear();
+        push_phdr(&mut hdr, PT_NOTE, 0, note_off, 0, notes_len, 0, NOTE_PHDR_ALIGN);
+        out.bytes(&hdr)?;
+        let mut off = dataoff;
+        for s in input.segments {
+            hdr.clear();
+            push_phdr(&mut hdr, PT_LOAD, seg_flags(s.prot), off, s.start, s.dump_size,
+                s.memsz(), CORE_PAGE_SIZE);
+            out.bytes(&hdr)?;
+            off += s.dump_size;
+        }
+        notes::visit(input, CORE_PAGE_SIZE, |name, ty, d| notes::emit_note(&mut out, name, ty, d))?;
+        out.skip((dataoff - notes_end) as usize);
+        for s in input.segments { out.mapping(s, mem)?; }
+        if extnum {
+            hdr.clear();
+            push_extnum_shdr(&mut hdr, phdr_count);
+            out.bytes(&hdr)?;
+        }
+        Ok(())
+    })();
+    Ok(out.finish(emitted))
+}
 
-    let hdrs_bytes = EHDR64_BYTES as u64 + phdr_count * PHDR64_BYTES as u64;
-    let note_off = hdrs_bytes;
-    let dataoff = round_up_u64(note_off + note_blob.len() as u64, CORE_PAGE_SIZE);
-    let data_bytes: u64 = input.segments.iter().map(|s| s.dump_size).sum();
-    let e_shoff = if extnum { dataoff + data_bytes } else { 0 };
-
-    let total = if extnum { e_shoff + SHDR64_BYTES as u64 } else { dataoff + data_bytes };
-    let mut buf: Vec<u8> = Vec::with_capacity(total as usize);
-
-    push_ehdr(&mut buf, input.arch.machine(), e_phnum, e_shoff);
-    push_phdr(&mut buf, PT_NOTE, 0, note_off, 0, note_blob.len() as u64, 0, NOTE_PHDR_ALIGN);
-    let mut off = dataoff;
-    for s in input.segments.iter() {
-        push_phdr(
-            &mut buf, PT_LOAD, seg_flags(s.prot), off, s.start, s.dump_size, s.memsz(),
-            CORE_PAGE_SIZE,
-        );
-        off += s.dump_size;
-    }
-    hal::kassert!(buf.len() as u64 == hdrs_bytes, "header table length matches its plan");
-
-    buf.extend_from_slice(&note_blob);
-    buf.resize(dataoff as usize, 0);
-    for s in input.segments.iter() { push_segment_data(&mut buf, s, mem) }
-    hal::kassert!(buf.len() as u64 == dataoff + data_bytes, "memory half lands where planned");
-
-    if extnum { push_extnum_shdr(&mut buf, phdr_count) }
-    Ok(buf)
+/// Collect an image for a caller that needs random access to the encoded bytes.
+/// # C: O(image bytes)
+pub fn build_core_image(
+    input: &CoreImageInput<'_>, mem: &mut impl CoreMem,
+) -> Result<Vec<u8>, CoreImageError> {
+    let mut bytes = Vec::new();
+    emit_core_image(input, mem, sched::rlimit::INFINITY, &mut |chunk: &[u8]| {
+        bytes.extend_from_slice(chunk);
+        Chunk::Took(chunk.len())
+    }, &mut || false)?;
+    Ok(bytes)
 }

@@ -2,24 +2,36 @@ use core::ptr;
 
 use super::{MigrationEntry, PtWalker, SwapEntry, L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT, TABLE_IDX_MASK};
 
+/// Test whether a demand fault can install its leaf without displacing a
+/// mapping, a lower-level table, or another operation's software entry.
+/// # Safety
+/// The caller stabilizes the root and holds its page-table lock.
+/// # C: O(walk depth)
+pub unsafe fn fault_slot_available<W: PtWalker>(
+    root: u64, va: u64, hhdm: u64, size: crate::PageSize, protected: bool,
+) -> bool {
+    let mut table = root;
+    for (level, shift) in [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT].into_iter().enumerate() {
+        let index = ((va >> shift) & TABLE_IDX_MASK) as usize;
+        // SAFETY: the caller stabilizes each reachable table in the direct map.
+        let raw = unsafe { ptr::read_volatile(((hhdm + table) as *const u64).add(index)) };
+        if raw == 0 { return !protected; }
+        if crate::PageSize::from_walk_level(level as u8) == Some(size) {
+            return size == crate::PageSize::P4K && protected &&
+                W::unpack_pte_marker(raw) == Some(super::PteMarker::UFFD_WP);
+        }
+        if !W::is_valid(raw) || W::is_huge_or_block(raw) { return false; }
+        table = raw & W::PHYS_MASK;
+    }
+    false
+}
+
 /// Read one raw 4 KiB leaf, preserving non-present software PTE state. # C: O(4)
 /// # SAFETY: HHDM covers the page tables and the root remains live for this read.
 pub unsafe fn raw_leaf_4k<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<u64> {
-    // SAFETY: privileged page-table base read; legal in kernel mode.
-    let mut current_pa = unsafe { W::read_pt_base(va) };
-    let shifts = [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT];
-    for (level, shift) in shifts.into_iter().enumerate() {
-        let idx = ((va >> shift) & TABLE_IDX_MASK) as usize;
-        // SAFETY: HHDM covers page-table memory per the function contract.
-        let entry = unsafe {
-            let table = (hhdm_offset.wrapping_add(current_pa)) as *const u64;
-            ptr::read_volatile(table.add(idx))
-        };
-        if level == 3 { return Some(entry); }
-        if !W::is_valid(entry) || W::is_huge_or_block(entry) { return None; }
-        current_pa = entry & W::PHYS_MASK;
-    }
-    None
+    // SAFETY: the active translation root and subordinate tables are stable throughout the walk.
+    let (entry, level) = unsafe { read_leaf_at_root::<W>(W::read_pt_base(va), va, hhdm_offset) }?;
+    (level == 3).then_some(entry)
 }
 
 /// Translate `va` to (`pa`, raw_leaf_entry) by walking the live
@@ -35,32 +47,8 @@ pub unsafe fn raw_leaf_4k<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<u64>
 /// # C: O(walk depth) = O(4)
 /// # Ctx: read-only walk
 pub unsafe fn translate_4k<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<(u64, u64)> {
-    // SAFETY: privileged read; legal in kernel mode.
-    let l0_pa = unsafe { W::read_pt_base(va) };
-    let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-
-    // SAFETY: HHDM covers page-table memory per fn contract; reads only.
-    unsafe {
-        let l0 = (hhdm_offset.wrapping_add(l0_pa)) as *const u64;
-        let e0 = ptr::read_volatile(l0.add(i_l0));
-        if !W::is_valid(e0) || W::is_huge_or_block(e0) { return None; }
-        let l1_pa = e0 & W::PHYS_MASK;
-        let l1 = (hhdm_offset.wrapping_add(l1_pa)) as *const u64;
-        let e1 = ptr::read_volatile(l1.add(i_l1));
-        if !W::is_valid(e1) || W::is_huge_or_block(e1) { return None; }
-        let l2_pa = e1 & W::PHYS_MASK;
-        let l2 = (hhdm_offset.wrapping_add(l2_pa)) as *const u64;
-        let e2 = ptr::read_volatile(l2.add(i_l2));
-        if !W::is_valid(e2) || W::is_huge_or_block(e2) { return None; }
-        let l3_pa = e2 & W::PHYS_MASK;
-        let l3 = (hhdm_offset.wrapping_add(l3_pa)) as *const u64;
-        let leaf = ptr::read_volatile(l3.add(i_l3));
-        if !W::is_valid(leaf) { return None; }
-        Some((leaf & W::PHYS_MASK, leaf))
-    }
+    // SAFETY: the caller holds the active root live for the entire read-only walk.
+    unsafe { translate_4k_at_root::<W>(W::read_pt_base(va), va, hhdm_offset) }
 }
 
 /// Same as `translate_4k` but walks tables rooted at the
@@ -78,29 +66,9 @@ pub unsafe fn translate_4k<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<(u6
 pub unsafe fn translate_4k_at_root<W: PtWalker>(
     root_pa: u64, va: u64, hhdm_offset: u64,
 ) -> Option<(u64, u64)> {
-    let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-    // SAFETY: HHDM covers page-table memory per fn contract; reads only.
-    unsafe {
-        let l0 = (hhdm_offset.wrapping_add(root_pa)) as *const u64;
-        let e0 = ptr::read_volatile(l0.add(i_l0));
-        if !W::is_valid(e0) || W::is_huge_or_block(e0) { return None; }
-        let l1_pa = e0 & W::PHYS_MASK;
-        let l1 = (hhdm_offset.wrapping_add(l1_pa)) as *const u64;
-        let e1 = ptr::read_volatile(l1.add(i_l1));
-        if !W::is_valid(e1) || W::is_huge_or_block(e1) { return None; }
-        let l2_pa = e1 & W::PHYS_MASK;
-        let l2 = (hhdm_offset.wrapping_add(l2_pa)) as *const u64;
-        let e2 = ptr::read_volatile(l2.add(i_l2));
-        if !W::is_valid(e2) || W::is_huge_or_block(e2) { return None; }
-        let l3_pa = e2 & W::PHYS_MASK;
-        let l3 = (hhdm_offset.wrapping_add(l3_pa)) as *const u64;
-        let leaf = ptr::read_volatile(l3.add(i_l3));
-        if !W::is_valid(leaf) { return None; }
-        Some((leaf & W::PHYS_MASK, leaf))
-    }
+    // SAFETY: the explicit root owner keeps all reachable tables stable for this walk.
+    let (entry, level) = unsafe { read_leaf_at_root::<W>(root_pa, va, hhdm_offset) }?;
+    (level == 3 && W::is_valid(entry)).then_some((entry & W::PHYS_MASK, entry))
 }
 
 /// Decode a non-present swap entry at a 4 KiB leaf in a supplied AS root.
@@ -112,43 +80,18 @@ pub unsafe fn translate_4k_at_root<W: PtWalker>(
 pub unsafe fn swap_entry_4k_at_root<W: PtWalker>(
     root_pa: u64, va: u64, hhdm_offset: u64,
 ) -> Option<SwapEntry> {
-    let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-    // SAFETY: caller keeps the root live; this reads only HHDM-mapped tables.
-    unsafe {
-        let l0 = (hhdm_offset.wrapping_add(root_pa)) as *const u64;
-        let e0 = ptr::read_volatile(l0.add(i_l0));
-        if !W::is_valid(e0) || W::is_huge_or_block(e0) { return None; }
-        let l1 = (hhdm_offset.wrapping_add(e0 & W::PHYS_MASK)) as *const u64;
-        let e1 = ptr::read_volatile(l1.add(i_l1));
-        if !W::is_valid(e1) || W::is_huge_or_block(e1) { return None; }
-        let l2 = (hhdm_offset.wrapping_add(e1 & W::PHYS_MASK)) as *const u64;
-        let e2 = ptr::read_volatile(l2.add(i_l2));
-        if !W::is_valid(e2) || W::is_huge_or_block(e2) { return None; }
-        let l3 = (hhdm_offset.wrapping_add(e2 & W::PHYS_MASK)) as *const u64;
-        W::unpack_swap_entry(ptr::read_volatile(l3.add(i_l3)))
-    }
+    // SAFETY: the caller owns synchronization with updates to this explicit root.
+    let (entry, level) = unsafe { read_leaf_at_root::<W>(root_pa, va, hhdm_offset) }?;
+    if level != 3 { return None; }
+    W::unpack_swap_entry(entry)
 }
 
 /// Decode one transient migration marker at a supplied root. # C: O(walk depth)
 pub unsafe fn migration_entry_4k_at_root<W: PtWalker>(root_pa: u64, va: u64, hhdm_offset: u64) -> Option<MigrationEntry> {
-    let i0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-    // SAFETY: caller keeps root/table pages alive and serializes PTE mutation.
-    unsafe {
-        let l0 = (hhdm_offset + root_pa) as *const u64;
-        let e0 = ptr::read_volatile(l0.add(i0)); if !W::is_valid(e0) || W::is_huge_or_block(e0) { return None; }
-        let l1 = (hhdm_offset + (e0 & W::PHYS_MASK)) as *const u64;
-        let e1 = ptr::read_volatile(l1.add(i1)); if !W::is_valid(e1) || W::is_huge_or_block(e1) { return None; }
-        let l2 = (hhdm_offset + (e1 & W::PHYS_MASK)) as *const u64;
-        let e2 = ptr::read_volatile(l2.add(i2)); if !W::is_valid(e2) || W::is_huge_or_block(e2) { return None; }
-        let l3 = (hhdm_offset + (e2 & W::PHYS_MASK)) as *const u64;
-        W::unpack_migration_entry(ptr::read_volatile(l3.add(i3)))
-    }
+    // SAFETY: the caller owns synchronization with updates to this explicit root.
+    let (entry, level) = unsafe { read_leaf_at_root::<W>(root_pa, va, hhdm_offset) }?;
+    if level != 3 { return None; }
+    W::unpack_migration_entry(entry)
 }
 
 /// Walk `[va_start, va_end)` in 4 KiB steps and rewrite each
@@ -226,32 +169,37 @@ pub unsafe fn protect_4k_at_root<W: PtWalker>(
 /// # Ctx: read-only walk
 pub unsafe fn translate_at_va<W: PtWalker>(va: u64, hhdm_offset: u64) -> Option<(u64, u64, u8)> {
     // SAFETY: privileged read; legal in kernel mode.
-    let mut current_pa = unsafe { W::read_pt_base(va) };
-    let shifts = [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT];
-    for level in 0..4u8 {
-        let idx = ((va >> shifts[level as usize]) & TABLE_IDX_MASK) as usize;
-        // SAFETY: HHDM covers page-table memory per fn contract; reads only.
-        let entry = unsafe {
-            let table = (hhdm_offset.wrapping_add(current_pa)) as *const u64;
-            ptr::read_volatile(table.add(idx))
-        };
+    let root = unsafe { W::read_pt_base(va) };
+    // SAFETY: the active root remains live under the caller's walk contract.
+    unsafe { translate_at_root::<W>(root, va, hhdm_offset) }
+}
+
+/// Translate a VA in an explicitly held root, including huge-leaf offsets.
+/// # Safety
+/// The root and its subordinate tables remain stable and HHDM-mapped during lookup.
+/// # C: O(walk depth)
+pub unsafe fn translate_at_root<W: PtWalker>(root: u64, va: u64, hhdm_offset: u64) -> Option<(u64, u64, u8)> {
+    // SAFETY: the caller pins these tables for the entire explicit-root walk.
+    let (raw, level) = unsafe { read_leaf_at_root::<W>(root, va, hhdm_offset) }?;
+    if !W::is_valid(raw) { return None; }
+    let mask = super::level_span_bytes(level) - 1;
+    Some(((raw & W::PHYS_MASK & !mask) | (va & mask), raw, level))
+}
+
+/// Read the terminating page or block descriptor, retaining software entries at level 3.
+/// A missing ancestor has no leaf. # C: O(walk depth)
+/// # Safety
+/// The caller stabilizes the root and HHDM-mapped page tables for the walk.
+pub unsafe fn read_leaf_at_root<W: PtWalker>(root: u64, va: u64, hhdm: u64) -> Option<(u64, u8)> {
+    let mut table = root;
+    for (level, shift) in [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT].into_iter().enumerate() {
+        let idx = ((va >> shift) & TABLE_IDX_MASK) as usize;
+        // SAFETY: the root owner stabilizes each reachable table for this aligned load.
+        let entry = unsafe { ptr::read_volatile((hhdm.wrapping_add(table) as *const u64).add(idx)) };
+        if level == 3 { return Some((entry, level as u8)); }
         if !W::is_valid(entry) { return None; }
-        if level == 3 {
-            // L3 page leaf — final descent.
-            let page_pa = entry & W::PHYS_MASK;
-            let offset = va & ((1u64 << L3_SHIFT) - 1);
-            return Some((page_pa | offset, entry, 3));
-        }
-        if W::is_huge_or_block(entry) {
-            // Block leaf at L1 (1 GiB) or L2 (2 MiB). L0 huge isn't
-            // legal on either arch in v1 — bail to avoid a 512 GiB
-            // misread.
-            if level == 0 { return None; }
-            let block_pa = entry & W::PHYS_MASK;
-            let offset = va & ((1u64 << shifts[level as usize]) - 1);
-            return Some((block_pa | offset, entry, level));
-        }
-        current_pa = entry & W::PHYS_MASK;
+        if W::is_huge_or_block(entry) { return (level != 0).then_some((entry, level as u8)); }
+        table = entry & W::PHYS_MASK;
     }
     None
 }

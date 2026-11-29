@@ -133,6 +133,9 @@ pub trait FileBacking: Send + Sync {
     /// # C: O(1)
     fn huge_page_size(&self) -> u64 { 0 }
 
+    /// Retain a mapping reference only if this huge page already exists in the backing. # C: O(log pages)
+    fn resident_huge_frame(&self, _off: u64) -> Result<Option<SharedFrame>, FileBackingError> { Ok(None) }
+
     /// A PRIVATE copy of the huge page at `off`, for a mapping whose writes
     /// must not reach the file.
     ///
@@ -140,7 +143,9 @@ pub trait FileBacking: Send + Sync {
     /// so the mapping owns it outright and [`FileBacking::huge_put_frame`]
     /// returns it to whatever pool it came from. `None` = nothing to copy.
     /// # C: O(huge page)
-    fn huge_cow_frame(&self, _off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    unsafe fn huge_cow_frame(&self, _source_pa: u64) -> Result<Option<SharedFrame>, FileBackingError> {
         Ok(None)
     }
 
@@ -149,6 +154,12 @@ pub trait FileBacking: Send + Sync {
     /// pool the page came from.
     /// # C: O(log nr)
     fn huge_put_frame(&self, _pa: u64) {}
+
+    /// Publish a new shmem page only if the inode index was empty and the
+    /// nonblocking PTE commit accepted its prospective mapping reference.
+    /// Returns false when another index owner won. The callback consumes the
+    /// mapping reference on success; the backing releases it on failure.
+    fn fill_hole(&self, _off: u64, _bytes: &[u8], _install: &mut dyn FnMut(u64) -> bool) -> Result<bool, FileBackingError> { Err(FileBackingError::OpNotSupp) }
 
     /// Retained cache frame for Linux-style `map_pages` fault-around. This
     /// MUST be a non-faulting lookup: no allocation, swap-in, or backing I/O.

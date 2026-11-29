@@ -7,7 +7,7 @@ use super::common::{ensure_ahci_extra_img, ensure_ahci_img, ensure_nvme_extra_im
 const ARM_GRUB_REQUIRED_MODULES: [&str; 2] = ["modinfo.sh", "linux.mod"];
 const ARM_GRUB_MODULES_DIR: &str = "vendor/grub/arm64-efi";
 const ARM_OVMF: &str = "vendor/firmware/ovmf-aarch64.fd";
-const DEFAULT_MEMORY: &str = "2G";
+const DEFAULT_MEMORY: &str = "4G";
 
 fn arm_usb_scsi_devices() -> [&'static str; 2] {
     [
@@ -135,7 +135,7 @@ pub(super) fn qemu_run_aarch64_grub(
     let usb_scsi_devices = arm_usb_scsi_devices();
     let smp_str = smp.to_string();
     let headless = std::env::var("OXIDE_QEMU_HEADLESS").is_ok();
-    let gpu_dev = super::common::virtio_gpu_device_arg(None);
+    let gpu_dev = super::common::virtio_gpu_device_arg();
     // Same OXIDE_QEMU_UART_SOCK plumbing as the x86 launcher.
     let uart_chardev: String = match std::env::var("OXIDE_QEMU_UART_SOCK") {
         Ok(p) if !p.is_empty() => {
@@ -388,5 +388,5 @@ mod tests {
     }
 
     #[test]
-    fn arm_default_memory_remains_two_gib() { assert_eq!(DEFAULT_MEMORY, "2G"); }
+    fn arm_default_memory_matches_x86_four_gib() { assert_eq!(DEFAULT_MEMORY, "4G"); }
 }

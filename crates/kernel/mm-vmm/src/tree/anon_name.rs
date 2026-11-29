@@ -14,7 +14,7 @@ impl VmaTree {
                                name: Option<Arc<str>>) -> Result<(), Error> {
         if start.as_u64() >= end.as_u64() { return Err(Error::Inval); }
         let mut cursor = start.as_u64();
-        for (_, v) in self.map.range(..end) {
+        for (_, v) in self.overlapping(start, end) {
             if v.end.as_u64() <= cursor { continue; }
             if v.start.as_u64() > cursor { return Err(Error::NoMem); }
             if !matches!(v.backing, VmaBacking::Anonymous) { return Err(Error::Access); }
@@ -22,10 +22,10 @@ impl VmaTree {
             if cursor >= end.as_u64() { break; }
         }
         if cursor < end.as_u64() { return Err(Error::NoMem); }
-        let keys: Vec<UserVirtAddr> = self.map.range(..end)
+        let keys: Vec<UserVirtAddr> = self.overlapping(start, end)
             .filter_map(|(k, v)| (v.end.as_u64() > start.as_u64()).then_some(*k)).collect();
         for k in keys {
-            let v = self.map_take(&k).expect("collected VMA key");
+            let Some(v) = self.map_take(&k) else { continue };
             let (vs, ve) = (v.start.as_u64(), v.end.as_u64());
             let (s, e) = (start.as_u64().max(vs), end.as_u64().min(ve));
             if vs < s {
@@ -42,11 +42,9 @@ impl VmaTree {
                 self.map_put(right.start, right);
             }
             crate::vm_ops::vma_closed(&v);
-            self.try_merge_left(mid_key);
-            let key = if self.map.contains_key(&mid_key) { mid_key }
-                else { self.map.range(..mid_key).next_back().map(|(k, _)| *k).expect("left VMA") };
-            self.try_merge_right(key);
+            self.merge_neighbors(mid_key);
         }
+        self.publish();
         Ok(())
     }
 }

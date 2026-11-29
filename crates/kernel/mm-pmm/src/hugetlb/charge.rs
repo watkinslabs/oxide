@@ -11,6 +11,7 @@
 // `HugePageSize` converts into the controller's `HugeGranule`, never back.
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use cgroup::{HugeCounterKind, HugeGranule};
 use sync::{HugetlbCharge, Spinlock};
 
@@ -44,10 +45,13 @@ pub struct ReservationToken {
     pub cgid: u64,
 }
 
+/// One hugetlbfs mount's shared page charge. Retained by each charged folio.
+pub type SubpoolRef = Arc<Spinlock<super::Subpool, sync::Inode>>;
+
 /// Owner records for one granule.
 #[derive(Default)]
 pub struct Ledger {
-    pages: BTreeMap<u64, PageCharge>,
+    pages: BTreeMap<u64, (PageCharge, Option<SubpoolRef>)>,
     resv: BTreeMap<u64, u64>,
 }
 
@@ -56,10 +60,10 @@ impl Ledger {
     pub const fn new() -> Self { Self { pages: BTreeMap::new(), resv: BTreeMap::new() } }
 
     /// Record a charged hand-out. # C: O(log n)
-    pub fn insert_page(&mut self, pa: u64, charge: PageCharge) { self.pages.insert(pa, charge); }
+    pub fn insert_page(&mut self, pa: u64, charge: PageCharge, subpool: Option<SubpoolRef>) { self.pages.insert(pa, (charge, subpool)); }
 
     /// Take back the record for a released page. # C: O(log n)
-    pub fn take_page(&mut self, pa: u64) -> Option<PageCharge> { self.pages.remove(&pa) }
+    pub fn take_page(&mut self, pa: u64) -> Option<(PageCharge, Option<SubpoolRef>)> { self.pages.remove(&pa) }
 
     /// Record a reservation charged to `cgid`. # C: O(log n)
     pub fn add_resv(&mut self, cgid: u64, huge_pages: u64) {
@@ -86,7 +90,7 @@ impl Ledger {
 
     /// The record a handed-out page carries. # C: O(log n)
     #[cfg(test)]
-    pub fn page_of(&self, pa: u64) -> Option<PageCharge> { self.pages.get(&pa).copied() }
+    pub fn page_of(&self, pa: u64) -> Option<PageCharge> { self.pages.get(&pa).map(|p| p.0) }
 }
 
 static LEDGER_2M: Spinlock<Ledger, HugetlbCharge> = Spinlock::new(Ledger::new());
@@ -168,14 +172,15 @@ pub(super) fn cancel_alloc(size: HugePageSize, charge: PageCharge) {
 }
 
 /// Bind a committed charge to the page it paid for. # C: O(log n)
-pub(super) fn commit_alloc(size: HugePageSize, pa: u64, charge: PageCharge) {
-    ledger(size).lock().insert_page(pa, charge);
+pub(super) fn commit_alloc(size: HugePageSize, pa: u64, charge: PageCharge, subpool: Option<SubpoolRef>) {
+    ledger(size).lock().insert_page(pa, charge, subpool);
 }
 
 /// Release the charge a page of `size` carried, when it goes back to the pool.
 /// # C: O(log n)
 pub(super) fn uncharge_page(size: HugePageSize, pa: u64) {
-    let Some(charge) = ledger(size).lock().take_page(pa) else { return };
+    let Some((charge, subpool)) = ledger(size).lock().take_page(pa) else { return };
+    if let Some(subpool) = subpool { subpool.lock().put_pages(1); }
     cancel_alloc(size, charge);
 }
 
@@ -186,10 +191,10 @@ mod tests {
     #[test]
     fn a_pages_owner_is_recorded_and_returned_once() {
         let mut l = Ledger::new();
-        l.insert_page(0x4000_0000, PageCharge { cgid: 7, deferred_rsvd: true });
+        l.insert_page(0x4000_0000, PageCharge { cgid: 7, deferred_rsvd: true }, None);
         assert_eq!(l.page_of(0x4000_0000), Some(PageCharge { cgid: 7, deferred_rsvd: true }));
-        assert_eq!(l.take_page(0x4000_0000), Some(PageCharge { cgid: 7, deferred_rsvd: true }));
-        assert_eq!(l.take_page(0x4000_0000), None, "a released page is not released twice");
+        assert_eq!(l.take_page(0x4000_0000).map(|p| p.0), Some(PageCharge { cgid: 7, deferred_rsvd: true }));
+        assert_eq!(l.take_page(0x4000_0000).map(|p| p.0), None, "a released page is not released twice");
     }
 
     #[test]

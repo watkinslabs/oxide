@@ -87,3 +87,47 @@ fn park_and_cancel_preserve_a_claim_before_its_list_node_is_visible() {
     task.set_sleep_state(crate::WaitState::Interruptible);
     assert_eq!(task.state(), TaskState::Sleeping);
 }
+
+#[test]
+fn remote_birth_has_a_stable_rq_before_its_first_activation() {
+    const OWNER: u32 = 180;
+    let cpus = Cpus::new(&[OWNER]);
+    let task = Arc::new(Task::new(8804, "child", SchedClass::Normal { weight: 1024 }));
+    place_runnable_with(&|cpu| cpus.get(cpu), 0, task.clone(), false);
+    assert!(task.on_wake_list.load(Ordering::Acquire));
+    assert_eq!(task.state(), TaskState::Waking);
+    {
+        let guard = crate::live::rq_locate::task_rq_lock_with(&|cpu| cpus.get(cpu), &task);
+        assert!(matches!(guard, crate::live::rq_locate::StableTaskGuard::Owned(_)));
+    }
+    let rq = cpus.get(OWNER).unwrap();
+    assert!(sched_ttwu_pending(OWNER, rq.current.load(Ordering::Acquire), rq));
+    assert_eq!(task.state(), TaskState::Runnable);
+    assert_eq!(cpus.trees_holding(task.tid), 1);
+}
+
+#[test]
+fn exit_and_stop_consume_the_executing_tasks_earlier_wake() {
+    const OWNER: u32 = 181;
+    let cpus = Cpus::new(&[OWNER]);
+    let rq = cpus.get(OWNER).unwrap();
+    for state in [TaskState::Stopped, TaskState::Zombie] {
+        let task = parked_but_still_running(8805, OWNER);
+        let get_rq = |cpu| cpus.get(cpu);
+        make_current(rq, &task, OWNER);
+        assert!(task.claim_wake());
+        place_runnable_with(&get_rq, 0, task.clone(), false);
+        assert!(task.on_wake_list.load(Ordering::Acquire));
+        if state == TaskState::Zombie {
+            crate::live::rq_locate::terminal_with(&get_rq, &task, 0);
+        } else {
+            let _guard = crate::live::rq_locate::current_transition_lock_with(&get_rq, &task);
+            task.set_state(state);
+        }
+        assert_eq!(task.state(), state);
+        assert!(!task.on_wake_list.load(Ordering::Acquire));
+        assert_eq!(wake_list_debug(OWNER).1, 0);
+        assert!(!sched_ttwu_pending(OWNER, rq.current.load(Ordering::Acquire), rq));
+        assert_eq!(cpus.trees_holding(task.tid), 0);
+    }
+}

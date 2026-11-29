@@ -11,7 +11,7 @@ use syscall::errno::Errno;
 
 use vmm::address_space::uffd::UffdVma;
 
-use super::arch::{flush, leaf, set_leaf, Walker};
+use super::arch::{flush, hhdm, leaf, Walker};
 use super::leaf::{move_step, MoveStep};
 use super::Progress;
 
@@ -31,75 +31,40 @@ pub fn move_pages(mm: &vmm::AddressSpace, dst: u64, src: u64, len: u64, allow_ho
     let mut done = 0u64;
     while done < len {
         let (s, d) = (src + done, dst + done);
-        let _pt = mm.lock_page_table();
-        match move_step::<Walker>(leaf(mm, d), leaf(mm, s), allow_holes) {
-            MoveStep::Fail(e) => return (done, Some(e)),
-            // A skipped hole is progress: the destination is as empty as the
-            // source was, which is what the move asked for.
-            MoveStep::Skip => {}
-            // A swapped entry names its slot; moving the entry moves the one
-            // reference to that slot, and residency does not change.
-            MoveStep::Relocate { raw, resident: false } => {
-                if let Err(e) = relocate(mm, s, d, raw) { return (done, Some(e)); }
-            }
-            MoveStep::Relocate { raw, resident: true } => {
-                let pa = raw & <Walker as PtWalker>::PHYS_MASK;
-                if !pmm::setup::can_reuse_anon_exclusive(pa) {
-                    return (done, Some(Errno::Ebusy));
+        let moved = mm.with_uffd_page(d, dst_vma, Some((s, src_vma)), true, |page| {
+            if page.dst.pkey != page.src.expect("validated move source").pkey { return Err(Errno::Einval); }
+            super::arch::ensure_slot(mm, d)?;
+            page.commit(|| {
+                let raw = match move_step::<Walker>(leaf(mm, d), leaf(mm, s), allow_holes) {
+                    MoveStep::Fail(e) => return Err(e),
+                    MoveStep::Skip => return Ok(()),
+                    MoveStep::Relocate { raw, resident } => resident.then_some(raw),
+                };
+                let pa = raw.map(|raw| raw & Walker::PHYS_MASK);
+                if pa.is_some_and(|pa| !pmm::setup::can_reuse_anon_exclusive(pa)) {
+                    return Err(Errno::Ebusy);
                 }
-                if let Err(e) = relocate(mm, s, d, raw) { return (done, Some(e)); }
-                reparent(mm, dst_vma, d, pa);
-                account(mm, s, d);
-            }
-        }
-        let _ = src_vma;
+                // SAFETY: both current VMA identities and both leaves are stable under M then P.
+                let moved = unsafe { hal::pt_walker::move_leaf_4k_at_root::<Walker, _>(
+                    mm.root_pa(), s, d, hhdm(), || None)
+                }.map_err(|_| Errno::Enomem)?;
+                if !moved { return Err(Errno::Eagain); }
+                flush(mm, s);
+                flush(mm, d);
+                if let Some(pa) = pa {
+                    let index = page.dst.anon_page_index(hal::UserVirtAddr::new(d).unwrap()).unwrap();
+                    let owner = page.dst.anon_vma.as_ref().expect("prepared move destination");
+                    // SAFETY: the transferred exclusive resident page now belongs to dst.
+                    unsafe { pmm::setup::set_anon_rmap_for_pa(pa, owner, index); }
+                    page.dst.anon_pages.store(true, core::sync::atomic::Ordering::Release);
+                    mm.account_pte_remove(page.src.expect("validated move source"));
+                    page.account_install();
+                }
+                Ok(())
+            }).ok_or(Errno::Eagain)?
+        }).unwrap_or(Err(Errno::Enoent));
+        if let Err(e) = moved { return (done, Some(e)); }
         done += PAGE;
     }
     (done, None)
-}
-
-/// Clear the source leaf and publish the same entry at the destination. The
-/// source is cleared FIRST so no window exists in which one page is reachable
-/// through two addresses — a window a concurrent fault could turn into a
-/// double free.
-/// # C: O(walk depth)
-fn relocate(mm: &vmm::AddressSpace, s: u64, d: u64, raw: u64) -> Result<(), Errno> {
-    if set_leaf(mm, s, 0).is_none() { return Err(Errno::Eagain); }
-    flush(mm, s);
-    // SAFETY: the page-table lock is held; the entry was just removed from the source address, so publishing it at `d` transfers the one reference it carries rather than duplicating it. Intermediate tables are allocated from the PMM.
-    let placed = unsafe {
-        hal::pt_walker::map_at_level_with_root::<Walker, _>(
-            mm.root_pa(), d, 3, raw, super::arch::hhdm(),
-            &mut (|| pmm::setup::alloc_one_frame()))
-    };
-    if placed.is_err() {
-        // Put it back: a move that lost the page would be worse than a move
-        // that failed.
-        set_leaf(mm, s, raw);
-        flush(mm, s);
-        return Err(Errno::Enomem);
-    }
-    flush(mm, d);
-    Ok(())
-}
-
-/// Move the page's reverse-mapping edge to the destination mapping's anonymous
-/// owner at its new index.
-/// # C: O(log N)
-fn reparent(mm: &vmm::AddressSpace, dst_vma: &UffdVma, d: u64, pa: u64) {
-    let Some(uva) = hal::UserVirtAddr::new(d) else { return };
-    let Some(anon) = mm.uffd_anon_vma(uva) else { return };
-    let idx = ((d - dst_vma.start) / PAGE) as u32;
-    // SAFETY: `pa` is the frame now mapped at `d` and nowhere else in this address space, and `anon` is the destination VMA's live anonymous owner; this replaces the edge the source mapping held.
-    unsafe { pmm::setup::set_anon_rmap_for_pa(pa, &anon, idx); }
-    mm.uffd_mark_anon(uva);
-}
-
-/// One resident page left the source mapping and joined the destination one.
-/// Both are in the same address space, so this is a transfer, not a change in
-/// total residency — but the per-mapping counts must still follow the page.
-/// # C: O(log N)
-fn account(mm: &vmm::AddressSpace, s: u64, d: u64) {
-    if let Some(uva) = hal::UserVirtAddr::new(s) { mm.account_pte_remove_at(uva); }
-    if let Some(uva) = hal::UserVirtAddr::new(d) { mm.account_pte_install_at(uva); }
 }

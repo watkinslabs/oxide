@@ -154,6 +154,7 @@ impl AddressSpace {
         flags: VmaFlags,
         backing: VmaBacking,
         fixed: bool,
+        source: (&Vma, UserVirtAddr),
     ) -> KResult<UserVirtAddr> {
         let placement = match (fixed, hint) {
             (true, Some(address)) => MmapPlacement::Fixed(address),
@@ -161,7 +162,7 @@ impl AddressSpace {
             (false, hint) => MmapPlacement::Advisory(hint),
         };
         self.mmap_with_may_at_inner_locked(
-            tree, placement, len, prot, may_prot, flags, backing, MdweMode::Preserve,
+            tree, placement, len, prot, may_prot, flags, backing, MdweMode::Preserve, Some(source),
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
             MmapError::Exists => Error::Inval,
@@ -180,7 +181,7 @@ impl AddressSpace {
         mdwe: MdweMode,
     ) -> Result<UserVirtAddr, MmapError> {
         let mut tree = self.vmas.write();
-        self.mmap_with_may_at_inner_locked(&mut tree, placement, len, prot, may_prot, flags, backing, mdwe)
+        self.mmap_with_may_at_inner_locked(&mut tree, placement, len, prot, may_prot, flags, backing, mdwe, None)
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
@@ -197,6 +198,7 @@ impl AddressSpace {
         flags: VmaFlags,
         backing: VmaBacking,
         mdwe: MdweMode,
+        source: Option<(&Vma, UserVirtAddr)>,
     ) -> Result<UserVirtAddr, MmapError> {
         validate_len(len)?;
         // Linux `mmap_region`: `vm_flags |= mm->def_flags`, so an
@@ -305,7 +307,20 @@ impl AddressSpace {
             let removed = tree.remove_range(start_va, end);
             for vma in &removed { self.accounting.remove_vma(vma); }
         }
-        let added = Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing);
+        let added = if let Some((original, old)) = source {
+            let mut relocated = original.clone();
+            relocated.anon_pgoff = original.anon_page_index(old).expect("validated remap source");
+            relocated.start = start_va;
+            relocated.end = end_va;
+            relocated.backing = backing;
+            // mremap completes a tracking monitor's registration after moving
+            // the PTEs. A nontracking monitor releases its old registration.
+            relocated.uffd = None;
+            relocated.flags = flags.difference(VmaFlags::UFFD_MASK);
+            relocated
+        } else {
+            Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing)
+        };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
         self.accounting.add_vma(&added);
         let (name, dev, ino, pgoff) = match &added.backing {
@@ -319,21 +334,6 @@ impl AddressSpace {
             start_va.as_u64(), len_u64, pgoff, added.prot, added.flags,
             name, dev, ino,
         );
-        // Attach the originating anon/file rmap edge. A merge may have
-        // absorbed the new range, so bind through its containing VMA.
-        if let Some(vma) = tree.find_containing(start_va) {
-            if let Some(av) = vma.anon_vma.as_ref() {
-                av.attach(self.self_weak.clone(), start_va.as_u64(), end_va.as_u64());
-            }
-            if let (Some(rmap), VmaBacking::File { off, .. }) =
-                (vma.file_rmap.as_ref(), &vma.backing)
-            {
-                rmap.attach(
-                    self.self_weak.clone(), start_va.as_u64(), end_va.as_u64(),
-                    off / hal::PAGE_SIZE_BYTES, vma.may_prot.contains(VmaProt::WRITE),
-                );
-            }
-        }
         Ok(start_va)
     }
 }

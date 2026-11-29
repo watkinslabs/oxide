@@ -49,7 +49,7 @@ pub fn lookup(tid: u32) -> Option<Arc<Task>> {
     hit
 }
 
-/// Flip `task.state` Stopped → Runnable. Returns `true` if the
+/// Claim `task.state` Stopped → Waking. Returns `true` if the
 /// transition actually happened (caller is then responsible for
 /// re-enqueueing into the runqueue); `false` if the task wasn't
 /// Stopped to begin with. Used by SIGCONT delivery per signal(7):
@@ -66,7 +66,7 @@ pub fn lookup(tid: u32) -> Option<Arc<Task>> {
 /// it first.
 /// # C: O(1)
 pub fn try_wake_stopped(task: &Task, wake: crate::jobctl::WakeKind) -> bool {
-    if task.state() != TaskState::Stopped {
+    if task.cas_state(TaskState::Stopped, TaskState::Waking).is_err() {
         return false;
     }
     let jc = task.security.jobctl.load(core::sync::atomic::Ordering::Acquire);
@@ -75,7 +75,6 @@ pub fn try_wake_stopped(task: &Task, wake: crate::jobctl::WakeKind) -> bool {
         task.security.cont_pending
             .store(true, core::sync::atomic::Ordering::Release);
     }
-    task.set_state(TaskState::Runnable);
     // Per `13§9` wakeup→resched: a newly-runnable task may outrank
     // current; flag a reschedule so the next preempt-enable or
     // syscall-return point picks it up. Cheaper than calling

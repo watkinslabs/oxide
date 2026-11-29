@@ -58,7 +58,7 @@ MILESTONES = [
     "[WINDOWS-USER32] get-message", "[WINDOWS-GDI] begin-paint",
     "[WINDOWS-GDI] present", "[WINDOWS-DESKTOP] frame-ack",
 ]
-FAULT = re.compile(r"\[FAULT\]|\[BADSTACK\]|\[BUG\]|Kernel panic|segfault at|bus error")
+FAULT = re.compile(r"\[FAULT\]|\[BADSTACK\]|\[BUG\]|\[PANIC\] halted|Kernel panic|segfault at|bus error")
 # Keep stdout on the acceptance UART but inherit the actual graphical session
 # environment (DISPLAY/XAUTHORITY), never a guessed display or cookie path.
 # This private guest gate refuses ambiguous sessions instead of selecting one.
@@ -121,6 +121,8 @@ def wait_socket(path, deadline, label):
 
 def qmp(conn, command, arguments=None):
     try:
+        if command == "screendump":
+            return conn.screendump(arguments)
         return conn.execute(command, arguments)
     except (QmpError, OSError, ValueError) as error:
         die(str(error))
@@ -148,12 +150,14 @@ def desktop_ready_text(text):
     return re.search(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{1,2}:\d{2}\b", text) is not None
 
 
-def wait_for_rendered_desktop(conn, deadline, diagnostics=None):
+def wait_for_rendered_desktop(conn, deadline, diagnostics=None, reader=None):
     """Require two OCR-confirmed GNOME frames before launching the PE."""
     probe = Path(f"{SCREEN}-gnome-probe.ppm")
     ocr_probe = Path(f"{SCREEN}-gnome-probe-ocr.png")
     stable = 0
     while time.monotonic() < deadline:
+        if reader is not None:
+            guest_output(reader, qemu, "rendered GNOME desktop")
         if diagnostics is not None:
             diagnostics.poll()
         probe.unlink(missing_ok=True)
@@ -186,6 +190,23 @@ def wait_for_rendered_desktop(conn, deadline, diagnostics=None):
     die("GNOME session marker appeared without a rendered desktop frame")
 
 
+def guest_output(reader, guest, stage):
+    if guest is not None and guest.poll() is not None:
+        die(f"QEMU exited (status {guest.returncode}) while waiting for {stage}")
+    text = reader.text()
+    if FAULT.search(text):
+        # The oops is still being written when its first line matches.
+        # die() kills QEMU, so let the reader collect the rest of the
+        # report first (vector, rip, GPRs, stack-guard line).
+        def pump_slice():
+            before = len(reader.text())
+            time.sleep(0.25)
+            return len(reader.text()) - before
+        drain_fault(pump_slice, time.monotonic)
+        die(f"guest fault before {stage}")
+    return text
+
+
 def wait_marker(reader, marker, deadline, guest=None):
     """The console is drained by UartReader throughout the run, so this only
     inspects what has already arrived. A wait that also owned the reading left
@@ -196,19 +217,7 @@ def wait_marker(reader, marker, deadline, guest=None):
     to report a missing marker hides which of the two happened.
     """
     while time.monotonic() < deadline:
-        if guest is not None and guest.poll() is not None:
-            die(f"QEMU exited (status {guest.returncode}) while waiting for {marker}")
-        text = reader.text()
-        if FAULT.search(text):
-            # The oops is still being written when its first line matches.
-            # die() kills QEMU, so let the reader collect the rest of the
-            # report first (vector, rip, GPRs, stack-guard line).
-            def pump_slice():
-                before = len(reader.text())
-                time.sleep(0.25)
-                return len(reader.text()) - before
-            drain_fault(pump_slice, time.monotonic)
-            die(f"guest fault before {marker}")
+        text = guest_output(reader, guest, marker)
         if marker in text:
             return
         time.sleep(0.05)
@@ -280,7 +289,7 @@ def desktop_launch_command(readback=False, gdi_trace=False):
 def launch_on_desktop(uart, reader, qmp_sock, deadline, guest=None):
     wait_marker(reader, "sh-5.2#", deadline, guest)
     wait_marker(reader, "Entering running state", deadline, guest)
-    wait_for_rendered_desktop(qmp_sock, deadline, DesktopDiagnostics(uart))
+    wait_for_rendered_desktop(qmp_sock, deadline, DesktopDiagnostics(uart), reader)
     leave_overview(qmp_sock, deadline, "launch")
     screenshot(qmp_sock, "gnome-before-notepad")
     uart.sendall(desktop_launch_command(os.environ.get("OXIDE_NOTEPAD_READBACK", "0") == "1",

@@ -6,7 +6,8 @@
 
 use alloc::vec::Vec;
 
-use super::input::{CoreIdentity, CoreSegment, CoreThread};
+use super::input::{CoreIdentity, CoreImageInput, CoreSegment, CoreThread};
+use super::output::Output;
 use super::layout::{
     self, CoreArch, PR_CSTIME_OFF, PR_CURSIG_OFF, PR_CUTIME_OFF, PR_INFO_SIGNO_OFF, PR_PGRP_OFF,
     PR_PID_OFF, PR_PPID_OFF, PR_REG_OFF, PR_SID_OFF, PR_SIGHOLD_OFF, PR_SIGPEND_OFF,
@@ -16,7 +17,7 @@ use super::layout::{
     PSINFO_STATE_OFF, PSINFO_UID_OFF, PSINFO_ZOMB_OFF, TIMEVAL_BYTES,
 };
 use super::uapi::{
-    NOTE_ALIGN, NOTE_HDR_BYTES, NOTE_NAME_CORE, NOTE_NAME_LINUX, NT_AUXV, NT_FILE, NT_PRFPREG,
+    NOTE_ALIGN, NOTE_HDR_BYTES, NOTE_NAME_CORE_Z, NOTE_NAME_LINUX_Z, NT_AUXV, NT_FILE, NT_PRFPREG,
     NT_PRPSINFO, NT_PRSTATUS, NT_SIGINFO, NT_X86_XSTATE,
 };
 
@@ -43,20 +44,48 @@ pub fn note_bytes(name: &[u8], desc_len: usize) -> usize {
 /// # C: O(1)
 pub fn round_up(v: usize, align: usize) -> usize { (v + align - 1) / align * align }
 
-fn pad_to(buf: &mut Vec<u8>, align: usize) { while buf.len() % align != 0 { buf.push(0); } }
+pub(super) enum Descriptor<'a> {
+    Bytes(&'a [u8]),
+    Files { segments: &'a [CoreSegment<'a>], page_size: u64, count: usize, len: usize },
+}
 
-/// Append one note: header, NUL-terminated name, descriptor, each padded.
-/// # C: O(name + desc)
-pub fn push_note(buf: &mut Vec<u8>, name: &[u8], ty: u32, desc: &[u8]) {
-    let namesz = (name.len() + 1) as u32;
-    buf.extend_from_slice(&namesz.to_le_bytes());
-    buf.extend_from_slice(&(desc.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&ty.to_le_bytes());
-    buf.extend_from_slice(name);
-    buf.push(0);
-    pad_to(buf, NOTE_ALIGN);
-    buf.extend_from_slice(desc);
-    pad_to(buf, NOTE_ALIGN);
+impl Descriptor<'_> {
+    pub(super) fn len(&self) -> usize {
+        match self { Self::Bytes(d) => d.len(), Self::Files { len, .. } => *len }
+    }
+
+    fn emit(&self, out: &mut Output<'_>) -> Result<(), ()> {
+        match self {
+            Self::Bytes(bytes) => out.bytes(bytes),
+            Self::Files { segments, page_size, count, len } => out.record(*len, |put| {
+                put(&(*count as u64).to_le_bytes())?;
+                put(&page_size.to_le_bytes())?;
+                for s in *segments {
+                    let Some(f) = s.file else { continue };
+                    put(&s.start.to_le_bytes())?;
+                    put(&s.end.to_le_bytes())?;
+                    put(&f.pgoff_pages.to_le_bytes())?;
+                }
+                for f in segments.iter().filter_map(|s| s.file) { put(f.path)?; put(&[0])?; }
+                Ok(())
+            }),
+        }
+    }
+}
+
+pub(super) fn emit_note(out: &mut Output<'_>, name: &[u8], ty: u32, desc: Descriptor<'_>) -> Result<(), ()> {
+    let namesz = name.len(); // Includes NUL.
+    let len = desc.len();
+    let mut header = [0u8; NOTE_HDR_BYTES];
+    header[..4].copy_from_slice(&(namesz as u32).to_le_bytes());
+    header[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+    header[8..].copy_from_slice(&ty.to_le_bytes());
+    out.bytes(&header)?;
+    out.bytes(name)?;
+    out.skip(round_up(namesz, NOTE_ALIGN) - namesz);
+    desc.emit(out)?;
+    out.skip(round_up(len, NOTE_ALIGN) - len);
+    Ok(())
 }
 
 fn put_i32(d: &mut [u8], off: usize, v: i32) { d[off..off + 4].copy_from_slice(&v.to_le_bytes()); }
@@ -126,54 +155,27 @@ pub fn prpsinfo(id: &CoreIdentity<'_>) -> Vec<u8> {
     d
 }
 
-/// `NT_FILE`: count and page size, then one triple per file-backed mapping, then
-/// the mapping paths in the same order.
-/// # C: O(segments + paths)
-pub fn files(page_size: u64, segs: &[CoreSegment<'_>]) -> Option<Vec<u8>> {
-    let count = segs.iter().filter(|s| s.file.is_some()).count();
+fn files<'a>(segs: &'a [CoreSegment<'a>], page_size: u64) -> Option<Descriptor<'a>> {
+    let (mut count, mut names) = (0usize, 0usize);
+    for f in segs.iter().filter_map(|s| s.file) { count += 1; names += f.path.len() + 1; }
     if count == 0 { return None }
-    let names_off = (FILE_HDR_WORDS + FILE_ENTRY_WORDS * count) * FILE_WORD_BYTES;
-    let mut d: Vec<u8> = Vec::with_capacity(names_off);
-    d.extend_from_slice(&(count as u64).to_le_bytes());
-    d.extend_from_slice(&page_size.to_le_bytes());
-    for s in segs.iter() {
-        let Some(f) = s.file else { continue };
-        d.extend_from_slice(&s.start.to_le_bytes());
-        d.extend_from_slice(&s.end.to_le_bytes());
-        d.extend_from_slice(&f.pgoff_pages.to_le_bytes());
+    let len = (FILE_HDR_WORDS + FILE_ENTRY_WORDS * count) * FILE_WORD_BYTES + names;
+    Some(Descriptor::Files { segments: segs, page_size, count, len })
+}
+
+pub(super) fn visit(input: &CoreImageInput<'_>, page_size: u64,
+    mut note: impl FnMut(&[u8], u32, Descriptor<'_>) -> Result<(), ()>) -> Result<(), ()> {
+    use Descriptor::Bytes;
+    for (i, t) in input.threads.iter().enumerate() {
+        note(NOTE_NAME_CORE_Z, NT_PRSTATUS, Bytes(&prstatus(input.arch, &input.identity, t)))?;
+        if i == 0 {
+            note(NOTE_NAME_CORE_Z, NT_PRPSINFO, Bytes(&prpsinfo(&input.identity)))?;
+            if let Some(si) = input.siginfo { note(NOTE_NAME_CORE_Z, NT_SIGINFO, Bytes(si))? }
+            note(NOTE_NAME_CORE_Z, NT_AUXV, Bytes(input.auxv))?;
+            if let Some(d) = files(input.segments, page_size) { note(NOTE_NAME_CORE_Z, NT_FILE, d)? }
+        }
+        if let Some(fp) = t.fpregs { note(NOTE_NAME_CORE_Z, NT_PRFPREG, Bytes(fp))? }
+        if let Some(xs) = t.xstate { note(NOTE_NAME_LINUX_Z, NT_X86_XSTATE, Bytes(xs))? }
     }
-    hal::kassert!(d.len() == names_off, "NT_FILE table length matches its header");
-    for s in segs.iter() {
-        let Some(f) = s.file else { continue };
-        d.extend_from_slice(f.path);
-        d.push(0);
-    }
-    Some(d)
-}
-
-/// Notes for one thread past the first: registers, then whatever extended state
-/// the arch carries.
-/// # C: O(notes)
-pub fn push_thread_notes(buf: &mut Vec<u8>, arch: CoreArch, id: &CoreIdentity<'_>, t: &CoreThread<'_>) {
-    push_note(buf, NOTE_NAME_CORE, NT_PRSTATUS, &prstatus(arch, id, t));
-    push_fp_notes(buf, t);
-}
-
-/// The floating-point and extended-state notes of one thread.
-/// # C: O(state)
-pub fn push_fp_notes(buf: &mut Vec<u8>, t: &CoreThread<'_>) {
-    if let Some(fp) = t.fpregs { push_note(buf, NOTE_NAME_CORE, NT_PRFPREG, fp) }
-    if let Some(xs) = t.xstate { push_note(buf, NOTE_NAME_LINUX, NT_X86_XSTATE, xs) }
-}
-
-/// The process-wide notes, which follow the crashing thread's registers.
-/// # C: O(auxv + segments)
-pub fn push_process_notes(
-    buf: &mut Vec<u8>, id: &CoreIdentity<'_>, auxv: &[u8], siginfo: Option<&[u8]>,
-    page_size: u64, segs: &[CoreSegment<'_>],
-) {
-    push_note(buf, NOTE_NAME_CORE, NT_PRPSINFO, &prpsinfo(id));
-    if let Some(si) = siginfo { push_note(buf, NOTE_NAME_CORE, NT_SIGINFO, si) }
-    push_note(buf, NOTE_NAME_CORE, NT_AUXV, auxv);
-    if let Some(f) = files(page_size, segs) { push_note(buf, NOTE_NAME_CORE, NT_FILE, &f) }
+    Ok(())
 }

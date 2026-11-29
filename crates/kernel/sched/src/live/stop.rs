@@ -32,6 +32,8 @@ use crate::TaskState;
 #[track_caller]
 fn enter_stopped(cur: &Task) {
     cur.park_site.set(core::panic::Location::caller());
+    // SAFETY: global_for returns the installed rq, kept stable by task-rq locking.
+    let _owner = super::rq_locate::current_transition_lock_with(&|cpu| unsafe { super::runqueue::global_for(cpu) }, cur);
     cur.set_state(TaskState::Stopped);
 }
 

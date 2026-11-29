@@ -53,7 +53,7 @@ path = "../cpu"
 [features]
 # lockdep IRQ-state subset: forwards to `sync`, and installs the context
 # reporter so acquisitions are attributed to hardirq/softirq/process.
-debug-lockdep = ["sync/debug-lockdep"]
+debug-lockdep = ["sync/debug-lockdep", "vmm/debug-lockdep"]
 default = []
 hosted  = ["sync/hosted"]
 # Per `04§3` R06 — gates the kthread coroutine boot smoke. Kernel

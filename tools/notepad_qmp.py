@@ -11,6 +11,7 @@ class QmpTransactions:
 
     def __init__(self, connect):
         self.connect = connect
+        self._screendump_args = None
 
     @staticmethod
     def _read(stream):
@@ -38,6 +39,16 @@ class QmpTransactions:
         if "return" not in result:
             raise QmpError(f"QMP {command} missing response")
         return result
+
+    def screendump(self, arguments):
+        # ARM boots on ramfb, which stays QEMU console zero after KMS takes
+        # over. The launcher's primary native GPU is named gpu0 on both arches.
+        if self._screendump_args is None:
+            devices = self.execute("qom-list", {"path": "/machine/peripheral"})["return"]
+            native = any(d["name"] == "gpu0" and d["type"] == "child<virtio-gpu-pci>"
+                         for d in devices)
+            self._screendump_args = {"device": "gpu0"} if native else {}
+        return self.execute("screendump", {**self._screendump_args, **arguments})
 
     def execute(self, command, arguments=None):
         # Both the buffered reader and socket close on success and every error.

@@ -147,7 +147,7 @@ impl AddressSpace {
         A:  FnMut() -> Option<u64>,
         RC: FnMut(u64) -> u32,
         DR: FnMut(u64),
-        SR: FnMut(u64, &Arc<crate::AnonVma>, u32),
+        SR: FnMut(u64, &Arc<crate::AnonVma>, u64),
         IR: FnMut(u64),
         // A3: `reuse_ok(pa)` returns true iff `pa` is an exclusively-owned
         // anonymous frame (Linux `PageAnonExclusive` + mapcount==1) — the
@@ -239,6 +239,8 @@ impl AddressSpace {
                 let vma = g.find_containing(va).ok_or(Error::Inval)?;
                 if !vma.permits(access) { return Err(Error::Inval); }
                 let va_page = va.as_u64() & !(PAGE_SIZE_BYTES - 1);
+                // Keep the mapping and leaf stable until the permission refresh.
+                let _pt = self.lock_page_table();
                 // Privileged PT read of the running task's active root.
                 if let Some((pa, old_fl)) = M::translate(Va(va_page)) {
                     let mut f = vma.page_flags();

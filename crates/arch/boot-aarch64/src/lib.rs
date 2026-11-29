@@ -34,6 +34,7 @@ extern crate std;
 pub use ::fdt as dtb;
 pub mod efi_cmdline;
 mod efi_gop;
+mod efi_exit;
 pub mod efi_memmap_edit;
 pub mod linear_map;
 pub mod pl011;

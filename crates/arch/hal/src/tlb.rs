@@ -40,6 +40,9 @@ fn encode_range(start: u64, end: u64) -> Option<u64> {
     Some((pages << RANGE_COUNT_SHIFT) | (start / crate::PAGE_SIZE_BYTES))
 }
 
+/// Maximum per-page invalidations before selecting a full TLB flush.
+pub const SINGLE_PAGE_FLUSH_CEILING: usize = 33;
+
 /// Unpack an encoded range for the architecture's local invalidation handler.
 /// # C: O(1)
 pub fn decode_range(arg: u64) -> Option<(u64, u64)> {

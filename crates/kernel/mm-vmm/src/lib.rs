@@ -32,7 +32,6 @@ pub mod migration;
 mod mmap_event;
 pub mod mseal;
 pub mod recency;
-pub mod rmap;
 pub mod vma;
 pub mod tree;
 pub mod uffd;
@@ -42,7 +41,7 @@ pub(crate) mod hole;
 pub use address_space::{
     global_accounting_snapshot, page_table_frame_allocated, page_table_frame_released, swap_pte_teardown,
     live_address_spaces, AddressSpace, MdweAdmission, MdweRequest, MdweSetError,
-    MprotectOutcome, MprotectStep, MIN_USER_VA, UffdVma, VmAccountingSnapshot,
+    install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep, MIN_USER_VA, UffdVma, VmAccountingSnapshot,
     LockedSpan, MlockOutcome,
     set_mmap_rwsem_wait_hooks,
 };

@@ -82,7 +82,7 @@ impl AddressSpace {
         let ldt = self.dup_ldt().map_err(|_| Error::NoMem)?;
         let child = Arc::new_cyclic(|w| Self {
             vmas: super::super::rwsem::MmapRwsem::new(dst),
-            pt_lock: Spinlock::new(()),
+            pt_lock: Spinlock::new_classed(()),
             root_pa: new_root_pa,
             brk:     core::sync::atomic::AtomicU64::new(self.brk()),
             brk_max: core::sync::atomic::AtomicU64::new(self.brk_max()),
@@ -90,7 +90,7 @@ impl AddressSpace {
             mm_users: core::sync::atomic::AtomicU32::new(0),
             exit_mmap: core::sync::atomic::AtomicU64::new(0),
             exit_done: core::sync::atomic::AtomicBool::new(false),
-            exe_path: Spinlock::new(self.exe_path.lock().clone()),
+            exe_path: Spinlock::new(self.exe_path()),
             mmap_base: core::sync::atomic::AtomicU64::new(self.mmap_base()),
             mmap_topdown: core::sync::atomic::AtomicBool::new(self.mmap_topdown()),
             oom_skip: core::sync::atomic::AtomicBool::new(false),
@@ -110,9 +110,9 @@ impl AddressSpace {
             ldt,
             write_watch: super::super::write_watch::WriteWatchLock::new(super::super::write_watch::WriteWatchState::new()),
         });
+        attach_child_rmaps(&child);
         super::super::accounting::register_page_table_owner(new_root_pa, &child.accounting);
         super::super::register_live_address_space(new_root_pa, Arc::downgrade(&child));
-        attach_child_rmaps(&child);
         // Linux `dup_userfaultfd` + `dup_userfaultfd_complete`: a monitor that
         // tracks mappings gets a context for the child and is told about the
         // fork; one that does not gets nothing in the child. Runs with no VMA

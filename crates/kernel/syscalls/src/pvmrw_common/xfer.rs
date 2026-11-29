@@ -43,12 +43,11 @@ pub(crate) fn run(args: &SyscallArgs, dir: Dir) -> i64 {
     // foreign address space against a concurrent exit/execve tearing its
     // page tables and frames down mid-walk.
     let mm = match target_mm(pid) { Ok(m) => m, Err(rv) => return rv };
-    let root = mm.root_pa();
     let mut step = decide::Lockstep::new();
     let mut total = 0usize;
     let mut rc = 0i64;
     while let Some(c) = step.next(&liovs[..], &riovs[..]) {
-        let n = match dir { Dir::Read => read_chunk(root, &c), Dir::Write => write_chunk(root, &c) };
+        let n = match dir { Dir::Read => read_chunk(&mm, &c), Dir::Write => write_chunk(&mm, &c) };
         total += n;
         step.advance(n);
         // A short step is Linux's `-EFAULT` arm (an unpinnable remote page,
@@ -62,12 +61,12 @@ pub(crate) fn run(args: &SyscallArgs, dir: Dir) -> i64 {
 /// One `Dir::Read` step: foreign pages → bounce buffer → caller. Returns
 /// bytes moved; a short return ends the transfer.
 /// # C: O(chunk len)
-fn read_chunk(root: u64, c: &Chunk) -> usize {
+fn read_chunk(mm: &vmm::AddressSpace, c: &Chunk) -> usize {
     let len = writable_prefix(c.local, c.len);
     if len == 0 { return 0; }
     let mut tmp = alloc::vec![0u8; len];
     // SAFETY: `run` holds the target's AddressSpace Arc across this call, so `root` names live page tables; `read_foreign_user` only reads HHDM-mapped frames and stops at the first unmapped leaf.
-    let got = unsafe { pmm::user_as::read_foreign_user(root, c.remote, &mut tmp[..]) };
+    let got = unsafe { pmm::user_as::read_foreign_user(mm, c.remote, &mut tmp[..]) };
     if got == 0 { return 0; }
     // SAFETY: `raw_copy_to_user` is the extable-protected copy; `tmp` is a kernel-owned Vec live for `got` bytes and `c.local` was access_ok'd at import and prot-checked by `writable_prefix`.
     let left = unsafe { uaccess::raw_copy_to_user(c.local, tmp.as_ptr(), got) };
@@ -76,7 +75,7 @@ fn read_chunk(root: u64, c: &Chunk) -> usize {
 
 /// One `Dir::Write` step: caller → bounce buffer → foreign pages.
 /// # C: O(chunk len)
-fn write_chunk(root: u64, c: &Chunk) -> usize {
+fn write_chunk(mm: &vmm::AddressSpace, c: &Chunk) -> usize {
     let len = readable_prefix(c.local, c.len);
     if len == 0 { return 0; }
     let mut tmp = alloc::vec![0u8; len];
@@ -85,7 +84,7 @@ fn write_chunk(root: u64, c: &Chunk) -> usize {
     let got = len - left;
     if got == 0 { return 0; }
     // SAFETY: `run` holds the target's AddressSpace Arc across this call, so `root` names live page tables; `write_foreign_user` refuses non-writable leaves and stops at the first unmapped one.
-    unsafe { pmm::user_as::write_foreign_user(root, c.remote, &tmp[..got]) }
+    unsafe { pmm::user_as::write_foreign_user(mm, c.remote, &tmp[..got]) }
 }
 
 /// Longest prefix of `[base, base+len)` the kernel may write through.

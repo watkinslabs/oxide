@@ -325,20 +325,8 @@ pub unsafe extern "C" fn ap_main(ctx: *const ApContext) -> ! {
     // Vector table (HAL-local) so this PE can take exceptions/IRQs.
     // SAFETY: AP at EL1, IRQs masked; install_default writes VBAR_EL1.
     unsafe { crate::vbar::install_default(); }
-    // FP/SIMD access is configured per PE.  The scheduler saves and restores
-    // the incoming and outgoing task's FPSIMD state on every context switch,
-    // so an AP must enable CPACR_EL1.FPEN before it can enter its runqueue.
-    // This mirrors the BSP setup in `_start_rust` and is required even before
-    // the AP first returns to EL0.
-    crate::fpu_enable();
-    // Follow the BSP's permission-overlay decision. Passing `false` is what
-    // makes it a follow rather than a second decision: this PE enables the
-    // overlay iff the BSP latched it, so a key's protection can never depend
-    // on which core a thread happens to be running on.
-    // SAFETY: AP bring-up at EL1 before this PE runs EL0; TCR2_EL1/CPACR_EL1 are per-CPU and this PE is their sole writer.
-    unsafe { crate::setup_poe(false); }
-    // SAFETY: AP bring-up before this PE runs EL0; enables architected counter reads.
-    unsafe { crate::timer::enable_el0_counter_access(); }
+    // SAFETY: this CPU is at EL1, before its first return to userspace.
+    unsafe { crate::init_el0_access(false); }
     // Kernel AP-init hook: GIC CPU interface + resched SGI + runqueue.
     #[cfg(target_os = "oxide-kernel")]
     {
@@ -364,6 +352,7 @@ pub unsafe extern "C" fn ap_main(ctx: *const ApContext) -> ! {
         klog::write_dec_u64(aff0 as u64);
         klog::write_raw(b"\n");
     }
+    crate::el0_access::apply_final_cache_controls();
     // Unmask IRQs (clear DAIF.I) so resched SGIs + timer ticks are delivered.
     // SAFETY: VBAR + GIC CPU interface installed above; daifclr #2 clears the IRQ mask at EL1.
     unsafe { core::arch::asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)); }
@@ -423,8 +412,10 @@ pub unsafe fn bring_up_aps_psci() -> usize {
         klog::write_hex_u64(if p.cpu_count > 1 { p.mpidrs[1] } else { 0 });
         klog::write_raw(b"\n");
     }
-    if set == 0 { return 0; }
-    if p.cpu_count < 2 { return 0; }
+    if set == 0 || p.cpu_count < 2 {
+        crate::el0_access::finish_cache_discovery();
+        return 0;
+    }
     let bsp_mpidr: u64;
     // SAFETY: MPIDR_EL1 read on the boot CPU; identifies the BSP to skip.
     unsafe { core::arch::asm!("mrs {x}, MPIDR_EL1", x = out(reg) bsp_mpidr, options(nomem, nostack)); }
@@ -490,6 +481,7 @@ pub unsafe fn bring_up_aps_psci() -> usize {
             if cpu::smp::online_count() > before { started += 1; }
         }
     }
+    crate::el0_access::finish_cache_discovery();
     started
 }
 

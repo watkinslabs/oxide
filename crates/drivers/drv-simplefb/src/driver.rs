@@ -1,5 +1,6 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use boot_info::BootFramebuffer;
+use sched::bh::SchedBh;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sync::{Spinlock, TaskList as DriverLockClass};
 
@@ -39,7 +40,7 @@ pub fn configure_probe(fb: BootFramebuffer) { *CONFIG.lock() = fb; }
 pub fn present() -> bool { PRESENT.load(Ordering::Acquire) }
 
 fn flush_pixels(pixels: &[u8], rect: fbcon::kernel::FlushRect) {
-    let mut live = LIVE.lock();
+    let mut live = LIVE.lock_bh::<SchedBh>();
     let Some(live) = live.as_mut() else { return };
     // SAFETY: Live owns the WC mapping for `bytes`; removal first clears LIVE,
     // making later callbacks return before Mapping::unmap drops this alias.
@@ -63,7 +64,7 @@ pub fn present_xrgb(pixels: &[u8], stride_px: u32, width: u32, height: u32,
 pub fn present_xrgb_at(pixels: &[u8], stride_px: u32, width: u32, height: u32,
                        dst_x: i32, dst_y: i32, src_x: u32, src_y: u32,
                        w: u32, h: u32) -> bool {
-    let mut live = LIVE.lock();
+    let mut live = LIVE.lock_bh::<SchedBh>();
     let Some(live) = live.as_mut() else { return false; };
     if stride_px < width || width == 0 || height == 0 || width > live.fb.width || height > live.fb.height
         || src_x.checked_add(w).is_none_or(|right| right > width)
@@ -80,7 +81,7 @@ pub fn present_xrgb_at(pixels: &[u8], stride_px: u32, width: u32, height: u32,
 }
 
 fn detach(keep_console: bool) -> bool {
-    let live = LIVE.lock().take();
+    let live = LIVE.lock_bh::<SchedBh>().take();
     let Some(live) = live else { return false };
     PRESENT.store(false, Ordering::Release);
     if live.drm_card != u32::MAX { let _ = drm::unregister(live.drm_card); }
@@ -173,10 +174,12 @@ fn attach_firmware_scanout(fb: BootFramebuffer, parent: &Arc<drv::Device>) -> dr
         set_cursor: None, move_cursor: None,
         restore_console, boot_res_id: no_boot_resource,
     });
-    let mut live = LIVE.lock();
-    let Some(live) = live.as_mut() else { let _ = drm::unregister(card); return Err(drv::Error::ProbeFailed) };
-    live.drm_card = card;
-    Ok(())
+    if let Some(live) = LIVE.lock_bh::<SchedBh>().as_mut() {
+        live.drm_card = card;
+        return Ok(());
+    }
+    let _ = drm::unregister(card);
+    Err(drv::Error::ProbeFailed)
 }
 
 fn attach_scanout(fb: BootFramebuffer, drm_card: u32) -> drv::KResult<()> {
@@ -203,7 +206,7 @@ fn attach_scanout(fb: BootFramebuffer, drm_card: u32) -> drv::KResult<()> {
         let _ = fbdev::release_aperture(aperture);
         return Err(drv::Error::ProbeFailed);
     }
-    *LIVE.lock() = Some(Live { fb, idx, mapping, fb_va, bytes, aperture, drm_card });
+    *LIVE.lock_bh::<SchedBh>() = Some(Live { fb, idx, mapping, fb_va, bytes, aperture, drm_card });
     PRESENT.store(true, Ordering::Release);
     publish_console(fb);
     #[cfg(feature = "debug-boot")]
@@ -257,7 +260,7 @@ impl drm::DrmDriver for SimpleDrm {
 }
 
 fn create_from_pa(_key: drm::node::ScanoutDriverKey, pa: u64, width: u32, height: u32, pitch: u32, format: u32) -> Option<u32> {
-    let live = LIVE.lock();
+    let live = LIVE.lock_bh::<SchedBh>();
     if width != live.as_ref()?.fb.width || height != live.as_ref()?.fb.height || pitch < width.checked_mul(4)?
         || format != drm::DRM_FORMAT_XRGB8888 { return None; }
     drop(live);

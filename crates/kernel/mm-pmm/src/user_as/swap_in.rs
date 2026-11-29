@@ -16,14 +16,20 @@ pub(super) fn restore_swap_entry(
     access: Option<FaultAccess>, hhdm: u64,
 ) -> Result<bool, vmm::Error> {
     let va_page = uva.as_u64() & !PAGE_MASK;
-    let vma = as_.find_vma(uva).ok_or(vmm::Error::Inval)?;
-    if !matches!(vma.backing, VmaBacking::Anonymous) { return Err(vmm::Error::Inval); }
-    if access.is_some_and(|access| !vma.permits(access)) { return Err(vmm::Error::Inval); }
-    // An anonymous swapped page must rejoin its original anonymous reverse-map
-    // family. Refuse corrupted VMA metadata before moving the canonical memcg
-    // charge from its swap slot back to a resident PageMeta owner.
-    let anon_vma = vma.anon_vma.as_ref().ok_or(vmm::Error::Inval)?;
-    let memcg = crate::swap::memcg(entry).map_err(|_| vmm::Error::Io)?;
+    #[cfg(target_arch = "x86_64")]
+    type Walker = hal_x86_64::vmm::PtWalkerX86;
+    #[cfg(target_arch = "aarch64")]
+    type Walker = hal_aarch64::vmm::PtWalkerArm;
+    let pin = as_.with_mapping_pte(uva, |vma| {
+        // SAFETY: the mapping and page table are stable for this exact-entry comparison.
+        let current = unsafe { hal::pt_walker::swap_entry_4k_at_root::<Walker>(as_.root_pa(), va_page, hhdm) };
+        if current != Some(entry) { return Ok(None); }
+        if !matches!(vma.backing, VmaBacking::Anonymous) || vma.anon_vma.is_none()
+            || access.is_some_and(|a| !vma.permits(a)) { return Err(vmm::Error::Inval); }
+        crate::swap::pin_swap_read(entry).map(Some).map_err(|_| vmm::Error::Io)
+    });
+    let Some(pin) = pin.transpose()?.flatten() else { return Ok(true); };
+    let memcg = pin.memcg;
     if !cgroup::try_charge_memcg(memcg, PAGE_BYTES) { return Err(vmm::Error::NoMem); }
     let pa = match crate::setup::alloc_one_frame() {
         Some(pa) => pa,
@@ -42,23 +48,23 @@ pub(super) fn restore_swap_entry(
         cgroup::uncharge_memcg(memcg, PAGE_BYTES);
         return Err(vmm::Error::Io);
     }
-    let flags = vma.page_flags();
-    let index = ((va_page - vma.start.as_u64()) / PAGE_BYTES) as u32;
-    // SAFETY: fresh `pa` is not PTE-visible until the checked commit below.
-    unsafe { crate::setup::set_anon_rmap_for_pa(pa, anon_vma, index); }
-    crate::setup::set_memcg_for_pa(pa, memcg);
-    let installed = {
-        let _pt = as_.lock_page_table();
-        // SAFETY: PTE lock is held; the helper checks this exact entry before replacement.
-        unsafe {
-            #[cfg(target_arch = "x86_64")]
-            { hal::pt_walker::replace_swap_4k_with_present_at_root::<hal_x86_64::vmm::PtWalkerX86>(as_.root_pa(), va_page, entry, pa, flags, hhdm) }
-            #[cfg(target_arch = "aarch64")]
-            { hal::pt_walker::replace_swap_4k_with_present_at_root::<hal_aarch64::vmm::PtWalkerArm>(as_.root_pa(), va_page, entry, pa, flags, hhdm) }
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-            { false }
+    let installed = as_.with_mapping_pte(uva, |live| {
+        let Some(anon) = live.anon_vma.as_ref() else { return false; };
+        if !matches!(live.backing, VmaBacking::Anonymous) || access.is_some_and(|a| !live.permits(a)) {
+            return false;
         }
-    };
+        // SAFETY: the slot read pin prevents identity reuse; both mapping and PTE locks
+        // stabilize this exact swap replacement and its associated accounting.
+        if !unsafe { hal::pt_walker::replace_swap_4k_with_present_at_root::<Walker>(
+            as_.root_pa(), va_page, entry, pa, live.page_flags(), hhdm) } { return false; }
+        let index = live.anon_page_index(uva).expect("covered swap address");
+        // SAFETY: the installed frame and canonical anon owner are stable until the guards drop.
+        unsafe { crate::setup::set_anon_rmap_for_pa(pa, anon, index); }
+        crate::setup::set_memcg_for_pa(pa, memcg);
+        as_.account_swap_to_present(live);
+        kassert!(crate::setup::admit_anon_lru(pa).is_ok(), "swapin anon lru admission invariant");
+        true
+    }).unwrap_or(false);
     if !installed {
         // SAFETY: no PTE references `pa`; drop the provisional rmap and frame.
         unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
@@ -68,11 +74,6 @@ pub(super) fn restore_swap_entry(
         cgroup::uncharge_memcg(memcg, PAGE_BYTES);
         return Ok(true);
     }
-    as_.account_swap_to_present_at(uva);
-    // The replacement PTE is now durable and this page has complete anon
-    // PageMeta+rmap+memcg ownership.  Only this successful path may admit it;
-    // a stale swap-fault loser freed its provisional frame above.
-    kassert!(crate::setup::admit_anon_lru(pa).is_ok(), "swapin anon lru admission invariant");
     hal::tlb::shootdown_others_va(va_page, as_.cpumask_full().as_words());
     // The present PTE is durable before releasing its old swap slot.
     let _ = crate::swap::free_page(entry);

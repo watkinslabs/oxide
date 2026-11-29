@@ -413,7 +413,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     }
     #[cfg(feature = "debug-swap")]
     trace_swap_exec_stage(&path_owned, b"after-vdso-map");
-    let layout = match elf_load::stack::build_user_stack(
+    let layout = match elf_load::stack::build_user_stack_in(mm,
             stack_plan,
             &argv_slices[..argc],
             &envp_slices[..envc],

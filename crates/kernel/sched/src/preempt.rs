@@ -181,7 +181,7 @@ pub fn in_interrupt() -> bool { (preempt_count() & (SOFTIRQ_MASK | HARDIRQ_MASK)
 /// # C: O(1)
 #[cfg(feature = "debug-lockdep")]
 pub fn lockdep_context() -> u8 {
-    if hardirq_count() != 0 { 2 } else if softirq_count() != 0 { 1 } else { 0 }
+    if hardirq_count() != 0 { 2 } else if softirq_count() & SOFTIRQ_OFFSET != 0 { 1 } else { 0 }
 }
 
 /// True iff interrupts are masked on THIS CPU right now — the question Linux's
@@ -213,13 +213,31 @@ pub fn irqs_disabled() -> bool {
     { false }
 }
 
+#[cfg(all(feature = "debug-lockdep", any(target_os = "oxide-kernel", test, feature = "hosted")))]
+fn observe_dependency(event: sync::lock_order::Event) {
+    use sync::{IrqGate, lockdep::Ctx};
+    type Gate = crate::registry::RegIrq;
+    // SAFETY: observe_dependency restores the saved local interrupt state before returning.
+    let flags = unsafe { Gate::save_disable() };
+    if let Some(task) = crate::live::current() {
+        let ctx = match lockdep_context() { 2 => Ctx::Hardirq, 1 => Ctx::Softirq, _ => Ctx::Process };
+        task.lockdep.observe(event, ctx);
+    }
+    // SAFETY: flags were captured by this call on the same IRQ-pinned CPU.
+    unsafe { Gate::restore(flags); }
+}
+
 /// Install the lockdep context reporter. Boot path, before secondary CPUs.
 /// # C: O(1)
 #[cfg(feature = "debug-lockdep")]
 pub fn install_lockdep() {
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    sync::lock_order::set_hook(observe_dependency);
     // SAFETY: `lockdep_context` is a 'static fn with the documented ABI and
     // returns only 0/1/2; installed once from the single-CPU boot path.
-    unsafe { sync::lockdep::set_context_hook(lockdep_context); }
+    unsafe { sync::lockdep::set_context_hook(|| {
+        lockdep_context() | if softirq_count() != 0 { sync::lockdep::BH_DISABLED } else { 0 }
+    }); }
     // SAFETY: `irqs_disabled` is a 'static fn that only reads a status
     // register — no allocation, no locking, safe from any context.
     unsafe { sync::lockdep::set_irq_state_hook(irqs_disabled); }

@@ -106,13 +106,13 @@ fn x86_user_trap_hook(regs: &mut hal_x86_64::PtRegs) -> bool {
 /// # Ctx: kernel-mode tail of sync handler, IRQs masked
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-pub unsafe extern "C" fn oxide_arm_arm_singlestep(frame_ptr: *mut u8) {
+pub unsafe extern "C" fn oxide_arm_arm_singlestep(frame_ptr: *mut u8, stepped: bool) {
     let cur = match sched::current() { Some(c) => c, None => return };
     if cur.security.singlestep.load(Ordering::Acquire) == 0 { return; }
     // SAFETY: per fn contract; the SPSR slot is an aligned u64 within the 288 B frame we own.
     unsafe {
         let spsr_ptr = frame_ptr.add(FRAME_SPSR_OFF) as *mut u64;
-        *spsr_ptr |= SPSR_SS;
+        if stepped { *spsr_ptr &= !SPSR_SS; } else { *spsr_ptr |= SPSR_SS; }
     }
     // Set MDSCR_EL1.SS (bit 0) so the CPU treats SPSR.SS as
     // single-step rather than ignoring it. Stays set across the

@@ -140,13 +140,12 @@ impl AddressSpace {
                     // this fault holds a reference on — either already held by the backing lookup
                     // or taken by the `inc_ref` above — so it stays live until the install wins.
                     let installed = unsafe {
-                        self.map_if_absent_when::<M>(Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
+                        self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
                     };
                     if !installed {
                         dec_ref(spa);
                         return Ok(());
                     }
-                    self.accounting.install_pte(&vma);
                     if around_ok && !matches!(access, FaultAccess::Write) {
                         // SAFETY: the demand leaf is committed and the same
                         // live MMU/PMM callbacks govern adjacent PTE installs.
@@ -449,13 +448,12 @@ impl AddressSpace {
                 // from the backing file; the fault owns the only reference to it, and returns
                 // that reference via `dec_ref` if a sibling fault won the slot instead.
                 let installed = unsafe {
-                    self.map_if_absent_when::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K, || snapshot.current())
+                    self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K, || snapshot.current())
                 };
                 if !installed {
                     dec_ref(pa);
                     return Ok(());
                 }
-                self.accounting.install_pte(&vma);
                 if around_ok && !matches!(access, FaultAccess::Write) {
                     // SAFETY: the demand leaf is committed and the same live
                     // MMU/PMM callbacks govern adjacent PTE installs.

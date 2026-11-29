@@ -4,9 +4,9 @@
 
 use alloc::sync::Arc;
 
-use hal::{MmuOps, Va, PAGE_SIZE_BYTES};
+use hal::{MmuOps, Va};
 
-use crate::vma::{Vma, VmaBacking, VmaFlags, VmaProt};
+use crate::vma::{Vma, VmaFlags};
 
 use super::super::AddressSpace;
 /// Whether fork must rewrite the PARENT's leaf read-only so its next write
@@ -45,24 +45,14 @@ pub(super) fn rollback_swap_fork<M: MmuOps, FS: FnMut(hal::pt_walker::SwapEntry)
 /// # C: O(1)
 pub(super) fn child_vma(vma: &Vma) -> Vma {
     let mut c = vma.clone();
-    c.flags.remove(VmaFlags::LOCKED_MASK);
+    // Fork tracking installs the child monitor after its mm exists.
+    c.flags.remove(VmaFlags::LOCKED_MASK | VmaFlags::UFFD_MASK);
+    c.uffd = None;
     c
 }
 
 /// Publish the child's anon and file reverse-map edges after its Arc
 /// exists. Every fork implementation must use this same step. # C: O(N_vmas)
 pub(super) fn attach_child_rmaps(child: &Arc<AddressSpace>) {
-    let child_weak = Arc::downgrade(child);
-    let child_tree = child.vmas.read();
-    for vma in child_tree.iter() {
-        if let Some(anon) = vma.anon_vma.as_ref() {
-            anon.attach(child_weak.clone(), vma.start.as_u64(), vma.end.as_u64());
-        }
-        if let (Some(rmap), VmaBacking::File { off, .. }) = (&vma.file_rmap, &vma.backing) {
-            rmap.attach(
-                child_weak.clone(), vma.start.as_u64(), vma.end.as_u64(),
-                off / PAGE_SIZE_BYTES, vma.may_prot.contains(VmaProt::WRITE),
-            );
-        }
-    }
+    child.vmas.try_write().expect("unpublished child mmap semaphore").bind_owner(Arc::downgrade(child));
 }

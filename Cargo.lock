@@ -679,6 +679,7 @@ dependencies = [
  "klog",
  "mmio-map",
  "pmm",
+ "sched",
  "sync",
  "tty",
  "vmm",

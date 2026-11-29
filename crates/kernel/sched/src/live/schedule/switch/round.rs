@@ -189,8 +189,12 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
 
     crate::live::schedule::entry_frame::save_outgoing(prev_ref);
 
+    #[cfg(feature = "debug-lockdep")]
+    sync::lock_order::release::<sync::Runqueue, _>(&rq.inner);
     // SAFETY: caller asserts preempt-off; we are about to context-switch off this Task. Until that completes the prev Arc must remain alive - store it in a function-local where its destructor runs only on the eventual return.
     let prev_arc = unsafe { rq.swap_current(next_arc) };
+    #[cfg(feature = "debug-lockdep")]
+    rq.inner.record_handoff();
     // SAFETY: rq.current now owns the incoming Task and schedule remains
     // preempt-disabled; install the allocator domain before it executes.
     crate::install_task_allocation_context(unsafe { rq.current_ref() }, next_root == 0);

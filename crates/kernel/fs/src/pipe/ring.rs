@@ -236,13 +236,6 @@ impl PipeData {
                 if let Some(s) = subs { s.notify(); }
                 return Ok(n);
             }
-            #[cfg(target_os = "oxide-kernel")]
-            // A write that has placed no bytes reports the interruption; the
-            // dumper's rule keeps it waiting for room instead.
-            if write_wait_aborted(abort, sched::live::interruptible_work_pending_self(),
-                                  sched::live::fatal_kill_pending_self(), sched::live::frozen_self()) {
-                return Err(VfsError::Erestartsys);
-            }
             // SAFETY: the ring gate is still held from the full recheck above,
             // so a reader's drain+wake cannot pass between it and publication.
             #[cfg(target_os = "oxide-kernel")]
@@ -252,6 +245,16 @@ impl PipeData {
                 self.write_waiters.cancel_current_park();
                 drop(g);
                 return Err(VfsError::Epipe);
+            }
+            // The signal/freezer sender does not take the ring lock. Publish
+            // the wait first so an arrival after this check wakes the writer.
+            #[cfg(target_os = "oxide-kernel")]
+            if sched::live::current().is_some_and(|cur| match abort {
+                WriteAbort::OnFatalKill => crate::coredump::limits::task_interrupted(cur),
+                WriteAbort::OnDeliverableSignal => sched::live::interruptible_work_pending_self(),
+            }) {
+                self.write_waiters.cancel_current_park();
+                return Err(VfsError::Erestartsys);
             }
             drop(g);
             // SAFETY: process ctx; runqueue installed; current is Sleeping until a read-side wake fires.
@@ -354,14 +357,6 @@ impl PipeData {
                 return;
             }
         }
-    }
-}
-
-/// Whether a blocking write that found no room gives up now.
-fn write_wait_aborted(abort: WriteAbort, deliverable_signal: bool, fatal_kill: bool, frozen: bool) -> bool {
-    match abort {
-        WriteAbort::OnDeliverableSignal => deliverable_signal,
-        WriteAbort::OnFatalKill => fatal_kill || frozen,
     }
 }
 

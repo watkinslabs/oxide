@@ -1,186 +1,213 @@
-use alloc::vec::Vec;
-
+use core::ops::Range;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use hal::UserVirtAddr;
+use crate::tree::VmaTree;
 use crate::vma::{Vma, VmaFlags, VmaProt};
 use crate::{Error, KResult};
-
 use super::super::layout::{end_of, end_of_raw, validate_aligned, validate_len};
 use super::super::AddressSpace;
 
-/// One VMA subrange whose page-table permissions must follow a successful
-/// VMA-side mprotect transition.
+/// Machine operations for the address space whose mapping lock is held.
+pub struct MprotectBackend {
+    pub change: fn(&AddressSpace, &MprotectStep) -> Option<Range<u64>>,
+    pub flush: fn(&AddressSpace, Range<u64>),
+}
+
+static BACKEND: AtomicPtr<MprotectBackend> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Install machine operations before the first user mm becomes active. # C: O(1)
+pub fn install_mprotect_backend(backend: &'static MprotectBackend) {
+    BACKEND.store(core::ptr::from_ref(backend).cast_mut(), Ordering::Release);
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum MprotectGrow { None, Down, Up }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MprotectStep {
     pub start: UserVirtAddr,
     pub len: usize,
     pub prot: VmaProt,
     pub pkey: u8,
-}
-
-/// Linux mprotect may change an earlier VMA before a later VMA fails.
-#[derive(Debug, Eq, PartialEq)]
-pub struct MprotectOutcome {
-    pub steps: Vec<MprotectStep>,
-    pub error: Option<Error>,
+    pub private_anon_reuse: bool,
+    pub shared_dirty_reuse: bool,
 }
 
 impl AddressSpace {
-
-    pub fn mprotect(
-        &self,
-        addr: UserVirtAddr,
-        len: usize,
-        prot: VmaProt,
-    ) -> KResult<()> {
-        let outcome = self.mprotect_user(addr, len, prot, false, &mut |v: &Vma| v.pkey)?;
-        match outcome.error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+    /// Change permissions and preserve the key of each covered VMA. # C: O(K * N_vmas + pages)
+    pub fn mprotect(&self, addr: UserVirtAddr, len: usize, prot: VmaProt) -> KResult<()> {
+        self.mprotect_user(addr, len, prot, false, &mut |v| v.pkey)
     }
 
-    /// Apply Linux `do_mprotect_pkey`'s per-VMA permission ladder while the
-    /// VMA write lock stays held. Earlier steps remain committed if a later
-    /// hole, VM_MAY, MDWE, or mseal check fails.
-    ///
-    /// `key_for` decides the protection key each VMA carries afterwards, and
-    /// runs per VMA because that decision reads the VMA it is running over —
-    /// its current key and whether it was execute-only.
-    /// # C: O(K log N)
-    pub fn mprotect_user(
-        &self,
-        addr: UserVirtAddr,
-        len: usize,
-        requested: VmaProt,
-        read_implies_exec: bool,
-        key_for: &mut dyn FnMut(&Vma) -> u8,
-    ) -> KResult<MprotectOutcome> {
-        self.mprotect_user_with_security(addr, len, requested, read_implies_exec,
-            &mut |_, _| Ok(()), key_for)
+    /// Apply permissions with the process personality and key policy. # C: O(K * N_vmas + pages)
+    pub fn mprotect_user(&self, addr: UserVirtAddr, len: usize, prot: VmaProt,
+        read_implies_exec: bool, key_for: &mut dyn FnMut(&Vma) -> u8) -> KResult<()> {
+        self.mprotect_checked(addr, len, prot, read_implies_exec, MprotectGrow::None, || true, &mut |_, _| Ok(()), key_for, |_| {})
     }
 
-    pub fn mprotect_user_with_security(
-        &self,
-        addr: UserVirtAddr,
-        len: usize,
-        requested: VmaProt,
-        read_implies_exec: bool,
-        security: &mut dyn FnMut(&Vma, VmaProt) -> Result<(), Error>,
-        key_for: &mut dyn FnMut(&Vma) -> u8,
-    ) -> KResult<MprotectOutcome> {
+    /// Check that an NT range belongs to one allocation and report its original
+    /// first-page protection under the same mapping guard as the change. # C: O(K * N_vmas + pages)
+    pub fn mprotect_region(&self, addr: UserVirtAddr, len: usize, prot: VmaProt) -> KResult<VmaProt> {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of(addr, len as u64)?;
         let mut tree = self.vmas.write();
-        let count = tree.iter().filter(|vma| {
-            vma.end.as_u64() > addr.as_u64() && vma.start.as_u64() < end.as_u64()
-        }).count();
-        let mut steps = Vec::new();
-        steps.try_reserve(count).map_err(|_| Error::NoMem)?;
-        let mut cursor = addr.as_u64();
-        let mut error = None;
-        while cursor < end.as_u64() {
-            // Linux's find_vma(mm, cursor) starts at the tree position for
-            // the cursor. Repeatedly scanning tree.iter() from address zero
-            // made a range crossing K VMAs cost O(K*N_vmas), even though the
-            // VMA tree already provides the predecessor/successor lookup.
-            let cursor_va = UserVirtAddr::new(cursor).expect("validated user range");
-            let vma = match tree.map.range(..=cursor_va).next_back() {
-                Some((_, vma)) if vma.end.as_u64() > cursor => vma,
-                _ => match tree.map.range(cursor_va..).next() {
-                    Some((_, vma)) => vma,
-                    None => {
-                        error = Some(Error::NoMem);
-                        break;
-                    }
-                },
-            };
-            if vma.start.as_u64() > cursor {
-                error = Some(Error::NoMem);
-                break;
-            }
-            let mut prot = requested;
-            if read_implies_exec && requested.contains(VmaProt::READ)
-                && vma.may_prot.contains(VmaProt::EXEC)
-            {
-                prot |= VmaProt::EXEC;
-            }
-            if !vma.may_prot.contains(prot)
-                || self.mdwe_denies_transition(vma.prot, prot)
-            {
-                error = Some(Error::Access);
-                break;
-            }
-            if let Err(security_error) = security(vma, prot) {
-                error = Some(security_error);
-                break;
-            }
-            // Linux checks MDWE before `mprotect_fixup` checks VM_SEALED.
-            if vma.flags.contains(VmaFlags::SEALED) {
-                error = Some(Error::Perm);
-                break;
-            }
-            // Linux `vm_ops->may_split`: a partial mprotect of a mapping whose
-            // object refuses splitting is EINVAL, decided before any fragment
-            // exists.
-            if (cursor > vma.start.as_u64() || end.as_u64() < vma.end.as_u64())
-                && !crate::vm_ops::vma_may_split(vma)
-            {
-                error = Some(Error::Inval);
-                break;
-            }
-            let step_end = vma.end.as_u64().min(end.as_u64());
-            steps.push(MprotectStep {
-                start: UserVirtAddr::new(cursor).expect("validated user range"),
-                len: (step_end - cursor) as usize,
-                prot,
-                pkey: key_for(vma),
-            });
-            cursor = step_end;
+        let first = tree.find_containing(addr).ok_or(Error::Fault)?;
+        if first.flags.contains(VmaFlags::NT_RESERVED) { return Err(Error::Inval); }
+        let old = first.prot;
+        let origin = first.mapping_origin;
+        let mut cursor = first.end;
+        while cursor < end {
+            let v = tree.find_containing(cursor).ok_or(Error::Inval)?;
+            if v.flags.contains(VmaFlags::NT_RESERVED) || origin.is_none() || origin != v.mapping_origin { return Err(Error::Inval); }
+            cursor = v.end;
         }
+        self.protect_locked(&mut tree, addr, end, prot, false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {})?;
+        Ok(old)
+    }
 
-        let mut applied = 0;
-        while applied < steps.len() {
-            let step = steps[applied];
-            let step_end = step.start.as_u64() + step.len as u64;
-            let result = self.rmap_resplit(
-                &mut tree, step.start.as_u64(), step_end,
-                |t, s, e| t.mprotect_range_with_pkey(
-                    UserVirtAddr::new(s).expect("validated user range"),
-                    UserVirtAddr::new(e).expect("validated user range"),
-                    step.prot,
-                    Some(step.pkey),
-                ),
-            );
-            if let Err(unexpected) = result {
-                steps.truncate(applied);
-                error = Some(unexpected);
-                break;
+    /// Apply per-VMA access checks before each committed prefix step. The phase
+    /// observer records page-table time without controlling publication. # C: O(K * N_vmas + pages)
+    pub fn mprotect_checked(&self, addr: UserVirtAddr, len: usize, prot: VmaProt,
+        read_implies_exec: bool, grow: MprotectGrow, key_allocated: impl FnOnce() -> bool,
+        security: &mut dyn FnMut(&Vma, VmaProt) -> KResult<()>,
+        key_for: &mut dyn FnMut(&Vma) -> u8, phase: impl FnMut(bool)) -> KResult<()> {
+        validate_len(len)?;
+        validate_aligned(addr)?;
+        let end = end_of(addr, len as u64).map_err(|_| Error::NoMem)?;
+        let mut tree = self.vmas.write();
+        if !key_allocated() { return Err(Error::Inval); }
+        let addr = match grow {
+            MprotectGrow::None => addr,
+            MprotectGrow::Down => {
+                let first = tree.find_containing(addr).or_else(|| tree.map.range(addr..end).next().map(|(_, v)| v))
+                    .ok_or(Error::NoMem)?;
+                if !first.flags.contains(VmaFlags::GROWSDOWN) { return Err(Error::Inval); }
+                first.start
             }
-            // No perf mmap listener means there is no reason to walk the VMA
-            // range just to have notify() return immediately. Linux invokes
-            // perf_event_mmap only when an event is subscribed.
-            if crate::mmap_event::enabled() {
-                for vma in tree.iter().filter(|v| {
-                    v.end.as_u64() > step.start.as_u64()
-                        && v.start.as_u64() < step_end
-                }) {
-                    let (name, dev, ino, pgoff) = match &vma.backing {
-                        crate::VmaBacking::File { backing, off } => (
-                            backing.map_path().unwrap_or(&[]), backing.dev(), backing.ino(),
-                            *off / hal::PAGE_SIZE_BYTES,
-                        ),
-                        _ => (&[][..], 0, 0, 0),
-                    };
-                    crate::mmap_event::notify(
-                        vma.start.as_u64(), vma.end.as_u64() - vma.start.as_u64(),
-                        pgoff, vma.prot, vma.flags, name, dev, ino,
-                    );
+            MprotectGrow::Up => {
+                tree.find_containing(addr).ok_or(Error::NoMem)?;
+                return Err(Error::Inval);
+            }
+        };
+        self.protect_locked(&mut tree, addr, end, prot, read_implies_exec, security, key_for, phase)
+    }
+
+    /// Serialize allocation and release of user protection keys with mapping
+    /// changes that validate and install them. # C: O(1) plus callback
+    pub fn update_pkey_allocation<T>(&self, f: impl FnOnce(&mut super::super::pkeys::PkeyState) -> T) -> T {
+        let _mapping = self.vmas.write();
+        self.pkeys().with_state(f)
+    }
+
+    /// Commit pages of an NT reservation without exposing an intermediate
+    /// permission/commit-state mismatch. # C: O(K * N_vmas + pages)
+    pub fn commit_reserved(&self, addr: UserVirtAddr, len: usize, prot: VmaProt) -> KResult<()> {
+        validate_len(len)?;
+        validate_aligned(addr)?;
+        let end = end_of(addr, len as u64)?;
+        let mut tree = self.vmas.write();
+        let vma = tree.find_containing(addr).ok_or(Error::Fault)?;
+        if !vma.flags.contains(VmaFlags::NT_RESERVED) || end > vma.end { return Err(Error::Inval); }
+        self.protect_locked(&mut tree, addr, end, prot, false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {})?;
+        tree.update_flags_range(addr, end, VmaFlags::empty(), VmaFlags::NT_RESERVED);
+        Ok(())
+    }
+
+    fn protect_locked(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: UserVirtAddr,
+        requested: VmaProt, read_implies_exec: bool, security: &mut dyn FnMut(&Vma, VmaProt) -> KResult<()>,
+        key_for: &mut dyn FnMut(&Vma) -> u8, mut phase: impl FnMut(bool)) -> KResult<()> {
+        // SAFETY: only static machine operations may be published in BACKEND.
+        let backend = unsafe { BACKEND.load(Ordering::Acquire).as_ref() };
+        #[cfg(target_os = "oxide-kernel")]
+        if backend.is_none() { return Err(Error::Io); }
+        let mut changed: Option<Range<u64>> = None;
+        let mut cursor = addr.as_u64();
+        let result = (|| {
+            while cursor < end.as_u64() {
+                let cursor_va = UserVirtAddr::new(cursor).ok_or(Error::Inval)?;
+                let vma = tree.find_containing(cursor_va).ok_or(Error::NoMem)?;
+                let mut prot = requested;
+                if read_implies_exec && requested.contains(VmaProt::READ)
+                    && vma.may_prot.contains(VmaProt::EXEC)
+                {
+                    prot |= VmaProt::EXEC;
                 }
+                let key = key_for(vma);
+                if !vma.may_prot.contains(prot)
+                    || self.mdwe_denies_transition(vma.prot, prot)
+                {
+                    return Err(Error::Access);
+                }
+                if let Err(security_error) = security(vma, prot) {
+                    return Err(security_error);
+                }
+                // Linux checks MDWE before `mprotect_fixup` checks VM_SEALED.
+                if vma.flags.contains(VmaFlags::SEALED) {
+                    return Err(Error::Perm);
+                }
+                let step_end = vma.end.as_u64().min(end.as_u64());
+                if vma.prot == prot && vma.pkey == key { cursor = step_end; continue; }
+                // Linux `vm_ops->may_split`: a partial mprotect of a mapping whose
+                // object refuses splitting is EINVAL, decided before any fragment
+                // exists.
+                if (cursor > vma.start.as_u64() || end.as_u64() < vma.end.as_u64())
+                    && !crate::vm_ops::vma_may_split(vma)
+                {
+                    return Err(Error::Inval);
+                }
+                if let crate::VmaBacking::File { backing, .. } = &vma.backing {
+                    let size = backing.huge_page_size();
+                    if size != 0 && ((cursor | step_end) & (size - 1)) != 0 { return Err(Error::Inval); }
+                }
+                let normal = matches!(vma.backing, crate::VmaBacking::Anonymous | crate::VmaBacking::File { .. });
+                let reuse = normal && !vma.prot.is_empty() && !vma.flags.contains(VmaFlags::NT_WRITE_WATCH);
+                let shared = vma.flags.contains(VmaFlags::SHARED);
+                let step = MprotectStep { start: cursor_va, len: (step_end - cursor) as usize, prot, pkey: key,
+                    private_anon_reuse: reuse && !shared, shared_dirty_reuse: reuse && shared };
+                tree.mprotect_range_with_pkey(
+                    cursor_va, UserVirtAddr::new(step_end).expect("validated user range"), prot, Some(key))?;
+                if let Some(machine) = backend {
+                    phase(true);
+                    if let Some(range) = (machine.change)(self, &step) {
+                        match &mut changed {
+                            None => changed = Some(range),
+                            Some(total) => { total.start = total.start.min(range.start); total.end = total.end.max(range.end); }
+                        }
+                    }
+                    phase(false);
+                }
+                // No perf mmap listener means there is no reason to walk the VMA
+                // range just to have notify() return immediately. Linux invokes
+                // perf_event_mmap only when an event is subscribed.
+                if crate::mmap_event::enabled() {
+                    for vma in tree.iter().filter(|v| {
+                        v.end.as_u64() > step.start.as_u64()
+                            && v.start.as_u64() < step_end
+                    }) {
+                        let (name, dev, ino, pgoff) = match &vma.backing {
+                            crate::VmaBacking::File { backing, off } => (
+                                backing.map_path().unwrap_or(&[]), backing.dev(), backing.ino(),
+                                *off / hal::PAGE_SIZE_BYTES,
+                            ),
+                            _ => (&[][..], 0, 0, 0),
+                        };
+                        crate::mmap_event::notify(
+                            vma.start.as_u64(), vma.end.as_u64() - vma.start.as_u64(),
+                            pgoff, vma.prot, vma.flags, name, dev, ino,
+                        );
+                    }
+                }
+                cursor = step_end;
             }
-            applied += 1;
+            Ok(())
+        })();
+        if let (Some(machine), Some(range)) = (backend, changed) {
+            phase(true);
+            (machine.flush)(self, range);
+            phase(false);
         }
-        Ok(MprotectOutcome { steps, error })
+        result
     }
 
     /// True if any VMA in `[addr, addr+len)` is mseal'd. The syscall layer

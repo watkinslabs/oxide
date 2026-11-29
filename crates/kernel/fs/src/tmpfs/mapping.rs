@@ -20,6 +20,14 @@ impl AddressSpaceOps for TmpfsFileData {
         })
     }
 
+    /// Publish a new shmem page only if the inode index was empty and the
+    /// nonblocking PTE commit accepted its prospective mapping reference.
+    /// Returns false when another index owner won. The callback consumes the
+    /// mapping reference on success; the backing releases it on failure.
+    fn fill_hole(&self, off: u64, bytes: &[u8], install: &mut dyn FnMut(u64) -> bool) -> KResult<bool> {
+        super::page::publish_new(self, off / PG as u64, Some((bytes, install)))
+    }
+
     /// Return only a stable resident page. Holes, swapped entries, and an
     /// in-flight migration are skipped without allocation or waiting.
     /// # C: O(log N_pages)

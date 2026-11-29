@@ -19,17 +19,6 @@ pub(super) fn current_cpu_idx() -> usize {
     { 0 }
 }
 
-/// Full running-mm residency set for every TLB caller that can address CPUs
-/// beyond the low machine word. # C: O(words)
-#[inline]
-pub(super) fn current_mm_cpumask_full() -> cpu::CpuMask {
-    sched::live::current()
-        // SAFETY: read-only borrow of the running task's mm slot; synchronous
-        // fault/syscall context owns that task slot while this snapshot forms.
-        .and_then(|c| unsafe { c.mm_ref() }.map(|m| m.cpumask_full()))
-        .unwrap_or_else(cpu::CpuMask::empty)
-}
-
 /// Initialise the global user AS, allocate its private page-table
 /// root, copy kernel-half mappings from the captured master, and
 /// activate it as the live CR3 / TTBR0_EL1 per `13§8`. Idempotent —
@@ -55,6 +44,7 @@ pub(super) fn current_mm_cpumask_full() -> cpu::CpuMask {
 /// # C: O(1) on x86 (256-entry copy); O(1) on arm
 /// # Ctx: pre-init, IRQ-off, single-CPU
 pub unsafe fn init(hhdm_offset: u64) {
+    vmm::install_mprotect_backend(&super::mprotect::BACKEND);
     vmm::set_truncate_unmap_hook(super::unmap_truncated_file_range);
     if !GLOBAL_AS_PTR.load(Ordering::Acquire).is_null() {
         return;

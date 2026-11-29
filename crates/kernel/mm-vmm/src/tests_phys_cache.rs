@@ -29,16 +29,10 @@ impl MmuOps for CaptureMmu {
 
     fn flush_all_local() {}
 
-    unsafe fn map_at(
-        _root_pa: u64,
-        _va: Va,
-        _pa: Pa,
-        _flags: PageFlags,
-        _size: PageSize,
-    ) -> Option<Pa> {
-        None
+    unsafe fn map_at(_root: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa> {
+        // SAFETY: this fixture records one address space and owns its simulated leaf.
+        unsafe { Self::map(va, pa, flags, size) }
     }
-
     unsafe fn activate(_root_pa: u64) {}
 }
 

@@ -58,6 +58,37 @@ pub fn force_user_fault_x86(vec: u64, err: u64, pc: u64, cr2: u64,
     true
 }
 
+/// Handle one trapped user cache operation. Keep the EL0 permission check and
+/// cache instruction on the same mapping. A missing page is faulted outside
+/// the locks and the original SYS instruction retried from its saved PC.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+#[no_mangle]
+extern "C" fn oxide_arm_user_cache_maint(op: hal_aarch64::user_cache::UserCacheOp, tagged: u64) -> bool {
+    use hal_aarch64::user_cache::CacheAccess;
+    use hal::siginfo::code::{SEGV_ACCERR, SEGV_MAPERR};
+    let Some(task) = sched::live::current() else { return false };
+    // SAFETY: a synchronous user trap owns this task and its active user mm through the return.
+    let mm = unsafe { task.mm_ref() };
+    let va = hal::UserVirtAddr::new(hal::uregs::aarch64::untagged_addr(tagged));
+    let mut code = SEGV_MAPERR;
+    if let (Some(mm), Some(va)) = (mm, va) {
+        let result = mm.with_mapping_pte(va, |vma| {
+            if vma.prot.is_empty() { return CacheAccess::Fault; }
+            // SAFETY: with_mapping_pte pins the active mapping and leaf; SYS decoding checked the PE.
+            unsafe { op.on_present(va) }
+        }).unwrap_or(CacheAccess::NeedsPage);
+        if result == CacheAccess::Done { return true; }
+        if result == CacheAccess::Unsupported { return false; }
+        if result == CacheAccess::NeedsPage {
+            let fault = vmm::FaultKind::NotPresent { access: vmm::FaultAccess::Read };
+            if matches!(super::fault::do_handle(mm, va, fault, super::hhdm_offset(), false), Ok(()) | Err(vmm::Error::Again)) { return false; }
+        }
+        if mm.has_vma_at_or_above(va) { code = SEGV_ACCERR; }
+    }
+    sched::live::force_sig_fault(sched::Signum::Sigsegv, code, tagged, 0);
+    false
+}
+
 /// aarch64 form. `esr` is ESR_EL1, `far` FAR_EL1 (the faulting address for the
 /// abort classes) and `elr` the faulting PC. `failure` carries the same
 /// resolver reason as the x86 form and is consulted through the same one

@@ -2,14 +2,12 @@
 // Split out of `tree.rs` at the 500-line cutoff; this file owns the single
 // question "what does a namespace copy share, and what does it duplicate".
 
-use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 
 use sync::Spinlock;
 use vfs::{FileType, InodeBuilder, InodeRef};
 
-use super::{PseudoDir, PseudoEntry};
+use super::{KernfsClass, PseudoDir, PseudoEntry, TreeBinding};
 
 impl PseudoDir {
     /// Independent copy of a device-node leaf inode for a fresh mount namespace:
@@ -39,38 +37,29 @@ impl PseudoDir {
     /// surface — including `fileattr` — as the tree it was cloned from.
     /// # C: O(N nodes)
     pub fn deep_clone(&self) -> Arc<PseudoDir> {
-        let g = self.children.lock();
-        let mut nc: BTreeMap<String, PseudoEntry> = BTreeMap::new();
-        for (k, v) in g.iter() {
-            let nv = match v {
-                PseudoEntry::Dir(d) => PseudoEntry::Dir(d.deep_clone()),
-                // Device-node leaves carry per-namespace MUTABLE metadata
-                // (i_uid/i_gid/i_mode a service's PrivateDevices chmod/chown
-                // writes). Sharing the Arc across mount namespaces let one
-                // service's `chown /dev/null` corrupt /dev/null for EVERY other
-                // namespace (the greeter then hit EACCES → glib "Failed to open
-                // file to remap file descriptor"). Give each namespace its own
-                // copy; share the immutable behaviour (i_op/i_fop/i_private/rdev
-                // → same device, same routing ino). Non-device leaves (dynamic
-                // procfs/sysfs files + symlinks) carry no mutable per-ns state,
-                // so they stay shared.
-                PseudoEntry::Leaf(i) => PseudoEntry::Leaf(
-                    if matches!(i.file_type(), FileType::CharDev | FileType::BlockDev) {
-                        Self::clone_device_leaf(i)
-                    } else {
-                        Arc::clone(i)
-                    },
-                ),
-            };
-            nc.insert(k.clone(), nv);
+        let binding = Arc::new(Spinlock::new(self.binding.lock().clone()));
+        self.clone_with_binding(&binding)
+    }
+
+    fn clone_with_binding(&self, binding: &Arc<Spinlock<TreeBinding, KernfsClass>>) -> Arc<PseudoDir> {
+        let mut children = self.children.lock().clone();
+        for entry in children.values_mut() {
+            match entry {
+                PseudoEntry::Dir(dir) => *dir = dir.clone_with_binding(binding),
+                // Device-node owner and mode are mutable per private namespace.
+                PseudoEntry::Leaf(inode) if matches!(inode.file_type(), FileType::CharDev | FileType::BlockDev) => {
+                    *inode = Self::clone_device_leaf(inode);
+                }
+                PseudoEntry::Leaf(_) => {}
+            }
         }
         Arc::new(PseudoDir {
             ino: self.ino,
             path: self.path.clone(),
             fsid: self.fsid,
-            sb: Spinlock::new(self.sb.lock().clone()),
-            children: Spinlock::new(nc),
-            inode: Spinlock::new(Weak::new()),
+            binding: Arc::clone(binding),
+            children: Spinlock::new(children),
+            bootstrap_inode: Spinlock::new((0, Weak::new())),
             hooks: Spinlock::new(self.hooks.lock().clone()),
             fs_private: Spinlock::new(self.fs_private.lock().clone()),
             // The copy inherits the owner/mode the source carries: a mount

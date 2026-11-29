@@ -111,14 +111,8 @@ mod tests {
 }
 
 impl AddressSpace {
-    /// Re-install the huge leaf covering `va` with the VMA's own protection.
-    ///
-    /// A write fault on a hugetlbfs mapping is never resolved by copying: the
-    /// page IS the file, so the write must land on it and be visible to every
-    /// other mapper. The leaf is RO here only because something stripped the
-    /// write bit from it, and the fix is to put it back on the SAME page — at
-    /// the SAME granule, since re-installing at the base granule would replace
-    /// a whole huge page's leaf with one covering a 4 KiB slice of it.
+    /// Resolve a huge write fault. A shared leaf keeps its frame and a private
+    /// leaf copies the resident page while its temporary reference is held.
     /// # SAFETY: caller supplies the live MMU and holds no page-table lock.
     /// # C: O(walk depth)
     pub(super) unsafe fn rewrite_huge_leaf<M: MmuOps>(
@@ -128,52 +122,63 @@ impl AddressSpace {
         backing: &alloc::sync::Arc<dyn crate::vma::FileBacking>,
         backing_off: u64,
         huge_bytes: u64,
+        inc_ref: &mut impl FnMut(u64),
     ) -> KResult<()> {
         let Some(t) = huge_fault_target(va.as_u64(), vma.start.as_u64(), backing_off, huge_bytes)
             else { return Err(Error::Inval) };
-        // A PRIVATE mapping's write must land on a page of its own. This is
-        // where a private huge mapping actually copies: the leaf was installed
-        // read-only by the read path (or write-protected by fork), and the
-        // write that faults here is the first one that must not reach the file.
-        if !vma.flags.contains(VmaFlags::SHARED) {
-            let frame = match backing.huge_cow_frame(t.file_off) {
-                Ok(Some(f))                  => f,
-                Ok(None)                     => return Err(Error::NoMem),
-                Err(FileBackingError::NoMem) => return Err(Error::NoMem),
-                Err(_)                       => return Err(Error::Io),
-            };
-            if (frame.pa & (huge_bytes - 1)) != 0 { return Err(Error::Inval); }
-            if !frame.map_ref_held { return Err(Error::Inval); }
-            // SAFETY: alignments proved above; the copy is owned solely by this
-            // mapping, and the displaced page's reference goes straight back to
-            // the backing below.
-            let replaced = unsafe { M::map(Va(t.va), Pa(frame.pa), vma.page_flags(), t.size) };
-            // SAFETY: privileged TLB invalidation is legal at CPL=0/EL1.
-            unsafe { M::flush_va(Va(t.va)); }
-            if let Some(old) = replaced {
-                hal::tlb::shootdown_others_va(t.va, self.cpumask_full().as_words());
-                backing.huge_put_frame(old.0 & !(huge_bytes - 1));
+        let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
+        let original = {
+            let tree = self.vmas.read();
+            if !tree.find_containing(va).is_some_and(|live| super::commit::vma_matches(live, vma)) {
+                return Ok(());
             }
-            return Ok(());
-        }
-        let frame = match backing.shared_frame(t.file_off) {
-            Ok(Some(f))                  => f,
-            Ok(None)                     => return Err(Error::NoMem),
-            Err(FileBackingError::NoMem) => return Err(Error::NoMem),
-            Err(_)                       => return Err(Error::Io),
+            let _pt = self.lock_page_table();
+            let Some((source, flags, size)) = M::translate_sized(Va(t.va)) else { return Ok(()); };
+            if size != t.size || flags.intersects(hal::PageFlags::UFFD_WP | hal::PageFlags::WRITE) {
+                return Ok(());
+            }
+            if vma.flags.contains(VmaFlags::SHARED) {
+                // SAFETY: the validated huge leaf still owns its mapping reference.
+                unsafe { M::map(Va(t.va), source, vma.page_flags(), t.size); }
+                return Ok(());
+            }
+            inc_ref(source.0);
+            (source, flags, size)
         };
-        // A huge backing hands its SHARED page back WITHOUT a transient reference —
-        // the install path takes the mapping's reference itself. One that did
-        // hold a reference would leak it here, since this is a lookup that
-        // keeps the existing mapping rather than an install that can pair with
-        // a release, so refuse rather than leak.
-        if frame.map_ref_held { return Err(Error::Inval); }
-        // SAFETY: the granule and both alignments were proved above; the frame
-        // is the one this mapping already owns, so no reference changes hands.
-        unsafe {
-            M::map(Va(t.va), Pa(frame.pa), vma.page_flags(), t.size);
-            M::flush_va(Va(t.va));
+        let (source, _, _) = original;
+        // SAFETY: the page-table walk pinned the actual resident source, including fork-private pages.
+        let copy = unsafe { backing.huge_cow_frame(source.0) };
+        let frame = match copy {
+            Ok(Some(f)) => f,
+            other => {
+                backing.huge_put_frame(source.0);
+                return Err(match other { Ok(None) | Err(FileBackingError::NoMem) => Error::NoMem,
+                    Err(FileBackingError::Again) => Error::Again, _ => Error::Io });
+            }
+        };
+        if !frame.map_ref_held || frame.pa & (huge_bytes - 1) != 0 {
+            if frame.map_ref_held { backing.huge_put_frame(frame.pa); }
+            backing.huge_put_frame(source.0);
+            return Err(Error::Inval);
         }
+        let installed = {
+            let tree = self.vmas.read();
+            let live = tree.find_containing(va).is_some_and(|live| super::commit::vma_matches(live, vma));
+            let _pt = self.lock_page_table();
+            let current = live && snapshot.current() && M::translate_sized(Va(t.va)) == Some(original);
+            if current {
+                // SAFETY: both source and destination are pinned, and this lock stabilizes the leaf.
+                unsafe { M::map(Va(t.va), Pa(frame.pa), vma.page_flags(), t.size); }
+            }
+            current
+        };
+        if installed {
+            hal::tlb::shootdown_others_va(t.va, self.cpumask_full().as_words());
+            backing.huge_put_frame(source.0);
+        } else {
+            backing.huge_put_frame(frame.pa);
+        }
+        backing.huge_put_frame(source.0);
         Ok(())
     }
 
@@ -193,7 +198,7 @@ impl AddressSpace {
         backing_off: u64,
         huge_bytes: u64,
         wp: hal::PageFlags,
-        dec_ref: &mut DR,
+        _dec_ref: &mut DR,
         inc_ref: &mut IR,
     ) -> KResult<()>
     where
@@ -213,40 +218,36 @@ impl AddressSpace {
         // `cow_from_owner` leg).
         let private = !vma.flags.contains(VmaFlags::SHARED);
         let cow_now = private && matches!(access, FaultAccess::Write);
+        let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
+        let shared = if access == FaultAccess::Dump { backing.resident_huge_frame(t.file_off) }
+            else { backing.shared_frame(t.file_off) };
+        let shared = shared.map_err(|e| match e {
+            FileBackingError::NoMem => Error::NoMem, FileBackingError::Again => Error::Again, _ => Error::Io,
+        })?.ok_or(Error::NoMem)?;
+        if !shared.map_ref_held { inc_ref(shared.pa); }
         let frame = if cow_now {
-            match backing.huge_cow_frame(t.file_off) {
-                Ok(Some(f))                  => f,
-                Ok(None)                     => return Err(Error::NoMem),
-                Err(FileBackingError::NoMem) => return Err(Error::NoMem),
-                Err(_)                       => return Err(Error::Io),
-            }
-        } else {
-            match backing.shared_frame(t.file_off) {
-                Ok(Some(f))                  => f,
-                Ok(None)                     => return Err(Error::NoMem),
-                Err(FileBackingError::NoMem) => return Err(Error::NoMem),
-                Err(_)                       => return Err(Error::Io),
-            }
-        };
-        if (frame.pa & (huge_bytes - 1)) != 0 { return Err(Error::Inval); }
-        if !frame.map_ref_held { inc_ref(frame.pa); }
+            // SAFETY: shared owns the source reference until huge_put_frame below.
+            let copy = unsafe { backing.huge_cow_frame(shared.pa) };
+            backing.huge_put_frame(shared.pa);
+            copy.map_err(|e| match e { FileBackingError::NoMem => Error::NoMem,
+                FileBackingError::Again => Error::Again, _ => Error::Io })?.ok_or(Error::NoMem)?
+        } else { shared };
+        if frame.pa & (huge_bytes - 1) != 0 {
+            backing.huge_put_frame(frame.pa);
+            return Err(Error::Inval);
+        }
         let mut pte_flags = vma.page_flags() | wp;
         if private && !cow_now { pte_flags.remove(hal::PageFlags::WRITE); }
         // SAFETY: `t.va` and `frame.pa` are both aligned to the granule the
         // backing reports, which `huge_fault_target` proved the page tables
         // express as one leaf; flags carry USER per `11§5`.
         let installed = unsafe {
-            self.map_if_absent::<M>(Va(t.va), Pa(frame.pa), pte_flags, t.size)
+            self.map_if_absent_when::<M>(vma, Va(t.va), Pa(frame.pa), pte_flags, t.size, || snapshot.current())
         };
         if !installed {
-            if frame.map_ref_held {
-                backing.huge_put_frame(frame.pa);
-            } else {
-                dec_ref(frame.pa);
-            }
+            backing.huge_put_frame(frame.pa);
             return Ok(());
         }
-        self.accounting.install_pte(vma);
         Ok(())
     }
 }

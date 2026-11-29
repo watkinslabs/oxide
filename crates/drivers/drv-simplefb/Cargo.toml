@@ -18,6 +18,7 @@ fbdev     = { path = "../fbdev" }
 klog      = { path = "../../shared/klog" }
 mmio-map  = { path = "../../kernel/mmio-map" }
 pmm       = { path = "../../kernel/mm-pmm" }
+sched     = { path = "../../kernel/sched" }
 sync      = { path = "../../shared/sync" }
 tty       = { path = "../../kernel/tty" }
 vmm       = { path = "../../kernel/mm-vmm" }

@@ -279,6 +279,7 @@ impl vmm::UffdContext for UfData {
 
     /// # C: O(1)
     fn change_begin(&self) { self.charge_change(); }
+    fn change_pending(&self) -> bool { self.changes_in_flight() != 0 }
 
     /// # C: O(1) enqueue + block
     fn change_complete(&self, ev: vmm::UffdEvent) { self.announce(ev); }

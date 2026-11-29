@@ -29,6 +29,7 @@ debug-faultdiag = []  # [file frame map] per-file-backed-page-fault mapping trac
 debug-as-lifetime = []  # [AS-LIFE] canonical AddressSpace ownership transition provenance
 default = []
 hosted  = []
+debug-lockdep = ["sync/debug-lockdep"]
 debug-mount = []  # [mnt] FFAULT-LOCK: log libc lock-page VA on File-fault (correlate with zap tracer)
 
 

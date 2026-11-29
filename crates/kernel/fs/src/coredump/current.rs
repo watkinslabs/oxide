@@ -11,11 +11,6 @@ use super::pattern::{self, CoreContext, CoreKind};
 /// Nanoseconds per second, for the wall-clock stamp a pattern can interpolate.
 const NS_PER_SEC: u64 = 1_000_000_000;
 
-/// Granularity `RLIMIT_CORE` truncates on. Linux emits the memory half of a
-/// dump one page at a time (`dump_user_range`), so the limit binds at a page
-/// boundary rather than mid-page.
-const DUMP_CHUNK: usize = hal::PAGE_SIZE_BYTES as usize;
-
 /// Dump the running process, killed by `signo`.
 ///
 /// `regs` is the thread's live kernel-entry frame, threaded in from the return
@@ -29,7 +24,8 @@ const DUMP_CHUNK: usize = hal::PAGE_SIZE_BYTES as usize;
 /// # SAFETY: `regs` is the calling thread's live entry frame, or null.
 /// # C: O(dump size)
 pub unsafe fn write_for_current(signo: i32, regs: *const crate::sig_dispatch::UserRegs,
-                                payload: Option<hal::SigPayload>) {
+                                payload: Option<hal::SigPayload>,
+                                open: fn(&str, bool) -> Option<(alloc::sync::Arc<vfs::File>, u32)>) {
     let Some(cur) = sched::live::current() else { return };
     let cx = snapshot(&cur, signo);
     // Linux `coredump_skip`: `cprm->dumpable == TASK_DUMPABLE_OFF` produces NO
@@ -63,11 +59,8 @@ pub unsafe fn write_for_current(signo: i32, regs: *const crate::sig_dispatch::Us
     if kind == CoreKind::File && suid_safe_required(cx.dumpable)
         && !pattern::file_path(&raw, &cx).starts_with('/') { trace(b"refused-suid-safe", 0, 0); return; }
 
-    // A program collects the dump itself and is not subject to the size limit —
-    // nothing is written to a filesystem, and Linux overwrites `cprm->limit`
-    // with RLIM_INFINITY once the helper is chosen. A file destination is
-    // bounded: a zero limit is how a system says it does not want core files.
-    if kind == CoreKind::File && !sched::rlimit::dump::file_dump_enabled(cx.rlimit_core) {
+    // Refuse undersized ELF files before opening the destination.
+    if kind == CoreKind::File && !sched::rlimit::dump::file_dump_enabled(cx.rlimit_core, super::elf::CORE_PAGE_SIZE) {
         trace(b"refused-rlimit", cx.rlimit_core, 0); return;
     }
 
@@ -76,31 +69,23 @@ pub unsafe fn write_for_current(signo: i32, regs: *const crate::sig_dispatch::Us
     // no longer exists. `process_mrelease` reads the same flag and refuses.
     // SAFETY: `cur` is the running task, so its mm slot cannot be replaced under us; the flag is the only field touched.
     if let Some(mm) = unsafe { cur.mm_ref() } { mm.set_coredumping(true); }
+    let limit = if kind == CoreKind::File { cx.rlimit_core } else { sched::rlimit::INFINITY };
+    let emit = |sink: &mut dyn super::stream::Sink| {
+        // SAFETY: regs is this thread's live frame and every destination runs the producer synchronously.
+        let d = unsafe { super::capture::emit_image(&cx, regs, payload, limit, sink) };
+        trace(b"image", d.written as u64, u64::from(d.complete));
+        d
+    };
     match kind {
-        CoreKind::Pipe => {
-            // SAFETY: caller's contract — `regs` is this thread's live entry frame, and the address space it describes is still this task's own.
-            let body = unsafe { super::capture::build_image(&cx, regs, payload) };
-            trace(b"image", body.len() as u64, 0);
-            super::pipe::dump_to_program(trim(&raw), &cx, &body);
-        }
-        // Linux `dump_emit` refuses the first chunk that would cross the limit,
-        // so an over-limit dump is TRUNCATED rather than dropped — a partial
-        // core is still worth having, and gdb reads it.
+        CoreKind::Pipe => { super::pipe::dump_to_program(trim(&raw), &cx, emit); }
         CoreKind::File => {
-            // SAFETY: caller's contract — `regs` is this thread's live entry frame, and the address space it describes is still this task's own.
-            let body = unsafe { super::capture::build_image(&cx, regs, payload) };
-            trace(b"image", body.len() as u64, 0);
-            let n = sched::rlimit::dump::prefix_len(body.len(), cx.rlimit_core, DUMP_CHUNK);
-            let ok = super::file_target::write_to_file(&pattern::file_path(&raw, &cx), &body[..n],
-                cx.uid, cx.gid, suid_safe_required(cx.dumpable));
-            trace(b"file", n as u64, u64::from(ok));
+            let n = open(&pattern::file_path(&raw, &cx), suid_safe_required(cx.dumpable))
+                .map_or(0, |(f, uid)| super::file_target::write_to_file(&f, uid, emit));
+            trace(b"file", n as u64, u64::from(n > 0));
         }
         CoreKind::Socket => match super::socket_target::prepare(trim(&raw), &cx) {
             Some(super::socket_target::Target::Kernel { sock, wait }) => {
-                // SAFETY: caller's contract — `regs` is this thread's live entry frame, and the address space it describes is still this task's own.
-                let body = unsafe { super::capture::build_image(&cx, regs, payload) };
-                trace(b"image", body.len() as u64, 0);
-                super::socket_target::deliver(&sock, &body, wait);
+                super::socket_target::deliver(&sock, wait, emit);
             }
             Some(super::socket_target::Target::Userspace { sock, wait }) => {
                 super::socket_target::finish_userspace(&sock, wait);

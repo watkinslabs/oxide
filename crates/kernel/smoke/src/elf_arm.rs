@@ -289,7 +289,7 @@ pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
 /// runs on the next schedule().
 fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
-    use hal::{MmuOps, UserVirtAddr};
+    use hal::UserVirtAddr;
 
     let Some((init_path, mut init_blob)) = crate::init_image::from_rootfs() else {
         debug_irq! { klog::kinfo!("elf-smoke-arm: no init executable in rootfs; halting"); }
@@ -305,9 +305,6 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
         Ok(a)  => a,
         Err(_) => { debug_irq! { klog::kerror!("init-arm: AS::new failed"); } return; }
     };
-
-    // SAFETY: per-AS L0 was constructed with kernel-half shared from master so kernel mappings remain valid; TTBR0 swap legal at EL1 IRQ-off.
-    unsafe { <hal_aarch64::mmu_ops::ArmMmu as MmuOps>::activate(root_pa); }
 
     // Same as the x86 PID 1 path: Linux randomises init like any other exec,
     // and the arena must be armed before a PT_LOAD is placed because the
@@ -382,7 +379,7 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
         klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
         return;
     };
-    let layout = match elf_load::stack::build_user_stack(
+    let layout = match elf_load::stack::build_user_stack_in(&mm,
             stack_plan,
             argv0, &[b"TERM=vt100" as &[u8]],
             &img,

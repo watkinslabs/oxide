@@ -81,8 +81,11 @@ impl FileBacking for InodeFileBacking {
     /// A private mapping's write gets a copy of the huge page that only that
     /// mapping owns, so the write never reaches the file or any other mapper.
     /// # C: O(huge page)
-    fn huge_cow_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
-        self.inode.huge_cow_frame(off)
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    unsafe fn huge_cow_frame(&self, source_pa: u64) -> Result<Option<SharedFrame>, FileBackingError> {
+        // SAFETY: the MM holds the mapping source pinned during this call.
+        unsafe { self.inode.huge_cow_frame(source_pa) }
             .map(|frame| frame.map(|frame| SharedFrame { pa: frame.pa, map_ref_held: frame.map_ref_held }))
             .map_err(vfs_error)
     }
@@ -205,6 +208,13 @@ impl FileBacking for InodeFileBacking {
             .map_err(vfs_error)
     }
 
+    fn resident_huge_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
+        let Some(mapping) = self.inode.i_mapping() else { return Ok(None); };
+        mapping.resident_huge_frame(off)
+            .map(|frame| frame.map(|frame| SharedFrame { pa: frame.pa, map_ref_held: frame.map_ref_held }))
+            .map_err(vfs_error)
+    }
+
     /// Forward the filesystem's direct-access frame owner. DAX mappings do
     /// not acquire a PMM reference: the block device owns the physical range.
     /// # C: O(1) or filesystem mapping
@@ -222,6 +232,15 @@ impl FileBacking for InodeFileBacking {
     /// space, not of this handle to it. # C: O(1)
     fn is_shmem(&self) -> bool {
         self.inode.i_mapping().is_some_and(|m| m.is_shmem())
+    }
+
+    /// Publish a new shmem page only if the inode index was empty and the
+    /// nonblocking PTE commit accepted its prospective mapping reference.
+    /// Returns false when another index owner won. The callback consumes the
+    /// mapping reference on success; the backing releases it on failure.
+    fn fill_hole(&self, off: u64, bytes: &[u8], install: &mut dyn FnMut(u64) -> bool) -> Result<bool, FileBackingError> {
+        self.inode.i_mapping().ok_or(FileBackingError::OpNotSupp)?.fill_hole(off, bytes, install)
+            .map_err(vfs_error)
     }
 
     /// Cached-only fault-around lookup. Inodes without a frame-backed

@@ -185,11 +185,13 @@ fn deferred_publication_observes_the_new_cpu_while_task_pi_is_held() {
     const OWNER: u32 = 58;
     const TARGET: u32 = 59;
     let task = settled_sleeper(2012, OWNER);
+    task.set_state(TaskState::Runnable); // Fresh child before its first activation.
     let _pi = task.pi_lock.lock_irqsave::<RqIrq>();
     let mut observed = false;
 
     let _ = publish_deferred(TARGET, Arc::clone(&task), |published| {
         observed = true;
+        assert_eq!(published.state(), TaskState::Waking);
         assert_eq!(published.cpu.load(Ordering::Acquire), TARGET as u16,
             "wake-list publisher observed stale task-rq ownership");
         false

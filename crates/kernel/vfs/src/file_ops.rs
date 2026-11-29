@@ -335,7 +335,9 @@ pub trait FileOps: Send + Sync {
     /// it to whatever pool it came from. `None` (default) = this file has no
     /// huge pages to copy.
     /// # C: O(huge page)
-    fn huge_cow_frame(&self, _inode: &Inode, _off: u64) -> KResult<Option<crate::SharedFrame>> {
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    unsafe fn huge_cow_frame(&self, _inode: &Inode, _source_pa: u64) -> KResult<Option<crate::SharedFrame>> {
         Ok(None)
     }
 

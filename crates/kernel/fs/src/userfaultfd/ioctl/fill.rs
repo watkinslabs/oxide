@@ -118,7 +118,7 @@ fn fill(ufd: &UfData, req: &work::FillReq, mode: u64, count_slot: u64) -> i64 {
     let vma = UserVirtAddr::new(req.dst).and_then(|v| mm.uffd_vma_at(v));
     let dst = vma.as_ref().map(|v| DstVma {
         end: v.end,
-        uffd_registered: v.ctx.is_some(),
+        uffd_registered: v.ctx.as_ref().is_some_and(|ctx| super::structs::ctx_is(ctx, ufd)),
         uffd_wp: v.modes.contains(vmm::VmaFlags::UFFD_WP),
         anonymous: v.anonymous,
         shmem: v.shmem,
@@ -130,7 +130,7 @@ fn fill(ufd: &UfData, req: &work::FillReq, mode: u64, count_slot: u64) -> i64 {
         Ok(()) => {
             let v = vma.as_ref().expect("the ladder rejects a missing VMA");
             match req.kind {
-                FillKind::Poison => work::poison_range(&mm, req.dst, req.dst + req.len),
+                FillKind::Poison => work::poison_range(&mm, req.dst, req.dst + req.len, v),
                 _ => work::fill_pages(&mm, req, v),
             }
         }

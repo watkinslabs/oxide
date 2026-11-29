@@ -5,6 +5,9 @@
 
 use sched::live::sigpend::Signum;
 
+#[path = "signal_dispatch/core_file.rs"]
+pub(crate) mod core_file;
+
 /// Linux `SA_RESTART`; caught handlers carrying this flag restart
 /// `ERESTARTSYS` syscalls through their preserved signal frame. The
 /// syscall-return tail (`dispatch/core.rs`) reads the same constant so the
@@ -122,7 +125,7 @@ pub unsafe fn dispatch_pending(regs: *mut UserRegs, p: &PendingSignal, saved_ret
                 // The registers a debugger reads as the crash site are the
                 // ones in this very frame; nothing reconstructs them.
                 // SAFETY: caller's contract — `regs` is this task's live entry frame, exclusively owned by this CPU for the dump.
-                unsafe { ::fs::coredump::write_for_current(p.sig as i32, regs, siginfo_payload(p)); }
+                unsafe { ::fs::coredump::write_for_current(p.sig as i32, regs, siginfo_payload(p), core_file::open); }
             }
             if action == DefaultAction::Core || action == DefaultAction::Term {
                 // Linux `get_signal`: a fatal signal terminates the WHOLE

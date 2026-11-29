@@ -22,18 +22,9 @@ pub const CORE_FILE_MODE: u32 = 0o600;
 /// already had them) would publish the dump.
 pub const MODE_PRESERVE_MASK: u16 = 0o677;
 
-/// Flags a dump's own open uses.
-///
-/// `O_CREAT|O_RDWR` because the dump both makes the file and writes it;
-/// `O_NOFOLLOW` because a symlink planted at the path must not redirect it.
-/// A dump whose dumpability was downgraded by a privilege change adds
-/// `O_EXCL`, which is what makes it take the path only if the path is free:
-/// the kernel holds privilege the crashing process did not, so it must not
-/// write through a name someone else already owns.
-/// # C: O(1)
-pub fn core_open_flags(force_suid_safe: bool) -> OpenFlags {
-    let base = OpenFlags::O_CREAT | OpenFlags::O_RDWR | OpenFlags::O_NOFOLLOW;
-    if force_suid_safe { base | OpenFlags::O_EXCL } else { base }
+/// Every file dump exclusively creates its own writable inode. # C: O(1)
+pub fn core_open_flags() -> OpenFlags {
+    OpenFlags::O_CREAT | OpenFlags::O_WRONLY | OpenFlags::O_EXCL | OpenFlags::O_NOFOLLOW | OpenFlags::O_LARGEFILE
 }
 
 /// What the opened target turned out to be. Read back AFTER the open rather
@@ -88,8 +79,8 @@ pub fn admit_opened(t: &OpenedTarget, fsuid: u32) -> Result<(), FileRefusal> {
     if !t.hashed { return Err(FileRefusal::Unhashed); }
     if t.file_type != FileType::Regular { return Err(FileRefusal::NotRegular); }
     if t.uid != fsuid { return Err(FileRefusal::OwnerChanged); }
-    if !t.writable { return Err(FileRefusal::NotWritable); }
     if t.perm & MODE_PRESERVE_MASK != CORE_FILE_MODE as u16 { return Err(FileRefusal::ModeChanged); }
+    if !t.writable { return Err(FileRefusal::NotWritable); }
     Ok(())
 }
 
@@ -173,9 +164,9 @@ mod tests {
         let t = OpenedTarget { file_type: FileType::Regular, ..t };
         assert_eq!(admit_opened(&t, 1000), Err(FileRefusal::OwnerChanged));
         let t = OpenedTarget { uid: 1000, ..t };
-        assert_eq!(admit_opened(&t, 1000), Err(FileRefusal::NotWritable));
-        let t = OpenedTarget { writable: true, ..t };
         assert_eq!(admit_opened(&t, 1000), Err(FileRefusal::ModeChanged));
+        let t = OpenedTarget { perm: 0o600, ..t };
+        assert_eq!(admit_opened(&t, 1000), Err(FileRefusal::NotWritable));
     }
 
     /// A name unlinked out from under the open takes the dump nowhere findable.
@@ -193,17 +184,12 @@ mod tests {
         assert_eq!(admit_opened(&t, 1000), Err(FileRefusal::NotWritable));
     }
 
-    /// A dump whose dumpability was downgraded takes the path only if it is
-    /// free; an ordinary one opens whatever is there and truncates it.
     #[test]
-    fn a_privilege_downgraded_dump_demands_an_unused_name() {
-        assert!(core_open_flags(true).contains(OpenFlags::O_EXCL));
-        assert!(!core_open_flags(false).contains(OpenFlags::O_EXCL));
-        for f in [core_open_flags(true), core_open_flags(false)] {
-            assert!(f.contains(OpenFlags::O_CREAT));
-            assert!(f.contains(OpenFlags::O_RDWR));
-            assert!(f.contains(OpenFlags::O_NOFOLLOW), "a symlink must not redirect a dump");
-        }
+    fn all_file_dumps_create_exclusively_for_writing() {
+        let f = core_open_flags();
+        assert!(f.contains(OpenFlags::O_CREAT | OpenFlags::O_WRONLY | OpenFlags::O_EXCL
+            | OpenFlags::O_NOFOLLOW | OpenFlags::O_LARGEFILE));
+        assert!(!f.contains(OpenFlags::O_RDWR));
     }
 
     #[test]

@@ -66,6 +66,8 @@ impl Task {
         #[cfg(feature = "debug-task-fpu-provenance")]
         let dbg_fpu_state_expected = fpu_state.debug_ptr_bits();
         Self {
+            #[cfg(feature = "debug-lockdep")]
+            lockdep: alloc::boxed::Box::new(sync::lock_order::TaskLocks::new()),
             core: TaskCore {
                 #[cfg(feature = "debug-smp")]
                 dbg_canary_head: AtomicU64::new(task_canary_head(tid)),
@@ -108,6 +110,7 @@ impl Task {
                 exiting:  AtomicBool::new(false),
                 oom_score_adj: AtomicI32::new(0),
                 oom_victim: AtomicBool::new(false),
+                reclaim_active: AtomicBool::new(false),
                 wake_next: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
                 on_wake_list: AtomicBool::new(false),
                 wake_seq: AtomicU64::new(0),
