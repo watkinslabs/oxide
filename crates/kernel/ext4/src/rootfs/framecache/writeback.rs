@@ -172,6 +172,7 @@ impl Ext4FrameStore {
                             break;
                         }
                     };
+                    pmm::setup::clean_file_page_mappings(pa, plan[next].0);
                     let base = match pmm::setup::frame_ptr(pa) {
                         Some(base) => base,
                         None => {

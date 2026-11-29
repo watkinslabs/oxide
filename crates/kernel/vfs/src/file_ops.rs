@@ -312,7 +312,7 @@ pub trait FileOps: Send + Sync {
     /// medium has to do there and why nothing else can do it.
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
     fn mmap_page_mkwrite(&self, inode: &crate::InodeRef, off: u64) -> KResult<()> {
-        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(off))
+        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(inode, off))
     }
 
     /// Byte size of the huge page this file's pages ARE, or 0 for a file made

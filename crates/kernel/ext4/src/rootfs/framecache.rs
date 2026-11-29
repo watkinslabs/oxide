@@ -491,9 +491,12 @@ impl Ext4FrameStore {
     /// `page_mkwrite` dirties the page before the PTE becomes writable; a
     /// clean mapping fault must remain clean until this hook is reached.
     /// # C: O(PG/bs) on miss, O(log N) on hit
-    pub(crate) fn page_mkwrite(&self, off: u64) -> KResult<()> {
+    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64) -> KResult<()> {
         let idx = off / PG as u64;
         let pa = self.lock_cache_page(idx)?;
+        // Bind before dirtying: writeback can run before the fault installs its PTE.
+        // SAFETY: the pinned and locked ext4 cache frame belongs to this inode and page index.
+        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &inode.file_rmap(), idx as u32); }
         self.mark_dirty(idx);
         self.unlock_cache_page(pa);
         Ok(())

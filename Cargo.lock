@@ -1077,6 +1077,7 @@ dependencies = [
  "timer",
  "utf8",
  "vfs",
+ "vmm",
 ]
 
 [[package]]

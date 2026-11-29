@@ -211,13 +211,19 @@ impl FileRmap {
         Ok(())
     }
 
+    /// Invalidate speculative PTE installs before removing or write-protecting
+    /// existing file leaves under each destination PTE lock. # C: O(1)
+    pub fn invalidate_fault_frames(&self) {
+        self.invalidation.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Remove every private and shared PTE covering `[first, end)` before a
     /// truncate drops those file pages. PMM supplies TLB/refcount effects.
     /// # C: O(N_vmas + mapped pages)
     pub fn unmap_truncate_range(&self, first: u64, end: u64) -> usize {
         // In-flight faults must discard frames selected before the PTE walk.
         // The walk takes the same page-table lock as each final install.
-        self.invalidation.fetch_add(1, Ordering::AcqRel);
+        self.invalidate_fault_frames();
         let raw = TRUNCATE_UNMAP.load(Ordering::Acquire);
         if raw.is_null() { return 0; }
         // SAFETY: the slot is written only by `set_truncate_unmap_hook` from

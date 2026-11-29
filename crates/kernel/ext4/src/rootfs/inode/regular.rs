@@ -280,7 +280,7 @@ impl FileOps for Ext4RegFileOps {
         if inode.i_flags() & vfs::inode::S_DAX != 0 {
             return super::dax::page_mkwrite(inode, off);
         }
-        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(off))
+        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(inode, off))
     }
     /// `FMODE_CAN_ODIRECT`: ordinary extent and legacy-indirect regular files
     /// share the synchronous mapping owner. Inline data and journal-data files
@@ -562,12 +562,12 @@ impl AddressSpaceOps for Ext4FileMapping {
         self.data.frames.fault_around_frame(off)
     }
 
-    fn page_mkwrite(&self, off: u64) -> KResult<()> {
+    fn page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
         // Linux dirties a medium-backed page in page_mkwrite, not in the
         // read-side shared-frame lookup. This is the sole owner for a
         // buffered MAP_SHARED write fault.
         let _invalidate = unsafe { self.data.invalidate_lock.read() };
-        self.data.frames.page_mkwrite(off)
+        self.data.frames.page_mkwrite(inode, off)
     }
 
     fn read_at(&self, off: u64, dst: &mut [u8]) -> KResult<usize> {

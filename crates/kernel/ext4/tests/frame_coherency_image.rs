@@ -493,3 +493,6 @@ fn a_dropped_dirty_mapping_is_written_by_the_flusher_not_by_the_drop() {
     f2.read(0, &mut got).expect("read after remount");
     assert_eq!(&got[..], &payload[..], "the flusher wrote what the drop no longer does");
 }
+
+#[path = "frame_coherency/shared_writeback.rs"]
+mod shared_writeback;
