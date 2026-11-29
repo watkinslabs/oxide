@@ -57,9 +57,8 @@ pub(super) fn register_filesystems() {
         let readonly = sb_flags & vfs::superblock::SB_RDONLY != 0;
         let access = vfs::MAY_READ | if readonly { 0 } else { vfs::MAY_WRITE };
         let (dev, dev_t) = resolve_block_source(source, access)?;
-        let ext3_readonly = (ty.name() == "ext3").then_some(readonly);
-        let fs = ext4::rootfs::Ext4Mount::open_with_type(dev, dev_t, data, ext3_readonly)?;
-        mounted(ty, fs, None, source, sb_flags)
+        ext4::rootfs::Ext4Mount::get_tree_bdev(ty, dev, dev_t.ok_or(vfs::VfsError::Enotblk)?,
+            source.to_string(), data, sb_flags)
     }
     for (name, flags) in [("ext4", FsFlags::FS_REQUIRES_DEV | FsFlags::FS_ALLOW_IDMAP),
                           ("ext3", FsFlags::FS_REQUIRES_DEV)] {

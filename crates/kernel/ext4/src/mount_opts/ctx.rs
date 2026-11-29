@@ -44,6 +44,8 @@ pub struct Ext4MountOpts {
     /// what the filesystem already has, so a remount that names one option
     /// does not reset the others.
     pub behaviour: Ext4Behaviour,
+    /// The request overrides the error policy stored in the on-disk superblock.
+    pub(crate) errors_specified: bool,
 }
 
 impl Ext4MountOpts {
@@ -84,6 +86,8 @@ pub struct Ext4SbOpts {
     /// consumer reads them from the mounted filesystem's option state, so a
     /// remount cannot leave two copies disagreeing.
     pub behaviour: Ext4Behaviour,
+    /// The request overrides the error policy stored in the on-disk superblock.
+    pub(crate) errors_specified: bool,
 }
 
 impl Ext4SbOpts {
