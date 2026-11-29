@@ -2,15 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-| Status | Branch | Exclusive owner | Write scope | Verification |
-|---|---|---|---|---|
-| Active | C1583 | Integration | Directory hashes, short symlink eviction, coverage inventory, issue ledger | Focused hash vectors and one integrated ext4 suite per candidate |
-| Active | C1583 | Timestamp | Inode timestamp codec, special-file creation and hard-link times | Focused raw encoding and decoding cases |
-| Active | C1583 | Allocator | Allocation/free tests, extent-tree replacement, ZERO_RANGE and sparse growth | Focused allocation tests with filesystem geometry recorded |
-| Active | C1583 | Guest harness | Guest tooling, mount identity and procfs OOM adjustment | Same named tests on disposable Linux and Oxide guest filesystems, retain pass/fail/skip and raw results |
-| Verifying | B3631 | Integration | Reused directory blocks and reclaimed extent roots | Hosted suite and built kernel artifacts shared with guest owners |
-| Verifying | B3632 | Trace | Traced process events and return to userspace | Focused trace tests and combined guest candidate |
-| Verifying | C1582 | Performance | Matched guest startup and pathname benchmark | One paired run with the combined kernel |
+## Results at the C1583 release kernel
+
+| Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
+|---|---:|---:|---:|---|
+| Linux ext4 KUnit registrations | 350 across 23 objects | 8 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 340 unmapped, 2 adapted geometries still need BIGALLOC |
+| ext4-specific fstests | 71 | 3 | 0 | 68 unrun |
+| Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
+| Oxide hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
+
+All seven executed fstests passed unchanged on both guest kernels with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+
+[Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
 ## Coverage inventory
 
@@ -63,3 +66,75 @@ Both x86 kernels passed ext4/001 (zero range), generic/360 (long symlink), gener
 On the reformatted device the root-directory, journal-superblock and indirect blocks remained intact through a six-second wait with normal lazy initialization. Linux e2fsck accepted the final Oxide image. File stat, fstat, newfstatat, and statx agreed with mountinfo on the ext3 filesystem and its bind alias (253:16) and on procfs, sysfs and tmpfs mounts.
 
 A separate ordinary repeated-mount control remains red under KI-0954. Oxide constructs the filesystem before superblock reuse. A second mount of a live writable device increases the on-disk mount count and clears the journal recovery flag. The Linux control keeps the first count and recovery flag until last unmount. An offline check alone misses the discrepancy. Boot root and internal home mounts also have separate device-identity coverage under KI-0945.
+
+## Filesystem lifecycle and competing owners
+
+| Operation | Current evidence | Outstanding verification or repair |
+|---|---|---|
+| Discover and mount a block device | Four stat interfaces now agree with mountinfo on the secondary ext3 device and bind alias. Boot root still reports 0:1 and ext4 where Linux reports 253:0 and /dev/root. | Unify boot root and internal home with ordinary block identity (KI-0945). Audit pseudo superblock keys separately (KI-0946). |
+| Mount an already-mounted device | C1583 reruns the disk constructor before looking up the live superblock. On first detach it clears the recovery flag of a still-writable filesystem. | KI-0954. B3633 serializes construction in the shared superblock registry. Fifteen focused tests passed. Compare mount count and recovery flag through both guest detach operations. |
+| Read-only mount, remount and options | Source inspection found a writable default in first-time disk construction. Existing mount parameter gaps are recorded in KI-0094. | Compare disk writes on clean and dirty first-time read-only mounts, then RO/RW transitions, conflicting aliases and rejected options. |
+| Allocate, grow, punch and reclaim | Regressions cover unwritten ranges, sparse growth, short symlink eviction, empty extent roots and obsolete extent-tree blocks. Two allocator ports use single-block clusters. | Match multi-block clusters, fragmented short allocation and boot-time block accounting (KI-0938, KI-0007, KI-0100, KI-0024). |
+| Create, link, rename and unlink | Guest checks cover statx, times and symlink cleanup. Hosted tests cover signed and folded hashes. New directory block reuse was repaired on main. | Port directory, namei and orphan registrations. Verify open-unlinked files, rename and orphan recovery across forced restart. |
+| Share buffered and mapped data | Reads could see stale bytes after disk zeroing. A read-first shared mapping could admit writes without recording modification time. Corrected paths pass zero-range and both mapped cases. Regular ext4 files attach the inode mapping. | Exercise truncate, concurrent writers, fsync and independent mappings. The separate fallback for files lacking an inode mapping has no observed double ownership on regular ext4. DAX still needs live validation (KI-0111). |
+| Sync, journal and checkpoint | Offline e2fsck passed after the named x86 cases. Journal checkpoint throughput is tracked in KI-0303. | Verify fsync/fdatasync ordering, device flush and error propagation, cut power at commit/checkpoint boundaries, replay, then compare durable data and metadata with Linux. |
+| Last unmount and device reuse | The old lazy initializer could overwrite a newly formatted device. The shared ext4 teardown now cancels and drains queued and active work. Three sampled metadata blocks survived reformat and a six-second wait. | Extend repeated detach/reformat under concurrent I/O and delayed writeback. Include failure halfway through mount and shutdown while references remain. |
+| Persistent root, reboot and shutdown | Historical ledger records missing logs, EIO boots, repeated-boot damage and journal-enabled startup failures (KI-0005, KI-0017, KI-0022, KI-0023). These are outstanding reports, with no fresh reproduction rate in this run. | Boot the same persistent image repeatedly, retain pre/post checks and journal replay outcomes. Verify orderly poweroff separately from reaching a userspace prompt. |
+| Cross-architecture kernel | The ARM release panicked on a deferred wake (KI-0955). CPU1 spun in the terminal panic loop while CPU0 was idle. A matched clean-main control and one repeat of the exact candidate each reached userspace and SysRq in 27 seconds. Both ignored the power button through the 10-second shutdown deadline. | Exercise the scheduler ownership invariant and verify repeated release boots and orderly shutdown. ARM has no paired fstests result here. |
+
+KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use the case CSV to schedule one owner per previously unrun case with its prerequisites recorded before assigning a second workload.
+
+## Regenerating the evidence table
+
+Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
+
+```sh
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log > scratch/C1583-ext4-cases.csv
+```
+
+## Measured performance
+
+The 2026-11-29 x86-64 baseline used the same sealed Fedora ext4 image and workload binary in sequential four-vCPU, four-GiB Q35/KVM guests pinned to host CPUs 2–5. Linux ran Fedora 6.19.14-108. Oxide ran the B3631 ext4 repair at `a04052ec3`. Both completed 60/60 trials. Each worker warmed the pathname with 100 successful operations, then ran 10,000 timed operations per trial. Each row gives the median aggregate operations per second over five trials, with the minimum and maximum in parentheses. “Open” includes close, and “stat” uses newfstatat. The ratio divides the Linux median by the Oxide median. These measurements predate the C1583 changes. [Inputs, hashes and reproduction](C1582-desktop-vfs-baseline.md)
+
+| Operation | Files | Workers | Linux ops/s (range) | Oxide ops/s (range) | Linux / Oxide |
+|---|---|---:|---:|---:|---:|
+| open | same | 1 | 1,337,165 (1,240,328–2,144,170) | 366,660 (365,071–376,117) | 3.65× |
+| open | same | 2 | 2,075,202 (1,523,050–2,320,509) | 459,932 (445,114–465,533) | 4.51× |
+| open | same | 4 | 2,495,428 (1,986,553–3,210,716) | 520,011 (511,096–548,108) | 4.80× |
+| open | private | 1 | 1,555,950 (1,373,848–2,186,433) | 369,013 (348,201–371,953) | 4.22× |
+| open | private | 2 | 4,253,455 (3,715,988–4,324,558) | 468,563 (454,335–473,847) | 9.08× |
+| open | private | 4 | 4,077,378 (3,117,298–4,707,062) | 530,407 (485,115–543,673) | 7.69× |
+| stat | same | 1 | 3,595,369 (3,060,329–3,912,404) | 629,172 (610,516–655,952) | 5.71× |
+| stat | same | 2 | 3,552,416 (3,127,012–6,978,109) | 752,695 (736,000–756,624) | 4.72× |
+| stat | same | 4 | 5,240,604 (3,664,843–5,879,027) | 877,112 (857,148–913,027) | 5.97× |
+| stat | private | 1 | 2,689,077 (2,265,084–3,253,356) | 647,307 (603,790–661,404) | 4.15× |
+| stat | private | 2 | 5,169,510 (4,537,579–6,295,445) | 789,921 (770,030–795,140) | 6.54× |
+| stat | private | 4 | 5,822,451 (3,988,410–7,124,711) | 914,958 (873,472–926,039) | 6.36× |
+
+The largest observed gap was 9.08× with two workers opening separate files. The measurements include the syscall and VFS pathname paths. They do not isolate an ext4 bottleneck.
+
+### Terminal startup
+
+Each accepted trace covers the successful start exec through the first foreground Bash prompt write. The GNOME trace also requires a terminal-server exec. Times include strace overhead. Counts and elapsed times below are separate medians over accepted launches. Linux GNOME had two valid samples, so its median is their midpoint. Oxide used the B3631 plus B3632 fork-return repair ELF `fa79d3aefc47`. [Traces and acceptance criteria](C1582-desktop-vfs-baseline.md)
+
+| Launch | Linux valid / attempted | Oxide valid / attempted | Linux median calls | Oxide median calls | Linux median traced seconds | Oxide median traced seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| GNOME Terminal | 2/3 | 3/3 | 33,314.5 | 48,982 | 1.931403 | 10.568602 |
+| PTY Bash | 3/3 | 3/3 | 6,431 | 6,075 | 0.345022 | 1.090229 |
+
+Linux's third GNOME trace contained an unknown syscall. The ext4-only Oxide control yielded 0/6 valid terminal traces. The revised Oxide kernel yielded 6/6, including two GNOME traces whose split prompt writes were verified by replaying the raw records. Oxide GNOME made 15,988–16,323 CLOCK_MONOTONIC syscalls per launch, versus zero in the accepted Linux traces. A 100-call vDSO control reproduced the fallback. The effect on elapsed startup time remains unmeasured.
+
+### Written performance targets and open measurements
+
+| Project specification | p99 cycle budget |
+|---|---|
+| VFS cached pathname lookup, one / five components | 250 / 1,000 |
+| VFS read / write on a page-cache hit, write without dirty propagation | 1,500 / 2,000 |
+| VFS cached fstat | 600 |
+| Page-cache read hit / miss submission excluding disk wait | 600 / 3,000 |
+| Page-cache write dirty path | 800 |
+| Clean-inode fsync / uncontended block submission | 1,500 / 1,500 |
+
+The reference platform is a frequency-locked Zen 4 or Cortex-X3. The general no-I/O syscall entry/dispatch/return budget is 800 p99 cycles. The CI hot-path regression rule flags a change greater than 5% absent a justification trailer. Worker throughput and traced wall time cannot establish these p99 budgets. [VFS §9](../docs/16-vfs.md) · [Block and page cache §6](../docs/17-block-and-pagecache.md) · [Performance §1](../docs/04-performance.md)
+
+Paired p99 cycle measurements remain open for the listed paths. The evidence here also leaves cold pathname/cache misses, buffered and direct read/write throughput, dirty fsync/fdatasync latency, journal commit/checkpoint latency, mount/replay time, ARM performance, and the final C1583 kernel's performance unmeasured. The block specification treats disk-bound work as hardware-limited. Filesystem conformance passes and offline e2fsck establish separate correctness outcomes.
