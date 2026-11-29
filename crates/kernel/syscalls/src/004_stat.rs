@@ -2,8 +2,7 @@
 
 use syscall::SyscallArgs;
 
-use crate::stat_common::{STAT_BYTES, new_stat_from_kstat, write_new_stat_user};
-use crate::userbuf::validate_user_buf_writable;
+use crate::stat_common::{new_stat_from_kstat, write_new_stat_user};
 
 /// `sys_stat(path, statbuf)` / `sys_lstat(path, statbuf)` — slots 4/6.
 /// Resolves `path` via the dentry path-walk and writes a per-arch struct
@@ -41,7 +40,6 @@ pub(crate) fn stat_impl(args: &SyscallArgs, follow: bool) -> i64 {
     };
     // Linux resolves/getattrs and converts through cp_new_stat before it faults
     // the output buffer.
-    if let Err(rv) = validate_user_buf_writable(buf, STAT_BYTES, 1) { return rv; }
     if let Err(rv) = write_new_stat_user(buf, &out) { return rv; }
     0
 }

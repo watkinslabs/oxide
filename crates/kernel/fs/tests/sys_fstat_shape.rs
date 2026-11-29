@@ -19,25 +19,6 @@ mod namei_common {
     pub fn fsid_to_dev(fsid: u64) -> u64 { vfs::fsid_to_dev(fsid) }
 }
 
-mod userbuf {
-    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use syscall::errno::Errno;
-
-    pub static VALIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
-    pub static VALIDATE_LEN: AtomicU64 = AtomicU64::new(0);
-
-    pub fn reset() {
-        VALIDATE_CALLS.store(0, Ordering::SeqCst);
-        VALIDATE_LEN.store(0, Ordering::SeqCst);
-    }
-
-    pub fn validate_user_buf_writable(ptr: u64, len: u64, _align: u64) -> Result<(), i64> {
-        VALIDATE_CALLS.fetch_add(1, Ordering::SeqCst);
-        VALIDATE_LEN.store(len, Ordering::SeqCst);
-        if ptr == 0 { Err(-(Errno::Efault.as_i32() as i64)) } else { Ok(()) }
-    }
-}
-
 #[path = "../../syscalls/src/stat_common/core.rs"]
 mod stat_common;
 
@@ -71,7 +52,6 @@ fn args(fd: u64, buf: u64) -> SyscallArgs {
 fn reset() {
     CURRENT.store(ptr::null_mut(), Ordering::Release);
     sched::set_current_hook(hooked_current);
-    userbuf::reset();
 }
 
 fn install_current_with_fdt(fdt: Option<Arc<FdTable>>) -> &'static Task {
@@ -109,26 +89,23 @@ fn le_i64(buf: &[u8], off: usize) -> i64 {
 }
 
 #[test]
-fn sys_fstat_ebadf_paths_precede_user_buffer_validation() {
+fn sys_fstat_ebadf_paths_precede_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     assert_eq!(fstat_syscall::sys_fstat(&args(0, 0)), -(Errno::Ebadf.as_i32() as i64));
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
 
     install_current_with_fdt(None);
     assert_eq!(fstat_syscall::sys_fstat(&args(0, 0)), -(Errno::Ebadf.as_i32() as i64));
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
 
     let fdt = Arc::new(FdTable::new());
     install_current_with_fdt(Some(Arc::clone(&fdt)));
     assert_eq!(fstat_syscall::sys_fstat(&args(7, 0)), -(Errno::Ebadf.as_i32() as i64));
     assert_eq!(fstat_syscall::sys_fstat(&args(u64::MAX, 0)), -(Errno::Ebadf.as_i32() as i64));
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
     reset();
 }
 
 #[test]
-fn sys_fstat_conversion_precedes_user_buffer_validation() {
+fn sys_fstat_conversion_precedes_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     let fdt = Arc::new(FdTable::new());
@@ -136,12 +113,11 @@ fn sys_fstat_conversion_precedes_user_buffer_validation() {
     install_current_with_fdt(Some(Arc::clone(&fdt)));
 
     assert_eq!(fstat_syscall::sys_fstat(&args(fd as u64, 0)), -(Errno::Eoverflow.as_i32() as i64));
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
     reset();
 }
 
 #[test]
-fn sys_fstat_valid_fd_faults_only_at_copyout_validation() {
+fn sys_fstat_valid_fd_faults_only_at_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     let fdt = Arc::new(FdTable::new());
@@ -149,8 +125,6 @@ fn sys_fstat_valid_fd_faults_only_at_copyout_validation() {
     install_current_with_fdt(Some(Arc::clone(&fdt)));
 
     assert_eq!(fstat_syscall::sys_fstat(&args(fd as u64, 0)), -(Errno::Efault.as_i32() as i64));
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(userbuf::VALIDATE_LEN.load(Ordering::SeqCst), stat_common::STAT_BYTES);
     reset();
 }
 
@@ -162,11 +136,10 @@ fn sys_fstat_writes_struct_stat_for_opath_fd() {
     let ino = NEXT_INO.load(Ordering::Relaxed);
     let fd = fdt.alloc(mk_file(OpenFlags::O_PATH, TEST_SIZE)).unwrap();
     install_current_with_fdt(Some(Arc::clone(&fdt)));
-    let mut buf = [0u8; stat_common::STAT_BYTES_X86_64 as usize];
+    let mut buf = [0xa5u8; stat_common::STAT_BYTES_X86_64 as usize + 1];
 
     assert_eq!(fstat_syscall::sys_fstat(&args(fd as u64, buf.as_mut_ptr() as u64)), 0);
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(userbuf::VALIDATE_LEN.load(Ordering::SeqCst), stat_common::STAT_BYTES);
+    assert_eq!(buf[stat_common::STAT_BYTES_X86_64 as usize], 0xa5);
     assert_eq!(le_u64(&buf, 0), vfs::fsid_to_dev(TEST_FSID));
     assert_eq!(le_u64(&buf, 8), ino);
     assert_eq!(le_u32(&buf, 24), mk_mode(FileType::Regular, 0o640));
