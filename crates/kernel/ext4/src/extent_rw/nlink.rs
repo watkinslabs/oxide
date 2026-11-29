@@ -13,6 +13,7 @@ impl Mount {
         self.adjust_nlink_ctime_in_transaction(ino, delta, None)
     }
 
+    /// Persist the link count and optional change time together. # C: O(1) inode I/O
     pub(crate) fn adjust_nlink_ctime_in_transaction(
         &self, ino: u32, delta: i32, ctime: Option<vfs::Timespec64>,
     ) -> Result<u16, MountError> {

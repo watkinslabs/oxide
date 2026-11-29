@@ -62,3 +62,26 @@ fn zero_ranges_preserve_edge_bytes_and_physical_allocation() {
     fs::remove_file(path).unwrap();
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stdout));
 }
+
+#[test]
+fn buffered_partial_zero_reaches_readers_and_shared_frames() {
+    common::boot_hosted_pmm();
+    let fs = Ext4Mount::open(CrashDisk::new(IMAGE, SECTOR)).unwrap();
+    let vfs: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(vfs.clone(), vfs.root(), 0x5348_4654, String::from("ext4"));
+    let m = &fs.state().mount;
+    let ino = m.create_file(2, b"cached-zero", 0o644, 0, 0).unwrap();
+    let inode = fs.state().wrap_file(ino).unwrap();
+    let mut expected = vec![0xcd; m.sb.block_size as usize];
+    inode.write(0, &expected).unwrap();
+    let mapping = inode.i_mapping().unwrap();
+    let pa = mapping.shared_frame(0).unwrap().unwrap().pa;
+    inode.fallocate(FALLOC_FL_ZERO_RANGE, 128, 128).unwrap();
+    expected[128..256].fill(0);
+    let mut data = vec![0; expected.len()];
+    assert_eq!(inode.read(0, &mut data).unwrap(), data.len());
+    assert_eq!(&data[128..256], &expected[128..256]);
+    assert_eq!(data, expected);
+    assert_eq!(mapping.shared_frame(0).unwrap().unwrap().pa, pa);
+    assert_eq!(m.read_file_block(&m.read_inode(ino).unwrap(), 0).unwrap(), expected);
+}

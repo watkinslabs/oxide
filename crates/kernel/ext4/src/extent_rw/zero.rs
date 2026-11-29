@@ -24,6 +24,7 @@ impl Mount {
         self.write_data_byte_range(physical * bs, &data)
     }
 
+    /// Zero partial blocks and update the aligned extent mappings. # C: O(blocks + extent-tree size)
     pub fn zero_range_inode(&self, ino: u32, offset: u64, len: u64, keep_size: bool, write_zeroes: bool)
         -> Result<(), MountError>
     {

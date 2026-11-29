@@ -57,8 +57,11 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             grow_check(inode, d, keep_size, off, len)?;
             d.frames.writeback().map_err(|_| VfsError::Eio)?;
             let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
+            let end = off.checked_add(len).ok_or(VfsError::Einval)?;
             d.st.mount.zero_range_inode(d.ino, off, len, keep_size, write_zeroes)
                 .map_err(|e| fs_err(&d.st, e))?;
+            d.refresh_inode_usage(inode);
+            return d.frames.zero_cached_range(off, end);
         }
         // Remove the range and pull the tail down; `i_size` shrinks by `len`.
         FALLOC_FL_COLLAPSE_RANGE => {
