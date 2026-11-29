@@ -54,15 +54,17 @@ impl crate::mount::Mount {
     /// the filesystem. Linux returns a bad mapping rather than reading a
     /// superblock, bitmap, or inode table as user file data. # C: O(zones)
     pub(crate) fn check_inode_blocks(&self, start: u64, len: u64) -> Result<(), crate::mount::MountError> {
-        if !range_allowed(&self.system_zones, self.sb.blocks_count(), self.behaviour().block_validity, start, len) {
+        let zones = if self.behaviour().block_validity { self.system_zones.as_slice() } else { &[] };
+        if !range_allowed(zones, self.sb.first_data_block, self.sb.blocks_count(), start, len) {
             return Err(crate::mount::MountError::BadBlock);
         }
         Ok(())
     }
 }
 
-fn range_allowed(zones: &[(u64, u64)], total: u64, enabled: bool, start: u64, len: u64) -> bool {
-    if !enabled { return true; }
+fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, len: u64) -> bool {
+    // ext4_sb_block_valid checks geometry even when the system-zone tree is absent.
+    if start <= u64::from(first_data) { return false; }
     let Some(end) = start.checked_add(len) else { return false; };
     end <= total && !zones.iter().any(|&(lo, hi)| start < hi && lo < end)
 }
@@ -91,12 +93,12 @@ mod tests {
     #[test]
     fn block_validity_rejects_reserved_and_out_of_range_runs() {
         let zones = [(0, 2), (8, 10)];
-        assert!(!range_allowed(&zones, 32, true, 1, 1));
-        assert!(!range_allowed(&zones, 32, true, 9, 2));
-        assert!(!range_allowed(&zones, 32, true, 31, 2));
-        assert!(!range_allowed(&zones, 32, true, u64::MAX, 1));
-        assert!(range_allowed(&zones, 32, true, 2, 6));
-        assert!(range_allowed(&zones, 32, false, 1, 1));
+        assert!(!range_allowed(&zones, 0, 32, 1, 1));
+        assert!(!range_allowed(&zones, 0, 32, 9, 2));
+        assert!(!range_allowed(&zones, 0, 32, 31, 2));
+        assert!(!range_allowed(&zones, 0, 32, u64::MAX, 1));
+        assert!(range_allowed(&zones, 0, 32, 2, 6));
+        assert!(range_allowed(&[], 0, 32, 1, 1));
     }
 
     #[test]
