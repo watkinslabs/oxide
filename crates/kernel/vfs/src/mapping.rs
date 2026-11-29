@@ -179,7 +179,7 @@ pub trait AddressSpaceOps: Send + Sync {
     ///
     /// Errors are the fault's errors: `ENOSPC`, `EIO`, `EDQUOT`, `EPERM`.
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    fn page_mkwrite(&self, off: u64) -> KResult<()> { let _ = off; Ok(()) }
+    fn page_mkwrite(&self, _inode: &crate::InodeRef, off: u64) -> KResult<()> { let _ = off; Ok(()) }
 
     /// Retained, already-resident cache frame for fault-around. This lookup
     /// MUST NOT allocate, swap in, or issue backing I/O: `None` is the normal

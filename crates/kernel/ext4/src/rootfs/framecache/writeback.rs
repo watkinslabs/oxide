@@ -75,6 +75,18 @@ impl Ext4FrameStore {
         self.writeback_idxs(self.take_dirty_range(lo, hi))
     }
 
+    /// With buffered dirtying excluded, drain all claimed writeback and retry
+    /// any dirtied or failed pages that another writer returned to the store.
+    pub(crate) fn writeback_and_wait(&self) -> Result<(), ()> {
+        loop {
+            self.writeback()?;
+            // SAFETY: waiters hold no frame, transaction or page-table locks.
+            let _ = unsafe { sched::live::wait_event_uninterruptible(&self.writeback_wait,
+                || self.active_writebacks.load(Ordering::Acquire) == 0) };
+            if self.dirty.lock().is_empty() { return Ok(()); }
+        }
+    }
+
     fn take_dirty_all(&self) -> Vec<u64> {
         let mut d = self.dirty.lock();
         let mut writeback = self.writeback.lock();
@@ -172,6 +184,7 @@ impl Ext4FrameStore {
                             break;
                         }
                     };
+                    pmm::setup::clean_file_page_mappings(pa, plan[next].0);
                     let base = match pmm::setup::frame_ptr(pa) {
                         Some(base) => base,
                         None => {

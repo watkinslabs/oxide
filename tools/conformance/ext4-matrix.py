@@ -37,7 +37,7 @@ def paired_results(paths):
     results = {}
     for path in paths:
         for line in path.read_text().splitlines():
-            found = re.fullmatch(r"(linux|oxide) ((?:generic|ext4)/[0-9]{3}) (PASS|FAIL|SKIP|ERROR)(?::.*)?", line)
+            found = re.fullmatch(r"(linux|oxide) ((?:generic|ext4)/[0-9]{3}) (PASS|FAIL|SKIP|ERROR|PARTIAL)(?::.*)?", line)
             if not found:
                 raise ValueError(f"{path}: unrecognized guest outcome {line!r}")
             guest, name, result = found.groups()

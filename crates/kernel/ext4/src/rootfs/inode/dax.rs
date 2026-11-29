@@ -68,7 +68,7 @@ pub(crate) fn page_mkwrite(inode: &Inode, off: u64) -> vfs::KResult<()> {
     let _inode_lock = inode.inode_lock();
     // SAFETY: the DAX fault runs in process context and no spinlock is held;
     // exclusive invalidation serializes extent changes against mmap/readers.
-    let _invalidate = unsafe { d.invalidate_lock.write() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let size = inode.size();
     if off >= size { return Err(vfs::VfsError::Eio); }
     prepare_page_locked(d, inode, off)?;
@@ -82,7 +82,7 @@ pub(crate) fn read(inode: &Inode, off: u64, buf: &mut [u8]) -> vfs::KResult<usiz
     let _inode_lock = inode.inode_lock_shared();
     // SAFETY: process-context DAX reads share the invalidate owner, so extent
     // translations remain stable for each copied range.
-    let _invalidate = unsafe { d.invalidate_lock.read() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.read() };
     let size = inode.size();
     if off >= size { return Ok(0); }
     let count = core::cmp::min(buf.len(), (size - off) as usize);
@@ -113,7 +113,7 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
     let _inode_lock = inode.inode_lock();
     // SAFETY: process-context DAX writes exclusively hold extent invalidation
     // while allocation, conversion, and persistent CPU stores are performed.
-    let _invalidate = unsafe { d.invalidate_lock.write() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let extending = end > inode.size();
     if extending {
         // Linux ext4_dax_write_iter puts an extending write on the orphan

@@ -45,13 +45,14 @@ impl Mount {
     /// Persist `i_flags` (@0x20) plus ctime to `ino`'s on-disk inode, journaled
     /// — the ext4 half of `FS_IOC_SETFLAGS`. # C: O(1) I/O, 1 txn
     pub fn persist_inode_flags(&self, ino: u32, flags: u32, ctime: Timespec64) -> Result<(), MountError> {
-        let isize = self.sb.inode_size as usize;
-        self.run_journaled(|m| {
-            let (mut b, _off) = m.read_inode_bytes(ino)?;
-            b[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.to_le_bytes());
-            set_xtime(&mut b, isize, I_CTIME, I_CTIME_EXTRA, ctime);
-            m.write_inode_bytes(ino, &b)
-        })
+        self.run_journaled(|m| m.stage_inode_flags(ino, flags, ctime))
+    }
+
+    pub(crate) fn stage_inode_flags(&self, ino: u32, flags: u32, ctime: Timespec64) -> Result<(), MountError> {
+        let (mut bytes, _) = self.read_inode_bytes(ino)?;
+        bytes[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.to_le_bytes());
+        set_xtime(&mut bytes, self.sb.inode_size as usize, I_CTIME, I_CTIME_EXTRA, ctime);
+        self.write_inode_bytes(ino, &bytes)
     }
 
     /// Persist only `i_flags` to `ino`'s on-disk inode, journaled. ext4 visible

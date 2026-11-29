@@ -37,30 +37,7 @@ impl Mount {
     pub(crate) fn commit_batch_for(&self, inode: Option<(u32, bool)>, wait_checkpoint: bool) -> Result<bool, MountError> {
         #[cfg(feature = "debug-fsync-latency")]
         let gate_ns = crate::fsync_latency::now_ns();
-        loop {
-            self.txn_acquire();
-            // The gate serializes committers. Only a recursive call from its
-            // owner can see the flag set here; another task must wait.
-            if self.committing_batch.load(core::sync::atomic::Ordering::Acquire) {
-                self.txn_release();
-                return Ok(false);
-            }
-            let (active, nested) = {
-                let s = self.state.lock();
-                (s.active_handles != 0, s.handles.contains_key(&super::core::ctx_id()))
-            };
-            if !active { break; }
-            self.txn_release();
-            if nested { return Ok(false); }
-            // SAFETY: commit admission holds no lock while active metadata
-            // handles finish and notify the mount's batch waiters.
-            let _ = unsafe {
-                sched::live::wait_event_uninterruptible(&self.batch_wait,
-                    || self.state.lock().active_handles == 0)
-            };
-        }
-        self.committing_batch.store(true, core::sync::atomic::Ordering::Release);
-        let _commit_guard = BatchCommitGuard(self);
+        let Some(_commit_guard) = self.lock_journal_updates() else { return Ok(false); };
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-gate", gate_ns, 0);
         let needed = inode.map_or(true, |(ino, datasync)| self.inode_sync_needed(ino, datasync));
@@ -101,6 +78,70 @@ impl Mount {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Exclude other transaction handles until the returned guard is released.
+    fn lock_journal_updates(&self) -> Option<BatchCommitGuard<'_>> {
+        loop {
+            self.txn_acquire();
+            // The gate serializes committers. Only a recursive call from its
+            // owner can see the flag set here; another task must wait.
+            if self.committing_batch.load(core::sync::atomic::Ordering::Acquire) {
+                self.txn_release();
+                return None;
+            }
+            let (active, nested) = {
+                let s = self.state.lock();
+                (s.active_handles != 0, s.handles.contains_key(&super::core::ctx_id()))
+            };
+            if !active { break; }
+            self.txn_release();
+            if nested { return None; }
+            // SAFETY: commit admission holds no lock while active metadata
+            // handles finish and notify the mount's batch waiters.
+            let _ = unsafe {
+                sched::live::wait_event_uninterruptible(&self.batch_wait,
+                    || self.state.lock().active_handles == 0)
+            };
+        }
+        self.committing_batch.store(true, core::sync::atomic::Ordering::Release);
+        Some(BatchCommitGuard(self))
+    }
+
+    /// Drain and checkpoint the old data mode, then commit the inode's new mode
+    /// as a separate synchronous transaction. No inode writer may join the
+    /// transition between the checkpoint and flag publication. # C: O(staged blocks)
+    pub(crate) fn persist_journal_mode(&self, ino: u32, flags: u32, ctime: vfs::Timespec64)
+        -> Result<(), MountError>
+    {
+        let _gate = self.lock_journal_updates().ok_or(MountError::BlockIo)?;
+        self.check_journal_writable()?;
+        self.order_data_before_commit()?;
+        self.commit_batch_inner()?;
+        self.checkpoint_pending()?;
+
+        // Small hosted/standalone mounts run one transaction per operation.
+        // Use the same handle rollback and commit contract as a mounted batch,
+        // then restore the mount's original batching policy.
+        let batched = {
+            let mut state = self.state.lock();
+            let batched = state.batch;
+            if !batched {
+                debug_assert!(state.shadow.is_none());
+                state.batch = true;
+                state.shadow = Some(alloc::collections::BTreeMap::new());
+            }
+            batched
+        };
+        self.batch_frame_push();
+        let result = self.stage_inode_flags(ino, flags, ctime).and_then(|()| self.commit_batch_inner());
+        if result.is_ok() { self.batch_frame_commit(); } else { self.batch_frame_rollback(); }
+        if !batched {
+            let mut state = self.state.lock();
+            state.batch = false;
+            state.shadow = None;
+        }
+        result.map(|_| ())
     }
 
     /// `data=ordered`: put this mount's dirty file data on the device BEFORE

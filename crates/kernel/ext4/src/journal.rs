@@ -158,6 +158,22 @@ impl Mount {
     /// historical synchronous checkpoint contract above.
     /// # C: O(N staged) journal I/O; checkpoint I/O is owner-dependent
     pub(crate) fn commit_metadata_deferred(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
+        self.check_journal_writable()?;
+        let result = self.publish_metadata(staged);
+        if matches!(result, Err(MountError::BlockIo)) && self.has_data_journal() {
+            self.journal_aborted.store(true, core::sync::atomic::Ordering::Release);
+        }
+        result
+    }
+
+    pub(crate) fn check_journal_writable(&self) -> Result<(), MountError> {
+        if self.journal_aborted.load(core::sync::atomic::Ordering::Acquire) {
+            return Err(MountError::JournalAborted);
+        }
+        Ok(())
+    }
+
+    fn publish_metadata(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
         if staged.is_empty() { return Ok(0); }
         #[cfg(feature = "debug-fsync-latency")]
         let staged_blocks = staged.len() as u64;

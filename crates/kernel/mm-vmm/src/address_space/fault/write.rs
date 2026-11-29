@@ -143,6 +143,7 @@ impl AddressSpace {
             if vma.flags.contains(VmaFlags::SHARED) && !cfg!(feature = "debug-no-shmem") {
                 if let (VmaBacking::File { backing, off }, Some((src_pa, _))) = (&vma.backing, cur) {
                     let cur_pa = src_pa.0 & !(PAGE_SIZE_BYTES - 1);
+                    let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                     let foff = off.wrapping_add(va_page - vma.start.as_u64());
                     // Linux `wp_page_shared` calls `page_mkwrite` before it
                     // makes the leaf writable, for the same reasons the
@@ -175,7 +176,7 @@ impl AddressSpace {
                         if replace && !frame.map_ref_held { inc_ref(frame.pa); }
                         let installed = {
                             let _pt = self.lock_page_table();
-                            let still_current = M::translate(Va(va_page))
+                            let still_current = snapshot.current() && M::translate(Va(va_page))
                                 .map(|(pa, _)| pa.0 & !(PAGE_SIZE_BYTES - 1)) == Some(cur_pa);
                             if still_current {
                                 // SAFETY: this PTE still owns cur_pa and the backing

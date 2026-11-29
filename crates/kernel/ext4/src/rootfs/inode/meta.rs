@@ -118,24 +118,59 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     if inode.file_type() == vfs::FileType::Regular && fa.flags & EXT4_PROJINHERIT_FL != 0 {
         return Err(VfsError::Eopnotsupp);
     }
+    if fa.flags & EXT4_JOURNAL_DATA_FL != 0
+        && !matches!(inode.file_type(), vfs::FileType::Regular | vfs::FileType::Directory) {
+        return Err(VfsError::Eopnotsupp);
+    }
     if fa.flags & !FS_FL_USER_VISIBLE != 0 {
         return Err(VfsError::Eopnotsupp);
     }
+    let regular = inode.private::<Ext4FileData>();
+    // SAFETY: attribute setters serialize mode admission before waiting for data I/O.
+    // Previously submitted operations release their tokens without entering this semaphore.
+    let _admission = regular.map(|d| unsafe { d.dio_admission.write() });
+    let _nonregular = if regular.is_none() { Some(inode.inode_lock()) } else { None };
     let cur = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?.i_flags;
-    if (cur ^ fa.flags) & EXT4_JOURNAL_DATA_FL != 0 {
+    let toggle = (cur ^ fa.flags) & EXT4_JOURNAL_DATA_FL != 0;
+    let mut new = (cur & !FS_FL_USER_MODIFIABLE) | (fa.flags & FS_FL_USER_MODIFIABLE);
+    let requested = (new & !EXT4_JOURNAL_DATA_FL) | (fa.flags & EXT4_JOURNAL_DATA_FL);
+    ext4_ioctl_check_immutable(&st, ino, cur, fa.fsx_projid, requested)?;
+    if toggle && !journal_change_capable(sched::current()) { return Err(VfsError::Eperm); }
+    let mut dax_conflicts = EXT4_VERITY_FL | EXT4_ENCRYPT_FL | EXT4_JOURNAL_DATA_FL;
+    if inode.file_type() != vfs::FileType::Directory { dax_conflicts |= EXT4_INLINE_DATA_FL; }
+    if (requested & EXT4_DAX_FL != 0 && (cur | requested) & dax_conflicts != 0)
+        || (cur & EXT4_DAX_FL != 0 && requested & dax_conflicts != 0) {
         return Err(VfsError::Eopnotsupp);
     }
-    let new = (cur & !FS_FL_USER_MODIFIABLE) | (fa.flags & FS_FL_USER_MODIFIABLE);
-    if new & EXT4_DAX_FL != 0
-        && (new & (EXT4_VERITY_FL | EXT4_ENCRYPT_FL | EXT4_JOURNAL_DATA_FL | EXT4_INLINE_DATA_FL)) != 0
-    { return Err(VfsError::Eopnotsupp); }
-    ext4_ioctl_check_immutable(&st, ino, cur, fa.fsx_projid, new)?;
+    let change_mode = toggle && st.mount.has_data_journal();
+    if change_mode { new = requested; }
     if (cur ^ new) & EXT4_EXTENTS_FL != 0 {
         return Err(VfsError::Eopnotsupp);
     }
     let raw_now = vfs::inode_times::realtime_now_ns();
     let ctime = vfs::inode_times::current_time(inode, raw_now);
-    st.mount.persist_inode_flags(ino, new, ctime).map_err(|_| VfsError::Eio)?;
+    if change_mode && inode.i_flags() & vfs::inode::S_DAX != 0 { return Err(VfsError::Ebusy); }
+    if change_mode && (st.i_sb().is_some_and(|sb| sb.sb_rdonly()) || st.mount.check_journal_writable().is_err()) {
+        return Err(VfsError::Erofs);
+    }
+    if change_mode {
+        if let Some(data) = regular { data.wait_dio(); }
+    }
+    // SAFETY: any previously admitted direct completions have retired. The gate keeps
+    // new submissions out while we quiesce cache and mmap mutations for this inode.
+    let _invalidate = regular.filter(|_| change_mode).map(|d| unsafe { d.frames.invalidate_lock.write() });
+    if change_mode {
+        if let Some(data) = regular {
+            inode.file_rmap().unmap_truncate_range(0, u64::MAX);
+            data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
+            data.frames.invalidate_range(0, u64::MAX);
+            data.frames.invalidate_inode_cache();
+        }
+        st.mount.persist_journal_mode(ino, new, ctime).map_err(|e|
+            if e == crate::MountError::JournalAborted { VfsError::Erofs } else { VfsError::Eio })?;
+    } else {
+        st.mount.persist_inode_flags(ino, new, ctime).map_err(|_| VfsError::Eio)?;
+    }
     // The in-memory flags word is what `stat` answers from, so it moves with
     // the on-disk one (the reference updates `EXT4_I(inode)->i_flags` here).
     set_cached_raw_flags(inode, new);
@@ -151,6 +186,12 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     inode.set_i_flags(s);
     ext4_fileattr_setproject(&st, inode, ino, fa.fsx_projid)?;
     Ok(())
+}
+
+/// A task needs CAP_SYS_RESOURCE in the initial user namespace. A kernel
+/// context without a userspace task has the initial kernel credential.
+fn journal_change_capable(task: Option<&sched::Task>) -> bool {
+    task.is_none_or(|t| t.security.creds.user_namespace().is_initial() && t.has_cap(sched::cap::SYS_RESOURCE))
 }
 
 fn ext4_ioctl_check_immutable(
@@ -399,8 +440,12 @@ fn refresh_cached_usage_from_raw(
 pub(crate) fn set_cached_raw_flags(inode: &Inode, flags: u32) {
     use core::sync::atomic::Ordering;
     if let Some(f) = inode.private::<super::data::Ext4FileData>() {
-        f.raw_flags.store(flags, Ordering::Relaxed);
+        f.raw_flags.store(flags, Ordering::Release);
     } else if let Some(s) = inode.private::<super::data::Ext4StatData>() {
         s.publish_flags(flags);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/journal_privilege.rs"]
+mod journal_privilege;

@@ -100,7 +100,7 @@ impl AddressSpaceOps for F2fsMapping {
     /// is: over the machine's dirty limit it writes back, which re-enters this
     /// mount, so a caller still holding the guard would wait on itself.
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    fn page_mkwrite(&self, off: u64) -> KResult<()> {
+    fn page_mkwrite(&self, _inode: &vfs::InodeRef, off: u64) -> KResult<()> {
         if let Some(inode) = self.inode.lock().upgrade() {
             let raw = vfs::inode_times::realtime_now_ns();
             if raw != 0 {

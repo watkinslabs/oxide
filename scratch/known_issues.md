@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 647** — 631 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 648** — 632 `OPEN`, 16 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1100,4 +1100,5 @@ representation, including every subauthority.
 | KI-0945 | OPEN | DEFECT | med | Internal ext4 boot mounts omit the backing device identity. | Rootfs and boot /home use internal constructors with anonymous device numbers. The sys_mount and bind regression covers user-created mounts. | vfs |
 | KI-0946 | OPEN | DEFECT | med | Pseudo-filesystem stat and mountinfo device numbers reuse filesystem magic constants. | cgroup2 and sysfs supply fixed magic constants through FileSystem::dev_id. Internal filesystem type identity is distinct from the anonymous superblock device number. | vfs |
 | KI-0947 | OPEN | PERF | med | x86 vDSO CLOCK_MONOTONIC takes the syscall fallback on every sampled call. | C1582 paired guest traces counted roughly 16000 monotonic clock syscalls per Oxide GNOME launch. A direct 100-call entry-point control produced 100 syscalls for Oxide and zero for Linux. | vdso |
-| KI-0957 | OPEN | MISSING | high | Oxide rejects enabling per-inode data journaling with chattr +j. | Unchanged ext4/039 passed Linux. Oxide returned Operation not supported on the first journal-data flag transition. The ext4 inode file-attribute setter explicitly rejects a change to EXT4_JOURNAL_DATA_FL. | ext4 |
+| KI-0957 | OPEN | COVERAGE | high | Per-file journal-mode transitions are verified for ordinary writes. The full ext4/039 run remains partial at its first full-disk write (KI-0961). | Matched C1589 rejected the first +j. B3642 completed twelve flag changes on three 4-MiB files and reached file.4. Guest OOM and a watchdog stall prevented an upstream result. Hosted controls verify data and flags across commit, replay, direct I/O completion, mapped writeback, DAX rejection and failed journal updates. See B3642 in scratch/C1583-ext4-compatibility.md. | ext4 |
+| KI-0961 | OPEN | DEFECT | high | Delayed buffered writes can accept more new file data than the filesystem can back, without returning ENOSPC. | On a 1,048,576-byte image, B3639 and B3642 both accepted 1,049,600 delayed bytes. Immediate allocation on each returned ENOSPC at 988,160 bytes. Buffered writes dirty new pages without reserving clusters against available free space. Unmodified ext4/039 reached its first full-disk write on B3642 and the guest OOM killer ran. See B3642 in scratch/C1583-ext4-compatibility.md. | ext4 |

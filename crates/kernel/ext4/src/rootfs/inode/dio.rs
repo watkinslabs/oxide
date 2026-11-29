@@ -137,7 +137,7 @@ impl DioState {
         if self.write {
             // SAFETY: completion runs in process context here; no spinlock is
             // held, and the semaphore is the canonical cache/extent gate.
-            let _invalidate = unsafe { self.data.invalidate_lock.write() };
+            let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
             if result.is_ok() && !self.unwritten.is_empty() {
                 if self.data.st.mount.convert_unwritten_range(self.data.ino, &self.unwritten).is_err() {
                     result = Err(VfsError::Eio);
@@ -205,7 +205,10 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
     let Some(data) = file.inode().private_arc::<Ext4FileData>() else {
         return DirectSubmit::Unsupported(io);
     };
-    if !can_poll(file) {
+    // SAFETY: preparation runs in process context. Only admission takes this lock;
+    // the asynchronous completion can still retire its token during a mode change.
+    let _admit = unsafe { data.dio_admission.read() };
+    if !can_poll(file) || !file.f_op().can_odirect(file.inode()) {
         return DirectSubmit::Unsupported(io);
     }
     let bs = data.st.mount.sb.block_size as u64;
@@ -241,7 +244,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
     // device. The shared invalidate lock keeps truncate/remap from changing
     // that snapshot while it is assembled; `DioToken` carries the lifetime
     // after this short process-context preparation phase.
-    let _invalidate = unsafe { data.invalidate_lock.read() };
+    let _invalidate = unsafe { data.frames.invalidate_lock.read() };
     if data.frames.writeback_range(io.off, end).is_err() {
         return DirectSubmit::Failed(VfsError::Eio);
     }
@@ -289,7 +292,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
                 let _inode_lock = file.inode().inode_lock();
                 // SAFETY: preparation is process context, no spinlock is
                 // held, and this is the canonical extent/cache gate.
-                let _invalidate = unsafe { data.invalidate_lock.write() };
+                let _invalidate = unsafe { data.frames.invalidate_lock.write() };
                 if data.frames.writeback_range(io.off, end).is_err() {
                     return DirectSubmit::Failed(VfsError::Eio);
                 }

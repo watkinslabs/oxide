@@ -85,7 +85,19 @@ On the reformatted device the root-directory, journal-superblock and indirect bl
 
 The ordinary repeated-mount control failed on C1583. The merged B3633 repair now keeps the on-disk mount count and recovery flag consistent through final detach. The offline check passed on both old and repaired images, so the live flag observations are essential. Boot root and internal home mount identities remain open under KI-0945.
 
-B3639 verifies the data path for an already-flagged inode on a writeback mount. The disk staging and journal replay controls distinguish it from an unflagged neighbour before and after commit. Live flag changes still need an exclusion protocol across direct I/O completion, dirty-page writeback, shared writable faults and journal commit. ext4/039 remains red under KI-0957.
+B3639 verified the data path for an already-flagged inode on a writeback mount. Its disk staging and replay controls distinguish it from an unflagged neighbour before and after commit.
+
+B3642 switched a live inode between journal and writeback modes on x86. The original C1589 kernel on the same input returned EOPNOTSUPP at the first `chattr +j`. B3642 completed twelve 4-MiB transitions and created `file.4` for the first full-disk write. The guest OOM killer ran, and its watchdog recorded zero context switches for 40 seconds. The run ended before producing xUnit results. Linux completed all 24 transitions. The matrix records **partial** for Oxide pending KI-0961. KI-0957 tracks the outstanding guest coverage.
+
+| B3642 evidence | Observation |
+|---|---|
+| Guest inputs | fstests script SHA-256 `8673ecea49839eccea5dbe20aac50734b304dac87265488a96d6d7579c557ab6`, candidate x86 ELF `ae3fb61ce11b6d4f50d236fd2b16375a531dc9767e02f955cac20c21eb9ce79a`, previous ELF `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`. |
+| Boot control | The first candidate boot stopped on a null read in PID 1. The identical ISO and root disk template reached ext4/039 on the next boot. The earlier ELF also reached ext4/039 on this template. |
+| On-disk progress | An independent read of the scratch snapshot found three 4,194,304-byte files and the new fourth file. Upstream creates the fourth file only after the twelfth change and sync. |
+| File data durability | After live +j on writeback,nodelalloc, mapped writes reached the journal before their home block. Disabling +j checkpointed those bytes and subsequent writes reached home immediately. Additional tests covered committed/uncommitted recovery, queued direct I/O, writable mappings, independent remount, namespace capability, no journal, DAX and error paths. |
+| Space admission | On a 1,048,576-byte image, B3639 and B3642 accepted 1,049,600 delayed-allocation bytes. The immediate-allocation control returned ENOSPC at 988,160 bytes on both kernels. |
+
+Raw evidence under `/home/nd/ai/KI-0957/` includes `B3642-fstests/oxide/serial.log`, `B3642-fstests-retry/oxide/serial.log`, `B3642-fstests-retry/scratch-at-watchdog.ls`, `B3642-fstests-old-control/oxide/results/ext4/039.out.bad`, `B3642-live-modes-final.log`, and `space-admission/{baseline,candidate}.log`. The tested production commit was `bba81a224`; `d8bb4c386` adds the mapped-data disk control.
 
 Linux and B3641 both kept the calling process in a renamed directory. Before B3641, the original directory inode remained reachable but getcwd returned ENOENT. With the repaired dentry the raw getcwd return was 27 bytes for `/root/stat-cost/held-after` and 22 bytes for `/root/stat-cost/other` after exchanging directories and returning through the open directory fd. The retained regular fd and the child reached through the new path identified the same inode. The former child name was absent. These checks used identical static guest code on Fedora Linux and Oxide ELF `3f6a59392d2e4a68a452723b6ccdc3d6c8ce29c9b86931609117b08ed55aa8f3`. An additional hosted control verifies that reconnecting a directory to a casefolded filesystem preserves Unicode name lookup for the directory and its children. [Guest control](../tools/conformance/renamed-cwd.c) · [Casefolded alias](../crates/kernel/vfs/tests/casefold.rs)
 
@@ -111,7 +123,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" --paired-retest B3642 "$LINUX_039" "$OXIDE_039" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance

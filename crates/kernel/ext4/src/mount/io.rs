@@ -7,12 +7,15 @@ use core::sync::atomic::Ordering;
 use super::{Mount, MountError};
 
 impl Mount {
-    /// Linux ext4_inode_journal_mode selects a policy for each inode.
-    /// # C: O(1)
+    pub(crate) fn has_data_journal(&self) -> bool {
+        self.sb.journal_inum != 0 && self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0
+    }
+
+    /// Select the effective data mode for this inode. # C: O(1)
     pub(crate) fn inode_data_mode(&self, mode: u16, flags: u32) -> crate::DataMode {
         use crate::inode::{flags::{EXT4_EA_INODE_FL, EXT4_ENCRYPT_FL, EXT4_JOURNAL_DATA_FL}, S_IFMT, S_IFREG};
         let options = self.behaviour();
-        if self.sb.journal_inum == 0 || self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL == 0 {
+        if !self.has_data_journal() {
             return crate::DataMode::Writeback;
         }
         let regular = mode & S_IFMT == S_IFREG;

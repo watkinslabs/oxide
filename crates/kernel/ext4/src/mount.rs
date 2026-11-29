@@ -56,6 +56,7 @@ pub(crate) use io::write_byte_range as io_write_byte_range;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MountError {
     BlockIo,
+    JournalAborted,
     Superblock(SuperblockError),
     Gdt(GdtError),
     Inode(InodeError),
@@ -316,6 +317,8 @@ pub struct Mount {
     /// whatever directory operation happened to be the one that tipped the
     /// batch over — which is how a `rename` came to be the kernel's deepest
     /// call path.
+    /// Journal publication failed. Further updates on this mounted journal are refused.
+    pub(crate) journal_aborted: ::core::sync::atomic::AtomicBool,
     pub(crate) batch_full: ::core::sync::atomic::AtomicBool,
     /// Waiters blocked by the running transaction's hard credit ceiling.
     /// The periodic committer wakes them after retiring the transaction.

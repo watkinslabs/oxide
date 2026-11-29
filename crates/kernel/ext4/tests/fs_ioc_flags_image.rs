@@ -361,20 +361,6 @@ fn ext4_persists_dax_flag_without_enabling_non_dax_storage() {
     assert_eq!(inode.i_flags() & vfs::inode::S_DAX, 0);
 }
 
-#[test]
-fn ext4_rejects_journal_data_flag_toggle_without_noop_success() {
-    let disk = shared_disk();
-    let (m, _sb) = mount(disk);
-    let inode = m.state().create_at(b"/journal-data.txt", 0o644).expect("create");
-    let ino = m.state().mount.lookup_path(b"/journal-data.txt").expect("lookup");
-    let flags = inode.fileattr_get().unwrap().flags;
-
-    assert_eq!(flags & FS_JOURNAL_DATA_FL, 0);
-    assert_eq!(inode.fileattr_set(&FileAttr { flags: flags | FS_JOURNAL_DATA_FL, ..Default::default() }),
-        Err(VfsError::Eopnotsupp));
-    assert_eq!(m.state().mount.read_inode(ino).unwrap().i_flags & FS_JOURNAL_DATA_FL, 0);
-    assert_eq!(inode.fileattr_get().unwrap().flags & FS_JOURNAL_DATA_FL, 0);
-}
 
 #[test]
 fn immutable_project_ext4_rejects_project_id_change() {
@@ -469,3 +455,6 @@ fn project_inherit_rejects_cross_project_link_and_rename() {
     assert!(m.state().mount.lookup_path(b"/p1/file").is_ok());
     assert!(m.state().mount.lookup_path(b"/p2/file").is_err());
 }
+
+#[path = "fs_ioc_flags/journal_mode.rs"]
+mod journal_mode;
