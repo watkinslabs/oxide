@@ -6,6 +6,17 @@
 
 use crate::limits::{grow_recheck_delay, recheck_exhausted, RECHECK_DELAY_MS};
 
+/// Delay from the monotonic clock to the next thermal sweep. # C: O(1)
+#[cfg(any(target_os = "oxide-kernel", test))]
+pub(crate) fn sweep_delay(now_ns: u64, deadline_ns: Option<u64>) -> core::time::Duration {
+    use core::time::Duration;
+    const MIN_DELAY: Duration = Duration::from_millis(50);
+    const SWEEP: Duration = Duration::from_secs(1);
+    deadline_ns.map_or(SWEEP, |deadline| {
+        Duration::from_nanos(deadline.saturating_sub(now_ns)).clamp(MIN_DELAY, SWEEP)
+    })
+}
+
 /// The two declared cadences of one zone, in milliseconds. Zero means the
 /// zone is not polled on that cadence.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -54,6 +65,16 @@ pub fn on_read_failure(backoff_ms: u64, not_ready: bool) -> Recheck {
 mod tests {
     use super::*;
     use crate::limits::MAX_RECHECK_DELAY_MS;
+
+    #[test]
+    fn sweep_preserves_duration_from_zone_deadline_to_workqueue() {
+        use core::time::Duration;
+        let now = 2_000_000_000;
+        assert_eq!(sweep_delay(now, None), Duration::from_secs(1));
+        assert_eq!(sweep_delay(now, Some(now - 1)), Duration::from_millis(50));
+        assert_eq!(sweep_delay(now, Some(now + 250_500_000)), Duration::from_micros(250_500));
+        assert_eq!(sweep_delay(now, Some(u64::MAX)), Duration::from_secs(1));
+    }
 
     #[test]
     fn an_engaged_passive_trip_selects_the_faster_cadence() {

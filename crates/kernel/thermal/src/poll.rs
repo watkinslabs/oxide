@@ -5,17 +5,6 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use crate::limits::NSEC_PER_MSEC;
-
-/// How often the worker wakes when no zone has asked for anything sooner. A
-/// zone's own cadence is finer than this; the floor exists so a zone whose
-/// deadline was missed while the box was busy is still picked up.
-const SWEEP_MS: u64 = 1_000;
-
-/// Shortest re-arm the worker will use. A zone declaring a very fast cadence
-/// must not turn the workqueue into a spin.
-const MIN_DELAY_MS: u64 = 50;
-
 /// Run every due zone, then re-arm. # C: O(N_due)
 fn thermal_work(_arg: usize) {
     let now = timekeeper::monotonic_ns();
@@ -27,11 +16,8 @@ fn thermal_work(_arg: usize) {
 /// sweep floor. # C: O(N_zones)
 fn arm() {
     let now = timekeeper::monotonic_ns();
-    let until_deadline = crate::registry::next_deadline_ns()
-        .map(|deadline| deadline.saturating_sub(now) / NSEC_PER_MSEC)
-        .unwrap_or(SWEEP_MS);
-    let delay_ms = until_deadline.clamp(MIN_DELAY_MS, SWEEP_MS);
-    sched::live::delayed_work::queue_delayed_work_on(0, thermal_work, 0, now, delay_ms);
+    let delay = crate::monitor::sweep_delay(now, crate::registry::next_deadline_ns());
+    sched::live::delayed_work::queue_delayed_work_on(0, thermal_work, 0, now, delay);
 }
 
 /// Start the thermal worker. The terminal action is installed by the caller:

@@ -5,6 +5,7 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::DerefMut;
+use core::time::Duration;
 use core::sync::atomic::{AtomicBool, Ordering};
 use sync::{Devices as HdaRegistryClass, Spinlock};
 
@@ -199,7 +200,7 @@ pub fn beep(hz: u32, milliseconds: u32) -> bool {
             let arg = ((generation as usize) << 32) | owner.raw() as usize;
             let _ = sched::live::queue_delayed_work_on(
                 0, stop_beep, arg, sched::deadline::clock::now_ns(),
-                u64::from(milliseconds) * 1_000_000);
+                Duration::from_millis(milliseconds.into()));
         }
     }
     handled

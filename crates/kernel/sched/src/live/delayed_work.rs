@@ -10,6 +10,7 @@
 // it can neither allocate nor spin on a lock process context holds.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 
 use sync::{Spinlock, Workqueue as WorkClass};
 
@@ -49,15 +50,16 @@ type DwIrq = hal_aarch64::ArmIrqGate;
 #[cfg(not(target_os = "oxide-kernel"))]
 type DwIrq = sync::NoopIrq;
 
-/// Run `func(arg)` on `cpu` once `now_ns + delay_ns` has passed (Linux
+/// Run `func(arg)` on `cpu` after `delay` from the monotonic `now_ns` (Linux
 /// `queue_delayed_work_on`). Returns false if the table is full.
 ///
 /// Safe from any context, including a hard IRQ: no allocation, irqsave lock.
 /// # C: O(DELAYED_CAPACITY)
 /// # Ctx: any, including hard IRQ
 pub fn queue_delayed_work_on(cpu: usize, func: WorkFn, arg: usize,
-    now_ns: u64, delay_ns: u64) -> bool
+    now_ns: u64, delay: Duration) -> bool
 {
+    let delay_ns = u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX);
     let deadline_ns = now_ns.saturating_add(delay_ns);
     let mut g = PENDING.lock_irqsave::<DwIrq>();
     let Some(slot) = g.items.iter_mut().find(|s| s.is_none()) else {
@@ -65,9 +67,10 @@ pub fn queue_delayed_work_on(cpu: usize, func: WorkFn, arg: usize,
         return false;
     };
     *slot = Some(Delayed { deadline_ns, cpu, func, arg });
-    drop(g);
-    // Publish the new earliest so the tick's fast path stays a single compare.
-    EARLIEST_NS.fetch_min(deadline_ns, Ordering::AcqRel);
+    // PENDING serializes every deadline publisher, including the tick scan.
+    if deadline_ns < EARLIEST_NS.load(Ordering::Relaxed) {
+        EARLIEST_NS.store(deadline_ns, Ordering::Release);
+    }
     true
 }
 
@@ -86,13 +89,15 @@ pub fn pending() -> usize {
 /// is due.
 /// # C: O(1) typical; O(DELAYED_CAPACITY) when something is due
 /// # Ctx: any, including hard IRQ
-pub fn tick(now_ns: u64) -> usize {
+pub fn tick(now_ns: u64) -> usize { tick_with_irq::<DwIrq>(now_ns) }
+
+fn tick_with_irq<I: sync::IrqGate>(now_ns: u64) -> usize {
     if EARLIEST_NS.load(Ordering::Acquire) > now_ns { return 0; }
     let mut due: [Option<Delayed>; DELAYED_CAPACITY] = [None; DELAYED_CAPACITY];
     let mut n = 0;
     let mut next = u64::MAX;
     {
-        let mut g = PENDING.lock_irqsave::<DwIrq>();
+        let mut g = PENDING.lock_irqsave::<I>();
         for slot in g.items.iter_mut() {
             let Some(item) = *slot else { continue };
             if item.deadline_ns <= now_ns {
@@ -103,11 +108,11 @@ pub fn tick(now_ns: u64) -> usize {
                 next = item.deadline_ns;
             }
         }
+        EARLIEST_NS.store(next, Ordering::Release);
     }
     // Queue OUTSIDE the pending lock: `queue_work_on` takes the workqueue ring
     // lock, and holding two ISR-reachable locks at once is how a deadlock gets
     // built. Nothing here needs them held together.
-    EARLIEST_NS.store(next, Ordering::Release);
     let mut queued = 0;
     for item in due.iter().flatten() {
         if queue_work_on(item.cpu, item.func, item.arg) { queued += 1; }
@@ -126,7 +131,6 @@ mod tests {
         let mut g = PENDING.lock_irqsave::<DwIrq>();
         for s in g.items.iter_mut() { *s = None; }
         g.dropped = 0;
-        drop(g);
         EARLIEST_NS.store(u64::MAX, Ordering::Release);
     }
 
@@ -141,7 +145,7 @@ mod tests {
     #[test]
     fn nothing_is_due_before_the_deadline() {
         let _serial = begin_test();
-        assert!(queue_delayed_work_on(0, noop, 1, 1_000, 500));
+        assert!(queue_delayed_work_on(0, noop, 1, 1_000, Duration::from_nanos(500)));
         assert_eq!(pending(), 1);
         assert_eq!(tick(1_400), 0, "not yet due");
         assert_eq!(pending(), 1);
@@ -150,7 +154,7 @@ mod tests {
     #[test]
     fn a_due_item_is_handed_to_the_workqueue_exactly_once() {
         let _serial = begin_test();
-        assert!(queue_delayed_work_on(0, noop, 2, 1_000, 500));
+        assert!(queue_delayed_work_on(0, noop, 2, 1_000, Duration::from_nanos(500)));
         assert_eq!(tick(1_500), 1, "due at exactly the deadline");
         assert_eq!(pending(), 0);
         assert_eq!(tick(9_999), 0, "must not fire twice");
@@ -159,8 +163,8 @@ mod tests {
     #[test]
     fn the_earliest_deadline_gates_the_walk() {
         let _serial = begin_test();
-        assert!(queue_delayed_work_on(0, noop, 3, 0, 900));
-        assert!(queue_delayed_work_on(0, noop, 4, 0, 100));
+        assert!(queue_delayed_work_on(0, noop, 3, 0, Duration::from_nanos(900)));
+        assert!(queue_delayed_work_on(0, noop, 4, 0, Duration::from_nanos(100)));
         // Only the 100 item is due; the 900 one stays and becomes the earliest.
         assert_eq!(tick(200), 1);
         assert_eq!(pending(), 1);
@@ -168,12 +172,39 @@ mod tests {
     }
 
     #[test]
+    fn producer_at_tick_unlock_keeps_its_earlier_deadline() {
+        struct EnqueueOnRestore;
+        impl sync::IrqGate for EnqueueOnRestore {
+            unsafe fn save_disable() -> u64 { 0 }
+            unsafe fn save_enable() -> u64 { 0 }
+            unsafe fn restore(_: u64) {
+                assert!(queue_delayed_work_on(0, noop, 3, 100, Duration::from_nanos(1)));
+            }
+        }
+        let _serial = begin_test();
+        assert!(queue_delayed_work_on(0, noop, 1, 0, Duration::from_nanos(100)));
+        assert!(queue_delayed_work_on(0, noop, 2, 0, Duration::from_nanos(900)));
+        assert_eq!(tick_with_irq::<EnqueueOnRestore>(100), 1);
+        assert_eq!(tick(101), 1, "a producer queued work as the tick released its lock");
+        assert_eq!(tick(900), 1);
+    }
+
+    #[test]
+    fn durations_and_absolute_deadlines_saturate() {
+        let _serial = begin_test();
+        assert!(queue_delayed_work_on(0, noop, 1, 0, Duration::from_secs(u64::MAX)));
+        assert!(queue_delayed_work_on(0, noop, 2, u64::MAX - 1, Duration::from_millis(1)));
+        assert_eq!(tick(u64::MAX - 1), 0);
+        assert_eq!(tick(u64::MAX), 2);
+    }
+
+    #[test]
     fn a_full_table_refuses_rather_than_dropping_silently() {
         let _serial = begin_test();
         for i in 0..DELAYED_CAPACITY {
-            assert!(queue_delayed_work_on(0, noop, i, 0, 1_000));
+            assert!(queue_delayed_work_on(0, noop, i, 0, Duration::from_nanos(1_000)));
         }
-        assert!(!queue_delayed_work_on(0, noop, 999, 0, 1_000));
+        assert!(!queue_delayed_work_on(0, noop, 999, 0, Duration::from_nanos(1_000)));
         assert_eq!(dropped(), 1, "a refusal must be counted, not hidden");
         reset();
     }

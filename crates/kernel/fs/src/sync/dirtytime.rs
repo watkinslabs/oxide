@@ -7,12 +7,13 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use vfs::writeback::{dirtytime_expire_pass, DIRTYTIME_EXPIRE_SECS, NSEC_PER_SEC};
+use core::time::Duration;
+use vfs::writeback::{dirtytime_expire_pass, DIRTYTIME_EXPIRE_SECS};
 
 /// Re-arm period. Linux runs the sweep every `dirtytime_expire_interval`, so an
 /// individual deferral lives at most twice the interval — the sweep boundary is
 /// not aligned to when the inode happened to be dirtied.
-const PERIOD_NS: u64 = DIRTYTIME_EXPIRE_SECS * NSEC_PER_SEC;
+const PERIOD: Duration = Duration::from_secs(DIRTYTIME_EXPIRE_SECS);
 
 /// The kworker body: force out every deferral older than the expire interval on
 /// every mounted filesystem, then re-arm. Runs in PROCESS context (it writes
@@ -26,7 +27,7 @@ fn dirtytime_work(_arg: usize) {
 /// Queue the next sweep one period out. # C: O(DELAYED_CAPACITY)
 fn arm() {
     let now = timekeeper::monotonic_ns();
-    sched::live::delayed_work::queue_delayed_work_on(0, dirtytime_work, 0, now, PERIOD_NS);
+    sched::live::delayed_work::queue_delayed_work_on(0, dirtytime_work, 0, now, PERIOD);
 }
 
 /// Start the periodic dirtytime sweep (Linux's `start_dirtytime_writeback`
