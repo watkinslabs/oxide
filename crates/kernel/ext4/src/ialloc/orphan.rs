@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use crate::gdt;
-use crate::inode::{Inode, I_BLOCK_LEN, S_IFDIR, S_IFMT};
+use crate::inode::{Inode, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
 use crate::mount::{Mount, MountError};
 use crate::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
 
@@ -273,7 +273,9 @@ impl Mount {
             bytes[0x6C..0x70].copy_from_slice(&0u32.to_le_bytes());
             bytes[0x1C..0x20].copy_from_slice(&0u32.to_le_bytes());
             bytes[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&super::DELETED_DTIME.to_le_bytes());
-            for byte in &mut bytes[0x28..0x28 + I_BLOCK_LEN] { *byte = 0; }
+            // Truncation left a valid empty tree for an extent-format inode.
+            let flags = u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap());
+            if flags & EXT4_EXTENTS_FL == 0 { bytes[0x28..0x28 + I_BLOCK_LEN].fill(0); }
             m.write_inode_bytes(ino, &bytes)?;
             m.free_inode(ino)
         })
