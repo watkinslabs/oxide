@@ -216,3 +216,19 @@ The release repair takes one current-task reference per return-work pass and con
 | Named stat | 1,193.52 | 1,223.85 | 1,194.18 |
 
 Relative to the original build, gettid latency fell 13.6–14.5%, descriptor stat 2.3–5.3%, and named stat 2.4–2.5%. The candidate still took about 4.7–4.8 times the earlier Linux gettid median. B3643 independently reduced descriptor stat from 663.60 to 609.45 ns, with essentially unchanged named stat. Those separate experiments do not establish an additive speedup. [B3643 measurements](B3643-fd-stat-cost.csv)
+
+### User pathname import
+
+One pinned x86 guest worker used `newfstatat` on three hard links to the same inode. Each name and its terminating NUL fit at the beginning or end of a 4 KiB page. Both placements have the same 8-byte alignment. The values are whole-syscall median ns/call at page start / page end, over six rotated 50,000-call samples per placement. All guests used identical userspace and a fresh copy of the same filesystem on host CPUs 6–9. [Probe](../tools/perf/path-import-cost.c) · [Raw timings including the intermediate candidate](B3645-path-import.csv)
+
+| Name bytes | Fedora Linux | Oxide before | Oxide final |
+|---:|---:|---:|---:|
+| 7 | 243.16 / 244.27 | 1,242.11 / 1,242.64 | 1,224.28 / 1,228.59 |
+| 39 | 248.90 / 246.73 | 1,493.47 / 1,439.67 | 1,276.19 / 1,282.33 |
+| 255 | 295.47 / 296.26 | 1,955.67 / 1,913.64 | 1,874.67 / 1,872.43 |
+
+The baseline's 39-byte page-start name caused a 32-byte prefix copy, then a second copy starting at byte zero. Its owned buffer grew to 4,096 bytes and was zero-filled before the second copy. The same name at page end required a 40-byte second copy. The Fedora guest binary tests eight bytes for NUL at a time. B3645 reads 40 bytes for this aligned name in either position and reuses the result allocation for UTF-8. It applies length limits to the original bytes and uses the existing VFS codec for other input. The seven-byte case already fit the previous inline prefix. Both production x86 kernels pass exactly 144 bytes to the stat copyout. Oxide also looks up writable VMA coverage before the fault-recovering copy. The cost of that preflight was not isolated.
+
+The first word-bounded version still searched each word byte by byte. Its 255-byte end-of-page median rose from 1,913.64 ns to 1,964.74 ns. The final version tests a whole word for NUL and checks the page boundary once per segment. The mount-family pathname reader separately checks VMA read permission and imports individual bytes. Its filesystem-option reader also validates UTF-8 and has a separate truncation contract. The mount-family paths were outside this workload. [Shared string reader](../crates/kernel/uaccess/src/cstr.rs) · [Mount-family reader](../crates/kernel/syscalls/src/mount_common.rs)
+
+The default-release baseline SHA-256 is `8226a21e27672e04522337fc347d1b61bcdf7ca11ed05a07cd7eeca54f55346f`. The final SHA-256 is `8e6b9dfd65eecdb5c02891c6d7b1b153f18a9299e31854ef655f68df14156a36`. Guest init SHA-256 `eb214a41114be763039db8edbada9453db6b0814fa1a122baaa287a1bcae7098`. Fedora Linux 6.19.14-108.fc42.x86_64.
