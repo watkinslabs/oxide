@@ -65,7 +65,6 @@ impl AddressSpace {
             #[cfg(feature = "debug-mount")]
             {
                 if let VmaBacking::File { backing, off } = &vma.backing {
-                    let snapshot = crate::file_rmap::FileFaultSnapshot::new(&**backing);
                     let foff = off.wrapping_add(va_page - vma.start.as_u64());
                     if foff == 0x1e7000 && backing.ino() == 0x6e54000000062076 {
                         let srcpa = cur.map(|(p, _)| p.0 & !(PAGE_SIZE_BYTES - 1)).unwrap_or(0);
@@ -144,7 +143,7 @@ impl AddressSpace {
             if vma.flags.contains(VmaFlags::SHARED) && !cfg!(feature = "debug-no-shmem") {
                 if let (VmaBacking::File { backing, off }, Some((src_pa, _))) = (&vma.backing, cur) {
                     let cur_pa = src_pa.0 & !(PAGE_SIZE_BYTES - 1);
-                    let snapshot = crate::file_rmap::FileFaultSnapshot::new(&**backing);
+                    let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                     let foff = off.wrapping_add(va_page - vma.start.as_u64());
                     // Linux `wp_page_shared` calls `page_mkwrite` before it
                     // makes the leaf writable, for the same reasons the

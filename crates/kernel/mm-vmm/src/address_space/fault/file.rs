@@ -43,7 +43,7 @@ impl AddressSpace {
                 let vma_off = (va_page - vma.start.as_u64()) as u64;
                 let file_off = backing_off.saturating_add(vma_off);
                 let page = PAGE_SIZE_BYTES as usize;
-                let snapshot = crate::file_rmap::FileFaultSnapshot::new(&**backing);
+                let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                 // DIAG (debug-atexit): every File-arm ENTRY in the lib arena —
                 // proves whether the arm runs at all for a given (ino,foff) and
                 // which sub-branch (shmem vs fill) it takes. If a corrupted

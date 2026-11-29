@@ -77,11 +77,11 @@ pub enum WriteSealError {
 
 /// Frame selection may sleep. Revalidate this snapshot under the destination
 /// page-table lock so invalidation either wins or tears down the new PTE.
-pub(crate) struct FileFaultSnapshot(Option<(Arc<FileRmap>, u64)>);
+pub(crate) struct FileFaultSnapshot<'a>(Option<(&'a FileRmap, u64)>);
 
-impl FileFaultSnapshot {
-    pub(crate) fn new(backing: &dyn crate::FileBacking) -> Self {
-        Self(backing.file_rmap().map(|owner| {
+impl<'a> FileFaultSnapshot<'a> {
+    pub(crate) fn new(owner: Option<&'a FileRmap>) -> Self {
+        Self(owner.map(|owner| {
             let sequence = owner.invalidation.load(Ordering::Acquire);
             (owner, sequence)
         }))

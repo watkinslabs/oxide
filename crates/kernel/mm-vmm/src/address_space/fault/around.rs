@@ -56,7 +56,7 @@ impl AddressSpace {
         DR: FnMut(u64),
         IR: FnMut(u64),
     {
-        let snapshot = crate::file_rmap::FileFaultSnapshot::new(&**backing);
+        let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
         let vma_start = vma.start.as_u64();
         let (window_start, window_end) = fault_around_window(
             vma_start, vma.end.as_u64(), fault_va, backing_off, backing.size_hint(),
