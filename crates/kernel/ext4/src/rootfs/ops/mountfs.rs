@@ -20,6 +20,8 @@ impl Ext4SuperOps {
 }
 
 impl vfs::SuperOps for Ext4SuperOps {
+    fn put_super(&self) { self.st.shutdown(); }
+
     fn power_freeze_capable(&self) -> bool { true }
 
     /// Linux `ext4_statfs`. `f_blocks` merges
@@ -282,7 +284,15 @@ impl Ext4Mount {
         dev_t: Option<u64>,
         data: &str,
     ) -> vfs::KResult<Arc<Self>> {
-        let defaults = crate::Mount::behaviour_from_device(&*dev)
+        Self::open_with_type(dev, dev_t, data, None)
+    }
+
+    /// Open through the ext4 or ext3 filesystem type. An ext3 request carries
+    /// its read-only flag for checking the legacy feature masks. # C: O(N_groups)
+    pub fn open_with_type(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>, data: &str,
+        ext3_readonly: Option<bool>) -> vfs::KResult<Arc<Self>>
+    {
+        let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
             .map_err(|_| vfs::VfsError::Einval)?;
         let mut ctx = crate::mount_opts::parse_data(data, defaults)?;
         let fs = Self::open_with_behaviour(dev, dev_t, ctx.behaviour)
@@ -319,35 +329,44 @@ impl vfs::fs::FileSystem for Ext4Mount {
 
 impl core::ops::Drop for Ext4Mount {
     fn drop(&mut self) {
+        // The VFS owns shutdown after fill-super. A direct, unpublished mount
+        // has no superblock to deliver put_super.
+        if self.st.sb.lock().ptr_eq(&alloc::sync::Weak::new()) { self.st.shutdown(); }
+    }
+}
+
+impl RootfsState {
+    fn shutdown(self: &Arc<Self>) {
+        if !crate::commit_timer::unregister(&self.mount) { return; }
         // Linux `generic_shutdown_super` → `put_super` writes back before the
         // final clean mark. Under cross-op batching the whole session's metadata
         // sits in `MountState.shadow`; if the mount drops without an explicit
         // sync it would be LOST. Drain it first, then reap orphans + mark clean,
         // then drain again so the clean bit itself is a durable commit (not
         // staged behind data in a shadow that dies with the mount).
-        let _ = self.st.mount.commit_batch();
-        let orphans: alloc::vec::Vec<u32> = self.st.orphans.lock().drain(..).collect();
+        let _ = self.mount.commit_batch();
+        let orphans: alloc::vec::Vec<u32> = self.orphans.lock().drain(..).collect();
         for ino in orphans {
-            if let Ok(inode) = self.st.mount.read_inode(ino) {
+            if let Ok(inode) = self.mount.read_inode(ino) {
                 if inode.links_count == 0 {
-                    let _ = self.st.free_orphan_inode(ino);
+                    let _ = self.free_orphan_inode(ino);
                 }
             }
         }
         // Drop regular-file inode PAs before marking the superblock clean;
         // their bitmap reservations are mount-owned metadata, not live file
         // extents, and must be returned during put_super.
-        let _ = self.st.mount.release_all_inode_prealloc();
-        let _ = self.st.mount.release_all_group_prealloc();
+        let _ = self.mount.release_all_inode_prealloc();
+        let _ = self.mount.release_all_group_prealloc();
         // ext4_put_super: orphans reaped and no writers remain — mark the fs
         // cleanly unmounted. Best-effort on teardown.
-        let _ = self.st.mount.mark_state_clean();
-        let _ = self.st.mount.commit_batch();
+        let _ = self.mount.mark_state_clean();
+        let _ = self.mount.commit_batch();
         // The reports this mount published describe a volume that is no longer
         // reachable. Withdrawing them here is the only place it can happen:
         // the trees that host them cannot be named from a superblock
         // operation, so the integrator left the withdrawal behind at mount.
-        if let Some(dev) = crate::sysfs::mount_dir(&self.st) {
+        if let Some(dev) = crate::sysfs::mount_dir(self) {
             crate::surfaces::run_withdraw(&dev);
         }
     }

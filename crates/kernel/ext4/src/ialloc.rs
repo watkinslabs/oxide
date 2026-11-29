@@ -379,20 +379,16 @@ impl Mount {
         &self, parent: &Inode, ino: u32, mode: u16, nlink: u16, uid: u32, gid: u32,
     ) -> Result<(Inode, Vec<u8>), MountError> {
         let mut bytes = self.new_inode_bytes(mode, nlink, uid, gid);
-        // EXT4_EXTENTS_FL (0x80000): set only for regular files and
-        // directories — they map data via the extent tree rooted in
-        // i_block. Fast symlinks + device nodes store data inline and
-        // must NOT carry the flag (create_symlink sets it on the slow
-        // path; create_mknod never does).
-        let ftype = mode & S_IFMT;
-        if ftype == S_IFREG || ftype == S_IFDIR {
-            bytes[0x20..0x24].copy_from_slice(&0x0008_0000u32.to_le_bytes());
+        // A legacy filesystem starts with zero block pointers. An extent
+        // filesystem gives mapped files a valid empty tree in i_block.
+        if self.sb.has_extents() && matches!(mode & S_IFMT, S_IFREG | S_IFDIR | inode::S_IFLNK) {
+            bytes[0x20..0x24].copy_from_slice(&inode::EXT4_EXTENTS_FL.to_le_bytes());
+            let hdr = ExtentHeader { magic: EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
+            let mut i_block = [0u8; I_BLOCK_LEN];
+            inode::write_extent_header(&mut i_block, &hdr);
+            bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
         }
         self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?;
-        let hdr = ExtentHeader { magic: EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
-        let mut i_block = [0u8; I_BLOCK_LEN];
-        inode::write_extent_header(&mut i_block, &hdr);
-        bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
         self.write_inode_bytes(ino, &bytes)?;
         let mut node = Inode::parse(&bytes, &self.sb)?;
         node.ino = ino; // stamp so dir/extent-block verify can key the inode seed

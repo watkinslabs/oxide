@@ -33,7 +33,13 @@ impl Mount {
             | ((u32::from_le_bytes([ino_bytes[0x6C], ino_bytes[0x6D], ino_bytes[0x6E], ino_bytes[0x6F]]) as u64) << 32);
         let new_logical = ((cur_size + bs as u64 - 1) / bs as u64) as u32;
         let new_size = cur_size + bs as u64;
-        let regular = inode::Inode::parse(&ino_bytes, &self.sb)?.is_reg();
+        let raw = inode::Inode::parse(&ino_bytes, &self.sb)?;
+        if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 && raw.i_flags & inode::EXT4_INLINE_DATA_FL == 0 {
+            self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None)?;
+            if let Some(node) = live { *node = self.read_inode(ino)?; }
+            return Ok(new_logical);
+        }
+        let regular = raw.is_reg();
         // Linux's regular-file allocator consumes an existing PA before making
         // a fresh request. Keep the block-oriented append path for partial
         // EOFs and non-regular inodes, whose metadata allocation must never
