@@ -2,17 +2,17 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through C1589
+## Verified coverage through B3637
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 350 across 23 objects | 9 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 339 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 3 | 3 | 65 unrun |
+| ext4-specific fstests | 71 | 4 | 2 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed seven and failed three, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed eight and failed two on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -67,6 +67,8 @@ C1589 ran ext4/026, ext4/039 and ext4/042 in that order using identical fresh fi
 | ext4/026 | The shell could not launch setfattr with the 4,096-byte value. It reported 26 argument-list-too-long failures across the case, and subsequent reads found missing attributes (KI-0956). |
 | ext4/039 | The first chattr +j returned Operation not supported before journal-mode switching could proceed (KI-0957). |
 | ext4/042 | Mounting the scratch device with minixdf failed before either statfs assertion ran (KI-0958). |
+
+B3637 reran unchanged ext4/042 with the B3636 exec change on an x86 ELF with SHA-256 `f04fef18548f4f9b125c47deeb42ff45fc335c1990d2433f155003506f49af6b`. Both guests passed. Both returned 131072 total blocks in MINIX mode and 124725 in BSD mode. The same image had 124687 free blocks immediately after format. A separate production statfs test on the journaled 1 KiB fixture returned 2048 instead of 940 before B3637 and passed afterward, including both option orders and unchanged free/available counts.
 
 The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
 
