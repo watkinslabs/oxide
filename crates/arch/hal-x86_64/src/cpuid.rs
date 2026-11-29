@@ -55,19 +55,31 @@ pub(crate) unsafe fn cpuid_count(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
     (a, b, c, d)
 }
 
-/// Initial local-APIC identity decoded from CPUID leaf 1 EBX.
+/// Decode this CPU's full initial APIC ID, including x2APIC topologies.
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-fn initial_apic_id_from_leaf1(ebx: u32) -> u32 { ebx >> 24 }
+fn initial_apic_id_from(mut leaf: impl FnMut(u32) -> (u32, u32, u32, u32)) -> u32 {
+    let basic = leaf(0).0;
+    let extended = leaf(0x8000_0000).0;
+    for (limit, level) in [(basic, 0x1f), (extended, 0x8000_0026), (basic, 0xb)] {
+        if limit >= level {
+            let (_, count, kind, apic) = leaf(level);
+            if count & 0xffff != 0 && kind & 0xff00 != 0 { return apic; }
+        }
+    }
+    if extended >= 0x8000_001e && leaf(0x8000_0001).2 & (1 << 22) != 0 {
+        return leaf(0x8000_001e).0;
+    }
+    leaf(1).1 >> 24
+}
 
 /// Boot CPU's initial local-APIC identity before the LAPIC is mapped.
 /// # C: O(1)
 pub fn initial_apic_id() -> u32 {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        // SAFETY: CPUID leaf 1 is present on every x86_64 CPU and has no
-        // memory effects or privilege requirement.
-        let (_, ebx, _, _) = unsafe { cpuid(1) };
-        return initial_apic_id_from_leaf1(ebx);
+        // SAFETY: CPUID with subleaf zero is unprivileged. Probe advertised
+        // limits before consuming a topology leaf.
+        initial_apic_id_from(|leaf| unsafe { cpuid_count(leaf, 0) })
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { 0 }
@@ -258,9 +270,20 @@ mod tests {
     }
 
     #[test]
-    fn initial_apic_id_uses_leaf_one_ebx_high_byte() {
-        assert_eq!(initial_apic_id_from_leaf1(0x7a00_0000), 0x7a);
-        assert_eq!(initial_apic_id_from_leaf1(0x00ff_ffff), 0);
+    fn initial_apic_id_preserves_extended_ids_and_skips_empty_leaves() {
+        for source in [0x1f, 0x8000_0026, 0xb, 0x8000_001e, 1] {
+            let id = initial_apic_id_from(|leaf| match leaf {
+                0 => (0x1f, 0, 0, 0),
+                0x8000_0000 => (0x8000_0026, 0, 0, 0),
+                1 => (0, 0x7a00_0000, 0, 0),
+                0x8000_0001 if source == 0x8000_001e => (0, 0, 1 << 22, 0),
+                0x8000_001e => (0x1234, 0, 0, 0),
+                v if v == source => (0, 1, 0x100, 0x1234),
+                0x1f => (0, 0x10000, 0x100, 0xdeed),
+                _ => (0, 0, 0, 0),
+            });
+            assert_eq!(id, if source == 1 { 0x7a } else { 0x1234 });
+        }
     }
 
     #[test]

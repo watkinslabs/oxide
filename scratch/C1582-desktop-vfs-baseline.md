@@ -136,3 +136,17 @@ The same static stat-path-cost executable ran on Fedora Linux 6.19.14 and on two
 The two baseline boot medians for descriptor stat were 660.00 and 663.90 ns. The candidate boot medians were 608.47 and 609.83 ns. Descriptor stat improved 8.16% across all rounds. The change defers pathname-search credentials until a named walk, pins only the inode and mount identity needed for the legacy stat record on the empty-fd path, and reads the device and block size from one live superblock reference. The output still goes through writable-VMA validation and fault-recovering copyout. A hosted control observed two unnecessary credential snapshots on the baseline and zero on the candidate. The guard tests also cover null and invalid path pointers, closed descriptors and AT_FDCWD.
 
 The baseline ELF SHA-256 was `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c`, the candidate ELF was `46e2fd64f1f1d0c124ff9b564cd00e9cf76a56342aeaa02a14812e941a0ff5ac`, and the static guest program was `11d14629203bfa689b692d721334ba882975231948e68c898775127316e6c940`.
+
+### x86 local preemption count on B3646
+
+The static warm syscall control ran on four-vCPU Haswell-v4 KVM guests with the worker pinned to guest CPU 0 and QEMU on host CPUs 2–5. Baseline and candidate used private copies of the same ext4 image. Each boot contributed six rotated samples of 100,000 calls per operation. The table gives median ns/call for each boot in launch order. The final column compares the pooled median of 12 samples per build. [Raw elapsed nanoseconds](B3646-x86-preempt-count.csv)
+
+| Operation | Baseline 1 | GS-local 1 | GS-local 2 | Baseline 2 | Pooled reduction |
+|---|---:|---:|---:|---:|---:|
+| gettid | 213.63 | 168.62 | 168.00 | 200.95 | 21.21% |
+| Stat by open fd | 568.43 | 395.79 | 395.64 | 550.71 | 30.37% |
+| Stat by name | 1247.24 | 833.69 | 828.63 | 1170.53 | 32.98% |
+
+The baseline ELF SHA-256 was `8226a21e27672e04522337fc347d1b61bcdf7ca11ed05a07cd7eeca54f55346f`. The measured candidate was `55a4175c7e4e7db1d07f53f256e939e58fee92b5a74cbd210e02c2963569c823`. The candidate moved local preemption-count operations into aligned GS-relative instructions. The subsequent boot-CPU topology correction and diagnostic-read changes postdate these measurements.
+
+The revised x86 ELF SHA-256 was `20a560df1d8e585f782816a9c6233c871d6edd33221c1c5d2d0432f5abf5fbdb`. On host CPUs 10–13 the warm syscall guest completed all 18 samples. A separate four-worker guest completed 64 affinity changes and 64,000 stat/yield/getcpu loops, with every worker observing all four guest CPUs. Disassembly of the registered spinlock callbacks showed the count updates as GS-relative ADD and XADD at offset four. Hosted tests exercised firmware listing the BSP last in a full topology and decoding extended APIC IDs. The guests exercised migration while all CPUs were online.
