@@ -6,9 +6,10 @@ Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 9 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 339 unmapped, 2 adapted geometries still need BIGALLOC |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
 | ext4-specific fstests | 71 | 3 | 3 | 65 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
+| C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
@@ -23,7 +24,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Status | Branch | Test area | Upstream registrations | Evidence |
 |---|---|---|---:|---|
 | Open | C1583 | balloc | 29 | Unmapped. |
-| Partial | C1585 | block_validity | 17 | One direct port covers 13 bounds vectors, including the first data block when the metadata zone table is empty. |
+| Partial | C1586 | block_validity | 17 | Three direct, three adapted and two partial cases cover block bounds, zone layout and lifecycle, sparse references, and journal ownership. Nine remain unmapped. |
 | Open | C1583 | dir | 6 | Unmapped. |
 | Open | C1583 | extents | 34 | Unmapped. |
 | Open | C1583 | extents_status | 33 | Unmapped. |
@@ -54,7 +55,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Nine registrations have direct mappings, two use a different cluster geometry, and 339 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eleven have direct mappings, five have adapted coverage, two have partial coverage and 332 await comparison. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -102,7 +103,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
