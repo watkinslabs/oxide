@@ -53,8 +53,18 @@ def main():
     ap.add_argument("fstests", type=Path)
     ap.add_argument("hosted_log", type=Path)
     ap.add_argument("guest_reports", type=Path, nargs="+")
+    ap.add_argument("--additional-hosted", type=Path, action="append", default=[],
+                    help="named hosted run covering new cases since the full-suite log")
     args = ap.parse_args()
     hosted = hosted_tests(args.hosted_log)
+    base_count = len(hosted)
+    seen = {(target, name) for target, name, _ in hosted}
+    for log in args.additional_hosted:
+        for target, name, outcome in hosted_tests(log):
+            if (target, name) in seen:
+                raise ValueError(f"duplicate hosted evidence: {target} {name}")
+            seen.add((target, name))
+            hosted.append((target, name, outcome))
     measured = paired_results(args.guest_reports)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["suite", "area_or_target", "case", "parameters", "coverage", "linux_result", "oxide_result", "oxide_test"])
@@ -79,8 +89,9 @@ def main():
         writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else ""])
     if measured:
         raise ValueError(f"cases absent from pinned fstests source: {sorted(measured)}")
-    for target, name, outcome in hosted:
-        writer.writerow(["Oxide hosted", target, name, "", "native", "not applicable", outcome, ""])
+    for i, (target, name, outcome) in enumerate(hosted):
+        coverage = "native" if i < base_count else "additional named run"
+        writer.writerow(["Oxide hosted", target, name, "", coverage, "not applicable", outcome, ""])
 
 
 if __name__ == "__main__":

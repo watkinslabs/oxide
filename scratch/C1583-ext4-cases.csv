@@ -258,7 +258,7 @@ ext4 KUnit,orphan-test,test_orphan_cleanup_linked_list_unlinked_and_truncated,,u
 ext4 KUnit,orphan-test,test_orphan_cleanup_orphan_file_and_rdonly_restore,,unmapped,source reference only,not mapped,
 ext4 KUnit,orphan-test,test_orphan_cleanup_list_errors_and_truncate_fail,,unmapped,source reference only,not mapped,
 ext4 KUnit,orphan-test,test_orphan_cleanup_quota_paths,,unmapped,source reference only,not mapped,
-ext4 KUnit,block_validity-test,test_sb_block_valid_bounds,bv_bounds_gen_params,unmapped,source reference only,not mapped,
+ext4 KUnit,block_validity-test,test_sb_block_valid_bounds,bv_bounds_gen_params,ported,source reference only,pass,test_sb_block_valid_bounds
 ext4 KUnit,block_validity-test,test_release_system_zone_lifecycle,,unmapped,source reference only,not mapped,
 ext4 KUnit,block_validity-test,test_setup_multigroup_sparse_super_and_flex_bg,,unmapped,source reference only,not mapped,
 ext4 KUnit,block_validity-test,test_rbtree_left_right_and_bridge_merges,,unmapped,source reference only,not mapped,
@@ -2203,3 +2203,4 @@ Oxide hosted,tests/zero_range_image.rs,buffered_partial_zero_reaches_readers_and
 Oxide hosted,tests/zero_range_image.rs,partial_punch_preserves_holes_and_unwritten_mappings,,native,not applicable,pass,
 Oxide hosted,tests/zero_range_image.rs,full_punch_discards_an_unmapped_cached_page,,native,not applicable,pass,
 Oxide hosted,tests/zero_range_image.rs,zero_ranges_preserve_edge_bytes_and_physical_allocation,,native,not applicable,pass,
+Oxide hosted,src/lib.rs,block_validity_kunit::test_sb_block_valid_bounds,,additional named run,not applicable,pass,

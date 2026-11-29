@@ -8,6 +8,7 @@ from pathlib import Path
 # generators identify cases even when several registrations use one function.
 PIN = "4f069ab1ec243e6b60dc438772905855c60774e8"
 MAPPINGS = {
+    "test_sb_block_valid_bounds": ("ported", "test_sb_block_valid_bounds"),
     "test_ext4fs_dirhash_vectors": ("ported", "directory_hash_vectors"),
     "test_ext4fs_dirhash_seed_changes_result": ("ported", "explicit_seed_changes_name_hash"),
     "test_ext4fs_dirhash_signed_unsigned_differ_on_nonascii": ("ported", "high_name_bytes_distinguish_all_signed_and_unsigned_versions"),

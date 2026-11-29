@@ -2,14 +2,15 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Results at the C1583 release kernel
+## Verified coverage through C1585
 
 | Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 8 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 340 unmapped, 2 adapted geometries still need BIGALLOC |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 9 direct ports, 2 adapted ports | 0 in the mapped hosted cases | 339 unmapped, 2 adapted geometries still need BIGALLOC |
 | ext4-specific fstests | 71 | 3 | 0 | 68 unrun |
 | Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
-| Oxide hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
+| C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
+| C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
 All seven executed fstests passed unchanged on both guest kernels with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the final guest comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
@@ -22,7 +23,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Status | Branch | Test area | Upstream registrations | Evidence |
 |---|---|---|---:|---|
 | Open | C1583 | balloc | 29 | Unmapped. |
-| Open | C1583 | block_validity | 17 | Unmapped. |
+| Partial | C1585 | block_validity | 17 | One direct port covers 13 bounds vectors, including the first data block when the metadata zone table is empty. |
 | Open | C1583 | dir | 6 | Unmapped. |
 | Open | C1583 | extents | 34 | Unmapped. |
 | Open | C1583 | extents_status | 33 | Unmapped. |
@@ -49,7 +50,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eight registrations have direct mappings, two use a different cluster geometry, and 340 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Nine registrations have direct mappings, two use a different cluster geometry, and 339 await comparison. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -80,7 +81,7 @@ A separate ordinary repeated-mount control remains red under KI-0954. Oxide cons
 | Sync, journal and checkpoint | Offline e2fsck passed after the named x86 cases. Journal checkpoint throughput is tracked in KI-0303. | Verify fsync/fdatasync ordering, device flush and error propagation, cut power at commit/checkpoint boundaries, replay, then compare durable data and metadata with Linux. |
 | Last unmount and device reuse | The old lazy initializer could overwrite a newly formatted device. The shared ext4 teardown now cancels and drains queued and active work. Three sampled metadata blocks survived reformat and a six-second wait. | Extend repeated detach/reformat under concurrent I/O and delayed writeback. Include failure halfway through mount and shutdown while references remain. |
 | Persistent root, reboot and shutdown | Historical ledger records missing logs, EIO boots, repeated-boot damage and journal-enabled startup failures (KI-0005, KI-0017, KI-0022, KI-0023). These are outstanding reports, with no fresh reproduction rate in this run. | Boot the same persistent image repeatedly, retain pre/post checks and journal replay outcomes. Verify orderly poweroff separately from reaching a userspace prompt. |
-| Cross-architecture kernel | The ARM release panicked on a deferred wake (KI-0955). CPU1 spun in the terminal panic loop while CPU0 was idle. A matched clean-main control and one repeat of the exact candidate each reached userspace and SysRq in 27 seconds. Both ignored the power button through the 10-second shutdown deadline. | B3634 commit bf1b2d8a3 corrects three reproducible wake-ownership interleavings. Seven targeted hosted checks passed. Guest confirmation and orderly shutdown remain open. ARM has no paired fstests result here. |
+| Cross-architecture kernel | The ARM release panicked on a deferred wake (KI-0955). CPU1 spun in the terminal panic loop while CPU0 was idle. A matched clean-main control and one repeat of the exact candidate each reached userspace and SysRq in 27 seconds. Both ignored the power button through the 10-second shutdown deadline. | B3634 commit bf1b2d8a3 corrects three reproducible wake-ownership interleavings. Seven targeted hosted checks passed. One repaired ARM SMP boot reached systemd and SysRq in 27 seconds. The power button still timed out. B3635 separately parked the panicked CPU with zero host CPU time in a two-second sample. ARM has no paired fstests result here. |
 
 KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use the case CSV to schedule one owner per previously unrun case with its prerequisites recorded before assigning a second workload.
 
@@ -89,7 +90,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
