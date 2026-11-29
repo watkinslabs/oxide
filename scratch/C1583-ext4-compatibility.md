@@ -48,6 +48,10 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 23 upstream objects, 350 case registrations. Guest suite inventory contains 71 ext4-specific and 809 generic numbered tests. Applicability and prerequisites must be evaluated per test. A skip remains outside the pass count.
 
+### Selecting the next guest cases
+
+The case CSV now includes the upstream group tags and directly invoked prerequisite helpers for all 880 numbered guest tests. Among unrun ext4-specific cases, 36 of 68 carry the upstream quick tag and 49 directly call the scratch-device requirement. Among unrun generic cases, 646 of 805 carry the quick tag and 303 directly call the scratch-device requirement. These categories overlap. Use them to select batches with a shared fixture. Conditional checks, helper arguments and dependencies inside imported functions still need inspection before classifying a test as applicable or unsupported.
+
 ## Reproducible runs
 
 Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Nine registrations have direct mappings, two use a different cluster geometry, and 339 await comparison. An unmapped case can overlap existing hosted coverage.
@@ -66,7 +70,7 @@ Both x86 kernels passed ext4/001 (zero range), generic/360 (long symlink), gener
 
 On the reformatted device the root-directory, journal-superblock and indirect blocks remained intact through a six-second wait with normal lazy initialization. Linux e2fsck accepted the final Oxide image. File stat, fstat, newfstatat, and statx agreed with mountinfo on the ext3 filesystem and its bind alias (253:16) and on procfs, sysfs and tmpfs mounts.
 
-A separate ordinary repeated-mount control remains red under KI-0954. Oxide constructs the filesystem before superblock reuse. A second mount of a live writable device increases the on-disk mount count and clears the journal recovery flag. The Linux control keeps the first count and recovery flag until last unmount. An offline check alone misses the discrepancy. Boot root and internal home mounts also have separate device-identity coverage under KI-0945.
+The ordinary repeated-mount control failed on C1583. The merged B3633 repair now keeps the on-disk mount count and recovery flag consistent through final detach. The offline check passed on both old and repaired images, so the live flag observations are essential. Boot root and internal home mount identities remain open under KI-0945.
 
 ## Filesystem lifecycle and competing owners
 
