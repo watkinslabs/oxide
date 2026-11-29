@@ -285,20 +285,10 @@ impl RootfsState {
         let inode = self.mount.read_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
         if inode.is_dir() { return Err(vfs::VfsError::Eperm); }
         let ftype = dirent_dt(&inode);
-        let (parent_ino, name_owned) = self.parent_inode(link_path).ok_or(vfs::VfsError::Enoent)?;
+        let (parent_ino, name) = self.parent_inode(link_path).ok_or(vfs::VfsError::Enoent)?;
         if self.mount.lookup_path(link_path).is_ok() { return Err(vfs::VfsError::Eexist); }
         project_inherit_allows_child(&self.mount, parent_ino, ino)?;
-        let name: alloc::vec::Vec<u8> = name_owned.to_vec();
-        self.mount.run_journaled_deferred(|m| {
-            m.dir_link_in_transaction(parent_ino, &name, ino, ftype)?;
-            m.adjust_nlink(ino, 1)?;
-            // The inode now has a name → off the on-disk orphan list
-            // (Linux `ext4_orphan_del` in `ext4_link`/`ext4_tmpfile` linkat).
-            m.orphan_del(ino)?;
-            Ok(())
-        }).map_err(namei_error_from_mount)?;
-        self.orphan_remove(ino);
-        Ok(())
+        self.add_hard_link(parent_ino, name, ino, ftype, None).map_err(namei_error_from_mount)
     }
 
     /// Free-fn `unlink(2)` over this mount (no VFS dentry in play). Quota and
@@ -358,16 +348,30 @@ impl RootfsState {
         let target = self.mount.lookup_path(target_path).map_err(|_| vfs::VfsError::Enoent)?;
         let inode = self.mount.read_inode(target).map_err(|_| vfs::VfsError::Eio)?;
         if inode.is_dir() { return Err(vfs::VfsError::Eperm); }
-        let (parent_ino, name_owned) = self.parent_inode(link_path).ok_or(vfs::VfsError::Enoent)?;
+        let (parent_ino, name) = self.parent_inode(link_path).ok_or(vfs::VfsError::Enoent)?;
         if self.mount.lookup_path(link_path).is_ok() { return Err(vfs::VfsError::Eexist); }
         project_inherit_allows_child(&self.mount, parent_ino, target)?;
-        let name: alloc::vec::Vec<u8> = name_owned.to_vec();
-        let ftype = dirent_dt(&inode);
-        self.mount.run_journaled_deferred(|m| {
-            m.dir_link_in_transaction(parent_ino, &name, target, ftype)?;
-            m.adjust_nlink(target, 1)?;
-            Ok(())
-        }).map_err(namei_error_from_mount)
+        self.add_hard_link(parent_ino, name, target, dirent_dt(&inode), None).map_err(namei_error_from_mount)
+    }
+
+    pub(crate) fn add_hard_link(
+        &self, parent: u32, name: &[u8], ino: u32, ftype: u8, live: Option<&vfs::InodeRef>,
+    ) -> Result<(), crate::MountError> {
+        let sb = self.i_sb();
+        let now = vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
+        let now = sb.as_ref().map_or(now, |sb| sb.timestamp_truncate(now));
+        let nlink = self.mount.run_journaled_deferred(|m| {
+            m.dir_link_in_transaction(parent, name, ino, ftype)?;
+            let nlink = m.adjust_nlink_ctime_in_transaction(ino, 1, Some(now))?;
+            if nlink == 1 { m.orphan_del(ino)?; }
+            Ok(nlink)
+        })?;
+        if nlink == 1 { self.orphan_remove(ino); }
+        if let Some(target) = live.cloned().or_else(|| sb.and_then(|sb| sb.ilookup(ext4_wrap_ino(ino)))) {
+            target.set_nlink(u32::from(nlink));
+            let _ = target.set_times(None, None, now);
+        }
+        Ok(())
     }
 
     /// Resolve the two pathnames of a path-based rename into the object

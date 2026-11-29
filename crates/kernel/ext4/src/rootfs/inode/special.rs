@@ -353,15 +353,8 @@ impl InodeOps for Ext4StatInodeOps {
         // Hardlinking a chardev/blockdev/FIFO/socket must plant ITS type, not
         // a blanket DT_REG that is then wrong on disk forever.
         let ftype = super::super::ops::dirent_dt(&src);
-        let name_b = name.as_bytes();
-        d.st.mount.run_journaled_deferred(|m| {
-            m.dir_link_in_transaction(d.ino, name_b, ino, ftype)?;
-            m.adjust_nlink(ino, 1)?;
-            m.orphan_del(ino)?;
-            Ok(())
-        }).map_err(super::regular::vfs_error_from_mount)?;
-        d.st.orphan_remove(ino);
-        target.inc_nlink();
+        d.st.add_hard_link(d.ino, name.as_bytes(), ino, ftype, Some(target))
+            .map_err(super::regular::vfs_error_from_mount)?;
         d.invalidate_raw();
         // `ext4_append()` may have grown this directory. Publish the live
         // VFS i_size as well as invalidating the lookup image; Linux updates

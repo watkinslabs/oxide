@@ -7,7 +7,6 @@ use crate::gdt;
 use crate::inode::{self, I_BLOCK_LEN, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use crate::mount::{Mount, MountError};
 
-use super::stamp_owner;
 
 impl Mount {
     /// Create a regular file `name` under directory `parent_ino`.
@@ -408,28 +407,21 @@ impl Mount {
             _ => return Err(MountError::Inode(inode::InodeError::BadLen)),
         };
         let parent_group = (parent_ino - 1) / self.sb.inodes_per_group;
-            let new_ino = self.alloc_inode_in_transaction(parent_group)?;
-            let mut bytes = vec![0u8; self.sb.inode_size as usize];
-            bytes[0x00..0x02].copy_from_slice(&mode.to_le_bytes());
-            bytes[0x1A..0x1C].copy_from_slice(&1u16.to_le_bytes());
-            stamp_owner(&mut bytes, uid, gid);
-            if self.sb.inode_size as usize > crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
-                bytes[0x80..0x82].copy_from_slice(&32u16.to_le_bytes());
-            }
-            super::stamp_new_inode_generation(&mut bytes);
-            match parent {
-                Some(parent) => self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?,
-                None => self.inherit_inode_flags_project(parent_ino, mode, &mut bytes)?,
-            }
-            if matches!(ftype, S_IFCHR | S_IFBLK) {
-                bytes[0x28..0x2C].copy_from_slice(&rdev.to_le_bytes());
-            }
-            self.write_inode_bytes(new_ino, &bytes)?;
-            if let Some(acl) = acl { acl.store(self, new_ino)?; }
-            match parent {
-                Some(parent) => self.dir_link_in_transaction_with_inode(parent, name, new_ino, dirent_dt)?,
-                None => self.dir_link_in_transaction(parent_ino, name, new_ino, dirent_dt)?,
-            }
-            Ok(new_ino)
+        let new_ino = self.alloc_inode_in_transaction(parent_group)?;
+        let mut bytes = self.new_inode_bytes(mode, 1, uid, gid);
+        match parent {
+            Some(parent) => self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?,
+            None => self.inherit_inode_flags_project(parent_ino, mode, &mut bytes)?,
+        }
+        if matches!(ftype, S_IFCHR | S_IFBLK) {
+            bytes[0x28..0x2C].copy_from_slice(&rdev.to_le_bytes());
+        }
+        self.write_inode_bytes(new_ino, &bytes)?;
+        if let Some(acl) = acl { acl.store(self, new_ino)?; }
+        match parent {
+            Some(parent) => self.dir_link_in_transaction_with_inode(parent, name, new_ino, dirent_dt)?,
+            None => self.dir_link_in_transaction(parent_ino, name, new_ino, dirent_dt)?,
+        }
+        Ok(new_ino)
     }
 }
