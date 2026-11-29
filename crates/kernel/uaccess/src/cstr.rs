@@ -51,15 +51,29 @@ fn scan_prefix(dst: &mut [u8], base: u64, copy: &mut impl FnMut(&mut [u8], u64) 
         let cur = base + done as u64;
         if cur >= USER_VA_END { return Err(Errno::Efault); }
         let page_left = PAGE_SIZE_BYTES - (cur & (PAGE_SIZE_BYTES - 1));
-        let size = WORD.min(dst.len() - done).min(page_left as usize).min((USER_VA_END - cur) as usize);
-        let chunk = &mut dst[done..done + size];
-        let left = copy(chunk, cur);
-        let got = size.saturating_sub(left);
-        if let Some(nul) = chunk[..got].iter().position(|&b| b == 0) { return Ok(done + nul); }
-        if left != 0 { return Err(Errno::Efault); }
+        let size = (dst.len() - done).min(page_left as usize).min((USER_VA_END - cur) as usize);
+        let page = &mut dst[done..done + size];
+        for (i, chunk) in page.chunks_mut(WORD).enumerate() {
+            let offset = i * WORD;
+            let left = copy(chunk, cur + offset as u64);
+            let got = chunk.len().saturating_sub(left);
+            if let Some(nul) = first_zero(&chunk[..got]) { return Ok(done + offset + nul); }
+            if left != 0 { return Err(Errno::Efault); }
+        }
         done += size;
     }
     Ok(done)
+}
+
+fn first_zero(bytes: &[u8]) -> Option<usize> {
+    let Ok(full) = bytes.try_into() else { return bytes.iter().position(|&b| b == 0); };
+    let word = u64::from_le_bytes(full);
+    const ONES: u64 = u64::from_le_bytes([1; WORD]);
+    const HIGH_BITS: u64 = ONES << 7;
+    // The least significant marked byte is the first zero. Borrow propagation
+    // can mark a later byte, which does not affect the trailing-zero index.
+    let zeros = word.wrapping_sub(ONES) & !word & HIGH_BITS;
+    (zeros != 0).then(|| zeros.trailing_zeros() as usize / u8::BITS as usize)
 }
 
 /// `strndup_user`: [`strncpy_from_user`] plus the length VERDICT its callers

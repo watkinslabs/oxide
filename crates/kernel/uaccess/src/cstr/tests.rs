@@ -224,3 +224,32 @@ fn readable_terminator_wins_over_short_copy_in_same_word() {
     let f = Fixture::with_hole(base, b"abcd", base + 4);
     assert_eq!(f.scan(4096), Err(Errno::Efault));
 }
+
+#[test]
+fn caller_buffer_and_owned_import_agree_for_unaligned_names() {
+    #[repr(align(8))]
+    struct Aligned([u8; 80]);
+    let mut source = Aligned([b'z'; 80]);
+    source.0[40] = 0;
+    for off in 0..size_of::<u64>() {
+        let base = source.0[off..].as_ptr() as u64;
+        let mut dst = [0xaa; 64];
+        let len = strncpy_from_user_into(&mut dst, base).unwrap();
+        assert_eq!(len, 40 - off);
+        assert_eq!(dst[len], 0);
+        assert_eq!(&dst[..len], &source.0[off..40]);
+        assert_eq!(strncpy_from_user(base, 64).unwrap(), dst[..len]);
+    }
+}
+
+#[test]
+fn word_zero_detection_keeps_the_first_zero_through_borrow_chains() {
+    let mut word = [1u8; WORD];
+    assert_eq!(first_zero(&word), None);
+    for i in (0..WORD).rev() {
+        word[i] = 0;
+        assert_eq!(first_zero(&word), Some(i));
+    }
+    assert_eq!(first_zero(&[0x80, 0xff]), None);
+    assert_eq!(first_zero(&[0x80, 0, 1]), Some(1));
+}
