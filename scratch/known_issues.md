@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 647** — 631 `OPEN`, 16 `IN-PROGRESS`.
+**Live issue count: 647** — 630 `OPEN`, 17 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1100,4 +1100,4 @@ representation, including every subauthority.
 | KI-0945 | OPEN | DEFECT | med | Internal ext4 boot mounts omit the backing device identity. | Rootfs and boot /home use internal constructors with anonymous device numbers. The sys_mount and bind regression covers user-created mounts. | vfs |
 | KI-0946 | OPEN | DEFECT | med | Pseudo-filesystem stat and mountinfo device numbers reuse filesystem magic constants. | cgroup2 and sysfs supply fixed magic constants through FileSystem::dev_id. Internal filesystem type identity is distinct from the anonymous superblock device number. | vfs |
 | KI-0947 | OPEN | PERF | med | x86 vDSO CLOCK_MONOTONIC takes the syscall fallback on every sampled call. | C1582 paired guest traces counted roughly 16000 monotonic clock syscalls per Oxide GNOME launch. A direct 100-call entry-point control produced 100 syscalls for Oxide and zero for Linux. | vdso |
-| KI-0954 | OPEN | DEFECT | high | Ordinary repeated mounts open an ext4 device before consulting the live-superblock registry. | Mount syscall calls the filesystem constructor first, then superblock_from_filesystem performs keyed reuse. Linux two-mount guest control shows one on-disk mount count and retains the recovery flag until the last unmount; compare the same Oxide workload. | vfs |
+| KI-0954 | IN-PROGRESS B3633-share-block-mount-construction | DEFECT | high | [CLAIMED B3633-share-block-mount-construction 2026-11-29] Ordinary repeated mounts open an ext4 device before consulting the live-superblock registry. | Mount syscall calls the filesystem constructor first, then superblock_from_filesystem performs keyed reuse. Linux two-mount guest control shows one on-disk mount count and retains the recovery flag until the last unmount; compare the same Oxide workload. | vfs |
