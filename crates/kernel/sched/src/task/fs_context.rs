@@ -163,6 +163,19 @@ impl super::Task {
     /// Obtain the shared Linux-style filesystem owner. # C: O(1)
     pub fn fs_context(&self) -> Arc<FsContext> { self.fs_context.lock().clone() }
 
+    /// Pin both mounted directory identities under one fs_struct state lock.
+    /// Early boot paths without a mount id require namespace resolution. # C: O(1)
+    pub fn mounted_root_and_cwd(&self) -> Option<((u64, Arc<Dentry>), (u64, Arc<Dentry>))> {
+        let owner = self.fs_context();
+        let state = owner.state.lock();
+        let root = state.root_vfs.as_ref()?;
+        let cwd = state.cwd_vfs.as_ref()?;
+        if root.mnt_id == vfs::mount::MNT_ID_NONE || cwd.mnt_id == vfs::mount::MNT_ID_NONE {
+            return None;
+        }
+        Some(((root.mnt_id, root.dentry.clone()), (cwd.mnt_id, cwd.dentry.clone())))
+    }
+
     /// Read the current working `struct path` directly from the shared
     /// filesystem owner. # C: O(1)
     pub fn fs_cwd_vfs(&self) -> Option<VfsPath> { self.fs_context().cwd_vfs() }

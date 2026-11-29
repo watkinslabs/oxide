@@ -75,10 +75,7 @@ pub(super) fn release(task: &Task) -> u64 {
 
 /// Canonical do_exit hook after userspace pthread teardown, before mm release. # C: O(log N_vmas)
 pub(crate) fn cleanup_at_exit(task: &Task) {
-    let mut state = task.nt_native_thread.lock();
-    let Some(child) = state.child.take() else { return; };
-    state.resume = None; state.terminate = None;
-    drop(state);
+    let Some(child) = task.nt_native_thread.lock().take_exiting_child() else { return; };
     // SAFETY: terminal task owns its mm until the canonical exit path drops it.
     let Some(mm) = (unsafe { task.mm_ref() }) else { return; };
     if let Some(teb) = hal::UserVirtAddr::new(task.nt_teb()) { let _ = elf_load::process_env::unmap_thread_teb(teb, mm); }
@@ -103,10 +100,8 @@ pub(crate) fn request_termination(task: &Arc<Task>, status: u32) -> bool {
 /// Primary return-to-user hook, before NT suspension. # C: O(1)
 pub(crate) unsafe fn exit_to_user(task: &Task, frame: *mut crate::arch_frame::UserRegs) -> Option<u64> {
     if frame.is_null() { return None; }
-    let state = task.nt_native_thread.lock();
-    let status = state.terminate?;
-    if !state.termination_ready(true) { return None; }
-    drop(state);
+    let status = task.nt_native_thread.pending_termination()?;
+    if !task.nt_native_thread.lock().termination_ready(true) { return None; }
     // SAFETY: return-to-user owns this live frame and the current Task's mm.
     let pe_pc = unsafe {
         #[cfg(target_arch = "x86_64")]

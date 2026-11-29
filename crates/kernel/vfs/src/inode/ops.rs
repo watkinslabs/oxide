@@ -148,7 +148,7 @@ impl Inode {
     pub fn permission(&self, mask: u32, cred: &namei::Cred) -> KResult<()> { self.i_op.permission(self, mask, cred) }
     /// `i_op->getattr` with the statx request mask and query flags. # C: O(1)
     pub fn getattr_mask(&self, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
-        self.i_op.getattr(self, idmap, request_mask, query_flags)
+        self.i_op.getattr(self, idmap, self.i_sb().as_deref(), request_mask, query_flags)
     }
     /// `i_op->getattr` for the `stat`-family callers, which have no statx mask:
     /// they ask for the basic set and accept whatever sync the backend prefers.

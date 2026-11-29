@@ -32,10 +32,10 @@ pub(super) fn detach_one(m: &Arc<Mount>) {
     // (possibly sleeping) `put_super_if_last` runs AFTER the lock is released.
     {
         let _w = super::MOUNT_WRITE.lock();
+        if let Some(d) = mp.as_ref() { super::hash_remove(parent, super::dptr(d), id); }
         super::unlink_from_parent(m);
         if let Some(o) = m.mnt_mp.lock().take() { put_mountpoint(&o); }
         super::mounts_unpublish(id);
-        if let Some(d) = mp.as_ref() { super::hash_remove(parent, super::dptr(d), id); }
     }
     // Lazy-umount deferral (Linux `umount_tree` + `mntput_no_expire`): the mount
     // is now unlinked from the tree (`MNT_DETACHED`). If an external reference

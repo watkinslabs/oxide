@@ -76,7 +76,21 @@ pub(super) fn preempt_count_add_local(n: u32) {
     { with_local(|slot| { slot.fetch_add(n, Ordering::AcqRel); }); }
 }
 
-// Checked before the sub: afterwards wrapping is indistinguishable from nesting.
+// The reschedule path consumes the old value. Ordinary guard release only
+// needs a local decrement; requesting the old value forces x86 to use XADD.
+#[inline]
+#[track_caller]
+pub(super) fn sub_without_reschedule(n: u32) {
+    #[cfg(any(feature = "debug-preempt", debug_assertions))]
+    let previous = preempt_count_load();
+    #[cfg(feature = "debug-preempt")]
+    super::debug::check_preempt_sub(previous, n);
+    #[cfg(debug_assertions)]
+    debug_assert!(previous >= n, "preempt_count_sub underflow");
+    preempt_count_add_local(n.wrapping_neg());
+}
+
+
 #[track_caller]
 pub(super) fn preempt_count_sub_local(n: u32) -> u32 {
     #[cfg(feature = "debug-preempt")]

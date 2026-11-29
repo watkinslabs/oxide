@@ -103,20 +103,21 @@ pub fn resolve_at_path_cred(dirfd: i32, raw: &str, flags: vfs::LookupFlags, cred
 
 /// # C: O(components × dir-lookup) + O(symlinks)
 fn resolve_at_path_cred_once(dirfd: i32, raw: &str, mut flags: vfs::LookupFlags, cred: vfs::Cred) -> Result<vfs::VfsPath, i64> {
-    // Linux `path_init` acquires the resolution root once and uses that same
-    // path for an absolute pathname; it does not fetch or validate dirfd.
-    // Keeping the root pair here also avoids the old absolute-path double
-    // call through `dirfd_base`.
-    let (root, beneath) = resolution_root_vfs().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-    let (mid, base) = if raw.as_bytes().first() == Some(&b'/') {
-        (root.mnt_id, root.dentry.clone())
-    } else {
-        // `true`: the plain `*at` family ignores dirfd for absolute paths;
-        // relative paths still validate and use the caller's dirfd.
-        dirfd_base(dirfd, b"resolve_at_path", raw, true)?
+    let absolute = raw.starts_with('/');
+    let mounted = if dirfd == AT_FDCWD && !absolute {
+        current_task().and_then(sched::Task::mounted_root_and_cwd)
+    } else { None };
+    let ((root_mid, root), (mid, base), beneath) = match mounted {
+        Some((root, cwd)) => (root, cwd, true),
+        None => {
+            let (root, beneath) = resolution_root_vfs().ok_or(-(Errno::Enoent.as_i32() as i64))?;
+            let base = if absolute { (root.mnt_id, root.dentry.clone()) }
+                else { dirfd_base(dirfd, b"resolve_at_path", raw, true)? };
+            ((root.mnt_id, root.dentry), base, beneath)
+        }
     };
     flags.beneath = flags.beneath || beneath;
-    vfs::path_lookup_at_root_cred(base, mid, root.dentry, root.mnt_id, raw, flags, cred)
+    vfs::path_lookup_at_root_cred(base, mid, root, root_mid, raw, flags, cred)
         .map_err(|e| {
             if e == vfs::VfsError::Enotdir {
                 trace_enotdir(b"resolve_at_path", dirfd, raw, b"walk", None, mid, b"");
@@ -242,7 +243,8 @@ fn stat_at_target<T>(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags,
     if path_ptr == 0 {
         if !flags.empty { return Err(-(Errno::Efault.as_i32() as i64)); }
     } else {
-        let name = crate::namei_common::read_user_path_allow_empty(path_ptr)?;
+        let mut buf = [0; 64];
+        let name = crate::namei_common::read_user_path_buffered(path_ptr, &mut buf)?;
         if !name.is_empty() { return resolve_at_path(dirfd, &name, flags).map(from_path); }
         if !flags.empty { return Err(-(Errno::Enoent.as_i32() as i64)); }
     }

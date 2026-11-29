@@ -9,6 +9,7 @@
 extern crate alloc;
 use crate::idmap::Idmap;
 use crate::inode::Inode;
+use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
 use crate::types::FileType;
 
@@ -293,6 +294,13 @@ pub fn default_perm_for(ft: FileType) -> u16 {
 /// the mount `idmap` to the owner ids. An identity idmap returns the raw fs ids,
 /// so the output is byte-identical to the pre-idmap stat path. # C: O(1)
 pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
+    let sb = inode.i_sb();
+    generic_fillattr_with_super(inode, idmap, sb.as_deref())
+}
+
+/// Fill attributes using the owning superblock pinned for this inode operation.
+/// A detached inode uses its own block size and synthetic identity. # C: O(1)
+pub fn generic_fillattr_with_super(inode: &Inode, idmap: &Idmap, sb: Option<&SuperBlock>) -> Kstat {
     let ft = inode.file_type();
     // ONE place builds the `S_IFMT` half of the mode: `FileType::to_ifmt`
     // (shared with `Inode::i_mode`). `st_rdev` is only meaningful for device
@@ -310,8 +318,7 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
     // reports its mount's block size. `blksize()` is only the fallback for
     // SB-less anon inodes (pidfd/pipe/socket — pending D35's anon SB). The same
     // effective allocation unit also drives `st_blocks` (see `blocks_for`).
-    let sb = inode.i_sb();
-    let bsize = sb.as_ref().map(|s| s.s_blocksize).unwrap_or_else(|| inode.blksize());
+    let bsize = inode.blksize_with_super(sb);
     let size = inode.size();
     let blocks = inode.blocks();
     // `stx_btime` is only valid when the inode stores a real creation time.
@@ -348,7 +355,7 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         mtime:    inode.mtime().unwrap_or_default(),
         ctime:    inode.ctime().unwrap_or_default(),
         btime,
-        dev:      inode.stat_dev_with_super(sb.as_deref()),
+        dev:      inode.stat_dev_with_super(sb),
         // `change_cookie` is NOT filled here: querying the i_version latches the
         // QUERIED flag, a side effect a plain stat must avoid. Only the
         // request-mask-gated `vfs_getattr_mask` populates it (Linux gates the
@@ -394,8 +401,8 @@ pub fn blocks_for(size: u64, bsize: u32) -> u64 {
 ///   and BOTH are advertised in `attributes_mask` unconditionally
 ///   — a clear bit then means "not an automount", not
 ///   "unknown". # C: O(1)
-fn vfs_getattr_post(inode: &crate::inode::InodeRef, st: &mut Kstat) {
-    if inode.i_sb().map(|s| s.s_flags() & crate::superblock::SB_NOATIME != 0).unwrap_or(false) {
+fn vfs_getattr_post(inode: &Inode, sb: Option<&SuperBlock>, st: &mut Kstat) {
+    if sb.is_some_and(|s| s.s_flags() & crate::superblock::SB_NOATIME != 0) {
         st.result_mask &= !STATX_ATIME;
     }
     if inode.i_op().is_automount(inode) { st.attributes |= STATX_ATTR_AUTOMOUNT; }
@@ -407,9 +414,7 @@ fn vfs_getattr_post(inode: &crate::inode::InodeRef, st: &mut Kstat) {
 /// `i_op->getattr` (override) or `generic_fillattr` (default), then applies the
 /// VFS-level mask/attribute rules in [`vfs_getattr_post`]. # C: O(1)
 pub fn vfs_getattr(inode: &crate::inode::InodeRef, idmap: &Idmap) -> Kstat {
-    let mut st = inode.getattr(idmap);
-    vfs_getattr_post(inode, &mut st);
-    st
+    vfs_getattr_mask(inode, idmap, STATX_BASIC_STATS, 0)
 }
 
 /// `vfs_getattr` with the statx `request_mask` honored for the request-gated
@@ -422,8 +427,9 @@ pub fn vfs_getattr(inode: &crate::inode::InodeRef, idmap: &Idmap) -> Kstat {
 /// `generic_fillattr`. # C: O(1)
 pub fn vfs_getattr_mask(inode: &crate::inode::InodeRef, idmap: &Idmap,
                         request_mask: u32, query_flags: u32) -> Kstat {
-    let mut st = inode.getattr_mask(idmap, request_mask, query_flags);
-    vfs_getattr_post(inode, &mut st);
+    let sb = inode.i_sb();
+    let mut st = inode.i_op().getattr(inode, idmap, sb.as_deref(), request_mask, query_flags);
+    vfs_getattr_post(inode, sb.as_deref(), &mut st);
     if request_mask & STATX_CHANGE_COOKIE != 0 && inode.i_version_raw().is_some() {
         st.change_cookie = crate::inode::inode_query_iversion(inode.as_ref());
         st.result_mask |= STATX_CHANGE_COOKIE;

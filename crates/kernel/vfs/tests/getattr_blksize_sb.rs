@@ -72,3 +72,30 @@ fn sbless_inode_falls_back_to_inode_blksize() {
     let st = vfs::generic_fillattr(&anon_inode(), &IDENTITY);
     assert_eq!(st.blksize, 4096, "no i_sb() -> generic 4096 blksize() fallback");
 }
+
+#[test]
+fn getattr_keeps_one_superblock_across_backend_and_vfs_mask() {
+    use std::sync::Mutex;
+    use vfs::getattr::{generic_fillattr_with_super, STATX_ATIME};
+    use vfs::superblock::SB_NOATIME;
+
+    struct DropOwner(Mutex<Option<Arc<SuperBlock>>>);
+    impl vfs::InodeOps for DropOwner {
+        fn getattr(&self, inode: &vfs::Inode, idmap: &vfs::Idmap, sb: Option<&SuperBlock>,
+                   _mask: u32, _flags: u32) -> vfs::Kstat {
+            drop(self.0.lock().unwrap().take());
+            generic_fillattr_with_super(inode, idmap, sb)
+        }
+    }
+
+    let owner = sb(2048);
+    owner.set_s_flags(SB_NOATIME, 0);
+    let weak = Arc::downgrade(&owner);
+    let ops = Arc::new(DropOwner(Mutex::new(Some(owner))));
+    let inode = InodeBuilder::new(7, mk_mode(FileType::Regular, 0), ops, default_file_ops())
+        .sb(weak.clone()).build();
+    let st = vfs::vfs_getattr(&inode, &IDENTITY);
+    assert_eq!(st.blksize, 2048);
+    assert_eq!(st.result_mask & STATX_ATIME, 0);
+    assert!(weak.upgrade().is_none());
+}

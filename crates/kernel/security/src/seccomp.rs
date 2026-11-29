@@ -36,7 +36,7 @@ pub mod ptrace_read;
 pub mod notif;
 
 pub use action::{more_restrictive, strict_allows, Sigsys, Verdict};
-pub use entry::{check, do_seccomp, mode_of_current, prctl_seccomp_op, prctl_set_seccomp, sys_seccomp};
+pub use entry::{check, check_task, do_seccomp, mode_of_current, prctl_seccomp_op, prctl_set_seccomp, sys_seccomp};
 pub use insn::{SeccompData, SockFilter};
 pub use ptrace_read::{filter_read_allowed, nth_filter, nth_filter_flags};
 pub use uapi::*;
