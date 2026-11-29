@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 645** — 627 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 646** — 627 `OPEN`, 19 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1099,3 +1099,4 @@ representation, including every subauthority.
 | KI-0931 | IN-PROGRESS B3631-ext4-new-dir-journal | DEFECT | high | [CLAIMED B3631-ext4-new-dir-journal 2026-11-29] Creating a file inside a new directory returns EIO after a prior directory is removed on the Fedora root image. | C1582 guest, pristine template passes e2fsck -fn. First fixture create/open/unlink/rmdir passed, next 59 samples failed during create. Offline e2fsck finds trace-gnome inode 90586 dot and parent inconsistent and block checksum wrong. Raw serial, fixture and post-run images retained. | ext4 |
 | KI-0932 | OPEN | DEFECT | high | strace following the PTY shell reports stray exec events and out-of-order syscall entry/exit stops, invalidating the prompt-bound count. | C1582 real guest: launcher.log emitted Stray PTRACE_EVENT_EXEC and phase diagnostics; guest Fedora Bash reaches a prompt but trace omits expected child execs. Linux comparator has child execs. Preserve original capture; reject count. | ptrace |
 | KI-0933 | IN-PROGRESS B3631-ext4-new-dir-journal | DEFECT | high | [CLAIMED B3631-ext4-new-dir-journal 2026-11-29] Freeing an orphan clears the extent header on disk while the extent-format flag remains set. | A pristine Fedora ext4 root passes e2fsck -fn. The hosted 300-file boot churn on the unchanged kernel and on the directory repair both make e2fsck report three live directory inodes in a table block containing reclaimed slots. Truncation already persisted the empty extent tree before eviction erased i_block. | ext4 |
+| KI-0934 | IN-PROGRESS C1583-ext4-upstream-tests | COVERAGE | high | [CLAIMED C1583-ext4-upstream-tests 2026-11-29] The ext4 compatibility suite lacks a repeatable comparison against upstream Linux ext4 tests. | Current hosted image checks reproduce two independent metadata defects. No upstream fstests runner or inventory of ext4 KUnit coverage exists in the checkout. | ext4 |
