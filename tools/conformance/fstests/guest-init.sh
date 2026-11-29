@@ -24,7 +24,10 @@ export FSTYP=ext4 TEST_DEV=/dev/vdb SCRATCH_DEV=/dev/vdc
 export TEST_DIR=/run/test SCRATCH_MNT=/run/scratch RESULT_BASE=/run/results
 export USER=root LOGNAME=root
 uname -a
-sha256sum check tests/ext4/001 tests/generic/{360,423}
+mapfile -t cases < selected-cases
+(( ${#cases[@]} > 0 ))
+sha256sum check "${cases[@]/#/tests/}"
+cp selected-cases /run/results/selected-cases
 # The upstream runner expects the test filesystem to be mounted.
 mount -t ext4 "$TEST_DEV" "$TEST_DIR"
 cat /proc/self/mountinfo > /run/results/mountinfo
@@ -32,7 +35,7 @@ findmnt -rn -o SOURCE,TARGET,FSTYPE > /run/results/findmnt || :
 df -TP > /run/results/df || :
 rc=0
 # Capture shell setup failures even when the upstream runner exits before writing xUnit.
-BASH_XTRACEFD=3 bash -x ./check -R xunit ext4/001 generic/360 generic/423 \
+BASH_XTRACEFD=3 bash -x ./check -R xunit "${cases[@]}" \
     3>/run/results/check.trace >/run/results/console 2>&1 || rc=$?
 cat /run/results/console
 echo "$rc" > /run/results/check.exit

@@ -3,11 +3,22 @@ import pathlib
 import sys
 import xml.etree.ElementTree as ET
 
+from cases import DEFAULT_CASES, validate
+
 
 def report(guest, output):
     result_dir = output / "results"
     document = ET.parse(result_dir / "result.xml")
-    expected = {"ext4/001", "generic/360", "generic/423"}
+    manifest = output.parent / "selected-cases"
+    recorded = result_dir / "selected-cases"
+    # Runs prepared before case selection always used the original three.
+    if manifest.exists() or recorded.exists():
+        names = validate(manifest.read_text().splitlines())
+        if recorded.read_text().splitlines() != names:
+            raise ValueError("guest case selection differs from the prepared fixture")
+    else:
+        names = DEFAULT_CASES
+    expected = set(names)
     seen = set()
     passed = True
     for case in document.findall(".//testcase"):

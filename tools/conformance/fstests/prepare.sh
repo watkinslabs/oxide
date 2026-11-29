@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compare unchanged upstream filesystem tests on identical disposable ext4 devices.
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    echo "usage: $0 FSTESTS_GIT ROOT_EXT4_IMAGE LINUX_BZIMAGE OXIDE_MULTIBOOT_ELF NEW_RUN_DIRECTORY" >&2
+if [[ $# -lt 5 ]]; then
+    echo "usage: $0 FSTESTS_GIT ROOT_EXT4_IMAGE LINUX_BZIMAGE OXIDE_MULTIBOOT_ELF NEW_RUN_DIRECTORY [ext4/NNN|generic/NNN ...]" >&2
     exit 2
 fi
 source_dir=$(realpath "$1")
@@ -10,19 +10,19 @@ root_img=$(realpath "$2")
 linux_img=$(realpath "$3")
 oxide_elf=$(realpath "$4")
 run=$(realpath -m "$5")
+shift 5
 here=$(cd "$(dirname "$0")" && pwd)
 revision=d07dca72d2455f4ba8c660ad4c008541ccccb707
 mkdir "$run"
 mkdir -p "$run"/{build,payload,iso/boot/grub}
 git -C "$source_dir" archive "$revision" | tar -xC "$run/build"
 make -C "$run/build" -j"${JOBS:-4}" >"$run/build.log" 2>&1
+python3 "$here/cases.py" "$run/build" "$run/payload" "$@"
+cp "$run/payload/selected-cases" "$run/selected-cases"
 # Common setup needs the genuine upstream fsx and fsstress helpers.
 (
     cd "$run/build"
     cp -a common check tools randomize.awk "$run/payload/"
-    for group in generic ext4; do mkdir -p "$run/payload/tests/$group"; done
-    cp tests/ext4/{001,001.*,group.list} "$run/payload/tests/ext4/"
-    cp tests/generic/{360,360.out,423,423.out,group.list} "$run/payload/tests/generic/"
     mkdir -p "$run/payload"/{ltp,src,bin,lib}
     cp ltp/{fsx,fsstress} "$run/payload/ltp/"
     cp src/{af_unix,feature,getpagesize,lstat64,stat_test,soak_duration.awk} "$run/payload/src/"

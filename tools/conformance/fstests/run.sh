@@ -39,4 +39,4 @@ if ! tar -xzf "$out/evidence.img" -C "$out/results"; then
     echo "$guest: missing guest evidence; see $out/serial.log" >&2
     exit 1
 fi
-python3 "$here/result.py" "$guest" "$out"
+python3 -B "$here/result.py" "$guest" "$out"
