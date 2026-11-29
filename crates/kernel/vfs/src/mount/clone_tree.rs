@@ -73,7 +73,7 @@ pub(super) fn clone_mnt(src: &Arc<Mount>, ty: CloneType, pg: u64, master: &Arc<M
     let sb = src.sb.clone();
     let grabbed = sb.grab_active();
     hal::kassert!(grabbed, "clone_mnt: live source SB must grab an active ref");
-    let clone = new_mount(sb, src.mount_point_str(), None, 0, new_id, ns);
+    let clone = new_mount(sb, src.mount_point_str(), None, 0, new_id, ns, Some(src.devname.clone()));
     if let Some(root) = src.mnt_root() { *clone.mnt_root.lock() = Some(root); }
     clone.flags.store(src.flags.load(Ordering::Acquire), Ordering::Release);
     clone.install_idmap(src.idmap()); // Linux `clone_mnt` retains it on every clone path.

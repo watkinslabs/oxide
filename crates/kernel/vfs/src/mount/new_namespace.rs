@@ -34,6 +34,7 @@ pub enum NsMountSource {
         mnt_flags: u64,
         lock_flags: u32,
         idmap: Option<Arc<crate::idmap::Idmap>>,
+        source: Option<Arc<str>>,
     },
     /// `open_tree(OPEN_TREE_NAMESPACE)`: a copy of the mount subtree at `base`
     /// inside `src`. `recursive` is `AT_RECURSIVE` — the whole bindable subtree
@@ -108,8 +109,8 @@ pub fn create_new_namespace(source: NsMountSource) -> KResult<(Arc<Mount>, mntns
     let mp = ns_root.mnt_root().ok_or(VfsError::Einval)?;
 
     let top = match source {
-        NsMountSource::NewSuperblock { sb, mnt_flags, lock_flags, idmap } =>
-            mount_sb_over(sb, mnt_flags, lock_flags, idmap, &ns, &ns_root, &mp, slave)?,
+        NsMountSource::NewSuperblock { sb, mnt_flags, lock_flags, idmap, source } =>
+            mount_sb_over(sb, source, mnt_flags, lock_flags, idmap, &ns, &ns_root, &mp, slave)?,
         NsMountSource::Tree { src, base, recursive } =>
             copy_tree_over(&src, &base, recursive, &ns, &ns_root, &mp, slave)?,
     };
@@ -144,13 +145,13 @@ fn copy_ns_root(old_root: &Arc<Mount>, ns: &mntns::MntNamespaceRef, slave: bool)
 
 /// `fsmount`'s arm: a fresh mount over `sb`, stacked on the root copy.
 /// # C: O(log N)
-fn mount_sb_over(sb: Arc<SuperBlock>, mnt_flags: u64, lock_flags: u32,
+fn mount_sb_over(sb: Arc<SuperBlock>, source: Option<Arc<str>>, mnt_flags: u64, lock_flags: u32,
     idmap: Option<Arc<crate::idmap::Idmap>>, ns: &mntns::MntNamespaceRef,
     ns_root: &Arc<Mount>, mp: &Arc<Dentry>, slave: bool) -> KResult<Arc<Mount>>
 {
     let reservation = mntns::MountReservation::reserve(ns, 1)?;
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
-    let m = new_mount(sb, String::from("/"), Some(mp.clone()), ns_root.mnt_id, mnt_id, ns.id());
+    let m = new_mount(sb, String::from("/"), Some(mp.clone()), ns_root.mnt_id, mnt_id, ns.id(), source);
     if mnt_flags != 0 { m.flags.store(mnt_flags & MNT_OPTION_MASK, Ordering::Release); }
     if lock_flags != 0 { m.set_internal_flag(lock_flags); }
     if let Some(map) = idmap { m.install_idmap(map); }

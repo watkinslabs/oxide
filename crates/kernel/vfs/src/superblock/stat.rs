@@ -5,6 +5,12 @@ use crate::types::KResult;
 use super::{SbStatFs, SuperBlock};
 
 impl SuperBlock {
+    /// Major and minor of this filesystem for mountinfo and statmount. # C: O(1)
+    pub fn device_number(&self) -> (u32, u32) {
+        let dev = self.s_dev as u32;
+        (crate::kdev_major(dev), crate::kdev_minor(dev))
+    }
+
     /// `statfs_by_dentry`: run `s_op->statfs`, then apply the
     /// VFS-side defaults — `f_type`/`f_bsize`/`f_fsid` from the superblock and
     /// `f_frsize = f_bsize` when the backend left it zero. `f_namelen` defaults

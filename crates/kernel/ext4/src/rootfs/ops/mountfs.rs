@@ -225,6 +225,7 @@ impl vfs::SuperOps for Ext4SuperOps {
 
 pub struct Ext4Mount {
     pub(super) st: Arc<RootfsState>,
+    /// Device-node number in the block registry's userspace encoding.
     dev_t: Option<u64>,
 }
 
@@ -304,7 +305,7 @@ impl vfs::fs::FileSystem for Ext4Mount {
     fn sb_flags(&self) -> u64 {
         if self.st.mount.behaviour().posix_acl { vfs::superblock::SB_POSIXACL } else { 0 }
     }
-    fn dev_id(&self) -> Option<u64> { self.dev_t }
+    fn dev_id(&self) -> Option<u64> { self.dev_t.map(|dev| u64::from(vfs::new_decode_dev(dev as u32))) }
     fn sysfs_name(&self) -> Option<String> {
         self.dev_t.and_then(|dt| block::registry::by_dev(dt as u32).map(|d| d.name.clone()))
     }

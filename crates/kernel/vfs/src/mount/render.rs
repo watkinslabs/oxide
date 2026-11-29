@@ -78,7 +78,18 @@ pub fn mountinfo_optional_fields(m: &Arc<super::Mount>) -> String {
 
 /// Render mountinfo field 10 (`source`) from VFS/SB ownership. # C: O(len name)
 pub fn mountinfo_source_field(m: &Arc<super::Mount>) -> String {
-    m.sb().show_devname().unwrap_or_else(|| String::from(m.sb().s_type.name()))
+    let source = m.sb().show_devname().unwrap_or_else(|| String::from(m.devname.as_ref()));
+    let mut escaped = String::with_capacity(source.len());
+    for ch in source.chars() {
+        match ch {
+            ' ' => escaped.push_str("\\040"),
+            '\t' => escaped.push_str("\\011"),
+            '\n' => escaped.push_str("\\012"),
+            '\\' => escaped.push_str("\\134"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 /// Render mountinfo field 11 (`super options`). # C: O(1)

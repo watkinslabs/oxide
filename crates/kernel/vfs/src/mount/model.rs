@@ -38,6 +38,8 @@ static NEXT_PEER_GROUP: AtomicU64 = AtomicU64::new(1);
 pub struct Mount {
     /// The mounted-instance superblock (Linux `mnt_sb`).
     pub sb: Arc<SuperBlock>,
+    /// Source supplied when this mount was created. Bind and namespace clones inherit it.
+    devname: Arc<str>,
     /// Rendered mount path — WRITE at attach/move, READ only by /proc. Behind
     /// a lock so MS_MOVE / pivot_root mutate it in place (no Arc rebuild,
     /// which would invalidate the intrusive links).
@@ -423,10 +425,10 @@ pub fn parent_mnt_id(m: &Mount) -> u64 { m.parent_id.load(Ordering::Acquire) }
 /// mounted on anything), its own parent (as a namespace root is). Separate entry
 /// point so `anon.rs` never re-implements `new_mount`'s field discipline.
 /// # C: O(1)
-pub(crate) fn new_mount_for_anon(sb: Arc<SuperBlock>, rendered: String, mnt_id: u64, ns: u64)
+pub(crate) fn new_mount_for_anon(sb: Arc<SuperBlock>, rendered: String, mnt_id: u64, ns: u64, source: Option<Arc<str>>)
     -> Arc<Mount>
 {
-    new_mount(sb, rendered, None, mnt_id, mnt_id, ns)
+    new_mount(sb, rendered, None, mnt_id, mnt_id, ns, source)
 }
 
 /// Publish / unpublish for the anonymous-mount path. Same arena, same indices —
@@ -438,11 +440,12 @@ pub(crate) fn mounts_publish_anon(m: Arc<Mount>) { mounts_publish(m); }
 pub(crate) fn mounts_unpublish_anon(id: u64) -> Option<Arc<Mount>> { mounts_unpublish(id) }
 
 fn new_mount(sb: Arc<SuperBlock>, rendered: String, mountpoint: Option<Arc<Dentry>>,
-             parent_id: u64, mnt_id: u64, ns: u64) -> Arc<Mount> {
+             parent_id: u64, mnt_id: u64, ns: u64, source: Option<Arc<str>>) -> Arc<Mount> {
     let mnt_root = sb.s_root();
     #[cfg(feature = "debug-mnt")]
     mntcreate_log("new_mount", mnt_id, parent_id, mountpoint.as_ref(), mnt_root.as_ref(), Some(&sb));
     Arc::new(Mount {
+        devname: source.unwrap_or_else(|| Arc::from(sb.s_type.name())),
         sb, rendered_path: Spinlock::new(rendered), mountpoint: Spinlock::new(mountpoint),
         parent_id: AtomicU64::new(parent_id), mnt_id,
         propagation: AtomicU8::new(Propagation::Private as u8),
