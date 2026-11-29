@@ -140,7 +140,7 @@ d_hash:    Some(|_dir, name| {
         for b in name.bytes() { h = (h ^ (b.to_ascii_lowercase() as u64)).wrapping_mul(0x100000001B3); }
         (h ^ (h >> 32)) as u32
 }),
-d_compare: Some(|name, cand| name.eq_ignore_ascii_case(cand.name())),
+d_compare: Some(|name, cand| name.eq_ignore_ascii_case(&cand.name())),
 d_revalidate: None, d_weak_revalidate: None, d_delete: None, d_release: None, d_iput: None, d_dname: None, d_init: None, d_prune: None,
 };
 #[test]

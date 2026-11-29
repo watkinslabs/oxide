@@ -4,8 +4,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::dentry::Dentry;
 
-use super::alloc::{d_add, d_add_negative};
-use super::lifecycle::d_drop;
+use super::hash::DENTRY_HASHTABLE;
+use alloc::string::String;
 
 // ---------------------------------------------------------------------------
 // Global rename seqlock (`16§2`, Linux `rename_lock`). A SINGLE
@@ -16,6 +16,7 @@ use super::lifecycle::d_drop;
 // directory rename. EVEN = no rename in flight, ODD = a `d_move` is rehoming.
 // ---------------------------------------------------------------------------
 
+static RENAME_WRITER: sync::Spinlock<(), sync::Rename> = sync::Spinlock::new(());
 static RENAME_LOCK: AtomicU32 = AtomicU32::new(0);
 
 /// Begin a lock-free whole-path read (Linux `read_seqbegin(&rename_lock)`): spin
@@ -38,35 +39,72 @@ pub fn rename_lock_retry(start: u32) -> bool {
     RENAME_LOCK.load(Ordering::Acquire) != start
 }
 
-/// Open the global rename window (Linux `write_seqlock(&rename_lock)` at the top
-/// of `d_move`): advance `RENAME_LOCK` to ODD so every in-flight whole-path
-/// reader fails `rename_lock_retry`. MUST be paired with [`rename_unlock`].
-/// # C: O(1)
-fn rename_lock() { RENAME_LOCK.fetch_add(1, Ordering::Release); }
+/// A rendered path spans multiple dentries. Retry if their bindings came
+/// from different rename generations.
+/// # C: O(cost of read) per attempt
+pub(crate) fn read_rename_consistent<T>(mut read: impl FnMut() -> T) -> T {
+    loop {
+        let seq = rename_lock_read_begin();
+        let value = read();
+        if !rename_lock_retry(seq) { return value; }
+    }
+}
 
-/// Close the global rename window (Linux `write_sequnlock(&rename_lock)`):
-/// advance back to EVEN — a new generation. # C: O(1)
-fn rename_unlock() { RENAME_LOCK.fetch_add(1, Ordering::Release); }
-/// Rename `old` to `(new_parent, new_name)` (Linux `d_move`). Unhashes
-/// `old` from its current parent and rehomes its inode under the new
-/// (parent,name) key, so `d_lookup(old_parent, old_name)` misses and
-/// `d_lookup(new_parent, new_name)` hits. # C: O(1) expected
+/// Remove only the name indexes. A moved dentry keeps its inode, alias,
+/// open references, children, mountpoint and accounting.
+fn unhash_name(d: &Arc<Dentry>) {
+    let (parent, name) = d.parent_and_name();
+    DENTRY_HASHTABLE.remove(d);
+    if let Some(parent) = parent { parent.forget_child_if(&name, d); }
+}
+
+/// Ordinary invalidation and rename must agree on which hash key is removed.
+pub(super) fn drop_name(d: &Arc<Dentry>) {
+    let _writer = RENAME_WRITER.lock();
+    unhash_name(d);
+}
+
+/// Publish the same dentry at its new location. The parent directories'
+/// inode locks exclude slow lookups and namespace mutations during the move.
+fn publish(d: &Arc<Dentry>, parent: &Arc<Dentry>, name: String, hash: u32) {
+    d.set_location(parent.clone(), &name, hash);
+    parent.replace_child(name, d.clone());
+    DENTRY_HASHTABLE.insert(d);
+}
+
+/// Re-key a dentry while keeping its identity and subtree. # C: O(bucket length)
 pub fn d_move(old: &Arc<Dentry>, new_parent: &Arc<Dentry>, new_name: &str) -> Arc<Dentry> {
-    // Linux `__d_move` runs under `write_seqlock(&rename_lock)` (the GLOBAL
-    // rename seqcount) AND brackets the rehome in `write_seqcount_begin/end(
-    // &dentry->d_seq)` (the per-dentry one). The global lock invalidates any
-    // in-flight WHOLE-PATH walk (a sibling component shifting under a directory
-    // rename); the per-dentry `d_seq` lets a walker holding `old` detect the move
-    // (`read_seqretry`) and re-look-up the new (parent,name). Take the global
-    // first, then the per-dentry, mirroring Linux's nesting order.
-    rename_lock();
+    let hash = Dentry::compute_hash(Some(new_parent), new_name);
+    let name = String::from(new_name);
+    let _writer = RENAME_WRITER.lock();
+    RENAME_LOCK.fetch_add(1, Ordering::AcqRel);
     old.seq_write_begin();
-    d_drop(old);
-    let moved = match old.inode() {
-        Some(inode) => d_add(new_parent, new_name, inode),
-        None        => d_add_negative(new_parent, new_name),
-    };
+    unhash_name(old);
+    if let Some(displaced) = new_parent.cached_child(&name) {
+        unhash_name(&displaced);
+    }
+    publish(old, new_parent, name, hash);
     old.seq_write_end();
-    rename_unlock();
-    moved
+    RENAME_LOCK.fetch_add(1, Ordering::Release);
+    old.clone()
+}
+
+/// Exchange two live bindings under the same rename sequence window.
+/// # C: O(bucket length + log(number of children)) index operations
+pub fn d_exchange(first: &Arc<Dentry>, second: &Arc<Dentry>) {
+    let _writer = RENAME_WRITER.lock();
+    if Arc::ptr_eq(first, second) { return; }
+    let (Some(a), a_name) = first.parent_and_name() else { return };
+    let (Some(b), b_name) = second.parent_and_name() else { return };
+    let (a_hash, b_hash) = (first.d_hash(), second.d_hash());
+    RENAME_LOCK.fetch_add(1, Ordering::AcqRel);
+    first.seq_write_begin();
+    second.seq_write_begin();
+    unhash_name(first);
+    unhash_name(second);
+    publish(first, &b, b_name, b_hash);
+    publish(second, &a, a_name, a_hash);
+    second.seq_write_end();
+    first.seq_write_end();
+    RENAME_LOCK.fetch_add(1, Ordering::Release);
 }

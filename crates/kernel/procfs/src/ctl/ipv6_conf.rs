@@ -181,7 +181,7 @@ impl FileOps for ConfRootOps {
 
 fn revalidate(dentry: &Arc<Dentry>, _reval: bool) -> bool {
     if dentry.inode().is_none() { return false; }
-    let mut current = Some(dentry.as_ref());
+    let mut current = Some(dentry.clone());
     while let Some(node) = current {
         if let Some(inode) = node.inode() {
             if let Some(data) = inode.private::<ConfDirData>() {
@@ -192,7 +192,7 @@ fn revalidate(dentry: &Arc<Dentry>, _reval: bool) -> bool {
                     .is_some_and(|live| Arc::ptr_eq(&live, conf));
             }
         }
-        current = node.parent().map(|parent| parent.as_ref());
+        current = node.parent();
     }
     true
 }

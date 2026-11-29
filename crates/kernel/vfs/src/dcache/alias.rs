@@ -11,8 +11,7 @@ use super::rename::d_move;
 
 /// Find the current named dentry for an inode (Linux `d_find_alias`).
 /// Anonymous and unhashed aliases are excluded: a final pathname operation
-/// must act on the inode's live `(parent,name)` cache entry, not on the stale
-/// dentry retained by an open file across `d_move`. # C: O(N_aliases)
+/// needing any reachable name can skip aliases detached by unlink. # C: O(N_aliases)
 pub fn d_find_hashed_alias(inode: &InodeRef) -> Option<Arc<Dentry>> {
     let sb = inode.i_sb()?;
     sb.i_aliases(inode.ino()).into_iter().find(|d| {
@@ -52,7 +51,7 @@ pub fn d_splice_alias(inode: InodeRef, d: &Arc<Dentry>) -> Arc<Dentry> {
                 // Reattach the disconnected dir alias under (parent, d.name):
                 // d_move unhashes/forgets `alias`, then re-keys `inode` at the
                 // new (parent,name) so it is the sole connected dir dentry.
-                return d_move(&alias, parent, d.name());
+                return d_move(&alias, &parent, &d.name());
             }
         }
     }

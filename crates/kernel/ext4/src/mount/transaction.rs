@@ -102,7 +102,7 @@ impl Mount {
     {
         if self.batch_is_running() { return self.run_batch_handle(f); }
         self.txn_acquire();
-        let r = self.run_journaled_inner(f, false);
+        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, false));
         self.txn_release();
         r
     }
@@ -116,7 +116,7 @@ impl Mount {
     {
         if self.batch_is_running() { return self.run_batch_handle(f); }
         self.txn_acquire();
-        let r = self.run_journaled_inner(f, true);
+        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, true));
         self.txn_release();
         r
     }
@@ -134,6 +134,7 @@ impl Mount {
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
         self.txn_acquire();
+        if let Err(e) = self.check_journal_writable() { self.txn_release(); return Err(e); }
         if !self.batch_is_running() {
             let r = self.run_journaled_inner(f, false);
             self.txn_release();
@@ -211,7 +212,7 @@ impl Mount {
     /// `handles` removes an entry exactly when its last frame retires, so a
     /// newly inserted context is the one transition that increments it.
     /// # C: O(log N) map admission + O(1) count update
-    fn batch_frame_push(&self) {
+    pub(in crate::mount) fn batch_frame_push(&self) {
         let id = crate::mount::core::ctx_id();
         let mut s = self.state.lock();
         if !s.handles.contains_key(&id) { s.active_handles += 1; }

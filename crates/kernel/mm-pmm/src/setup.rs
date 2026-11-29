@@ -32,6 +32,8 @@ mod refs;
 mod metadata;
 mod page_lock;
 mod rmap;
+mod file_writeback;
+pub use file_writeback::clean_file_page_mappings;
 mod contig;
 mod direct_map;
 mod page_tables;

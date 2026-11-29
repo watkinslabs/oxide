@@ -56,6 +56,7 @@ impl AddressSpace {
         DR: FnMut(u64),
         IR: FnMut(u64),
     {
+        let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
         let vma_start = vma.start.as_u64();
         let (window_start, window_end) = fault_around_window(
             vma_start, vma.end.as_u64(), fault_va, backing_off, backing.size_hint(),
@@ -86,7 +87,7 @@ impl AddressSpace {
             // start and `frame.pa` is a 4 KiB page-cache frame this iteration holds a
             // reference on (taken above when the backing did not already hold one).
             let installed = unsafe {
-                self.map_if_absent::<M>(Va(va), Pa(frame.pa), flags, PageSize::P4K)
+                self.map_if_absent_when::<M>(Va(va), Pa(frame.pa), flags, PageSize::P4K, || snapshot.current())
             };
             if installed {
                 self.accounting.install_pte(vma);

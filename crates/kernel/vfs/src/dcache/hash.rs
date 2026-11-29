@@ -136,7 +136,8 @@ impl DentryHashTable {
             // SAFETY: the writer lock prevents unlink and node reclamation in
             // this locked compatibility path.
             let e = unsafe { &(*node).dentry };
-            if e.key_matches(parent, qhash, name) {
+            if e.try_read_seqbegin().is_some_and(|seq|
+                e.key_matches_rcu(&_rcu, parent, qhash, name) && !e.read_seqretry(seq)) {
                 // Corruption-hunt guard (state.md): the strong-count probe is
                 // diagnostic-only. Linux lookup_fast() does not load or assert
                 // an object reference count on every cached hit; production
@@ -169,7 +170,7 @@ impl DentryHashTable {
     /// candidate alive until the read-side critical section ends. A concurrent
     /// unhash can therefore cause a false negative, which callers handle by
     /// taking the normal filesystem lookup path. # C: O(bucket_len)
-    pub(super) fn lookup_rcu(&self, _guard: &sync::RcuReadGuard, parent: *const Dentry, qhash: u32, name: &str) -> Option<Arc<Dentry>> {
+    pub(super) fn lookup_rcu(&self, guard: &sync::RcuReadGuard, parent: *const Dentry, qhash: u32, name: &str) -> Option<Arc<Dentry>> {
         let b = self.bucket(qhash);
         let mut node = b.head.load(core::sync::atomic::Ordering::Acquire);
         while !node.is_null() {
@@ -182,7 +183,8 @@ impl DentryHashTable {
                 node = unsafe { (*node).next.load(core::sync::atomic::Ordering::Acquire) };
                 continue;
             }
-            if e.key_matches(parent, qhash, name) {
+            if e.try_read_seqbegin().is_some_and(|seq|
+                e.key_matches_rcu(guard, parent, qhash, name) && !e.read_seqretry(seq)) {
                 let found = Arc::clone(e);
                 if found.is_hashed() { return Some(found); }
             }

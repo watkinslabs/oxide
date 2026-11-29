@@ -87,9 +87,8 @@ fn splice_reattaches_disconnected_dir_alias_no_split() {
     assert!(Arc::ptr_eq(&hit, &spliced));
     assert!(Arc::ptr_eq(&spliced.inode().unwrap(), &dino));
 
-    // The original anon alias is no longer on the inode's alias list and the
-    // passed negative dentry was not turned into a second positive dir dentry.
-    assert!(!Arc::ptr_eq(&spliced, &neg) || neg.is_negative() == false);
+    assert!(Arc::ptr_eq(&spliced, &anon), "a retained alias becomes connected in place");
+    assert!(neg.is_negative());
     for a in &aliases { assert!(!a.is_disconnected(), "no disconnected alias survives"); }
 }
 

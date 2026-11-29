@@ -175,12 +175,11 @@ fn a_string_spanning_a_page_boundary_is_read_whole() {
 #[test]
 fn the_scan_stops_at_the_hole_and_asks_for_no_more() {
     // A fault must end the walk, not be retried page after page until max_len.
-    // Counting the copy calls pins that: one for the readable page, one that
-    // faults, and no more.
+    // Count the calls at the fault address independently of the scan width.
     let base = UNMAPPED - 0x1000;
-    let mut calls = 0usize;
+    let mut fault_calls = 0usize;
     let r = scan_cstr(base, 0x4000, |d, s| {
-        calls += 1;
+        if s >= UNMAPPED { fault_calls += 1; }
         for i in 0..d.len() {
             let va = s + i as u64;
             if va >= UNMAPPED { return d.len() - i; }
@@ -189,7 +188,7 @@ fn the_scan_stops_at_the_hole_and_asks_for_no_more() {
         0
     });
     assert_eq!(r, Err(Errno::Efault));
-    assert_eq!(calls, 2);
+    assert_eq!(fault_calls, 1);
 }
 
 #[test]
@@ -197,4 +196,60 @@ fn a_null_pointer_is_efault_through_the_live_reader() {
     // `strncpy_from_user` leans on the range check inside the copy for NULL, so
     // no caller needs its own test for it.
     assert_eq!(strncpy_from_user(0, 16), Err(Errno::Efault));
+}
+
+#[test]
+fn short_strings_touch_only_words_containing_the_name() {
+    for len in [0, 7, 8, 31, 32, 39, 255] {
+        let mut data = alloc::vec![b'x'; len];
+        data.push(0);
+        let base = 0x4000;
+        let f = Fixture::mapped(base, &data);
+        let mut requested = 0;
+        let bytes = scan_cstr(base, 4096, |dst, src| {
+            assert_eq!(src, base + requested as u64);
+            requested += dst.len();
+            f.copy(dst, src)
+        }).unwrap();
+        assert_eq!(bytes, data[..len]);
+        assert_eq!(requested, (len + 1).next_multiple_of(size_of::<u64>()));
+    }
+}
+
+#[test]
+fn readable_terminator_wins_over_short_copy_in_same_word() {
+    let base = 0x4000;
+    let f = Fixture::with_hole(base, b"abc\0", base + 4);
+    assert_eq!(f.scan(4096).unwrap(), b"abc");
+    let f = Fixture::with_hole(base, b"abcd", base + 4);
+    assert_eq!(f.scan(4096), Err(Errno::Efault));
+}
+
+#[test]
+fn caller_buffer_and_owned_import_agree_for_unaligned_names() {
+    #[repr(align(8))]
+    struct Aligned([u8; 80]);
+    let mut source = Aligned([b'z'; 80]);
+    source.0[40] = 0;
+    for off in 0..size_of::<u64>() {
+        let base = source.0[off..].as_ptr() as u64;
+        let mut dst = [0xaa; 64];
+        let len = strncpy_from_user_into(&mut dst, base).unwrap();
+        assert_eq!(len, 40 - off);
+        assert_eq!(dst[len], 0);
+        assert_eq!(&dst[..len], &source.0[off..40]);
+        assert_eq!(strncpy_from_user(base, 64).unwrap(), dst[..len]);
+    }
+}
+
+#[test]
+fn word_zero_detection_keeps_the_first_zero_through_borrow_chains() {
+    let mut word = [1u8; WORD];
+    assert_eq!(first_zero(&word), None);
+    for i in (0..WORD).rev() {
+        word[i] = 0;
+        assert_eq!(first_zero(&word), Some(i));
+    }
+    assert_eq!(first_zero(&[0x80, 0xff]), None);
+    assert_eq!(first_zero(&[0x80, 0, 1]), Some(1));
 }

@@ -43,6 +43,7 @@ impl AddressSpace {
                 let vma_off = (va_page - vma.start.as_u64()) as u64;
                 let file_off = backing_off.saturating_add(vma_off);
                 let page = PAGE_SIZE_BYTES as usize;
+                let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                 // DIAG (debug-atexit): every File-arm ENTRY in the lib arena —
                 // proves whether the arm runs at all for a given (ino,foff) and
                 // which sub-branch (shmem vs fill) it takes. If a corrupted
@@ -139,7 +140,7 @@ impl AddressSpace {
                     // this fault holds a reference on — either already held by the backing lookup
                     // or taken by the `inc_ref` above — so it stays live until the install wins.
                     let installed = unsafe {
-                        self.map_if_absent::<M>(Va(va_page), Pa(spa), pte_flags, PageSize::P4K)
+                        self.map_if_absent_when::<M>(Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
                     };
                     if !installed {
                         dec_ref(spa);
@@ -448,7 +449,7 @@ impl AddressSpace {
                 // from the backing file; the fault owns the only reference to it, and returns
                 // that reference via `dec_ref` if a sibling fault won the slot instead.
                 let installed = unsafe {
-                    self.map_if_absent::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
+                    self.map_if_absent_when::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K, || snapshot.current())
                 };
                 if !installed {
                     dec_ref(pa);

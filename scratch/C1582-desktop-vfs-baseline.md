@@ -137,6 +137,23 @@ The two baseline boot medians for descriptor stat were 660.00 and 663.90 ns. The
 
 The baseline ELF SHA-256 was `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c`, the candidate ELF was `46e2fd64f1f1d0c124ff9b564cd00e9cf76a56342aeaa02a14812e941a0ff5ac`, and the static guest program was `11d14629203bfa689b692d721334ba882975231948e68c898775127316e6c940`.
 
+### Directory search permission on merged B3643
+
+B3644 compared merged B3643 (`9619a5949`) with the same source plus the SELinux state-read and VFS MAC-hook changes. The static PID 1 fixture had SELinux installed and awaiting its first policy. The timed workload searched one directory component per named stat and used the existing descriptor as its control. All runs used the B3643 guest image, CPU affinity and repetition counts described above.
+
+In a separate instrumented baseline boot, 606,040 inode-permission checks averaged 20 ns for discretionary permission, 7 ns for the device gate and 190 ns for mandatory access. Reading whether SELinux had an active policy accounted for 103 ns within the mandatory-access span. The root-path, directory-base and credential spans averaged 72, 78 and 49 ns. These nested spans include timer overhead. Release disassembly showed that reading the SELinux status copied the 1,092-byte server twice. The candidate reads its status under the existing lock, waiting for an active policy writer to publish its result. The VFS loads its registered callback atomically and calls it on every check. A hosted test loaded the distribution policy while a reader requested its state, and the provider test verified that a changed callback takes effect on the next check.
+
+| Operation | Baseline ns/call | B3644 ns/call |
+|---|---:|---:|
+| gettid | 245.84 | 245.36 |
+| Descriptor stat | 607.20 | 603.22 |
+| Named stat | 1265.63 | 1161.99 |
+| Named minus descriptor stat, within round | 659.91 | 558.21 |
+
+Each kernel contributed 12 samples of 100,000 calls per operation. The boots ran baseline, candidate, candidate, baseline. The two baseline named-stat medians were 1259.86 and 1276.14 ns and the two candidate medians were 1164.35 and 1158.75 ns. Named stat improved 8.19%, and the incremental pathname work improved 15.41%. The previously measured Linux control on the same fixture and host cores reported 239.00 ns for named stat. Timing a loaded desktop policy remains open. [Raw release samples](B3644-stat-name-cost.csv)
+
+The uninstrumented baseline ELF SHA-256 was `33955a7a02c4753bc8b3c8d78ebe50e1ba1f350fa20ff6eb5ae73be6c8add1bf`, the candidate was `8a4dc229dc5048a9fb0f763de982c97632b2de5a90fd398b69e31f75336a13f4` and the separate attribution ELF was `ea7053124f37dfc71dfb71c378e12ba5f4cb044386e8296de174b5b08b7ae96c`.
+
 ### x86 local preemption count on B3646
 
 The static warm syscall control ran on four-vCPU Haswell-v4 KVM guests with the worker pinned to guest CPU 0 and QEMU on host CPUs 2–5. Baseline and candidate used private copies of the same ext4 image. Each boot contributed six rotated samples of 100,000 calls per operation. The table gives median ns/call for each boot in launch order. The final column compares the pooled median of 12 samples per build. [Raw elapsed nanoseconds](B3646-x86-preempt-count.csv)
