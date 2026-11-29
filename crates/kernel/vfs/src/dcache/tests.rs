@@ -72,7 +72,7 @@ for i in 0..64u32 {
         let pptr = Arc::as_ptr(&r);
         let found = DENTRY_HASHTABLE.lookup_locked(pptr, qhash, &n).expect("published child");
         assert_eq!(found.name(), n);
-        let rcu_found = DENTRY_HASHTABLE.lookup_rcu(pptr, qhash, &n).expect("rcu published child");
+        let rcu_found = DENTRY_HASHTABLE.lookup_rcu(&sync::rcu_read_lock(), pptr, qhash, &n).expect("rcu published child");
         assert!(Arc::ptr_eq(&found, &rcu_found), "rcu lookup disagrees for {n}");
         assert!(Arc::ptr_eq(&found, &super::d_lookup(&r, &n).expect("d_lookup agrees")));
 }
@@ -98,19 +98,27 @@ sync::rcu_barrier();
 assert!(weak.upgrade().is_none(), "d_drop releases the hash ownership reference");
 }
 
-// The dentry's lockless inode snapshot must remain a valid Arc when a writer
-// replaces the inode before the RCU reader leaves its section.  This is the
-// lifetime edge that the direct Linux d_inode_rcu() shape depends on.
+// Exercise the pathname walker's production probe, including its own read
+// protection. An acquired inode remains valid after the binding changes.
 #[test]
 fn rcu_inode_snapshot_survives_replacement() {
+    let parent = root();
     let first = dir(11);
     let second = dir(12);
-    let d = Dentry::new(None, String::from("rcu-inode"), Arc::clone(&first));
-    let _rcu = sync::rcu_read_lock();
-    let snapshot = d.inode_rcu_held().expect("positive dentry has an inode");
-    d.set_inode(Some(Arc::clone(&second)));
-    assert!(Arc::ptr_eq(&snapshot, &first), "RCU reader saw a torn replacement");
-    assert!(Arc::ptr_eq(&d.inode().unwrap(), &second), "writer publication was lost");
+    let name = "rcu-inode";
+    let d = super::d_add(&parent, name, first.clone());
+    let lookup = || {
+        let (_, inode) = super::d_lookup_reval_rcu_with_hash_and_inode(
+            &parent, name, false, true, d.d_hash(),
+        ).expect("hashed dentry");
+        inode
+    };
+    let snapshot = lookup().expect("positive inode");
+    d.set_inode(Some(second.clone()));
+    assert!(Arc::ptr_eq(&snapshot, &first));
+    assert!(Arc::ptr_eq(&lookup().expect("replacement inode"), &second));
+    d.set_inode(None);
+    assert!(lookup().is_none());
 }
 
 // O(1): with 256 buckets and 256 random keys, no bucket should hold more
@@ -132,7 +140,7 @@ d_hash:    Some(|_dir, name| {
         for b in name.bytes() { h = (h ^ (b.to_ascii_lowercase() as u64)).wrapping_mul(0x100000001B3); }
         (h ^ (h >> 32)) as u32
 }),
-d_compare: Some(|name, cand| name.eq_ignore_ascii_case(cand.name())),
+d_compare: Some(|name, cand| name.eq_ignore_ascii_case(&cand.name())),
 d_revalidate: None, d_weak_revalidate: None, d_delete: None, d_release: None, d_iput: None, d_dname: None, d_init: None, d_prune: None,
 };
 #[test]

@@ -445,7 +445,9 @@ pub unsafe fn bring_up_aps_x86(_info: &BootInfo) -> usize {
         let stack_top = Box::leak(stack).as_ptr() as u64 + AP_STACK_BYTES as u64;
         let Some(percpu) = pmm::setup::alloc_percpu_page() else { continue; };
         let percpu_base = percpu as u64;
-        hotplug::retain(i, id, stack_top & !0xf, percpu_base);
+        // SAFETY: each AP owns its aligned, zeroed page for the kernel lifetime.
+        unsafe { hal_x86_64::preempt_count::retain_page(i, percpu as *mut u8); }
+        hotplug::retain(i, id, stack_top & !0xf);
         // SAFETY: per-AP slots within the copied blob; we bring up one
         // AP at a time (wait for online below) so no writer races.
         unsafe {

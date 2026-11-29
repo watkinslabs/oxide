@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicPtr, Ordering};
 use crate::inode::InodeRef;
 use crate::posix_acl::{self, AclType};
 use crate::types::S_IRWXG;
@@ -135,14 +136,13 @@ pub fn inode_permission(inode: &InodeRef, mask: u32, cred: &Cred) -> KResult<()>
 /// module the kernel glue installed.
 pub type InodeMacHook = fn(&InodeRef, u32) -> KResult<()>;
 
-static INODE_MAC_HOOK: sync::Spinlock<Option<InodeMacHook>, sync::Inode> =
-    sync::Spinlock::new(None);
+static INODE_MAC_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Install the label-based inode permission check. Idempotent. # C: O(1)
 ///
 /// A hook rather than a direct call because the module that answers needs the
 /// calling task's own label, and this crate sits below the task.
-pub fn set_inode_mac_hook(hook: InodeMacHook) { *INODE_MAC_HOOK.lock() = Some(hook); }
+pub fn set_inode_mac_hook(hook: InodeMacHook) { INODE_MAC_HOOK.store(hook as *mut (), Ordering::Release); }
 
 /// Label hook for a freshly materialised inode. # C: O(1)
 pub type InodeCreateHook = fn(&InodeRef, &InodeRef, &str);
@@ -195,8 +195,11 @@ pub fn inode_init_security_anon(inode: &InodeRef, name: &str,
 
 /// Ask the installed module, or allow when none is installed. # C: O(1)
 fn mac_permission(inode: &InodeRef, mask: u32) -> KResult<()> {
-    let hook = *INODE_MAC_HOOK.lock();
-    match hook { Some(check) => check(inode, mask), None => Ok(()) }
+    let ptr = INODE_MAC_HOOK.load(Ordering::Acquire);
+    if ptr.is_null() { return Ok(()); }
+    // SAFETY: the setter publishes only static InodeMacHook function pointers.
+    let hook: InodeMacHook = unsafe { core::mem::transmute(ptr) };
+    hook(inode, mask)
 }
 
 /// `may_lookup` (Linux): search permission (MAY_EXEC) on a directory before

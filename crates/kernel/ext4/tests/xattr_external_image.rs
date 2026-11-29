@@ -189,12 +189,7 @@ fn value_too_big_for_one_block_is_nospace() {
 #[test]
 fn ea_inode_value_round_trips_from_linux_layout() {
     let disk = build_disk();
-    let mut sb_block = read_fs_block(&disk.0, 1, 1024);
-    let mut sb = ext4::Superblock::parse(&sb_block).unwrap();
-    sb_block[0x60..0x64].copy_from_slice(&(sb.feature_incompat | 0x0400).to_le_bytes());
-    sb = ext4::Superblock::parse(&sb_block).unwrap();
-    ext4::csum::stamp_superblock_csum(&sb, &mut sb_block);
-    write_fs_block(&disk.0, 1, 1024, sb_block);
+    enable_ea_inode(&disk.0);
 
     let m = ext4::Mount::open(disk.0.clone()).unwrap();
     let n = m.create_file(2, b"ea-inode.bin", 0o644, 0, 0).unwrap();
@@ -236,12 +231,7 @@ fn ea_inode_value_round_trips_from_linux_layout() {
 #[test]
 fn identical_large_xattrs_share_one_ea_inode_and_release_last_reference() {
     let disk = build_disk();
-    let mut sb_block = read_fs_block(&disk.0, 1, 1024);
-    let mut sb = ext4::Superblock::parse(&sb_block).unwrap();
-    sb_block[0x60..0x64].copy_from_slice(&(sb.feature_incompat | 0x0400).to_le_bytes());
-    sb = ext4::Superblock::parse(&sb_block).unwrap();
-    ext4::csum::stamp_superblock_csum(&sb, &mut sb_block);
-    write_fs_block(&disk.0, 1, 1024, sb_block);
+    enable_ea_inode(&disk.0);
 
     let m = ext4::Mount::open(disk.0.clone()).unwrap();
     let n = m.create_file(2, b"ea-share.bin", 0o644, 0, 0).unwrap();
@@ -267,4 +257,52 @@ fn identical_large_xattrs_share_one_ea_inode_and_release_last_reference() {
         Some(false) => panic!("e2fsck flagged shared EA-inode release"),
         None => eprintln!("e2fsck not available — skipped shared EA-inode release assertion"),
     }
+}
+
+fn enable_ea_inode(disk: &Arc<dyn BlockDevice>) {
+    let mut sb_block = read_fs_block(disk, 1, 1024);
+    let mut sb = ext4::Superblock::parse(&sb_block).unwrap();
+    sb_block[0x60..0x64].copy_from_slice(&(sb.feature_incompat | 0x0400).to_le_bytes());
+    sb = ext4::Superblock::parse(&sb_block).unwrap();
+    ext4::csum::stamp_superblock_csum(&sb, &mut sb_block);
+    write_fs_block(disk, 1, 1024, sb_block);
+}
+
+#[test]
+fn fstests_026_one_block_value_and_long_entry_fit() {
+    let disk = build_disk();
+    enable_ea_inode(&disk.0);
+    let m = ext4::Mount::open(disk.0.clone()).unwrap();
+    let ino = m.create_file(2, b"boundary", 0o644, 0, 0).unwrap();
+    let long = format!("user.{}", "b".repeat(100));
+    let bs = m.sb.block_size as usize;
+    for size in [bs - 56, bs - 55, bs] {
+        m.store_xattrs(ino, &[entry(&long, &vec![42; size])]).unwrap();
+        let from_disk = vfs::SimpleXattrs::new();
+        m.load_xattrs(ino, &from_disk);
+        assert_eq!(from_disk.get(&long), Some(vec![42; size]));
+        assert_eq!(e2fsck_clean(&dump_disk(&disk.0, disk.1)), Some(true), "{size}");
+    }
+}
+
+#[test]
+fn fstests_026_shared_ea_block_release_follows_last_owner() {
+    let disk = build_disk();
+    enable_ea_inode(&disk.0);
+    let m = ext4::Mount::open(disk.0.clone()).unwrap();
+    let free = m.state_free_inodes();
+    let owners = [b"a", b"b", b"c"].map(|name| m.create_file(2, name, 0o644, 0, 0).unwrap());
+    let value = vec![42; 5000];
+    for ino in owners { m.store_xattrs(ino, &[entry("user.value", &value)]).unwrap(); }
+    assert_eq!(e2fsck_clean(&dump_disk(&disk.0, disk.1)), Some(true), "live shared block");
+    // Split the shared block, then reattach its remaining owner to the existing block.
+    m.store_xattrs(owners[0], &[entry("user.value", &vec![17; 5000])]).unwrap();
+    m.store_xattrs(owners[0], &[entry("user.value", &value)]).unwrap();
+    assert_eq!(e2fsck_clean(&dump_disk(&disk.0, disk.1)), Some(true), "after rejoin");
+    for (ino, name) in owners.into_iter().zip([b"a", b"b", b"c"]) {
+        m.unlink(2, name).unwrap();
+        m.free_orphan_inode(ino).unwrap();
+        assert_eq!(e2fsck_clean(&dump_disk(&disk.0, disk.1)), Some(true), "after unlink {ino}");
+    }
+    assert_eq!(m.state_free_inodes(), free);
 }

@@ -179,7 +179,21 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     }
     // Linux `vtime_user_exit`: the architectural syscall entry has crossed
     // into kernel mode; close the user interval before any dispatch work.
+    #[cfg(all(feature = "debug-syscost", target_arch = "x86_64"))]
+    let timed_gettid = nr == syscall::nrs::NR_GETTID;
+    #[cfg(all(feature = "debug-syscost", target_arch = "aarch64"))]
+    let timed_gettid = syscall::arm_abi::aarch64_nr_to_x86(nr) == syscall::nrs::NR_GETTID;
+    #[cfg(feature = "debug-syscost")]
+    let phase = |idx| timed_gettid.then(|| crate::syscost_phase::Phase::start(idx));
+    #[cfg(feature = "debug-syscost")]
+    drop(phase(crate::syscost_phase::PH_CLOCK_CONTROL));
+    #[cfg(feature = "debug-syscost")]
+    let accounting = phase(crate::syscost_phase::PH_ACCOUNT_IN);
     sched::cpustat::user_exit();
+    #[cfg(feature = "debug-syscost")]
+    drop(accounting);
+    #[cfg(feature = "debug-syscost")]
+    let setup = phase(crate::syscost_phase::PH_ENTRY_SETUP);
     let dispatch_task = sched::current();
     // Linux hands `pt_regs *` from el0_svc directly to the syscall path. Bind
     // that same explicit entry argument to the task BEFORE opening IRQs. The
@@ -219,6 +233,10 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
             ip: crate::arch_frame::current_user_pc(),
         });
     }
+    #[cfg(feature = "debug-syscost")]
+    drop(setup);
+    #[cfg(feature = "debug-syscost")]
+    let work = phase(crate::syscost_phase::PH_ENTRY_WORK);
     let entry = if is_nt_entry {
         (None, nr)
     } else {
@@ -273,6 +291,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // stack gate measures. The entry work is a shallow sibling of the routes.
     syscall_entry_work(orig_nr, &args)
     };
+    #[cfg(feature = "debug-syscost")]
+    drop(work);
     #[cfg(target_arch = "aarch64")]
     let nr = if entry.1 == orig_nr { nr } else { syscall::arm_abi::aarch64_nr_to_x86(entry.1) };
     #[cfg(not(target_arch = "aarch64"))]
@@ -292,6 +312,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // console line that would itself dominate the measurement.
     let __pump_start = crate::nt_window::pump_profile::start();
     let rv = dispatch_routed_syscall(entry, nr, &args);
+    #[cfg(feature = "debug-syscost")]
+    let ret_work = phase(crate::syscost_phase::PH_RETURN_WORK);
     crate::nt_window::pump_profile::charge(__pump_start, nr);
     // rv is left un-normalized here (may still carry an internal restart
     // sentinel like -ERESTARTSYS) — the ignored-restart check below and
@@ -367,6 +389,10 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     if let Some(task) = return_task {
         sched::diag::syscall_return_stage(task, sched::diag::SYSCALL_RETURN_STAGE_IN_EXIT_TO_USER);
     }
+    #[cfg(feature = "debug-syscost")]
+    drop(ret_work);
+    #[cfg(feature = "debug-syscost")]
+    let ret_loop = phase(crate::syscost_phase::PH_RETURN_LOOP);
     let regs = crate::arch_frame::current_user_regs();
     // SAFETY: syscall-return tail on the running task's own kernel stack; the
     // entry frame is live and exclusively owned until the epilogue consumes it.
@@ -395,7 +421,13 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     }
     // Linux `vtime_user_enter`: all exit work is complete and the assembly
     // epilogue is about to resume userspace.
+    #[cfg(feature = "debug-syscost")]
+    drop(ret_loop);
+    #[cfg(feature = "debug-syscost")]
+    let accounting = phase(crate::syscost_phase::PH_ACCOUNT_OUT);
     sched::cpustat::user_enter();
+    #[cfg(feature = "debug-syscost")]
+    drop(accounting);
     rv_out
 }
 

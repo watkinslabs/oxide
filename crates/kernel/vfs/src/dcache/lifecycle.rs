@@ -3,7 +3,6 @@ use alloc::sync::Arc;
 
 use crate::dentry::Dentry;
 
-use super::hash::DENTRY_HASHTABLE;
 use super::reclaim::{d_prune_aliases, lru_add};
 
 /// Take a reference (Linux `dget`): bump the VFS `d_count` lockref and clone
@@ -81,11 +80,11 @@ pub fn d_drop(d: &Arc<Dentry>) {
     // greeter. Unmount clears the mounted flag BEFORE any drop, so
     // this guard never blocks a real teardown. # C: O(1)
     if d.is_mounted() { return; }
-    DENTRY_HASHTABLE.remove(d);
+    super::rename::drop_name(d);
     if let Some(inode) = d.inode() {
         if let Some(sb) = inode.i_sb() { sb.i_drop_alias(inode.ino(), d); }
     }
-    if let Some(p) = d.parent() { p.forget_child(d.name()); }
+
 }
 
 /// Tell the dcache an inode behind `d` was unlinked: the FS calls this after

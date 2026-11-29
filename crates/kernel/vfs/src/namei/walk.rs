@@ -218,10 +218,6 @@ impl Nameidata {
             // rehomed it under us, so the result would be torn: restart the walk.
             let cseq = child.read_seqbegin();
 
-            // The dcache probe returned the owned inode snapshot alongside the
-            // dentry while its existing RCU read-side section was active,
-            // matching Linux's direct `d_inode_rcu()` read.
-
             // Symlink handling — use the child's OWN inode (a mountpoint is a
             // directory, never a symlink, so this precedes mount crossing).
             if child_inode.file_type() == FileType::Symlink {

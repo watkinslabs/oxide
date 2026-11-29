@@ -22,6 +22,7 @@ pub(super) fn init() {
         use hal::CpuOps;
         // Firmware may leave FSGSBASE enabled, which would let userspace
         // replace the kernel's GS-based per-CPU owner.
+        hal_x86_64::preempt_count::retain_page(0, p);
         hal_x86_64::clear_cr4_fsgsbase();
         hal_x86_64::X86CpuOps::set_percpu_base(p);
         hal_x86_64::init_percpu_syscall_kstack(hal_x86_64::boot_syscall_kstack_top());

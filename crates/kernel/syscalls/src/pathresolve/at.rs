@@ -175,14 +175,19 @@ pub(crate) fn at_path_empty(ptr: u64) -> Result<bool, i64> {
 /// `AT_FDCWD` is not an open descriptor here, so it is `EBADF` like any other
 /// unopened number (`fd_empty`). # C: O(1)
 pub(crate) fn resolve_fd_at(dirfd: i32) -> Result<vfs::VfsPath, i64> {
+    let f = open_file_at(dirfd)?;
+    Ok(vfs::VfsPath { mnt_id: f.mnt_id(), dentry: f.dentry().clone(), inode: f.inode().clone(), last_component: None })
+}
+
+/// Pin the open file description while holding the fd-table lookup lock. # C: O(1)
+fn open_file_at(dirfd: i32) -> Result<Arc<vfs::File>, i64> {
     let ebadf = -(Errno::Ebadf.as_i32() as i64);
     let cur = current_task().ok_or(ebadf)?;
     // SAFETY: running task on this CPU; sole reader of its fd_table slot.
     // Borrow current->files like Linux fdget(); `get` returns the file pin
     // needed after this table lookup, so cloning the table is unnecessary.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(ebadf)?.as_ref();
-    let f = fdt.get(dirfd).map_err(|_| ebadf)?;
-    Ok(vfs::VfsPath { mnt_id: f.mnt_id(), dentry: f.dentry().clone(), inode: f.inode().clone(), last_component: None })
+    fdt.get(dirfd).map_err(|_| ebadf)
 }
 
 /// # C: O(components × dir-lookup)
@@ -218,11 +223,32 @@ pub fn resolve_at_lookup_cred(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags
 /// so their NULL path remains EFAULT.
 /// # C: O(components × dir-lookup)
 pub fn resolve_at_lookup_maybe_null(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags) -> Result<vfs::VfsPath, i64> {
+    stat_at_target(dirfd, path_ptr, flags, |file| vfs::VfsPath {
+        mnt_id: file.mnt_id(), dentry: file.dentry().clone(), inode: file.inode().clone(), last_component: None,
+    }, |path| path)
+}
+
+/// The legacy stat record only needs an inode pin and the mount id. # C: O(path depth)
+pub fn resolve_stat_inode_at(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags) -> Result<(vfs::InodeRef, u64), i64> {
+    stat_at_target(dirfd, path_ptr, flags, |file| (file.inode().clone(), file.mnt_id()),
+        |path| (path.inode, path.mnt_id))
+}
+
+/// Fetch the filename once. An empty pathname on an fd uses the pinned file,
+/// without taking search credentials or acquiring a dentry for inode-only callers.
+/// # C: O(path depth)
+fn stat_at_target<T>(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags,
+                     from_file: impl FnOnce(&vfs::File) -> T, from_path: impl FnOnce(vfs::VfsPath) -> T) -> Result<T, i64> {
     if path_ptr == 0 {
         if !flags.empty { return Err(-(Errno::Efault.as_i32() as i64)); }
-        return resolve_empty_at(dirfd);
+    } else {
+        let name = crate::namei_common::read_user_path_allow_empty(path_ptr)?;
+        if !name.is_empty() { return resolve_at_path(dirfd, &name, flags).map(from_path); }
+        if !flags.empty { return Err(-(Errno::Enoent.as_i32() as i64)); }
     }
-    resolve_at_lookup(dirfd, path_ptr, flags)
+    if dirfd == AT_FDCWD { return resolve_empty_at(dirfd).map(from_path); }
+    let file = open_file_at(dirfd)?;
+    Ok(from_file(&file))
 }
 
 /// Linux `getname_maybe_null` reduced to its decision:

@@ -18,6 +18,9 @@ pub(super) fn log(info: &BootInfo) {
         if info.hhdm_offset != 0 { klog::kinfo!("hhdm: present"); }
         else { klog::kinfo!("hhdm: absent"); }
     }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: this is the first topology producer, before MADT or FDT enumeration.
+    unsafe { cpu::reserve_boot_apic(info.bsp_lapic_id); }
     if info.rsdp_pa != 0 {
         debug_acpi! {
             klog::write_raw(b"[INFO]  rsdp: ");

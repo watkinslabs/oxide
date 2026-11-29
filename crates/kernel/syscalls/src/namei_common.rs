@@ -8,7 +8,6 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use syscall::errno::Errno;
-use hal::USER_VA_END;
 
 // The VfsError->errno table lives UNGATED at the crate root (`crate::vfs_errno`)
 // so every module that reports a VFS failure is compiled — and testable —
@@ -101,24 +100,9 @@ pub(crate) fn trace_logind_dev(op: &'static [u8], path: &str, rv: i64) {
 /// whether it names the empty path from the returned buffer.
 /// # C: O(strlen)
 pub(crate) fn read_user_path_allow_empty(ptr: u64) -> Result<String, i64> {
-    if ptr == 0 || ptr >= USER_VA_END {
-        return Err(-(Errno::Efault.as_i32() as i64));
-    }
-    const EMBEDDED_NAME_MAX: usize = 32;
-    let mut embedded = [0u8; EMBEDDED_NAME_MAX];
-    let inline_len = uaccess::strncpy_from_user_into(&mut embedded, ptr)
+    let bytes = uaccess::strndup_user(ptr, vfs::path::PATH_MAX as u64)
         .map_err(|e| -(e.as_i32() as i64))?;
-    if inline_len < EMBEDDED_NAME_MAX {
-        let path = vfs::path_from_bytes(&embedded[..inline_len]);
-        vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
-        return Ok(path);
-    }
-    let bytes = devfs::read_user_cstr(ptr, vfs::path::PATH_MAX)
-        .ok_or(-(Errno::Efault.as_i32() as i64))?;
-    let path = vfs::path_from_bytes(&bytes);
-    // No NUL within PATH_MAX bytes → pathname too long (Linux ENAMETOOLONG).
-    vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
-    Ok(path)
+    Ok(String::from_utf8(bytes).unwrap_or_else(|bad| vfs::path_from_bytes(bad.as_bytes())))
 }
 
 /// Read a user-space pathname with the full Linux errno contract:
@@ -144,16 +128,9 @@ pub(crate) fn read_user_path(ptr: u64) -> Result<String, i64> {
 /// after `getname`, it does not round-trip through a UTF-8 string.
 /// # C: O(strlen)
 pub(crate) fn read_user_path_bytes(ptr: u64) -> Result<Vec<u8>, i64> {
-    if ptr == 0 || ptr >= USER_VA_END {
-        return Err(-(Errno::Efault.as_i32() as i64));
-    }
-    let bytes = devfs::read_user_cstr(ptr, vfs::path::PATH_MAX)
-        .ok_or(-(Errno::Efault.as_i32() as i64))?;
-    if bytes.is_empty() {
-        return Err(-(Errno::Enoent.as_i32() as i64));
-    }
-    let path = vfs::path_from_bytes(&bytes);
-    vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
+    let bytes = uaccess::strndup_user(ptr, vfs::path::PATH_MAX as u64)
+        .map_err(|e| -(e.as_i32() as i64))?;
+    if bytes.is_empty() { return Err(-(Errno::Enoent.as_i32() as i64)); }
     Ok(bytes)
 }
 

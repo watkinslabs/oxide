@@ -42,6 +42,18 @@ static FLAGS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0)        }; MAX_C
 static ACPI_UIDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; MAX_CPUS];
 static COUNT: AtomicU32             = AtomicU32::new(0);
 
+// Firmware may enumerate APs first. Reserve the live boot CPU before
+// admission can consume slot zero or exhaust the logical CPU limit.
+static PENDING_BOOT_ID: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Reserve logical CPU zero for the x86 boot APIC during firmware enumeration.
+/// An empty firmware table stays empty so alternative enumeration can run.
+/// # Safety
+/// The boot CPU calls once before any topology producer. # C: O(1)
+pub unsafe fn reserve_boot_apic(apic: u32) {
+    PENDING_BOOT_ID.store(u64::from(apic), Ordering::Relaxed);
+}
+
 /// MADT type-0 / type-9 / type-11 flags bit 0 = "enabled".
 /// Inserted CPUs marked as enabled are bring-up-eligible.
 pub const FLAG_ENABLED:        u32 = 1 << 0;
@@ -57,7 +69,20 @@ pub const FLAG_ONLINE_CAPABLE: u32 = 1 << 1;
 /// # C: O(N_cpus)
 pub unsafe fn add_cpu(apic_or_mpidr_id: u64, flags: u32, acpi_uid: u32) -> bool {
     if apic_or_mpidr_id == u64::MAX { return false; }
-    // Dedup against prior inserts.
+    let boot_id = PENDING_BOOT_ID.load(Ordering::Relaxed);
+    if boot_id != u64::MAX {
+        if COUNT.load(Ordering::Relaxed) == 0 {
+            IDS[0].store(boot_id, Ordering::Relaxed);
+            FLAGS[0].store(FLAG_ENABLED, Ordering::Relaxed);
+            COUNT.store(1, Ordering::Release);
+        }
+        if apic_or_mpidr_id == boot_id {
+            FLAGS[0].store(flags, Ordering::Release);
+            ACPI_UIDS[0].store(acpi_uid, Ordering::Release);
+            PENDING_BOOT_ID.store(u64::MAX, Ordering::Relaxed);
+            return true;
+        }
+    }
     let n = COUNT.load(Ordering::Acquire) as usize;
     for i in 0..n {
         if IDS[i].load(Ordering::Acquire) == apic_or_mpidr_id {
@@ -152,7 +177,11 @@ mod tests {
         assert_eq!(ACPI_UIDS.len(), hal::MAX_CPUS);
     }
 
-    fn reset() {
+    extern crate std;
+    static TOPOLOGY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn reset() -> std::sync::MutexGuard<'static, ()> {
+        let guard = TOPOLOGY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         // Clear by writing u64::MAX to all slots and zeroing count.
         // Hosted-test helper only — production never resets the table.
         for i in 0..MAX_CPUS {
@@ -161,11 +190,13 @@ mod tests {
             ACPI_UIDS[i].store(u32::MAX, Ordering::Release);
         }
         COUNT.store(0, Ordering::Release);
+        PENDING_BOOT_ID.store(u64::MAX, Ordering::Relaxed);
+        guard
     }
 
     #[test]
     fn empty_table_has_no_cpus() {
-        reset();
+        let _guard = reset();
         assert_eq!(count(), 0);
         assert!(!populated());
         assert_eq!(enabled_count(), 0);
@@ -174,7 +205,7 @@ mod tests {
 
     #[test]
     fn add_cpu_grows_count() {
-        reset();
+        let _guard = reset();
         // SAFETY: hosted test owns the table single-threadedly via reset()+sequential calls.
         unsafe { assert!(add_cpu(0, FLAG_ENABLED, 3)); }
         // SAFETY: same — sequential second insert under the hosted-test single-thread invariant.
@@ -187,8 +218,30 @@ mod tests {
     }
 
     #[test]
+    fn late_boot_apic_owns_zero_even_at_capacity() {
+        let _guard = reset();
+        let boot_id = 0x1234;
+        // SAFETY: hosted test owns the topology throughout enumeration.
+        unsafe {
+            reserve_boot_apic(boot_id);
+            assert!(!populated());
+            for ap in 1..MAX_CPUS {
+                assert!(add_cpu(ap as u64, FLAG_ONLINE_CAPABLE, ap as u32 + 100));
+            }
+            assert!(!add_cpu(0xabcd, FLAG_ENABLED, 9));
+            assert!(add_cpu(u64::from(boot_id), FLAG_ENABLED, 17));
+            assert!(!add_cpu(u64::from(boot_id), FLAG_ENABLED, 42));
+        }
+        assert_eq!(count() as usize, MAX_CPUS);
+        assert_eq!(get(0), Some((u64::from(boot_id), FLAG_ENABLED)));
+        assert_eq!(logical_id_for_acpi_uid(17), Some(0));
+        assert_eq!(get(1), Some((1, FLAG_ONLINE_CAPABLE)));
+        assert_eq!(logical_id_for_acpi_uid(101), Some(1));
+    }
+
+    #[test]
     fn add_cpu_dedups() {
-        reset();
+        let _guard = reset();
         // SAFETY: hosted test owns the table single-threadedly via reset() + sequential calls.
         unsafe { assert!(add_cpu(7, FLAG_ENABLED, 7)); }
         // SAFETY: same — second insert with the same id should be rejected.
@@ -198,7 +251,7 @@ mod tests {
 
     #[test]
     fn add_cpu_rejects_sentinel() {
-        reset();
+        let _guard = reset();
         // SAFETY: hosted test owns the table; u32::MAX is the empty-slot sentinel and must be rejected.
         unsafe { assert!(!add_cpu(u64::MAX, FLAG_ENABLED, 0)); }
         assert_eq!(count(), 0);
@@ -206,7 +259,7 @@ mod tests {
 
     #[test]
     fn translates_logical_and_hardware_ids() {
-        reset();
+        let _guard = reset();
         // SAFETY: hosted test owns the table single-threadedly via reset() + sequential calls.
         unsafe {
             assert!(add_cpu(0, FLAG_ENABLED, 0));
@@ -223,7 +276,7 @@ mod tests {
 
     #[test]
     fn full_mpidr_affinity_does_not_alias_its_low_word() {
-        reset();
+        let _guard = reset();
         let mpidr = 0x0000_0001_0000_0002u64;
         // SAFETY: hosted test owns the table single-threadedly via reset() + insertion.
         unsafe { assert!(add_cpu(mpidr, FLAG_ENABLED, 4)); }
@@ -234,7 +287,7 @@ mod tests {
 
     #[test]
     fn enabled_count_filters_disabled() {
-        reset();
+        let _guard = reset();
         // SAFETY: hosted test owns the table single-threadedly via reset() + sequential calls.
         unsafe {
             assert!(add_cpu(0, FLAG_ENABLED, 0));
