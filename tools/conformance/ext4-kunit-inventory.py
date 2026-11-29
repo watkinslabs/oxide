@@ -13,6 +13,7 @@ MAPPINGS = {
     "test_ext4fs_dirhash_signed_unsigned_differ_on_nonascii": ("ported", "high_name_bytes_distinguish_all_signed_and_unsigned_versions"),
     "test_ext4fs_dirhash_casefolded_names_hash_consistently": ("ported", "folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash"),
     "test_ext4fs_dirhash_casefold_fallback": ("ported", "folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash"),
+    "inode_test_csum_set_and_verify": ("ported", "inode_checksum_scope_matches_creator_and_slot_width"),
     "inode_test_xtimestamp_decoding": ("ported", "all_disk_timestamp_fields_round_trip"),
     "inode_test_xtimestamp_encoding_roundtrip": ("ported", "independent_inode_times_survive_the_slot_width; legacy_inode_writes_leave_the_adjacent_slot_intact"),
     "test_new_blocks_simple": ("adapted, single-block clusters", "goal_group_wraparound_exhaustion_and_free_ranges"),

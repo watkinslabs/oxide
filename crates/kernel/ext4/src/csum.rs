@@ -83,7 +83,7 @@ pub fn inode_csum(sb: &Superblock, ino: u32, raw: &[u8]) -> u32 {
 /// when the extra window covers it). No-op without metadata_csum.
 /// # C: O(inode_size)
 pub fn stamp_inode_csum(sb: &Superblock, ino: u32, raw: &mut [u8]) {
-    if !sb.has_metadata_csum() { return; }
+    if !sb.has_inode_csum() { return; }
     let csum = inode_csum(sb, ino, raw);
     raw[I_CHECKSUM_LO..I_CHECKSUM_LO + 2]
         .copy_from_slice(&((csum & 0xFFFF) as u16).to_le_bytes());
@@ -312,7 +312,7 @@ pub fn stamp_xattr_block_csum(sb: &Superblock, block_nr: u64, block: &mut [u8]) 
 /// extra window) vs a recompute. When hi does not fit, only the low 16 bits are
 /// compared (Linux masks the calculated value). # C: O(inode_size)
 pub fn verify_inode_csum(sb: &Superblock, ino: u32, raw: &[u8]) -> bool {
-    if !sb.has_metadata_csum() { return true; }
+    if !sb.has_inode_csum() { return true; }
     let mut calc = inode_csum(sb, ino, raw);
     let mut provided = u16::from_le_bytes([raw[I_CHECKSUM_LO], raw[I_CHECKSUM_LO + 1]]) as u32;
     if sb.inode_size as usize > EXT4_GOOD_OLD_INODE_SIZE && fits_checksum_hi(raw) {
