@@ -291,3 +291,17 @@ Periodic timer interrupts classify CPU time from the interrupted privilege level
 | Blocked syscall snapshot, six-argument mmap, seccomp and mount identity probes | Prior controls above | Pass | Unmeasured for this change |
 
 ARM PID 1 and its forked children now inherit a mapped vDSO and signal restorer. The original direct-fork handler probe exited with signal 11 on the prior ARM kernel. KI-0035 remains open for the syscall latency gap.
+
+### POSIX timer lifecycle after B3653
+
+| Unmodified timers selftest | Fedora x86 | Previous Oxide x86 | New Oxide x86 | Previous Oxide ARM64 | New Oxide ARM64 |
+|---|---:|---:|---:|---:|---:|
+| All cases | 19/19 | 15/19 | 19/19 | 14/19 | 18/19 |
+| Exact timer ID restore followed by ordinary allocation (case 1) | Pass | Fail | Pass | Fail | Pass |
+| Rearm and delete with an undelivered signal (cases 10, 11) | Pass | Fail | Pass | Fail | Pass |
+| Monotonic timer overrun after deleting a timer with blocked SIGUSR1 (case 17) | Pass | Fail | Pass | Fail | Pass |
+| ITIMER_VIRTUAL elapsed wall-time tolerance (case 2) | Pass | Pass | Pass | Fail | Fail |
+
+The diagnostic run on old x86 returned timer ID 0 after restoring and deleting ID 8. Rearm and delete each delivered one stale signal. In the monotonic overrun case, an expiration from a deleted timer still supplied the signal payload. The new kernel keeps each timer's identity and arm generation through dequeue. The same-signo regression returned both live timer records and the replacement payload 44 on Linux and Oxide. Old Oxide lost one record and returned the deleted timer's payload 33.
+
+The ARM wall-time test compares a 2-second user-CPU timer with elapsed wall time. Pinned two-vCPU TCG probes fired after 2.00–2.03 seconds of raw user CPU despite substantially longer wall time. Matched Fedora had 3–5 involuntary context switches in the cited controls, while Oxide had 963–17,142. Separate procfs deltas identify heavy kworker and kworkermgr activity. KI-0967 tracks the unresolved scheduling overhead.
