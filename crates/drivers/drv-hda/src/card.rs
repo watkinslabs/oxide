@@ -29,8 +29,6 @@ pub struct Device {
 /// Process-context state for one controller.
 pub struct DeviceState {
     pub hda: Hda,
-    /// Codec vendor id, kept for the card identity string.
-    pub vendor_id: u32,
     /// Jack elements, so a presence change can name the control that moved.
     pub jack_elems: Vec<(usize, u8, u32, sound::elem::ElemId)>,
     /// Physical output followers controlled by the Linux virtual master.
@@ -60,14 +58,14 @@ pub struct MasterFollower {
 
 impl Device {
     /// # C: O(1)
-    pub fn new(key: pci::Bdf, owner: sound::SoundOwnerKey, hda: Hda, vendor_id: u32,
+    pub fn new(key: pci::Bdf, owner: sound::SoundOwnerKey, hda: Hda,
                frames: Vec<(u64, u8, bool)>, mapping: mmio_map::Mapping) -> Self {
         let irq = IrqEndpoint::new(&hda);
         let reg = Arc::clone(&hda.rings);
         Self {
             key, owner, online: AtomicBool::new(true), irq,
             locks: ControllerLocks::from_reg(DeviceState {
-                hda, vendor_id, jack_elems: Vec::new(), master_followers: Vec::new(),
+                hda, jack_elems: Vec::new(), master_followers: Vec::new(),
                 master_volume: 0, master_mute: false, beep_generation: 0, frames, mapping: Some(mapping),
             }, reg),
         }

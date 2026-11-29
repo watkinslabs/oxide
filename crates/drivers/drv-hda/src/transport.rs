@@ -6,6 +6,9 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
+use alloc::sync::Arc;
+use sched::live::WaitList;
+
 use crate::platform::{now_ns, udelay};
 use crate::ownership::RegLock;
 use crate::regs::Regs;
@@ -34,6 +37,7 @@ pub struct Rings {
     pub page_va: u64,
     /// Driver's copy of the RIRB read pointer.
     pub rirb_read: u16,
+    response_wait: Arc<WaitList>,
     /// Commands outstanding per codec address.
     pub pending: [u8; MAX_CODECS as usize],
     /// Last response received per codec address.
@@ -50,7 +54,7 @@ impl Rings {
     /// # C: O(1)
     pub fn new(page_pa: u64, page_va: u64) -> Self {
         Self {
-            page_pa, page_va, rirb_read: 0,
+            page_pa, page_va, rirb_read: 0, response_wait: Arc::new(WaitList::new()),
             pending: [0; MAX_CODECS as usize],
             response: [0; MAX_CODECS as usize],
             unsolicited: [(0, 0); UNSOL_QUEUE],
@@ -94,7 +98,7 @@ pub fn clear_interrupts(regs: &Regs, streams: u8) {
 }
 
 /// Program and start the CORB and RIRB DMA engines. # C: O(CORBRP_POLLS)
-pub fn init_cmd_io(regs: &Regs, rings: &mut Rings, interrupts: bool) {
+pub fn init_cmd_io(regs: &Regs, rings: &mut Rings) {
     regs.w32(REG_CORBLBASE, rings.page_pa as u32);
     regs.w32(REG_CORBUBASE, (rings.page_pa >> 32) as u32);
     regs.w8(REG_CORBSIZE, RING_SIZE_256);
@@ -117,10 +121,8 @@ pub fn init_cmd_io(regs: &Regs, rings: &mut Rings, interrupts: bool) {
     regs.w8(REG_RIRBSIZE, RING_SIZE_256);
     regs.w16(REG_RIRBWP, RIRBWP_RST);
     regs.w16(REG_RINTCNT, RIRB_INT_COUNT);
-    // Enabling the response interrupt without a handler leaves the
-    // controller asserting its line forever, so it is tied to having one.
-    let rirb_ctl = if interrupts { RIRBCTL_DMA_EN | RIRBCTL_IRQ_EN } else { RIRBCTL_DMA_EN };
-    regs.w8(REG_RIRBCTL, rirb_ctl);
+    // Latch each response even during polling. INTCTL gates CPU delivery.
+    regs.w8(REG_RIRBCTL, RIRBCTL_DMA_EN | RIRBCTL_IRQ_EN);
     // Only now may the controller deliver unsolicited responses.
     regs.set32(REG_GCTL, GCTL_UNSOL);
 }
@@ -152,9 +154,21 @@ fn send_corb(regs: &Regs, rings: &mut Rings, command: u32) -> bool {
 /// Drain every RIRB entry the controller has produced, routing solicited
 /// responses to their codec slot and queueing unsolicited ones.
 /// # C: O(new entries)
-pub fn update_rirb(regs: &Regs, rings: &mut Rings) -> bool {
+pub fn service_rirb(regs: &Regs, ring_lock: &RegLock<Rings>) -> bool {
+    let (jack, wait) = {
+        let mut rings = lock_regs(ring_lock);
+        let (jack, complete) = ring::service_responses(regs.r8(REG_RIRBSTS), |bits| regs.w8(REG_RIRBSTS, bits),
+            || update_rirb(regs, &mut rings));
+        (jack, complete.then(|| Arc::clone(&rings.response_wait)))
+    };
+    if let Some(wait) = wait { wait.wake_all(); }
+    jack
+}
+
+fn update_rirb(regs: &Regs, rings: &mut Rings) -> (bool, bool) {
     let hardware = regs.r16(REG_RIRBWP);
-    if hardware == ring::POINTER_INVALID { return false; }
+    if hardware == ring::POINTER_INVALID { return (false, false); }
+    let mut completed = false;
     let mut unsolicited = false;
     let mut pending = ring::rirb_pending(rings.rirb_read, hardware);
     while pending > 0 {
@@ -183,9 +197,10 @@ pub fn update_rirb(regs: &Regs, rings: &mut Rings) -> bool {
         if rings.pending[addr] != 0 {
             rings.response[addr] = value;
             rings.pending[addr] -= 1;
+            completed |= rings.pending[addr] == 0;
         }
     }
-    unsolicited
+    (unsolicited, completed)
 }
 
 /// Send one command through the immediate-command registers. This is the
@@ -220,20 +235,25 @@ pub fn exec(regs: &Regs, ring_lock: &RegLock<Rings>, command: u32) -> Option<u32
         lock_regs(ring_lock).pending[addr] = 0;
         return immediate_command(regs, command);
     }
-    let deadline = now_ns() + RESPONSE_TIMEOUT_NS;
+    let deadline = now_ns().saturating_add(RESPONSE_TIMEOUT_NS);
+    let irq_enabled = regs.r32(REG_INTCTL) & (INT_CTRL_EN | INT_GLOBAL_EN) == (INT_CTRL_EN | INT_GLOBAL_EN);
     loop {
+        if service_rirb(regs, ring_lock) { softirq::raise_process(softirq::Slot::HdaJack); }
         {
-            let mut rings = lock_regs(ring_lock);
-            let _ = update_rirb(regs, &mut rings);
+            let rings = lock_regs(ring_lock);
             if rings.pending[addr] == 0 { return Some(rings.response[addr]); }
         }
         if now_ns() >= deadline { break; }
-        // This path runs from the process-context HDA probe. Linux sleeps
-        // between CORB/RIRB checks; spinning here monopolizes Oxide's single
-        // kworker while an absent codec consumes the one-second timeout.
-        let wake = now_ns().saturating_add(RESPONSE_POLL_US * 1_000);
-        // SAFETY: the ring lock is dropped above and this is a process-context
-        // probe with no scheduler-owned lock held across the sleep.
+        if irq_enabled {
+            let wait = Arc::clone(&lock_regs(ring_lock).response_wait);
+            // SAFETY: codec commands execute in process context. The predicate
+            // takes the ring lock only to observe completion and drops it before sleep.
+            unsafe { sched::live::wait_event_uninterruptible_until(&wait, deadline, now_ns,
+                || lock_regs(ring_lock).pending[addr] == 0); }
+            continue;
+        }
+        let wake = now_ns().saturating_add(RESPONSE_POLL_US * 1_000).min(deadline);
+        // SAFETY: the ring lock has been dropped by this process-context caller.
         unsafe { sched::live::sleep_uninterruptible_until(wake, now_ns); }
     }
     // The ring never answered: forget the outstanding command so the next

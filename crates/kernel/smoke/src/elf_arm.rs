@@ -151,15 +151,14 @@ fn elf_smoke_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
     false
 }
 
-/// Parse + load + drop to EL0. Diverges. Replaces
-/// `crate::userspace_arm::run` for the aarch64 boot path.
+/// Run the EL0 smoke task, then enqueue the configured PID 1.
 ///
 /// # SAFETY: caller is the boot path; pmm::user_as::init has run; PMM
 /// + MmuOps + VBAR_EL1 + SVC dispatch all initialised; single-
 /// CPU; DAIF.I masked.
 /// # C: O(phdrs) parse + O(1) drop
-/// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! {
+/// # Ctx: boot task, IRQ-off
+pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     use vmm::{VmaBacking, VmaFlags, VmaProt};
     use hal::UserVirtAddr;
 
@@ -279,18 +278,6 @@ pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) -> ! {
     unsafe { arch_irq::gic::enable_intid(27); }
     // SAFETY: CNTV_TVAL_EL0 + CNTV_CTL_EL0 are unprivileged at EL1; canary disarmed CNTV; we re-arm with a 1ms period to drive the userland tick_poll path.
     unsafe { hal_aarch64::timer::timer_periodic(1_000_000); }
-
-    // Schedule loop with IRQs unmasked so the PL011 RX IRQ (SPI 33)
-    // and the CNTV timer tick (INTID 27) wake us when stdin bytes
-    // arrive or when net-rx softirq needs to drain.
-    loop {
-        // SAFETY: dispatch ctx; runqueue installed; preempt-off.
-        unsafe { sched::live::schedule(); }
-        // SAFETY: daifclr opens DAIF.I so PL011 RX (INTID 33) can wake
-        // wfi; both privileged at EL1.
-        unsafe { core::arch::asm!("msr daifclr, #2; wfi; msr daifset, #2",
-            options(nomem, nostack, preserves_flags)); }
-    }
 }
 
 /// aarch64 mirror of `crate::elf::spawn_user_blob_smoke` for the
