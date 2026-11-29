@@ -15,6 +15,7 @@ MAPPINGS = {
     "test_journal_inode_protection_and_ino_isolation": ("partial, real journal and data extents", "journal_extent_owner_separates_journal_and_regular_data"),
     "test_check_blockref_valid_and_sparse": ("adapted, per-slot sparse and data lookup", "ordinary_direct_block_references_and_sparse_slots"),
     "test_ind_check_inode_and_indirect_blockref": ("partial, ordinary direct and indirect slots", "ordinary_indirect_references_cover_middle_and_final_slots"),
+    "test_sb_block_valid_bounds": ("ported", "test_sb_block_valid_bounds"),
     "test_ext4fs_dirhash_vectors": ("ported", "directory_hash_vectors"),
     "test_ext4fs_dirhash_seed_changes_result": ("ported", "explicit_seed_changes_name_hash"),
     "test_ext4fs_dirhash_signed_unsigned_differ_on_nonascii": ("ported", "high_name_bytes_distinguish_all_signed_and_unsigned_versions"),

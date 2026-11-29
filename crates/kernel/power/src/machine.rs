@@ -62,6 +62,18 @@ pub unsafe fn halt() -> ! {
     unsafe { <ArchMachine as hal::MachineOps>::halt() }
 }
 
+/// Finish a fatal kernel panic on the reporting CPU. Crash capture and restart
+/// get their normal opportunity before interrupts are masked and the CPU parks.
+/// # C: O(log bytes + restart delay), then never returns
+pub fn panic(info: &core::panic::PanicInfo) -> ! {
+    klog::oops::finish_panic_report(info);
+    // SAFETY: the panic handler has reached its irreversible terminal path.
+    unsafe {
+        <ArchMachine as hal::MachineOps>::mask_local_irqs();
+        halt()
+    }
+}
+
 /// Reset the machine. Returns only on host (test) builds.
 /// x86_64: the reset ladder in `crate::reset` — the FADT-described register,
 /// then the keyboard controller, then the chipset reset port, then a triple

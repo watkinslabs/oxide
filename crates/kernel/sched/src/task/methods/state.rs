@@ -18,6 +18,13 @@ use super::super::namespaces::TaskNamespaces;
 use crate::signum::Signum;
 
 impl Task {
+    /// Only ordinary preemption returns a task to its class tree. A wake owner
+    /// activates a Waking task, including a listed task whose originating wait
+    /// was canceled while it was still executing. # C: O(1)
+    pub(crate) fn switch_requeues(&self) -> bool {
+        self.state() == TaskState::Runnable && !self.on_wake_list.load(Ordering::Acquire)
+    }
+
     /// # C: O(1)
     pub fn state(&self) -> TaskState {
         self.debug_check_canary("state");
@@ -97,7 +104,7 @@ impl Task {
     /// observe a sleeping task with a stale mask.
     /// # C: O(1)
     pub fn set_sleep_state(&self, state: WaitState) {
-        self.state.store(TaskState::Sleeping as u8 | state.state_bits(), Ordering::Release);
+        self.publish_wait_state(TaskState::Sleeping as u8 | state.state_bits());
         // A sleep publication must order before the waiter's subsequent
         // condition recheck.  A release store alone permits Store->Load
         // reordering on weakly ordered SMP CPUs, letting both sides miss the
@@ -127,7 +134,19 @@ impl Task {
     /// # C: O(1)
     pub fn set_state(&self, s: TaskState) {
         self.debug_check_canary("set_state");
-        self.state.store(s as u8, Ordering::Release);
+        if matches!(s, TaskState::Runnable | TaskState::Sleeping) {
+            self.publish_wait_state(s as u8);
+        } else {
+            self.state.store(s as u8, Ordering::Release);
+        }
+    }
+
+    // A wait may be canceled or retried by current before its waker publishes
+    // to the remote list. Only the owner may finish a claimed wake; the wait
+    // loop can recheck its condition when activation returns it to Runnable.
+    fn publish_wait_state(&self, next: u8) {
+        let _ = self.state.fetch_update(Ordering::Release, Ordering::Relaxed, |raw|
+            (TaskState::from_u8(raw) != Some(TaskState::Waking)).then_some(next));
     }
 
     /// PID-namespace-visible process id (`vtgid`, falling back to the real

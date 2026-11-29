@@ -1448,7 +1448,7 @@ name = "kernel-bin-aarch64"
 version = "0.1.0"
 dependencies = [
  "boot-aarch64",
- "klog",
+ "power",
 ]
 
 [[package]]
@@ -1456,7 +1456,7 @@ name = "kernel-bin-x86_64"
 version = "0.1.0"
 dependencies = [
  "boot-x86_64",
- "klog",
+ "power",
 ]
 
 [[package]]

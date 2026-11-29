@@ -6,6 +6,7 @@ import io
 import re
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 FSTESTS = "d07dca72d2455f4ba8c660ad4c008541ccccb707"
@@ -47,17 +48,44 @@ def paired_results(paths):
     return results
 
 
+def guest_cases(checkout):
+    """Read test declarations from the pinned tree, including a dirty checkout."""
+    archive = subprocess.check_output([
+        "git", "-C", str(checkout), "archive", "--format=tar", FSTESTS, "tests/ext4", "tests/generic",
+    ])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+        for member in tree:
+            if not re.fullmatch(r"tests/(?:ext4|generic)/[0-9]{3}", member.name):
+                continue
+            script = tree.extractfile(member).read().decode("utf-8").replace(chr(92) + "\n", " ")
+            groups = re.findall(r"^_begin_fstest[ \t]+([\w \t-]+)$", script, re.MULTILINE)
+            if len(groups) != 1:
+                raise ValueError(f"unrecognized groups in {member.name}")
+            checks = re.findall(r"^[ \t]*(_(?:require|supported|exclude)_[a-zA-Z0-9_]+)\b", script, re.MULTILINE)
+            yield member.name.removeprefix("tests/"), " ".join(groups[0].split()), " ".join(sorted(set(checks)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("linux_ext4", type=Path)
     ap.add_argument("fstests", type=Path)
     ap.add_argument("hosted_log", type=Path)
     ap.add_argument("guest_reports", type=Path, nargs="+")
+    ap.add_argument("--additional-hosted", type=Path, action="append", default=[],
+                    help="named hosted run covering new cases since the full-suite log")
     args = ap.parse_args()
     hosted = hosted_tests(args.hosted_log)
+    base_count = len(hosted)
+    seen = {(target, name) for target, name, _ in hosted}
+    for log in args.additional_hosted:
+        for target, name, outcome in hosted_tests(log):
+            if (target, name) in seen:
+                raise ValueError(f"duplicate hosted evidence: {target} {name}")
+            seen.add((target, name))
+            hosted.append((target, name, outcome))
     measured = paired_results(args.guest_reports)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["suite", "area_or_target", "case", "parameters", "coverage", "linux_result", "oxide_result", "oxide_test"])
+    writer.writerow(["suite", "area_or_target", "case", "parameters", "coverage", "linux_result", "oxide_result", "oxide_test", "upstream_groups", "declared_checks"])
     inventory = Path(__file__).with_name("ext4-kunit-inventory.py")
     output = subprocess.check_output([sys.executable, str(inventory), str(args.linux_ext4)], text=True)
     for row in csv.DictReader(io.StringIO(output), delimiter="\t"):
@@ -68,19 +96,16 @@ def main():
                 raise ValueError(f"unresolved or ambiguous hosted mapping: {test}")
             matches.extend(values)
         outcome = "not mapped" if not matches else "pass" if all(v == "pass" for v in matches) else "/".join(matches)
-        writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"]])
-    paths = subprocess.check_output(["git", "-C", str(args.fstests), "ls-tree", "-r", "--name-only", FSTESTS, "tests/ext4", "tests/generic"], text=True)
-    for path in paths.splitlines():
-        if not re.fullmatch(r"tests/(?:ext4|generic)/[0-9]{3}", path):
-            continue
-        name = path.removeprefix("tests/")
+        writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"], "", ""])
+    for name, groups, checks in guest_cases(args.fstests):
         outcomes = [measured.pop((guest, name), "not run") for guest in ("linux", "oxide")]
         coverage = "paired" if "not run" not in outcomes else "applicability unassessed" if outcomes == ["not run"] * 2 else "one kernel measured"
-        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else ""])
+        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else "", groups, checks])
     if measured:
         raise ValueError(f"cases absent from pinned fstests source: {sorted(measured)}")
-    for target, name, outcome in hosted:
-        writer.writerow(["Oxide hosted", target, name, "", "native", "not applicable", outcome, ""])
+    for i, (target, name, outcome) in enumerate(hosted):
+        coverage = "native" if i < base_count else "additional named run"
+        writer.writerow(["Oxide hosted", target, name, "", coverage, "not applicable", outcome, "", "", ""])
 
 
 if __name__ == "__main__":

@@ -302,9 +302,28 @@ impl Ext4Mount {
     pub fn open_with_type(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>, data: &str,
         ext3_readonly: Option<bool>) -> vfs::KResult<Arc<Self>>
     {
+        let ctx = crate::mount_opts::parse_data(data, Default::default())?;
+        Self::open_parsed(dev, dev_t, ctx, ext3_readonly)
+    }
+
+    /// Validate this request's options before sharing an existing tree; apply
+    /// them only while opening the first instance on this block device.
+    /// # C: O(options + superblocks) plus filesystem I/O on first mount
+    pub fn get_tree_bdev(ty: Arc<dyn vfs::FileSystemType>, dev: Arc<dyn block::BlockDevice>,
+        dev_t: u64, source: String, data: &str, sb_flags: u64) -> vfs::KResult<Arc<vfs::SuperBlock>> {
+        let ctx = crate::mount_opts::parse_data(data, Default::default())?;
+        let ext3_readonly = (ty.name() == "ext3").then_some(sb_flags & SB_RDONLY != 0);
+        let key = vfs::new_decode_dev(dev_t as u32);
+        vfs::fs::get_tree_bdev(ty, key.into(), source, sb_flags, || {
+            Ok((Self::open_parsed(dev, Some(dev_t), ctx, ext3_readonly)?, None))
+        })
+    }
+
+    fn open_parsed(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>,
+        mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, ext3_readonly: Option<bool>) -> vfs::KResult<Arc<Self>> {
         let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
             .map_err(|_| vfs::VfsError::Einval)?;
-        let mut ctx = crate::mount_opts::parse_data(data, defaults)?;
+        if !ctx.errors_specified { ctx.behaviour.errors = defaults.errors; }
         let fs = Self::open_with_behaviour(dev, dev_t, ctx.behaviour)
             .map_err(|_| vfs::VfsError::Einval)?;
         fs.state().apply_parsed_mount_opts(&mut ctx)?;
