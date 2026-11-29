@@ -2,10 +2,7 @@ diff --git a/crates/kernel/mm-vmm/src/tests_pagecache.rs b/crates/kernel/mm-vmm/
 index 9500b1873..6f7780f39 100644
 --- a/crates/kernel/mm-vmm/src/tests_pagecache.rs
 +++ b/crates/kernel/mm-vmm/src/tests_pagecache.rs
-@@ -549,3 +549,31 @@ fn shared_read_then_store_notifies_backing_while_private_store_cows() {
- 
- #[path = "tests/file_fault_invalidation.rs"]
- mod invalidation;
+@@ -551,0 +552,28 @@
 +
 +#[test]
 +fn fault_does_not_publish_write_after_mprotect() {
