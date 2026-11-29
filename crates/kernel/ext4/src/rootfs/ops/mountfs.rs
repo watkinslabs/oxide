@@ -49,7 +49,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         Ok(vfs::SbStatFs {
             f_type: crate::EXT4_SUPER_MAGIC as u64,
             f_bsize: m.sb.block_size,
-            f_blocks: m.sb.blocks_count(),
+            f_blocks: m.sb.blocks_count().saturating_sub(if m.behaviour().minix_df { 0 } else { m.overhead_blocks }),
             f_bfree: free_blocks,
             f_bavail: free_blocks.saturating_sub(reserved),
             f_files: m.sb.inodes_count as u64,
@@ -429,6 +429,20 @@ mod tests {
         };
         inner.submit_sync(&mut req).unwrap();
         Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
+    }
+
+    #[test]
+    fn statfs_df_modes_count_the_internal_journal_and_group_metadata() {
+        // dumpe2fs on mini-j.img reports 2048 blocks and 1108 overhead clusters.
+        let mut free = None;
+        for (options, total) in [("", 940), ("bsddf", 940), ("minixdf", 2048),
+                                 ("minixdf,bsddf", 940), ("bsddf,minixdf", 2048)] {
+            let fs = Ext4Mount::open_with_data(fresh_dev(), None, options).unwrap();
+            let stat = fs.super_ops().unwrap().statfs().unwrap();
+            assert_eq!(stat.f_blocks, total, "{options}");
+            let counts = (stat.f_bfree, stat.f_bavail);
+            assert_eq!(*free.get_or_insert(counts), counts);
+        }
     }
 
     /// The non-waiting pass starts the commit and stops there. Before the split

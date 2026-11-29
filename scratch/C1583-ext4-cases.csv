@@ -389,7 +389,7 @@ fstests,ext4,ext4/038,,applicability unassessed,not run,not run,,auto quick,_exc
 fstests,ext4,ext4/039,,paired,pass,fail,unchanged upstream script,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch
 fstests,ext4,ext4/040,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck
 fstests,ext4,ext4/041,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck
-fstests,ext4,ext4/042,,paired,pass,fail,unchanged upstream script,auto quick,_require_scratch
+fstests,ext4,ext4/042,,paired,pass,pass,unchanged upstream script (failed before B3637),auto quick,_require_scratch
 fstests,ext4,ext4/043,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_scratch _require_test_program
 fstests,ext4,ext4/044,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_metadata_journaling _require_scratch _require_test_program
 fstests,ext4,ext4/045,,applicability unassessed,not run,not run,,auto dir,_exclude_fs _require_dumpe2fs _require_scratch _require_scratch_ext4_feature _require_test_program
