@@ -75,6 +75,8 @@ The corrected x86 guest passed all three original cases with their post-test fil
 
 The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.
 
+The B3636/B3637 guest passed the four long-argument exec probes at 4,095, 4,096, 8,000 and 65,536 bytes, including the terminating NUL. With exec repaired, ext4/026 reaches setxattr and still fails. Six 4,096-byte writes returned ENOSPC while the larger values were retrievable, and the read-only filesystem check reported an inode accounting discrepancy. The case stays red pending the separate EA-inode repair. The CSV retains the initial and repaired paired outcomes in execution order.
+
 ## Verified cross-kernel cases
 
 Both x86 kernels passed ext4/001 (zero range), generic/360 (long symlink), generic/423 (statx), ext4/043 and ext4/044 (inode timestamp precision), generic/080 (shared mapped write times), and generic/141 (mapped reads at an offset). Seven passed, zero skips on both. Separate paired fixtures use the same upstream tests, goldens and initial disks for each kernel. The shared-write path first failed on Oxide while the mapped-read control passed. After repair both passed, including on the final ext4 ownership build.
@@ -105,7 +107,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance

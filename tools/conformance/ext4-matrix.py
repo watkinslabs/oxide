@@ -73,6 +73,9 @@ def main():
     ap.add_argument("guest_reports", type=Path, nargs="+")
     ap.add_argument("--additional-hosted", type=Path, action="append", default=[],
                     help="named hosted run covering new cases since the full-suite log")
+    ap.add_argument("--paired-retest", action="append", nargs=3, default=[],
+                    metavar=("BUILD", "LINUX_REPORT", "OXIDE_REPORT"),
+                    help="update paired outcomes at a named build and retain preceding results")
     args = ap.parse_args()
     hosted = hosted_tests(args.hosted_log)
     base_count = len(hosted)
@@ -84,8 +87,22 @@ def main():
             seen.add((target, name))
             hosted.append((target, name, outcome))
     measured = paired_results(args.guest_reports)
+    history = {}
+    for build, linux, oxide in args.paired_retest:
+        retest = paired_results([Path(linux), Path(oxide)])
+        names = {name for _, name in retest}
+        if not names:
+            raise ValueError(f"{build}: empty retest")
+        for name in sorted(names):
+            pair = [(guest, name) for guest in ("linux", "oxide")]
+            if any(key not in measured or key not in retest for key in pair):
+                raise ValueError(f"{build}: missing previous or current paired result for {name}")
+            if name not in history:
+                history[name] = ["initial " + "/".join(measured[k] for k in pair)]
+            history[name].append(build + " " + "/".join(retest[k] for k in pair))
+        measured.update(retest)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["suite", "area_or_target", "case", "parameters", "coverage", "linux_result", "oxide_result", "oxide_test", "upstream_groups", "declared_checks"])
+    writer.writerow(["suite", "area_or_target", "case", "parameters", "coverage", "linux_result", "oxide_result", "oxide_test", "upstream_groups", "declared_checks", "paired_history_linux_oxide"])
     inventory = Path(__file__).with_name("ext4-kunit-inventory.py")
     output = subprocess.check_output([sys.executable, str(inventory), str(args.linux_ext4)], text=True)
     for row in csv.DictReader(io.StringIO(output), delimiter="\t"):
@@ -96,16 +113,16 @@ def main():
                 raise ValueError(f"unresolved or ambiguous hosted mapping: {test}")
             matches.extend(values)
         outcome = "not mapped" if not matches else "pass" if all(v == "pass" for v in matches) else "/".join(matches)
-        writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"], "", ""])
+        writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"], "", "", ""])
     for name, groups, checks in guest_cases(args.fstests):
         outcomes = [measured.pop((guest, name), "not run") for guest in ("linux", "oxide")]
         coverage = "paired" if "not run" not in outcomes else "applicability unassessed" if outcomes == ["not run"] * 2 else "one kernel measured"
-        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else "", groups, checks])
+        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else "", groups, checks, "; ".join(history.get(name, []))])
     if measured:
         raise ValueError(f"cases absent from pinned fstests source: {sorted(measured)}")
     for i, (target, name, outcome) in enumerate(hosted):
         coverage = "native" if i < base_count else "additional named run"
-        writer.writerow(["Oxide hosted", target, name, "", coverage, "not applicable", outcome, "", "", ""])
+        writer.writerow(["Oxide hosted", target, name, "", coverage, "not applicable", outcome, "", "", "", ""])
 
 
 if __name__ == "__main__":
