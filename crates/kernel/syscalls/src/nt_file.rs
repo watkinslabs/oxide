@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec;
 use syscall::errno::Errno;
 use syscall::nt::{NtCall, NtCreateFileRequest, NtFileCall, NtFileIoRequest, NtOpenFileRequest, NtService};
-use crate::nt_file_policy::CreateDisposition;
+use crate::nt_file_policy::{CreateDisposition, FILE_OBJECTID_BUFFER_SIZE};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
@@ -70,10 +70,6 @@ const FSCTL_PIPE_LISTEN: u32 = 0x0011_0008;
 const FSCTL_PIPE_PEEK: u32 = 0x0011_000c;
 const FSCTL_PIPE_TRANSCEIVE: u32 = 0x0011_0014;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
-/// `FILE_OBJECTID_BUFFER`: four sixteen-byte identifiers. Only the first is
-/// derived from anything; a loader compares whole buffers to decide whether
-/// two names it opened are the same file.
-const FILE_OBJECTID_BUFFER_SIZE: usize = 64;
 const STATUS_PENDING: u64 = 0x0000_0103;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const STATUS_PIPE_CONNECTED: u64 = 0xc000_00b2;
@@ -259,9 +255,7 @@ fn file_object_id(object: &alloc::sync::Arc<sched::nt_object::NtObject>, io_stat
     if (output_length as usize) < FILE_OBJECTID_BUFFER_SIZE { return STATUS_BUFFER_TOO_SMALL; }
     if output == 0 { return STATUS_INVALID_PARAMETER; }
     let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-    let mut out = [0u8; FILE_OBJECTID_BUFFER_SIZE];
-    out[0..8].copy_from_slice(&stat.fsid.to_le_bytes());
-    out[8..16].copy_from_slice(&stat.ino.to_le_bytes());
+    let out = crate::nt_file_policy::object_id_buffer(&stat);
     if uaccess::copy_to_user(output, &out).is_err() { return STATUS_ACCESS_VIOLATION; }
     if uaccess::put_user_u64(io_status, STATUS_SUCCESS).is_err()
         || put_io_status_information(io_status, FILE_OBJECTID_BUFFER_SIZE as u64).is_err() {

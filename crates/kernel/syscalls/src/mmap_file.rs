@@ -1,8 +1,7 @@
 // File-backed mmap wiring per `11§4` + `17§5`. Bridges
 // `vfs::Inode` into the `vmm::FileBacking` trait the demand-page
-// handler dispatches on. Each `InodeFileBacking` carries its own
-// `PageCache`; a global per-inode cache hash lands once the inode
-// keying surface is in place.
+// handler dispatches on. Ext4 regular files and shmem use the inode's
+// address space. A backing supplies a read cache for inodes without one.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -14,12 +13,10 @@ use vfs::inode::inode_owner_or_capable;
 use vfs::idmap::IDENTITY;
 use vmm::{FileBacking, FileBackingError, SharedFrame};
 
-/// Read-side file backing for `VmaBacking::File`. Goes through a
-/// dedicated `PageCache`, which fetches missing pages via
-/// `Inode::read`. Matches Linux MAP_PRIVATE/MAP_SHARED read path;
-/// MAP_SHARED writeback rides the dirty-tracking work.
+/// File backing for `VmaBacking::File`.
 pub struct InodeFileBacking {
     inode: InodeRef,
+    /// Read fallback for an inode without an address space.
     cache: PageCache,
     /// Path this backing was established from, for the mapping table a core
     /// dump carries. Empty when the mapper had no name for the object.
@@ -72,7 +69,7 @@ impl FileBacking for InodeFileBacking {
         ::fs::selinux::perm::mprotect_file(&self.inode, shared_write, executable, execmod)
             .map_err(vfs_error)
     }
-    fn dev(&self) -> u64 { vfs::fsid_to_dev(self.inode.fsid()) }
+    fn dev(&self) -> u64 { u64::from(self.inode.stat_dev().raw()) }
 
     /// `hstate_file` — the huge-page granule this file's pages ARE, or 0 for a
     /// file of ordinary base pages. Read from the inode's own filesystem, so a
@@ -93,18 +90,10 @@ impl FileBacking for InodeFileBacking {
     /// # C: O(log nr)
     fn huge_put_frame(&self, pa: u64) { self.inode.huge_put_frame(pa) }
 
-    /// Fill `dst` with bytes starting at file offset `off`. Aligns
-    /// the request to PAGE_BYTES and consults the per-backing
-    /// `PageCache`; on miss, fetches via `Inode::read`. Returns the
-    /// number of bytes copied into `dst` (may be short at end-of-
-    /// file — the handler zero-fills the tail).
+    /// Read through the inode's address space when present. The fallback
+    /// caches page-aligned reads from the inode. The fault handler zero-fills
+    /// the tail of a short read.
     fn read_at(&self, off: u64, dst: &mut [u8]) -> Result<usize, FileBackingError> {
-        // Per-inode address_space (Linux `i_mapping`): when the inode owns a
-        // frame-backed page cache (tmpfs/shmem), read THROUGH it so every
-        // mapper of this inode shares one address space (MM6) — not this
-        // backing's private `PageCache`. Inodes without an `i_mapping`
-        // (ext4 regular files, until they opt in) keep the per-backing cache
-        // path below.
         if let Some(m) = self.inode.i_mapping() {
             return m.read_at(off, dst).map_err(vfs_error);
         }

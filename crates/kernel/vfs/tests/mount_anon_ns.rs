@@ -205,3 +205,31 @@ fn an_anonymous_mount_can_only_be_moved_once() {
     assert_eq!(vfs::mount::graft_anon_mount_at(&m, common::dentry("/mnt4"), base),
         Err(vfs::VfsError::Einval), "the source is no longer an anonymous root");
 }
+
+#[test]
+fn device_source_survives_graft_and_bind_and_is_escaped_only_in_proc() {
+    let _g = guard();
+    common::register("/", fs(1)).unwrap();
+    let caller_root = vfs::mount::root_mount_id(vfs::mount::current_ns()).unwrap();
+    let name = "/dev/by label/test";
+    let sb = realized_sb(0xA10, u64::from(vfs::mkdev(259, 0x345)));
+    let m = vfs::mount::create_anon_mount_with_source(sb.clone(), 0, 0, None, Some(Arc::from(name))).unwrap();
+    let target = common::dentry("/mnt/device");
+    vfs::mount::graft_anon_mount_at(&m, target, caller_root).unwrap();
+    vfs::mount::register_bind_clone_at(Some(common::dentry("/mnt/bound")), m.mnt_id,
+        m.mnt_root().unwrap(), Some(caller_root)).unwrap();
+    let bound = common::mount_at_path_exact("/mnt/bound").unwrap();
+    assert_ne!(m.mnt_id, bound.mnt_id);
+    for mounted in [m, bound] {
+        assert_eq!(mounted.sb().device_number(), (259, 0x345));
+        assert_eq!(vfs::mount::mountinfo_source_field(&mounted), "/dev/by\\040label/test");
+        let facts = vfs::mount::statmount_facts(mounted.mnt_id, caller_root, &common::dentry("/")).unwrap();
+        assert_eq!((facts.sb_dev_major, facts.sb_dev_minor), (259, 0x345));
+        assert_eq!(facts.sb_source, name);
+    }
+    // A second mount sharing the superblock can have a different source.
+    vfs::mount::attach_sb_with_source_at(Some(common::dentry("/mnt/other")), sb, 0, 0,
+        Some(caller_root), Some(Arc::from("/dev/alias"))).unwrap();
+    let alias = common::mount_at_path_exact("/mnt/other").unwrap();
+    assert_eq!(vfs::mount::mountinfo_source_field(&alias), "/dev/alias");
+}

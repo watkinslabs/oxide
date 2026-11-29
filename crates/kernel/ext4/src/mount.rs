@@ -275,6 +275,8 @@ pub struct Mount {
     /// share one filesystem GDT block; this leaf prevents a concurrent RMW
     /// from publishing a descriptor image assembled from stale bytes.
     pub(crate) gdt_lock: sched::live::Mutex<()>,
+    /// Serializes background filesystem I/O with the last superblock shutdown.
+    pub(crate) background_active: sched::live::Mutex<bool>,
     pub(crate) quota_sb: Spinlock<Weak<vfs::SuperBlock>, SuperblockLockClass>,
     /// This volume's error history, seeded at open from the superblock and
     /// extended by every filesystem error this mount finds. Lives on the mount

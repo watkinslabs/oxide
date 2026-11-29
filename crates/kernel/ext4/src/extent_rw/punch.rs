@@ -48,13 +48,9 @@ impl Mount {
         let first_full = offset.div_ceil(bs);
         let last_full_excl = end / bs;
         let left_end = core::cmp::min(end, first_full * bs);
-        if offset < left_end {
-            self.write_at(ino, offset, &alloc::vec![0u8; (left_end - offset) as usize])?;
-        }
-        let right_start = core::cmp::max(offset, last_full_excl * bs);
-        if right_start < end {
-            self.write_at(ino, right_start, &alloc::vec![0u8; (end - right_start) as usize])?;
-        }
+        self.zero_block_part(&inode, offset, left_end - offset)?;
+        let right_start = left_end.max(last_full_excl * bs);
+        self.zero_block_part(&inode, right_start, end - right_start)?;
 
         if first_full < last_full_excl {
             self.punch_blocks_rebuild(ino, first_full as u32, (last_full_excl - 1) as u32)?;
@@ -66,7 +62,8 @@ impl Mount {
     /// every data run, free the OLD extent-tree metadata nodes, subtract the
     /// punched range (freeing the physical blocks + splitting straddling
     /// extents), then rebuild the tree from the survivors.
-    fn punch_blocks_rebuild(&self, ino: u32, first: u32, last: u32) -> Result<(), MountError> {
+    /// # C: O(extents + freed blocks)
+    pub(super) fn punch_blocks_rebuild(&self, ino: u32, first: u32, last: u32) -> Result<(), MountError> {
         let (mut ibytes, _off) = self.read_inode_bytes(ino)?;
         let mut i_block = [0u8; I_BLOCK_LEN];
         i_block.copy_from_slice(&ibytes[0x28..0x28 + I_BLOCK_LEN]);
@@ -76,21 +73,21 @@ impl Mount {
         let mut meta_to_free = Vec::new();
         self.collect_extent_meta(&i_block, &hdr, &mut meta_to_free)?;
 
-        let (ps, pe) = (first, last + 1);
+        let (ps, pe) = (u64::from(first), u64::from(last) + 1);
         let mut out: Vec<Extent> = Vec::new();
         let mut data_to_free = Vec::new();
         for r in runs {
-            let es = r.logical;
-            let ee = r.logical + r.len;
+            let es = u64::from(r.logical);
+            let ee = es + u64::from(r.len);
             let is = es.max(ps);
             let ie = ee.min(pe);
             if is >= ie {
                 out.push(mk_extent(r.logical, r.phys, r.len, r.unwritten));
                 continue;
             }
-            for b in is..ie { data_to_free.push(r.phys + (b - es) as u64); }
-            if is > es { out.push(mk_extent(es, r.phys, is - es, r.unwritten)); }
-            if ie < ee { out.push(mk_extent(ie, r.phys + (ie - es) as u64, ee - ie, r.unwritten)); }
+            for b in is..ie { data_to_free.push(r.phys + (b - es)); }
+            if is > es { out.push(mk_extent(r.logical, r.phys, (is - es) as u32, r.unwritten)); }
+            if ie < ee { out.push(mk_extent(ie as u32, r.phys + (ie - es), (ee - ie) as u32, r.unwritten)); }
         }
         out.sort_unstable_by_key(|e| e.block);
         let (old_sectors, sectors) = self.write_extent_tree(ino, &mut ibytes, &out)?;

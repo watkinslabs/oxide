@@ -157,7 +157,7 @@ PR-time gate: both-arch builds, hosted tests with 10M-op proptests, miri, loom, 
 
 - **Never boot to find something out** — not to see what a parameter does, not to A/B, not to "confirm" a gate that already answered. Extract the decision into an ungated function and test it. If the code is `#![cfg(target_os = "oxide-kernel")]`-gated, that is a defect in where the decision lives (`docs/53`, `Phantom tests`) — moving it is usually faster than the boot.
 - **One boot, at the very end, when everything else is green.** About to run a second boot in a lane? You are testing with boots — stop and write the check. Booted >2 times chasing one bug? Build the harness instead. Capture the log so follow-ups re-read it rather than re-boot.
-- **Gates are cheap — run freely:** `cargo test`, `feature-gate`, `matrix-gate`, `hosted-gate`, `stack-gate`, `lint-ratchet`. Exhaust them before the single boot.
+- **During development, run the smallest relevant harness or named cases.** Reuse recorded results for identical inputs across lanes. Run required integration gates once on the combined candidate. Expand the test scope when a failure or a changed interface gives a specific reason.
 
 | question | answer it with |
 |---|---|

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""List ext4 KUnit registrations and their verified Oxide test mappings."""
+import argparse
+import re
+from pathlib import Path
+
+# Read the pinned source without building Linux. Source paths and parameter
+# generators identify cases even when several registrations use one function.
+PIN = "4f069ab1ec243e6b60dc438772905855c60774e8"
+MAPPINGS = {
+    "test_ext4fs_dirhash_vectors": ("ported", "directory_hash_vectors"),
+    "test_ext4fs_dirhash_seed_changes_result": ("ported", "explicit_seed_changes_name_hash"),
+    "test_ext4fs_dirhash_signed_unsigned_differ_on_nonascii": ("ported", "high_name_bytes_distinguish_all_signed_and_unsigned_versions"),
+    "test_ext4fs_dirhash_casefolded_names_hash_consistently": ("ported", "folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash"),
+    "test_ext4fs_dirhash_casefold_fallback": ("ported", "folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash"),
+    "inode_test_csum_set_and_verify": ("ported", "inode_checksum_scope_matches_creator_and_slot_width"),
+    "inode_test_xtimestamp_decoding": ("ported", "all_disk_timestamp_fields_round_trip"),
+    "inode_test_xtimestamp_encoding_roundtrip": ("ported", "independent_inode_times_survive_the_slot_width; legacy_inode_writes_leave_the_adjacent_slot_intact"),
+    "test_new_blocks_simple": ("adapted, single-block clusters", "goal_group_wraparound_exhaustion_and_free_ranges"),
+    "test_free_blocks_simple": ("adapted, single-block clusters", "goal_group_wraparound_exhaustion_and_free_ranges"),
+}
+
+
+def registrations(ext4):
+    makefile = (ext4 / "Makefile").read_text().replace("\\\n", " ")
+    objects = re.findall(r"^ext4-test-objs\s*\+=\s*(.+)$", makefile, re.MULTILINE)
+    if not objects:
+        raise ValueError("missing ext4-test-objs declaration")
+    for obj in " ".join(objects).split():
+        source = (ext4 / obj).with_suffix(".c")
+        code = re.sub(r"/\*.*?\*/", "", source.read_text(), flags=re.DOTALL)
+        cases = re.findall(r"^\s*(?:KUNIT_CASE\w*)\s*\(([^)]*)\)", code, re.MULTILINE)
+        if not cases:
+            raise ValueError(f"{source} declares no cases")
+        for arguments in cases:
+            name, _, params = arguments.partition(",")
+            yield source.stem, name.strip(), " ".join(params.split())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, epilog=f"Baseline source revision {PIN}")
+    ap.add_argument("ext4", type=Path, help="ext4 source directory from the Linux checkout")
+    args = ap.parse_args()
+    rows = list(registrations(args.ext4))
+    missing = MAPPINGS.keys() - {name for _, name, _ in rows}
+    if missing:
+        ap.error(f"mapped registrations absent in these sources: {sorted(missing)}")
+    print("area\tcase\tparameters\tstatus\toxide_test")
+    for area, name, params in rows:
+        status, test = MAPPINGS.get(name, ("unmapped", ""))
+        print(area, name, params, status, test, sep="\t")
+
+
+if __name__ == "__main__":
+    main()

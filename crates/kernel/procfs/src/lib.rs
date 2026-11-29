@@ -19,6 +19,9 @@ extern crate alloc;
 #[cfg(target_os = "oxide-kernel")]
 #[macro_use] extern crate kmacros;
 mod ids;
+#[cfg(any(target_os = "oxide-kernel", test))]
+#[path = "live/oom.rs"]
+mod oom;
 pub mod devicetree;
 mod status_ids;
 pub mod ino;

@@ -6,34 +6,78 @@ const DX_HASH_HALF_MD4_UNSIGNED: u8 = 4;
 const DX_HASH_TEA_UNSIGNED: u8 = 5;
 const EXT4_HTREE_EOF_32: u32 = 0x7fff_ffff;
 
+pub(super) struct DirectoryHash<'a> {
+    version: u8,
+    seed: &'a [u32; 4],
+    encoding: Option<utf8::Encoding>,
+}
+
+impl<'a> DirectoryHash<'a> {
+    pub(super) fn for_dir(mount: &'a crate::Mount, dir: &crate::inode::Inode, stored_version: u8) -> Self {
+        let encoding = if dir.i_flags & crate::inode::flags::EXT4_CASEFOLD_FL != 0 {
+            mount.vfs_superblock().and_then(|sb| sb.s_encoding())
+        } else { None };
+        Self { version: effective_version(stored_version, mount.sb.unsigned_dirhash), seed: &mount.sb.hash_seed, encoding }
+    }
+
+    pub(super) fn major(&self, name: &[u8]) -> u32 {
+        self.hash(name).0
+    }
+
+    fn hash(&self, name: &[u8]) -> (u32, u32) {
+        if let Some(encoding) = self.encoding {
+            let mut folded = alloc::vec![0; vfs::path::PATH_MAX];
+            if let Ok(len) = utf8::casefold_into(&encoding, name, &mut folded) {
+                return dirhash(&folded[..len], self.version, self.seed);
+            }
+        }
+        dirhash(name, self.version, self.seed)
+    }
+}
+
+fn effective_version(stored: u8, unsigned: bool) -> u8 {
+    if unsigned && stored <= DX_HASH_TEA { stored + DX_HASH_LEGACY_UNSIGNED } else { stored }
+}
+
 /// Compute the ext4 directory hash major value for `name`.
 /// `version` is the dx_root's stored `hash_version`; `seed` is the fs
 /// `s_hash_seed` (default constants used when all-zero).
 /// # C: O(name.len())
-pub fn dirhash_major(name: &[u8], version: u8, seed: &[u32; 4]) -> u32 {
+#[cfg(test)]
+pub(super) fn dirhash_major(name: &[u8], version: u8, seed: &[u32; 4]) -> u32 {
+    dirhash(name, version, seed).0
+}
+
+fn dirhash(name: &[u8], version: u8, seed: &[u32; 4]) -> (u32, u32) {
     let mut buf: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     if seed.iter().any(|&w| w != 0) { buf = *seed; }
-    let (mut major, _minor) = match version {
+    let (mut major, minor) = match version {
         DX_HASH_LEGACY | DX_HASH_LEGACY_UNSIGNED => (dx_hack_hash(name, version == DX_HASH_LEGACY), 0),
         DX_HASH_HALF_MD4 | DX_HASH_HALF_MD4_UNSIGNED => {
             let signed = version == DX_HASH_HALF_MD4;
             let mut p = name; let mut inb = [0u32; 8];
-            loop { str2hashbuf(p, &mut inb, 8, signed); half_md4_transform(&mut buf, &inb);
-                if p.len() <= 32 { break; } p = &p[32..]; }
+            while !p.is_empty() {
+                str2hashbuf(p, &mut inb, 8, signed);
+                half_md4_transform(&mut buf, &inb);
+                p = &p[p.len().min(32)..];
+            }
             (buf[1], buf[2])
         }
         DX_HASH_TEA | DX_HASH_TEA_UNSIGNED => {
             let signed = version == DX_HASH_TEA;
             let mut p = name; let mut inb = [0u32; 4];
-            loop { str2hashbuf(p, &mut inb, 4, signed); tea_transform(&mut buf, &inb);
-                if p.len() <= 16 { break; } p = &p[16..]; }
+            while !p.is_empty() {
+                str2hashbuf(p, &mut inb, 4, signed);
+                tea_transform(&mut buf, &inb);
+                p = &p[p.len().min(16)..];
+            }
             (buf[0], buf[1])
         }
         _ => (0, 0),
     };
     major &= !1;
     if major == (EXT4_HTREE_EOF_32 << 1) { major = (EXT4_HTREE_EOF_32 - 1) << 1; }
-    major
+    (major, minor)
 }
 
 const DELTA: u32 = 0x9E37_79B9;
@@ -95,5 +139,9 @@ fn dx_hack_hash(name: &[u8], signed: bool) -> u32 {
         let hash = hash1.wrapping_add(hash0 ^ (c as u32).wrapping_mul(7152373));
         hash1 = hash0; hash0 = if hash & 0x8000_0000 != 0 { hash.wrapping_sub(0x7fff_ffff) } else { hash };
     }
-    hash0
+    hash0 << 1
 }
+
+#[cfg(test)]
+#[path = "hash/tests.rs"]
+mod tests;

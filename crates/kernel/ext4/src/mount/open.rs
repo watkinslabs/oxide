@@ -31,8 +31,26 @@ impl Mount {
     pub(crate) fn behaviour_from_device(dev: &dyn block::BlockDevice)
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
+        Self::mount_defaults(dev, None)
+    }
+
+    /// The ext3 mount type accepts journaled legacy feature sets. Validate
+    /// these before any journal recovery or mount-time writes. # C: O(1) I/O
+    pub(crate) fn mount_defaults(dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>)
+        -> Result<crate::mount_opts::Ext4Behaviour, MountError>
+    {
+        use crate::superblock::{COMPAT_HAS_JOURNAL, INCOMPAT_FILETYPE, INCOMPAT_META_BG,
+            INCOMPAT_RECOVER, RO_COMPAT_BTREE_DIR, RO_COMPAT_LARGE_FILE, RO_COMPAT_SPARSE_SUPER};
         let sb_bytes = read_byte_range(dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
+        if let Some(readonly) = ext3_readonly {
+            let incompat = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG;
+            let ro_compat = RO_COMPAT_SPARSE_SUPER | RO_COMPAT_LARGE_FILE | RO_COMPAT_BTREE_DIR;
+            if sb.feature_compat & COMPAT_HAS_JOURNAL == 0 || sb.feature_incompat & !incompat != 0
+                || (!readonly && sb.feature_ro_compat & !ro_compat != 0) {
+                return Err(MountError::UnsupportedFeature);
+            }
+        }
         if sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
             && sb.orphan_file_inum == 0 {
             return Err(MountError::UnsupportedFeature);
@@ -163,7 +181,7 @@ impl Mount {
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
         let mut m = Self { dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
-                       gdt_lock: sched::live::Mutex::new(()),
+                       background_active: sched::live::Mutex::new(true), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        faults: super::super::faults::HostedFaults::new(),
                        txn_owner: ::core::sync::atomic::AtomicU64::new(0),

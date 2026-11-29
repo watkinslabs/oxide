@@ -34,7 +34,7 @@ pub(crate) fn stat_impl(args: &SyscallArgs, follow: bool) -> i64 {
     // the S_IF* mapping + native inode metadata + idmap-out owner ids.
     let idmap = vfs::mount::idmap_for(vp.mnt_id);
     let st = vfs::vfs_getattr(&inode, &idmap);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
+    let dev = u64::from(st.dev.raw());
     let out = match new_stat_from_kstat(&st, dev) {
         Ok(o) => o,
         Err(rv) => return rv,

@@ -74,10 +74,13 @@ pub fn sys_fsmount(args: &SyscallArgs) -> i64 {
     // about the TREE the namespace form builds — which nodes get frozen, and
     // which one is left removable — so it belongs to the constructor that knows
     // the tree's shape. The anonymous form builds no tree to freeze.
+    let source = Some(alloc::sync::Arc::from(fc.source().unwrap_or("none")));
     let created = if admitted.namespace {
-        vfs::mount::create_ns_mount(sb, mnt_flags, lock_flags, None).map(|(m, ns)| (m, Some(ns)))
+        vfs::mount::create_new_namespace(vfs::mount::NsMountSource::NewSuperblock {
+            sb, mnt_flags, lock_flags, idmap: None, source,
+        }).map(|(m, ns)| (m, Some(ns)))
     } else {
-        vfs::mount::create_anon_mount(sb, mnt_flags, lock_flags, None).map(|m| (m, None))
+        vfs::mount::create_anon_mount_with_source(sb, mnt_flags, lock_flags, None, source).map(|m| (m, None))
     };
     // The namespace reference travels with the mount for the namespace form and
     // MUST be held until the descriptor takes it: nothing else refers to a

@@ -91,6 +91,7 @@ pub struct Inode {
     /// preallocated files. Drives `st_blocks` (`getattr`) exactly as Linux
     /// `ext4_getattr`, not the size-derived `blocks_for` estimate.
     pub i_blocks:    u64,
+    fast_symlink: bool,
     /// Owner uid: `i_uid` @0x02 (low u16) merged with `l_i_uid_high` @0x78
     /// (osd2 high u16). fs-domain id (Linux `i_uid`); the mount idmap maps it
     /// out at `getattr`. Drives `st_uid`.
@@ -194,6 +195,14 @@ impl Inode {
             size: size_lo | (size_hi << 32),
             links_count: links,
             i_blocks,
+            fast_symlink: mode & S_IFMT == S_IFLNK
+                && i_flags_raw & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL) == 0
+                && if sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+                    size_hi == 0 && size_lo > 0 && size_lo < I_BLOCK_LEN as u64
+                } else {
+                    let ea_sectors = if crate::Mount::file_acl_of(buf) == 0 { 0 } else { (sb.block_size / 512) as u64 };
+                    i_blocks == ea_sectors
+                },
             uid,
             gid,
             atime,
@@ -254,10 +263,7 @@ impl Inode {
     /// tree).
     /// # C: O(1)
     pub fn fast_symlink_target(&self) -> Option<&[u8]> {
-        if !self.is_link() { return None; }
-        if self.i_blocks != 0
-            || (self.i_flags & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL)) != 0
-        { return None; }
+        if !self.fast_symlink { return None; }
         let n = self.size as usize;
         if n == 0 || n > I_BLOCK_LEN { return None; }
         Some(&self.i_block[..n])

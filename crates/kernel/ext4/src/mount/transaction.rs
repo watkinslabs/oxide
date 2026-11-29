@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::jbd2::StagedBlock;
 use super::super::{JournalHandle, Mount, MountError};
@@ -7,52 +5,53 @@ use super::ctx_id;
 use super::super::io::read_byte_range;
 use super::metadata::publish_metadata;
 
+#[cfg(any(test, target_os = "oxide-kernel"))]
 struct MetadataPrefetchJob {
-    mount: Arc<Mount>,
+    mount: alloc::sync::Weak<Mount>,
     first_lba: u64,
     blocks: u32,
 }
 
+#[cfg(any(test, target_os = "oxide-kernel"))]
+impl MetadataPrefetchJob {
+    fn new(mount: &Mount, first_lba: u64, blocks: u32) -> Option<Self> {
+        let owner = mount.self_ref.lock();
+        if owner.strong_count() == 0 { return None; }
+        Some(Self { mount: owner.clone(), first_lba, blocks })
+    }
+
+    fn run(self) {
+        if let Some(mount) = self.mount.upgrade() {
+            mount.finish_metadata_prefetch(self.first_lba, self.blocks);
+        }
+    }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 fn run_metadata_prefetch(raw: usize) {
-    // SAFETY: the raw pointer is created by Box::into_raw below and queued at
-    // most once; the worker takes ownership before running the I/O.
-    let job = unsafe { Box::from_raw(raw as *mut MetadataPrefetchJob) };
-    let _ = job.mount.prefetch_metadata_blocks(job.first_lba, job.blocks);
-    job.mount.finish_metadata_prefetch(job.first_lba);
+    // SAFETY: the accepted work item owns the box until this callback takes it.
+    let job = unsafe { alloc::boxed::Box::from_raw(raw as *mut MetadataPrefetchJob) };
+    job.run();
 }
 
 impl Mount {
-    /// Queue an inode-table window for asynchronous cache warming. The mount
-    /// owns the job through its Arc; a Weak self-reference means the queued
-    /// work cannot keep an otherwise-unmounted volume alive indefinitely.
+    /// Queue an inode-table window for cache warming. Only an executing worker
+    /// pins the mount. A refused request completes on the caller's borrowed mount.
     /// # C: O(1) enqueue + O(window) worker I/O
     pub(crate) fn prefetch_metadata_blocks_async(&self, first_lba: u64, blocks: u32) {
-        if blocks == 0 { return; }
-        let should_queue = {
-            let mut state = self.state.lock();
-            state.metadata_prefetches.insert(first_lba)
-        };
-        if !should_queue { return; }
-        let Some(owner) = self.self_ref.lock().upgrade() else {
-            // Standalone hosted Mount values are not Arc-owned. Preserve the
-            // deterministic hosted behavior while the real mount path uses
-            // the asynchronous worker below.
-            let _ = self.prefetch_metadata_blocks(first_lba, blocks);
-            self.finish_metadata_prefetch(first_lba);
-            return;
-        };
-        let raw = Box::into_raw(Box::new(MetadataPrefetchJob { mount: owner, first_lba, blocks }));
+        if blocks == 0 || !self.state.lock().metadata_prefetches.insert(first_lba) { return; }
         #[cfg(target_os = "oxide-kernel")]
-        if sched::live::workqueue::queue_work(run_metadata_prefetch, raw as usize) { return; }
-        // Hosted tests have no worker thread. If queue_work refuses on target,
-        // reclaim and run synchronously rather than leaking the job.
-        let job = unsafe { Box::from_raw(raw) };
-        let _ = job.mount.prefetch_metadata_blocks(job.first_lba, job.blocks);
-        job.mount.finish_metadata_prefetch(job.first_lba);
+        if let Some(job) = MetadataPrefetchJob::new(self, first_lba, blocks) {
+            let raw = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(job));
+            if sched::live::workqueue::queue_work(run_metadata_prefetch, raw as usize) { return; }
+            // SAFETY: queue_work refused this job, so the producer still owns the box.
+            drop(unsafe { alloc::boxed::Box::from_raw(raw) });
+        }
+        self.finish_metadata_prefetch(first_lba, blocks);
     }
 
-    fn finish_metadata_prefetch(&self, first_lba: u64) {
+    fn finish_metadata_prefetch(&self, first_lba: u64, blocks: u32) {
+        let _ = self.prefetch_metadata_blocks(first_lba, blocks);
         self.state.lock().metadata_prefetches.remove(&first_lba);
     }
 
@@ -65,9 +64,9 @@ impl Mount {
     {
         if blocks == 0 { return Ok(()); }
         let bs = self.sb.block_size as u64;
+        let epoch = self.state.lock().metadata_epoch;
         let bytes = read_byte_range(&*self.dev, first_lba * bs, blocks as usize * bs as usize)?;
         if bytes.len() != blocks as usize * bs as usize { return Err(MountError::BlockIo); }
-        let epoch = self.state.lock().metadata_epoch;
         let mut state = self.state.lock();
         if state.metadata_epoch != epoch { return Ok(()); }
         for i in 0..blocks as u64 {
@@ -435,3 +434,7 @@ impl Mount {
         u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_INODES..crate::superblock::SB_OFF_FREE_INODES + 4].try_into().unwrap())
     }
 }
+
+#[cfg(test)]
+#[path = "transaction/prefetch_tests.rs"]
+mod prefetch_tests;

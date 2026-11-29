@@ -29,6 +29,7 @@ mod nlink;
 mod punch;
 mod records;
 mod shift;
+mod zero;
 mod truncate;
 mod write;
 mod prealloc;

@@ -116,50 +116,58 @@ impl Mount {
     ) -> Result<(), MountError> {
         if ranges.is_empty() { return Ok(()); }
         self.run_journaled_deferred(|m| {
-            let inode = m.read_inode(ino)?;
-            let runs = m.collect_phys_extents(&inode.i_block)?;
-            let mut out = Vec::with_capacity(runs.len() + ranges.len() * 2);
-            let mut changed = false;
-            for run in runs {
-                if !run.unwritten {
-                    out.push(mk_extent(run.logical, run.phys, run.len, false));
-                    continue;
-                }
-                let start = u64::from(run.logical);
-                let end = start + u64::from(run.len);
-                let mut points = vec![start, end];
-                for &(range_start, range_len) in ranges {
-                    let rs = u64::from(range_start);
-                    let re = rs.saturating_add(u64::from(range_len));
-                    if rs < end && re > start {
-                        points.push(core::cmp::max(rs, start));
-                        points.push(core::cmp::min(re, end));
-                    }
-                }
-                points.sort_unstable();
-                points.dedup();
-                for pair in points.windows(2) {
-                    let part_start = pair[0];
-                    let part_end = pair[1];
-                    if part_start >= part_end { continue; }
-                    let convert = ranges.iter().any(|&(range_start, range_len)| {
-                        let rs = u64::from(range_start);
-                        let re = rs.saturating_add(u64::from(range_len));
-                        part_start >= rs && part_end <= re
-                    });
-                    changed |= convert;
-                    out.push(mk_extent(
-                        part_start as u32,
-                        run.phys + part_start - start,
-                        (part_end - part_start) as u32,
-                        !convert,
-                    ));
+            m.set_extent_state(ino, ranges, false)
+        })
+    }
+
+    pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool)
+        -> Result<(), MountError>
+    {
+        let inode = self.read_inode(ino)?;
+        let runs = self.collect_phys_extents(&inode.i_block)?;
+        let mut out = Vec::with_capacity(runs.len() + ranges.len() * 2);
+        let mut changed = false;
+        for run in runs {
+            if run.unwritten == unwritten {
+                out.push(mk_extent(run.logical, run.phys, run.len, run.unwritten));
+                continue;
+            }
+            let start = u64::from(run.logical);
+            let end = start + u64::from(run.len);
+            let mut points = vec![start, end];
+            for &(range_start, range_len) in ranges {
+                let rs = u64::from(range_start);
+                let re = rs.saturating_add(u64::from(range_len));
+                if rs < end && re > start {
+                    points.push(core::cmp::max(rs, start));
+                    points.push(core::cmp::min(re, end));
                 }
             }
-            if !changed { return Ok(()); }
-            let (mut bytes, _) = m.read_inode_bytes(ino)?;
-            m.write_extent_tree(ino, &mut bytes, &out).map(|_| ())
-        })
+            points.sort_unstable();
+            points.dedup();
+            for pair in points.windows(2) {
+                let part_start = pair[0];
+                let part_end = pair[1];
+                if part_start >= part_end { continue; }
+                let convert = ranges.iter().any(|&(range_start, range_len)| {
+                    let rs = u64::from(range_start);
+                    let re = rs.saturating_add(u64::from(range_len));
+                    part_start >= rs && part_end <= re
+                });
+                changed |= convert;
+                let state = if convert { unwritten } else { run.unwritten };
+                let limit = u64::from(super::EXTENT_LEN_MAX) - u64::from(state);
+                let mut pos = part_start;
+                while pos < part_end {
+                    let count = (part_end - pos).min(limit);
+                    out.push(mk_extent(pos as u32, run.phys + pos - start, count as u32, state));
+                    pos += count;
+                }
+            }
+        }
+        if !changed { return Ok(()); }
+        let (mut bytes, _) = self.read_inode_bytes(ino)?;
+        self.replace_conversion_tree(ino, &mut bytes, &out)
     }
 
     /// Blocks convertible by zeroing rather than splitting, for this block size.
@@ -233,17 +241,35 @@ impl Mount {
         }
         out.sort_unstable_by_key(|e| e.block);
 
-        let (old_sectors, sectors) = self.write_extent_tree(ino, &mut ibytes, &out)?;
-        if let Err(e) = self.write_inode_bytes_data(ino, &ibytes) {
-            return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
-        }
+        self.replace_conversion_tree(ino, &mut ibytes, &out)?;
         Ok(true)
+    }
+
+    /// Replace an extent map without relinquishing any data blocks. The old
+    /// tree's external nodes become free only after publishing its replacement.
+    fn replace_conversion_tree(&self, ino: u32, bytes: &mut Vec<u8>, extents: &[Extent])
+        -> Result<(), MountError>
+    {
+        // The inode-table buffer already contains the fixed-size extent root.
+        // Borrow it while gathering old nodes, before publishing its replacement.
+        let root: &[u8; crate::inode::I_BLOCK_LEN] = bytes.get(0x28..0x28 + crate::inode::I_BLOCK_LEN)
+            .and_then(|root| root.try_into().ok()).ok_or(crate::inode::InodeError::BadLen)?;
+        let hdr = crate::inode::parse_extent_header(root)?;
+        let mut old_nodes = Vec::new();
+        self.collect_extent_meta(root, &hdr, &mut old_nodes)?;
+        let (old_sectors, sectors) = self.write_extent_tree(ino, bytes, extents)?;
+        for block in old_nodes {
+            if let Err(e) = self.free_block(block) {
+                return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
+            }
+        }
+        Ok(())
     }
 
     /// Zero `len` filesystem blocks starting at physical LBA `start_lba` —
     /// direct data write, not journaled: the not-yet-written blocks of an
     /// unwritten extent being initialized. # C: O(len) block I/O
-    fn zero_extent_blocks(&self, start_lba: u64, len: u32) -> Result<(), MountError> {
+    pub(super) fn zero_extent_blocks(&self, start_lba: u64, len: u32) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
         let zero = alloc::vec![0u8; bs];
         for i in 0..len as u64 {

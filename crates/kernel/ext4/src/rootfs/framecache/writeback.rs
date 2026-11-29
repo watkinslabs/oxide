@@ -129,7 +129,7 @@ impl Ext4FrameStore {
         // I/O for systemd-hwdb. Linux writeback constructs bounded contiguous
         // BIOs from adjacent dirty cache pages; our byte-oriented block API
         // uses this temporary cluster buffer for the same ownership and order.
-        let rv = self.st.mount.run_journaled_deferred(|_m| {
+        let rv = self.st.mount.run_journaled_deferred(|m| {
             let mut cursor = 0usize;
             while cursor < plan.len() {
                 if cursor != 0 && (cursor & 0x0f) == 0 {
@@ -194,7 +194,7 @@ impl Ext4FrameStore {
                     next += 1;
                 }
                 if !cluster.is_empty() {
-                    if let Err(_error) = self.st.mount.write_at(self.ino, page_start, &cluster) {
+                    if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster) {
                         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                         crate::rootfs::fserror::log_eio(b"writeback", &_error);
                         #[cfg(feature = "debug-fillverify")]

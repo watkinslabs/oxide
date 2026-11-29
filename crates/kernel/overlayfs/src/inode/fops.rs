@@ -24,7 +24,7 @@ impl FileOps for OvlOps {
         real_of(inode, true).ok_or(VfsError::Eio)?.mmap_shared_frame(off)
     }
 
-    fn mmap_page_mkwrite(&self, inode: &Inode, off: u64) -> KResult<()> {
+    fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
         super::ops::copy_up_with_data(inode).map_err(super::ops::err)?;
         real_of(inode, false).ok_or(VfsError::Erofs)?.mmap_page_mkwrite(off)
     }
