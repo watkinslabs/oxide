@@ -39,7 +39,8 @@ pub(crate) fn follow_mount_down(mut d: Arc<Dentry>, mut mnt_id: u64) -> KResult<
     // adopt its id, looping for stacked overmounts. The parent-keyed hash is
     // ns-correct (every namespace mints ns-private mnt_ids), so the legacy
     // parent-agnostic `dentry.mounted_mounts` map is no longer consulted (deleted).
-    while let Some(m) = crate::mount::__lookup_mnt(mnt_id, &d) {
+    while d.is_mounted() {
+        let Some(m) = crate::mount::__lookup_mnt(mnt_id, &d) else { break; };
         match m.mnt_root() {
             Some(sr) => { d = sr; mnt_id = m.mnt_id; }
             None => break,

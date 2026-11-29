@@ -2,7 +2,7 @@
 //! primitive. A short read succeeds if its readable prefix contains NUL.
 //! Both owned and caller-buffer forms use the same page and length bounds.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use hal::{PAGE_SIZE_BYTES, USER_VA_END};
 use syscall::errno::Errno;
@@ -105,20 +105,35 @@ pub fn strndup_verdict(b: Vec<u8>, n: u64) -> Result<Vec<u8>, Errno> {
 pub fn scan_cstr(
     base: u64,
     count: u64,
-    mut copy: impl FnMut(&mut [u8], u64) -> usize,
+    copy: impl FnMut(&mut [u8], u64) -> usize,
 ) -> Result<Vec<u8>, Errno> {
+    scan_buffered(base, count, &mut [0; 64], copy).map(Cow::into_owned)
+}
+
+/// Strict bounded import with caller-owned space for short strings. # C: O(length)
+pub fn strndup_user_buffered(base: u64, count: u64, buf: &mut [u8; 64]) -> Result<Cow<'_, [u8]>, Errno> {
+    let bytes = scan_buffered(base, count, buf, read_chunk)?;
+    if bytes.len() as u64 >= count { return Err(Errno::Enametoolong); }
+    Ok(bytes)
+}
+
+fn scan_buffered(
+    base: u64, count: u64, buf: &mut [u8; 64],
+    mut copy: impl FnMut(&mut [u8], u64) -> usize,
+) -> Result<Cow<'_, [u8]>, Errno> {
     if base >= USER_VA_END { return Err(Errno::Efault); }
-    const BUFFER: usize = 64;
-    let mut buf = [0; BUFFER];
-    let mut out = Vec::new();
+    let size = count.min(buf.len() as u64) as usize;
+    let read = scan_prefix(&mut buf[..size], base, &mut copy)?;
+    if read < size || read as u64 == count { return Ok(Cow::Borrowed(&buf[..read])); }
+    let mut out = buf.to_vec();
     while (out.len() as u64) < count {
         let done = out.len() as u64;
-        let size = (count - done).min(BUFFER as u64) as usize;
+        let size = (count - done).min(buf.len() as u64) as usize;
         let read = scan_prefix(&mut buf[..size], base + done, &mut copy)?;
         out.extend_from_slice(&buf[..read]);
         if read < size { break; }
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 #[cfg(test)] mod tests;

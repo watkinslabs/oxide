@@ -328,8 +328,13 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
     if vmm::any_ldt_in_use() { reload_ldt_if_stale(); }
     // Linux `arch_exit_to_user_mode_prepare` publishes the incoming task's
     // I/O bitmap at the user-return boundary, after all kernel-only work.
+    #[cfg(target_arch = "x86_64")]
     if let Some(current) = sched::live::current() {
-        sched::ioport::arch::update(current);
+        // Grant changes program the running CPU immediately, including final
+        // revocation. Switching away from a grant parks the outgoing window.
+        if current.security.tif_io_bitmap.load(Ordering::Acquire) {
+            sched::ioport::arch::update(current);
+        }
     }
     match arch_retval {
         Some(v) => v,

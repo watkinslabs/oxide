@@ -42,6 +42,12 @@ fn commit_retree(ns: u64, new_paths: &[(u64, String)], new_root_id: Option<u64>,
         if let Some(rid) = new_root_id { mntns::ns_set_root(ns, rid); }
         for m in mounts.iter() {
             let Some((_, p)) = new_paths.iter().find(|(id, _)| *id == m.mnt_id) else { continue; };
+            // Withdraw the old crossing before releasing its mountpoint flag.
+            if Some(m.mnt_id) == new_root_id || relocate.as_ref().is_some_and(|(id, _, _)| *id == m.mnt_id) {
+                if let Some(old) = m.mountpoint() {
+                    hash_remove(m.parent_id.load(Ordering::Acquire), dptr(&old), m.mnt_id);
+                }
+            }
             if Some(m.mnt_id) == new_root_id {
                 // The new root becomes self-parented: no mountpoint dentry.
                 set_mountpoint_dentry(m, None, p.clone());

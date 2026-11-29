@@ -11,22 +11,13 @@ use vmm::AddressSpace;
 
 use crate::ARCH_CTX_SIZE;
 
-use super::super::{ArchCtxBuf, ArchFpuBuf, Creds, PendingWake, SigActions, SignalPending, SchedClass, SyscallSnapshot, Task, TaskState, WaitState};
+use super::super::{ArchCtxBuf, ArchFpuBuf, Creds, PendingWake, SigActions, SignalPending, SchedClass, Task, TaskState, WaitState};
 #[cfg(feature = "debug-watchdog")]
 use super::super::WakeDiagPhase;
 use super::super::namespaces::TaskNamespaces;
 use crate::signum::Signum;
 
 impl Task {
-    /// Publish the syscall entry snapshot consumed by procfs. # C: O(1)
-    pub fn record_syscall_snapshot(&self, snapshot: SyscallSnapshot) {
-        *self.syscall_snapshot.lock() = snapshot;
-    }
-
-    /// Read the last syscall entry without borrowing an architectural frame.
-    /// # C: O(1)
-    pub fn syscall_snapshot(&self) -> SyscallSnapshot { *self.syscall_snapshot.lock() }
-
     /// Join an existing thread group while this task is still unpublished.
     /// # C: O(1)
     pub fn join_thread_group(&mut self, group: Arc<crate::thread_group::ThreadGroup>) {

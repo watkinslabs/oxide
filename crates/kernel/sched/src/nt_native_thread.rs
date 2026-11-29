@@ -1,5 +1,46 @@
 //! Canonical Task-owned native creation/attachment state (`31n§2`).
 
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU64, Ordering};
+use sync::{Spinlock, TaskList};
+
+// All 32-bit NTSTATUS values are valid, including zero and u32::MAX.
+const NO_TERMINATION: u64 = 1 << 32;
+
+pub struct Attachment {
+    state: Spinlock<State, TaskList>,
+    terminate: AtomicU64,
+}
+
+impl Attachment {
+    /// Create detached native state with no pending terminal request. # C: O(1)
+    pub const fn new() -> Self {
+        Self { state: Spinlock::new(State::new()), terminate: AtomicU64::new(NO_TERMINATION) }
+    }
+
+    /// Acquire the attachment lock for state transitions. # C: O(1) uncontended
+    #[track_caller]
+    pub fn lock(&self) -> Guard<'_> { Guard { state: self.state.lock(), owner: self } }
+
+    /// Read the canonical pending status without taking a lock on every user return. # C: O(1)
+    pub fn pending_termination(&self) -> Option<u32> {
+        self.terminate.load(Ordering::Acquire).try_into().ok()
+    }
+}
+
+pub struct Guard<'a> {
+    state: sync::Guard<'a, State, TaskList>,
+    owner: &'a Attachment,
+}
+
+impl Deref for Guard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State { &self.state }
+}
+impl DerefMut for Guard<'_> {
+    fn deref_mut(&mut self) -> &mut State { &mut self.state }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { Preparing, Ready, Published, Running, Returning }
 
@@ -18,23 +59,18 @@ pub struct Child {
 pub struct State {
     pub generation: u64, pub request: Option<Request>, pub child: Option<Child>,
     /// Architecture syscall frame saved at native ENTER, never a second task context.
-    pub resume: Option<[u64; 40]>, pub terminate: Option<u32>, pub result: Option<u32>,
+    pub resume: Option<[u64; 40]>, pub result: Option<u32>,
 }
 
 impl State {
     /// Empty per-Task attachment state. # C: O(1)
     pub const fn new() -> Self {
-        Self { generation: 0, request: None, child: None, resume: None, terminate: None, result: None }
+        Self { generation: 0, request: None, child: None, resume: None, result: None }
     }
     /// Windows callbacks require completed native attachment and PE entry. # C: O(1)
     pub fn callbacks_ready(&self) -> bool { self.child.is_none_or(|child| child.phase == Phase::Running) }
     /// Native teardown cannot be parked by an NT suspend request. # C: O(1)
     pub fn returning(&self) -> bool { self.child.is_some_and(|child| child.phase == Phase::Returning) }
-    /// Native frames and in-flight factories must finish before forced PE return. # C: O(1)
-    pub fn termination_ready(&self, pe_pc: bool) -> bool {
-        pe_pc && self.request.is_none() && self.resume.is_some() && self.terminate.is_some()
-            && self.child.is_some_and(|child| child.phase == Phase::Running)
-    }
     /// Admit each attachment transition exactly once. # C: O(1)
     pub fn advance(&mut self, from: Phase, to: Phase) -> bool {
         if !matches!((from, to), (Phase::Preparing, Phase::Ready) | (Phase::Ready, Phase::Published)
@@ -44,10 +80,27 @@ impl State {
         child.phase = to;
         true
     }
+}
+
+impl Guard<'_> {
+    /// Native frames and in-flight factories must finish before forced PE return. # C: O(1)
+    pub fn termination_ready(&self, pe_pc: bool) -> bool {
+        pe_pc && self.request.is_none() && self.resume.is_some() && self.owner.pending_termination().is_some()
+            && self.child.is_some_and(|child| child.phase == Phase::Running)
+    }
+    /// Retire attachment-owned deferred work when its child exits. # C: O(1)
+    pub fn take_exiting_child(&mut self) -> Option<Child> {
+        let child = self.child.take()?;
+        self.resume = None;
+        self.owner.terminate.store(NO_TERMINATION, Ordering::Release);
+        Some(child)
+    }
     /// First native terminal request wins; absent/native-finished tasks cannot restart. # C: O(1)
     pub fn request_termination(&mut self, status: u32) -> bool {
         if self.child.is_none() { return false; }
-        if self.result.is_none() && self.terminate.is_none() { self.terminate = Some(status); }
+        if self.result.is_none() && self.owner.pending_termination().is_none() {
+            self.owner.terminate.store(u64::from(status), Ordering::Release);
+        }
         true
     }
     /// Consume the saved native continuation once, preserving a queued forced status. # C: O(1)
@@ -55,7 +108,8 @@ impl State {
         if !self.child.is_some_and(|child| child.phase == Phase::Running) { return None; }
         let frame = self.resume.take()?;
         self.child.as_mut()?.phase = Phase::Returning;
-        let status = self.terminate.take().unwrap_or(status);
+        let status = self.owner.pending_termination().unwrap_or(status);
+        self.owner.terminate.store(NO_TERMINATION, Ordering::Release);
         self.result = Some(status);
         Some((frame, status))
     }

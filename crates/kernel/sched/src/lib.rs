@@ -179,21 +179,19 @@ pub enum Error {
 
 pub type KResult<T> = core::result::Result<T, Error>;
 
-// Kernel-installed `current task` accessor. The per-CPU "current"
-// pointer lives in the kernel module (it depends on per-CPU state
-// the sched crate doesn't own — gs_base on x86, tpidr_el1 on arm).
-// Other workspace crates that need `current()` (security, nscg,
-// drivers) consume it through this hook so they don't have to
-// import kernel-internal modules.
 use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "oxide-kernel")]
+pub use live::current;
+
+#[cfg(not(target_os = "oxide-kernel"))]
 static CURRENT_HOOK: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(target_os = "oxide-kernel"))]
 pub type CurrentFn = fn() -> Option<&'static Task>;
 pub type AllocationContextFn = fn(&Task, bool);
 static ALLOCATION_CONTEXT_HOOK: AtomicU64 = AtomicU64::new(0);
 
-/// Install the per-CPU `current` accessor. Called once at boot from
-/// the kernel module that owns the per-CPU state.
-/// # C: O(1)
+/// Install the task provider for a hosted harness. # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
 pub fn set_current_hook(f: CurrentFn) {
     CURRENT_HOOK.store(f as u64, Ordering::Release);
 }
@@ -217,6 +215,7 @@ pub fn install_task_allocation_context(task: &Task, kernel: bool) {
 /// Returns the running task on this CPU, or `None` if unset (host
 /// tests, pre-init).
 /// # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
 pub fn current() -> Option<&'static Task> {
     let h = CURRENT_HOOK.load(Ordering::Acquire);
     if h == 0 { return None; }

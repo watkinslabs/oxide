@@ -253,3 +253,18 @@ fn word_zero_detection_keeps_the_first_zero_through_borrow_chains() {
     assert_eq!(first_zero(&[0x80, 0xff]), None);
     assert_eq!(first_zero(&[0x80, 0, 1]), Some(1));
 }
+
+#[test]
+fn buffered_path_uses_callers_storage_through_the_last_inline_nul() {
+    for len in [0, 1, 63, 64, 65, 193] {
+        let mut bytes = alloc::vec![b'a'; len];
+        bytes.push(0);
+        let f = Fixture::mapped(0x1000, &bytes);
+        let mut buf = [0; 64];
+        let pinned = buf.as_ptr();
+        let path = scan_buffered(0x1000, 4096, &mut buf, |dst, src| f.copy(dst, src)).unwrap();
+        assert_eq!(path.as_ref(), &bytes[..len]);
+        assert_eq!(matches!(path, Cow::Borrowed(_)), len < 64);
+        if len < 64 { assert_eq!(path.as_ptr(), pinned); }
+    }
+}

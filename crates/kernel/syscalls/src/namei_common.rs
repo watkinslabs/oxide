@@ -100,9 +100,21 @@ pub(crate) fn trace_logind_dev(op: &'static [u8], path: &str, rv: i64) {
 /// whether it names the empty path from the returned buffer.
 /// # C: O(strlen)
 pub(crate) fn read_user_path_allow_empty(ptr: u64) -> Result<String, i64> {
-    let bytes = uaccess::strndup_user(ptr, vfs::path::PATH_MAX as u64)
-        .map_err(|e| -(e.as_i32() as i64))?;
-    Ok(String::from_utf8(bytes).unwrap_or_else(|bad| vfs::path_from_bytes(bad.as_bytes())))
+    read_user_path_buffered(ptr, &mut [0; 64]).map(alloc::borrow::Cow::into_owned)
+}
+
+/// Borrow the imported name while the path walk is active. # C: O(length)
+pub(crate) fn read_user_path_buffered(ptr: u64, buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+    use alloc::borrow::Cow;
+    match uaccess::strndup_user_buffered(ptr, vfs::path::PATH_MAX as u64, buf)
+        .map_err(|e| -(e.as_i32() as i64))? {
+        Cow::Borrowed(bytes) => Ok(match core::str::from_utf8(bytes) {
+            Ok(path) => Cow::Borrowed(path),
+            Err(_) => Cow::Owned(vfs::path_from_bytes(bytes)),
+        }),
+        Cow::Owned(bytes) => Ok(Cow::Owned(String::from_utf8(bytes)
+            .unwrap_or_else(|bad| vfs::path_from_bytes(bad.as_bytes())))),
+    }
 }
 
 /// Read a user-space pathname with the full Linux errno contract:

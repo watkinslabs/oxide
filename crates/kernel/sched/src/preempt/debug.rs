@@ -133,11 +133,17 @@ pub fn is_preempt_sub_underflow(pc: u32, n: u32) -> bool {
 /// atomicity bits set — the "atomic context with nothing held" shape. The
 /// scheduler repairs that state, but nothing else names the site that caused
 /// it, and the caller location is the whole answer.
-#[inline(never)]
+#[inline]
 /// # C: O(1)
 #[track_caller]
 pub fn check_preempt_sub(pc: u32, n: u32) {
-    if !is_preempt_sub_underflow(pc, n) { return; }
+    if is_preempt_sub_underflow(pc, n) { report_preempt_sub(pc, n); }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn report_preempt_sub(pc: u32, n: u32) {
     let cpu = this_cpu();
     if !take(&PREEMPT_SUB_REPORTED, cpu) { return; }
     let caller = core::panic::Location::caller();

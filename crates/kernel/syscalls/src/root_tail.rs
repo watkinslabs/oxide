@@ -130,6 +130,10 @@ mod namei_common {
     pub fn read_user_path(_addr: u64) -> Result<String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
+    pub(crate) fn read_user_path_buffered(ptr: u64, _buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+        read_user_path_allow_empty(ptr).map(alloc::borrow::Cow::Owned)
+    }
+
     pub fn read_user_path_allow_empty(_addr: u64) -> Result<String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }

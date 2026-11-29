@@ -1,6 +1,6 @@
 // Module manifest: `acl` owns the inode's cached POSIX ACLs and the fetch that
 // fills them, `model` owns the concrete inode types/state, `metadata`
-// owns field accessors and mutators, `rwsem` owns sleeping exclusion,
+// owns field accessors and mutators, `open_counts` owns reader/writer references, `rwsem` owns sleeping exclusion,
 // `locking` owns `i_rwsem` helpers,
 // `ops` owns the `i_op`/`i_fop` delegators, `builder` owns construction, and
 // `helpers`/`flags` own shared utility routines and ABI constants; `file_lock`
@@ -18,6 +18,7 @@ mod windows_attributes;
 mod helpers;
 mod locking;
 mod metadata;
+mod open_counts;
 mod model;
 mod ops;
 pub(crate) mod rwsem;
