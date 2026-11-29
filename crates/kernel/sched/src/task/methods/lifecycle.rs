@@ -114,12 +114,7 @@ impl Task {
                 wake_done: AtomicU64::new(0),
                 cpu:      AtomicU16::new(u16::MAX),
                 in_iowait: AtomicBool::new(false),
-                vtime_start_ns: AtomicU64::new(0),
-                vtime_state: AtomicU8::new(if starts_in_user {
-                    crate::cpustat::VTIME_USER
-                } else {
-                    crate::cpustat::VTIME_SYSTEM
-                }),
+                prev_cputime: crate::cpustat::PreviousCpuTime::new(),
                 last_syscall_nr: AtomicU32::new(u32::MAX),
                 nsyscalls: AtomicU64::new(0),
                 syscall_snapshot: crate::task::syscall_snapshot::EntrySnapshot::new(),

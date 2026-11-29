@@ -25,3 +25,16 @@ fn failed_arm_is_retried_instead_of_cached_as_hardware_state() {
     super::install_deadline_programmer(successful_arm);
     program(deadline);
 }
+
+#[test]
+fn early_deadlines_and_process_rearms_cannot_charge_or_consume_a_tick() {
+    let slot = AtomicU64::new(0);
+    let first = super::tick_deadline(&slot, 1);
+    assert!(!super::consume_tick(&slot, first - 1));
+    assert_eq!(super::tick_deadline(&slot, first + 1), first);
+    assert!(super::consume_tick(&slot, first + 1));
+    assert!(!super::consume_tick(&slot, first + 1));
+    let late = first + 4 * super::ACCOUNTING_TICK_NS;
+    assert!(super::consume_tick(&slot, late));
+    assert_eq!(super::tick_deadline(&slot, late), late + super::ACCOUNTING_TICK_NS);
+}

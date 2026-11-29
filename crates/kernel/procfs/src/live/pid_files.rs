@@ -55,10 +55,6 @@ fn foreign_region_bytes(tid: u32, arg: bool) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn pid_stat_body(tid: u32) -> Vec<u8> {
-    crate::pid_stat::body(tid)
-}
-
 fn pid_maps_body(tid: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(1024);
     let task = match sched::live::registry::lookup(tid) {
@@ -135,7 +131,13 @@ pub fn make_pid_status(tid: u32, owner: namespace_identity::NamespaceRef) -> Ino
     crate::dyn_file::make_pid_ns_gen_file(pid_ino(0x20, tid), tid, owner, pid_status_body)
 }
 pid_inode_ctor!(make_pid_cmdline, pid_cmdline_body, 0x21);
-pid_inode_ctor!(make_pid_stat, pid_stat_body, 0x22);
+/// Process and thread stat views retain separate inode identities. # C: O(1)
+pub fn make_pid_stat(tid: u32, whole: bool) -> InodeRef {
+    let tag = if whole { crate::ino::PID_INO_TAG_STAT } else { crate::ino::PID_INO_TAG_THREAD_STAT };
+    let render: fn(u32) -> Vec<u8> = if whole { |tid| crate::pid_stat::body(tid, true) }
+        else { |tid| crate::pid_stat::body(tid, false) };
+    crate::dyn_file::make_pid_gen_file(pid_ino(tag, tid), tid, render)
+}
 pid_gated_ctor!(make_pid_maps, pid_maps_body, 0x23, "maps");
 /// `/proc/<pid>/comm` — `S_IRUGO|S_IWUSR`, and Linux really does honour the
 /// write (`comm_write`): a thread renames itself or a sibling by writing here,
@@ -193,18 +195,17 @@ pid_inode_ctor!(make_pid_wchan, pid_wchan_body, crate::ino::PID_INO_TAG_WCHAN);
 pid_gated_ctor!(make_pid_syscall, pid_syscall_body, 0x2a, "syscall");
 pid_gated_ctor!(make_pid_stack, pid_stack_body, 0x2b, "stack");
 
-/// Linux `proc_pid_syscall`: report the saved syscall entry for an off-CPU
-/// task, or `running` only while the task is currently executing in syscall
-/// context. The snapshot is task-owned, so a blocked task does not expose a
-/// stale per-CPU frame. # C: O(1)
 fn pid_syscall_body(tid: u32) -> Vec<u8> {
     let Some(task) = sched::live::registry::lookup(tid) else { return Vec::new() };
     use core::sync::atomic::Ordering;
-    let in_syscall = !task.kernel_thread.load(Ordering::Acquire)
-        && task.last_syscall_nr.load(Ordering::Acquire) != u32::MAX
-        && task.on_cpu.load(Ordering::Acquire)
-        && task.vtime_state.load(Ordering::Acquire) == sched::cpustat::VTIME_SYSTEM;
-    crate::syscall_render::body(task.syscall_snapshot(), in_syscall)
+    let remote = sched::current().is_none_or(|current| current.tid != tid);
+    let switches = task.nvcsw.load(Ordering::Acquire);
+    let inactive = || !task.on_cpu.load(Ordering::Acquire)
+        && !matches!(task.state(), sched::TaskState::Runnable | sched::TaskState::Waking);
+    let blocked = !remote || inactive();
+    let snapshot = task.syscall_snapshot();
+    let running = remote && (!blocked || !inactive() || task.nvcsw.load(Ordering::Acquire) != switches);
+    crate::syscall_render::body(snapshot, running)
 }
 
 /// Linux `proc_pid_wchan`: where a blocked task is parked. The reference

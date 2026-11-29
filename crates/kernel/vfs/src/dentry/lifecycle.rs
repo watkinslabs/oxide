@@ -1,5 +1,3 @@
-use core::sync::atomic::Ordering;
-
 use crate::inode::InodeRef;
 
 #[cfg(target_os = "oxide-kernel")]
@@ -64,14 +62,6 @@ impl Drop for Dentry {
             }
         }
         if let Some(f) = self.d_op.and_then(|o| o.d_release) { f(self); }
-        // Linux dentry_unlink_inode releases the durable inode reference before
-        // dentry_free defers only raw dentry storage through RCU.
-        if self.counted.swap(false, Ordering::AcqRel) {
-            let held = { let mut g = self.inode.write(); g.take() };
-            if let Some(inode) = held {
-                dentry_iput(inode);
-            }
-        }
     }
 }
 

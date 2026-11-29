@@ -139,12 +139,6 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
         let spsr = unsafe { (*(frame as *const crate::SvcFrame)).spsr_el1 };
         let from_user = hal::uregs::aarch64::user_mode(spsr);
         from_kernel = !from_user;
-        if from_user {
-            // SAFETY: this declaration matches arch-irq's link-time bridge.
-            unsafe extern "C" { fn oxide_vtime_user_exit(); }
-            // SAFETY: arch-irq supplies the scheduler bridge with this ABI.
-            unsafe { oxide_vtime_user_exit(); }
-        }
     }
     // Runaway guard, BEFORE the resolver is consulted. An abort already in
     // flight at this address on this kernel stack cannot be resolved by running

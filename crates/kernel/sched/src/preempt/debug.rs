@@ -71,6 +71,7 @@ pub fn note_irq_enter() {
 /// Consume one independent entry witness and return its depth before the
 /// consume. `None` proves this logical CPU reached an exit with no matching
 /// dispatcher entry.
+#[cfg(any(feature = "debug-preempt", test))]
 fn take_irq_entry(cpu: usize) -> Option<u8> {
     let depth = IRQ_ENTRY_DEPTH.get(cpu)?;
     let mut prior = depth.load(Ordering::Acquire);
@@ -89,14 +90,18 @@ fn take_irq_entry(cpu: usize) -> Option<u8> {
 #[inline(never)]
 /// # C: O(1)
 pub fn check_irq_exit(pc: u32) {
-    let cpu = this_cpu();
-    let entry_depth = take_irq_entry(cpu);
+    #[cfg(feature = "debug-preempt")]
+    let entry_depth = take_irq_entry(this_cpu());
     if !is_irq_exit_underflow(pc) { return; }
+    let cpu = this_cpu();
     if !take(&IRQ_EXIT_REPORTED, cpu) { return; }
     klog::write_raw(b"\n[PREEMPT-LEAK] irq_exit underflow cpu=");
     klog::write_dec_u64(cpu as u64);
-    klog::write_raw(b" entry_depth=");
-    klog::write_dec_u64(entry_depth.unwrap_or(0) as u64);
+    #[cfg(feature = "debug-preempt")]
+    {
+        klog::write_raw(b" entry_depth=");
+        klog::write_dec_u64(entry_depth.unwrap_or(0) as u64);
+    }
     klog::write_raw(b" preempt_count=0x");
     klog::write_hex_u64(pc as u64);
     klog::write_raw(b" (HARDIRQ field already clear: the sub borrows into SOFTIRQ and pins in_interrupt() true)\n");
@@ -123,6 +128,8 @@ pub fn check_count_set(old: u32, new: u32) {
 /// taken. # C: O(1)
 pub fn is_preempt_sub_underflow(pc: u32, n: u32) -> bool {
     pc < n || (pc & super::PREEMPT_MASK) < (n & super::PREEMPT_MASK)
+        || (pc & super::SOFTIRQ_MASK) < (n & super::SOFTIRQ_MASK)
+        || (pc & HARDIRQ_MASK) < (n & HARDIRQ_MASK)
 }
 
 /// Called from the count-subtract funnel BEFORE the sub, with the live count.
@@ -243,6 +250,8 @@ mod tests {
         // does not read as a preempt-field underflow while a level is held.
         assert!(!is_preempt_sub_underflow(HARDIRQ_OFFSET, HARDIRQ_OFFSET));
         assert!(is_preempt_sub_underflow(0, HARDIRQ_OFFSET));
+        assert!(is_preempt_sub_underflow(HARDIRQ_OFFSET | 1, super::super::SOFTIRQ_LOCK_OFFSET),
+            "a hard IRQ cannot lend a missing bottom-half disable credit");
     }
 
     #[test]

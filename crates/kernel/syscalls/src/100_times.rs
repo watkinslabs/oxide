@@ -31,7 +31,7 @@ pub fn sys_times(args: &SyscallArgs) -> i64 {
     if times_wants_tms(buf) {
         let t = match sched::live::current() {
             Some(c) => {
-                let (utime_ns, stime_ns) = c.thread_group.cpu_sample();
+                let (utime_ns, stime_ns) = c.thread_group.adjusted_cputime();
                 let (cutime_ns, cstime_ns) = c.thread_group.child_acct().cpu_ns();
                 Tms {
                     utime_ticks:  sched::clock::ns_to_clk_tck(utime_ns),

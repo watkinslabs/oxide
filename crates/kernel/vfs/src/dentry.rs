@@ -13,20 +13,20 @@
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use sync::{Dentry as DentryClass, Inode as InodeClass, RwLock};
+use sync::{Dentry as DentryClass, RwLock};
 
-use crate::inode::{Inode, InodeRef};
+use crate::inode::InodeRef;
 use crate::superblock::SuperBlock;
 use crate::types::FileType;
 
 pub mod casefold;
 pub mod flags;
+mod binding;
 mod constructors;
 mod lifecycle;
 mod location;
@@ -40,7 +40,6 @@ pub use ops::*;
 pub use qstr::{QStr, DNAME_INLINE_LEN};
 
 use constructors::default_name_hash;
-use lifecycle::dentry_iput;
 
 /// Presence-bit set for `d_op` (Linux `d_set_d_op`): a `D_OP_*` bit per
 /// non-NULL hook, so the hot path branches on `d_flags` not a pointer deref.
@@ -77,13 +76,10 @@ fn type_bits_for(inode: &Option<InodeRef>) -> u32 {
 /// `(d_parent, d_name.hash)` in the global `dentry_hashtable` (`dcache.rs`);
 /// NEVER by an absolute path string.
 pub struct Dentry {
+    // Release the inode hold before dropping its parent path.
+    inode: binding::InodeBinding,
     /// Parent, component name and salted hash are published as one binding.
     location: location::Location,
-    /// `d_inode`. None = NEGATIVE dentry (`16§4`).
-    inode:  RwLock<Option<InodeRef>, InodeClass>,
-    /// RCU-readable mirror of `d_inode`; replaced owners are retained through
-    /// a grace period while lockless walkers take an Arc reference.
-    inode_ptr: AtomicPtr<Inode>,
     /// `d_sb` — owning superblock backref. NON-owning `Weak`: the SB owns
     /// `s_root` (strong) and outlives every dentry; making this strong
     /// would form an Arc cycle that leaks the tree at umount. Default
@@ -118,19 +114,6 @@ pub struct Dentry {
     /// under me — retry the walk". The bucket seqcount (`dcache.rs`) protects the
     /// hash chain; THIS protects an individual dentry's identity across a move.
     d_seq: AtomicU32,
-    /// D3/D37: `true` when this dentry holds ONE counted `i_count` reference on
-    /// its inode (Linux: a positive dentry pins its inode via the `iget` ref
-    /// `__d_instantiate` consumed). Taken by [`Dentry::grab_inode_hold`] from the
-    /// dcache binding primitives (`d_add`/`d_instantiate`/`d_make_root`/
-    /// `d_alloc_pseudo`/`d_obtain_alias`); released — exactly once — by
-    /// [`Dentry::set_inode`]`(None)` or `Dentry::drop` via [`dentry_iput`].
-    /// A dentry built through the RAW constructors ([`Dentry::new`] etc.) without
-    /// a dcache primitive stays UNcounted (`false`), so it neither bumps nor
-    /// releases `i_count` — the open-`File` igrab/iput path is then the only
-    /// counted hold (keeps `file_iput_igrab` balanced). `igrab`/`iput` touch the
-    /// SB icache (rank 60 > Dentry 50 > Inode 40), always taken with no lower
-    /// lock held, so the ordering is ascending.
-    counted: AtomicBool,
 }
 
 impl Dentry {
@@ -206,7 +189,7 @@ impl Dentry {
         // Rebuild is unnecessary: d_op is set at construction in real use; this
         // helper rebuilds a root-like dentry with ops for tests/fs setup.
         let (parent, name) = self.parent_and_name();
-        Self::build(parent, &name, self.inode.read().clone(), self.sb.clone(), Some(ops), self.flags() & (D_ROOT | D_NEGATIVE))
+        Self::build(parent, &name, self.inode(), self.sb.clone(), Some(ops), self.flags() & (D_ROOT | D_NEGATIVE))
     }
 
     /// `d_name.hash` — precomputed `full_name_hash`. # C: O(1)
@@ -275,19 +258,11 @@ impl Dentry {
     /// `DParLookup::Waiter` wake gate (Linux `d_in_lookup`). # C: O(1)
     pub fn is_in_lookup(&self) -> bool { self.flags() & D_PAR_LOOKUP != 0 }
 
-    /// Replace the `DCACHE_ENTRY_TYPE` field with `bits` (one of `D_*_TYPE`),
-    /// preserving every other `d_flags` bit. Linux `__d_set_inode_and_type`.
-    /// # C: O(1)
-    fn set_type(&self, bits: u32) {
-        let _ = self.d_flags.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-            |flags| Some((flags & !D_TYPE_MASK) | (bits & D_TYPE_MASK)));
-    }
-
     /// Cached `DCACHE_ENTRY_TYPE` field — a `D_*_TYPE` value. # C: O(1)
-    pub fn d_type(&self) -> u32 { self.flags() & D_TYPE_MASK }
+    pub fn d_type(&self) -> u32 { self.d_flags.load(Ordering::Acquire) & D_TYPE_MASK }
 
     /// Cached "this dentry has no inode" (Linux `d_is_negative`). Reads the
-    /// stamped type bits — no `d_inode` deref, unlike `is_negative`. # C: O(1)
+    /// stamped type bits without loading the inode pointer. # C: O(1)
     pub fn d_is_miss(&self) -> bool { self.d_type() == D_MISS_TYPE }
     /// Cached "this dentry has an inode" (Linux `d_is_positive`). # C: O(1)
     pub fn d_is_positive(&self) -> bool { !self.d_is_miss() }
@@ -360,80 +335,6 @@ impl Dentry {
             None      => binding.name.name() == name,
         }
     }
-
-    /// Cached inode, if positive. Read-locks the slot. # C: O(1)
-    pub fn inode(&self) -> Option<InodeRef> { self.inode.read().clone() }
-
-    /// Compare an independently pinned inode with the published binding. # C: O(1)
-    pub(crate) fn references_inode(&self, inode: &InodeRef) -> bool {
-        core::ptr::eq(self.inode_ptr.load(Ordering::Acquire), Arc::as_ptr(inode))
-    }
-
-    /// Clone the RCU-published inode. The guard pins replaced owners until
-    /// the reader has acquired an independent Arc reference. # C: O(1)
-    pub(crate) fn inode_rcu_held(&self, _guard: &sync::RcuReadGuard) -> Option<InodeRef> {
-        let ptr = self.inode_ptr.load(Ordering::Acquire);
-        if ptr.is_null() { return None; }
-        // SAFETY: the borrowed guard covers this load and clone. Every replaced
-        // inode owner remains alive through that grace period before release.
-        unsafe {
-            Arc::increment_strong_count(ptr);
-            Some(Arc::from_raw(ptr))
-        }
-    }
-
-    /// True iff this is a negative dentry (cached "not found"). # C: O(1)
-    pub fn is_negative(&self) -> bool { self.inode.read().is_none() }
-
-    /// Replace the cached inode (positive ↔ negative transitions on
-    /// `create` / `unlink`). Fires `d_op->d_iput` when a positive inode is
-    /// disassociated. # C: O(1)
-    pub fn set_inode(&self, inode: Option<InodeRef>) {
-        let neg = inode.is_none();
-        let type_bits = type_bits_for(&inode);
-        let old = {
-            let mut g = self.inode.write();
-            let old = core::mem::replace(&mut *g, inode);
-            let ptr = g.as_ref().map_or(core::ptr::null_mut(), |i| Arc::as_ptr(i) as *mut Inode);
-            self.inode_ptr.store(ptr, Ordering::Release);
-            old
-        };
-        if let Some(ref old_inode) = old {
-            if let Some(f) = self.d_op.and_then(|o| o.d_iput) { f(self, old_inode.clone()); }
-        }
-        self.set_flag(D_NEGATIVE, neg);
-        self.set_type(type_bits); // re-stamp DCACHE_ENTRY_TYPE (Linux __d_set_inode_and_type)
-        // D3/D37: this dentry stopped referencing `old`. If it held a COUNTED
-        // `i_count` reference on it (a dcache primitive called `grab_inode_hold`),
-        // release that reference now (Linux `dentry_iput`). The 1→0 drop routes
-        // through the owning SB's `iput` (drop_inode/evict_inode lifecycle).
-        // Done AFTER the inode write lock is dropped above, and `igrab`/`iput`
-        // take no lock below the icache (rank 60) — ascending order, no deadlock.
-        if let Some(old_inode) = old {
-            let rcu_owner = Arc::clone(&old_inode);
-            if self.counted.swap(false, Ordering::AcqRel) { dentry_iput(old_inode); }
-            sync::call_rcu(Box::new(move || drop(rcu_owner)));
-        }
-    }
-
-    /// D3/D37: take ONE counted `i_count` reference for this (now positive)
-    /// dentry's inode hold (Linux `__d_instantiate` consuming the `iget` ref —
-    /// here an explicit `igrab` so the dentry alias is reflected in `i_count`).
-    /// Called by the dcache binding primitives right after a dentry becomes
-    /// positive. Idempotent (`counted` gate): a dentry holds AT MOST one counted
-    /// reference; the matching release is `set_inode(None)` / `Drop` via
-    /// [`dentry_iput`]. No-op on a negative dentry. `igrab` is a lone atomic on
-    /// `Inode::i_count` (no lock), so this is safe to call under any held
-    /// dcache/inode lock. # C: O(1)
-    pub fn grab_inode_hold(&self) {
-        let inode = match self.inode() { Some(i) => i, None => return };
-        if !self.counted.swap(true, Ordering::AcqRel) { inode.igrab(); }
-    }
-
-    /// True iff this dentry currently holds a counted `i_count` reference on its
-    /// inode (test probe / invariant assertions). # C: O(1)
-    #[doc(hidden)]
-    pub fn holds_icount(&self) -> bool { self.counted.load(Ordering::Acquire) }
 
     /// Cached child dentry for `name`, if previously resolved (the
     /// per-parent `d_subdirs` index; the global table is the lookup fast

@@ -81,9 +81,7 @@ pub(super) fn preempt_count_add_local(n: u32) {
 #[inline]
 #[track_caller]
 pub(super) fn sub_without_reschedule(n: u32) {
-    #[cfg(any(feature = "debug-preempt", debug_assertions))]
     let previous = preempt_count_load();
-    #[cfg(feature = "debug-preempt")]
     super::debug::check_preempt_sub(previous, n);
     #[cfg(debug_assertions)]
     debug_assert!(previous >= n, "preempt_count_sub underflow");
@@ -93,7 +91,6 @@ pub(super) fn sub_without_reschedule(n: u32) {
 
 #[track_caller]
 pub(super) fn preempt_count_sub_local(n: u32) -> u32 {
-    #[cfg(feature = "debug-preempt")]
     super::debug::check_preempt_sub(preempt_count_load(), n);
     #[cfg(not(target_os = "oxide-kernel"))]
     { return hosted(|count| { let prev = count.get(); count.set(prev.wrapping_sub(n)); prev }); }

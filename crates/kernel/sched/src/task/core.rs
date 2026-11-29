@@ -157,14 +157,7 @@ pub struct TaskCore {
     /// Set while this task is parked waiting for a device completion. The
     /// wake path consumes it to raise schedutil's iowait boost exactly once.
     pub in_iowait: AtomicBool,
-    /// Linux generic-vtime accounting boundary. While the task owns a CPU,
-    /// this is the monotonic timestamp at which its current user/system
-    /// interval began; zero means the task is off-CPU. Updated only by the
-    /// running task's entry/exit path or its runqueue during a switch.
-    pub vtime_start_ns: AtomicU64,
-    /// Current generic-vtime mode (`cpustat::VTIME_{SYSTEM,USER}`). The mode
-    /// survives a context switch; `vtime_start_ns` excludes the off-CPU gap.
-    pub vtime_state: AtomicU8,
+    pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     pub last_syscall_nr: AtomicU32, // diag: last syscall nr entered (u32::MAX=none); stamped in diag::note_syscall
     pub nsyscalls: AtomicU64,        // diag: monotonic syscall-entry count (sysrq/watchdog dump)
     pub(crate) syscall_snapshot: super::syscall_snapshot::EntrySnapshot,

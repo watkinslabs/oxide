@@ -42,6 +42,7 @@ fn fixture() -> (Arc<Task>, Arc<Task>) {
 /// and context-switch paths use, so a test cannot pass against counters
 /// production never writes.
 fn charge(c: &Arc<Task>) {
+    crate::cputime::charge_exec_runtime(c, 1000);
     c.utime_ns.store(700, Ordering::Release);
     c.stime_ns.store(300, Ordering::Release);
     c.thread_group.charge_cpu(true,  700);
@@ -179,6 +180,7 @@ fn a_childs_cost_is_visible_to_every_thread_of_the_reaping_process() {
     let sib = Arc::new(sib);
     crate::registry::insert(&sib);
 
+    crate::cputime::charge_exec_runtime(&c, 1_234);
     c.utime_ns.store(1_234, Ordering::Release);
     c.thread_group.charge_cpu(true, 1_234);
     for _ in 0..7 { crate::rusage_charge::fault(&c, false); }

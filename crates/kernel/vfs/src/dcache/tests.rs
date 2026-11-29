@@ -121,6 +121,27 @@ fn rcu_inode_snapshot_survives_replacement() {
     assert!(lookup().is_none());
 }
 
+// A filesystem release callback can re-enter the binding after replacement.
+#[test]
+fn replacement_hold_acquired_during_iput_belongs_to_new_inode() {
+    static OPS: DentryOps = DentryOps {
+        d_iput: Some(|d, _| d.grab_inode_hold()),
+        ..DentryOps::empty()
+    };
+    let first = dir(13);
+    let second = dir(14);
+    let (before_first, before_second) = (first.i_count(), second.i_count());
+    let d = Dentry::new_pseudo("rebind", first.clone(), &OPS);
+    d.grab_inode_hold();
+    d.set_inode(Some(second.clone()));
+    assert_eq!(first.i_count(), before_first);
+    assert!(d.holds_icount());
+    assert_eq!(second.i_count(), before_second + 1);
+    assert!(Arc::ptr_eq(&d.inode().unwrap(), &second));
+    drop(d);
+    assert_eq!(second.i_count(), before_second);
+}
+
 // O(1): with 256 buckets and 256 random keys, no bucket should hold more
 // than a small constant chain (uniform hash ⇒ bounded chain length).
 #[test]

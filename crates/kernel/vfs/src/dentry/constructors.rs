@@ -6,7 +6,7 @@ use crate::superblock::SuperBlock;
 use super::{Dentry, DentryOps, Lockref, QStr, D_ROOT, D_DISCONNECTED, D_NEGATIVE, D_OP_MASK, D_TYPE_MASK, op_flags_for, type_bits_for};
 use sync::RwLock;
 use alloc::collections::BTreeMap;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicU32, AtomicU64};
 
 /// Name hash for a dentry whose `d_hash` hook declines to fold (Linux
 /// `full_name_hash` with no case folding). The same function the no-hook path
@@ -44,11 +44,9 @@ impl Dentry {
         flags = (flags & !D_TYPE_MASK) | type_bits_for(&inode);
         flags = (flags & !D_OP_MASK) | op_flags_for(d_op);
         let qname = hash.map_or_else(|| QStr::new(parent.as_ref(), name), |h| QStr::with_hash(h, name));
-        let inode_ptr = inode.as_ref().map_or(core::ptr::null_mut(), |i| Arc::as_ptr(i) as *mut crate::inode::Inode);
         let d = Arc::new(Self {
             location: super::location::Location::new(parent, qname),
-            inode: RwLock::new(inode),
-            inode_ptr: core::sync::atomic::AtomicPtr::new(inode_ptr),
+            inode: super::binding::InodeBinding::new(inode),
             sb,
             d_op,
             d_count: Lockref::new(),
@@ -57,7 +55,6 @@ impl Dentry {
             d_time: AtomicU64::new(0),
             d_fsdata: AtomicU64::new(0),
             d_seq: AtomicU32::new(0),
-            counted: AtomicBool::new(false),
         });
         if let Some(f) = d_op.and_then(|o| o.d_init) { f(&d); }
         d

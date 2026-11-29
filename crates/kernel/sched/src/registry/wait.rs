@@ -32,13 +32,13 @@ pub struct WaitChildSnapshot {
 impl WaitChildSnapshot {
     /// # C: O(1)
     pub fn from_task(t: &Task) -> Self {
+        let (utime_ns, stime_ns) = t.adjusted_cputime();
         Self {
             // The waiter reads this number, so it is expressed in the WAITER's
             // pid namespace — not the child's own.
             vpid:     super::vnr_in(t, &super::reader_pid_ns()).unwrap_or(0),
             uid:      t.security.creds.ruid.load(Ordering::Acquire),
-            utime_ns: t.utime_ns.load(Ordering::Acquire),
-            stime_ns: t.stime_ns.load(Ordering::Acquire),
+            utime_ns, stime_ns,
             rusage:   task_rusage_both(t),
         }
     }
@@ -59,9 +59,9 @@ fn maxrss_kb(t: &Task) -> u64 {
 /// on this path too — RSS is a property of the mm, which threads share).
 /// # C: O(1)
 pub fn task_rusage_thread(t: &Task) -> Rusage {
+    let (utime_ns, stime_ns) = t.adjusted_cputime();
     Rusage {
-        utime_ns:  t.utime_ns.load(Ordering::Acquire),
-        stime_ns:  t.stime_ns.load(Ordering::Acquire),
+        utime_ns, stime_ns,
         maxrss_kb: maxrss_kb(t),
         minflt:    t.min_flt.load(Ordering::Relaxed),
         majflt:    t.maj_flt.load(Ordering::Relaxed),
@@ -78,7 +78,7 @@ pub fn task_rusage_thread(t: &Task) -> Rusage {
 /// siblings had spent, and made a `time` builtin read zero after the worker
 /// thread that did the work exited. # C: O(1)
 pub fn task_rusage_self(t: &Task) -> Rusage {
-    let (utime_ns, stime_ns) = t.thread_group.cpu_sample();
+    let (utime_ns, stime_ns) = t.thread_group.adjusted_cputime();
     Rusage { utime_ns, stime_ns, maxrss_kb: maxrss_kb(t), ..t.thread_group.group_acct().snapshot() }
 }
 

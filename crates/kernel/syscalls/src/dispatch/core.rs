@@ -177,8 +177,6 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
         klog::write_raw(b" a1="); klog::write_hex_u64(a1);
         klog::write_raw(b" a2="); klog::write_hex_u64(a2); klog::write_raw(b"\n");
     }
-    // Linux `vtime_user_exit`: the architectural syscall entry has crossed
-    // into kernel mode; close the user interval before any dispatch work.
     #[cfg(all(feature = "debug-syscost", target_arch = "x86_64"))]
     let timed_gettid = nr == syscall::nrs::NR_GETTID;
     #[cfg(all(feature = "debug-syscost", target_arch = "aarch64"))]
@@ -187,11 +185,6 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     let phase = |idx| timed_gettid.then(|| crate::syscost_phase::Phase::start(idx));
     #[cfg(feature = "debug-syscost")]
     drop(phase(crate::syscost_phase::PH_CLOCK_CONTROL));
-    #[cfg(feature = "debug-syscost")]
-    let accounting = phase(crate::syscost_phase::PH_ACCOUNT_IN);
-    sched::cpustat::user_exit();
-    #[cfg(feature = "debug-syscost")]
-    drop(accounting);
     #[cfg(feature = "debug-syscost")]
     let setup = phase(crate::syscost_phase::PH_ENTRY_SETUP);
     let dispatch_task = sched::current();
@@ -269,7 +262,6 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // THIS ABI may be shown its arguments.
     if let Some(rv) = super::user_dispatch::user_dispatch_gate(orig_nr, a0) {
         drop(process_irqs);
-        sched::cpustat::user_enter();
         return rv;
     }
     // The ptrace entry stop runs BEFORE seccomp, and the number is re-read
@@ -409,15 +401,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
             klog::write_raw(b"]\n");
         }
     }
-    // Linux `vtime_user_enter`: all exit work is complete and the assembly
-    // epilogue is about to resume userspace.
     #[cfg(feature = "debug-syscost")]
     drop(ret_loop);
-    #[cfg(feature = "debug-syscost")]
-    let accounting = phase(crate::syscost_phase::PH_ACCOUNT_OUT);
-    sched::cpustat::user_enter();
-    #[cfg(feature = "debug-syscost")]
-    drop(accounting);
     rv_out
 }
 

@@ -25,12 +25,9 @@ sync         = { path = "../../shared/sync" }
 # per-tick state machine is always-on but silent; bytes are emitted only
 # on an actual stall (an oops-class event, like `fatal!`) or an explicit
 # sysrq. Disable with `--no-default-features` for a truly minimal build.
-# `debug-preempt` is default-ON for the same reason and on the same terms: a
-# leaked `preempt_count` field is silent, permanent, and only ever observed
-# long afterwards as an idle CPU with nothing runnable. Both its reports are
-# one-shot per CPU and fire only on an already-broken invariant, so a healthy
-# boot still emits zero bytes.
-default    = ["debug-watchdog", "debug-preempt"]
+# Count underflows are checked in every build. Enable debug-preempt for the
+# per-acquisition held-lock stack and scheduler handoff tracing.
+default    = ["debug-watchdog"]
 hosted     = []
 # Per `04§4.0` (R06): gates this crate's klog call sites
 # (UART sink install + CPU/MMU dump) so default builds emit

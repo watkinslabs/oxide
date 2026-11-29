@@ -31,6 +31,8 @@ mod seqlock;
 /// preempt gate; see `test_serial::gate`.
 #[cfg(test)]
 mod test_serial;
+#[cfg(test)]
+mod tests;
 pub use percpu::{
     CacheLine, CpuLocalSource, NoopCpuLocal, PerCpu, CACHELINE_BYTES, MAX_CPUS,
 };
@@ -116,6 +118,8 @@ pub trait BhGate: 'static {
     /// Diagnose the pair while the acquisition trace is still live.
     /// Production gates normally use this no-op default. # C: O(1)
     fn check_enable() {}
+    /// Identify the acquisition if the BH-disable credit was lost. # C: O(1)
+    fn check_enable_at(_rank: u16, _site: &'static core::panic::Location<'static>) { Self::check_enable(); }
     /// Leave `spin_lock_bh` accounting and drain anything that became pending
     /// while bottom halves were off.
     /// # SAFETY: must pair a prior `disable`, at a point where a softirq drain
@@ -350,7 +354,7 @@ impl<T, C: LockClass> Spinlock<T, C> {
     /// multi-second I/O stalls — see `skizm.md` 3.0b).
     /// # C: O(contention)
     /// # Lk: this lock acquired; softirqs off on this CPU
-    #[cfg_attr(feature = "debug-preempt", track_caller)]
+    #[track_caller]
     pub fn lock_bh<B: BhGate>(&self) -> LockBhGuard<'_, T, C, B> {
         // lockdep: BH-disabled is the correct pattern for a softirq-shared
         // lock, so record it as gated — same as irqsave — or a class fixed at
@@ -372,7 +376,7 @@ impl<T, C: LockClass> Spinlock<T, C> {
         }
         #[cfg(feature = "debug-smp")]
         self.owner.store(spin_probe::current_owner(), Ordering::Relaxed);
-        LockBhGuard { lock: self, preempt, _g: PhantomData }
+        LockBhGuard { lock: self, preempt, site: core::panic::Location::caller(), _g: PhantomData }
     }
 }
 
@@ -450,6 +454,7 @@ impl<T, C: LockClass, I: IrqGate> Drop for IrqGuard<'_, T, C, I> {
 
 /// Guard for `lock_bh` (Linux `spin_unlock_bh` on drop).
 pub struct LockBhGuard<'a, T, C: LockClass, B: BhGate> {
+    site: &'static core::panic::Location<'static>,
     lock: &'a Spinlock<T, C>,
     /// The trace half this acquisition joined, carried so a gate installed
     /// mid-section can never produce an unmatched pop.
@@ -481,7 +486,7 @@ impl<T, C: LockClass, B: BhGate> Drop for LockBhGuard<'_, T, C, B> {
         #[cfg(feature = "debug-smp")]
         self.lock.owner.store(0, Ordering::Relaxed);
         self.lock.locked.store(false, Ordering::Release);
-        B::check_enable();
+        B::check_enable_at(C::rank(), self.site);
         crate::preempt_gate::release(self.preempt);
         // SAFETY: pairs the B::disable in lock_bh; the lock is released, so a drain here may take it.
         unsafe { B::enable(); }

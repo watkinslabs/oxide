@@ -33,8 +33,7 @@ pub(crate) use local::this_cpu;
 /// `PREEMPT_DISABLED`.
 pub const PREEMPT_DISABLED: u32 = 1;
 
-/// `CONFIG_DEBUG_PREEMPT` subset — the count-leak detectors.
-#[cfg(feature = "debug-preempt")]
+/// Count-field integrity checks and diagnostic IRQ entry witnesses.
 pub mod debug;
 /// Module manifest: spinlock-gate installation owns the scheduler→sync bridge.
 mod gate;
@@ -72,7 +71,6 @@ pub fn preempt_count() -> u32 { preempt_count_load() }
 /// underflow.
 #[track_caller]
 pub(crate) fn preempt_count_set(value: u32) {
-    #[cfg(feature = "debug-preempt")]
     debug::check_count_set(preempt_count(), value);
     local::preempt_count_set(value);
 }
@@ -161,7 +159,7 @@ pub fn irq_exit() {
     // Checked BEFORE the sub — afterwards the evidence is gone: an underflow
     // borrows out of the HARDIRQ field into SOFTIRQ, so the count read after
     // the fact is indistinguishable from a legitimate softirq drain.
-    #[cfg(feature = "debug-preempt")] debug::check_irq_exit(preempt_count());
+    debug::check_irq_exit(preempt_count());
     preempt_count_sub(HARDIRQ_OFFSET);
 }
 
