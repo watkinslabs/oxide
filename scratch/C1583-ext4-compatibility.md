@@ -155,6 +155,23 @@ Each accepted trace covers the successful start exec through the first foregroun
 
 Linux's third GNOME trace contained an unknown syscall. The ext4-only Oxide control yielded 0/6 valid terminal traces. The revised Oxide kernel yielded 6/6, including two GNOME traces whose split prompt writes were verified by replaying the raw records. Oxide GNOME made 15,988–16,323 CLOCK_MONOTONIC syscalls per launch, versus zero in the accepted Linux traces. A 100-call vDSO control reproduced the fallback. The effect on elapsed startup time remains unmeasured.
 
+### Cache-hit pathname profile and repair
+
+The same C1587 executable ran on uninstrumented Oxide main (`3edd22039`), the B3638 candidate (`e209746c6`) and the identical main ELF again. Each guest used a private copy of the same root image, one pinned worker and six rotated rounds of 100,000 successful calls per operation. The first baseline ran during compilation on other physical cores. The reverse-order control followed the candidate after compilation ended. [All 54 raw samples](B3638-path-cost.csv)
+
+| Median ns/call | Main first | Candidate | Main last |
+|---|---:|---:|---:|
+| gettid | 250.44 | 232.50 | 224.80 |
+| Stat by open fd | 695.19 | 633.06 | 617.63 |
+| Stat by name | 1,573.50 | 1,232.48 | 1,366.49 |
+| Within-round name minus fd | 876.71 | 589.67 | 743.20 |
+
+Against the quieter final baseline, named stat took 9.8% less time and the extra cost of using a name fell by 20.7%. The raw gettid and fd-stat controls were 3.4% and 2.5% slower on the candidate. These figures cover a warm one-component pathname on one worker. Default release ELF SHA-256 values were `2f8d20970a21bc69eb8f722923846937c389f10275d45b774b8830acbed56d11` for main and `7ea633a39f1b448d42c32fe04964f714d63b555b82b0f81e8ac68ee500c70c9c` for the candidate.
+
+A separate instrumented main guest recorded 605,000 additional positive dcache hits between its first and last profiler dumps. Backend lookups stayed at 17 and ext4 directory lookups stayed at 14. Its final cumulative means were 296 ns for the parent directory search-permission check, 171 ns for root selection, 100 ns for child lookup and 82 ns for the nested dcache probe. The permission check copied the registered hook vector for each component. B3638 publishes one ordered list on registration and invokes the retained providers on every check. The ordinary resolver now reads the task's mounted root before consulting namespace or boot fallback state. Cached inode acquisition keeps its RCU guard through the reference handoff. The combined timing does not isolate each change's contribution. [Permission dispatch](../crates/kernel/security/src/lsm/hooks.rs) · [Root selection](../crates/kernel/syscalls/src/pathresolve/root.rs) · [Dentry lookup](../crates/kernel/vfs/src/dcache/alloc.rs)
+
+The regular stat and open paths share the VFS component hash keyed by parent dentry and name. Directory children also have a per-parent enumeration and teardown index. Create publishes the canonical dentry, unlink removes or negates the binding and rename updates the old and new hash keys. The profile recorded no additional backend directory work in the measured interval. [Component lookup](../crates/kernel/vfs/src/namei/child.rs) · [Rename](../crates/kernel/vfs/src/dcache/rename.rs)
+
 ### Written performance targets and open measurements
 
 | Project specification | p99 cycle budget |
