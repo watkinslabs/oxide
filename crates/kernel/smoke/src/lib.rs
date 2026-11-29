@@ -12,6 +12,7 @@ pub mod memtest;
 #[cfg(feature = "debug-sched")]
 pub mod canary;
 pub mod device_map;
+mod init_image;
 pub mod elf;
 #[cfg(target_arch = "aarch64")]
 pub mod elf_arm;

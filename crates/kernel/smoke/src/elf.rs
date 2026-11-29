@@ -1,5 +1,5 @@
 // PID 1 boot + user-task spawn (x86_64). Loads the real init
-// (`/lib/systemd/systemd`, else `/sbin/init`/`/init`) from the mounted ext4
+// selected by the common PID 1 path resolver from the mounted
 // rootfs and spawns it as PID 1 via the proven user-thread primitive (returns
 // to ring 3 through the task's saved frame on first schedule — Linux
 // ret_from_fork). The initial stack is mapped into the new AS eagerly
@@ -10,27 +10,7 @@
 
 use elf_load::load_static_blob;
 
-/// Load an executable by path from the mounted ext4 rootfs. Returns the file
-/// bytes leaked to `'static` (kernel-lifetime), or `None` if absent. One leak
-/// per exec is fine for v1 — Phase 7a page-cache replaces this.
-/// # C: O(path lookup)
-pub fn lookup_blob_by_path(path: &[u8]) -> Option<&'static [u8]> {
-    #[cfg(target_os = "oxide-kernel")]
-    {
-        // Through the VFS, not through one filesystem's own reader: the root
-        // is whatever `rootfstype=` mounted, and reaching past the mount to a
-        // particular filesystem's API finds init on exactly one of them. It
-        // also resolves the symlinks a distribution's `/lib` and `/sbin` are.
-        let bytes = vfs::read_abs(core::str::from_utf8(path).ok()?).ok()?;
-        let leaked: &'static [u8] = alloc::boxed::Box::leak(bytes.into_boxed_slice());
-        return Some(leaked);
-    }
-    #[cfg(not(target_os = "oxide-kernel"))]
-    {
-        let _ = path;
-        None
-    }
-}
+pub use crate::init_image::lookup_blob_by_path;
 
 /// User stack length for boot-spawned user blobs. 64 KiB matches
 /// the execve path; the prior 4 KiB underflowed in the first wide
@@ -89,38 +69,9 @@ pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
     // recent-syscall ring: writev=-9 before exit_group(127)). `sti` moves
     // to AFTER the spawn so PID 1 is fully formed before its first schedule.
 
-    // PID 1 = systemd (oxide distro init), loaded from the rootfs. Prefer
-    // /init when present: imagectl's desktop roots install it as a regular
-    // fallback copy with a patched PT_INTERP that avoids early symlink-heavy
-    // loader paths. CLI roots without /init still use the distro locations.
-    let init_candidates: &[&[u8]] = &[
-        b"/init",
-        b"/lib/systemd/systemd",
-        b"/sbin/init",
-    ];
-    let mut init_path: &[u8] = b"/init";
-    let mut init_blob_opt = None;
-    // Honor the Linux `init=<path>` kernel parameter first (init=/bin/bash for a
-    // rescue/diagnostic shell, init=/sbin/init, …). Falls through to the distro
-    // candidates when absent or the named path is missing from the rootfs.
-    if let Some(p) = cmdline::init_path() {
-        if let Some(blob) = lookup_blob_by_path(p) {
-            init_path = p;
-            init_blob_opt = Some(blob);
-        }
-    }
-    if init_blob_opt.is_none() {
-        for path in init_candidates {
-            if let Some(blob) = lookup_blob_by_path(path) {
-                init_path = path;
-                init_blob_opt = Some(blob);
-                break;
-            }
-        }
-    }
-    hal::kassert!(init_blob_opt.is_some(),
-        "no /lib/systemd/systemd, /sbin/init or /init in rootfs (51§2 invariant 1)");
-    let mut init_blob = init_blob_opt.unwrap_or(b"");
+    let selected = crate::init_image::from_rootfs();
+    hal::kassert!(selected.is_some(), "no init executable in rootfs (51§2 invariant 1)");
+    let (init_path, mut init_blob) = selected.unwrap_or((b"", b""));
     // `#!`: init may be a script, exactly as any other executable may. Linux
     // reaches this through `search_binary_handler`, which tries every format in
     // turn for PID 1 too; here the ELF loader is the only other one, so the
