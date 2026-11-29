@@ -126,6 +126,19 @@ The 2026-11-29 x86-64 baseline used the same sealed Fedora ext4 image and worklo
 
 The largest observed gap was 9.08× with two workers opening separate files. The measurements include the syscall and VFS pathname paths. They do not isolate an ext4 bottleneck.
 
+### Single-worker syscall and pathname control
+
+The matched C1582 Linux and ext4-only Oxide guests ran the same static binary. Each value is the median of six rotated 100,000-call samples on one pinned vCPU. The two stat calls used the same syscall, flags, output structure and inode. [Raw samples](C1587-warm-stat-cost.csv) · [Method and kernel identities](C1582-desktop-vfs-baseline.md#warm-syscall-and-pathname-control)
+
+| Operation | Linux ns/call | Oxide ns/call |
+|---|---:|---:|
+| gettid | 42.16 | 224.08 |
+| newfstatat by open fd | 115.72 | 623.99 |
+| newfstatat by name | 249.73 | 1,402.25 |
+| Within-round named stat minus fd stat | 133.65 | 770.81 |
+
+The extra cost of using a name differs by 637.16 ns between kernels, about 55% of the 1,152.52 ns named-stat gap. The 181.92 ns gettid gap includes the syscall handler and return. Individual pathname functions and multiworker scaling require separate attribution.
+
 ### Terminal startup
 
 Each accepted trace covers the successful start exec through the first foreground Bash prompt write. The GNOME trace also requires a terminal-server exec. Times include strace overhead. Counts and elapsed times below are separate medians over accepted launches. Linux GNOME had two valid samples, so its median is their midpoint. Oxide used the B3631 plus B3632 fork-return repair ELF `fa79d3aefc47`. [Traces and acceptance criteria](C1582-desktop-vfs-baseline.md)
