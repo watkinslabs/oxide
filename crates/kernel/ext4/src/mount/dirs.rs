@@ -159,7 +159,7 @@ impl Mount {
         // Block 0 is full and dir_index is enabled → convert to an INDEXED
         // (htree) directory instead of appending a 2nd linear block (Linux
         // `make_indexed_dir` at the 1→2 block boundary; keeps lookup O(log N)).
-        const COMPAT_DIR_INDEX: u32 = 0x0020;
+        use crate::superblock::COMPAT_DIR_INDEX;
         if nblocks == 1 && (self.sb.feature_compat & COMPAT_DIR_INDEX) != 0 {
             return self.htree_create(dir_ino, gen, name, child_ino, file_type);
         }

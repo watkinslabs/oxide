@@ -31,7 +31,11 @@ pub const INCOMPAT_EA_INODE: u32 = 0x0400;
 pub const INCOMPAT_CSUM_SEED: u32 = 0x2000;
 /// Filename casefolding; the superblock also carries the Unicode encoding.
 pub const INCOMPAT_CASEFOLD: u32 = 0x20000;
-/// `s_feature_compat` HAS_JOURNAL bit.
+/// Indexed directories are enabled on this filesystem.
+pub const COMPAT_DIR_INDEX: u32 = 0x0020;
+pub(crate) const SB_OFF_FLAGS: usize = 0x160;
+pub(crate) const SIGNED_HASH: u32 = 1;
+pub(crate) const UNSIGNED_HASH: u32 = 2;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 pub const COMPAT_ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat` METADATA_CSUM bit.
@@ -171,6 +175,7 @@ pub struct Superblock {
     pub hash_seed: [u32; 4],
     /// `s_def_hash_version` (offset 0xFC) — default htree hash algo.
     pub def_hash_version: u8,
+    pub(crate) unsigned_dirhash: bool,
     /// `s_reserved_gdt_blocks`: resize_inode-reserved GDT blocks after each
     /// primary/backup descriptor table.
     pub reserved_gdt_blocks: u16,
@@ -315,6 +320,7 @@ impl Superblock {
                 rd_u32(buf, 0xF4), rd_u32(buf, 0xF8),
             ],
             def_hash_version: buf[0xFC],
+            unsigned_dirhash: rd_u32(buf, SB_OFF_FLAGS) & (SIGNED_HASH | UNSIGNED_HASH) != SIGNED_HASH,
             reserved_gdt_blocks: rd_u16(buf, SB_OFF_RESERVED_GDT_BLOCKS),
             kbytes_written: {
                 let mut v = [0u8; 8];

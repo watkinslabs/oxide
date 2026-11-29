@@ -1,6 +1,6 @@
 use crate::mount::{Mount, MountError};
 use crate::superblock::{
-    EXT4_ERROR_FS, EXT4_VALID_FS, INCOMPAT_RECOVER, SB_OFF_FEATURE_INCOMPAT, SB_OFF_MNT_COUNT,
+    COMPAT_DIR_INDEX, SB_OFF_FLAGS, SIGNED_HASH, UNSIGNED_HASH, EXT4_ERROR_FS, EXT4_VALID_FS, INCOMPAT_RECOVER, SB_OFF_FEATURE_INCOMPAT, SB_OFF_MNT_COUNT,
     SB_OFF_MTIME, SB_OFF_STATE, SB_OFF_WTIME, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET,
 };
 
@@ -32,6 +32,13 @@ impl Mount {
                                else         { cur_incompat |  INCOMPAT_RECOVER };
                 sb[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4]
                     .copy_from_slice(&incompat.to_le_bytes());
+            }
+            if bump_mnt && m.sb.feature_compat & COMPAT_DIR_INDEX != 0 {
+                let flags = &mut sb[SB_OFF_FLAGS..SB_OFF_FLAGS + 4];
+                let bits = u32::from_le_bytes((&*flags).try_into().unwrap());
+                if bits & (SIGNED_HASH | UNSIGNED_HASH) == 0 {
+                    flags.copy_from_slice(&(bits | UNSIGNED_HASH).to_le_bytes());
+                }
             }
             if bump_mnt {
                 let mc = u16::from_le_bytes([sb[SB_OFF_MNT_COUNT], sb[SB_OFF_MNT_COUNT + 1]]);

@@ -1075,6 +1075,7 @@ dependencies = [
  "sync",
  "timekeeper",
  "timer",
+ "utf8",
  "vfs",
 ]
 
