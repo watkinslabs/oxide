@@ -53,13 +53,12 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         FALLOC_FL_PUNCH_HOLE => {
             d.st.mount.punch_hole_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
         }
-        // ZERO_RANGE and WRITE_ZEROES share `ext4_zero_range` in Linux and share
-        // it here: this backend zeroes eagerly, producing INITIALIZED extents,
-        // which satisfies both contracts (read-as-zeros, and no further mapping
-        // metadata change on a later overwrite).
         FALLOC_FL_ZERO_RANGE | FALLOC_FL_WRITE_ZEROES => {
             grow_check(inode, d, keep_size, off, len)?;
-            zero_range(d, keep_size, off, len)?;
+            d.frames.writeback().map_err(|_| VfsError::Eio)?;
+            let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
+            d.st.mount.zero_range_inode(d.ino, off, len, keep_size, write_zeroes)
+                .map_err(|e| fs_err(&d.st, e))?;
         }
         // Remove the range and pull the tail down; `i_size` shrinks by `len`.
         FALLOC_FL_COLLAPSE_RANGE => {
@@ -105,23 +104,5 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
 /// # C: O(dirty pages) I/O
 fn flush_before_shift(d: &Ext4FileData) -> KResult<()> {
     d.frames.writeback().map_err(|_| VfsError::Eio)?;
-    Ok(())
-}
-
-/// Write zeros across `[off, off+len)` one filesystem block at a time,
-/// restoring the old size afterwards when the caller asked to keep it.
-/// # C: O(len/blocksize)
-fn zero_range(d: &Ext4FileData, keep_size: bool, off: u64, len: u64) -> KResult<()> {
-    let old = d.size_hint.load(Ordering::Acquire);
-    let end = off.checked_add(len).ok_or(VfsError::Einval)?;
-    let bs = d.st.mount.sb.block_size.max(1) as usize;
-    let zeros = alloc::vec![0u8; bs];
-    let mut pos = off;
-    while pos < end {
-        let n = core::cmp::min((end - pos) as usize, zeros.len());
-        d.st.mount.write_at(d.ino, pos, &zeros[..n]).map_err(|e| fs_err(&d.st, e))?;
-        pos += n as u64;
-    }
-    if keep_size && end > old { d.st.mount.set_inode_size(d.ino, old).map_err(|e| fs_err(&d.st, e))?; }
     Ok(())
 }

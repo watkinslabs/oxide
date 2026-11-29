@@ -93,6 +93,17 @@ fn create_symlink_fast_inline_target() {
 }
 
 #[test]
+fn short_symlink_eviction_releases_only_its_inode() {
+    let m = ext4::Mount::open(build_disk()).unwrap();
+    let free = (m.state_free_inodes(), m.state_free_blocks());
+    let n = m.create_symlink(2, b"short", b"tmp.a81bff2", 0, 0).unwrap();
+    assert!(m.unlink(2, b"short").unwrap().orphaned());
+    m.free_orphan_inode(n).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    assert_eq!((m.state_free_inodes(), m.state_free_blocks()), free);
+}
+
+#[test]
 fn create_symlink_slow_via_data_block() {
     let disk = build_disk();
     let m = ext4::Mount::open(disk).unwrap();

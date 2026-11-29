@@ -21,7 +21,15 @@ impl Mount {
     /// Final-deletion truncate. The namespace layer releases the inode's full
     /// pre-deletion usage atomically, so block teardown must not release it again.
     pub(crate) fn truncate_inode_for_deletion(&self, ino: u32) -> Result<(), MountError> {
-        self.run_journaled(|m| m.truncate_inode_inner(ino, 0, None, false))
+        self.run_journaled(|m| {
+            let inode = m.read_inode(ino)?;
+            // Device numbers and short symlink contents share i_block with
+            // block maps. Only mapped data belongs to the truncate path.
+            if inode.i_blocks == 0 || inode.fast_symlink_target().is_some() || !(inode.is_reg() || inode.is_dir() || inode.is_link()) {
+                return Ok(());
+            }
+            m.truncate_inode_inner(ino, 0, None, false)
+        })
     }
 
     pub(super) fn truncate_inode_inner(&self, ino: u32, new_len: u64, meta: Option<InodeMetaUpdate>, account_quota: bool)
@@ -40,9 +48,11 @@ impl Mount {
             return self.truncate_legacy_inode_inner(ino, new_len, meta, account_quota);
         }
         if new_len > cur_size {
-            // Extend by writing 0 bytes at new_len-1 (zero-fills).
-            let z = [0u8; 1];
-            return self.write_at_inner(ino, new_len - 1, &z, meta);
+            // Growth exposes zeros without allocating the new EOF block.
+            if cur_size % bs != 0 {
+                self.zero_block_part(&inode, cur_size, (new_len - cur_size).min(bs - cur_size % bs))?;
+            }
+            return self.set_inode_size_with_meta(ino, new_len, meta);
         }
         // A shrink invalidates every logical PA tail at and beyond the old
         // EOF. Linux discards inode preallocation before truncating.

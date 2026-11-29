@@ -370,75 +370,77 @@ impl Mount {
     /// original `i_size` is restored after allocation without freeing extents.
     /// # C: O(file growth)
     pub fn fallocate_inode(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
+        self.run_journaled(|m| m.fallocate_inner(ino, offset, len, keep_size))
+    }
+
+    pub(super) fn fallocate_inner(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
         let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
         if len == 0 { return Ok(()); }
-        self.run_journaled(|m| {
-            let mut current = m.read_inode(ino)?;
-            // Linux ext4 converts inline data before entering any fallocate
-            // mode. Inline payload bytes are not an indirect pointer tree.
-            if current.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
-                m.convert_inline_data(ino, &current, 0, &[])?;
-                current = m.read_inode(ino)?;
-            }
-            if current.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-                return m.fallocate_legacy_inode_inner(ino, offset, len, keep_size);
-            }
-            let old_size = current.size;
-            let bs = m.sb.block_size as u64;
-            let first_lb64 = offset / bs;
-            let last_lb64 = (end - 1) / bs;
-            if first_lb64 > u32::MAX as u64 || last_lb64 > u32::MAX as u64 {
-                return Err(MountError::Inode(inode::InodeError::BadLen));
-            }
-            let first_lb = first_lb64 as u32;
-            let last_lb = last_lb64 as u32;
-            let final_size = if keep_size { old_size } else { core::cmp::max(old_size, end) };
+        let mut current = self.read_inode(ino)?;
+        // Linux ext4 converts inline data before entering any fallocate
+        // mode. Inline payload bytes are not an indirect pointer tree.
+        if current.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
+            self.convert_inline_data(ino, &current, 0, &[])?;
+            current = self.read_inode(ino)?;
+        }
+        if current.i_flags & inode::EXT4_EXTENTS_FL == 0 {
+            return self.fallocate_legacy_inode_inner(ino, offset, len, keep_size);
+        }
+        let old_size = current.size;
+        let bs = self.sb.block_size as u64;
+        let first_lb64 = offset / bs;
+        let last_lb64 = (end - 1) / bs;
+        if first_lb64 > u32::MAX as u64 || last_lb64 > u32::MAX as u64 {
+            return Err(MountError::Inode(inode::InodeError::BadLen));
+        }
+        let first_lb = first_lb64 as u32;
+        let last_lb = last_lb64 as u32;
+        let final_size = if keep_size { old_size } else { core::cmp::max(old_size, end) };
 
-            // Linux fallocate: map the range as UNWRITTEN extents — allocate the
-            // blocks but do NOT zero them (reads serve zeros via the unwritten
-            // flag; a later write converts the touched subrange). This replaces
-            // the O(range) eager zero-write that made journald's multi-MB journal
-            // preallocation a per-block alloc+write storm.
-            let mut allocated = alloc::vec::Vec::new();
-            // One fallocate request can contain both mapped and hole blocks.
-            // Linux mballoc reserves the missing part as one request; do not
-            // turn a partial range back into one bitmap scan per hole.
-            let (mut inode_bytes, inode_byte_off) = m.read_inode_bytes(ino)?;
-            let initial = inode::Inode::parse(&inode_bytes, &m.sb)?;
-            let extents = m.collect_phys_extents(&initial.i_block)?;
-            let reserved = reserve_hole_runs(m, first_lb, last_lb, &extents, ino, old_size, false)?;
-            let mut reserved_at = vec![0usize; reserved.len()];
-            for lb in first_lb..=last_lb {
-                // `insert_logical_block_with_inode_bytes` updates this image
-                // after each successful mapping. Keep extent membership local
-                // to the request instead of issuing one inode-table read per
-                // block (the old loop made fallocate O(N) metadata reads).
-                let inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
-                let was_mapped = m.collect_phys_extents(&inode.i_block)?
-                    .iter()
-                    .any(|r| lb >= r.logical && lb < r.logical + r.len);
-                let visible_size = core::cmp::max(inode.size, (lb as u64 + 1) * bs);
-                let physical = if was_mapped { None } else {
-                    take_reserved(&reserved, &mut reserved_at, lb).map(|(block, _, _, _)| block)
-                };
-                if let Err(e) = m.map_unwritten_block_inner_with_inode_bytes(
-                    ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
-                    let _ = m.rollback_allocated_logical_blocks(ino, old_size, &allocated);
-                    for (idx, run) in reserved.iter().enumerate() {
-                        for &block in run.blocks.iter().skip(reserved_at[idx]) {
-                            let _ = m.free_block(block);
-                        }
+        // Linux fallocate: map the range as UNWRITTEN extents — allocate the
+        // blocks but do NOT zero them (reads serve zeros via the unwritten
+        // flag; a later write converts the touched subrange). This replaces
+        // the O(range) eager zero-write that made journald's multi-MB journal
+        // preallocation a per-block alloc+write storm.
+        let mut allocated = alloc::vec::Vec::new();
+        // One fallocate request can contain both mapped and hole blocks.
+        // Linux mballoc reserves the missing part as one request; do not
+        // turn a partial range back into one bitmap scan per hole.
+        let (mut inode_bytes, inode_byte_off) = self.read_inode_bytes(ino)?;
+        let initial = inode::Inode::parse(&inode_bytes, &self.sb)?;
+        let extents = self.collect_phys_extents(&initial.i_block)?;
+        let reserved = reserve_hole_runs(self, first_lb, last_lb, &extents, ino, old_size, false)?;
+        let mut reserved_at = vec![0usize; reserved.len()];
+        for lb in first_lb..=last_lb {
+            // `insert_logical_block_with_inode_bytes` updates this image
+            // after each successful mapping. Keep extent membership local
+            // to the request instead of issuing one inode-table read per
+            // block (the old loop made fallocate O(N) metadata reads).
+            let inode = inode::Inode::parse(&inode_bytes, &self.sb)?;
+            let was_mapped = self.collect_phys_extents(&inode.i_block)?
+                .iter()
+                .any(|r| lb >= r.logical && lb < r.logical + r.len);
+            let visible_size = core::cmp::max(inode.size, (lb as u64 + 1) * bs);
+            let physical = if was_mapped { None } else {
+                take_reserved(&reserved, &mut reserved_at, lb).map(|(block, _, _, _)| block)
+            };
+            if let Err(e) = self.map_unwritten_block_inner_with_inode_bytes(
+                ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
+                let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+                for (idx, run) in reserved.iter().enumerate() {
+                    for &block in run.blocks.iter().skip(reserved_at[idx]) {
+                        let _ = self.free_block(block);
                     }
-                    return Err(e);
                 }
-                if !was_mapped { allocated.push(lb); }
-            }
-            if let Err(e) = m.set_inode_size(ino, final_size) {
-                let _ = m.rollback_allocated_logical_blocks(ino, old_size, &allocated);
                 return Err(e);
             }
-            Ok(())
-        })
+            if !was_mapped { allocated.push(lb); }
+        }
+        if let Err(e) = self.set_inode_size(ino, final_size) {
+            let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub(super) fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)

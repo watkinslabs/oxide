@@ -1,0 +1,64 @@
+//! ZERO_RANGE through the normal inode operation, including preallocation,
+//! sparse growth, discontiguous mappings and the resulting on-disk bitmap.
+extern crate alloc;
+mod common;
+
+use common::crash::CrashDisk;
+use ext4::rootfs::Ext4Mount;
+use std::{fs, io::Write, process::Command, sync::Arc};
+use vfs::{fs::FileSystem, uapi::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_WRITE_ZEROES, FALLOC_FL_ZERO_RANGE}};
+
+const IMAGE: &[u8] = include_bytes!("mini.img");
+const SECTOR: u32 = 512;
+
+#[test]
+fn zero_ranges_preserve_edge_bytes_and_physical_allocation() {
+    common::boot_hosted_pmm();
+    let disk = CrashDisk::new(IMAGE, SECTOR);
+    let fs = Ext4Mount::open(disk.clone()).unwrap();
+    let vfs: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(vfs.clone(), vfs.root(), 0x5348_4654, String::from("ext4"));
+    let m = &fs.state().mount;
+    let bs = u64::from(m.sb.block_size);
+    let ino = m.create_file(2, b"zerorange", 0o644, 0, 0).unwrap();
+    m.truncate_inode(ino, 24 * bs).unwrap();
+    assert!(m.extent_map(ino).unwrap().is_empty(), "growth allocated its EOF block");
+
+    // Each gap creates another extent, crossing the inline root's capacity.
+    for logical in (0..20).step_by(2) {
+        m.write_at(ino, logical * bs, &vec![0x5a; bs as usize]).unwrap();
+    }
+    let inode = fs.state().wrap_file(ino).unwrap();
+    let before = m.extent_map(ino).unwrap();
+    inode.fallocate(FALLOC_FL_ZERO_RANGE, 7, 4 * bs).unwrap();
+    let after = m.extent_map(ino).unwrap();
+    let mapping = |map: &[(u32, u64, u32, bool)], lb: u32| {
+        map.iter().find(|&&(start, _, count, _)| lb >= start && lb - start < count)
+            .map(|&(start, phys, _, unwritten)| (phys + u64::from(lb - start), unwritten))
+    };
+    for lb in 0..5 {
+        let (phys, unwritten) = mapping(&after, lb).unwrap();
+        assert_eq!(unwritten, (1..4).contains(&lb));
+        if let Some((original, _)) = mapping(&before, lb) { assert_eq!(phys, original); }
+        let data = m.read_file_block(&m.read_inode(ino).unwrap(), lb).unwrap();
+        for (i, &byte) in data.iter().enumerate() {
+            let pos = u64::from(lb) * bs + i as u64;
+            assert_eq!(byte, if (7..4 * bs + 7).contains(&pos) { 0 } else { 0x5a });
+        }
+    }
+    inode.fallocate(FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE, 26 * bs, 2 * bs).unwrap();
+    assert_eq!(m.read_inode(ino).unwrap().size, 24 * bs);
+    assert!(mapping(&m.extent_map(ino).unwrap(), 27).unwrap().1);
+    inode.fallocate(FALLOC_FL_WRITE_ZEROES, bs, bs).unwrap();
+    assert!(!mapping(&m.extent_map(ino).unwrap(), 1).unwrap().1);
+    assert!(m.read_file_block(&m.read_inode(ino).unwrap(), 1).unwrap().iter().all(|b| *b == 0));
+    // Exercise the other unwritten -> initialized path with an external tree.
+    m.write_at(ino, 2 * bs, &[0x43]).unwrap();
+    m.truncate_inode(ino, 0).unwrap();
+    m.commit_batch().unwrap();
+    let path = std::env::temp_dir().join(format!("oxide-zero-range-{}.img", std::process::id()));
+    fs::File::create_new(&path).unwrap().write_all(&disk.snapshot()).unwrap();
+    let check = Command::new("e2fsck").arg("-fn").arg(&path).output().unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stdout));
+}
