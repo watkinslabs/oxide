@@ -65,6 +65,8 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
             vmm::pkeys::VmaKeyView { pkey: v.pkey, access_is_exec_only: v.prot == vmm::VmaProt::EXEC },
             pkey, &mut rights)) as u8
     };
+    #[cfg(feature = "debug-syscost")]
+    let vma_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_MPROTECT_VMA);
     let outcome = match mm.mprotect_user_with_security(
         ua, len, requested, sched::personality::read_implies_exec(cur),
         &mut |vma, prot| match &vma.backing {
@@ -93,6 +95,8 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
         Ok(outcome) => outcome,
         Err(_) => return -(Errno::Enomem.as_i32() as i64),
     };
+    #[cfg(feature = "debug-syscost")]
+    drop(vma_phase);
     #[cfg(feature = "debug-faultdiag")]
     {
         klog::write_raw(b"[mprotect-vma] addr=");
@@ -111,6 +115,8 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
         klog::write_dec_u64(mm.vma_count() as u64);
         klog::write_raw(b"\n");
     }
+    #[cfg(feature = "debug-syscost")]
+    let pte_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_MPROTECT_PTES);
     for step in &outcome.steps {
         // SAFETY: each step was committed under this mm's VMA write lock; the
         // active page tables belong to the running task and the PMM walker
@@ -121,6 +127,8 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
             );
         }
     }
+    #[cfg(feature = "debug-syscost")]
+    drop(pte_phase);
     match outcome.error {
         None => 0,
         Some(vmm::Error::Access) => -(Errno::Eacces.as_i32() as i64),
