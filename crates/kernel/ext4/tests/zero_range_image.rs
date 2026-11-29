@@ -114,3 +114,17 @@ fn partial_punch_preserves_holes_and_unwritten_mappings() {
     assert_eq!(mount.read_file_block(&raw, 0).unwrap(), data);
     assert_eq!(raw.size, bs * 3);
 }
+
+#[test]
+fn full_punch_discards_an_unmapped_cached_page() {
+    common::boot_hosted_pmm();
+    let fs = Ext4Mount::open(CrashDisk::new(IMAGE, SECTOR)).unwrap();
+    let st = fs.state();
+    let inode = st.create_at(b"/punch-page", 0o644).unwrap();
+    let size = hal::PAGE_SIZE_BYTES;
+    inode.write(0, &vec![0xab; size as usize]).unwrap();
+    let cache = inode.i_mapping().unwrap();
+    assert!(cache.mincore_page(0));
+    inode.fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, size).unwrap();
+    assert!(!cache.mincore_page(0));
+}

@@ -29,7 +29,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Open | C1583 | ialloc | 28 | Unmapped. |
 | Open | C1583 | indirect | 7 | Unmapped. |
 | Open | C1583 | inline | 11 | Unmapped. |
-| Active | C1583 | inode | 26 | Two mapped timestamp codec cases. Special-file and hard-link timestamp semantics have separate image tests. |
+| Active | C1583 | inode | 26 | Three mapped cases cover timestamp codecs and inode checksum fields on multiple slot formats. Special-file and hard-link timestamp semantics have separate image tests. |
 | Open | C1583 | ioctl | 6 | Unmapped. |
 | Active | C1583 | mballoc | 32 | Two adapted allocation/free cases at 1, 4 and 64 KiB blocks. Exact upstream geometry requires BIGALLOC (KI-0938). |
 | Open | C1583 | migrate | 11 | Unmapped. |
@@ -46,8 +46,12 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Seven registrations have direct mappings, two use a different cluster geometry, and 341 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eight registrations have direct mappings, two use a different cluster geometry, and 340 await comparison. An unmapped case can overlap existing hosted coverage.
 
-Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The integrated run passed 954 tests with nine ignored.
+Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The candidate that fixed cached partial-page zeroing passed 955 tests with nine ignored.
 
 The paired guest runner uses a pinned fstests checkout, one prepared guest root, fresh disk copies, identical named cases and independent guest results. See the usage in `tools/conformance/fstests/prepare.sh` and `run.sh`. The initial Fedora Linux comparison passed ext4/001, generic/360 and generic/423. After mount source discovery was fixed, the first Oxide comparison ran all three and failed all three. It exposed unwritten-extent and bitmap errors, unreclaimed short symlinks, procfs truncating-open behavior and missing inode timestamps.
+
+The corrected x86 guest passed all three original cases with their post-test filesystem checks. The partial-page ZERO_RANGE case originally returned 128 stale bytes through the page cache after the underlying filesystem had zeroed the range. The additional Linux reference pair ext4/043 and ext4/044 verifies seconds and nanoseconds on 128-byte and 256-byte inode formats.
+
+The Oxide timestamp pair passed ext4/043. The first ext4/044 run failed on filesystem I/O before timestamp assertions. Retained images showed zeroed root-directory and journal blocks. A control with lazy inode-table initialization disabled on the previous filesystem preserved the newly formatted filesystem. Additional controls showed an extent flag on a newly allocated legacy-format inode and a missing ext3 mount type. KI-0949 through KI-0951 track those mechanisms.

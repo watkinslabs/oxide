@@ -1,15 +1,48 @@
 // Mapped write planning and rollback share the caller's decoded inode snapshot.
 use alloc::vec;
-use super::{reserve_hole_runs, restore_group_reservations, take_reserved};
+use alloc::vec::Vec;
+use super::{ReservedRun, reserve_hole_runs, restore_group_reservations, take_reserved};
 use crate::extent_rw::meta::InodeMetaUpdate;
 use crate::inode;
 use crate::mount::{Mount, MountError};
+
+pub(super) enum WriteError {
+    Direct(MountError),
+    Undo { cause: MountError, old_size: u64, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
+           unused_from: Option<Vec<usize>> },
+}
+
+impl From<MountError> for WriteError {
+    fn from(error: MountError) -> Self { Self::Direct(error) }
+}
+
+impl WriteError {
+    /// Release mappings and reservations inside the caller's transaction after
+    /// the planner's inode and per-block state leave the stack.
+    /// # C: O(allocated blocks + reserved blocks) mapping and bitmap updates
+    pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
+        let (cause, old_size, allocated, reserved, unused_from) = match self {
+            Self::Direct(error) => return error,
+            Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
+                (cause, old_size, allocated, reserved, unused_from),
+        };
+        let result = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+        restore_group_reservations(mount, &reserved);
+        if let Some(offsets) = unused_from {
+            for (run, used) in reserved.iter().zip(offsets) {
+                if run.from_inode_pa || run.from_group_pa { continue; }
+                for &block in run.blocks.iter().skip(used) { let _ = mount.free_block(block); }
+            }
+        }
+        result.err().unwrap_or(cause)
+    }
+}
 
 impl Mount {
     // Keep the extent allocation plan off inline-conversion and legacy-write stacks.
     #[inline(never)]
     pub(super) fn write_extent_data(&self, ino: u32, inode: &mut inode::Inode, off: u64,
-        data: &[u8], meta: Option<InodeMetaUpdate>) -> Result<(), MountError>
+        data: &[u8], meta: Option<InodeMetaUpdate>) -> Result<(), WriteError>
     {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
@@ -55,7 +88,7 @@ impl Mount {
         let first_lb = (off / bs) as u32;
         let last_lb64 = (end - 1) / bs;
         if last_lb64 > u32::MAX as u64 {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
+            return Err(MountError::Inode(inode::InodeError::BadLen).into());
         }
         let last_lb = last_lb64 as u32;
         // (phys_block, assembled block bytes) in logical order.
@@ -110,7 +143,7 @@ impl Mount {
             let mapped_phys = match self.resolve_pblock(inode, lb) {
                 Ok(phys) => Some(phys),
                 Err(MountError::NotFound) => None,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             // Base contents: the existing block if mapped, else zeros (a hole /
             // partial-block write starts from zeros — Linux sparse semantics).
@@ -145,10 +178,8 @@ impl Mount {
                         // ordinary allocator serve this logical block.
                         Ok(false) => { physical = None; pa_phys = None; }
                         Err(e) => {
-                            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-                            restore_group_reservations(self, &reserved);
-                            if let Err(rb) = rollback { return Err(rb); }
-                            return Err(e);
+                            return Err(WriteError::Undo { cause: e, old_size: cur_size,
+                                allocated, reserved, unused_from: None });
                         }
                     }
                 }
@@ -164,21 +195,14 @@ impl Mount {
                             let _ = self.free_block(block);
                         }
                     }
-                    let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-                    restore_group_reservations(self, &reserved);
-                    for (idx, run) in reserved.iter().enumerate() {
-                        for &block in run.blocks.iter().skip(reserved_at[idx]) {
-                            if !run.from_inode_pa && !run.from_group_pa { let _ = self.free_block(block); }
-                        }
-                    }
-                    if let Err(rb) = rollback { return Err(rb); }
-                    return Err(e);
+                    return Err(WriteError::Undo { cause: e, old_size: cur_size,
+                        allocated, reserved, unused_from: Some(reserved_at) });
                 }
                 // The inserter updates `ib` through the same journal-visible
                 // inode image it publishes. Re-parse that image directly;
                 // rereading the inode table here duplicated one metadata read
                 // for every newly mapped block in a clustered writeback.
-                *inode = inode::Inode::parse(&ib, &self.sb)?;
+                *inode = inode::Inode::parse(&ib, &self.sb).map_err(MountError::Inode)?;
                 if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
                     if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
                     if from_group_pa {
@@ -193,17 +217,11 @@ impl Mount {
             written += copy_len;
         }
         if let Err(e) = self.flush_pending_data_writes(pending) {
-            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-            restore_group_reservations(self, &reserved);
-            if let Err(rb) = rollback { return Err(rb); }
-            return Err(e);
+            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
         }
         // Persist the (potentially partial-block) i_size.
         if let Err(e) = self.set_inode_size_with_meta(ino, new_size, meta) {
-            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-            restore_group_reservations(self, &reserved);
-            if let Err(rb) = rollback { return Err(rb); }
-            return Err(e);
+            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
         }
         for run in &reserved {
             if let Some(start) = run.prefix_start {

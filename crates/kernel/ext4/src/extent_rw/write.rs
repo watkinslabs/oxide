@@ -238,19 +238,27 @@ fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
 }
 
 impl Mount {
+    // Decoding an inode and removing its mappings use separate stack frames.
+    #[inline(never)]
+    fn rollback_sectors(&self, ino: u32) -> Option<u32> {
+        u32::try_from(self.read_inode(ino).ok()?.i_blocks).ok()
+    }
+
     fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, blocks: &[u32])
         -> Result<(), MountError>
     {
-        let bs = self.sb.block_size as u64;
         let mut first_err = None;
         for &lb in blocks.iter().rev() {
-            let before_sectors = self.read_inode(ino).map(|i| i.i_blocks).ok();
-            if let Err(e) = self.punch_hole_inode(ino, lb as u64 * bs, bs) {
-                let mut err = e;
-                if let (Some(before), Ok(after)) = (before_sectors, self.read_inode(ino)) {
-                    if before <= u32::MAX as u64 && after.i_blocks <= u32::MAX as u64 {
-                        if let Err(qe) = self.account_i_blocks_delta(ino, before as u32, after.i_blocks as u32) { err = qe; }
-                    }
+            let before = self.rollback_sectors(ino);
+            // Only newly mapped extent blocks enter this undo list. Remove the
+            // entire allocation even when KEEP_SIZE puts it past the visible EOF.
+            let removed = self.run_journaled_joined(|m| {
+                m.release_inode_prealloc(ino)?;
+                m.punch_blocks_rebuild(ino, lb, lb)
+            });
+            if let Err(mut err) = removed {
+                if let (Some(before), Some(after)) = (before, self.rollback_sectors(ino)) {
+                    if let Err(qe) = self.account_i_blocks_delta(ino, before, after) { err = qe; }
                 }
                 if first_err.is_none() { first_err = Some(err); }
             }
@@ -328,6 +336,12 @@ impl Mount {
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
         self.run_journaled(|m| m.write_at_inner(ino, off, data, None))
+    }
+
+    /// Write a page-cache cluster inside the active writeback transaction.
+    /// # C: O(file growth + N_blocks_in_range) I/O
+    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
+        self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None))
     }
 
     /// Allocate the blocks touched by a buffered write when delayed allocation
@@ -448,13 +462,21 @@ impl Mount {
     pub(super) fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)
         -> Result<(), MountError>
     {
+        self.write_by_layout(ino, off, data, meta).map_err(|error| error.finish(self, ino))
+    }
+
+    // Keep the decoded inode off the subsequent extent rollback stack.
+    #[inline(never)]
+    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)
+        -> Result<(), mapped::WriteError>
+    {
         if data.is_empty() { return Ok(()); }
         let mut inode = self.read_inode(ino)?;
         if super::super::mount::inline::write_inline_data(self, ino, &inode, off, data)? {
             return Ok(());
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.write_legacy_at_inner(ino, off, data, meta);
+            return self.write_legacy_at_inner(ino, off, data, meta).map_err(Into::into);
         }
         self.write_extent_data(ino, &mut inode, off, data, meta)
     }

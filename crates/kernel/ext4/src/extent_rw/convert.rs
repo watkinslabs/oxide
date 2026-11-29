@@ -250,10 +250,13 @@ impl Mount {
     fn replace_conversion_tree(&self, ino: u32, bytes: &mut Vec<u8>, extents: &[Extent])
         -> Result<(), MountError>
     {
-        let old = crate::inode::Inode::parse(bytes, &self.sb)?;
-        let hdr = crate::inode::parse_extent_header(&old.i_block)?;
+        // The inode-table buffer already contains the fixed-size extent root.
+        // Borrow it while gathering old nodes, before publishing its replacement.
+        let root: &[u8; crate::inode::I_BLOCK_LEN] = bytes.get(0x28..0x28 + crate::inode::I_BLOCK_LEN)
+            .and_then(|root| root.try_into().ok()).ok_or(crate::inode::InodeError::BadLen)?;
+        let hdr = crate::inode::parse_extent_header(root)?;
         let mut old_nodes = Vec::new();
-        self.collect_extent_meta(&old.i_block, &hdr, &mut old_nodes)?;
+        self.collect_extent_meta(root, &hdr, &mut old_nodes)?;
         let (old_sectors, sectors) = self.write_extent_tree(ino, bytes, extents)?;
         for block in old_nodes {
             if let Err(e) = self.free_block(block) {

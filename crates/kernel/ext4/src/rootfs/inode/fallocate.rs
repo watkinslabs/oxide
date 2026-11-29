@@ -63,7 +63,13 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
                     .map_err(|e| fs_err(&d.st, e))?;
             }
             d.refresh_inode_usage(inode);
-            return d.frames.zero_cached_range(off, end);
+            d.frames.zero_cached_range(off, end)?;
+            if punch {
+                let first = off.div_ceil(hal::PAGE_SIZE_BYTES);
+                let after = end / hal::PAGE_SIZE_BYTES;
+                if first < after { d.frames.try_invalidate_pages(first, after - 1); }
+            }
+            return Ok(());
         }
         // Remove the range and pull the tail down; `i_size` shrinks by `len`.
         FALLOC_FL_COLLAPSE_RANGE => {
