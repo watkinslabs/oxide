@@ -4,14 +4,14 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7735 merged checkpoint reader ownership into main01bcc39e6; prior handle/truncate/metadata cohorts are included. Finished B3672 refs are deleted. Active checkout kernel-B3657 on B3673-ext4-checkpoint-borrowed-images from exact main. KI1093 claim transferred via guarded CLI; full credit/restart remains incomplete. Current checkpoint scope borrows retained images through the existing target writer, eliminating payload clones without a second write path.
+PR7736 merged borrowed checkpoint/request payload ownership into main50c526076; prior cohorts are included. Finished B3673 refs are deleted. Active checkout kernel-B3657 on fresh B3674-ext4-stripe-contract-coverage. KI1103 owns integration contract reconciliation; KI1093 full credit/restart claim retained via guarded transfer. No allocator policy change to impose a guarantee that normalized goal-first allocation does not provide.
 
 ## B3673 checkpoint and request payload ownership
 
 | Status | Branch | Owner boundary | Evidence |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3673-ext4-checkpoint-borrowed-images | KI1101 retained checkpoint bytes | Source8e24ef37c borrows latest pending images through existing shared target writer; removes clones of obsolete versions and selected payloads. Payload identity control RED with cloning/GREEN with borrowing. |
-| FIXED / PENDING MERGE | B3673-ext4-checkpoint-borrowed-images | KI1102 request allocation transfer | Owned target/body buffers move through canonical alignment/priority builder; synchronous body requests return buffer for reuse. Request pointer, alignment refusal and priority checks pass. No additional byte registry or write path. |
+| MERGED / FOCUSED-PASS | B3673-ext4-checkpoint-borrowed-images | KI1101 retained checkpoint bytes | Source8e24ef37c borrows latest pending images through existing shared target writer; removes clones of obsolete versions and selected payloads. Payload identity control RED with cloning/GREEN with borrowing. |
+| MERGED / FOCUSED-PASS | B3673-ext4-checkpoint-borrowed-images | KI1102 request allocation transfer | Owned target/body buffers move through canonical alignment/priority builder; synchronous body requests return buffer for reuse. Request pointer, alignment refusal and priority checks pass. No additional byte registry or write path. |
 | FOCUSED / BASELINE FAILURE | B3673-ext4-checkpoint-borrowed-images | Validation | Units10+journal22+fsync16+mount24 pass; mount stripe fresh-write assertion fails unchanged on main01bcc39e6 (KI1103). Both kernel checks pass. No full suite, new guest boot or matched latency result. |
 
 KI1103: normalized preallocation enlarges fresh four-block write requests, so free-goal acceptance need not enforce stripe alignment. Existing allocator unit pins exact-stripe versus larger-request behavior; integration coverage must reflect that contract. Do not change goal-first production policy to satisfy its unsupported absolute alignment assertion.

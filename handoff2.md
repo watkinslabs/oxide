@@ -1,11 +1,9 @@
-# B3673 borrowed checkpoint images — active
+# B3674 stripe contract coverage — active
 
 First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
 
-- Main01bcc39e6 includes PR7735/source d593e3cc3: one checkpoint journal view, 39 focused checks and both kernel checks pass. No new guest/full suite. B3672 local/remote refs deleted.
-- Fresh branch B3673-ext4-checkpoint-borrowed-images from exact main, same checkout; KI1093 claim transferred via CLI. Full admission/credits/restart/completion reservation remain open in scratch/ext4.md.
-- Current scope: eliminate checkpoint payload cloning before same-LBA deduplication. Borrow latest StagedBlock from retained pending owner through existing shared request coalescer; no parallel write path or shadow state. Preserve all-before-write validation, target ordering, durability, pending restoration and retirement.
-- Root sole builder/integrator; no agent source activity. No new worktrees/disks. Main checkout unrelated userspace/probes/Cargo.lock edit must remain.
-- Test env CARGO_TARGET_DIR=/home/nd/ai/parity-housekeeping/host TMPDIR=/home/nd/ai/ext4-current/native-tmp. Reference /home/nd/oxide/reference 7.2-rc4; CLAUDE.md rules, deliverable-discipline skill.
-
-- Source8e24ef37c closes KI1101/1102. Units10+journal22+fsync16+mount24PASS =72; mount fresh-write stripe assertion fails unchanged baseline main01bcc39e6 (KI1103 COVERAGE), verified goal-first normalization contract permits it. Both kernel checksPASS. No newguest/fullsuite or matched timing. Logs B3673-{copy-before,copy-restored,journal-owned,copy-integration,stripe-baseline,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. Merge this cohort, then fresh branch for KI1103 test reconciliation; retain KI1093 full credit gap.
+- Main50c526076 includes PR7736/source8e24ef37c borrowed checkpoint/latest and owned request payload transfers. 72 focused passes, both kernel checks pass; KI1103 baseline fresh-write stripe assertion fails unchanged. No new guest/full suite or timing claim.
+- Fresh B3674-ext4-stripe-contract-coverage, same checkout; B3673 refs deleted. KI1103 claimed; KI1093 transfer retained. scratch/ext4.md sole execution plan.
+- Verified reference7.2-rc4 exact stripe-sized goal must align, larger normalized free goal may be unaligned. Existing balloc/tests/bitmap.rs pins exact versus larger. Integration has exact fallocate preference; fresh write normalizes a PA and cannot demand absolute alignment. Reconcile test to persistence+append/PA behavior, preserve exact allocation coverage; no production policy change to satisfy stale assertion.
+- Root sole builder/integrator; no new worktrees or disk copies. Main checkout unrelated userspace/probes/Cargo.lock edit remains. Tests CARGO_TARGET_DIR=/home/nd/ai/parity-housekeeping/host TMPDIR=/home/nd/ai/ext4-current/native-tmp. CLAUDE.md source of truth.
+- Full journal pre-mutation credits, extension/restart, completion reservation and caller lock migration remain open KI1093; prior handle unification is not a complete admission engine.
