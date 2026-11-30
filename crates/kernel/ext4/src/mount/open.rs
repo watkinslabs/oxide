@@ -164,7 +164,7 @@ impl Mount {
             gdt_len,
             running_buffers: None,
             data_flush_pending: false,
-            running_forgets: alloc::collections::BTreeMap::new(),
+            running_forgets: super::RunningForgets::new(),
             pending_checkpoints: Vec::new(),
             journal_cursor: None,
             journal_used: 0,

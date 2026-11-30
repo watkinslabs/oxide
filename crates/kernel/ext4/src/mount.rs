@@ -157,6 +157,7 @@ pub(crate) struct JournalHandle {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JournalForget { Forget, Revoke }
+pub(crate) use core::RunningForgets;
 
 impl MetadataBuffer {
     pub(crate) fn new() -> Self {
@@ -199,7 +200,7 @@ pub struct MountState {
     /// Completed ordered data and physical initialization must be stable
     /// before the running transaction can make their mappings replayable.
     pub(crate) data_flush_pending: bool,
-    pub(crate) running_forgets: alloc::collections::BTreeMap<u64, JournalForget>,
+    pub(crate) running_forgets: RunningForgets,
     /// Committed transactions retained until their filesystem home blocks are
     /// checkpointed in order. The journal superblock remains dirty while this
     /// list is non-empty, so recovery owns the same bytes if power is lost.

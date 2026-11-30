@@ -13,6 +13,7 @@ mod read;
 mod write;
 
 pub(super) use cache::publish_metadata;
+pub(crate) use forget::RunningForgets;
 
 #[cfg(test)]
 #[path = "metadata/tests/buffers.rs"]
