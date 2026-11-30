@@ -6,6 +6,13 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 PR7734 merged handle ownership into main40c2460ea; prior truncate and metadata/VFS cohorts are included. Finished B3671 refs are deleted. Active checkout remains kernel-B3657 on B3672-ext4-journal-layout-owner from that exact main. KI1093 claim transferred via guarded CLI; full credit/restart contract remains incomplete. Current bounded change removes repeated journal mapping/header setup inside one sealed checkpoint pass; no persistent layout cache.
 
+## B3672 checkpoint pass ownership
+
+| Status | Branch | Owner boundary | Evidence |
+|---|---|---|---|
+| FIXED / PENDING MERGE | B3672-ext4-journal-layout-owner | KI1100 repeated journal setup | Sourced593e3cc3 retains one pass-local reader/header across dirty-record validation, home writes and clean-tail retirement. No persistent cache or admission change. Read-count control RED3/GREEN2; independently reopened image is clean. |
+| FOCUSED-PASS | B3672-ext4-journal-layout-owner | Checkpoint and recovery | New native unit1 plus journal_image22 and fsync_commit_image16 pass; both kernel target checks pass. No full suite, new guest boot or matched latency result. KI1093 full credit contract remains open. |
+
 ## B3671 journal admission sequence
 
 | Status | Branch | Owner boundary | Required contract / current evidence |
