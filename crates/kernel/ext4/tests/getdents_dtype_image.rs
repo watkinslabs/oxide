@@ -195,3 +195,23 @@ fn a_filetype_less_image_reports_dt_unknown_not_dt_reg() {
                    "byte {b} is name_len's high half, not a type");
     }
 }
+
+#[test]
+fn open_removed_directory_returns_enoent_before_reading_ext4_dots() {
+    let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
+    let root = m.state().wrap_any_ino(2).unwrap();
+    let ctx = vfs::inode_ops::CreateCtx::root();
+    let dir = root.mkdir("removed-dir", 0o755, &ctx).unwrap();
+    let held = dirfile(&dir);
+    assert!(dir.dir_emits_dots());
+    {
+        let _parent = root.inode_lock();
+        root.rmdir_with_victim("removed-dir", &dir).unwrap();
+    }
+    let mut sink = Sink::new();
+    assert_eq!(vfs::readdir_dots(&held, dir.ino(), root.ino(), 0, &mut sink),
+               (Err(vfs::VfsError::Enoent), 0));
+    assert!(sink.recs.is_empty());
+    let path = vfs::VfsPath { inode: dir, dentry: held.dentry().clone(), mnt_id: 0, last_component: None };
+    assert_eq!(vfs::vfs_create_at(&path, "new", 0o600, &ctx).err(), Some(vfs::VfsError::Enoent));
+}

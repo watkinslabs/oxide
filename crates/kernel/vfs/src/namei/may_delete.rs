@@ -69,7 +69,7 @@ fn may_delete_inner(
     } else if victim_is_dir {
         return Err(VfsError::Eisdir);
     }
-    if dir.i_flags() & crate::inode::S_DEAD != 0 { return Err(VfsError::Enoent); }
+    dir.check_live_dir()?;
     Ok(())
 }
 

@@ -23,7 +23,7 @@ impl Inode {
     }
 
     /// `i_op->lookup`. # C: backend-dependent
-    pub fn lookup(&self, name: &str) -> KResult<InodeRef> { self.i_op.lookup(self, name) }
+    pub fn lookup(&self, name: &str) -> KResult<InodeRef> { self.check_live_dir()?; self.i_op.lookup(self, name) }
     /// Resolve a name through the filesystem's casefold owner. # C: backend-dependent
     pub fn lookup_casefold(&self, name: &str) -> KResult<InodeRef> { self.i_op.lookup_casefold(self, name) }
     /// `i_op->create`. # C: backend-dependent
@@ -42,7 +42,7 @@ impl Inode {
     }
     /// `i_op->rmdir` with the resolved victim. # C: backend-dependent
     pub fn rmdir_with_victim(&self, name: &str, victim: &InodeRef) -> KResult<()> {
-        self.i_op.rmdir_with_victim(self, name, victim)
+        victim.remove_directory(|| self.i_op.rmdir_with_victim(self, name, victim))
     }
     /// `i_op->unlink`. # C: backend-dependent
     pub fn unlink_child(&self, name: &str) -> KResult<()> { self.i_op.unlink(self, name) }
@@ -66,6 +66,18 @@ impl Inode {
     /// `i_op->rename`. # C: backend-dependent
     pub fn rename_child(&self, old: &str, new_dir: &Inode, new: &str, flags: u32, ctx: &CreateCtx) -> KResult<()> {
         self.i_op.rename(self, old, new_dir, new, flags, ctx)
+    }
+    /// Rename with the victim resolved while the parents are locked.
+    /// The caller has excluded source-equals-target and ancestry traps.
+    /// # C: backend-dependent
+    pub fn rename_over(&self, old: &str, new_dir: &Inode, new: &str, flags: u32,
+                       ctx: &CreateCtx, target: Option<&InodeRef>) -> KResult<()> {
+        let rename = || self.rename_child(old, new_dir, new, flags, ctx);
+        match target {
+            Some(dir) if flags & namei::RENAME_EXCHANGE == 0 && dir.file_type() == crate::FileType::Directory =>
+                dir.remove_directory(rename),
+            _ => rename(),
+        }
     }
     /// `i_op->tmpfile`. # C: backend-dependent
     pub fn tmpfile(&self, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.tmpfile(self, mode, ctx) }

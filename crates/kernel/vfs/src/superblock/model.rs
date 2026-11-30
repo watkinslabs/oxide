@@ -46,6 +46,7 @@ impl SuperBlock {
             s_uuid: Spinlock::new(([0u8; 16], 0)),
             s_root: RwLock::new(None),
             s_umount: crate::rwsem::VfsRwsem::<sync::Superblock>::new(),
+            s_vfs_rename_mutex: crate::rwsem::VfsRwsem::new(),
             s_fs_info: Spinlock::new(s_fs_info),
             s_security: Spinlock::new(Arc::new(())),
             icache: Spinlock::new(BTreeMap::new()),

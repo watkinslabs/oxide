@@ -145,6 +145,13 @@ pub fn mnt_drop_write(m: &Mount) {
 /// Scoped mount mutation admission, released on every return path.
 pub struct MountWriteGuard(Option<MountPin>);
 
+impl MountWriteGuard {
+    /// Filesystem pinned by this mutation's mount. # C: O(1)
+    pub fn superblock(&self) -> Option<&SuperBlock> {
+        self.0.as_ref().map(|pin| pin.mount().sb().as_ref())
+    }
+}
+
 impl Drop for MountWriteGuard {
     fn drop(&mut self) { if let Some(m) = self.0.take() { mnt_drop_write(m.mount()); } }
 }

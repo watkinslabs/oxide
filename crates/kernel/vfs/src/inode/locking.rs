@@ -44,19 +44,35 @@ pub fn inode_unlock<G>(guard: G) { drop(guard); }
 
 /// Held `i_rwsem` exclusive locks for a (possibly cross-directory) rename.
 pub struct RenameLockGuard<'a> {
-    _first:  InodeRwsemWriteGuard<'a>,
     _second: Option<InodeRwsemWriteGuard<'a>>,
+    _first: InodeRwsemWriteGuard<'a>,
+    _topology: Option<crate::rwsem::VfsRwsemWriteGuard<'a, sync::Superblock>>,
 }
 
-/// Lock two parent directory inodes for rename in address order. # C: O(contention)
-pub fn lock_rename<'a>(p1: &'a Inode, p2: &'a Inode) -> RenameLockGuard<'a> {
-    if core::ptr::eq(p1, p2) {
-        return RenameLockGuard { _first: p1.i_rwsem().write(), _second: None };
+/// Hold the parents through backend rename and dcache publication. Cross-directory
+/// moves stabilize topology on the superblock and acquire ancestors first.
+/// Disconnected directory trees cannot participate in the same rename. # C: O(depth)
+pub fn lock_rename<'a>(sb: Option<&'a crate::SuperBlock>, old: &'a crate::VfsPath,
+                       new: &'a crate::VfsPath) -> crate::KResult<RenameLockGuard<'a>> {
+    use alloc::sync::Arc;
+    if Arc::ptr_eq(&old.dentry, &new.dentry) {
+        return Ok(RenameLockGuard { _first: old.inode.i_rwsem().write(), _second: None, _topology: None });
     }
-    let (lo, hi) = if (p1 as *const Inode as usize) < (p2 as *const Inode as usize) { (p1, p2) } else { (p2, p1) };
-    let first = lo.i_rwsem().write();
-    let second = hi.i_rwsem().write();
-    RenameLockGuard { _first: first, _second: Some(second) }
+    let topology = sb.ok_or(crate::VfsError::Exdev)?.s_vfs_rename_mutex.write();
+    let mut ancestor = old.dentry.clone();
+    while !Arc::ptr_eq(&ancestor, &new.dentry) {
+        let Some(parent) = ancestor.parent() else { break; };
+        ancestor = parent;
+    }
+    let (first, second) = if Arc::ptr_eq(&ancestor, &new.dentry) {
+        (&new.inode, &old.inode)
+    } else {
+        if !new.dentry.is_subdir_of(&ancestor) { return Err(crate::VfsError::Exdev); }
+        (&old.inode, &new.inode)
+    };
+    let first_lock = first.i_rwsem().write();
+    let second_lock = (!Arc::ptr_eq(first, second)).then(|| second.i_rwsem().write());
+    Ok(RenameLockGuard { _first: first_lock, _second: second_lock, _topology: Some(topology) })
 }
 
 /// Explicit release for [`lock_rename`]. # C: O(1)

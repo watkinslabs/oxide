@@ -150,7 +150,9 @@ defaulted one wins silently. `userxattr` forces `redirect_dir=nofollow` and
 - Per-inode `i_lock`: rwlock for content+metadata.
 - Mount table: RCU + spinlock, class `MountTable`.
 - FD table: per-process spinlock, class `FdTable`.
-- Order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock` (cross-FS rename).
+- Spinlock order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock`.
+- Cross-directory rename holds the superblock's sleeping topology lock through dcache publication. Both parents must have a common ancestor. An ancestor parent locks first; unrelated parents lock in call order. A same-parent rename takes only that parent's exclusive `i_rwsem`.
+- Rmdir and ordinary rename-over of a directory nest the victim's exclusive `i_rwsem` under the parent locks. Successful removal sets `S_DEAD` on the victim before unlocking it. Getdents checks that flag under a shared `i_rwsem` before emitting dots or invoking the backend. A removed directory returns `ENOENT` even through an existing open description.
 
 ## 9 Perf budget
 
