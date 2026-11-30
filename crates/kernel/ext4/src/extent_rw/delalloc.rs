@@ -8,6 +8,9 @@ use sync::{Spinlock, TaskList};
 
 use crate::range_set::Intervals;
 
+#[path = "delalloc/truncate.rs"]
+mod truncate;
+
 pub(crate) struct DelayedBlocks {
     ranges: Spinlock<Intervals, TaskList>,
     admission: sched::live::Mutex<()>,

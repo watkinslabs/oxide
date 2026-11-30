@@ -13,6 +13,7 @@ Two coupled subsystems:
 3. In-flight I/O accounting: page w/ in-flight I/O is `PG_LOCKED`, can't evict.
 4. Write ordering: writes visible to subsequent reads same inode immediately (write-then-read consistency); dirty survives crash only after `fsync` returns success.
 5. DMA safety: DMA buffers page-aligned, phys-contig when required, pinned for I/O duration.
+6. Truncate cache completion operates on retained resident frames and canonical cache membership only; it never refills a missing page. Preparation holds an object reference, not a page lock, across mapping publication; failure releases that reference without changing cached bytes.
 
 ## 2 Public ifc
 

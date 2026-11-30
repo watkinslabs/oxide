@@ -45,10 +45,10 @@ impl InodeOps for Ext4RegInodeOps {
         // SAFETY: truncate runs in process context and holds no spinlock; the
         // invalidate semaphore may sleep while an mmap/cache reader drains.
         let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-        d.st.mount.truncate_file_inode(d.ino, inode.size(), len, None).map_err(|e| fs_err(&d.st, e))?;
-        super::super::data::publish_size(inode, len);
-        d.refresh_inode_usage(inode);
-        d.frames.truncate_pages(inode, len)
+        let mut warnings = super::super::truncate::truncate_regular(inode, d, len, None)?;
+        drop(_invalidate);
+        warnings.flush(inode.uid().unwrap_or(0));
+        Ok(())
     }
 
     /// `ext4_fallocate` — mode dispatch lives in `fallocate.rs`; this slot adds

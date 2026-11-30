@@ -16,6 +16,7 @@ mod dio;
 mod dax;
 mod links;
 mod fallocate;
+mod truncate;
 mod meta;
 pub(super) mod regular;
 mod rename;

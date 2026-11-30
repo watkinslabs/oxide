@@ -8,14 +8,14 @@ impl Mount {
     pub fn truncate_inode(&self, ino: u32, new_len: u64) -> Result<(), MountError> {
         self.run_journaled(|m| {
             let inode = m.read_inode(ino)?;
-            m.truncate_inode_inner(inode, inode.size, new_len, None, true)
+            m.truncate_inode_inner(inode, inode.size, new_len, None, true).map(|_| ())
         })
     }
 
     /// Buffered writes can extend i_size before writeback updates the disk inode.
     /// The caller samples the live EOF under the mapping invalidate lock.
     pub(crate) fn truncate_file_inode(&self, ino: u32, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>)
-        -> Result<(), MountError>
+        -> Result<u64, MountError>
     {
         self.run_journaled(|m| m.truncate_inode_inner(m.read_inode(ino)?, old_size, new_len, meta, true))
     }
@@ -30,12 +30,12 @@ impl Mount {
             if inode.i_blocks == 0 || inode.fast_symlink_target().is_some() || !(inode.is_reg() || inode.is_dir() || inode.is_link()) {
                 return Ok(());
             }
-            m.truncate_inode_inner(inode, inode.size, 0, None, true)
+            m.truncate_inode_inner(inode, inode.size, 0, None, true).map(|_| ())
         })
     }
 
     fn truncate_inode_inner(&self, mut inode: inode::Inode, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>, account_quota: bool)
-        -> Result<(), MountError>
+        -> Result<u64, MountError>
     {
         let bs = self.sb.block_size as u64;
         let ino = inode.ino;
@@ -53,12 +53,12 @@ impl Mount {
             if old_size % bs != 0 {
                 self.zero_block_part(&inode, old_size, (new_len - old_size).min(bs - old_size % bs))?;
             }
-            return self.set_inode_size_with_meta(ino, new_len, meta);
+            return self.set_inode_size_with_meta_count(ino, new_len, meta);
         }
         // Even an unchanged EOF can have KEEP_SIZE extents beyond it.
         self.release_inode_prealloc(ino)?;
         self.mutate_extent_range(ino, super::punch::Change::Punch {
             first: new_len.div_ceil(bs), end: 1u64 << 32,
-        }, Some(new_len), meta, account_quota).map(|_| ())
+        }, Some(new_len), meta, account_quota).map(|(_, sectors)| sectors)
     }
 }

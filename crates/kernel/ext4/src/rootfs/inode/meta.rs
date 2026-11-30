@@ -365,24 +365,29 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
     // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
 
-    st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
-        .map_err(super::regular::vfs_error_from_mount)?;
-    if let Some(d) = inode.private::<Ext4FileData>() {
-        super::data::publish_size(inode, ia.size);
-        d.refresh_inode_usage(inode);
-        d.frames.truncate_pages(inode, ia.size)?;
-    }
-    let mut rest = *ia;
-    rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
-    if rest.valid == 0 { return Ok(()); }
-    if vfs::simple_setattr(inode, idmap, &rest).is_err() {
-        rollback_setattr_inode(inode, old_uid, old_gid, old_mode, old_atime, old_mtime, old_ctime)?;
-        return Err(VfsError::Eio);
-    }
-    if rest.valid & vfs::ATTR_MODE != 0 {
-        inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
-    }
-    Ok(())
+    let mut warnings = if let Some(data) = inode.private::<Ext4FileData>() {
+        super::truncate::truncate_regular(inode, data, ia.size, Some(meta))?
+    } else {
+        st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
+            .map_err(super::regular::vfs_error_from_mount)?;
+        vfs::quota::DquotWarns::new()
+    };
+    let result = (|| {
+        let mut rest = *ia;
+        rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
+        if rest.valid == 0 { return Ok(()); }
+        if vfs::simple_setattr(inode, idmap, &rest).is_err() {
+            rollback_setattr_inode(inode, old_uid, old_gid, old_mode, old_atime, old_mtime, old_ctime)?;
+            return Err(VfsError::Eio);
+        }
+        if rest.valid & vfs::ATTR_MODE != 0 {
+            inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
+        }
+        Ok(())
+    })();
+    drop(_invalidate);
+    warnings.flush(new_uid);
+    result
 }
 
 fn size_setattr_meta(

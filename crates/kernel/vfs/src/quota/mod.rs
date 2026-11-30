@@ -16,6 +16,7 @@ mod error;
 mod ids;
 mod info;
 mod inode;
+mod reservation;
 mod kqid;
 mod limits;
 mod ops;
@@ -39,6 +40,7 @@ pub use limits::{DQB_INO_COUNT, DQB_INO_HARD, DQB_INO_SOFT, DQB_INO_TIMER, DQB_R
 pub use ops::{DquotOperations, QuotaFileStat, QuotaState, QuotaTypeState};
 pub use transfer::{__dquot_transfer, DquotTransferSlot, dquot_transfer, dquot_transfer_with_grace};
 pub use usage::DquotUsage;
+pub use reservation::{prepare_reserved_space_release, PreparedReservedRelease};
 
 #[cfg(test)]
 mod tests;

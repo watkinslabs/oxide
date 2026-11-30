@@ -27,20 +27,20 @@ impl Mount {
         let right_start = left_end.max(last * bs);
         self.zero_block_part(&inode, right_start, end - right_start)?;
         if first >= last { return Ok(()); }
-        self.remove_legacy_range(&inode, first..last, inode.size, None, true)
+        self.remove_legacy_range(&inode, first..last, inode.size, None, true).map(|_| ())
     }
 
     /// Truncate and punch share pointer removal and physical/quota publication.
     /// # C: O(present pointer tables intersecting the suffix + blocks freed)
     pub(crate) fn truncate_legacy_inode_inner(&self, inode: &Inode, old_size: u64, new_len: u64,
-        meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<(), MountError>
+        meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<u64, MountError>
     {
         let bs = u64::from(self.sb.block_size);
         if new_len > old_size {
             if old_size % bs != 0 {
                 self.zero_block_part(inode, old_size, (new_len - old_size).min(bs - old_size % bs))?;
             }
-            return self.set_inode_size_with_meta(inode.ino, new_len, meta);
+            return self.set_inode_size_with_meta_count(inode.ino, new_len, meta);
         }
         if new_len % bs != 0 { self.zero_block_part(inode, new_len, bs - new_len % bs)?; }
         self.release_inode_prealloc(inode.ino)?;
@@ -48,7 +48,7 @@ impl Mount {
     }
 
     fn remove_legacy_range(&self, inode: &Inode, range: Range<u64>, size: u64,
-        meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<(), MountError>
+        meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<u64, MountError>
     {
         let ino = inode.ino;
         let bs = u64::from(self.sb.block_size);
@@ -61,6 +61,7 @@ impl Mount {
         if account_quota { self.account_i_blocks_delta64(ino, old_sectors, sectors)?; }
         let mut ranges: Vec<_> = plan.tables.iter().map(|(lba, bytes)| (*lba * bs, bytes.len())).collect();
         ranges.push((offset, self.sb.inode_size as usize));
+        let mut published_sectors = sectors;
         let publication = self.free_blocks_with_metadata_modify(&plan.freed, &ranges, |index, current| {
             if let Some((_, bytes)) = plan.tables.get(index) {
                 current.copy_from_slice(bytes);
@@ -74,6 +75,7 @@ impl Mount {
                 current[0x6c..0x70].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
                 let sectors = inode::i_blocks(current, &self.sb)?.checked_sub(freed).ok_or(MountError::BadBlock)?;
                 inode::set_i_blocks(current, &self.sb, sectors)?;
+                published_sectors = sectors;
                 if let Some(update) = meta { self.stamp_inode_meta_fields(current, update); }
                 crate::csum::stamp_inode_csum(&self.sb, ino, current);
             }
@@ -83,7 +85,7 @@ impl Mount {
             return Err(if account_quota { self.rollback_i_blocks_delta64(ino, sectors, old_sectors, error) } else { error });
         }
         self.mark_inode_dirty(ino, true);
-        Ok(())
+        Ok(published_sectors)
     }
 
     fn plan_legacy_removal(&self, raw: &mut [u8], range: Range<u64>) -> Result<LegacyRemoval, MountError> {

@@ -11,6 +11,8 @@
 use alloc::vec::Vec;
 
 use super::{Ext4FrameStore, FileCachePage, PG};
+#[path = "invalidate/resident_tail.rs"]
+mod resident_tail;
 
 /// Is a resident page safely droppable by a best-effort invalidate? A page is
 /// evictable only when nothing else owns its residency: no page table maps it,
@@ -53,26 +55,11 @@ impl Ext4FrameStore {
     /// and private mappings beyond EOF before and after removing cache pages.
     /// Caller holds the mapping semaphore exclusively. # C: O(resident pages + VMAs)
     pub(crate) fn truncate_pages(&self, inode: &vfs::Inode, size: u64) -> vfs::KResult<()> {
-        let first = size.div_ceil(PG as u64);
-        let rmap = inode.file_rmap();
-        rmap.unmap_truncate_range(first, u64::MAX);
-        self.invalidate_range_checked(size, u64::MAX)?;
-        if size % PG as u64 != 0 {
-            let page = size / PG as u64;
-            let keep = self.dirty_mask(page * PG as u64, size);
-            let mut dirty = self.dirty.lock();
-            if let Some(bits) = dirty.get_mut(&page) {
-                *bits &= keep;
-                if *bits == 0 {
-                    dirty.remove(&page);
-                    vfs::memory_accounting::account_file_cache_discard_dirty(1);
-                }
-            }
-        }
-        rmap.unmap_truncate_range(first, u64::MAX);
-        if !size.is_multiple_of(PG as u64) {
-            self.zero_cached_range(size, first.saturating_mul(PG as u64))?;
-        }
+        let prepared = self.prepare_cache_truncate(size)?;
+        let bs = u64::from(self.st.mount.sb.block_size);
+        self.delayed.discard(&self.st.mount, self.ino, size.div_ceil(bs)..u64::MAX)
+            .map_err(|e| super::super::fserror::report(&self.st, e))?;
+        prepared.complete(inode);
         Ok(())
     }
 
@@ -93,28 +80,28 @@ impl Ext4FrameStore {
         let lo = start.div_ceil(PG as u64);                 // first fully covered page
         let hi = if end == u64::MAX { u64::MAX } else { end / PG as u64 }; // exclusive
         if lo >= hi { return 0; }
-        // Pick and unpublish each victim under ONE pages lock. Apart from
-        // avoiding a double-free race with a second invalidate, this makes the
-        // resident-cache counter follow exactly the entries actually removed.
-        let victims: Vec<(u64, FileCachePage)> = {
-            let mut g = self.pages.lock();
-            let ids: Vec<u64> = g.range(lo..hi).map(|(&idx, _)| idx).collect();
-            ids.into_iter().filter_map(|idx| g.remove(&idx).map(|page| (idx, page))).collect()
-        };
-        let n = victims.len();
-        if n != 0 { vfs::memory_accounting::account_file_cache_remove(n as u64); }
-        for (_, page) in victims {
-            // SAFETY: frame removed from the store; release the inode's object
-            // reference (a still-mapped peer's inc_ref keeps it alive until
-            // that peer's AS teardown decs).
+        let mut n = 0;
+        loop {
+            let page = {
+                let mut pages = self.pages.lock();
+                let index = pages.range(lo..hi).next().map(|(&index, _)| index);
+                index.and_then(|index| pages.remove(&index))
+            };
+            let Some(page) = page else { break; };
+            // SAFETY: removing the canonical entry transfers its single object reference here.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(page.pa); }
             cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, PG as u64);
+            n += 1;
         }
-        let mut d = self.dirty.lock();
-        let dirty_ids: Vec<u64> = d.range(lo..hi).map(|(&idx, _)| idx).collect();
-        for idx in &dirty_ids { d.remove(idx); }
-        drop(d);
-        if !dirty_ids.is_empty() { vfs::memory_accounting::account_file_cache_discard_dirty(dirty_ids.len() as u64); }
+        if n != 0 { vfs::memory_accounting::account_file_cache_remove(n as u64); }
+        let mut discarded = 0;
+        let mut dirty = self.dirty.lock();
+        while let Some(index) = dirty.range(lo..hi).next().map(|(&index, _)| index) {
+            dirty.remove(&index);
+            discarded += 1;
+        }
+        drop(dirty);
+        if discarded != 0 { vfs::memory_accounting::account_file_cache_discard_dirty(discarded); }
         // Truncation removes the index entirely, shadow included — a refault
         // there is a new page, not a returning one.
         self.shadows.lock().retain(|&i, _| i < lo || i >= hi);
