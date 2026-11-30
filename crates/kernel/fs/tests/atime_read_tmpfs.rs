@@ -54,14 +54,14 @@ fn boot_hosted_pmm() {
 /// description over it. `mnt_id == 0` (no vfsmount) is Linux's internal-mount
 /// identity: `mnt_flags == 0`, i.e. strictatime, so every read is expected to
 /// stamp unless something else forbids it.
-fn open_file(name: &str, flags: OpenFlags, atime: i64, mtime: i64) -> (Arc<TmpfsFs>, Arc<File>, vfs::InodeRef) {
+fn open_file(name: &str, flags: OpenFlags, atime: i64, mtime: i64) -> (Arc<TmpfsFs>, Arc<File>, vfs::InodeHold) {
     let tfs = TmpfsFs::new(String::from("atimefs"));
     let root = tfs.root_inode();
     let ino = root.create_child(name, 0o644, &CreateCtx::root()).expect("create");
     ino.write(0, b"payload").expect("write");
     ino.set_times(Some(ts(atime)), Some(ts(mtime)), ts(mtime)).expect("set_times");
-    let d = Dentry::new_root(ino.clone());
-    (tfs, File::new(ino.clone(), d, flags), ino)
+    let d = Dentry::new_root(Arc::clone(&ino));
+    (tfs, File::new(Arc::clone(&ino), d, flags), ino)
 }
 
 #[test]
@@ -142,6 +142,6 @@ fn a_socket_read_does_not_stamp() {
     root.mknod_child("s", (vfs::S_IFSOCK as u16) | 0o644, 0, &CreateCtx::root()).expect("mknod");
     let ino = root.lookup("s").expect("lookup sock");
     ino.set_times(Some(ts(NOW_SEC - 9_000)), Some(ts(NOW_SEC - 9_000)), ts(NOW_SEC - 9_000)).expect("times");
-    vfs::atime::file_accessed(&File::new(ino.clone(), Dentry::new_root(ino.clone()), OpenFlags::O_RDONLY));
+    vfs::atime::file_accessed(&File::new(Arc::clone(&ino), Dentry::new_root(Arc::clone(&ino)), OpenFlags::O_RDONLY));
     assert_eq!(ino.atime().unwrap(), ts(NOW_SEC - 9_000));
 }

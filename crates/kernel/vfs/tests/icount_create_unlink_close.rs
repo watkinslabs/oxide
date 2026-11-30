@@ -32,7 +32,7 @@ fn inode(sb: &Arc<SuperBlock>, ino: u64, ft: FileType, nlink: u32) -> InodeRef {
         .sb(Arc::downgrade(sb)).nlink(nlink).build()
 }
 fn root(sb: &Arc<SuperBlock>) -> Arc<vfs::Dentry> {
-    d_make_root(inode(sb, 1, FileType::Directory, 2), sb)
+    d_make_root(vfs::InodeHold::adopt(inode(sb, 1, FileType::Directory, 2)), sb)
 }
 
 /// PRODUCTION create→open→unlink→close, WITH the D3/D37 born-ref release:
@@ -47,7 +47,7 @@ fn created_then_unlinked_then_closed_is_evicted() {
     assert_eq!(ino.i_count(), 1, "fresh create: born i_count == 1");
 
     // open: bind to a dentry alias (`d_add` grab) then an open File (`igrab`).
-    let d = d_add(&r, "f", ino.clone()); // born1 + alias = 2
+    let d = d_add(&r, "f", vfs::InodeHold::acquire(&ino)); // born1 + alias = 2
     let file = File::new(ino.clone(), d.clone(), OpenFlags::O_RDWR); // + file = 3
     assert_eq!(ino.i_count(), 3, "alias + open file both count");
 
@@ -77,7 +77,7 @@ fn without_born_release_unlinked_inode_leaks() {
     let r = root(&sb);
 
     let ino = inode(&sb, 31, FileType::Regular, 1); // born = 1
-    let d = d_add(&r, "g", ino.clone()); // + alias = 2
+    let d = d_add(&r, "g", vfs::InodeHold::acquire(&ino)); // + alias = 2
     let file = File::new(ino.clone(), d.clone(), OpenFlags::O_RDWR); // + file = 3
     // (no vfs::file::iput here — simulates the un-fixed caller)
 

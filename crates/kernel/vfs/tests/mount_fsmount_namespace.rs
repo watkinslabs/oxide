@@ -41,11 +41,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root: InodeRef }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "nsfs-test" }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(tdir(0xB01)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0xB01))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -59,7 +59,7 @@ fn tfile(ino: u64) -> InodeRef {
 fn realized_sb(root: InodeRef, dev: u64) -> Arc<vfs::SuperBlock> {
     let f: Arc<dyn FileSystem> = Arc::new(TFs { root: root.clone() });
     common::ensure_fs_type(&f);
-    common::realize_sb(f, Some(root), dev, String::from("nsfs-test"))
+    common::realize_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsfs-test"))
 }
 
 /// A fresh caller mount namespace with a root filesystem in it — the state every

@@ -45,7 +45,7 @@ impl SuperOps for CountOps {
 
 struct CDirOps;
 impl vfs::InodeOps for CDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn cdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -57,7 +57,7 @@ impl FileSystem for CountFs {
     fn name(&self) -> &str { "countfs" }
     fn magic(&self) -> u64 { self.magic }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { Some(self.ops.clone()) }
-    fn root(&self) -> Option<InodeRef> { Some(cdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(cdir(self.root_ino))) }
 }
 
 static NEXT_MAGIC: AtomicU64 = AtomicU64::new(0xC0FFEE00);
@@ -73,7 +73,7 @@ fn count_fs(root_ino: u64) -> (Arc<dyn FileSystem>, Arc<CountOps>) {
 struct PlainFs { root_ino: u64 }
 impl FileSystem for PlainFs {
     fn name(&self) -> &str { "plainfs" }
-    fn root(&self) -> Option<InodeRef> { Some(cdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(cdir(self.root_ino))) }
 }
 fn plain_fs(root_ino: u64) -> Arc<dyn FileSystem> { Arc::new(PlainFs { root_ino }) }
 

@@ -128,7 +128,7 @@ impl LockedPair {
 
     /// The slave node created with this pair, from its owning instance.
     /// # C: O(log N)
-    pub fn slave_inode(&self) -> Option<vfs::InodeRef> { self.instance.slave_inode(self.pts_num) }
+    pub fn slave_inode(&self) -> Option<vfs::InodeHold> { self.instance.slave_inode(self.pts_num) }
 
     /// Mount identity the pair's ptmx open selected. # C: O(1)
     pub fn devpts_mnt_id(&self) -> u64 { self.devpts_mnt_id }
@@ -141,8 +141,8 @@ impl LockedPair {
         let inode = self.slave_inode()?;
         let name = self.pts_num.to_string();
         let dentry = vfs::dcache::d_lookup(&root, &name)
-            .unwrap_or_else(|| vfs::dcache::d_add(&root, &name, Arc::clone(&inode)));
-        Some((inode, dentry, self.devpts_mnt_id))
+            .unwrap_or_else(|| vfs::dcache::d_add(&root, &name, inode.clone()));
+        Some((Arc::clone(&inode), dentry, self.devpts_mnt_id))
     }
 
     /// `TIOCGPTLCK` read-back: 1 = locked, 0 = unlocked. # C: O(1)

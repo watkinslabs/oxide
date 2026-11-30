@@ -63,9 +63,9 @@ fn root_of(name: &str) -> Option<&'static str> {
 struct SubsystemRootOps;
 
 impl InodeOps for SubsystemRootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let root = root_of(name).ok_or(VfsError::Enoent)?;
-        Ok(make_subsystem_dir_inode(String::from(name), root))
+        Ok(vfs::InodeHold::adopt(make_subsystem_dir_inode(String::from(name), root)))
     }
 }
 
@@ -103,10 +103,10 @@ impl SubsystemDirOps {
 }
 
 impl InodeOps for SubsystemDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<SubsystemData>().ok_or(VfsError::Einval)?;
         if !Self::entries(data).contains(&name) { return Err(VfsError::Enoent); }
-        Ok(crate::make_symlink_inode(SubsystemDirOps::link(data, name)))
+        Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(SubsystemDirOps::link(data, name))))
     }
 }
 

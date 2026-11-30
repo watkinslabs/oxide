@@ -36,8 +36,8 @@ fn components(path: &str) -> Vec<&str> {
 pub struct PseudoSymlink;
 
 impl PseudoSymlink {
-    pub fn new(ino: Ino, fsid: u64, target: &[u8]) -> InodeRef {
-        InodeBuilder::new(
+    pub fn new(ino: Ino, fsid: u64, target: &[u8]) -> vfs::InodeHold {
+        vfs::InodeHold::adopt(InodeBuilder::new(
             ino,
             mk_mode(FileType::Symlink, 0o777),
             default_inode_ops(),
@@ -46,7 +46,7 @@ impl PseudoSymlink {
         .fsid(fsid)
         .size(target.len() as u64)
         .link(target.to_vec().into_boxed_slice())
-        .build()
+        .build())
     }
 }
 
@@ -77,7 +77,7 @@ impl PseudoEntry {
             PseudoEntry::Dir(d) => {
                 let children: Vec<_> = d.children.lock().values().cloned().collect();
                 for child in children { child.collect_inodes(out); }
-                out.push(d.as_inode());
+                out.push(Arc::clone(&d.as_inode()));
             }
         }
     }
@@ -122,7 +122,7 @@ pub struct PseudoDir {
 }
 
 pub trait PseudoDirHooks: Send + Sync {
-    fn mkdir(&self, dir: &PseudoDir, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<Option<InodeRef>> {
+    fn mkdir(&self, dir: &PseudoDir, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<Option<vfs::InodeHold>> {
         let _ = (dir, name, mode, ctx);
         Ok(None)
     }
@@ -232,7 +232,7 @@ impl PseudoDir {
         binding.generation = binding.generation.wrapping_add(1);
     }
 
-    pub fn as_inode(self: &Arc<PseudoDir>) -> InodeRef {
+    pub fn as_inode(self: &Arc<PseudoDir>) -> vfs::InodeHold {
         let TreeBinding { sb: sbw, generation } = self.binding.lock().clone();
         let me = Arc::clone(self);
         let sbw2 = sbw.clone();
@@ -253,14 +253,16 @@ impl PseudoDir {
             if me.dir_xattrs {
                 b = b.xattrs(vfs::SimpleXattrs::new());
             }
-            b.build()
+            vfs::InodeHold::adopt(b.build())
         };
         match sbw.upgrade() {
             Some(sb) => sb.iget(self.ino, build),
             None => {
                 let mut cached = self.bootstrap_inode.lock();
                 if cached.0 == generation {
-                    if let Some(inode) = cached.1.upgrade() { return inode; }
+                    if let Some(inode) = cached.1.upgrade().as_ref().and_then(vfs::InodeHold::try_acquire) {
+                        return inode;
+                    }
                 }
                 let inode = build();
                 *cached = (generation, Arc::downgrade(&inode));
@@ -269,17 +271,17 @@ impl PseudoDir {
         }
     }
 
-    pub(crate) fn leaf_iget(&self, leaf: &InodeRef) -> InodeRef {
+    pub(crate) fn leaf_iget(&self, leaf: &InodeRef) -> vfs::InodeHold {
         match self.sb_weak().upgrade() {
             Some(sb) => {
                 let l = Arc::clone(leaf);
                 let owner = Arc::clone(&sb);
                 sb.iget(leaf.ino(), move || {
                     let _ = l.bind_superblock(&owner);
-                    l
+                    vfs::InodeHold::acquire(&l)
                 })
             }
-            None => Arc::clone(leaf),
+            None => vfs::InodeHold::acquire(leaf),
         }
     }
 
@@ -313,7 +315,7 @@ impl PseudoDir {
         d
     }
 
-    pub fn insert_path(self: &Arc<PseudoDir>, full_path: &str, inode: InodeRef) {
+    pub fn insert_path(self: &Arc<PseudoDir>, full_path: &str, inode: vfs::InodeHold) {
         let comps = components(full_path);
         if comps.is_empty() {
             return;
@@ -327,7 +329,7 @@ impl PseudoDir {
         match g.get(leaf) {
             Some(PseudoEntry::Dir(_)) => {}
             _ => {
-                g.insert(String::from(leaf), PseudoEntry::Leaf(inode));
+                g.insert(String::from(leaf), PseudoEntry::Leaf(Arc::clone(&inode)));
             }
         }
     }
@@ -335,11 +337,11 @@ impl PseudoDir {
     /// Publish one object inode under this directory.  The tree retains the
     /// only namespace reference; callers keep object lifetime in the inode.
     /// # C: O(log N)
-    pub fn insert_leaf(&self, name: &str, inode: InodeRef) -> KResult<()> {
+    pub fn insert_leaf(&self, name: &str, inode: vfs::InodeHold) -> KResult<()> {
         if name.is_empty() || name.contains('/') { return Err(VfsError::Einval); }
         let mut children = self.children.lock();
         if children.contains_key(name) { return Err(VfsError::Eexist); }
-        children.insert(String::from(name), PseudoEntry::Leaf(inode));
+        children.insert(String::from(name), PseudoEntry::Leaf(Arc::clone(&inode)));
         Ok(())
     }
 
@@ -392,7 +394,7 @@ impl PseudoDir {
         Some(dir)
     }
 
-    pub fn lookup_path(self: &Arc<PseudoDir>, full_path: &str) -> Option<InodeRef> {
+    pub fn lookup_path(self: &Arc<PseudoDir>, full_path: &str) -> Option<vfs::InodeHold> {
         let comps = components(full_path);
         if comps.is_empty() {
             return Some(self.as_inode());

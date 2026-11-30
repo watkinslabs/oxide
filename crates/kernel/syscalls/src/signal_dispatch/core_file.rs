@@ -41,6 +41,5 @@ pub(crate) fn open(path: &str, suid_safe: bool) -> Option<(Arc<vfs::File>, u32)>
         f.set_created();
         Some((f, cred.uid))
     })();
-    vfs::file::iput(inode);
     opened
 }

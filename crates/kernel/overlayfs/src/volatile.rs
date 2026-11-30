@@ -15,7 +15,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use syscall::errno::Errno;
-use vfs::InodeRef;
+use vfs::InodeHold;
 
 use crate::mount::OverlayFs;
 
@@ -39,9 +39,9 @@ const WORK: &str = "work";
 /// directories is this caller's obligation, not something the mount re-checks.
 /// A layer that is not a directory IS refused, when it is resolved.
 /// # C: O(1)
-pub fn volatile_over(lower: InodeRef, upper: InodeRef, work: InodeRef)
+pub fn volatile_over(lower: InodeHold, upper: InodeHold, work: InodeHold)
     -> Result<Arc<OverlayFs>, Errno> {
-    let resolve = |name: &str| -> Result<InodeRef, Errno> {
+    let resolve = |name: &str| -> Result<InodeHold, Errno> {
         match name {
             LOWER => Ok(lower.clone()),
             UPPER => Ok(upper.clone()),

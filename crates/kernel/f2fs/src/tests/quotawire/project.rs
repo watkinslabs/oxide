@@ -99,7 +99,7 @@ fn counts(s: &vfs::superblock::SbStatFs) -> [u64; 5] {
 }
 
 /// The inode the narrowing is asked about.
-fn inode_of(fs: &alloc::sync::Arc<crate::mount::F2fs>, ino: u32) -> vfs::InodeRef {
+fn inode_of(fs: &alloc::sync::Arc<crate::mount::F2fs>, ino: u32) -> vfs::InodeHold {
     crate::mount::node::node_inode(alloc::sync::Arc::clone(fs), ino).expect("inode")
 }
 

@@ -101,7 +101,7 @@ pub fn register_node(id: u32, parent: Option<&Arc<drv::Device>>) -> bool {
     if !publish_endpoint(Arc::clone(&endpoint)) { return false; }
     let inode_endpoint = Arc::clone(&endpoint);
     let factory: drv::NodeFactory =
-        Arc::new(move || make_evdev_inode_for(Arc::clone(&inode_endpoint)));
+        Arc::new(move || vfs::InodeHold::adopt(make_evdev_inode_for(Arc::clone(&inode_endpoint))));
     let input_id = endpoint.identity().input_id;
     let sysfs_relpath = if parent.is_some() {
         alloc::format!(

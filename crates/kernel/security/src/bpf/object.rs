@@ -9,12 +9,12 @@ use super::attr::Caps;
 use super::{BPF_FS_MAGIC, BpfCgroupLinkInode, BpfMapInode, BpfProgInode,
     BpfRawTracepointLinkInode, attr, btf, install_fd_access, uapi};
 
-fn object_from_fd(fd: u32) -> Result<InodeRef, Errno> {
+fn object_from_fd(fd: u32) -> Result<vfs::InodeHold, Errno> {
     let current = sched::current().ok_or(Errno::Ebadf)?;
     // SAFETY: syscall dispatch pins the running task and its descriptor table for this lookup.
     let table = unsafe { current.fd_table_ref() }.ok_or(Errno::Ebadf)?.clone();
     let file = table.get(fd as i32).map_err(|_| Errno::Ebadf)?;
-    let inode = Arc::clone(file.inode());
+    let inode = vfs::InodeHold::acquire(file.inode());
     if inode.private::<BpfMapInode>().is_none()
         && inode.private::<BpfProgInode>().is_none()
         && inode.private::<BpfRawTracepointLinkInode>().is_none()
@@ -99,10 +99,10 @@ mod tests {
     #[test]
     fn bpffs_leaf_rejects_duplicate_pin_and_retains_closed_descriptor_object() {
         let dir = kernfs::PseudoDir::new_root(1, BPF_FS_MAGIC);
-        let object = super::super::map::allocate(uapi::map_type::ARRAY, 4, 8, 1, 0).unwrap();
+        let object = vfs::InodeHold::adopt(super::super::map::allocate(uapi::map_type::ARRAY, 4, 8, 1, 0).unwrap());
         let weak: Weak<vfs::Inode> = Arc::downgrade(&object);
-        dir.insert_leaf("map", Arc::clone(&object)).unwrap();
-        assert_eq!(dir.insert_leaf("map", Arc::clone(&object)), Err(vfs::VfsError::Eexist));
+        dir.insert_leaf("map", object.clone()).unwrap();
+        assert_eq!(dir.insert_leaf("map", object.clone()), Err(vfs::VfsError::Eexist));
         drop(object);
         assert!(weak.upgrade().is_some(), "bpffs leaf retains the pinned object");
     }

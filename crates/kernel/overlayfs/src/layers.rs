@@ -16,7 +16,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use sync::{Inode as InodeClass, Spinlock};
-use vfs::InodeRef;
+use vfs::InodeHold;
 use vfs::inode_ops::CreateCtx;
 
 use crate::config::Config;
@@ -26,7 +26,7 @@ use crate::xino;
 /// One layer of the stack.
 pub struct Layer {
     /// Root directory of the layer.
-    pub root: InodeRef,
+    pub root: InodeHold,
     /// Position in the stack: zero is the writable layer, one and up are the
     /// lower layers in the order the mount named them.
     pub idx: usize,
@@ -44,7 +44,7 @@ pub struct Layer {
 
 impl Layer {
     /// Build a layer descriptor. # C: O(1)
-    pub fn new(root: InodeRef, idx: usize, fsid: u32, data_only: bool) -> Arc<Layer> {
+    pub fn new(root: InodeHold, idx: usize, fsid: u32, data_only: bool) -> Arc<Layer> {
         Arc::new(Layer { root, idx, fsid, data_only, has_xwhiteouts: AtomicBool::new(false) })
     }
     /// Is this the writable layer? # C: O(1)
@@ -59,7 +59,7 @@ impl Layer {
 #[derive(Clone)]
 pub struct OvlPath {
     pub layer: Arc<Layer>,
-    pub inode: InodeRef,
+    pub inode: InodeHold,
 }
 
 /// The whole stack of one mount.
@@ -75,10 +75,10 @@ pub struct LayerStack {
     pub lower: Vec<Arc<Layer>>,
     /// Scratch directory for objects mid-construction, on the writable
     /// layer's filesystem. Absent means the mount cannot write.
-    pub workdir: Option<InodeRef>,
+    pub workdir: Option<InodeHold>,
     /// Directory recording which upper object each lower inode became, so
     /// hardlinks survive copy-up.
-    pub indexdir: Option<InodeRef>,
+    pub indexdir: Option<InodeHold>,
     /// How inode numbers are reported.
     pub xino: xino::Mode,
     /// Longest name any layer accepts.
@@ -145,7 +145,7 @@ pub struct PathType {
 #[derive(Clone, Default)]
 pub struct OvlEntry {
     /// Object in the writable layer.
-    pub upper: Option<InodeRef>,
+    pub upper: Option<InodeHold>,
     /// Objects in the lower layers, topmost first. For a non-directory that
     /// was copied up this holds the origin it came from.
     pub lower: Vec<OvlPath>,
@@ -197,12 +197,12 @@ impl OvlEntry {
     }
     /// The object reads and writes go to: the upper one if there is one, else
     /// the topmost lower one. # C: O(1)
-    pub fn real(&self) -> Option<InodeRef> {
+    pub fn real(&self) -> Option<InodeHold> {
         self.upper.clone().or_else(|| self.lower.first().map(|p| p.inode.clone()))
     }
     /// The object holding the DATA, which for a metadata-only upper object is
     /// the bottom of the lower list rather than the top. # C: O(1)
-    pub fn realdata(&self) -> Option<InodeRef> {
+    pub fn realdata(&self) -> Option<InodeHold> {
         if self.upper.is_some() && !self.metacopy { return self.upper.clone(); }
         self.lowerdata.as_ref().map(|p| p.inode.clone())
             .or_else(|| self.lower.last().map(|p| p.inode.clone()))

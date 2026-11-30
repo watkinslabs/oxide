@@ -32,7 +32,7 @@ pub(crate) fn read_cstr_req(p: u64, max: usize) -> Result<String, i64> {
 }
 
 /// # C: O(1)
-pub(crate) fn install_fd(inode: InodeRef, name: &str, cloexec: bool) -> i64 {
+pub(crate) fn install_fd(inode: vfs::InodeHold, name: &str, cloexec: bool) -> i64 {
     let cur = match sched::live::current() {
         Some(c) => c,
         None => return -(Errno::Ebadf.as_i32() as i64),
@@ -42,8 +42,8 @@ pub(crate) fn install_fd(inode: InodeRef, name: &str, cloexec: bool) -> i64 {
         Some(t) => t.clone(),
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let dentry = vfs::dcache::d_alloc_pseudo(name, inode.clone(), &crate::anon_dname::ANON_INODE_OPS);
-    let file = File::new(inode, dentry, OpenFlags::O_RDWR);
+    let dentry = vfs::dcache::d_alloc_pseudo(name, inode.inode().clone(), &crate::anon_dname::ANON_INODE_OPS);
+    let file = File::new(inode.inode().clone(), dentry, OpenFlags::O_RDWR);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => { if cloexec { let _ = fdt.set_cloexec(fd, true); } fd as i64 }
         Err(e) => -(e as i64),

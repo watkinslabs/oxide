@@ -35,7 +35,7 @@ impl HugetlbfsDirData {
 /// Build a hugetlbfs directory inode. `i_nlink` starts at 2 (`.` plus the
 /// parent's link down). # C: O(1)
 pub(super) fn make_dir_inode(ino: Ino, perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>,
-                             acct: Arc<HugetlbfsSb>) -> InodeRef {
+                             acct: Arc<HugetlbfsSb>) -> vfs::InodeHold {
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {
         let mut b = InodeBuilder::new(ino, mk_mode(FileType::Directory, perm),
@@ -70,32 +70,32 @@ impl FileOps for HugetlbfsDirFileOps {
 struct HugetlbfsDirOps;
 impl InodeOps for HugetlbfsDirOps {
     /// # C: O(log N)
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<HugetlbfsDirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.lock().get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.lock().get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 
     /// `hugetlbfs_create`. The mount's `nr_inodes=` is enforced here, with the
     /// `ENOSPC` a full filesystem gives. # C: O(log N)
-    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let d = inode.private::<HugetlbfsDirData>().ok_or(VfsError::Enotdir)?;
         let mut g = d.kids.lock();
         if g.contains_key(name) { return Err(VfsError::Eexist); }
         let child = make_file_inode(mode as u16 & 0o7777, ctx.fsuid(), ctx.fsgid(),
                                     d.sb_weak(), d.acct.clone()).ok_or(VfsError::Enospc)?;
-        g.insert(name.into(), child.clone());
+        g.insert(name.into(), Arc::clone(&child));
         Ok(child)
     }
 
     /// `hugetlbfs_mkdir`. # C: O(log N)
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let d = inode.private::<HugetlbfsDirData>().ok_or(VfsError::Enotdir)?;
         let mut g = d.kids.lock();
         if g.contains_key(name) { return Err(VfsError::Eexist); }
         if !d.acct.charge_inode() { return Err(VfsError::Enospc); }
         let child = make_dir_inode(next_ino(), mode as u16 & 0o7777, ctx.fsuid(), ctx.fsgid(),
                                    d.sb_weak(), d.acct.clone());
-        g.insert(name.into(), child.clone());
+        g.insert(name.into(), Arc::clone(&child));
         inode.inc_nlink();
         Ok(child)
     }
@@ -106,8 +106,10 @@ impl InodeOps for HugetlbfsDirOps {
         let mut g = d.kids.lock();
         let child = g.get(name).cloned().ok_or(VfsError::Enoent)?;
         if child.file_type() == FileType::Directory { return Err(VfsError::Eisdir); }
+        let child = vfs::InodeHold::acquire(&child);
         g.remove(name);
         child.drop_nlink();
+        drop(g);
         Ok(())
     }
 
@@ -118,9 +120,12 @@ impl InodeOps for HugetlbfsDirOps {
         let child = g.get(name).cloned().ok_or(VfsError::Enoent)?;
         let cd = child.private::<HugetlbfsDirData>().ok_or(VfsError::Enotdir)?;
         if !cd.kids.lock().is_empty() { return Err(VfsError::Enotempty); }
+        let child = vfs::InodeHold::acquire(&child);
         g.remove(name);
+        child.set_nlink(0);
         d.acct.free_inode();
         inode.drop_nlink();
+        drop(g);
         Ok(())
     }
 }

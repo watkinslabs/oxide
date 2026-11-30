@@ -136,7 +136,7 @@ fn blockdev_fsync_issues_a_device_cache_flush() {
     let s = sb(9);
     let node = make_device_node_inode(21, FileType::BlockDev, Devt::new(206, 0), 0o660,
                                       Arc::downgrade(&s));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::O_RDWR);
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)), OpenFlags::O_RDWR);
     assert_eq!(file.open_hook(), Ok(()));
     assert_eq!(file.vfs_fsync_range(0, vfs::SYNC_TO_EOF, false), Ok(()));
     assert_eq!(ops.flushes.load(Ordering::Acquire), 1, "fsync reached the device");
@@ -164,7 +164,7 @@ fn blockdev_open_file_and_final_release_are_paired() {
     vfs::register_blkdev(205, ops.clone());
     let s = sb(3);
     let node = make_device_node_inode(8, FileType::BlockDev, Devt::new(205, 0), 0o660, Arc::downgrade(&s));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)), OpenFlags::empty());
     assert_eq!(file.open_hook(), Ok(()));
     assert_eq!(ops.opens.load(Ordering::Acquire), 1);
     let duplicate = file.clone();
@@ -191,10 +191,10 @@ fn failed_or_opath_block_open_never_runs_release() {
     vfs::register_blkdev(MAJOR, rejected.clone());
     let s = sb(4);
     let node = make_device_node_inode(9, FileType::BlockDev, Devt::new(MAJOR, 0), 0o660, Arc::downgrade(&s));
-    let failed = File::new(node.clone(), vfs::dcache::d_obtain_alias(node.clone()), OpenFlags::empty());
+    let failed = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     assert_eq!(failed.open_hook(), Err(VfsError::Ebusy));
     drop(failed);
-    let path = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::O_PATH);
+    let path = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)), OpenFlags::O_PATH);
     drop(path);
     assert_eq!(rejected.releases.load(Ordering::Acquire), 0);
     vfs::unregister_blkdev(MAJOR);
@@ -274,7 +274,7 @@ fn opened_chrdev_keeps_its_driver_after_registry_replacement() {
     let fd = vfs::file::install_open_at(
         &table,
         node.clone(),
-        vfs::dcache::d_obtain_alias(node),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)),
         OpenFlags::O_RDWR,
         MNT_ID,
         FileCred::root(),
@@ -335,7 +335,7 @@ fn opath_chrdev_never_acquires_driver_identity() {
     let fd = vfs::file::install_open_at(
         &table,
         node.clone(),
-        vfs::dcache::d_obtain_alias(node),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)),
         OpenFlags::O_PATH,
         MNT_ID,
         FileCred::root(),
@@ -400,7 +400,7 @@ fn chrdev_write_iter_preserves_one_driver_transaction() {
     );
     let file = File::new(
         node.clone(),
-        vfs::dcache::d_obtain_alias(node),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)),
         OpenFlags::O_WRONLY | OpenFlags::O_NONBLOCK,
     );
     assert_eq!(file.open_hook(), Ok(()));
@@ -447,7 +447,7 @@ fn chrdev_default_write_iter_retains_scalar_short_write_semantics() {
         MODE,
         Arc::downgrade(&superblock),
     );
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::O_WRONLY);
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(node)), OpenFlags::O_WRONLY);
     assert_eq!(file.open_hook(), Ok(()));
     file.set_pos(START);
     let parts: [&[u8]; 3] = [b"abc", b"def", b"ghi"];

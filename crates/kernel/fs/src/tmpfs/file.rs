@@ -3,7 +3,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use sync::{Spinlock, TaskList as TaskListClass};
-use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, InodeRef, KResult, VfsError, mk_mode};
+use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, KResult, VfsError, mk_mode};
 use vfs::superblock::SuperBlock;
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -89,7 +89,7 @@ impl vfs::SealCarrier for TmpfsFileData {
 /// word (`Inode::fcntl_seals`); `perm` is the caller-supplied permission bits
 /// (Linux honours the `open`/`creat` mode, masked by umask at the syscall
 /// layer); `sb` owns the inode (`fsid` derives from `s_dev`). # C: O(1)
-pub(super) fn make_tmpfs_file_inode(sealable: bool, perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: Arc<TmpfsSb>) -> InodeRef {
+pub(super) fn make_tmpfs_file_inode(sealable: bool, perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: Arc<TmpfsSb>) -> vfs::InodeHold {
     let ino = acct.alloc_ino();
     let sb2 = sb.clone();
     let inode = iget_or_build(&sb, ino, move || {
@@ -125,9 +125,9 @@ pub(super) fn make_tmpfs_file_inode(sealable: bool, perm: u16, uid: u32, gid: u3
 }
 
 /// Anonymous tmpfs file body (memfd / coredump), no owning SuperBlock. # C: O(1)
-pub fn tmpfs_anon_file() -> InodeRef { make_tmpfs_file_inode(false, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
+pub fn tmpfs_anon_file() -> vfs::InodeHold { make_tmpfs_file_inode(false, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
 /// A sealable memfd file (`memfd_create(MFD_ALLOW_SEALING)`). # C: O(1)
-pub fn tmpfs_sealable_file() -> InodeRef { make_tmpfs_file_inode(true, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
+pub fn tmpfs_sealable_file() -> vfs::InodeHold { make_tmpfs_file_inode(true, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
 
 impl TmpfsFileData {
     /// Charge one data page to the mount and to this body's owner, and record

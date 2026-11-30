@@ -48,18 +48,18 @@ fn mount_devtmpfs() -> Arc<SuperBlock> {
 }
 
 /// One driver-binding generation's node inode. Distinct `Arc` per call.
-fn generation_inode(ino: u64) -> InodeRef {
-    vfs::InodeBuilder::new(
+fn generation_inode(ino: u64) -> vfs::InodeHold {
+    vfs::InodeHold::adopt(vfs::InodeBuilder::new(
         ino,
         vfs::mk_mode(vfs::FileType::CharDev, NODE_PERMISSIONS),
         vfs::default_inode_ops(),
         vfs::default_file_ops(),
-    ).build()
+    ).build())
 }
 
-fn publish(inode: &InodeRef) {
-    let published = InodeRef::clone(inode);
-    let factory: crate::NodeFactory = Arc::new(move || InodeRef::clone(&published));
+fn publish(inode: &vfs::InodeHold) {
+    let published = inode.clone();
+    let factory: crate::NodeFactory = Arc::new(move || published.clone());
     crate::add_device_node(NODE_CLASS, NODE_NAME, None, Some(factory));
 }
 
@@ -125,8 +125,8 @@ fn unplugging_one_node_leaves_its_siblings_cached() {
     let node = generation_inode(NODE_INO);
     publish(&node);
     let sibling = generation_inode(NODE_INO + 1);
-    let published = InodeRef::clone(&sibling);
-    let factory: crate::NodeFactory = Arc::new(move || InodeRef::clone(&published));
+    let published = sibling.clone();
+    let factory: crate::NodeFactory = Arc::new(move || published.clone());
     crate::add_device_node(NODE_CLASS, SIBLING_NAME, None, Some(factory));
 
     let sb = mount_devtmpfs();

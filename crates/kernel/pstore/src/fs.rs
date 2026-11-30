@@ -81,10 +81,10 @@ fn root_of(inode: &Inode) -> KResult<&Root> {
 
 impl InodeOps for RootInodeOps {
     /// # C: O(log N)
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let r = root_of(inode)?;
         let g = r.tree.lock();
-        g.children.get(name).cloned().ok_or(VfsError::Enoent)
+        g.children.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 
     /// Unlinking a record file erases the record from the persistent region,
@@ -133,9 +133,9 @@ impl Root {
         })
     }
 
-    fn as_inode(self: &Arc<Root>) -> InodeRef {
+    fn as_inode(self: &Arc<Root>) -> vfs::InodeHold {
         let mut g = self.inode.lock();
-        if let Some(i) = g.upgrade() { return i; }
+        if let Some(inode) = g.upgrade().as_ref().and_then(vfs::InodeHold::try_acquire) { return inode; }
         let inode = InodeBuilder::new(
             self.ino,
             mk_mode(FileType::Directory, ROOT_PERM),
@@ -147,12 +147,12 @@ impl Root {
         .private(Arc::clone(self) as Arc<dyn core::any::Any + Send + Sync>)
         .build();
         *g = Arc::downgrade(&inode);
-        inode
+        vfs::InodeHold::adopt(inode)
     }
 
     fn publish(self: &Arc<Root>, records: Vec<Record>) {
-        let mut g = self.tree.lock();
         for r in records {
+            let mut g = self.tree.lock();
             let name = file_name(r.id, BACKEND_NAME);
             if g.children.contains_key(&name) { continue; }
             let t = Timespec64 { sec: r.sec as i64, nsec: r.nsec };
@@ -168,7 +168,9 @@ impl Root {
             .times(t, t, t)
             .private(Arc::new(RecordFile { id: r.id, body: r.body }))
             .build();
-            g.children.insert(name, inode);
+            let inode = vfs::InodeHold::adopt(inode);
+            g.children.insert(name, Arc::clone(&inode));
+            drop(g);
         }
     }
 }
@@ -195,7 +197,7 @@ impl vfs::fs::FileSystem for PstoreFs {
     /// # C: O(1)
     fn magic(&self) -> u64 { PSTOREFS_MAGIC }
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(self.tree.as_inode()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(self.tree.as_inode()) }
     /// # C: O(1)
     fn show_options(&self) -> String { crate::kmsg::show_options() }
     /// # C: O(1)

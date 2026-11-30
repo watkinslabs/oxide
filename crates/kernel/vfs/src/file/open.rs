@@ -1,4 +1,5 @@
 extern crate alloc;
+use alloc::sync::Arc;
 
 use crate::inode::InodeRef;
 use crate::types::{OpenFlags, VfsError};
@@ -198,10 +199,13 @@ fn mnt_write_readonly(mnt_id: u64) -> bool {
 /// non-string entry used by `openat` create paths whose authority is a
 /// `VfsPath`, not a rendered pathname. # C: O(1)
 pub fn open_dentry_at(parent: &alloc::sync::Arc<crate::dentry::Dentry>, name: &str, inode: &InodeRef) -> alloc::sync::Arc<crate::dentry::Dentry> {
-    use alloc::sync::Arc;
+    publish_open_dentry(parent, name, crate::InodeHold::acquire(inode))
+}
+
+pub(crate) fn publish_open_dentry(parent: &Arc<crate::Dentry>, name: &str, inode: crate::InodeHold) -> Arc<crate::Dentry> {
     match crate::dcache::d_lookup(parent, name) {
-        Some(d) if d.is_negative() => crate::dcache::d_splice_alias(Arc::clone(inode), &d),
+        Some(d) if d.is_negative() => crate::dcache::d_splice_alias(inode, &d),
         Some(d) => d,
-        None    => crate::dcache::d_add(parent, name, Arc::clone(inode)),
+        None => crate::dcache::d_add(parent, name, inode),
     }
 }

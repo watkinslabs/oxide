@@ -115,13 +115,7 @@ pub fn walk_to_mount(path: &str) -> Option<u64> {
             Some(d) if !d.is_negative() => d,
             Some(_) => return Some(cur_mnt), // cached negative: current mount owns it
             None => match cur_inode.lookup(&comp) {
-                Ok(ci) => {
-                    // D3/D37: release the iget/build temporary; the dentry's
-                    // `d_add` grab is the durable hold (see `walk`'s slow path).
-                    let child = crate::dcache::d_add(&cur_dentry, &comp, ci.clone());
-                    crate::file::iput(ci);
-                    child
-                }
+                Ok(ci) => crate::dcache::d_add(&cur_dentry, &comp, ci),
                 Err(_) => return Some(cur_mnt), // missing leaf / whole-path fs
             },
         };

@@ -16,7 +16,7 @@ pub(super) fn register_filesystems() {
     // Linux stamps `s_flags` in `alloc_super()`, so the flags a `mount -o
     // ro,nosuid,noatime` requested land on the superblock the fill-super
     // creates — and an `sget` HIT keeps the flags the live instance already has.
-    fn mounted(ty: Arc<dyn vfs::FileSystemType>, fs: Arc<dyn vfs::fs::FileSystem>, root: Option<vfs::InodeRef>,
+    fn mounted(ty: Arc<dyn vfs::FileSystemType>, fs: Arc<dyn vfs::fs::FileSystem>, root: Option<vfs::InodeHold>,
         s_id: &str, sb_flags: u64) -> R {
         superblock_from_filesystem(ty, fs, root, s_id.to_string(), sb_flags)
     }
@@ -113,8 +113,11 @@ pub(super) fn register_filesystems() {
     // has to know which namespace it is being mounted from.
     fn overlay_ctor(ty: Arc<dyn vfs::FileSystemType>, d: &str, sb_flags: u64,
         creator_cred: &vfs::Cred) -> R {
-        let resolve = |p: &str| -> Result<vfs::InodeRef, syscall::errno::Errno> {
-            vfs::resolve_abs(p).map_err(overlayfs::err::to_errno)
+        let resolve = |p: &str| -> Result<vfs::InodeHold, syscall::errno::Errno> {
+            let root = vfs::namei::root_dentry().ok_or(syscall::errno::Errno::Enoent)?;
+            let path = vfs::namei::path_lookup_path(root.clone(), root, p, vfs::LookupFlags::default())
+                .map_err(overlayfs::err::to_errno)?;
+            Ok(vfs::InodeHold::acquire(&path.inode))
         };
         let fs = overlayfs::OverlayFs::open_with_cred(d, &resolve, in_initial_user_ns(), creator_cred)
             .map_err(overlayfs::err::to_vfs)?;

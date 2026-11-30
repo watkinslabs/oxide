@@ -10,6 +10,15 @@ No item closes on a parser change alone. Each closes only when the Linux-shaped 
 
 ## 2 — master inventory
 
+Counted inode reconciliation KI-1026 (B3663): one `InodeHold` owns one canonical i_count reference, with explicit adoption/acquisition and Drop→iput. Owning inode-op/root/iget results use this type; borrowed memory Arcs remain distinct. Dentry publication consumes one hold, including existing-alias/collision/error paths. Remove manual compensating puts after migrating callers. Classify dynamic and stored provider branches individually; never infer ownership from filesystem type. Persistent stores retain memory; their builder births must be balanced separately from returned holds. No broad Arc→counted conversion or new error/credential registry. Mask topology and mapped File repairs retain their separate owners.
+
+| Status | Branch | Owner | Change | Focused proof |
+|---|---|---|---|---|
+| IN-PROGRESS | B3663-mapped-file-lifetime | armcache | VFS counted token, acquiring API, dentry/root transfer, error/race release; no provider/ABI edits | Cold unlink without holder; held-file unlink; repeated tmpfs aliases and lookup contenders |
+| IN-PROGRESS | B3663-mapped-file-lifetime | blockio | Filesystem producers classify births/iget versus borrowed storage at every return; no VFS/ABI edits | Reuse same boundary cases; no independent kernel builds |
+| IN-PROGRESS | B3663-mapped-file-lifetime | root | Syscall/boot consumers, eliminate duplicate lookup notification and manual ownership compensation; integration only | Compile affected native targets, selected lifecycle cases, then one combined build/boot per architecture |
+
+
 | ID | Priority | Current gap | Depends on | Exit evidence |
 |---|---|---|---|---|
 | E4-00 | DONE | The ext4 baseline and fixture ownership are frozen. The package suite passes in parallel, all workspace test targets build independently, and the real-root workloads use the caller-selected image without shared mutable fixtures. | baseline | 375 unit tests plus image suite; 177 isolated workspace test-target builds; serial real-root workload on both GNOME images |

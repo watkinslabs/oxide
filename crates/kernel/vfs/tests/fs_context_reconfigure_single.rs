@@ -34,7 +34,7 @@ fn tdir() -> InodeRef {
 struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "rsfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct CountOps { remounts: AtomicU32 }
@@ -49,7 +49,7 @@ impl SuperOps for CountOps {
 struct CountFs { ops: Arc<CountOps> }
 impl FileSystem for CountFs {
     fn name(&self) -> &str { "countfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { Some(self.ops.clone()) }
 }
 
@@ -71,7 +71,7 @@ fn live_sb() -> Arc<SuperBlock> {
 fn counted_sb() -> (Arc<SuperBlock>, Arc<CountOps>) {
     let ops = Arc::new(CountOps { remounts: AtomicU32::new(0) });
     let fs = Arc::new(CountFs { ops: ops.clone() });
-    let sb = common::realize_sb(fs, Some(tdir()), next_anon_dev(), "countfs".to_string());
+    let sb = common::realize_sb(fs, Some(vfs::InodeHold::adopt(tdir())), next_anon_dev(), "countfs".to_string());
     (sb, ops)
 }
 

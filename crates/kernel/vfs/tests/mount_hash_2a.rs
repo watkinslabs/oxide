@@ -40,7 +40,7 @@ static INO: AtomicU64 = AtomicU64::new(0x5000);
 fn next_ino() -> u64 { INO.fetch_add(1, Ordering::Relaxed) }
 struct FacOps;
 impl InodeOps for FacOps {
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> { Ok(facdir(next_ino())) }
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(facdir(next_ino()))) }
 }
 fn facdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(FacOps), default_file_ops()).build()
@@ -50,9 +50,9 @@ fn facdir(ino: u64) -> InodeRef {
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn sdir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -65,7 +65,7 @@ fn sdir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 fn fs_type_for(fs: &Arc<dyn FileSystem>) -> Arc<dyn vfs::FileSystemType> {
     vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is mounted explicitly")))

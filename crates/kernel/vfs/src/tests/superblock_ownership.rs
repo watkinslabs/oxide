@@ -28,12 +28,12 @@ fn one_pseudo_template_gets_one_inode_view_per_superblock() {
     let first = superblock(101);
     let second = superblock(102);
 
-    let first_root = crate::d_make_root(root_template.clone(), &first);
-    let second_root = crate::d_make_root(root_template, &second);
+    let first_root = crate::d_make_root(crate::InodeHold::acquire(&root_template), &first);
+    let second_root = crate::d_make_root(crate::InodeHold::adopt(root_template), &second);
     let first_inode = first_root.inode().expect("first root inode");
     let second_inode = second_root.inode().expect("second root inode");
-    let first_leaf = crate::d_add(&first_root, "leaf", leaf_template.clone()).inode().expect("first leaf inode");
-    let second_leaf = crate::d_add(&second_root, "leaf", leaf_template).inode().expect("second leaf inode");
+    let first_leaf = crate::d_add(&first_root, "leaf", crate::InodeHold::acquire(&leaf_template)).inode().expect("first leaf inode");
+    let second_leaf = crate::d_add(&second_root, "leaf", crate::InodeHold::adopt(leaf_template)).inode().expect("second leaf inode");
 
     assert!(!Arc::ptr_eq(&first_inode, &second_inode), "each superblock has its own inode");
     assert!(first_inode.i_sb().is_some_and(|sb| Arc::ptr_eq(&sb, &first)));

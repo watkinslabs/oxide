@@ -123,30 +123,30 @@ const SUBSYSTEM_ENTRY: &str = "subsystem";
 const SUBSYSTEM_LINK_PREFIX: &str = "../../../../class/";
 
 impl InodeOps for DeviceDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DeviceDirData>().ok_or(VfsError::Einval)?;
         let attrs = (data.class.attrs)(&data.device).ok_or(VfsError::Enoent)?;
         if name == UEVENT_ENTRY {
-            return Ok(make_uevent_inode(data.class, data.device.clone()));
+            return Ok(vfs::InodeHold::adopt(make_uevent_inode(data.class, data.device.clone())));
         }
         if name == SUBSYSTEM_ENTRY {
-            return Ok(crate::make_symlink_inode_ino(
+            return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(
                 alloc::format!("{SUBSYSTEM_LINK_PREFIX}{}", data.class.name).into_bytes(),
                 data.class.ino_link,
-            ));
+            )));
         }
         if let Some((_, target)) = (data.class.links)(&data.device).into_iter()
             .find(|(link, _)| link == name)
         {
-            return Ok(crate::make_symlink_inode_ino(target.into_bytes(), data.class.ino_link));
+            return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(target.into_bytes(), data.class.ino_link)));
         }
         let (attr, mode) = attrs.into_iter().find(|(attr, _)| attr == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_named_attr_inode(
+        Ok(vfs::InodeHold::adopt(make_named_attr_inode(
             attr, mode,
             Arc::new(AttrOps { class: data.class, device: data.device.clone() }),
             data.class.ino_attr,
-        ))
+        )))
     }
 }
 
@@ -183,10 +183,10 @@ struct ClassRootData { class: &'static VirtualClass }
 struct VirtualRootOps;
 
 impl InodeOps for VirtualRootOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<ClassRootData>().ok_or(VfsError::Einval)?;
         if !data.class.present(name) { return Err(VfsError::Enoent); }
-        Ok(make_device_dir(data.class, String::from(name)))
+        Ok(vfs::InodeHold::adopt(make_device_dir(data.class, String::from(name))))
     }
 }
 
@@ -207,13 +207,13 @@ struct ClassDirOps;
 const CLASS_LINK_PREFIX: &str = "../../devices/virtual/";
 
 impl InodeOps for ClassDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<ClassRootData>().ok_or(VfsError::Einval)?;
         if !data.class.present(name) { return Err(VfsError::Enoent); }
-        Ok(crate::make_symlink_inode_ino(
+        Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(
             alloc::format!("{CLASS_LINK_PREFIX}{}/{name}", data.class.name).into_bytes(),
             data.class.ino_link,
-        ))
+        )))
     }
 }
 

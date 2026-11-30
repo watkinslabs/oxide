@@ -217,7 +217,7 @@ fn vfs_final_unlink_quota_release_failure_is_retried_at_eviction() {
     assert_eq!(held_q.dqb_curinodes, before_q.dqb_curinodes, "unlink-while-held keeps the inode charged");
     assert_eq!(held_q.dqb_curspace, before_q.dqb_curspace, "unlink-while-held keeps the space charged");
 
-    vfs::file::iput(file);
+    drop(file);
 
     assert_eq!(m.state().mount.state_free_blocks(), free_blocks_before_data, "eviction gave the blocks back");
     assert_eq!(m.state().mount.state_free_inodes(), base_free_inodes, "eviction gave the inode slot back");

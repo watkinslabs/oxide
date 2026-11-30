@@ -125,7 +125,7 @@ struct MqueueFs { root: InodeRef }
 impl vfs::fs::FileSystem for MqueueFs {
     fn name(&self) -> &str { "mqueue" }
     fn magic(&self) -> u64 { 0x1980_0202 }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     fn set_sb(&self, _sb: alloc::sync::Weak<SuperBlock>) -> vfs::KResult<()> { Ok(()) }
 }
 
@@ -150,7 +150,7 @@ fn build_root() -> InodeRef {
         .build();
     let fs = alloc::sync::Arc::new(MqueueFs { root: root.clone() });
     vfs::fs::superblock_from_filesystem(
-        alloc::sync::Arc::new(MqueueType), fs, Some(root.clone()),
+        alloc::sync::Arc::new(MqueueType), fs, Some(vfs::InodeHold::adopt(root.clone())),
         String::from("mqueue"), 0)
         .expect("mqueue pseudo-filesystem superblock");
     root

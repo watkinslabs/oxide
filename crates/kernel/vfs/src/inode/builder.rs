@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use core::any::Any;
 use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64};
-use sync::{Inode as InodeClass, RwLock};
+use sync::{Inode as InodeClass, RwLock, Spinlock};
 
 use crate::file_ops::FileOps;
 use crate::inode_ops::InodeOps;
@@ -130,6 +130,7 @@ impl InodeBuilder {
             i_state: AtomicU32::new(0),
             dirtied_time_when: AtomicU64::new(0),
             i_count: AtomicU32::new(1),
+            i_lock: Spinlock::new(()),
             i_version: AtomicU64::new(self.version),
             i_fsid: AtomicU64::new(self.fsid),
             i_sb: RwLock::<Weak<SuperBlock>, InodeClass>::new(self.sb),

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use vfs::fs::{superblock_from_filesystem, FileSystem, FsFlags, FsType};
 use vfs::superblock::{SB_NOATIME, SB_NODEV, SB_NOSUID, SB_RDONLY};
-use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, InodeBuilder, InodeRef};
+use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, InodeBuilder};
 
 const T_MAGIC: u64 = 0x7342_4653; // unique to this test
 
@@ -30,9 +30,9 @@ struct NodevFs;
 impl FileSystem for NodevFs {
     fn name(&self) -> &str { "sbflagnodev" }
     fn magic(&self) -> u64 { T_MAGIC }
-    fn root(&self) -> Option<InodeRef> {
-        Some(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
-            default_inode_ops(), default_file_ops()).build())
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
+            default_inode_ops(), default_file_ops()).build()))
     }
 }
 
@@ -43,9 +43,9 @@ impl FileSystem for DevFs {
     fn name(&self) -> &str { "sbflagdev" }
     fn magic(&self) -> u64 { T_MAGIC }
     fn dev_id(&self) -> Option<u64> { Some(self.0) }
-    fn root(&self) -> Option<InodeRef> {
-        Some(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
-            default_inode_ops(), default_file_ops()).build())
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
+            default_inode_ops(), default_file_ops()).build()))
     }
 }
 

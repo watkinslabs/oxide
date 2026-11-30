@@ -258,7 +258,7 @@ fn device_data(inode: &Inode) -> KResult<&DeviceNodeData> {
 /// ops take the generic defaults. # C: O(1)
 struct SpecialInodeOps;
 impl InodeOps for SpecialInodeOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Err(VfsError::Enotdir) }
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> { Err(VfsError::Enotdir) }
 }
 
 /// `file_operations` for a socket node (`sock_no_open`): `open(2)` by path is

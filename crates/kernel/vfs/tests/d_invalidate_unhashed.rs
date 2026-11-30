@@ -17,11 +17,11 @@ fn dir(ino: u64) -> InodeRef {
 #[test]
 fn unhashed_top_is_a_noop() {
     let r = Dentry::new_root(dir(1));
-    let a = d_add(&r, "a", dir(10)); // hashed
+    let a = d_add(&r, "a", vfs::InodeHold::adopt(dir(10))); // hashed
     // `p` is a connected but UNHASHED node (built by new_child, never d_add-ed).
     let p = Dentry::new_child(&a, "p", Some(dir(11)));
     assert!(p.is_unhashed(), "p is unhashed by construction");
-    let kid = d_add(&p, "kid", dir(12)); // hashed child under the unhashed p
+    let kid = d_add(&p, "kid", vfs::InodeHold::adopt(dir(12))); // hashed child under the unhashed p
     assert!(kid.is_hashed());
     assert!(d_lookup(&p, "kid").is_some(), "kid cached pre-invalidate");
 
@@ -36,8 +36,8 @@ fn unhashed_top_is_a_noop() {
 #[test]
 fn second_invalidate_is_idempotent() {
     let r = Dentry::new_root(dir(2));
-    let a = d_add(&r, "a", dir(20)); // hashed
-    let _b = d_add(&a, "b", dir(21));
+    let a = d_add(&r, "a", vfs::InodeHold::adopt(dir(20))); // hashed
+    let _b = d_add(&a, "b", vfs::InodeHold::adopt(dir(21)));
     assert!(d_lookup(&r, "a").is_some());
 
     d_invalidate(&a);

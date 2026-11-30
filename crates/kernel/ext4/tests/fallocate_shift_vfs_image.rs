@@ -33,7 +33,7 @@ fn build_disk() -> Arc<dyn BlockDevice> {
 
 /// A mounted image plus a wrapped inode over a file whose block `i` holds the
 /// byte `i`, so the post-shift layout reads straight off the block contents.
-fn fixture(name: &[u8]) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>, vfs::InodeRef, u32, u64) {
+fn fixture(name: &[u8]) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>, vfs::InodeHold, u32, u64) {
     common::boot_hosted_pmm();
     let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
     let fs: Arc<dyn FileSystem> = m.clone();

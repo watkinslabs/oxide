@@ -21,7 +21,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -30,7 +30,7 @@ struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
     fn magic(&self) -> u64 { 0x0102_1994 }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(0xA1)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(0xA1))) }
 }
 
 #[test]

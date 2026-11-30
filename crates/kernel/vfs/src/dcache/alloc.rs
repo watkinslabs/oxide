@@ -24,7 +24,7 @@ pub static ANON_INODE_OPS: crate::dentry::DentryOps = crate::dentry::DentryOps {
 
 /// Allocate the root dentry for `sb`, install it as `s_root`, and record the
 /// inode alias. # C: O(1)
-pub fn d_make_root(inode: InodeRef, sb: &Arc<SuperBlock>) -> Arc<Dentry> {
+pub fn d_make_root(inode: crate::InodeHold, sb: &Arc<SuperBlock>) -> Arc<Dentry> {
     d_make_root_ops(inode, sb, None)
 }
 
@@ -32,12 +32,12 @@ pub fn d_make_root(inode: InodeRef, sb: &Arc<SuperBlock>) -> Arc<Dentry> {
 /// the whole tree (Linux `sb->s_d_op`, set by `generic_set_sb_d_ops` before the
 /// root is created). A casefolded filesystem passes the vector
 /// [`crate::dentry::casefold::sb_enable_casefold`] returned. # C: O(1)
-pub fn d_make_root_ops(inode: InodeRef, sb: &Arc<SuperBlock>, d_op: Option<&'static crate::dentry::DentryOps>) -> Arc<Dentry> {
+pub fn d_make_root_ops(inode: crate::InodeHold, sb: &Arc<SuperBlock>, d_op: Option<&'static crate::dentry::DentryOps>) -> Arc<Dentry> {
     // `new_inode(sb)` owns this association in Linux. Pseudo filesystems build
     // their root before `fill_super` has an SB, so the one VFS root-instantiation
     // boundary supplies the same ownership instead of every backend guessing it.
-    let inode = if inode.bind_superblock(sb) { inode } else { inode.clone_for_superblock(sb) };
-    let root = Dentry::new_root_in_sb_ops(inode.clone(), sb, d_op);
+    let inode = if inode.bind_superblock(sb) { inode } else { crate::InodeHold::adopt(inode.clone_for_superblock(sb)) };
+    let root = Dentry::new_root_in_sb_ops(inode.inode().clone(), sb, d_op);
     // Pin the root's `d_count` for the mount's lifetime (Linux `__d_alloc` seeds
     // `d_lockref.count = 1`; the mount owns that ref via `sb->s_root`). Without
     // it the root starts at 0, so the FIRST open (dget→1) + close (dput→0) drives
@@ -47,12 +47,21 @@ pub fn d_make_root_ops(inode: InodeRef, sb: &Arc<SuperBlock>, d_op: Option<&'sta
     // SB-pinned `s_root` Arc, now DEAD, to every later open (get/put-on-dead) →
     // eventual mount-walk #PF. `shrink_dcache_for_umount` force-detaches the
     // root regardless of `d_count` at umount, consuming this pin.
+    root.adopt_initial_hold(inode);
     root.inc_count();
     sb.set_s_root(root.clone());
-    if let Some(s) = inode.i_sb() { s.i_add_alias(&inode, &root); }
-    root.grab_inode_hold(); // D3/D37: root dentry counts its inode hold
+    let inode = root.inode().expect("positive root");
+    sb.i_add_alias(&inode, &root);
     crate::namei::inode_instantiated(&root, &inode);
     root
+}
+
+/// Publish a new unnamed file under its directory without hashing a name.
+/// # C: O(1)
+pub fn d_tmpfile(parent: &Arc<Dentry>, inode: crate::InodeHold) -> Arc<Dentry> {
+    let child = d_alloc(parent, &format!("#{}", inode.ino()));
+    d_instantiate(&child, inode);
+    child
 }
 
 /// Allocate a NEGATIVE child dentry under `parent` (d_inode == None),
@@ -218,26 +227,28 @@ pub fn d_weak_revalidate(d: &Arc<Dentry>, reval: bool) -> bool {
 /// create / lookup success), and record the dentry as an alias of the inode
 /// in the owning SB's icache (Linux `d_instantiate` → `inode->i_dentry`).
 /// # C: O(1)
-pub fn d_instantiate(dentry: &Arc<Dentry>, inode: InodeRef) {
+pub fn d_instantiate(dentry: &Arc<Dentry>, inode: crate::InodeHold) {
     let inode = match dentry.d_sb() {
-        Some(sb) if !inode.bind_superblock(&sb) => inode.clone_for_superblock(&sb),
+        Some(sb) if !inode.bind_superblock(&sb) => crate::InodeHold::adopt(inode.clone_for_superblock(&sb)),
         _ => inode,
     };
-    if let Some(sb) = inode.i_sb() { sb.i_add_alias(&inode, dentry); }
-    dentry.replace_inode(Some(inode), true);
-    if let Some(inode) = dentry.inode() { crate::namei::inode_instantiated(dentry, &inode); }
+    let published = inode.inode().clone();
+    if dentry.install_inode(inode) {
+        if let Some(sb) = published.i_sb() { sb.i_add_alias(&published, dentry); }
+        crate::namei::inode_instantiated(dentry, &published);
+    }
 }
 
 /// `d_alloc` + `d_instantiate` + hash-insert, race-safe: an existing
 /// cached entry wins so all walkers share one dentry per (parent,name).
 /// Inserts the (race-winning) dentry into the global hash table and records
 /// it as an alias of `inode`. # C: O(1) expected
-pub fn d_add(parent: &Arc<Dentry>, name: &str, inode: InodeRef) -> Arc<Dentry> {
+pub fn d_add(parent: &Arc<Dentry>, name: &str, inode: crate::InodeHold) -> Arc<Dentry> {
     d_add_with_hash(parent, name, inode, Dentry::compute_hash(Some(parent), name))
 }
 
 /// `d_add` with the pathname hash already calculated by the walker. # C: O(1) expected + name.len()
-pub(crate) fn d_add_with_hash(parent: &Arc<Dentry>, name: &str, inode: InodeRef, hash: u32) -> Arc<Dentry> {
+pub(crate) fn d_add_with_hash(parent: &Arc<Dentry>, name: &str, inode: crate::InodeHold, hash: u32) -> Arc<Dentry> {
     // Linux `d_add` starts from an allocated negative dentry and instantiates
     // the race-winning cache entry. Never construct the fresh child positive:
     // that skips `d_instantiate`'s inode alias and one durable dentry i_count.
@@ -246,7 +257,7 @@ pub(crate) fn d_add_with_hash(parent: &Arc<Dentry>, name: &str, inode: InodeRef,
     // Convert a previously cached negative dentry in place, as Linux
     // d_instantiate does; leaving the negative node canonical makes later
     // lookups incorrectly return ENOENT.
-    if canon.inode().is_none() { d_instantiate(&canon, inode); }
+    d_instantiate(&canon, inode);
     DENTRY_HASHTABLE.insert(&canon);
     canon
 }

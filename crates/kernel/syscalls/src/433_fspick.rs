@@ -5,7 +5,6 @@ use alloc::string::ToString;
 
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
-use vfs::InodeRef;
 
 use crate::fsmount_common::*;
 
@@ -54,6 +53,6 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
     };
     let sb_flags = sb.s_flags();
     let fc = vfs::fs::FsContext::for_reconfigure(sb, root, sb_flags, vfs::fs::SB_FLAGS_USER_MASK);
-    let inode: InodeRef = FsContextInode::new_reconfigure(mnt.sb().s_type.name().to_string(), fc);
+    let inode = FsContextInode::new_reconfigure(mnt.sb().s_type.name().to_string(), fc);
     install_fd(inode, "[fscontext]", f.cloexec)
 }

@@ -29,7 +29,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -37,7 +37,7 @@ fn make_tdir(ino: u64) -> InodeRef {
 struct OvFs { ino: u64 }
 impl FileSystem for OvFs {
     fn name(&self) -> &str { "ovfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.ino))) }
 }
 
 /// Stack three mounts at the SAME mountpoint dentry; the crossing returns the

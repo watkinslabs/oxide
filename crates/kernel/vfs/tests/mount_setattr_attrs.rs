@@ -45,13 +45,13 @@ fn rw_file(ino: u64) -> InodeRef {
 struct RwFs { root_ino: u64 }
 impl FileSystem for RwFs {
     fn name(&self) -> &str { "rwfs_attr" }
-    fn root(&self) -> Option<InodeRef> { Some(rw_file(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(rw_file(self.root_ino))) }
 }
 fn fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(RwFs { root_ino: ino }) }
 
 struct DirOps;
 impl vfs::InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(dir_inode(0xD1)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(dir_inode(0xD1))) }
 }
 fn dir_inode(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), vfs::default_file_ops()).build()
@@ -59,7 +59,7 @@ fn dir_inode(ino: u64) -> InodeRef {
 struct DirFs { root_ino: u64 }
 impl FileSystem for DirFs {
     fn name(&self) -> &str { "dirfs_attr" }
-    fn root(&self) -> Option<InodeRef> { Some(dir_inode(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(dir_inode(self.root_ino))) }
 }
 fn dir_fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(DirFs { root_ino: ino }) }
 

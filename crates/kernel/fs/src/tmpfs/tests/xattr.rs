@@ -12,7 +12,7 @@
     use vfs::xattr::XattrError;
     use vfs::{Cred, GroupList, Iattr, ATTR_MODE, MAY_READ, MAY_WRITE};
 
-    fn file() -> InodeRef { make_tmpfs_file_inode(false, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
+    fn file() -> vfs::InodeHold { make_tmpfs_file_inode(false, 0o644, 0, 0, Weak::new(), TmpfsSb::unlimited()) }
 
     fn entry(tag: u16, perm: u16, id: u32) -> AclEntry { AclEntry { tag, perm, id } }
 

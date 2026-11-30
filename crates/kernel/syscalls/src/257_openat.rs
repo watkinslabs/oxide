@@ -163,8 +163,9 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         match dir.inode.tmpfile(req_mode, &ctx) {
             Ok(i)  => {
                 i.set_state(vfs::I_LINKABLE, 0);
-                let d = dir.dentry;
-                (i, mnt.mnt_id, d, true, display)
+                let inode = i.inode().clone();
+                let d = vfs::d_tmpfile(&dir.dentry, i);
+                (inode, mnt.mnt_id, d, true, display)
             }
             Err(e) => return crate::namei_common::errno_from_vfs(e),
         }
@@ -203,7 +204,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             };
             let master = allocation.master();
             pty_allocation = Some(allocation);
-            (master, vp.mnt_id, vp.dentry, false, display)
+            (master.inode().clone(), vp.mnt_id, vp.dentry, false, display)
         } else if (flags & O_PATH) == 0 && is_chr_rdev(&vp.inode, DEV_TTY_RDEV) {
             // F200: caller's controlling terminal; ENXIO when none.
             match sched::live::current() {
@@ -408,14 +409,8 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
                 Err(e)  => return -(e as i64),
             }
         } else { None };
-    // D3/D37: a freshly CREATED inode (incl. O_TMPFILE) carries the build/born
-    // `i_count` reference. The resolved dentry binding holds the dcache ref and
-    // `File::new_at` takes the open file's `igrab`; release the born ref once the
-    // File's hold is in place (Linux `do_last`/`d_instantiate` consumes the iget
-    // ref). Cloned (pointer-only) BEFORE the move into `File::new_at`; iput AFTER
-    // → `i_count` never reaches 0 on the live inode. For an O_TMPFILE (nlink==0)
-    // the File's hold is then the SOLE holder, so close → 1→0 → evict.
-    let created_ref = if created { Some(inode.clone()) } else { None };
+    // Creation transferred its counted inode hold to the published or
+    // anonymous dentry. File construction acquires its own open lifetime.
     // DIAG (debug-atexit): capture ino before the move so a .so open can be
     // logged — the same path resolving to different inos across calls = lookup race.
     #[cfg(feature = "debug-atexit")]
@@ -437,7 +432,6 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             // before this the bit was defined but never set by any path.
             if let Ok(f) = fdt.get(fd) { f.set_landlock_access(ll_access); }
             if created { if let Ok(f) = fdt.get(fd) { f.set_created(); } }
-            if let Some(i) = created_ref { vfs::file::iput(i); }
             #[cfg(feature = "debug-atexit")]
             if let Some(pino) = probe_ino {
                 let tail = if path_str.len() > 28 { &path_str[path_str.len() - 28..] } else { path_str };
@@ -454,7 +448,6 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             fd as i64
         }
         Err(e)  => {
-            if let Some(i) = created_ref { vfs::file::iput(i); }
             -(e as i64)
         }
     }

@@ -413,10 +413,10 @@ fn boot_register(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>) {
 /// Boot bind-mount registration (per-mount root inode), same walk-then-attach
 /// contract as `boot_register`. # C: O(path components)
 #[cfg(target_os = "oxide-kernel")]
-fn boot_register_bind(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>, root: vfs::InodeRef) {
+fn boot_register_bind(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>, root: vfs::InodeHold) {
     if let Some(d) = vfs::resolve_path_dentry(path) {
         if let Some(ty) = vfs::fs::get_fs_type(fstype) {
-            let _ = vfs::mount::register_bind_typed(ty, Some(d), fs, root);
+            let _ = vfs::mount::register_bind_typed(ty, Some(d), fs, root.inode().clone());
         }
     }
 }

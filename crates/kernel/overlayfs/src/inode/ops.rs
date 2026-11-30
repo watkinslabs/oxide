@@ -15,7 +15,7 @@ use vfs::inode_ops::{CreateCtx, InodeOps};
 use vfs::setattr::Iattr;
 use vfs::types::{FileType, S_IFMT};
 use vfs::xattr::XattrError;
-use vfs::{Idmap, Inode, InodeRef, KResult, VfsError, MAY_READ, MAY_WRITE};
+use vfs::{Idmap, Inode, InodeHold, InodeRef, KResult, VfsError, MAY_READ, MAY_WRITE};
 
 use crate::copyup;
 use crate::dirops::create::{create, creating_whiteout_refused, New};
@@ -85,7 +85,7 @@ pub(crate) fn copy_up_with_data(inode: &Inode) -> Result<(), Errno> {
 
 impl OvlOps {
     /// Resolve `name` and build its overlay inode. # C: O(layers)
-    fn child(&self, name: &str, this: &OvlInode) -> KResult<InodeRef> {
+    fn child(&self, name: &str, this: &OvlInode) -> KResult<InodeHold> {
         let parent = this.entry();
         let found = lookup(&this.stack, &parent, &this.stack.root, name).map_err(to_vfs)?;
         let entry = found.ok_or(VfsError::Enoent)?;
@@ -94,19 +94,19 @@ impl OvlOps {
 
     /// Create one object of any kind, having first put the parent in the
     /// writable layer. # C: O(depth)
-    fn make(&self, inode: &Inode, name: &str, what: New) -> KResult<InodeRef> {
+    fn make(&self, inode: &Inode, name: &str, what: New) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let parent = this.entry();
         let merges = !parent.lower.is_empty();
-        create(&this.stack, &parent, name, what, merges).map_err(to_vfs)?;
+        drop(create(&this.stack, &parent, name, what, merges).map_err(to_vfs)?);
         refresh(inode);
         self.child(name, this)
     }
 }
 
 impl InodeOps for OvlOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeHold> {
         self.child(name, ovl(inode)?)
     }
 
@@ -131,11 +131,11 @@ impl InodeOps for OvlOps {
         vfs::inode_permission(&real, real_mask, &owner)
     }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         self.make(inode, name, New::File(mode))
     }
 
-    fn tmpfile(&self, inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let upper_dir = this.entry().upper.ok_or(VfsError::Erofs)?;
@@ -158,7 +158,7 @@ impl InodeOps for OvlOps {
         real.fiemap(start, len, emit)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         self.make(inode, name, New::Dir(mode & !(S_IFMT as u32)))
     }
 
@@ -351,7 +351,7 @@ pub fn has_marker(inode: &Inode, m: crate::uapi::Marker) -> bool {
 /// The real object an operation on `inode` reaches, for a caller outside this
 /// module. `data` selects the one holding the contents rather than the
 /// metadata, which differ on a metadata-only object. # C: O(1)
-pub fn real_of(inode: &Inode, data: bool) -> Option<InodeRef> {
+pub fn real_of(inode: &Inode, data: bool) -> Option<InodeHold> {
     let o = ovl_of(inode)?;
     if data { o.realdata() } else { o.real() }
 }

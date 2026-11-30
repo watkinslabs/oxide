@@ -13,9 +13,9 @@ pub(crate) fn insert(children: &mut BTreeMap<String, InodeRef>) {
     let reg = crate::reg::proc_reg();
     reg.ensure_dir_path("sys");
     reg.ensure_dir_path("net");
-    children.insert("sys".to_string(), reg.lookup_path("sys").unwrap());
-    children.insert("net".to_string(), reg.lookup_path("net").unwrap());
-    children.insert("fs".to_string(), crate::fs_dir::proc_fs_inode());
+    children.insert("sys".to_string(), alloc::sync::Arc::clone(&reg.lookup_path("sys").unwrap()));
+    children.insert("net".to_string(), alloc::sync::Arc::clone(&reg.lookup_path("net").unwrap()));
+    children.insert("fs".to_string(), alloc::sync::Arc::clone(&crate::fs_dir::proc_fs_inode()));
 }
 
 #[cfg(test)]

@@ -76,8 +76,8 @@ pub fn snapshot_ns_map(from: u64, to: u64) -> KResult<Vec<(u64, u64)>> {
 /// lookup is fine.
 struct FixDirOps;
 impl InodeOps for FixDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(make_fixdir(NEXT_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(make_fixdir(NEXT_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn make_fixdir(ino: u64) -> InodeRef {
@@ -137,7 +137,7 @@ pub fn install() {
 
 /// Build a test superblock through the same Linux-shaped fields the mount
 /// engine installs: `s_type`, `s_op`, `s_root`, and `s_fs_info`.
-pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_id: String) -> Arc<SuperBlock> {
+pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<vfs::InodeHold>, dev: u64, s_id: String) -> Arc<SuperBlock> {
     let root = root.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| {
         Arc::new(SimpleSuperOps {

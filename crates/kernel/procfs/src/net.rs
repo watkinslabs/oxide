@@ -298,12 +298,12 @@ fn make_net_file(ino: Ino, gen: fn(u64) -> alloc::vec::Vec<u8>) -> InodeRef {
 
 struct BondingDirOps;
 impl InodeOps for BondingDirOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let ns = net::netdev::current_net_ns();
         bonding::link_kind::bonds().into_iter().find_map(|(id, bond)| {
             (net::sock::stack().ifaces.lookup_in_ns(id, ns).is_some() && bond.view().name == name)
                 .then(|| crate::dyn_file::make_owned_file(id.raw() as Ino, bond.proc_body()))
-        }).ok_or(VfsError::Enoent)
+        }).map(vfs::InodeHold::adopt).ok_or(VfsError::Enoent)
     }
 }
 impl FileOps for BondingDirOps {

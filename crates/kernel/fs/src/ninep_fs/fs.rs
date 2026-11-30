@@ -54,13 +54,18 @@ impl NinepMount {
     }
 
     /// Live inode cached for `path`, if any. # C: O(log N)
-    pub fn cached(&self, path: u64) -> Option<InodeRef> {
-        self.inodes.lock().get(&path).and_then(Weak::upgrade)
+    pub fn cached(&self, path: u64) -> Option<vfs::InodeHold> {
+        self.inodes.lock().get(&path).and_then(Weak::upgrade).as_ref().and_then(vfs::InodeHold::try_acquire)
     }
 
     /// File `inode` under `path` for later lookups to reuse. # C: O(log N)
-    pub fn cache(&self, path: u64, inode: &InodeRef) {
-        self.inodes.lock().insert(path, Arc::downgrade(inode));
+    fn cache(&self, path: u64, inode: vfs::InodeHold) -> vfs::InodeHold {
+        let mut inodes = self.inodes.lock();
+        if let Some(existing) = inodes.get(&path).and_then(Weak::upgrade).as_ref().and_then(vfs::InodeHold::try_acquire) {
+            return existing;
+        }
+        inodes.insert(path, Arc::downgrade(&inode));
+        inode
     }
 
     /// Drop a cached identity. # C: O(log N)
@@ -74,7 +79,7 @@ impl NinepMount {
 /// fetched here rather than by the caller because an inode built without one
 /// would carry a zero size and mode that later reads take as truth.
 /// # C: RPC + O(log N)
-pub fn build_inode(mount: &Arc<NinepMount>, fid: &FidRef) -> KResult<InodeRef> {
+pub fn build_inode(mount: &Arc<NinepMount>, fid: &FidRef) -> KResult<vfs::InodeHold> {
     let qid = fid.qid();
     let st = mount.client.getattr(fid, attr::LOOKUP_MASK).map_err(VfsError::from)?;
     let facts = attr::facts_from_stat(&qid, &st, mount.policy());
@@ -96,8 +101,7 @@ pub fn build_inode(mount: &Arc<NinepMount>, fid: &FidRef) -> KResult<InodeRef> {
         .times(facts.atime, facts.mtime, facts.ctime)
         .private(Arc::new(NinepInodeData { mount: mount.clone(), fid: fid.clone() }))
         .build();
-    mount.cache(facts.ino, &inode);
-    Ok(inode)
+    Ok(mount.cache(facts.ino, vfs::InodeHold::adopt(inode)))
 }
 
 /// Apply a fresh attribute answer to a live inode. # C: O(1)
@@ -129,7 +133,7 @@ impl NinepFs {
     /// The session this mount speaks over. # C: O(1)
     pub fn mount(&self) -> &Arc<NinepMount> { &self.mount }
     /// The tree root inode. # C: O(1)
-    pub fn root_inode(&self) -> InodeRef { self.root.clone() }
+    pub fn root_inode(&self) -> vfs::InodeHold { vfs::InodeHold::acquire(&self.root) }
 }
 
 /// `super_operations` for a 9P mount.
@@ -176,7 +180,7 @@ impl FileSystem for NinepFs {
         self.mount.opts.msize.saturating_sub(ninep::uapi::limits::IOHDRSZ as u32)
     }
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     fn dentry_ops(&self) -> Option<&'static vfs::dentry::DentryOps> {
         self.mount.casefold.then_some(&vfs::dentry::casefold::GENERIC_CI_DENTRY_OPS)
     }
@@ -216,7 +220,7 @@ pub fn mount_session(transport: ninep::TransportRef, opts: MountOpts, uid: u32)
         inodes: Spinlock::new(BTreeMap::new()),
     });
     let root = build_inode(&mount, &root_fid)?;
-    Ok(Arc::new(NinepFs { mount, root, options }))
+    Ok(Arc::new(NinepFs { mount, root: Arc::clone(&root), options }))
 }
 
 /// Look up the object named `name` under the directory `parent`, returning the

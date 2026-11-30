@@ -411,6 +411,12 @@ impl Inode {
     pub fn i_count(&self) -> u32 { self.i_count.load(Ordering::Acquire) }
     /// Drop one `i_count`; returns the prior value. # C: O(1)
     pub fn i_count_dec(&self) -> u32 { self.i_count.fetch_sub(1, Ordering::AcqRel) }
+    /// Release a non-final hold without taking the inode state lock. # C: O(1) uncontended
+    pub(crate) fn put_unless_last(&self) -> bool {
+        self.i_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            if n > 1 { Some(n - 1) } else { None }
+        }).is_ok()
+    }
     /// `i_state` snapshot. # C: O(1)
     pub fn i_state(&self) -> u32 { self.i_state.load(Ordering::Acquire) }
     /// Set/clear `i_state` bits. # C: O(1)

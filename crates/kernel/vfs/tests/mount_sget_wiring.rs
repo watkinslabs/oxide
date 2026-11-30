@@ -27,7 +27,7 @@ fn guard(key: u64) -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -41,7 +41,7 @@ impl FileSystem for DevFs {
     fn name(&self) -> &str { "devfs_test" }
     fn magic(&self) -> u64 { 0xEF53 }
     fn dev_id(&self) -> Option<u64> { self.dev }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 
 /// D6: two mounts of the SAME backing device (distinct backend instances, same

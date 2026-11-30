@@ -29,7 +29,7 @@ impl SuperOps for Backend {
 
 struct Directory;
 impl vfs::InodeOps for Directory {
-    fn lookup(&self, _: &vfs::Inode, _: &str) -> KResult<InodeRef> { Ok(directory()) }
+    fn lookup(&self, _: &vfs::Inode, _: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(directory())) }
 }
 fn directory() -> InodeRef {
     InodeBuilder::new(1, vfs::mk_mode(FileType::Directory, 0o755),
@@ -39,8 +39,8 @@ fn directory() -> InodeRef {
 struct Fs(Arc<Backend>);
 impl FileSystem for Fs {
     fn name(&self) -> &str { "remount-test" }
-    fn root(&self) -> Option<InodeRef> {
-        Some(directory())
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(directory()))
     }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { Some(self.0.clone()) }
 }

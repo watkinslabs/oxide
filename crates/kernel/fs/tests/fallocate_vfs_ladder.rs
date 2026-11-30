@@ -58,7 +58,7 @@ fn boot_hosted_pmm() {
     });
 }
 
-struct Fixture { _fs: Arc<TmpfsFs>, root: InodeRef }
+struct Fixture { _fs: Arc<TmpfsFs>, root: vfs::InodeHold }
 
 fn fixture() -> Fixture {
     boot_hosted_pmm();
@@ -72,7 +72,7 @@ fn description(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
 }
 
 /// A writable description over a fresh regular tmpfs file.
-fn rw_file(f: &Fixture, name: &str) -> (InodeRef, Arc<File>) {
+fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, Arc<File>) {
     let ino = f.root.create_child(name, FILE_MODE, &CreateCtx::root()).expect("create");
     let file = description(&ino, OpenFlags::O_RDWR);
     (ino, file)

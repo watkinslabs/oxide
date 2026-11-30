@@ -9,7 +9,7 @@
 //! returned 0 but the mount was invisible, so the helper's verify failed
 //! and it exited 32 (sys-kernel-debug.mount / sys-kernel-tracing.mount).
 
-use vfs::InodeRef;
+
 
 pub const TRACEFS_SUPER_MAGIC: u64 = 0x7472_6163;
 pub const DEBUGFS_SUPER_MAGIC: u64 = 0x6462_6720;
@@ -28,7 +28,7 @@ impl vfs::fs::FileSystem for TracefsFs {
     /// mount works) and what makes the mount a real, non-empty entry the
     /// post-mount verify accepts. `tracefs::init` registers the dir.
     /// # C: O(components)
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         Some(crate::trace_root().as_inode())
     }
 }
@@ -46,7 +46,7 @@ impl vfs::fs::FileSystem for DebugfsFs {
     /// `tracefs::init`). debugfs is empty here, but a real directory root is
     /// required so the walk crosses into the mount and the post-mount verify
     /// accepts it. # C: O(components)
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         Some(crate::debug_root().as_inode())
     }
 }
@@ -61,7 +61,7 @@ impl vfs::fs::FileSystem for ConfigfsFs {
     /// # C: O(1)
     fn magic(&self) -> u64 { 0x6265_6570 }
     /// Mount root = the shared `/sys/kernel/config` configfs tree. # C: O(1)
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         Some(crate::config_root().as_inode())
     }
 }

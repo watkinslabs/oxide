@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 
-use vfs::{CreateCtx, FileType, InodeRef, VfsError};
+use vfs::{CreateCtx, FileType, VfsError};
 
 use super::{TmpfsFs, TmpfsSb};
 use super::dir::make_tmpfs_dir_inode;

@@ -63,14 +63,13 @@ impl RootfsState {
     /// stat-only inode. Both carry `self` (via `i_private`) so ops route
     /// through this mount.
     /// # C: O(1) inode read
-    pub fn wrap_any_ino(self: &Arc<Self>, ino: u32) -> Option<vfs::InodeRef> {
+    pub fn wrap_any_ino(self: &Arc<Self>, ino: u32) -> Option<vfs::InodeHold> {
         // Linux's iget fast path finds an already resident inode before
         // touching the inode table.  Preserve that ordering here: the VFS
         // inode cache is the identity owner, so a live hit is already the
         // authoritative object and its type is already known.
         if let Some(sb) = self.i_sb() {
-            if let Some(cached) = sb.ilookup(ext4_wrap_ino(ino)) {
-                cached.igrab();
+            if let Some(cached) = sb.ilookup_hold(ext4_wrap_ino(ino)) {
                 return Some(cached);
             }
         }
@@ -106,7 +105,7 @@ impl RootfsState {
         let blocks = inode.i_blocks;
         let raw = Arc::new(inode);
         let st = self.clone();
-        let build = move || build_stat_inode(st, ino, ft, perm, size, nlink, rdev, uid, gid, projid, times, generation, raw_flags, blocks, raw);
+        let build = move || vfs::InodeHold::adopt(build_stat_inode(st, ino, ft, perm, size, nlink, rdev, uid, gid, projid, times, generation, raw_flags, blocks, raw));
         // Route through the SB inode cache so a repeated lookup of the same ino
         // returns the SAME `Arc` (shared inode identity, Linux `iget`). Before
         // the SB is back-stamped (during `fs.root()`) build directly.
@@ -129,14 +128,14 @@ impl RootfsState {
     /// `openat-create /var/log/journal/<id>/user-1000.journal err=5`. Infallible
     /// by construction, and one fewer metadata read per create.
     /// # C: O(1), no I/O
-    pub fn wrap_created_file(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeRef {
+    pub fn wrap_created_file(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeHold {
         let st = self.clone();
         let (uid, gid, projid) = (inode.uid, inode.gid, inode.i_projid);
         let (size, mode, nlink, times) = (inode.size, inode.mode, inode.links_count as u32, inode.times());
         let blocks = inode.i_blocks as u64;
         let generation = inode.generation;
         let raw_flags = inode.i_flags;
-        let build = move || build_file_inode(st, ino, mode, size, nlink, uid, gid, projid, times, blocks, generation, raw_flags);
+        let build = move || vfs::InodeHold::adopt(build_file_inode(st, ino, mode, size, nlink, uid, gid, projid, times, blocks, generation, raw_flags));
         // Shared identity via the SB inode cache (Linux `iget`).
         match self.i_sb() {
             Some(sb) => sb.iget(ext4_wrap_ino(ino), build),
@@ -149,7 +148,7 @@ impl RootfsState {
     /// (`mkdir /var/log/journal/<id> err=5`). Regular files route to
     /// `wrap_created_file`; every other type builds the stat-only inode.
     /// # C: O(1), no I/O
-    pub fn wrap_created_any(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeRef {
+    pub fn wrap_created_any(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeHold {
         if inode.is_reg() { return self.wrap_created_file(ino, inode); }
         let ft = match inode.mode & crate::inode::S_IFMT {
             crate::inode::S_IFDIR  => vfs::FileType::Directory,
@@ -169,7 +168,7 @@ impl RootfsState {
         let blocks = inode.i_blocks;
         let raw = Arc::new(*inode);
         let st = self.clone();
-        let build = move || build_stat_inode(st, ino, ft, perm, size, nlink, rdev, uid, gid, projid, times, generation, raw_flags, blocks, raw);
+        let build = move || vfs::InodeHold::adopt(build_stat_inode(st, ino, ft, perm, size, nlink, rdev, uid, gid, projid, times, generation, raw_flags, blocks, raw));
         match self.i_sb() {
             Some(sb) => sb.iget(ext4_wrap_ino(ino), build),
             None => build(),
@@ -178,11 +177,10 @@ impl RootfsState {
 
     /// Wrap regular-file `ino` in a deferred-bytes file inode.
     /// # C: O(1) inode read
-    pub fn wrap_file(self: &Arc<Self>, ino: u32) -> Option<vfs::InodeRef> {
+    pub fn wrap_file(self: &Arc<Self>, ino: u32) -> Option<vfs::InodeHold> {
         if let Some(sb) = self.i_sb() {
-            if let Some(cached) = sb.ilookup(ext4_wrap_ino(ino)) {
+            if let Some(cached) = sb.ilookup_hold(ext4_wrap_ino(ino)) {
                 if !matches!(cached.file_type(), vfs::FileType::Regular) { return None; }
-                cached.igrab();
                 return Some(cached);
             }
         }
@@ -195,7 +193,7 @@ impl RootfsState {
     /// Keeping this separate makes callers that have already performed the
     /// type probe share that image instead of issuing another metadata read.
     /// # C: O(1), no I/O
-    fn wrap_file_from_inode(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeRef {
+    fn wrap_file_from_inode(self: &Arc<Self>, ino: u32, inode: &crate::inode::Inode) -> vfs::InodeHold {
         let size = inode.size;
         let mode = inode.mode;
         let (uid, gid, projid) = (inode.uid, inode.gid, inode.i_projid);
@@ -205,7 +203,7 @@ impl RootfsState {
         let generation = inode.generation;
         let raw_flags = inode.i_flags;
         let st = self.clone();
-        let build = move || build_file_inode(st, ino, mode, size, nlink, uid, gid, projid, times, blocks, generation, raw_flags);
+        let build = move || vfs::InodeHold::adopt(build_file_inode(st, ino, mode, size, nlink, uid, gid, projid, times, blocks, generation, raw_flags));
         // Shared identity via the SB inode cache (Linux `iget`).
         match self.i_sb() {
             Some(sb) => sb.iget(ext4_wrap_ino(ino), build),
@@ -227,14 +225,14 @@ impl RootfsState {
 
     /// Wrap any-type inode at `path` (stat consumers).
     /// # C: O(path components)
-    pub fn lookup_inode_any(self: &Arc<Self>, path: &[u8]) -> Option<vfs::InodeRef> {
+    pub fn lookup_inode_any(self: &Arc<Self>, path: &[u8]) -> Option<vfs::InodeHold> {
         let ino = self.lookup_path(path)?;
         self.wrap_any_ino(ino)
     }
 
     /// Wrap regular file at `path` (open path).
     /// # C: O(path components)
-    pub fn lookup_inode(self: &Arc<Self>, path: &[u8]) -> Option<vfs::InodeRef> {
+    pub fn lookup_inode(self: &Arc<Self>, path: &[u8]) -> Option<vfs::InodeHold> {
         let ino = self.mount.lookup_path(path).ok()?;
         let inode = self.mount.read_inode(ino).ok()?;
         if !inode.is_reg() { return None; }
@@ -249,7 +247,7 @@ impl RootfsState {
 
     /// Create regular file at `path`.
     /// # C: O(N parent entries)
-    pub fn create_at(self: &Arc<Self>, path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> {
+    pub fn create_at(self: &Arc<Self>, path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> {
         let (pino, name) = self.parent_inode(path)?;
         let parent = self.wrap_any_ino(pino)?;
         let ctx = vfs::CreateCtx::root();
@@ -258,7 +256,7 @@ impl RootfsState {
 
     /// Create anonymous (O_TMPFILE) file in `dir_path`; tracked orphan.
     /// # C: O(1) inode alloc + 1 I/O
-    pub fn create_anonymous_at(self: &Arc<Self>, dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> {
+    pub fn create_anonymous_at(self: &Arc<Self>, dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> {
         let dir = self.lookup_inode_any(dir_path)?;
         dir.tmpfile(mode_perm as u32, &vfs::CreateCtx::root()).ok()
     }

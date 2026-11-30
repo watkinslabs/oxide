@@ -18,9 +18,9 @@ struct DirData { kids: BTreeMap<String, InodeRef> }
 /// and perm-bearing directory builders).
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir_data(kids: &[(&str, InodeRef)]) -> Arc<DirData> {

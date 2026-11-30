@@ -12,16 +12,17 @@ Single tree of files/dirs/inode-typed objects abstracting underlying FSes. Path 
 4. Mount stacking: ≤1 FS mounted on a directory per mount-ns at a time.
 5. Path resolution termination: with `RESOLVE_NO_SYMLINKS` honored OR symlink-depth ≤40, every resolution terminates O(component_count) inode lookups.
 6. No data races on inode metadata: mutations (size, mtime) via `i_lock`; cached attrs via seqlock for readers.
+7. Inode acquisition returns one typed counted hold: lookup, create, mkdir, tmpfile, root and iget adopt a birth/count or acquire from borrowed storage. Winning dentry publication consumes it; errors and race losers release it through iput outside publication locks. An Arc alone pins memory, not filesystem resources. Borrowed alias publication explicitly acquires a hold; no implicit backend-specific ownership convention.
 
 ## 2 Public ifc
 
 ```rust
 pub trait Inode: Send+Sync {
   fn ino(&self) -> Ino; fn mode(&self) -> FileMode; fn size(&self) -> u64;
-  fn lookup(&self, name:&OsStr) -> KR<Arc<dyn Inode>>;
-  fn create(&self, name:&OsStr, mode:FileMode) -> KR<Arc<dyn Inode>>;
+  fn lookup(&self, name:&OsStr) -> KR<InodeHold>;
+  fn create(&self, name:&OsStr, mode:FileMode) -> KR<InodeHold>;
   fn unlink(&self, name:&OsStr) -> KR<()>;
-  fn mkdir(&self, name:&OsStr, mode:FileMode) -> KR<Arc<dyn Inode>>;
+  fn mkdir(&self, name:&OsStr, mode:FileMode) -> KR<InodeHold>;
   fn rmdir(&self, name:&OsStr) -> KR<()>;
   fn rename(&self, ...) -> KR<()>;
   fn read(&self, off:u64, buf:&mut[u8]) -> KR<usize>;
@@ -146,12 +147,14 @@ defaulted one wins silently. `userxattr` forces `redirect_dir=nofollow` and
 ## 8 Concurrency
 
 - Dentry cache: RCU read, spinlock insert, class `Dentry`.
-- Inode cache: same shape, class `Inode`.
-- Per-inode `i_lock`: rwlock for content+metadata.
+- Inode cache: weak allocation index, class `Superblock`; a memory snapshot alone owns no logical inode reference.
+- Per-inode `i_lock`: class `Inode` spinlock coordinating counted acquisition with the final decrement and dying-state publication. Non-final release uses the atomic fast path. Cached acquisition snapshots without nesting the cache lock, then checks identity in `Inode` → `Superblock` order. Filesystem I/O and destruction run after unlocking both.
+- Per-inode `i_rwsem`: sleeping read/write exclusion for filesystem operations, distinct from the reference/state spinlock.
 - Mount table: RCU + spinlock, class `MountTable`.
 - FD table: per-process spinlock, class `FdTable`.
 - Spinlock order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock`.
 - Cross-directory rename holds the superblock's sleeping topology lock through dcache publication. Both parents must have a common ancestor. An ancestor parent locks first; unrelated parents lock in call order. A same-parent rename takes only that parent's exclusive `i_rwsem`.
+- Final mapped-file release runs after the memory-map write transaction, page-table locks and TLB callbacks complete; detached/replaced VMAs and failed incoming mappings retain their backing until that boundary.
 - Rmdir and ordinary rename-over of a directory nest the victim's exclusive `i_rwsem` under the parent locks. Successful removal sets `S_DEAD` on the victim before unlocking it. Getdents checks that flag under a shared `i_rwsem` before emitting dots or invoking the backend. A removed directory returns `ENOENT` even through an existing open description.
 
 ## 9 Perf budget

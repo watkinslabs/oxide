@@ -29,7 +29,7 @@ const DIR_MODE: u16 = 0o755;
 
 struct RootDirOps;
 impl InodeOps for RootDirOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Err(vfs::VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> { Err(vfs::VfsError::Enoent) }
 }
 
 fn root_inode() -> InodeRef {
@@ -44,7 +44,7 @@ fn root_provider() -> Option<Arc<Dentry>> { ROOT.get().cloned() }
 struct RootFs { root: InodeRef }
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs" }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 
 /// Mount `rootfs` as the namespace root, exactly as boot does.

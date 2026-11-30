@@ -38,7 +38,7 @@ fn user(uid: u32, gid: u32, groups: &[u32]) -> Cred {
 }
 
 /// A directory owned by gid 500 carrying the set-group-id bit.
-fn sgid_dir(fs: &Arc<F2fs>, name: &str) -> InodeRef {
+fn sgid_dir(fs: &Arc<F2fs>, name: &str) -> vfs::InodeHold {
     let root = fs.root_inode().expect("root");
     let dir = root.mkdir(name, 0o775, &CreateCtx::root()).expect("mkdir");
     dir.set_owner(0, 500).expect("owner");

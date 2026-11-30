@@ -153,8 +153,8 @@ fn fsync_makes_a_files_bytes_durable() {
     let root = fs.root_inode().unwrap();
     let file = root.create_child("j", 0o644, &CreateCtx::root()).unwrap();
     file.write(0, b"committed").unwrap();
-    let dentry = vfs::Dentry::new_root(file.clone());
-    let f = File::new(file.clone(), dentry, OpenFlags::empty());
+    let dentry = vfs::Dentry::new_root(Arc::clone(&file));
+    let f = File::new(Arc::clone(&file), dentry, OpenFlags::empty());
     crate::mount::ops::F2fsOps.fsync(&f, false).unwrap();
     let fs = remount(&dev);
     let root = fs.root_inode().unwrap();
@@ -177,8 +177,8 @@ fn fsync_costs_a_chain_and_not_a_checkpoint() {
     fs.checkpoint().unwrap();
     file.write(0, b"promised").unwrap();
     let before = fs.volume.lock().checkpoint().version;
-    let dentry = vfs::Dentry::new_root(file.clone());
-    let f = File::new(file.clone(), dentry, OpenFlags::empty());
+    let dentry = vfs::Dentry::new_root(Arc::clone(&file));
+    let f = File::new(Arc::clone(&file), dentry, OpenFlags::empty());
     crate::mount::ops::F2fsOps.fsync(&f, false).unwrap();
     assert_eq!(fs.volume.lock().checkpoint().version, before, "a chain, not a pack");
     let fs = remount(&dev);

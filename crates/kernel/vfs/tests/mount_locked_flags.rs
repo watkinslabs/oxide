@@ -47,11 +47,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs(u64);
 impl FileSystem for TFs {
     fn name(&self) -> &str { "lkfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.0)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.0))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()

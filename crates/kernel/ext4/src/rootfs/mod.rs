@@ -92,19 +92,19 @@ pub fn read_file(path: &[u8]) -> Option<Vec<u8>> { root()?.read_file(path) }
 /// # C: O(N_extents) + O(1) block I/O
 pub fn write_file(path: &[u8], data: &[u8]) -> Option<()> { root()?.write_file(path, data) }
 /// # C: O(path components)
-pub fn lookup_inode_any(path: &[u8]) -> Option<vfs::InodeRef> { root()?.lookup_inode_any(path) }
+pub fn lookup_inode_any(path: &[u8]) -> Option<vfs::InodeHold> { root()?.lookup_inode_any(path) }
 /// # C: O(N_entries in dir)
 pub fn lookup_child_ino(dir_ino: u32, name: &str) -> Option<u32> { root()?.lookup_child_ino(dir_ino, name) }
 /// # C: O(1) inode read
-pub fn wrap_any_ino(ino: u32) -> Option<vfs::InodeRef> { root()?.wrap_any_ino(ino) }
+pub fn wrap_any_ino(ino: u32) -> Option<vfs::InodeHold> { root()?.wrap_any_ino(ino) }
 /// # C: O(path components × dir size)
 pub fn stat_path(path: &[u8]) -> Option<(u32, vfs::FileType, u64)> { root()?.stat_path(path) }
 /// # C: O(file size) on first call, O(log N) on cache hit
-pub fn lookup_inode(path: &[u8]) -> Option<vfs::InodeRef> { root()?.lookup_inode(path) }
+pub fn lookup_inode(path: &[u8]) -> Option<vfs::InodeHold> { root()?.lookup_inode(path) }
 /// # C: O(N parent entries)
-pub fn create_at(path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> { root()?.create_at(path, mode_perm) }
+pub fn create_at(path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> { root()?.create_at(path, mode_perm) }
 /// # C: O(1) inode alloc + 1 I/O
-pub fn create_anonymous_at(dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> {
+pub fn create_anonymous_at(dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> {
     root()?.create_anonymous_at(dir_path, mode_perm)
 }
 

@@ -42,10 +42,10 @@ fn device_index(name: &str) -> Option<u32> { name.strip_prefix(ZRAM_DEVICE_PREFI
 /// one authoritative device table rather than a debugfs-side registry.
 struct ZramRootOps;
 impl vfs::InodeOps for ZramRootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let index = device_index(name).ok_or(VfsError::Enoent)?;
         let zram = drv_zram::by_index(index).ok_or(VfsError::Enoent)?;
-        Ok(make_device_inode(index, zram))
+        Ok(vfs::InodeHold::adopt(make_device_inode(index, zram)))
     }
 }
 impl FileOps for ZramRootOps {
@@ -75,10 +75,10 @@ impl FileOps for ZramRootOps {
 struct ZramDeviceData { zram: Arc<drv_zram::Zram> }
 struct ZramDeviceOps;
 impl vfs::InodeOps for ZramDeviceOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         if name != BLOCK_STATE_LEAF { return Err(VfsError::Enoent); }
         let data = inode.private::<ZramDeviceData>().ok_or(VfsError::Einval)?;
-        Ok(make_block_state_inode(Arc::clone(&data.zram), inode.ino()))
+        Ok(vfs::InodeHold::adopt(make_block_state_inode(Arc::clone(&data.zram), inode.ino())))
     }
 }
 impl FileOps for ZramDeviceOps {

@@ -70,11 +70,11 @@ fn dev_index_target(dev: &drv::Device) -> Option<Vec<u8>> {
 /// this from `drv::devices()` keeps add/remove/readd behavior registry-owned.
 struct SysDevIndexOps;
 impl InodeOps for SysDevIndexOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let kind = inode.private::<DevIndexData>().ok_or(VfsError::Einval)?.kind;
         let dev = find_dev_by_index(kind, name).ok_or(VfsError::Enoent)?;
         let target = dev_index_target(&dev).ok_or(VfsError::Enoent)?;
-        Ok(make_device_link_inode(dev, target))
+        Ok(vfs::InodeHold::adopt(make_device_link_inode(dev, target)))
     }
 }
 impl FileOps for SysDevIndexOps {

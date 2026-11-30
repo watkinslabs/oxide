@@ -1,9 +1,9 @@
 use super::*;
 use namespace_identity::NamespaceRef;
 
-fn inode_file(inode: InodeRef) -> Arc<vfs::File> {
-    let dentry = vfs::Dentry::new(None, String::from("nsfs"), inode.clone());
-    vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDONLY)
+fn inode_file(inode: InodeHold) -> Arc<vfs::File> {
+    let dentry = vfs::Dentry::new(None, String::from("nsfs"), Arc::clone(&inode));
+    vfs::File::new(Arc::clone(&inode), dentry, vfs::OpenFlags::O_RDONLY)
 }
 
 fn uts_owner() -> NamespaceRef {

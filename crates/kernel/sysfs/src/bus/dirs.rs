@@ -23,11 +23,11 @@ fn is_root_device(dev: &drv::Device) -> bool {
 /// `/sys/devices/pci0000:00` or `/sys/devices/virtio` — real device dirs.
 struct DevicesRootOps;
 impl InodeOps for DevicesRootOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let bus = inode.private::<BusData>().ok_or(VfsError::Einval)?.bus;
         match find_dev(bus, name) {
             Some(dev) if is_root_device(&dev) => {
-                Ok(make_device_dir_inode(dev))
+                Ok(vfs::InodeHold::adopt(make_device_dir_inode(dev)))
             }
             _ => Err(VfsError::Enoent),
         }
@@ -54,12 +54,12 @@ pub(super) fn make_devices_root_inode(bus: &'static str) -> InodeRef {
 /// `/sys/bus/<bus>/devices` — symlinks into the canonical /sys/devices dir.
 struct BusDevicesOps;
 impl InodeOps for BusDevicesOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let bus = inode.private::<BusData>().ok_or(VfsError::Einval)?.bus;
         let dev = find_dev(bus, name).ok_or(VfsError::Enoent)?;
         let canon = dev_canon_exact(&dev).ok_or(VfsError::Enoent)?;
         let t = alloc::format!("../../../{canon}");
-        Ok(make_device_link_inode(dev, t.into_bytes()))
+        Ok(vfs::InodeHold::adopt(make_device_link_inode(dev, t.into_bytes())))
     }
 }
 impl FileOps for BusDevicesOps {
@@ -84,10 +84,10 @@ pub(super) fn make_bus_devices_inode(bus: &'static str) -> InodeRef {
 /// `/sys/bus/<bus>/drivers` — one dir per registered model driver.
 struct BusDriversOps;
 impl InodeOps for BusDriversOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let bus = inode.private::<BusData>().ok_or(VfsError::Einval)?.bus;
         if let Some(driver) = drv::driver_names_for_bus(bus).into_iter().find(|n| *n == name) {
-            return Ok(make_driver_dir_inode(bus, driver));
+            return Ok(vfs::InodeHold::adopt(make_driver_dir_inode(bus, driver)));
         }
         Err(VfsError::Enoent)
     }

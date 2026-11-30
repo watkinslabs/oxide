@@ -321,7 +321,7 @@ fn fd_lookup_for(tid_opt: Option<u32>, name: &str) -> KResult<InodeRef> {
 /// TARGET task's live fd table (`tid = None` ⇒ caller's own, for `/proc/self`).
 struct ProcSelfFdOps { tid: Option<u32> }
 impl InodeOps for ProcSelfFdOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> { fd_lookup_for(self.tid, name) }
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> { fd_lookup_for(self.tid, name).map(vfs::InodeHold::adopt) }
 }
 impl FileOps for ProcSelfFdOps {
     /// kernfs / procfs attributes always install a `->poll`. # C: O(1)

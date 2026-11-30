@@ -31,7 +31,7 @@ fn set_ns(ns: u64) {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -39,7 +39,7 @@ fn make_tdir(ino: u64) -> InodeRef {
 struct NFs { ino: u64 }
 impl FileSystem for NFs {
     fn name(&self) -> &str { "nfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.ino))) }
 }
 
 /// `check_mnt` is true only while the caller's ns equals the mount's ns.

@@ -12,7 +12,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use syscall::errno::Errno;
 use vfs::types::{FileType, S_IFCHR, S_IFREG};
-use vfs::InodeRef;
+use vfs::InodeHold;
 
 use crate::config::{Config, RedirectMode};
 use crate::layers::{LayerStack, OvlEntry};
@@ -26,7 +26,7 @@ use super::remove::{lower_positive, remove_name};
 use super::rename::rename;
 
 /// A two-layer mount, with the writable layer's root already present.
-fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeRef, InodeRef) {
+fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeHold, InodeHold) {
     let up = layer(0);
     let lo = layer(1);
     let (s, root) = stack(config, Some(up.clone()), &[lo.clone()], &[]);

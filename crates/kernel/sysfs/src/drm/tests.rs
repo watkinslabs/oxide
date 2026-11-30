@@ -194,7 +194,7 @@ fn drm_uevent_attr_accepts_o_trunc_open() {
     let fdt = vfs::FdTable::new();
     let fd = vfs::file::install_open_at(
         &fdt,
-        uevent,
+        uevent.inode().clone(),
         dentry,
         vfs::OpenFlags::O_WRONLY | vfs::OpenFlags::O_TRUNC,
         0,

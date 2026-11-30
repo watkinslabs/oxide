@@ -56,7 +56,7 @@ impl FatOps {
     }
 
     /// Build the inode for an entry found in `parent`. # C: O(cluster bytes)
-    fn child(node: &FatNode, dir: &DirHandle, hit: &DirEntry) -> InodeRef {
+    fn child(node: &FatNode, dir: &DirHandle, hit: &DirEntry) -> vfs::InodeHold {
         let location = ident::location_of(&hit.entry, &node.location);
         node_inode(Arc::clone(&node.fs), Some(hit.entry), location, dir.cluster, hit.slot,
                    hit.nr_slots)
@@ -113,7 +113,7 @@ impl InodeOps for FatOps {
         Ok(())
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = node.fs.volume.lock().find_entry(&dir, name).map_err(errno_to_vfs)?;
         Ok(Self::child(node, &dir, &hit))
@@ -129,7 +129,7 @@ impl InodeOps for FatOps {
     /// `mode` and the umask are read and discarded: this filesystem stores no
     /// permission bits, and what an entry presents with is the mount's
     /// `fmask=`/`dmask=` answer rather than anything the creator asked for.
-    fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let mut v = node.fs.volume.lock();
         let now = now_for(v.options());
@@ -138,7 +138,7 @@ impl InodeOps for FatOps {
         Ok(Self::child(node, &dir, &hit))
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let mut v = node.fs.volume.lock();
         let now = now_for(v.options());

@@ -25,7 +25,7 @@ fn tdir() -> InodeRef {
 struct PlainFs;
 impl FileSystem for PlainFs {
     fn name(&self) -> &str { "ext4" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 /// A tmpfs-shaped backend that publishes `size=`/`nr_inodes=`/`mode=` like
@@ -33,7 +33,7 @@ impl FileSystem for PlainFs {
 struct TmpFs;
 impl FileSystem for TmpFs {
     fn name(&self) -> &str { "tmpfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
     fn show_options(&self) -> String {
         String::from(",size=10240k,nr_inodes=2560,mode=755")
     }
@@ -67,7 +67,7 @@ impl SuperOps for SbRichOps {
 struct SbRichFs;
 impl FileSystem for SbRichFs {
     fn name(&self) -> &str { "sbrichfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { Some(Arc::new(SbRichOps)) }
     // Distinct from the SuperOps tail so a regression that reads this instead
     // of the SB would be caught by the assert below.

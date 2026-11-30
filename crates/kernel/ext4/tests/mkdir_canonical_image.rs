@@ -33,7 +33,7 @@ fn snapshot(dev: &dyn BlockDevice) -> Arc<MemDisk<TaskList>> {
     disk(&read.buffer)
 }
 
-fn parent(fs: &ext4::rootfs::Ext4Mount) -> vfs::InodeRef {
+fn parent(fs: &ext4::rootfs::Ext4Mount) -> vfs::InodeHold {
     let root = fs.root().unwrap();
     let _guard = root.inode_lock();
     // Instantiate after set_sb: the bootstrap root wrapper predates canonical
@@ -53,7 +53,7 @@ fn parent_links_survive(image: &[u8]) {
         root.mkdir(name, 0o755, &vfs::CreateCtx::root()).unwrap();
     }
     assert_eq!(root.nlink(), links + 3);
-    let file = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let file = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     file.vfs_fsync(false).unwrap();
     // Snapshot before dropping the original mount: Drop must not hide a missing commit.
     let recovered = ext4::Mount::open(snapshot(&*dev)).unwrap();
@@ -86,7 +86,7 @@ fn canonical_mkdir_parent_write_failure_rolls_back_and_retries() {
     }
     assert_eq!(parent.nlink(), links);
     assert!(parent.lookup("failed").is_err());
-    let file = File::new(parent.clone(), Dentry::new_root(parent.clone()), OpenFlags::O_RDONLY);
+    let file = File::new(Arc::clone(&parent), Dentry::new_root(Arc::clone(&parent)), OpenFlags::O_RDONLY);
     file.vfs_fsync(false).unwrap();
     let recovered = ext4::Mount::open(snapshot(&*dev)).unwrap();
     assert!(recovered.lookup_path(b"/parent/failed").is_err());

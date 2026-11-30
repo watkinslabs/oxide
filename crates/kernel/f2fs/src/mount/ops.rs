@@ -76,7 +76,7 @@ impl F2fsOps {
     /// Make something under `inode`, with the owner the caller's context
     /// names. # C: O(depth) blocks
     fn make(inode: &Inode, name: &str, ftype: FileType, perm: u32, rdev: u32,
-            body: Option<&[u8]>, ctx: &CreateCtx, named: bool) -> KResult<InodeRef> {
+            body: Option<&[u8]>, ctx: &CreateCtx, named: bool) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         if !node.fs.is_writable() { return Err(VfsError::Erofs); }
         // The umask is applied by `inherited` and not here: it is a property of

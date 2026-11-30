@@ -56,7 +56,7 @@ fn drain(dir: &InodeRef, budget: usize) -> Vec<(String, u64, FileType)> {
 }
 
 /// A tmpfs `/dir` holding `names` as regular files.
-fn fixture(names: &[&str]) -> (std::sync::Arc<TmpfsFs>, InodeRef) {
+fn fixture(names: &[&str]) -> (std::sync::Arc<TmpfsFs>, vfs::InodeHold) {
     let fs = TmpfsFs::new(String::from("fixture"));
     let root = fs.root_inode();
     let dir = root.mkdir("dir", 0o755, &CreateCtx::root()).expect("mkdir dir");

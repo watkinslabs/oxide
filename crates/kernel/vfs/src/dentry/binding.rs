@@ -60,16 +60,26 @@ impl Dentry {
     pub fn is_negative(&self) -> bool { self.inode.ptr.load(Ordering::Acquire).is_null() }
 
     /// Publish an uncounted inode or a negative binding. # C: O(1) plus release hooks
-    pub fn set_inode(&self, inode: Option<InodeRef>) { self.replace_inode(inode, false); }
+    pub fn set_inode(&self, inode: Option<InodeRef>) { self.replace_inode(inode, None); }
+
+    pub(crate) fn install_inode(&self, inode: crate::InodeHold) -> bool {
+        self.replace_inode(Some(inode.inode().clone()), Some(inode))
+    }
 
     /// Publish the inode and transfer the icache hold under one writer lock.
     /// Run filesystem callbacks after releasing it. # C: O(1) plus release hooks
-    pub(crate) fn replace_inode(&self, inode: Option<InodeRef>, take_hold: bool) {
+    pub(crate) fn replace_inode(&self, inode: Option<InodeRef>, hold: Option<crate::InodeHold>) -> bool {
         let bits = type_bits_for(&inode) | if inode.is_none() { D_NEGATIVE } else { 0 };
         let (old, held) = {
             let mut counted = self.inode.counted.lock();
-            let next_counted = take_hold && inode.is_some();
-            if let Some(i) = inode.as_ref().filter(|_| take_hold) { i.igrab(); }
+            let next_counted = hold.is_some();
+            if let Some(hold) = hold {
+                if !self.inode.ptr.load(Ordering::Relaxed).is_null() {
+                    drop(counted);
+                    return false;
+                }
+                drop(hold.into_inode());
+            }
             let next = raw(inode);
             let publish_flags = || {
                 let _ = self.d_flags.fetch_update(Ordering::Release, Ordering::Relaxed,
@@ -82,13 +92,22 @@ impl Dentry {
             if !next.is_null() { publish_flags(); }
             (old, core::mem::replace(&mut *counted, next_counted))
         };
-        if old.is_null() { return; }
+        if old.is_null() { return true; }
         // SAFETY: swapping out the binding transfers its sole published Arc to
         // this writer, which keeps it alive through the read-side grace period.
         let old = unsafe { Arc::from_raw(old) };
         if let Some(f) = self.d_op.and_then(|o| o.d_iput) { f(self, old.clone()); }
         if held { dentry_iput(old.clone()); }
         sync::call_rcu(Box::new(move || drop(old)));
+        true
+    }
+
+    /// Transfer a count into a positive dentry before making it visible.
+    pub(crate) fn adopt_initial_hold(&self, inode: crate::InodeHold) {
+        let mut counted = self.inode.counted.lock();
+        debug_assert!(!*counted && self.references_inode(&inode));
+        *counted = true;
+        drop(inode.into_inode());
     }
 
     /// Acquire one icache hold on a freshly constructed positive dentry. # C: O(1)

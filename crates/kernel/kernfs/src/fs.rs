@@ -1,7 +1,7 @@
 use alloc::sync::{Arc, Weak};
 
 use vfs::superblock::SuperBlock;
-use vfs::{Ino, InodeRef};
+use vfs::Ino;
 
 use crate::tree::PseudoDir;
 
@@ -38,7 +38,7 @@ impl vfs::fs::FileSystem for PseudoFs {
         self.magic
     }
 
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         Some(self.root.as_inode())
     }
 

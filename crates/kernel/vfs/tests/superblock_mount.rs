@@ -24,7 +24,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -36,7 +36,7 @@ struct TestFs { magic: u64, root_ino: u64 }
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "testfs" }
     fn magic(&self) -> u64 { self.magic }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 
 /// T-mount-sb: a registered fs mounts via a SuperBlock with a valid s_root

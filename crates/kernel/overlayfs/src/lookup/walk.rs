@@ -15,7 +15,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::sync::Arc;
 use syscall::errno::Errno;
-use vfs::InodeRef;
+use vfs::{InodeHold, InodeRef};
 
 use crate::layers::Layer;
 
@@ -28,15 +28,15 @@ use super::single::{is_dir, single};
 /// and the layer's root for a name that an absolute redirect turned into a
 /// path.
 /// # C: O(components · log n)
-pub fn layer(base: &InodeRef, d: &mut Data, l: &Arc<Layer>) -> Result<Option<InodeRef>, Errno> {
+pub fn layer(base: &InodeRef, d: &mut Data, l: &Arc<Layer>) -> Result<Option<InodeHold>, Errno> {
     if !d.name.starts_with('/') {
         let name = d.name.clone();
         return single(base, d, l, &name, 0, "");
     }
 
     let mut rem = d.name.len() - 1;
-    let mut found: Option<InodeRef> = None;
-    let mut cur = base.clone();
+    let mut found: Option<InodeHold> = None;
+    let mut cur = InodeHold::acquire(base);
     loop {
         if !is_dir(&cur) { break; }
         let start = d.name.len() - rem;

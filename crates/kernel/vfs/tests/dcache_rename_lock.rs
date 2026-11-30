@@ -22,8 +22,8 @@ fn read_begin_returns_even_quiescent_snapshot() {
 #[test]
 fn d_move_advances_global_rename_seqcount() {
     let r = Dentry::new_root(dir(1));
-    let dst = d_add(&r, "dst", dir(20));
-    d_add(&r, "old", dir(21));
+    let dst = d_add(&r, "dst", vfs::InodeHold::adopt(dir(20)));
+    d_add(&r, "old", vfs::InodeHold::adopt(dir(21)));
 
     // A whole-path walker snapshots the global rename seqcount before reading
     // the path's components.

@@ -64,7 +64,7 @@ fn mounted() -> (Arc<F2fs>, Disk) {
 
 /// A volume holding one file owned by `OWNER`, mounted FRESH: nothing is held,
 /// which is the only state in which an acquisition the hook makes is visible.
-fn fresh_with_file(name: &str) -> (Arc<F2fs>, InodeRef) {
+fn fresh_with_file(name: &str) -> (Arc<F2fs>, vfs::InodeHold) {
     let (fs, dev) = mounted();
     file_of(&fs, name);
     fs.mark_clean().expect("checkpoint");
@@ -84,7 +84,7 @@ fn fresh_with_file(name: &str) -> (Arc<F2fs>, InodeRef) {
 const QUOTA_INO: u32 = 9;
 
 /// A regular file under the root owned by `OWNER`.
-fn file_of(fs: &Arc<F2fs>, name: &str) -> InodeRef {
+fn file_of(fs: &Arc<F2fs>, name: &str) -> vfs::InodeHold {
     let root = fs.root_inode().expect("root");
     let ctx = vfs::CreateCtx::root();
     F2fsOps.create(&root, name, vfs::mk_mode(vfs::FileType::Regular, 0o644), &ctx).expect("create");
@@ -108,7 +108,7 @@ fn plain_mount() -> Arc<F2fs> {
 
 /// A handle over `inode`, built the way an open builds one.
 fn handle(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
-    File::new(inode.clone(), vfs::dcache::d_obtain_alias(inode.clone()), flags)
+    File::new(inode.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(inode)), flags)
 }
 
 /// A writable handle is where the reference brings a file's quota records in,

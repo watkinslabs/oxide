@@ -47,6 +47,7 @@ mod mode;
 mod pos_lock;
 mod kernel_open;
 mod open;
+pub(crate) use open::publish_open_dentry;
 pub(crate) mod readahead;
 mod fsync;
 mod tty_audit;

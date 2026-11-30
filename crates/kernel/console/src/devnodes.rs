@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::shared_node_factory::shared_node;
 use crate::vcs::make_vcs_inode;
 use crate::nodes::{make_console_inode, make_serial_inode, make_tty_alias_inode, make_ttynull_inode};
 use crate::vt_console::console_rdev;
@@ -9,15 +10,13 @@ use crate::vt_console::console_rdev;
 pub fn try_register_devnodes() -> drv::KResult<()> {
     let mut published = Vec::new();
 
-    push_tty_node(&mut published, "console", crate::devnum::system_console_rdev(), Arc::new(|| crate::system_console_inode()))?;
+    push_tty_node(&mut published, "console", crate::devnum::system_console_rdev(), Arc::new(|| vfs::InodeHold::adopt(crate::system_console_inode())))?;
 
-    let tty: vfs::InodeRef = make_tty_alias_inode();
-    let tty0: vfs::InodeRef = make_console_inode(0);
-    push_tty_node(&mut published, "tty", crate::devnum::tty_alias_rdev(), Arc::new(move || Arc::clone(&tty)))?;
-    push_tty_node(&mut published, "tty0", console_rdev(0), Arc::new(move || Arc::clone(&tty0)))?;
+    push_tty_node(&mut published, "tty", crate::devnum::tty_alias_rdev(), shared_node(vfs::InodeHold::adopt(make_tty_alias_inode())))?;
+    push_tty_node(&mut published, "tty0", console_rdev(0), shared_node(vfs::InodeHold::adopt(make_console_inode(0))))?;
 
-    push_tty_node(&mut published, cmdline::serial_line_name(), crate::serial::serial_rdev(), Arc::new(make_serial_inode))?;
-    push_tty_node(&mut published, "ttynull", crate::devnum::ttynull_rdev(), Arc::new(make_ttynull_inode))?;
+    push_tty_node(&mut published, cmdline::serial_line_name(), crate::serial::serial_rdev(), Arc::new(|| vfs::InodeHold::adopt(make_serial_inode())))?;
+    push_tty_node(&mut published, "ttynull", crate::devnum::ttynull_rdev(), Arc::new(|| vfs::InodeHold::adopt(make_ttynull_inode())))?;
 
     for vt in 1..=tty::N_VT as u8 {
         let mut name = String::with_capacity(6);
@@ -30,19 +29,17 @@ pub fn try_register_devnodes() -> drv::KResult<()> {
             &mut published,
             &name,
             console_rdev(vt),
-            Arc::new(move || make_console_inode(vt)),
+            Arc::new(move || vfs::InodeHold::adopt(make_console_inode(vt))),
         )?;
     }
 
-    let vcs: vfs::InodeRef = make_vcs_inode(false);
-    let vcs2 = Arc::clone(&vcs);
-    push_tty_node(&mut published, "vcs", crate::devnum::vcs_rdev(false), Arc::new(move || Arc::clone(&vcs)))?;
-    push_tty_node(&mut published, "vcs0", crate::devnum::vcs_rdev(false), Arc::new(move || Arc::clone(&vcs2)))?;
+    let vcs = shared_node(vfs::InodeHold::adopt(make_vcs_inode(false)));
+    push_tty_node(&mut published, "vcs", crate::devnum::vcs_rdev(false), Arc::clone(&vcs))?;
+    push_tty_node(&mut published, "vcs0", crate::devnum::vcs_rdev(false), vcs)?;
 
-    let vcsa: vfs::InodeRef = make_vcs_inode(true);
-    let vcsa2 = Arc::clone(&vcsa);
-    push_tty_node(&mut published, "vcsa", crate::devnum::vcs_rdev(true), Arc::new(move || Arc::clone(&vcsa)))?;
-    push_tty_node(&mut published, "vcsa0", crate::devnum::vcs_rdev(true), Arc::new(move || Arc::clone(&vcsa2)))?;
+    let vcsa = shared_node(vfs::InodeHold::adopt(make_vcs_inode(true)));
+    push_tty_node(&mut published, "vcsa", crate::devnum::vcs_rdev(true), Arc::clone(&vcsa))?;
+    push_tty_node(&mut published, "vcsa0", crate::devnum::vcs_rdev(true), vcsa)?;
     Ok(())
 }
 

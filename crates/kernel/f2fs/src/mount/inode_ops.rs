@@ -65,7 +65,7 @@ impl InodeOps for F2fsOps {
         crate::ioctl::vfs::fileattr_set(inode, fa)
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = {
             let v = node.fs.volume.lock();
@@ -81,12 +81,12 @@ impl InodeOps for F2fsOps {
     }
 
     fn create(&self, inode: &Inode, name: &str, mode_bits: u32, ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         Self::make(inode, name, FileType::Regular, mode_bits, 0, None, ctx, true)
     }
 
     fn mkdir(&self, inode: &Inode, name: &str, mode_bits: u32, ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         Self::make(inode, name, FileType::Directory, mode_bits, 0, None, ctx, false)
     }
 
@@ -176,7 +176,7 @@ impl InodeOps for F2fsOps {
 
     /// A file with no name, which the volume keeps on the same orphan list an
     /// unlink of an open file uses.
-    fn tmpfile(&self, inode: &Inode, mode_bits: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode_bits: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         if !node.fs.is_writable() { return Err(VfsError::Erofs); }
         // A file with no name is still a file created in this directory: it takes

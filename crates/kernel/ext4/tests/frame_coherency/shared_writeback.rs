@@ -38,7 +38,7 @@ fn repeated_mapped_stores_across_writeback_refault_and_survive_remount() {
     let va = 0x800000;
     let private = va + PG as u64;
     let write_leaf = Walker::pack_4k_leaf(frame, PageFlags::READ | PageFlags::WRITE | PageFlags::USER);
-    let backing = Arc::new(Backing(inode.clone()));
+    let backing = Arc::new(Backing(Arc::clone(&inode)));
     let rw = vmm::VmaProt::READ | vmm::VmaProt::WRITE;
     for (addr, flags) in [(va, vmm::VmaFlags::SHARED), (private, vmm::VmaFlags::PRIVATE)] {
         mm.mmap(UserVirtAddr::new(addr), PG, rw, flags,

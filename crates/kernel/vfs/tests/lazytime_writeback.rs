@@ -81,7 +81,7 @@ impl Disk {
 /// default `i_op->sync_lazytime` issues.
 struct DiskInodeOps { disk: Arc<Disk> }
 impl InodeOps for DiskInodeOps {
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
     fn update_time(&self, inode: &Inode, now: Timespec64, flags: u32) -> KResult<()> {
         vfs::generic_update_time(inode, now, flags)?;
         self.disk.persist(inode);
@@ -122,7 +122,7 @@ fn build(lazytime: bool) -> (Arc<SuperBlock>, Arc<Disk>) {
 
 /// A regular file resident on `sb`, with its CURRENT (stale) timestamps already
 /// on disk — the state an inode read in from a real filesystem is in.
-fn file_inode(sb: &Arc<SuperBlock>, disk: &Arc<Disk>, ino: u64, nlink: u32) -> InodeRef {
+fn file_inode(sb: &Arc<SuperBlock>, disk: &Arc<Disk>, ino: u64, nlink: u32) -> vfs::InodeHold {
     let stale = Timespec64::from_secs(START_SEC - 10_000);
     let i = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
             Arc::new(DiskInodeOps { disk: disk.clone() }), default_file_ops())
@@ -130,7 +130,7 @@ fn file_inode(sb: &Arc<SuperBlock>, disk: &Arc<Disk>, ino: u64, nlink: u32) -> I
         .times(stale, stale, stale)
         .build();
     disk.persist(&i);
-    sb.iget(ino, || i)
+    sb.iget(ino, || vfs::InodeHold::adopt(i))
 }
 
 /// Read this file, i.e. stamp atime the way `read(2)` does. `mnt_id == 0` is an
@@ -200,7 +200,7 @@ fn fsync_forces_the_deferred_stamp_to_disk() {
     let (sb, disk) = build(true);
     let i = file_inode(&sb, &disk, 24, 1);
     read_file(&i);
-    let f = File::new(i.clone(), Dentry::new_root(i.clone()), OpenFlags::O_RDONLY);
+    let f = File::new(i.inode().clone(), Dentry::new_root(i.inode().clone()), OpenFlags::O_RDONLY);
     f.vfs_fsync(false).expect("fsync");
     assert_eq!(disk.atime(24), now(), "fsync wrote the deferred atime out");
     assert_eq!(i.i_state() & I_DIRTY_TIME, 0, "no deferral left pending");
@@ -215,7 +215,7 @@ fn fdatasync_leaves_a_timestamp_only_deferral_pending() {
     let (sb, disk) = build(true);
     let i = file_inode(&sb, &disk, 25, 1);
     read_file(&i);
-    let f = File::new(i.clone(), Dentry::new_root(i.clone()), OpenFlags::O_RDONLY);
+    let f = File::new(i.inode().clone(), Dentry::new_root(i.inode().clone()), OpenFlags::O_RDONLY);
     f.vfs_fsync(true).expect("fdatasync");
     assert_ne!(disk.atime(25), now(), "fdatasync does not flush a pure timestamp");
     assert_eq!(i.i_state() & I_DIRTY_TIME, I_DIRTY_TIME, "the debt is still recorded");
@@ -233,9 +233,10 @@ fn eviction_of_a_linked_inode_persists_the_deferred_stamp() {
     let (sb, disk) = build(true);
     let i = file_inode(&sb, &disk, 26, 1);
     read_file(&i);
-    sb.iput(i.clone()); // last reference (iget built it at i_count 1)
+    let observed = i.inode().clone();
+    drop(i); // last reference (iget built it at i_count 1)
     assert_eq!(disk.atime(26), now(), "iput wrote the deferred atime out");
-    assert_eq!(i.i_state() & I_DIRTY_TIME, 0, "deferral resolved, not discarded");
+    assert_eq!(observed.i_state() & I_DIRTY_TIME, 0, "deferral resolved, not discarded");
 }
 
 /// An UNLINKED inode is the deliberate exception: it is about to cease to
@@ -248,7 +249,7 @@ fn eviction_of_an_unlinked_inode_spends_no_io_on_timestamps() {
     read_file(&i);
     i.set_nlink(0);
     let before = disk.atime(27);
-    sb.iput(i.clone());
+    drop(i);
     assert_eq!(disk.atime(27), before, "no timestamp write for a file being deleted");
 }
 

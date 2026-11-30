@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use kernfs::PseudoDir;
 use sync::{Spinlock, TaskList as LockClass};
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use super::file::{self, ShowFn, StoreFn};
 
@@ -44,7 +44,7 @@ pub fn proc_fs_root() -> Arc<PseudoDir> {
 /// through the registry would resolve by name and be missing from `ls /proc` —
 /// which is how `/proc/sys` and `/proc/net` are wired, and how this is too.
 /// # C: O(1)
-pub fn proc_fs_inode() -> InodeRef { proc_fs_root().as_inode() }
+pub fn proc_fs_inode() -> vfs::InodeHold { proc_fs_root().as_inode() }
 
 /// Claim `/proc/fs/<name>` for one filesystem. # C: O(N claimed)
 pub fn claim(name: &str) -> KResult<()> {
@@ -103,7 +103,7 @@ pub fn publish_file(fsname: &str, dir: &str, name: &str, mode: u16, show: ShowFn
     let mut path = parent;
     path.push('/');
     path.push_str(name);
-    proc_fs_root().insert_path(&path, inode);
+    proc_fs_root().insert_path(&path, vfs::InodeHold::adopt(inode));
     Ok(())
 }
 

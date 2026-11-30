@@ -54,7 +54,7 @@ fn char_file() -> InodeRef {
 struct TestFs;
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "rotestfs" }
-    fn root(&self) -> Option<InodeRef> { Some(rw_file()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(rw_file())) }
 }
 
 /// Register a fresh mount at `at`, return its `Mount` (carrying a real mnt_id).

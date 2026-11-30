@@ -120,26 +120,26 @@ struct InputDevDirData { identity: InputIdentity }
 struct InputDevDirOps;
 
 impl InodeOps for InputDevDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<InputDevDirData>().ok_or(VfsError::Einval)?;
         let info = input_by_identity(&data.identity).ok_or(VfsError::Enoent)?;
         match name {
-            "uevent" => Ok(make_input_uevent_inode(&info)),
-            "dev" => Ok(crate::make_body_inode(
+            "uevent" => Ok(vfs::InodeHold::adopt(make_input_uevent_inode(&info))),
+            "dev" => Ok(vfs::InodeHold::adopt(crate::make_body_inode(
                 alloc::format!("{}:{}\n", info.dev_t.0, info.dev_t.1).into_bytes(),
                 INO_INPUT_ATTR,
-            )),
-            "subsystem" => Ok(crate::make_symlink_inode(
+            ))),
+            "subsystem" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 alloc::format!(
                     "{}class/input",
                     crate::bus::ups_prefix(
                         &info.sysfs_event_canon().ok_or(VfsError::Enoent)?,
                     ),
                 ).into_bytes(),
-            )),
-            "device" => Ok(crate::make_symlink_inode(
+            ))),
+            "device" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 alloc::format!("../../input{}", info.model.input_id).into_bytes(),
-            )),
+            ))),
             _ => Err(VfsError::Enoent),
         }
     }
@@ -174,27 +174,27 @@ struct InputParentDirData { identity: Option<InputIdentity> }
 struct InputParentDirOps;
 
 impl InodeOps for InputParentDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<InputParentDirData>().ok_or(VfsError::Einval)?;
         let identity = data.identity.as_ref().ok_or(VfsError::Enoent)?;
         let info = input_by_identity(identity).ok_or(VfsError::Enoent)?;
         if let Some(attr) = attrs::lookup(&info, name) {
-            return attr;
+            return attr.map(vfs::InodeHold::adopt);
         }
         match name {
-            "uevent" => Ok(make_input_parent_uevent_inode(&info)),
-            "subsystem" => Ok(crate::make_symlink_inode(
+            "uevent" => Ok(vfs::InodeHold::adopt(make_input_parent_uevent_inode(&info))),
+            "subsystem" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 alloc::format!(
                     "{}class/input",
                     crate::bus::ups_prefix(
                         &info.sysfs_parent_canon().ok_or(VfsError::Enoent)?,
                     ),
                 ).into_bytes(),
-            )),
-            "device" => Ok(crate::make_symlink_inode(
+            ))),
+            "device" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 parent_device_target(&info).ok_or(VfsError::Enoent)?,
-            )),
-            child if child == info.addr => Ok(make_input_event_dir(&info)),
+            ))),
+            child if child == info.addr => Ok(vfs::InodeHold::adopt(make_input_event_dir(&info))),
             _ => Err(VfsError::Enoent),
         }
     }

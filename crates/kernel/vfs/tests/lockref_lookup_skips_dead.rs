@@ -21,7 +21,7 @@ fn guard() -> MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_
 /// Directory inode ops: empty dir, `lookup`→`ENOENT`.
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build()
@@ -37,7 +37,7 @@ fn root() -> Arc<Dentry> { Dentry::new_root(dir(1)) }
 fn d_lookup_skips_dead_but_still_hashed() {
     let _g = guard();
     let r = root();
-    let c = vfs::d_add(&r, "dying", dir(50));
+    let c = vfs::d_add(&r, "dying", vfs::InodeHold::adopt(dir(50)));
     assert!(vfs::d_lookup(&r, "dying").is_some(), "a live dentry is a normal hit");
     c.mark_dead();
     assert_eq!(c.d_count(), LOCKREF_DEAD, "mark_dead stamps the kill sentinel");
@@ -52,7 +52,7 @@ fn d_lookup_skips_dead_but_still_hashed() {
 fn d_lookup_is_refcount_neutral_and_marks_referenced() {
     let _g = guard();
     let r = root();
-    let c = vfs::d_add(&r, "f", dir(51));
+    let c = vfs::d_add(&r, "f", vfs::InodeHold::adopt(dir(51)));
     assert_eq!(c.d_count(), 0, "fresh cached dentry is unused");
     let hit = vfs::d_lookup(&r, "f").expect("hit");
     assert!(Arc::ptr_eq(&hit, &c), "lookup returns the canonical dentry");
@@ -71,7 +71,7 @@ static DEL_OPS: DentryOps = DentryOps {
 fn dput_to_zero_marks_dead_before_unhash() {
     let _g = guard();
     let r = Dentry::new_root(dir(1)).set_d_op(&DEL_OPS);
-    let c = vfs::d_add(&r, "k", dir(52));
+    let c = vfs::d_add(&r, "k", vfs::InodeHold::adopt(dir(52)));
     assert!(c.is_hashed());
     let held = vfs::dget(&c);    // d_count 1
     vfs::dput(held);             // d_count 0 -> d_delete -> dentry_kill

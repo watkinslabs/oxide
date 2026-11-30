@@ -38,9 +38,9 @@ fn file(ino: u64) -> InodeRef {
 
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -68,9 +68,9 @@ static TRIG: Trigger = Trigger {
 
 struct TrigDirOps;
 impl InodeOps for TrigDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        let r = d.kids.get(name).cloned().ok_or(VfsError::Enoent)?;
+        let r = d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)?;
         // Fire the rename AFTER computing the result but before the walk
         // commits this component — exactly the race the seqlock must catch.
         if TRIG.armed.swap(false, Ordering::SeqCst) {
@@ -96,7 +96,7 @@ fn rename_during_walk_is_detected_and_restarts() {
     let root = Dentry::new_root(root_inode);
 
     // A pre-cached dentry the trigger will `d_move` (advancing rename_lock).
-    let src = d_add(&root, "src", file(0x5));
+    let src = d_add(&root, "src", vfs::InodeHold::adopt(file(0x5)));
     TRIG.src.set(src).ok();
     TRIG.parent.set(root.clone()).ok();
     TRIG.armed.store(true, Ordering::SeqCst);
@@ -126,7 +126,7 @@ fn concurrent_renames_never_tear_the_result() {
 
     // A mover thread streams renames of an UNRELATED name, advancing the global
     // rename seqcount so concurrent /a/b/c walks must seqretry (then degrade).
-    let mut cur = d_add(&root, "m0", file(0x50));
+    let mut cur = d_add(&root, "m0", vfs::InodeHold::adopt(file(0x50)));
     let root2 = root.clone();
     let mover = std::thread::spawn(move || {
         for i in 0..4000u32 {

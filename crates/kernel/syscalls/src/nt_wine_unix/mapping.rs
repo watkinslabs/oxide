@@ -68,7 +68,7 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     if mapped_size == 0 || mapped_size as u64 > section.size() as u64 - start { return STATUS_INVALID_PARAMETER; }
     let protection = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { vmm::VmaProt::READ | vmm::VmaProt::WRITE } else { vmm::VmaProt::READ };
     let backing = if let Some(file) = section.file() {
-        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file.inode().clone()), off: start }
+        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: start }
     } else {
         vmm::VmaBacking::KernelBytes { data: section.bytes(), off: start as usize }
     };
@@ -121,7 +121,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Some(base) = hal::UserVirtAddr::new(base_raw) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let backing = if let Some(file) = section.file() {
-        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file.inode().clone()), off: offset }
+        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset }
     } else {
         vmm::VmaBacking::KernelBytes { data: section.bytes(), off: offset as usize }
     };

@@ -56,7 +56,7 @@ fn unprivileged() -> Cred {
            cap_fowner: false, cap_chown: false, cap_fsetid: false, ..Cred::root() }
 }
 
-struct Tree { _fs: Arc<TmpfsFs>, root_dentry: Arc<Dentry>, root_inode: InodeRef }
+struct Tree { _fs: Arc<TmpfsFs>, root_dentry: Arc<Dentry>, root_inode: vfs::InodeHold }
 
 fn tree() -> Tree {
     let fs = TmpfsFs::new(String::from("cwd"));
@@ -66,7 +66,7 @@ fn tree() -> Tree {
 }
 
 fn child_path(t: &Tree, parent: &Arc<Dentry>, parent_inode: &InodeRef, name: &str, mode: u32)
-    -> (VfsPath, Arc<Dentry>, InodeRef)
+    -> (VfsPath, Arc<Dentry>, vfs::InodeHold)
 {
     let _ = t;
     let inode = parent_inode.mkdir(name, mode, &CreateCtx::root()).expect("mkdir");
@@ -139,7 +139,7 @@ fn chdir_rejects_a_non_directory_with_enotdir() {
     install_current("cwd-notdir");
     let file = t.root_inode.create_child("f", FILE_MODE, &CreateCtx::root()).expect("create");
     let dentry = Dentry::new_child(&t.root_dentry, "f", Some(Arc::clone(&file)));
-    let path = VfsPath { mnt_id: ANON_MNT, dentry, inode: file, last_component: None };
+    let path = VfsPath { mnt_id: ANON_MNT, dentry, inode: Arc::clone(&file), last_component: None };
 
     assert_eq!(set_fs_pwd(path, &Cred::root()), enotdir());
     assert_eq!(getcwd_path().expect("cwd unchanged"), "/", "a failed chdir must not move the pwd");

@@ -12,7 +12,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use syscall::errno::Errno;
 use vfs::types::FileType;
-use vfs::{InodeRef, VfsError};
+use vfs::{InodeHold, InodeRef, VfsError};
 
 use crate::config::Config;
 use crate::layers::Layer;
@@ -45,7 +45,7 @@ pub fn check_metacopy(config: &Config, inode: &InodeRef) -> Result<usize, Errno>
 /// this name — which is not an error, and may still have set `stop`.
 /// # C: O(log n) plus the layer's own lookup
 pub fn single(base: &InodeRef, d: &mut Data, layer: &Arc<Layer>, name: &str, prelen: usize,
-              post: &str) -> Result<Option<InodeRef>, Errno> {
+              post: &str) -> Result<Option<InodeHold>, Errno> {
     let last_element = post.is_empty();
     let config = &d.stack.config;
 

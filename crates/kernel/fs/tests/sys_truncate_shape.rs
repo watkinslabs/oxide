@@ -58,7 +58,7 @@ fn clear_current() {
     vfs::clear_rlimit_fsize_hook();
 }
 
-struct Fixture { _fs: Arc<TmpfsFs>, root: InodeRef }
+struct Fixture { _fs: Arc<TmpfsFs>, root: vfs::InodeHold }
 
 fn fixture() -> Fixture {
     let fs = TmpfsFs::new(String::from("trunc"));

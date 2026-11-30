@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use syscall::errno::Errno;
 use vfs::inode_ops::CreateCtx;
-use vfs::InodeRef;
+use vfs::InodeHold;
 
 use crate::config::{Config, RedirectMode};
 use crate::layers::{LayerStack, OvlEntry};
@@ -18,7 +18,7 @@ use crate::uapi::{Marker, MARKER_YES};
 use super::merge::lookup;
 
 /// A two-layer mount with the given configuration.
-fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeRef, InodeRef) {
+fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeHold, InodeHold) {
     let up = layer(0);
     let lo = layer(1);
     let (s, root) = stack(config, Some(up.clone()), &[lo.clone()], &[]);

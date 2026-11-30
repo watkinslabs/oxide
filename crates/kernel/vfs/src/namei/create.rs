@@ -38,25 +38,13 @@ pub fn vfs_create_at(dir: &VfsPath, name: &str, mode: u32, ctx: &CreateCtx<'_>)
     crate::file::break_deleg(&dir.inode)?;
     // The parent's `i_rwsem` is held EXCLUSIVE across the backend create, so a
     // second creator of the same name sees the first one's entry.
-    let inode = { let _g = dir.inode.inode_lock(); dir.inode.check_live_dir()?; dir.inode.create_child_unchecked(name, mode, ctx)? };
+    let _dir_lock = dir.inode.inode_lock();
+    dir.inode.check_live_dir()?;
+    let inode = dir.inode.create_child_unchecked(name, mode, ctx)?;
     crate::namei::inode_created(&dir.inode, &inode, name);
-    let dentry = publish(dir, name, &inode);
-    Ok((inode, dentry))
-}
-
-/// `d_instantiate` for a freshly created object: splice it onto the negative
-/// dentry the lookup left, or add a new one. Either way the name ends up
-/// POSITIVE and HASHED, which is what makes it reachable.
-///
-/// The open path used to unhash it again immediately, forcing the next lookup
-/// through the backend. That is not what creating a name does, and it is
-/// observable: a caller that keeps the open description and asks whether its
-/// name is still hashed — the way a core dump refuses to write to a file that
-/// was unlinked out from under it — cannot tell the difference between a name
-/// this dropped and a name someone deleted.
-/// # C: O(1)
-fn publish(dir: &VfsPath, name: &str, inode: &InodeRef) -> Arc<Dentry> {
-    let d = crate::file::open_dentry_at(&dir.dentry, name, inode);
+    let dentry = crate::file::publish_open_dentry(&dir.dentry, name, inode);
+    let inode = dentry.inode().ok_or(crate::VfsError::Enoent)?;
+    drop(_dir_lock);
     crate::file::fire_dirent_create(&dir.inode, name, false);
-    d
+    Ok((inode, dentry))
 }

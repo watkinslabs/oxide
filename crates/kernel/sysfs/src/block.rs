@@ -246,9 +246,9 @@ impl SysfsOps for DeviceKobj {
 /// `block::registry`. One entry per registered disk.
 struct SysBlockOps;
 impl InodeOps for SysBlockOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         if block::registry::by_name(name).is_some() {
-            return Ok(make_disk_dir_inode(String::from(name)));
+            return Ok(vfs::InodeHold::adopt(make_disk_dir_inode(String::from(name))));
         }
         Err(VfsError::Enoent)
     }
@@ -272,27 +272,27 @@ struct DiskDirData { name: String }
 
 struct DiskDirOps;
 impl InodeOps for DiskDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DiskDirData>().ok_or(VfsError::Einval)?;
         if name == "queue" {
-            return Ok(make_queue_dir_inode(d.name.clone()));
+            return Ok(vfs::InodeHold::adopt(make_queue_dir_inode(d.name.clone())));
         }
         if name == "device" {
             let disk = block::registry::by_name(&d.name).ok_or(VfsError::Enoent)?;
             if disk.serial.is_none() { return Err(VfsError::Enoent); }
-            return Ok(make_device_dir_inode(d.name.clone()));
+            return Ok(vfs::InodeHold::adopt(make_device_dir_inode(d.name.clone())));
         }
         // `subsystem` symlink → /sys/class/block: sd-device reads it (basename)
         // for SUBSYSTEM (60§6.2). Correct depth for /sys/devices/virtual/block/
         // <name>/subsystem (the DEVPATH udev processes).
         if name == "subsystem" {
-            return Ok(crate::make_symlink_inode(b"../../../../class/block".to_vec()));
+            return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(b"../../../../class/block".to_vec())));
         }
         let disk = block::registry::by_name(&d.name).ok_or(VfsError::Enoent)?;
         let group = disk_group(&d.name);
         let attr = group.find(name).ok_or(VfsError::Enoent)?;
         let ops: Arc<dyn SysfsOps> = Arc::new(DiskKobj { name: d.name.clone() });
-        Ok(make_attr_inode(attr, ops, disk_attr_ino(disk.index, group, name)?))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(attr, ops, disk_attr_ino(disk.index, group, name)?)))
     }
 }
 impl FileOps for DiskDirOps {
@@ -321,12 +321,12 @@ struct DeviceDirData { name: String }
 
 struct DeviceDirOps;
 impl InodeOps for DeviceDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DeviceDirData>().ok_or(VfsError::Einval)?;
         let disk = block::registry::by_name(&d.name).ok_or(VfsError::Enoent)?;
         let attr = DEVICE_GROUP.find(name).ok_or(VfsError::Enoent)?;
         let ops: Arc<dyn SysfsOps> = Arc::new(DeviceKobj { name: d.name.clone() });
-        Ok(make_attr_inode(attr, ops, device_attr_ino(disk.index, name)?))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(attr, ops, device_attr_ino(disk.index, name)?)))
     }
 }
 impl FileOps for DeviceDirOps {
@@ -347,12 +347,12 @@ struct QueueDirData { name: String }
 
 struct QueueDirOps;
 impl InodeOps for QueueDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<QueueDirData>().ok_or(VfsError::Einval)?;
         let disk = block::registry::by_name(&d.name).ok_or(VfsError::Enoent)?;
         let attr = QUEUE_GROUP.find(name).ok_or(VfsError::Enoent)?;
         let ops: Arc<dyn SysfsOps> = Arc::new(QueueKobj { name: d.name.clone() });
-        Ok(make_attr_inode(attr, ops, queue_attr_ino(disk.index, name)?))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(attr, ops, queue_attr_ino(disk.index, name)?)))
     }
 }
 impl FileOps for QueueDirOps {
@@ -388,11 +388,11 @@ fn make_sys_devices_virtual_block_inode() -> InodeRef {
 /// (Linux `block_class`). sd-device enumerates the block class through here.
 struct SysClassBlockOps;
 impl InodeOps for SysClassBlockOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         if block::registry::by_name(name).is_none() { return Err(VfsError::Enoent); }
         let mut target = String::from("../../devices/virtual/block/");
         target.push_str(name);
-        Ok(crate::make_symlink_inode_ino(target.into_bytes(), INO_CLASS_LINK))
+        Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(target.into_bytes(), INO_CLASS_LINK)))
     }
 }
 impl FileOps for SysClassBlockOps {

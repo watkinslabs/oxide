@@ -55,7 +55,7 @@ fn stored_raw(fs: &Arc<F2fs>, inode: &InodeRef, name: &str) -> Vec<u8> {
 }
 
 /// A directory carrying `blob` as its default ACL.
-fn dir_with_default(fs: &Arc<F2fs>, blob: &[u8]) -> InodeRef {
+fn dir_with_default(fs: &Arc<F2fs>, blob: &[u8]) -> vfs::InodeHold {
     let root = fs.root_inode().expect("root");
     let dir = root.mkdir("d", 0o777, &CreateCtx::root()).expect("mkdir");
     dir.setxattr("system.posix_acl_default", blob.to_vec(), false, false).expect("set default acl");

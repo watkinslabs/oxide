@@ -39,7 +39,7 @@ struct RenameFs;
 impl vfs::fs::FileSystem for RenameFs { fn name(&self) -> &str { "rename-lock-test" } }
 
 fn rename_tree(parent: InodeRef, child: InodeRef) -> (Arc<vfs::SuperBlock>, vfs::VfsPath, vfs::VfsPath) {
-    let sb = common::realize_sb(Arc::new(RenameFs), Some(parent.clone()),
+    let sb = common::realize_sb(Arc::new(RenameFs), Some(vfs::InodeHold::acquire(&parent)),
         vfs::superblock::next_anon_dev(), "rename-lock-test".into());
     let root = Dentry::new_root_in_sb(parent.clone(), &sb);
     let leaf = Dentry::new_child(&root, "child", Some(child.clone()));

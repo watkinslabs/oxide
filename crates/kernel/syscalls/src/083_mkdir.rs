@@ -93,13 +93,13 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
     };
     let r = { let _g = parent.inode.inode_lock(); parent.inode.mkdir_unchecked(&name, mode, &ctx) };
     match r {
-        Ok(_) => {
+        Ok(inode) => {
             #[cfg(feature = "debug-udevdb")]
             crate::namei_common::trace_udevdb_path(b"mkdir", &p, 0);
             #[cfg(feature = "debug-mount")]
             if p.contains("/run/systemd/journal") { crate::mount_common::mnt_log("mkdir", &p, 0); }
             drop_child_cache(&parent, &name);
-            vfs::notify_inode_created(&parent.inode, &name);
+            vfs::inode_created(&parent.inode, inode.inode(), &name);
             vfs::fire_dirent_create(&parent.inode, &name, true);
             0
         }

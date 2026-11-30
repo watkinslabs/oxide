@@ -24,14 +24,14 @@ fn alias_test_sb() -> Arc<SuperBlock> {
 }
 
 fn alias_test_root(sb: &Arc<SuperBlock>) -> Arc<Dentry> {
-    d_make_root(InodeBuilder::new(1, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build(), sb)
+    d_make_root(crate::InodeHold::adopt(InodeBuilder::new(1, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build()), sb)
 }
 
 // Minimal directory inode for positive-dentry tests. `i_sb` defaults to
 // None so no superblock/alias machinery is needed; `lookup` → Enoent.
 struct DirOps;
 impl InodeOps for DirOps {
-fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> { Err(VfsError::Enoent) }
 }
 fn dir(ino: u64) -> InodeRef {
 InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build()
@@ -47,7 +47,7 @@ let r = root();
 let mut names: Vec<String> = Vec::new();
 for i in 0..200u32 { names.push(format!("child{i}")); }
 for (i, n) in names.iter().enumerate() {
-        if i % 2 == 0 { d_add(&r, n, dir(100 + i as u64)); } else { d_add_negative(&r, n); }
+        if i % 2 == 0 { d_add(&r, n, crate::InodeHold::adopt(dir(100 + i as u64))); } else { d_add_negative(&r, n); }
 }
 for n in &names {
         let via_table = d_lookup(&r, n).expect("table hit");
@@ -65,7 +65,7 @@ assert!(d_lookup(&r, "absent").is_none());
 #[test]
 fn every_published_child_is_found_by_the_bucket_walk() {
 let r = root();
-for i in 0..64u32 { d_add(&r, &format!("f{i}"), dir(200 + i as u64)); }
+for i in 0..64u32 { d_add(&r, &format!("f{i}"), crate::InodeHold::adopt(dir(200 + i as u64))); }
 for i in 0..64u32 {
         let n = format!("f{i}");
         let qhash = Dentry::compute_hash(Some(&r), &n);
@@ -106,7 +106,7 @@ fn rcu_inode_snapshot_survives_replacement() {
     let first = dir(11);
     let second = dir(12);
     let name = "rcu-inode";
-    let d = super::d_add(&parent, name, first.clone());
+    let d = super::d_add(&parent, name, crate::InodeHold::acquire(&first));
     let lookup = || {
         let (_, inode) = super::d_lookup_reval_rcu_with_hash_and_inode(
             &parent, name, false, true, d.d_hash(),
@@ -167,7 +167,7 @@ d_revalidate: None, d_weak_revalidate: None, d_delete: None, d_release: None, d_
 #[test]
 fn d_compare_case_insensitive() {
 let r = Dentry::new_root(dir(1)).set_d_op(&CI_OPS);
-d_add(&r, "foo", dir(7));
+d_add(&r, "foo", crate::InodeHold::adopt(dir(7)));
 let hit = d_lookup(&r, "FOO").expect("case-insensitive hit");
 assert_eq!(hit.name(), "foo");
 let hit2 = d_lookup(&r, "FoO").expect("case-insensitive hit2");
@@ -249,9 +249,9 @@ assert!(r.cached_child("pinned").is_some(), "in-use dentry survived");
 #[test]
 fn d_invalidate_subtree() {
 let r = root();
-let a = d_add(&r, "a", dir(10));
-let b = d_add(&a, "b", dir(11));
-let _c = d_add(&b, "c", dir(12));
+let a = d_add(&r, "a", crate::InodeHold::adopt(dir(10)));
+let b = d_add(&a, "b", crate::InodeHold::adopt(dir(11)));
+let _c = d_add(&b, "c", crate::InodeHold::adopt(dir(12)));
 assert!(d_lookup(&r, "a").is_some());
 assert!(d_lookup(&a, "b").is_some());
 assert!(d_lookup(&b, "c").is_some());
@@ -266,8 +266,8 @@ assert_eq!(a.flags() & D_HASHED, 0);
 #[test]
 fn d_move_rehomes() {
 let r = root();
-let p2 = d_add(&r, "dst", dir(20));
-d_add(&r, "old", dir(21));
+let p2 = d_add(&r, "dst", crate::InodeHold::adopt(dir(20)));
+d_add(&r, "old", crate::InodeHold::adopt(dir(21)));
 assert!(d_lookup(&r, "old").is_some());
 let moved = d_move(&d_lookup(&r, "old").unwrap(), &p2, "new");
 assert!(d_lookup(&r, "old").is_none());
@@ -280,7 +280,7 @@ fn hashed_alias_follows_rename_for_final_close() {
 let sb = alias_test_sb();
 let r = alias_test_root(&sb);
 let inode = InodeBuilder::new(30, mk_mode(FileType::Regular, 0o644), Arc::new(DirOps), default_file_ops()).build();
-let old = d_add(&r, "old", inode.clone());
+let old = d_add(&r, "old", crate::InodeHold::acquire(&inode));
 assert!(Arc::ptr_eq(&d_find_hashed_alias(&inode).unwrap(), &old));
 let moved = d_move(&old, &r, "current");
 let current = d_find_hashed_alias(&inode).expect("renamed inode retains named alias");
@@ -294,7 +294,7 @@ let sb = alias_test_sb();
 let r = alias_test_root(&sb);
 let victim = InodeBuilder::new(31, mk_mode(FileType::Regular, 0o644), Arc::new(DirOps), default_file_ops()).build();
 let replacement = InodeBuilder::new(32, mk_mode(FileType::Regular, 0o644), Arc::new(DirOps), default_file_ops()).build();
-d_add(&r, "same-name", replacement.clone());
+d_add(&r, "same-name", crate::InodeHold::acquire(&replacement));
 assert!(d_find_hashed_alias(&victim).is_none(), "replacement inode cannot satisfy victim recheck");
 assert_eq!(d_find_hashed_alias(&replacement).unwrap().name(), "same-name");
 }
@@ -304,15 +304,15 @@ assert_eq!(d_find_hashed_alias(&replacement).unwrap().name(), "same-name");
 #[test]
 fn shrink_dcache_parent_prunes_unused_pins_in_use() {
 let r = root();
-let a = d_add(&r, "a", dir(10));
-let b = d_add(&a, "b", dir(11));
-let c = d_add(&b, "c", dir(12));
-let _d = d_add(&a, "d", dir(13));
+let a = d_add(&r, "a", crate::InodeHold::adopt(dir(10)));
+let b = d_add(&a, "b", crate::InodeHold::adopt(dir(11)));
+let c = d_add(&b, "c", crate::InodeHold::adopt(dir(12)));
+let _d = d_add(&a, "d", crate::InodeHold::adopt(dir(13)));
     // Nothing held -> whole subtree under `a` pruned, `a` survives.
 let r2 = root();
-let a2 = d_add(&r2, "a", dir(20));
-let b2 = d_add(&a2, "b", dir(21));
-let _c2 = d_add(&b2, "c", dir(22));
+let a2 = d_add(&r2, "a", crate::InodeHold::adopt(dir(20)));
+let b2 = d_add(&a2, "b", crate::InodeHold::adopt(dir(21)));
+let _c2 = d_add(&b2, "c", crate::InodeHold::adopt(dir(22)));
 assert_eq!(shrink_dcache_parent(&a2), 2);
 assert!(a2.children_snapshot().is_empty());
 assert!(d_lookup(&r2, "a").is_some());
@@ -372,7 +372,7 @@ fn d_weak_revalidate_hook_and_no_drop() {
 let r = Dentry::new_root(dir(1)).set_d_op(&WEAK_OPS);
 assert_ne!(r.flags() & D_OP_WEAK_REVALIDATE, 0);
 assert!(r.d_has_op_weak_revalidate());
-let c = d_add(&r, "leaf", dir(40)); // child inherits WEAK_OPS via new_child
+let c = d_add(&r, "leaf", crate::InodeHold::adopt(dir(40))); // child inherits WEAK_OPS via new_child
 assert!(c.d_has_op_weak_revalidate());
 assert!(c.is_hashed());
 

@@ -49,7 +49,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 fn guard() -> MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_inner()) }
 
 fn root_in(sb: &Arc<SuperBlock>) -> Arc<Dentry> {
-    vfs::dcache::d_make_root(dir(1), sb)
+    vfs::dcache::d_make_root(vfs::InodeHold::adopt(dir(1)), sb)
 }
 
 // The whole tree — including IN-USE dentries the gentle shrinker would keep —
@@ -59,10 +59,10 @@ fn force_detaches_entire_tree_including_in_use() {
     let _g = guard();
     let sb = sb();
     let r = root_in(&sb);
-    let a = vfs::dcache::d_add(&r, "a", dir(10));
-    let b = vfs::dcache::d_add(&a, "b", dir(11));
-    let c = vfs::dcache::d_add(&b, "c", dir(12));
-    let sib = vfs::dcache::d_add(&a, "d", dir(13));
+    let a = vfs::dcache::d_add(&r, "a", vfs::InodeHold::adopt(dir(10)));
+    let b = vfs::dcache::d_add(&a, "b", vfs::InodeHold::adopt(dir(11)));
+    let c = vfs::dcache::d_add(&b, "c", vfs::InodeHold::adopt(dir(12)));
+    let sib = vfs::dcache::d_add(&a, "d", vfs::InodeHold::adopt(dir(13)));
     // Pin `c` (deep) and `b` so the GENTLE shrinker would refuse them.
     let hold_c = dget(&c);
     let hold_b = dget(&b);
@@ -76,7 +76,7 @@ fn force_detaches_entire_tree_including_in_use() {
 
     // Re-add the unused sibling if the gentle pass took it, so the force count
     // is deterministic: root + a + b + c + d == 5.
-    if a.cached_child("d").is_none() { vfs::dcache::d_add(&a, "d", dir(13)); }
+    if a.cached_child("d").is_none() { vfs::dcache::d_add(&a, "d", vfs::InodeHold::adopt(dir(13))); }
 
     let detached = shrink_dcache_for_umount(&sb);
     assert_eq!(detached, 5, "root + a + b + c + d all detached");

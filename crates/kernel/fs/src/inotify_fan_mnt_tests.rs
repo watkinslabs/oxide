@@ -37,7 +37,7 @@ fn guard() -> MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_
 struct DirOps;
 impl InodeOps for DirOps {
     /// # C: O(1)
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 
 fn dir_inode(ino: u64) -> InodeRef {
@@ -52,7 +52,7 @@ impl FileSystem for Backend {
     /// # C: O(1)
     fn magic(&self) -> u64 { 0x0f0f_0f0f }
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(dir_inode(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(dir_inode(self.root_ino))) }
 }
 
 /// A `file_system_type` for the compat graft path, which realizes the

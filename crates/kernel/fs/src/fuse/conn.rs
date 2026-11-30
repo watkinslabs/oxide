@@ -23,7 +23,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use alloc::sync::Weak;
 use sync::{Spinlock, Tty as FuseClass};
-use vfs::{Inode, InodeRef, PollSubscribers};
+use vfs::{Inode, PollSubscribers};
 
 use super::iqueue::{FuseReplySink, FuseTransportRef};
 use super::proto;
@@ -223,13 +223,18 @@ impl FuseConn {
 
     /// Reuse the live inode already cached for `nodeid`, if any (Linux
     /// `fuse_iget` hit). # C: O(log N_nodes)
-    pub fn cached_inode(&self, nodeid: u64) -> Option<InodeRef> {
-        self.node_inodes.lock().get(&nodeid).and_then(Weak::upgrade)
+    pub fn cached_inode(&self, nodeid: u64) -> Option<vfs::InodeHold> {
+        self.node_inodes.lock().get(&nodeid).and_then(Weak::upgrade).as_ref().and_then(vfs::InodeHold::try_acquire)
     }
 
     /// File `inode` under `nodeid` for future lookups to reuse. # C: O(log N_nodes)
-    pub fn cache_inode(&self, nodeid: u64, inode: &InodeRef) {
-        self.node_inodes.lock().insert(nodeid, Arc::downgrade(inode));
+    pub fn cache_inode(&self, nodeid: u64, inode: vfs::InodeHold) -> vfs::InodeHold {
+        let mut inodes = self.node_inodes.lock();
+        if let Some(existing) = inodes.get(&nodeid).and_then(Weak::upgrade).as_ref().and_then(vfs::InodeHold::try_acquire) {
+            return existing;
+        }
+        inodes.insert(nodeid, Arc::downgrade(&inode));
+        inode
     }
 
     /// Drop a nodeid mapping (FUSE_FORGET / evict). # C: O(log N_nodes)

@@ -14,11 +14,11 @@ struct DriverDirData { bus: &'static str, driver: &'static str }
 /// and symlinks to devices currently bound to this driver.
 struct DriverDirOps;
 impl InodeOps for DriverDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DriverDirData>().ok_or(VfsError::Einval)?;
         match name {
-            "bind" => return Ok(make_driver_attr_inode(data.bus, data.driver, DriverAttr::Bind)),
-            "unbind" => return Ok(make_driver_attr_inode(data.bus, data.driver, DriverAttr::Unbind)),
+            "bind" => return Ok(vfs::InodeHold::adopt(make_driver_attr_inode(data.bus, data.driver, DriverAttr::Bind))),
+            "unbind" => return Ok(vfs::InodeHold::adopt(make_driver_attr_inode(data.bus, data.driver, DriverAttr::Unbind))),
             _ => {}
         }
         let dev = drv::devices().into_iter().find(|d| {
@@ -28,7 +28,7 @@ impl InodeOps for DriverDirOps {
         // from /sys/bus/<bus>/drivers/<driver>/<addr>
         // to /sys/devices/<root>/<addr>
         let t = alloc::format!("../../../../{canon}");
-        Ok(make_device_link_inode(dev, t.into_bytes()))
+        Ok(vfs::InodeHold::adopt(make_device_link_inode(dev, t.into_bytes())))
     }
 }
 impl FileOps for DriverDirOps {

@@ -16,6 +16,8 @@ mod file_lock;
 mod windows_share;
 mod windows_attributes;
 mod helpers;
+mod hold;
+pub use hold::InodeHold;
 mod locking;
 mod metadata;
 mod open_counts;

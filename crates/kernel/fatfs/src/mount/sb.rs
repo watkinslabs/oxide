@@ -119,7 +119,7 @@ impl SuperOps for FatSuperOps {
     }
 
     fn fh_to_dentry(&self, sb: &SuperBlock, ino: vfs::Ino, generation: u32)
-        -> Option<InodeRef>
+        -> Option<vfs::InodeHold>
     {
         if self.fs.options().nfs == crate::opts::Nfs::NostaleRo {
             self.fs.inode_for_handle(sb, ino, generation)
@@ -127,7 +127,7 @@ impl SuperOps for FatSuperOps {
     }
 
     fn fh_to_parent(&self, sb: &SuperBlock, ino: vfs::Ino, generation: u32)
-        -> Option<InodeRef>
+        -> Option<vfs::InodeHold>
     {
         if self.fs.options().nfs == crate::opts::Nfs::NostaleRo {
             self.fs.directory_for_handle(sb, ino, generation)

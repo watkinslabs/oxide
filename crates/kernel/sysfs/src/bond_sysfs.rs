@@ -48,13 +48,13 @@ impl kobject::SysfsOps for SlaveAttrOps {
 
 struct SlaveDirOps;
 impl InodeOps for SlaveDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<SlaveData>().ok_or(VfsError::Einval)?;
         if !ATTRS.contains(&name) { return Err(VfsError::Enoent); }
         // Preserve the selected slave name; the ops owns the same state object.
         let ops = Arc::new(SlaveAttrOps { data: Arc::new(SlaveData {
             master: Arc::clone(&data.master), name: data.name.clone() }) });
-        Ok(kobject::make_named_attr_inode(String::from(name), RO_PERM, ops, 0x5520))
+        Ok(vfs::InodeHold::adopt(kobject::make_named_attr_inode(String::from(name), RO_PERM, ops, 0x5520)))
     }
 }
 impl FileOps for SlaveDirOps {
@@ -77,10 +77,10 @@ pub fn make_slave_inode(master: Arc<BondMaster>, name: String) -> InodeRef {
 struct SlaveRootData { master: Arc<BondMaster> }
 struct SlaveRootOps;
 impl InodeOps for SlaveRootOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<SlaveRootData>().ok_or(VfsError::Einval)?;
         if data.master.view().slaves.iter().any(|s| s.name == name) {
-            Ok(make_slave_inode(Arc::clone(&data.master), String::from(name)))
+            Ok(vfs::InodeHold::adopt(make_slave_inode(Arc::clone(&data.master), String::from(name))))
         } else { Err(VfsError::Enoent) }
     }
 }

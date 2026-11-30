@@ -157,16 +157,16 @@ fn configured_root_dconf_write_survives_remount() {
     let inode = state.lookup_inode_any(path).expect("resolve dconf database");
     let before = state.read_file(path).expect("read dconf database");
     assert!(!before.is_empty(), "dconf database must contain data");
-    let dentry = vfs::Dentry::new(None, String::from("local"), inode.clone());
-    let file = vfs::File::new(inode, dentry, vfs::OpenFlags::O_WRONLY);
+    let dentry = vfs::Dentry::new(None, String::from("local"), Arc::clone(&inode));
+    let file = vfs::File::new(Arc::clone(&inode), dentry, vfs::OpenFlags::O_WRONLY);
     let changed = before[0] ^ 0x01;
     assert_eq!(file.write(&[changed]).expect("write dconf database"), 1);
 
     let new_path = b"/etc/dconf/db/oxide-ext4-test";
     let new_inode = state.create_at(new_path, 0o644).expect("allocate dconf database");
     let new_name = String::from("oxide-ext4-test");
-    let new_dentry = vfs::Dentry::new(None, new_name, new_inode.clone());
-    let new_file = vfs::File::new(new_inode, new_dentry, vfs::OpenFlags::O_WRONLY);
+    let new_dentry = vfs::Dentry::new(None, new_name, Arc::clone(&new_inode));
+    let new_file = vfs::File::new(Arc::clone(&new_inode), new_dentry, vfs::OpenFlags::O_WRONLY);
     let payload = b"GVariant\0oxide-ext4";
     assert_eq!(new_file.write(payload).expect("write allocated dconf database"), payload.len());
     ext4::rootfs::flush_all_dirty().expect("flush dconf database");

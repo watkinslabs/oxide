@@ -12,7 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use sync::{Spinlock, Tty as FuseClass};
-use vfs::{DirContext, File, FileOps, FileType, Idmap, Inode, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{DirContext, File, FileOps, FileType, Idmap, Inode, InodeOps, KResult, VfsError};
 use vfs::{Kstat, getattr::generic_fillattr_with_super};
 
 use vfs::RecordOwner;
@@ -57,7 +57,7 @@ pub struct FuseInodeOps;
 impl InodeOps for FuseInodeOps {
     /// `FUSE_LOOKUP` — resolve `name` in this directory nodeid → a child inode.
     /// A daemon `entry.nodeid == 0` is a NEGATIVE lookup (`Enoent`). # C: O(1) + rtt
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = fuse_data(inode)?;
         let reply = d.conn.call(proto::FUSE_LOOKUP, d.nodeid, &name_body(name))?;
         let entry = proto::EntryOut::decode(&reply).ok_or(VfsError::Eio)?;

@@ -127,7 +127,7 @@ const PID_ENTRIES: &[(&str, FileType, PidCtor)] = &[
     ("attr", FileType::Directory, PidCtor::Fixed(pc_attr)),
 ];
 
-fn proc_pid_dir_lookup(d: &ProcPidDirInode, name: &str) -> KResult<InodeRef> {
+fn proc_pid_dir_lookup(d: &ProcPidDirInode, name: &str) -> KResult<vfs::InodeHold> {
     let tid = if d.is_self {
         if let Some(i) = crate::reg::proc_reg().lookup_path(&format!("self/{name}")) {
             return Ok(i);
@@ -141,7 +141,7 @@ fn proc_pid_dir_lookup(d: &ProcPidDirInode, name: &str) -> KResult<InodeRef> {
     // lookup, so its mode (`tgid_base_stuff`) and its `task_dump_owner`
     // ownership are stamped here rather than baked into each constructor.
     super::pid_access::pid_update_inode(tid, name, &inode);
-    Ok(inode)
+    Ok(vfs::InodeHold::adopt(inode))
 }
 
 fn pid_entry_inode(d: &ProcPidDirInode, tid: u32, name: &str) -> KResult<InodeRef> {
@@ -170,7 +170,7 @@ fn pid_entry_inode(d: &ProcPidDirInode, tid: u32, name: &str) -> KResult<InodeRe
 struct ProcPidDirOps;
 
 impl InodeOps for ProcPidDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ProcPidDirInode>().ok_or(VfsError::Einval)?;
         proc_pid_dir_lookup(d, name)
     }
@@ -229,9 +229,9 @@ fn proc_pid_task_dir_lookup(d: &ProcPidTaskDirInode, name: &str) -> KResult<Inod
 struct ProcPidTaskDirOps;
 
 impl InodeOps for ProcPidTaskDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ProcPidTaskDirInode>().ok_or(VfsError::Einval)?;
-        proc_pid_task_dir_lookup(d, name)
+        proc_pid_task_dir_lookup(d, name).map(vfs::InodeHold::adopt)
     }
 }
 

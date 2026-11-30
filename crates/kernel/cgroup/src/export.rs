@@ -86,7 +86,7 @@ impl vfs::SuperOps for CgroupSuperOps {
     /// every handle. The hierarchy owns each live node's number and resolves
     /// the handle directly to that node.
     /// # C: O(nodes · files)
-    fn fh_to_dentry(&self, _sb: &SuperBlock, ino: Ino, _generation: u32) -> Option<InodeRef> {
+    fn fh_to_dentry(&self, _sb: &SuperBlock, ino: Ino, _generation: u32) -> Option<vfs::InodeHold> {
         resolve_ino(ino)
     }
 
@@ -94,10 +94,10 @@ impl vfs::SuperOps for CgroupSuperOps {
     /// Read from the hierarchy rather than by a `..` readdir, because a cgroup
     /// directory's entries are its control files and children — it emits no
     /// `..` of its own. # C: O(log n)
-    fn get_parent(&self, _sb: &SuperBlock, dir: &InodeRef) -> Option<InodeRef> {
+    fn get_parent(&self, _sb: &SuperBlock, dir: &InodeRef) -> Option<vfs::InodeHold> {
         let cgid = crate::cgid_from_dir_inode(dir)?;
         let parent = crate::node_parent(cgid)?;
-        Some(inode::make_cg_dir(parent))
+        Some(vfs::InodeHold::adopt(inode::make_cg_dir(parent)))
     }
 
     /// cgroupfs decodes what it encodes: the handle carries a cgroup id the
@@ -111,11 +111,11 @@ impl vfs::SuperOps for CgroupSuperOps {
 /// Inode number → the cgroup inode it names, or `None` when the number is not
 /// cgroupfs's or names a cgroup that is gone.
 /// # C: O(nodes · files)
-fn resolve_ino(ino: Ino) -> Option<InodeRef> {
+fn resolve_ino(ino: Ino) -> Option<vfs::InodeHold> {
     let (cgid, file) = crate::node_ino_target(ino)?;
     match file {
-        Some(name) => Some(inode::make_cg_file(cgid, &name)),
-        None => Some(inode::make_cg_dir(cgid)),
+        Some(name) => Some(vfs::InodeHold::adopt(inode::make_cg_file(cgid, &name))),
+        None => Some(vfs::InodeHold::adopt(inode::make_cg_dir(cgid))),
     }
 }
 

@@ -66,7 +66,7 @@ impl AutofsFs {
     pub(super) fn from_context(options: AutofsMountOptions) -> Arc<Self> {
         let state = Arc::new(AutofsState::new(&options));
         Arc::new(Self {
-            root: make_autofs_root(Arc::clone(&state), options.uid, options.gid),
+            root: Arc::clone(&vfs::InodeHold::adopt(make_autofs_root(Arc::clone(&state), options.uid, options.gid))),
             state,
         })
     }
@@ -75,7 +75,7 @@ impl AutofsFs {
 impl vfs::fs::FileSystem for AutofsFs {
     fn name(&self) -> &str { "autofs" }
     fn magic(&self) -> u64 { AUTOFS_SUPER_MAGIC }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     fn set_sb(&self, sb: alloc::sync::Weak<vfs::superblock::SuperBlock>) -> vfs::KResult<()> {
         if let Some(sb) = sb.upgrade() {
             // OPENMOUNT receives the same encoded device that fstat exports.
@@ -102,7 +102,7 @@ fn make_autofs_root(state: Arc<AutofsState>, uid: u32, gid: u32) -> InodeRef {
 /// `i_op` for the autofs root: a lookup triggers an automount request. # C: O(1)
 struct AutofsRootInodeOps;
 impl InodeOps for AutofsRootInodeOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<AutofsRootData>().ok_or(VfsError::Einval)?;
         d.state.trigger(name)?;
         Err(VfsError::Enoent)
@@ -127,15 +127,15 @@ pub struct AutofsCtlInode {
 }
 
 /// `make_autofs_ctl_inode(state)` — a CharDev ioctl-only inode. # C: O(1)
-fn make_autofs_ctl_inode(state: Arc<AutofsState>) -> InodeRef {
+fn make_autofs_ctl_inode(state: Arc<AutofsState>) -> vfs::InodeHold {
     // The control node's number is its misc device number folded into the
     // range `vfs::pseudo_ino` reserves for autofs, so a device number wider
     // than the range wraps inside it instead of landing on a neighbour.
     let ino = vfs::pseudo_ino::AUTOFS_CONTROL.at(state.dev.load(Ordering::Acquire));
-    InodeBuilder::new(ino, mk_mode(FileType::CharDev, 0),
+    vfs::InodeHold::adopt(InodeBuilder::new(ino, mk_mode(FileType::CharDev, 0),
         default_inode_ops(), default_file_ops())
         .private(Arc::new(AutofsCtlInode { state }))
-        .build()
+        .build())
 }
 
 pub fn ctl_from_inode(inode: &InodeRef) -> Option<&AutofsCtlInode> {
@@ -308,7 +308,7 @@ fn register_mount(dev: u64, state: Arc<AutofsState>) {
     g.as_mut().unwrap().insert(dev, state);
 }
 
-pub fn openmount(devid: u32) -> Option<InodeRef> {
+pub fn openmount(devid: u32) -> Option<vfs::InodeHold> {
     let dev = devid as u64;
     mounts().get(&dev).cloned().map(make_autofs_ctl_inode)
 }

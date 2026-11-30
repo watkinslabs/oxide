@@ -8,7 +8,7 @@
 use alloc::sync::Weak;
 
 use vfs::superblock::SuperBlock;
-use vfs::{InodeRef, KResult};
+use vfs::KResult;
 
 /// `/sys/fs/selinux`.
 pub struct SelinuxFs;
@@ -21,7 +21,7 @@ impl vfs::fs::FileSystem for SelinuxFs {
     fn magic(&self) -> u64 { crate::SELINUX_MAGIC }
 
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(crate::root::selinux_root().as_inode()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(crate::root::selinux_root().as_inode()) }
 
     /// # C: O(1)
     fn set_sb(&self, sb: Weak<SuperBlock>) -> KResult<()> {

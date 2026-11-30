@@ -78,12 +78,12 @@ pub trait InodeOps: Send + Sync {
 
     /// `i_op->lookup` — resolve `name` within this directory inode. Default
     /// `Enotdir` (a non-directory has no `lookup`). # C: backend-dependent
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> {
         Err(VfsError::Enotdir)
     }
 
     /// Filesystem-owned case-insensitive lookup preserving the stored spelling. # C: backend-dependent
-    fn lookup_casefold(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
+    fn lookup_casefold(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> {
         Err(VfsError::Enosys)
     }
 
@@ -121,7 +121,7 @@ pub trait InodeOps: Send + Sync {
     /// `i_op->create` — create a regular child `name` (`mode` = full umode_t).
     /// `ctx` carries the mount idmap + caller cred + umask for owner/mode.
     /// Default `Eperm`: A filesystem with no such slot answers `EPERM`, not `EROFS`: `EROFS` is the read-only-MOUNT verdict, decided a layer up. # C: backend-dependent
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eperm)
     }
 
@@ -129,21 +129,21 @@ pub trait InodeOps: Send + Sync {
     /// and holds the parent directory exclusive. Linux passes that proof to
     /// the filesystem callback; backends that need a direct, unlocked helper
     /// keep using `create` with their own existence check.
-    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         self.create(inode, name, mode, ctx)
     }
 
     /// `i_op->mkdir` — create a child directory `name`. `ctx` carries the mount
     /// idmap + caller cred + umask. Default `Eperm` (see `create`).
     /// # C: backend-dependent
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eperm)
     }
 
     /// `i_op->mkdir` after the VFS has resolved the negative final dentry and
     /// holds the parent directory exclusive. Direct backend helpers keep
     /// using `mkdir`, which retains their own existence check.
-    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         self.mkdir(inode, name, mode, ctx)
     }
 
@@ -232,7 +232,7 @@ pub trait InodeOps: Send + Sync {
     /// compiles unchanged until it overrides. Acts on the parent dir-inode,
     /// takes the idmap, and stamps the caller owner.
     /// # C: backend-dependent
-    fn tmpfile(&self, _inode: &Inode, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, _inode: &Inode, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eopnotsupp)
     }
 

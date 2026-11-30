@@ -51,7 +51,7 @@ pub(crate) fn attr_time(sec: u64, nsec: u32) -> Timespec64 {
     Timespec64 { sec: sec as i64, nsec: nsec.min(NSEC_PER_SEC - 1) }
 }
 
-pub fn build_inode(conn: &Arc<FuseConn>, nodeid: u64, attr: &Attr) -> InodeRef {
+pub fn build_inode(conn: &Arc<FuseConn>, nodeid: u64, attr: &Attr) -> vfs::InodeHold {
     let atime = attr_time(attr.atime, attr.atimensec);
     let mtime = attr_time(attr.mtime, attr.mtimensec);
     let ctime = attr_time(attr.ctime, attr.ctimensec);
@@ -73,8 +73,7 @@ pub fn build_inode(conn: &Arc<FuseConn>, nodeid: u64, attr: &Attr) -> InodeRef {
         .times(atime, mtime, ctime)
         .private(Arc::new(FuseInodeData { conn: conn.clone(), nodeid }))
         .build();
-    conn.cache_inode(nodeid, &inode);
-    inode
+    conn.cache_inode(nodeid, vfs::InodeHold::adopt(inode))
 }
 
 /// `struct fuse_conn`'s `vfs::fs::FileSystem` face — the mounted instance. A
@@ -92,7 +91,7 @@ impl FuseFs {
     /// The shared channel (for tests / introspection). # C: O(1)
     pub fn conn(&self) -> &Arc<FuseConn> { &self.conn }
     /// The root inode (nodeid 1). # C: O(1)
-    pub fn root_inode(&self) -> InodeRef { self.root.clone() }
+    pub fn root_inode(&self) -> vfs::InodeHold { vfs::InodeHold::acquire(&self.root) }
 }
 
 /// `super_operations` for a mounted fuse instance. Exists for one hook:
@@ -132,7 +131,7 @@ impl FileSystem for FuseFs {
     /// # C: O(1)
     fn block_size(&self) -> u32 { FUSE_BLKSIZE }
     /// Mount root = the nodeid-1 inode. # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     /// `/proc/mounts` options tail — the daemon channel is opaque. # C: O(1)
     fn show_options(&self) -> String { self.options.clone() }
     /// # C: O(1)
@@ -172,7 +171,7 @@ pub fn build_named_fuse_fs(conn: Arc<FuseConn>, opts: &MountOpts, name: String, 
         nlink: 2, uid: opts.user_id, gid: opts.group_id, blksize: FUSE_BLKSIZE, ..Default::default()
     };
     let root = build_inode(&conn, proto::FUSE_ROOT_ID, &root_attr);
-    Arc::new(FuseFs { conn, root, options, name })
+    Arc::new(FuseFs { conn, root: Arc::clone(&root), options, name })
 }
 
 /// Parsed FUSE mount options. # C: O(1)

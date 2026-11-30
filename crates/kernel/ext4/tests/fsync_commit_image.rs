@@ -109,7 +109,7 @@ fn mount(dev: Arc<CountingDev>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock
 
 fn create(m: &ext4::rootfs::Ext4Mount, name: &[u8]) -> Arc<File> {
     let inode = m.state().create_at(name, MODE).unwrap();
-    File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR)
+    File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR)
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn concurrent_directory_fsync_waits_for_the_active_commit() {
     m.state().mount.begin_batch();
     let file = create(&m, b"/concurrent-fsync");
     let root = m.root().unwrap();
-    let dir = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     let (entered, release) = dev.pause_flush();
     let writer = std::thread::spawn(move || file.vfs_fsync(false));
     entered.recv_timeout(WAIT_BOUND).unwrap();
@@ -285,7 +285,7 @@ fn directory_fsync_waits_for_an_active_metadata_handle() {
     }));
     entered_rx.recv_timeout(WAIT_BOUND).unwrap();
     let root = m.root().unwrap();
-    let dir = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     let (started_tx, started_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let waiter = std::thread::spawn(move || {
@@ -329,7 +329,7 @@ fn commit_error_wakes_other_syncers_and_preserves_journal_abort() {
     assert!(file.vfs_fsync(false).is_err());
     dev.fail_flush.store(false, Ordering::Release);
     let root = m.root().unwrap();
-    let dir = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     let (done_tx, done_rx) = mpsc::channel();
     let retry = std::thread::spawn(move || { done_tx.send(dir.vfs_fsync(false)).unwrap(); });
     assert!(done_rx.recv_timeout(WAIT_BOUND).expect("commit error leaked transaction gate").is_err());
@@ -368,7 +368,7 @@ fn ordered_submission_admits_truncate_and_next_generation_while_other_fsync_wait
     let truncating = create(&m, b"/truncate");
     let next = create(&m, b"/next");
     let root = m.root().unwrap();
-    let dir = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     pending.write(&[0x5c; 4096]).unwrap();
     let (entered, release) = dev.pause_data(0x5c);
     let next_sync = dir.clone();
@@ -409,7 +409,7 @@ fn failed_ordered_submission_keeps_participants_for_retry_before_journal_publish
     a.write(&[0x33; 4096]).unwrap();
     b.write(&[0x44; 4096]).unwrap();
     let root = m.root().unwrap();
-    let dir = File::new(root.clone(), Dentry::new_root(root), OpenFlags::O_RDONLY);
+    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     m.state().mount.fail_next_data_write_for_tests();
     assert!(dir.vfs_fsync(false).is_err());
     let (before_retry, _sb) = mount(dev.crash_copy());
@@ -446,11 +446,11 @@ fn ordinary_mount_groups_creations_until_fsync_and_recovers_every_name() {
         dev.reset();
         for i in 1..=100 {
             let inode = root.create_child(&i.to_string(), MODE.into(), &ctx).unwrap();
-            drop(File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR));
+            drop(File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR));
         }
         let before = requests();
         let last = root.lookup("100").unwrap();
-        File::new(last.clone(), Dentry::new_root(last), OpenFlags::O_RDWR).vfs_fsync(false).unwrap();
+        File::new(Arc::clone(&last), Dentry::new_root(Arc::clone(&last)), OpenFlags::O_RDWR).vfs_fsync(false).unwrap();
         let after = requests();
         eprintln!("mount flags={flags} 100 creations (commits, flushes, writes) before fsync={before:?} after={after:?}");
         assert_eq!((before.0, before.1), (0, 0), "creates without sync on an idle device");

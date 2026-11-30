@@ -152,13 +152,13 @@ pub trait SuperOps: Send + Sync {
     /// handle works while something still holds the file open" and a real
     /// exportable handle.
     /// # C: FS-dependent
-    fn fh_to_dentry(&self, sb: &SuperBlock, ino: Ino, generation: u32) -> Option<InodeRef> {
+    fn fh_to_dentry(&self, sb: &SuperBlock, ino: Ino, generation: u32) -> Option<crate::InodeHold> {
         crate::export::ilookup_generation(sb, ino, generation)
     }
     /// Resolve a filesystem-owned handle. The default uses the generic tuple.
     /// # C: FS-dependent
     fn fh_to_dentry_raw(&self, sb: &SuperBlock, fid: &crate::export::fid::ExportFid)
-        -> Option<InodeRef>
+        -> Option<crate::InodeHold>
     { self.fh_to_dentry(sb, fid.fid.ino, fid.fid.generation) }
     /// `s_export_op->fh_to_parent` — the same decode applied to the PARENT
     /// identity a connectable handle carries. Split from
@@ -166,7 +166,7 @@ pub trait SuperOps: Send + Sync {
     /// FID; here both halves are the same `(ino, generation)` pair, so the
     /// default forwards and a backend overriding one gets the other for free.
     /// # C: FS-dependent
-    fn fh_to_parent(&self, sb: &SuperBlock, ino: Ino, generation: u32) -> Option<InodeRef> {
+    fn fh_to_parent(&self, sb: &SuperBlock, ino: Ino, generation: u32) -> Option<crate::InodeHold> {
         self.fh_to_dentry(sb, ino, generation)
     }
     /// `s_export_op->get_parent` — the directory containing `dir`, used by the
@@ -179,7 +179,7 @@ pub trait SuperOps: Send + Sync {
     /// on-disk back-pointer) overrides this; without a working answer a
     /// fully-evicted directory handle can only ever come back disconnected.
     /// # C: FS-dependent
-    fn get_parent(&self, sb: &SuperBlock, dir: &InodeRef) -> Option<InodeRef> {
+    fn get_parent(&self, sb: &SuperBlock, dir: &InodeRef) -> Option<crate::InodeHold> {
         crate::export::generic_get_parent(sb, dir)
     }
     /// True when this instance can decode the handles it encodes
@@ -329,7 +329,8 @@ pub trait SuperOps: Send + Sync {
     /// rather than retain it cached for reuse. Default = `generic_drop_inode`:
     /// evict iff the inode has no remaining links AND no references
     /// (`i_nlink == 0 && i_count == 0`). A backend may override to e.g. always
-    /// evict (`generic_delete_inode`). # C: O(1)
+    /// evict (`generic_delete_inode`). This decision runs under the inode
+    /// state lock and must neither block nor reacquire that lock. # C: O(1)
     fn drop_inode(&self, inode: &Inode) -> bool {
         inode.nlink() == 0 && inode.i_count() == 0
     }

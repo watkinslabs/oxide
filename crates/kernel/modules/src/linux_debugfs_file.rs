@@ -213,8 +213,8 @@ mod tests {
         assert!(!d.is_null());
         let inode = tracefs::debug_root().lookup_path("debugfs_active_file").expect("debugfs active file");
         let fdt = FdTable::new();
-        let dentry = Dentry::new_root(inode.clone());
-        let fd = install_open_at(&fdt, inode, dentry, OpenFlags::O_RDONLY, 0, vfs::FileCred::root(), 1024, None)
+        let dentry = Dentry::new_root(inode.inode().clone());
+        let fd = install_open_at(&fdt, inode.inode().clone(), dentry, OpenFlags::O_RDONLY, 0, vfs::FileCred::root(), 1024, None)
             .expect("open debugfs file");
         {
             let file = fdt.get(fd).expect("fd file");

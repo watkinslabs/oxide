@@ -113,11 +113,11 @@ impl FatNode {
 /// would report every file as created at the start of 1980.
 /// # C: O(1)
 pub(crate) fn node_inode(fs: Arc<FatFs>, entry: Option<ShortEntry>, location: DirLocation,
-                         parent: Option<u32>, slot: u64, nr_slots: usize) -> InodeRef {
+                         parent: Option<u32>, slot: u64, nr_slots: usize) -> vfs::InodeHold {
     let opts = fs.options();
     let ino = ident::inode_number(&location, entry.as_ref());
     let position = handle_position(entry.as_ref(), parent, slot);
-    build_inode(fs, entry, location, parent, slot, nr_slots, opts, ino, position)
+    vfs::InodeHold::adopt(build_inode(fs, entry, location, parent, slot, nr_slots, opts, ino, position))
 }
 
 /// Build one uncached inode after the cache miss has been decided. # C: O(1)

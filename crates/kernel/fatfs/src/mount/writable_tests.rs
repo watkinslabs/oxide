@@ -104,8 +104,8 @@ fn flush_option_barriers_a_writable_file_close() {
     let (_fs, sb, disk) = writable_vfs_mount_with_options(opts);
     let root = sb.s_root_inode().expect("root");
     let inode = root.lookup("HELLO.TXT").expect("file");
-    let dentry = vfs::Dentry::new_root(inode.clone());
-    let file = vfs::File::new(inode, dentry, vfs::OpenFlags::O_WRONLY);
+    let dentry = vfs::Dentry::new_root(inode.inode().clone());
+    let file = vfs::File::new(inode.inode().clone(), dentry, vfs::OpenFlags::O_WRONLY);
     file.flush(vfs::RecordOwner::Ofd(1)).expect("flush");
     assert_eq!(disk.flushes.load(Ordering::Relaxed), 1);
 }
@@ -157,8 +157,8 @@ fn an_open_file_keeps_its_cluster_until_the_last_reference_goes() {
     let (fs, sb) = writable_vfs_mount();
     let root = sb.s_root_inode().expect("root");
     let inode = root.lookup("HELLO.TXT").expect("existing file");
-    let dentry = vfs::Dentry::new_root(inode.clone());
-    let file = vfs::File::new(inode.clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
+    let dentry = vfs::Dentry::new_root(inode.inode().clone());
+    let file = vfs::File::new(inode.inode().clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
     let before = fs.volume.lock().free_clusters();
 
     root.unlink_child_with_victim("HELLO.TXT", &inode).expect("unlink");
@@ -170,7 +170,7 @@ fn an_open_file_keeps_its_cluster_until_the_last_reference_goes() {
 
     drop(file);
     drop(dentry);
-    vfs::file::iput(inode);
+    drop(inode);
     assert_eq!(fs.volume.lock().free_clusters(), before + 1,
         "the final eviction did not release the unlinked file's cluster");
 }
@@ -180,8 +180,8 @@ fn an_open_directory_keeps_its_cluster_until_the_last_reference_goes() {
     let (fs, sb) = writable_vfs_mount();
     let root = sb.s_root_inode().expect("root");
     let inode = root.mkdir("EMPTY", 0o755, &ctx()).expect("mkdir");
-    let dentry = vfs::Dentry::new_root(inode.clone());
-    let file = vfs::File::new(inode.clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
+    let dentry = vfs::Dentry::new_root(inode.inode().clone());
+    let file = vfs::File::new(inode.inode().clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
     let before = fs.volume.lock().free_clusters();
 
     root.rmdir_with_victim("EMPTY", &inode).expect("rmdir");
@@ -190,7 +190,7 @@ fn an_open_directory_keeps_its_cluster_until_the_last_reference_goes() {
 
     drop(file);
     drop(dentry);
-    vfs::file::iput(inode);
+    drop(inode);
     assert_eq!(fs.volume.lock().free_clusters(), before + 1,
         "the final eviction did not release the unlinked directory's cluster");
 }

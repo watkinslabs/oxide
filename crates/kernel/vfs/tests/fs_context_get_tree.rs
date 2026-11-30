@@ -28,7 +28,7 @@ fn tdir() -> InodeRef {
 struct TFs { nm: &'static str }
 impl FileSystem for TFs {
     fn name(&self) -> &str { self.nm }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct Ty { nm: &'static str }

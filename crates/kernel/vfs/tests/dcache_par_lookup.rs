@@ -42,7 +42,7 @@ fn leader_then_waiter_share_one_lookup() {
     assert!(waiter.is_in_lookup(), "wake gate still set while leader resolves");
 
     // Leader resolves (lookup hit) and publishes.
-    d_instantiate(&leader, dir(50));
+    d_instantiate(&leader, vfs::InodeHold::adopt(dir(50)));
     let canon = d_lookup_done(&leader);
     assert!(!leader.is_in_lookup(), "wake gate cleared — waiters released");
     assert!(canon.is_hashed(), "published placeholder is now hashed");
@@ -86,7 +86,7 @@ fn adopts_already_published_key() {
     let _g = guard();
     let r = Dentry::new_root(dir(4));
     let l = match d_alloc_parallel(&r, "x") { DParLookup::Leader(d) => d, _ => panic!("leads") };
-    d_instantiate(&l, dir(60));
+    d_instantiate(&l, vfs::InodeHold::adopt(dir(60)));
     let published = d_lookup_done(&l);
     match d_alloc_parallel(&r, "x") {
         DParLookup::Waiter(d) => assert!(Arc::ptr_eq(&d, &published), "adopt the published dentry"),

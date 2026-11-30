@@ -1,6 +1,6 @@
-use vfs::InodeRef;
+use vfs::InodeHold;
 
-fn lookup_child_path(mut node: InodeRef, leaf: &str) -> Option<InodeRef> {
+fn lookup_child_path(mut node: InodeHold, leaf: &str) -> Option<InodeHold> {
     if leaf.is_empty() {
         return Some(node);
     }
@@ -20,7 +20,7 @@ pub fn init() {
 pub fn smoke_test() {
     use hal::kassert;
 
-    fn smoke_resolve(path: &str) -> Option<InodeRef> {
+    fn smoke_resolve(path: &str) -> Option<InodeHold> {
         if let Some(rest) = path.strip_prefix("/proc/") {
             // A throwaway root for the diagnostic, with default options: this
             // smoke runs before any procfs mount exists, so it checks that the
@@ -28,7 +28,7 @@ pub fn smoke_test() {
             let root = crate::static_files::build_root(
                 alloc::sync::Arc::new(crate::fs_info::ProcFsInfo::default()),
                 namespace_identity::initial(namespace_identity::NamespaceKind::User));
-            return lookup_child_path(root as InodeRef, rest);
+            return lookup_child_path(InodeHold::adopt(root), rest);
         }
         if let Some(rest) = path.strip_prefix("/sys/") {
             return sysfs::sys_root().lookup_path(rest);

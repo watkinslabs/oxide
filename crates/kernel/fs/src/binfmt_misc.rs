@@ -117,15 +117,15 @@ pub struct BinfmtMiscFs {
 impl BinfmtMiscFs {
     pub fn new() -> Arc<Self> {
         let state = State::new();
-        let root = make_binfmt_root(state, NEXT_INO.alloc());
-        Arc::new(Self { root })
+        let root = vfs::InodeHold::adopt(make_binfmt_root(state, NEXT_INO.alloc()));
+        Arc::new(Self { root: Arc::clone(&root) })
     }
 }
 
 impl vfs::fs::FileSystem for BinfmtMiscFs {
     fn name(&self) -> &str { "binfmt_misc" }
     fn magic(&self) -> u64 { BINFMT_MISC_MAGIC }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 
 /// Per-inode binfmt_misc directory state (Linux `i_private`).
@@ -157,19 +157,19 @@ fn make_binfmt_file(state: Arc<State>, kind: BinKind, ino: Ino, size: u64) -> In
 /// `i_op` for the binfmt_misc directory. # C: O(1)
 struct BinfmtRootInodeOps;
 impl InodeOps for BinfmtRootInodeOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<BinfmtRootData>().ok_or(VfsError::Einval)?;
         match name {
-            BINFMT_STATUS => Ok(make_binfmt_file(Arc::clone(&d.state), BinKind::Status,
-                d.state.status_ino, BINFMT_STATUS_SIZE)),
-            BINFMT_REGISTER => Ok(make_binfmt_file(Arc::clone(&d.state), BinKind::Register,
-                d.state.register_ino, 0)),
+            BINFMT_STATUS => Ok(vfs::InodeHold::adopt(make_binfmt_file(Arc::clone(&d.state), BinKind::Status,
+                d.state.status_ino, BINFMT_STATUS_SIZE))),
+            BINFMT_REGISTER => Ok(vfs::InodeHold::adopt(make_binfmt_file(Arc::clone(&d.state), BinKind::Register,
+                d.state.register_ino, 0))),
             _ => {
                 let rules = d.state.rules.lock();
                 let r = rules.get(name).ok_or(VfsError::Enoent)?;
                 let size = r.line.len() as u64 + BINFMT_RULE_SIZE_SLACK;
-                Ok(make_binfmt_file(Arc::clone(&d.state), BinKind::Rule(name.to_string()),
-                    r.ino, size))
+                Ok(vfs::InodeHold::adopt(make_binfmt_file(Arc::clone(&d.state), BinKind::Rule(name.to_string()),
+                    r.ino, size)))
             }
         }
     }

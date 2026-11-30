@@ -67,7 +67,7 @@ impl SuperBlock {
     pub fn from_ops(
         s_type: Arc<dyn FileSystemType>,
         s_op: Arc<dyn SuperOps>,
-        root_inode: Option<InodeRef>,
+        root_inode: Option<crate::InodeHold>,
         s_magic: u64,
         s_dev: u64,
         s_blocksize: u32,
@@ -83,7 +83,7 @@ impl SuperBlock {
     pub fn from_ops_with_dentry_ops(
         s_type: Arc<dyn FileSystemType>,
         s_op: Arc<dyn SuperOps>,
-        root_inode: Option<InodeRef>,
+        root_inode: Option<crate::InodeHold>,
         s_magic: u64,
         s_dev: u64,
         s_blocksize: u32,

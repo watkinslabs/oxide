@@ -4,7 +4,6 @@ use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 
-use crate::inode::InodeRef;
 use crate::superblock::{FileSystemType, SimpleSuperOps, SuperBlock, SuperOps, next_anon_dev, sget_checked, SB_RDONLY};
 use crate::types::VfsError;
 
@@ -44,7 +43,7 @@ pub trait FileSystem: Send + Sync {
     }
     fn block_size(&self) -> u32 { 4096 }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { None }
-    fn root(&self) -> Option<InodeRef> { None }
+    fn root(&self) -> Option<crate::InodeHold> { None }
     /// Superblock-wide dentry operations selected before the root is built.
     /// Casefolded filesystems use this to install generic hash/compare hooks
     /// on the root so every child inherits the same cache semantics. # C: O(1)
@@ -74,7 +73,7 @@ pub type FsCredentialedConstructor =
 /// [`apply_sb_flags`] that the fs_context/`get_tree` path also uses.
 /// # C: O(N_sb) for device-backed reuse.
 pub fn superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
-    root_inode: Option<InodeRef>, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
+    root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
     if let Some(dev) = fs.dev_id() {
         return get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode)));
     }
@@ -86,7 +85,7 @@ pub fn superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn F
 /// A compatible mount takes a reference to the existing instance and flags.
 /// # C: O(N_sb) plus filesystem I/O on first mount
 pub fn get_tree_bdev(s_type: Arc<dyn FileSystemType>, dev: u64, s_id: String, sb_flags: u64,
-    fill: impl FnOnce() -> KResult<(Arc<dyn FileSystem>, Option<InodeRef>)>) -> KResult<Arc<SuperBlock>> {
+    fill: impl FnOnce() -> KResult<(Arc<dyn FileSystem>, Option<crate::InodeHold>)>) -> KResult<Arc<SuperBlock>> {
     let (sb, _) = sget_checked(dev, |sb| {
         if sb.s_type.name() != s_type.name() || (sb.s_flags() ^ sb_flags) & SB_RDONLY != 0 {
             return Err(VfsError::Ebusy);
@@ -100,7 +99,7 @@ pub fn get_tree_bdev(s_type: Arc<dyn FileSystemType>, dev: u64, s_id: String, sb
 }
 
 fn fill_filesystem_super(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
-    root_inode: Option<InodeRef>, dev: u64, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
+    root_inode: Option<crate::InodeHold>, dev: u64, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
     let root = root_inode.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| Arc::new(SimpleSuperOps {
         magic: fs.magic(), block_size: fs.block_size(), options: fs.show_options(),

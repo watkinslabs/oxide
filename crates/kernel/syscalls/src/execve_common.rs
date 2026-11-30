@@ -250,9 +250,13 @@ pub(crate) fn resolve_shebang_chain(
 /// out of it, so the program's own text and data are file-backed mappings
 /// rather than private memory with nothing behind them.
 /// # C: O(1)
-pub(crate) fn image_backing(vp: &vfs::VfsPath) -> alloc::sync::Arc<dyn vmm::FileBacking> {
-    let path = vp.dentry.dentry_path(None);
-    crate::mmap_file::InodeFileBacking::new_named(vp.inode.clone(), path.into_bytes())
+pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
+    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
+        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
+    let file = vfs::file::open_file_at(vp.inode.clone(), vp.dentry.clone(), vfs::OpenFlags::O_RDONLY,
+        vp.mnt_id, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
+    let path = file.dentry().dentry_path(None);
+    Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
 }
 
 /// Open the pathname a PT_INTERP names through the same `do_open_execat` gate
@@ -263,7 +267,7 @@ pub(crate) fn image_backing(vp: &vfs::VfsPath) -> alloc::sync::Arc<dyn vmm::File
 pub(crate) fn open_interp(path: &[u8]) -> Option<elf_load::InterpImage> {
     let (blob, vp) = crate::pathresolve::open_exec(path).ok()?;
     let dev = vp.inode.fsid();
-    Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp)), dev })
+    Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp).ok()?), dev })
 }
 
 /// Aggregate payload ceiling enforced by this argument-vector reader.

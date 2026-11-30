@@ -83,7 +83,7 @@ fn valid_user_group_invalid_project_disk() -> Arc<dyn BlockDevice> {
     disk
 }
 
-fn open_fs(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<dyn FileSystem>, Option<vfs::InodeRef>) {
+fn open_fs(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<dyn FileSystem>, Option<vfs::InodeHold>) {
     let m = ext4::rootfs::Ext4Mount::open(disk).expect("Ext4Mount::open");
     let fs: Arc<dyn FileSystem> = m.clone();
     let root = fs.root();

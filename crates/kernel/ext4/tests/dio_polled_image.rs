@@ -93,7 +93,7 @@ fn seeded_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> Arc<File> {
     let ino = st.mount.create_file(root, b"polled.bin", 0o644, 0, 0).expect("create");
     st.mount.write_at(ino, 0, &alloc::vec![0x31u8; bs]).expect("seed file");
     let inode = st.wrap_file(ino).expect("wrap file");
-    File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR)
+    File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR)
 }
 
 fn preallocated_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize, blocks: usize)
@@ -103,7 +103,7 @@ fn preallocated_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize, blocks: usize)
     let ino = st.mount.create_file(root, b"polled-prealloc.bin", 0o644, 0, 0).expect("create");
     st.mount.fallocate_inode(ino, 0, (bs * blocks) as u64, false).expect("preallocate");
     let inode = st.wrap_file(ino).expect("wrap file");
-    (File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR), ino)
+    (File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR), ino)
 }
 
 fn hole_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> (Arc<File>, u32) {
@@ -112,7 +112,7 @@ fn hole_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> (Arc<File>, u32) {
     let ino = st.mount.create_file(root, b"polled-hole.bin", 0o644, 0, 0).expect("create");
     st.mount.set_inode_size(ino, (3 * bs) as u64).expect("size");
     let inode = st.wrap_file(ino).expect("wrap file");
-    let file = File::new(inode.clone(), Dentry::new_root(inode),
+    let file = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)),
                          OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     for block in [0, 2] {
         st.mount.fallocate_inode(ino, (block * bs) as u64, bs as u64, true)
@@ -317,7 +317,7 @@ fn journal_data_regular_inode_falls_back_at_each_direct_io_entry() {
     st.mount.persist_inode_flags(ino, raw.i_flags | ext4::inode::flags::EXT4_JOURNAL_DATA_FL,
         vfs::Timespec64::ZERO).unwrap();
     let inode = st.wrap_file(ino).unwrap();
-    let file = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let file = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let mut buf = alloc::vec![0; SECTOR as usize];
     assert!(file.f_op().direct_read_file(&file, 0, &mut buf).is_none());
     assert!(file.f_op().direct_write_file(&file, 0, &buf).is_none());
@@ -341,7 +341,7 @@ fn per_file_journal_mode_waits_for_submitted_direct_write() {
     let bs = fs.state().mount.sb.block_size as usize;
     let file = seeded_file(&fs, bs);
     let inode = file.inode().clone();
-    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let (io_tx, io_done) = mpsc::channel();
     assert!(matches!(direct.submit_direct(DirectIo {
         write: true, off: 0, buf: vec![0xe7; bs], sync_mode: SyncMode { dsync: false, sync: false },
@@ -380,7 +380,7 @@ fn polled_read_sees_the_unflushed_buffered_eof() {
     let payload = vec![0xab; bs];
     assert_eq!(file.pwrite(&payload, bs as i64), Ok(bs));
     let inode = file.inode().clone();
-    let direct = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let (tx, rx) = std::sync::mpsc::channel();
     assert!(matches!(direct.submit_direct(DirectIo {
         write: false, off: bs as u64, buf: vec![0; bs], sync_mode: SyncMode { dsync: false, sync: false },
@@ -400,7 +400,7 @@ fn punch_hole_waits_for_a_submitted_direct_write() {
     let bs = m.state().mount.sb.block_size as usize;
     let file = seeded_file(&m, bs);
     let inode = file.inode().clone();
-    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let (io_tx, io_done) = mpsc::channel();
     assert!(matches!(direct.submit_direct(DirectIo {
         write: true, off: 0, buf: vec![0xe7; bs], sync_mode: SyncMode { dsync: false, sync: false },
@@ -433,7 +433,7 @@ fn polled_sparse_read_zeroes_holes_and_leaves_bytes_after_eof_alone() {
     let offset = 3 * hal::PAGE_SIZE_BYTES as usize;
     assert_eq!(file.pwrite(&[0x38; 17], offset as i64), Ok(17));
     let inode = file.inode().clone();
-    let direct = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     for (at, expected) in [(offset - bs, vec![0; bs]), (offset, vec![0x38; 17])] {
         let (tx, rx) = std::sync::mpsc::channel();
         assert!(matches!(direct.submit_direct(DirectIo {

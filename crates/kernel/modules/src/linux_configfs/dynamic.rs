@@ -6,7 +6,7 @@ use core::ffi::c_char;
 
 use kernfs::{PseudoDir, PseudoDirHooks};
 use sync::{Modules as ModulesLockClass, Spinlock};
-use vfs::{CreateCtx, InodeRef, KResult, VfsError};
+use vfs::{CreateCtx, KResult, VfsError};
 
 use super::{
     clear_item_path, install_attrs, install_bin_attrs, install_default_groups, item_path, item_type,
@@ -24,7 +24,7 @@ impl ConfigDirHooks {
 }
 
 impl PseudoDirHooks for ConfigDirHooks {
-    fn mkdir(&self, _dir: &PseudoDir, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<Option<InodeRef>> {
+    fn mkdir(&self, _dir: &PseudoDir, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<Option<vfs::InodeHold>> {
         if !valid_name(name) { return Err(VfsError::Einval); }
         let group = self.group as *mut ConfigGroup;
         if group.is_null() { return Err(VfsError::Einval); }
