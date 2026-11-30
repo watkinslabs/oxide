@@ -5,7 +5,7 @@ use super::{ReservedRun, reserve_hole_runs, restore_group_reservations, take_res
 use crate::inode;
 use crate::mount::{Mount, MountError};
 
-pub(super) enum WriteError {
+pub(in crate::extent_rw) enum WriteError {
     Direct(MountError),
     Undo { cause: MountError, old_size: u64, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
            unused_from: Vec<usize> },
@@ -21,7 +21,7 @@ impl WriteError {
     /// # C: O(allocated blocks + reserved blocks) mapping and bitmap updates
     #[cold]
     #[inline(never)]
-    pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
+    pub(in crate::extent_rw) fn finish(self, mount: &Mount, ino: u32) -> MountError {
         let (cause, old_size, allocated, reserved, unused_from) = match self {
             Self::Direct(error) => return error,
             Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
@@ -188,11 +188,7 @@ impl Mount {
                         match self.claim_prealloc_block_with_flags(block, flags) {
                             Ok(true) => {
                                 if let Some(c) = conversion { c.planned(lb, 1); }
-                                if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
-                                    if inode_pa { consume_inode_reservation(&reserved, lb, block); }
-                                    if group_pa { self.consume_group_prealloc_on_cpu(
-                                        cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
-                                }
+
                             }
                             // The reservation is stale -- the bitmap already owns
                             // this block. Using it anyway would hand one block to
@@ -213,6 +209,14 @@ impl Mount {
                     }
                     self.alloc_written_block_defer_with_physical(
                         ino, &mut ib, ioff, lb, vis, physical.map(|(block, _, _, _)| block))?;
+                    // Retire advisory ownership only after the extent owns the
+                    // physical block. Failed insertion frees its unpublished
+                    // bitmap claim; the retained reservation then aborts intact.
+                    if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
+                        if inode_pa { consume_inode_reservation(&reserved, lb, block); }
+                        if group_pa { self.consume_group_prealloc_on_cpu(
+                            cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
+                    }
                     // The inserter updates `ib` through the same journal-visible
                     // inode image it publishes. Re-parse that image directly;
                     // rereading the inode table here duplicated one metadata read

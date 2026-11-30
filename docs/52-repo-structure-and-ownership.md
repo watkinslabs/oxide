@@ -213,6 +213,14 @@ must use grouped paths from day one.
    and allocation share that owner. Allocator group indexes are derived scan
    summaries, updated under group ownership and invalidated only for changed
    reservation masks; normal handle stop/commit does not clear every group.
+   Regular aligned append and ordinary writes enter the same loaded-inode layout,
+   PA selection and mapping-publication owner. Block append for directories and
+   partial EOF retains distinct semantics. Raw slot decoding shares checksum and
+   inode-identity validation with inode reads. No append-only PA allocator remains.
+   An advisory claim retires after mapping publication; failed insertion retains
+   the exact reservation after unpublished bitmap cleanup. Locality claim commit
+   and abort partition existing PA ranges, preserving other busy physical claims
+   across out-of-order completion; no second busy registry or callback owner.
    Allocation/free owns bitmap and descriptor counters, including
    directory counts. The freeing transaction retains physical intervals until
    commit; allocator scans mask those intervals without copying the interval

@@ -1,7 +1,7 @@
 use super::group::{consume_group_prealloc_block, group_prealloc_order, reinsert_group_preallocs,
             select_group_pa, trim_group_preallocations, release_group_prealloc_reservation, GroupPrealloc};
 use super::inode::{inode_pa_blocks, InodePrealloc};
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 
 #[test]
 fn inode_pa_can_serve_an_interior_logical_block() {
@@ -77,10 +77,11 @@ fn locality_pa_abort_releases_busy_state_without_consuming_blocks() {
         blocks: vec![100, 101], reserved: 2,
     }];
     assert!(release_group_prealloc_reservation(&mut entries, 100));
-    assert_eq!(entries[0].blocks, vec![100, 101]);
-    assert_eq!(entries[0].reserved, 1);
     assert!(select_group_pa(&entries, 2, 100).is_none());
-    assert_eq!(select_group_pa(&entries, 1, 100).unwrap().blocks[1], 101);
+    let free = select_group_pa(&entries, 1, 100).unwrap();
+    assert_eq!(free.blocks[free.reserved as usize], 100, "abort releases its own block, not another claim");
+    let busy: Vec<_> = entries.iter().flat_map(|pa| pa.blocks[..pa.reserved as usize].iter().copied()).collect();
+    assert_eq!(busy, vec![101]);
 }
 
 #[test]
@@ -104,4 +105,55 @@ fn locality_pa_tail_is_rebucketed_after_consumption() {
     reinsert_group_preallocs(&mut map, 0, 7, source);
     assert!(map.get(&(0, 7, 4)).is_none());
     assert_eq!(map.get(&(0, 7, 3)).unwrap()[0].blocks.len(), 15);
+}
+
+#[test]
+fn locality_pa_abort_orders_preserve_other_live_claims() {
+    for first in 0..3 {
+        for second in 0..3 {
+            if first == second { continue; }
+            let mut entries = vec![GroupPrealloc { blocks: (100..106).collect(), reserved: 3 }];
+            let mut expected = vec![100, 101, 102];
+            for index in [first, second, 3 - first - second] {
+                let block = 100 + index;
+                assert!(release_group_prealloc_reservation(&mut entries, block));
+                expected.retain(|&busy| busy != block);
+                let mut busy: Vec<_> = entries.iter().flat_map(|pa|
+                    pa.blocks[..pa.reserved as usize].iter().copied()).collect();
+                busy.sort_unstable();
+                assert_eq!(busy, expected, "releasing {block} cannot expose another live claim");
+                let mut all: Vec<_> = entries.iter().flat_map(|pa| pa.blocks.iter().copied()).collect();
+                all.sort_unstable();
+                assert_eq!(all, (100..106).collect::<Vec<_>>());
+                let selected = select_group_pa(&entries, 1, block).unwrap();
+                assert_eq!(selected.blocks[selected.reserved as usize], block);
+            }
+        }
+    }
+}
+
+#[test]
+fn locality_pa_mixed_finish_orders_preserve_exact_claims() {
+    for first in 0..3 {
+        for second in 0..3 {
+            if first == second { continue; }
+            for consumed in 0..8 {
+                let mut entries = vec![GroupPrealloc { blocks: (100..106).collect(), reserved: 3 }];
+                let mut expected_busy = vec![100, 101, 102];
+                let mut expected_all: Vec<_> = (100..106).collect();
+                for index in [first, second, 3 - first - second] {
+                    let block = 100 + index;
+                    if consumed & (1 << index) != 0 {
+                        assert!(consume_group_prealloc_block(&mut entries, block));
+                        expected_all.retain(|&candidate| candidate != block);
+                    } else { assert!(release_group_prealloc_reservation(&mut entries, block)); }
+                    expected_busy.retain(|&candidate| candidate != block);
+                    let mut busy: Vec<_> = entries.iter().flat_map(|pa| pa.blocks[..pa.reserved as usize].iter().copied()).collect();
+                    let mut all: Vec<_> = entries.iter().flat_map(|pa| pa.blocks.iter().copied()).collect();
+                    busy.sort_unstable(); all.sort_unstable();
+                    assert_eq!(busy, expected_busy); assert_eq!(all, expected_all);
+                }
+            }
+        }
+    }
 }

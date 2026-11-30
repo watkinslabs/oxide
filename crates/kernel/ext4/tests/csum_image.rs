@@ -193,3 +193,23 @@ fn inode_checksum_scope_matches_creator_and_slot_width() {
         assert_eq!(raw, original);
     }
 }
+
+#[test]
+fn append_and_write_reject_the_same_corrupt_inode_slot() {
+    let m = ext4::Mount::open(build_disk()).unwrap();
+    let ino = m.create_file(2, b"bad-append-slot", 0o644, 0, 0).unwrap();
+    let (good, offset) = m.read_inode_bytes(ino).unwrap();
+    let mut bad = good.clone();
+    bad[0x08] ^= 1;
+    assert!(!ext4::csum::verify_inode_csum(&m.sb, ino, &bad));
+    let free = m.state_free_blocks();
+    let map = m.extent_map(ino).unwrap();
+    m.metadata_write(offset, &bad).unwrap();
+    let data = vec![0x61; m.sb.block_size as usize];
+    assert_eq!(m.append_block(ino, &data), Err(ext4::MountError::BadChecksum));
+    assert_eq!(m.write_at(ino, 0, &data), Err(ext4::MountError::BadChecksum));
+    assert_eq!(m.read_inode_bytes(ino).unwrap().0, bad, "rejection cannot heal or overwrite the corrupt slot");
+    assert_eq!(m.state_free_blocks(), free);
+    m.metadata_write(offset, &good).unwrap();
+    assert_eq!(m.extent_map(ino).unwrap(), map);
+}

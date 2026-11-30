@@ -400,6 +400,15 @@ impl Mount {
     {
         let mut snapshot = self.read_inode(ino);
         let inode = snapshot.as_mut().map_err(|error| *error)?;
+        self.write_inode_layout(ino, inode, off, data, conversion)
+    }
+
+    /// Shared layout/claim/publication path for writes and aligned regular appends.
+    /// # C: O(touched blocks + touched extent paths)
+    pub(in crate::extent_rw) fn write_inode_layout(&self, ino: u32, inode: &mut inode::Inode,
+        off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
+        -> Result<(), mapped::WriteError>
+    {
         if super::super::mount::inline::write_inline_data_claimed(self, ino, inode, off, data, conversion)? {
             return Ok(());
         }

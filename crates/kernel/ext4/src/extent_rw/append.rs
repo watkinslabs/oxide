@@ -31,50 +31,23 @@ impl Mount {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
         let (mut ino_bytes, ino_byte_off) = self.read_inode_bytes(ino)?;
-        let cur_size = u32::from_le_bytes([ino_bytes[0x04], ino_bytes[0x05], ino_bytes[0x06], ino_bytes[0x07]]) as u64
-            | ((u32::from_le_bytes([ino_bytes[0x6C], ino_bytes[0x6D], ino_bytes[0x6E], ino_bytes[0x6F]]) as u64) << 32);
-        let new_logical = ((cur_size + bs as u64 - 1) / bs as u64) as u32;
+        let mut raw = self.decode_inode_slot(ino, ino_byte_off, &ino_bytes)?;
+        let cur_size = raw.size;
+        let new_logical = cur_size.div_ceil(bs as u64) as u32;
         let new_size = cur_size + bs as u64;
-        let raw = inode::Inode::parse(&ino_bytes, &self.sb)?;
+        if raw.is_reg() && cur_size % bs as u64 == 0 {
+            // Regular-file allocation, PA claims and error cleanup have one
+            // owner shared with ordinary writes. Directory/partial-block
+            // append retains its distinct block-publication semantics below.
+            self.write_inode_layout(ino, &mut raw, cur_size, data, None)
+                .map_err(|error| error.finish(self, ino))?;
+            if let Some(node) = live { *node = self.read_inode(ino)?; }
+            return Ok(new_logical);
+        }
         if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 && raw.i_flags & inode::EXT4_INLINE_DATA_FL == 0 {
             self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None, None)?;
             if let Some(node) = live { *node = self.read_inode(ino)?; }
             return Ok(new_logical);
-        }
-        let regular = raw.is_reg();
-        // Linux's regular-file allocator consumes an existing PA before making
-        // a fresh request. Keep the block-oriented append path for partial
-        // EOFs and non-regular inodes, whose metadata allocation must never
-        // seed or consume regular-file data preallocation.
-        if regular && cur_size % bs as u64 == 0 {
-            if let Some((physical, source)) = self.append_preallocated_block(ino, new_logical)? {
-                let result = self.insert_logical_block_with_inode_bytes(
-                    ino, &mut ino_bytes, ino_byte_off, new_logical, data, new_size,
-                    false, false, Some(physical));
-                if result.is_ok() {
-                    match source {
-                        AppendPrealloc::Inode(lease) => { lease.consume(physical); }
-                        AppendPrealloc::Group(cpu, group) => {
-                            self.consume_group_prealloc_on_cpu(cpu, group, physical);
-                        }
-                    }
-                } else {
-                    match source {
-                        AppendPrealloc::Inode(lease) => { lease.consume(physical); }
-                        AppendPrealloc::Group(cpu, group) => { self.consume_group_prealloc_on_cpu(cpu, group, physical); }
-                    }
-                }
-                if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
-                return result;
-            }
-            let hint = self.append_hint_group(ino, new_logical)?;
-            let physical = self.fresh_append_allocation(ino, hint, cur_size, new_logical)?;
-            let result = self.insert_logical_block_with_inode_bytes(
-                ino, &mut ino_bytes, ino_byte_off, new_logical, data, new_size,
-                false, false, Some(physical));
-            if result.is_err() { self.release_inode_prealloc(ino)?; }
-            if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
-            return result;
         }
         let result = self.insert_logical_block_with_inode_bytes(
             ino, &mut ino_bytes, ino_byte_off, new_logical, data, new_size,
@@ -92,69 +65,6 @@ impl Mount {
         updated.ino = ino;
         *live = updated;
         Ok(())
-    }
-
-    /// Locate the same physical locality goal used by Linux's regular-file
-    /// allocation context, using the last neighbouring extent when present.
-    /// # C: O(N_extents)
-    fn append_hint_group(&self, ino: u32, logical: u32) -> Result<u32, MountError> {
-        let extents = self.extent_map(ino)?;
-        Ok(extents.iter().rev()
-            .find(|(start, _, _, _)| *start <= logical)
-            .or_else(|| extents.first())
-            .map(|(_, phys, _, _)| self.group_of_block(*phys))
-            .unwrap_or(0))
-    }
-
-    /// Consume one existing data PA, preferring inode ownership over the
-    /// reusable locality-group pool as Linux does. # C: O(N PAs + N_extents)
-    fn append_preallocated_block(&self, ino: u32, logical: u32)
-        -> Result<Option<(u64, AppendPrealloc)>, MountError>
-    {
-        if let Some(lease) = self.peek_inode_prealloc(ino, logical, 1) {
-            if let Some(&block) = lease.blocks().first() {
-                // A stale reservation is dropped, not fatal: fall through to a
-                // normal allocation as the reference does.
-                if self.claim_prealloc_block(block)? {
-                    return Ok(Some((block, AppendPrealloc::Inode(lease))));
-                } else { lease.consume(block); }
-            }
-        }
-        let extents = self.extent_map(ino)?;
-        let goal = extents.iter().rev()
-            .find(|(start, _, _, _)| *start <= logical)
-            .or_else(|| extents.first())
-            .map(|(_, phys, _, _)| *phys)
-            .unwrap_or_else(|| crate::balloc::group_first_block(&self.sb, 0));
-        if let Some((cpu, pa_group, blocks)) = self.peek_group_prealloc_owner(1, goal) {
-            if let Some(&block) = blocks.first() {
-                match self.claim_prealloc_block(block) {
-                    Ok(true) => return Ok(Some((block, AppendPrealloc::Group(cpu, pa_group)))),
-                    // Stale: the bitmap already owns the block, so the whole
-                    // reservation is suspect. Drop it rather than putting it
-                    // back for the next caller to trip over, and let the
-                    // ordinary allocator serve this append.
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.restore_group_prealloc_on_cpu(cpu, pa_group, blocks);
-                        return Err(error);
-                    }
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    /// Make the fresh one-block append request and retain its unused tail as
-    /// an inode PA. The ordinary allocator remains the owner of all bitmap,
-    /// quota, and rollback state; only the unconsumed data tail becomes PA
-    /// ownership after its blocks are returned to the free bitmap.
-    /// # C: O(N_groups * block_size * request)
-    fn fresh_append_allocation(&self, ino: u32, hint: u32, current_size: u64, logical: u32)
-        -> Result<u64, MountError>
-    {
-        let want = super::prealloc::tail_blocks(self.sb.block_size as u64, current_size, logical, 1) + 1;
-        self.alloc_append_with_prealloc(ino, hint, want, logical, self.data_reserve_flags(ino))
     }
 
     /// Map one unwritten block using an inode image already carried by the
@@ -360,9 +270,4 @@ impl Mount {
         Ok(logical)
     }
 
-}
-
-enum AppendPrealloc {
-    Inode(crate::balloc::prealloc::InodePaLease),
-    Group(usize, u32),
 }

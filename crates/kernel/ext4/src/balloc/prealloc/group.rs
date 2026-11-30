@@ -71,41 +71,40 @@ pub(super) fn select_group_pa<'a>(entries: &'a [GroupPrealloc], want: u32, goal:
 /// the front like Linux; splitting also keeps the ownership invariant safe if
 /// a caller presents an interior block. Kept pure for focused tests.
 pub(super) fn consume_group_prealloc_block(entries: &mut Vec<GroupPrealloc>, phys: u64) -> bool {
+    finish_group_claim(entries, phys, true)
+}
+
+/// Release this exact claim without making a different busy block available.
+/// # C: O(PAs + one PA length)
+pub(super) fn release_group_prealloc_reservation(entries: &mut Vec<GroupPrealloc>, phys: u64) -> bool {
+    finish_group_claim(entries, phys, false)
+}
+
+fn finish_group_claim(entries: &mut Vec<GroupPrealloc>, phys: u64, consume: bool) -> bool {
     let Some(pa_idx) = entries.iter().position(|pa| pa.blocks.iter().any(|&block| block == phys)) else {
         return false;
     };
     let block_idx = entries[pa_idx].blocks.iter().position(|&block| block == phys).unwrap();
     let old_reserved = entries[pa_idx].reserved as usize;
-    if old_reserved != 0 && block_idx >= old_reserved {
+    if (!consume && old_reserved == 0) || (old_reserved != 0 && block_idx >= old_reserved) {
         return false;
     }
-    let suffix = entries[pa_idx].blocks.split_off(block_idx + 1);
+    let mut suffix = entries[pa_idx].blocks.split_off(block_idx + 1);
     entries[pa_idx].blocks.pop();
     let remaining_reserved = old_reserved.saturating_sub(1);
     let prefix_reserved = remaining_reserved.min(block_idx);
     entries[pa_idx].reserved = prefix_reserved as u32;
+    let suffix_reserved = remaining_reserved.saturating_sub(prefix_reserved) as u32;
+    // A released block before another busy claim cannot join that claim's
+    // prefix. Keep a separate free segment; if the suffix is free, coalesce it.
+    if !consume && suffix_reserved == 0 { suffix.insert(0, phys); }
     if !suffix.is_empty() {
-        entries.insert(pa_idx + 1, GroupPrealloc {
-            blocks: suffix,
-            reserved: remaining_reserved.saturating_sub(prefix_reserved) as u32,
-        });
+        entries.insert(pa_idx + 1, GroupPrealloc { blocks: suffix, reserved: suffix_reserved });
+    }
+    if !consume && suffix_reserved != 0 {
+        entries.insert(pa_idx + 1, GroupPrealloc { blocks: alloc::vec![phys], reserved: 0 });
     }
     if entries[pa_idx].blocks.is_empty() { entries.remove(pa_idx); }
-    true
-}
-
-pub(super) fn release_group_prealloc_reservation(entries: &mut Vec<GroupPrealloc>, phys: u64) -> bool {
-    let Some(pa_idx) = entries.iter().position(|pa| pa.blocks.iter().any(|&block| block == phys)) else {
-        return false;
-    };
-    let block_idx = entries[pa_idx].blocks.iter().position(|&block| block == phys).unwrap();
-    if entries[pa_idx].reserved == 0 || block_idx >= entries[pa_idx].reserved as usize {
-        return false;
-    }
-    // Aborting a claim releases ownership, it does not consume the block.
-    // The vector remains the canonical PA and only its busy-prefix count
-    // changes, exactly like Linux's pa_free/pa_len transition.
-    entries[pa_idx].reserved -= 1;
     true
 }
 

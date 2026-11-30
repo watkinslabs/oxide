@@ -91,6 +91,7 @@ fn freeing_an_orphan_releases_its_unused_inode_preallocation() {
     let n = m.create_file(2, b"orphan-pa.bin", 0o644, 0, 0).unwrap();
     let bs = m.sb.block_size as usize;
 
+    m.write_at(n, 0, &vec![0x33; 17 * bs]).unwrap();
     m.append_block(n, &vec![0x33; bs]).unwrap();
     assert!(m.inode_prealloc_free_blocks() > 0, "append retains an inode PA tail");
     let out = m.unlink(2, b"orphan-pa.bin").unwrap();
@@ -108,6 +109,7 @@ fn punching_a_range_releases_its_unused_inode_preallocation() {
     let n = m.create_file(2, b"punch-pa.bin", 0o644, 0, 0).unwrap();
     let bs = m.sb.block_size as u64;
 
+    m.write_at(n, 0, &vec![0x44; 17 * bs as usize]).unwrap();
     m.append_block(n, &vec![0x44; bs as usize]).unwrap();
     assert!(m.inode_prealloc_free_blocks() > 0, "append retains an inode PA tail");
     m.punch_hole_inode(n, 0, bs).unwrap();
@@ -160,29 +162,43 @@ fn failed_append_rolls_back_fresh_primary_and_pa_claims() {
     assert_eq!(m.state_free_blocks(), before_retry, "failed PA append returns its claimed block");
     m.append_block(pa, &vec![0x73; bs]).unwrap();
     let retry_map = m.extent_map(pa).unwrap();
-    assert_eq!(retry_map[0].1 + 1, pa_phys,
-        "failed PA append restores the exact reusable physical block");
+    assert_eq!(retry_map, vec![(0, pa_phys - 1, 2, false)],
+        "failed PA append restores and consumes the exact reusable physical block");
 }
 
 #[test]
 fn failed_write_rolls_back_preallocated_claim() {
-    let disk = build_disk();
-    let m = ext4::Mount::open(disk).unwrap();
-    let bs = m.sb.block_size as usize;
-    let ino = m.create_file(2, b"write-failure-pa.bin", 0o644, 0, 0).unwrap();
-
-    m.write_at(ino, 0, &vec![0x81; bs]).unwrap();
-    let first_phys = m.extent_map(ino).unwrap()[0].1;
-    let before_retry = m.state_free_blocks();
-    m.fail_next_inode_write_for_tests();
-    assert!(m.write_at(ino, bs as u64, &vec![0x82; bs]).is_err());
-    assert_eq!(m.state_free_blocks(), before_retry,
-        "failed write returns its claimed preallocated block");
-
-    m.write_at(ino, bs as u64, &vec![0x83; bs]).unwrap();
-    let map = m.extent_map(ino).unwrap();
-    assert_eq!(map[0].1, first_phys);
-    assert_eq!(map[0].2, 2, "retry reuses the restored contiguous PA block");
+    // Exercise locality PAs and inode-local PAs on either side of the stream window.
+    for initial in [1usize, 17] {
+        let disk = build_disk();
+        let m = ext4::Mount::open(disk.clone()).unwrap();
+        let bs = m.sb.block_size as usize;
+        let ino = m.create_file(2, b"write-failure-pa.bin", 0o644, 0, 0).unwrap();
+        m.write_at(ino, 0, &vec![0x81; initial * bs]).unwrap();
+        let before_map = m.extent_map(ino).unwrap();
+        let first_phys = before_map[0].1;
+        let before_retry = m.state_free_blocks();
+        for _ in 0..16 {
+            m.fail_next_inode_write_for_tests();
+            assert!(m.write_at(ino, (initial * bs) as u64, &vec![0x82; bs]).is_err());
+            assert_eq!(m.state_free_blocks(), before_retry, "failed write returns its bitmap claim");
+            assert_eq!(m.extent_map(ino).unwrap(), before_map);
+            assert_eq!(m.read_inode(ino).unwrap().size, (initial * bs) as u64);
+        }
+        m.write_at(ino, (initial * bs) as u64, &vec![0x83; bs]).unwrap();
+        let expected = vec![(0, first_phys, initial as u32 + 1, false)];
+        assert_eq!(m.extent_map(ino).unwrap(), expected, "retry reuses the restored contiguous PA block");
+        assert_eq!(m.state_free_blocks(), before_retry - 1);
+        drop(m);
+        let reopened = ext4::Mount::open(disk).unwrap();
+        assert_eq!(reopened.extent_map(ino).unwrap(), expected);
+        let inode = reopened.read_inode(ino).unwrap();
+        assert_eq!(inode.size, ((initial + 1) * bs) as u64);
+        for block in 0..=initial as u32 {
+            let bytes = reopened.read_file_block(&inode, block).unwrap();
+            assert!(bytes.iter().all(|&byte| byte == if block == initial as u32 { 0x83 } else { 0x81 }));
+        }
+    }
 }
 
 #[test]
@@ -256,4 +272,26 @@ fn fallocate_keep_size_allocates_without_extending_size() {
         let blk = m.read_file_block(&inode, lb).unwrap();
         assert!(blk.iter().all(|&b| b == 0), "keep-size block {} is allocated and zeroed", lb);
     }
+}
+
+#[test]
+fn failed_inode_pa_append_keeps_its_selected_slot() {
+    let disk = build_disk();
+    let m = ext4::Mount::open(disk).unwrap();
+    let ino = m.create_file(2, b"inode-pa-append", 0o644, 0, 0).unwrap();
+    let bs = m.sb.block_size as usize;
+    m.write_at(ino, 0, &vec![0x91; 17 * bs]).unwrap();
+    let before = m.extent_map(ino).unwrap();
+    let free = m.state_free_blocks();
+    for _ in 0..16 {
+        m.fail_next_inode_write_for_tests();
+        assert!(m.append_block(ino, &vec![0x92; bs]).is_err());
+        assert_eq!(m.state_free_blocks(), free);
+        assert_eq!(m.extent_map(ino).unwrap(), before);
+    }
+    m.append_block(ino, &vec![0x93; bs]).unwrap();
+    assert_eq!(m.extent_map(ino).unwrap(), vec![(0, before[0].1, 18, false)]);
+    let inode = m.read_inode(ino).unwrap();
+    assert!(m.read_file_block(&inode, 17).unwrap().iter().all(|&byte| byte == 0x93));
+    assert_eq!(m.state_free_blocks(), free - 1);
 }
