@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 712** — 675 `OPEN`, 37 `IN-PROGRESS`.
+**Live issue count: 713** — 675 `OPEN`, 38 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1166,3 +1166,4 @@ representation, including every subauthority.
 | KI-1047 | OPEN | INFRA | med | lane-health.sh runs builds while checking worker liveness. | The helper invokes cargo build for dirty crates and a default cargo build while presenting itself as a liveness/lock diagnostic; build errors can be swallowed by grep. This defeats targeted-validation workflows. Need read-only liveness by default and an explicit scoped build option; no test suite ran in the observed invocation. | tooling |
 | KI-1048 | OPEN | DEFECT | high | Deferred IO operations re-resolve numeric descriptors instead of retaining one assigned open file description. | dispatch/rw.rs re-enters six numeric syscall work entries for scalar/vector read/write; fixed/flag paths also perform fresh fd lookup. Retries, multishot and IOPOLL need one canonical assigned File lifetime and identity. Classification of one file cannot justify executing another after shared-table mutation. Separate from independent completion-worker progress. | io_uring |
 | KI-1049 | IN-PROGRESS B3664-process-exit-mm-lifecycle | MISSING | high | [CLAIMED B3664-process-exit-mm-lifecycle 2026-11-30] Task work lacks one canonical owner for callbacks, task identity and shared wake notifications. | Landlock TSYNC uses a private pending slot and clears a shared notify_signal bool. IO driver task callbacks instead run arbitrary worker code or inline fallback despite requiring submitter identity. Add preallocated per-task admission/drain/exit-close mechanism, migrate existing pending work and notify consumers, and integrate return-to-user, IO waits, SQPOLL and exit barriers. | sched |
+| KI-1050 | IN-PROGRESS B3664-process-exit-mm-lifecycle | PERF | med | [CLAIMED B3664-process-exit-mm-lifecycle 2026-11-30] IO worker enters the scheduler after every completed job without a pending reschedule. | iowq/worker.rs calls schedule unconditionally after one job. The canonical conditional scheduling helper checks sleepable context and a pending reschedule before entering the scheduler. Replace forced per-job handoff; no measured throughput or latency improvement claimed yet. | io_uring |
