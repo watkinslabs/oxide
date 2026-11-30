@@ -79,8 +79,8 @@ impl Mount {
         };
         Self::write_slice_indices(&mut left_buf, left_hdr, &left_idxs);
         if let Err(e) = self.stage_extent_block(path, ino, gen, left_lba, left_buf) {
-            let _ = self.free_block(right_lba);
-            let _ = self.free_block(left_lba);
+            let _ = self.free_unpublished_blocks(&[right_lba]);
+            let _ = self.free_unpublished_blocks(&[left_lba]);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
         }
@@ -95,8 +95,8 @@ impl Mount {
         };
         Self::write_slice_indices(&mut right_buf, right_hdr, &right_idxs);
         if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
-            let _ = self.free_block(right_lba);
-            let _ = self.free_block(left_lba);
+            let _ = self.free_unpublished_blocks(&[right_lba]);
+            let _ = self.free_unpublished_blocks(&[left_lba]);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
         }
@@ -172,14 +172,14 @@ impl Mount {
             };
             Self::write_slice_extents(&mut right_buf, right_hdr, &right);
             if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
-                let _ = self.free_block(right_lba);
+                let _ = self.free_unpublished_blocks(&[right_lba]);
                 return Err(e);
             }
             let mut left_hdr = hdr;
             left_hdr.entries = left.len() as u16;
             Self::write_slice_extents(&mut buf, left_hdr, &left);
             if let Err(e) = self.stage_extent_block(path, ino, gen, lba, buf) {
-                let _ = self.free_block(right_lba);
+                let _ = self.free_unpublished_blocks(&[right_lba]);
                 return Err(e);
             }
 
@@ -246,7 +246,7 @@ impl Mount {
         };
         Self::write_slice_indices(&mut right_buf, right_hdr, &right_idxs);
         if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
-            let _ = self.free_block(right_lba);
+            let _ = self.free_unpublished_blocks(&[right_lba]);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
         }
@@ -254,7 +254,7 @@ impl Mount {
         left_hdr.entries = left_idxs.len() as u16;
         Self::write_slice_indices(&mut buf, left_hdr, &left_idxs);
         if let Err(e) = self.stage_extent_block(path, ino, gen, lba, buf) {
-            let _ = self.free_block(right_lba);
+            let _ = self.free_unpublished_blocks(&[right_lba]);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
         }
@@ -351,15 +351,16 @@ impl Mount {
     }
 
     pub(super) fn free_allocated_blocks(&self, blocks: &[u64]) {
-        for &blk in blocks.iter().rev() { let _ = self.free_block(blk); }
+        let _ = self.free_unpublished_blocks(blocks);
     }
 
     pub(super) fn rollback_insert_charge(
-        &self, ino: u32, prev_i_blocks: u32, charged_i_blocks: u32,
+        &self, ino: u32, prev_i_blocks: u64, charged_i_blocks: u64,
         meta_blocks: &[u64], err: MountError,
     ) -> MountError {
-        for &blk in meta_blocks.iter().rev() { let _ = self.free_block(blk); }
-        self.rollback_i_blocks_delta(ino, charged_i_blocks, prev_i_blocks, err)
+        let error = self.rollback_i_blocks_delta64(ino, charged_i_blocks, prev_i_blocks, err);
+        self.free_allocated_blocks(meta_blocks);
+        error
     }
 
     pub(super) fn insert_inline_sorted(
@@ -378,7 +379,7 @@ impl Mount {
             return if prepared.is_empty() { Ok(logical) } else { Err(MountError::BadBlock) };
         }
         let hint_group = Self::extent_hint_group(self, &extents, logical);
-        let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
+        let prev_i_blocks = inode::i_blocks(ino_bytes, &self.sb)?;
         // Charge the DATA block before allocating it, exactly as Linux
         // block allocation charges quota ahead of handing out the block.
         // Whether the inline root ALSO needs an
@@ -386,14 +387,14 @@ impl Mount {
         // physically contiguous with an existing extent merges into it and
         // leaves the entry count unchanged, so the promotion is decided below
         // from the real post-insert count, never predicted from `len() + 1`.
-        let data_charged = prev_i_blocks.saturating_add(spb);
-        self.account_i_blocks_delta(ino, prev_i_blocks, data_charged)?;
+        let data_charged = prev_i_blocks.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+        self.account_i_blocks_delta64(ino, prev_i_blocks, data_charged)?;
         let phys = match *data_block {
             Some(phys) => phys,
             None => match self.alloc_block_flags(hint_group, self.data_reserve_flags(ino)) {
                 Ok(phys) => { *data_block = Some(phys); phys },
                 Err(e) => {
-                    return Err(self.rollback_i_blocks_delta(ino, data_charged, prev_i_blocks, e));
+                    return Err(self.rollback_i_blocks_delta64(ino, data_charged, prev_i_blocks, e));
                 }
             },
         };
@@ -426,8 +427,8 @@ impl Mount {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], MountError::ExtentTreeFull));
             }
             extra_meta_sectors = spb;
-            let charged_i_blocks = data_charged.saturating_add(spb);
-            if let Err(e) = self.account_i_blocks_delta(ino, data_charged, charged_i_blocks) {
+            let charged_i_blocks = data_charged.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+            if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, charged_i_blocks) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
             let lba = match self.alloc_block_nofail(hint_group) {
@@ -466,8 +467,8 @@ impl Mount {
             };
             inode::write_extent_idx(i_block, 0, &idx0);
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.saturating_add(extra_meta_sectors), path, None) {
-            if let Some(lba) = leaf_lba { let _ = self.free_block(lba); }
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.checked_add(u64::from(extra_meta_sectors)).ok_or(MountError::BadBlock)?, path, None) {
+            if let Some(lba) = leaf_lba { let _ = self.free_unpublished_blocks(&[lba]); }
             return Err(e);
         }
         *data_block = None;

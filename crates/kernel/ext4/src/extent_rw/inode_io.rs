@@ -1,4 +1,3 @@
-use crate::inode::{self, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
 use crate::jbd2::StagedBlock;
 use alloc::vec::Vec;
@@ -6,21 +5,6 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 impl Mount {
-    pub(super) fn persist_inode_after_append(
-        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, _ino_byte_off: u64,
-        i_block: &[u8; I_BLOCK_LEN], new_size: u64, new_i_blocks: u32, path: Vec<StagedBlock>, retired_leaf: Option<u64>,
-    ) -> Result<(), MountError> {
-        ino_bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(i_block);
-        ino_bytes[0x04..0x08].copy_from_slice(&((new_size & 0xFFFF_FFFF) as u32).to_le_bytes());
-        ino_bytes[0x6C..0x70].copy_from_slice(&((new_size >> 32) as u32).to_le_bytes());
-        let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
-        ino_bytes[0x1C..0x20].copy_from_slice(&new_i_blocks.to_le_bytes());
-        if let Err(e) = self.write_inode_and_path(ino, ino_bytes, true, path, retired_leaf) {
-            return Err(self.rollback_i_blocks_delta(ino, new_i_blocks, prev_i_blocks, e));
-        }
-        Ok(())
-    }
-
     /// Locate an inode slot without reading or copying its contents.
     /// # C: O(1) descriptor lookup
     pub(crate) fn inode_byte_offset(&self, ino: u32) -> Result<u64, MountError> {
@@ -85,37 +69,6 @@ impl Mount {
                 let _ = self.faults.inode_write_after.compare_exchange(n, n - 1, Ordering::AcqRel, Ordering::Acquire);
             }
         }
-        Ok(())
-    }
-
-    pub(super) fn write_inode_and_path(&self, ino: u32, bytes: &[u8], datasync: bool, path: Vec<StagedBlock>, retired_leaf: Option<u64>)
-        -> Result<(), MountError>
-    {
-        #[cfg(not(target_os = "oxide-kernel"))]
-        self.check_inode_write_for_tests(ino)?;
-        let byte_off = self.inode_byte_offset(ino)?;
-        if bytes.len() != self.sb.inode_size as usize {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
-        }
-        let mut owned = bytes.to_vec();
-        crate::csum::stamp_inode_csum(&self.sb, ino, &mut owned);
-        // Inode bytes are metadata — route through journaled path.
-        if let Some(leaf) = retired_leaf {
-            debug_assert!(path.is_empty());
-            self.free_block_with_inode(leaf, Some((byte_off, &owned)))?;
-        } else if path.is_empty() {
-            self.metadata_write(byte_off, &owned)?;
-        } else {
-            let bs = u64::from(self.sb.block_size);
-            let mut ranges: Vec<_> = path.iter().map(|block| (block.target_lba * bs, block.data.len())).collect();
-            ranges.push((byte_off, owned.len()));
-            self.metadata_modify_ranges(&ranges, |index, bytes| {
-                if let Some(block) = path.get(index) { bytes.copy_from_slice(&block.data); }
-                else { bytes.copy_from_slice(&owned); }
-                Ok(())
-            })?;
-        }
-        self.mark_inode_dirty(ino, datasync);
         Ok(())
     }
 

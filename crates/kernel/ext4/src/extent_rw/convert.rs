@@ -202,7 +202,7 @@ impl Mount {
     ///
     /// No-op when `file_blk` maps to a written extent or a hole. MUST run
     /// inside a `run_journaled` scope (`write_at` does): the metadata change
-    /// stages in the shadow and commits atomically, while the zeroing is direct
+    /// stages in the running_buffers and commits atomically, while the zeroing is direct
     /// data I/O sequenced before that commit.
     /// # C: O(1) metadata + O(converted blocks) zero I/O
     /// Check the already-loaded extent snapshot before touching the inode
@@ -293,10 +293,10 @@ impl Mount {
             .and_then(|root| root.try_into().ok()).ok_or(crate::inode::InodeError::BadLen)?;
         let hdr = crate::inode::parse_extent_header(root)?;
         let mut old_nodes = Vec::new();
-        self.collect_extent_meta(root, &hdr, &mut old_nodes)?;
+        self.collect_extent_meta(ino, Self::inode_generation(bytes), root, &hdr, &mut old_nodes)?;
         let old_root = *root;
-        let (old_sectors, sectors) = match self.write_extent_tree(ino, bytes, extents) {
-            Ok(sectors) => sectors,
+        match self.write_extent_tree(ino, bytes, extents, None) {
+            Ok(_) => {},
             Err(error @ (MountError::NoSpace | MountError::Quota(vfs::VfsError::Edquot))) => {
                 // Split failure is the operation error if its last-resort zeroout fails.
                 return self.zeroout_conversion(ino, &old_root, &old_nodes, extents, error)
@@ -304,11 +304,6 @@ impl Mount {
             }
             Err(error) => return Err(error),
         };
-        for block in old_nodes {
-            if let Err(e) = self.free_block(block) {
-                return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
-            }
-        }
         Ok(())
     }
 

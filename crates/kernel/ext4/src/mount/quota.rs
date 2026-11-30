@@ -39,16 +39,24 @@ impl Mount {
 
     /// Charge/release quota for an exact on-disk i_blocks delta. # C: O(MAXQUOTAS log N)+FS
     pub(crate) fn account_i_blocks_delta(&self, ino: u32, old_sectors: u32, new_sectors: u32) -> Result<(), MountError> {
+        self.account_i_blocks_delta64(ino, u64::from(old_sectors), u64::from(new_sectors))
+    }
+
+    /// Account normalized sector counts without truncating high inode fields.
+    /// # C: O(MAXQUOTAS log N)+FS
+    pub(crate) fn account_i_blocks_delta64(&self, ino: u32, old_sectors: u64, new_sectors: u64) -> Result<(), MountError> {
         if old_sectors == new_sectors { return Ok(()); }
         let Some(sb) = self.active_data_quota(ino) else { return Ok(()) };
         let raw = self.read_inode(ino)?;
         if !owns_data_quota(&raw) { return Ok(()); }
         if let Some(st) = sb.fs_info_as::<crate::rootfs::RootfsState>() {
             let store = st.frame_stores.lock().get(&(ino, raw.generation)).and_then(Weak::upgrade);
-            if store.is_some_and(|store| store.delayed.record_sectors(old_sectors, new_sectors)) { return Ok(()); }
+            if let Some(store) = store {
+                if store.delayed.record_sectors(old_sectors, new_sectors)? { return Ok(()); }
+            }
         }
         let usage = vfs::DquotUsage {
-            space: old_sectors.abs_diff(new_sectors) as u64 * 512,
+            space: old_sectors.abs_diff(new_sectors).checked_mul(512).ok_or(MountError::BadBlock)?,
             reserved_space: 0,
             inodes: 0,
         };
@@ -62,7 +70,16 @@ impl Mount {
     pub(crate) fn rollback_i_blocks_delta(
         &self, ino: u32, charged_sectors: u32, old_sectors: u32, original: MountError,
     ) -> MountError {
-        match self.account_i_blocks_delta(ino, charged_sectors, old_sectors) {
+        self.rollback_i_blocks_delta64(ino, u64::from(charged_sectors), u64::from(old_sectors), original)
+    }
+
+    /// Restore the same canonical quota owner after failed preparation.
+    /// # C: O(MAXQUOTAS log N)+FS
+    pub(crate) fn rollback_i_blocks_delta64(&self, ino: u32, charged_sectors: u64, old_sectors: u64, original: MountError)
+        -> MountError
+    {
+        if self.journal_aborted.load(core::sync::atomic::Ordering::Acquire) { return original; }
+        match self.account_i_blocks_delta64(ino, charged_sectors, old_sectors) {
             Ok(()) => original,
             Err(e) => e,
         }

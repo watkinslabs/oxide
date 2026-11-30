@@ -49,4 +49,3 @@ impl Intervals {
         removed
     }
 }
-

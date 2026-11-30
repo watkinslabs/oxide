@@ -67,7 +67,7 @@ impl Image {
         if !extents.is_empty() {
             mount.run_journaled(|m| {
                 let mut raw = m.read_inode_bytes(ino)?.0;
-                m.write_extent_tree(ino, &mut raw, &extents).map(|_| ())
+                m.write_extent_tree(ino, &mut raw, &extents, None).map(|_| ())
             }).unwrap();
         }
         let instance = Self { mount, ino };

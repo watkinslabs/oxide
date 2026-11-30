@@ -83,10 +83,10 @@ impl Mount {
             };
             if let Err(e) = self.map_unwritten_block_inner_with_inode_bytes(
                 ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
-                let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
+                let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
                 for (idx, run) in reserved.iter().enumerate() {
                     for &block in run.blocks.iter().skip(reserved_at[idx]) {
-                        let _ = self.free_block(block);
+                        let _ = self.free_unpublished_blocks(&[block]);
                     }
                 }
                 return Err(e);
@@ -94,7 +94,7 @@ impl Mount {
             if !was_mapped { allocated.push(lb); }
         }
         if let Err(e) = self.set_inode_size(ino, final_size) {
-            let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
+            let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
             return Err(e);
         }
         Ok(())

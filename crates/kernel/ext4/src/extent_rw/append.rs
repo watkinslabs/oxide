@@ -229,7 +229,11 @@ impl Mount {
             unwritten, defer_data, &mut data_block, prepared);
         // Until the extent root publishes, this call owns the primary block,
         // including one supplied from a preallocation or mballoc run.
-        if let Some(unlinked) = data_block { self.free_block(unlinked)?; }
+        if let Some(unlinked) = data_block {
+            if let Err(cleanup) = self.free_unpublished_blocks(&[unlinked]) {
+                return Err(result.err().unwrap_or(cleanup));
+            }
+        }
         result
     }
 
@@ -277,9 +281,9 @@ impl Mount {
         // metadata blocks are charged below, once the merge-aware insert says
         // how many of them the tree really needs (`ext4_ext_new_meta_block`
         // charges its own via the same path).
-        let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
-        let data_charged = prev_i_blocks.saturating_add(spb);
-        if let Err(e) = self.account_i_blocks_delta(ino, prev_i_blocks, data_charged) {
+        let prev_i_blocks = inode::i_blocks(ino_bytes, &self.sb)?;
+        let data_charged = prev_i_blocks.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+        if let Err(e) = self.account_i_blocks_delta64(ino, prev_i_blocks, data_charged) {
             return Err(e);
         }
 
@@ -288,7 +292,7 @@ impl Mount {
             None => match self.alloc_block_flags(hint_group, self.data_reserve_flags(ino)) {
                 Ok(phys) => { *data_block = Some(phys); phys },
                 Err(e) => {
-                    return Err(self.rollback_i_blocks_delta(ino, data_charged, prev_i_blocks, e));
+                    return Err(self.rollback_i_blocks_delta64(ino, data_charged, prev_i_blocks, e));
                 }
             },
         };
@@ -317,7 +321,7 @@ impl Mount {
         // block, so both the sector count and the quota charge stay constant.
         if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4 && prepared.is_empty()) {
             Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
-            if let Err(e) = self.account_i_blocks_delta(ino, data_charged, prev_i_blocks) {
+            if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, prev_i_blocks) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
             let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, prev_i_blocks, Vec::new(), Some(leaf));
@@ -331,8 +335,8 @@ impl Mount {
             Ok(v) => v,
             Err(e) => return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e)),
         };
-        let charged_i_blocks = data_charged.saturating_add(extra_meta_sectors);
-        if let Err(e) = self.account_i_blocks_delta(ino, data_charged, charged_i_blocks) {
+        let charged_i_blocks = data_charged.checked_add(u64::from(extra_meta_sectors)).ok_or(MountError::BadBlock)?;
+        if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, charged_i_blocks) {
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
 

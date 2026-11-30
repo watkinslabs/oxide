@@ -227,34 +227,27 @@ fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
 }
 
 impl Mount {
-    // Decoding an inode and removing its mappings use separate stack frames.
-    #[inline(never)]
-    fn rollback_sectors(&self, ino: u32) -> Result<u32, MountError> {
-        u32::try_from(self.read_inode(ino)?.i_blocks).map_err(|_| MountError::Inode(inode::InodeError::BadLen))
-    }
-
-    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, old_sectors: u32, blocks: &[u32])
+    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, blocks: &[u32])
         -> Result<(), MountError>
     {
         let mut first_err = None;
-        // A failed punch restores its quota adjustment. Its nested journal
-        // frame can also restore the inode, hiding the allocation from an
-        // after-the-fact comparison. Track only successful quota releases.
-        let mut charged = i64::from(self.rollback_sectors(ino)?);
+        // Each completed range publication owns physical and quota release;
+        // a failed removal retains its original allocation and charge.
         for &lb in blocks.iter().rev() {
             // Only newly mapped extent blocks enter this undo list. Remove the
             // entire allocation even when KEEP_SIZE puts it past the visible EOF.
             let removed = self.run_journaled_joined(|m| {
                 m.release_inode_prealloc(ino)?;
-                m.punch_blocks_rebuild(ino, lb, lb)
+                m.remove_extent_blocks(ino, lb, lb)
             });
             match removed {
-                Ok((before, after)) => charged += i64::from(after) - i64::from(before),
-                Err(e) => { first_err.get_or_insert(e); }
+                Ok(_) => {},
+                Err(e) => {
+                    self.filesystem_error(e, crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort);
+                    first_err.get_or_insert(e);
+                }
             }
         }
-        let charged = u32::try_from(charged).map_err(|_| MountError::Inode(inode::InodeError::BadLen))?;
-        self.account_i_blocks_delta(ino, charged, old_sectors)?;
         if let Err(e) = self.set_inode_size(ino, old_size) {
             if first_err.is_none() { first_err = Some(e); }
         }

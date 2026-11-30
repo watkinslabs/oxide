@@ -22,12 +22,14 @@ impl DelayedBlocks {
 
     pub(crate) fn contains(&self, block: u64) -> bool { self.ranges.lock().contains(block) }
 
-    pub(crate) fn record_sectors(&self, old: u32, new: u32) -> bool {
+    /// Record the current transaction quota delta. # C: O(1)
+    pub(crate) fn record_sectors(&self, old: u64, new: u64) -> Result<bool, MountError> {
         let mut change = self.quota_change.lock();
-        let Some((tid, bytes)) = change.as_mut() else { return false };
-        if *tid != crate::mount::ctx_id() { return false; }
-        *bytes += (i64::from(new) - i64::from(old)) * 512;
-        true
+        let Some((tid, bytes)) = change.as_mut() else { return Ok(false) };
+        if *tid != crate::mount::ctx_id() { return Ok(false); }
+        let delta = i64::try_from((i128::from(new) - i128::from(old)) * 512).map_err(|_| MountError::BadBlock)?;
+        *bytes = bytes.checked_add(delta).ok_or(MountError::BadBlock)?;
+        Ok(true)
     }
 
     pub(crate) fn ranges(&self) -> Vec<Range<u64>> {

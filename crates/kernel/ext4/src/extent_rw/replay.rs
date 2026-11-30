@@ -63,12 +63,8 @@ impl Mount {
         if !changed { return Ok(()); }
         let mut next: Vec<_> = tree.into_values().collect();
         Self::merge_extent_records(&mut next);
-        let hdr = inode::parse_extent_header(&node.i_block)?;
-        let mut obsolete = Vec::new();
-        self.collect_extent_meta(&node.i_block, &hdr, &mut obsolete)?;
         let (mut raw, _) = self.read_inode_bytes(ino)?;
-        self.write_extent_tree(ino, &mut raw, &next)?;
-        for block in obsolete { discarded.push((block, block + 1)); }
+        self.write_extent_tree(ino, &mut raw, &next, Some(discarded))?;
         Ok(())
     }
 
@@ -76,7 +72,7 @@ impl Mount {
         -> Result<(), MountError> {
         let hdr = inode::parse_extent_header(&node.i_block)?;
         let mut metadata = Vec::new();
-        self.collect_extent_meta(&node.i_block, &hdr, &mut metadata)?;
+        self.collect_extent_meta(node.ino, node.generation, &node.i_block, &hdr, &mut metadata)?;
         for block in metadata {
             self.set_assigned_blocks(block, 1, true)?;
             retained.push((block, block + 1));
@@ -104,11 +100,9 @@ impl Mount {
                     magic: inode::EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0,
                 });
             }
-            let sectors = self.count_all_sectors(root)?
-                .checked_add(super::external_xattr_sectors(&self.sb, &raw)).ok_or(MountError::BadBlock)?;
-            let units = if flags & inode::EXT4_HUGE_FILE_FL != 0 { sectors / self.sb.sectors_per_block() } else { sectors };
-            raw[0x1c..0x20].copy_from_slice(&units.to_le_bytes());
-            raw[0x74..0x76].fill(0);
+            let sectors = self.extent_tree_sectors(ino, Self::inode_generation(saved), root)?
+                .checked_add(u64::from(self.xattr_sectors(&raw)?)).ok_or(MountError::BadBlock)?;
+            inode::set_i_blocks(&mut raw, &self.sb, sectors)?;
         } else if flags & inode::EXT4_INLINE_DATA_FL != 0 {
             raw[0x28..fields].copy_from_slice(&saved[0x28..fields]);
         }

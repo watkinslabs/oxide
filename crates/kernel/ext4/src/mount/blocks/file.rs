@@ -16,7 +16,7 @@ impl Mount {
             return Ok(block);
         }
         // Directory blocks are journaled metadata. Linux readers observe the
-        // buffer-cache/shadow copy immediately after a namespace transaction;
+        // buffer-cache/running_buffers copy immediately after a namespace transaction;
         // bypassing it and reading the device directly exposes the old `..`
         // entry until checkpoint, which is incorrect for same-mount callers.
         if inode.is_dir() { return self.read_file_block_meta(inode, file_blk); }
@@ -155,8 +155,8 @@ impl Mount {
 
     /// Shadow-aware companion to `read_file_block`: walks the
     /// extent tree to find the physical LBA, then reads it via
-    /// the shadow buffer if a scope holds a copy.
-    /// # C: O(N_extents) walk + 1 block I/O (or shadow hit)
+    /// the running_buffers buffer if a scope holds a copy.
+    /// # C: O(N_extents) walk + 1 block I/O (or running_buffers hit)
     pub fn read_file_block_meta(&self, inode: &Inode, file_blk: u32)
         -> Result<Vec<u8>, MountError>
     {
@@ -192,7 +192,7 @@ impl Mount {
                     let run = run.min(end - blk).max(1);
                     let all_cached = {
                         let state = self.state.lock();
-                        (0..run).all(|i| state.metadata_cache.contains_key(&(phys + u64::from(i))))
+                        (0..run).all(|i| state.metadata_image(phys + u64::from(i)).is_some())
                     };
                     if !all_cached { self.prefetch_metadata_blocks_async(phys, run); }
                     run

@@ -115,7 +115,7 @@ pub(crate) struct PhysRun {
 
 impl PhysRun {
     /// # C: O(1)
-    fn of(e: &inode::Extent) -> Self {
+    pub(in crate::extent_rw) fn of(e: &inode::Extent) -> Self {
         Self { logical: e.block, phys: e.start_lba(), len: e.real_len(), unwritten: e.is_unwritten() }
     }
 }

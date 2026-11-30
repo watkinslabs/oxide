@@ -7,7 +7,6 @@ use crate::inode::{self, Extent};
 use crate::mount::MountError;
 use alloc::vec::Vec;
 
-use crate::extent_rw::EXTENT_LEN_MAX;
 use crate::extent_rw::collect::PhysRun;
 use crate::extent_rw::records::extent_run;
 
@@ -28,10 +27,9 @@ fn coalesce(runs: Vec<PhysRun>) -> Vec<PhysRun> {
     let mut out: Vec<PhysRun> = Vec::with_capacity(runs.len());
     for r in runs {
         if let Some(last) = out.last_mut() {
-            let joins = last.unwritten == r.unwritten
-                && last.logical as u64 + last.len as u64 == r.logical as u64
-                && last.phys + last.len as u64 == r.phys
-                && last.len as u64 + r.len as u64 <= EXTENT_LEN_MAX as u64;
+            let joins = crate::Mount::can_merge(
+                &extent_run(last.logical, last.phys, last.len, last.unwritten),
+                &extent_run(r.logical, r.phys, r.len, r.unwritten));
             if joins { last.len += r.len; continue; }
         }
         out.push(r);
@@ -202,4 +200,14 @@ mod tests {
         let inserted = plan_insert(&runs, 4, 0).unwrap();
         assert_eq!(shape(&inserted), std::vec![(0, 100, 4, false), (9, 200, 3, false)]);
     }
+    #[test]
+    fn unwritten_coalescing_preserves_the_extent_length_limit() {
+        let runs = [PhysRun { logical: 0, phys: 100, len: 32760, unwritten: true },
+            PhysRun { logical: 32760, phys: 32860, len: 8, unwritten: true }];
+        let out = plan_insert(&runs, 40000, 1).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].real_len(), 32760);
+        assert_eq!(out[1].real_len(), 8);
+    }
+
 }

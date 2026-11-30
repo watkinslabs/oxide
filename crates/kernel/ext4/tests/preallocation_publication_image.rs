@@ -79,4 +79,3 @@ fn another_allocator_cannot_claim_a_free_disk_inode_pa_tail() {
     m.commit_batch().unwrap();
     check_media(&disk.snapshot(), "interleaved");
 }
-

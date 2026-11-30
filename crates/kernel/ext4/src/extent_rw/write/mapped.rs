@@ -7,7 +7,7 @@ use crate::mount::{Mount, MountError};
 
 pub(super) enum WriteError {
     Direct(MountError),
-    Undo { cause: MountError, old_size: u64, old_sectors: u32, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
+    Undo { cause: MountError, old_size: u64, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
            unused_from: Vec<usize> },
 }
 
@@ -22,16 +22,16 @@ impl WriteError {
     #[cold]
     #[inline(never)]
     pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
-        let (cause, old_size, old_sectors, allocated, reserved, unused_from) = match self {
+        let (cause, old_size, allocated, reserved, unused_from) = match self {
             Self::Direct(error) => return error,
-            Self::Undo { cause, old_size, old_sectors, allocated, reserved, unused_from } =>
-                (cause, old_size, old_sectors, allocated, reserved, unused_from),
+            Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
+                (cause, old_size, allocated, reserved, unused_from),
         };
-        let result = mount.rollback_allocated_logical_blocks(ino, old_size, old_sectors, &allocated);
+        let result = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated);
         restore_group_reservations(mount, &reserved);
         for (run, used) in reserved.iter().zip(unused_from) {
             if run.from_inode_pa || run.from_group_pa { continue; }
-            for &block in run.blocks.iter().skip(used) { let _ = mount.free_block(block); }
+            for &block in run.blocks.iter().skip(used) { let _ = mount.free_unpublished_blocks(&[block]); }
         }
         result.err().unwrap_or(cause)
     }
@@ -59,7 +59,6 @@ impl Mount {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
         let cur_size = inode.size;
-        let old_sectors = inode.i_blocks as u32;
         let end = off + data.len() as u64;
         let new_size = core::cmp::max(cur_size, end);
         let cur_blocks = (cur_size + bs - 1) / bs;
@@ -229,7 +228,7 @@ impl Mount {
             self.set_inode_size(ino, new_size)
         })();
         if let Err(cause) = write {
-            return Err(WriteError::Undo { cause, old_size: cur_size, old_sectors,
+            return Err(WriteError::Undo { cause, old_size: cur_size,
                 allocated, reserved, unused_from: reserved_at });
         }
         Ok(())
