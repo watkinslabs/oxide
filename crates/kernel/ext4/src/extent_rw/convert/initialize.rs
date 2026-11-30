@@ -31,9 +31,8 @@ impl Mount {
                     let journalled = aliases[at];
                     let mut end = at + 1;
                     while end < count && aliases[end] == journalled { end += 1; }
-                    let mode = if journalled { DataMode::Journal } else { DataMode::Writeback };
+                    let mode = if journalled { DataMode::Journal } else { DataMode::Ordered };
                     self.write_data_byte_range(mode, (first + at as u64) * bs as u64, &zero[..(end - at) * bs])?;
-                    if !journalled && self.has_data_journal() { self.state.lock().initialization_pending = true; }
                     at = end;
                 }
                 Ok(())

@@ -218,8 +218,18 @@ must use grouped paths from day one.
    Canonical running/checkpoint buffer membership retains zero replacement in
    redo for aliased blocks; no live-block free/revoke is invented. Transient
    writer identities retire after each bounded cluster, including failed I/O.
-   The running transaction owns direct-initialization flush dependency until
-   successful retirement. With barriers enabled, publication satisfies it before
+   The running transaction owns completed ordered-data flush dependency until
+   successful retirement. Common physical submission, unwritten initialization
+   and completed polled conversion enter this owner. The journal publisher seals
+   actual handles and never dispatches future allocation-capable dirty writeback.
+   Named-file sync writes its mapping; filesystem sync writes selected stores
+   then enters one journal completion owner. A named sync without a new relevant
+   commit still fences completed physical overwrites when barriers are enabled.
+   Writeback completion holds its own store reference, retires active ownership
+   and releases the self-pin only when dirty and writeback tags are empty. Failed
+   retry tags retain the pin; final eviction discards under existing exclusion.
+   Generic freeze/remount sync owns data writeback before FS admission closes;
+   final shutdown retries writeback before quota shutdown. With barriers enabled, publication satisfies it before
    any commit record, including async and later-anchor transactions. Typed range
    plans preserve distinct initialization and logical-zero data-mode semantics.
    Unwritten-state conversion, hole removal and mapping shifts

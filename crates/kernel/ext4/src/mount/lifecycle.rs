@@ -18,8 +18,8 @@ impl Mount {
     /// bits describe the journal itself and must survive independently of it.
     fn write_state(&self, transition: Transition) -> Result<(), MountError> {
         self.flush_error_history()?;
-        let owner = self.begin_ordered_commit().ok_or(MountError::BlockIo)?;
-        let _updates = owner.submit(self.lock_journal_updates())?;
+        let _publisher = self.begin_journal_commit().ok_or(MountError::BlockIo)?;
+        let _updates = self.lock_journal_updates();
         self.check_journal_writable()?;
         self.commit_batch_inner()?;
         self.checkpoint_pending()?;
@@ -74,6 +74,8 @@ impl Mount {
         result
     }
 
+    /// The VFS synced file data before closing filesystem-writer admission.
+    /// This phase seals and persists metadata only.
     pub(crate) fn freeze_disk(&self) -> Result<(), MountError> { self.write_state(Transition::Freeze) }
 
     pub(crate) fn thaw_disk(&self) -> Result<(), MountError> { self.write_state(Transition::Thaw) }

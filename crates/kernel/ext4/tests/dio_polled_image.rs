@@ -22,6 +22,7 @@ struct PollDisk {
     parked: Spinlock<Vec<(BlockRequest, BlockCompletion)>, TaskList>,
     fail: AtomicBool,
     flushes: AtomicU32,
+    flushes_at_commit: AtomicU32,
 }
 
 impl PollDisk {
@@ -37,7 +38,8 @@ impl PollDisk {
             buffer: image.to_vec(), ..Default::default()
         };
         inner.submit_sync(&mut seed).expect("seed poll disk");
-        Arc::new(Self { inner, parked: Spinlock::new(Vec::new()), fail: AtomicBool::new(false), flushes: AtomicU32::new(0) })
+        Arc::new(Self { inner, parked: Spinlock::new(Vec::new()), fail: AtomicBool::new(false),
+            flushes: AtomicU32::new(0), flushes_at_commit: AtomicU32::new(0) })
     }
 
     fn fail_next(&self) { self.fail.store(true, Ordering::Release); }
@@ -53,11 +55,15 @@ impl BlockDevice for PollDisk {
             self.parked.lock().push((request, completion));
         } else {
             let mut request = request;
-            let result = self.inner.submit_sync(&mut request);
+            let result = self.submit_sync(&mut request);
             completion(request, result);
         }
     }
     fn submit_sync(&self, request: &mut BlockRequest) -> Result<(), BlockError> {
+        if request.op == BlockOp::Write && ext4::jbd2::BlockHeader::parse(&request.buffer)
+            .is_ok_and(|h| h.block_type == ext4::jbd2::BlockType::Commit) {
+            self.flushes_at_commit.store(self.flush_count(), Ordering::Release);
+        }
         self.inner.submit_sync(request)
     }
     fn flush(&self) -> Result<(), BlockError> {
@@ -77,6 +83,9 @@ impl BlockDevice for PollDisk {
         count
     }
 }
+
+#[path = "dio_polled_image/ordered.rs"]
+mod ordered;
 
 fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
     common::boot_hosted_pmm();

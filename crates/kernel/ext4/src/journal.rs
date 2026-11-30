@@ -208,11 +208,11 @@ impl Mount {
             log_no_space(b"occupancy", transaction_blocks, cursor.usable(), used, has_pending);
             return Err(MountError::NoSpace);
         }
-        // Physical initialization is outside redo. Make it stable before any
-        // commit record can expose the initialized map, including async logs
-        // and later transactions retaining an older dirty recovery anchor.
-        let initialization_pending = self.state.lock().initialization_pending;
-        if initialization_pending && self.behaviour().barrier {
+        // Completed ordered data is outside redo. Make it stable before any
+        // commit record can expose the mapping, including async logs and later
+        // transactions retaining an older dirty recovery anchor.
+        let data_flush_pending = self.state.lock().data_flush_pending;
+        if data_flush_pending && self.behaviour().barrier {
             self.dev.flush().map_err(|_| MountError::BlockIo)?;
         }
         let desc_at = cursor.head;

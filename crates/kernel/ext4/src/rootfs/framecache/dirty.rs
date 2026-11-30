@@ -132,10 +132,8 @@ pub fn flush_dirty_nowait(only: Option<&alloc::sync::Arc<crate::Mount>>) -> Resu
 /// The data half of [`flush_dirty`] with no commit behind it: get every dirty
 /// page of these mounts onto the device and stop there.
 ///
-/// This is what `data=ordered` needs, and it is why the two halves are
-/// separate: the ordering guarantee is "data BEFORE the metadata commit", so
-/// the caller is the commit, and a data flush that finished by committing would
-/// be calling the very thing it runs ahead of.
+/// Generic filesystem sync/lifecycle writeback calls this before journal
+/// publication. The publisher never dispatches allocation-capable dirty data.
 /// # C: O(N_stores · N_dirty)
 pub fn writeback_dirty(only: Option<&crate::Mount>) -> Result<(), ()> {
     let (failed, _) = writeback_dirty_inner(only);
@@ -158,7 +156,6 @@ pub fn writeback_inode(mount: &crate::Mount, ino: u32) -> Result<(), ()> {
             continue;
         }
         if s.writeback().is_err() { failed = true; }
-        s.unpin_if_clean();
         break;
     }
     DIRTY_STORES.lock().retain(|w| w.strong_count() > 0);
@@ -176,8 +173,7 @@ fn writeback_dirty_inner(only: Option<&crate::Mount>)
     for w in &snapshot {
         let Some(s) = w.upgrade() else { continue };
         if let Some(m) = only {
-            // Identity by ADDRESS, not by owning `Arc`: the ordered-data caller
-            // is a `&Mount` inside a commit and holds no `Arc` of itself.
+            // Match the canonical mount identity across sync/lifecycle callers.
             if !core::ptr::eq(alloc::sync::Arc::as_ptr(&s.st.mount), m as *const crate::Mount) {
                 continue;
             }
@@ -186,9 +182,6 @@ fn writeback_dirty_inner(only: Option<&crate::Mount>)
             mounts.push(s.st.mount.clone());
         }
         if s.writeback().is_err() { failed = true; }
-        // The walk holds `s`, so releasing the store's own dirty pin here can
-        // never be the drop that frees it.
-        s.unpin_if_clean();
     }
     DIRTY_STORES.lock().retain(|w| w.strong_count() > 0);
     (failed, mounts)
@@ -214,15 +207,14 @@ impl Ext4FrameStore {
         // the dirty set.
         let mut pin = self.pin.lock();
         if pin.is_none() { *pin = self.me.lock().upgrade(); }
-        if let Some(store) = pin.as_ref() { self.st.mount.enroll_ordered(store); }
     }
 
     /// Release the dirty pin once nothing is outstanding.
     ///
     /// The caller must hold its own reference to this store: dropping the pin
     /// can be the release that frees it, and it must not be the one taken while
-    /// a method is running on `&self`. Every caller reached this store by
-    /// upgrading out of a registry, so it does.
+    /// a method is running on `&self`. Writeback completion owns an Arc;
+    /// final eviction retains its caller-owned store reference.
     /// # C: O(1)
     pub(crate) fn unpin_if_clean(&self) {
         let released = {

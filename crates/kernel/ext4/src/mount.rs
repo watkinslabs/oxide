@@ -29,8 +29,8 @@ use crate::superblock::{Superblock, SuperblockError};
 
 mod blocks;
 mod batch;
-mod ordered;
-pub(crate) use ordered::OrderedCommit;
+mod commit_owner;
+pub(crate) use commit_owner::JournalCommit;
 mod core;
 pub(crate) use core::{ctx_id, gdt_block_byte_offset_for};
 mod csum_trace;
@@ -196,9 +196,9 @@ pub struct MountState {
     /// Running transaction membership only. Current readable bytes belong to
     /// MetadataEntry; frozen committed versions belong to checkpoint records.
     pub(crate) running_buffers: Option<alloc::collections::BTreeSet<u64>>,
-    /// Direct unwritten initialization must reach stable media before its
-    /// running transaction's commit can make initialized mappings replayable.
-    pub(crate) initialization_pending: bool,
+    /// Completed ordered data and physical initialization must be stable
+    /// before the running transaction can make their mappings replayable.
+    pub(crate) data_flush_pending: bool,
     pub(crate) running_forgets: alloc::collections::BTreeMap<u64, JournalForget>,
     /// Committed transactions retained until their filesystem home blocks are
     /// checkpointed in order. The journal superblock remains dirty while this
@@ -267,7 +267,6 @@ pub struct MountState {
     /// Close new top-level handles while the commit owner drains admitted updates.
     pub(crate) sealing_handles: bool,
     pub(crate) next_generation: u64,
-    pub(crate) ordered: ordered::OrderedInodes,
     pub(crate) running_generation: u64,
     pub(crate) committed_generation: u64,
     pub(crate) barrier_generation: u64,

@@ -158,11 +158,6 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     }
     // SAFETY: any previously admitted direct completions have retired. The gate keeps
     // new submissions out while we quiesce cache and mmap mutations for this inode.
-    let commit = if change_mode {
-        let owner = st.mount.begin_ordered_commit().ok_or(VfsError::Ebusy)?;
-        owner.submit_before_invalidation().map_err(|_| VfsError::Eio)?;
-        Some(owner)
-    } else { None };
     let _invalidate = regular.filter(|_| change_mode || fa.fsx_projid != inode.projid()).map(|d| unsafe { d.frames.invalidate_lock.write() });
     if change_mode {
         if let Some(data) = regular {
@@ -170,10 +165,14 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
             data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
             data.frames.invalidate_range_checked(0, u64::MAX)?;
         }
-        st.mount.persist_journal_mode(commit.as_ref().unwrap(), ino, new, ctime).map_err(|e|
-            if e == crate::MountError::JournalAborted { VfsError::Erofs } else { VfsError::Eio })?;
+        // File writeback may allocate; finish it before taking the publisher.
+        // The journal owner never enters a mapping lock or submits dirty stores.
+        let publisher = st.mount.begin_journal_commit().ok_or(VfsError::Ebusy)?;
+        st.mount.persist_journal_mode(&publisher, ino, new, ctime)
+            .map_err(|error| super::regular::fs_err(&st, error))?;
     } else {
-        st.mount.persist_inode_flags(ino, new, ctime).map_err(|_| VfsError::Eio)?;
+        st.mount.persist_inode_flags(ino, new, ctime)
+            .map_err(|error| super::regular::fs_err(&st, error))?;
     }
     // The in-memory flags word is what `stat` answers from, so it moves with
     // the on-disk one (the reference updates `EXT4_I(inode)->i_flags` here).
@@ -239,10 +238,10 @@ fn ext4_fileattr_setproject(
     let ctime = vfs::inode_times::current_time(inode, raw_now);
     vfs::inode::inode_inc_iversion(inode);
     inode.set_projid(projid);
-    if st.mount.persist_inode_project(ino, projid, ctime).is_err() {
+    if let Err(error) = st.mount.persist_inode_project(ino, projid, ctime) {
         super::super::quota::rollback_project_inode_transfer(st, inode, &raw, raw.i_projid)?;
         inode.set_projid(raw.i_projid);
-        return Err(VfsError::Eio);
+        return Err(super::regular::fs_err(st, error));
     }
     if let Some(s) = inode.private::<super::data::Ext4StatData>() {
         s.publish_project_id(projid);

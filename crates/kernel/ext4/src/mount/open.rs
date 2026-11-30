@@ -163,7 +163,7 @@ impl Mount {
         let state = MountState {
             gdt_len,
             running_buffers: None,
-            initialization_pending: false,
+            data_flush_pending: false,
             running_forgets: alloc::collections::BTreeMap::new(),
             pending_checkpoints: Vec::new(),
             journal_cursor: None,
@@ -187,7 +187,6 @@ impl Mount {
             handles: alloc::collections::BTreeMap::new(),
             sealing_handles: false,
             next_generation: 0,
-            ordered: Default::default(),
             running_generation: 0,
             committed_generation: 0,
             barrier_generation: 0,

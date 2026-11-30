@@ -97,9 +97,10 @@ impl Mount {
     /// # C: O(superblock + pending transaction I/O)
     pub(crate) fn flush_error_history(&self) -> Result<(), MountError> {
         if !self.error_record_dirty.load(Ordering::Acquire) || self.dev.is_read_only() || self.current_handle() { return Ok(()); }
-        let Some(owner) = self.begin_ordered_commit() else { return Ok(()); };
-        let _updates = if self.journal_aborted.load(Ordering::Acquire) { self.lock_journal_updates() }
-            else { owner.submit(self.lock_journal_updates())? };
+        let Some(_publisher) = self.begin_journal_commit() else { return Ok(()); };
+        // Error persistence only owns the recorded history and staged metadata.
+        // It cannot create allocation work by flushing unrelated dirty files.
+        let _updates = self.lock_journal_updates();
         if !self.error_record_dirty.swap(false, Ordering::AcqRel) { return Ok(()); }
         let record = self.error_record();
         let result = if self.journal_aborted.load(Ordering::Acquire) { self.persist_error_history_direct(record) }

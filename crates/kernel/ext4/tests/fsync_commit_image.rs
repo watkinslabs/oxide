@@ -121,7 +121,7 @@ fn clean_vfs_fsync_creates_no_transaction() {
     file.vfs_fsync(false).unwrap();
     dev.reset();
     file.vfs_fsync(false).unwrap();
-    assert_eq!(dev.counts(), (0, 0), "unchanged fsync must not emit another transaction or barrier");
+    assert_eq!(dev.counts(), (0, 1), "without a new transaction barrier, regular-file fsync fences the device only");
 }
 
 #[test]
@@ -300,23 +300,33 @@ fn directory_fsync_waits_for_an_active_metadata_handle() {
 }
 
 #[test]
-fn fsync_orders_both_dirty_inodes_in_the_committed_transaction() {
+fn fsync_does_not_allocate_unrelated_delayed_data_and_preserves_its_dirty_owner() {
     let dev = CountingDev::new(IMAGE);
     let (m, _sb) = mount(dev.clone());
     m.state().mount.begin_batch();
+    assert!(m.state().opts().behaviour.delalloc);
     let a = create(&m, b"/ordered-a");
     let b = create(&m, b"/ordered-b");
     let a_data = vec![0x41; 4096];
     let b_data = vec![0x42; 4096];
     a.write(&a_data).unwrap(); b.write(&b_data).unwrap();
+    let b_ino = b.inode().ino() as u32;
+    assert!(m.state().mount.extent_map(b_ino).unwrap().is_empty());
     a.vfs_fsync(false).unwrap();
+    assert!(m.state().mount.extent_map(b_ino).unwrap().is_empty(), "another file's sync does not map future delayed blocks");
     let (reopened, _sb2) = mount(dev.crash_copy());
-    for (name, expected) in [(b"/ordered-a", a_data), (b"/ordered-b", b_data)] {
-        let inode = reopened.state().lookup_inode_any(name).unwrap();
-        let mut got = vec![0; expected.len()];
-        assert_eq!(inode.read(0, &mut got).unwrap(), expected.len());
-        assert_eq!(got, expected);
-    }
+    let inode = reopened.state().lookup_inode_any(b"/ordered-a").unwrap();
+    let mut got = vec![0; a_data.len()];
+    assert_eq!(inode.read(0, &mut got).unwrap(), a_data.len());
+    assert_eq!(got, a_data);
+    let mut dirty = vec![0; b_data.len()];
+    assert_eq!(b.inode().read(0, &mut dirty).unwrap(), b_data.len());
+    assert_eq!(dirty, b_data, "the unsubmitted file retains its canonical cache bytes");
+    b.vfs_fsync(false).unwrap();
+    let (reopened, _sb3) = mount(dev.crash_copy());
+    let inode = reopened.state().lookup_inode_any(b"/ordered-b").unwrap();
+    assert_eq!(inode.read(0, &mut dirty).unwrap(), b_data.len());
+    assert_eq!(dirty, b_data);
 }
 
 #[test]
@@ -367,12 +377,10 @@ fn ordered_submission_admits_truncate_and_next_generation_while_other_fsync_wait
     let pending = create(&m, b"/pending");
     let truncating = create(&m, b"/truncate");
     let next = create(&m, b"/next");
-    let root = m.root().unwrap();
-    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     pending.write(&[0x5c; 4096]).unwrap();
     let (entered, release) = dev.pause_data(0x5c);
-    let next_sync = dir.clone();
-    let first = std::thread::spawn(move || dir.vfs_fsync(false));
+    let next_sync = next.clone();
+    let first = std::thread::spawn(move || pending.vfs_fsync(false));
     entered.recv_timeout(WAIT_BOUND).expect("ordered writeback did not reach data submission");
     let (progress, worked) = mpsc::channel();
     let (finished, synced) = mpsc::channel();
@@ -400,7 +408,7 @@ fn ordered_submission_admits_truncate_and_next_generation_while_other_fsync_wait
 }
 
 #[test]
-fn failed_ordered_submission_keeps_participants_for_retry_before_journal_publish() {
+fn failed_file_writeback_keeps_dirty_data_for_retry_before_journal_publish() {
     let dev = CountingDev::new(IMAGE);
     let (m, _sb) = mount(dev.clone());
     m.state().mount.begin_batch();
@@ -408,13 +416,12 @@ fn failed_ordered_submission_keeps_participants_for_retry_before_journal_publish
     let b = create(&m, b"/second-dependency");
     a.write(&[0x33; 4096]).unwrap();
     b.write(&[0x44; 4096]).unwrap();
-    let root = m.root().unwrap();
-    let dir = File::new(Arc::clone(&root), Dentry::new_root(Arc::clone(&root)), OpenFlags::O_RDONLY);
     m.state().mount.fail_next_data_write_for_tests();
-    assert!(dir.vfs_fsync(false).is_err());
+    assert!(a.vfs_fsync(false).is_err());
     let (before_retry, _sb) = mount(dev.crash_copy());
     assert!(before_retry.state().lookup_path(b"/first-dependency").is_none());
-    dir.vfs_fsync(false).unwrap();
+    a.vfs_fsync(false).unwrap();
+    b.vfs_fsync(false).unwrap();
     let (reopened, _sb) = mount(dev.crash_copy());
     for (name, byte) in [(b"/first-dependency".as_slice(), 0x33), (b"/second-dependency".as_slice(), 0x44)] {
         let inode = reopened.state().lookup_inode_any(name).unwrap();
@@ -464,3 +471,6 @@ fn ordinary_mount_groups_creations_until_fsync_and_recovers_every_name() {
 
 #[path = "fsync_commit_image/initialization.rs"]
 mod initialization;
+
+#[path = "fsync_commit_image/scope.rs"]
+mod scope;
