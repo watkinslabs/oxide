@@ -182,16 +182,19 @@ if grep -Fq "const SERVER_REQ_SELECT: u32 = 23;" "$wine_unix_source"; then
     exit 1
 fi
 for contract in \
-    "fn server_create_mapping(" \
     "const SERVER_REQ_GET_MAPPING_INFO: u32 = 65;" \
     "const SERVER_REQ_GET_IMAGE_MAP_ADDRESS: u32 = 66;" \
     "const SERVER_REQ_MAP_VIEW: u32 = 67;" \
     "const SERVER_REQ_MAP_IMAGE_VIEW: u32 = 68;" \
     "const SERVER_REQ_GET_IMAGE_VIEW_INFO: u32 = 70;" \
-    "const SERVER_REQ_UNMAP_VIEW: u32 = 71;" \
+    "const SERVER_REQ_UNMAP_VIEW: u32 = 71;"; do
+    require_text "Wine image mapping" "$wine_unix_source" "$contract"
+done
+for contract in \
+    "fn server_create_mapping(" \
     "fn server_get_mapping_info(" "fn server_get_image_map_address(" \
     "fn server_map_image_view(" "fn server_get_image_view_info(" \
     "fn server_map_view(" "fn server_unmap_view("; do
-    require_text "Wine image mapping" "$wine_unix_source" "$contract"
+    require_text "Wine image mapping" "$root/crates/kernel/syscalls/src/nt_wine_unix/mapping.rs" "$contract"
 done
 echo "windows-notepad-harness: PASS (W1-W5 PE, graph, environment, user32/GDI contracts, overview decision, and ordered runtime milestones verified)"

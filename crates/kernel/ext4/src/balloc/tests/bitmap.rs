@@ -1,5 +1,8 @@
-use super::*;
-
+use super::{find_first_clear, group_first_block, init_block_bitmap_for_group};
+use super::bitmap::blocks_in_group_sb;
+use super::request::stream_goal_slot_with_slots;
+use super::runs::{find_contiguous_run, find_goal_run};
+use crate::{gdt, Mount, MountError, Superblock};
 
 fn test_sb(blocks: u32, bpg: u32, ipg: u32, reserved_gdt: u16) -> Superblock {
     let mut b = [0u8; crate::superblock::SUPERBLOCK_LEN];
@@ -148,7 +151,7 @@ fn block_uninit_bitmap_marks_last_group_tail_used() {
 fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 
-    let bytes = include_bytes!("../tests/mini.img");
+    let bytes = include_bytes!("../../../tests/mini.img");
     let disk = MemDisk::<sync::TaskList>::new(512, bytes.len() as u64 / 512);
     disk.submit_sync(&mut BlockRequest {
         op: BlockOp::Write, start_block: 0, len_blocks: (bytes.len() / 512) as u32,
