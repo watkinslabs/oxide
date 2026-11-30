@@ -1,4 +1,4 @@
-use super::{Inode, Mount, MountError};
+use super::{Inode, Mount, MountError, PreparedDirInsert};
 
 impl Mount {
     /// Grow the htree index a level when the dx block that must take a new
@@ -8,12 +8,15 @@ impl Mount {
     /// `indirect_levels=1`, then retry the split into the now-roomy node.
     /// # C: O(entries) + 1 node write + 1 root write
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn htree_grow(
-        &self, dir_node: &Inode, dir_ino: u32, gen: u32,
+    pub(super) fn htree_grow<'m, 'n>(
+        &'m self, dir_node: &Inode, dir_ino: u32, gen: u32,
         leaf_lblk: u32, dx_lblk: u32, count_off: usize, hash_version: u8,
-        new_name: &[u8], new_ino: u32, new_ft: u8,
-    ) -> Result<(), MountError> {
+        new_name: &'n [u8], new_ino: u32, new_ft: u8,
+    ) -> Result<PreparedDirInsert<'m, 'n>, MountError> {
         let bs = self.sb.block_size as usize;
+        let mut leased = alloc::vec![self.resolve_pblock(dir_node, 0)?, self.resolve_pblock(dir_node, dx_lblk)?];
+        leased.sort_unstable(); leased.dedup();
+        let guards = self.metadata_write_guards_for_lbas(&leased);
 
         // Case B: a full dx_NODE. Split it (move its upper-half dx_entries to
         // a new node) and add a dx_entry for the new node to the ROOT, then
@@ -38,9 +41,10 @@ impl Mount {
                 if root[0x1E] >= 2 || self.sb.feature_incompat & crate::superblock::INCOMPAT_LARGEDIR == 0 {
                     return Err(MountError::DirFull);
                 }
+                drop(guards);
                 self.htree_grow_root(dir_node, dir_ino, gen)?;
                 let d2 = self.read_inode(dir_ino)?;
-                return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
+                return self.prepare_htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
             }
 
             // Build the new node: fake header + upper-half entries; entry 0 is its
@@ -60,34 +64,34 @@ impl Mount {
             let mut oldnode = node.clone();
             oldnode[count_off + 2..count_off + 4].copy_from_slice(&(split as u16).to_le_bytes());
 
-            self.run_journaled(|m| {
-                crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut newnode, count_off);
-                let new_node_lblk = m.append_dir_block(dir_ino, &newnode)?;
-                crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut oldnode, count_off);
-                m.write_file_block_meta(dir_node, dx_lblk, &oldnode)?;
-                // Insert {boundary_hash, new_node_lblk} into the root, sorted.
-                let mut r = m.read_file_block_meta(dir_node, 0)?;
-                let rc = u16::from_le_bytes([r[0x22], r[0x23]]) as usize;
-                let mut i = 1usize;
-                while i < rc {
-                    let o = 0x20 + i * 8;
-                    let h = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                    if h > boundary_hash { break; }
-                    i += 1;
-                }
-                let src = 0x20 + i * 8;
-                let end = 0x20 + rc * 8;
-                r.copy_within(src..end, src + 8);
-                r[src..src + 4].copy_from_slice(&boundary_hash.to_le_bytes());
-                r[src + 4..src + 8].copy_from_slice(&new_node_lblk.to_le_bytes());
-                r[0x22..0x24].copy_from_slice(&((rc as u16) + 1).to_le_bytes());
-                crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
-                m.write_file_block_meta(dir_node, 0, &r)
-            })?;
+            let new_node_lblk = u32::try_from(dir_node.size.div_ceil(bs as u64)).map_err(|_| MountError::BadBlock)?;
+            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut newnode, count_off);
+            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut oldnode, count_off);
+            let mut r = root;
+            let mut i = 1usize;
+            while i < root_count {
+                let o = 0x20 + i * 8;
+                let h = u32::from_le_bytes(r[o..o + 4].try_into().unwrap());
+                if h > boundary_hash { break; }
+                i += 1;
+            }
+            let src = 0x20 + i * 8;
+            let end = 0x20 + root_count * 8;
+            r.copy_within(src..end, src + 8);
+            r[src..src + 4].copy_from_slice(&boundary_hash.to_le_bytes());
+            r[src + 4..src + 8].copy_from_slice(&new_node_lblk.to_le_bytes());
+            r[0x22..0x24].copy_from_slice(&((root_count as u16) + 1).to_le_bytes());
+            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
+            let prepared = alloc::vec![
+                crate::jbd2::StagedBlock { target_lba: self.resolve_pblock(dir_node, dx_lblk)?, data: oldnode },
+                crate::jbd2::StagedBlock { target_lba: self.resolve_pblock(dir_node, 0)?, data: r },
+            ];
+            self.append_dir_with_metadata(dir_ino, &newnode, prepared, 0)?;
+            drop(guards);
 
             // Retry the original insert: re-descends root → the correct (roomy) node.
             let d2 = self.read_inode(dir_ino)?;
-            return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
+            return self.prepare_htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
         }
 
         let root = self.read_file_block_meta(dir_node, 0)?;
@@ -111,23 +115,16 @@ impl Mount {
         node[node_count_off..node_count_off + 2].copy_from_slice(&node_limit.to_le_bytes());
         node[node_count_off + 2..node_count_off + 4].copy_from_slice(&(root_count as u16).to_le_bytes());
 
-        let node_lblk = self.run_journaled(|m| {
-            let node_lblk = m.append_dir_block(dir_ino, &{
-                let mut n = node.clone();
-                crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut n, node_count_off);
-                n
-            })?;
-            // Rewrite the root to a single entry pointing at the node, depth 1.
-            let mut r = m.read_file_block_meta(dir_node, 0)?;
-            r[0x1E] = 1; // indirect_levels = 1
-            // entry0 = {limit@0x20 (unchanged), count@0x22, block@0x24}; the root
-            // now holds ONE entry pointing at the node.
-            r[0x22..0x24].copy_from_slice(&1u16.to_le_bytes()); // count = 1
-            r[0x24..0x28].copy_from_slice(&node_lblk.to_le_bytes());
-            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
-            m.write_file_block_meta(dir_node, 0, &r)?;
-            Ok(node_lblk)
-        })?;
+        let node_lblk = u32::try_from(dir_node.size.div_ceil(bs as u64)).map_err(|_| MountError::BadBlock)?;
+        crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut node, node_count_off);
+        let mut r = root;
+        r[0x1E] = 1;
+        r[0x22..0x24].copy_from_slice(&1u16.to_le_bytes());
+        r[0x24..0x28].copy_from_slice(&node_lblk.to_le_bytes());
+        crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
+        self.append_dir_with_metadata(dir_ino, &node,
+            alloc::vec![crate::jbd2::StagedBlock { target_lba: self.resolve_pblock(dir_node, 0)?, data: r }], 0)?;
+        drop(guards);
 
         // Re-read the inode: `append_block` above grew the extent tree with the
         // new node block, and the passed `dir_node` is now stale (it can't
@@ -146,6 +143,8 @@ impl Mount {
         -> Result<(), MountError>
     {
         let bs = self.sb.block_size as usize;
+        let physical = self.resolve_pblock(dir_node, 0)?;
+        let guards = self.metadata_write_guards_for_lbas(&[physical]);
         let root = self.read_file_block_meta(dir_node, 0)?;
         let root_count = u16::from_le_bytes([root[0x22], root[0x23]]) as usize;
         let node_limit = crate::csum::dx_entry_limit(&self.sb, bs, 0x08);
@@ -159,18 +158,16 @@ impl Mount {
         }
         node[0x08..0x0A].copy_from_slice(&node_limit.to_le_bytes());
         node[0x0A..0x0C].copy_from_slice(&(root_count as u16).to_le_bytes());
-        self.run_journaled(|m| {
-            let node_lblk = m.append_dir_block(dir_ino, &{
-                let mut n = node.clone();
-                crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut n, 0x08);
-                n
-            })?;
-            let mut r = m.read_file_block_meta(dir_node, 0)?;
-            r[0x1E] = r[0x1E].saturating_add(1);
-            r[0x22..0x24].copy_from_slice(&1u16.to_le_bytes());
-            r[0x24..0x28].copy_from_slice(&node_lblk.to_le_bytes());
-            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
-            m.write_file_block_meta(dir_node, 0, &r)
-        })
+        let node_lblk = u32::try_from(dir_node.size.div_ceil(bs as u64)).map_err(|_| MountError::BadBlock)?;
+        crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut node, 0x08);
+        let mut r = root;
+        r[0x1E] = r[0x1E].saturating_add(1);
+        r[0x22..0x24].copy_from_slice(&1u16.to_le_bytes());
+        r[0x24..0x28].copy_from_slice(&node_lblk.to_le_bytes());
+        crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
+        let result = self.append_dir_with_metadata(dir_ino, &node,
+            alloc::vec![crate::jbd2::StagedBlock { target_lba: physical, data: r }], 0).map(|_| ());
+        drop(guards);
+        result
     }
 }

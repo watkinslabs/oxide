@@ -1,50 +1,12 @@
 //! In-core delayed data blocks. Each inode mapping owns its logical intervals;
 //! the superblock counts claims against blocks still free in its bitmap.
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::{cell::RefCell, ops::Range, sync::atomic::Ordering};
 use crate::{Mount, MountError};
 use crate::balloc::reserve::{has_free_blocks, may_dip_into_reserve, ReserveFlags};
 use sync::{Spinlock, TaskList};
 
-#[derive(Default)]
-pub(crate) struct Intervals(BTreeMap<u64, u64>);
-
-impl Intervals {
-    pub(crate) fn contains(&self, block: u64) -> bool {
-        self.0.range(..=block).next_back().is_some_and(|(_, &end)| block < end)
-    }
-
-    fn overlaps(&self, range: Range<u64>) -> Vec<Range<u64>> {
-        let mut out = Vec::new();
-        if range.is_empty() { return out; }
-        let first = self.0.range(..=range.start).next_back()
-            .filter(|(_, &end)| end > range.start).map_or(range.start, |(&start, _)| start);
-        for (&a, &b) in self.0.range(first..range.end) { out.push(a..b); }
-        out
-    }
-
-    fn insert(&mut self, range: Range<u64>) {
-        if range.is_empty() { return; }
-        let mut merged = range.clone();
-        for r in self.overlaps(range.start.saturating_sub(1)..range.end.saturating_add(1)) {
-            self.0.remove(&r.start);
-            merged.start = merged.start.min(r.start);
-            merged.end = merged.end.max(r.end);
-        }
-        self.0.insert(merged.start, merged.end);
-    }
-
-    fn remove(&mut self, range: Range<u64>) -> Vec<Range<u64>> {
-        let mut removed = Vec::new();
-        for r in self.overlaps(range.clone()) {
-            self.0.remove(&r.start);
-            if r.start < range.start { self.0.insert(r.start, range.start); }
-            if range.end < r.end { self.0.insert(range.end, r.end); }
-            removed.push(r.start.max(range.start)..r.end.min(range.end));
-        }
-        removed
-    }
-}
+use crate::range_set::Intervals;
 
 pub(crate) struct DelayedBlocks {
     ranges: Spinlock<Intervals, TaskList>,
@@ -60,12 +22,14 @@ impl DelayedBlocks {
 
     pub(crate) fn contains(&self, block: u64) -> bool { self.ranges.lock().contains(block) }
 
-    pub(crate) fn record_sectors(&self, old: u32, new: u32) -> bool {
+    /// Record the current transaction quota delta. # C: O(1)
+    pub(crate) fn record_sectors(&self, old: u64, new: u64) -> Result<bool, MountError> {
         let mut change = self.quota_change.lock();
-        let Some((tid, bytes)) = change.as_mut() else { return false };
-        if *tid != crate::mount::ctx_id() { return false; }
-        *bytes += (i64::from(new) - i64::from(old)) * 512;
-        true
+        let Some((tid, bytes)) = change.as_mut() else { return Ok(false) };
+        if *tid != crate::mount::ctx_id() { return Ok(false); }
+        let delta = i64::try_from((i128::from(new) - i128::from(old)) * 512).map_err(|_| MountError::BadBlock)?;
+        *bytes = bytes.checked_add(delta).ok_or(MountError::BadBlock)?;
+        Ok(true)
     }
 
     pub(crate) fn ranges(&self) -> Vec<Range<u64>> {

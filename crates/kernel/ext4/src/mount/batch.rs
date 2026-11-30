@@ -1,6 +1,4 @@
-use alloc::vec::Vec;
 
-use crate::jbd2::StagedBlock;
 
 use super::{Mount, MountError};
 
@@ -11,14 +9,14 @@ impl Mount {
         {
             let mut s = self.state.lock();
             s.batch = true;
-            if s.shadow.is_none() { s.shadow = Some(alloc::collections::BTreeMap::new()); }
+            if s.running_buffers.is_none() { s.running_buffers = Some(alloc::collections::BTreeSet::new()); }
         }
         self.txn_release();
     }
 
     /// Commit the running transaction while excluding metadata readers and
-    /// mutators from the shadow-drain through the final target-device write.
-    /// # C: O(N shadow blocks) + one journal commit
+    /// mutators from the running_buffers-drain through the final target-device write.
+    /// # C: O(N running_buffers blocks) + one journal commit
     pub fn commit_batch(&self) -> Result<(), MountError> {
         self.commit_batch_for(None, true).map(|_| ())
     }
@@ -26,7 +24,7 @@ impl Mount {
     /// Commit the running transaction from the periodic journal owner. The
     /// commit record is made durable, but its home blocks remain for the
     /// checkpoint pass instead of extending this timer's critical section.
-    /// # C: O(N shadow blocks) journal I/O; home writeback is asynchronous
+    /// # C: O(N running_buffers blocks) journal I/O; home writeback is asynchronous
     pub(crate) fn commit_batch_background(&self) -> Result<(), MountError> {
         self.commit_batch_for(None, false).map(|_| ())
     }
@@ -45,20 +43,20 @@ impl Mount {
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-gate", gate_ns, 0);
         #[cfg(feature = "debug-fsync-latency")]
-        let staged_blocks = self.state.lock().shadow.as_ref().map_or(0, |s| s.len() as u64);
+        let staged_blocks = self.state.lock().running_buffers.as_ref().map_or(0, |s| s.len() as u64);
         #[cfg(feature = "debug-fsync-latency")]
         let commit_ns = crate::fsync_latency::now_ns();
         let _gate = gate;
         let result = if needed { self.commit_batch_inner() } else { Ok(false) };
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-commit", commit_ns, staged_blocks);
-        result?;
+        let barriered = result?;
         if wait_checkpoint { self.checkpoint_pending()?; }
         // Journal commits already published a durable recovery record.
         // Direct writes have no such fence: synchronous callers must flush
         // even when only file data changed and no metadata commit was needed.
         // Background direct writeback leaves the barrier generation untouched.
-        if !self.has_data_journal() && self.behaviour().barrier
+        if !barriered && !self.has_data_journal() && self.behaviour().barrier
             && (wait_checkpoint || inode.is_some())
         {
             self.dev.flush().map_err(|_| MountError::BlockIo)?;
@@ -66,7 +64,7 @@ impl Mount {
             self.mark_generation_barriered(generation);
             return Ok(true);
         }
-        Ok(false)
+        Ok(barriered)
     }
 
     /// Exclude other transaction handles until the returned guard is released.
@@ -101,75 +99,58 @@ impl Mount {
         self.checkpoint_pending()?;
 
         // Small hosted/standalone mounts run one transaction per operation.
-        // Use the same handle rollback and commit contract as a mounted batch,
+        // Use the same handle admission and publication contract as a mounted batch,
         // then restore the mount's original batching policy.
         let batched = {
             let mut state = self.state.lock();
             let batched = state.batch;
             if !batched {
-                debug_assert!(state.shadow.is_none());
+                debug_assert!(state.running_buffers.is_none());
                 state.batch = true;
-                state.shadow = Some(alloc::collections::BTreeMap::new());
+                state.finish_running_metadata(true);
             }
             batched
         };
-        self.batch_frame_push();
+        self.journal_handle_start();
         let result = self.stage_inode_flags(ino, flags, ctime).and_then(|()| self.commit_batch_inner());
-        if result.is_ok() { self.batch_frame_commit(); } else { self.batch_frame_rollback(); }
+        self.journal_handle_stop();
         if !batched {
             let mut state = self.state.lock();
             state.batch = false;
-            state.shadow = None;
+            state.running_buffers = None;
         }
         result.map(|_| ())
     }
 
     pub(super) fn commit_batch_inner(&self) -> Result<bool, MountError> {
-        let staged: Vec<StagedBlock> = {
-            let s = self.state.lock();
-            if !s.batch { return Ok(false); }
-            s.shadow.as_ref().into_iter().flatten()
-                .map(|(&target_lba, data)| StagedBlock { target_lba, data: data.clone() })
-                .collect()
-        };
-        if !staged.is_empty() {
-            let seq = self.commit_metadata_deferred(staged.clone())?;
-            self.cache_committed(&staged);
+        if !self.state.lock().batch { return Ok(false); }
+        let staged = self.snapshot_running_metadata()?;
+        if !staged.is_empty() || !self.state.lock().running_forgets.is_empty() {
+            self.commit_metadata_deferred(staged.clone())?;
             let mut s = self.state.lock();
-            for entry in s.metadata_buffers.values() {
-                entry.buffer.transaction_owner.store(0, core::sync::atomic::Ordering::Release);
-            }
             s.block_bitmap_cache.clear();
             s.group_free_order.clear();
             s.group_free_order_index.clear();
             s.group_avg_fragment_order.clear();
             s.group_avg_fragment_index.clear();
-            // Retire the committed blocks from the running transaction. They
-            // are on the device and `cache_committed` has just published them
-            // to the clean buffer cache, so every reader still sees them —
-            // but leaving them staged made the NEXT commit collect and write
-            // them a second time, and the one after that a third, so a batch
-            // of N commits wrote O(N^2) blocks. Only the empty-staged path
-            // below used to reset the shadow, which is the path that never
-            // runs while a workload is dirtying metadata.
-            //
-            // Safe to reset here rather than merge: the commit runs inside the
-            // transaction gate, which excludes mutators from staging a newer
-            // version for the whole of it.
-            s.shadow = Some(alloc::collections::BTreeMap::new());
+            // Checkpoint membership already pins canonical current images.
+            // Retire only running membership under sealed update admission.
+            s.finish_running_metadata(true);
             s.committed_generation = s.running_generation;
             s.running_generation = 0;
-            return Ok(seq == 0);
+            drop(s);
+            return self.retire_committed_frees();
         }
-        // Dirty metadata remains shadow-visible until every journal/home write
+        // Current metadata remains transaction-pinned until every journal/home write
         // succeeds. Readers therefore see one coherent version throughout
         // writeback; the transaction gate excludes mutators from adding a newer
         // version before this committed generation is retired.
         let mut state = self.state.lock();
-        state.shadow = Some(alloc::collections::BTreeMap::new());
+        state.finish_running_metadata(true);
         state.committed_generation = state.committed_generation.max(state.running_generation);
         state.running_generation = 0;
-        Ok(false)
+        drop(state);
+        self.retire_committed_frees()
     }
 
     /// Keep the running transaction bounded at top-level operation boundaries.
@@ -198,7 +179,7 @@ impl Mount {
         { return Ok(()); }
         let blocks = {
             let s = self.state.lock();
-            if s.active_handles != 0 { 0 } else { s.shadow.as_ref().map_or(0, |m| m.len()) }
+            if s.active_handles != 0 { 0 } else { s.running_buffers.as_ref().map_or(0, |m| m.len()) }
         };
         if blocks >= BATCH_CEILING_BLOCKS {
             self.batch_full.store(true, ::core::sync::atomic::Ordering::Release);
@@ -211,7 +192,7 @@ impl Mount {
                 // mount-state lock; the flusher wakes it after the commit.
                 let _ = unsafe { sched::live::wait_event_uninterruptible(&self.batch_wait, || {
                     let s = self.state.lock();
-                    s.shadow.as_ref().map_or(true, |shadow| shadow.len() < BATCH_CEILING_BLOCKS)
+                    s.running_buffers.as_ref().map_or(true, |running_buffers| running_buffers.len() < BATCH_CEILING_BLOCKS)
                 }) };
             }
         }
@@ -222,67 +203,21 @@ impl Mount {
         Ok(())
     }
 
-    pub(super) fn batch_frame_commit(&self) {
+    /// Stop one nested user. Published metadata remains in the transaction
+    /// on operation error; callers own cleanup of their unlinked resources.
+    pub(super) fn journal_handle_stop(&self) {
         let mut s = self.state.lock();
         let id = crate::mount::core::ctx_id();
-        let handle = match s.handles.get_mut(&id) { Some(handle) => handle, None => return };
-        let frame = match handle.frames.pop() { Some(f) => f, None => return };
-        if let Some(parent) = handle.frames.last_mut() {
-            for (lba, prev) in frame { parent.entry(lba).or_insert(prev); }
-        }
-        if handle.frames.is_empty() {
+        let Some(handle) = s.handles.get_mut(&id) else { return; };
+        debug_assert!(handle.depth != 0);
+        handle.depth -= 1;
+        if handle.depth == 0 {
             s.handles.remove(&id);
             debug_assert!(s.active_handles != 0);
             s.active_handles -= 1;
         }
     }
 
-    pub(super) fn batch_frame_rollback(&self) {
-        let id = crate::mount::core::ctx_id();
-        let frame = {
-            let mut s = self.state.lock();
-            let Some(handle) = s.handles.get_mut(&id) else { return; };
-            let frame = handle.frames.pop().unwrap_or_default();
-            if handle.frames.is_empty() {
-                s.handles.remove(&id);
-                debug_assert!(s.active_handles != 0);
-                s.active_handles -= 1;
-            }
-            frame
-        };
-        let affected: alloc::vec::Vec<u64> = frame.keys().copied().collect();
-        // Keep the same ownership order as allocator updates: the cached GDT
-        // image is protected before any metadata-buffer ownership is taken.
-        // Reversing this order lets an allocator hold GDT while waiting for a
-        // buffer that rollback holds while refreshing GDT.
-        // SAFETY: process context, with no spinlock held.
-        let _gdt_guard = unsafe { self.gdt_lock.lock() };
-        // The shadow restore is itself a metadata write. Keep every block in
-        // the frame exclusively owned from before the restore through mirror
-        // refresh; otherwise another handle can RMW a block between those
-        // two steps and resurrect bytes this rollback just removed.
-        let _rollback_guards = self.metadata_write_guards_for_lbas(&affected);
-        let mut restored = alloc::vec::Vec::new();
-        {
-            let mut s = self.state.lock();
-            for (lba, prev) in frame {
-                let owned = s.metadata_buffers.get(&lba)
-                    .is_some_and(|entry| entry.buffer.transaction_owner.load(core::sync::atomic::Ordering::Acquire) == id);
-                if !owned { continue; }
-                if let Some(shadow) = s.shadow.as_mut() {
-                    match prev {
-                        Some(bytes) => { shadow.insert(lba, bytes); }
-                        None => { shadow.remove(&lba); }
-                    }
-                    restored.push(lba);
-                }
-            }
-        }
-        // Rebuild only mirrors whose metadata blocks this handle restored.
-        // A whole-mount refresh could overwrite a concurrent handle's newer
-        // descriptor/counter state once handles share the running batch.
-        self.refresh_cached_meta_for(&restored);
-    }
 }
 
 pub(super) struct BatchCommitGuard<'a>(&'a Mount);

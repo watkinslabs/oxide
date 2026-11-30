@@ -6,14 +6,15 @@ use crate::mount::io::read_byte_range;
 use super::cache::publish_metadata;
 
 impl Mount {
-    /// Read one fs-block from the transaction shadow, then the clean metadata
-    /// buffer cache, then the underlying device.  This is the ext4 equivalent
-    /// of Linux's buffer-cache lookup before `sb_bread` submits I/O.
+    /// Read the canonical immutable buffer image, or share one home read.
+    /// Transaction membership pins current bytes through checkpoint completion.
     /// # C: O(log N) cache lookup or O(1) device I/O on a cold block
     #[inline(never)]
     pub(crate) fn read_metadata_block_shared(&self, lba: u64)
         -> Result<alloc::sync::Arc<Vec<u8>>, MountError>
     {
+        #[cfg(not(target_os = "oxide-kernel"))]
+        self.faults.metadata_reads.fetch_add(1, Ordering::Relaxed);
         // An invalidation can race the completion of the device read. Retry
         // from the top until one generation is observed consistently; this is
         // a state transition loop, not recursive re-entry that can grow the
@@ -22,24 +23,10 @@ impl Mount {
         let bs = self.sb.block_size as u64;
         let (cached, owner, created, epoch) = {
             let mut s = self.state.lock();
-            if let Some(buf) = s.shadow.as_ref().and_then(|m| m.get(&lba).cloned()) {
-                if buf.len() == bs as usize { return Ok(alloc::sync::Arc::new(buf)); }
-                // A journal shadow is an in-flight full filesystem block. A
-                // short value cannot be interpreted as metadata: Linux's
-                // buffer-head/page-cache contract never publishes a partial
-                // block as a readable buffer.
-                return Err(MountError::Inode(crate::InodeError::BadLen));
-            }
-            let cached = match s.metadata_cache.get(&lba).cloned() {
+            let cached = match s.metadata_image(lba) {
                 Some(buf) if buf.len() == bs as usize => Some(buf),
-                Some(_) => {
-                    // Clean cache entries are replaceable. Drop a malformed
-                    // entry and perform the authoritative device read below;
-                    // retaining it would turn one bad cache publication into
-                    // a repeatable SIGBUS on every file fault for this block.
-                    s.metadata_cache.remove(&lba);
-                    None
-                }
+                Some(_) if s.metadata_pinned(lba) => return Err(MountError::BadBlock),
+                Some(_) => { s.remove_clean_metadata(lba); None }
                 None => None,
             };
             if cached.is_some() { (cached, None, false, s.metadata_epoch) }
@@ -54,7 +41,7 @@ impl Mount {
         // Only the creator recorded by `created` performs the device read.
         if !created {
             let (read_epoch, result) = wait_metadata_read(owner.unwrap());
-            if read_epoch == epoch { return result; }
+            if read_epoch == epoch && self.state.lock().metadata_epoch == epoch { return result; }
             continue;
         }
         let result = match read_byte_range(&*self.dev, lba * bs, self.sb.block_size as usize) {

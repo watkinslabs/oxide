@@ -16,7 +16,7 @@ use vfs::file_ops::FileOps;
 use vfs::inode::InodeBuilder;
 use vfs::inode_ops::InodeOps;
 use vfs::types::{FileType, S_IFDIR};
-use vfs::{Idmap, InodeHold};
+use vfs::{Idmap, InodeHold, InodeRef};
 
 use crate::layers::{LayerStack, OvlEntry};
 use crate::xino;
@@ -58,9 +58,27 @@ impl OvlInode {
     }
     /// The real object reads go to. # C: O(1)
     pub fn real(&self) -> Option<InodeHold> { self.entry.lock().real() }
+    /// Identity policy belongs to the exact layer holding this metadata.
+    /// # C: O(layer entries)
+    pub fn real_idmap(&self) -> Option<Arc<Idmap>> { real_idmap(&self.stack, &self.entry()) }
+
     /// The real object holding the DATA, which for a metadata-only object is
     /// not the same one. # C: O(1)
     pub fn realdata(&self) -> Option<InodeHold> { self.entry.lock().realdata() }
+}
+
+fn real_idmap(stack: &LayerStack, entry: &OvlEntry) -> Option<Arc<Idmap>> {
+    if entry.upper.is_some() { stack.upper.as_ref().map(|layer| layer.root.idmap()) }
+    else { entry.lower_top().map(|path| path.layer.root.idmap()) }
+}
+
+fn real_stat(stack: &LayerStack, entry: &OvlEntry, real: &InodeRef) -> vfs::getattr::Kstat {
+    let mut stat = real.getattr(&Idmap::identity());
+    if let Some(map) = real_idmap(stack, entry) {
+        stat.uid = map.map_out_uid(real.uid().unwrap_or(0));
+        stat.gid = map.map_out_gid(real.gid().unwrap_or(0));
+    }
+    stat
 }
 
 /// The overlay state behind an inode. # C: O(1)
@@ -151,7 +169,7 @@ fn grab_cached(slot: &Option<Weak<vfs::Inode>>) -> Option<InodeHold> {
 fn build_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlInode>>,
                name: &str) -> InodeHold {
     let real = entry.real();
-    let st = real.as_ref().map(|r| r.getattr(&Idmap::identity()));
+    let st = real.as_ref().map(|r| real_stat(stack, &entry, r));
     let mode = st.as_ref().map(|s| s.mode).unwrap_or(S_IFDIR as u32 | 0o755);
     let ino = report_ino(stack, &entry);
     // The size of a metadata-only object is the upper object's, which the
@@ -184,7 +202,7 @@ fn build_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlI
 pub fn refresh(inode: &vfs::Inode) {
     let Some(ovl) = ovl_of(inode) else { return };
     let Some(real) = ovl.real() else { return };
-    let st = real.getattr(&Idmap::identity());
+    let st = real_stat(&ovl.stack, &ovl.entry(), &real);
     inode.set_size(st.size);
     let _ = inode.set_perm((st.mode & 0o7777) as u16);
     let _ = inode.set_owner(st.uid, st.gid);

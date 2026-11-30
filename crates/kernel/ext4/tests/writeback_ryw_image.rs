@@ -86,3 +86,44 @@ fn batched_multi_write_at_does_not_reextend_from_zero() {
     let blkfar = m2.read_file_block(&inode, far as u32).unwrap();
     assert_eq!(blkfar[0], 0xB2, "far block data intact");
 }
+
+/// Failure to read the on-disk inode is not an EOF observation. Retain every
+/// claimed dirty granule so a later writeback can persist the original bytes.
+#[test]
+fn inode_read_failure_keeps_dirty_pages_for_successful_writeback_retry() {
+    common::boot_hosted_pmm();
+    let disk = build_disk();
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+    let fs: Arc<dyn vfs::fs::FileSystem> = m.clone();
+    let root = fs.root();
+    let sb = common::realize_sb(fs, root, 0xE471_1091, alloc::string::String::from("ext4"));
+    let file = m.state().create_at(b"/writeback-inode-read-failure", 0o644).unwrap();
+    let ino = file.ino() as u32;
+    sb.sync_fs(true).unwrap();
+    let payload = std::vec![0xB7; 4096 + 173];
+    assert_eq!(file.write(0, &payload).unwrap(), payload.len());
+    let mapping = file.i_mapping().unwrap();
+    let range = vfs::CachestatRange::from_bytes(0, 0, 12);
+    let dirty_before = mapping.cachestat(range).nr_dirty;
+    assert_eq!(dirty_before, 2);
+    let before = m.state().mount.read_inode(ino).unwrap();
+    m.state().mount.fail_next_inode_read_for_tests();
+    assert!(mapping.writeback().is_err(), "inode read failure must reach writeback caller");
+    let failed = mapping.cachestat(range);
+    assert_eq!(failed.nr_dirty, dirty_before);
+    assert_eq!(failed.nr_writeback, 0);
+    let after = m.state().mount.read_inode(ino).unwrap();
+    assert_eq!(after.size, before.size, "failed preparation must not publish cached size");
+    assert_eq!(after.i_blocks, before.i_blocks);
+    mapping.writeback().expect("retry retained dirty pages");
+    assert_eq!(mapping.cachestat(range).nr_dirty, 0);
+    sb.sync_fs(true).unwrap();
+    let reopened = ext4::Mount::open(disk).unwrap();
+    let raw = reopened.read_inode(ino).unwrap();
+    assert_eq!(raw.size, payload.len() as u64);
+    let bs = reopened.sb.block_size as usize;
+    for (logical, expected) in payload.chunks(bs).enumerate() {
+        let actual = reopened.read_file_block(&raw, logical as u32).unwrap();
+        assert_eq!(&actual[..expected.len()], expected);
+    }
+}

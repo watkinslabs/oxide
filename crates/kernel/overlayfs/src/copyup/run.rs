@@ -46,7 +46,9 @@ pub fn tempname() -> String { format!("#{:x}", TEMP_ID.fetch_add(1, Ordering::Re
 pub fn copy_up(stack: &Arc<LayerStack>, parent: &OvlEntry, entry: &mut OvlEntry, name: &str,
                open_flags: u32) -> Result<(), Errno> {
     if entry.upper.is_some() { return Ok(()); }
-    let Some(lower) = entry.lower_top().map(|p| p.inode.clone()) else { return Err(Errno::Eio) };
+    let Some(source) = entry.lower_top() else { return Err(Errno::Eio) };
+    let lower = source.inode.clone();
+    let lower_map = source.layer.root.idmap();
     let Some(destdir) = parent.upper.clone() else { return Err(Errno::Eio) };
     let Some(workdir) = stack.workdir.clone() else { return Err(Errno::Erofs) };
     let config = &stack.config;
@@ -67,7 +69,7 @@ pub fn copy_up(stack: &Arc<LayerStack>, parent: &OvlEntry, entry: &mut OvlEntry,
     let truncate = open_flags & super::plan::O_TRUNC != 0;
 
     for step in plan {
-        if let Err(e) = one(stack, step, &lower, &temp, &destdir, &workdir, &tmp, name,
+        if let Err(e) = one(stack, &lower_map, step, &lower, &temp, &destdir, &workdir, &tmp, name,
                             meta_only, truncate, &metacopy) {
             // Nothing was moved into place, so removing the half-built copy
             // returns the layer to exactly where it started.
@@ -97,14 +99,14 @@ fn indexed(stack: &LayerStack, lower: &InodeRef) -> bool {
 
 /// Run one step. # C: step-dependent
 #[allow(clippy::too_many_arguments)]
-fn one(stack: &Arc<LayerStack>, step: Step, lower: &InodeRef, temp: &InodeRef,
+fn one(stack: &Arc<LayerStack>, lower_map: &vfs::Idmap, step: Step, lower: &InodeRef, temp: &InodeRef,
        destdir: &InodeRef, workdir: &InodeRef, tmp: &str, name: &str, meta_only: bool,
        truncate: bool, metacopy: &Metacopy) -> Result<(), Errno> {
     let config = &stack.config;
     match step {
         Step::CreateTemp => Ok(()),
         Step::CopyData => if truncate { Ok(()) } else { copy_data(lower, temp) },
-        Step::CopyXattrs => copy_xattrs(config, lower, temp),
+        Step::CopyXattrs => stack.with_access_ctx(|ctx| copy_xattrs(config, lower_map, lower, temp, ctx)),
         Step::CopyFileattr => divert_flags(config, lower, temp),
         Step::SetOrigin => match origin::encode(config, lower, false) {
             Some(rec) => origin::set(config, temp, &rec),
@@ -115,8 +117,8 @@ fn one(stack: &Arc<LayerStack>, step: Step, lower: &InodeRef, temp: &InodeRef,
             marker::set(config, temp, Marker::Metacopy, &metacopy.encode(),
                         Errno::Eopnotsupp)
         }
-        Step::SetSize => if truncate { Ok(()) } else { copy_size(lower, temp) },
-        Step::SetAttrs => copy_attrs(lower, temp),
+        Step::SetSize => if truncate { Ok(()) } else { stack.with_access_ctx(|ctx| copy_size(lower, temp, ctx.idmap)) },
+        Step::SetAttrs => stack.with_access_ctx(|ctx| copy_attrs(lower_map, lower, temp, ctx.idmap)),
         Step::Fsync => Ok(()),
         Step::MoveIntoPlace => stack.with_access_ctx(|ctx| workdir
             .rename_child(tmp, destdir, name, 0, ctx))

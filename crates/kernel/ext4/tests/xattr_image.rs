@@ -130,24 +130,24 @@ fn syscall_layer_policy_writes_reach_disk_on_ext4() {
         let st = m.state();
         let inode = st.create_at(path, 0o666).expect("create");
         // trusted.* needs CAP_SYS_ADMIN; security.* likewise; user.* takes DAC.
-        assert_eq!(fs::xattr::vfs_setxattr(&inode, "trusted.t", b"p".to_vec(), 0, &unpriv),
+        assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &inode, "trusted.t", b"p".to_vec(), 0, &unpriv),
                    Err(-(1)), "trusted.* without CAP_SYS_ADMIN is EPERM");
-        assert_eq!(fs::xattr::vfs_setxattr(&inode, "trusted.t", b"p".to_vec(), 0, &root), Ok(()));
-        assert_eq!(fs::xattr::vfs_setxattr(&inode, "user.c", b"disk".to_vec(), 0, &unpriv), Ok(()));
+        assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &inode, "trusted.t", b"p".to_vec(), 0, &root), Ok(()));
+        assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &inode, "user.c", b"disk".to_vec(), 0, &unpriv), Ok(()));
         // An unsupported namespace is EOPNOTSUPP and stores nothing.
-        assert_eq!(fs::xattr::vfs_setxattr(&inode, "btrfs.x", b"n".to_vec(), 0, &root), Err(-95));
+        assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &inode, "btrfs.x", b"n".to_vec(), 0, &root), Err(-95));
     }
 
     let m = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
     let st = m.state();
     let inode = st.lookup_inode_any(path).expect("lookup after remount");
-    assert_eq!(fs::xattr::vfs_getxattr(&inode, "user.c", &root), Ok(b"disk".to_vec()));
-    assert_eq!(fs::xattr::vfs_getxattr(&inode, "trusted.t", &root), Ok(b"p".to_vec()));
+    assert_eq!(fs::xattr::vfs_getxattr(&vfs::IDENTITY, &inode, "user.c", &root), Ok(b"disk".to_vec()));
+    assert_eq!(fs::xattr::vfs_getxattr(&vfs::IDENTITY, &inode, "trusted.t", &root), Ok(b"p".to_vec()));
     // trusted.* stays hidden from an unprivileged reader, on disk or not.
-    assert_eq!(fs::xattr::vfs_getxattr(&inode, "trusted.t", &unpriv), Err(-61));
+    assert_eq!(fs::xattr::vfs_getxattr(&vfs::IDENTITY, &inode, "trusted.t", &unpriv), Err(-61));
     assert_eq!(fs::xattr::vfs_listxattr(&inode, &unpriv), Ok(b"user.c\0".to_vec()));
     assert_eq!(fs::xattr::vfs_listxattr(&inode, &root), Ok(b"trusted.t\0user.c\0".to_vec()));
-    assert_eq!(fs::xattr::vfs_getxattr(&inode, "btrfs.x", &root), Err(-95));
+    assert_eq!(fs::xattr::vfs_getxattr(&vfs::IDENTITY, &inode, "btrfs.x", &root), Err(-95));
 }
 
 // A POSIX ACL is stored as this filesystem's own record — version 1 with

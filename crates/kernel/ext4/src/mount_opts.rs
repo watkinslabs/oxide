@@ -19,6 +19,7 @@ mod parse;
 mod consistency;
 mod apply;
 mod recovery;
+mod admission;
 
 #[cfg(test)]
 mod tests;
@@ -45,7 +46,7 @@ pub fn parse_data(data: &str, behaviour: Ext4Behaviour)
 {
     let mut ctx = alloc::boxed::Box::new(Ext4MountOpts::parse_from(data, behaviour)?);
     ctx.validate()?;
-    ctx.validate_journal_mode()?;
+    if ctx.data_specified { ctx.validate_journal_mode()?; }
     Ok(ctx)
 }
 

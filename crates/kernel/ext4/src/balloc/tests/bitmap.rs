@@ -172,7 +172,7 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     mount.run_journaled(|handle| {
         for index in 0..3 {
             handle.fail_metadata_write_after_for_tests(index);
-            assert_eq!(handle.try_alloc_in_group(0), Err(MountError::BlockIo));
+            assert_eq!(handle.try_alloc_run_in_group_reserved(0, 1, None, false, None), Err(MountError::BlockIo));
             assert_eq!(snapshot(handle), original);
             handle.fail_metadata_write_after_for_tests(index);
             assert_eq!(handle.claim_replayed_inode(ino, true), Err(MountError::BlockIo));

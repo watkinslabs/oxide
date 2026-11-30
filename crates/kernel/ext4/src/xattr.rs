@@ -1,10 +1,14 @@
 // Module manifest: xattr disk codec, placement, external blocks, EA inodes,
 // and final-release lifecycle share the ext4 xattr ownership boundary.
 extern crate alloc;
+pub(crate) mod cache;
 mod lifecycle;
 mod ea_inode;
 mod placement;
 mod store;
+mod provisional;
+mod replacement;
+pub(crate) use replacement::XattrUpdate;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -80,44 +84,44 @@ pub(super) fn xattr_suffix_bytes(name: &str) -> Vec<u8> {
 /// with `e_value_inum != 0` stores its value in a separate inode — skipped).
 /// # C: O(N_entries)
 fn decode_entries(buf: &[u8], first_off: usize, base_off: usize, end_off: usize,
-                  ea_mount: Option<&Mount>, out: &mut Vec<(String, Vec<u8>)>)
+                  ea_mount: Option<&Mount>, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), MountError>
 {
+    if end_off > buf.len() { return Err(MountError::BadBlock); }
     let mut p = first_off;
+    let mut values_start = end_off;
     loop {
-        if p + 4 > end_off { break; }
-        // IS_LAST_ENTRY: a zero u32 (name_len==0, name_index==0, value_offs==0).
-        if buf[p] == 0 && buf[p + 1] == 0 && buf[p + 2] == 0 && buf[p + 3] == 0 { break; }
-        if p + ENTRY_HDR_LEN > end_off { break; }
-        let name_len   = buf[p] as usize;
+        if p + 4 > end_off { return Err(MountError::BadBlock); }
+        if buf[p..p + 4] == [0; 4] {
+            return if p + 4 <= values_start { Ok(()) } else { Err(MountError::BadBlock) };
+        }
+        if p + ENTRY_HDR_LEN > end_off { return Err(MountError::BadBlock); }
+        let name_len = buf[p] as usize;
         let name_index = buf[p + 1];
-        let value_offs = u16::from_le_bytes([buf[p + 2], buf[p + 3]]) as usize;
-        let value_inum = u32::from_le_bytes([buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]]);
-        let value_size = u32::from_le_bytes([buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11]]) as usize;
+        let value_offs = u16::from_le_bytes(buf[p + 2..p + 4].try_into().unwrap()) as usize;
+        let value_inum = u32::from_le_bytes(buf[p + 4..p + 8].try_into().unwrap());
+        let value_size = u32::from_le_bytes(buf[p + 8..p + 12].try_into().unwrap()) as usize;
         let name_start = p + ENTRY_HDR_LEN;
-        let name_end   = name_start + name_len;
-        if name_end > end_off { break; }
-        let next = p + xattr_entry_len(name_len);
+        let name_end = name_start + name_len;
+        let next = p.checked_add(xattr_entry_len(name_len)).ok_or(MountError::BadBlock)?;
+        if name_end > end_off || next > end_off { return Err(MountError::BadBlock); }
         let value = if value_inum == 0 {
-            let v_start = base_off + value_offs;
-            let v_end = v_start + value_size;
-            (v_end <= end_off).then(|| buf[v_start..v_end].to_vec())
-        } else {
-            ea_mount.and_then(|mount| mount.read_ea_inode_value(value_inum, value_size).ok())
-        };
+            let start = base_off.checked_add(value_offs).ok_or(MountError::BadBlock)?;
+            let end = start.checked_add(value_size).ok_or(MountError::BadBlock)?;
+            if end > end_off { return Err(MountError::BadBlock); }
+            if value_size != 0 { values_start = values_start.min(start); }
+            Some(buf[start..end].to_vec())
+        } else if let Some(mount) = ea_mount {
+            let value = mount.read_ea_inode_value(value_inum, value_size)?;
+            let stored = u32::from_le_bytes(buf[p + 12..p + 16].try_into().unwrap());
+            if external::entry_hash(&buf[name_start..name_end], &mount.ea_value_hash(&value).to_le_bytes()) != stored {
+                return Err(MountError::BadChecksum);
+            }
+            Some(value)
+        } else { None };
         if let Some(value) = value {
             let name = xattr_suffix_from_bytes(&buf[name_start..name_end]);
-            if let Some(full) = join_name(name_index, &name) {
-                let valid_hash = value_inum == 0 || ea_mount.is_some_and(|mount| {
-                    let value_hash = mount.ea_value_hash(&value).to_le_bytes();
-                    let stored = u32::from_le_bytes(buf[p + 12..p + 16].try_into().unwrap());
-                    external::entry_hash(&buf[name_start..name_end], &value_hash) == stored
-                });
-                if valid_hash {
-                    out.push((full, value));
-                }
-            }
+            if let Some(full) = join_name(name_index, &name) { out.push((full, value)); }
         }
-        if next <= p { break; } // guard against a malformed zero-length stride
         p = next;
     }
 }
@@ -139,31 +143,32 @@ fn collect_ea_inode_refs(buf: &[u8], first_off: usize, end_off: usize, out: &mut
 
 /// Decode the IBODY xattr area of a raw inode (`hdr_off` = `128 + i_extra_isize`).
 /// Empty when the magic is absent. # C: O(N_entries)
-pub fn decode_ibody(ino_bytes: &[u8], hdr_off: usize, isize: usize) -> Vec<(String, Vec<u8>)> {
+pub fn decode_ibody(ino_bytes: &[u8], hdr_off: usize, isize: usize) -> Result<Vec<(String, Vec<u8>)>, MountError> {
     decode_ibody_with_mount(ino_bytes, hdr_off, isize, None)
 }
 
 fn decode_ibody_with_mount(ino_bytes: &[u8], hdr_off: usize, isize: usize,
-                           ea_mount: Option<&Mount>) -> Vec<(String, Vec<u8>)> {
+                           ea_mount: Option<&Mount>) -> Result<Vec<(String, Vec<u8>)>, MountError> {
     let mut out = Vec::new();
-    if hdr_off + 4 > isize { return out; }
+    if isize > ino_bytes.len() { return Err(MountError::BadBlock); }
+    if hdr_off + 4 > isize { return Ok(out); }
     let magic = u32::from_le_bytes([ino_bytes[hdr_off], ino_bytes[hdr_off + 1],
                                     ino_bytes[hdr_off + 2], ino_bytes[hdr_off + 3]]);
-    if magic != EXT4_XATTR_MAGIC { return out; }
+    if magic != EXT4_XATTR_MAGIC { return Ok(out); }
     let base = hdr_off + 4; // IFIRST — value offsets are relative to this
-    decode_entries(ino_bytes, base, base, isize, ea_mount, &mut out);
-    out
+    decode_entries(ino_bytes, base, base, isize, ea_mount, &mut out)?;
+    Ok(out)
 }
 
 /// Decode an EXTERNAL xattr block (`i_file_acl` target). Entries begin after the
 /// 32-byte header; value offsets are relative to the block start. # C: O(N)
-pub fn decode_block(blk: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub fn decode_block(blk: &[u8]) -> Result<Vec<(String, Vec<u8>)>, MountError> {
     let mut out = Vec::new();
-    if blk.len() < BLOCK_HDR_LEN + 4 { return out; }
+    if blk.len() < BLOCK_HDR_LEN + 4 { return Err(MountError::BadBlock); }
     let magic = u32::from_le_bytes([blk[0], blk[1], blk[2], blk[3]]);
-    if magic != EXT4_XATTR_MAGIC { return out; }
-    decode_entries(blk, BLOCK_HDR_LEN, 0, blk.len(), None, &mut out);
-    out
+    if magic != EXT4_XATTR_MAGIC { return Err(MountError::BadBlock); }
+    decode_entries(blk, BLOCK_HDR_LEN, 0, blk.len(), None, &mut out)?;
+    Ok(out)
 }
 
 /// Encode `entries` into the IBODY region `[hdr_off..isize]` of a raw inode
@@ -240,74 +245,6 @@ impl Mount {
         u32::from_le_bytes([block[12], block[13], block[14], block[15]])
     }
 
-    /// Add one block to the mbcache index. The index contains block identities
-    /// only; callers still compare the on-disk entries and values before sharing.
-    /// # C: O(log N)
-    fn xattr_cache_insert(&self, block: u64, image: &[u8]) {
-        if !self.behaviour().mbcache { return; }
-        let key = Self::xattr_block_hash(image);
-        if key == 0 { return; }
-        let mut state = self.state.lock();
-        let list = state.xattr_block_cache.entry(key).or_default();
-        if !list.contains(&block) { list.push(block); }
-    }
-
-    /// Remove a block identity after its last on-disk reference is released.
-    /// # C: O(log N)
-    fn xattr_cache_remove(&self, block: u64, image: &[u8]) {
-        let key = Self::xattr_block_hash(image);
-        let mut state = self.state.lock();
-        if let Some(list) = state.xattr_block_cache.get_mut(&key) {
-            list.retain(|b| *b != block);
-            if list.is_empty() { state.xattr_block_cache.remove(&key); }
-        }
-    }
-
-    /// Find an existing byte-identical external xattr block. A hash collision
-    /// is harmless because Linux compares the actual entries before sharing.
-    /// # C: O(candidates * block)
-    fn xattr_cache_find(&self, image: &[u8]) -> Option<u64> {
-        if !self.behaviour().mbcache { return None; }
-        let key = Self::xattr_block_hash(image);
-        let candidates = self.state.lock().xattr_block_cache.get(&key).cloned()?;
-        candidates.into_iter().find(|block| {
-            self.read_metadata_block(*block).map(|old| old.get(BLOCK_HDR_LEN..) == image.get(BLOCK_HDR_LEN..)).unwrap_or(false)
-        })
-    }
-
-    /// Increment an external xattr block's Linux `h_refcount`. # C: O(block)
-    fn xattr_block_get(&self, block: u64) -> Result<Vec<u8>, MountError> {
-        let mut image = self.read_metadata_block(block)?;
-        if image.len() < BLOCK_HDR_LEN { return Err(MountError::BadBlock); }
-        let refs = u32::from_le_bytes([image[4], image[5], image[6], image[7]]);
-        image[4..8].copy_from_slice(&refs.saturating_add(1).to_le_bytes());
-        crate::csum::stamp_xattr_block_csum(&self.sb, block, &mut image);
-        self.metadata_write(block * self.sb.block_size as u64, &image)?;
-        Ok(image)
-    }
-
-    /// Read an external xattr block's Linux reference count before deciding
-    /// whether an update may modify it in place. # C: O(block)
-    fn xattr_block_refcount(&self, block: u64) -> Result<u32, MountError> {
-        let image = self.read_metadata_block(block)?;
-        if image.len() < BLOCK_HDR_LEN { return Err(MountError::BadBlock); }
-        Ok(u32::from_le_bytes([image[4], image[5], image[6], image[7]]))
-    }
-
-    /// Drop one external xattr reference, returning true when its block is
-    /// now unreferenced and must be freed. # C: O(block)
-    fn xattr_block_put(&self, block: u64) -> Result<bool, MountError> {
-        let mut image = self.read_metadata_block(block)?;
-        if image.len() < BLOCK_HDR_LEN { return Err(MountError::BadBlock); }
-        let refs = u32::from_le_bytes([image[4], image[5], image[6], image[7]]);
-        if refs == 0 { return Err(MountError::BadBlock); }
-        if refs == 1 { return Ok(true); }
-        image[4..8].copy_from_slice(&(refs - 1).to_le_bytes());
-        crate::csum::stamp_xattr_block_csum(&self.sb, block, &mut image);
-        self.metadata_write(block * self.sb.block_size as u64, &image)?;
-        Ok(false)
-    }
-
     /// `i_extra_isize` from a raw inode buffer, sanity-bounded so the ibody
     /// header lands inside the inode record. 0 = no ibody xattr area. # C: O(1)
     fn extra_isize_of(ino_bytes: &[u8], isize: usize) -> usize {
@@ -324,30 +261,28 @@ impl Mount {
         lo | (hi << 32)
     }
 
-    /// Low 32 bits of ext4 `i_blocks`. # C: O(1)
-    fn i_blocks_of(bytes: &[u8]) -> u32 {
-        u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]])
+    /// Attach external storage with its normalized allocation charge. # C: O(1)
+    fn attach_external_block(&self, bytes: &mut [u8], block_nr: u64) -> Result<(), MountError> {
+        if block_nr >= 1 << 48 { return Err(MountError::BadBlock); }
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_add(u64::from(self.sb.sectors_per_block()))
+            .ok_or(MountError::BadBlock)?;
+        crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
+        bytes[0x68..0x6c].copy_from_slice(&(block_nr as u32).to_le_bytes());
+        bytes[0x76..0x78].copy_from_slice(&((block_nr >> 32) as u16).to_le_bytes());
+        Ok(())
     }
 
-    /// Point `i_file_acl` at `block_nr` and add its one fs-block to `i_blocks`.
-    /// # C: O(1)
-    fn attach_external_block(bytes: &mut [u8], block_nr: u64, bs: usize) {
-        bytes[0x68..0x6C].copy_from_slice(&((block_nr & 0xFFFF_FFFF) as u32).to_le_bytes());
-        bytes[0x76..0x78].copy_from_slice(&(((block_nr >> 32) & 0xFFFF) as u16).to_le_bytes());
-        let sectors = (bs as u32) / crate::layout::I_BLOCKS_SECTOR_BYTES;
-        let ib = u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]]);
-        bytes[0x1C..0x20].copy_from_slice(&ib.saturating_add(sectors).to_le_bytes());
+    /// Detach external storage without truncating existing sector high bits.
+    /// The publication owner retires the physical reference. # C: O(1)
+    fn detach_external_block(&self, bytes: &mut [u8]) -> Result<(), MountError> {
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_sub(u64::from(self.sb.sectors_per_block()))
+            .ok_or(MountError::BadBlock)?;
+        crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
+        bytes[0x68..0x6c].fill(0);
+        bytes[0x76..0x78].fill(0);
+        Ok(())
     }
 
-    /// Clear `i_file_acl` and subtract its fs-block from `i_blocks` (block is
-    /// freed by the caller after the inode write). # C: O(1)
-    fn detach_external_block(bytes: &mut [u8], bs: usize) {
-        bytes[0x68..0x6C].copy_from_slice(&0u32.to_le_bytes());
-        bytes[0x76..0x78].copy_from_slice(&0u16.to_le_bytes());
-        let sectors = (bs as u32) / crate::layout::I_BLOCKS_SECTOR_BYTES;
-        let ib = u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]]);
-        bytes[0x1C..0x20].copy_from_slice(&ib.saturating_sub(sectors).to_le_bytes());
-    }
 }
 
 #[cfg(test)]

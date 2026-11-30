@@ -67,6 +67,14 @@ fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::E
     Ok((m, sb))
 }
 
+fn inode_allocated(m: &ext4::Mount, ino: u32) -> bool {
+    let group = (ino - 1) / m.sb.inodes_per_group;
+    let index = (ino - 1) % m.sb.inodes_per_group;
+    let descriptor = m.group_desc(group).unwrap();
+    let bitmap = m.read_meta_byte_range(descriptor.inode_bitmap * u64::from(m.sb.block_size), m.sb.block_size as usize).unwrap();
+    bitmap[index as usize / 8] & (1 << (index % 8)) != 0
+}
+
 #[test]
 fn tmpfile_orphan_free_retries_project_inode_quota_release_dirty_failure() {
     common::boot_hosted_pmm();
@@ -78,10 +86,76 @@ fn tmpfile_orphan_free_retries_project_inode_quota_release_dirty_failure() {
 
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after tmpfile").dqb_curinodes, 1);
 
-    drop(tmp);
     m.state().mount.fail_next_quota_mark_dirty_for_tests();
-    m.state().free_orphan_inode(ino).expect("free orphan after dirty retry");
-    m.state().orphan_remove(ino);
+    drop(tmp);
+    assert!(!inode_allocated(&m.state().mount, ino), "final iput freed the inode exactly once");
+    assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
 
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after orphan retry").dqb_curinodes, 0);
+}
+
+#[test]
+fn completed_orphan_truncation_releases_space_before_failed_final_inode_free() {
+    common::boot_hosted_pmm();
+    for external in [false, true] {
+        let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+        let qid = Kqid::project(0);
+        let before = vfs::quota_getquota(&sb, qid).unwrap();
+        let root = m.state().lookup_inode_any(b"/").unwrap();
+        let tmp = root.tmpfile(0o600, &vfs::CreateCtx::root()).unwrap();
+        let ino = tmp.ino() as u32;
+        tmp.write(0, &[0x6d]).unwrap();
+        tmp.i_mapping().unwrap().writeback().unwrap();
+        if external { tmp.setxattr("user.external", vec![0x57; 300], false, false).unwrap(); }
+        let raw = m.state().mount.read_inode(ino).unwrap();
+        assert!(raw.i_blocks > 0);
+        assert!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace > before.dqb_curspace);
+        m.state().mount.fail_inode_write_for_tests(ino, if external { 2 } else { 1 });
+        drop(tmp);
+        assert!(inode_allocated(&m.state().mount, ino), "failed final iput leaves the inode allocated");
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), ino);
+        assert_eq!(m.state().mount.read_inode(ino).unwrap().i_blocks, 0,
+            "physical truncation completed before final inode publication failed");
+        let partial = vfs::quota_getquota(&sb, qid).unwrap();
+        assert_eq!(partial.dqb_curspace, before.dqb_curspace,
+            "completed physical release owns its space quota delta despite later failure");
+        assert_eq!(partial.dqb_curinodes, before.dqb_curinodes + 1);
+        m.state().free_orphan_inode(ino).unwrap();
+        m.state().orphan_remove(ino);
+        assert!(!inode_allocated(&m.state().mount, ino));
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+        let after = vfs::quota_getquota(&sb, qid).unwrap();
+        assert_eq!(after.dqb_curspace, before.dqb_curspace);
+        assert_eq!(after.dqb_curinodes, before.dqb_curinodes);
+    }
+}
+
+#[test]
+fn failed_external_detach_keeps_only_the_still_owned_block_quota() {
+    common::boot_hosted_pmm();
+    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let qid = Kqid::project(0);
+    let before = vfs::quota_getquota(&sb, qid).unwrap();
+    let root = m.state().lookup_inode_any(b"/").unwrap();
+    let tmp = root.tmpfile(0o600, &vfs::CreateCtx::root()).unwrap();
+    let ino = tmp.ino() as u32;
+    tmp.write(0, &[0x27]).unwrap();
+    tmp.i_mapping().unwrap().writeback().unwrap();
+    tmp.setxattr("user.external", vec![0x82; 300], false, false).unwrap();
+    m.state().mount.fail_inode_write_for_tests(ino, 1);
+    drop(tmp);
+    assert!(inode_allocated(&m.state().mount, ino), "failed final iput leaves the inode allocated");
+    assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), ino);
+    let raw = m.state().mount.read_inode(ino).unwrap();
+    assert_eq!(raw.i_blocks, u64::from(m.state().mount.sb.sectors_per_block()));
+    let partial = vfs::quota_getquota(&sb, qid).unwrap();
+    assert_eq!(partial.dqb_curspace, before.dqb_curspace + u64::from(m.state().mount.sb.block_size));
+    assert_eq!(partial.dqb_curinodes, before.dqb_curinodes + 1);
+    m.state().free_orphan_inode(ino).unwrap();
+    m.state().orphan_remove(ino);
+    assert!(!inode_allocated(&m.state().mount, ino));
+    assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+    let after = vfs::quota_getquota(&sb, qid).unwrap();
+    assert_eq!(after.dqb_curspace, before.dqb_curspace);
+    assert_eq!(after.dqb_curinodes, before.dqb_curinodes);
 }

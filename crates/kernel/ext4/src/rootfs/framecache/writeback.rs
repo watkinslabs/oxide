@@ -119,8 +119,8 @@ impl Ext4FrameStore {
     }
 
     /// Flush the given (already-cleared) dirty page indices to disk. Block I/O
-    /// runs WITHOUT the `pages` lock held. Any failure aborts the journal batch
-    /// and re-marks the whole planned set dirty.
+    /// runs WITHOUT the `pages` lock held. Preparation failures return claimed
+    /// pages to dirty ownership; failed submissions retain their retry granules.
     #[inline(never)]
     fn writeback_idxs(&self, idxs: Vec<(u64,u8)>) -> Result<(), ()> {
         if idxs.is_empty() { return Ok(()); }
@@ -131,7 +131,17 @@ impl Ext4FrameStore {
         // Clamp to the authoritative in-memory size (a buffered write grows this
         // before the on-disk i_size), but never below the on-disk size — so a
         // store that predates any buffered write still flushes its full extent.
-        let disk = self.st.mount.read_inode(self.ino).map(|i| i.size).unwrap_or(0);
+        let disk = match self.st.mount.read_inode(self.ino) {
+            Ok(inode) => inode.size,
+            Err(error) => {
+                // The dirty tags have already moved into writeback ownership.
+                // An unknown disk size cannot complete those pages: return all
+                // original granules to the same retry owner before retiring I/O.
+                self.finish_pages(&idxs, idxs.iter().copied().collect());
+                crate::rootfs::fserror::report(&self.st, error);
+                return Err(());
+            }
+        };
         let size = self.size.load(Ordering::Acquire).max(disk);
         // Plan under the lock: (idx, page_start, len). No I/O here.
         let mut plan: Vec<(u64, u64, usize)> = Vec::new();

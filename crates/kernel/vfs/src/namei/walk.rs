@@ -153,7 +153,7 @@ impl Nameidata {
             let follow_leaf = is_final && self.flags.parent && !trailing_dot
                 && self.flags.follow && comp != "..";
             if is_final && self.flags.parent && !trailing_dot && !follow_leaf {
-                if let Err(e) = may_lookup(&self.current.inode(), &self.cred, self.rcu) {
+                if let Err(e) = may_lookup(&self.current.idmap(), &self.current.inode(), &self.cred, self.rcu) {
                     if self.rcu && matches!(e, VfsError::Echild | VfsError::Eagain) {
                         self.rcu = false;
                         frame.rewind(component_start);
@@ -186,7 +186,7 @@ impl Nameidata {
 
             // `may_lookup`: search permission (MAY_EXEC) on the current
             // directory before resolving a child within it (Linux).
-            if let Err(e) = may_lookup(&self.current.inode(), &self.cred, self.rcu) {
+            if let Err(e) = may_lookup(&self.current.idmap(), &self.current.inode(), &self.cred, self.rcu) {
                 if self.rcu && matches!(e, VfsError::Echild | VfsError::Eagain) {
                     self.rcu = false;
                     frame.rewind(component_start);

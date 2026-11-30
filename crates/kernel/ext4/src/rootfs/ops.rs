@@ -275,8 +275,7 @@ impl RootfsState {
         let store = self.frame_stores.lock().get(&(ino, raw.generation)).and_then(alloc::sync::Weak::upgrade);
         if let Some(store) = store { store.discard_for_eviction()?; }
         self.mount.free_orphan_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
-        let quota = super::quota::release_existing_inode_retry(self, ino, &raw);
-        quota
+        super::quota::release_existing_inode_retry(self, ino, &raw)
     }
 
     /// Link an existing inode under `link_path` (linkat AT_EMPTY_PATH).
@@ -352,12 +351,17 @@ impl RootfsState {
     ) -> Result<(), crate::MountError> {
         let sb = self.i_sb();
         let now = self.mount.current_time();
-        let nlink = self.mount.run_journaled_deferred(|m| {
-            m.dir_link_in_transaction(parent, name, ino, ftype)?;
-            let nlink = m.adjust_nlink_ctime_in_transaction(ino, 1, Some(now))?;
-            if nlink == 1 { m.orphan_del(ino)?; }
-            Ok(nlink)
-        })?;
+        let result = self.mount.run_journaled_deferred(|m| {
+            m.publish_namespace_link(parent, name, ino, ftype, now)
+        });
+        // Completed capacity growth is valid even if final insertion fails.
+        if let Some(directory) = sb.as_ref().and_then(|sb| sb.ilookup(ext4_wrap_ino(parent))) {
+            if let Some(data) = directory.private::<super::inode::Ext4StatData>() {
+                data.invalidate_raw();
+                data.refresh_namespace_size(&directory);
+            }
+        }
+        let nlink = result?;
         if nlink == 1 { self.orphan_remove(ino); }
         if let Some(target) = live.cloned().or_else(|| sb.and_then(|sb| sb.ilookup(ext4_wrap_ino(ino)))) {
             target.set_nlink(u32::from(nlink));
@@ -379,7 +383,7 @@ impl RootfsState {
         let target = self.mount.lookup_in_dir(&parent, from_name).map_err(namei_error_from_mount)?;
         let dest_parent = self.mount.read_inode(to_p).map_err(namei_error_from_mount)?;
         let dest_victim = super::inode::optional_victim(self.mount.lookup_in_dir(&dest_parent, to_name))?;
-        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim }, from_name.to_vec(), to_name.to_vec()))
+        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim, ctx: None }, from_name.to_vec(), to_name.to_vec()))
     }
 
     /// Plain path-based rename. Shares `ext4_rename2`'s body with the

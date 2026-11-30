@@ -1,13 +1,6 @@
-// ext4 read-only driver per Linux ext4 disk format.
-//
-// Phase 6 minimum: superblock parse + inode-table walk + path
-// lookup against extent-encoded directories. Write/journaling
-// (`docs/17` Phase 7b) ride later.
-//
-// Hosted-testable: pure on-disk-format parsers take `&[u8]`.
-// Block-device I/O lives behind the `BlockDevice` trait that
-// callers in the kernel side will plug in (the `block` crate's
-// `MemDisk` is enough to hosted-test against synthetic images).
+// Ext4 disk-format, allocation, journaling and VFS implementation.
+// Parsers accept byte slices; mount metadata and buffer ownership coordinate
+// hosted image controls and kernel block-device I/O through the same paths.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -38,6 +31,7 @@ pub use gdt::{GroupDesc, GdtError, desc_size_for, parse_descriptor, locate_inode
 
 pub mod csum;
 mod layout;
+mod range_set;
 
 pub mod timestamp;
 pub use timestamp::{EXT4_EXTRA_TIMESTAMP_MAX, EXT4_NON_EXTRA_TIMESTAMP_MAX, EXT4_TIMESTAMP_MIN,

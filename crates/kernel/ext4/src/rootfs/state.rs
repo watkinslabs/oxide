@@ -113,7 +113,9 @@ impl RootfsState {
     pub fn configure_mount_opts(&self, data: &str, quota_loaded: bool) -> vfs::KResult<()> {
         let feat = self.quota_features();
         let mut next = alloc::boxed::Box::new(self.opts());
-        crate::mount_opts::configure(data, &feat, &mut next, quota_loaded)?;
+        let mut ctx = crate::mount_opts::parse_data(data, next.behaviour)?;
+        ctx.admit_remount_data_mode(next.behaviour.data)?;
+        crate::mount_opts::configure_parsed(&mut ctx, &feat, &mut next, quota_loaded)?;
         self.mount.set_opts(*next);
         Ok(())
     }
@@ -340,19 +342,17 @@ impl RootfsState {
         Ok(n)
     }
 
-    /// In-place first-block write (Phase 7b minimum).
-    /// # C: O(N_extents) + O(1) block I/O
+    /// Non-growing first-block overwrite through the canonical buffered owner.
+    /// # C: O(data.len + inode writeback + journal commit)
     pub fn write_file(self: &Arc<Self>, path: &[u8], data: &[u8]) -> Option<()> {
         let ino = self.mount.lookup_path(path).ok()?;
-        let inode = self.mount.read_inode(ino).ok()?;
-        if !inode.is_reg() { return None; }
+        let inode = self.wrap_file(ino)?;
+        let _writer = inode.inode_lock();
         let bs = self.mount.sb.block_size as usize;
-        if data.len() > bs { return None; }
-        let mut blk = self.mount.read_file_block(&inode, 0).ok()?;
-        if blk.len() < bs { blk.resize(bs, 0); }
-        blk[..data.len()].copy_from_slice(data);
-        self.mount.write_file_block(&inode, 0, &blk).ok()?;
-        self.frame_store(ino, inode.generation, inode.size).invalidate_range(0, u64::MAX);
+        if data.len() > bs || data.len() as u64 > inode.size() { return None; }
+        if inode.write(0, data).ok()? != data.len() { return None; }
+        inode.i_mapping()?.writeback().ok()?;
+        crate::rootfs::inode::regular::ext4_sync_file(&inode, false).ok()?;
         Some(())
     }
 }

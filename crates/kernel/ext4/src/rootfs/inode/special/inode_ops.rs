@@ -35,7 +35,10 @@ impl Ext4StatInodeOps {
             0o7777, vfs::types::S_IFREG, ctx.cred, 0);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
-        crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)?;
+        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
+        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
         // The canonical VFS inode is the same parent image that lookup used.
         // Pass it through the Linux-shaped create owner when available; a
         // non-canonical helper inode has no safe lifetime/invalidator and uses
@@ -43,14 +46,13 @@ impl Ext4StatInodeOps {
         let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_file_inode_with_acl_parent(
-                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl),
+                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
             None => d.st.mount.create_file_inode_with_acl(
-                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl),
+                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
         };
         let (ino, node) = match created {
             Ok(v) => v,
             Err(e) => {
-                let _ = crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid);
                 return Err(crate::rootfs::inode::regular::fs_err(&d.st, e));
             }
         };
@@ -75,18 +77,20 @@ impl Ext4StatInodeOps {
             0o1777, vfs::types::S_IFDIR, ctx.cred, 0);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Dir)?;
         let parent_projid = inode.projid();
-        crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)?;
+        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
+        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
         let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_dir_inode_with_acl_parent(
-                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl),
+                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
             None => d.st.mount.create_dir_inode_with_acl(
-                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl),
+                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
         };
         let (ino, node) = match created {
             Ok(v) => v,
             Err(e) => {
-                let _ = crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid);
                 return Err(crate::rootfs::inode::regular::fs_err(&d.st, e));
             }
         };
@@ -148,7 +152,7 @@ impl Ext4StatInodeOps {
         // Removing a name changes contents, not the directory inode fields
         // used to select and verify its lookup blocks. Retain the parsed
         // in-core image as Linux does; the metadata block itself is coherent
-        // through the mount cache/shadow owner.
+        // through the mount cache/running_buffers owner.
         Ok(())
     }
 }
@@ -231,6 +235,12 @@ impl InodeOps for Ext4StatInodeOps {
         get_inode_xattr(inode, name)
     }
 
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> KResult<()>
+    {
+        crate::rootfs::inode::data::set_inode_acl(inode, ty, acl, ctx)
+    }
+
     fn setxattr(&self, inode: &Inode, name: &str, value: Vec<u8>, create: bool, replace: bool)
         -> Result<(), vfs::XattrError>
     {
@@ -301,12 +311,14 @@ impl InodeOps for Ext4StatInodeOps {
             0o7777, vfs::types::S_IFREG, ctx.cred, 0);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
-        crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)?;
+        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
+        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
         let (ino, node) = match d.st.mount.create_anonymous_inode_with_acl(
-            d.ino, acl.mode & 0o7777, uid, gid, &acl) {
+            d.ino, acl.mode & 0o7777, uid, gid, &acl, charge, cleanup) {
             Ok(v) => v,
             Err(e) => {
-                let _ = crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid);
                 return Err(crate::rootfs::inode::regular::fs_err(&d.st, e));
             }
         };
@@ -368,10 +380,10 @@ impl InodeOps for Ext4StatInodeOps {
         self.mknod_impl(inode, name, mode, rdev, ctx, false)
     }
 
-    fn rename(&self, inode: &Inode, old_name: &str, new_dir: &Inode, new_name: &str, flags: u32, _ctx: &vfs::CreateCtx)
+    fn rename(&self, inode: &Inode, old_name: &str, new_dir: &Inode, new_name: &str, flags: u32, ctx: &vfs::CreateCtx)
         -> KResult<()>
     {
-        crate::rootfs::inode::rename::ext4_rename2(inode, old_name, new_dir, new_name, flags)
+        crate::rootfs::inode::rename::ext4_rename2(inode, old_name, new_dir, new_name, flags, ctx)
     }
 }
 
@@ -383,17 +395,19 @@ impl Ext4StatInodeOps {
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
         let (uid, gid) = vfs::prepare_symlink_owner(ctx.idmap, inode, ctx.cred);
         let parent_projid = inode.projid();
-        crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)?;
+        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
+        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
         let parent_raw = d.mutation_parent(inode);
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_symlink_with_parent(
-                parent, name.as_bytes(), target, uid, gid),
-            None => d.st.mount.create_symlink(d.ino, name.as_bytes(), target, uid, gid),
+                parent, name.as_bytes(), target, uid, gid, charge, cleanup),
+            None => d.st.mount.create_symlink_with_cleanup(d.ino, name.as_bytes(), target, uid, gid, charge, cleanup),
         };
         let ino = match created {
             Ok(ino) => ino,
             Err(e) => {
-                let _ = crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid);
                 return Err(crate::rootfs::inode::regular::vfs_error_from_mount(e));
             }
         };
@@ -411,18 +425,20 @@ impl Ext4StatInodeOps {
             mode, mode, ctx.cred, 0);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
-        crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)?;
+        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
+        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
+            .map_err(crate::MountError::Quota);
         let parent_raw = d.mutation_parent(inode);
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_mknod_with_acl_parent(
-                parent, name.as_bytes(), acl.mode, rdev, uid, gid, &acl),
+                parent, name.as_bytes(), acl.mode, rdev, uid, gid, &acl, charge, cleanup),
             None => d.st.mount.create_mknod_with_acl(
-                d.ino, name.as_bytes(), acl.mode, rdev, uid, gid, &acl),
+                d.ino, name.as_bytes(), acl.mode, rdev, uid, gid, &acl, charge, cleanup),
         };
         let ino = match created {
             Ok(ino) => ino,
             Err(e) => {
-                let _ = crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid);
                 return Err(crate::rootfs::inode::regular::fs_err(&d.st, e));
             }
         };

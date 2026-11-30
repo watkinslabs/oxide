@@ -34,7 +34,7 @@ pub fn sys_setxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
         #[cfg(feature = "debug-mount")] log_path_error("setxattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = with_mnt_write(&path, || ::fs::xattr::set_on(path.inode(), ctx));
+    let rv = with_mnt_write(&path, || ::fs::xattr::set_on(&path.idmap(), path.inode(), ctx));
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("setxattr", args.a0, rv); }
     rv
 }
@@ -45,7 +45,8 @@ pub fn sys_fsetxattr(args: &SyscallArgs) -> i64 {
         Ok(c) => c, Err(rv) => return rv,
     };
     let f = match resolve_fd(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    with_mnt_write(&vfs::VfsPath::from_file(&f), || ::fs::xattr::set_on(f.inode(), ctx))
+    let path = vfs::VfsPath::from_file(&f);
+    with_mnt_write(&path, || ::fs::xattr::set_on(&path.idmap(), path.inode(), ctx))
 }
 
 /// `getxattr/lgetxattr` work shared by slots 191/192. # C: O(N_path + N_xattrs)
@@ -55,7 +56,7 @@ pub fn sys_getxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
         #[cfg(feature = "debug-mount")] log_path_error("getxattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = ::fs::xattr::get_on(path.inode(), &name, args.a2, args.a3 as usize);
+    let rv = ::fs::xattr::get_on(&path.idmap(), path.inode(), &name, args.a2, args.a3 as usize);
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("getxattr", args.a0, rv); }
     rv
 }
@@ -64,7 +65,8 @@ pub fn sys_getxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
 pub fn sys_fgetxattr(args: &SyscallArgs) -> i64 {
     let name = match ::fs::xattr::import_name(args.a1) { Ok(n) => n, Err(rv) => return rv };
     let f = match resolve_fd(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    ::fs::xattr::get_on(f.inode(), &name, args.a2, args.a3 as usize)
+    let path = vfs::VfsPath::from_file(&f);
+    ::fs::xattr::get_on(&path.idmap(), path.inode(), &name, args.a2, args.a3 as usize)
 }
 
 /// `listxattr/llistxattr` work shared by slots 194/195. # C: O(N_path + N_xattrs)
@@ -91,7 +93,7 @@ pub fn sys_removexattr_path(args: &SyscallArgs, follow: bool) -> i64 {
         #[cfg(feature = "debug-mount")] log_path_error("removexattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = with_mnt_write(&path, || ::fs::xattr::remove_on(path.inode(), &name));
+    let rv = with_mnt_write(&path, || ::fs::xattr::remove_on(&path.idmap(), path.inode(), &name));
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("removexattr", args.a0, rv); }
     rv
 }
@@ -100,7 +102,8 @@ pub fn sys_removexattr_path(args: &SyscallArgs, follow: bool) -> i64 {
 pub fn sys_fremovexattr(args: &SyscallArgs) -> i64 {
     let name = match ::fs::xattr::import_name(args.a1) { Ok(n) => n, Err(rv) => return rv };
     let f = match resolve_fd(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    with_mnt_write(&vfs::VfsPath::from_file(&f), || ::fs::xattr::remove_on(f.inode(), &name))
+    let path = vfs::VfsPath::from_file(&f);
+    with_mnt_write(&path, || ::fs::xattr::remove_on(&path.idmap(), path.inode(), &name))
 }
 
 /// `setxattrat(dfd, path, at_flags, name, xattr_args*, usize)` — slot 463.
@@ -114,7 +117,7 @@ pub fn sys_setxattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_dirfd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    with_mnt_write(&p, || ::fs::xattr::set_on(p.inode(), ctx))
+    with_mnt_write(&p, || ::fs::xattr::set_on(&p.idmap(), p.inode(), ctx))
 }
 
 /// `getxattrat(dfd, path, at_flags, name, xattr_args*, usize)` — slot 464.
@@ -127,7 +130,7 @@ pub fn sys_getxattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_dirfd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    ::fs::xattr::get_on(p.inode(), &name, value_ptr, size)
+    ::fs::xattr::get_on(&p.idmap(), p.inode(), &name, value_ptr, size)
 }
 
 /// `listxattrat(dfd, path, at_flags, list, size)` — slot 465. Takes the buffer
@@ -150,5 +153,5 @@ pub fn sys_removexattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_fd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    with_mnt_write(&p, || ::fs::xattr::remove_on(p.inode(), &name))
+    with_mnt_write(&p, || ::fs::xattr::remove_on(&p.idmap(), p.inode(), &name))
 }

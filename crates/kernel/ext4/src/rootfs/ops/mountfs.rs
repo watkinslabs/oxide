@@ -149,7 +149,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         flush.map_err(|_| vfs::VfsError::Eio)?;
         // Drain the running batched transaction (Linux `sync_fs` IS the
         // per-superblock durability point). `flush_pending_tx` is a no-op —
-        // under cross-op batching the metadata sits in `MountState.shadow`
+        // under cross-op batching the metadata sits in `MountState.running_buffers`
         // until `commit_batch`, so syncfs(2)/freeze must commit it here or
         // return success with metadata not yet on disk. This makes `sync_fs`
         // authoritative for EVERY ext4 mount (incl. non-root `/home`), not
@@ -186,7 +186,9 @@ impl vfs::SuperOps for Ext4SuperOps {
         let mut next = alloc::boxed::Box::new(previous.clone());
         let quota_loaded = (0..vfs::MAXQUOTAS)
             .any(|slot| sb.s_dquot.is_enabled(vfs::QuotaType::from_slot(slot)));
-        crate::mount_opts::configure(data, &self.st.quota_features(), &mut next, quota_loaded)?;
+        let mut ctx = crate::mount_opts::parse_data(data, previous.behaviour)?;
+        ctx.admit_remount_data_mode(previous.behaviour.data)?;
+        crate::mount_opts::configure_parsed(&mut ctx, &self.st.quota_features(), &mut next, quota_loaded)?;
         if next.behaviour.noload != previous.behaviour.noload { return Err(vfs::VfsError::Einval); }
         // SAFETY: remount runs in sleepable process context after the VFS sync.
         let mut mode = unsafe { mount.background_active.lock() };
@@ -343,7 +345,7 @@ impl Ext4Mount {
         let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
             .map_err(|_| vfs::VfsError::Einval)?;
         if !ctx.errors_specified { ctx.behaviour.errors = defaults.errors; }
-        let mount = crate::Mount::open_with_behaviour(dev, false, ctx.behaviour, read_only)
+        let mount = crate::Mount::open_with_options(dev, false, &mut ctx, read_only)
             .map_err(|err| match err {
                 crate::MountError::ReadOnly => vfs::VfsError::Erofs,
                 crate::MountError::BlockIo => vfs::VfsError::Eio,
@@ -397,11 +399,15 @@ impl RootfsState {
         if let Some(dev) = crate::sysfs::mount_dir(self) {
             crate::surfaces::run_withdraw(&dev);
         }
-        if mode == crate::mount::WritebackState::ReadOnly || self.i_sb().is_some_and(|sb| sb.sb_rdonly()) { return; }
+        if mode == crate::mount::WritebackState::ReadOnly || self.i_sb().is_some_and(|sb| sb.sb_rdonly()) {
+            let _ = self.mount.flush_error_history();
+            return;
+        }
         if let Err(err) = self.finish_shutdown() {
             if let Some(sb) = self.i_sb() { sb.s_wb_err.set(err as u32); }
             crate::rootfs::fserror::report_mount(&self.mount, crate::MountError::BlockIo);
         }
+        let _ = self.mount.flush_error_history();
     }
 
     fn finish_shutdown(&self) -> vfs::KResult<()> {

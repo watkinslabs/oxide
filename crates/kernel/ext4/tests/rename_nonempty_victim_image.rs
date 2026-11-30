@@ -98,10 +98,9 @@ fn rename_file_onto_nonempty_dir_is_still_refused_at_the_backend() {
     m.state().mount.create_dir(dst, b"child", 0o755, 0, 0).expect("mkdir d/child");
     m.state().create_at(b"/f", 0o644).expect("create f");
 
-    // The VFS type-agreement gate (`may_delete` → EISDIR) is what Linux uses
-    // here; this backend-level call bypasses it, so the emptiness check is the
-    // only thing standing between a file rename and a destroyed subtree.
-    assert_eq!(m.state().rename_at(b"/f", b"/d"), Err(VfsError::Enotempty));
+    // Direct helpers preserve the same source/target type error as pathname
+    // rename; the nonempty target subtree remains untouched.
+    assert_eq!(m.state().rename_at(b"/f", b"/d"), Err(VfsError::Eisdir));
     assert!(m.state().mount.lookup_path(b"/d/child").is_ok(), "d/child survives");
 }
 

@@ -201,7 +201,7 @@ fn iop_create_reused_ino_rebuilds_cached_type() {
     assert_eq!(stale_file.file_type(), FileType::Regular);
 
     // Identity handle only — `Arc::clone` is not a counted `i_count` reference.
-    let stale_alias = stale_file.clone();
+    let stale_alias = Arc::clone(&stale_file);
 
     root.unlink_child("reuse").expect("unlink file");
     // The inode outlives the name for as long as a reference is held (POSIX

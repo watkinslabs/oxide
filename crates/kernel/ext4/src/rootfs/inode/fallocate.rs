@@ -86,7 +86,7 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         FALLOC_FL_COLLAPSE_RANGE => {
             let bs = d.st.mount.sb.block_size as u64;
             range::collapse_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs)?;
-            flush_before_shift(d)?;
+            flush_before_shift(inode, d, off)?;
             d.st.mount.collapse_range_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
         }
         // Open a hole at the offset and push the tail up; `i_size` grows by `len`.
@@ -94,13 +94,11 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             let bs = d.st.mount.sb.block_size as u64;
             let maxbytes = inode.i_sb().map_or(u64::MAX, |sb| sb.s_maxbytes());
             range::insert_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs, maxbytes)?;
-            flush_before_shift(d)?;
+            flush_before_shift(inode, d, off)?;
             d.st.mount.insert_range_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
         }
         _ => return Err(VfsError::Eopnotsupp),
     }
-    // Both shifts replace the cache contents from this offset through EOF.
-    d.frames.invalidate_range(off & PAGE_MASK, u64::MAX);
     d.refresh_inode_usage(inode);
     Ok(())
 }
@@ -120,9 +118,9 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
 /// Drain dirty cached pages before a range shift re-indexes the extents.
 /// The cache is keyed by file offset, so writeback after the shift would land
 /// buffered bytes at the offsets they occupied BEFORE the move. Once the data
-/// is on disk the cached copies are dropped by the invalidation in the caller.
+/// is on disk, revoke old mappings and cache pages before any mapping change.
 /// # C: O(dirty pages) I/O
-fn flush_before_shift(d: &Ext4FileData) -> KResult<()> {
+fn flush_before_shift(inode: &Inode, d: &Ext4FileData, offset: u64) -> KResult<()> {
     d.frames.writeback_locked().map_err(|_| VfsError::Eio)?;
-    Ok(())
+    d.frames.truncate_pages(inode, offset & PAGE_MASK)
 }

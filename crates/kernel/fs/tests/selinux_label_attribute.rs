@@ -87,7 +87,7 @@ fn inode_on(fstype: &'static str, ft: FileType, store: bool) -> (Arc<vfs::SuperB
 }
 
 fn read_label(ino: &InodeRef) -> Result<alloc::vec::Vec<u8>, i64> {
-    vfs_getxattr(ino, NAME, &XattrCred::root())
+    vfs_getxattr(&vfs::IDENTITY, ino, NAME, &XattrCred::root())
 }
 
 /// The failure the boot logged: `pam_selinux` asking `/dev/tty2` for its label
@@ -218,5 +218,5 @@ fn an_attribute_no_module_claims_still_comes_from_the_store() {
 }
 
 fn read_attr(ino: &InodeRef, name: &str) -> Result<alloc::vec::Vec<u8>, i64> {
-    vfs_getxattr(ino, name, &XattrCred::root())
+    vfs_getxattr(&vfs::IDENTITY, ino, name, &XattrCred::root())
 }

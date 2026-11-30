@@ -113,13 +113,13 @@ pub(super) fn register_filesystems() {
     // has to know which namespace it is being mounted from.
     fn overlay_ctor(ty: Arc<dyn vfs::FileSystemType>, d: &str, sb_flags: u64,
         creator_cred: &vfs::Cred) -> R {
-        let resolve = |p: &str| -> Result<vfs::InodeHold, syscall::errno::Errno> {
+        let resolve = |p: &str| -> Result<vfs::VfsPath, syscall::errno::Errno> {
             let root = vfs::namei::root_dentry().ok_or(syscall::errno::Errno::Enoent)?;
             let path = vfs::namei::path_lookup_path(root.clone(), root, p, vfs::LookupFlags::default())
                 .map_err(overlayfs::err::to_errno)?;
-            Ok(vfs::InodeHold::acquire(path.inode()))
+            Ok(path)
         };
-        let fs = overlayfs::OverlayFs::open_with_cred(d, &resolve, in_initial_user_ns(), creator_cred)
+        let fs = overlayfs::OverlayFs::open_with_paths(d, &resolve, in_initial_user_ns(), creator_cred)
             .map_err(overlayfs::err::to_vfs)?;
         let root = fs.root_inode();
         // A mount with no writable layer reports itself read-only, so a write

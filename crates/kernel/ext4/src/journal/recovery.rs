@@ -71,6 +71,7 @@ impl Mount {
         } else { Default::default() };
         let stats = crate::jbd2::replay::replay_scanned(&log, &*self.dev, &jsb, end).map_err(err)?;
         if stats.txns_replayed > 0 {
+            self.restore_error_history_after_replay()?;
             // Replay bypasses Mount's normal metadata publication path. Drop
             // buffered metadata and allocator summaries before subsequent lookups.
             self.invalidate_all_metadata_cache();

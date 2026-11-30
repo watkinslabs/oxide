@@ -186,7 +186,29 @@ must use grouped paths from day one.
    journal ownership unless its current transaction already protects it.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
-   dependencies. The journal superblock defines full and fast-log boundaries.
+   dependencies. Its running transaction owns dirty metadata; nested handles
+   retain admission depth without operation-local whole-block undo. Buffer
+   writers prepare canonical ranges and compose same-block edits before one
+   publication. Each metadata entry owns one immutable current image; running
+   transactions retain block membership, committed transactions retain frozen
+   checkpoint versions and pin current entries until durable checkpoint retirement.
+   Clean reclamation and prefetch never replace transaction-pinned images.
+   Failed publication retains running ownership behind the abort gate.
+   Allocation/free owns bitmap and descriptor counters, including
+   directory counts. The freeing transaction retains physical intervals until
+   commit; allocator scans mask those intervals without copying the interval
+   table. Its commit owner drains discard before reopening allocation admission.
+   Orphan finalization adds deletion stamp and recovery splice
+   to that publication. New inode creation owns pre-publication cleanup.
+   The ext4 per-inode xattr mutex owns lazy load, complete mutation and cache
+   publication; failed decoding never marks an empty cache loaded. Shared xattr
+   indexes retain lease identities, not duplicate bytes or refcounts. Candidate
+   drain waits run after allocator, orphan and buffer ownership is released.
+   Single-block and multiblock requests share grant/reclaim admission; normalized
+   PAs reserve disk-free tails under that group owner, and retained PA leases
+   exclude pressure reclaim until their original allocation context retires.
+   Physical mapping removal owns block-quota release; final inode deletion owns
+   inode-quota release. The journal superblock defines full and fast-log boundaries.
    Mount recovery validates the logical prefix before applying the full log.
    Ext4 resolves its committed inode, directory and extent records through
    the allocation and metadata owners before retiring the recovery anchor.

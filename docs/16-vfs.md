@@ -15,6 +15,8 @@ Single tree of files/dirs/inode-typed objects abstracting underlying FSes. Path 
 7. Inode acquisition returns one typed counted hold: lookup, create, mkdir, tmpfile, root and iget adopt a birth/count or acquire from borrowed storage. Winning dentry publication consumes it; errors and race losers release it through iput outside publication locks. An Arc alone pins memory, not filesystem resources. Borrowed alias publication explicitly acquires a hold; no implicit backend-specific ownership convention.
 8. Resolved paths own a mount reference and logical dentry reference. Mount identity is derived from that owner; detached paths, cwd/root snapshots and file opens retain the original attachment without registry relookup. Path release drops the dentry before the mount. Expiry lookup teardown preserves the expiry mark; ordinary mount release clears it.
 
+Journalled filesystem metadata belongs to its running transaction. Nested handles retain one context handle; stopping a handle, including an operation error, never restores whole metadata buffers from per-operation snapshots. Mutators prepare affected canonical buffers under their writer locks before publication; failed creation owns cleanup of its unpublished inode and allocations. Genuine journal/device failure follows the filesystem error policy. Allocation, namespace mutation, quota and writeback share this publication contract.
+
 ## 2 Public ifc
 
 ```rust
@@ -152,6 +154,7 @@ defaulted one wins silently. `userxattr` forces `redirect_dir=nofollow` and
 - Inode cache: weak allocation index, class `Superblock`; a memory snapshot alone owns no logical inode reference.
 - Per-inode `i_lock`: class `Inode` spinlock coordinating counted acquisition with the final decrement and dying-state publication. Non-final release uses the atomic fast path. Cached acquisition snapshots without nesting the cache lock, then checks identity in `Inode` → `Superblock` order. Filesystem I/O and destruction run after unlocking both.
 - Per-inode `i_rwsem`: sleeping read/write exclusion for filesystem operations, distinct from the reference/state spinlock.
+- Xattr set/remove, including access/default ACL mutations, hold the target inode's exclusive `i_rwsem` across policy and backend publication. Syscall mount-write admission precedes this lock; filesystem xattr hooks enter with it held and do not reacquire it.
 - Mount table: RCU + spinlock, class `MountTable`.
 - FD table: per-process spinlock, class `FdTable`.
 - Spinlock order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock`.
