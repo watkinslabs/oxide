@@ -4,13 +4,13 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7737 merged stripe coverage reconciliation into main1d5b78754; PR7736 payload-copy removal and PR7735 checkpoint reader ownership are included. Finished B3672/B3673/B3674 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3675-ext4-bitmap-state-owner from exact main; KI1093 claim transferred through guarded CLI. KI1104 critical duplicated bitmap-byte owner takes precedence: prove warmed-cache double allocation, migrate bitmap consumers and prefetch to canonical metadata bytes, retain only derived allocator indexes, and remove competing byte store and whole-cache commit resets. Full pre-mutation credits, extension/restart, completion reservations and lock-order caller migration remain incomplete. No persistent layout cache or alternative journal engine introduced.
+PR7738 merged canonical bitmap ownership and historical issue reconciliation into maincb1d82051. Sourcebecb8759d fixes KI1104; branch B3675 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3676-ext4-wide-count-finalization from exact main. Claims0997/1004/1007/1086/1093 transferred via guarded CLI; no parallel source lanes. KI1086 finalization/high-counter controls are next; full pre-mutation journal credits remain incomplete under KI1093.
 
 ## B3675 canonical bitmap-byte ownership
 
 | Status | Branch | Contract | Evidence / limit |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3675-ext4-bitmap-state-owner | KI1104 duplicate allocation | Baseline prefetch+batch returns block25 twice. Sourcebecb8759d removes block_bitmap_cache; allocation and prefetch read canonical metadata, with descriptor-selected initialization/checksum validation. No key-unit workaround or competing byte map. |
+| MERGED / FOCUSED-PASS | B3675-ext4-bitmap-state-owner | KI1104 duplicate allocation | Baseline prefetch+batch returns block25 twice. Sourcebecb8759d removes block_bitmap_cache; allocation and prefetch read canonical metadata, with descriptor-selected initialization/checksum validation. No key-unit workaround or competing byte map. |
 | FOCUSED-PASS | B3675-ext4-bitmap-state-owner | Derived scan indexes | Existing optimize_scan policy selects index maintenance once per allocation request. One packed bitmap walk derives both orders; PA/pending-free mask release invalidates affected groups. Normal stop/commit/error preserves unrelated indexes; full replay alone resets all. Reintroduced blanket reset is RED; retained indexes GREEN in immediate/batch and journal/no-journal modes. |
 | FOCUSED-PASS | B3675-ext4-bitmap-state-owner | Integrated checks | Allocator units50 plus retained-index unit1 and native34 =85 passing focused checks; native includes bitmap owner3, allocator4, multi-group conformance1, PA publication2, pending frees2 and journal22. Both kernel target checks pass. Narrow independent source review found no blocking ownership/lock/progress/error/mask edge. No fresh guest/full suite. |
 | MEASURED / NO SPEEDUP CLAIM | B3675-ext4-bitmap-state-owner | Native allocation hot loop | Interleaved same-CPU samples54/revision: baseline main1d5b78754 median2776ns, candidate2823ns (1.017x). Correct unprefetched input,128 allocations/sample. Initial eager bit-scan4178ns was rejected; packed summaries and disabled-index work removal followed. Native hosted scope, not Linux syscall parity. Logs B3675-cost-ab.{log,json}; source B3675-allocator-cost.rs under /home/nd/ai/ext4-current. |
@@ -165,7 +165,7 @@ Current live inventory after named-row reconciliation is48:33 ext4-owner items p
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0986 feature-specific journal admission/recovery | 4628f94dd; feature/geometry checks, incomplete-tail/read-failure controls and every recovery-write-cut image. Exhaustive feature/media combinations remain qualification. |
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1081/1085 pending frees/discard and retained PA admission | 0b9d7e648; pending_frees_image durability/refusal plus PA pressure/lease identity/mask and allocation-publication controls. Full credit pressure remains KI1093. |
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1082/1083/1084 EA cleanup, create charge and xattr serialization | fe6b2b957 completes0b9d7e648; xattr_publication_image failure/reopen/concurrency and quota_create_rollback_image owned-charge cleanup. |
-| OPEN | B3675-ext4-bitmap-state-owner | KI1086 wide sector writers | bb2256c62 andfe6b2b957 migrated live mapping/xattr/quota bodies, but orphan finalization still clears only low32; actual high-counter mutation/xattr/quota controls remain missing. Freed slots, not demonstrated live-file corruption. |
+| OPEN | B3676-ext4-wide-count-finalization | KI1086 wide sector writers | bb2256c62 andfe6b2b957 migrated live mapping/xattr/quota bodies, but orphan finalization still clears only low32; actual high-counter mutation/xattr/quota controls remain missing. Freed slots, not demonstrated live-file corruption. |
 
 
 ## Dependency-ordered execution and exit gates
@@ -198,7 +198,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All48 matching live ledger IDs have exactly one primary group below. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All48 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
