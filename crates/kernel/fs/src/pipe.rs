@@ -163,7 +163,7 @@ impl FileOps for PipeFileOps {
         pipe_data(inode).map(|p| p.poll_mask_end(fm.contains(Fmode::READ), fm.contains(Fmode::WRITE))).unwrap_or(0)
     }
     fn ioctl_int(&self, file: &File, cmd: vfs::IoctlIntCmd) -> KResult<u32> { match cmd { vfs::IoctlIntCmd::Fionread => Ok(pipe_data(file.inode()).ok_or(VfsError::Einval)?.queued_bytes() as u32), vfs::IoctlIntCmd::Siocoutq | vfs::IoctlIntCmd::Siocoutqnsd | vfs::IoctlIntCmd::Siocatmark => Err(VfsError::Enotty) } }
-    fn fasync_file(&self, fd: i32, file: &Arc<File>, on: bool) -> KResult<()> { file.set_fasync_state(fd, on); Ok(()) }
+    fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> KResult<()> { file.set_fasync_state(fd, on); Ok(()) }
 }
 
 // Named FIFO (S_IFIFO) — open-time reader/writer rendezvous + fops.
@@ -271,7 +271,7 @@ impl FileOps for FifoFileOps {
         fifo_pipe_lookup(file.inode()).map(|p| p.poll_mask_end(fm.contains(Fmode::READ), fm.contains(Fmode::WRITE))).unwrap_or(0)
     }
     fn ioctl_int(&self, file: &File, cmd: vfs::IoctlIntCmd) -> KResult<u32> { match cmd { vfs::IoctlIntCmd::Fionread => Ok(fifo_pipe_lookup(file.inode()).ok_or(VfsError::Einval)?.queued_bytes() as u32), vfs::IoctlIntCmd::Siocoutq | vfs::IoctlIntCmd::Siocoutqnsd | vfs::IoctlIntCmd::Siocatmark => Err(VfsError::Enotty) } }
-    fn fasync_file(&self, fd: i32, file: &Arc<File>, on: bool) -> KResult<()> { file.set_fasync_state(fd, on); Ok(()) }
+    fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> KResult<()> { file.set_fasync_state(fd, on); Ok(()) }
     /// Last-close of THIS FIFO open description (Linux `pipe_release`): drop the
     /// reader and/or writer count this open took in `fifo_open` (per its
     /// `f_mode`), wake the opposite side so a peer sees EOF / EPIPE, and GC the

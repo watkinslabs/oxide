@@ -39,8 +39,7 @@ pub struct Mount {
     /// The mounted-instance superblock (Linux `mnt_sb`).
     pub sb: Arc<SuperBlock>,
     active: Spinlock<Option<ActiveSuper>, MountClass>,
-    cleanup_task: Spinlock<Option<alloc::boxed::Box<dyn MountTaskWork>>, MountClass>,
-    delayed_next: Spinlock<Option<Arc<Mount>>, MountClass>,
+    retirement: crate::cleanup::Link<Mount>,
     /// Source supplied when this mount was created. Bind and namespace clones inherit it.
     devname: Arc<str>,
     /// Rendered mount path — WRITE at attach/move, READ only by /proc. Behind
@@ -170,6 +169,9 @@ impl Mount {
 
     /// Per-mount `MNT_*` option bits (Linux `mnt->mnt_flags`). # C: O(1)
     pub fn flags(&self) -> u64 { self.flags.load(Ordering::Acquire) }
+
+    /// Includes the structural tree reference and all external mount pins. # C: O(1)
+    pub(crate) fn has_live_refs(&self) -> bool { self.mnt_count.load(Ordering::Acquire) > 0 }
 
     /// External reference count, excluding the published mount tree’s reference. # C: O(1)
     pub fn mnt_count(&self) -> i32 {
@@ -460,7 +462,7 @@ fn new_mount(active: ActiveSuper, root: Option<Arc<Dentry>>, rendered: String, m
     let m = Arc::new(Mount {
         devname: source.unwrap_or_else(|| Arc::from(sb.s_type.name())),
         sb, active: Spinlock::new(Some(active)),
-        cleanup_task: Spinlock::new(cleanup::reserve_task_work()), delayed_next: Spinlock::new(None),
+        retirement: cleanup::new_link(),
         rendered_path: Spinlock::new(rendered), mountpoint: Spinlock::new(mountpoint),
         parent_id: AtomicU64::new(parent_id), mnt_id,
         propagation: AtomicU8::new(Propagation::Private as u8),

@@ -19,7 +19,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as LockClass};
 
-use vfs::{File, FileType, Inode, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{FileType, Inode, InodeOps, InodeRef, KResult, VfsError};
 use vfs::{DirContext, FileOps, InodeBuilder, default_file_ops, default_inode_ops, mk_mode};
 
 #[cfg(target_os = "oxide-kernel")]
@@ -46,7 +46,7 @@ const AUTOFS_PTYPE_MISSING_DIRECT: i32 = 5;
 pub(super) enum AutofsMountType { Indirect, Direct, Offset }
 
 pub(super) struct AutofsMountOptions {
-    pub pipe: Arc<File>,
+    pub pipe: vfs::FileRef,
     pub uid: u32,
     pub gid: u32,
     pub pgrp: u32,
@@ -150,7 +150,7 @@ struct Pending {
 
 struct AutofsState {
     dev: AtomicU64,
-    pipe: Spinlock<Option<Arc<File>>, LockClass>,
+    pipe: Spinlock<Option<vfs::FileRef>, LockClass>,
     timeout: AtomicU64,
     next_token: AtomicU32,
     pending: Spinlock<Option<Pending>, LockClass>,
@@ -337,7 +337,7 @@ pub fn ctl_timeout(ctl: &AutofsCtlInode, requested: u64) -> u64 {
     ctl.state.timeout(requested)
 }
 
-pub(super) fn resolve_fd(fd: i32) -> KResult<Arc<File>> {
+pub(super) fn resolve_fd(fd: i32) -> KResult<vfs::FileRef> {
     let cur = sched::current().ok_or(VfsError::Ebadf)?;
     // SAFETY: `fd_table_ref` borrows the CURRENT task's own fd-table slot, which
     // only that task replaces (execve/unshare), and it is here in a mount option

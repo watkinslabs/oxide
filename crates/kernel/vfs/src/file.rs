@@ -32,6 +32,10 @@ use crate::file_ops::FileOps;
 use crate::inode::InodeRef;
 
 mod async_notify;
+mod cleanup;
+mod handle;
+pub use cleanup::{drain_delayed_files, set_file_cleanup_hooks};
+pub use handle::{FileHandle, FileRef, WeakFile, fput_close_sync};
 mod cred;
 mod deleg;
 mod epoll;
@@ -76,9 +80,10 @@ pub(super) use lease::F_UNLCK;
 pub(super) use mode::{fmode_from_flags, O_ASYNC, SETFL_MASK};
 pub(super) use readahead::{FileRa, DEFAULT_RA_PAGES, PAGE_SIZE};
 
-/// Backing handle for an open file. Stored as `Arc<File>` so dup / fork
+/// Backing handle for an open file. Shared through `FileRef` so dup / fork
 /// share the position cursor per POSIX (`15§2`).
 pub struct File {
+    retirement: crate::cleanup::Link<File>,
     inode:  InodeRef,
     /// `file->f_op` (Linux `struct file.f_op`) — the `file_operations` vtable
     /// SNAPSHOTTED from `inode->i_fop` at open. The data path

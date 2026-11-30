@@ -1,13 +1,15 @@
-//! Owner-thread callbacks. Remote publishers link preallocated nodes under
-//! an IRQ-safe lock. The target detaches a batch before invoking callbacks.
+//! Owner-thread callbacks. Producers link preallocated nodes atomically.
+//! The owner detaches a batch before running its callbacks.
 
 use alloc::{alloc::alloc, boxed::Box, sync::Arc};
-use core::{alloc::Layout, sync::atomic::{AtomicU8, Ordering}};
-use sync::{Spinlock, TaskList};
-use crate::{registry::RegIrq, Task};
+use core::{alloc::Layout, mem, ptr, sync::atomic::{AtomicUsize, Ordering}};
+use crate::Task;
 
-const CALLBACK: u8 = 1;
-const WORKER: u8 = 2;
+// An aligned node address or an empty/closed head shares one word with the
+// independent worker notification, read together on the signal fast path.
+const WORKER: usize = 1;
+const CLOSED: usize = 2;
+const _: () = assert!(mem::align_of::<Node>() >= 4);
 
 /// A payload retained through delivery. The callback can reuse its node.
 pub trait Callback: Send + Sync {
@@ -16,7 +18,7 @@ pub trait Callback: Send + Sync {
 }
 
 struct Node {
-    next: Option<Box<Node>>,
+    next: usize,
     callback: Option<Arc<dyn Callback>>,
 }
 
@@ -33,40 +35,65 @@ impl TaskWork {
         unsafe {
             let ptr = alloc(Layout::new::<Node>()).cast::<Node>();
             if ptr.is_null() { return None; }
-            ptr.write(Node { next: None, callback: None });
+            ptr.write(Node { next: 0, callback: None });
             Some(Self(Box::from_raw(ptr)))
         }
     }
 }
 
-struct List {
-    head: Option<Box<Node>>,
-    closed: bool,
+// Detached nodes have one owner. Each link is an exposed Box address; an
+// address can be reused between a producer's head load and successful CAS.
+struct Batch(usize);
+
+impl Iterator for Batch {
+    type Item = Box<Node>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 { return None; }
+        // SAFETY: detaching removed this entire chain from the published head.
+        // Each address was exposed by Box::into_raw and is reclaimed once.
+        let mut node = unsafe { Box::from_raw(ptr::with_exposed_provenance_mut::<Node>(self.0)) };
+        self.0 = mem::take(&mut node.next);
+        Some(node)
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        for node in self.by_ref() { drop(node); }
+    }
 }
 
 pub(crate) struct Queue {
-    list: Spinlock<List, TaskList>,
-    notify: AtomicU8,
+    state: AtomicUsize,
 }
 
 impl Queue {
     /// Create an empty callback list. # C: O(1)
-    pub(crate) fn new() -> Self {
-        Self { list: Spinlock::new(List { head: None, closed: false }), notify: AtomicU8::new(0) }
+    pub(crate) fn new() -> Self { Self { state: AtomicUsize::new(0) } }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        let head = *self.state.get_mut() & !WORKER;
+        if head != CLOSED { drop(Batch(head)); }
     }
 }
 
 impl Task {
     /// Interrupt a dedicated worker's wait for cancellation or shutdown.
     /// # C: O(1)
-    pub fn set_worker_notify(&self) { self.task_work.notify.fetch_or(WORKER, Ordering::Release); }
+    pub fn set_worker_notify(&self) { self.task_work.state.fetch_or(WORKER, Ordering::Release); }
 
     /// Consume the worker wakeup without disturbing queued callbacks.
     /// # C: O(1)
-    pub fn clear_worker_notify(&self) { self.task_work.notify.fetch_and(!WORKER, Ordering::Release); }
+    pub fn clear_worker_notify(&self) { self.task_work.state.fetch_and(!WORKER, Ordering::Release); }
 
-    /// Read the callback and worker notification bits. # C: O(1)
-    pub(crate) fn notified(&self) -> bool { self.task_work.notify.load(Ordering::Acquire) != 0 }
+    /// Read the callback and worker notification reasons together. # C: O(1)
+    pub(crate) fn notified(&self) -> bool {
+        let state = self.task_work.state.load(Ordering::Acquire);
+        state != 0 && state != CLOSED
+    }
 }
 
 /// Queue a callback to its task, or return its token and payload after close.
@@ -103,27 +130,47 @@ fn add_resume<T: Callback + 'static>(task: &Task, token: TaskWork, payload: Arc<
 fn link<T: Callback + 'static>(target: &Task, token: TaskWork, payload: Arc<T>)
     -> Result<bool, (TaskWork, Arc<T>)>
 {
-    let mut list = target.task_work.list.lock_irqsave::<RegIrq>();
-    if list.closed { return Err((token, payload)); }
-    let was_empty = list.head.is_none();
+    let state = &target.task_work.state;
+    let mut observed = state.load(Ordering::Acquire);
+    if observed & !WORKER == CLOSED { return Err((token, payload)); }
+
     let TaskWork(mut node) = token;
-    node.next = list.head.take();
     node.callback = Some(payload);
-    list.head = Some(node);
-    target.task_work.notify.fetch_or(CALLBACK, Ordering::Release);
-    Ok(was_empty)
+    let raw = Box::into_raw(node);
+    let address = raw.expose_provenance();
+    loop {
+        let head = observed & !WORKER;
+        if head == CLOSED {
+            // SAFETY: every CAS failed, so the unpublished node is still ours.
+            let mut node = unsafe { Box::from_raw(raw) };
+            let erased = node.callback.take().expect("unpublished callback");
+            // SAFETY: the erased Arc came from this call's Arc<T>. Its data
+            // pointer retains the same allocation and the same strong reference.
+            let payload = unsafe { Arc::from_raw(Arc::into_raw(erased).cast::<T>()) };
+            node.next = 0;
+            return Err((TaskWork(node), payload));
+        }
+        // SAFETY: only this producer owns the node until a successful CAS.
+        unsafe { (*raw).next = head; }
+        let next = address | (observed & WORKER);
+        match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(head == 0),
+            Err(current) => observed = current,
+        }
+    }
 }
 
 #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
-#[path = "mount.rs"]
-mod mount;
+#[path = "vfs.rs"]
+mod vfs_cleanup;
 #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
-pub use mount::install_mount_cleanup;
+pub use vfs_cleanup::install_vfs_cleanup;
 
 /// Whether this task has callbacks to run at its next safe point.
 /// # C: O(1)
 pub fn pending(task: &Task) -> bool {
-    task.task_work.notify.load(Ordering::Acquire) & CALLBACK != 0
+    let head = task.task_work.state.load(Ordering::Acquire) & !WORKER;
+    head != 0 && head != CLOSED
 }
 
 /// Dispatch admitted callbacks on the current task's stack.
@@ -150,17 +197,21 @@ fn dispatch_as(current: &Task, task: &Task, closing: bool) {
 
 fn drain(task: &Task, closing: bool) {
     loop {
-        let mut batch = {
-            let mut list = task.task_work.list.lock_irqsave::<RegIrq>();
-            task.task_work.notify.fetch_and(!CALLBACK, Ordering::Release);
-            if list.head.is_none() {
-                if closing { list.closed = true; }
-                return;
+        let state = &task.task_work.state;
+        let mut observed = state.load(Ordering::Acquire);
+        let batch = loop {
+            let head = observed & !WORKER;
+            if head == CLOSED || (head == 0 && !closing) { return; }
+            // Leave admission open throughout callback execution. Only an
+            // observed empty head can transition to CLOSED.
+            let next = (observed & WORKER) | if head == 0 { CLOSED } else { 0 };
+            match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) if head == 0 => return,
+                Ok(_) => break Batch(head),
+                Err(current) => observed = current,
             }
-            list.head.take()
         };
-        while let Some(mut node) = batch {
-            batch = node.next.take();
+        for mut node in batch {
             let callback = node.callback.take().expect("queued task work without callback");
             callback.run(task, TaskWork(node));
             #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]

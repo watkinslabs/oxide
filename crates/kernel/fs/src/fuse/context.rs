@@ -7,13 +7,13 @@ use alloc::sync::Arc;
 
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::fs::{FsContext, FsContextOps, FsParamVerdict, FsParameter, FsValue, ParamResult};
-use vfs::{File, ActiveSuper, VfsError, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT,
+use vfs::{ActiveSuper, VfsError, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT,
     S_IFREG, S_IFSOCK};
 
 use super::{dev, fs::MountOpts, mount_from_context, FUSE_PARAMS};
 
 struct Context {
-    file: Option<Arc<File>>,
+    file: Option<vfs::FileRef>,
     rootmode: Option<u32>,
     user_id: Option<u32>,
     group_id: Option<u32>,
@@ -37,7 +37,7 @@ impl Context {
         }
     }
 
-    fn finish(&self) -> Result<(Arc<File>, MountOpts), VfsError> {
+    fn finish(&self) -> Result<(vfs::FileRef, MountOpts), VfsError> {
         let file = self.file.clone().ok_or(VfsError::Einval)?;
         Ok((file, MountOpts {
             rootmode: self.rootmode.ok_or(VfsError::Einval)?,
@@ -70,7 +70,7 @@ fn uint(param: &FsParameter, radix: u32) -> Result<u32, VfsError> {
     u32::from_str_radix(text, radix).map_err(|_| VfsError::Einval)
 }
 
-fn file(param: &FsParameter) -> Result<Arc<File>, VfsError> {
+fn file(param: &FsParameter) -> Result<vfs::FileRef, VfsError> {
     let file = match &param.value {
         FsValue::File { file, .. } => file.clone(),
         FsValue::String(_) => {
@@ -84,12 +84,12 @@ fn file(param: &FsParameter) -> Result<Arc<File>, VfsError> {
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn resolve_fd(fd: i32) -> Result<Arc<File>, VfsError> {
+fn resolve_fd(fd: i32) -> Result<vfs::FileRef, VfsError> {
     sched::proclink::proc_fd_file(None, fd).ok_or(VfsError::Ebadf)
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]
-fn resolve_fd(_fd: i32) -> Result<Arc<File>, VfsError> { Err(VfsError::Ebadf) }
+fn resolve_fd(_fd: i32) -> Result<vfs::FileRef, VfsError> { Err(VfsError::Ebadf) }
 
 fn valid_rootmode(mode: u32) -> bool {
     matches!(mode & S_IFMT as u32,

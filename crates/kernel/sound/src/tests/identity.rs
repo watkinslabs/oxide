@@ -32,7 +32,7 @@ fn bare_inode(ino: Ino) -> InodeRef {
         .build()
 }
 
-fn open(inode: InodeRef) -> Arc<File> {
+fn open(inode: InodeRef) -> vfs::FileRef {
     let dentry = Dentry::new(None, String::from("sound-test"), Arc::clone(&inode));
     File::new(inode, dentry, OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK)
 }

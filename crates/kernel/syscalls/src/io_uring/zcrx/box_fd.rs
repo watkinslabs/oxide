@@ -45,7 +45,7 @@ pub fn make_box_inode(ifq: Arc<ZcrxIfq>) -> InodeRef {
 }
 
 /// The instance a descriptor names, or `None` when it names none. # C: O(1)
-pub fn ifq_of(file: &Arc<vfs::File>) -> Option<Arc<ZcrxIfq>> {
+pub fn ifq_of(file: &vfs::FileRef) -> Option<Arc<ZcrxIfq>> {
     Arc::clone(file.inode().i_private()).downcast::<ZcrxIfq>().ok()
 }
 

@@ -94,7 +94,7 @@ fn reset() {
     READ_OFF.store(u64::MAX, Ordering::SeqCst);
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(ft, 0o644),
         default_inode_ops(), Arc::new(ReadOps)).build();

@@ -54,7 +54,7 @@ fn mk_anon() -> InodeRef {
         .poll_subs(PollSubscribers::new()).build()
 }
 
-fn file() -> Arc<File> {
+fn file() -> vfs::FileRef {
     let ino: InodeRef = mk_anon();
     let dentry = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new(ino, dentry, OpenFlags::O_RDONLY)

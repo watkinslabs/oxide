@@ -138,7 +138,7 @@ fn install_current_with_fdt(fdt: Option<Arc<FdTable>>) -> &'static Task {
     task
 }
 
-fn mk_file(mask: u32) -> Arc<File> {
+fn mk_file(mask: u32) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(PollOps(mask))).build();

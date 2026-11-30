@@ -79,7 +79,7 @@ fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeHold, Sink) {
 /// The open description a `getdents` call carries. `readdir_dots` takes the
 /// `struct file`, not the inode, because Linux `iterate_shared` does — a
 /// backend with per-open cursor state (FUSE) needs it.
-fn dirfile(inode: &vfs::InodeRef) -> alloc::sync::Arc<vfs::File> {
+fn dirfile(inode: &vfs::InodeRef) -> vfs::FileRef {
     vfs::File::new(inode.clone(), vfs::Dentry::new_root(inode.clone()), vfs::OpenFlags::O_RDONLY)
 }
 

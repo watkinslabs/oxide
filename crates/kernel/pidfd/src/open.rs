@@ -7,7 +7,7 @@ use crate::file::{new_inode, PIDFD_DENTRY_OPS};
 
 pub struct Prepared {
     table: Arc<vfs::FdTable>,
-    file: Arc<File>,
+    file: vfs::FileRef,
     fd: i32,
     committed: bool,
 }
@@ -44,7 +44,7 @@ pub enum OpenError {
     Install(VfsError),
 }
 
-fn new_file(target: Arc<sched::pid::PidIdentity>, options: OpenOptions) -> Arc<File> {
+fn new_file(target: Arc<sched::pid::PidIdentity>, options: OpenOptions) -> vfs::FileRef {
     let inode = new_inode(target);
     let dentry = vfs::dcache::d_alloc_pseudo("[pidfd]", Arc::clone(&inode), &PIDFD_DENTRY_OPS);
     let mut flags = OpenFlags::O_RDWR;
@@ -58,7 +58,7 @@ fn new_file(target: Arc<sched::pid::PidIdentity>, options: OpenOptions) -> Arc<F
 /// table it owns — the coredump helper needs one in a table that is not its
 /// own, which the installing entry points cannot express.
 /// # C: O(N_tasks)
-pub fn file_for_pid(viewer: &sched::Task, pid: u32) -> Option<Arc<File>> {
+pub fn file_for_pid(viewer: &sched::Task, pid: u32) -> Option<vfs::FileRef> {
     let namespace = viewer.namespace_owner(namespace_identity::NamespaceKind::Pid)?;
     let target = sched::registry::acquire_pidfd_in_namespace(
         &namespace, pid, PidfdKind::Process).ok()?;

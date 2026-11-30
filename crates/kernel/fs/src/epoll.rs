@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use sync::{Spinlock, TaskList as TaskListClass};
-use vfs::{File, FileType, Ino, InodeRef};
+use vfs::{FileType, Ino, InodeRef};
 use vfs::{InodeBuilder, default_inode_ops, mk_mode};
 use irq_lock::EpollIrqLock;
 
@@ -99,7 +99,7 @@ pub struct EpItem {
     /// Watched open file description captured at ADD. Linux epoll keys an
     /// interest to the file description, not to a later fd-number lookup in the
     /// caller's table; fd reuse after ADD must not retarget the interest.
-    pub file: Weak<File>,
+    pub file: vfs::WeakFile,
     pub poll_source: Option<Arc<vfs::PollSubscribers>>,
     /// Uid whose `max_user_watches` budget this interest is charged against;
     /// released exactly once, by `detach`.
@@ -153,7 +153,7 @@ impl vfs::FileEpollLink for EpItemNotify {
 
 impl EpItem {
     /// Allocate one interest object and its source-specific callback. # C: O(1)
-    pub(super) fn new(ep: &Arc<EpollData>, fd: i32, sub_id: u32, events: u32, data: u64, file: Arc<File>, poll_source: Option<Arc<vfs::PollSubscribers>>) -> Arc<Self> {
+    pub(super) fn new(ep: &Arc<EpollData>, fd: i32, sub_id: u32, events: u32, data: u64, file: vfs::FileRef, poll_source: Option<Arc<vfs::PollSubscribers>>) -> Arc<Self> {
         let weak_ep = Arc::downgrade(ep);
         #[cfg(all(target_os = "oxide-kernel", feature = "debug-displaystack"))]
         let display_owner = sched::live::current()
@@ -184,7 +184,7 @@ impl EpItem {
     }
 
     /// True when `file` is this interest's original open description. # C: O(1)
-    pub(super) fn file_is(&self, file: &Arc<File>) -> bool {
+    pub(super) fn file_is(&self, file: &vfs::FileRef) -> bool {
         Weak::ptr_eq(&self.file, &Arc::downgrade(file))
     }
 
@@ -543,7 +543,7 @@ pub fn make_epoll_inode() -> InodeRef {
 }
 
 /// # C: O(1)
-pub(super) fn epoll_inode_of(file: &alloc::sync::Arc<vfs::File>) -> Option<Arc<EpollData>> {
+pub(super) fn epoll_inode_of(file: &vfs::FileRef) -> Option<Arc<EpollData>> {
     epoll_data_of_inode(file.inode())
 }
 

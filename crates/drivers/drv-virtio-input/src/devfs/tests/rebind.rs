@@ -33,7 +33,7 @@ fn published_node(id: u32) -> vfs::InodeHold {
     factory()
 }
 
-fn try_open_node(inode: vfs::InodeHold) -> Result<Arc<File>, VfsError> {
+fn try_open_node(inode: vfs::InodeHold) -> Result<vfs::FileRef, VfsError> {
     let file = File::new(
         inode.inode().clone(),
         Dentry::new_anon(inode.inode().clone()),
@@ -43,7 +43,7 @@ fn try_open_node(inode: vfs::InodeHold) -> Result<Arc<File>, VfsError> {
     Ok(file)
 }
 
-fn open_node(inode: vfs::InodeHold) -> Arc<File> {
+fn open_node(inode: vfs::InodeHold) -> vfs::FileRef {
     try_open_node(inode).expect("open published evdev node")
 }
 

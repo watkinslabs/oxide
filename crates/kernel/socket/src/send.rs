@@ -21,7 +21,7 @@ pub enum ImportMode {
 
 pub trait MessageIo {
     /// Fetch one open file description for this send. # C: O(1)
-    fn file(&mut self) -> KResult<Arc<vfs::File>>;
+    fn file(&mut self) -> KResult<vfs::FileRef>;
     /// Import the selected user message data into kernel-owned memory. # C: O(message bytes)
     fn import(&mut self, mode: ImportMode) -> KResult<Message>;
     /// Import metadata, name, and control before payload pages, or select single-phase import. # C: O(envelope)
@@ -109,7 +109,7 @@ pub(crate) fn complete(_ctx: &SendContext<'_>, flags: u32, result: KResult<usize
 }
 
 /// Write one kernel-owned byte slice through a retained file. # C: backend-dependent
-pub fn write(ctx: &SendContext<'_>, file: Arc<vfs::File>, payload: &[u8]) -> KResult<usize> {
+pub fn write(ctx: &SendContext<'_>, file: vfs::FileRef, payload: &[u8]) -> KResult<usize> {
     let target = SendFile::new(file);
     #[cfg(target_os = "oxide-kernel")]
     if matches!(target.kind(), SendKind::Inet(socket) if matches!(*socket.kind.lock(),
@@ -124,7 +124,7 @@ pub fn write(ctx: &SendContext<'_>, file: Arc<vfs::File>, payload: &[u8]) -> KRe
 }
 
 /// Write one kernel-owned iterator through a retained file. # C: backend-dependent
-pub fn writev(ctx: &SendContext<'_>, file: Arc<vfs::File>, bufs: &[&[u8]]) -> KResult<usize> {
+pub fn writev(ctx: &SendContext<'_>, file: vfs::FileRef, bufs: &[&[u8]]) -> KResult<usize> {
     let target = SendFile::new(file);
     #[cfg(target_os = "oxide-kernel")]
     if matches!(target.kind(), SendKind::Inet(socket) if matches!(*socket.kind.lock(),
@@ -262,7 +262,7 @@ fn prepare_inner(ctx: &SendContext<'_>, target: &SendFile, message: &Message, fl
     }
 }
 /// Send one imported message through one retained and classified file. # C: backend-dependent
-pub fn send(ctx: &SendContext<'_>, file: Arc<vfs::File>, message: Message, flags: u32)
+pub fn send(ctx: &SendContext<'_>, file: vfs::FileRef, message: Message, flags: u32)
     -> KResult<SendOutcome>
 {
     let target = SendFile::new(file);

@@ -5,10 +5,10 @@
 //! device already validated to the description the caller opened, and turns
 //! that description's errors into block-layer ones.
 
-use alloc::sync::Arc;
+
 
 use block::{BlockError, KResult};
-use vfs::File;
+
 
 use crate::device::Backing;
 
@@ -18,7 +18,7 @@ use crate::device::Backing;
 /// let the file the device is backed by change underneath it, and a loop
 /// device is defined by the description it was given.
 pub struct FileBacking {
-    file: Arc<File>,
+    file: vfs::FileRef,
     writable: bool,
 }
 
@@ -26,10 +26,10 @@ impl FileBacking {
     /// Bind to an already-open description. `writable` is the caller's
     /// finding about the description's access mode, not a re-derivation:
     /// only the opener knows what it opened with. # C: O(1)
-    pub fn new(file: Arc<File>, writable: bool) -> Self { Self { file, writable } }
+    pub fn new(file: vfs::FileRef, writable: bool) -> Self { Self { file, writable } }
 
     /// The description this device is backed by. # C: O(1)
-    pub fn file(&self) -> &Arc<File> { &self.file }
+    pub fn file(&self) -> &vfs::FileRef { &self.file }
 }
 
 /// A VFS error, as the block layer spells it. A description that has gone

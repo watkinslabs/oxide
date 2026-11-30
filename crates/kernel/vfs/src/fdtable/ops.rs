@@ -3,7 +3,6 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::file::File;
 use crate::types::{KResult, OpenFlags, VfsError};
 
 use super::model::{FD_TABLE_MAX, FdTable, FdTableInner, WORD_BITS, bit_mask, sane_fdtable_words, word_idx};
@@ -29,10 +28,10 @@ impl FdTable {
         }
         v
     }
-    pub fn alloc(&self, file: Arc<File>) -> KResult<i32> { self.alloc_limit(file, FD_TABLE_MAX) }
-    pub fn alloc_limit(&self, file: Arc<File>, limit: usize) -> KResult<i32> {
+    pub fn alloc(&self, file: crate::FileRef) -> KResult<i32> { self.alloc_limit(file, FD_TABLE_MAX) }
+    pub fn alloc_limit(&self, file: crate::FileRef, limit: usize) -> KResult<i32> {
         #[cfg(feature = "debug-fdlife")]
-        let object = Arc::as_ptr(&file) as u64;
+        let object = file.identity() as u64;
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         let result = self.inner.lock().alloc_fd_below(file, 0, max);
         #[cfg(feature = "debug-fdlife")]
@@ -40,9 +39,9 @@ impl FdTable {
         result
     }
     /// Reserve and publish one file with descriptor flags in one critical section. # C: O(fd words)
-    pub fn install_limit(&self, file: Arc<File>, flags: OpenFlags, limit: usize) -> KResult<i32> {
+    pub fn install_limit(&self, file: crate::FileRef, flags: OpenFlags, limit: usize) -> KResult<i32> {
         #[cfg(feature = "debug-fdlife")]
-        let object = Arc::as_ptr(&file) as u64;
+        let object = file.identity() as u64;
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         let cloexec = flags.contains(OpenFlags::O_CLOEXEC);
         let result = self.inner.lock().alloc_fd_flags_below(file, 0, max, cloexec);
@@ -59,7 +58,7 @@ impl FdTable {
         result
     }
     /// Reserve, copy out, then publish one received file descriptor. # C: O(fd-table words + copyout)
-    pub fn scm_install_fd<F>(&self, file: Arc<File>, flags: OpenFlags, limit: usize, copyout: F) -> KResult<i32>
+    pub fn scm_install_fd<F>(&self, file: crate::FileRef, flags: OpenFlags, limit: usize, copyout: F) -> KResult<i32>
     where F: FnOnce(i32) -> KResult<()> {
         let fd = self.get_unused_fd_flags(flags, limit)?;
         if let Err(e) = copyout(fd) {
@@ -70,11 +69,11 @@ impl FdTable {
         self.fd_install(fd, file);
         Ok(fd)
     }
-    pub fn fd_install(&self, fd: i32, file: Arc<File>) {
+    pub fn fd_install(&self, fd: i32, file: crate::FileRef) {
         hal::kassert!(self.try_fd_install(fd, file).is_ok(), "fd_install: reservation must remain live until publication");
     }
     /// Publish into a live reservation or report concurrent cancellation. # C: O(1)
-    pub fn try_fd_install(&self, fd: i32, file: Arc<File>) -> KResult<()> {
+    pub fn try_fd_install(&self, fd: i32, file: crate::FileRef) -> KResult<()> {
         if fd < 0 { return Err(VfsError::Ebadf); }
         let i = fd as usize;
         let mut g = self.inner.lock();
@@ -82,7 +81,7 @@ impl FdTable {
             return Err(VfsError::Ebadf);
         }
         #[cfg(feature = "debug-fdlife")]
-        let object = Arc::as_ptr(&file) as u64;
+        let object = file.identity() as u64;
         g.files[i] = Some(file);
         g.set_reserved(i, false);
         #[cfg(feature = "debug-fdlife")]
@@ -101,7 +100,7 @@ impl FdTable {
             super::debug::record(self, super::debug::OP_CANCEL, fd, -1);
         }
     }
-    pub fn get(&self, fd: i32) -> KResult<Arc<File>> {
+    pub fn get(&self, fd: i32) -> KResult<crate::FileRef> {
         let g = self.inner.lock();
         if fd < 0 { return Err(VfsError::Ebadf); }
         let i = fd as usize;
@@ -110,7 +109,22 @@ impl FdTable {
             None => Err(VfsError::Ebadf),
         }
     }
+    /// Remove and flush a descriptor; final internal release may be deferred.
+    /// # C: O(N_records)
     pub fn close(&self, fd: i32) -> KResult<()> {
+        let file = self.take_for_close(fd)?;
+        super::close::filp_close(super::close::files_owner(self), file)
+    }
+
+    /// The close syscall finishes its final release before returning.
+    /// # Ctx: sleepable process context, no descriptor-table lock
+    /// # C: O(N_records + final filesystem release)
+    pub fn close_sync(&self, fd: i32) -> KResult<()> {
+        let file = self.take_for_close(fd)?;
+        super::close::filp_close_sync(super::close::files_owner(self), file)
+    }
+
+    fn take_for_close(&self, fd: i32) -> KResult<crate::FileRef> {
         if fd < 0 { return Err(VfsError::Ebadf); }
         let i = fd as usize;
         let removed = {
@@ -127,11 +141,8 @@ impl FdTable {
         };
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_CLOSE, fd, -1,
-            removed.as_ref().map_or(0, |f| Arc::as_ptr(f) as u64));
-        match removed {
-            Some(f) => super::close::filp_close(super::close::files_owner(self), f),
-            None => Ok(()),
-        }
+            removed.as_ref().map_or(0, |f| f.identity() as u64));
+        removed.ok_or(VfsError::Ebadf)
     }
     pub fn dup(&self, fd: i32) -> KResult<i32> {
         self.dup_limit(fd, FD_TABLE_MAX)
@@ -141,7 +152,7 @@ impl FdTable {
         let n = self.alloc_limit(Arc::clone(&f), limit)?;
         crate::file::fire_clone_hook(&f);
         #[cfg(feature = "debug-fdlife")]
-        super::debug::record_object(self, super::debug::OP_DUP, fd, n, Arc::as_ptr(&f) as u64);
+        super::debug::record_object(self, super::debug::OP_DUP, fd, n, f.identity() as u64);
         Ok(n)
     }
     pub fn dup_min(&self, fd: i32, min: i32) -> KResult<i32> {
@@ -152,13 +163,13 @@ impl FdTable {
         self.dup_file_min_limit(&f, min, false, limit)
     }
     /// Install the exact pinned file at the lowest descriptor at or above `min`. # C: O(fd words)
-    pub fn dup_file_min_limit(&self, file: &Arc<File>, min: i32, cloexec: bool, limit: usize) -> KResult<i32> {
+    pub fn dup_file_min_limit(&self, file: &crate::FileRef, min: i32, cloexec: bool, limit: usize) -> KResult<i32> {
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         if min < 0 || min as usize >= max { return Err(VfsError::Einval); }
         let n = self.inner.lock().alloc_fd_flags_below(Arc::clone(file), min as usize, max, cloexec)?;
         crate::file::fire_clone_hook(file);
         #[cfg(feature = "debug-fdlife")]
-        super::debug::record_object(self, super::debug::OP_DUP, min, n, Arc::as_ptr(file) as u64);
+        super::debug::record_object(self, super::debug::OP_DUP, min, n, file.identity() as u64);
         Ok(n)
     }
     pub fn dup2(&self, old_fd: i32, new_fd: i32) -> KResult<i32> {
@@ -191,7 +202,7 @@ impl FdTable {
         // included, not a bare fput.
         if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), old); }
         #[cfg(feature = "debug-fdlife")]
-        super::debug::record_object(self, super::debug::OP_DUP2, old_fd, new_fd, Arc::as_ptr(&f) as u64);
+        super::debug::record_object(self, super::debug::OP_DUP2, old_fd, new_fd, f.identity() as u64);
         Ok(new_fd)
     }
     pub fn dup3(&self, old_fd: i32, new_fd: i32, flags: OpenFlags) -> KResult<i32> {
@@ -223,14 +234,14 @@ impl FdTable {
         // included, not a bare fput.
         if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), old); }
         #[cfg(feature = "debug-fdlife")]
-        super::debug::record_object(self, super::debug::OP_DUP3, old_fd, new_fd, Arc::as_ptr(&f) as u64);
+        super::debug::record_object(self, super::debug::OP_DUP3, old_fd, new_fd, f.identity() as u64);
         Ok(new_fd)
     }
     /// Linux `replace_fd`: publish `file` AT `new_fd`, closing whatever
     /// occupied it. Unlike [`FdTable::dup3_limit`] the source is an open file
     /// description rather than another descriptor, which is what a descriptor
     /// handed over from outside this table needs. # C: O(1)
-    pub fn replace_fd(&self, new_fd: i32, file: Arc<File>, flags: OpenFlags, limit: usize)
+    pub fn replace_fd(&self, new_fd: i32, file: crate::FileRef, flags: OpenFlags, limit: usize)
         -> KResult<i32>
     {
         if flags.bits() & !OpenFlags::O_CLOEXEC.bits() != 0 { return Err(VfsError::Einval); }
@@ -279,7 +290,7 @@ impl FdTable {
         let g = self.inner.lock();
         let words = sane_fdtable_words(&g.open_fds);
         let nfiles = words * WORD_BITS;
-        let mut files: Vec<Option<Arc<File>>> = Vec::with_capacity(nfiles);
+        let mut files: Vec<Option<crate::FileRef>> = Vec::with_capacity(nfiles);
         for slot in g.files.iter().take(nfiles) {
             if let Some(f) = slot.as_ref() { crate::file::fire_clone_hook(f); }
             files.push(slot.clone());
@@ -298,7 +309,7 @@ impl FdTable {
         let g = self.inner.lock();
         let words = sane_fdtable_words(&g.open_fds);
         let nfiles = words * WORD_BITS;
-        let mut files: Vec<Option<Arc<File>>> = Vec::with_capacity(nfiles);
+        let mut files: Vec<Option<crate::FileRef>> = Vec::with_capacity(nfiles);
         let mut open_fds = g.open_fds[..words].to_vec();
         let mut cloexec = g.cloexec[..words].to_vec();
         for wi in 0..words {
@@ -325,7 +336,7 @@ impl FdTable {
     pub fn close_on_exec(&self) {
         let removed = {
             let mut g = self.inner.lock();
-            let mut removed: Vec<Arc<File>> = Vec::new();
+            let mut removed: Vec<crate::FileRef> = Vec::new();
             for wi in 0..g.cloexec.len() {
                 let mut bits = g.cloexec[wi];
                 while bits != 0 {
@@ -335,7 +346,7 @@ impl FdTable {
                     if g.is_reserved(fd) { continue; }
                     #[cfg(feature = "debug-fdlife")]
                     let object = g.files.get(fd).and_then(|s| s.as_ref())
-                        .map_or(0, |f| Arc::as_ptr(f) as u64);
+                        .map_or(0, |f| f.identity() as u64);
                     if let Some(f) = g.files.get_mut(fd).and_then(|s| s.take()) { removed.push(f); }
                     g.set_open(fd, false);
                     #[cfg(feature = "debug-fdlife")]
@@ -351,7 +362,7 @@ impl FdTable {
     pub fn close_range(&self, first: u32, last: u32, cloexec_only: bool) {
         let removed = {
             let mut g = self.inner.lock();
-            let mut removed: Vec<Arc<File>> = Vec::new();
+            let mut removed: Vec<crate::FileRef> = Vec::new();
             let start_word = word_idx(first as usize);
             for wi in start_word..g.open_fds.len() {
                 let mut bits = g.open_fds[wi];

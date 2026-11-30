@@ -84,6 +84,8 @@ pub enum Slot {
     /// HDA codec unsolicited jack responses. The codec readback and sound
     /// control notification run from process context, not the IRQ tail.
     HdaJack = 11,
+    /// Place reserved work on active worker pools after the submitter releases its locks.
+    WorkqueueHandoff = 12,
 }
 
 const N_SLOTS: usize = 32;
@@ -104,7 +106,7 @@ impl Slot {
             Self::NetRx => StatClass::NetRx,
             Self::BlockIo => StatClass::Block,
             Self::BridgeStp => StatClass::Timer,
-            Self::PerfDeferred => StatClass::Sched,
+            Self::PerfDeferred | Self::WorkqueueHandoff => StatClass::Sched,
             Self::Tasklet | Self::FbconFlush | Self::InputDrain | Self::VsockRx
             | Self::SndEvent | Self::NetNsReap | Self::UsbInput | Self::HdaJack => StatClass::Tasklet,
         }
@@ -125,6 +127,7 @@ fn stat_class_for_index(idx: usize) -> Option<StatClass> {
         x if x == Slot::PerfDeferred as usize => Some(Slot::PerfDeferred.stat_class()),
         x if x == Slot::UsbInput as usize => Some(Slot::UsbInput.stat_class()),
         x if x == Slot::HdaJack as usize => Some(Slot::HdaJack.stat_class()),
+        x if x == Slot::WorkqueueHandoff as usize => Some(Slot::WorkqueueHandoff.stat_class()),
         _ => None,
     }
 }
@@ -146,7 +149,8 @@ pub fn stat_total(class: StatClass, ncpu: usize) -> u64 {
     let n = ncpu.min(MAX_CPUS);
     (0..n).map(|cpu| stat_count(class, cpu)).sum()
 }
-const PROCESS_ONLY: u32 = (1u32 << (Slot::NetNsReap as u32)) | (1u32 << (Slot::HdaJack as u32));
+const PROCESS_ONLY: u32 = (1u32 << (Slot::NetNsReap as u32)) | (1u32 << (Slot::HdaJack as u32))
+    | (1u32 << (Slot::WorkqueueHandoff as u32));
 /// Per-CPU array width (Linux `irq_stat[NR_CPUS]`).
 const MAX_CPUS: usize = cpu::MAX_CPUS;
 

@@ -63,7 +63,7 @@ mod socket {
     pub struct SendContext<'a> { _task: &'a sched::Task }
     impl<'a> SendContext<'a> { pub fn new(task: &'a sched::Task) -> Self { Self { _task: task } } }
 
-    pub fn write(_context: &SendContext<'_>, file: Arc<vfs::File>, payload: &[u8])
+    pub fn write(_context: &SendContext<'_>, file: vfs::FileRef, payload: &[u8])
         -> Result<usize, Error>
     {
         file.write(payload).map_err(|error| if error == vfs::VfsError::Erofs {
@@ -113,7 +113,7 @@ fn reset() {
     WRITE_LEN.store(usize::MAX, Ordering::SeqCst);
 }
 
-fn mk_file(flags: OpenFlags) -> Arc<File> {
+fn mk_file(flags: OpenFlags) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(WriteOps)).build();

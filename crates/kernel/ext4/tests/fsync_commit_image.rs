@@ -107,7 +107,7 @@ fn mount(dev: Arc<CountingDev>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock
     (m, sb)
 }
 
-fn create(m: &ext4::rootfs::Ext4Mount, name: &[u8]) -> Arc<File> {
+fn create(m: &ext4::rootfs::Ext4Mount, name: &[u8]) -> vfs::FileRef {
     let inode = m.state().create_at(name, MODE).unwrap();
     File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR)
 }

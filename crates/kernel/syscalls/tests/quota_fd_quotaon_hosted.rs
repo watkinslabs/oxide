@@ -82,7 +82,7 @@ fn sb_with_ops(id: &str, ops: Arc<dyn vfs::SuperOps>) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(FdType), ops, 0x5155_4431, 0x4431, 4096, id.into(), Arc::new(()))
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -132,7 +132,7 @@ fn install_current(fdt: Arc<vfs::FdTable>, euid: u32, cap_sys_admin: bool) {
     CURRENT_TASK_PTR.store(task as *const sched::Task as u64, Ordering::Release);
 }
 
-fn install_fd(file: Arc<vfs::File>, euid: u32, cap_sys_admin: bool) -> i32 {
+fn install_fd(file: vfs::FileRef, euid: u32, cap_sys_admin: bool) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install fd");
     install_current(fdt, euid, cap_sys_admin);

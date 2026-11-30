@@ -139,7 +139,7 @@ impl vfs::FileOps for InetFileOps {
     fn ioctl_int(&self, file: &vfs::File, cmd: vfs::IoctlIntCmd) -> vfs::KResult<u32> {
         match file.inode().private::<InetSocket>() { Some(s) => s.ioctl_int(cmd), None => Err(vfs::VfsError::Einval) }
     }
-    fn fasync_file(&self, fd: i32, file: &Arc<vfs::File>, on: bool) -> vfs::KResult<()> {
+    fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> vfs::KResult<()> {
         file.set_fasync_state(fd, on);
         Ok(())
     }

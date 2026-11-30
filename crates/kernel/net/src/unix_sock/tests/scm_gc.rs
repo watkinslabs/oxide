@@ -47,13 +47,13 @@ impl Drop for PausedCollector {
     }
 }
 
-fn bound(pair: &Arc<UnixPair>, end: UnixEnd) -> Arc<vfs::File> {
+fn bound(pair: &Arc<UnixPair>, end: UnixEnd) -> vfs::FileRef {
     let file = anon_file();
     register_file(&file, &pair.gc_node(end));
     file
 }
 
-fn socket_file(kind: crate::sock::SockKind, receiver: &GcNode) -> (Arc<vfs::File>, Arc<crate::sock::InetSocket>) {
+fn socket_file(kind: crate::sock::SockKind, receiver: &GcNode) -> (vfs::FileRef, Arc<crate::sock::InetSocket>) {
     let socket = Arc::new(crate::sock::InetSocket::new_unix());
     *socket.kind.lock() = kind;
     let inode = crate::sock::make_inet_socket_inode(socket.clone());
@@ -63,7 +63,7 @@ fn socket_file(kind: crate::sock::SockKind, receiver: &GcNode) -> (Arc<vfs::File
     (file, socket)
 }
 
-fn self_cycle() -> (Arc<UnixPair>, Arc<vfs::File>, alloc::sync::Weak<vfs::File>, Arc<crate::sock::InetSocket>) {
+fn self_cycle() -> (Arc<UnixPair>, vfs::FileRef, vfs::WeakFile, Arc<crate::sock::InetSocket>) {
     let pair = UnixPair::new();
     let (file, socket) = socket_file(crate::sock::SockKind::Unix(pair.clone(), UnixEnd::A),
         &pair.gc_node(UnixEnd::A));

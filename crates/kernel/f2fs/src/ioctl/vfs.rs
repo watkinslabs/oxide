@@ -195,7 +195,7 @@ pub fn unlocked_ioctl(file: &vfs::File, cred: &vfs::Cred, cmd: FileIoctlCmd)
 /// handler's, so the caller carries on down its own chain rather than being
 /// told no such operation on our behalf.
 /// # C: command-dependent
-pub fn raw(file: &Arc<vfs::File>, cmd: u32, payload: &[u8], extra: &Extra, c: &Ctx)
+pub fn raw(file: &vfs::FileRef, cmd: u32, payload: &[u8], extra: &Extra, c: &Ctx)
     -> Option<KResult<Answer>> {
     if !super::spec::owns(cmd) { return None; }
     let n = file.inode().private::<F2fsNode>()?;

@@ -67,19 +67,19 @@ fn fixture() -> Fixture {
     Fixture { _fs: fs, root }
 }
 
-fn description(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn description(inode: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     File::new(Arc::clone(inode), Dentry::new_root(Arc::clone(inode)), flags)
 }
 
 /// A writable description over a fresh regular tmpfs file.
-fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, Arc<File>) {
+fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, vfs::FileRef) {
     let ino = f.root.create_child(name, FILE_MODE, &CreateCtx::root()).expect("create");
     let file = description(&ino, OpenFlags::O_RDWR);
     (ino, file)
 }
 
 /// A writable description over a node of `ft` created by `mknod(2)`.
-fn rw_special(f: &Fixture, name: &str, ft: FileType) -> Arc<File> {
+fn rw_special(f: &Fixture, name: &str, ft: FileType) -> vfs::FileRef {
     f.root.mknod_child(name, vfs::mk_mode(ft, FILE_MODE as u16) as u16, 0, &CreateCtx::root())
         .expect("mknod");
     let ino = f.root.lookup(name).expect("lookup");

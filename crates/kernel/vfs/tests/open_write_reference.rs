@@ -29,7 +29,7 @@ fn node(ftype: FileType) -> InodeRef {
 }
 
 fn open(inode: &InodeRef, flags: OpenFlags, mnt_id: u64)
-    -> Result<alloc::sync::Arc<vfs::File>, VfsError>
+    -> Result<vfs::FileRef, VfsError>
 {
     vfs::file::open_file_at(inode.clone(), Dentry::new_root(inode.clone()), flags, mnt_id,
         FileCred::root(), None)

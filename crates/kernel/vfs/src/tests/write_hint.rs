@@ -51,7 +51,7 @@ impl FileOps for LegacyOps {
     }
 }
 
-fn mk(ops: Arc<dyn FileOps>, flags: OpenFlags) -> Arc<File> {
+fn mk(ops: Arc<dyn FileOps>, flags: OpenFlags) -> crate::FileRef {
     let i: InodeRef = InodeBuilder::new(1, mk_mode(FileType::Socket, 0o644), default_inode_ops(), ops)
         .private(Arc::new(())).build();
     let d = Dentry::new_root(Arc::clone(&i));

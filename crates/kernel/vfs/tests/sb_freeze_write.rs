@@ -119,7 +119,7 @@ fn blocking_inode(sb: &Arc<SuperBlock>, data: Arc<BlockingData>) -> InodeRef {
     InodeBuilder::new(3, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(BlockingOps { data }))
         .sb(Arc::downgrade(sb)).nlink(1).build()
 }
-fn rw_file(inode: &InodeRef) -> Arc<File> {
+fn rw_file(inode: &InodeRef) -> vfs::FileRef {
     let d = Dentry::new(None, "f".into(), inode.clone());
     File::new(inode.clone(), d, OpenFlags::O_RDWR)
 }

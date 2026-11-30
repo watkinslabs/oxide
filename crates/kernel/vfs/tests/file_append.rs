@@ -56,7 +56,7 @@ fn mk_memfile(initial: &[u8]) -> InodeRef {
 
 fn mem_bytes(ino: &InodeRef) -> Vec<u8> { ino.private::<MemData>().unwrap().data.lock().unwrap().clone() }
 
-fn append_file(ino: &InodeRef, mode: OpenFlags) -> Arc<File> {
+fn append_file(ino: &InodeRef, mode: OpenFlags) -> vfs::FileRef {
     let i: InodeRef = Arc::clone(ino);
     let d = Dentry::new(None, "f".into(), Arc::clone(&i));
     File::new(i, d, mode | OpenFlags::O_APPEND)

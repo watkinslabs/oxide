@@ -1,7 +1,7 @@
-use alloc::sync::Arc;
+
 use alloc::vec::Vec;
 
-use vfs::{FdTable, File, OpenFlags, VfsError};
+use vfs::{FdTable, OpenFlags, VfsError};
 
 /// Result of one Linux SCM_RIGHTS receive publication batch.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -13,7 +13,7 @@ pub struct ReceiveFdResult {
 
 /// Publish the installable prefix, discard the suffix, then collect SCM cycles. # C: O(files * fd words + SCM graph)
 pub fn install_received_fds<F>(table: &FdTable, limit: usize, cloexec: bool,
-    files: Vec<Arc<File>>, capacity: usize, mut copyout: F) -> ReceiveFdResult
+    files: Vec<vfs::FileRef>, capacity: usize, mut copyout: F) -> ReceiveFdResult
 where F: FnMut(usize, i32) -> vfs::KResult<()>
 {
     // The one point every socket-side rights transfer enters the global graph.

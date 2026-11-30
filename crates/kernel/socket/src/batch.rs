@@ -1,4 +1,4 @@
-use alloc::sync::Arc;
+
 
 use crate::{Error, ImportMode, KResult, Message, SendContext, SendFile, SendKind};
 use crate::send::{InetPrepared, PreparedSend, UsedAddress, prepare_cached, send_prepared,
@@ -20,7 +20,7 @@ pub(crate) fn entry_flags(flags: u32, index: u32, len: u32) -> u32 {
 
 pub trait BatchIo {
     /// Fetch one open file description for the complete batch. # C: O(1)
-    fn file(&mut self) -> KResult<Arc<vfs::File>>;
+    fn file(&mut self) -> KResult<vfs::FileRef>;
     /// Import exactly one message into kernel-owned memory. # C: O(message bytes)
     fn import(&mut self, index: u32, mode: ImportMode) -> KResult<Message>;
     /// Import one entry's metadata, name, and control, or select full import. # C: O(envelope)

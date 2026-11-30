@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{vec::Vec};
 
 use vfs;
 
@@ -76,7 +76,7 @@ impl UnixPair {
             }
             out
         };
-        let mut drop_later: Vec<Arc<vfs::File>> = Vec::new();
+        let mut drop_later: Vec<vfs::FileRef> = Vec::new();
         for rights in rights_later { drop_later.extend(rights.take_files()); }
         drop(drop_later);
         super::super::collect_scm_rights();

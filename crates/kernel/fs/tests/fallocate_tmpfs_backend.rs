@@ -90,7 +90,7 @@ fn fixture() -> Fixture {
     Fixture { _fs: fs, root }
 }
 
-fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, Arc<File>) {
+fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, vfs::FileRef) {
     let ino = f.root.create_child(name, FILE_MODE, &CreateCtx::root()).expect("create");
     let file = File::new(Arc::clone(&ino), Dentry::new_root(Arc::clone(&ino)), OpenFlags::O_RDWR);
     (ino, file)

@@ -11,15 +11,18 @@ use crate::inode::InodeRef;
 use crate::namei::Cred;
 use crate::types::{FileType, OpenFlags};
 
-use super::{fire_open_hook, fasync_register, fasync_unregister, fmode_from_flags, File, FileCred, FileRaState, Fmode, DEFAULT_RA_PAGES, O_ASYNC, SETFL_MASK};
+use super::{FileHandle, FileRef, fire_open_hook, fasync_register, fasync_unregister, fmode_from_flags, File, FileCred, FileRaState, Fmode, DEFAULT_RA_PAGES, O_ASYNC, SETFL_MASK};
 
 impl File {
+    /// Stable address for open-description identity consumers. # C: O(1)
+    pub fn identity(&self) -> usize { self as *const File as usize }
+
     /// Anonymous-inode / early-boot constructor: no vfsmount (`mnt_id=0`)
     /// and root credentials. Used by every anon fd (pipe/eventfd/socket/
     /// memfd/timerfd/…) where there is no mount the file was opened
     /// through — exactly Linux's `anon_inode` files.
     /// # C: O(1)
-    pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> Arc<Self> {
+    pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> FileRef {
         Self::new_at(inode, dentry, flags, 0, FileCred::root())
     }
 
@@ -35,7 +38,7 @@ impl File {
         flags: OpenFlags,
         mnt_id: u64,
         cred: FileCred,
-    ) -> Arc<Self> {
+    ) -> FileRef {
         // D2: default binding snapshots `inode->i_fop` into `file->f_op`.
         let f_op = inode.i_fop().clone();
         Self::new_at_fop(inode, dentry, flags, mnt_id, cred, f_op)
@@ -66,7 +69,7 @@ impl File {
         mnt_id: u64,
         cred: FileCred,
         f_op: Arc<dyn FileOps>,
-    ) -> Arc<Self> {
+    ) -> FileRef {
         fire_open_hook(&inode, &dentry);
         let mut f_mode = fmode_from_flags(flags);
         // FMODE_LSEEK/PREAD/PWRITE (Linux `do_dentry_open`): a seekable backing
@@ -104,7 +107,8 @@ impl File {
         if super::open::read_ref_for(f_mode) { inode.i_readcount_inc(); }
         let inode_wb_err = inode.wb_err().sample();
         let sb_wb_err = inode.i_sb().map_or(0, |sb| sb.s_wb_err.sample());
-        Arc::new(Self {
+        FileHandle::new(Self {
+            retirement: super::cleanup::new_link(),
             inode,
             f_op,
             dentry,
@@ -145,15 +149,6 @@ impl File {
             landlock_access: AtomicU64::new(u64::MAX),
         })
     }
-
-    /// `f_count` snapshot (Linux `atomic_long_read(&file->f_count)`): the
-    /// number of open-file-description references currently alive — fd-table
-    /// slots, dups, and in-flight `get_file` takers all count. The reference
-    /// count IS the backing `Arc<File>` strong count; the LAST one to drop
-    /// (its `fput`) runs the backend release hook chain exactly once. `1`
-    /// means this is the sole owner. Advisory under concurrent get_file/fput.
-    /// # C: O(1)
-    pub fn f_count(self: &Arc<Self>) -> usize { Arc::strong_count(self) }
 
     /// `f_inode` cache (Linux `file->f_inode`). # C: O(1)
     pub fn inode(&self) -> &InodeRef { &self.inode }
@@ -291,14 +286,6 @@ impl File {
         self.f_op.can_poll(self)
     }
 
-    /// `file_operations->fasync` dispatch for this open file description.
-    /// Backends that support async notification adjust `FASYNC` themselves,
-    /// matching Linux's `f_op->fasync` ownership of the flag transition.
-    /// # C: backend-dependent
-    pub fn fasync(self: &Arc<Self>, fd: i32, on: bool) -> crate::KResult<()> {
-        self.f_op.fasync_file(fd, self, on)
-    }
-
     /// Int-valued `file_operations->unlocked_ioctl` dispatch for queue queries.
     /// # C: backend-dependent
     pub fn ioctl_int(&self, cmd: crate::IoctlIntCmd) -> crate::KResult<u32> {
@@ -314,26 +301,6 @@ impl File {
         cmd: crate::FileIoctlCmd,
     ) -> crate::KResult<crate::FileIoctlReply> {
         self.f_op.unlocked_ioctl(self, idmap, cred, cmd)
-    }
-
-    /// Generic `fasync_helper` state transition for async-capable backends.
-    /// Unsupported files never reach this; their `f_op->fasync` default returns
-    /// `ENOTTY`, so no registry entry is published by accident. # C: O(1)
-    pub fn set_fasync_state(self: &Arc<Self>, fd: i32, on: bool) {
-        let mut fl = self.flags();
-        let async_flag = OpenFlags::from_bits_retain(O_ASYNC);
-        if on {
-            // `fasync_insert_entry` records the descriptor BEFORE the list link,
-            // so the first readiness signal already reports the right `si_fd`.
-            self.set_fasync_fd(fd);
-            fl |= async_flag;
-            self.set_flags(fl);
-            fasync_register(self);
-        } else {
-            fl &= !async_flag;
-            self.set_flags(fl);
-            fasync_unregister(self);
-        }
     }
 
     /// Run `file_operations->open` after this open file description exists.
@@ -457,3 +424,42 @@ impl File {
     }
 }
 mod readahead_methods;
+
+impl FileHandle {
+    /// `f_count` snapshot (Linux `atomic_long_read(&file->f_count)`): the
+    /// number of open-file-description references currently alive — fd-table
+    /// slots, dups, and in-flight `get_file` takers all count. The reference
+    /// count IS the logical `FileRef` strong count; the LAST one to drop
+    /// (its `fput`) runs the backend release hook chain exactly once. `1`
+    /// means this is the sole owner. Advisory under concurrent get_file/fput.
+    /// # C: O(1)
+    pub fn f_count(self: &Arc<Self>) -> usize { Arc::strong_count(self) }
+
+    /// `file_operations->fasync` dispatch for this open file description.
+    /// Backends that support async notification adjust `FASYNC` themselves,
+    /// matching Linux's `f_op->fasync` ownership of the flag transition.
+    /// # C: backend-dependent
+    pub fn fasync(self: &Arc<Self>, fd: i32, on: bool) -> crate::KResult<()> {
+        self.f_op.fasync_file(fd, self, on)
+    }
+
+    /// Generic `fasync_helper` state transition for async-capable backends.
+    /// Unsupported files never reach this; their `f_op->fasync` default returns
+    /// `ENOTTY`, so no registry entry is published by accident. # C: O(1)
+    pub fn set_fasync_state(self: &Arc<Self>, fd: i32, on: bool) {
+        let mut fl = self.flags();
+        let async_flag = OpenFlags::from_bits_retain(O_ASYNC);
+        if on {
+            // `fasync_insert_entry` records the descriptor BEFORE the list link,
+            // so the first readiness signal already reports the right `si_fd`.
+            self.set_fasync_fd(fd);
+            fl |= async_flag;
+            self.set_flags(fl);
+            fasync_register(self);
+        } else {
+            fl &= !async_flag;
+            self.set_flags(fl);
+            fasync_unregister(self);
+        }
+    }
+}

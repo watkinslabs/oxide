@@ -71,7 +71,7 @@ fn sb(id: &str) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(FdFreezeType), Arc::new(FdFreezeOps), 0x5155_443F, 0x443F, 4096, id.into(), Arc::new(()))
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -113,7 +113,7 @@ fn begin_test() -> MutexGuard<'static, ()> {
     guard
 }
 
-fn install_fd(file: Arc<vfs::File>) -> i32 {
+fn install_fd(file: vfs::FileRef) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install fd");
     let task = Box::leak(Box::new(sched::Task::new(0x443F, "quotactl-fd-freeze-hosted", sched::SchedClass::Normal { weight: 1024 })));

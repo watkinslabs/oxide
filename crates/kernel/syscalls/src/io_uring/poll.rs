@@ -54,7 +54,7 @@ impl vfs::EpollNotify for PollWaker {
 
 /// The description an entry polls: the registered file it names, or the
 /// descriptor it names. # C: O(1)
-fn file_of(req: &Arc<IoReq>) -> Option<Arc<vfs::File>> {
+fn file_of(req: &Arc<IoReq>) -> Option<vfs::FileRef> {
     use crate::io_uring_abi::ops::IOSQE_FIXED_FILE;
     if req.sqe.flags & IOSQE_FIXED_FILE != 0 {
         let g = req.ring.reg.lock();

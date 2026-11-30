@@ -136,8 +136,15 @@ fn failed_pool_evacuation_restores_the_source_head() {
     assert_eq!(queue.pop().map(|work| work.arg), Some(20));
 }
 
+fn run_handoff() {
+    // SAFETY: the hosted fixture owns the process drainer, without locks held.
+    unsafe { crate::bh::do_softirq_process(); }
+}
+
 #[test]
 fn reserved_work_runs_after_a_full_pool_and_coalesces_pending_submissions() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    super::incoming::install();
     const CPU: usize = 7;
     static SEEN: AtomicUsize = AtomicUsize::new(0);
     fn normal(_: usize) { SEEN.fetch_add(1, Ordering::AcqRel); }
@@ -149,6 +156,7 @@ fn reserved_work_runs_after_a_full_pool_and_coalesces_pending_submissions() {
     assert!(!queue_work_on(CPU, normal, 0));
     FINAL.schedule_on(CPU);
     FINAL.schedule_on(CPU);
+    run_handoff();
     assert_eq!(pending_on(CPU), WORK_CAPACITY + 1);
     // SAFETY: this hosted fixture owns the pool and supplies process context.
     unsafe { drain(CPU); }
@@ -158,6 +166,8 @@ fn reserved_work_runs_after_a_full_pool_and_coalesces_pending_submissions() {
 
 #[test]
 fn running_reserved_work_rearms_once_without_concurrent_execution() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    super::incoming::install();
     const CPU: usize = 8;
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     fn run(_: usize) {
@@ -171,6 +181,7 @@ fn running_reserved_work_rearms_once_without_concurrent_execution() {
 
     reset(CPU);
     JOB.schedule_on(CPU);
+    run_handoff();
     // SAFETY: this hosted fixture owns the pool and supplies process context.
     unsafe { drain(CPU); }
     assert_eq!(completed_on(CPU), 2);
@@ -179,6 +190,8 @@ fn running_reserved_work_rearms_once_without_concurrent_execution() {
 
 #[test]
 fn offline_reserved_work_reaches_a_saturated_survivor_once() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    super::incoming::install();
     const FROM: usize = 9;
     const TO: usize = 10;
     static HITS: AtomicUsize = AtomicUsize::new(0);
@@ -188,10 +201,82 @@ fn offline_reserved_work_reaches_a_saturated_survivor_once() {
     reset(TO);
     for _ in 0..WORK_CAPACITY { assert!(queue_work_on(TO, noop, 0)); }
     FINAL.schedule_on(FROM);
+    assert!(offline_quiescent(FROM), "globally staged work cannot pin the old pool");
+    run_handoff();
     assert!(evacuate_offline_with(FROM, |work| super::pool::enqueue_placed(TO, work)));
     assert!(offline_quiescent(FROM));
     FINAL.schedule_on(TO);
     // SAFETY: this hosted fixture owns both pools and supplies process context.
     unsafe { drain(TO); }
     assert_eq!(HITS.load(Ordering::Acquire), 1);
+}
+
+#[cfg(feature = "debug-lockdep")]
+mod producer_locks {
+    use core::cell::Cell;
+    use sync::lock_order::Event;
+
+    std::thread_local! {
+        static TRACKING: Cell<bool> = const { Cell::new(false) };
+        static SOCKET: Cell<bool> = const { Cell::new(false) };
+        static NESTED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    /// Observe acquisitions in the hosted producer. # C: O(1)
+    pub(super) fn start() {
+        sync::lock_order::set_hook(|event| {
+            if let Event::Acquire { name, .. } = event {
+                if TRACKING.get() {
+                    if SOCKET.get() { NESTED.set(Some(name)); }
+                    else if name == "Socket" { SOCKET.set(true); }
+                }
+            }
+        });
+        TRACKING.set(true);
+    }
+
+    /// End the measurement before releasing the socket. # C: O(1)
+    pub(super) fn stop() { TRACKING.set(false); }
+
+    /// Restore lockdep and report the measured acquisitions. # C: O(1)
+    pub(super) fn verify() {
+        crate::preempt::install_lockdep();
+        assert!(SOCKET.get(), "the real Socket acquisition was observed");
+        assert_eq!(NESTED.get(), None, "reserved work acquired a lock under Socket");
+    }
+}
+
+#[test]
+fn socket_bh_final_work_reaches_pool_only_after_process_handoff() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    const CPU: usize = 11;
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    fn finish(arg: usize) {
+        assert_eq!(arg, 117);
+        assert!(!crate::preempt::in_interrupt());
+        HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    static JOB: StaticWork = StaticWork::new(finish, 117);
+    let socket = sync::Spinlock::<(), sync::Socket>::new(());
+    super::incoming::install();
+    reset(CPU);
+    #[cfg(feature = "debug-lockdep")]
+    producer_locks::start();
+    {
+        let _socket = socket.lock_bh::<crate::bh::SchedBh>();
+        assert!(crate::preempt::in_interrupt());
+        JOB.schedule_on(CPU);
+        JOB.schedule_on(CPU);
+        #[cfg(feature = "debug-lockdep")]
+        producer_locks::stop();
+    }
+    #[cfg(feature = "debug-lockdep")]
+    producer_locks::verify();
+    assert_eq!(pending_on(CPU), 0, "socket-locked producer entered the worker pool");
+    run_handoff();
+    assert_eq!(pending_on(CPU), 1);
+    assert_eq!(HITS.load(Ordering::Relaxed), 0);
+    // SAFETY: the worker callback may sleep and this fixture owns the pool.
+    unsafe { drain(CPU); }
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
 }

@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 
 struct PacketRingBacking {
     pin: net::sock::PacketRingMmap,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
 }
 
 impl vmm::FileBacking for PacketRingBacking {
@@ -20,7 +20,7 @@ impl vmm::FileBacking for PacketRingBacking {
 }
 
 /// Resolve an AF_PACKET ring mapping while retaining its memory owner. # C: O(1)
-pub(crate) fn backing(file: &Arc<vfs::File>, off: u64, len: u64, flags: u64)
+pub(crate) fn backing(file: &vfs::FileRef, off: u64, len: u64, flags: u64)
     -> Option<Result<Arc<dyn vmm::FileBacking>, i64>>
 {
     let inode = file.inode();
@@ -42,7 +42,7 @@ mod tests {
     use super::*;
     use syscall::errno::Errno;
 
-    fn fixture() -> (Arc<net::sock::InetSocket>, Arc<vfs::File>) {
+    fn fixture() -> (Arc<net::sock::InetSocket>, vfs::FileRef) {
         let socket = Arc::new(net::sock::InetSocket::new_packet(net::eth_p::ALL, 3));
         socket.set_packet_ring(net::sock::PacketRingKind::Rx,
             net::sock::PacketRingRequest {

@@ -19,7 +19,7 @@ const EVENT0_INO: Ino = EVDEV.start() + crate::EVDEV_FIRST_INO_OFFSET;
 struct ForeignState;
 
 /// A file that is NOT an evdev client but whose inode reuses evdev's number.
-fn foreign_file(ino: Ino) -> Arc<File> {
+fn foreign_file(ino: Ino) -> vfs::FileRef {
     let inode = InodeBuilder::new(ino, mk_mode(FileType::CharDev, 0), default_inode_ops(),
         default_file_ops())
         .private(Arc::new(ForeignState))

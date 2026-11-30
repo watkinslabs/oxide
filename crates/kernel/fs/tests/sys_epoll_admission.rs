@@ -73,7 +73,7 @@ fn install_current_as(fdt: Arc<FdTable>, uid: u32) -> &'static Task {
     task
 }
 
-fn mk_pollable() -> Arc<File> {
+fn mk_pollable() -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(PollOps(Arc::new(AtomicU32::new(0)))))
@@ -82,7 +82,7 @@ fn mk_pollable() -> Arc<File> {
     File::new(inode, dentry, OpenFlags::O_RDWR)
 }
 
-fn mk_unpollable() -> Arc<File> {
+fn mk_unpollable() -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(PlainOps)).build();

@@ -6,22 +6,16 @@ use core::sync::atomic::Ordering;
 use crate::inode::InodeRef;
 use crate::types::OpenFlags;
 
-use super::{dnotify_unregister, fasync_unregister, lease_unregister, File, F_UNLCK, O_ASYNC};
+use super::{FileRef, dnotify_unregister, fasync_unregister, lease_unregister, File, F_UNLCK, O_ASYNC};
 use super::hooks::{close_hooks, flock_release_hook};
+
+impl File {
+    /// Complete the private final release in unlocked, sleepable context. # C: O(file teardown)
+    pub fn finish_fput(self: Arc<Self>) { drop(self); }
+}
 
 impl Drop for File {
     fn drop(&mut self) {
-        // Linux `__fput` → `dissolve_on_fput`: an `fsmount(2)` fd that was never
-        // moved takes its anonymous mount with it. `dissolve_anon` re-checks
-        // that the mount is STILL an anonymous root, so a mount that
-        // `move_mount(2)` has since grafted is left alone — the flag says "this
-        // fd created it", not "this fd owns it forever".
-        let pending_unmount = self.need_unmount.load(Ordering::Acquire);
-        if pending_unmount != 0 {
-            if let Some(m) = crate::mount::mount_by_id(pending_unmount) {
-                crate::mount::dissolve_anon(&m);
-            }
-        }
         self.release_epoll_links();
         // Drop any lease / dnotify registration (Linux `__fput` → `locks_remove_file`
         // / `dnotify_flush`). Weaks self-expire, but prune eagerly + fix the counters.
@@ -41,7 +35,7 @@ impl Drop for File {
         // exists. The legacy hook below remains temporarily for callers not
         // migrated to `inode->i_flctx` yet.
         let flctx = self.inode.file_lock_context();
-        if flctx.release_file(self as *const Self as usize) {
+        if flctx.release_file(self.identity()) {
             let key = flctx.wait_key();
             super::file_lock_wake(key);
         }
@@ -50,7 +44,7 @@ impl Drop for File {
             if h != 0 {
                 // SAFETY: h was installed by `set_drop_hook` with a real fn(usize, &InodeRef) pointer.
                 let f: fn(usize, &InodeRef) = unsafe { core::mem::transmute(h) };
-                f(self as *const Self as usize, &self.inode);
+                f(self.identity(), &self.inode);
             }
         }
         // Close-hook chain: inotify IN_CLOSE_*, pipe writer/reader
@@ -67,8 +61,7 @@ impl Drop for File {
         // Last-close release per Linux `file_operations->release`: a
         // File == one open file description; dup'd fds share this Arc,
         // so Drop fires on the LAST close (incl. process exit). No lock
-        // is held here (only atomics read above); on_release must not
-        // block or panic. pty MASTER uses this to hang up the slave.
+        // is held here. The backend may sleep. pty MASTER uses this to hang up the slave.
         self.f_op.on_release_file(self);
         // Release the inode write reference this description took at open
         // (Linux `__fput` → `put_file_access`). Held for the WHOLE lifetime of
@@ -98,11 +91,14 @@ impl Drop for File {
             Some(sb) => sb.iput(self.inode.clone()),
             None     => { self.inode.i_count_dec(); }
         }
+        if self.need_unmount() != 0 {
+            if let Some(mount) = self.vfsmount() { crate::mount::dissolve_anon(&mount); }
+        }
     }
 }
 
 /// Linux `get_file()` — take an additional reference to an open file
-/// description, bumping `f_count` (here the `Arc<File>` strong count), and
+/// description, bumping `f_count` (here the logical `FileRef` strong count), and
 /// return the new owning handle. A caller handing the SAME open file
 /// description to a second owner (installing it at a second fd, stashing it
 /// in a deferred-I/O request, …) uses this so the description stays alive
@@ -111,7 +107,7 @@ impl Drop for File {
 /// per-reference clone hook (`fire_clone_hook`), which the fd-table dup paths
 /// invoke separately for pipe writer/reader accounting.
 /// # C: O(1)
-pub fn get_file(file: &Arc<File>) -> Arc<File> { Arc::clone(file) }
+pub fn get_file(file: &FileRef) -> FileRef { Arc::clone(file) }
 
 /// Linux `fput()` — drop one reference to an open file description,
 /// decrementing `f_count`. Taking the handle BY MOVE makes the decrement
@@ -123,7 +119,7 @@ pub fn get_file(file: &Arc<File>) -> Arc<File> { Arc::clone(file) }
 /// done here; that is `filp_close`'s job (`FdTable::close` calls `flush`
 /// before the final `fput`).
 /// # C: O(1) amortized; last-ref also runs the release hook chain
-pub fn fput(file: Arc<File>) { drop(file); }
+pub fn fput(file: FileRef) { drop(file); }
 
 /// Release one logical inode reference through its superblock. # C: O(log N_ino)
 pub fn iput(inode: InodeRef) {

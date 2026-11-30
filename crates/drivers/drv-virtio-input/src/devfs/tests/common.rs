@@ -6,11 +6,11 @@ use crate::devfs::make_evdev_inode;
 
 const TEST_DEVICE_KEY_BASE: u32 = 0x7000_0000;
 
-pub(super) fn test_file(id: u32) -> Arc<File> {
+pub(super) fn test_file(id: u32) -> vfs::FileRef {
     test_file_with_flags(id, OpenFlags::O_RDONLY | OpenFlags::O_NONBLOCK)
 }
 
-pub(super) fn test_file_with_flags(id: u32, flags: OpenFlags) -> Arc<File> {
+pub(super) fn test_file_with_flags(id: u32, flags: OpenFlags) -> vfs::FileRef {
     let inode = make_evdev_inode(id);
     let file = File::new(
         inode.clone(),

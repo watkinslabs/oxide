@@ -1,6 +1,6 @@
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::sync::Arc;
+
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 use crate::perms_common::{AT_FDCWD, AT_SYMLINK_NOFOLLOW, resolve_fd_file, resolve_xattr_at_mnt, with_mnt_write};
@@ -19,7 +19,7 @@ fn resolve_legacy_path(path_ptr: u64, follow: bool) -> Result<(vfs::InodeRef, u6
 }
 
 /// Resolve an fd xattr target. # C: O(1)
-fn resolve_fd(fd: i32) -> Result<Arc<vfs::File>, i64> {
+fn resolve_fd(fd: i32) -> Result<vfs::FileRef, i64> {
     resolve_fd_file(fd).map_err(|_| -(Errno::Ebadf.as_i32() as i64))
 }
 

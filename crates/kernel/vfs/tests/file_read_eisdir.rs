@@ -17,7 +17,7 @@ impl FileOps for OkOps {
     fn write(&self, _inode: &Inode, _off: u64, buf: &[u8]) -> KResult<usize> { Ok(buf.len()) }
 }
 
-fn file_of(ft: FileType) -> Arc<File> {
+fn file_of(ft: FileType) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x7777, mk_mode(ft, 0o755), default_inode_ops(), Arc::new(OkOps)).build();
     let dentry = Dentry::new(None, "d".into(), Arc::clone(&ino));
     File::new(ino, dentry, OpenFlags::O_RDONLY)

@@ -176,32 +176,32 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags, size: u64) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags, size: u64) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), default_file_ops()).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
     File::new(ino, dentry, flags)
 }
 
-fn mk_file_with_ops(flags: OpenFlags, size: u64, ops: Arc<IoctlOps>) -> Arc<File> {
+fn mk_file_with_ops(flags: OpenFlags, size: u64, ops: Arc<IoctlOps>) -> vfs::FileRef {
     mk_file_with_ops_type(FileType::Regular, flags, size, ops)
 }
 
-fn mk_file_with_ops_type(ft: FileType, flags: OpenFlags, size: u64, ops: Arc<IoctlOps>) -> Arc<File> {
+fn mk_file_with_ops_type(ft: FileType, flags: OpenFlags, size: u64, ops: Arc<IoctlOps>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), ops, default_file_ops()).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
     File::new(ino, dentry, flags)
 }
 
-fn mk_file_with_fop(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>) -> Arc<File> {
+fn mk_file_with_fop(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), fop).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
     File::new(ino, dentry, flags)
 }
 
-fn mk_file_with_uuid(uuid: [u8; 16]) -> Arc<File> {
+fn mk_file_with_uuid(uuid: [u8; 16]) -> vfs::FileRef {
     let fs_ty = vfs::fs::FsType::new("uuidfs", 0x1600, vfs::fs::FsFlags::empty(), Box::new(|_, _, _, _, _, _| Err(VfsError::Enotty)));
     let sb = SuperBlock::new(fs_ty, Arc::new(SimpleSuperOps {
         magic: 0x1600,
@@ -217,7 +217,7 @@ fn mk_file_with_uuid(uuid: [u8; 16]) -> Arc<File> {
     File::new(ino, dentry, OpenFlags::O_RDONLY)
 }
 
-fn mk_file_with_sysfs_name(sysfs_name: Option<&str>) -> Arc<File> {
+fn mk_file_with_sysfs_name(sysfs_name: Option<&str>) -> vfs::FileRef {
     let fs_ty = vfs::fs::FsType::new("sysfsnamefs", 0x1601, vfs::fs::FsFlags::empty(), Box::new(|_, _, _, _, _, _| Err(VfsError::Enotty)));
     let sb = SuperBlock::new(fs_ty, Arc::new(SimpleSuperOps {
         magic: 0x1601,
@@ -233,12 +233,12 @@ fn mk_file_with_sysfs_name(sysfs_name: Option<&str>) -> Arc<File> {
     File::new(ino, dentry, OpenFlags::O_RDONLY)
 }
 
-fn mk_block_file(name: &str, flags: OpenFlags, blocks: u64) -> (Arc<File>, Arc<block::blockdev::MemDisk<sync::Inode>>) {
+fn mk_block_file(name: &str, flags: OpenFlags, blocks: u64) -> (vfs::FileRef, Arc<block::blockdev::MemDisk<sync::Inode>>) {
     mk_block_file_with_block_size(name, flags, TEST_SECTOR_BYTES, blocks)
 }
 
 fn mk_block_file_with_block_size(name: &str, flags: OpenFlags, block_size: u32,
-    blocks: u64) -> (Arc<File>, Arc<block::blockdev::MemDisk<sync::Inode>>) {
+    blocks: u64) -> (vfs::FileRef, Arc<block::blockdev::MemDisk<sync::Inode>>) {
     let disk = block::blockdev::MemDisk::<sync::Inode>::new(block_size, blocks);
     let idx = block::registry::register(name, Arc::clone(&disk) as Arc<dyn block::blockdev::BlockDevice>);
     assert_ne!(idx, 0, "block registry should publish the test disk");
@@ -269,6 +269,6 @@ mod fileattr_tests;
 #[path = "sys_ioctl_shape/tests/remap.rs"]
 mod remap_tests;
 
-fn file_for(fdt: &FdTable, fd: i32) -> Arc<File> {
+fn file_for(fdt: &FdTable, fd: i32) -> vfs::FileRef {
     fdt.get(fd).expect("fd installed")
 }

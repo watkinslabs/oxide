@@ -4,7 +4,6 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::file::File;
 use crate::types::VfsError;
 
 pub type KResult<T> = core::result::Result<T, VfsError>;
@@ -37,7 +36,7 @@ pub enum FsContextPhase {
 pub enum FsValue {
     Flag,
     String(String),
-    File { fd: i32, file: Arc<File> },
+    File { fd: i32, file: crate::FileRef },
     Filename { path: String, dirfd: i32, empty: bool },
     Blob(Vec<u8>),
 }
@@ -83,7 +82,7 @@ impl FsParameter {
     /// `FSCONFIG_SET_FD`: `fd` is the caller's passed descriptor, `file`
     /// the reference pinned for the duration of the parse.
     /// # C: O(len key)
-    pub fn fd(key: &str, fd: i32, file: Arc<File>) -> Self { Self { key: key.to_string(), value: FsValue::File { fd, file } } }
+    pub fn fd(key: &str, fd: i32, file: crate::FileRef) -> Self { Self { key: key.to_string(), value: FsValue::File { fd, file } } }
     /// # C: O(len key+path)
     pub fn path_at(key: &str, path: &str, dirfd: i32, empty: bool) -> Self {
         Self { key: key.to_string(), value: FsValue::Filename { path: path.to_string(), dirfd, empty } }
@@ -101,7 +100,7 @@ impl FsParameter {
     pub fn as_fd(&self) -> Option<i32> { match &self.value { FsValue::File { fd, .. } => Some(*fd), _ => None } }
     /// `param->file` — the pinned open file the fd named.
     /// # C: O(1)
-    pub fn as_file(&self) -> Option<&Arc<File>> { match &self.value { FsValue::File { file, .. } => Some(file), _ => None } }
+    pub fn as_file(&self) -> Option<&crate::FileRef> { match &self.value { FsValue::File { file, .. } => Some(file), _ => None } }
     /// # C: O(1)
     pub fn as_path(&self) -> Option<(&str, i32, bool)> {
         match &self.value { FsValue::Filename { path, dirfd, empty } => Some((path, *dirfd, *empty)), _ => None }

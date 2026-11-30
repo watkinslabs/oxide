@@ -67,7 +67,7 @@ fn mounted() -> (Arc<F2fs>, Arc<SuperBlock>) {
 }
 
 /// A handle on `inode`, as `open` produces one. # C: O(1)
-fn open_file(inode: &InodeRef) -> (Arc<File>, Arc<Dentry>) {
+fn open_file(inode: &InodeRef) -> (vfs::FileRef, Arc<Dentry>) {
     let dentry = Dentry::new_root(inode.clone());
     (File::new(inode.clone(), dentry.clone(), OpenFlags::O_RDWR), dentry)
 }

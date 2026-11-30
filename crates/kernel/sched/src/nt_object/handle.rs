@@ -169,24 +169,24 @@ impl NtHandleTable {
     }
 
     /// Wrap one VFS open description in a process-local NT object. # C: O(1)
-    pub fn new_file(&self, file: Arc<vfs::File>) -> Arc<NtObject> {
+    pub fn new_file(&self, file: vfs::FileRef) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::new_file(id, file)
     }
 
     /// Wrap a VFS open description with a claimed Windows sharing mode. # C: O(1)
-    pub fn new_file_with_share(&self, file: Arc<vfs::File>, share: Arc<NtFileShare>) -> Arc<NtObject> {
+    pub fn new_file_with_share(&self, file: vfs::FileRef, share: Arc<NtFileShare>) -> Arc<NtObject> {
         self.new_file_with_share_and_delete(file, share, false)
     }
 
     /// Wrap a VFS file with sharing and final-close deletion state. # C: O(1)
-    pub fn new_file_with_share_and_delete(&self, file: Arc<vfs::File>, share: Arc<NtFileShare>, delete: bool) -> Arc<NtObject> {
+    pub fn new_file_with_share_and_delete(&self, file: vfs::FileRef, share: Arc<NtFileShare>, delete: bool) -> Arc<NtObject> {
         let info = NtFileInfo::from_file(file.as_ref(), 0);
         self.new_file_with_share_and_delete_and_info(file, share, delete, info)
     }
 
     /// Wrap a VFS file with sharing, deletion, and Windows descriptor metadata. # C: O(1)
-    pub fn new_file_with_share_and_delete_and_info(&self, file: Arc<vfs::File>, share: Arc<NtFileShare>, delete: bool, info: NtFileInfo) -> Arc<NtObject> {
+    pub fn new_file_with_share_and_delete_and_info(&self, file: vfs::FileRef, share: Arc<NtFileShare>, delete: bool, info: NtFileInfo) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let delete_state = NtDeleteOnClose::new(file.as_ref(), delete);
         NtObject::new_file_with_share_and_info(id, file, info, Some(share), delete_state)
@@ -207,31 +207,31 @@ impl NtHandleTable {
     }
 
     /// Wrap a VFS file in a section object. # C: O(1)
-    pub fn new_file_section(&self, file: Arc<vfs::File>, size: usize) -> Arc<NtObject> {
+    pub fn new_file_section(&self, file: vfs::FileRef, size: usize) -> Arc<NtObject> {
         self.new_file_section_with_flags(file, size, 0)
     }
     /// Wrap a VFS file in a section carrying protocol-visible flags. # C: O(1)
-    pub fn new_file_section_with_flags(&self, file: Arc<vfs::File>, size: usize, flags: u32) -> Arc<NtObject> {
+    pub fn new_file_section_with_flags(&self, file: vfs::FileRef, size: usize, flags: u32) -> Arc<NtObject> {
         self.new_file_section_with_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC)
     }
     /// Wrap a VFS file in a section with maximum view protection. # C: O(1)
-    pub fn new_file_section_with_protection(&self, file: Arc<vfs::File>, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<NtObject> {
+    pub fn new_file_section_with_protection(&self, file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::new_section(id, NtSection::from_file_with_protection(file, size, flags, protection))
     }
 
     /// Wrap a VFS file in a section while retaining its mapping share claim. # C: O(1)
-    pub fn new_file_section_with_share(&self, file: Arc<vfs::File>, size: usize, flags: u32, share: Arc<NtFileShare>) -> Arc<NtObject> {
+    pub fn new_file_section_with_share(&self, file: vfs::FileRef, size: usize, flags: u32, share: Arc<NtFileShare>) -> Arc<NtObject> {
         self.new_file_section_with_share_and_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, share)
     }
     /// Wrap a VFS file in a section with sharing and maximum protection. # C: O(1)
-    pub fn new_file_section_with_share_and_protection(&self, file: Arc<vfs::File>, size: usize, flags: u32, protection: vmm::VmaProt, share: Arc<NtFileShare>) -> Arc<NtObject> {
+    pub fn new_file_section_with_share_and_protection(&self, file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt, share: Arc<NtFileShare>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::new_section(id, NtSection::from_file_with_share_and_protection(file, size, flags, protection, share))
     }
 
     /// Wrap one parsed image in an image-attributed section object. # C: O(1)
-    pub fn new_image_section(&self, image: Arc<pe::ImageSection>, file: Arc<vfs::File>, flags: u32, share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
+    pub fn new_image_section(&self, image: Arc<pe::ImageSection>, file: vfs::FileRef, flags: u32, share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::new_section(id, NtSection::from_image(image, file, flags, share))
     }

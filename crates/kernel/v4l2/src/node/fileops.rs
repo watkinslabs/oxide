@@ -282,7 +282,7 @@ pub fn is_video_inode(inode: &InodeRef) -> bool { inode.private::<VideoInode>().
 /// in whole, worked on as bytes and copied back — the reference's shape, and
 /// what keeps the command surface itself free of user-memory access.
 /// # C: per command
-pub fn handle_ioctl(file: &Arc<File>, req: u64, arg: u64) -> Option<i64> {
+pub fn handle_ioctl(file: &vfs::FileRef, req: u64, arg: u64) -> Option<i64> {
     if !is_video_inode(&file.inode()) { return None; }
     if !cmds::is_v4l2(req) { return Some(-(syscall::errno::Errno::Enotty.as_i32() as i64)); }
     let Some(open) = opened(file) else {

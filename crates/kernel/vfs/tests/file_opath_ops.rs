@@ -30,7 +30,7 @@ impl FileOps for AlwaysOkOps {
     fn write(&self, _inode: &Inode, _o: u64, b: &[u8]) -> KResult<usize> { Ok(b.len()) }
 }
 
-fn opath_file() -> Arc<File> {
+fn opath_file() -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x9a7, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(AlwaysOkOps))
         .size(4096).build();
     let d = Dentry::new(None, "p".into(), Arc::clone(&ino));

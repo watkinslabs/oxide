@@ -97,7 +97,7 @@ fn install_current(fdt: Option<Arc<vfs::FdTable>>) {
     CURRENT_TASK_PTR.store(task as *const sched::Task as u64, Ordering::Release);
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -121,7 +121,7 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
     vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
 }
 
-fn install_fd(file: Arc<vfs::File>) -> i32 {
+fn install_fd(file: vfs::FileRef) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install hosted fd");
     install_current(Some(fdt));

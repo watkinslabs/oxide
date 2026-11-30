@@ -8,10 +8,10 @@ use crate::*;
 use super::common::{file, inet_file, rights_control};
 use crate::test_support::unpoliced;
 
-struct UnixMalformedPayload { target: Arc<vfs::File>, fd: i32, payload_called: bool }
+struct UnixMalformedPayload { target: vfs::FileRef, fd: i32, payload_called: bool }
 
 impl MessageIo for UnixMalformedPayload {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self) -> KResult<Option<Message>> {
         Ok(Some(Message { requested_len: 1, control: rights_control(&[self.fd]),
@@ -49,11 +49,11 @@ fn unix_scm_is_pinned_before_atomic_payload_fault_and_cleaned_on_failure() {
 }
 
 struct ReuseDuringPayload {
-    target: Arc<vfs::File>, table: Arc<vfs::FdTable>, fd: i32, held: Arc<vfs::File>,
+    target: vfs::FileRef, table: Arc<vfs::FdTable>, fd: i32, held: vfs::FileRef,
 }
 
 impl MessageIo for ReuseDuringPayload {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self) -> KResult<Option<Message>> {
         Ok(Some(Message { requested_len: 1, control: rights_control(&[self.fd]),
@@ -86,12 +86,12 @@ fn unix_scm_pin_survives_exact_fd_reuse_during_payload_import() {
 }
 
 struct BatchReuseDuringPayload {
-    target: Arc<vfs::File>, table: Arc<vfs::FdTable>, fd: i32, held: Arc<vfs::File>,
+    target: vfs::FileRef, table: Arc<vfs::FdTable>, fd: i32, held: vfs::FileRef,
     published: bool,
 }
 
 impl BatchIo for BatchReuseDuringPayload {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self, index: u32) -> KResult<Option<Message>> {
         assert_eq!(index, 0);

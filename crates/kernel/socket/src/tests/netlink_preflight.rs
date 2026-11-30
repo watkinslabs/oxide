@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::*;
 
-fn netlink_file() -> Arc<vfs::File> {
+fn netlink_file() -> vfs::FileRef {
     let socket = Arc::new(netlink::NetlinkSocket::new(netlink::proto::NETLINK_ROUTE,
         &network_namespace::initial()));
     let inode = netlink::make_netlink_socket_inode(socket);
@@ -21,11 +21,11 @@ fn valid_netlink_payload() -> Vec<u8> {
 }
 
 struct BadPayload {
-    target: Arc<vfs::File>, error: Error, payload_called: bool,
+    target: vfs::FileRef, error: Error, payload_called: bool,
 }
 
 impl MessageIo for BadPayload {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self) -> KResult<Option<Message>> {
         Ok(Some(Message { requested_len: oversized(), ..Message::default() }))
@@ -49,11 +49,11 @@ fn netlink_emsgsize_precedes_payload_fault_or_allocation_failure() {
 }
 
 struct PreflightBatch {
-    target: Arc<vfs::File>, payload_calls: Vec<u32>, published: Vec<(u32, u32)>,
+    target: vfs::FileRef, payload_calls: Vec<u32>, published: Vec<(u32, u32)>,
 }
 
 impl BatchIo for PreflightBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self, index: u32) -> KResult<Option<Message>> {
         let requested_len = if index == 0 { 16 } else { oversized() };

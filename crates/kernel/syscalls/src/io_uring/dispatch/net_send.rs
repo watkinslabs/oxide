@@ -15,7 +15,7 @@
 //
 // The gather itself is one pass over the pieces into one payload, in order.
 
-use alloc::sync::Arc;
+
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
@@ -170,7 +170,7 @@ impl GatherSend<'_> {
 }
 
 impl socket::MessageIo for GatherSend<'_> {
-    fn file(&mut self) -> socket::KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> socket::KResult<vfs::FileRef> {
         // SAFETY: running task on this CPU; preempt-off; fd-table view is stable for lookup.
         let table = unsafe { self.task.fd_table_ref() }.ok_or(socket::Error::Ebadf)?;
         table.get(self.fd).map_err(|_| socket::Error::Ebadf)

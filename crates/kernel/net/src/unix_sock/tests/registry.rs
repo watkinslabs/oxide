@@ -82,7 +82,7 @@ fn abstract_names_are_byte_identity_not_utf8_strings() {
 /// inode subscriber list, the single owner of that fact. Returns the list to
 /// subscribe test wake counters on, plus the file keeping the binding alive.
 fn watch_listener(listener: &Arc<crate::unix_sock::UnixListener>)
-    -> (Arc<vfs::PollSubscribers>, Arc<vfs::File>)
+    -> (Arc<vfs::PollSubscribers>, vfs::FileRef)
 {
     let sock = Arc::new(crate::sock::InetSocket::new_unix());
     *sock.kind.lock() = crate::sock::SockKind::UnixListener(listener.clone());

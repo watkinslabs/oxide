@@ -54,7 +54,7 @@ fn boot_hosted_pmm() {
 /// description over it. `mnt_id == 0` (no vfsmount) is Linux's internal-mount
 /// identity: `mnt_flags == 0`, i.e. strictatime, so every read is expected to
 /// stamp unless something else forbids it.
-fn open_file(name: &str, flags: OpenFlags, atime: i64, mtime: i64) -> (Arc<TmpfsFs>, Arc<File>, vfs::InodeHold) {
+fn open_file(name: &str, flags: OpenFlags, atime: i64, mtime: i64) -> (Arc<TmpfsFs>, vfs::FileRef, vfs::InodeHold) {
     let tfs = TmpfsFs::new(String::from("atimefs"));
     let root = tfs.root_inode();
     let ino = root.create_child(name, 0o644, &CreateCtx::root()).expect("create");

@@ -38,7 +38,7 @@ pub fn sys_socketpair(args: &SyscallArgs) -> i64 {
 
 fn create_files(domain: u32, raw_type: u32, protocol: u32, has_net_raw: bool, cur: &sched::Task,
                 net_namespace: network_namespace::NetworkNamespaceRef)
-    -> Result<(Arc<vfs::File>, Arc<vfs::File>), i64>
+    -> Result<(vfs::FileRef, vfs::FileRef), i64>
 {
     // Linux creates both sockets before asking the protocol for a pair, so the
     // per-family creation gates (including the raw-socket capability) outrank
@@ -92,7 +92,7 @@ fn create_files(domain: u32, raw_type: u32, protocol: u32, has_net_raw: bool, cu
         p.set_end_sid(net::UnixEnd::A, pair_sid);
         p.set_end_sid(net::UnixEnd::B, pair_sid);
     }
-    let make_file = |end: net::UnixEnd| -> Result<Arc<vfs::File>, i64> {
+    let make_file = |end: net::UnixEnd| -> Result<vfs::FileRef, i64> {
         let error = if let Some(p) = &stream { p.end_error(end) }
             else if let Some(p) = &msg { p.end_error(end) }
             else { Arc::new(net::SocketError::new()) };

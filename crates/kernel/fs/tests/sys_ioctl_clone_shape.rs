@@ -112,7 +112,7 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_file_with_fop(flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>) -> Arc<File> {
+fn mk_file_with_fop(flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(FileType::Regular, 0o644), default_inode_ops(), fop).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
@@ -129,7 +129,7 @@ fn remap_sb(block_size: u32) -> &'static Arc<SuperBlock> {
     Box::leak(Box::new(sb))
 }
 
-fn mk_file_with_fop_on_sb(flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, sb: &'static Arc<SuperBlock>) -> Arc<File> {
+fn mk_file_with_fop_on_sb(flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, sb: &'static Arc<SuperBlock>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(FileType::Regular, 0o644), default_inode_ops(), fop).size(size).sb(Arc::downgrade(sb)).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));

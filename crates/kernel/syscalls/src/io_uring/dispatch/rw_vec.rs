@@ -82,7 +82,7 @@ pub fn vec_fixed(op: &Op) -> i64 {
 /// Move one segment's worth of bytes through the pinned frames, advancing the
 /// file position as it goes. Returns what moved and the failure that stopped
 /// it, if any. # C: O(len)
-fn run_window(file: &Arc<vfs::File>, buf: &Arc<crate::io_uring::pin::PinnedRange>,
+fn run_window(file: &vfs::FileRef, buf: &Arc<crate::io_uring::pin::PinnedRange>,
               off: u64, len: u64, pos: &mut Option<i64>, write: bool) -> (u64, i64)
 {
     let mut failed: i64 = 0;

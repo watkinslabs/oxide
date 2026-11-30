@@ -58,7 +58,7 @@ impl FileOps for PollOps {
     fn poll(&self, _inode: &vfs::inode::Inode) -> u32 { self.mask }
 }
 
-fn file(ino: u64, mask: u32) -> Arc<File> {
+fn file(ino: u64, mask: u32) -> vfs::FileRef {
     let inode = InodeBuilder::new(
         ino, mk_mode(FileType::Regular, 0o600), default_inode_ops(),
         Arc::new(PollOps { mask }),

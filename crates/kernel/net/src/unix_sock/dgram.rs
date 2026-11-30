@@ -11,7 +11,7 @@ pub struct UnixDgram {
     /// Sender's (pid, uid, gid) at sendmsg time.
     pub creds: crate::unix_sock::MsgCred,
     /// F189: SCM_RIGHTS — files carried alongside the payload.
-    pub fds: Vec<Arc<vfs::File>>,
+    pub fds: Vec<vfs::FileRef>,
 }
 
 pub struct UnixDgramRecord {

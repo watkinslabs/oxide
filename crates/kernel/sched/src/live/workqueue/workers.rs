@@ -82,6 +82,7 @@ extern "C" fn kworker_manager(arg: usize) -> ! {
 /// # C: O(N_cpus)
 #[cfg(target_os = "oxide-kernel")]
 pub fn spawn_kworkers() -> Result<(), crate::live::SpawnError> {
+    super::incoming::install();
     let online = (cpu::smp::online_count() as usize).min(MAX_CPUS);
     for n in 0..online {
         // SAFETY: global_for is sound for any index; None unless CPU n is online + scheduling.

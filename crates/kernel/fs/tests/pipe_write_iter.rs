@@ -12,7 +12,7 @@ const FIFO_INO: u64 = 0xf1f0_1000;
 /// calculation below is derived from that capacity: `PIPE_BUF` is the atomic
 /// unit, never the size of the ring, and a test that assumes the two are equal
 /// stops testing what its name says the moment the default size moves.
-fn pipe(flags: OpenFlags) -> (Arc<File>, Arc<File>, usize) {
+fn pipe(flags: OpenFlags) -> (vfs::FileRef, vfs::FileRef, usize) {
     let ino = fs::pipe::make_pipe_inode().expect("pipe inode");
     let p = fs::pipe::pipe_data(&ino).expect("pipe data");
     p.readers.store(1, Ordering::Release);

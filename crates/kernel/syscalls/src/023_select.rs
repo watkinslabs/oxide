@@ -66,7 +66,7 @@ const NSEC_PER_USEC: i64 = 1_000;
 
 struct SelectedFile {
     fd: u64,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     read: bool,
     write: bool,
     except: bool,

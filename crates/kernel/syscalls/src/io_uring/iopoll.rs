@@ -47,7 +47,7 @@ pub fn file_pollable(file: &File) -> bool { file.can_iopoll() }
 /// with no poll would put a target in the loop's set that never reaps
 /// anything. # C: O(1)
 pub fn outstanding_file(inode: &IoUringInode, sqe: &crate::io_uring_sqe::Sqe)
-    -> Option<Arc<File>>
+    -> Option<vfs::FileRef>
 {
     use crate::io_uring_abi::ops::*;
     if !polled(inode) { return None; }
@@ -72,8 +72,8 @@ pub fn outstanding_file(inode: &IoUringInode, sqe: &crate::io_uring_sqe::Sqe)
 /// for the loop to keep polling. Both lists are walked because both can hold a
 /// polled transfer — one the backend owns, and one a worker is still to reach.
 /// # C: O(N_queued + N_inflight)
-fn targets(inode: &Arc<IoUringInode>) -> Vec<Arc<File>> {
-    let mut out: Vec<Arc<File>> = Vec::new();
+fn targets(inode: &Arc<IoUringInode>) -> Vec<vfs::FileRef> {
+    let mut out: Vec<vfs::FileRef> = Vec::new();
     for req in inode.queued_reqs().into_iter().chain(inode.inflight_reqs()) {
         let Some(f) = req.inner.lock().iopoll_file.clone() else { continue };
         // Deduplicated: one backend asked twice in a pass reaps nothing extra
@@ -87,7 +87,7 @@ fn targets(inode: &Arc<IoUringInode>) -> Vec<Arc<File>> {
 
 /// One pass over every outstanding backend. Reports how many completions the
 /// backends delivered. # C: O(N_targets) poll calls
-fn poll_once(files: &[Arc<File>]) -> usize {
+fn poll_once(files: &[vfs::FileRef]) -> usize {
     files.iter().filter_map(|f| f.iopoll()).sum()
 }
 

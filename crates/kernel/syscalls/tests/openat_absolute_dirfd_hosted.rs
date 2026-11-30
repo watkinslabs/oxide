@@ -159,7 +159,7 @@ fn root_vfs_path(root_dentry: &std::sync::Arc<Dentry>) -> VfsPath {
     VfsPath { mnt_id: 1, dentry: root_dentry.clone(), inode: root_dentry.inode().unwrap(), last_component: None }
 }
 
-fn mk_file(_ino: u64, inode: InodeRef) -> std::sync::Arc<File> {
+fn mk_file(_ino: u64, inode: InodeRef) -> vfs::FileRef {
     let dentry = Dentry::new_root(inode.clone());
     File::new(inode, dentry, OpenFlags::O_RDWR)
 }

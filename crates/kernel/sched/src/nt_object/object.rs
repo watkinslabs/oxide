@@ -51,7 +51,7 @@ pub struct NtObject {
     pub(super) job: Option<Arc<NtJob>>,
     pub(super) pipe: Option<Arc<NtPipe>>,
     pub(super) pipe_endpoint: Option<Arc<NtPipeEndpoint>>,
-    pub(super) file: Option<Arc<vfs::File>>,
+    pub(super) file: Option<vfs::FileRef>,
     pub(super) file_info: Option<NtFileInfo>,
     pub(super) section: Option<Arc<NtSection>>,
     pub(super) symbolic_link: Option<Arc<NtSymbolicLink>>,
@@ -77,7 +77,7 @@ pub struct NtSection {
     bytes: Arc<[u8]>,
     size: usize,
     protection: vmm::VmaProt,
-    file: Option<Arc<vfs::File>>,
+    file: Option<vfs::FileRef>,
     flags: u32,
     image: Option<Arc<pe::ImageSection>>,
     // The claim is intentionally retained for the section lifetime; dropping
@@ -109,30 +109,30 @@ impl NtSection {
         Some(Arc::new(Self { bytes: bytes.into(), size, protection, file: None, flags, image: None, _file_share: None }))
     }
     /// Construct a file-backed section retaining the VFS open description. # C: O(1)
-    pub fn from_file(file: Arc<vfs::File>, size: usize) -> Arc<Self> {
+    pub fn from_file(file: vfs::FileRef, size: usize) -> Arc<Self> {
         Self::from_file_with_flags(file, size, 0)
     }
     /// Construct file-backed section backing with protocol-visible flags. # C: O(1)
-    pub fn from_file_with_flags(file: Arc<vfs::File>, size: usize, flags: u32) -> Arc<Self> {
+    pub fn from_file_with_flags(file: vfs::FileRef, size: usize, flags: u32) -> Arc<Self> {
         Self::from_file_with_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC)
     }
     /// Construct file-backed section backing with maximum view protection. # C: O(1)
-    pub fn from_file_with_protection(file: Arc<vfs::File>, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<Self> {
+    pub fn from_file_with_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<Self> {
         Arc::new(Self { bytes: Arc::from(&[][..]), size, protection, file: Some(file), flags, image: None, _file_share: None })
     }
     /// Construct a file-backed section retaining its mapping share claim. # C: O(1)
-    pub fn from_file_with_share(file: Arc<vfs::File>, size: usize, flags: u32, file_share: Arc<NtFileShare>) -> Arc<Self> {
+    pub fn from_file_with_share(file: vfs::FileRef, size: usize, flags: u32, file_share: Arc<NtFileShare>) -> Arc<Self> {
         Self::from_file_with_share_and_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, file_share)
     }
     /// Construct file-backed section backing with sharing and maximum protection. # C: O(1)
-    pub fn from_file_with_share_and_protection(file: Arc<vfs::File>, size: usize, flags: u32, protection: vmm::VmaProt, file_share: Arc<NtFileShare>) -> Arc<Self> {
+    pub fn from_file_with_share_and_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt, file_share: Arc<NtFileShare>) -> Arc<Self> {
         Arc::new(Self { bytes: Arc::from(&[][..]), size, protection, file: Some(file), flags, image: None, _file_share: Some(file_share) })
     }
     /// Construct an image-attributed section over one parsed image. The view
     /// bytes are the image's own layout, so the extent is SizeOfImage and the
     /// retained file description exists only for identity, never for backing.
     /// # C: O(1)
-    pub fn from_image(image: Arc<pe::ImageSection>, file: Arc<vfs::File>, flags: u32, file_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
+    pub fn from_image(image: Arc<pe::ImageSection>, file: vfs::FileRef, flags: u32, file_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
         let size = image.size();
         let protection = image_protection(&image);
         Arc::new(Self { bytes: Arc::clone(&image.bytes), size, protection, file: Some(file), flags, image: Some(image), _file_share: file_share })
@@ -146,7 +146,7 @@ impl NtSection {
     /// Return the maximum protection permitted for views. # C: O(1)
     pub fn protection(&self) -> vmm::VmaProt { self.protection }
     /// Return the retained file description, if this is file-backed. # C: O(1)
-    pub fn file(&self) -> Option<Arc<vfs::File>> { self.file.clone() }
+    pub fn file(&self) -> Option<vfs::FileRef> { self.file.clone() }
     /// Return protocol-visible mapping flags. # C: O(1)
     pub fn flags(&self) -> u32 { self.flags }
 }
@@ -192,18 +192,18 @@ impl NtObject {
             section: None, symbolic_link: None, task: None, job: None, pipe: None, pipe_endpoint: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None) })
     }
     /// Create a file object retaining the canonical VFS open description. # C: O(1)
-    pub fn new_file(id: u64, file: Arc<vfs::File>) -> Arc<Self> {
+    pub fn new_file(id: u64, file: vfs::FileRef) -> Arc<Self> {
         let delete = NtDeleteOnClose::new(file.as_ref(), false);
         let info = NtFileInfo::from_file(file.as_ref(), 0);
         Self::new_file_with_share_and_info(id, file, info, None, delete)
     }
     /// Create a file object retaining its Windows sharing claim. # C: O(1)
-    pub fn new_file_with_share(id: u64, file: Arc<vfs::File>, file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
+    pub fn new_file_with_share(id: u64, file: vfs::FileRef, file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
         let info = NtFileInfo::from_file(file.as_ref(), 0);
         Self::new_file_with_share_and_info(id, file, info, file_share, delete_on_close)
     }
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
-    pub fn new_file_with_share_and_info(id: u64, file: Arc<vfs::File>, info: NtFileInfo,
+    pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::File, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: Some(file), file_info: Some(info), section: None, symbolic_link: None, task: None, file_share, delete_on_close, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None) })
     }
@@ -320,7 +320,7 @@ impl NtObject {
     }
 
     /// Return the canonical VFS open description carried by a file object. # C: O(1)
-    pub fn file(&self) -> Option<Arc<vfs::File>> { self.file.clone() }
+    pub fn file(&self) -> Option<vfs::FileRef> { self.file.clone() }
     /// Return the descriptor metadata retained at NT file creation. # C: O(1)
     pub fn file_info(&self) -> Option<NtFileInfo> { self.file_info }
     pub fn set_file_completion(&self, port: Arc<NtCompletionPort>, key: u64) -> bool {

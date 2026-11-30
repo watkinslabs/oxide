@@ -74,7 +74,7 @@ pub fn service() { QUEUES.drain(this_cpu(), exec); }
 /// # Ctx: IRQ tail, DAIF.I set, hardirq/softirq accounting retired
 pub fn finish_cpu_offline_tail() {
     let cpu = this_cpu();
-    if !::cpu::smp::offline_tail_requested(cpu as u32) { return; }
+    if !crate::offline_tail::ready(cpu as u32) { return; }
     let (curr_idle, nr_running) = match sched::live::runqueue::global() {
         Some(rq) => (rq.curr_is_idle(), rq.nr_running.load(core::sync::atomic::Ordering::Acquire)),
         None => (false, 0),
@@ -84,27 +84,23 @@ pub fn finish_cpu_offline_tail() {
     if !curr_idle || nr_running != 0 || wake.0 || wake.1 != 0 || pending != 0 {
         ::cpu::smp::reject_offline(cpu as u32); return;
     }
-    // SAFETY: the post-dispatch tail owns this PE's timer and CPU interface;
-    // all local deferred work has been drained and new placement is excluded.
+    if !crate::offline_tail::begin_commit(cpu as u32) { return; }
+    // SAFETY: this PE owns the committed transition with IRQs masked.
     unsafe {
         hal_aarch64::timer::timer_disarm();
-        crate::gic::cpu_interface_disable();
-    }
-    // SAFETY: this PE is idle and has completed the ordinary IRQ tail.
-    if !unsafe { ::cpu::smp::mark_offline(cpu as u32) } {
-        ::cpu::smp::reject_offline(cpu as u32); return;
+        crate::gic::set_cpu_group1_enabled(false);
     }
     ::cpu::smp::finish_offline(cpu as u32);
-    // SAFETY: PSCI CPU_OFF is the architecture hotplug play-dead primitive
-    // and does not return on success.
-    let status = unsafe { hal_aarch64::psci::cpu_off() };
-    // Firmware refusal leaves this PE executing; restore canonical topology
-    // before publishing refusal to the sender.
-    // SAFETY: firmware refusal leaves this same PE executing and therefore
-    // exclusively owning its canonical online-state transition.
-    unsafe { ::cpu::smp::mark_online(cpu as u32); }
-    let _ = status;
-    ::cpu::smp::reject_offline(cpu as u32);
+    // SAFETY: successful PSCI CPU_OFF cannot return through this frame.
+    unsafe { hal_aarch64::psci::cpu_off(); }
+    // SAFETY: a returning PSCI call left this same PE running with IRQs
+    // masked. Restore its IRQ delivery and clockevent before reopening ACTIVE.
+    unsafe {
+        ::cpu::smp::restore_offline_refusal_with(cpu as u32, || {
+            crate::gic::set_cpu_group1_enabled(true);
+            crate::deadline::rearm_local();
+        });
+    }
 }
 
 /// Send the call-function SGI to one logical CPU.

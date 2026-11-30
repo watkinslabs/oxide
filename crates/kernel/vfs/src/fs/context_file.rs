@@ -34,7 +34,7 @@ fn file_ops() -> Arc<ContextOps> {
 
 /// Create the original read/write file. The dentry constructor transfers a
 /// newly allocated pseudo dentry's birth reference. # C: O(1)
-pub fn new_fs_context_file(fc: FsContext, cred: FileCred, make_dentry: impl FnOnce(InodeRef) -> Arc<Dentry>) -> Arc<File> {
+pub fn new_fs_context_file(fc: FsContext, cred: FileCred, make_dentry: impl FnOnce(InodeRef) -> Arc<Dentry>) -> crate::FileRef {
     let inode = InodeHold::adopt(InodeBuilder::new(crate::get_next_ino().into(),
         mk_mode(FileType::Regular, 0o600), default_inode_ops(), default_file_ops()).build());
     let dentry = make_dentry(inode.inode().clone());

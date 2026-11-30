@@ -76,7 +76,7 @@ pub struct ReqInner {
     /// The request is a punted operation being retried after its poll fired.
     pub poll_retry: bool,
     /// The description an armed poll reads its readiness from.
-    pub poll_file: Option<Arc<vfs::File>>,
+    pub poll_file: Option<vfs::FileRef>,
     /// The readiness callback registered on that description. Owned here
     /// because the description holds only a weak reference to it.
     pub poll_waker: Option<Arc<super::poll::PollWaker>>,
@@ -91,7 +91,7 @@ pub struct ReqInner {
     /// is a readiness subscription ("tell me when this can be read"), this one
     /// names a backend to ask "have you finished my I/O". Sharing one field
     /// would make a readiness wait drive a completion poll and the reverse.
-    pub iopoll_file: Option<Arc<vfs::File>>,
+    pub iopoll_file: Option<vfs::FileRef>,
     /// A transfer this ring handed to its backend and has not been told the
     /// result of — the reference's `-EIOCBQUEUED` request sitting on
     /// `ctx->iopoll_list`. `Some` is what makes the poll loop reap it; it is

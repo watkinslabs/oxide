@@ -6,14 +6,14 @@
 use alloc::sync::Arc;
 
 use block::{BlockError, CachedPage, InodeId, KResult as BlockResult, PageCache};
-use vfs::{File, MAY_WRITE};
+use vfs::MAY_WRITE;
 use vfs::inode::inode_owner_or_capable;
 use vfs::idmap::IDENTITY;
 use vmm::{FileBacking, FileBackingError, SharedFrame};
 
 /// File backing for `VmaBacking::File`.
 pub struct InodeFileBacking {
-    file: Arc<File>,
+    file: vfs::FileRef,
     /// Read fallback for an inode without an address space.
     cache: PageCache,
     /// Path this backing was established from, for the mapping table a core
@@ -28,7 +28,7 @@ pub struct InodeFileBacking {
 impl InodeFileBacking {
     /// Retain the open file description until the last mapping releases this backing.
     /// # C: O(1)
-    pub fn new(file: Arc<File>, path: alloc::vec::Vec<u8>) -> Arc<Self> {
+    pub fn new(file: vfs::FileRef, path: alloc::vec::Vec<u8>) -> Arc<Self> {
         let noreuse = file.f_mode().contains(vfs::Fmode::NOREUSE);
         Arc::new(Self { file, cache: PageCache::new(), path, noreuse })
     }
@@ -36,7 +36,7 @@ impl InodeFileBacking {
 
 /// Give shared-anonymous and SysV memory a single open file description at creation.
 /// # C: O(1)
-pub(crate) fn anonymous_file(created: vfs::InodeHold) -> Arc<vfs::File> {
+pub(crate) fn anonymous_file(created: vfs::InodeHold) -> vfs::FileRef {
     let inode = created.inode();
     let dentry = vfs::dcache::d_alloc_pseudo("anon", inode.clone(), &crate::anon_dname::MEMFD_OPS);
     vfs::File::new_at(inode.clone(), dentry, vfs::OpenFlags::O_RDWR, 0, sched::cred::current_vfs_file_cred())

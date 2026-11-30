@@ -85,7 +85,7 @@ fn install_current(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags, fop: Arc<dyn FileOps>) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags, fop: Arc<dyn FileOps>) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(ft, 0o644), default_inode_ops(), fop)
         .size(DATA.len() as u64)
@@ -94,7 +94,7 @@ fn mk_file(ft: FileType, flags: OpenFlags, fop: Arc<dyn FileOps>) -> Arc<File> {
     File::new(inode, dentry, flags)
 }
 
-fn mk_pair(src_ft: FileType) -> (Arc<FdTable>, Arc<File>, Arc<File>, i32, i32) {
+fn mk_pair(src_ft: FileType) -> (Arc<FdTable>, vfs::FileRef, vfs::FileRef, i32, i32) {
     let fdt = Arc::new(FdTable::new());
     let src = mk_file(src_ft, OpenFlags::O_RDONLY, Arc::new(ReadOps));
     let dst = mk_file(FileType::Regular, OpenFlags::O_WRONLY, Arc::new(WriteOps));

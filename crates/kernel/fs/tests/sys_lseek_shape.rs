@@ -59,14 +59,14 @@ fn install_current_with_fdt(fdt: Option<Arc<FdTable>>) -> &'static Task {
     task
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags, size: u64) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags, size: u64) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), Arc::new(OkOps)).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
     File::new(ino, dentry, flags)
 }
 
-fn mk_default_regular(size: u64) -> Arc<File> {
+fn mk_default_regular(size: u64) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).size(size).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));

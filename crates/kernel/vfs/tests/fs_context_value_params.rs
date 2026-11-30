@@ -78,7 +78,7 @@ fn register(name: &'static str, params: Option<&'static [FsParamSpec]>) -> Arc<F
 }
 
 /// An open file description standing in for the daemon's `/dev/fuse` channel.
-fn pinned_file() -> Arc<File> {
+fn pinned_file() -> vfs::FileRef {
     let inode = InodeBuilder::new(9, mk_mode(FileType::CharDev, 0o600),
         default_inode_ops(), default_file_ops()).build();
     let dentry = vfs::dentry::Dentry::new_root(inode.clone());

@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::sync::Arc;
 use syscall::errno::Errno;
 use syscall::SyscallArgs;
-use vfs::File;
+
 
 use crate::aio_abi::iocb::{classify, decode, validate_common, validate_fsync, validate_poll,
     wants_ioprio, wants_resfd, AioOp, Iocb};
@@ -36,7 +36,7 @@ pub(crate) fn cur_fdt() -> Option<Arc<vfs::FdTable>> {
 
 /// Signal an `aio_resfd` eventfd by one, the wake an epoll/read waiter on that
 /// fd is expecting. # C: O(1)
-pub(crate) fn signal_resfd(f: &Arc<File>) {
+pub(crate) fn signal_resfd(f: &vfs::FileRef) {
     let one = 1u64.to_ne_bytes();
     let _ = f.inode().write(0, &one);
 }
@@ -126,7 +126,7 @@ fn prepare_and_run(c: &Arc<AioContext>, uiocb: u64, io: &Iocb) -> Result<(), i64
 /// ioprio capability, `RWF_*` admission, and the direction gate — are submit
 /// errors; anything the transfer itself reports becomes the completion result.
 /// # C: O(bytes)
-fn run_rw(op: AioOp, io: &Iocb, file: &Arc<File>) -> Result<i64, i64> {
+fn run_rw(op: AioOp, io: &Iocb, file: &vfs::FileRef) -> Result<i64, i64> {
     use crate::rwf::{kiocb_set_rw_flags, RwCaps, RwDir};
     // `aio_reqprio` is only interpreted when the caller opted in; without the
     // flag an arbitrary value there is ignored rather than rejected.
@@ -169,7 +169,7 @@ fn run_rw(op: AioOp, io: &Iocb, file: &Arc<File>) -> Result<i64, i64> {
 /// splits the offset across two words on x86_64 and takes it whole on aarch64,
 /// so packing it wrongly truncates any aio transfer past 4 GiB.
 /// # C: O(bytes)
-fn dispatch_rw(op: AioOp, io: &Iocb, file: &Arc<File>, eff: crate::rwf::RwEffect) -> i64 {
+fn dispatch_rw(op: AioOp, io: &Iocb, file: &vfs::FileRef, eff: crate::rwf::RwEffect) -> i64 {
     let off = io.offset as u64;
     let one = SyscallArgs { a0: io.fildes as u64, a1: io.buf, a2: io.nbytes, a3: off, a4: 0, a5: 0 };
     match op {
@@ -205,7 +205,7 @@ fn dispatch_rw(op: AioOp, io: &Iocb, file: &Arc<File>, eff: crate::rwf::RwEffect
 /// `RWF_NOWAIT` unvectored read: the description's no-wait transfer, with the
 /// same destination validation the blocking slot applies.
 /// # C: O(bytes)
-fn nowait_read(io: &Iocb, file: &Arc<File>) -> i64 {
+fn nowait_read(io: &Iocb, file: &vfs::FileRef) -> i64 {
     let cnt = crate::userbuf::clamp_rw_count(io.nbytes as usize);
     if cnt == 0 { return 0; }
     if let Err(rv) = validate_user_buf_writable(io.buf, cnt as u64, 1) { return rv; }
@@ -227,8 +227,8 @@ fn nowait_read(io: &Iocb, file: &Arc<File>) -> i64 {
 /// reap — an event loop that waits only on the `aio_resfd` eventfd must be
 /// woken without ever calling `io_getevents`.
 /// # C: O(N_active)
-fn start_poll(c: &Arc<AioContext>, uiocb: u64, io: &Iocb, file: Arc<File>,
-              resfd: Option<Arc<File>>) -> Result<(), i64>
+fn start_poll(c: &Arc<AioContext>, uiocb: u64, io: &Iocb, file: vfs::FileRef,
+              resfd: Option<vfs::FileRef>) -> Result<(), i64>
 {
     let mask = validate_poll(io).map_err(err)?;
     // A file with no wait queue cannot support a pollable request.
@@ -261,7 +261,7 @@ fn start_poll(c: &Arc<AioContext>, uiocb: u64, io: &Iocb, file: Arc<File>,
 }
 
 /// Publish a completion and signal its eventfd. # C: O(1)
-pub(crate) fn finish(c: &AioContext, uiocb: u64, io: &Iocb, res: i64, resfd: Option<&Arc<File>>) {
+pub(crate) fn finish(c: &AioContext, uiocb: u64, io: &Iocb, res: i64, resfd: Option<&vfs::FileRef>) {
     c.complete(IoEvent { data: io.data, obj: uiocb, res, res2: 0 });
     if let Some(f) = resfd { signal_resfd(f); }
 }

@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use crate::{Dentry, FdTable, File, FileType, InodeBuilder, InodeRef, OpenFlags, VfsError};
 use crate::{default_file_ops, default_inode_ops, mk_mode};
 
-fn file(ino: u64) -> Arc<File> {
+fn file(ino: u64) -> crate::FileRef {
     let inode: InodeRef = InodeBuilder::new(
         ino, mk_mode(FileType::Regular, 0o600), default_inode_ops(), default_file_ops(),
     ).build();

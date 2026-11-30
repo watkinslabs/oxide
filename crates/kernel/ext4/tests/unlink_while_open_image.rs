@@ -52,7 +52,7 @@ fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<Super
     (m, sb)
 }
 
-fn open_file(inode: &InodeRef) -> (Arc<File>, Arc<Dentry>) {
+fn open_file(inode: &InodeRef) -> (vfs::FileRef, Arc<Dentry>) {
     let dentry = Dentry::new_root(inode.clone());
     (File::new(inode.clone(), dentry.clone(), OpenFlags::O_RDWR), dentry)
 }

@@ -7,7 +7,7 @@ impl vfs::FileOps for NullOps {
 }
 
 /// Create a socket-typed file for SCM_RIGHTS fixtures. # C: O(1)
-pub(super) fn anon_file() -> alloc::sync::Arc<vfs::File> {
+pub(super) fn anon_file() -> vfs::FileRef {
     let ino: vfs::InodeRef = vfs::InodeBuilder::new(
         0xF00D,
         vfs::mk_mode(vfs::FileType::Socket, 0o600),

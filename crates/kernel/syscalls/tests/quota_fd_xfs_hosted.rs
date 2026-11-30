@@ -242,7 +242,7 @@ fn sb_with_ops(id: &str, ops: Arc<dyn vfs::SuperOps>) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(FdXfsType), ops, 0x5155_4450, 0x445, 4096, id.into(), Arc::new(()))
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -296,14 +296,14 @@ fn install_current(fdt: Arc<vfs::FdTable>) {
     install_current_with_creds(fdt, 0, true);
 }
 
-fn install_fd(file: Arc<vfs::File>) -> i32 {
+fn install_fd(file: vfs::FileRef) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install hosted fd");
     install_current(fdt);
     fd
 }
 
-fn install_fd_with_creds(file: Arc<vfs::File>, euid: u32, cap_sys_admin: bool) -> i32 {
+fn install_fd_with_creds(file: vfs::FileRef, euid: u32, cap_sys_admin: bool) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install hosted fd");
     install_current_with_creds(fdt, euid, cap_sys_admin);

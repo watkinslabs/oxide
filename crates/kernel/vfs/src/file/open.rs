@@ -50,7 +50,7 @@ pub fn open_file_at(
     mnt_id: u64,
     cred: FileCred,
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
-) -> Result<alloc::sync::Arc<File>, VfsError> {
+) -> Result<super::FileRef, VfsError> {
     {
         if flags.contains(OpenFlags::O_DIRECTORY)
             && !flags.contains(OpenFlags::O_TMPFILE)
@@ -94,7 +94,7 @@ pub fn open_file_at(
         };
         if write_ref {
             // The description has not been published or passed to its open hook.
-            let desc = alloc::sync::Arc::get_mut(&mut file).ok_or(VfsError::Ebusy)?;
+            let desc = Arc::get_mut(&mut file).and_then(super::FileHandle::unpublished_mut).ok_or(VfsError::Ebusy)?;
             if let Some(m) = desc.vfsmount() {
                 crate::mount::mnt_get_write_access(&m)?;
                 desc.f_mode |= super::Fmode::WRITER;

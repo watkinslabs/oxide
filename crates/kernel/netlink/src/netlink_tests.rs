@@ -26,7 +26,7 @@ pub(crate) fn test_namespace() -> network_namespace::NetworkNamespaceRef {
         namespace_identity::NamespaceKind::User)).unwrap()
 }
 
-fn socket_file(flags: vfs::OpenFlags) -> (alloc::sync::Weak<NetlinkSocket>, alloc::sync::Arc<vfs::File>) {
+fn socket_file(flags: vfs::OpenFlags) -> (alloc::sync::Weak<NetlinkSocket>, vfs::FileRef) {
     use alloc::sync::Arc;
     let socket = Arc::new(NetlinkSocket::new(proto::NETLINK_ROUTE, &network_namespace::initial()));
     let weak = Arc::downgrade(&socket);

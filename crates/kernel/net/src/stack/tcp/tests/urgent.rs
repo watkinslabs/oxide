@@ -69,7 +69,7 @@ fn entry(conn: TcpConn) -> TcpEntry {
         Arc::new(AtomicI32::new(crate::uapi::IP_PMTUDISC_WANT)))
 }
 
-fn owner_file(owner: i32) -> Arc<vfs::File> {
+fn owner_file(owner: i32) -> vfs::FileRef {
     let sock = Arc::new(crate::sock::InetSocket::new_unix());
     let inode = crate::sock::make_inet_socket_inode(sock);
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());

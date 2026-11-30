@@ -26,7 +26,7 @@ impl Drop for Restore {
     }
 }
 
-fn notification_pipe() -> (vfs::InodeRef, alloc::sync::Arc<File>) {
+fn notification_pipe() -> (vfs::InodeRef, vfs::FileRef) {
     let inode = make_pipe_inode().expect("a pipe");
     attach(&inode);
     let dentry = vfs::dcache::d_alloc_pseudo("pipe", inode.clone(), &fs::anon_dname::PIPE_OPS);

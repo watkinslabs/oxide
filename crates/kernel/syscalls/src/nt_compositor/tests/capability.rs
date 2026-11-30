@@ -4,7 +4,7 @@ use syscall::nt_compositor::SOCKET_CAP;
 use sched::{thread_group::ThreadGroup, pid::PidIdentity};
 
 fn group(pid: u32) -> Arc<ThreadGroup> { Arc::new(ThreadGroup::new(Arc::new(PidIdentity::new(pid)))) }
-fn file(socket: Arc<net::sock::InetSocket>) -> Arc<vfs::File> {
+fn file(socket: Arc<net::sock::InetSocket>) -> vfs::FileRef {
     let inode = net::sock::make_inet_socket_inode(socket);
     let dentry = vfs::Dentry::new(None, "compositor".into(), inode.clone());
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)

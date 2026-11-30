@@ -401,6 +401,8 @@ pub use deadline::install as install_timer_deadline_hook;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
 #[path = "call_fn_arm.rs"]
 pub mod call_fn;
+#[cfg(any(test, target_os = "oxide-kernel"))]
+mod offline_tail;
 pub mod irqstat;
 
 /// Hook for BSP timer work that belongs above the arch IRQ layer.

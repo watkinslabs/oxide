@@ -61,30 +61,41 @@ fn final_close_linearizes_remote_admission_and_returns_rejected_payload() {
     let owner = task(23004);
     let events = Arc::new(Mutex::new(std::vec::Vec::new()));
     assert!(add(&owner, TaskWork::try_new().unwrap(), record(&owner, &events, 1)).is_ok());
-    let barrier = Barrier::new(2);
-    let accepted = std::thread::scope(|group| {
-        let remote = group.spawn(|| {
-            let payload = record(&owner, &events, 4);
+    const PRODUCERS: u8 = 6;
+    let barrier = Barrier::new(usize::from(PRODUCERS) + 1);
+    owner.set_worker_notify();
+    let mut expected = std::vec![1];
+    std::thread::scope(|group| {
+        let publish = |id| {
+            let payload = record(&owner, &events, id);
             let token = TaskWork::try_new().unwrap();
+            let original = core::ptr::from_ref(token.0.as_ref());
             barrier.wait();
             match add(&owner, token, payload.clone()) {
-                Ok(()) => true,
-                Err((_token, rejected)) => {
+                Ok(()) => Some(id),
+                Err((token, rejected)) => {
                     assert!(Arc::ptr_eq(&payload, &rejected));
-                    false
+                    assert!(core::ptr::eq(original, token.0.as_ref()));
+                    None
                 }
             }
-        });
+        };
+        let workers: std::vec::Vec<_> = (4..4 + PRODUCERS)
+            .map(|id| group.spawn(move || publish(id))).collect();
         barrier.wait();
         dispatch_as(&owner, &owner, true);
-        remote.join().unwrap()
+        for worker in workers { expected.extend(worker.join().unwrap()); }
     });
-    let after = record(&owner, &events, 5);
+    let after = record(&owner, &events, 100);
     let (_token, rejected) = add(&owner, TaskWork::try_new().unwrap(), after.clone()).err().unwrap();
     assert!(Arc::ptr_eq(&after, &rejected));
+    assert!(owner.notified(), "closing consumed the independent worker reason");
+    owner.clear_worker_notify();
+    assert!(!owner.notified(), "a closed empty queue is quiescent");
     let mut seen = events.lock().unwrap().clone();
     seen.sort_unstable();
-    assert_eq!(seen, if accepted { std::vec![1, 4] } else { std::vec![1] });
+    expected.sort_unstable();
+    assert_eq!(seen, expected);
     assert!(!pending(&owner));
 }
 
@@ -102,4 +113,47 @@ fn resume_work_rejects_kernel_threads_and_closed_tasks_and_runs_accepted_work() 
     assert_eq!(*events.lock().unwrap(), [1]);
     let (_, rejected) = add_resume(&owner, TaskWork::try_new().unwrap(), work.clone()).err().unwrap();
     assert!(Arc::ptr_eq(&work, &rejected));
+}
+
+#[cfg(feature = "debug-lockdep")]
+#[test]
+fn current_resume_under_socket_bh_lock_takes_no_task_list_lock() {
+    use core::cell::Cell;
+    use sync::lock_order::Event;
+
+    std::thread_local! {
+        static TRACKING: Cell<bool> = const { Cell::new(false) };
+        static SOCKET: Cell<bool> = const { Cell::new(false) };
+        static TASK_LIST: Cell<bool> = const { Cell::new(false) };
+    }
+    fn observe(event: Event) {
+        if let Event::Acquire { name, .. } = event {
+            if TRACKING.get() {
+                if name == "Socket" { SOCKET.set(true); }
+                if name == "TaskList" { TASK_LIST.set(true); }
+            }
+        }
+    }
+
+    let _guard = crate::tests::common::hosted_global_test_lock();
+    let owner = task(23008);
+    owner.kernel_thread.store(false, Ordering::Release);
+    let events = Arc::new(Mutex::new(std::vec::Vec::new()));
+    let token = TaskWork::try_new().unwrap();
+    let payload = record(&owner, &events, 1);
+    let socket = sync::Spinlock::<(), sync::Socket>::new(());
+    sync::lock_order::set_hook(observe);
+    TRACKING.set(true);
+    let result = {
+        let _socket = socket.lock_bh::<crate::bh::SchedBh>();
+        let result = add_resume(&owner, token, payload);
+        TRACKING.set(false);
+        result
+    };
+    crate::preempt::install_lockdep();
+    assert!(result.is_ok());
+    assert!(SOCKET.get(), "the real socket lock acquisition must be observed");
+    assert!(!TASK_LIST.get(), "current task-work publication acquired TaskList");
+    dispatch_as(&owner, &owner, false);
+    assert_eq!(*events.lock().unwrap(), [1]);
 }

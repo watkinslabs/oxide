@@ -33,7 +33,7 @@ fn an_injection_installs_where_the_request_says_and_replaces_what_is_there() {
                Err(VfsError::Ebadf));
 }
 
-fn file() -> Arc<vfs::File> {
+fn file() -> vfs::FileRef {
     let inode = vfs::InodeBuilder::new(1, vfs::mk_mode(vfs::FileType::Regular, 0o600),
         vfs::default_inode_ops(), vfs::default_file_ops()).build();
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("f"), inode.clone());

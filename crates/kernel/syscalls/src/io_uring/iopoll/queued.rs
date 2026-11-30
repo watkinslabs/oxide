@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use syscall::errno::Errno;
 use vfs::file_ops::{DirectIo, DirectSubmit};
-use vfs::File;
+
 
 use sync::{Spinlock, TaskList as QueuedLockClass};
 
@@ -326,7 +326,7 @@ fn try_prepare(req: &Arc<IoReq>) -> Result<(), Errno> {
 }
 
 /// The description an entry names, in the submitting task. # C: O(1)
-fn resolve(fd: i32) -> Result<Arc<File>, Errno> {
+fn resolve(fd: i32) -> Result<vfs::FileRef, Errno> {
     let cur = sched::live::current().ok_or(Errno::Ebadf)?;
     // SAFETY: running task on this CPU in the submission path; sole reader of the fd_table slot, which is not mutated across this read.
     let fdt = (unsafe { cur.fd_table_ref() }).ok_or(Errno::Ebadf)?;

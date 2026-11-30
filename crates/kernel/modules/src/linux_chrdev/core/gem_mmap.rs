@@ -1,15 +1,15 @@
-use alloc::sync::Arc;
+
 use core::ffi::c_void;
 use core::ptr::write;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use vfs::File;
+
 
 use super::{file_for_call, store_file_private};
 use super::super::types::{LinuxFile, LinuxFileOperations};
 
 pub(super) struct LinuxGemMmapBacking {
     pub(super) ops: usize,
-    pub(super) file: Arc<File>,
+    pub(super) file: vfs::FileRef,
     pub(super) offset: u64,
     pub(super) object: AtomicUsize,
     pub(super) opens: AtomicUsize,

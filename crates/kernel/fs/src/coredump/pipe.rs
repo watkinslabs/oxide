@@ -29,7 +29,7 @@ const _: () = assert!(super::elf::CORE_PAGE_SIZE as usize <= crate::pipe::limits
 /// opaque data.
 struct PipeSetup {
     /// Read end, installed as the helper's standard input.
-    read_end: Arc<File>,
+    read_end: vfs::FileRef,
     /// Namespace-visible id of the dying process, for the `%F` descriptor.
     vpid: u32,
     /// Whether the pattern asked for a process descriptor.
@@ -81,7 +81,7 @@ pub fn dump_to_program(pattern: &[u8], cx: &CoreContext,
     delivered.complete
 }
 
-fn make_pipe() -> Option<(Arc<File>, Arc<File>)> {
+fn make_pipe() -> Option<(vfs::FileRef, vfs::FileRef)> {
     let inode = crate::pipe::make_pipe_inode().ok()?;
     let pd = crate::pipe::pipe_data(&inode)?;
     pd.readers.store(1, core::sync::atomic::Ordering::Release);

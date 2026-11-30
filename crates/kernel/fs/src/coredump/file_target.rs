@@ -13,12 +13,12 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::sync::Arc;
+
 use super::file::{admit_opened, OpenedTarget};
 use super::stream::{Chunk, Delivery, Sink};
 
 /// Admit the newly created description and stream the image. # C: O(emitted bytes)
-pub fn write_to_file(file: &Arc<vfs::File>, fsuid: u32, emit: impl FnOnce(&mut dyn Sink) -> Delivery) -> usize {
+pub fn write_to_file(file: &vfs::FileRef, fsuid: u32, emit: impl FnOnce(&mut dyn Sink) -> Delivery) -> usize {
     let inode = file.inode();
     let target = OpenedTarget {
         file_type: inode.file_type(),

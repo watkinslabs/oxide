@@ -77,7 +77,7 @@ fn path_of(inode: &InodeRef) -> VfsPath {
               inode: Arc::clone(inode), last_component: None }
 }
 
-fn description(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn description(inode: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     File::new(Arc::clone(inode), Dentry::new_root(Arc::clone(inode)), flags)
 }
 

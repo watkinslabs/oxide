@@ -28,7 +28,7 @@ use syscall::errno::Errno;
 pub struct TcpZcWindow {
     /// The open socket file, pinned for the mapping's whole lifetime so the
     /// window cannot outlive the socket it belongs to.
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     /// Byte length the mapping was created with.
     len: u64,
     /// Page-aligned window offset -> owned frame.
@@ -37,7 +37,7 @@ pub struct TcpZcWindow {
 
 impl TcpZcWindow {
     /// # C: O(1)
-    pub fn new(file: Arc<vfs::File>, len: u64) -> Arc<Self> {
+    pub fn new(file: vfs::FileRef, len: u64) -> Arc<Self> {
         Arc::new(Self { file, len, pages: Spinlock::new(BTreeMap::new()) })
     }
 
@@ -115,7 +115,7 @@ impl vmm::FileBacking for TcpZcWindow {
 /// own receive buffers, and a writable mapping of them would let a reader edit
 /// the stream every other mapper sees.
 /// # C: O(1)
-pub fn mmap_backing(file: &Arc<vfs::File>, prot: u64, len: u64)
+pub fn mmap_backing(file: &vfs::FileRef, prot: u64, len: u64)
     -> Option<Result<Arc<dyn vmm::FileBacking>, i64>>
 {
     use pmm::mmap_flags::{PROT_EXEC, PROT_WRITE};
@@ -140,13 +140,13 @@ mod tests {
     use pmm::mmap_flags::{PROT_EXEC, PROT_READ, PROT_WRITE};
     use vmm::FileBacking;
 
-    fn socket_file(sock: Arc<net::sock::InetSocket>) -> Arc<vfs::File> {
+    fn socket_file(sock: Arc<net::sock::InetSocket>) -> vfs::FileRef {
         let inode = net::sock::make_inet_socket_inode(sock);
         let dentry = vfs::Dentry::new(None, alloc::string::String::from("sock"), inode.clone());
         vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
     }
 
-    fn tcp_file() -> Arc<vfs::File> {
+    fn tcp_file() -> vfs::FileRef {
         socket_file(Arc::new(net::sock::InetSocket::new_tcp()))
     }
 

@@ -37,7 +37,7 @@ impl vfs::FileSystemType for NamedType {
 
 fn einval() -> i64 { -(Errno::Einval.as_i32() as i64) }
 
-fn description(ft: FileType) -> Arc<File> {
+fn description(ft: FileType) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), default_file_ops()).build();
     File::new(Arc::clone(&ino), Dentry::new_root(ino), OpenFlags::O_RDWR)

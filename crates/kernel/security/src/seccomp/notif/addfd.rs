@@ -67,7 +67,7 @@ fn read_extensible(arg: u64, size: u32) -> Result<[u8; ADDFD_SIZE_VER0 as usize]
 
 /// The supervisor's descriptor being handed over.
 /// # C: O(1)
-fn source_file(srcfd: u32) -> Result<Arc<vfs::File>, Errno> {
+fn source_file(srcfd: u32) -> Result<vfs::FileRef, Errno> {
     let cur = sched::current().ok_or(Errno::Esrch)?;
     // SAFETY: running task on this CPU; preempt-off on the syscall path; sole reader of its own fd table slot.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(Errno::Ebadf)?.clone();

@@ -35,14 +35,14 @@ impl AddressSpaceOps for RaSpy {
     }
 }
 
-fn file(ft: FileType) -> Arc<File> {
+fn file(ft: FileType) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(
         11, mk_mode(ft, 0o644), default_inode_ops(), Arc::new(RegOps)).build();
     let d = Dentry::new(None, "f".into(), ino.clone());
     File::new(ino, d, OpenFlags::O_RDONLY)
 }
 
-fn spied_file() -> (Arc<File>, Arc<RaSpy>) {
+fn spied_file() -> (vfs::FileRef, Arc<RaSpy>) {
     let spy = Arc::new(RaSpy::default());
     let m: Arc<dyn AddressSpaceOps> = spy.clone();
     let ino: InodeRef = InodeBuilder::new(

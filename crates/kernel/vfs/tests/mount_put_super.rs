@@ -199,6 +199,9 @@ fn closing_unmoved_mount_consumes_mount_hold_after_last_file_pin() {
     let active = common::realize_active_sb(fs, None, 0, String::from("unmoved"));
     let sb = active.sb().clone();
     let m = vfs::mount::create_anon_mount(active, 0, 0, None).unwrap();
+    let listed = || sb.live_mounts().unwrap().iter().any(|candidate| Arc::ptr_eq(candidate, &m));
+    assert_eq!(m.mnt_count(), 0);
+    assert!(listed(), "attached mount owns a structural reference with no external pins");
     let open_root = || {
         let root = m.mnt_root().unwrap();
         vfs::File::new_at(root.inode().unwrap(), root, vfs::OpenFlags::O_PATH, m.mnt_id, vfs::FileCred::root())
@@ -207,10 +210,18 @@ fn closing_unmoved_mount_consumes_mount_hold_after_last_file_pin() {
     creator.set_need_unmount(m.mnt_id);
     let reader = open_root();
     drop(creator);
+    assert!(vfs::mount::mount_by_id(m.mnt_id).is_some(), "queued creator still owns its mount pin");
+    vfs::file::drain_delayed_files();
     assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
     assert_eq!(ops.puts.load(Ordering::Relaxed), 0);
+    assert!(listed(), "detached mount still has a reader pin");
     drop(reader);
-    assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "last close queues filesystem cleanup");
+    assert_eq!(m.mnt_count(), 1, "queued reader still owns the last mount pin");
+    vfs::file::drain_delayed_files();
+    assert!(!listed(), "a metadata observer cannot expose a retired mount to remount");
+    assert_eq!(m.mnt_count(), 0);
+    assert_eq!(sb.s_active(), 1);
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "last mount put queues filesystem cleanup");
     vfs::mount::drain_delayed_mounts();
     assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
     assert!(m.mnt_root().is_none());

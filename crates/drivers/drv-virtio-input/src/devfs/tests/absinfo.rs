@@ -44,7 +44,7 @@ fn install_absolute_pointer(axes: &[u16]) -> u32 {
     id
 }
 
-fn read_absinfo(file: &alloc::sync::Arc<vfs::File>, axis: u16) -> (Option<i64>, [u8; crate::EVDEV_ABSINFO_BYTES]) {
+fn read_absinfo(file: &vfs::FileRef, axis: u16) -> (Option<i64>, [u8; crate::EVDEV_ABSINFO_BYTES]) {
     let mut out = [0u8; crate::EVDEV_ABSINFO_BYTES];
     let request = evio_read(
         crate::EVIOCGABS_BASE_NR as u32 + axis as u32,

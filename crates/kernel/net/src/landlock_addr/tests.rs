@@ -196,7 +196,7 @@ fn resolve_domain(parent: Option<&Arc<Domain>>, rules: &[InodeRef]) -> Arc<Domai
 }
 
 /// Keep a bound socket file alive with the domain its `f_cred` captured.
-fn owner_socket(owner: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, Arc<vfs::File>) {
+fn owner_socket(owner: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, vfs::FileRef) {
     let sock = Arc::new(crate::sock::InetSocket::new_unix());
     let inode = crate::sock::make_inet_socket_inode(sock.clone());
     let dentry = Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
@@ -209,7 +209,7 @@ fn owner_socket(owner: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, Ar
 /// Bind a pathname listener at a private inode and hand back its address and
 /// the socket's own path. # C: O(log N_bindings)
 fn published(ino: u64, owner: Option<Arc<Domain>>)
-    -> (crate::UnixAddr, VfsPath, Arc<Dentry>, Arc<vfs::File>)
+    -> (crate::UnixAddr, VfsPath, Arc<Dentry>, vfs::FileRef)
 {
     let root = Dentry::new_root(dir_inode(ino));
     let run  = vfs::d_add(&root, "run", dir_inode(ino + 1));
