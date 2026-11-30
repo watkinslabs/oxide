@@ -168,7 +168,7 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
         if let Some(data) = regular {
             inode.file_rmap().unmap_truncate_range(0, u64::MAX);
             data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
-            data.frames.invalidate_range(0, u64::MAX);
+            data.frames.invalidate_range_checked(0, u64::MAX)?;
         }
         st.mount.persist_journal_mode(commit.as_ref().unwrap(), ino, new, ctime).map_err(|e|
             if e == crate::MountError::JournalAborted { VfsError::Erofs } else { VfsError::Eio })?;
