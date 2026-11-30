@@ -195,7 +195,13 @@ must use grouped paths from day one.
    journal ownership unless its current transaction already protects it.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
-   dependencies. Its running transaction owns dirty metadata; nested handles
+   dependencies. Unwritten-state conversion, hole removal and mapping shifts
+   share the existing affected-path extent editor and prepared publication owner;
+   full-map reconstruction is reserved for replay. Conversion split failure
+   retires unpublished metadata before an allocation-free leaf plan, including
+   metadata quota denial. Zeroing precedes initialized flags; failed fallback
+   preserves the original split error. Untouched branches keep their owners.
+   Its running transaction owns dirty metadata; nested handles
    retain admission depth without operation-local whole-block undo. Buffer
    writers prepare canonical ranges and compose same-block edits before one
    publication. Each metadata entry owns one immutable current image; running

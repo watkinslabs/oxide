@@ -7,13 +7,7 @@
 
 mod zeroout;
 
-use alloc::vec;
-use alloc::vec::Vec;
-
-use crate::inode::Extent;
 use crate::mount::{Mount, MountError};
-
-use super::records::extent_run as mk_extent;
 
 /// Largest range converted by zeroing the media instead of splitting the
 /// extent, in kibibytes. Above it the extent is split so only the written
@@ -138,51 +132,9 @@ impl Mount {
     pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool)
         -> Result<(), MountError>
     {
-        let inode = self.read_inode(ino)?;
-        let runs = self.collect_phys_extents(&inode.i_block)?;
-        let mut out = Vec::with_capacity(runs.len() + ranges.len() * 2);
-        let mut changed = false;
-        for run in runs {
-            if run.unwritten == unwritten {
-                out.push(mk_extent(run.logical, run.phys, run.len, run.unwritten));
-                continue;
-            }
-            let start = u64::from(run.logical);
-            let end = start + u64::from(run.len);
-            let mut points = vec![start, end];
-            for &(range_start, range_len) in ranges {
-                let rs = u64::from(range_start);
-                let re = rs.saturating_add(u64::from(range_len));
-                if rs < end && re > start {
-                    points.push(core::cmp::max(rs, start));
-                    points.push(core::cmp::min(re, end));
-                }
-            }
-            points.sort_unstable();
-            points.dedup();
-            for pair in points.windows(2) {
-                let part_start = pair[0];
-                let part_end = pair[1];
-                if part_start >= part_end { continue; }
-                let convert = ranges.iter().any(|&(range_start, range_len)| {
-                    let rs = u64::from(range_start);
-                    let re = rs.saturating_add(u64::from(range_len));
-                    part_start >= rs && part_end <= re
-                });
-                changed |= convert;
-                let state = if convert { unwritten } else { run.unwritten };
-                let limit = u64::from(super::EXTENT_LEN_MAX) - u64::from(state);
-                let mut pos = part_start;
-                while pos < part_end {
-                    let count = (part_end - pos).min(limit);
-                    out.push(mk_extent(pos as u32, run.phys + pos - start, count as u32, state));
-                    pos += count;
-                }
-            }
-        }
-        if !changed { return Ok(()); }
-        let (mut bytes, _) = self.read_inode_bytes(ino)?;
-        self.replace_conversion_tree(ino, &mut bytes, &out)
+        if !ranges.iter().any(|&(_, len)| len != 0) { return Ok(()); }
+        self.mutate_extent_range(ino, super::punch::Change::State { ranges, unwritten },
+            None, None, true).map(|_| ())
     }
 
     /// Blocks convertible by zeroing rather than splitting, for this block size.
@@ -226,9 +178,9 @@ impl Mount {
             }
         };
         let (entries, slice) = leaf.as_ref().map_or((hdr, inode.i_block.as_slice()), |(_, buf, hdr)| (*hdr, buf.as_slice()));
-        let Some((slot, extent)) = (0..entries.entries).find_map(|i| {
+        let Some(extent) = (0..entries.entries).find_map(|i| {
             let e = crate::inode::parse_inline_extent_slice(slice, &entries, i)?;
-            (e.is_unwritten() && file_blk >= e.block && file_blk - e.block < e.real_len()).then_some((i,e))
+            (e.is_unwritten() && file_blk >= e.block && file_blk - e.block < e.real_len()).then_some(e)
         }) else { return Ok(false) };
         let (es, phys, len) = (extent.block, extent.start_lba(), extent.real_len());
         let eof_blocks = inode.size.div_ceil(u64::from(self.sb.block_size))
@@ -240,71 +192,10 @@ impl Mount {
         let (zero_from, zero_len) = if split { (file_blk, 1) } else { (es, len) };
         self.zero_extent_blocks(inode, phys + (zero_from - es) as u64, zero_len)?;
 
-        let runs = self.collect_phys_extents(&inode.i_block)?;
-        let hit = runs.iter().position(|r| r.logical == es).ok_or(MountError::CorruptExtentTree)?;
-        let mut out: Vec<Extent> = Vec::with_capacity(runs.len() + 2);
-        for (i, run) in runs.iter().enumerate() {
-            if i != hit {
-                out.push(mk_extent(run.logical, run.phys, run.len, run.unwritten));
-                continue;
-            }
-            if !split {
-                out.push(mk_extent(es, phys, len, false));
-                continue;
-            }
-            // prefix (still unwritten) | the converted block | suffix (still unwritten)
-            if file_blk > es {
-                out.push(mk_extent(es, phys, file_blk - es, true));
-            }
-            out.push(mk_extent(file_blk, phys + (file_blk - es) as u64, 1, false));
-            let used = file_blk - es + 1;
-            if used < len {
-                out.push(mk_extent(file_blk + 1, phys + u64::from(used), len - used, true));
-            }
-        }
-        // The split preserves logical order. Rejoin a converted block with
-        // contiguous written neighbors before choosing the extent-tree depth.
-        Self::merge_extent_records(&mut out);
-        if let Some((lba, buf, _)) = leaf {
-            // An unchanged tree shape needs only one checksummed leaf edit.
-            // When a split, neighbor merge, or root contraction changes the
-            // shape, let the extent-tree publication path handle the rewrite.
-            if out.len() > usize::from(hdr.max) && out.len() == runs.len()
-                && out.iter().zip(&runs).all(|(e,r)| (e.block,e.real_len(),e.start_lba()) == (r.logical,r.len,r.phys)) {
-                let mut bytes = alloc::sync::Arc::unwrap_or_clone(buf);
-                crate::inode::write_inline_extent_slice(&mut bytes, slot, &out[hit]);
-                self.write_extent_block(ino, inode.generation, lba, &mut bytes)?;
-                return Ok(true);
-            }
-        }
-        let (mut ibytes, _) = self.read_inode_bytes(ino)?;
-        self.replace_conversion_tree(ino, &mut ibytes, &out)?;
+        // Conversion shares the range editor: only the intersecting leaf and
+        // changed index path participate, without rebuilding unrelated nodes.
+        self.set_extent_state(ino, &[(zero_from, zero_len)], false)?;
         Ok(true)
-    }
-
-    /// Replace an extent map without relinquishing any data blocks. The old
-    /// tree's external nodes become free only after publishing its replacement.
-    fn replace_conversion_tree(&self, ino: u32, bytes: &mut Vec<u8>, extents: &[Extent])
-        -> Result<(), MountError>
-    {
-        // The inode-table buffer already contains the fixed-size extent root.
-        // Borrow it while gathering old nodes, before publishing its replacement.
-        let root: &[u8; crate::inode::I_BLOCK_LEN] = bytes.get(0x28..0x28 + crate::inode::I_BLOCK_LEN)
-            .and_then(|root| root.try_into().ok()).ok_or(crate::inode::InodeError::BadLen)?;
-        let hdr = crate::inode::parse_extent_header(root)?;
-        let mut old_nodes = Vec::new();
-        self.collect_extent_meta(ino, Self::inode_generation(bytes), root, &hdr, &mut old_nodes)?;
-        let old_root = *root;
-        match self.write_extent_tree(ino, bytes, extents, None) {
-            Ok(_) => {},
-            Err(error @ (MountError::NoSpace | MountError::Quota(vfs::VfsError::Edquot))) => {
-                // Split failure is the operation error if its last-resort zeroout fails.
-                return self.zeroout_conversion(ino, &old_root, &old_nodes, extents, error)
-                    .map_err(|_| error);
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(())
     }
 
     /// Zero `len` filesystem blocks starting at physical LBA `start_lba` —

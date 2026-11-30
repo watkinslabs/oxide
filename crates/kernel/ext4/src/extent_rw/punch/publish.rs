@@ -4,6 +4,17 @@ use crate::extent_rw::meta::InodeMetaUpdate;
 use super::{plan::Change, tree::TreeEdit};
 
 impl TreeEdit<'_> {
+    fn plan(&mut self, root: &[u8; I_BLOCK_LEN], change: Change<'_>, old: u64)
+        -> Result<([u8; I_BLOCK_LEN], u64), MountError>
+    {
+        let root = self.apply(root, change)?;
+        let spb = u64::from(self.mount.sb.sectors_per_block());
+        let added = (self.fresh.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
+        let removed = (self.freed.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
+        let sectors = old.checked_add(added).and_then(|sectors| sectors.checked_sub(removed)).ok_or(MountError::BadBlock)?;
+        Ok((root, sectors))
+    }
+
     fn commit(mut self, raw: &mut Vec<u8>, root: [u8; I_BLOCK_LEN], sectors: u64,
         size: Option<u64>, meta: Option<InodeMetaUpdate>, account_quota: bool) -> Result<(u64, u64), MountError>
     {
@@ -15,6 +26,10 @@ impl TreeEdit<'_> {
                 charged = true;
             }
             self.prepare()?;
+            if !self.zeroes.is_empty() {
+                let inode = inode::Inode::parse(raw, &self.mount.sb)?;
+                for &(physical, blocks) in &self.zeroes { self.mount.zero_extent_blocks(&inode, physical, blocks)?; }
+            }
             let offset = self.mount.inode_byte_offset(self.ino)?;
             let mut ranges: Vec<_> = self.writes.iter().map(|block|
                 (block.target_lba * u64::from(self.mount.sb.block_size), block.data.len())).collect();
@@ -59,29 +74,50 @@ impl Mount {
     /// Edit only affected extent paths; inode geometry and every returned
     /// bitmap bit become visible in the same metadata publication.
     /// # C: O(affected nodes + retired blocks)
-    pub(in crate::extent_rw) fn mutate_extent_range(&self, ino: u32, change: Change,
+    pub(in crate::extent_rw) fn mutate_extent_range(&self, ino: u32, change: Change<'_>,
         size: Option<u64>, meta: Option<InodeMetaUpdate>, account_quota: bool) -> Result<(u64, u64), MountError>
     {
         let (mut raw, _) = self.read_inode_bytes(ino)?;
-        let old = inode::i_blocks(&raw, &self.sb)?;
+        let result = self.apply_extent_range(ino, &mut raw, change, size, meta, account_quota, None);
+        if matches!(change, Change::State { .. }) {
+            if let Err(error @ (MountError::NoSpace | MountError::Quota(vfs::VfsError::Edquot))) = result {
+                // The failed plan/publication has released its unpublished
+                // split nodes. Prepare a no-allocation state edit from the
+                // original root, including quota-denied metadata splits.
+                return self.apply_extent_range(ino, &mut raw, change, size, meta, account_quota, Some(error));
+            }
+        }
+        result
+    }
+
+    fn apply_extent_range(&self, ino: u32, raw: &mut Vec<u8>, change: Change<'_>,
+        size: Option<u64>, meta: Option<InodeMetaUpdate>, account_quota: bool, split_error: Option<MountError>)
+        -> Result<(u64, u64), MountError>
+    {
+        let old = inode::i_blocks(raw, &self.sb)?;
         let mut root = [0; I_BLOCK_LEN];
         root.copy_from_slice(&raw[0x28..0x28 + I_BLOCK_LEN]);
-        let mut edit = TreeEdit::new(self, ino, Self::inode_generation(&raw));
-        let prepared = (|| {
-            let root = edit.apply(&root, change)?;
-            let spb = u64::from(self.sb.sectors_per_block());
-            let added = (edit.fresh.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
-            let removed = (edit.freed.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
-            let sectors = old.checked_add(added).and_then(|sectors| sectors.checked_sub(removed)).ok_or(MountError::BadBlock)?;
-            Ok((root, sectors))
-        })();
+        let mut edit = TreeEdit::new(self, ino, Self::inode_generation(raw));
+        if let Some(error) = split_error {
+            let eof = inode::Inode::parse(raw, &self.sb)?.size.div_ceil(u64::from(self.sb.block_size));
+            edit.conversion_fallback = Some((error, eof));
+        }
+        let prepared = edit.plan(&root, change, old);
+        let split_error = edit.conversion_fallback.map(|(error, _)| error);
         match prepared {
-            Ok((root, sectors)) => edit.commit(&mut raw, root, sectors, size, meta, account_quota),
-            Err(error) => { edit.abort()?; Err(error) }
+            Ok((root, sectors)) => {
+                if root == raw[0x28..0x28 + I_BLOCK_LEN] && edit.writes.is_empty()
+                    && edit.freed.is_empty() && edit.fresh.is_empty() && edit.zeroes.is_empty()
+                    && size.is_none() && meta.is_none()
+                { return Ok((old, old)); }
+                edit.commit(raw, root, sectors, size, meta, account_quota)
+                    .map_err(|error| split_error.unwrap_or(error))
+            },
+            Err(error) => { edit.abort()?; Err(split_error.unwrap_or(error)) }
         }
     }
 
-    /// Full-map replacement belongs to conversion/replay, rather than small
+    /// Full-map replacement belongs to replay, rather than small
     /// range edits. Retire the old metadata nodes with the replacement root.
     /// # C: O(old metadata nodes + replacement extents)
     pub(in crate::extent_rw) fn write_extent_tree(&self, ino: u32, raw: &mut Vec<u8>, extents: &[Extent],

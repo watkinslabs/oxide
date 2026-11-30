@@ -299,3 +299,64 @@ fn failed_inode_publication_never_leaves_a_freed_data_block_in_a_reachable_leaf(
     f.mount.commit_batch().unwrap();
     f.expect(&runs);
 }
+
+#[test]
+fn local_conversion_retains_unrelated_leaf_owners_and_bounds_dirty_metadata() {
+    for buffered in [false, true] {
+        let runs: Vec<Run> = (0..100).map(|i| (i * 10, 100 + u64::from(i) * 4, 3, true)).collect();
+        let f = Image::new(&runs, 1000);
+        let before = f.mount.read_inode(f.ino).unwrap();
+        let h = inode::parse_extent_header(&before.i_block).unwrap();
+        assert_eq!(h.depth, 1);
+        assert!(h.entries >= 2);
+        let first = inode::parse_extent_idx(&before.i_block, &h, 0).unwrap().leaf_lba();
+        let untouched = f.mount.read_metadata_block(first).unwrap();
+        let free = f.mount.state_free_blocks();
+        let bs = u64::from(f.mount.sb.block_size);
+        f.mount.begin_batch();
+        if buffered { f.mount.write_at(f.ino, 991 * bs, &vec![b'Y'; bs as usize]).unwrap(); }
+        else { f.mount.convert_unwritten_range(f.ino, &[(991, 1)]).unwrap(); }
+        let after = f.mount.read_inode(f.ino).unwrap();
+        assert_eq!(after.i_block, before.i_block, "conversion with leaf room keeps every external owner");
+        assert_eq!(f.mount.read_metadata_block(first).unwrap(), untouched);
+        assert_eq!(after.i_blocks, before.i_blocks);
+        assert_eq!(f.mount.state_free_blocks(), free);
+        assert_eq!(f.mount.state.lock().running_buffers.as_ref().unwrap().len(), 2,
+            "one converted leaf plus inode, without allocator or unrelated leaves");
+        f.mount.commit_batch().unwrap();
+        let converted = if buffered { vec![(990, 496, 3, false)] }
+            else { vec![(990, 496, 1, true), (991, 497, 1, false), (992, 498, 1, true)] };
+        let expected: Vec<Run> = runs.iter().copied().take(99).chain(converted).collect();
+        f.expect(&expected);
+        let got = f.mount.read_file_block(&after, 991).unwrap();
+        assert!(got.iter().all(|&byte| byte == if buffered { b'Y' } else { b'X' }));
+    }
+}
+
+#[test]
+fn full_external_leaf_zeroout_retains_the_unrelated_branch() {
+    let runs: Vec<Run> = (0..100).map(|i| (i * 10, 100 + u64::from(i) * 4, 3, true)).collect();
+    let f = Image::new(&runs, 1000);
+    let before = f.mount.read_inode(f.ino).unwrap();
+    let h = inode::parse_extent_header(&before.i_block).unwrap();
+    let tail = inode::parse_extent_idx(&before.i_block, &h, h.entries - 1).unwrap().leaf_lba();
+    let untouched = f.mount.read_metadata_block(tail).unwrap();
+    while f.mount.alloc_block_nofail(0).is_ok() {}
+    let free = f.mount.state_free_blocks();
+    f.mount.begin_batch();
+    f.mount.convert_unwritten_range(f.ino, &[(11, 1)]).unwrap();
+    let after = f.mount.read_inode(f.ino).unwrap();
+    assert_eq!(after.i_block, before.i_block);
+    assert_eq!(after.i_blocks, before.i_blocks);
+    assert_eq!(f.mount.state_free_blocks(), free);
+    assert_eq!(f.mount.read_metadata_block(tail).unwrap(), untouched);
+    assert_eq!(f.mount.state.lock().running_buffers.as_ref().unwrap().len(), 2);
+    f.mount.commit_batch().unwrap();
+    let mut expected = runs;
+    expected[1].3 = false;
+    f.expect(&expected);
+    for logical in 10..13 {
+        let bytes = f.mount.read_file_block(&after, logical).unwrap();
+        assert!(bytes.iter().all(|&byte| byte == if logical == 11 { b'X' } else { 0 }));
+    }
+}
