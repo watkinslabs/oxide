@@ -137,9 +137,9 @@ fn copy_ns_root(old_root: &Arc<Mount>, ns: &mntns::MntNamespaceRef, slave: bool)
         *copy.mountpoint.lock() = None;
         *copy.rendered_path.lock() = String::from("/");
         mounts_publish(Arc::clone(&copy));
+        mntns::ns_set_root(ns.id(), copy.mnt_id);
+        reservation.commit();
     }
-    mntns::ns_set_root(ns.id(), copy.mnt_id);
-    reservation.commit();
     Ok(copy)
 }
 
@@ -166,8 +166,8 @@ fn mount_sb_over(sb: ActiveSuper, source: Option<Arc<str>>, mnt_flags: u64, lock
         ns_root.mnt_mounts.lock().push(Arc::clone(&m));
         mounts_publish(Arc::clone(&m));
         hash_insert(ns_root.mnt_id, dptr(mp), m.mnt_id);
+        reservation.commit();
     }
-    reservation.commit();
     Ok(m)
 }
 

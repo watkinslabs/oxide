@@ -88,3 +88,45 @@ fn cap_wired_through_register_umount_copy() {
     // Restore the default ceiling (defensive; this binary owns its statics).
     mntns::set_sysctl_mount_max(mntns::DEFAULT_MOUNT_MAX);
 }
+
+#[test]
+fn published_graft_can_be_detached_before_its_caller_returns() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let _g = guard();
+    let namespace = mntns::allocate(mntns::initial().owner_user_namespace()).unwrap();
+    common::set_current_namespace(namespace.clone());
+    mntns::set_sysctl_mount_max(2);
+    common::register("/", fs(0x100)).unwrap();
+    let done = Arc::new(AtomicUsize::new(0));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (peer_done, peer_stopped) = (done.clone(), stopped.clone());
+    let detach = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for round in 1..=1000 {
+            while common::unregister("/racing") == 0 {
+                if peer_stopped.load(Ordering::Acquire) || Instant::now() >= deadline { return false; }
+                std::thread::yield_now();
+            }
+            peer_done.store(round, Ordering::Release);
+        }
+        true
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut correct = true;
+    for round in 1..=1000 {
+        if common::register("/racing", fs(0x101)).is_err() { correct = false; break; }
+        while done.load(Ordering::Acquire) < round {
+            if Instant::now() >= deadline { correct = false; break; }
+            std::thread::yield_now();
+        }
+        if !correct { break; }
+        correct &= namespace.mount_counts() == (1, 0);
+    }
+    stopped.store(true, Ordering::Release);
+    let detached = detach.join().unwrap();
+    mntns::set_sysctl_mount_max(mntns::DEFAULT_MOUNT_MAX);
+    assert!(correct && detached, "published mount and accounting diverged during detach");
+    assert_eq!(namespace.mount_counts(), (1, 0));
+    assert_eq!(vfs::mount::snapshot_ns_view(namespace.id()).len(), 1);
+}

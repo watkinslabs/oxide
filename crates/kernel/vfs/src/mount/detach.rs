@@ -32,11 +32,12 @@ pub(super) fn release_detached(m: &Arc<Mount>) {
 /// Detach one mount and publish one change to its namespace. # C: O(siblings)
 pub(super) fn detach_one(m: &Arc<Mount>) -> bool {
     let ns = m.namespace_id();
+    let namespace = mntns::ns_by_id(ns);
     {
         let _writer = super::MOUNT_WRITE.lock();
         if !unlink_mount(m, ns) { return false; }
+        if let Some(namespace) = &namespace { namespace.detach_mounts(1); }
     }
-    mntns::dec_mounts(ns, 1);
     mntns::bump_gen(ns);
     release_detached(m);
     true
@@ -47,6 +48,7 @@ pub(super) fn detach_one(m: &Arc<Mount>) -> bool {
 /// # C: O(mounts × siblings)
 pub(super) fn detach_tree(ns: u64, mut mounts: Vec<Arc<Mount>>) -> usize {
     let mut count = 0;
+    let namespace = mntns::ns_by_id(ns);
     {
         let _writer = super::MOUNT_WRITE.lock();
         // Keep every snapshot reference alive until the writer lock is released.
@@ -56,9 +58,9 @@ pub(super) fn detach_tree(ns: u64, mut mounts: Vec<Arc<Mount>>) -> usize {
                 count += 1;
             }
         }
+        if let Some(namespace) = &namespace { namespace.detach_mounts(count as u64); }
     }
     if count != 0 {
-        mntns::dec_mounts(ns, count as u64);
         mntns::bump_gen(ns);
         for m in &mounts[..count] { release_detached(m); }
     }

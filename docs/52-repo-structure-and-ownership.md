@@ -170,6 +170,15 @@ must use grouped paths from day one.
    Resolved paths retain mount and logical dentry ownership; task contexts,
    lookup, file open and mutations share that path. IDs derive from the owner.
    Namespace destruction and explicit unmount share the same detach owner.
+   `vfs::mntns::accounting` owns serialized live/pending mount counts. Typed
+   reservations retain the exact namespace until commit or abort; no numeric
+   reservation writer or public atomic count fields remain. Admission, transfer,
+   abort, initial anonymous root and detach share its arithmetic leaf lock.
+   Publication commits charges under MOUNT_WRITE with structural insertion.
+   The accounting leaf uses existing IRQ-safe VFS locking, retains full internal
+   count width, and performs no allocation, callback, owner release or nested
+   acquisition. Count readers take a coherent snapshot; namespace pins outlive
+   writer-locked publication. Detached resource release remains outside it.
    Move-only active-superblock owners keep filesystem resources live; metadata
    allocation references do not. Realized contexts and mounts own independent
    active uses. Open descriptions own configuration contexts; inode observers

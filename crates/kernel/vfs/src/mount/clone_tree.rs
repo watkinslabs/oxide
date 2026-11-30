@@ -244,16 +244,20 @@ fn mark_dead(dead: &mut Vec<String>, rel: &str) {
 /// destination — root at `dest_base`, each descendant at `descend(dest_base,
 /// rel)` (falling back to `fallback` for a degenerate dest whose mounted root
 /// cannot resolve the slot). Per node, in pre-order: RESERVE a per-ns slot
-/// ([`mntns::count_mounts`]) BEFORE any visible state; take the `struct
+/// ([`mntns::MountReservation`]) BEFORE any visible state; take the `struct
 /// mountpoint` D_MOUNTED hold ([`get_mountpoint`], EXACTLY ONE per crossing —
 /// the refcount-sensitive line); wire intrusive parent/child + crossing-hash
 /// links by dentry identity ([`parent_by_dentry`], as [`graft_realized`]);
-/// insert into `MOUNTS`; `commit_mounts`. A node that cannot be positioned or
+/// insert into `MOUNTS`; commit the retained reservation. A node that cannot be positioned or
 /// fails the cap is SKIPPED with its descendants (their clones' active SB ref +
 /// slave link are released via [`release_clone`]) — never half-attached. One
 /// [`mntns::bump_gen`] at the end. Returns the count committed. # C: O(N × depth)
 pub(super) fn commit_tree(nodes: Vec<CloneNode>, dest_base: &Arc<Dentry>,
                           dest_base_mnt: u64, fallback: Option<&Arc<Dentry>>, ns: u64) -> usize {
+    let Some(namespace) = mntns::ns_by_id(ns) else {
+        for node in nodes { release_clone(&node.m); }
+        return 0;
+    };
     let mut committed = 0usize;
     let mut dead: Vec<String> = Vec::new();
     // [Stage 0] PARENT-AWARE placement (the executor-pivot floor). Track each
@@ -316,7 +320,10 @@ pub(super) fn commit_tree(nodes: Vec<CloneNode>, dest_base: &Arc<Dentry>,
         };
         // RESERVE before any visible state (Linux `count_mounts` in
         // `attach_recursive_mnt`); over the per-ns cap ⇒ skip this node+subtree.
-        if mntns::count_mounts(ns, 1).is_err() { mark_dead(&mut dead, &rel); release_clone(&m); continue; }
+        let reservation = match mntns::MountReservation::reserve(&namespace, 1) {
+            Ok(reservation) => reservation,
+            Err(_) => { mark_dead(&mut dead, &rel); release_clone(&m); continue; }
+        };
         let rendered = rendered_path_for(parent_id, &mp_d);
         let mnt_root = m.mnt_root();
         // [D28a] one writer-serialized structural region per node (after the
@@ -336,12 +343,12 @@ pub(super) fn commit_tree(nodes: Vec<CloneNode>, dest_base: &Arc<Dentry>,
             }
             mounts_publish(m.clone());
             hash_insert(parent_id, dptr(&mp_d), m.mnt_id);
+            reservation.commit();
         }
         // Record this node for its own descendants' parent-aware placement.
         if let Some(r) = mnt_root { placed.push((rel.clone(), m.mnt_id, r)); }
         #[cfg(feature = "debug-mnt")]
         mntcreate_log("commit", m.mnt_id, parent_id, Some(&mp_d), m.mnt_root().as_ref(), Some(&m.sb));
-        mntns::commit_mounts(ns, 1);
         committed += 1;
     }
     if committed > 0 { mntns::bump_gen(ns); }
