@@ -8,6 +8,9 @@ from pathlib import Path
 # generators identify cases even when several registrations use one function.
 PIN = "4f069ab1ec243e6b60dc438772905855c60774e8"
 MAPPINGS = {
+    "test_fc_replay_regions_and_scan": ("partial, validated tail prefix and allocation exclusion; allocation-growth and tag-name observability unmeasured", "only_complete_tails_apply_and_log_io_errors_propagate; committed_logical_prefix_survives_every_recovery_write_cut"),
+    "test_fc_replay_inode_and_dentries": ("partial, create/link/unlink, generation, inline bytes and repeated entries; new-directory recovery unmeasured", "committed_logical_prefix_survives_every_recovery_write_cut"),
+    "test_fc_replay_ranges_and_end_to_end": ("partial, logged physical relocation and removal across two inodes; native fast-commit emission unmeasured", "committed_logical_prefix_survives_every_recovery_write_cut"),
     "test_ext_pblock_48bit": ("ported", "test_ext_pblock_48bit"),
     "test_ext_unwritten_len_encoding": ("ported", "test_ext_unwritten_len_encoding"),
     "test_can_extents_be_merged": ("ported", "test_can_extents_be_merged"),

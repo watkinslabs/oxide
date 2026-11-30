@@ -176,9 +176,9 @@ ext4 KUnit,fast_commit-test,test_fc_reserve_space_and_tlv_writing,,unmapped,sour
 ext4 KUnit,fast_commit-test,test_fc_snapshot_inode_and_ranges,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,fast_commit-test,test_fc_cleanup_and_stats,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,fast_commit-test,test_fc_commit_paths,,unmapped,source reference only,not mapped,,,,
-ext4 KUnit,fast_commit-test,test_fc_replay_regions_and_scan,,unmapped,source reference only,not mapped,,,,
-ext4 KUnit,fast_commit-test,test_fc_replay_inode_and_dentries,,unmapped,source reference only,not mapped,,,,
-ext4 KUnit,fast_commit-test,test_fc_replay_ranges_and_end_to_end,,unmapped,source reference only,not mapped,,,,
+ext4 KUnit,fast_commit-test,test_fc_replay_regions_and_scan,,"partial, validated tail prefix and allocation exclusion; allocation-growth and tag-name observability unmeasured",source reference only,pass,only_complete_tails_apply_and_log_io_errors_propagate; committed_logical_prefix_survives_every_recovery_write_cut,,,
+ext4 KUnit,fast_commit-test,test_fc_replay_inode_and_dentries,,"partial, create/link/unlink, generation, inline bytes and repeated entries; new-directory recovery unmeasured",source reference only,pass,committed_logical_prefix_survives_every_recovery_write_cut,,,
+ext4 KUnit,fast_commit-test,test_fc_replay_ranges_and_end_to_end,,"partial, logged physical relocation and removal across two inodes; native fast-commit emission unmeasured",source reference only,pass,committed_logical_prefix_survives_every_recovery_write_cut,,,
 ext4 KUnit,ialloc-test,ialloc_test_mark_bitmap_end,mark_bitmap_end_gen_params,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,ialloc-test,ialloc_test_end_bitmap_read_ok,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,ialloc-test,ialloc_test_end_bitmap_read_ioerr,,unmapped,source reference only,not mapped,,,,
@@ -386,7 +386,7 @@ fstests,ext4,ext4/035,,applicability unassessed,not run,not run,,auto quick resi
 fstests,ext4,ext4/036,,paired original guest case,pass,pass,B3658 paired fstests,auto quick,_exclude_fs _require_scratch,B3658 pass/pass
 fstests,ext4,ext4/037,,paired original guest case,pass,pass,B3658 paired fstests,auto quick,_exclude_fs _require_scratch_nocheck,B3658 pass/pass
 fstests,ext4,ext4/038,,paired original guest case,pass,pass,B3658 paired fstests,auto quick,_exclude_fs _require_command _require_scratch,B3658 pass/fail; B3658 batch2 pass/pass
-fstests,ext4,ext4/039,,paired,pass,partial,unchanged upstream script,auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch,initial pass/fail; B3642 pass/partial
+fstests,ext4,ext4/039,,paired original guest case,pass,pass,"B3658 frozen release ELF 29c3156e5958, 4GiB 2vCPU",auto enospc rw,_exclude_fs _exclude_scratch_mount_option _require_scratch,initial pass/fail; B3642 pass/partial; B3658 batch4 pass/pass
 fstests,ext4,ext4/040,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck,
 fstests,ext4,ext4/041,,applicability unassessed,not run,not run,,dangerous_fuzzers,_require_command _require_scratch_nocheck,
 fstests,ext4,ext4/042,,paired,pass,pass,unchanged upstream script,auto quick,_require_scratch,initial pass/fail; B3637 pass/pass
@@ -890,7 +890,7 @@ fstests,generic,generic/467,,applicability unassessed,not run,not run,,auto quic
 fstests,generic,generic/468,,applicability unassessed,not run,not run,,shutdown auto quick metadata prealloc,_require_metadata_journaling _require_scratch _require_scratch_shutdown _require_xfs_io_command,
 fstests,generic,generic/469,,applicability unassessed,not run,not run,,auto quick punch zero prealloc mmap,_require_test _require_xfs_io_command,
 fstests,generic,generic/470,,applicability unassessed,not run,not run,,auto quick dax mmap,_require_command _require_log_writes_dax_mountopt _require_no_logdev _require_scratch _require_xfs_io_command,
-fstests,generic,generic/471,,paired original guest case,pass,pass,B3658 paired fstests,auto quick dir,_require_test _require_test_program,B3658 batch2 pass/pass
+fstests,generic,generic/471,,paired original guest case,pass,pass,"B3658 frozen release ELF 29c3156e5958, 4GiB 2vCPU",auto quick dir,_require_test _require_test_program,B3658 batch2 pass/pass; B3658 batch4 pass/pass
 fstests,generic,generic/472,,applicability unassessed,not run,not run,,auto quick swap,_require_scratch_swapfile _require_test_program,
 fstests,generic,generic/473,,applicability unassessed,not run,not run,,broken fiemap,_require_test _require_xfs_io_command,
 fstests,generic,generic/474,,applicability unassessed,not run,not run,,auto quick shutdown metadata,_require_fssum _require_scratch _require_scratch_shutdown _require_xfs_io_command,
@@ -1174,7 +1174,7 @@ fstests,generic,generic/751,,applicability unassessed,not run,not run,,auto long
 fstests,generic,generic/752,,applicability unassessed,not run,not run,,auto quick fiexchange,_require_test _require_xfs_io_command,
 fstests,generic,generic/753,,applicability unassessed,not run,not run,,shutdown auto log metadata eio recoveryloop attr,_require_dm_target _require_metadata_journaling _require_scratch,
 fstests,generic,generic/754,,applicability unassessed,not run,not run,,auto,_require_scratch _require_symlinks,
-fstests,generic,generic/755,,paired original guest case,pass,fail,B3658 paired fstests,auto quick,_require_hardlinks _require_test,B3658 batch2 pass/fail
+fstests,generic,generic/755,,paired original guest case,pass,pass,"B3658 frozen release ELF 29c3156e5958, 4GiB 2vCPU",auto quick,_require_hardlinks _require_test,B3658 batch2 pass/fail; B3658 batch4 pass/pass
 fstests,generic,generic/756,,applicability unassessed,not run,not run,,auto quick exportfs,_require_exportfs _require_open_by_handle_unique_mountid _require_statx_unique_mountid _require_test _require_test_program,
 fstests,generic,generic/757,,applicability unassessed,not run,not run,,auto quick metadata log recoveryloop aio thin,_require_aiodio _require_dm_target _require_fio _require_log_writes _require_scratch_nocheck,
 fstests,generic,generic/758,,applicability unassessed,not run,not run,,auto quick rw zero mmap,_require_scratch _require_xfs_io_command,

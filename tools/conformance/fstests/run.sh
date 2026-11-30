@@ -12,6 +12,7 @@ args=$(cat "$run/cmdline")
 linux_img=$run/linux.bzImage
 out="$run/$guest"
 mkdir "$out" "$out/results"
+cp "$run/inputs.sha256" "$run/upstream-revision" "$run/selected-cases" "$out/"
 cp --sparse=always --reflink=auto "$run/base.img" "$out/root.img"
 cp --sparse=always --reflink=auto "$run/test-template.img" "$out/test.img"
 truncate -s 512M "$out/scratch.img"
