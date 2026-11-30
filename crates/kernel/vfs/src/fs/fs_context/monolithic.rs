@@ -70,6 +70,7 @@ pub fn split_monolithic(data: &str) -> alloc::vec::Vec<FsParameter> {
 /// context's backend, which decides between the generic split above and
 /// keeping the blob whole. # C: O(len data)
 pub fn parse_monolithic_mount_data(fc: &mut FsContext, data: &str) -> KResult<()> {
-    let ops = fc.ops.clone();
+    super::finish_clean_context(fc)?;
+    let ops = fc.ready_ops();
     ops.parse_monolithic(fc, data)
 }

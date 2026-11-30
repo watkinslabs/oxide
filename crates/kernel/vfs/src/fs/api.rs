@@ -74,10 +74,18 @@ pub type FsCredentialedConstructor =
 /// # C: O(N_sb) for device-backed reuse.
 pub fn superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
     root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
+    active_superblock_from_filesystem(s_type, fs, root_inode, s_id, sb_flags)
+        .map(crate::ActiveSuper::into_legacy)
+}
+
+/// Build a filesystem and transfer its single successful active use.
+/// # C: filesystem dependent
+pub fn active_superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
+    root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<crate::ActiveSuper> {
     if let Some(dev) = fs.dev_id() {
-        return get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode)));
+        return get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode))).map(crate::ActiveSuper::adopt);
     }
-    fill_filesystem_super(s_type, fs, root_inode, next_anon_dev(), s_id, sb_flags)
+    fill_filesystem_super(s_type, fs, root_inode, next_anon_dev(), s_id, sb_flags).map(crate::ActiveSuper::adopt)
 }
 
 /// Find the mounted filesystem before opening its on-disk journal or changing
@@ -246,9 +254,9 @@ impl FsType {
             }
         }
         vfs_get_tree(&mut fc)?;
-        let sb = fc.sb().cloned().ok_or(VfsError::Einval)?;
+        let sb = fc.take_active().ok_or(VfsError::Einval)?;
         put_fs_context(fc);
-        Ok(sb)
+        Ok(sb.into_legacy())
     }
     pub fn magic(&self) -> u64 { self.magic }
     pub fn fs_flags(&self) -> FsFlags { self.flags }

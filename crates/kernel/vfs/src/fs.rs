@@ -5,6 +5,8 @@
 // option is admitted against.
 
 mod api;
+mod context_file;
+pub use context_file::{is_fs_context_file, new_fs_context_file, with_fs_context};
 pub mod fs_context;
 pub mod fs_parser;
 mod flags;
@@ -12,7 +14,7 @@ mod get_tree;
 mod registry;
 
 pub use api::{
-    get_tree_bdev, superblock_from_filesystem, FileSystem, FsConstructor, FsCredentialedConstructor, FsType, KResult,
+    active_superblock_from_filesystem, get_tree_bdev, superblock_from_filesystem, FileSystem, FsConstructor, FsCredentialedConstructor, FsType, KResult,
 };
 pub use flags::FsFlags;
 pub use fs_context::{

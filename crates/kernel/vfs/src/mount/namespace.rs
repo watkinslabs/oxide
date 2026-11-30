@@ -65,22 +65,6 @@ fn commit_retree(ns: u64, new_paths: &[(u64, String)], new_root_id: Option<u64>,
     mntns::bump_gen(ns);
 }
 
-/// Last-umount teardown (Linux `mntput` → `deactivate_super`): drop THIS
-/// mount's active reference on `sb` via the [`SuperBlock`] `s_active` refcount
-/// (D6). Each live mount holds exactly one active ref: fill-super construction
-/// seeds the first (`s_active == 1`), and every SB-sharing clone (`copy_mnt_ns`,
-/// the Linux `clone_mnt` path) grabs one via [`SuperBlock::grab_active`] — so the LAST
-/// drop (1 → 0) runs `generic_shutdown_super` (sync_filesystem + `put_super`)
-/// exactly once, and a still-mounted sibling/ns-clone keeps the shared instance
-/// alive. Replaces the old O(N) `Arc::ptr_eq` mount-table scan, which could not
-/// see refs held by mounts already removed from `MOUNTS`. Call AFTER the victim
-/// is unlinked so the drop accounts for itself. # C: O(1) (O(tree) on last drop)
-pub(super) fn put_super_if_last(sb: &Arc<SuperBlock>) {
-    // deactivate_super = atomic_dec_and_test; on the 1→0 transition it runs
-    // sync_fs + put_super internally (idempotent once already at 0).
-    sb.deactivate_super();
-}
-
 /// MS_REC recursive bind (`docs/16§6`): mirror the SUBMOUNTS of the source tree
 /// under `tgt` (the source ROOT itself is bound separately by the caller). Linux
 /// `copy_tree`+`commit_tree`: each submount is CLONED (sharing its SB, copying

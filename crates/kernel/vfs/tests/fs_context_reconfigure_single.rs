@@ -62,10 +62,10 @@ impl FileSystemType for Ty {
 }
 
 /// Build a live SB through the normal mount lane so it has a real `s_root`.
-fn live_sb() -> Arc<SuperBlock> {
+fn live_sb() -> vfs::ActiveSuper {
     let mut fc = FsContext::for_mount(Arc::new(Ty), 0);
     vfs_get_tree(&mut fc).unwrap();
-    fc.sb().unwrap().clone()
+    vfs::ActiveSuper::acquire(fc.sb().unwrap()).unwrap()
 }
 
 fn counted_sb() -> (Arc<SuperBlock>, Arc<CountOps>) {
@@ -77,7 +77,8 @@ fn counted_sb() -> (Arc<SuperBlock>, Arc<CountOps>) {
 
 #[test]
 fn flag_only_remount_flips_live_sb_both_ways() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     assert!(!sb.is_readonly());
     reconfigure_single(sb.clone(), SB_RDONLY, &[]).unwrap();
     assert!(sb.is_readonly(), "reconfigure_single(SB_RDONLY) flips the live sb RO");
@@ -95,7 +96,8 @@ fn reconfigure_single_calls_superblock_remount_hook() {
 
 #[test]
 fn string_param_is_accepted_and_committed() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     // The default legacy ops accept a string remount option; the helper parses it
     // and commits a (no-op) reconfigure, returning Ok with the sb left writable.
     reconfigure_single(sb.clone(), 0, &[FsParameter::string("mode", "0700")]).unwrap();
@@ -104,7 +106,8 @@ fn string_param_is_accepted_and_committed() {
 
 #[test]
 fn rejected_param_fails_and_does_not_commit() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     // An fd value has no string form a classic mount comma-blob ->mount can carry, so the
     // classic mount parse_param rejects it (EINVAL). The helper surfaces that and never
     // reaches reconfigure_super, leaving the requested SB_RDONLY UNAPPLIED.

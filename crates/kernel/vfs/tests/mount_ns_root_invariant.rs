@@ -55,11 +55,11 @@ fn tdir(ino: u64) -> InodeRef {
         Arc::new(TDirOps), vfs::default_file_ops()).build()
 }
 
-fn realized_sb(dev: u64, ino: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(dev: u64, ino: u64) -> vfs::ActiveSuper {
     let root = tdir(ino);
     let f: Arc<dyn FileSystem> = Arc::new(TFs { root: root.clone() });
     common::ensure_fs_type(&f);
-    common::realize_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsroot-test"))
+    common::realize_active_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsroot-test"))
 }
 
 /// A fresh caller mount namespace with a root filesystem in it, made current.

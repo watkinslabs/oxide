@@ -96,17 +96,18 @@ fn other_restricted_ty() -> Arc<dyn FileSystemType> {
 }
 
 /// A superblock of `ty` with `s_iflags` stamped as `fill_super` would.
-fn sb_of(ty: Arc<dyn FileSystemType>, ino: u64, s_iflags: u64, s_id: &str) -> Arc<SuperBlock> {
+fn sb_of(ty: Arc<dyn FileSystemType>, ino: u64, s_iflags: u64, s_id: &str) -> vfs::ActiveSuper {
     let fs: Arc<dyn FileSystem> = Arc::new(TFs { name: "revealfs", ino });
     let s_op: Arc<dyn SuperOps> =
         Arc::new(SimpleSuperOps { magic: 0, block_size: 4096, options: String::new() });
-    let sb = SuperBlock::from_ops(ty, s_op, fs.root(), 0, ino, 4096, String::from(s_id), Arc::new(()));
+    let sb = vfs::ActiveSuper::from_legacy_mount(|| Ok(SuperBlock::from_ops(
+        ty, s_op, fs.root(), 0, ino, 4096, String::from(s_id), Arc::new(())))).unwrap();
     sb.set_s_iflags(s_iflags);
     sb
 }
 
 /// The well-formed restricted superblock: both `required_iflags` stamped.
-fn good_sb(ino: u64, s_id: &str) -> Arc<SuperBlock> {
+fn good_sb(ino: u64, s_id: &str) -> vfs::ActiveSuper {
     sb_of(restricted_ty(), ino, SB_I_USERNS_REQUIRED, s_id)
 }
 
@@ -138,7 +139,7 @@ fn unprivileged_ns(root_ino: u64) -> vfs::mntns::MntNamespaceRef {
 
 /// Graft `sb` at `p` in the current namespace with option mask `mnt_flags`,
 /// returning the live mount.
-fn graft(p: &str, sb: Arc<SuperBlock>, mnt_flags: u64) -> Arc<vfs::mount::Mount> {
+fn graft(p: &str, sb: vfs::ActiveSuper, mnt_flags: u64) -> Arc<vfs::mount::Mount> {
     vfs::mount::attach_sb_with_flags_at(Some(common::dentry(p)), sb, mnt_flags, None).expect("graft");
     common::mount_at_path_exact(p).expect("mount exists")
 }
@@ -154,7 +155,7 @@ fn initial_user_namespace_is_never_constrained() {
     // `if (ns->user_ns == &init_user_ns) return false;` — no visible instance
     // exists here, yet the mount is admitted. Refusing would break every
     // ordinary `mount -t proc proc /proc` on the real system.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x101, "p"), MNT_RELATIME), Ok(0));
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x101, "p").sb(), MNT_RELATIME), Ok(0));
 }
 
 #[test]
@@ -164,7 +165,7 @@ fn a_type_without_userns_mount_restricted_is_never_constrained() {
     let sb = sb_of(plain_ty(), 0x111, 0, "plain");
     // `if (!(sb->s_type->fs_flags & FS_USERNS_MOUNT_RESTRICTED)) return false;`
     // — tmpfs et al. show only what their mounter put in them.
-    assert_eq!(vfs::mount::mount_too_revealing(&sb, MNT_RELATIME), Ok(0));
+    assert_eq!(vfs::mount::mount_too_revealing(sb.sb(), MNT_RELATIME), Ok(0));
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn restricted_type_missing_required_iflags_is_refused() {
     graft("/vis", good_sb(0x121, "vis"), MNT_RELATIME);
     for partial in [0, SB_I_NOEXEC, SB_I_NODEV] {
         let sb = sb_of(restricted_ty(), 0x122, partial, "bad");
-        assert_eq!(vfs::mount::mount_too_revealing(&sb, MNT_RELATIME), Err(VfsError::Eperm),
+        assert_eq!(vfs::mount::mount_too_revealing(sb.sb(), MNT_RELATIME), Err(VfsError::Eperm),
             "s_iflags={partial:#x} is missing part of required_iflags");
     }
 }
@@ -189,7 +190,7 @@ fn a_restricted_variant_needs_no_visible_instance() {
     // "Restricted variants don't need an already visible mount because they
     // don't expose the full filesystem view" — procfs `-o subset=pid`.
     let sb = sb_of(restricted_ty(), 0x131, SB_I_USERNS_REQUIRED | SB_I_RESTRICTED_VARIANT, "sub");
-    assert_eq!(vfs::mount::mount_too_revealing(&sb, MNT_RELATIME), Ok(0));
+    assert_eq!(vfs::mount::mount_too_revealing(sb.sb(), MNT_RELATIME), Ok(0));
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +203,7 @@ fn userns_mount_without_any_visible_instance_is_refused() {
     unprivileged_ns(0x200);
     // THE ESCAPE. Nothing of this type is mounted in the namespace, so the new
     // instance would show strictly more than the namespace can already see.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x201, "fresh"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x201, "fresh").sb(), MNT_RELATIME),
         Err(VfsError::Eperm));
 }
 
@@ -213,7 +214,7 @@ fn userns_mount_with_a_fully_visible_instance_is_allowed() {
     graft("/vis", good_sb(0x211, "vis"), MNT_RELATIME);
     // The NON-refusal half: a "refuse everything" implementation cannot pass
     // this. `unshare -Urm --mount-proc` must keep working.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x212, "new"), MNT_RELATIME), Ok(0));
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x212, "new").sb(), MNT_RELATIME), Ok(0));
 }
 
 #[test]
@@ -223,11 +224,11 @@ fn a_visible_instance_of_a_different_type_does_not_vouch() {
     graft("/other", sb_of(other_restricted_ty(), 0x221, SB_I_USERNS_REQUIRED, "other"), MNT_RELATIME);
     // `if (sb_visible->s_type != sb->s_type) continue;` — a visible sysfs says
     // nothing about what a fresh procfs would reveal.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x222, "new"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x222, "new").sb(), MNT_RELATIME),
         Err(VfsError::Eperm));
     // ... and it still vouches for its OWN type.
     assert_eq!(vfs::mount::mount_too_revealing(
-        &sb_of(other_restricted_ty(), 0x223, SB_I_USERNS_REQUIRED, "n2"), MNT_RELATIME), Ok(0));
+        sb_of(other_restricted_ty(), 0x223, SB_I_USERNS_REQUIRED, "n2").sb(), MNT_RELATIME), Ok(0));
 }
 
 #[test]
@@ -239,7 +240,7 @@ fn a_restricted_variant_cannot_vouch_for_a_full_instance() {
     // "Restricted variants are not compatible with anything, even other
     // restricted variants." A `subset=pid` procfs shows no `/proc/kcore`, so it
     // is no evidence that a FULL procfs would reveal nothing new.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x232, "full"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x232, "full").sb(), MNT_RELATIME),
         Err(VfsError::Eperm));
 }
 
@@ -264,7 +265,7 @@ fn a_bind_of_a_subdirectory_does_not_vouch() {
     // Drop the WHOLE-fs mount; only the partial bind remains visible.
     let mp = full.mountpoint().expect("mountpoint");
     vfs::mount::unregister_top(&mp, false);
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x243, "new"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x243, "new").sb(), MNT_RELATIME),
         Err(VfsError::Eperm), "a bind of /vis/self reveals nothing about /vis/kcore");
 }
 
@@ -277,7 +278,7 @@ fn a_locked_child_makes_the_visible_mount_not_fully_visible() {
     let _g = guard();
     unprivileged_ns(0x300);
     let vis = graft("/vis", good_sb(0x301, "vis"), MNT_RELATIME);
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x302, "n1"), MNT_RELATIME), Ok(0),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x302, "n1").sb(), MNT_RELATIME), Ok(0),
         "no locked child yet");
 
     // THE MASKED-PATH ESCAPE, precisely. A container gets /proc with
@@ -287,7 +288,7 @@ fn a_locked_child_makes_the_visible_mount_not_fully_visible() {
     let masked = graft("/vis/kcore", sb_of(plain_ty(), 0x303, 0, "mask"), MNT_RELATIME);
     assert_eq!(vfs::mount::parent_mnt_id(&masked), vis.mnt_id, "the mask is a child of /vis");
     masked.set_internal_flag(MNT_LOCKED);
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x304, "n2"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x304, "n2").sb(), MNT_RELATIME),
         Err(VfsError::Eperm), "a locked child covering a non-empty dir vetoes the vouch");
 }
 
@@ -301,10 +302,10 @@ fn a_locked_readonly_visible_mount_forces_and_propagates_readonly() {
     // "Verify the mount flags are equal to or more permissive than the proposed
     // new mount": a writable fresh mount would launder away a lock the sandbox
     // creator imposed.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x312, "rw"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x312, "rw").sb(), MNT_RELATIME),
         Err(VfsError::Eperm), "a read-write instance is refused against a locked-ro one");
     // "Preserve the locked attributes": the admitted mount INHERITS the lock.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x313, "ro"), MNT_RELATIME | MNT_RDONLY),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x313, "ro").sb(), MNT_RELATIME | MNT_RDONLY),
         Ok(MNT_LOCK_READONLY | MNT_LOCK_ATIME));
 }
 
@@ -318,9 +319,9 @@ fn readonly_hidden_in_the_superblock_still_locks() {
     // implies MNT_LOCK_READONLY even though no MNT_LOCK_* bit is set on the
     // mount. Grafted WITHOUT MNT_RDONLY to prove the sb is what carries it.
     graft("/vis", sb, MNT_RELATIME);
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x322, "rw"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x322, "rw").sb(), MNT_RELATIME),
         Err(VfsError::Eperm));
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x323, "ro"), MNT_RELATIME | MNT_RDONLY),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x323, "ro").sb(), MNT_RELATIME | MNT_RDONLY),
         Ok(MNT_LOCK_READONLY));
 }
 
@@ -332,9 +333,9 @@ fn a_locked_atime_policy_must_be_reproduced_exactly() {
     vis.set_internal_flag(MNT_LOCK_ATIME);
     // `(mnt_flags & MNT_ATIME_MASK) != (new_flags & MNT_ATIME_MASK)` — the whole
     // atime field must match, not merely be no more permissive.
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x332, "noatime"), MNT_NOATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x332, "noatime").sb(), MNT_NOATIME),
         Err(VfsError::Eperm));
-    assert_eq!(vfs::mount::mount_too_revealing(&good_sb(0x333, "same"), MNT_RELATIME),
+    assert_eq!(vfs::mount::mount_too_revealing(good_sb(0x333, "same").sb(), MNT_RELATIME),
         Ok(MNT_LOCK_ATIME));
 }
 
@@ -351,7 +352,7 @@ fn the_preserved_lock_bits_are_installed_by_the_graft() {
 
     let sb = good_sb(0x402, "new");
     let mnt_flags = MNT_RELATIME | MNT_RDONLY;
-    let lock = vfs::mount::mount_too_revealing(&sb, mnt_flags).expect("admitted");
+    let lock = vfs::mount::mount_too_revealing(sb.sb(), mnt_flags).expect("admitted");
     vfs::mount::attach_sb_locked_at(Some(common::dentry("/new")), sb, mnt_flags, lock, None)
         .expect("graft");
     let m = common::mount_at_path_exact("/new").expect("the new mount");

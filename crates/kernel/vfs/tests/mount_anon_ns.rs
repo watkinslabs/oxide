@@ -45,10 +45,10 @@ fn fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(TFs { root_ino: ino }) }
 
 /// A realized superblock, as `fsopen`+`fsconfig(CMD_CREATE)` produces before
 /// `fsmount` is called.
-fn realized_sb(ino: u64, dev: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(ino: u64, dev: u64) -> vfs::ActiveSuper {
     let f = fs(ino);
     common::ensure_fs_type(&f);
-    common::realize_sb(f, None, dev, String::from("anonfs"))
+    common::realize_active_sb(f, None, dev, String::from("anonfs"))
 }
 
 /// The property the old shape could not have: a mount, with an id, before
@@ -213,7 +213,7 @@ fn device_source_survives_graft_and_bind_and_is_escaped_only_in_proc() {
     let caller_root = vfs::mount::root_mount_id(vfs::mount::current_ns()).unwrap();
     let name = "/dev/by label/test";
     let sb = realized_sb(0xA10, u64::from(vfs::mkdev(259, 0x345)));
-    let m = vfs::mount::create_anon_mount_with_source(sb.clone(), 0, 0, None, Some(Arc::from(name))).unwrap();
+    let m = vfs::mount::create_anon_mount_with_source(vfs::ActiveSuper::acquire(sb.sb()).unwrap(), 0, 0, None, Some(Arc::from(name))).unwrap();
     let target = common::dentry("/mnt/device");
     vfs::mount::graft_anon_mount_at(&m, target, caller_root).unwrap();
     vfs::mount::register_bind_clone_at(Some(common::dentry("/mnt/bound")), m.mnt_id,

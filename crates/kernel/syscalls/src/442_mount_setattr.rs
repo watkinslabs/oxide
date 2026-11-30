@@ -82,7 +82,6 @@ fn resolve_idmap(plan: crate::mount_idmap_policy::IdmapPlan, kflags: u32,
 
 fn apply_mount_object(
     object: &MountObjectInode,
-    attr: &MountAttr,
     set_mnt: u64,
     clr_mnt: u64,
     idmap: Option<vfs::mount::IdmapSet>,
@@ -100,31 +99,7 @@ fn apply_mount_object(
     }
     drop(tree);
 
-    // Oxide defers materializing an fsmount's `Mount` until move_mount. Its
-    // one state lock is the anonymous-mount prepare/commit serialization.
-    let Some((sb, _)) = object.realized.as_ref() else { return neg(Errno::Einval); };
-    let mut state = object.mount_state.lock();
-    let old = vfs::mount::mount_attr_to_mnt(state.attrs);
-    let new = (old & !clr_mnt) | set_mnt;
-    if !vfs::mount::can_change_locked_options(old, state.lock_flags, new) {
-        return neg(Errno::Eperm);
-    }
-    if let Some(req) = idmap {
-        // The object has never been reachable from a mount namespace, so it is
-        // the anonymous case the replace mode exists to serve.
-        let facts = vfs::mount::idmap_facts_for(sb, &req, state.idmap.is_some(), true);
-        if let Err(error) = vfs::mount::can_idmap_mount(facts) {
-            return crate::namei_common::errno_from_vfs(error);
-        }
-        // The identity map is stored as "no map", so a removal and a mount that
-        // never had one are one state rather than two that can disagree.
-        state.idmap = if req.map.is_identity() { None } else { Some(req.map) };
-    }
-    let idmap_bit = vfs::mount::MOUNT_ATTR_IDMAP;
-    state.attrs &= !(attr.attr_clr & !idmap_bit);
-    state.attrs |= attr.attr_set & !idmap_bit;
-    state.propagation = prop.or(state.propagation);
-    0
+    neg(Errno::Einval)
 }
 
 /// `sys_mount_setattr(dirfd, path, flags, uattr, size)` — slot 442.
@@ -197,7 +172,7 @@ pub fn mount_setattr_at(dirfd: i32, path: Option<&str>, path_ptr: u64, at_flags:
         if let Some(inode) = fd_inode(dirfd) {
             if let Some(object) = inode.private::<MountObjectInode>() {
                 return apply_mount_object(
-                    object, &attr, set_mnt, clr_mnt, idmap, prop, recursive,
+                    object, set_mnt, clr_mnt, idmap, prop, recursive,
                 );
             }
         }

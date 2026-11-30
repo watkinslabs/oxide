@@ -158,8 +158,9 @@ fn mount_boot_filesystems(root: super::root_mount::MountedRoot) {
         let dev_t = block::registry::encode_dev(disk.number.major, disk.number.minor);
         let source = alloc::format!("/dev/{}", disk.name);
         let flags = if disk.dev.is_read_only() { vfs::superblock::SB_RDONLY } else { 0 };
-        if let Err(err) = ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk.dev.clone(),
-            dev_t.into(), source.clone(), "", flags).and_then(|sb| {
+        if let Err(err) = vfs::ActiveSuper::from_legacy_mount(||
+            ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk.dev.clone(),
+                dev_t.into(), source.clone(), "", flags)).and_then(|sb| {
                 let flags = if sb.sb_rdonly() { vfs::mount::MNT_RDONLY } else { 0 };
                 vfs::mount::attach_sb_with_source_at(Some(mp), sb, flags, 0, None, Some(source.into()))
             }) {

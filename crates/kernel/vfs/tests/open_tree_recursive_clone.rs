@@ -1,7 +1,7 @@
 //! D24 Stage 1a — recursive `open_tree(OPEN_TREE_CLONE[, AT_RECURSIVE])` +
 //! HASH-ONLY `move_mount` commit. Drives the real global mount engine through
 //! the new public wiring ([`vfs::mount::clone_mount_tree`] /
-//! [`commit_tree_hashonly`] / [`release_clone_tree`]) over a DEV-BACKED rootfs
+//! [`commit_tree_hashonly`]) over a DEV-BACKED rootfs
 //! fixture + api-mounts, no QEMU.
 //!
 //! Pins the whole point of Stage 1a:
@@ -10,7 +10,7 @@
 //!   * the ORIGINAL `(ns_root, /proc)` hash entry is NOT clobbered, AND
 //!   * the legacy `dentry.mounted_mounts` walk oracle is untouched (no
 //!     `wire_crossing`), AND
-//!   * an uncommitted clone tree (`release_clone_tree`) balances `s_active`.
+//!   * dropping an uncommitted clone tree balances `s_active`.
 //!
 //! The dev-backed rootfs is what exposes the global `/proc` dentry to the clone:
 //! the clone root SHARES the rootfs SB via `sget`, so its `mnt_root` is the
@@ -140,7 +140,7 @@ fn recursive_clone_hashonly_no_clobber() {
         "baseline: original /proc in the strict hash");
 
     // open_tree(OPEN_TREE_CLONE | AT_RECURSIVE): clone the whole subtree.
-    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(root_id).unwrap(), true);
+    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(root_id).unwrap(), true).unwrap();
     assert!(nodes.len() >= 2, "root clone + proc clone replicated (got {})", nodes.len());
     let clone_root_id = nodes.iter().find(|n| n.rel.is_empty()).expect("root clone").m.mnt_id;
     let proc_clone_id = nodes.iter().find(|n| n.rel == "/proc").expect("proc clone").m.mnt_id;
@@ -163,7 +163,7 @@ fn recursive_clone_hashonly_no_clobber() {
 }
 
 // Leak balance: an open_tree clone tree released without a move_mount (fd closed)
-// balances the shared SB active count (release_clone_tree).
+// balances the shared SB active count.
 #[test]
 fn uncommitted_clone_tree_balances_s_active() {
     let _g = guard();
@@ -171,11 +171,12 @@ fn uncommitted_clone_tree_balances_s_active() {
     let root_mnt = vfs::mount::mount_by_id(root_id).unwrap();
     let before = root_mnt.sb().s_active();
 
-    let nodes = vfs::mount::clone_mount_tree(&root_mnt, true);
+    let nodes = vfs::mount::clone_mount_tree(&root_mnt, true).unwrap();
     assert!(root_mnt.sb().s_active() > before, "clone root shares the SB → s_active bumped");
-    vfs::mount::release_clone_tree(&nodes);
+    drop(nodes);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(root_mnt.sb().s_active(), before,
-        "release_clone_tree drops the clones' active refs → s_active balanced");
+        "abandoning the tree releases each clone → s_active balanced");
 }
 
 #[test]
@@ -196,12 +197,12 @@ fn empty_path_clone_uses_dirfd_mount() {
     assert_eq!(empty_vp.mnt_id, proc_id,
         "AT_EMPTY_PATH must operate on the dirfd mount, not return ENOENT or the namespace root");
 
-    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(empty_vp.mnt_id).unwrap(), true);
+    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(empty_vp.mnt_id).unwrap(), true).unwrap();
     assert_eq!(nodes.iter().filter(|n| n.rel.is_empty()).count(), 1,
         "open_tree empty-path clone has exactly one clone root");
     assert_eq!(nodes.iter().find(|n| n.rel.is_empty()).unwrap().m.sb().s_type.name(), "apifs_test",
         "empty-path clone source is the fd's proc/api mount, not the rootfs");
-    vfs::mount::release_clone_tree(&nodes);
+    drop(nodes);
 }
 
 #[test]
@@ -214,7 +215,7 @@ fn detached_clone_commit_under_bind_stage_uses_walked_parent_mount() {
     let dev_id = vfs::mount::__lookup_mnt(root_id, &dev_d).expect("original dev").mnt_id;
 
     let stage = child(&s_root, "stage");
-    let root_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(root_id).unwrap(), true);
+    let root_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(root_id).unwrap(), true).unwrap();
     let n = vfs::mount::commit_tree_hashonly_at(root_nodes, &stage, root_id);
     assert!(n >= 2, "stage receives root clone and submount clones");
     let stage_id = vfs::mount::__lookup_mnt(root_id, &stage).expect("stage root clone").mnt_id;
@@ -223,7 +224,7 @@ fn detached_clone_commit_under_bind_stage_uses_walked_parent_mount() {
     // the cloned root shares the dev-backed rootfs s_root. A detached mount
     // committed here must therefore use the walked parent mount id (stage_id);
     // deriving by dentry ancestry alone picks root_id.
-    let dev_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(dev_id).unwrap(), true);
+    let dev_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(dev_id).unwrap(), true).unwrap();
     let n = vfs::mount::commit_tree_hashonly_at(dev_nodes, &dev_d, stage_id);
     assert_eq!(n, 1, "root-only /dev detached clone committed");
     let staged_dev = vfs::mount::__lookup_mnt(stage_id, &dev_d)
@@ -240,7 +241,7 @@ fn idmap_recursive_prepare_is_atomic_across_mixed_filesystems() {
     let _g = guard();
     let (_ns, root_id, _proc_id, _dev, _s_root, _proc_d) = setup();
     let source = vfs::mount::mount_by_id(root_id).unwrap();
-    let tree = vfs::mount::clone_mount_tree(&source, true);
+    let tree = vfs::mount::clone_mount_tree(&source, true).unwrap();
     let root = tree.iter().find(|n| n.rel.is_empty()).expect("root clone").m.clone();
     let proc = tree.iter().find(|n| n.rel == "/proc").expect("proc clone").m.clone();
     let map = Arc::new(vfs::idmap::Idmap::uniform(100_000, 0, 65_536));
@@ -257,7 +258,7 @@ fn idmap_recursive_prepare_is_atomic_across_mixed_filesystems() {
     assert!(!proc.is_readonly(), "child options stay unchanged after failed prepare");
     assert!(proc.idmap().is_identity(), "child idmap stays unchanged after failed prepare");
     assert!(source.idmap().is_identity(), "detached transaction never mutates its source");
-    vfs::mount::release_clone_tree(&tree);
+    drop(tree);
 }
 
 #[test]
@@ -265,7 +266,7 @@ fn idmap_nonrecursive_changes_only_clone_root_and_cannot_be_replaced() {
     let _g = guard();
     let (_ns, root_id, _proc_id, _dev, _s_root, _proc_d) = setup();
     let source = vfs::mount::mount_by_id(root_id).unwrap();
-    let tree = vfs::mount::clone_mount_tree(&source, true);
+    let tree = vfs::mount::clone_mount_tree(&source, true).unwrap();
     let root = tree.iter().find(|n| n.rel.is_empty()).expect("root clone").m.clone();
     let proc = tree.iter().find(|n| n.rel == "/proc").expect("proc clone").m.clone();
     let map = Arc::new(vfs::idmap::Idmap::uniform(100_000, 0, 65_536));
@@ -304,7 +305,7 @@ fn idmap_nonrecursive_changes_only_clone_root_and_cannot_be_replaced() {
         Ok(()),
         "a first install on the now-unmapped clone is permitted again",
     );
-    vfs::mount::release_clone_tree(&tree);
+    drop(tree);
 }
 
 /// A first-install request: no replace mode, so an existing map refuses it.

@@ -20,7 +20,7 @@ pub trait FsContextOps: Send + Sync {
     fn parse_monolithic(&self, fc: &mut FsContext, data: &str) -> KResult<()> {
         super::monolithic::generic_parse_monolithic(fc, data)
     }
-    fn get_tree(&self, fc: &mut FsContext) -> KResult<Arc<SuperBlock>>;
+    fn get_tree(&self, fc: &mut FsContext) -> KResult<crate::ActiveSuper>;
     fn reconfigure(&self, _fc: &mut FsContext) -> KResult<()> { Ok(()) }
     fn free(&self, _fc: &mut FsContext) {}
 }
@@ -97,11 +97,11 @@ impl FsContextOps for ClassicMountFsContextOps {
     /// refusal that replaces it belongs to the party that knows whether the
     /// instance was reused (`superblock_from_filesystem`), not to a guess made
     /// from the flags after the fact.
-    fn get_tree(&self, fc: &mut FsContext) -> KResult<Arc<SuperBlock>> {
+    fn get_tree(&self, fc: &mut FsContext) -> KResult<crate::ActiveSuper> {
         let opts = fc.classic_mount_options();
         let pinned = fc.pinned_params();
         let target = fc.mount_target().unwrap_or("");
-        fc.fs_type.mount_at_with_cred(fc.source(), target, &opts, fc.sb_flags, &pinned, fc.creator_cred())
+        crate::ActiveSuper::from_legacy_mount(|| fc.fs_type.mount_at_with_cred(fc.source(), target, &opts, fc.sb_flags, &pinned, fc.creator_cred()))
     }
 }
 

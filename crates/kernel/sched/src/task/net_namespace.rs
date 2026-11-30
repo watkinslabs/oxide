@@ -54,17 +54,10 @@ impl Task {
         drop(old);
     }
 
-    /// Release namespace membership before publishing terminal task state.
-    /// # C: O(1) + final-owner drop
-    /// # Ctx: caller holds no `TaskPi` or runqueue lock
-    /// # Lk: takes `Namespace` (rank 75), then `TaskPi` (rank 105)
-    /// # Sleeps: no
-    pub fn mark_done(&self) {
-        // Native NT process/thread handles wait on the task-owned terminal
-        // completion before the task's namespaces and scheduler ownership are
-        // released. The task Arc retained by the handle keeps this predicate
-        // valid through zombie reaping.
-        self.nt_termination.complete();
+    /// Release this task's executable write deny and namespace owners before
+    /// closing exit task work. Namespace destruction can retire mounts.
+    /// # C: O(namespaces + removed mounts)
+    pub fn release_exit_namespaces(&self) {
         // Linux `exe_file_allow_write_access` when the mm goes away. Without
         // this the exec-time deny leaks and the binary stays permanently
         // unwritable — every exited program would make its own file ETXTBSY
@@ -76,6 +69,20 @@ impl Task {
         crate::ucounts::uncharge_task(self);
         self.release_network_namespace();
         self.release_namespaces();
+    }
+
+    /// Release namespace membership before publishing terminal task state.
+    /// # C: O(1) + final-owner drop
+    /// # Ctx: caller holds no `TaskPi` or runqueue lock
+    /// # Lk: takes `Namespace` (rank 75), then `TaskPi` (rank 105)
+    /// # Sleeps: no
+    pub fn mark_done(&self) {
+        // Native NT process/thread handles wait on the task-owned terminal
+        // completion before the task's namespaces and scheduler ownership are
+        // released. The task Arc retained by the handle keeps this predicate
+        // valid through zombie reaping.
+        self.nt_termination.complete();
+        self.release_exit_namespaces();
         // Linux `do_task_dead()` publishes PF_NOFREEZE before the terminal
         // schedule. A Zombie can remain in the task table until its parent
         // reaps it, but it has no execution path left on which to acknowledge

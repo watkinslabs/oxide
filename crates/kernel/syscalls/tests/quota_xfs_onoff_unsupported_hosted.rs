@@ -108,7 +108,10 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
     let ns = namespace.id();
     *CUR_NS.lock().unwrap() = Some(namespace);
     vfs::mount::set_current_ns_provider(cur_ns);
-    vfs::mount::attach_sb(None, mount_sb).expect("attach root mount");
+    // This fixture transfers the constructor's initial active use to its mount.
+    let active = vfs::ActiveSuper::acquire(&mount_sb).expect("live fixture superblock");
+    mount_sb.deactivate_super();
+    vfs::mount::attach_sb(None, active).expect("attach root mount");
     let mnt_id = vfs::mount::root_mount_id(ns).expect("root mount id");
     let ino = vfs::InodeBuilder::new(0x5E01, vfs::mk_mode(vfs::FileType::Regular, 0o644),
         vfs::default_inode_ops(), vfs::default_file_ops())

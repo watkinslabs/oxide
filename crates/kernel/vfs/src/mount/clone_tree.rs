@@ -36,12 +36,12 @@ pub(super) enum CloneType { MakeShared, Slave, Private }
 /// `pub` (D24 Stage 1a): an `open_tree(OPEN_TREE_CLONE)` detaches such a node
 /// list into its mount-object fd (`MountObjectInode::detached_tree`), and
 /// `move_mount` later commits it ([`commit_tree_hashonly`]) or fd-close releases
-/// it ([`release_clone_tree`]).
+/// it on drop.
 pub struct CloneNode { pub m: Arc<Mount>, pub rel: String, pub mp: Option<Arc<Dentry>> }
 
 /// Detached clone nodes plus the exact source namespace owner retained by fd.
 pub struct DetachedMountTree {
-    source: mntns::MntNamespaceRef,
+    _source: mntns::MntNamespaceRef,
     nodes: Vec<CloneNode>,
 }
 impl core::ops::Deref for DetachedMountTree {
@@ -58,23 +58,18 @@ impl core::ops::Deref for DetachedMountTree {
 /// SB handling is Linux's literal `clone_mnt` share (`atomic_inc(&sb->s_active)`):
 /// the clone SHARES the source `SuperBlock` — and therefore its `s_root` DENTRY —
 /// taking ONE extra active ref ([`SuperBlock::grab_active`]); [`release_clone`] /
-/// `put_super_if_last` drop it. `new_mount` derives the clone's `mnt_root` from
+/// final mount cleanup drops it. `new_mount` derives the clone's `mnt_root` from
 /// `sb.s_root()`, so the clone presents the SAME root dentry as `src`. This is
 /// identical to the proven `copy_mnt_ns` cross-ns share; the SAME-ns shared-`s_root`
 /// ambiguity it introduces (the 203/EXEC executor-pivot floor) is resolved by the
 /// Stage-0 PARENT-AWARE derivation in [`commit_tree`] / [`rebuild_ns_index`], not
 /// by minting a distinct per-clone `s_root`. # C: O(1)
 pub(super) fn clone_mnt(src: &Arc<Mount>, ty: CloneType, pg: u64, master: &Arc<Mount>, ns: u64)
-    -> Arc<Mount> {
+    -> Option<Arc<Mount>> {
     let new_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
-    // [Stage 1] SHARE the source SB (and its root dentry) with one extra active
-    // ref. The source is live in `MOUNTS`, so its SB is active and `grab_active`
-    // always succeeds (kassert mirrors `copy_mnt_ns`).
-    let sb = src.sb.clone();
-    let grabbed = sb.grab_active();
-    hal::kassert!(grabbed, "clone_mnt: live source SB must grab an active ref");
-    let clone = new_mount(sb, src.mount_point_str(), None, 0, new_id, ns, Some(src.devname.clone()));
-    if let Some(root) = src.mnt_root() { *clone.mnt_root.lock() = Some(root); }
+    let _source = MountPin::try_live(src)?;
+    let sb = ActiveSuper::acquire(src.sb()).expect("pinned mount holds the superblock");
+    let clone = new_mount(sb, src.mnt_root(), src.mount_point_str(), None, 0, new_id, ns, Some(src.devname.clone()));
     clone.flags.store(src.flags.load(Ordering::Acquire), Ordering::Release);
     clone.install_idmap(src.idmap()); // Linux `clone_mnt` retains it on every clone path.
     // Linux `clone_mnt`: `mnt_flags = old->mnt_flags & ~MNT_INTERNAL_FLAGS` keeps
@@ -101,7 +96,7 @@ pub(super) fn clone_mnt(src: &Arc<Mount>, ty: CloneType, pg: u64, master: &Arc<M
     }
     #[cfg(feature = "debug-mnt")]
     mntcreate_log("clone", new_id, 0, None, clone.mnt_root().as_ref(), Some(&clone.sb));
-    clone
+    Some(clone)
 }
 
 /// Release a [`clone_mnt`] copy that will NOT be committed: unlink it from any
@@ -114,7 +109,8 @@ pub(super) fn release_clone(m: &Arc<Mount>) {
             .retain(|w| w.upgrade().map(|x| x.mnt_id != m.mnt_id).unwrap_or(false));
     }
     *m.mnt_master.lock() = Weak::new();
-    m.sb.deactivate_super();
+    m.mark_detached();
+    mntput(m);
 }
 
 /// Linux `copy_tree`: recursively CLONE the mount subtree at `src` — the root
@@ -160,7 +156,8 @@ pub(super) fn copy_bind_subtree_from_arena(src: &Arc<Mount>, base_mp: &Arc<Dentr
             }
         };
         if rel.is_empty() { continue; }
-        out.push(CloneNode { m: clone_mnt(&m, CloneType::Private, 0, src, ns), rel, mp: Some(mp) });
+        let Some(clone) = clone_mnt(&m, CloneType::Private, 0, src, ns) else { continue };
+        out.push(CloneNode { m: clone, rel, mp: Some(mp) });
     }
     // Shortest relative path first, so a parent is always attached before the
     // children mounted under it. Ties are broken by the path itself — unique
@@ -211,7 +208,8 @@ fn copy_tree_into(src: &Arc<Mount>, base_mp: &Arc<Dentry>, ty: CloneType, pg: u6
             .and_then(|d| rel_under(&d, Some(base_mp)))
             .or_else(|| src.mnt_root().and_then(|r| if Arc::ptr_eq(&r, base_mp) { Some(String::new()) } else { None }))
             else { return; };
-        out.push(CloneNode { m: clone_mnt(src, ty, pg, master, ns), rel, mp: None });
+        let Some(clone) = clone_mnt(src, ty, pg, master, ns) else { return };
+        out.push(CloneNode { m: clone, rel, mp: None });
     }
     // `src`'s own intrusive child list (Linux `mnt_mounts`) — O(1) per
     // recursion level, not a fresh per-node scan-and-filter of every mount in
@@ -230,7 +228,8 @@ fn copy_tree_into(src: &Arc<Mount>, base_mp: &Arc<Dentry>, ty: CloneType, pg: u6
         // [D31] Record the source submount's mountpoint dentry: it is shared into
         // every clone of its parent (Stage 1 `s_root` share), so commit_tree can
         // place this nested clone on it directly (Linux same-dentry placement).
-        out.push(CloneNode { m: clone_mnt(child, ty, pg, master, ns), rel, mp: Some(child_mp.clone()) });
+        let Some(clone) = clone_mnt(child, ty, pg, master, ns) else { continue };
+        out.push(CloneNode { m: clone, rel, mp: Some(child_mp.clone()) });
         copy_tree_into(child, base_mp, ty, pg, master, ns, false, exclude, out);
     }
 }

@@ -30,6 +30,11 @@ pub fn sys_fsopen(args: &SyscallArgs) -> i64 {
     let Some(ty) = vfs::fs::get_fs_type(&fsname) else {
         return -(Errno::Enodev.as_i32() as i64);
     };
-    let inode = FsContextInode::new_with_cred(fsname, ty, sched::cred::current_vfs_cred());
-    install_fd(inode, "[fscontext]", (args.a1 & FSOPEN_CLOEXEC) != 0)
+    let fc = vfs::fs::FsContext::for_mount_with_cred(ty, 0, sched::cred::current_vfs_cred());
+    let cred = match sched::live::current().and_then(crate::pathresolve::file_cred_for) {
+        Some(cred) => cred, None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    let file = vfs::fs::new_fs_context_file(fc, cred, |inode|
+        vfs::dcache::d_alloc_pseudo("[fscontext]", inode, &crate::anon_dname::ANON_INODE_OPS));
+    install_file(file, (args.a1 & FSOPEN_CLOEXEC) != 0)
 }

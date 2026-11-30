@@ -150,9 +150,9 @@ fn open_tree_clone_source_uses_walked_mount_id() {
     assert_eq!(p.mnt_id, bind.mnt_id,
         "open_tree must use the single walked VfsPath mount id, not rendered dentry text");
     let src = vfs::mount::mount_by_id(p.mnt_id).expect("walked mount exists");
-    let nodes = vfs::mount::clone_mount_tree(&src, true);
+    let nodes = vfs::mount::clone_mount_tree(&src, true).unwrap();
     let root_clone = nodes.iter().find(|n| n.rel.is_empty()).expect("root clone");
     assert_eq!(root_clone.m.mnt_root().and_then(|d| d.inode()).map(|i| i.ino()), Some(20),
         "clone source is the bind root mount selected by VfsPath.mnt_id");
-    vfs::mount::release_clone_tree(&nodes);
+    drop(nodes);
 }

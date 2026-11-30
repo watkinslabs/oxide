@@ -234,7 +234,6 @@ pub fn do_exit(status: i32) -> i64 {
             // they are released alongside the fd table — a ring must not
             // outlive the task that registered it by index.
             crate::io_uring::cancel_task(task);
-            sched::task_work::close(task);
             // SAFETY: this running task owns its MM slot; I/O access is drained.
             unsafe { task.replace_mm(None); }
             // SysV shm creator teardown (Linux do_exit -> exit_shm, ordered
@@ -264,6 +263,8 @@ pub fn do_exit(status: i32) -> i64 {
             fs::tty_audit::on_group_exit(task);
             sched::live::run_disassociate_ctty(task);
             sched::live::reparent_children(task.tid);
+            task.release_exit_namespaces();
+            sched::task_work::close(task);
             sched::live::mark_done(task);
             // finish_exit inside mark_done retires the canonical group member.
             // Only the zero-live process state disconnects the shared transport.

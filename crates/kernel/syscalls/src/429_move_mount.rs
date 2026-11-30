@@ -176,7 +176,8 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
             // entries; the legacy `mounted_mounts` walk oracle is untouched, so
             // boot stays green this stage). TAKE it so the inode's Drop does not
             // also release the now-committed clones.
-            if let Some(tree) = mo.detached_tree.lock().take() {
+            let tree = { mo.detached_tree.lock().take() };
+            if let Some(tree) = tree {
                 // A commit that spliced NOTHING is a failed graft, not a
                 // success: reporting 0 here left the caller believing its
                 // detached tree was attached while the fd had already given it
@@ -184,33 +185,6 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
                 let n = vfs::mount::commit_tree_hashonly_at(tree, &target_d, target_mnt);
                 if n == 0 { return -(Errno::Einval.as_i32() as i64); }
                 return 0;
-            }
-            // Graft the already-realized SB (Linux do_move_mount over a
-            // fsmount object), then deliver mount propagation to the destination
-            // peer group. [D51] The `fsmount(2)` property set stored on the
-            // object is mapped into the MNT_* option space and
-            // stamped on the new mount BEFORE it goes live, so a following
-            // `propagate_mount` peer-copy inherits it (clone_mnt copies src.flags).
-            if let Some((sb, _root)) = mo.realized.as_ref() {
-                let state = mo.mount_state.lock().clone();
-                let mnt_flags = vfs::mount::mount_attr_to_mnt(state.attrs);
-                // Parent = the mount the target-dir walk crossed into, not a
-                // re-derivation from the (bind-shared) mountpoint dentry. systemd
-                // creates the sandbox apivfs at /run/systemd/namespace-X after
-                // rbinding / onto /run/systemd/mount-rootfs, so parent_by_dentry
-                // is ambiguous; the walked mnt_id places it under the real /run.
-                // The MNT_LOCK_*/MNT_LOCKED word `fsmount(2)` decided
-                // (`mount_too_revealing`'s preserved attributes +
-                // `create_new_namespace`'s `lock_mnt_tree`) is installed with the
-                // option mask, before the mount goes live.
-                let attached = vfs::mount::attach_sb_detached_at(
-                    Some(target_d.clone()), sb.clone(), mnt_flags, state.lock_flags,
-                    state.idmap, state.propagation, Some(target_mnt));
-                return match attached {
-                    Ok(()) => { let _ = vfs::mount::propagate_mount(&target_d); 0 }
-                    Err(vfs::VfsError::Eexist) => -(Errno::Ebusy.as_i32() as i64),
-                    Err(e) => crate::namei_common::errno_from_vfs(e),
-                };
             }
             return -(Errno::Einval.as_i32() as i64);
         }

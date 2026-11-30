@@ -153,6 +153,11 @@ pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<vfs::InodeHold>, dev: u6
     sb
 }
 
+/// Construct one active filesystem owner for transfer to a test mount.
+pub fn realize_active_sb(fs: Arc<dyn FileSystem>, root: Option<vfs::InodeHold>, dev: u64, s_id: String) -> vfs::ActiveSuper {
+    vfs::ActiveSuper::from_legacy_mount(|| Ok(realize_sb(fs, root, dev, s_id))).unwrap()
+}
+
 // --- thin string→dentry test wrappers over the dentry-form mount API. These
 // live in the FIXTURE (a caller), never in the engine: each does the single
 // namei-equivalent walk (`dentry`) the real syscall handler does, then calls

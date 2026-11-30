@@ -53,7 +53,7 @@ fn detached_clone_pins_source_then_rebinds_to_destination() {
     common::register("/", test_fs(1)).unwrap();
     let source_root = vfs::mount::root_mount_id(source_id).unwrap();
     let tree = vfs::mount::clone_mount_tree(
-        &vfs::mount::mount_by_id(source_root).unwrap(), true);
+        &vfs::mount::mount_by_id(source_root).unwrap(), true).unwrap();
     let clone_id = tree.iter().find(|node| node.rel.is_empty()).unwrap().m.mnt_id;
 
     set_current(Some(destination.clone()));
