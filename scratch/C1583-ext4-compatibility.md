@@ -532,3 +532,11 @@ Artifacts: `B3666-final-{x86,arm}-check.log`, `B3666-{x86,arm}-build.log`, kerne
 Matched hosted component measurements use 20 alternating process pairs on CPU 6 with allocator counts separate. Construction allocates 1→3 objects; logical clone/nonfinal put remains 3.2–4.2ns with zero allocations. Batch64 final put plus actual process/worker drain 57.6→71.7ns, batch 512: 69.0→70.2ns; paired deltas 14.3ns and1.2ns. Construction timing changes direction by batch size, so there is no general speed claim. This does not measure Linux syscall parity; KI-1068 tracks avoidable allocation cost.
 
 KI-1074 repaired by B3667 source591fd5291: named UNIX datagram receive snapshots the existing queue before pop, rights disposal, GC and copying. The production `recvfrom_opts` boundary regression fails on the former socket/BH context and passes after repair; peek/truncation, last-rights logical expiry, exactly-once backend release, EAGAIN and shutdown EOF checked. No direct same-kind GC recursion or measured speedup claimed. B3666 socketpair guest observations do not qualify the named-datagram branch; no new guest run for this lock-scope repair. Logs `B3667-dgram-{red,green}.log` under the existing evidence directory.
+
+## Fresh-media VFS shutdown controls
+
+| Status | Branch | Contract | Evidence | Remaining scope |
+|---|---|---|---|---|
+| NATIVE-PASS | C1595-ext4-shutdown-media | Final VFS superblock deactivation cleans journalled/orphan-file and nonjournalled media | Sourcefe3436423; two named cases on fresh32MiB images, real get_tree_bdev reuse, buffered writes, unlink-while-open, synchronous final fd close and last active-reference teardown; independent e2fsck -fn returns0 and debugfs reads persisted payload | Desktop owner teardown remains KI-1036/1037; no guest, power-cut, concurrent teardown or general performance qualification |
+
+External tools are required; neither missing tools nor mkfs failure silently pass. Images are deleted on success or test panic. Existing CrashDisk reused without adding another device implementation. Log `/home/nd/ai/ext4-current/C1595-shutdown-media.log`:2 passed,0 failed,2 unrelated cases filtered; no full suite or production rebuild.
