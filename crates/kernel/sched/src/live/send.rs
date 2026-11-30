@@ -50,7 +50,7 @@ pub fn send_signal(t: &Arc<Task>, sig: u32, src: SigSource, target: SigTarget)
     // SIGCONT resumes every stopped thread of the group before the signal is
     // even queued, so `complete_signal` cannot leave a stopped thread behind.
     if sig == Signum::Sigcont as u32 { resume_group(t); }
-    if sig_ignored_for(t, sig, &src) { return Ok(()); }
+    if sig_ignored_for(t, sig) { return Ok(()); }
     let info = sigsend::build_info(sig, src);
     let queued = if legacy_collapse(t, sig, target) {
         // `legacy_queue`: a standard signal already pending keeps its FIRST
@@ -97,10 +97,9 @@ pub(crate) fn send_timer_signal_irq(t: &Task, info: SigInfo, target: SigTarget, 
 fn send_irq(t: &Task, info: SigInfo, target: SigTarget, stamp: Option<&crate::sigqueue::TimerStamp>) -> bool {
     let sig = info.signo;
     let Some(bit) = signum::bit_for(sig) else { return false };
-    let src = SigSource::Info(info);
     let flush = sigsend::prepare_flush(sig);
     if flush != 0 { flush_local(t, flush); }
-    if sig_ignored_for(t, sig, &src) { return false; }
+    if sig_ignored_for(t, sig) { return false; }
     if let Some(tag) = stamp { return t.publish_timer_signal(info, target, tag); }
     if legacy_collapse(t, sig, target) { return false; }
     // A dropped record is Linux's silent "loss of information": the bit is
@@ -192,8 +191,7 @@ pub fn force_fatal_sig(sig: Signum, code: i32, addr: u64) {
 
 /// Linux `send_sig_info(sig, SEND_SIG_PRIV, t)` for a kernel-generated,
 /// thread-directed signal (SIGPIPE on a broken pipe, SIGXFSZ past
-/// `RLIMIT_FSIZE`). `si_code = SI_KERNEL`, and a SIG_IGN disposition does not
-/// suppress it.
+/// `RLIMIT_FSIZE`). The record carries `si_code = SI_KERNEL`.
 /// # C: O(1)
 pub fn send_sig_priv_self(sig: Signum) {
     let Some(cur) = current_arc() else { return };
@@ -236,11 +234,11 @@ fn current_arc() -> Option<Arc<Task>> {
 /// Whether the send is dropped by `sig_ignored`. Reads the receiver's live
 /// disposition, mask and trace state; the rule itself is ungated.
 /// # C: O(1)
-fn sig_ignored_for(t: &Task, sig: u32, src: &SigSource) -> bool {
+fn sig_ignored_for(t: &Task, sig: u32) -> bool {
     let handler = t.sigactions_ref().get(sig).handler;
     let blocked = t.sigmask.load(Ordering::Acquire);
     let ptraced = t.traced_by.load(Ordering::Acquire) != 0;
-    sigsend::sig_ignored(handler, sig, blocked, src.force(), ptraced)
+    sigsend::sig_ignored(handler, sig, blocked, ptraced)
 }
 
 /// `legacy_queue(pending, sig)` against whichever set this send targets.

@@ -93,9 +93,7 @@ pub fn body(tid: u32, owner: &namespace_identity::NamespaceRef) -> Vec<u8> {
         ns_pid:  &ns_pid,
         ns_pgid: &ns_pgid,
         ns_sid:  &ns_sid,
-        // Linux `PF_KTHREAD`. A kernel thread is exactly a task with no mm,
-        // which is also the property `task_dump_owner` uses the flag to detect.
-        kthread: task.clone_mm().is_none(),
+        kthread: task.kernel_thread.load(Ordering::Acquire),
         threads: sched::live::registry::thread_entries(task.tgid.load(Ordering::Acquire)).len() as u64,
         // No per-user queued-signal accounting exists to source a non-zero
         // `qsize` from; the limit is the task's real RLIMIT_SIGPENDING.

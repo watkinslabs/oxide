@@ -319,7 +319,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     io_context::inherit(cur, &child, flags);
 
     let child_sigactions = if (flags & CLONE_CLEAR_SIGHAND) != 0 {
-        alloc::sync::Arc::new(sched::SigActions::new())
+        alloc::sync::Arc::new(cur.sigactions_ref().fork_clone_cleared())
     } else if (flags & CLONE_SIGHAND) != 0 {
         cur.sigactions_arc()
     } else {

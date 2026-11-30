@@ -46,7 +46,6 @@ pub enum SigSource {
     /// The receiver still gets `si_code = SI_USER` plus the sender's pid/uid.
     User { pid: u32, uid: u32 },
     /// `SEND_SIG_PRIV` — kernel-generated, `si_code = SI_KERNEL`, pid/uid 0.
-    /// `force = true`: a SIG_IGN disposition does NOT suppress it.
     Kernel,
     /// An explicit, fully-populated record (`sigqueue(3)`, a POSIX timer, a
     /// fault classifier, SIGCHLD's child-exit event).
@@ -61,17 +60,6 @@ impl SigSource {
             SigSource::User { .. } => true,
             SigSource::Kernel => false,
             SigSource::Info(i) => i.code == SI_USER || i.code < 0,
-        }
-    }
-
-    /// Linux `send_signal_locked`'s `force`: a kernel-generated signal is not
-    /// suppressed by a SIG_IGN disposition.
-    /// # C: O(1)
-    pub fn force(&self) -> bool {
-        match self {
-            SigSource::Kernel => true,
-            SigSource::Info(i) => i.code == SI_KERNEL,
-            SigSource::User { .. } => false,
         }
     }
 }
@@ -105,14 +93,11 @@ pub fn handler_ignored(handler: u64, sig: u32) -> bool {
 /// A BLOCKED signal is never ignored — it must stay pending so an
 /// `rt_sigtimedwait`/`sigwait`/signalfd consumer can still collect it, and so
 /// `rt_sigprocmask` unblocking it later delivers it. A traced task never drops
-/// anything but SIGKILL, since the tracer must see every signal. `force`
-/// (`SEND_SIG_PRIV`) overrides the disposition entirely.
+/// anything but SIGKILL, since the tracer must see every other signal.
 /// # C: O(1)
-pub fn sig_ignored(handler: u64, sig: u32, blocked: u64, force: bool, ptraced: bool) -> bool {
-    if signum::is_unblockable(sig) { return false; }
+pub fn sig_ignored(handler: u64, sig: u32, blocked: u64, ptraced: bool) -> bool {
     if let Some(bit) = signum::bit_for(sig) { if blocked & bit != 0 { return false; } }
     if ptraced && sig != Signum::Sigkill as u32 { return false; }
-    if force { return false; }
     handler_ignored(handler, sig)
 }
 

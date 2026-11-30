@@ -237,7 +237,7 @@ fn run_one(arg: usize) {
     // Release the caller first, then collect the helper: this thread is its
     // parent, and a helper nobody reaps stays queued as a terminated process
     // forever. A system that runs a helper per crash would accumulate them.
-    if let Some(vpid) = pending_child { let _ = super::reap::wait_for(vpid); }
+    if let Some(child) = pending_child { let _ = child.wait(); }
 }
 
 /// Start the helper and fill `info.retval` per its wait mode. Returns the
@@ -246,7 +246,13 @@ fn run_one(arg: usize) {
 /// the image load would otherwise displace.
 /// # C: O(helper)
 #[inline(never)]
-pub(super) fn run_inline(info: &mut SubprocessInfo) -> Option<u32> {
+pub(super) fn run_inline(info: &mut SubprocessInfo) -> Option<super::reap::PendingChild> {
+    let parent = sched::live::current().and_then(|task| sched::registry::lookup(task.tid));
+    let Some(parent) = parent else { info.retval = -(Errno::Echild.as_i32()); return None; };
+    let signal = match crate::child_wait::ChildWaitSignal::new(parent) {
+        Ok(signal) => signal,
+        Err(()) => { info.retval = -(Errno::Einval.as_i32()); return None; }
+    };
     let started = super::child::start(info);
     let wants_status = info.wait & UMH_WAIT_PROC != 0;
     // `UMH_WAIT_PROC` reports the finished helper's status, so it waits here.
@@ -256,8 +262,8 @@ pub(super) fn run_inline(info: &mut SubprocessInfo) -> Option<u32> {
         // is the answer for every mode; a `UMH_WAIT_PROC` caller tells it from a
         // status by its sign.
         (Err(rc), _) => (rc, None),
-        (Ok(task), false) => (0, Some(task.security.vtid.load(Ordering::Acquire))),
-        (Ok(task), true) => (super::reap::wait_for(task.security.vtid.load(Ordering::Acquire)), None),
+        (Ok(task), false) => (0, Some(super::reap::PendingChild::new(task.security.vtid.load(Ordering::Acquire), signal))),
+        (Ok(task), true) => (super::reap::PendingChild::new(task.security.vtid.load(Ordering::Acquire), signal).wait(), None),
     };
     info.retval = retval;
     pending_child

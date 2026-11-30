@@ -24,6 +24,7 @@ mod ids;
 mod oom;
 pub mod devicetree;
 mod status_ids;
+#[cfg(any(target_os = "oxide-kernel", test))] mod task_flags;
 pub mod ino;
 // Cookie-ordered readdir for this crate's synthesized directories. Ungated so
 // the entry-set / d_type / vanished-entry decisions are hosted-testable.

@@ -47,7 +47,7 @@ pub fn run() {
 fn probe(path: &[u8], wait: i32) -> i32 {
     let mut info = SubprocessInfo::new(Some(path), &[path], &env::UPCALL_ENV, None, None, 0);
     info.wait = wait;
-    if let Some(vpid) = super::queue::run_inline(&mut info) { let _ = super::reap::wait_for(vpid); }
+    if let Some(child) = super::queue::run_inline(&mut info) { let _ = child.wait(); }
     info.retval
 }
 

@@ -14,7 +14,8 @@ use crate::signum::Signum;
 use crate::task::{SaHandler, SchedClass, Task, TaskState};
 
 fn task(tid: u32, vpid: u32) -> Arc<Task> {
-    let t = Arc::new(Task::new(tid, "t", SchedClass::Normal { weight: 1024 }));
+    let t = Arc::new(Task::new_user(tid, "t", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     t.security.vtgid.store(vpid, Ordering::Release);
     t.security.vtid.store(vpid, Ordering::Release);
     t.tgid.store(tid, Ordering::Release);
@@ -31,7 +32,8 @@ fn parent_of(child: &Arc<Task>, parent: &Arc<Task>) {
 
 /// A second thread of `leader`'s group (shares tgid, own tid).
 fn sibling_thread(tid: u32, leader: &Arc<Task>) -> Arc<Task> {
-    let t = Arc::new(Task::new(tid, "th", SchedClass::Normal { weight: 1024 }));
+    let t = Arc::new(Task::new_user(tid, "th", SchedClass::Normal { weight: 1024 },
+        leader.clone_mm().unwrap()));
     t.security.vtgid.store(leader.security.vtgid.load(Ordering::Acquire), Ordering::Release);
     t.security.vtid.store(tid, Ordering::Release);
     t.tgid.store(leader.tgid.load(Ordering::Acquire), Ordering::Release);

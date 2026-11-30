@@ -14,7 +14,8 @@ pub(crate) struct Fixture {
 }
 
 fn leader(tid: u32, ns: &NamespaceRef) -> Arc<Task> {
-    let task = Arc::new(Task::new(tid, "wait-thread", SchedClass::Normal { weight: 1024 }));
+    let task = Arc::new(Task::new_user(tid, "wait-thread", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     assert!(task.replace_namespace(ns.clone()).is_ok());
     task.alloc_pid_mappings(&[], true).unwrap();
     registry::insert(&task);
@@ -30,7 +31,8 @@ impl Fixture {
         let reader = leader(0x9800, reader_ns);
         let leader = leader(0x9801, &inner);
         leader.cpu.store(0, Ordering::Release);
-        let mut worker = Task::new(0x9802, "wait-worker", SchedClass::Normal { weight: 1024 });
+        let mut worker = Task::new_user(0x9802, "wait-worker", SchedClass::Normal { weight: 1024 },
+            leader.clone_mm().unwrap());
         worker.tgid.store(leader.tid, Ordering::Release);
         assert!(worker.replace_namespace(inner.clone()).is_ok());
         worker.join_thread_group(Arc::clone(&leader.thread_group));
@@ -125,8 +127,10 @@ fn worker_exit_sigchld_names_the_worker_in_the_tracers_namespace() {
 fn unmapped_initial_namespace_waits_use_tid_rather_than_tgid() {
     let _guard = super::common::registry_test_lock();
     registry::clear_for_tests();
-    let reader = Arc::new(Task::new(0x9900, "tracer", SchedClass::Normal { weight: 1024 }));
-    let worker = Arc::new(Task::new(0x9902, "worker", SchedClass::Normal { weight: 1024 }));
+    let reader = Arc::new(Task::new_user(0x9900, "tracer", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
+    let worker = Arc::new(Task::new_user(0x9902, "worker", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     worker.tgid.store(0x9901, Ordering::Release);
     worker.security.vtid.store(0x9912, Ordering::Release);
     worker.security.vtgid.store(0x9911, Ordering::Release);

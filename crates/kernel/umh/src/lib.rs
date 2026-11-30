@@ -28,6 +28,7 @@ pub mod backend;
 pub mod exec;
 pub mod env;
 pub mod pool;
+mod child_wait;
 
 #[cfg(target_os = "oxide-kernel")]
 pub mod spawn;
