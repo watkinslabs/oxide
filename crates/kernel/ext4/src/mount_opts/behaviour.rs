@@ -207,12 +207,11 @@ pub struct Ext4Behaviour {
     pub noload: bool,
     /// `warn_on_error` — announce a filesystem error loudly.
     pub warn_on_error: bool,
-    /// Explicit journal checksum policy. `None` preserves the journal's
-    /// existing JBD2 format; an explicit value is applied after recovery.
+    /// First-mount checksum request. `None` uses the filesystem checksum default;
+    /// the resolved mounted journal format is applied after recovery.
     pub journal_checksum: Option<bool>,
-    /// `journal_async_commit` — submit the commit record before waiting for
-    /// the preceding journal I/O. The journal path must opt into this
-    /// explicitly; it is not inferred from the on-disk feature bit.
+    /// First-mount async request; remount may retain a reported request without
+    /// changing the loaded journal. Emission follows its resolved feature set.
     pub journal_async_commit: bool,
     /// `acl` — whether the superblock advertises and consults POSIX ACLs.
     pub posix_acl: bool,

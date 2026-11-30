@@ -287,6 +287,9 @@ pub struct Mount {
     /// Mount-time geometry/format snapshot; live mutable fields are owned by
     /// canonical superblock metadata, including feature advertisement/counters.
     pub sb: Superblock,
+    /// First-mount negotiated geometry/record format, without cached journal bytes.
+    /// Recovery retains its input format; ordinary emission uses this owner.
+    pub(crate) journal_format: Option<crate::journal::JournalFormat>,
     pub(crate) quota_activation: sched::rwsem::RwSem<()>,
     pub(crate) claimed_blocks: ::core::sync::atomic::AtomicU64,
     pub(crate) system_zones: Vec<(u64, u64)>,

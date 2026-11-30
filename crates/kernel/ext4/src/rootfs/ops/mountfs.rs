@@ -187,7 +187,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         let quota_loaded = (0..vfs::MAXQUOTAS)
             .any(|slot| sb.s_dquot.is_enabled(vfs::QuotaType::from_slot(slot)));
         let mut ctx = crate::mount_opts::parse_data(data, previous.behaviour)?;
-        ctx.admit_remount_data_mode(previous.behaviour.data)?;
+        ctx.admit_remount(previous.behaviour)?;
         crate::mount_opts::configure_parsed(&mut ctx, &self.st.quota_features(), &mut next, quota_loaded)?;
         if next.behaviour.noload != previous.behaviour.noload { return Err(vfs::VfsError::Einval); }
         // SAFETY: remount runs in sleepable process context after the VFS sync.
@@ -196,7 +196,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         let next_mode = if sb_flags & SB_RDONLY != 0 { ReadOnly } else { Writable };
         if *mode == ReadOnly && next_mode == Writable {
             mount.admit_writable_remount(sb.s_type.name() == "ext3")?;
-            if mount.has_data_journal() { mount.configure_journal_checksum().map_err(|_| vfs::VfsError::Eio)?; }
+            if mount.has_data_journal() { mount.configure_journal_format().map_err(|_| vfs::VfsError::Eio)?; }
         }
         mount.set_opts(*next);
         let update = || -> vfs::KResult<()> {

@@ -2,46 +2,24 @@
 
 use super::{ExtentLogReader, map_journal_superblock_error};
 use crate::jbd2::{JournalSuperblock, JournalLogReader, ReplayError, ReplayStats};
-use crate::jbd2::checksum::ChecksumMode;
 use crate::mount::{Mount, MountError};
 use crate::superblock::INCOMPAT_RECOVER;
 
 impl Mount {
-    /// Apply an explicit ext4 journal checksum mount option to the clean JBD2
-    /// superblock. Replay is intentionally performed before this operation:
+    /// Persist the mounted journal format after recovery or writable admission.
+    /// Replay is intentionally performed before this operation:
     /// the existing feature words are the authority for reading an old log.
     /// # C: O(1) journal-superblock I/O
-    pub fn configure_journal_checksum(&self) -> Result<(), MountError> {
-        let behaviour = self.opts().behaviour;
-        let enabled = behaviour.journal_checksum.unwrap_or(false) || behaviour.journal_async_commit;
-        if behaviour.journal_checksum.is_none() && !behaviour.journal_async_commit { return Ok(()); }
-        if self.sb.journal_inum == 0 { return Ok(()); }
+    pub fn configure_journal_format(&self) -> Result<(), MountError> {
+        let Some(format) = &self.journal_format else { return Ok(()); };
         let jinode = self.read_inode(self.sb.journal_inum)?;
         let log = ExtentLogReader::build(self, &jinode)?;
         let old = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let mut jsb = JournalSuperblock::parse(&old).map_err(map_journal_superblock_error)?;
-        if jsb.needs_recovery() { return Err(MountError::UnsupportedFeature); }
-        let desired = if enabled {
-            if self.sb.has_metadata_csum() { ChecksumMode::V3 } else { ChecksumMode::V1 }
-        } else { ChecksumMode::None };
-        let async_bit = crate::jbd2::superblock::JBD2_INCOMPAT_ASYNC_COMMIT;
-        if jsb.checksum_mode() == desired
-            && (jsb.feature_incompat & async_bit != 0) == behaviour.journal_async_commit {
-            return Ok(());
-        }
-        // JBD2's v1 superblock has no feature words. Linux only changes the
-        // checksum feature set on the v2 superblock format; refusing here is
-        // safer than writing bytes that replay will never read.
-        if jsb.block_type != 4 { return Err(MountError::UnsupportedFeature); }
-        jsb.set_checksum_mode(desired);
-        if behaviour.journal_async_commit { jsb.feature_incompat |= async_bit; }
-        else { jsb.feature_incompat &= !async_bit; }
         let mut bytes = old;
-        bytes[0x24..0x28].copy_from_slice(&jsb.feature_compat.to_be_bytes());
-        bytes[0x28..0x2C].copy_from_slice(&jsb.feature_incompat.to_be_bytes());
-        bytes[0x50] = jsb.checksum_type;
-        if !jsb.stamp_checksum(&mut bytes) { return Err(MountError::BadChecksum); }
-        log.write_journal_block(0, &bytes)?;
+        if format.configure(&mut jsb, &mut bytes)? { log.write_journal_block(0, &bytes)?; }
+        // A previous failed flush can leave matching volatile bytes. Writable
+        // admission must establish durability even when no rewrite is needed.
         self.dev.flush().map_err(|_| MountError::BlockIo)
     }
 

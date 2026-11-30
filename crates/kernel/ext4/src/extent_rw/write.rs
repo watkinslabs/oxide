@@ -10,7 +10,7 @@ use super::collect::PhysRun;
 mod mapped;
 mod preallocate;
 
-struct ReservedRun {
+pub(super) struct ReservedRun {
     logical_start: u32,
     blocks: Vec<u64>,
     from_inode_pa: bool,

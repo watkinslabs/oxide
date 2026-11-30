@@ -16,6 +16,11 @@ fn image(v1: bool) -> Vec<u8> {
         flags &= !1; // REVOKE need not already be enabled to be available.
         journal[0x28..0x2c].copy_from_slice(&flags.to_be_bytes());
     }
+    if v1 {
+        let offset = 1024 + 0x60;
+        let flags = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        bytes[offset..offset + 4].copy_from_slice(&(flags & !ext4::superblock::INCOMPAT_64BIT).to_le_bytes());
+    }
     bytes
 }
 
@@ -55,4 +60,16 @@ fn readonly_and_noload_do_not_enable_journal_features() {
         assert_eq!(&disk.snapshot()[32 * 1024..33 * 1024], &original[32 * 1024..33 * 1024]);
         if !readonly { assert_eq!(fs.state().mount.behaviour().data, DataMode::Writeback); }
     }
+}
+
+#[test]
+fn wide_filesystem_refuses_legacy_journal_without_mutating_media() {
+    common::boot_hosted_pmm();
+    let mut original = image(true);
+    let offset = 1024 + 0x60;
+    let flags = u32::from_le_bytes(original[offset..offset + 4].try_into().unwrap());
+    original[offset..offset + 4].copy_from_slice(&(flags | ext4::superblock::INCOMPAT_64BIT).to_le_bytes());
+    let disk = CrashDisk::new(&original, 512);
+    assert!(Ext4Mount::open_with_data(disk.clone(), None, "").is_err());
+    assert_eq!(disk.snapshot(), original);
 }
