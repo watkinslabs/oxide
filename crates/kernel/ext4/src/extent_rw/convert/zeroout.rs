@@ -1,45 +1,12 @@
 //! Finish a conversion without a metadata allocation when a split cannot fit.
 use alloc::vec::Vec;
-use crate::inode::{self, Extent, I_BLOCK_LEN};
+use crate::inode::{self, Extent};
 use crate::mount::{Mount, MountError};
 
 impl Mount {
-    #[cold]
-    pub(super) fn zeroout_conversion(&self, ino: u32, old_root: &[u8; I_BLOCK_LEN],
-        nodes: &[u64], result: &[Extent], split_error: MountError) -> Result<(), MountError>
-    {
-        let (mut raw, _) = self.read_inode_bytes(ino)?;
-        let di = inode::Inode::parse(&raw, &self.sb)?;
-        if &di.i_block != old_root { return Err(split_error); }
-        let eof = di.size.div_ceil(u64::from(self.sb.block_size));
-        let mut zeroes = Vec::new();
-        let root_changed = self.plan_unsplit_leaf(&mut raw[0x28..0x28 + I_BLOCK_LEN],
-            result, eof, split_error, &mut zeroes)?;
-        let mut leaves = Vec::new();
-        for &lba in nodes {
-            self.check_inode_blocks(lba, 1)?;
-            let mut node = self.read_metadata_block(lba)?;
-            if !crate::csum::verify_extent_block_csum(&self.sb, ino, di.generation, &node) {
-                return Err(MountError::BadChecksum);
-            }
-            if self.plan_unsplit_leaf(&mut node, result, eof, split_error, &mut zeroes)? {
-                leaves.push((lba, node));
-            }
-        }
-
-        // Validate every range before changing any user data. Publish written
-        // extent flags only after all previously hidden bytes have been zeroed.
-        for (physical, blocks) in zeroes {
-            self.zero_extent_blocks(&di, physical, blocks)?;
-        }
-        for (lba, mut leaf) in leaves {
-            self.write_extent_block(ino, di.generation, lba, &mut leaf)?;
-        }
-        if root_changed { self.write_inode_bytes_data(ino, &raw)?; }
-        Ok(())
-    }
-
-    fn plan_unsplit_leaf(&self, node: &mut [u8], result: &[Extent], eof: u64,
+    /// Prepare allocation-free state flags and required zero ranges for one leaf.
+    /// # C: O(leaf records + intersecting result records)
+    pub(in crate::extent_rw) fn plan_unsplit_leaf(&self, node: &mut [u8], result: &[Extent], eof: u64,
         split_error: MountError, zeroes: &mut Vec<(u64, u32)>) -> Result<bool, MountError>
     {
         let header = inode::parse_extent_header_slice(node)?;
@@ -88,7 +55,7 @@ impl Mount {
                 return Err(split_error);
             }
             if unwritten != old.is_unwritten() {
-                let new = super::mk_extent(old.block, old.start_lba(), old.real_len(), unwritten);
+                let new = super::super::records::extent_run(old.block, old.start_lba(), old.real_len(), unwritten);
                 inode::write_inline_extent_slice(node, i, &new);
                 changed = true;
             }

@@ -10,6 +10,8 @@ pub(super) struct TreeEdit<'a> {
     pub(super) writes: Vec<StagedBlock>,
     pub(super) freed: Vec<u64>,
     pub(super) fresh: Vec<u64>,
+    pub(super) conversion_fallback: Option<(MountError, u64)>,
+    pub(super) zeroes: Vec<(u64, u32)>,
 }
 
 enum Entries { Leaf(Vec<Extent>), Index(Vec<ExtentIdx>) }
@@ -32,7 +34,7 @@ impl Entries {
 
 impl<'a> TreeEdit<'a> {
     pub(super) fn new(mount: &'a Mount, ino: u32, generation: u32) -> Self {
-        Self { mount, ino, generation, writes: Vec::new(), freed: Vec::new(), fresh: Vec::new() }
+        Self { mount, ino, generation, writes: Vec::new(), freed: Vec::new(), fresh: Vec::new(), conversion_fallback: None, zeroes: Vec::new() }
     }
 
     fn read(&self, block: u64, depth: u16) -> Result<Vec<u8>, MountError> {
@@ -56,7 +58,7 @@ impl<'a> TreeEdit<'a> {
         self.freed.push(block);
     }
 
-    fn indexes(&mut self, bytes: &[u8], h: inode::ExtentHeader, change: Change)
+    fn indexes(&mut self, bytes: &[u8], h: inode::ExtentHeader, change: Change<'_>)
         -> Result<Vec<ExtentIdx>, MountError>
     {
         let mut out = Vec::with_capacity(h.entries as usize + 1);
@@ -72,17 +74,26 @@ impl<'a> TreeEdit<'a> {
         Ok(out)
     }
 
-    fn entries(&mut self, bytes: &[u8], h: inode::ExtentHeader, change: Change) -> Result<Entries, MountError> {
+    fn entries(&mut self, bytes: &[u8], h: inode::ExtentHeader, change: Change<'_>) -> Result<Entries, MountError> {
         if h.depth != 0 { return Ok(Entries::Index(self.indexes(bytes, h, change)?)); }
         let mut old = Vec::with_capacity(h.entries as usize);
         for index in 0..h.entries {
             old.push(inode::parse_inline_extent_slice(bytes, &h, index).ok_or(MountError::CorruptExtentTree)?);
         }
         validate_extent_records(self.mount, old.iter().copied().map(Ok))?;
-        Ok(Entries::Leaf(change.leaf(&old, &mut self.freed)?))
+        let result = change.leaf(&old, &mut self.freed)?;
+        if let Some((error, eof)) = self.conversion_fallback {
+            let mut retained = bytes.to_vec();
+            self.mount.plan_unsplit_leaf(&mut retained, &result, eof, error, &mut self.zeroes)?;
+            let entries = (0..h.entries).map(|index|
+                inode::parse_inline_extent_slice(&retained, &h, index).ok_or(MountError::CorruptExtentTree))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Entries::Leaf(entries));
+        }
+        Ok(Entries::Leaf(result))
     }
 
-    fn node(&mut self, block: u64, depth: u16, change: Change) -> Result<Vec<ExtentIdx>, MountError> {
+    fn node(&mut self, block: u64, depth: u16, change: Change<'_>) -> Result<Vec<ExtentIdx>, MountError> {
         let old = self.read(block, depth)?;
         let h = inode::parse_extent_header_slice(&old)?;
         let entries = self.entries(&old, h, change)?;
@@ -110,7 +121,7 @@ impl<'a> TreeEdit<'a> {
         Ok(result)
     }
 
-    pub(super) fn apply(&mut self, root: &[u8; I_BLOCK_LEN], change: Change) -> Result<[u8; I_BLOCK_LEN], MountError> {
+    pub(super) fn apply(&mut self, root: &[u8; I_BLOCK_LEN], change: Change<'_>) -> Result<[u8; I_BLOCK_LEN], MountError> {
         let h = inode::parse_extent_header(root)?;
         if h.depth > inode::EXT4_MAX_EXTENT_DEPTH || h.max > 4 { return Err(MountError::CorruptExtentTree); }
         let entries = self.entries(root, h, change)?;
@@ -143,7 +154,7 @@ impl<'a> TreeEdit<'a> {
         Ok(out)
     }
 
-    /// Full-map replacement is used by replay/conversion serializers, while
+    /// Full-map replacement is used by replay serializers, while
     /// range edits retain existing untouched paths through apply().
     pub(super) fn replace(&mut self, extents: &[Extent]) -> Result<[u8; I_BLOCK_LEN], MountError> {
         validate_extent_records(self.mount, extents.iter().copied().map(Ok))?;
