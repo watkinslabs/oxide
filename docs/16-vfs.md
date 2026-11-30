@@ -17,6 +17,8 @@ Single tree of files/dirs/inode-typed objects abstracting underlying FSes. Path 
 
 Journalled filesystem metadata belongs to its running transaction. Nested handles retain one context handle; stopping a handle, including an operation error, never restores whole metadata buffers from per-operation snapshots. Mutators prepare affected canonical buffers under their writer locks before publication; failed creation owns cleanup of its unpublished inode and allocations. Genuine journal/device failure follows the filesystem error policy. Allocation, namespace mutation, quota and writeback share this publication contract.
 
+Truncate preparation retains actual quota references and any resident partial tail before mapping publication. Cancellation changes no reservation or cached bytes; successful publication supplies live block accounting, then completion retires reservations and cache state without record lookup, page refill or allocation. Quota warning transport runs outside mapping publication exclusion.
+
 ## 2 Public ifc
 
 ```rust

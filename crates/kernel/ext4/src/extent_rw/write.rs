@@ -305,11 +305,28 @@ impl Mount {
     pub(crate) fn set_inode_size_with_meta(&self, ino: u32, size: u64, meta: Option<InodeMetaUpdate>)
         -> Result<(), MountError>
     {
-        let (mut bytes, _off) = self.read_inode_bytes(ino)?;
-        bytes[0x04..0x08].copy_from_slice(&((size & 0xFFFF_FFFF) as u32).to_le_bytes());
-        bytes[0x6C..0x70].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
-        if let Some(meta) = meta { self.stamp_inode_meta_fields(&mut bytes, meta); }
-        self.write_inode_bytes_data(ino, &bytes)
+        self.set_inode_size_with_meta_count(ino, size, meta).map(|_| ())
+    }
+
+    /// Return the accounting from the same guarded inode image as EOF publication.
+    /// # C: O(1) metadata publication
+    pub(crate) fn set_inode_size_with_meta_count(&self, ino: u32, size: u64, meta: Option<InodeMetaUpdate>)
+        -> Result<u64, MountError>
+    {
+        let offset = self.inode_byte_offset(ino)?;
+        let mut sectors = 0;
+        self.metadata_modify_ranges(&[(offset, self.sb.inode_size as usize)], |_, bytes| {
+            #[cfg(not(target_os = "oxide-kernel"))]
+            self.check_inode_write_for_tests(ino)?;
+            sectors = inode::i_blocks(bytes, &self.sb)?;
+            bytes[0x04..0x08].copy_from_slice(&(size as u32).to_le_bytes());
+            bytes[0x6C..0x70].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
+            if let Some(meta) = meta { self.stamp_inode_meta_fields(bytes, meta); }
+            crate::csum::stamp_inode_csum(&self.sb, ino, bytes);
+            Ok(())
+        })?;
+        self.mark_inode_dirty(ino, true);
+        Ok(sectors)
     }
 
     /// Random-access write: `data` lands at byte offset `off` in

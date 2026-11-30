@@ -37,6 +37,18 @@ impl Mount {
         vfs::quota::dquot_adjust_space(&sb, ids, used, reserved, enforce).map_err(MountError::Quota)
     }
 
+    /// Acquire actual reservation accounting owners before truncate publication.
+    /// Caller retains quota activation exclusion through completion. # C: O(active quota classes + inode lookup)
+    pub(crate) fn prepare_reserved_quota_release(&self, ino: u32, bytes: u64)
+        -> Result<Option<vfs::quota::PreparedReservedRelease>, MountError>
+    {
+        let Some(sb) = self.active_data_quota(ino) else { return Ok(None) };
+        let raw = self.read_inode(ino)?;
+        if !owns_data_quota(&raw) { return Ok(None); }
+        let ids = [vfs::Kqid::user(raw.uid), vfs::Kqid::group(raw.gid), vfs::Kqid::project(raw.i_projid)];
+        vfs::quota::prepare_reserved_space_release(sb, ids, bytes).map(Some).map_err(MountError::Quota)
+    }
+
     /// Charge/release quota for an exact on-disk i_blocks delta. # C: O(MAXQUOTAS log N)+FS
     pub(crate) fn account_i_blocks_delta(&self, ino: u32, old_sectors: u32, new_sectors: u32) -> Result<(), MountError> {
         self.account_i_blocks_delta64(ino, u64::from(old_sectors), u64::from(new_sectors))

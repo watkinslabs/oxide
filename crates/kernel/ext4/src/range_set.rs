@@ -37,6 +37,20 @@ impl Intervals {
         self.0.insert(merged.start, merged.end);
     }
 
+    /// Remove a suffix without allocating replacement intervals. # C: O(K log N)
+    pub(crate) fn truncate_from(&mut self, start: u64) -> u64 {
+        let mut removed = 0;
+        while let Some(mut entry) = self.0.last_entry() {
+            let lo = *entry.key();
+            let end = *entry.get();
+            if end <= start { break; }
+            removed += end - lo.max(start);
+            if lo < start { *entry.get_mut() = start; break; }
+            entry.remove_entry();
+        }
+        removed
+    }
+
     /// Remove a subrange, retaining the unaffected ends. # C: O((K + 1) log N)
     pub(crate) fn remove(&mut self, range: Range<u64>) -> Vec<Range<u64>> {
         let mut removed = Vec::new();
