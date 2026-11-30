@@ -42,15 +42,13 @@ pub fn sys_landlock_restrict_self(args: &SyscallArgs) -> i64 {
     // the layers stacked from here on stay silent, which is how a launcher
     // quietens the sandbox it is about to hand to a child.
     if !plan.needs_ruleset {
-        cur.security.landlock_log_state.store(
-            logging::state_after_restrict(log_state, flags, None), Ordering::Release);
         if plan.propagate_no_new_privs {
-            if let Err(sched::landlock_tsync::StartError::Restart) =
-                sched::landlock_tsync::restrict_siblings(cur, None, true)
-            {
-                return syscall::restart::restart_nointr();
+            if let Err(error) = sched::landlock_tsync::restrict_siblings(cur, None, true) {
+                return tsync_error(error);
             }
         }
+        cur.security.landlock_log_state.store(
+            logging::state_after_restrict(log_state, flags, None), Ordering::Release);
         return 0;
     }
 
@@ -62,20 +60,23 @@ pub fn sys_landlock_restrict_self(args: &SyscallArgs) -> i64 {
     let dom = match Domain::merge_logged(parent.as_ref(), &rs, log, details(&cur)) {
         Ok(d) => d, Err(e) => return -(e.as_i32() as i64),
     };
-    cur.security.landlock_log_state.store(
-        logging::state_after_restrict(log_state, flags, Some(dom.num_layers() - 1)),
-        Ordering::Release);
+    let new_log_state = logging::state_after_restrict(log_state, flags, Some(dom.num_layers() - 1));
     if plan.tsync {
-        if let Err(sched::landlock_tsync::StartError::Restart) =
-            sched::landlock_tsync::restrict_siblings(
-                cur, Some(dom), plan.propagate_no_new_privs)
-        {
-            return syscall::restart::restart_nointr();
+        if let Err(error) = sched::landlock_tsync::restrict_siblings(cur, Some(dom), plan.propagate_no_new_privs) {
+            return tsync_error(error);
         }
     } else if let Err(e) = crate::landlock::set_current_domain(dom) {
         return -(e.as_i32() as i64);
     }
+    cur.security.landlock_log_state.store(new_log_state, Ordering::Release);
     0
+}
+
+fn tsync_error(error: sched::landlock_tsync::StartError) -> i64 {
+    match error {
+        sched::landlock_tsync::StartError::Restart => syscall::restart::restart_nointr(),
+        sched::landlock_tsync::StartError::NoMemory => -(Errno::Enomem.as_i32() as i64),
+    }
 }
 
 /// Whether the caller holds the administrative capability **in its own user

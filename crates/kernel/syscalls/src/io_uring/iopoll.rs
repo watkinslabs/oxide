@@ -159,7 +159,7 @@ impl<'a> crate::io_uring_abi::iopoll::seq::PollWait for LiveWait<'a> {
     /// # C: O(1)
     fn min_events(&self) -> u32 { self.min }
     /// # C: O(N_backlog)
-    fn flush_overflow(&mut self) { self.inode.flush_overflow(); }
+    fn flush_overflow(&mut self) { super::iowq::jobs::run_ready(self.inode); self.inode.flush_overflow(); }
     /// # C: O(1)
     fn dropped(&self) -> bool { self.inode.test_state(state::CQE_DROPPED) }
     /// # C: O(1)
@@ -187,6 +187,7 @@ impl<'a> crate::io_uring_abi::iopoll::seq::PollWait for LiveWait<'a> {
     /// its completion, and it cannot do that while this task holds the
     /// processor. # C: O(1)
     fn yield_cpu(&mut self) {
+        super::iowq::jobs::run_ready(self.inode);
         if sched::live::global().is_some() {
             // SAFETY: process context in the syscall path on the running task's own CPU, holding no spinlock and no submission lock; the task stays runnable across the yield.
             unsafe { sched::live::sched_yield(); }

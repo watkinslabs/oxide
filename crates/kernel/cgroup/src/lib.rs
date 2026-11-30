@@ -247,13 +247,15 @@ pub fn write_file(cgid: u64, file: &str, buf: &str) -> KResult<()> {
             notify_events_self(cgid);
             Ok(())
         }
-        "cpu.weight" => {
-            // Reweight the scheduler group; task nice weights stay independent.
-            TREE.lock().write_file(cgid, file, buf)?;
-            let w = cpu_weight_to_cfs(TREE.lock().node(cgid).map(|n| n.cpu_weight).unwrap_or(100));
+        "cpu.weight" => with_fork_writer(|| {
+            let w = {
+                let mut tree = TREE.lock();
+                tree.write_file(cgid, file, buf)?;
+                cpu_weight_to_cfs(tree.node(cgid).ok_or(VfsError::Enoent)?.cpu_weight)
+            };
             if let Some(hook) = weight_hook() { hook(cgid, w); }
             Ok(())
-        }
+        }),
         "cpuset.cpus" => {
             // Persist the cpulist, then push the parsed mask to every
             // member task so the cgroup cpuset restricts their CPUs.
@@ -285,10 +287,12 @@ pub fn mkdir_child(parent_cgid: u64, name: &str, uid: u32, gid: u32) -> KResult<
 /// `rmdir(2)` on an empty cgroup directory.
 /// # C: O(log n)
 pub fn rmdir_child(parent_cgid: u64, name: &str) -> KResult<()> {
-    let id = node_child_id(parent_cgid, name).ok_or(VfsError::Enoent)?;
-    hugetlb::remove_child(parent_cgid, name)?;
-    if let Some(hook) = group_release_hook() { hook(id); }
-    Ok(())
+    with_fork_writer(|| {
+        let id = node_child_id(parent_cgid, name).ok_or(VfsError::Enoent)?;
+        hugetlb::remove_child(parent_cgid, name)?;
+        if let Some(hook) = group_release_hook() { hook(id); }
+        Ok(())
+    })
 }
 // --- sched glue ----------------------------------------------------
 

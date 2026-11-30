@@ -111,6 +111,20 @@ impl CfsRunqueue {
         child.rq.online_path(&path[1..], group);
     }
 
+    /// Reconcile an exclusively owned cold queue immediately before it is
+    /// published. Physical survivors include unlinked groups with task users.
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub(crate) fn reconcile_groups(&mut self, groups: &[&TaskGroup], present: &dyn Fn(u64) -> bool) {
+        let mut stale: alloc::vec::Vec<_> = self.paths.iter()
+            .filter(|(id, _)| !present(**id)).map(|(&id, path)| (path.len(), id)).collect();
+        stale.sort_unstable();
+        for (_, id) in stale.into_iter().rev() { self.offline_group(id); }
+        for group in groups {
+            self.online_group(group);
+            self.reweight_group(group);
+        }
+    }
+
     /// Remove one empty leaf group from this CPU hierarchy.
     pub(crate) fn offline_group(&mut self, id: u64) {
         let Some(path) = self.paths.remove(&id) else { return; };

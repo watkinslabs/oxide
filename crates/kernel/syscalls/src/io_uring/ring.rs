@@ -236,6 +236,7 @@ fn release_hook(inode: &InodeRef, _writable: bool, _dentry: &Arc<vfs::Dentry>) {
     let Some(iu) = ring_ctx(inode) else { return };
     // Before the cancellations: a poll thread still draining the ring would
     // otherwise start work the cancel sweep has already walked past.
+    iu.set_state(super::ctx::state::DYING);
     crate::io_uring::sqpoll::finish(&iu);
     iu.cancel_all();
     // Unbinds every device receive queue: the binding holds the instance and

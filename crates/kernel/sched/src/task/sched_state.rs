@@ -1,6 +1,6 @@
 //! One task-owned scheduler state tree and coherent priority snapshots (`13a§5`).
 
-use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU8, Ordering};
 use super::{LoadWeight, SchedClass, SchedEntity, SchedEntityState, SchedPolicy,
     SchedPriority, SchedRtEntity, SchedRtEntityState};
 use super::sched_entity::{MIN_NICE, SCHED_FIXEDPOINT_SHIFT, SCHED_PRIO_TO_WEIGHT};
@@ -92,7 +92,7 @@ pub(crate) struct TaskSched {
     uclamp_min: AtomicU32,
     uclamp_max: AtomicU32,
     uclamp_user_defined: AtomicU8,
-    group_id: AtomicU64,
+    group: crate::task_group::GroupSlot,
 }
 
 impl TaskSched {
@@ -155,7 +155,7 @@ impl TaskSched {
             nt: crate::nt::NtEntityState::new(nt_initial.0, nt_initial.1),
             dl: crate::deadline::DlEntity::new(), uclamp_min: AtomicU32::new(0),
             uclamp_max: AtomicU32::new(uclamp_max), uclamp_user_defined: AtomicU8::new(0),
-            group_id: AtomicU64::new(0),
+            group: crate::task_group::GroupSlot::new(),
         }
     }
 
@@ -272,13 +272,16 @@ impl TaskSched {
         self.priority_snapshot().static_prio.nice().unwrap_or(0) as i8
     }
 
-    pub(crate) fn store_group_id(&self, id: u64) {
-        self.group_id.store(id, Ordering::Release);
+    pub(crate) fn replace_group(&self, new: crate::task_group::GroupHold) -> crate::task_group::GroupHold {
+        self.group.replace(new)
     }
 
-    pub(crate) fn group_id(&self) -> u64 {
-        self.group_id.load(Ordering::Acquire)
+    #[cfg(test)]
+    pub(crate) fn store_group_id(&self, id: u64) {
+        drop(self.replace_group(crate::task_group::GroupHold::acquire(id)));
     }
+
+    pub(crate) fn group_id(&self) -> u64 { self.group.id() }
 
     /// Change latent static priority and fair entity load. # C: O(1)
     pub(crate) fn store_nice(&self, nice: i8) {

@@ -53,25 +53,36 @@ impl TaskGroup {
     }
 }
 
-static GROUPS: Spinlock<BTreeMap<u64, Arc<TaskGroup>>, TaskListClass> =
+// Namespace visibility and scheduler membership meet at this single record.
+// Descriptor Arcs are read-only observations and never trigger runqueue removal.
+struct Entry {
+    group: Arc<TaskGroup>,
+    linked: bool,
+    uses: usize,
+}
+
+mod membership;
+pub(crate) use membership::{GroupHold, GroupSlot};
+
+static GROUPS: Spinlock<BTreeMap<u64, Entry>, TaskListClass> =
     Spinlock::new(BTreeMap::new());
 
 /// Return the permanent root execution group. # C: O(log groups)
 pub fn root() -> Arc<TaskGroup> {
     let mut groups = GROUPS.lock();
-    if let Some(root) = groups.get(&ROOT_GROUP_ID) { return Arc::clone(root); }
+    if let Some(root) = groups.get(&ROOT_GROUP_ID) { return Arc::clone(&root.group); }
     let root = Arc::new(TaskGroup {
         id: ROOT_GROUP_ID, parent: None, depth: 0,
         shares: AtomicU32::new(ROOT_GROUP_SHARES),
         online: AtomicU8::new(2),
         path: Arc::from([ROOT_GROUP_ID]),
     });
-    groups.insert(ROOT_GROUP_ID, Arc::clone(&root));
+    groups.insert(ROOT_GROUP_ID, Entry { group: root.clone(), linked: true, uses: 0 });
     root
 }
 
 pub(crate) fn lookup(id: u64) -> Option<Arc<TaskGroup>> {
-    GROUPS.lock().get(&id).cloned()
+    GROUPS.lock().get(&id).filter(|e| e.linked).map(|e| e.group.clone())
 }
 
 /// Publish a complete child descriptor before any task can attach to it.
@@ -80,7 +91,9 @@ pub(crate) fn register(id: u64, parent: &Arc<TaskGroup>, shares: u32)
     -> (Arc<TaskGroup>, bool) {
     assert!(id != ROOT_GROUP_ID, "root task group cannot be registered as a child");
     let mut groups = GROUPS.lock();
-    if let Some(group) = groups.get(&id) {
+    if let Some(entry) = groups.get(&id) {
+        assert!(entry.linked, "cannot republish unlinked task group");
+        let group = &entry.group;
         assert_eq!(group.parent_id(), Some(parent.id()),
             "task group identity changed parent");
         return (Arc::clone(group), false);
@@ -92,21 +105,51 @@ pub(crate) fn register(id: u64, parent: &Arc<TaskGroup>, shares: u32)
         shares: AtomicU32::new(clamp_shares(shares)), path: Arc::from(path),
         online: AtomicU8::new(0),
     });
-    groups.insert(id, Arc::clone(&group));
+    if parent.id() != ROOT_GROUP_ID {
+        let ancestor = groups.get_mut(&parent.id()).expect("missing fair group parent");
+        assert!(ancestor.linked, "new child of retired fair group");
+        ancestor.uses += 1;
+    }
+    groups.insert(id, Entry { group: group.clone(), linked: true, uses: 0 });
     (group, true)
 }
 
 pub(crate) fn snapshot() -> Vec<Arc<TaskGroup>> {
     let _ = root();
-    GROUPS.lock().values().cloned().collect()
+    GROUPS.lock().values().map(|e| e.group.clone()).collect()
+}
+
+/// Serialize a cold CPU's final hierarchy reconciliation and slot publication
+/// with descriptor insertion and removal. The caller owns the unpublished rq.
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub(crate) fn publish_cpu<R>(publish: impl FnOnce(&[&TaskGroup], &dyn Fn(u64) -> bool) -> R) -> R {
+    let groups = GROUPS.lock();
+    let mut installed: Vec<_> = groups.values().map(|e| e.group.as_ref()).collect();
+    installed.sort_unstable_by_key(|g| g.depth());
+    publish(&installed, &|id| groups.contains_key(&id))
+}
+
+/// Obtain a cold CPU's published slot pointer after its initialization is
+/// visible. Subsequent rq locking never nests the hierarchy registry lock.
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub(crate) fn read_cpu<R>(get: impl FnOnce() -> R) -> R {
+    let _groups = GROUPS.lock();
+    get()
 }
 
 pub(crate) fn unregister(id: u64) -> Option<Arc<TaskGroup>> {
     if id == ROOT_GROUP_ID { return None; }
-    let mut groups = GROUPS.lock();
-    assert!(!groups.values().any(|group| group.parent_id() == Some(id)),
-        "task group removed before its children");
-    groups.remove(&id)
+    let (observed, unused) = {
+        let mut groups = GROUPS.lock();
+        let entry = groups.get_mut(&id)?;
+        if !entry.linked { return None; }
+        entry.linked = false;
+        let observed = entry.group.clone();
+        let unused = if entry.uses == 0 { groups.remove(&id) } else { None };
+        (observed, unused)
+    };
+    membership::retire(unused);
+    Some(observed)
 }
 
 fn clamp_shares(shares: u32) -> u32 {

@@ -6,28 +6,12 @@ use alloc::sync::Arc;
 
 use core::sync::atomic::Ordering;
 
-use crate::io_uring::iowq::{acct, Owner};
+use crate::io_uring::iowq::acct;
 use crate::io_uring::req::IoReq;
 
 use super::IoUringInode;
 
 impl IoUringInode {
-    /// The execution context this ring's deferred work runs under, captured
-    /// from the running task the first time it is asked for. Captured once
-    /// rather than per request: it is the ring's submitter's context, and a
-    /// ring that admits more than one submitter has already said (by not
-    /// asking for a single issuer) that it does not distinguish them.
-    /// # C: O(1)
-    pub fn owner_ctx(&self) -> Arc<Owner> {
-        if let Some(o) = self.owner.lock().as_ref() { return Arc::clone(o); }
-        let o = Owner::of_current();
-        let mut slot = self.owner.lock();
-        match slot.as_ref() {
-            Some(existing) => Arc::clone(existing),
-            None => { *slot = Some(Arc::clone(&o)); o }
-        }
-    }
-
     /// Record a request as outstanding. # C: O(1) amortised
     pub fn track(&self, req: &Arc<IoReq>) { self.inflight.lock().insert(req); }
 
@@ -43,7 +27,7 @@ impl IoUringInode {
     /// while its backend has it. # C: O(1) amortised
     pub fn track_queued(&self, req: &Arc<IoReq>) {
         let mut g = self.iopoll_list.lock();
-        if g.try_reserve(1).is_err() { return; }
+        if req.is_done() || g.try_reserve(1).is_err() { return; }
         g.push(Arc::clone(req));
     }
 
@@ -64,8 +48,8 @@ impl IoUringInode {
     }
 
     /// Release a transfer the ring no longer owns. # C: O(N_queued)
-    pub fn untrack_queued(&self, req: &Arc<IoReq>) {
-        self.iopoll_list.lock().retain(|r| !Arc::ptr_eq(r, req));
+    pub fn untrack_queued(&self, req: &IoReq) {
+        self.iopoll_list.lock().retain(|r| !core::ptr::eq(r.as_ref(), req));
     }
 
     /// Whether this ring may start another request of `class` right now. A
@@ -139,6 +123,5 @@ impl IoUringInode {
             let _ = crate::io_uring::cancel::cancel_one(&req);
         }
         self.iopoll_list.lock().clear();
-        *self.owner.lock() = None;
     }
 }

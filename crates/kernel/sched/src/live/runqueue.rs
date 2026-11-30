@@ -277,19 +277,22 @@ pub unsafe fn global_for(cpu: u32) -> Option<&'static Runqueue> {
 /// its own slot; IRQ-off; no other context on this CPU has yet
 /// observed `GLOBALS[this_cpu()]`.
 /// # C: O(1)
-pub unsafe fn install_global(rq: Runqueue) {
+pub unsafe fn install_global(mut rq: Runqueue) {
     let cpu = this_cpu();
     assert!(cpu < MAX_CPUS, "crate::install_global cpu out of range");
-    // SAFETY: see static-level comment; this CPU is the sole writer for its slot.
-    unsafe {
-        let slot = GLOBALS[cpu].0.get();
-        assert!((*slot).is_none(), "crate::install_global double-init");
-        #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-        let idle = rq.current.load(Ordering::Acquire);
-        *slot = Some(rq);
-        #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-        hal_x86_64::set_linux_current_task(idle.cast());
-    }
+    crate::task_group::publish_cpu(|groups, present| {
+        rq.inner.get_mut().cfs.reconcile_groups(groups, present);
+        // SAFETY: see static-level comment; this CPU is the sole writer for its slot.
+        unsafe {
+            let slot = GLOBALS[cpu].0.get();
+            assert!((*slot).is_none(), "crate::install_global double-init");
+            #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+            let idle = rq.current.load(Ordering::Acquire);
+            *slot = Some(rq);
+            #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+            hal_x86_64::set_linux_current_task(idle.cast());
+        }
+    });
 }
 
 /// Tear down this CPU's runqueue. Used by smoke harnesses that
@@ -312,7 +315,7 @@ pub unsafe fn uninstall_global() -> Option<Runqueue> {
 pub(crate) fn online_group(group: &crate::task_group::TaskGroup) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.online_group(group);
     }
 }
@@ -322,7 +325,7 @@ pub(crate) fn online_group(group: &crate::task_group::TaskGroup) {
 pub(crate) fn reweight_group(group: &crate::task_group::TaskGroup) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.reweight_group(group);
     }
 }
@@ -332,7 +335,7 @@ pub(crate) fn reweight_group(group: &crate::task_group::TaskGroup) {
 pub(crate) fn offline_group(id: u64) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.offline_group(id);
     }
 }

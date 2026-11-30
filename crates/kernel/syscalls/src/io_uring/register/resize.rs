@@ -21,7 +21,7 @@ use crate::io_uring::region::Region;
 use crate::io_uring::ring::IoUring;
 use crate::io_uring_abi::layout::{
     prepare_resize, NO_SQ_ARRAY, RING_CQ_FLAGS, RING_CQ_HEAD, RING_CQ_OVERFLOW, RING_CQ_TAIL,
-    RING_SQ_DROPPED, RING_SQ_FLAGS, RING_SQ_HEAD, RING_SQ_TAIL,
+    RING_SQ_DROPPED, RING_SQ_HEAD, RING_SQ_TAIL,
 };
 use crate::io_uring_abi::resize::{admit_pending, cq_move, sq_move, SqMove};
 use crate::io_uring_abi::uapi::{Params, PARAMS_SIZE};
@@ -142,7 +142,7 @@ pub fn resize_rings(inode: &Arc<IoUringInode>, arg: u64) -> i64 {
     move_sq(&new, &r, sq_head, sq_tail);
     move_cq(&new, &r, cq_head, cq_tail);
     new.hdr_store(RING_SQ_DROPPED, r.hdr_load(RING_SQ_DROPPED));
-    new.hdr_store(RING_SQ_FLAGS, r.hdr_load(RING_SQ_FLAGS));
+    inode.replace_sq_flags(&new);
     new.hdr_store(RING_CQ_FLAGS, r.hdr_load(RING_CQ_FLAGS));
     new.hdr_store(RING_CQ_OVERFLOW, r.hdr_load(RING_CQ_OVERFLOW));
 

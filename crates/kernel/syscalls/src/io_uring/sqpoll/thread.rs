@@ -6,11 +6,15 @@ use super::super::iowq::owner::Borrow;
 /// The ring set is re-read per pass and cached here for that pass alone: the
 /// driver indexes rings by position, and a set that changed underneath between
 /// the sweep and the work would submit to the wrong one.
-struct LiveEnv<'a> { sqd: &'a SqData, rings: Vec<Arc<IoUringInode>> }
+struct LiveEnv<'a> { sqd: &'a Arc<SqData>, rings: Vec<Arc<IoUringInode>> }
 
 impl<'a> crate::io_uring_abi::sqpoll::thread::SqEnv for LiveEnv<'a> {
     /// # C: O(N_rings)
-    fn live_rings(&mut self) -> usize { self.rings = self.sqd.live(); self.rings.len() }
+    fn live_rings(&mut self) -> usize {
+        if !self.stop() {
+            if let Some(task) = sched::live::current() { sched::task_work::run(task); }
+        }
+        self.rings = self.sqd.live(); self.rings.len() }
     /// # C: O(N_queued)
     fn view(&mut self, i: usize) -> RingView { view(&self.rings[i]) }
     /// # C: O(1)
@@ -24,7 +28,7 @@ impl<'a> crate::io_uring_abi::sqpoll::thread::SqEnv for LiveEnv<'a> {
     /// # C: O(N_queued)
     fn reap(&mut self, i: usize) { crate::io_uring::iopoll::drive(&self.rings[i]); }
     /// # C: O(n)
-    fn submit(&mut self, i: usize, n: u32) { crate::io_uring::submit::submit_sqes(&self.rings[i], n); }
+    fn submit(&mut self, i: usize, n: u32) { crate::io_uring::submit::submit_under(&self.rings[i], n, Some(self.sqd)); }
     /// # C: O(N_waiters)
     fn wake_sq_waiters(&mut self, _i: usize) { self.sqd.sq_wait.wake_all(); }
     /// # C: O(N_rings)
@@ -42,14 +46,17 @@ impl<'a> crate::io_uring_abi::sqpoll::thread::SqEnv for LiveEnv<'a> {
 /// is the borrow it runs under and the live environment it drives.
 /// # C: unbounded — runs for the ring's life
 /// # Sleeps: whenever the rings it serves are idle
-fn run(sqd: &SqData) {
+fn run(sqd: &Arc<SqData>) {
     // Borrowed once and held: this thread has no address space, no descriptor
     // table and no credentials of its own, and every entry it runs belongs to
     // the task that created the ring.
-    // SAFETY: the running task is a freshly spawned kernel thread in process context on its own CPU with no address space, no descriptor table and no lock held.
-    let _borrow = unsafe { Borrow::install(&sqd.owner) };
+    let owner = sqd.owner.lock().take().expect("SQ poller owns its execution context");
+    // SAFETY: this poll thread holds the captured context until its borrow is removed.
+    let _borrow = unsafe { Borrow::install(&owner) };
     crate::io_uring_abi::sqpoll::thread::poll_loop(
         &mut LiveEnv { sqd, rings: Vec::new() }, sqd.idle_ns);
+    // The poller drains its own admitted requests before releasing its creator's MM and files.
+    if let Some(task) = sched::live::current() { super::super::cancel_task(task); }
 }
 
 /// The thread. `arg` is the `Arc<SqData>` its creator leaked for exactly this

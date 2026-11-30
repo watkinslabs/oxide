@@ -19,6 +19,16 @@ use syscall::errno::Errno;
 use vfs::File;
 
 use super::Task;
+use core::any::Any;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+static CANCEL: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Install the io_uring owner's sleepable process-exit cancellation hook.
+/// # C: O(1)
+pub fn set_io_uring_cancel_hook(cancel: fn(&Task)) {
+    CANCEL.store(cancel as *mut (), Ordering::Release);
+}
 
 /// `IO_RINGFD_REG_MAX`: how many rings one task may register.
 pub const IO_RINGFD_REG_MAX: usize = 16;
@@ -79,6 +89,45 @@ fn slot_index(offset: u32) -> Result<usize, Errno> {
 }
 
 impl Task {
+    /// Obtain this submitter's work context, allocating on first submission.
+    /// The calling task owns admission. Queued workers keep the original Arc.
+    /// # C: O(1) plus creation on first use
+    pub fn io_uring_work<T: Any + Send + Sync>(&self, create: impl FnOnce() -> Arc<T>) -> Arc<T> {
+        let existing = self.io_uring_work.lock().clone();
+        let owner = existing.unwrap_or_else(|| {
+            let new: Arc<dyn Any + Send + Sync> = create();
+            let mut slot = self.io_uring_work.lock();
+            Arc::clone(slot.get_or_insert_with(|| Arc::clone(&new)))
+        });
+        owner.downcast().expect("inconsistent io_uring work owner type")
+    }
+
+    /// Pin the current work context through cancellation without reopening
+    /// submission or creating a context on a task that has never submitted.
+    /// # C: O(1)
+    pub fn existing_io_uring_work<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let owner = self.io_uring_work.lock().clone()?;
+        Some(owner.downcast().expect("inconsistent io_uring work owner type"))
+    }
+
+    /// Detach this submitter's context for the owner's exit or exec barrier.
+    /// # C: O(1)
+    pub fn take_io_uring_work<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let owner = self.io_uring_work.lock().take()?;
+        Some(owner.downcast().expect("inconsistent io_uring work owner type"))
+    }
+
+    /// Drain this task's admitted requests before releasing its mm or files.
+    /// # C: O(outstanding requests)
+    pub(crate) fn cancel_io_uring_work(&self) {
+        let raw = CANCEL.load(Ordering::Acquire);
+        if !raw.is_null() {
+            // SAFETY: only set_io_uring_cancel_hook publishes a fn(&Task).
+            let cancel: fn(&Task) = unsafe { core::mem::transmute(raw) };
+            cancel(self);
+        }
+    }
+
     /// Install `file` at `offset`, or at the first free slot when `offset` is
     /// [`IO_RINGFD_ALLOC_ANY`]. Returns the slot actually used, which the
     /// caller writes back to the registration record.

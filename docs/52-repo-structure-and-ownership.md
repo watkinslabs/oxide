@@ -599,3 +599,7 @@ Temporary exceptions are allowed only with:
    crates first and old crates later?
 3. CI heuristic for adapter scope: LOC cap only, or AST-based rule
    (stateful type definitions + public mutating functions)?
+
+Per-task deferred callbacks and notification reasons belong to `sched::task_work` (`13§20`). Landlock and I/O own their payloads and cancellation receipts; both use the same task-work dispatcher. General workqueues own arbitrary process-context work and cannot substitute a worker identity for a live submitting task.
+
+Scheduler group publication, logical task/child uses and physical retirement belong to `sched::task_group` (`13§21`). Cgroup namespace visibility remains in `cgroup`; its membership writer spans scheduler assignment. Plain descriptor observers cannot destroy runqueue resources. Cold-CPU publication revalidates the private hierarchy under the same registry exclusion.

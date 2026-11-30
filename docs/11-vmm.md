@@ -130,6 +130,12 @@ Flags: DIRTY, REFERENCED, LOCKED, RESERVED, …. mapping: shared/file pages → 
 - PF takes VMA read; mmap/munmap/mprotect take write.
 - v2: RCU + per-VMA locks for hot PF path.
 
+### 9.1 Last user and CPU residency
+
+Each task owning a user address space holds one `mm_users` reference. A CPU still executing on that root after the task detaches holds a structural `Arc<AddressSpace>` in `active_mm`. This keeps the root frame alive through a later switch.
+
+The running task masks local IRQs across hardware activation, residency updates and publication of its MM slot. The slot's spinlock serializes replacement with observers. Exit restores IRQs and releases the old user reference in sleepable task context before publishing exit to the parent. Exec retains the displaced user reference until it releases its commit lock. On the last user, `mmput` detaches the VMA tree under the mmap write semaphore and releases mapped files after unlocking and retiring their translations.
+
 ## 10 Perf budget
 
 | Op | p99 cy |
@@ -171,4 +177,4 @@ Flags: DIRTY, REFERENCED, LOCKED, RESERVED, …. mapping: shared/file pages → 
 
 ## 16 Changelog
 
-(none)
+- 2026-11-30. B3664 specifies exit and exec ordering for the final user reference and lazy CPU residency in §9.1.

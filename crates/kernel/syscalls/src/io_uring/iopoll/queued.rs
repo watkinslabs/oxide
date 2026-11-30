@@ -453,7 +453,8 @@ impl<'a> ReapSet for LiveSet<'a> {
         let q = { let g = r.inner.lock(); g.iopoll_io.clone() };
         let Some(q) = q else { return 0 };
         let src = &self.buf[..core::cmp::min(delivered, self.buf.len())];
-        scatter(&q.sink, r.owner.mm.as_deref(), src)
+        let Some(owner) = r.owner() else { return 0 };
+        scatter(&q.sink, owner.mm.as_ref().map(|pin| &**pin.mm()), src)
     }
 
     /// # C: O(N_queued)

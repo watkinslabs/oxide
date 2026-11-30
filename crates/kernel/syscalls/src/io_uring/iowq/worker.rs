@@ -19,7 +19,7 @@ pub fn now_ns() -> u64 {
 }
 
 /// Whether this worker has anything at all to do right now. # C: O(1)
-fn has_work(class: usize) -> bool { !WQ.acct[class].queue.lock().is_empty() }
+fn has_work(class: usize) -> bool { WQ.has_work(class) }
 
 /// One worker thread. `arg` is the work class it serves.
 /// # C: unbounded — the thread runs for the life of the system
@@ -31,12 +31,13 @@ extern "C" fn worker(arg: usize) -> ! {
         let (fired, _) = WQ.expired(now_ns());
         for req in fired { super::run::expire(&req); }
 
-        if let Some(req) = WQ.take(class) {
-            super::run::issue(&req);
-            req.ring.iowq_release(class);
-            // Draining a burst must stay preemptible.
-            // SAFETY: running worker thread in process context, holding no lock; schedule re-enqueues this still-runnable task.
-            unsafe { sched::live::schedule(); }
+        if let Some(job) = WQ.take(class) {
+            use super::pool::Issue;
+            match job {
+                Issue::Run(req) => { super::run::issue(&req); req.ring.iowq_release(class); }
+                Issue::Arm(req) => { super::run::arm_under_owner(&req); req.ring.iowq_release(class); }
+            }
+            sched::live::cond_resched();
             continue;
         }
 

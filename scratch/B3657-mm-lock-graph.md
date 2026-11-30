@@ -21,6 +21,13 @@ The hosted integrated HAL/PMM/VMM run passed 940 tests with two ignored. Separat
 
 A four-vCPU debug probe exposed a recursive kernfs child lock, MSI descriptor state used with hard IRQs enabled, and two locks acquired by softirqs. Capturing both conflicting source locations identified simplefb scanout and the block completion slot. Kernfs now publishes one binding per tree, MSI descriptor accesses save IRQ state, and the two softirq-facing locks disable bottom halves. The subsequent debug probe ran 100 protection changes with zero lockdep diagnostics. This probe preceded the C5 ELF stack owner change.
 
+## Task MM handoff (B3664)
+
+| Entry | Critical section | Sleepable completion |
+|---|---|---|
+| Normal or fatal process exit | Local IRQs are masked while the task clears its MM slot under `mm_pin_lock`, releases that lock and parks a structural root reference on the same CPU. | With IRQs enabled and the pin lock released, the dying task puts its MM user reference. On the final user this retires mappings and releases mapped files before parent notification. |
+| Exec | The exec writer masks local IRQs across root activation, CPU residency updates and the MM slot swap. The displaced user reference remains with the caller. | The commit releases its exec writer before putting that reference. The retired VMA tree survives removal of the user translations and drops outside the mmap semaphore. |
+
 ## Baseline review
 
 ## 1
@@ -108,3 +115,13 @@ Open: full graph and all external blocking dependencies; exact lockdep mechanism
 ## 7
 
 Lock instrumentation finding: `crates/shared/sync/src/lockdep.rs` explicitly implements IRQ usage checking only, not Linux-style lock dependency graph or deadlock-cycle detection. `MmapRwsem` releases its internal spin gate before returning the long-lived read/write guard; those guards do not call lockdep acquisition/release. Therefore existing lockdep cannot be assumed to detect the M/P or M/A cycles above. Use one shared dependency graph keyed by lock class, with held-lock records attached to each task. Model sleepable lock lifetime, spinlocks, IRQ context, read/write modes, nested instances and task migration; specify recursion, instrumentation failure and debug-only overhead before implementation. Do not infer that static rank declarations alone provide runtime graph detection.
+
+## Scheduler group retirement (B3664)
+
+- Namespace unlink and membership/scheduler assignment share the cgroup membership writer; no cgroup-tree lock crosses scheduler callbacks.
+- Task binding owns a logical group use through TaskFree. Metadata Arc observers never offline groups. A child owns ancestry through child entity retirement.
+- Migration: membership writer → group-use acquisition → TaskPi → rq; displaced use releases after TaskPi/rq guards. Final retirement releases GROUPS before acquiring each rq.
+- Cold CPU: GROUPS → exclusive private-rq reconciliation → GLOBALS publication; exclusive `get_mut` takes no rq lock. Ordinary group updates drop GROUPS before taking rq.
+- Atomic final TaskFree transfers its existing use to RCU; detached callback batches run after RCU state/incoming guards. No second retirement queue or polling registry.
+
+Namespace unlink can run under a VFS directory rwsem. Final physical group removal is always queued on the existing RCU callback path; IRQ-enabled caller context alone does not establish an unlocked caller. Child-to-parent physical removal stays in the deferred callback after each rq guard releases. RCU wait helpers can also help execute callbacks (KI-1058); normal cgroup/VFS/exit paths call neither helper.

@@ -101,9 +101,8 @@ fn work_flags(cur: &sched::Task) -> u32 {
     // returns to userspace with a deliverable one still queued.
     let pending = sched::live::sigpend::all_pending(cur);
     let blocked = cur.sigmask.load(Ordering::Acquire);
-    // Landlock TSYNC's pseudo-signal task work is Linux `_TIF_NOTIFY_SIGNAL`:
-    // it wakes interruptible waits and is consumed by the target thread here.
-    let notify_signal = sched::landlock_tsync::pending(cur);
+    // Task work is consumed on the owning task before ordinary signals.
+    let notify_signal = sched::task_work::pending(cur);
     // `NOTIFY_RESUME` is Linux's `resume_user_mode_work()`. Never set on this
     // port: task work uses NOTIFY_SIGNAL and there is no blkcg/memcg
     // association to release, so nothing can raise it.
@@ -280,7 +279,7 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
         }
         // Linux `get_signal()` clears TIF_NOTIFY_SIGNAL and runs task_work
         // before it dequeues an ordinary signal.
-        if want_notify { sched::landlock_tsync::run_current_work(); }
+        if want_notify { if let Some(task) = current { sched::task_work::run(task); } }
         if want_freeze {
             // SAFETY: this is the return-to-user safe point, after the entry
             // path released its locks and enabled interrupts.

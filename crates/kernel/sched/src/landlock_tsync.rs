@@ -20,6 +20,7 @@ use crate::TaskState;
 
 const PREPARING: u8 = 0;
 const COMMIT: u8 = 1;
+const ABORT: u8 = 2;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -66,48 +67,40 @@ pub enum StartError {
     /// Another thread owns the process TSYNC writer exclusion.  Linux returns
     /// `restart_syscall()` so this thread runs the queued task work first.
     Restart,
+    /// A target callback could not be reserved. No policy was committed.
+    NoMemory,
 }
 
 /// Repeat discovery until a scan finds no task that has not already entered
 /// the barrier. A child created during an earlier scan appears in the next
 /// one; the wait between scans ensures its creator is parked before the final
 /// empty scan can end discovery.
-fn discover_until_stable(mut discover: impl FnMut() -> bool, mut wait: impl FnMut()) {
+fn discover_until_stable(mut discover: impl FnMut() -> Result<bool, StartError>,
+                         mut wait: impl FnMut()) -> Result<(), StartError> {
     loop {
-        let found = discover();
+        let found = discover()?;
         wait();
-        if !found { break; }
+        if !found { return Ok(()); }
     }
 }
 
-/// Whether `task` has pseudo-signal work that must run before user mode.
-/// # C: O(1)
-pub fn pending(task: &Task) -> bool { task.security.notify_signal.load(Ordering::Acquire) }
-
-/// Queue one target exactly once for this transaction.
+/// The thread-group exec writer serializes all TSYNC enrollment scans. Account
+/// the callback before making it runnable, then undo its debt on final close.
 #[cfg(any(target_os = "oxide-kernel", feature = "hosted"))]
-fn enqueue(txn: &Arc<Transaction>, task: &Arc<Task>) -> bool {
-    if task.exiting.load(Ordering::Acquire) || task.state() == TaskState::Zombie {
-        return false;
+fn enqueue(txn: &Arc<Transaction>, task: &Arc<Task>) -> Result<bool, StartError> {
+    if task.exiting.load(Ordering::Acquire) || task.state() == TaskState::Zombie
+        || task.security.landlock_tsync_id.load(Ordering::Acquire) == txn.id
+    {
+        return Ok(false);
     }
-    if task.security.landlock_tsync_id.load(Ordering::Acquire) == txn.id { return false; }
-
-    let mut slot = task.security.landlock_tsync_work.lock();
-    if task.security.landlock_tsync_id.load(Ordering::Acquire) == txn.id { return false; }
-    // The thread-group writer exclusion permits only this group's one TSYNC
-    // work. A non-empty different slot can only be a transaction the target
-    // must run before this contender retries.
-    if slot.is_some() { return false; }
+    let token = crate::task_work::TaskWork::try_new().ok_or(StartError::NoMemory)?;
     txn.expected.fetch_add(1, Ordering::AcqRel);
     task.security.landlock_tsync_id.store(txn.id, Ordering::Release);
-    *slot = Some(Arc::clone(txn));
-    task.security.notify_signal.store(true, Ordering::Release);
-    drop(slot);
-
-    // Linux `set_notify_signal`: wake TASK_INTERRUPTIBLE, otherwise kick the
-    // CPU so a user-running task enters the common return path promptly.
-    crate::live::signal_wake_up(task);
-    true
+    if crate::task_work::add(task, token, Arc::clone(txn)).is_err() {
+        txn.expected.fetch_sub(1, Ordering::AcqRel);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Run a Linux-shaped TSYNC transaction from `landlock_restrict_self`.
@@ -125,14 +118,14 @@ pub fn restrict_siblings(cur: &Task, domain: Option<Arc<Domain>>,
     let _exec_update = cur.thread_group.try_exec_update().ok_or(StartError::Restart)?;
     let txn = Arc::new(Transaction::new(domain, set_no_new_privs));
 
-    discover_until_stable(
+    let discovery = discover_until_stable(
         || {
             let mut found = false;
             let tgid = cur.tgid.load(Ordering::Acquire);
             for task in crate::registry::thread_group(tgid) {
-                if task.tid != cur.tid { found |= enqueue(&txn, &task); }
+                if task.tid != cur.tid { found |= enqueue(&txn, &task)?; }
             }
-            found
+            Ok(found)
         },
         || {
             while !txn.all_prepared() {
@@ -145,13 +138,14 @@ pub fn restrict_siblings(cur: &Task, domain: Option<Arc<Domain>>,
         },
     );
 
-    txn.phase.store(COMMIT, Ordering::Release);
+    txn.phase.store(if discovery.is_ok() { COMMIT } else { ABORT }, Ordering::Release);
     while !txn.all_finished() {
         // SAFETY: syscall process context on the current task's stack; the
         // transaction guard is atomic state, not a lock held across schedule.
         unsafe { crate::live::sched_yield(); }
     }
 
+    discovery?;
     if let Some(domain) = txn.domain.as_ref() {
         *cur.security.landlock_domain.lock() = Some(Arc::clone(domain));
     }
@@ -159,40 +153,26 @@ pub fn restrict_siblings(cur: &Task, domain: Option<Arc<Domain>>,
     Ok(())
 }
 
-/// Consume the current thread's pseudo-signal work.  The credential change is
-/// made by the owning thread, never by the initiator's CPU.
-/// # C: O(wait for group barrier)
-/// # Sleeps: yes
-#[cfg(target_os = "oxide-kernel")]
-pub fn run_current_work() {
-    let Some(cur) = crate::live::current() else { return };
-    let txn = cur.security.landlock_tsync_work.lock().take();
-    cur.security.notify_signal.store(false, Ordering::Release);
-    let Some(txn) = txn else { return };
-
-    txn.prepared.fetch_add(1, Ordering::AcqRel);
-    while txn.phase.load(Ordering::Acquire) == PREPARING {
-        // SAFETY: common return-to-user process context on this task's own
-        // stack, with the work-slot lock dropped before the scheduler handoff.
-        unsafe { crate::live::sched_yield(); }
-    }
-    if let Some(domain) = txn.domain.as_ref() {
-        *cur.security.landlock_domain.lock() = Some(Arc::clone(domain));
-    }
-    if txn.set_no_new_privs { cur.security.no_new_privs.store(true, Ordering::Release); }
-    txn.finished.fetch_add(1, Ordering::AcqRel);
-}
-
-/// Remove work that can no longer run because this task entered `do_exit`.
-/// Mirrors Linux `task_work_add(...)= -ESRCH` / cancellation accounting.
-/// # C: O(1)
-#[cfg(target_os = "oxide-kernel")]
-pub fn cancel_current_on_exit(task: &Task) {
-    let txn = task.security.landlock_tsync_work.lock().take();
-    task.security.notify_signal.store(false, Ordering::Release);
-    if let Some(txn) = txn {
-        txn.prepared.fetch_add(1, Ordering::AcqRel);
-        txn.finished.fetch_add(1, Ordering::AcqRel);
+impl crate::task_work::Callback for Transaction {
+    /// # C: O(wait for group transaction)
+    fn run(self: Arc<Self>, task: &Task, _token: crate::task_work::TaskWork) {
+        self.prepared.fetch_add(1, Ordering::AcqRel);
+        if !task.exiting.load(Ordering::Acquire) {
+            while self.phase.load(Ordering::Acquire) == PREPARING {
+                // SAFETY: the dispatcher runs unlocked on the owner's stack.
+                #[cfg(target_os = "oxide-kernel")]
+                unsafe { crate::live::sched_yield(); }
+                #[cfg(not(target_os = "oxide-kernel"))]
+                core::hint::spin_loop();
+            }
+            if self.phase.load(Ordering::Acquire) == COMMIT {
+                if let Some(domain) = self.domain.as_ref() {
+                    *task.security.landlock_domain.lock() = Some(Arc::clone(domain));
+                }
+                if self.set_no_new_privs { task.security.no_new_privs.store(true, Ordering::Release); }
+            }
+        }
+        self.finished.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -211,6 +191,37 @@ mod tests {
         assert!(!txn.all_finished());
         txn.finished.store(3, Ordering::Release);
         assert!(txn.all_finished());
+    }
+
+    #[test]
+    fn abort_and_exiting_target_acknowledge_without_committing_policy() {
+        use crate::task_work::{Callback, TaskWork};
+        use std::{sync::mpsc, time::Duration};
+
+        let cancelled = Arc::new(Transaction::new(None, true));
+        cancelled.expected.store(1, Ordering::Release);
+        cancelled.phase.store(ABORT, Ordering::Release);
+        let task = Task::new(0x7451, "abort", SchedClass::Normal { weight: 1024 });
+        cancelled.clone().run(&task, TaskWork::try_new().unwrap());
+        assert!(cancelled.all_prepared() && cancelled.all_finished());
+        assert!(!task.security.no_new_privs.load(Ordering::Acquire));
+
+        let preparing = Arc::new(Transaction::new(None, true));
+        preparing.expected.store(1, Ordering::Release);
+        let (sent, finished) = mpsc::channel();
+        let callback = preparing.clone();
+        let handle = std::thread::spawn(move || {
+            task.exiting.store(true, Ordering::Release);
+            callback.run(&task, TaskWork::try_new().unwrap());
+            sent.send(task.security.no_new_privs.load(Ordering::Acquire)).unwrap();
+        });
+        let result = finished.recv_timeout(Duration::from_secs(3));
+        // Let a wrongly waiting callback return so even the negative control
+        // joins the thread and releases its test-owned objects.
+        preparing.phase.store(ABORT, Ordering::Release);
+        handle.join().unwrap();
+        assert_eq!(result.expect("exiting target waited for the initiator"), false);
+        assert!(preparing.all_prepared() && preparing.all_finished());
     }
 
     #[test]
@@ -239,9 +250,9 @@ mod tests {
         let mut next = 0usize;
         let mut waits = 0usize;
         discover_until_stable(
-            || { let found = rounds[next]; next += 1; found },
+            || { let found = rounds[next]; next += 1; Ok(found) },
             || { waits += 1; },
-        );
+        ).unwrap();
         assert_eq!(next, 3, "discovery must continue through the first empty scan");
         assert_eq!(waits, 3, "every scan must close its preparation barrier");
     }

@@ -90,6 +90,10 @@ impl<T, C: LockClass> Spinlock<T, C> {
         }
     }
 
+    /// Borrow the protected value while the spinlock itself is exclusive.
+    /// # C: O(1)
+    pub fn get_mut(&mut self) -> &mut T { self.cell.get_mut() }
+
     /// A common declared class for a lock initialized by multiple constructors.
     /// # C: O(1)
     pub const fn new_classed(val: T) -> Self {

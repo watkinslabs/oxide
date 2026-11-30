@@ -93,7 +93,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
             }
         };
         // SAFETY: new_root was just allocated above and has never run on a CPU.
-        let root_owner = unsafe { vmm::UnpublishedRoot::new(new_root, pmm::user_as::exit_mmap, pmm::user_as::mmdrop) };
+        let root_owner = unsafe { vmm::UnpublishedRoot::new(new_root, pmm::user_as::free_unpublished_root, pmm::user_as::mmdrop) };
         let hhdm = pmm::user_as::hhdm_offset();
         // F157: COW fork (Linux's fork-time page-table COW semantic). Walks parent
         // PT, bumps struct-page refcount via inc_ref, maps same PA
@@ -172,7 +172,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         };
         match res {
             Ok(m) => {
-                root_owner.publish(&m);
+                root_owner.publish(&m, pmm::user_as::exit_mmap);
                 m
             }
             Err(vmm::Error::NoMem) => return errno(Errno::Enomem),
