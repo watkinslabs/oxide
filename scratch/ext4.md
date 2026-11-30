@@ -4,7 +4,19 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7732 merged the B3669 cohort into main8fc7ee79b. B3669 local/remote refs are deleted. Active checkout remains kernel-B3657 on B3670-ext4-truncate-lifecycle, created from that exact main, with KI1098 as its sole implementation scope. Historical branch columns below identify the audit and repair cohort; they do not describe divergent source trees. Existing desktop VM remains pinned to the merged source candidate for user testing.
+PR7732 merged the B3669 cohort into main8fc7ee79b. B3669 local/remote refs are deleted. Active checkout remains kernel-B3657 on B3670-ext4-truncate-lifecycle, created from that exact main, with KI1098 and the directly related growth defect KI1099 as its implementation scope. Historical branch columns below identify the audit and repair cohort; they do not describe divergent source trees. Existing desktop VM remains pinned to the merged source candidate for user testing.
+
+## B3670 truncate preparation
+
+| Status | Branch | Invariant | Evidence / remaining validation |
+|---|---|---|---|
+| FIXED / PENDING MERGE | B3670-ext4-truncate-lifecycle | KI1098: one prepared truncate lifecycle | Both regular truncate and size-setattr enter one preparation/publication/completion owner. Actual dquot references and resident tail frame are retained before mapping publication; suffix retirement and cache completion require no record lookup or refill. Publisher returns actual block accounting; warning delivery follows mapping unlock. |
+| FOCUSED-PASS | B3670-ext4-truncate-lifecycle | Cancellation and quota ordering | VFS quota preparation4, five native truncate/cache cases and VFS quota preparation4 pass. Moving record acquisition after mapping publication makes native control fail with rawEOF4113 versus original12288; restoring ordering passes. Not a full suite or guest qualification. |
+| FOCUSED-PASS | B3670-ext4-truncate-lifecycle | Integrated checks | Clean-tail reclaim and 20 affected extent/legacy/shift cases pass. Both final kernel target checks pass; debug-fillverify harness compiles. No new guest boot or full-suite result. KI1099 post-EOF mapped-byte exposure reproduced RED and repaired via the same prepared cache owner, covering shrink and growth. |
+
+KI1099 growth control: a writable last-page store beyond the old byte EOF became visible after growth (runtime RED). Preparing cache retirement from min(old live EOF,new EOF) fixes both truncate/setattr; sync and independent reopen verify the valid prefix and zero extension. No additional cache or byte snapshot.
+
+Fixing source27bf9b6e3 closes KI1098/1099 with 29 focused passing checks: native truncate5, VFS quota4, affected mapping20. The growth control and postpublication acquisition control each show actual RED/GREEN. Integration/guest limitations remain separate.
 
 ## Active implementation evidence
 
@@ -91,7 +103,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 | SOURCE | B3669-shared-metadata-rollback | KI-1093: `mount.rs:149`, `mount/transaction.rs:123`, `journal.rs:144`, `mount/batch.rs:191` | Handles admit mutation without journal credits; capacity is checked after staging. Reserve metadata and revoke credits before mutation; define extend/stop/unlock/revalidate/restart per operation |
 | SOURCE COST | B3669-shared-metadata-rollback | KI-1092: `mount/blocks/inode.rs:15`, `mount/metadata/descriptors.rs:15`, `rootfs/framecache/dirty.rs:59,150` | Known-inode reads copy whole GDT; per-inode fsync scans global stores; reclaim copies/scans stores per victim. Remove repeated unrelated work through existing owners, after lifetime/correctness contracts; no measured speed claim yet |
 
-These are dependency groups, not the complete number of bugs. Seven new findings KI-1087–1093 were filed separately; existing umbrella issues remain open. Current ledger routing includes 47 ext4-owner rows + 15 VFS-owner rows = 62 live work items (43 DEFECT, 6 MISSING, 8 PERF, 5 COVERAGE). This is an ownership-query work inventory, not 62 newly reproduced bugs; stale historical rows must be reconciled against current code and evidence. Historical issue rows need evidence reconciliation before counting them as fixed.
+These are dependency groups, not the complete number of bugs. Seven new findings KI-1087–1093 were filed separately; existing umbrella issues remain open. Current ledger routing includes 46 ext4-owner rows + 15 VFS-owner rows = 61 live work items (42 DEFECT, 6 MISSING, 8 PERF, 5 COVERAGE). This is an ownership-query work inventory, not 61 newly reproduced bugs; stale historical rows must be reconciled against current code and evidence. Historical issue rows need evidence reconciliation before counting them as fixed.
 
 ## Dependency-ordered execution and exit gates
 
@@ -123,7 +135,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All 62 matching live ledger IDs have exactly one primary group below. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All 61 matching live ledger IDs have exactly one primary group below. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
@@ -131,7 +143,7 @@ All 62 matching live ledger IDs have exactly one primary group below. These are 
 | OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-0978, KI-0979, KI-0980, KI-0984, KI-0986, KI-0987, KI-0988, KI-0989, KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0985, KI-0991, KI-0996, KI-0997, KI-0999, KI-1004, KI-1081, KI-1083, KI-1085, KI-1086, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Namespace and xattr publication | KI-0995, KI-1007, KI-1082, KI-1084, KI-1095 | Steps1,3,4. Include ALL callers and persistent/cached outcomes; not rename-only coverage. |
-| OPEN | B3669-shared-metadata-rollback | Mapping and page-cache integration | KI-0976, KI-0977, KI-0982, KI-1098 | Steps1,3,5. Read/write/mmap/DIO/ranges/writeback/reclaim share the lifetime contract. |
+| OPEN | B3669-shared-metadata-rollback | Mapping and page-cache integration | KI-0976, KI-0977, KI-0982 | Steps1,3,5. Read/write/mmap/DIO/ranges/writeback/reclaim share the lifetime contract. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1067, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft/accounting, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
