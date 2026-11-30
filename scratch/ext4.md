@@ -183,7 +183,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory after reconciliation and quota-cleanup completion is38:24 ext4-owner items plus14 VFS-owner items (19 DEFECT,6 MISSING,8 PERF,5 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not38 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory after reconciliation and quota-cleanup completion is37:23 ext4-owner items plus14 VFS-owner items (18 DEFECT,6 MISSING,8 PERF,5 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not37 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -196,6 +196,8 @@ Current live inventory after reconciliation and quota-cleanup completion is38:24
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1082/1083/1084 EA cleanup, create charge and xattr serialization | fe6b2b957 completes0b9d7e648; xattr_publication_image failure/reopen/concurrency and quota_create_rollback_image owned-charge cleanup. |
 | FIXED / FOCUSED-PASS | B3676-ext4-wide-count-finalization | KI1086 wide sector writers | bb2256c62/fe6b2b957 established codec/live migration; source8c6d18483 completes terminal zero encoding and actual mutation/xattr/quota rollover controls. Synthetic encoded states are not multi-terabyte media qualification. |
 
+
+| FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | KI0983 epoll/input callback inversion | Original source d4698b889 releases epitem/interest locks before device poll and deadline callbacks. Fresh callback recursion regression:1PASS, all three sweeps; B3677-epoll-reconciliation.log. Historical repair, not a new source fix or fresh guest-hang qualification. |
 
 ## Dependency-ordered execution and exit gates
 
@@ -227,7 +229,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All38 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All37 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
@@ -237,7 +239,6 @@ All38 matching live ledger IDs have exactly one primary group below. Branch labe
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1067, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft/accounting, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
-| RECLASSIFY | B3669-shared-metadata-rollback | Misleading filesystem-owner assignment | KI-0983 | Epoll/input callback lock defect belongs to canonical poll/input owner. Retain as kernel dependency; do not create an ext4 workaround. |
 
 ## Feature and coverage matrix
 
