@@ -10,8 +10,7 @@ impl Mount {
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.should_fail_inode_read_for_tests() { return Err(MountError::BlockIo); }
         let (group, idx) = gdt::locate_inode(&self.sb, ino)?;
-        let gdt_bytes = self.read_gdt_bytes()?;
-        let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
+        let (gd, unused) = self.group_desc_with_unused(group)?;
         let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
         let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
         let ra = self.behaviour().inode_readahead_blks;
@@ -21,7 +20,7 @@ impl Mount {
             // only to the never-used tail (`bg_itable_unused`).  On lazy
             // initialized groups those blocks are deliberately not valid
             // inode contents yet, so warming them wastes I/O and cache space.
-            let itable_unused = u64::from(gdt::itable_unused(&gdt_bytes, group, &self.sb))
+            let itable_unused = u64::from(unused)
                 .min(u64::from(self.sb.inodes_per_group));
             let live_inodes = u64::from(self.sb.inodes_per_group).saturating_sub(itable_unused);
             let table_blocks = (live_inodes
@@ -33,8 +32,7 @@ impl Mount {
             let end = core::cmp::min(start.saturating_add(u64::from(ra)),
                                      gd.inode_table.saturating_add(table_blocks));
             if end > start {
-                let target_cached = self.state.lock().metadata_cache.contains_key(
-                    &(gd.inode_table + target));
+                let target_cached = self.state.lock().metadata_image(gd.inode_table + target).is_some();
                 if !target_cached {
                     self.prefetch_metadata_blocks_async(start, (end - start) as u32);
                 }

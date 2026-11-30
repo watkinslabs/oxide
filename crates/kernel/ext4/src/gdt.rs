@@ -63,6 +63,15 @@ pub fn parse_descriptor(buf: &[u8], n: u32, sb: &Superblock) -> Result<GroupDesc
     if off + dsize > buf.len() {
         return Err(GdtError::BadLen);
     }
+    parse_descriptor_slot(&buf[off..off + dsize], sb)
+}
+
+/// Decode one descriptor snapshot, without a table-sized temporary.
+/// # C: O(1)
+pub fn parse_descriptor_slot(buf: &[u8], sb: &Superblock) -> Result<GroupDesc, GdtError> {
+    let dsize = desc_size_for(sb) as usize;
+    if buf.len() < dsize { return Err(GdtError::BadLen); }
+    let off = 0;
     let bbm_lo = u32::from_le_bytes([buf[off],     buf[off+1], buf[off+2], buf[off+3]]) as u64;
     let ibm_lo = u32::from_le_bytes([buf[off+4],   buf[off+5], buf[off+6], buf[off+7]]) as u64;
     let it_lo  = u32::from_le_bytes([buf[off+8],   buf[off+9], buf[off+10], buf[off+11]]) as u64;
@@ -207,6 +216,14 @@ pub fn itable_unused(buf: &[u8], n: u32, sb: &Superblock) -> u32 {
     let off = (n as usize) * dsize;
     if off + dsize > buf.len() { return 0; }
     read_itable_unused(buf, off, dsize)
+}
+
+/// Unused inode count from the same immutable descriptor snapshot.
+/// # C: O(1)
+pub fn itable_unused_slot(buf: &[u8], sb: &Superblock) -> Result<u32, GdtError> {
+    let dsize = desc_size_for(sb) as usize;
+    if buf.len() < dsize { return Err(GdtError::BadLen); }
+    Ok(read_itable_unused(buf, 0, dsize))
 }
 
 /// Post-inode-allocation descriptor upkeep for group `n`: clear the
