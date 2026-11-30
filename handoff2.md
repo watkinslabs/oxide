@@ -1,9 +1,9 @@
-# B3684 publisher/data completion repair
+# B3685 full credit admission — publisher repair merged
 
 First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
 
 - Goal active: implement scratch/ext4.md master, unified VFS/ext4, no hacks. Full credits KI1093 NOT implemented.
-- Current branch B3684-ext4-journal-credit-admission, main8ac26c6f6 PR7746. Source d2c67f327 fixes KI1114–1118; CLI moved all five into archive. Matrix live32;24 earlier retrospective repairs distinct. Source/doc/ledger cohort awaits push/PR/merge, then ff main and rebranch exact-main in SAME checkout, transfer1093, delete finished refs. No new worktrees/guest copies. Preserve main userspace/probes/Cargo.lock.
+- Current B3685-ext4-credit-admission from exact main ce0590c84 PR7747. B3684 local/remote refs deleted after ancestry proof; KI1093 transferred. Source d2c67f327 fixes KI1114–1118, archived by CLI. Matrix live32;24 retrospective repairs distinct. Only two retained checkouts; main Cargo.lock edit preserved. No new worktrees/guest copies.
 - Repair removes OrderedInodes Weak registry and allocating commit callback. JournalCommit only serializes/seals publishers. Common completed ordered-data flag covers direct data, initialization and completed polled conversion before COMMIT. Named-file sync owns its cache; future unrelated dirty delalloc remains dirty. Clean/no-new-TID fsync still fences completed overwrites. sync_fs uses data pass then one commit/completion owner; deleted sync_policy. Generic VFS freeze/remount sync owns earlier data flush; shutdown retries before quota shutdown. Flag setters use canonical abort errno.
 - WritebackGuard owns Arc, completion retires active counter then releases clean self-pin. Retry/overlapping tags retain ownership; eviction still discards explicitly. Native lifecycle oracle tests overlapping completions, retry and final Weak destruction; removed duplicate dirty walker unpin calls.
 -108 distinct focused PASS: batch_syncfs1, freeze6, flags22, fsync23, journal26, quota_remount6, DIO12, mountfs units11, pin lifecycle1. Final changed lifecycle freeze/remount repeated12PASS; final fsync23 and restored pin1PASS. Both kernel checks PASS after final source. No full suite/guest/Linux timing claim.
