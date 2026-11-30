@@ -43,13 +43,22 @@ fn deadline_of(ext: &ExtArg, clockid: u32) -> Option<u64> {
 
 /// Park until `cond` holds, the deadline passes, or a signal arrives.
 /// `deadline == 0` means no timeout. # C: O(N_wakeups)
-fn park(inode: &Arc<IoUringInode>, deadline: u64, cond: impl FnMut() -> bool)
+fn park(inode: &Arc<IoUringInode>, deadline: u64, mut cond: impl FnMut() -> bool)
     -> sched::task::WaitOutcome
 {
-    // SAFETY: process context in the syscall path on the running task's own CPU, holding no spinlock and no submission lock.
-    unsafe {
-        sched::live::wait_event(&inode.cq_wait, sched::task::WaitState::Interruptible,
-                                deadline, monotonic_ns, cond)
+    let Some(task) = sched::live::current() else { return sched::task::WaitOutcome::Interrupted };
+    loop {
+        super::iowq::jobs::run_ready(inode);
+        if cond() { return sched::task::WaitOutcome::Ready; }
+        // SAFETY: syscall process context, outside the submission lock. Task
+        // work runs only after the wait helper has removed this waiter.
+        let result = unsafe {
+            sched::live::wait_event(&inode.cq_wait, sched::task::WaitState::Interruptible,
+                deadline, monotonic_ns, || cond() || sched::task_work::pending(task)
+                    || inode.local_work.lock_irqsave::<super::iowq::jobs::Irq>().pending())
+        };
+        if sched::task_work::pending(task) || inode.local_work.lock_irqsave::<super::iowq::jobs::Irq>().pending() { continue; }
+        return result;
     }
 }
 
@@ -59,6 +68,7 @@ pub fn cq_wait(inode: &Arc<IoUringInode>, min_complete: u32, ext: &ExtArg) -> i6
     use crate::io_uring_abi::enter::wait_result;
     use sched::task::WaitOutcome;
 
+    super::iowq::jobs::run_ready(inode);
     let cq_entries = { let r = inode.ring.lock(); r.cq_entries };
     let min = wait_min_events(min_complete, cq_entries);
     inode.flush_overflow();

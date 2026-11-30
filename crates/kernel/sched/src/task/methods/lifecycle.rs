@@ -161,6 +161,7 @@ impl Task {
                 used_superpriv: AtomicBool::new(false),
                 rt_requeue_tail: AtomicBool::new(false),
             },
+            task_work: crate::task_work::Queue::new(),
             security: TaskSecurity {
                 landlock_domain: Spinlock::new(None),
                 // A thread with no address space has never run user code and
@@ -171,10 +172,8 @@ impl Task {
                 } else {
                     crate::selinux_label::TaskLabel::kernel()
                 }),
-                landlock_tsync_work: Spinlock::new(None),
                 landlock_tsync_id: AtomicU64::new(0),
                 landlock_log_state: AtomicU32::new(0),
-                notify_signal: AtomicBool::new(false),
                 fpu_state:       UnsafeCell::new(fpu_state),
                 #[cfg(feature = "debug-task-fpu-provenance")]
                 dbg_fpu_state_expected: AtomicUsize::new(dbg_fpu_state_expected),
@@ -238,6 +237,7 @@ impl Task {
                 dbg_canary_tail: AtomicU64::new(task_canary_tail(tid)),
             },
             registered_rings: Spinlock::new(None),
+            io_uring_work: Spinlock::new(None),
             nt_callback_stack: Spinlock::new(crate::nt_callback::Stack::new()),
             nt_apc_queue: crate::nt_apc::Queue::new(),
             nt_activation_stack: Spinlock::new(crate::nt_activation::Stack::new()),

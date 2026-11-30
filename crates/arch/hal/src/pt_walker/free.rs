@@ -3,7 +3,7 @@ use core::ptr;
 use super::{PtWalker, SwapEntry, L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT, TABLE_IDX_MASK};
 
 mod tree;
-pub use tree::{free_user_tree, free_user_tree_leafmap, walk_user_swap_entries_at_root};
+pub use tree::{free_user_tree, free_user_tree_leafmap, retire_user_tree, walk_user_swap_entries_at_root};
 
 /// A zero leaf slot is architecturally absent on both supported walkers.
 const EMPTY_PTE: u64 = 0;

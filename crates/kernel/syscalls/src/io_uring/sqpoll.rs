@@ -33,7 +33,7 @@ use syscall::errno::Errno;
 
 use sync::{Spinlock, TaskList as SqLockClass};
 
-use crate::io_uring_abi::layout::{RING_SQ_FLAGS, RING_SQ_HEAD, RING_SQ_TAIL};
+use crate::io_uring_abi::layout::{RING_SQ_HEAD, RING_SQ_TAIL};
 use crate::io_uring_abi::sqpoll::{
     arm_need_wakeup, attach_admit, disarm_need_wakeup, shares, sleeps_after_arm,
     sq_cpu, sq_full, sq_ready, sq_thread_idle_ns, Attach, Observed,
@@ -53,7 +53,7 @@ pub struct SqData {
     rings: Spinlock<Vec<Weak<IoUringInode>>, SqLockClass>,
     /// The thread sleeps here; `io_uring_enter(IORING_ENTER_SQ_WAKEUP)` and
     /// every state change wake it.
-    wait: sched::live::WaitList,
+    wait: Arc<sched::live::WaitList>,
     /// Submitters blocked in `io_uring_enter(IORING_ENTER_SQ_WAIT)` waiting
     /// for the thread to make SQ room.
     sq_wait: sched::live::WaitList,
@@ -78,17 +78,33 @@ pub struct SqData {
     /// The thread group whose rings may attach to this thread.
     tgid: u32,
     /// What the thread borrows to run its rings' entries.
-    owner: Arc<Owner>,
+    owner: Spinlock<Option<Arc<Owner>>, SqLockClass>,
 }
 
 impl SqData {
+    /// An IRQ producer retains only this wake target across publication. # C: O(1)
+    pub(super) fn wake_source(&self) -> Arc<sched::live::WaitList> { self.wait.clone() }
+
     /// Rouse the thread. # C: O(1)
     pub fn wake(&self) { self.wait.wake_all(); }
+
+    /// The poller has been asked to leave its rings. # C: O(1)
+    pub(super) fn stopping(&self) -> bool { self.stop.load(Ordering::Acquire) }
 
     /// Has the thread left its loop? An `io_uring_enter` on a ring whose poll
     /// thread is gone reports `EOWNERDEAD` rather than pretending to submit.
     /// # C: O(1)
     pub fn dead(&self) -> bool { self.exited.load(Ordering::Acquire) }
+
+    /// Interrupt a poll thread issuing its creator's old-image operations.
+    pub(super) fn stop_for_exit(&self) {
+        self.stop();
+        let task = self.task.lock().clone();
+        if let Some(task) = task {
+            task.set_worker_notify();
+            sched::live::signal_wake_up(&task);
+        }
+    }
 
     /// Ask the thread to exit and wake it. Does not wait: this runs from the
     /// ring's last `close(2)`, which must not block on another thread's loop.
@@ -203,9 +219,7 @@ impl Drop for SqParkGuard<'_> {
 /// The `sq_flags` word, read and written under the ring lock like every other
 /// header word. # C: O(1)
 fn update_sq_flags(ring: &IoUringInode, f: impl FnOnce(u32) -> u32) {
-    let r = ring.ring.lock();
-    let cur = r.hdr_load(RING_SQ_FLAGS);
-    r.hdr_store(RING_SQ_FLAGS, f(cur));
+    ring.update_sq_flags(f);
 }
 
 /// Entries userspace has published and the kernel has not consumed. # C: O(1)
@@ -294,7 +308,8 @@ fn idle(sqd: &SqData, rings: &[Arc<IoUringInode>]) {
                 // Pairs with submitters' store-tail/load-flags barrier.
                 core::sync::atomic::fence(Ordering::SeqCst);
             },
-            || !sleeps_after_arm(&observe_idle(sqd, total_ready(rings), rings)),
+            || sched::live::current().is_some_and(sched::task_work::pending)
+                || !sleeps_after_arm(&observe_idle(sqd, total_ready(rings), rings)),
         );
     }
     for r in rings { update_sq_flags(r, disarm_need_wakeup); }
@@ -329,9 +344,10 @@ pub fn offload_create(ring: &Arc<IoUringInode>, p: &Params) -> Result<(), Errno>
         Attach::Own => {}
     }
 
+    let owner = Owner::of_current(None)?;
     let sqd = Arc::new(SqData {
         rings: Spinlock::new(alloc::vec![Arc::downgrade(ring)]),
-        wait: sched::live::WaitList::new(),
+        wait: Arc::new(sched::live::WaitList::new()),
         sq_wait: sched::live::WaitList::new(),
         park_wait: sched::live::WaitList::new(),
         park_gate: sched::live::Mutex::new(()),
@@ -347,9 +363,10 @@ pub fn offload_create(ring: &Arc<IoUringInode>, p: &Params) -> Result<(), Errno>
         tgid: sched::live::current().map(|c| c.tgid.load(Ordering::Acquire)).unwrap_or(0),
         // Captured HERE, in the creating task, which is the whole point: the
         // thread must run entries as the task that published them.
-        owner: ring.owner_ctx(),
+        owner: Spinlock::new(Some(owner.clone())),
     });
 
+    owner.work.add_poller(&sqd)?;
     let tid = sched::live::next_tid();
     let raw = Arc::into_raw(Arc::clone(&sqd)) as usize;
     // SAFETY: called from the syscall path with the runqueue installed; entry is a 'static extern "C" fn and the argument is the Arc raw pointer reclaimed by exactly that function.

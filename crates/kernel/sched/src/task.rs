@@ -58,9 +58,11 @@ mod proc_strings;
 mod rlimits;
 mod fd_table;
 mod mm_slot;
+pub use mm_slot::DepartingMm;
 mod fs_context;
 mod io_context;
 pub mod io_uring;
+pub use io_uring::set_io_uring_cancel_hook;
 mod lifetime; mod load; mod util;
 mod mempolicy;
 mod methods;
@@ -117,6 +119,7 @@ pub struct Task {
     #[cfg(feature = "debug-lockdep")]
     pub(crate) lockdep: alloc::boxed::Box<sync::lock_order::TaskLocks>,
     pub core: TaskCore,
+    pub(crate) task_work: crate::task_work::Queue,
 
     /// Per-thread nested native NT callback continuations.
     pub nt_callback_stack: Spinlock<crate::nt_callback::Stack, TaskListClass>,
@@ -204,6 +207,9 @@ pub struct Task {
     /// ring and must not pay for the slots. Dropped at exit and at `execve`.
     pub registered_rings: Spinlock<Option<alloc::boxed::Box<io_uring::RegisteredRings>>,
         TaskListClass>,
+    /// The submitting task's work context. Workers retain the context that
+    /// admitted their request, including while exit drains that context.
+    io_uring_work: Spinlock<Option<Arc<dyn core::any::Any + Send + Sync>>, TaskListClass>,
     /// io_uring filters this task imposed on ITSELF, in registration order.
     /// Inherited across fork and kept across `execve` — like seccomp, a
     /// confinement a task accepts must not be shed by replacing its image, or

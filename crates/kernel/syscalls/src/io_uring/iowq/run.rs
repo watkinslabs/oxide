@@ -30,6 +30,16 @@ pub fn complete(req: &Arc<IoReq>, res: i64, cqe_flags: u32) {
 /// would have, or the same submission means two different things depending on
 /// whether a worker happened to take it. # C: O(N_chain)
 pub fn complete_out(req: &Arc<IoReq>, out: crate::io_uring::dispatch::OpOutcome) {
+    if sched::preempt::in_atomic() || sched::preempt::irqs_disabled() {
+        let route = req.completion_slot.route();
+        route.publish(super::jobs::Job::Complete(req.clone(), out));
+        return;
+    }
+    complete_in_task(req, out);
+}
+
+/// Post an already-claimed request and release its chain in process context. # C: O(chain)
+pub(super) fn complete_in_task(req: &Arc<IoReq>, out: crate::io_uring::dispatch::OpOutcome) {
     let (res, cqe_flags) = (out.res, out.cqe_flags);
     crate::io_uring::dispatch::proc_ops::disarm_futex_wait(req);
     crate::io_uring::dispatch::proc_ops::disarm_waitid(req);
@@ -59,7 +69,7 @@ pub fn complete_out(req: &Arc<IoReq>, out: crate::io_uring::dispatch::OpOutcome)
     if res < 0 && req.sqe.flags & IOSQE_IO_HARDLINK == 0 {
         cancel_chain(&next);
     } else {
-        start(&next);
+        super::pool::WQ.queue_issue(next, true);
     }
 }
 
@@ -103,6 +113,8 @@ pub fn cancel_chain(head: &Arc<IoReq>) {
 /// Start a deferred request: arm what has to be armed, queue what has to run.
 /// # C: O(1)
 pub fn start(req: &Arc<IoReq>) {
+    if req.is_done() { return; }
+    if req.work.closed() { cancel_chain(req); return; }
     arm_link_timeout(req);
     match crate::io_uring::defer::arm(req) {
         crate::io_uring::defer::Armed::Waiting => {}
@@ -131,6 +143,15 @@ fn disarm_link_timeout(req: &Arc<IoReq>) {
     });
 }
 
+/// Arm a linked successor on a worker that has installed its submitter. # C: O(one operation)
+pub fn arm_under_owner(req: &Arc<IoReq>) {
+    let Some(owner) = req.owner() else { return };
+    let Some(_worker) = owner.work.enter_worker() else { cancel_chain(req); return };
+    // SAFETY: the queue worker is in process context with no borrowed MM or files.
+    let _borrow = unsafe { super::owner::Borrow::install(&owner) };
+    start(req);
+}
+
 /// Run one queued request on the calling worker, under the submitter's
 /// address space, descriptor table and credentials.
 /// # C: one operation
@@ -140,8 +161,13 @@ pub fn issue(req: &Arc<IoReq>) {
     // became ready. Either way the poll layer owns what happens next.
     if req.inner.lock().poll_events != 0 { return crate::io_uring::poll::service(req); }
     if !req.claim() { return; }
-    // SAFETY: the caller is a worker thread in process context on its own CPU with no address space, no descriptor table and no lock held.
-    let _borrow = unsafe { super::owner::Borrow::install(&req.owner) };
+    let Some(_worker) = req.work.enter_worker() else {
+        complete(req, err(Errno::Ecanceled), 0);
+        return;
+    };
+    let Some(owner) = req.owner() else { return };
+    // SAFETY: this pool worker holds the request's user reference across issue.
+    let _borrow = unsafe { super::owner::Borrow::install(&owner) };
     // An entry that asked to be armed BEFORE any attempt is armed here, on
     // its first pass only: once its readiness has fired, the attempt it was
     // waiting to make is the whole point of the wake.

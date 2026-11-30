@@ -138,3 +138,41 @@ fn failed_explicit_install_leaves_only_owned_intermediate_tables_for_teardown() 
         assert_eq!(released, allocated);
     }
 }
+
+#[test]
+fn live_teardown_detaches_user_root_and_finishes_invalidation_before_release() {
+    let mut tree = Tree::new();
+    tree.with_writable_page();
+    let user_slot = (TEST_VA >> L0_SHIFT) as usize;
+    let kernel_slot = ENTRIES_PER_TABLE - 1;
+    let kernel_entry = RootWalker::pack_table(TEST_PA);
+    tree.root.0[kernel_slot] = kernel_entry;
+    let root = tree.root_pa();
+    let descriptor = |index| {
+        // SAFETY: the aligned root remains pinned, and the single-threaded
+        // callbacks read only in between descriptor writes and frame releases.
+        unsafe { core::ptr::read_volatile((root as *const u64).add(index)) }
+    };
+    let lock = core::cell::RefCell::new(());
+    let invalidated = core::cell::Cell::new(false);
+    let released = core::cell::Cell::new(0);
+    let release = || {
+        assert_eq!(descriptor(user_slot), 0, "released a still-reachable subtree");
+        assert!(invalidated.get(), "released before the translation invalidation completed");
+        released.set(released.get() + 1);
+    };
+    // SAFETY: the test owns the complete aligned tree. Its callbacks observe
+    // release order while retaining the backing boxes until the walk returns.
+    unsafe { retire_user_tree::<RootWalker, _>(
+        root, 0, || lock.borrow_mut(), || {
+            assert!(lock.try_borrow_mut().is_ok(), "PT lock held across shootdown");
+            assert_eq!(descriptor(user_slot), 0);
+            assert_eq!(descriptor(kernel_slot), kernel_entry);
+            assert_eq!(released.get(), 0);
+            invalidated.set(true);
+        }, &mut |_, _, _| release(), &mut |_, _| panic!(),
+        &mut |_, _| panic!(), &mut |_| release(),
+    ); }
+    assert_eq!(released.get(), 4);
+    assert_eq!(descriptor(kernel_slot), kernel_entry);
+}

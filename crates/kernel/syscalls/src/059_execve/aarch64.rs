@@ -193,27 +193,30 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
         Ok(i) => i,
         Err(_) => return -(Errno::Enoexec.as_i32() as i64),
     };
-    // Linux `exec_mmap()` takes `signal_struct::exec_update_lock` for writing,
-    // the same lock Landlock TSYNC holds. Contention restarts before the point
-    // of no return so this thread can run any queued pseudo-signal task work.
-    let _exec_update = match cur.thread_group.try_exec_update() {
-        Some(guard) => guard,
-        None => return syscall::restart::restart_nointr(),
-    };
     // Linux `load_elf_binary` tail: SVr4 `MMAP_PAGE_ZERO` emulation, mapped
     // after every PT_LOAD so a segment can never be displaced by it.
     crate::exec_persona::map_page_zero(&cur, &new_as, creds.per_clear);
     let Some(vdso_ehdr) = crate::vdso::map_into(&new_as) else { return -(Errno::Enomem.as_i32() as i64) };
     let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
-    let me = { use hal::CpuOps; (hal_aarch64::ArmCpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1) };
-    new_as.mark_cpu(me);
-    // SAFETY: new_root carries kernel-half cloned from master at new_user_l0; activate writes TTBR0_EL1 + flushes user TLB; preempt-off; single-CPU.
-    unsafe { <hal_aarch64::mmu_ops::ArmMmu as MmuOps>::activate(new_root); }
-    // SAFETY: running task on this CPU; preempt-off; no concurrent execve writer; reading the still-current old mm before replace.
-    if let Some(old) = unsafe { cur.mm_ref() } { old.clear_cpu(me); }
-    // SAFETY: we are the running task; preempt-off; UP single-CPU so no concurrent reader of cur.mm.
-    unsafe { cur.replace_mm(Some(new_as)); }
+    crate::io_uring::cancel_task(cur);
+    // Linux `exec_mmap()` takes `signal_struct::exec_update_lock` for writing,
+    // the same lock Landlock TSYNC holds. Contention restarts before the point
+    // of no return so this thread can run any queued pseudo-signal task work.
+    let old_mm;
+    let _exec_update = match cur.thread_group.try_exec_update() {
+        Some(guard) => guard,
+        None => return syscall::restart::restart_nointr(),
+    };
+    let incoming = alloc::sync::Arc::clone(&new_as);
+    // SAFETY: exec owns this task's MM slot; the callback only switches the
+    // hardware root and residency while replace_mm_with excludes local IRQs.
+    old_mm = unsafe { cur.replace_mm_with(Some(new_as), || {
+        let me = { use hal::CpuOps; (hal_aarch64::ArmCpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1) };
+        incoming.mark_cpu(me);
+        <hal_aarch64::mmu_ops::ArmMmu as hal::MmuOps>::activate(new_root);
+        if let Some(old) = cur.mm_ref() { old.clear_cpu(me); }
+    }) };
     unshare_fd_table_and_close_on_exec(&cur);
     reset_caught_signals(&cur);
     reset_per_execve_state(&cur);
@@ -298,6 +301,8 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     // (Linux `commit_creds(bprm->cred)` inside `begin_new_exec`).
     crate::exec_transition::commit(cur, &creds);
     crate::exec_transition::selinux_commit(cur, &selinux);
+    drop(_exec_update);
+    drop(old_mm);
     if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(&vp.inode); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);

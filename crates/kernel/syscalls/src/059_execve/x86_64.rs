@@ -290,13 +290,6 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
         klog::write_dec_u64(new_as.vma_count() as u64);
         klog::write_raw(b"\n");
     }
-    // Linux `exec_mmap()` takes `signal_struct::exec_update_lock` for writing,
-    // the same lock Landlock TSYNC holds. Contention restarts before the point
-    // of no return so this thread can run any queued pseudo-signal task work.
-    let _exec_update = match cur.thread_group.try_exec_update() {
-        Some(guard) => guard,
-        None => return syscall::restart::restart_nointr(),
-    };
     #[cfg(feature = "debug-swap")]
     trace_swap_exec_stage(&path_owned, b"after-elf-load");
     // Linux `load_elf_binary` tail: SVr4 `MMAP_PAGE_ZERO` emulation, mapped
@@ -305,21 +298,26 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     let Some(vdso_ehdr) = crate::vdso::map_into(&new_as) else { return -(Errno::Enomem.as_i32() as i64) };
     let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
+    crate::io_uring::cancel_task(cur);
+    // Linux `exec_mmap()` takes `signal_struct::exec_update_lock` for writing,
+    // the same lock Landlock TSYNC holds. Contention restarts before the point
+    // of no return so this thread can run any queued pseudo-signal task work.
+    let old_mm;
+    let _exec_update = match cur.thread_group.try_exec_update() {
+        Some(guard) => guard,
+        None => return syscall::restart::restart_nointr(),
+    };
     use hal::MmuOps;
-    let me = { use hal::CpuOps; (hal_x86_64::X86CpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1) };
-    new_as.mark_cpu(me);
-    // SAFETY: new_root carries kernel-half cloned from master per P2-19; activate writes CR3 + flushes user TLB; preempt-off; single-CPU.
-    unsafe { <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(new_root); }
-    #[cfg(feature = "debug-swap")]
-    trace_swap_exec_stage(&path_owned, b"after-activate-mm");
-    // SAFETY: we are the running task on this CPU; preempt-off; no concurrent execve writer; reading the still-current old mm before replace.
-    if let Some(old) = unsafe { cur.mm_ref() } { old.clear_cpu(me); }
-    // `execve` builds a NEW address space, so the process starts with no LDT
-    // (Linux gets this from the fresh `mm_struct`). LDTR must stop naming the
-    // outgoing mm's table before that table is freed with it.
-    sched::ldt::clear_local();
-    // SAFETY: we are the running task on this CPU; preempt-off; no concurrent reader of mm on another CPU (UP v1).
-    unsafe { cur.replace_mm(Some(new_as)); }
+    let incoming = alloc::sync::Arc::clone(&new_as);
+    // SAFETY: exec owns this task's MM slot; the callback only switches the
+    // hardware root and residency while replace_mm_with excludes local IRQs.
+    old_mm = unsafe { cur.replace_mm_with(Some(new_as), || {
+        let me = { use hal::CpuOps; (hal_x86_64::X86CpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1) };
+        incoming.mark_cpu(me);
+        <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(new_root);
+        if let Some(old) = cur.mm_ref() { old.clear_cpu(me); }
+        sched::ldt::clear_local();
+    }) };
     #[cfg(feature = "debug-swap")]
     trace_swap_exec_stage(&path_owned, b"after-replace-mm");
     // SAFETY: FS_BASE/GS_BASE MSR writes are legal at CPL=0 and are per-CPU;
@@ -410,6 +408,8 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     // (Linux `commit_creds(bprm->cred)` inside `begin_new_exec`).
     crate::exec_transition::commit(cur, &creds);
     crate::exec_transition::selinux_commit(cur, &selinux);
+    drop(_exec_update);
+    drop(old_mm);
     if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(&vp.inode); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);

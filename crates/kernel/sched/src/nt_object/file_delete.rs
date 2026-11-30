@@ -85,7 +85,7 @@ mod tests {
             1, vfs::mk_mode(vfs::FileType::Directory, 0o755),
             alloc::sync::Arc::new(DeleteOps), vfs::default_file_ops(),
         ).build();
-        vfs::d_make_root(inode, sb)
+        vfs::d_make_root(vfs::InodeHold::adopt(inode), sb)
     }
 
     #[test]
@@ -107,7 +107,7 @@ mod tests {
         let root = test_root(&sb);
         let inode = vfs::make_static_file_inode(b"data");
         inode.bind_superblock(&sb);
-        let old = vfs::d_add(&root, "old", inode.clone());
+        let old = vfs::d_add(&root, "old", vfs::InodeHold::adopt(inode.clone()));
         let file = vfs::File::new(inode, old, vfs::OpenFlags::O_RDONLY);
         let state = NtDeleteOnClose::new(file.as_ref(), true).unwrap();
         vfs::d_move(file.dentry(), &root, "current");
@@ -122,8 +122,8 @@ mod tests {
         let root = test_root(&sb);
         let inode = vfs::make_static_file_inode(b"victim");
         inode.bind_superblock(&sb);
-        let sibling = vfs::d_add(&root, "sibling", inode.clone());
-        let opened = vfs::d_add(&root, "opened", inode.clone());
+        let sibling = vfs::d_add(&root, "sibling", vfs::InodeHold::adopt(inode.clone()));
+        let opened = vfs::d_add(&root, "opened", vfs::InodeHold::acquire(&inode));
         let file = vfs::File::new(inode, opened, vfs::OpenFlags::O_RDONLY);
         let state = NtDeleteOnClose::new(file.as_ref(), true).unwrap();
         vfs::d_move(file.dentry(), &root, "new-name");
@@ -138,7 +138,7 @@ mod tests {
         let root = test_root(&sb);
         let victim = vfs::make_static_file_inode(b"victim");
         victim.bind_superblock(&sb);
-        let old = vfs::d_add(&root, "old", victim.clone());
+        let old = vfs::d_add(&root, "old", vfs::InodeHold::adopt(victim.clone()));
         let file = vfs::File::new(victim, old, vfs::OpenFlags::O_RDONLY);
         let state = NtDeleteOnClose::new(file.as_ref(), true).unwrap();
         vfs::d_move(file.dentry(), &root, "current");
@@ -146,7 +146,7 @@ mod tests {
         vfs::dcache::d_unlink(&current);
         let replacement = vfs::make_static_file_inode(b"replacement");
         replacement.bind_superblock(&sb);
-        vfs::d_add(&root, "current", replacement.clone());
+        vfs::d_add(&root, "current", vfs::InodeHold::adopt(replacement.clone()));
         drop(state);
         assert!(vfs::d_lookup(&root, "current").is_some(), "replacement inode remains named");
         assert!(vfs::d_find_hashed_alias(&replacement).is_some());

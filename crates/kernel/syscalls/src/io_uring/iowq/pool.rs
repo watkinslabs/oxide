@@ -14,6 +14,7 @@
 // how many of a ring's requests may run at once rather than on how many
 // threads exist, which is the property the registration actually promises.
 
+use super::jobs::Irq;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 
@@ -48,9 +49,13 @@ pub const DEFAULT_MAX: [u32; acct::NR] = [BOUND_THREADS, UNBOUND_THREADS];
 /// that lands between the emptiness check and the park is never the last word.
 const BACKSTOP_NS: u64 = 100_000_000;
 
+pub(super) enum Issue { Run(Arc<IoReq>), Arm(Arc<IoReq>) }
+
+struct Queue { items: VecDeque<Issue>, examining: usize }
+
 /// One work class's queue and threads.
 pub struct Acct {
-    pub queue: Spinlock<VecDeque<Arc<IoReq>>, WqLockClass>,
+    queue: Spinlock<Queue, WqLockClass>,
     pub wait: sched::live::WaitList,
     pub threads: AtomicU32,
 }
@@ -59,7 +64,7 @@ impl Acct {
     /// # C: O(1)
     pub const fn new() -> Self {
         Self {
-            queue: Spinlock::new(VecDeque::new()),
+            queue: Spinlock::new(Queue { items: VecDeque::new(), examining: 0 }),
             wait: sched::live::WaitList::new(),
             threads: AtomicU32::new(0),
         }
@@ -102,37 +107,52 @@ pub fn class_of(opcode: u8) -> usize {
 impl IoWq {
     /// Hand a request to a worker. # C: O(1)
     pub fn queue(&'static self, req: Arc<IoReq>) {
+        self.queue_issue(req, false);
+    }
+
+    /// Start a linked successor in its own submitter context. # C: O(1)
+    pub fn queue_issue(&'static self, req: Arc<IoReq>, arm: bool) {
         let class = class_of(req.opcode());
-        {
-            let mut q = self.acct[class].queue.lock();
-            if q.try_reserve(1).is_err() {
-                // Nowhere to put it: report the failure rather than dropping
-                // the request, which would strand its submitter forever.
-                drop(q);
-                super::run::fail(&req, syscall::errno::Errno::Enomem);
-                return;
-            }
-            q.push_back(req);
+        let mut q = self.acct[class].queue.lock_irqsave::<Irq>();
+        let needed = q.examining + 1;
+        if q.items.try_reserve(needed).is_err() {
+            drop(q);
+            super::run::fail(&req, syscall::errno::Errno::Enomem);
+            return;
         }
+        q.items.push_back(if arm { Issue::Arm(req) } else { Issue::Run(req) });
+        drop(q);
         self.acct[class].wait.wake_all();
     }
 
-    /// Take the next request this class may run. A ring already running as
-    /// many requests of this class as it registered a limit for is skipped,
-    /// not blocked: another ring's work must not wait behind it. # C: O(N_q)
-    pub fn take(&'static self, class: usize) -> Option<Arc<IoReq>> {
-        let mut q = self.acct[class].queue.lock();
-        let n = q.len();
+    pub(super) fn take(&'static self, class: usize) -> Option<Issue> {
+        // Process-only checks on ring state run after dropping the IRQ-shared
+        // ingress lock. Preserve the popped slot while a blocked job is out.
+        let n = self.acct[class].queue.lock_irqsave::<Irq>().items.len();
         for _ in 0..n {
-            let req = q.pop_front()?;
-            // A barrier entry starts only once every earlier request of its
-            // ring has completed; that is the whole of what it asks for.
+            let job = {
+                let mut q = self.acct[class].queue.lock_irqsave::<Irq>();
+                let job = q.items.pop_front()?;
+                q.examining += 1;
+                job
+            };
+            let req = match &job {
+                Issue::Arm(req) | Issue::Run(req) => req,
+            };
             let blocked = crate::io_uring_abi::link::wants_drain(req.sqe.flags)
-                && req.ring.inflight_reqs().iter().any(|r| !Arc::ptr_eq(r, &req));
-            if !blocked && req.ring.iowq_admits(class) { return Some(req); }
-            q.push_back(req);
+                && req.ring.inflight_reqs().iter().any(|r| !Arc::ptr_eq(r, req));
+            let admitted = !blocked && req.ring.iowq_admits(class);
+            let mut q = self.acct[class].queue.lock_irqsave::<Irq>();
+            q.examining -= 1;
+            if admitted { return Some(job); }
+            q.items.push_back(job);
         }
         None
+    }
+
+    /// Any runnable submission in this worker class. # C: O(1)
+    pub(super) fn has_work(&self, class: usize) -> bool {
+        !self.acct[class].queue.lock_irqsave::<Irq>().items.is_empty()
     }
 
     /// Arm `req` on its deadline. # C: O(1)

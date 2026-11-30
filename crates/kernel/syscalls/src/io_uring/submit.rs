@@ -156,11 +156,14 @@ fn issue(inode: &Arc<IoUringInode>, sqe: &Sqe) -> OpOutcome {
 }
 
 /// Build the request object a deferred entry needs. # C: O(1)
-fn build(inode: &Arc<IoUringInode>, sqe: &Sqe) -> Arc<IoReq> {
+fn build(inode: &Arc<IoUringInode>, sqe: &Sqe, poller: Option<&Arc<super::sqpoll::SqData>>)
+    -> Result<Arc<IoReq>, Errno> {
     let creds = if sqe.personality == 0 { None } else {
         inode.reg.lock().personality(sqe.personality as u32)
     };
-    let req = IoReq::new(inode, sqe, creds, inode.owner_ctx());
+    let owner = super::iowq::Owner::of_current(poller)?;
+    let slot = super::iowq::jobs::Credit::new(&owner.work, inode)?;
+    let req = IoReq::new(inode, sqe, creds, owner, slot);
     // A deferred transfer on a polled ring is the only work a poll can find:
     // an entry that ran inline has already posted its completion. Recording
     // the description here — on the object the in-flight table tracks — is
@@ -168,7 +171,9 @@ fn build(inode: &Arc<IoUringInode>, sqe: &Sqe) -> Arc<IoReq> {
     if let Some(f) = super::iopoll::outstanding_file(inode, sqe) {
         req.inner.lock().iopoll_file = Some(f);
     }
-    req
+    super::defer::prepare(&req)?;
+    req.work.enroll(&req)?;
+    Ok(req)
 }
 
 /// Attach `req` to the deferred chain ending at `tail`. An
@@ -204,6 +209,11 @@ fn refuse(inode: &Arc<IoUringInode>, sqe: &Sqe, e: Errno) {
 /// they were supposed to follow, which is the one thing a link promises not to
 /// do. # C: O(to_submit) operations
 pub fn submit_sqes(inode: &Arc<IoUringInode>, to_submit: u32) -> i64 {
+    submit_under(inode, to_submit, None)
+}
+
+pub(super) fn submit_under(inode: &Arc<IoUringInode>, to_submit: u32,
+    poller: Option<&Arc<super::sqpoll::SqData>>) -> i64 {
     // SAFETY: process context in the syscall path, holding no spinlock; the guard is dropped before any wait.
     let _batch = unsafe { inode.submit.lock() };
     let submit_all = inode.flags & IORING_SETUP_SUBMIT_ALL != 0;
@@ -240,13 +250,15 @@ pub fn submit_sqes(inode: &Arc<IoUringInode>, to_submit: u32) -> i64 {
             match width.and_then(|_| admit(inode, &sqe)) {
                 Err(e) => { refuse(inode, &sqe, e); start_chain(&head); if !submit_all { break; } }
                 Ok(()) => {
-                    let req = build(inode, &sqe);
-                    if let Err(e) = crate::io_uring::defer::prepare(&req) {
-                        refuse(inode, &sqe, e);
-                        start_chain(&head);
-                        if !submit_all { break; }
-                        continue;
-                    }
+                    let req = match build(inode, &sqe, poller) {
+                        Ok(req) => req,
+                        Err(e) => {
+                            refuse(inode, &sqe, e);
+                            start_chain(&head);
+                            if !submit_all { break; }
+                            continue;
+                        }
+                    };
                     attach(&tail, &req);
                     let next_tail = if sqe.opcode == IORING_OP_LINK_TIMEOUT { tail } else { req };
                     if cont { state.pending = Some((head, next_tail)); } else { start_chain(&head); }
@@ -269,10 +281,9 @@ pub fn submit_sqes(inode: &Arc<IoUringInode>, to_submit: u32) -> i64 {
                     if sqe.opcode == IORING_OP_LINK_TIMEOUT {
                         (OpOutcome::res(err(Errno::Einval)), true)
                     } else {
-                        let req = build(inode, &sqe);
-                        match crate::io_uring::defer::prepare(&req) {
+                        match build(inode, &sqe, poller) {
                             Err(e) => (OpOutcome::res(err(e)), true),
-                            Ok(()) => {
+                            Ok(req) => {
                                 if sqe.flags & SQE_LINK_FLAGS != 0 {
                                     state.pending = Some((Arc::clone(&req), req));
                                 } else {

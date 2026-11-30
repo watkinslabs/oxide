@@ -599,3 +599,5 @@ Temporary exceptions are allowed only with:
    crates first and old crates later?
 3. CI heuristic for adapter scope: LOC cap only, or AST-based rule
    (stateful type definitions + public mutating functions)?
+
+Per-task deferred callbacks and notification reasons belong to `sched::task_work` (`13§20`). Landlock and I/O own their payloads and cancellation receipts; both use the same task-work dispatcher. General workqueues own arbitrary process-context work and cannot substitute a worker identity for a live submitting task.

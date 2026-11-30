@@ -28,13 +28,15 @@ use super::rsrc::IoUringReg;
 
 pub struct IoUringInode {
     pub ring: Spinlock<IoUring, RingLockClass>,
+    sq_flags: Spinlock<sq_flags::SqFlags, RingLockClass>,
+    pub(super) local_work: Arc<Spinlock<super::iowq::jobs::Queue, RingLockClass>>,
     pub reg:  Spinlock<IoUringReg, RingLockClass>,
     /// Completions that did not fit the CQ ring, oldest first.
     pub overflow: Spinlock<VecDeque<Cqe>, RingLockClass>,
     /// Held for a whole submission batch.
     pub submit: sched::live::Mutex<()>,
     /// Tasks blocked in `io_uring_enter` waiting for completions.
-    pub cq_wait: sched::live::WaitList,
+    pub cq_wait: Arc<sched::live::WaitList>,
     /// The setup flags this ring was built with.
     pub flags: u32,
     /// Whose memory-lock account every page this ring pins is booked against,
@@ -54,9 +56,6 @@ pub struct IoUringInode {
     /// stated against this, not against the CQ tail, which userspace's reaping
     /// moves on its own.
     pub posted: core::sync::atomic::AtomicU64,
-    /// The address space, descriptor table and credentials a worker borrows to
-    /// run this ring's deferred work, captured at the first deferral.
-    pub owner: Spinlock<Option<Arc<super::iowq::Owner>>, RingLockClass>,
     /// `IORING_REGISTER_IOWQ_MAX_WORKERS`: how many of this ring's requests may
     /// run at once, per work class.
     pub iowq_max: [core::sync::atomic::AtomicU32; super::iowq::acct::NR],
@@ -108,6 +107,8 @@ pub mod state {
     /// The ring has submitted an entry asking for its success to be silent, so
     /// completion-counting barriers can no longer be honoured.
     pub const DRAIN_DISABLED: u32 = 1 << 2;
+    /// Final file release has started cancelling this ring.
+    pub const DYING: u32 = 1 << 3;
 }
 
 impl IoUringInode {
@@ -123,7 +124,9 @@ impl IoUringInode {
         use crate::io_uring_abi::uapi::IORING_SETUP_R_DISABLED;
         let init = if g.flags & IORING_SETUP_R_DISABLED != 0 { state::DISABLED } else { 0 };
         Some(Arc::new(Self {
+            sq_flags: Spinlock::new(sq_flags::new(&ring)),
             ring: Spinlock::new(ring),
+            local_work: Arc::new(Spinlock::new(Default::default())),
             reg:  Spinlock::new(IoUringReg {
                 clockid: super::rsrc::CLOCK_MONOTONIC,
                 napi: crate::io_uring_abi::napi::NapiState::inactive(),
@@ -133,14 +136,13 @@ impl IoUringInode {
             }),
             overflow: Spinlock::new(VecDeque::new()),
             submit: sched::live::Mutex::new(()),
-            cq_wait: sched::live::WaitList::new(),
+            cq_wait: Arc::new(sched::live::WaitList::new()),
             flags: g.flags,
             acct,
             state: core::sync::atomic::AtomicU32::new(init),
             submitter: core::sync::atomic::AtomicU32::new(0),
             inflight: Spinlock::new(super::req::InFlight::default()),
             posted: core::sync::atomic::AtomicU64::new(0),
-            owner: Spinlock::new(None),
             iowq_max: [
                 core::sync::atomic::AtomicU32::new(super::iowq::pool::DEFAULT_MAX[0]),
                 core::sync::atomic::AtomicU32::new(super::iowq::pool::DEFAULT_MAX[1]),
@@ -249,4 +251,5 @@ impl IoUringInode {
 }
 
 #[path = "ctx/async_state.rs"] mod async_state;
+#[path = "ctx/sq_flags.rs"] mod sq_flags;
 #[path = "ctx/zcrx.rs"] pub mod zcrx;

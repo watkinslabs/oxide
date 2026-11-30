@@ -109,4 +109,7 @@ pub mod epoll_op;
 pub mod waitid_op;
 pub mod futex_op;
 pub mod async_policy;
+pub mod submit_memory;
+pub(crate) mod submit_work;
+pub(crate) mod submit_flags;
 pub mod zcrx;

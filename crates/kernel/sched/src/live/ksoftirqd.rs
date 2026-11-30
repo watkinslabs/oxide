@@ -29,7 +29,6 @@ fn this_cpu() -> usize {
 fn pending_work() -> bool {
     softirq::pending()
         || super::zombies::reclaim::pending() != 0
-        || super::zombies::reclaim::pending_mmput() != 0
 }
 
 /// Linux `run_ksoftirqd`: drain this CPU's softirqs while pending, yielding

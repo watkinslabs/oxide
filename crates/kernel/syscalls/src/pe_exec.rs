@@ -51,13 +51,6 @@ impl PeLaunchContinuation {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn select_nt_personality(task: &sched::Task, startup: &elf_load::pe_startup::PeStartupFacts) -> Result<(), i64> {
-    if startup.personality != elf_load::pe_loader::ExecutionPersonality::Nt { return Err(-(syscall::errno::Errno::Enoexec.as_i32() as i64)); }
-    task.set_nt_personality(true);
-    Ok(())
-}
-
-#[cfg(target_arch = "x86_64")]
 struct NtStandardHandles {
     params: elf_load::process_env::NtProcessParameters<'static>,
     handles: [sched::nt_object::NtHandle; 3],
@@ -174,19 +167,29 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     // commit, so the caller must retain its Linux mm and personality.
     let regs = hal_x86_64::current_pt_regs();
     if regs.is_null() { close_stdio(&mut stdio, &table); return Err(nomem(b"[WINDOWS-PE-NOMEM] regs\n")); }
-    let startup_view = continuation.prepared().process.startup.facts();
-    if let Err(error) = select_nt_personality(cur, startup_view) { close_stdio(&mut stdio, &table); return Err(error); }
+    crate::io_uring::cancel_task(cur);
+    // The outgoing user must survive the commit lock, including on unwind.
+    let old_mm;
+    let exec_update = match cur.thread_group.try_exec_update() {
+        Some(guard) => guard,
+        None => {
+            close_stdio(&mut stdio, &table);
+            return Err(syscall::restart::restart_nointr());
+        }
+    };
     let (prepared, startup) = continuation.take();
     let PreparedPeProcess { mm: as_, stack, stack_top, process, initial_entry, initial_stack, initial_argument } = prepared;
-    let cpu = (hal_x86_64::X86CpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1);
-    as_.mark_cpu(cpu);
-    // SAFETY: root belongs to this freshly-built address space and activation
-    // occurs before the task publishes the replacement mm.
-    unsafe { <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(as_.root_pa()); }
-    if let Some(old) = unsafe { cur.mm_ref() } { old.clear_cpu(cpu); }
-    // SAFETY: this is the running task's unpublished exec replacement under
-    // the same single-mutator invariant as the existing ELF exec path.
-    unsafe { cur.replace_mm(Some(as_)); }
+    let incoming = alloc::sync::Arc::clone(&as_);
+    cur.set_nt_personality(true);
+    // SAFETY: exec owns this task's MM slot; root activation and residency
+    // publication are one local IRQ-excluded transition, followed by mmput.
+    old_mm = unsafe { cur.replace_mm_with(Some(as_), || {
+        let cpu = (hal_x86_64::X86CpuOps::current_cpu() as usize).min(cpu::MAX_CPUS - 1);
+        incoming.mark_cpu(cpu);
+        <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(incoming.root_pa());
+        if let Some(old) = cur.mm_ref() { old.clear_cpu(cpu); }
+        sched::ldt::clear_local();
+    }) };
     // SAFETY: the PE environment owns the TEB address and this task's context
     // is exclusively writable during the exec commit.
     unsafe {
@@ -199,6 +202,8 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     cur.set_nt_teb(process.environment.teb.as_u64());
     crate::exec_transition::commit(cur, &creds);
     crate::exec_transition::selinux_commit(cur, &selinux);
+    drop(exec_update);
+    drop(old_mm);
     super::execve_common::reset_caught_signals(cur);
     super::execve_common::reset_per_execve_state(cur);
     cur.set_comm_exec(crate::nt_process_naming::comm_of(path));

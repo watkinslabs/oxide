@@ -21,6 +21,13 @@ The hosted integrated HAL/PMM/VMM run passed 940 tests with two ignored. Separat
 
 A four-vCPU debug probe exposed a recursive kernfs child lock, MSI descriptor state used with hard IRQs enabled, and two locks acquired by softirqs. Capturing both conflicting source locations identified simplefb scanout and the block completion slot. Kernfs now publishes one binding per tree, MSI descriptor accesses save IRQ state, and the two softirq-facing locks disable bottom halves. The subsequent debug probe ran 100 protection changes with zero lockdep diagnostics. This probe preceded the C5 ELF stack owner change.
 
+## Task MM handoff (B3664)
+
+| Entry | Critical section | Sleepable completion |
+|---|---|---|
+| Normal or fatal process exit | Local IRQs are masked while the task clears its MM slot under `mm_pin_lock`, releases that lock and parks a structural root reference on the same CPU. | With IRQs enabled and the pin lock released, the dying task puts its MM user reference. On the final user this retires mappings and releases mapped files before parent notification. |
+| Exec | The exec writer masks local IRQs across root activation, CPU residency updates and the MM slot swap. The displaced user reference remains with the caller. | The commit releases its exec writer before putting that reference. The retired VMA tree survives removal of the user translations and drops outside the mmap semaphore. |
+
 ## Baseline review
 
 ## 1

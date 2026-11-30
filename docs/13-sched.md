@@ -369,3 +369,20 @@ native process/thread ABI, repository ownership, and syscall layering.
 ## 19
 
 (none)
+
+## 20
+
+Task work has one per-task callback queue and notification owner. Landlock cross-thread transactions and I/O task callbacks publish through this owner; payload lifetimes remain with their subsystems.
+
+| Boundary | Contract |
+|---|---|
+| Preparation | Allocate callback storage in process context before publishing asynchronous work. |
+| Admission | IRQ-safe, nonallocating enqueue; serialize admission and final close under the same queue lock; rejection returns the unqueued owner. |
+| Execution | Owning task stack, IRQs enabled, no queue lock across callbacks; detach before execution; execute each detached callback stack in reverse admission order and permit callback requeue. |
+| Notification | Task-work readiness and worker interruption have independent reasons; clearing one cannot erase another; interruptible waits observe both. |
+| User return | Run pending task work before ordinary signal dequeue. |
+| I/O wait | Run eligible task work before parking and after notification; SQ polling drains its own work. |
+| Exec | Drain old I/O context and callbacks before retiring its MM; preserve task-work admission for the replacement image. |
+| Exit | Publish exiting state, discharge transaction callbacks, cancel and drain I/O including late admitted completions, then close task-work admission before MM teardown. |
+| Fork | Child starts with no inherited callback nodes or pending notification reasons. |
+| Dead target | Reject new admission after final close; never execute a live-task callback on an unrelated worker while pretending to preserve task identity. |
