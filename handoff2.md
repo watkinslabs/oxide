@@ -1,12 +1,12 @@
-# B3665 ready for integration; next canonical final-file/clone-tree ownership
+# B3666 canonical final-file release; B3665 merged
 
 First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
 
 - User goal: complete dependable performant Linux-shaped ext4/VFS; no split ownership/hacks. Latest constraint: named targeted harnesses only, reuse unchanged evidence, no full testing per edit. No new worktrees/images.
-- Active checkout /home/nd/oxide/kernel-B3657, branch B3665-filesystem-active-owner, base main67ec6cb8b (B3664 PR7726 merged/deleted). Production commit03a797527. Metadata needs commit/push/PR merge, fetch/verify, main FF, old branch cleanup, next branch atomically claimed in SAME checkout. /home/nd/oxide/kernel read-only main.
+- Active checkout /home/nd/oxide/kernel-B3657, fresh branch B3666-file-final-release from main8102006dc (B3665 PR7727 merged; old branch deleted local+remote). Same checkout, only main+active worktree. KI1063 claimed; no next production edits yet.
 - CLAUDE authority; no fmt/stash/stage-all. Explicit named source manifest /tmp/oxide-B3665-source-manifest.txt (88 files). Author Chris Watkins <chris@watkinslabs.com>. User authorized retained-checkout hook bypass for manual targeted validation. Origin GitFoundry; gf client. Merge may succeed then cleanup hook exit7; verify server ancestry/tree before manual deletion.
 
-## Implemented
+## Merged B3665 source03a797527 / PR7727
 
 - Move-only ActiveSuper: metadata Arc distinct from live filesystem use. Context and mount own independent active refs; typed get_tree results, documented legacy birth bridge, collision/exclusive loser release outside shared-super lock. Remove dead s_count shadow. Root dget/dput before active release.
 - Native VFS fs::new_fs_context_file(fc,FileCred,make_dentry), is_fs_context_file, with_fs_context. Original File.private_data owns context; inode default fops prevents reopen from inheriting it. Syscalls430–433 retain original File full operation, preserve admission/copy-in ordering, pass actual opener credentials before backend init. fspick initializes native ops and cleaned contexts reinitialize them.
