@@ -89,7 +89,7 @@ impl PivotOps for KernelPivotOps {
 fn current_root() -> Option<vfs::mount::PivotRoot> {
     let cur = sched::live::current()?;
     let ns = sched::live::current_mount_ns();
-    let snap = cur.fs_context_snapshot();
+    let snap = cur.fs_context_snapshot()?;
     let (mnt_id, dentry) = match snap.root_vfs() {
         Some(p) if p.mnt_id() != vfs::mount::MNT_ID_NONE => (p.mnt_id(), Some(p.dentry().clone())),
         // No recorded root path: the task's root is the namespace root, which

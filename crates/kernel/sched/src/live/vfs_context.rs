@@ -13,7 +13,7 @@ pub struct VfsLookupContext {
 /// been installed. # C: O(1)
 pub fn current_vfs_lookup_context() -> Option<VfsLookupContext> {
     let task = super::current()?;
-    let (root, cwd) = task.fs_context().path_pair();
+    let (root, cwd) = task.fs_context()?.path_pair();
     let root = root?;
     if root.mnt_id() == vfs::mount::MNT_ID_NONE { return None; }
     let start = cwd

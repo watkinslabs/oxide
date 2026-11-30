@@ -108,7 +108,7 @@ fn getcwd_renders_the_dentry_pair_not_a_captured_string() {
     // correct `(mnt, dentry)` pair. Linux has no such string — `getcwd` walks
     // the dentry chain every call — so the answer must come from the pair.
     task.set_fs_cwd(String::from("/stale-and-wrong"), a);
-    assert_eq!(task.fs_context_snapshot().cwd(), "/stale-and-wrong",
+    assert_eq!(task.fs_context_snapshot().expect("live task fs").cwd(), "/stale-and-wrong",
         "fixture must actually hold a divergent cached string");
     assert_eq!(getcwd_path().expect("cwd"), "/real",
         "getcwd must render the live (vfsmount, dentry) pair, never a captured path string");

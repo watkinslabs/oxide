@@ -27,7 +27,7 @@ fn namespace_root() -> Result<vfs::VfsPath, i64> {
 
 fn current_start_root() -> Result<(vfs::VfsPath, vfs::VfsPath), i64> {
     let cur = sched::current().ok_or(errno(Errno::Ebadf))?;
-    let snapshot = cur.fs_context_snapshot();
+    let snapshot = cur.fs_context_snapshot().ok_or(errno(Errno::Enoent))?;
     let root = match snapshot.root_vfs() { Some(root) => root, None => namespace_root()? };
     let start = snapshot.cwd_vfs().unwrap_or_else(|| root.clone());
     Ok((start, root))

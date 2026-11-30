@@ -104,7 +104,7 @@ fn unmount_path(cur: &sched::Task, resolved: &vfs::VfsPath, flags: u64) -> i64 {
     // expiry that unmounts on the FIRST call tears mounts down the moment they
     // go briefly idle), MNT_LOCKED (an unprivileged user namespace must not
     // reveal what a locked mount covers), and `check_mnt`.
-    let root_mnt = cur.fs_context_snapshot().root_vfs().map(|r| r.mnt_id());
+    let root_mnt = cur.fs_root_vfs().map(|r| r.mnt_id());
     let Some(facts) = vfs::mount::umount_facts(
         resolved.mnt_id(), flags, root_mnt, cur.has_cap(sched::cap::SYS_ADMIN)) else {
         return -(Errno::Einval.as_i32() as i64);

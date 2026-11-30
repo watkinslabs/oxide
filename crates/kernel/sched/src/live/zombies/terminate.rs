@@ -76,13 +76,13 @@ pub fn terminate_current_with_signal(sig: u8) -> ! {
         // the array holds file references of its own, so leaving them
         // pinned would keep a ring alive past the task that registered it.
         task.cancel_io_uring_work();
-        crate::task_work::close(task);
         // SAFETY: this running task owns its MM slot; I/O access is drained.
         unsafe { task.replace_mm(None); }
         task.io_uring_rings_drain();
         // SAFETY: this running task owns its descriptor-table slot, and its
         // user mappings have retired before the open files close.
         unsafe { task.replace_fd_table(None); }
+        task.exit_fs();
         // Linux `do_exit`: `if (group_dead) disassociate_ctty(1)`. A
         // session leader killed by a fatal signal owes its session the
         // same hangup as one that called `exit(2)` — the SIGSEGV of a
@@ -90,6 +90,8 @@ pub fn terminate_current_with_signal(sig: u8) -> ! {
         // line, or the next session inherits a live handle on it.
         crate::live::run_disassociate_ctty(task);
         super::reparent_children(task.tid);
+        task.release_exit_namespaces();
+        crate::task_work::close(task);
         crate::live::mark_done(task);
         // A non-leader thread is auto-released in the switch tail. The
         // group leader publishes the process exit and SIGCHLD once the

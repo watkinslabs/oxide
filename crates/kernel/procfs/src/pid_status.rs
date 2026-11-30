@@ -75,7 +75,7 @@ pub fn body(tid: u32, owner: &namespace_identity::NamespaceRef) -> Vec<u8> {
          c.sgid.load(Ordering::Acquire), c.fsgid.load(Ordering::Acquire)], groups);
     let s = Status {
         name:   &name,
-        umask:  task.umask(),
+        umask:  task.fs_context().map(|fs| fs.umask()),
         state:  task.linux_status_label(),
         tgid:   vpid,
         // Linux `task_numa_group_id` — no NUMA balancing, so no group.

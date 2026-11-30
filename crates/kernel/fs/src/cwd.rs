@@ -32,7 +32,7 @@ pub fn getcwd_path() -> Result<String, i64> {
     let Some(cur) = sched::current() else {
         return Err(-(Errno::Einval.as_i32() as i64));
     };
-    let (root, pwd) = cur.fs_context().path_pair();
+    let (root, pwd) = cur.fs_context().ok_or(-(Errno::Enoent.as_i32() as i64))?.path_pair();
     // No pwd path installed yet (pre-`chdir` init context) — the pwd is the
     // filesystem root, which is what the context was constructed with.
     let Some(pwd) = pwd else { return Ok(String::from("/")) };

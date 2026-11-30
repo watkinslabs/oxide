@@ -333,7 +333,7 @@ pub struct Task {
     /// Linux `fs_struct` analogue: shared by `CLONE_FS` tasks and replaced by
     /// `unshare(CLONE_FS)`.  Private so readers/writers must use owned
     /// snapshots and cannot race pivot-root's remote update.
-    fs_context: Spinlock<Arc<FsContext>, TaskListClass>,
+    fs_context: Spinlock<Option<Arc<FsContext>>, TaskListClass>,
 
     /// User-side envp string per `19§4` for `/proc/<pid>/environ`.
     /// NUL-separated copy of `envp[0..envc]`, written at execve time.

@@ -55,7 +55,7 @@ pub(super) fn resolution_root_vfs() -> Option<(vfs::VfsPath, bool)> {
     // Pre-mount or legacy contexts may carry only a rendered root. This is
     // outside the steady-state lookup path; retain the full snapshot fallback
     // so early boot and an explicitly staged root keep their old semantics.
-    let snapshot = cur.fs_context_snapshot();
+    let snapshot = cur.fs_context_snapshot()?;
     let rp = snapshot.root();
     if rp == "/" {
         return default_root();

@@ -188,12 +188,19 @@ impl FsContext {
 
 impl super::Task {
     /// Obtain the shared Linux-style filesystem owner. # C: O(1)
-    pub fn fs_context(&self) -> Arc<FsContext> { self.fs_context.lock().clone() }
+    pub fn fs_context(&self) -> Option<Arc<FsContext>> { self.fs_context.lock().clone() }
+
+    /// Detach this task's fs_struct. The final sharer puts root and pwd
+    /// after releasing the task slot lock. # C: O(1) + final path release
+    pub fn exit_fs(&self) {
+        let old = self.fs_context.lock().take();
+        drop(old);
+    }
 
     /// Pin both mounted directory identities under one fs_struct state lock.
     /// Early boot paths without a mount id require namespace resolution. # C: O(1)
     pub fn mounted_root_and_cwd(&self) -> Option<(VfsPath, VfsPath)> {
-        let (root, cwd) = self.fs_context().path_pair();
+        let (root, cwd) = self.fs_context()?.path_pair();
         let (root, cwd) = (root?, cwd?);
         if root.mnt_id() == vfs::mount::MNT_ID_NONE || cwd.mnt_id() == vfs::mount::MNT_ID_NONE {
             return None;
@@ -203,21 +210,21 @@ impl super::Task {
 
     /// Read the current working `struct path` directly from the shared
     /// filesystem owner. # C: O(1)
-    pub fn fs_cwd_vfs(&self) -> Option<VfsPath> { self.fs_context().cwd_vfs() }
+    pub fn fs_cwd_vfs(&self) -> Option<VfsPath> { self.fs_context()?.cwd_vfs() }
 
     /// Read the current root `struct path` directly from the shared filesystem
     /// owner, avoiding the rendered-string snapshot on the lookup hot path.
     /// # C: O(1)
-    pub fn fs_root_vfs(&self) -> Option<VfsPath> { self.fs_context().root_vfs() }
+    pub fn fs_root_vfs(&self) -> Option<VfsPath> { self.fs_context()?.root_vfs() }
 
     /// Clone a coherent root/pwd state without exposing task storage. # C: O(1)
-    pub fn fs_context_snapshot(&self) -> FsContextSnapshot { self.fs_context().snapshot() }
+    pub fn fs_context_snapshot(&self) -> Option<FsContextSnapshot> { Some(self.fs_context()?.snapshot()) }
 
     /// Inherit a parent's filesystem context for clone/fork.  `share` is true
     /// only for `CLONE_FS`; ordinary fork receives an independent owner. # C: O(1)
     pub fn inherit_fs_context_from(&self, parent: &super::Task, share: bool) {
         let inherited = parent.fs_context();
-        let context = if share { inherited } else { Arc::new(FsContext::from_snapshot(inherited.snapshot())) };
+        let context = inherited.map(|fs| if share { fs } else { Arc::new(FsContext::from_snapshot(fs.snapshot())) });
         let old = core::mem::replace(&mut *self.fs_context.lock(), context);
         drop(old);
     }
@@ -225,9 +232,13 @@ impl super::Task {
     /// Copy-on-write this task's filesystem owner for `unshare(CLONE_FS)` and
     /// mount-namespace changes that must not alter CLONE_FS siblings. # C: O(1)
     pub fn unshare_fs_context(&self) {
-        let current = self.fs_context();
+        let Some(current) = self.fs_context() else { return };
         let replacement = Arc::new(FsContext::from_snapshot(current.snapshot()));
-        let old = core::mem::replace(&mut *self.fs_context.lock(), replacement);
+        let old = {
+            let mut slot = self.fs_context.lock();
+            if slot.is_none() { return; }
+            slot.replace(replacement)
+        };
         drop(old);
     }
 
@@ -239,13 +250,13 @@ impl super::Task {
     /// EVERY sharer, including a `CLONE_FS` thread in the caller's own group.
     /// # C: O(1)
     pub fn fs_context_users(&self) -> usize {
-        // One strong ref is the clone `fs_context()` just handed back.
-        Arc::strong_count(&self.fs_context()) - 1
+        self.fs_context.lock().as_ref().map_or(0, Arc::strong_count)
     }
 
     /// Whether two tasks reference the same `CLONE_FS` owner. # C: O(1)
     pub fn shares_fs_context_with(&self, other: &super::Task) -> bool {
-        Arc::ptr_eq(&self.fs_context(), &other.fs_context())
+        let Some(mine) = self.fs_context() else { return false };
+        other.fs_context().is_some_and(|fs| Arc::ptr_eq(&mine, &fs))
     }
 
     /// Linux `check_unsafe_exec`'s `LSM_UNSAFE_SHARE`:
@@ -255,42 +266,42 @@ impl super::Task {
     /// flight, so `cap_bprm_creds_from_file` refuses the setuid transition.
     /// # C: O(threads in group)
     pub fn fs_context_shared_outside_thread_group(&self) -> bool {
-        let mine = self.fs_context();
+        let Some(mine) = self.fs_context() else { return false };
         // One of the strong refs is the clone just taken; the rest are tasks.
         let users = Arc::strong_count(&mine) - 1;
         let mut n_fs = 1usize;
         for (_vtid, tid) in crate::registry::thread_entries(self.tgid.load(Ordering::Acquire)) {
             if tid == self.tid { continue; }
             if let Some(t) = crate::registry::lookup(tid) {
-                if Arc::ptr_eq(&t.fs_context(), &mine) { n_fs += 1; }
+                if t.fs_context().is_some_and(|fs| Arc::ptr_eq(&fs, &mine)) { n_fs += 1; }
             }
         }
         users > n_fs
     }
 
     /// Replace the current working directory after successful lookup. # C: O(1)
-    pub fn set_fs_cwd(&self, cwd: String, cwd_vfs: VfsPath) { self.fs_context().set_cwd(cwd, cwd_vfs); }
+    pub fn set_fs_cwd(&self, cwd: String, cwd_vfs: VfsPath) { self.fs_context().expect("chdir requires live fs").set_cwd(cwd, cwd_vfs); }
 
     /// Replace the chroot resolution root after successful lookup. # C: O(1)
-    pub fn set_fs_root(&self, root: String, root_vfs: VfsPath) { self.fs_context().set_root(root, root_vfs); }
+    pub fn set_fs_root(&self, root: String, root_vfs: VfsPath) { self.fs_context().expect("chroot requires live fs").set_root(root, root_vfs); }
 
     /// `umask(2)`: swap the shared filesystem owner's mask, returning the
     /// previous one. # C: O(1)
-    pub fn swap_umask(&self, mask: u32) -> u32 { self.fs_context().swap_umask(mask) }
+    pub fn swap_umask(&self, mask: u32) -> u32 { self.fs_context().expect("umask requires live fs").swap_umask(mask) }
 
     /// Creation mask applied by open/mkdir/mknod (Linux `current_umask()`).
     /// # C: O(1)
-    pub fn umask(&self) -> u32 { self.fs_context().umask() }
+    pub fn umask(&self) -> u32 { self.fs_context().expect("file creation requires live fs").umask() }
 
     /// Repoint this task's context during pivot_root's `chroot_fs_refs`. # C: O(1)
     pub fn repoint_fs_old_root(&self, old: &VfsPath, replacement: &VfsPath) {
-        self.fs_context().repoint_old_root(old, replacement);
+        if let Some(fs) = self.fs_context() { fs.repoint_old_root(old, replacement); }
     }
 
     /// Rewrite this task's path mount ids after its filesystem owner was made
     /// private for a mount namespace transition. # C: O(paths × map)
     pub fn remap_fs_mount_ids(&self, mount_map: &[(u64, u64)]) -> vfs::KResult<()> {
-        self.fs_context().remap_mount_ids(mount_map)
+        self.fs_context().ok_or(vfs::VfsError::Esrch)?.remap_mount_ids(mount_map)
     }
 }
 

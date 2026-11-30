@@ -66,7 +66,7 @@ fn task_fs_context_starts_at_the_namespace_root() {
     let root_mnt = vfs::mount::root_mount_id(ns).expect("namespace root mount id");
 
     let task = Task::new(0x1472, "init", SchedClass::Normal { weight: 1024 });
-    let snapshot = task.fs_context_snapshot();
+    let snapshot = task.fs_context_snapshot().expect("live task fs");
 
     let root = snapshot.root_vfs().expect(
         "fs_struct.root must be the namespace root after init_mount_tree, not unset");

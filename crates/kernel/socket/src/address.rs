@@ -31,7 +31,7 @@ fn cred(task: &sched::Task) -> vfs::Cred {
 fn resolve_unix(ctx: &SendContext<'_>, path: Vec<u8>) -> KResult<net::UnixAddr> {
     if net::unix_path_is_abstract(&path) { return Ok(net::UnixAddr::from_sockaddr_path(path)); }
     let task = ctx.task();
-    let snapshot = task.fs_context_snapshot();
+    let snapshot = task.fs_context_snapshot().ok_or(Error::Enoent)?;
     let root = snapshot.root_vfs().or_else(|| {
         let dentry = vfs::namei::root_dentry()?; let inode = dentry.inode()?;
         vfs::VfsPath::new(vfs::mount::MNT_ID_NONE, dentry, inode, None).ok()

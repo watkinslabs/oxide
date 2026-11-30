@@ -60,7 +60,7 @@ fn exec_open_fd(dirfd: i32, argv: u64, envp: u64, flags: u32) -> i64 {
         Some(t) => t.clone(), None => return err(Errno::Ebadf),
     };
     let inode = if dirfd == AT_FDCWD {
-        match cur.fs_context_snapshot().cwd_vfs() { Some(p) => p.inode().clone(), None => return err(Errno::Ebadf) }
+        match cur.fs_cwd_vfs() { Some(p) => p.inode().clone(), None => return err(Errno::Ebadf) }
     } else {
         match fdt.get(dirfd) { Ok(f) => f.inode().clone(), Err(_) => return err(Errno::Ebadf) }
     };

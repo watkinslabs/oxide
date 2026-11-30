@@ -110,8 +110,8 @@ fn trace_lookup_enotdir(abs: &str, start_mnt: u64, root_mnt: u64) {
     klog::write_dec_u64(root_mnt);
     klog::write_raw(b" path=");
     klog::write_raw(abs.as_bytes());
-    if let Some(c) = sched::live::current() {
-        let cwd = c.fs_context_snapshot().cwd();
+    if let Some(fs) = sched::live::current().and_then(sched::Task::fs_context_snapshot) {
+        let cwd = fs.cwd();
         klog::write_raw(b" cwd=");
         klog::write_raw(cwd.as_bytes());
     }
