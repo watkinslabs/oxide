@@ -356,3 +356,6 @@ fn dquot_transfer_partial_dqget_failure_releases_new_refs() {
     assert_eq!(quota_off(&sb, QuotaType::User), Ok(()));
     assert_eq!(quota_off(&sb, QuotaType::Group), Ok(()));
 }
+
+#[path = "quota_lifecycle/acquisition.rs"]
+mod acquisition;

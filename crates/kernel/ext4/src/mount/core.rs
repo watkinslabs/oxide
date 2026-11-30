@@ -44,6 +44,7 @@ pub(crate) fn ctx_id() -> u64 {
 mod open;
 #[path = "metadata.rs"]
 mod metadata;
+pub(crate) use metadata::RunningForgets;
 #[path = "transaction.rs"]
 mod transaction;
 

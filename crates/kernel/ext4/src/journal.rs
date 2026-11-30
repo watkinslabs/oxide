@@ -94,8 +94,7 @@ impl Mount {
     }
 
     fn publish_metadata(&self, staged: Vec<StagedBlock>, recovered: Option<(u32, u32)>) -> Result<u32, MountError> {
-        let revokes: Vec<u64> = self.state.lock().running_forgets.iter()
-            .filter_map(|(&lba, &kind)| (kind == crate::mount::JournalForget::Revoke).then_some(lba)).collect();
+        let revokes: Vec<u64> = self.state.lock().running_forgets.revokes().copied().collect();
         if staged.is_empty() && revokes.is_empty() { return Ok(0); }
         #[cfg(feature = "debug-fsync-latency")]
         let staged_blocks = staged.len() as u64;

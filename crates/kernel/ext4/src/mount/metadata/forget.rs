@@ -1,5 +1,43 @@
 //! Running forget/revoke records retire earlier checkpoint versions at commit.
+use alloc::collections::BTreeSet;
 use crate::mount::{JournalForget, Mount, MountState};
+
+/// One transaction owns disjoint forget and revoke membership. Set length is
+/// the authoritative revoke count; no mutable count mirrors membership.
+#[derive(Default)]
+pub(crate) struct RunningForgets {
+    forgotten: BTreeSet<u64>,
+    revoked: BTreeSet<u64>,
+}
+
+impl RunningForgets {
+    /// Empty running retirement membership. # C: O(1)
+    pub(crate) fn new() -> Self { Self::default() }
+    /// Set one retirement kind, removing its previous membership. # C: O(log N)
+    pub(crate) fn insert(&mut self, lba: u64, kind: JournalForget) {
+        match kind {
+            JournalForget::Forget => { self.revoked.remove(&lba); self.forgotten.insert(lba); }
+            JournalForget::Revoke => { self.forgotten.remove(&lba); self.revoked.insert(lba); }
+        }
+    }
+    /// Cancel retirement before canonical live rewrite. # C: O(log N)
+    pub(crate) fn cancel(&mut self, lba: u64) -> bool {
+        let forgotten = self.forgotten.remove(&lba);
+        self.revoked.remove(&lba) || forgotten
+    }
+    /// Whether either retirement set has members. # C: O(1)
+    pub(crate) fn is_empty(&self) -> bool { self.forgotten.is_empty() && self.revoked.is_empty() }
+    /// Exact emitted revoke count from canonical membership. # C: O(1)
+    pub(crate) fn revoke_count(&self) -> usize { self.revoked.len() }
+    /// Ordered emitted revoke traversal. # C: O(1) construction, O(N) traversal
+    pub(crate) fn revokes(&self) -> impl Iterator<Item = &u64> { self.revoked.iter() }
+    // Checkpoint retirement has no block ordering dependency, but retain the
+    // prior sorted union so callers never inherit incidental set ordering.
+    /// Ordered retirement union. # C: O(1) construction, O(N) traversal
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &u64> { self.forgotten.union(&self.revoked) }
+    /// Retire both sets after transaction finish. # C: O(N)
+    pub(crate) fn clear(&mut self) { self.forgotten.clear(); self.revoked.clear(); }
+}
 
 impl Mount {
     /// Mapping/bitmap publication has completed under allocation ownership.
@@ -30,7 +68,7 @@ impl MountState {
     /// Checkpoint I/O is serialized by the existing transaction owner.
     /// # C: O(N forgotten * N pending transactions * log N versions)
     pub(crate) fn commit_metadata_forgets(&mut self) {
-        let forgotten: alloc::vec::Vec<_> = self.running_forgets.keys().copied().collect();
+        let forgotten: alloc::vec::Vec<_> = self.running_forgets.blocks().copied().collect();
         for lba in forgotten {
             let mut released = 0;
             for transaction in &mut self.pending_checkpoints {
@@ -44,3 +82,7 @@ impl MountState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/forgets.rs"]
+mod tests;

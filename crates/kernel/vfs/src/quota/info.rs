@@ -202,13 +202,15 @@ impl QuotaInfo {
     pub fn dqget(&self, qid: Kqid) -> KResult<DquotRef> {
         if !self.is_enabled(qid.kind) { return Err(VfsError::Esrch); }
         let ops = self.operations(qid.kind);
-        let dq = match &ops {
-            Some(o) => self.dquots.get_or_insert_with(qid, |id| o.alloc_dquot(id)),
-            None => self.dquots.get_or_create(qid),
-        };
-        if let Some(sb) = self.owner_super() { dq.bind_owner(&sb)?; }
-        if let Some(o) = ops { o.acquire_dquot(dq.as_ref())?; }
-        dq.acquire_ref();
+        let dq = self.dquots.acquire_with(qid, || self.is_enabled(qid.kind), |id| match &ops {
+            Some(o) => o.alloc_dquot(id), None => super::dquot::Dquot::new(id),
+        })?;
+        let acquired = (|| {
+            if let Some(sb) = self.owner_super() { dq.bind_owner(&sb)?; }
+            if let Some(o) = ops { o.acquire_dquot(dq.as_ref())?; }
+            Ok(())
+        })();
+        if let Err(error) = acquired { self.dqput(dq); return Err(error); }
         Ok(dq)
     }
     /// Linux `dqput`: release one active dquot user and wake quota-off waiters. # C: O(log N)+FS

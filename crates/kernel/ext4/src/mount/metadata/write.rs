@@ -176,7 +176,7 @@ impl Mount {
             s.ensure_running_generation();
             s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
             for block in staged {
-                s.running_forgets.remove(&block.target_lba);
+                s.running_forgets.cancel(block.target_lba);
                 s.running_buffers.as_mut().unwrap().insert(block.target_lba);
                 super::cache::publish_metadata(&mut s, block.target_lba, Arc::new(block.data));
             }

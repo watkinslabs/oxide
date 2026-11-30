@@ -234,7 +234,19 @@ must use grouped paths from day one.
    plans preserve distinct initialization and logical-zero data-mode semantics.
    Unwritten-state conversion, hole removal and mapping shifts
    share the existing affected-path extent editor and prepared publication owner;
-   full-map reconstruction is reserved for replay. Conversion split failure
+   full-map reconstruction is reserved for replay.
+   Running forget/revoke membership uses disjoint sets; the revoke set length
+   owns capacity demand, rewrite cancellation removes either kind, and checkpoint
+   retirement visits their union. No parallel mutable count is introduced.
+   Canonical dquot cache publication acquires its logical user before backend IO;
+   quota-off tests those users under the same cache lock. Allocation hooks run
+   outside that lock and recheck class admission before publication. Failed
+   acquisition releases its pin. Record IO exclusion uses the existing VFS
+   sleeping-lock wait owner. Filesystem journal admission precedes dquot IO,
+   which precedes shared quota-file IO and short offset/tree metadata locks.
+   Acquisition owns record provisioning; established accounting updates do not
+   grow qtrees. Prefix insertion cleanup remains a separately tracked repair.
+ Conversion split failure
    retires unpublished metadata before an allocation-free leaf plan, including
    metadata quota denial. Zeroing precedes initialized flags; failed fallback
    preserves the original split error. Untouched branches keep their owners.
