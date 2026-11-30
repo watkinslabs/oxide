@@ -4,13 +4,13 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7743 merged unified append/allocation and exact PA completion into main77ea66ade. Finished B3680 local/remote refs deleted. Active checkout kernel-B3657 on B3681-ext4-journal-admission-owner from exact main. KI1093 transferred; retry baseline is repaired and complete credit admission remains open. No new worktree or guest disk copy.
+PR7744 merged mounted journal format ownership into mainf3ca3ce32. Finished B3681 local/remote refs deleted. Active checkout kernel-B3657 on B3682-ext4-journal-credit-admission from exact main. KI1093 transferred; format and retry prerequisites are repaired and complete credit admission remains open. No new worktree or guest disk copy.
 
-## B3681 journal format ownership — validated source
+## B3681 journal format ownership — merged
 
 | Status | Branch | Item | Evidence / remaining boundary |
 |---|---|---|---|
-| FIXED / AWAITING MERGE | B3681-ext4-journal-admission-owner | KI1111 mounted format authority | Source063118cb1; CLI moved the fixed issue to the archive.  One immutable mounted owner resolves physical geometry, record width, checksum and async features from validated first-mount inputs. Replay retains its old format; initial configuration precedes writable orphan recovery. Remount checksum requests are ignored; emission uses loaded features. No live-option format renegotiation or parallel journal cache. |
+| FIXED / MERGED | B3681-ext4-journal-admission-owner | KI1111 mounted format authority | Source063118cb1; CLI moved the fixed issue to the archive.  One immutable mounted owner resolves physical geometry, record width, checksum and async features from validated first-mount inputs. Replay retains its old format; initial configuration precedes writable orphan recovery. Remount checksum requests are ignored; emission uses loaded features. No live-option format renegotiation or parallel journal cache. |
 | FOCUSED-PASS | B3681-ext4-journal-admission-owner | Boundary controls | Five format units pass, including filesystem/journal width combinations, geometry drift, initial read-only orphan recovery and failed-flush durability retry. Prior remount and first-revoke/fast-tail negative controls fail with the respective owner hook/order removed. Final native53PASS: format units5, option admission units3, journal_image24, fsync16, remount1 and mode admission4. Both kernel target checks pass. The legacy-mode fixture now clears filesystem64; a separate case proves wide-filesystem/legacy-journal refusal without media mutation. Read-only source review found no blocker. Logs B3681-{final-format,final-options,final-native,final-admission,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. No full suite, guest or performance claim. |
 | OPEN | B3681-ext4-journal-admission-owner | KI1093 credit admission | Format authority is a prerequisite, not pre-mutation admission. Existing handle budgets, exact emitter footprint and canonical log occupancy still require producer/completion integration, extension and coherent restart without closure replay. |
 
