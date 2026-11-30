@@ -26,11 +26,11 @@ pub(super) enum NewXattrBlock<'a> {
 }
 
 impl NewXattrBlock<'_> {
-    fn block(&self) -> u64 {
+    pub(super) fn block(&self) -> u64 {
         match self { Self::Write(block, _) => *block, Self::Share(lease) => lease.id() }
     }
 
-    fn prepare(&self, mount: &Mount, bytes: &mut [u8]) -> Result<(), MountError> {
+    pub(super) fn prepare(&self, mount: &Mount, bytes: &mut [u8]) -> Result<(), MountError> {
         match self {
             Self::Write(_, image) => bytes.copy_from_slice(image),
             Self::Share(_) => {
@@ -45,6 +45,25 @@ impl NewXattrBlock<'_> {
 }
 
 impl Mount {
+    /// Patch only xattr-owned fields onto the guarded current inode image.
+    pub(super) fn project_xattr_inode(&self, ino: u32, current: &mut [u8], target: &[u8], old: u64, new: u64) -> Result<(), MountError> {
+        #[cfg(not(target_os = "oxide-kernel"))]
+        self.check_inode_write_for_tests(ino)?;
+        let sectors = crate::inode::i_blocks(current, &self.sb)?;
+        let delta = i128::from(new) - i128::from(old);
+        let updated = u64::try_from(i128::from(sectors) + delta).map_err(|_| MountError::BadBlock)?;
+        crate::inode::set_i_blocks(current, &self.sb, updated)?;
+        current[0x68..0x6c].copy_from_slice(&target[0x68..0x6c]);
+        current[0x76..0x78].copy_from_slice(&target[0x76..0x78]);
+        let extra = Self::extra_isize_of(target, target.len());
+        if extra != 0 {
+            current[0x80..0x82].copy_from_slice(&target[0x80..0x82]);
+            let hdr = EXT4_GOOD_OLD_INODE_SIZE + extra;
+            current[hdr..].copy_from_slice(&target[hdr..]);
+        }
+        crate::csum::stamp_inode_csum(&self.sb, ino, current);
+        Ok(())
+    }
     /// Collect references only from a recognized in-inode xattr area. # C: O(entries)
     pub(super) fn collect_ibody_ea_refs(&self, raw: &[u8], refs: &mut Vec<u32>) {
         let extra = Self::extra_isize_of(raw, raw.len());
@@ -89,10 +108,10 @@ impl Mount {
             };
             let Some((entry, ea, size)) = first_ea_reference(&image, first, image.len())? else { return Ok(()); };
             let (raw, parent_off) = self.read_inode_bytes(parent)?;
-            let old = Self::i_blocks_of(&raw);
+            let old = crate::inode::i_blocks(&raw, &self.sb)?;
             let value_sectors = size.div_ceil(self.sb.block_size).checked_mul(self.sb.sectors_per_block()).ok_or(MountError::BadBlock)?;
-            let sectors = old.checked_sub(value_sectors).ok_or(MountError::BadBlock)?;
-            self.account_i_blocks_delta(parent, old, sectors)?;
+            let sectors = old.checked_sub(u64::from(value_sectors)).ok_or(MountError::BadBlock)?;
+            self.account_i_blocks_delta64(parent, old, sectors)?;
             let mut ranges = alloc::vec![(offset, image.len())];
             if matches!(source, EaSource::Block(_)) { ranges.push((parent_off, self.sb.inode_size as usize)); }
             let result = self.detach_ea_inode_reference(ea, &ranges, |index, bytes| {
@@ -103,7 +122,7 @@ impl Mount {
                         EaSource::Inode(ino) => {
                             #[cfg(not(target_os = "oxide-kernel"))]
                             self.check_inode_write_for_tests(ino)?;
-                            bytes[0x1c..0x20].copy_from_slice(&sectors.to_le_bytes());
+                            crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
                             crate::csum::stamp_inode_csum(&self.sb, ino, bytes);
                         }
                         EaSource::Block(block) => crate::csum::stamp_xattr_block_csum(&self.sb, block, bytes),
@@ -111,26 +130,18 @@ impl Mount {
                 } else {
                     #[cfg(not(target_os = "oxide-kernel"))]
                     self.check_inode_write_for_tests(parent)?;
-                    bytes[0x1c..0x20].copy_from_slice(&sectors.to_le_bytes());
+                    crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
                     crate::csum::stamp_inode_csum(&self.sb, parent, bytes);
                 }
                 Ok(())
             });
             let last = match result {
                 Ok(last) => last,
-                Err(error) => return Err(self.rollback_i_blocks_delta(parent, sectors, old, error)),
+                Err(error) => return Err(self.rollback_i_blocks_delta64(parent, sectors, old, error)),
             };
             self.mark_inode_dirty(parent, false);
-            if last { self.free_orphan_inode(ea)?; }
+            if last { self.reclaim_detached_ea_inode(ea)?; }
         }
-    }
-
-    pub(super) fn release_ibody_ea_entries(&self, ino: u32) -> Result<(), MountError> {
-        self.release_ea_entries(EaSource::Inode(ino), ino)
-    }
-
-    pub(super) fn release_private_block_ea_entries(&self, ino: u32, block: u64) -> Result<(), MountError> {
-        self.release_ea_entries(EaSource::Block(block), ino)
     }
 
     /// Publish the prepared inode and optional new external storage with the
@@ -140,9 +151,9 @@ impl Mount {
     {
         if let Some(old) = old_block { return self.release_xattr_block_with_inode(ino, old, replacement, external); }
         let (current, offset) = self.read_inode_bytes(ino)?;
-        let old = Self::i_blocks_of(&current);
-        let new = Self::i_blocks_of(replacement);
-        self.account_i_blocks_delta(ino, old, new)?;
+        let old = crate::inode::i_blocks(&current, &self.sb)?;
+        let new = crate::inode::i_blocks(replacement, &self.sb)?;
+        self.account_i_blocks_delta64(ino, old, new)?;
         let mut target = replacement.to_vec();
         crate::csum::stamp_inode_csum(&self.sb, ino, &mut target);
         let mut ranges = Vec::with_capacity(2);
@@ -151,13 +162,11 @@ impl Mount {
         let result = self.metadata_modify_ranges(&ranges, |index, bytes| {
             if let Some(storage) = external.as_ref().filter(|_| index == 0) { storage.prepare(self, bytes)?; }
             else {
-                #[cfg(not(target_os = "oxide-kernel"))]
-                self.check_inode_write_for_tests(ino)?;
-                bytes.copy_from_slice(&target);
+                self.project_xattr_inode(ino, bytes, &target, old, new)?;
             }
             Ok(())
         });
-        if let Err(error) = result { return Err(self.rollback_i_blocks_delta(ino, new, old, error)); }
+        if let Err(error) = result { return Err(self.rollback_i_blocks_delta64(ino, new, old, error)); }
         self.mark_inode_dirty(ino, false);
         Ok(())
     }
@@ -173,9 +182,9 @@ impl Mount {
             let waiting = core::cell::RefCell::new(None);
             let need_values = core::cell::Cell::new(false);
             let (current, _) = self.read_inode_bytes(ino)?;
-            let old = Self::i_blocks_of(&current);
-            let new = Self::i_blocks_of(&target);
-            self.account_i_blocks_delta(ino, old, new)?;
+            let old = crate::inode::i_blocks(&current, &self.sb)?;
+            let new = crate::inode::i_blocks(&target, &self.sb)?;
+            self.account_i_blocks_delta64(ino, old, new)?;
             let mut ranges = alloc::vec![(block * u64::from(self.sb.block_size), self.sb.block_size as usize)];
             if let Some(storage) = external.as_ref() { ranges.push((storage.block() * u64::from(self.sb.block_size), self.sb.block_size as usize)); }
             ranges.push((inode_off, self.sb.inode_size as usize));
@@ -184,9 +193,7 @@ impl Mount {
                     if decision.get().is_none() { return Ok(()); }
                     if let Some(storage) = external.as_ref().filter(|_| index == 1) { storage.prepare(self, bytes)?; }
                     else {
-                        #[cfg(not(target_os = "oxide-kernel"))]
-                        self.check_inode_write_for_tests(ino)?;
-                        bytes.copy_from_slice(&target);
+                        self.project_xattr_inode(ino, bytes, &target, old, new)?;
                     }
                     return Ok(());
                 }
@@ -211,10 +218,10 @@ impl Mount {
                 Ok(())
             }, || decision.get());
             match published {
-                Err(error) => return Err(self.rollback_i_blocks_delta(ino, new, old, error)),
+                Err(error) => return Err(self.rollback_i_blocks_delta64(ino, new, old, error)),
                 Ok(true) => { self.mark_inode_dirty(ino, false); return Ok(()); }
                 Ok(false) => {
-                    self.account_i_blocks_delta(ino, new, old)?;
+                    self.account_i_blocks_delta64(ino, new, old)?;
                     if let Some(entry) = waiting.borrow_mut().take() { entry.wait_unused(); }
                     else if need_values.get() { self.release_ea_entries(EaSource::Block(block), ino)?; }
                     else { return Err(MountError::BadBlock); }
@@ -231,9 +238,9 @@ impl Mount {
         let (mut bytes, _) = self.read_inode_bytes(ino)?;
         let block = Self::file_acl_of(&bytes);
         if block == 0 { return Ok(()); }
-        let sectors = Self::i_blocks_of(&bytes).checked_sub(self.xattr_sectors(&bytes)?).ok_or(MountError::BadBlock)?;
-        Self::detach_external_block(&mut bytes, self.sb.block_size as usize);
-        bytes[0x1c..0x20].copy_from_slice(&sectors.to_le_bytes());
+        let sectors = crate::inode::i_blocks(&bytes, &self.sb)?.checked_sub(u64::from(self.xattr_sectors(&bytes)?)).ok_or(MountError::BadBlock)?;
+        self.detach_external_block(&mut bytes)?;
+        crate::inode::set_i_blocks(&mut bytes, &self.sb, sectors)?;
         self.publish_xattr_storage(ino, &bytes, None, Some(block))
     }
 }

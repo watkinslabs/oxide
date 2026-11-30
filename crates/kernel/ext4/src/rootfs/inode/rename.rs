@@ -1,4 +1,4 @@
-mod publication;
+use crate::mount::namespace_publication as publication;
 
 // Shared ext4 rename owner for syscall and direct-path callers.
 

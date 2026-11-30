@@ -1,4 +1,5 @@
 //! Crash-durable orphan-list operations and final orphan eviction.
+mod batch;
 
 use alloc::vec::Vec;
 use crate::inode::{Inode, I_OFF_DTIME, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
@@ -29,45 +30,6 @@ impl Mount {
         Ok(tail / 4)
     }
 
-    /// Add one inode to an empty orphan-file slot. # C: O(file blocks)
-    fn orphan_file_add_with_metadata(&self, ino: u32, extra: &[(u64, usize)],
-        modify: &mut impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
-        enroll: &impl Fn() -> bool, admit: &impl Fn() -> bool) -> Result<Option<bool>, MountError>
-    {
-        let file = self.orphan_file_inode()?;
-        let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
-        let mut vacant = None;
-        for logical in 0..blocks {
-            let phys = self.resolve_pblock(&file, logical)?;
-            let data = self.read_file_block_meta(&file, logical)?;
-            let cap = self.orphan_file_capacity(&file, phys, &data)?;
-            for slot in 0..cap {
-                let off = slot * 4;
-                let existing = u32::from_le_bytes(data[off..off+4].try_into().unwrap());
-                if existing == ino { return self.metadata_modify_ranges_if(extra, modify, admit).map(Some); }
-                if existing == 0 && vacant.is_none() { vacant = Some((logical, phys, off)); }
-            }
-        }
-        if let Some((logical, phys, off)) = vacant {
-            let _ = logical;
-            let mut ranges = Vec::with_capacity(1 + extra.len());
-            ranges.extend_from_slice(extra);
-            ranges.push((phys * u64::from(self.sb.block_size), self.sb.block_size as usize));
-            let published = self.metadata_modify_ranges_if(&ranges, |index, data| {
-                if index < extra.len() { return modify(index, data); }
-                if enroll() {
-                    self.orphan_file_capacity(&file, phys, data)?;
-                    if data[off..off + 4] != [0; 4] { return Err(MountError::BadBlock); }
-                    data[off..off + 4].copy_from_slice(&ino.to_le_bytes());
-                    stamp_orphan(&self.sb, &file, phys, data);
-                    Ok(())
-                } else { Ok(()) }
-            }, admit)?;
-            return Ok(Some(published));
-        }
-        Ok(None)
-    }
-
     /// Find the persistent orphan-file slot while the caller owns orphan_lock.
     fn orphan_file_location(&self, ino: u32) -> Result<Option<(Inode, u64, usize)>, MountError> {
         let file = self.orphan_file_inode()?;
@@ -87,9 +49,13 @@ impl Mount {
     }
 
     /// Remove one inode from an orphan-file slot. # C: O(file blocks)
-    fn orphan_file_del(&self, ino: u32) -> Result<bool, MountError> {
+    fn orphan_file_del(&self, ino: u32, extra: &[(u64, usize)],
+        modify: &mut impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<bool, MountError> {
         let Some((file, phys, off)) = self.orphan_file_location(ino)? else { return Ok(false); };
-        self.metadata_modify_ranges(&[(phys * u64::from(self.sb.block_size), self.sb.block_size as usize)], |_, data| {
+        let mut ranges = extra.to_vec();
+        ranges.push((phys * u64::from(self.sb.block_size), self.sb.block_size as usize));
+        self.metadata_modify_ranges(&ranges, |index, data| {
+            if index < extra.len() { return modify(index, data); }
             self.orphan_file_capacity(&file, phys, data)?;
             data[off..off + 4].fill(0);
             stamp_orphan(&self.sb, &file, phys, data);
@@ -187,19 +153,8 @@ impl Mount {
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
         enroll: impl Fn() -> bool, admit: impl Fn() -> bool) -> Result<bool, MountError>
     {
-        if !self.has_data_journal() { return self.metadata_modify_ranges_if(extra, modify, admit); }
-        self.run_journaled(|m| {
-            // SAFETY: filesystem mutations run in sleepable process context.
-            let _chain = unsafe { m.orphan_lock.lock() };
-            let head = m.read_sb_last_orphan()?;
-            if m.orphan_predecessor(head, ino)?.is_some() { return m.metadata_modify_ranges_if(extra, modify, admit); }
-            if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
-                if let Some(published) = m.orphan_file_add_with_metadata(ino, extra, &mut modify, &enroll, &admit)? {
-                    return Ok(published);
-                }
-            }
-            m.publish_orphan_links_with_metadata(&[(ino, head)], Some(ino), extra, modify, enroll, admit)
-        })
+        self.with_prepared_orphan_add_many(&[ino], extra, &mut modify, |_| enroll(),
+            |ranges, apply| self.metadata_modify_ranges_if(ranges, apply, admit))
     }
 
     /// Remove a journaled orphan during ordinary inode operations. # C: O(orphan inodes + slots)
@@ -211,28 +166,36 @@ impl Mount {
     /// Remove a persistent recovery record, including a chain inherited on a
     /// filesystem now mounted without a journal. # C: O(orphan inodes + slots)
     pub(crate) fn orphan_del_recovery(&self, ino: u32) -> Result<(), MountError> {
+        self.orphan_del_metadata_inner(ino, &[], |_, _| Ok(()))
+    }
+
+    /// Join orphan removal and caller metadata publication. # C: O(orphan records + metadata ranges)
+    pub(crate) fn orphan_del_with_metadata(&self, ino: u32, extra: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        if !self.has_data_journal() { return self.metadata_modify_ranges(extra, modify); }
+        self.orphan_del_metadata_inner(ino, extra, modify)
+    }
+
+    fn orphan_del_metadata_inner(&self, ino: u32, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
         self.run_journaled(|m| {
             // SAFETY: filesystem mutations run in sleepable process context.
             let _chain = unsafe { m.orphan_lock.lock() };
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
-                && m.orphan_file_del(ino)? { return Ok(()); }
+                && m.orphan_file_del(ino, extra, &mut modify)? { return Ok(()); }
             let head = m.read_sb_last_orphan()?;
-            let Some(previous) = m.orphan_predecessor(head, ino)? else { return Ok(()); };
+            let Some(previous) = m.orphan_predecessor(head, ino)? else { return m.metadata_modify_ranges(extra, &mut modify); };
             let (bytes, _) = m.read_inode_bytes(ino)?;
             let next = u32::from_le_bytes(bytes[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap());
             if next > m.sb.inodes_count || next == ino { return Err(MountError::BadBlock); }
             if previous == 0 {
-                m.publish_orphan_links(&[(ino, 0)], Some(next))
+                m.publish_orphan_links_with_metadata(&[(ino, 0)], Some(next), extra, &mut modify, || true, || true).map(|_| ())
             } else {
-                m.publish_orphan_links(&[(previous, next), (ino, 0)], None)
+                m.publish_orphan_links_with_metadata(&[(previous, next), (ino, 0)], None, extra, &mut modify, || true, || true).map(|_| ())
             }
         })
-    }
-
-    /// Caller owns the orphan chain. Buffer ownership covers fresh inode/SB
-    /// images through one publication, including two slots in the same block.
-    fn publish_orphan_links(&self, links: &[(u32, u32)], head: Option<u32>) -> Result<(), MountError> {
-        self.publish_orphan_links_with_metadata(links, head, &[], |_, _| Ok(()), || true, || true).map(|_| ())
     }
 
     fn publish_orphan_links_with_metadata(&self, links: &[(u32, u32)], head: Option<u32>, extra: &[(u64, usize)],

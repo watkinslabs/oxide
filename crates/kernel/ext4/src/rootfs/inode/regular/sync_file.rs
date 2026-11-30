@@ -43,31 +43,7 @@ pub(crate) fn fs_err(st: &crate::rootfs::RootfsState, e: crate::MountError) -> v
     crate::rootfs::fserror::report(st, e)
 }
 
-pub(crate) fn vfs_error_from_mount(e: crate::MountError) -> vfs::VfsError {
-    match e {
-        // A directory with no free dirent slot whose block growth path isn't
-        // wired is an out-of-space condition, not an I/O error (Linux ext4 grows
-        // the dir; where we can't, ENOSPC is the honest errno — blanket EIO here
-        // hid the real cause of the boot's `mkdir /run/udev`/`/var/log/journal`).
-        crate::MountError::NoSpace | crate::MountError::DirFull => vfs::VfsError::Enospc,
-        crate::MountError::NotDir => vfs::VfsError::Enotdir,
-        crate::MountError::Inode(crate::InodeError::BadLen) => vfs::VfsError::Einval,
-        crate::MountError::NotFound => vfs::VfsError::Eopnotsupp,
-        crate::MountError::DepthUnsupported | crate::MountError::ExtentTreeFull
-            | crate::MountError::NotExtents => vfs::VfsError::Eopnotsupp,
-        e @ (crate::MountError::CorruptExtentTree | crate::MountError::BadChecksum) => {
-            #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-            crate::rootfs::fserror::log_eio(b"file", &e);
-            let _ = e;
-            vfs::VfsError::Eio
-        }
-        crate::MountError::UnsupportedFeature => vfs::VfsError::Einval,
-        crate::MountError::Quota(e) => e,
-        other => {
-            #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-            crate::rootfs::fserror::log_eio(b"file", &other);
-            let _ = other;
-            vfs::VfsError::Eio
-        }
-    }
+/// Translate a mount error through the canonical errno owner. # C: O(1)
+pub(crate) fn vfs_error_from_mount(error: crate::MountError) -> vfs::VfsError {
+    crate::mount::errors::vfs_errno(error)
 }

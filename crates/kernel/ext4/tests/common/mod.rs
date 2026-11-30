@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod crash;
 pub mod extent_tree;
 pub mod powercut;
+pub mod project_quota;
 
 use alloc::string::String;
 use alloc::sync::Arc;

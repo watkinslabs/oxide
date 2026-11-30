@@ -30,9 +30,11 @@ impl Mount {
         }
         let parent = self.read_inode(parent_ino)?;
         let group = (parent_ino - 1) / self.sb.inodes_per_group;
-        let ino = self.alloc_inode_in_transaction(group)?;
+        self.with_new_inode_cleanup(group, false, |new| {
+        let ino = new.ino;
         let (_, mut raw) = self.init_inode_with_parent_bytes(
             &parent, ino, S_IFREG | 0o600, 1, parent.uid, parent.gid)?;
+        new.initialized();
         let mut flags = u32::from_le_bytes(raw[0x20..0x24].try_into().unwrap());
         flags |= EXT4_EA_INODE_FL;
         raw[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
@@ -50,7 +52,9 @@ impl Mount {
             off = end;
         }
         self.set_inode_size(ino, value.len() as u64)?;
+        new.published();
         Ok(ino)
+        }, || Ok(()), || Ok(()))
     }
 
     /// Find a byte-identical cached EA inode or create one and publish its
@@ -104,7 +108,7 @@ impl Mount {
         }
     }
 
-    fn ea_inode_cache_remove(&self, hash: u32, ino: u32) -> Option<alloc::sync::Arc<super::cache::CacheEntry>> {
+    pub(super) fn ea_inode_cache_remove(&self, hash: u32, ino: u32) -> Option<alloc::sync::Arc<super::cache::CacheEntry>> {
         let mut state = self.state.lock();
         let list = state.ea_inode_cache.get_mut(&hash)?;
         let index = list.iter().position(|entry| entry.id() == u64::from(ino))?;
@@ -123,11 +127,21 @@ impl Mount {
             .min(u32::MAX as u64) as u32)
     }
 
+    /// Failed reclaim is recoverable only with a persistent orphan owner.
+    /// # C: O(value mapping) final inode reclamation
+    pub(super) fn reclaim_detached_ea_inode(&self, ino: u32) -> Result<(), MountError> {
+        self.free_orphan_inode(ino).map_err(|error| {
+            if self.has_data_journal() { error } else {
+                self.filesystem_error(error, crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort)
+            }
+        })
+    }
+
     /// Drop one physical entry reference through the canonical orphan owner.
     /// # C: O(extent tree) for the last reference
     pub(crate) fn put_ea_inode(&self, ino: u32) -> Result<(), MountError> {
         let last = self.detach_ea_inode_reference(ino, &[], |_, _| Ok(()))?;
-        if last { self.free_orphan_inode(ino)?; }
+        if last { self.reclaim_detached_ea_inode(ino)?; }
         Ok(())
     }
 
@@ -215,7 +229,7 @@ impl Mount {
 
     /// Hash used in the hidden inode's atime field and xattr entry hash.
     /// # C: O(value length)
-    fn ea_inode_hash(&self, raw: &[u8]) -> u32 {
+    pub(super) fn ea_inode_hash(&self, raw: &[u8]) -> u32 {
         u32::from_le_bytes([raw[I_ATIME], raw[I_ATIME + 1], raw[I_ATIME + 2], raw[I_ATIME + 3]])
     }
 

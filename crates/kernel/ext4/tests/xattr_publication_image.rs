@@ -231,3 +231,100 @@ fn concurrent_same_inode_attributes_survive_cache_publication_and_remount() {
     reader.load_xattrs(ino, &persisted).unwrap();
     for index in 0..8 { assert_eq!(persisted.get(&format!("user.key{index}")), Some(vec![index as u8])); }
 }
+
+fn check_failed_value_media(disk: &common::crash::CrashDisk, label: &str) {
+    let path = std::env::temp_dir().join(format!("oxide-ea-preparation-{}-{label}.img", std::process::id()));
+    std::fs::write(&path, disk.snapshot()).unwrap();
+    let result = std::process::Command::new("e2fsck").args(["-f", "-n"]).arg(&path).output().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(result.status.success(), "{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn failed_new_value_parent_preparation_reclaims_every_provisional_reference() {
+    common::boot_hosted_pmm();
+    let (disk, m) = mount_with_disk(true);
+    let ino = m.create_file(2, b"unpublished-value", 0o600, 0, 0).unwrap();
+    let before = (m.state_free_inodes(), m.state_free_blocks());
+    m.fail_inode_write_for_tests(ino, 0);
+    assert_eq!(m.store_xattrs(ino, &[("user.value".into(), vec![0x6b; 5000])]), Err(ext4::MountError::BlockIo));
+    assert_eq!((m.state_free_inodes(), m.state_free_blocks()), before);
+    assert_eq!(acl(&m, ino), 0);
+    m.commit_batch().unwrap();
+    check_failed_value_media(&disk, "parent");
+}
+
+#[test]
+fn failed_new_value_data_preparation_reclaims_its_hidden_inode() {
+    common::boot_hosted_pmm();
+    let (disk, m) = mount_with_disk(true);
+    let ino = m.create_file(2, b"unwritten-value", 0o600, 0, 0).unwrap();
+    let before = (m.state_free_inodes(), m.state_free_blocks());
+    m.fail_next_data_write_for_tests();
+    assert_eq!(m.store_xattrs(ino, &[("user.value".into(), vec![0x71; 5000])]), Err(ext4::MountError::BlockIo));
+    assert_eq!((m.state_free_inodes(), m.state_free_blocks()), before);
+    assert_eq!(acl(&m, ino), 0);
+    m.commit_batch().unwrap();
+    check_failed_value_media(&disk, "data");
+}
+
+#[test]
+fn failed_replacement_preserves_all_old_ea_values_after_reopen() {
+    common::boot_hosted_pmm();
+    let (disk, m) = mount_with_disk(true);
+    let ino = m.create_file(2, b"replace-values", 0o600, 0, 0).unwrap();
+    let entries = vec![("user.first".into(), vec![0x41; 5000]),
+        ("user.second".into(), vec![0x42; 6000])];
+    m.store_xattrs(ino, &entries).unwrap();
+    let before = (m.state_free_inodes(), m.state_free_blocks());
+    m.fail_inode_write_for_tests(ino, 0);
+    assert_eq!(m.store_xattrs(ino, &[("user.small".into(), vec![0x51])]), Err(ext4::MountError::BlockIo));
+    assert_eq!((m.state_free_inodes(), m.state_free_blocks()), before);
+    let observed = vfs::SimpleXattrs::new();
+    m.load_xattrs(ino, &observed).unwrap();
+    for (name, value) in &entries { assert_eq!(observed.get(name), Some(value.clone())); }
+    assert_eq!(observed.get("user.small"), None);
+    m.commit_batch().unwrap();
+    drop(m);
+    let reader = ext4::Mount::open(disk.clone()).unwrap();
+    let observed = vfs::SimpleXattrs::new();
+    reader.load_xattrs(ino, &observed).unwrap();
+    for (name, value) in &entries { assert_eq!(observed.get(name), Some(value.clone())); }
+    drop(reader);
+    check_failed_value_media(&disk, "replace");
+}
+
+#[test]
+fn access_acl_mode_and_storage_publish_together_and_failure_preserves_both() {
+    use vfs::fs::FileSystem;
+    use vfs::posix_acl::{AclEntry, AclType, ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_UNDEFINED_ID};
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(&image(false), 512);
+    let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let sb = common::realize_sb(mount.clone(), mount.root(), 0xe474, "ext4".into());
+    let inode = fs.state().create_at(b"/acl-mode", 0o600).unwrap();
+    let ino = inode.ino() as u32;
+    let entries = vec![
+        AclEntry { tag: ACL_USER_OBJ, perm: 6, id: ACL_UNDEFINED_ID },
+        AclEntry { tag: ACL_USER, perm: 4, id: 1000 },
+        AclEntry { tag: ACL_GROUP_OBJ, perm: 4, id: ACL_UNDEFINED_ID },
+        AclEntry { tag: ACL_MASK, perm: 4, id: ACL_UNDEFINED_ID },
+        AclEntry { tag: ACL_OTHER, perm: 0, id: ACL_UNDEFINED_ID },
+    ];
+    let before = (inode.i_mode(), inode.ctime());
+    fs.state().mount.fail_inode_write_for_tests(ino, 0);
+    assert_eq!(inode.set_posix_acl(AclType::Access, Some(entries.clone()), &vfs::CreateCtx::root()), Err(vfs::VfsError::Eio));
+    assert_eq!((inode.i_mode(), inode.ctime()), before);
+    assert!(inode.getxattr(AclType::Access.xattr_name()).is_err());
+    inode.set_posix_acl(AclType::Access, Some(entries.clone()), &vfs::CreateCtx::root()).unwrap();
+    assert_eq!(inode.i_mode() & 0o777, 0o640);
+    assert_eq!(vfs::posix_acl::from_xattr(&inode.getxattr(AclType::Access.xattr_name()).unwrap()).unwrap(), entries);
+    fs.state().mount.commit_batch().unwrap();
+    drop(inode); drop(sb); drop(mount); drop(fs);
+    let reader = ext4::Mount::open(disk).unwrap();
+    assert_eq!(reader.read_inode(ino).unwrap().mode & 0o777, 0o640);
+    let attrs = vfs::SimpleXattrs::new();
+    reader.load_xattrs(ino, &attrs).unwrap();
+    assert_eq!(vfs::posix_acl::disk::from_disk(&attrs.get(AclType::Access.xattr_name()).unwrap()).unwrap(), entries);
+}

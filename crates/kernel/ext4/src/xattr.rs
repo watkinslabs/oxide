@@ -6,6 +6,9 @@ mod lifecycle;
 mod ea_inode;
 mod placement;
 mod store;
+mod provisional;
+mod replacement;
+pub(crate) use replacement::XattrUpdate;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -258,30 +261,28 @@ impl Mount {
         lo | (hi << 32)
     }
 
-    /// Low 32 bits of ext4 `i_blocks`. # C: O(1)
-    fn i_blocks_of(bytes: &[u8]) -> u32 {
-        u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]])
+    /// Attach external storage with its normalized allocation charge. # C: O(1)
+    fn attach_external_block(&self, bytes: &mut [u8], block_nr: u64) -> Result<(), MountError> {
+        if block_nr >= 1 << 48 { return Err(MountError::BadBlock); }
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_add(u64::from(self.sb.sectors_per_block()))
+            .ok_or(MountError::BadBlock)?;
+        crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
+        bytes[0x68..0x6c].copy_from_slice(&(block_nr as u32).to_le_bytes());
+        bytes[0x76..0x78].copy_from_slice(&((block_nr >> 32) as u16).to_le_bytes());
+        Ok(())
     }
 
-    /// Point `i_file_acl` at `block_nr` and add its one fs-block to `i_blocks`.
-    /// # C: O(1)
-    fn attach_external_block(bytes: &mut [u8], block_nr: u64, bs: usize) {
-        bytes[0x68..0x6C].copy_from_slice(&((block_nr & 0xFFFF_FFFF) as u32).to_le_bytes());
-        bytes[0x76..0x78].copy_from_slice(&(((block_nr >> 32) & 0xFFFF) as u16).to_le_bytes());
-        let sectors = (bs as u32) / crate::layout::I_BLOCKS_SECTOR_BYTES;
-        let ib = u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]]);
-        bytes[0x1C..0x20].copy_from_slice(&ib.saturating_add(sectors).to_le_bytes());
+    /// Detach external storage without truncating existing sector high bits.
+    /// The publication owner retires the physical reference. # C: O(1)
+    fn detach_external_block(&self, bytes: &mut [u8]) -> Result<(), MountError> {
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_sub(u64::from(self.sb.sectors_per_block()))
+            .ok_or(MountError::BadBlock)?;
+        crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
+        bytes[0x68..0x6c].fill(0);
+        bytes[0x76..0x78].fill(0);
+        Ok(())
     }
 
-    /// Clear `i_file_acl` and subtract its fs-block from `i_blocks` (block is
-    /// freed by the caller after the inode write). # C: O(1)
-    fn detach_external_block(bytes: &mut [u8], bs: usize) {
-        bytes[0x68..0x6C].copy_from_slice(&0u32.to_le_bytes());
-        bytes[0x76..0x78].copy_from_slice(&0u16.to_le_bytes());
-        let sectors = (bs as u32) / crate::layout::I_BLOCKS_SECTOR_BYTES;
-        let ib = u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]]);
-        bytes[0x1C..0x20].copy_from_slice(&ib.saturating_sub(sectors).to_le_bytes());
-    }
 }
 
 #[cfg(test)]

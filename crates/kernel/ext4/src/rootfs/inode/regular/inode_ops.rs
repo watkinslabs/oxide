@@ -153,6 +153,12 @@ impl InodeOps for Ext4RegInodeOps {
         get_inode_xattr(inode, name)
     }
 
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> KResult<()>
+    {
+        crate::rootfs::inode::data::set_inode_acl(inode, ty, acl, ctx)
+    }
+
     fn setxattr(&self, inode: &Inode, name: &str, value: Vec<u8>, create: bool, replace: bool)
         -> Result<(), vfs::XattrError>
     {

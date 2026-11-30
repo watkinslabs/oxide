@@ -14,12 +14,23 @@ impl NewInode<'_> {
     pub(crate) fn published(&mut self) { self.published = true; }
 
     fn cleanup(&self) -> Result<(), MountError> {
-        if !self.initialized { return self.mount.free_inode_typed(self.ino, self.directory); }
-        let (mut bytes, _) = self.mount.read_inode_bytes(self.ino)?;
-        bytes[0x1a..0x1c].copy_from_slice(&0u16.to_le_bytes());
-        self.mount.write_inode_bytes(self.ino, &bytes)?;
-        self.mount.orphan_add(self.ino)?;
-        self.mount.free_orphan_inode(self.ino)
+        let unanchored = |error| self.mount.filesystem_error(error,
+            crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort);
+        if !self.initialized { return self.mount.free_inode_typed(self.ino, self.directory).map_err(unanchored); }
+        let off = self.mount.inode_byte_offset(self.ino).map_err(unanchored)?;
+        self.mount.orphan_add_with_metadata(self.ino,
+            &[(off, self.mount.sb.inode_size as usize)], |_, bytes| {
+                bytes[0x1a..0x1c].fill(0);
+                let flags = u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap());
+                if flags & crate::inode::flags::EXT4_EA_INODE_FL != 0 {
+                    Mount::set_ea_inode_refcount(bytes, 0);
+                }
+                crate::csum::stamp_inode_csum(&self.mount.sb, self.ino, bytes);
+                Ok(())
+            }).map_err(unanchored)?;
+        self.mount.free_orphan_inode(self.ino).map_err(|error| {
+            if self.mount.has_data_journal() { error } else { unanchored(error) }
+        })
     }
 }
 

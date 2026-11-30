@@ -313,7 +313,6 @@ impl Mount {
         self.run_journaled(|m| {
             let now = m.current_time();
             let removed = m.unlink_in_transaction(parent_ino, name, now)?;
-            m.touch_inode_mtime_ctime_in_transaction(parent_ino, now)?;
             Ok(removed)
         })
     }
@@ -323,11 +322,7 @@ impl Mount {
     pub(crate) fn unlink_in_transaction(&self, parent_ino: u32, name: &[u8], now: vfs::Timespec64)
         -> Result<UnlinkOutcome, MountError>
     {
-        let ino = self.dir_unlink_in_transaction(parent_ino, name)?;
-        let links = self.adjust_nlink_ctime_in_transaction(ino, -1, Some(now))?;
-        // `orphan_add` re-reads the slot, so it must follow the nlink write.
-        if links == 0 { self.orphan_add(ino)?; }
-        Ok(UnlinkOutcome { parent: parent_ino, ino, links, ctime: now })
+        self.publish_namespace_removal(parent_ino, name, now, false)
     }
 
     /// Unlink an empty directory. Its blocks, xattrs and inode slot belong to
@@ -337,7 +332,6 @@ impl Mount {
         self.run_journaled(|m| {
             let now = m.current_time();
             let out = m.unlink_dir_in_transaction(parent, name, now)?;
-            m.touch_inode_mtime_ctime_in_transaction(parent, now)?;
             Ok(out)
         })
     }
@@ -348,15 +342,7 @@ impl Mount {
     pub(crate) fn unlink_dir_in_transaction(&self, parent: u32, name: &[u8],
         now: vfs::Timespec64) -> Result<UnlinkOutcome, MountError>
     {
-        use crate::timestamp::{set_xtime, I_CTIME, I_CTIME_EXTRA};
-        let ino = self.dir_unlink_in_transaction(parent, name)?;
-        let (mut bytes, _) = self.read_inode_bytes(ino)?;
-        bytes[0x1A..0x1C].fill(0);
-        set_xtime(&mut bytes, self.sb.inode_size as usize, I_CTIME, I_CTIME_EXTRA, now);
-        self.write_inode_bytes(ino, &bytes)?;
-        self.orphan_add(ino)?;
-        self.adjust_nlink_in_transaction(parent, -1)?;
-        Ok(UnlinkOutcome { parent, ino, links: 0, ctime: now })
+        self.publish_namespace_removal(parent, name, now, true)
     }
 
     /// Write a fresh inode struct (mode + nlink + owner + empty extent

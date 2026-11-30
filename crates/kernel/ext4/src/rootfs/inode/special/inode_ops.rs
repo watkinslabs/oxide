@@ -152,7 +152,7 @@ impl Ext4StatInodeOps {
         // Removing a name changes contents, not the directory inode fields
         // used to select and verify its lookup blocks. Retain the parsed
         // in-core image as Linux does; the metadata block itself is coherent
-        // through the mount cache/shadow owner.
+        // through the mount cache/running_buffers owner.
         Ok(())
     }
 }
@@ -233,6 +233,12 @@ impl InodeOps for Ext4StatInodeOps {
 
     fn getxattr(&self, inode: &Inode, name: &str) -> Result<Vec<u8>, vfs::XattrError> {
         get_inode_xattr(inode, name)
+    }
+
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> KResult<()>
+    {
+        crate::rootfs::inode::data::set_inode_acl(inode, ty, acl, ctx)
     }
 
     fn setxattr(&self, inode: &Inode, name: &str, value: Vec<u8>, create: bool, replace: bool)

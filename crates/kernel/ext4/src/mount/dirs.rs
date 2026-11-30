@@ -1,5 +1,6 @@
 // Directory entry publication and lookup share the canonical metadata owner.
 mod replace;
+pub(crate) mod publication;
 mod insert;
 pub(crate) use insert::PreparedDirInsert;
 pub(crate) use replace::{DirReplacement, PreparedDirEdits};
@@ -330,11 +331,11 @@ impl Mount {
         for step in 0..nblocks {
             let fb = (start + step) % nblocks;
             // Shadow-aware read (read-your-writes): under cross-op batching a dir
-            // block just written by `dir_link` lives in `MountState.shadow` until
+            // block just written by `dir_link` lives in `MountState.running_buffers` until
             // `commit_batch`. Reading via the plain `read_file_block` returned the
             // stale on-disk block, so a lookup of an entry created earlier in the
             // SAME batch missed it — Linux sees a transaction's own metadata
-            // writes through the buffer cache; our shadow is that buffer.
+            // writes through the buffer cache; our running_buffers is that buffer.
             // The directory parser only borrows these bytes. Keep the Linux
             // buffer-cache ownership through the scan instead of cloning a
             // full filesystem block for every linear lookup.
@@ -410,7 +411,7 @@ impl Mount {
     fn read_symlink_target(&self, _ino: u32, inode: &Inode) -> Result<Vec<u8>, MountError> {
         if let Some(t) = inode.fast_symlink_target() { return Ok(t.to_vec()); }
         // Shadow-aware (read-your-writes): a slow symlink created earlier in the
-        // same batch has its target block staged in the shadow, not yet on disk.
+        // same batch has its target block staged in the running_buffers, not yet on disk.
         let blk = self.read_file_block_meta(inode, 0)?;
         let n = (inode.size as usize).min(blk.len());
         Ok(blk[..n].to_vec())

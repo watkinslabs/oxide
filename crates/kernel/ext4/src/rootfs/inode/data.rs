@@ -9,6 +9,9 @@ use sched::live::WaitList;
 use ::sync as sync;
 
 use super::super::state::RootfsState;
+#[path = "data/acl.rs"]
+mod acl;
+pub(crate) use acl::set_inode_acl;
 
 /// `i_private` for a regular ext4 file. Stat (size/perm) doesn't pull file
 /// contents; read(2)/mmap serve incrementally through the inode's canonical
@@ -304,7 +307,11 @@ fn persist_xattr_entries(inode: &Inode, entries: &[(alloc::string::String, Vec<u
     -> Result<(), XattrError>
 {
     if let Some((st, ino)) = ext4_state_of(inode) {
-        st.mount.store_xattrs(ino, entries).map_err(xattr_error_from_mount)?;
+        let ctime = vfs::inode_times::current_time(inode, vfs::inode_times::realtime_now_ns());
+        let update = crate::xattr::XattrUpdate { mode: None, ctime };
+        st.mount.store_xattrs_with_update(ino, entries, Some(update), || {
+            inode.set_times(None, None, ctime).map_err(|_| crate::MountError::BadBlock)
+        }).map_err(xattr_error_from_mount)?;
     }
     Ok(())
 }
@@ -343,7 +350,7 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
     -> Result<(), XattrError>
 {
     user_xattr_allowed(inode, name)?;
-    let _xattrs = xattr_guard(inode)?;
+    let mut xattrs = xattr_guard(inode)?;
     let value = if vfs::posix_acl::AclType::from_xattr_name(name).is_some() {
         vfs::posix_acl::disk::disk_from_xattr(&value).map_err(vfs::posix_acl::disk::xattr_error)?
     } else {
@@ -358,7 +365,10 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
         Some(idx) => entries[idx].1 = value,
         None => entries.push((alloc::string::String::from(name), value)),
     }
-    persist_xattr_entries(inode, &entries)?;
+    if let Err(error) = persist_xattr_entries(inode, &entries) {
+        *xattrs = false;
+        return Err(error);
+    }
     store.replace_all(&entries);
     Ok(())
 }
@@ -367,14 +377,17 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
 /// # C: O(N_xattr)+journal I/O
 pub(crate) fn remove_inode_xattr(inode: &Inode, name: &str) -> Result<(), XattrError> {
     user_xattr_allowed(inode, name)?;
-    let _xattrs = xattr_guard(inode)?;
+    let mut xattrs = xattr_guard(inode)?;
     let store = inode.simple_xattrs().ok_or(XattrError::NotSup)?;
     let mut entries = store.entries();
     let Some(pos) = entries.iter().position(|(n, _)| n == name) else {
         return Err(XattrError::NotFound);
     };
     entries.remove(pos);
-    persist_xattr_entries(inode, &entries)?;
+    if let Err(error) = persist_xattr_entries(inode, &entries) {
+        *xattrs = false;
+        return Err(error);
+    }
     store.replace_all(&entries);
     Ok(())
 }
