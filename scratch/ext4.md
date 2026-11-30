@@ -2,6 +2,10 @@
 
 Reconciled 2026-11-30. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. The historical sections below are evidence, not the current queue or current completion claims.
 
+## Current branch boundary
+
+PR7732 merged the B3669 cohort into main8fc7ee79b. B3669 local/remote refs are deleted. Active checkout remains kernel-B3657 on B3670-ext4-truncate-lifecycle, created from that exact main, with KI1098 as its sole implementation scope. Historical branch columns below identify the audit and repair cohort; they do not describe divergent source trees. Existing desktop VM remains pinned to the merged source candidate for user testing.
+
 ## Active implementation evidence
 
 | Status | Branch | Contract | Focused evidence / remaining boundary |
@@ -27,7 +31,7 @@ Performance reconciliation: current writeback_inode has one production caller, r
 
 ## Current baseline and audit boundary
 
-- Main: `d1f78788c`, last integrated desktop qualification. Active checkout: `/home/nd/oxide/kernel-B3657`, branch `B3669-shared-metadata-rollback`, pushed source `0b9d7e648` plus preserved uncommitted candidates. Only main and this branch/worktree remain.
+- Main: `8fc7ee79b`, PR7732 merged. Active checkout: `/home/nd/oxide/kernel-B3657`, branch `B3670-ext4-truncate-lifecycle`, from that exact merged main. Only main and this active worktree/branch remain; source has no uncommitted candidates.
 - User accepted implementation goal after the unified audit: build out this plan without split ownership or hacks. Root implements the metadata/journal foundation first; exclusive same-checkout lanes implement namespace/ACL/overlay and ext4 xattr publication; root alone builds/integrates. No extra worktrees or VM disk copies. The preceding audit itself made no source repairs or builds.
 - Inventory: 237 Rust files / 36,943 lines under ext4/src, including internal tests; 132 Rust files / 24,954 lines under ext4/tests. This is an architectural and production-path audit, not a claim that every line or failure interleaving is proven.
 - Read-only lanes: root owns VFS/syscalls, inventory, feature admission, performance and consolidation; mapping owner covers extent/legacy/page-cache integration; namespace owner covers directories/inodes/orphans/xattrs/quotas; journal owner covers commit/checkpoint/recovery/block durability/error/lifecycle. Exclusive scopes; no competing implementations.
