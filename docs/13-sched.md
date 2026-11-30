@@ -383,7 +383,7 @@ Task work has one per-task callback queue and notification owner. Landlock cross
 | User return | Run pending task work before ordinary signal dequeue. |
 | I/O wait | Run eligible task work before parking and after notification; SQ polling drains its own work. |
 | Exec | Drain old I/O context and callbacks before retiring its MM; preserve task-work admission for the replacement image. |
-| Exit | Publish exiting state, discharge transaction callbacks, cancel and drain I/O including late admitted completions, then close task-work admission before MM teardown. |
+| Exit | Publish exiting state; discharge transaction callbacks and drain I/O before MM teardown. Release files and namespace owners, then drain and close task work before parent notification. |
 | Fork | Child starts with no inherited callback nodes or pending notification reasons. |
 | Dead target | Reject new admission after final close; never execute a live-task callback on an unrelated worker while pretending to preserve task identity. |
 

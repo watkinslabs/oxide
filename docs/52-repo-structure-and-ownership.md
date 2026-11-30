@@ -168,6 +168,11 @@ must use grouped paths from day one.
    Open file descriptions retain one mount lifetime pin through final inode
    release. Mount IDs are reporting identity, never a substitute for that pin.
    Namespace destruction and explicit unmount share the same detach owner.
+   Move-only active-superblock owners keep filesystem resources live; metadata
+   allocation references do not. Realized contexts and mounts own independent
+   active uses. Open descriptions own configuration contexts; inode observers
+   and reopened descriptions do not inherit them. Detached clone trees have
+   one consuming commit or abandonment path; no parallel unrealized mount state.
    The same superblock owns separate WRITE, PAGEFAULT and FS freeze admission.
    Mount mutation guards enter before inode locks; shared faults enter before
    filesystem fault dispatch. Optional atime and lazy inode-table writes use
@@ -600,6 +605,6 @@ Temporary exceptions are allowed only with:
 3. CI heuristic for adapter scope: LOC cap only, or AST-based rule
    (stateful type definitions + public mutating functions)?
 
-Per-task deferred callbacks and notification reasons belong to `sched::task_work` (`13§20`). Landlock and I/O own their payloads and cancellation receipts; both use the same task-work dispatcher. General workqueues own arbitrary process-context work and cannot substitute a worker identity for a live submitting task.
+Per-task deferred callbacks and notification reasons belong to `sched::task_work` (`13§20`). Landlock and I/O own their payloads and cancellation receipts; both use the same task-work dispatcher. General workqueues own arbitrary process-context work and cannot substitute a worker identity for a live submitting task. Final mount cleanup uses task work or the shared pool through preallocated admission; bounded queue refusal must never cause inline teardown under caller locks.
 
 Scheduler group publication, logical task/child uses and physical retirement belong to `sched::task_group` (`13§21`). Cgroup namespace visibility remains in `cgroup`; its membership writer spans scheduler assignment. Plain descriptor observers cannot destroy runqueue resources. Cold-CPU publication revalidates the private hierarchy under the same registry exclusion.
