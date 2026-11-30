@@ -158,3 +158,28 @@ fn reap_ns_puts_private_sb_keeps_shared() {
     assert_eq!(shared_ops.puts.load(Ordering::Relaxed), 0, "shared SB survives reap");
     assert_eq!(shared_sb.s_active(), 1, "parent ns still holds the shared SB");
 }
+
+#[test]
+fn namespace_reap_defers_teardown_until_its_open_file_closes() {
+    let _g = guard();
+    let parent = common::namespace_for_key(0xD64);
+    set_namespace(&parent);
+    common::register("/", plain_fs(0x1)).unwrap();
+    let child = vfs::mntns::allocate(parent.owner_user_namespace()).unwrap();
+    vfs::mount::copy_mnt_ns(&parent, &child).unwrap();
+    set_namespace(&child);
+    let (private_fs, ops) = count_fs(0x4);
+    common::register("/held", private_fs).unwrap();
+    let m = common::mount_at_path_exact("/held").unwrap();
+    let ino = m.sb().s_root().unwrap().inode().unwrap();
+    let file = vfs::File::new_at(ino, m.sb().s_root().unwrap(), vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root());
+    set_namespace(&parent);
+    drop(child);
+    assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
+    assert!(m.is_detached());
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "foreign descriptor keeps the filesystem alive");
+    assert_eq!(m.sb().s_active(), 1);
+    drop(file);
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
+    assert_eq!(m.sb().s_active(), 0);
+}

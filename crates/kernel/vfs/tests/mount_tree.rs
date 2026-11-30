@@ -347,3 +347,23 @@ fn pivot_root_fires_chroot_refs() {
     assert_eq!(HOOK_OLD.load(Ordering::Acquire), old_root, "hook got old root id");
     assert_eq!(HOOK_NEW.load(Ordering::Acquire), nr_id, "hook got new root id");
 }
+
+#[test]
+fn metadata_mount_writer_delays_freeze_until_drop() {
+    let _g = guard();
+    let _namespace = set_namespace(0xCF);
+    common::register("/", fs(0xF1)).expect("root");
+    let m = common::mount_at_path_exact("/").expect("mount");
+    vfs::mount::mnt_want_write(&m).expect("metadata admission");
+    assert_eq!(m.sb().sb_writers(), 1);
+    let sb = m.sb().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let th = std::thread::spawn(move || { tx.send(sb.freeze_super()).unwrap(); });
+    let early = rx.recv_timeout(std::time::Duration::from_millis(30));
+    vfs::mount::mnt_drop_write(&m);
+    assert!(early.is_err(), "freeze must not seal a live metadata mutation");
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), Ok(()));
+    th.join().unwrap();
+    assert_eq!(m.sb().sb_writers(), 0);
+    assert_eq!(m.sb().thaw_super(), Ok(()));
+}

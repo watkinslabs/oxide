@@ -93,6 +93,9 @@ pub(crate) fn mknod_impl(dirfd: i32, raw: String, mode: u16, dev: u32) -> i64 {
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend create/mknod (Linux
     // `filename_create` → `->create`/`->mknod`); dropped before the dcache update.
     let perm = mode & !::fs::mknod::S_IFMT;
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = {
         let _g = parent.inode.inode_lock();
         if ntype == NodeType::Reg {

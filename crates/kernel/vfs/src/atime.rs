@@ -68,7 +68,10 @@ pub fn touch_atime(mnt_id: u64, inode: &InodeRef) {
     let now = current_time(inode, raw);
     let c = atime_ctx(mnt_flags_for(mnt_id), inode);
     if !touch_atime_needed(&c, now) { return; }
+    let sb = inode.i_sb();
+    if let Some(sb) = &sb { if !sb.sb_start_write_trylock() { return; } }
     let _ = crate::writeback::inode_update_time(inode, now, S_ATIME, raw);
+    if let Some(sb) = sb { sb.sb_end_write(); }
 }
 
 /// True for the file types whose read path Linux runs `file_accessed` on.

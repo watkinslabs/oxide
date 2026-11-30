@@ -31,6 +31,7 @@ fn create_unix_sock_node_bytes(path: &[u8]) -> Result<Option<UnixSockNode>, i64>
     // window between this create and systemd's SocketMode= chmod is where a
     // peer's watch-install read check answered EACCES -- after which nothing
     // retried, and the resolver never joined the bus.
+    let _write = vfs::mount::mount_write_guard(parent.mnt_id).map_err(crate::namei_common::errno_from_vfs)?;
     let r = {
         let _g = parent.inode.inode_lock();
         parent.inode.mknod_child(&name, vfs::S_IFSOCK as u16 | (0o777 & !umask), 0, &ctx)
@@ -54,6 +55,7 @@ fn create_unix_sock_node_bytes(path: &[u8]) -> Result<Option<UnixSockNode>, i64>
 }
 
 fn remove_unix_sock_node(n: &UnixSockNode) {
+    let Ok(_write) = vfs::mount::mount_write_guard(n.parent.mnt_id) else { return };
     let _ = {
         let _g = n.parent.inode.inode_lock();
         n.parent.inode.unlink_child(&n.name)

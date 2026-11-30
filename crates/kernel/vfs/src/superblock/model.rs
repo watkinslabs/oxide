@@ -38,7 +38,7 @@ impl SuperBlock {
             s_time_min: AtomicI64::new(TIME64_MIN),
             s_time_max: AtomicI64::new(TIME64_MAX),
             s_writers_frozen: AtomicU32::new(SB_UNFROZEN),
-            s_writers_count: AtomicU32::new(0),
+            s_writers_count: [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)],
             s_id,
             s_sysfs_name: Spinlock::new(String::new()),
             s_uuid: Spinlock::new(([0u8; 16], 0)),

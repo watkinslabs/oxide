@@ -52,17 +52,39 @@ impl SuperBlock {
     /// # C: O(1)
     pub fn is_frozen(&self) -> bool { self.sb_freeze_level() != SB_UNFROZEN }
 
-    /// `sb_start_write` (Linux `sb_start_write`): admit a write(2)/page-fault
+    /// `sb_start_write`: admit an ordinary filesystem
     /// writer iff the sb is writable, sleeping while `s_writers.frozen` blocks
     /// new writers. On success the caller MUST pair with [`sb_end_write`].
     /// Returns `false` only for `SB_RDONLY` (`mnt_want_write` → `-EROFS`) or if
     /// no scheduler hook exists in hosted/pre-init code. # C: O(1) or sleeps
-    pub fn sb_start_write(&self) -> bool {
+    pub fn sb_start_write(&self) -> bool { self.start_writer(SB_FREEZE_WRITE) }
+
+    /// Admit a shared-mapping fault before filesystem locks. # C: O(1) or sleeps
+    pub fn sb_start_pagefault(&self) -> bool { self.start_writer(SB_FREEZE_PAGEFAULT) }
+
+    /// Release a shared-mapping fault admission. # C: O(1)
+    pub fn sb_end_pagefault(&self) { self.end_writer(SB_FREEZE_PAGEFAULT); }
+
+    /// Admit filesystem-owned metadata cleanup. # C: O(1) or sleeps
+    pub fn sb_start_intwrite(&self) -> bool { self.start_writer(SB_FREEZE_FS) }
+
+    /// Release filesystem-owned metadata cleanup. # C: O(1)
+    pub fn sb_end_intwrite(&self) { self.end_writer(SB_FREEZE_FS); }
+
+    /// Admit optional background mutation without waiting for thaw. # C: O(1)
+    pub fn sb_start_write_trylock(&self) -> bool {
+        let _g = FREEZE_WAIT_LOCK.lock();
+        if self.is_readonly() || self.sb_freeze_level() >= SB_FREEZE_WRITE { return false; }
+        self.s_writers_count[(SB_FREEZE_WRITE - 1) as usize].fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    fn start_writer(&self, level: u32) -> bool {
         loop {
             let _g = FREEZE_WAIT_LOCK.lock();
             if self.is_readonly() { return false; }
-            if !self.is_frozen() {
-                self.s_writers_count.fetch_add(1, Ordering::AcqRel);
+            if self.sb_freeze_level() < level {
+                self.s_writers_count[(level - 1) as usize].fetch_add(1, Ordering::AcqRel);
                 return true;
             }
             let hooks = freeze_wait_hooks();
@@ -96,8 +118,10 @@ impl SuperBlock {
 
     /// `sb_end_write`: release a writer admitted by [`sb_start_write`].
     /// # C: O(1)
-    pub fn sb_end_write(&self) {
-        let prev = self.s_writers_count.fetch_sub(1, Ordering::AcqRel);
+    pub fn sb_end_write(&self) { self.end_writer(SB_FREEZE_WRITE); }
+
+    fn end_writer(&self, level: u32) {
+        let prev = self.s_writers_count[(level - 1) as usize].fetch_sub(1, Ordering::AcqRel);
         if prev == 1 {
             let _g = FREEZE_WAIT_LOCK.lock();
             if self.is_frozen() {
@@ -109,14 +133,13 @@ impl SuperBlock {
     }
 
     /// Live `sb_start_write` holder count (the freeze drain target). # C: O(1)
-    pub fn sb_writers(&self) -> u32 { self.s_writers_count.load(Ordering::Acquire) }
+    pub fn sb_writers(&self) -> u32 { self.s_writers_count.iter().map(|n| n.load(Ordering::Acquire)).sum() }
 
     /// `freeze_super`: quiesce the fs for a consistent
-    /// snapshot. Ratchets UNFROZEN → WRITE (block new writers) → sync → FS
-    /// (`s_op->freeze_fs`) → COMPLETE. `Ebusy` if already frozen. On a
+    /// snapshot. Drain WRITE, then PAGEFAULT, sync, drain FS, and call
+    /// `s_op->freeze_fs` before publishing COMPLETE. `Ebusy` if already frozen. On a
     /// `freeze_fs` error the level is unwound to UNFROZEN (writers resume).
-    /// The caller is responsible for draining in-flight writers (the level
-    /// gate stops NEW ones; existing holders drop on their syscall return).
+    /// Each admission class is closed and drained before the next stage.
     /// # C: O(dirty)
     pub fn freeze_super(&self) -> KResult<()> {
         let umount = self.s_umount.write();
@@ -127,20 +150,26 @@ impl SuperBlock {
                 return Err(crate::types::VfsError::Ebusy);
             }
         }
+        if self.sb_rdonly() {
+            self.s_writers_frozen.store(SB_FREEZE_COMPLETE, Ordering::Release);
+            return Ok(());
+        }
         // Linux drops s_umount before taking the WRITE freeze side: ordinary
         // writers acquire in the opposite order (sb_start_write -> s_umount).
         // Retaining it here both inverts that order and carries a lock into the
         // scheduler while an admitted writer drains.
         drop(umount);
-        self.wait_for_writers_drained();
+        self.wait_for_writers_drained(SB_FREEZE_WRITE);
         let _umount = self.s_umount.write();
         // New writers now rejected; flush dirty state before sealing on-disk.
-        self.s_writers_frozen.store(SB_FREEZE_PAGEFAULT, Ordering::Release);
-        if let Err(e) = self.sync_fs(true) {
+        self.set_freeze_level(SB_FREEZE_PAGEFAULT);
+        self.wait_for_writers_drained(SB_FREEZE_PAGEFAULT);
+        if let Err(e) = self.sync_filesystem() {
             self.unfreeze_and_wake();
             return Err(e);
         }
-        self.s_writers_frozen.store(SB_FREEZE_FS, Ordering::Release);
+        self.set_freeze_level(SB_FREEZE_FS);
+        self.wait_for_writers_drained(SB_FREEZE_FS);
         match self.s_op.freeze_fs() {
             Ok(()) => { self.s_writers_frozen.store(SB_FREEZE_COMPLETE, Ordering::Release); Ok(()) }
             Err(e) => { self.unfreeze_and_wake(); Err(e) }
@@ -152,8 +181,8 @@ impl SuperBlock {
     /// not frozen. # C: O(1)
     pub fn thaw_super(&self) -> KResult<()> {
         let _umount = self.s_umount.write();
-        if !self.is_frozen() { return Err(crate::types::VfsError::Einval); }
-        self.s_op.thaw_fs()?;
+        if self.sb_freeze_level() != SB_FREEZE_COMPLETE { return Err(crate::types::VfsError::Einval); }
+        if !self.sb_rdonly() { self.s_op.thaw_fs()?; }
         self.unfreeze_and_wake();
         Ok(())
     }
@@ -166,10 +195,15 @@ impl SuperBlock {
         }
     }
 
-    fn wait_for_writers_drained(&self) {
+    fn set_freeze_level(&self, level: u32) {
+        let _g = FREEZE_WAIT_LOCK.lock();
+        self.s_writers_frozen.store(level, Ordering::Release);
+    }
+
+    fn wait_for_writers_drained(&self, level: u32) {
         loop {
             let _g = FREEZE_WAIT_LOCK.lock();
-            if self.sb_writers() == 0 { return; }
+            if self.s_writers_count[(level - 1) as usize].load(Ordering::Acquire) == 0 { return; }
             let hooks = freeze_wait_hooks();
             match (hooks.park, hooks.schedule) {
                 (Some(park), Some(schedule)) => {

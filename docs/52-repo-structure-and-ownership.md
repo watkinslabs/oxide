@@ -163,6 +163,14 @@ must use grouped paths from day one.
 9c. `crates/kernel/vfs` owns device-keyed superblock identity and mount attachment.
    Boot root, boot home, and userspace ext4 mounts enter the same superblock
    lookup. Mount IDs identify attachments independently of shared device state.
+   Open file descriptions retain one mount lifetime pin through final inode
+   release. Mount IDs are reporting identity, never a substitute for that pin.
+   Namespace destruction and explicit unmount share the same detach owner.
+   The same superblock owns separate WRITE, PAGEFAULT and FS freeze admission.
+   Mount mutation guards enter before inode locks; shared faults enter before
+   filesystem fault dispatch. Optional atime and lazy inode-table writes use
+   nonblocking admission. Ext4 final orphan cleanup enters FS admission before
+   journal ownership unless its current transaction already protects it.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
    dependencies. Every writable ext4 superblock starts its running transaction

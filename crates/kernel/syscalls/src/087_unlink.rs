@@ -91,6 +91,9 @@ pub(crate) fn unlink_at(dirfd: i32, raw: &str) -> i64 {
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend unlink (Linux
     // `do_unlinkat` locks the parent); dropped before the dcache delete below.
     let victim_inode = victim.as_ref().and_then(|d| d.inode());
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = { let _g = parent.inode.inode_lock(); match victim_inode.as_ref() {
         Some(inode) => parent.inode.unlink_child_with_victim(&name, inode),
         None => parent.inode.unlink_child(&name),

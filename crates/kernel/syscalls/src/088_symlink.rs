@@ -47,6 +47,9 @@ pub(crate) fn symlink_impl(dirfd: i32, target: Vec<u8>, link: String) -> i64 {
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: 0 };
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend symlink (Linux
     // `filename_create` → `->symlink`); dropped before the dcache update below.
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = { let _g = parent.inode.inode_lock(); parent.inode.symlink_child_unchecked(&name, &target, &ctx) };
     match r {
         Ok(())  => {

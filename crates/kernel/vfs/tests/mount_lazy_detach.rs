@@ -102,3 +102,34 @@ fn lazy_detach_without_pin_tears_down_now() {
     assert!(a.is_detached(), "/a flagged MNT_DETACHED");
     assert_eq!(a.sb().s_active(), 0, "unpinned lazy detach tears the SB down at once");
 }
+
+#[test]
+fn open_description_keeps_detached_mount_alive_until_final_close() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD7);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/open", fs(0x4)).unwrap();
+    let m = common::mount_at_path_exact("/open").unwrap();
+    let ino = InodeBuilder::new(0xD70, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
+        .sb(Arc::downgrade(m.sb())).build();
+    let d = vfs::Dentry::new(None, "kept".into(), ino.clone());
+    let file = vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root());
+    let duplicate = file.clone();
+    assert_eq!(m.mnt_count(), 1, "one mount pin per open description");
+    assert_eq!(vfs::mount::unregister_top(&common::dentry("/open"), true), 1);
+    assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
+    assert_eq!(m.sb().s_active(), 1, "open file defers filesystem teardown");
+    assert!(Arc::ptr_eq(&file.vfsmount().unwrap(), &m), "file keeps the original mount after namespace removal");
+    {
+        let _mutation = file.mount_write_guard().expect("detached file retains mutation admission");
+        assert_eq!(m.sb().sb_writers(), 1);
+        assert_eq!(m.mnt_count(), 2);
+    }
+    assert_eq!(m.sb().sb_writers(), 0);
+    drop(file);
+    assert_eq!(m.mnt_count(), 1, "dup shares the same description pin");
+    assert_eq!(m.sb().s_active(), 1);
+    drop(duplicate);
+    assert_eq!(m.mnt_count(), 0);
+    assert_eq!(m.sb().s_active(), 0, "last close performs deferred teardown");
+}

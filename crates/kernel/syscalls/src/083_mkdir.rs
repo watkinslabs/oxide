@@ -88,6 +88,9 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
     // D29: hold the parent dir's `i_rwsem` EXCLUSIVE across the backend mkdir
     // (Linux `filename_create` → `->mkdir`). Scope is just the op; the rank-40
     // i_rwsem is dropped before the rank-50/60 object-cache drop below.
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = { let _g = parent.inode.inode_lock(); parent.inode.mkdir_unchecked(&name, mode, &ctx) };
     match r {
         Ok(_) => {

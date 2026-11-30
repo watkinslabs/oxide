@@ -49,6 +49,8 @@ pub use crate::mntns::{
 // Mount-propagation engine (peer/slave fan-out) lives in a submodule to hold
 // the line cap; its public surface stays `vfs::mount::*` verbatim.
 mod anon;
+mod pin;
+pub use pin::MountPin;
 pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, create_ns_mount, dissolve_anon, graft_anon_mount_at};
 
 // The namespace form of `fsmount(2)` and `open_tree(2)`: ONE constructor for the

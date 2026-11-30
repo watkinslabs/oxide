@@ -29,6 +29,7 @@ use super::types::VfsPath;
 pub fn vfs_create_at(dir: &VfsPath, name: &str, mode: u32, ctx: &CreateCtx<'_>)
     -> KResult<(InodeRef, Arc<Dentry>)>
 {
+    let _write = crate::mount::mount_write_guard(dir.mnt_id)?;
     may_create(&dir.inode, ctx.cred)?;
     // A new name changes the directory, so a delegation holder's cached listing
     // must be recalled before the object appears. After the permission gate: a

@@ -64,6 +64,7 @@ pub fn open_file_at(
         let needs_trunc = flags.contains(OpenFlags::O_TRUNC);
         let truncate = needs_trunc && matches!(inode.file_type(), crate::types::FileType::Regular);
         if truncate && mnt_write_readonly(mnt_id) { return Err(VfsError::Erofs); }
+        let _write = if truncate { Some(crate::mount::mount_write_guard(mnt_id)?) } else { None };
         let file_flags = flags - OpenFlags::O_CLOEXEC;
         // Write admission for the DESCRIPTION, in the fixed order: the inode
         // writer counter first (`ETXTBSY` against a running executable), then
