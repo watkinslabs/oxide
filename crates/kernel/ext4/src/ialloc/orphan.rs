@@ -366,7 +366,7 @@ impl Mount {
                 self.check_inode_write_for_tests(ino)?;
                 bytes[0x04..0x08].fill(0);
                 bytes[0x6C..0x70].fill(0);
-                bytes[0x1C..0x20].fill(0);
+                crate::inode::set_i_blocks(bytes, &self.sb, 0)?;
                 bytes[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&super::DELETED_DTIME.to_le_bytes());
                 let flags = u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap());
                 if flags & EXT4_EXTENTS_FL == 0 { bytes[0x28..0x28 + I_BLOCK_LEN].fill(0); }
@@ -392,3 +392,7 @@ impl Mount {
     }
 
 }
+
+#[cfg(test)]
+#[path = "orphan/tests/counts.rs"]
+mod count_tests;

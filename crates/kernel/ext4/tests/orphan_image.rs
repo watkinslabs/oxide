@@ -159,6 +159,27 @@ fn disk_word(disk: &dyn BlockDevice, byte: u64) -> u32 {
     u32::from_le_bytes(req.buffer[off..off + 4].try_into().unwrap())
 }
 
+fn persisted_orphan_file_record(m: &ext4::Mount, disk: &dyn BlockDevice, ino: u32) -> u64 {
+    let bs = u64::from(m.sb.block_size);
+    let file = m.read_inode(m.sb.orphan_file_inum).unwrap();
+    let mut found = None;
+    for (logical, physical, len, unwritten) in m.extent_map(file.ino).unwrap() {
+        assert!(!unwritten);
+        for offset in 0..u64::from(len).min(file.size.div_ceil(bs).saturating_sub(u64::from(logical))) {
+            let block = physical + offset;
+            let mut request = BlockRequest::new_read(block * bs / u64::from(SECTOR),
+                (bs / u64::from(SECTOR)) as u32, SECTOR);
+            disk.submit_sync(&mut request).unwrap();
+            for (slot, bytes) in request.buffer[..bs as usize - 8].chunks_exact(4).enumerate() {
+                if u32::from_le_bytes(bytes.try_into().unwrap()) == ino {
+                    assert!(found.replace(block * bs + (slot * 4) as u64).is_none(), "duplicate persisted orphan record");
+                }
+            }
+        }
+    }
+    found.expect("inode has a persisted orphan-file slot")
+}
+
 #[test]
 fn failed_orphan_recovery_preserves_the_record_and_refuses_mount_until_retry() {
     use ext4::superblock::{INCOMPAT_RECOVER, SB_OFF_FEATURE_INCOMPAT,
@@ -177,7 +198,7 @@ fn failed_orphan_recovery_preserves_the_record_and_refuses_mount_until_retry() {
                 m.set_inode_size(ino, bs).unwrap();
                 m.orphan_add(ino).unwrap();
             }
-            let record = if orphan_file { m.extent_map(m.sb.orphan_file_inum).unwrap()[0].1 * bs }
+            let record = if orphan_file { persisted_orphan_file_record(&m, &*disk, ino) }
                 else { SUPERBLOCK_OFFSET + SB_OFF_LAST_ORPHAN as u64 };
             let free = m.state_free_blocks();
             assert_eq!(disk_word(&*disk, record), ino);

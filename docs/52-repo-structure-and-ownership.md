@@ -212,7 +212,9 @@ must use grouped paths from day one.
    PAs reserve disk-free tails under that group owner, and retained PA leases
    exclude pressure reclaim until their original allocation context retires.
    Physical mapping removal owns block-quota release; final inode deletion owns
-   inode-quota release. The journal superblock defines full and fast-log boundaries.
+   inode-quota release. Final inode-slot release encodes zero allocation sectors
+   through the same count codec as mapping and xattr publication, including
+   high count words and huge-file units. The journal superblock defines full and fast-log boundaries.
    A sealed checkpoint pass retains one journal mapping/header through home
    writes and tail retirement; failure restores pending ownership without reclamation.
    Checkpoint target selection borrows newest retained block images; the shared
