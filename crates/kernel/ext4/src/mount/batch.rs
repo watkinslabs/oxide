@@ -111,9 +111,9 @@ impl Mount {
             }
             batched
         };
-        self.journal_handle_start();
+        let handle = self.journal_handle_start();
         let result = self.stage_inode_flags(ino, flags, ctime).and_then(|()| self.commit_batch_inner());
-        self.journal_handle_stop();
+        drop(handle);
         if !batched {
             let mut state = self.state.lock();
             state.batch = false;
@@ -201,21 +201,6 @@ impl Mount {
             block::pagecache::wake_flusher();
         }
         Ok(())
-    }
-
-    /// Stop one nested user. Published metadata remains in the transaction
-    /// on operation error; callers own cleanup of their unlinked resources.
-    pub(super) fn journal_handle_stop(&self) {
-        let mut s = self.state.lock();
-        let id = crate::mount::core::ctx_id();
-        let Some(handle) = s.handles.get_mut(&id) else { return; };
-        debug_assert!(handle.depth != 0);
-        handle.depth -= 1;
-        if handle.depth == 0 {
-            s.handles.remove(&id);
-            debug_assert!(s.active_handles != 0);
-            s.active_handles -= 1;
-        }
     }
 
 }
