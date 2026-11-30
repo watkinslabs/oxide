@@ -292,8 +292,11 @@ fn recvfrom_non_tcp_opts(
     // wakeup, so a verdict taken here would be asked many times for one
     // receive transaction; the one message hook has already admitted it.
     // AF_UNIX SOCK_DGRAM.
-    if let SockKind::UnixDgram(q) = &*sock.kind.lock() {
-        let q = q.clone();
+    let dgram = match &*sock.kind.lock() {
+        SockKind::UnixDgram(q) => Some(q.clone()),
+        _ => None,
+    };
+    if let Some(q) = dgram {
         let msg = if opts.peek {
             q.msgs.lock().front().map(|msg| msg.payload.clone())
         } else {
