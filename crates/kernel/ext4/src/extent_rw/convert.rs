@@ -6,6 +6,8 @@
 // WITHOUT publishing the rest, and without paying for the whole preallocation.
 
 mod zeroout;
+mod initialize;
+pub(super) use zeroout::ZeroRange;
 
 use crate::mount::{Mount, MountError};
 
@@ -153,9 +155,9 @@ impl Mount {
     /// underneath — the guarantee the unwritten flag was carrying.
     ///
     /// No-op when `file_blk` maps to a written extent or a hole. MUST run
-    /// inside a `run_journaled` scope (`write_at` does): the metadata change
-    /// stages in the running_buffers and commits atomically, while the zeroing is direct
-    /// data I/O sequenced before that commit.
+    /// inside a `run_journaled` scope (`write_at` does). Unaliased initialization
+    /// precedes replayable mapping publication; old redo aliases retain zero
+    /// replacement through the canonical journal buffer owner.
     /// # C: O(1) metadata + O(converted blocks) zero I/O
     /// Check the already-loaded extent snapshot before touching the inode
     /// table again. Returns whether conversion changed the extent tree; the
@@ -190,7 +192,7 @@ impl Mount {
         // Zero only what actually becomes written: the whole run when it is
         // small enough to convert wholesale, otherwise just the target block.
         let (zero_from, zero_len) = if split { (file_blk, 1) } else { (es, len) };
-        self.zero_extent_blocks(inode, phys + (zero_from - es) as u64, zero_len)?;
+        self.initialize_unwritten_blocks(phys + (zero_from - es) as u64, zero_len)?;
 
         // Conversion shares the range editor: only the intersecting leaf and
         // changed index path participate, without rebuilding unrelated nodes.
@@ -198,9 +200,9 @@ impl Mount {
         Ok(true)
     }
 
-    /// Zero `len` filesystem blocks starting at physical LBA `start_lba` —
-    /// direct data write, not journaled: the not-yet-written blocks of an
-    /// unwritten extent being initialized. # C: O(len) block I/O
+    /// Logical zero writes retain the inode's data mode, including redo for
+    /// initialized contents. Unwritten initialization has a separate I/O contract.
+    /// # C: O(len) block I/O
     pub(super) fn zero_extent_blocks(&self, inode: &crate::inode::Inode, start_lba: u64, len: u32) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
         let zero = alloc::vec![0u8; bs];

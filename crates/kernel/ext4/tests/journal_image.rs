@@ -477,3 +477,6 @@ mod recovery;
 
 #[path = "journal_image/fast_commit.rs"]
 mod fast_commit;
+
+#[path = "journal_image/initialization.rs"]
+mod initialization;

@@ -28,7 +28,7 @@ impl TreeEdit<'_> {
             self.prepare()?;
             if !self.zeroes.is_empty() {
                 let inode = inode::Inode::parse(raw, &self.mount.sb)?;
-                for &(physical, blocks) in &self.zeroes { self.mount.zero_extent_blocks(&inode, physical, blocks)?; }
+                for zero in &self.zeroes { zero.apply(self.mount, &inode)?; }
             }
             let offset = self.mount.inode_byte_offset(self.ino)?;
             let mut ranges: Vec<_> = self.writes.iter().map(|block|

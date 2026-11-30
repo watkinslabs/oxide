@@ -6,7 +6,7 @@ use std::{fs, process::Command};
 
 const BS: usize = 1024;
 
-fn fixture() -> Vec<u8> {
+pub(super) fn fixture() -> Vec<u8> {
     static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
     let id = NEXT.fetch_add(1,core::sync::atomic::Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("oxide-fc-{}-{id}.img", std::process::id()));

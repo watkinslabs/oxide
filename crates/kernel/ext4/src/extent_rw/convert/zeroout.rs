@@ -3,11 +3,22 @@ use alloc::vec::Vec;
 use crate::inode::{self, Extent};
 use crate::mount::{Mount, MountError};
 
+pub(in crate::extent_rw) enum ZeroRange { Initialize(u64, u32), Write(u64, u32) }
+
+impl ZeroRange {
+    pub(in crate::extent_rw) fn apply(&self, mount: &Mount, inode: &crate::inode::Inode) -> Result<(), MountError> {
+        match *self {
+            Self::Initialize(physical, blocks) => mount.initialize_unwritten_blocks(physical, blocks),
+            Self::Write(physical, blocks) => mount.zero_extent_blocks(inode, physical, blocks),
+        }
+    }
+}
+
 impl Mount {
     /// Prepare allocation-free state flags and required zero ranges for one leaf.
     /// # C: O(leaf records + intersecting result records)
     pub(in crate::extent_rw) fn plan_unsplit_leaf(&self, node: &mut [u8], result: &[Extent], eof: u64,
-        split_error: MountError, zeroes: &mut Vec<(u64, u32)>) -> Result<bool, MountError>
+        split_error: MountError, zeroes: &mut Vec<ZeroRange>) -> Result<bool, MountError>
     {
         let header = inode::parse_extent_header_slice(node)?;
         if header.depth != 0 { return Ok(false); }
@@ -38,7 +49,8 @@ impl Mount {
                 if e.is_unwritten() {
                     let count = (hi - lo) as u32;
                     largest_zero = largest_zero.max(count);
-                    zeroes.push((physical, count));
+                    zeroes.push(if old.is_unwritten() { ZeroRange::Initialize(physical, count) }
+                        else { ZeroRange::Write(physical, count) });
                 }
             }
             if cursor != end { return Err(MountError::CorruptExtentTree); }

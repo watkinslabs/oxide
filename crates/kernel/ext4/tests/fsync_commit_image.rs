@@ -461,3 +461,6 @@ fn ordinary_mount_groups_creations_until_fsync_and_recovers_every_name() {
         assert!(sb.deactivate_super());
     }
 }
+
+#[path = "fsync_commit_image/initialization.rs"]
+mod initialization;
