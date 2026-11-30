@@ -4,13 +4,13 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7736 merged borrowed checkpoint/request payload ownership into main50c526076; prior cohorts are included. Finished B3673 refs are deleted. Active checkout kernel-B3657 on fresh B3674-ext4-stripe-contract-coverage. KI1103 owns integration contract reconciliation; KI1093 full credit/restart claim retained via guarded transfer. No allocator policy change to impose a guarantee that normalized goal-first allocation does not provide.
+PR7737 merged stripe coverage reconciliation into main1d5b78754; PR7736 payload-copy removal and PR7735 checkpoint reader ownership are included. Finished B3672/B3673/B3674 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3675-ext4-journal-credit-admission from exact main; KI1093 claim transferred through guarded CLI. Full pre-mutation credits, extension/restart, completion reservations and lock-order caller migration remain incomplete. No persistent layout cache or alternative journal engine introduced.
 
 ## B3674 stripe contract coverage
 
 | Status | Branch | Owner boundary | Evidence |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3674-ext4-stripe-contract-coverage | KI1103 normalized allocation contract | Source4692bc37c preserves exact fallocate stripe preference and verifies normalized fresh-write/append contiguous initialized mapping, full data and independent reopen. Existing goal unit checks exact-stripe alignment and larger unaligned-goal acceptance. No production allocator change. |
+| MERGED / FOCUSED-PASS | B3674-ext4-stripe-contract-coverage | KI1103 normalized allocation contract | Source4692bc37c preserves exact fallocate stripe preference and verifies normalized fresh-write/append contiguous initialized mapping, full data and independent reopen. Existing goal unit checks exact-stripe alignment and larger unaligned-goal acceptance. No production allocator change. |
 | FOCUSED-PASS | B3674-ext4-stripe-contract-coverage | Test-only reconciliation | mount_opt_effects_image25 plus actual goal unit1 pass; no kernel rebuild because source is unchanged from prior both-target checks. Test parent460 and allocation child135 lines. No new guest/full suite or performance measurement. |
 
 ## B3673 checkpoint and request payload ownership
