@@ -209,6 +209,8 @@ must use grouped paths from day one.
    exclude pressure reclaim until their original allocation context retires.
    Physical mapping removal owns block-quota release; final inode deletion owns
    inode-quota release. The journal superblock defines full and fast-log boundaries.
+   A sealed checkpoint pass retains one journal mapping/header through home
+   writes and tail retirement; failure restores pending ownership without reclamation.
    Mount recovery validates the logical prefix before applying the full log.
    Ext4 resolves its committed inode, directory and extent records through
    the allocation and metadata owners before retiring the recovery anchor.

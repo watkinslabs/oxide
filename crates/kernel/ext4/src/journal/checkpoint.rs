@@ -32,15 +32,7 @@ impl Mount {
             core::mem::take(&mut s.pending_checkpoints)
         };
         let last_seq = pending.last().map(|p| p.seq).unwrap_or(0);
-        let result = self.checkpoint_staged(&pending).and_then(|_| {
-            let jinode = self.read_inode(self.sb.journal_inum)?;
-            let log = super::ExtentLogReader::build(self, &jinode)?;
-            let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
-            let jsb = super::JournalSuperblock::parse(&sb_bytes)
-                .map_err(super::map_journal_superblock_error)?;
-            self.mark_journal_clean_seq(&log, &jsb, last_seq.wrapping_add(1),
-                || pending.iter().map(|transaction| transaction.staged.len()).sum())
-        });
+        let result = self.checkpoint_staged(&pending, last_seq);
         if let Err(error) = result {
             self.filesystem_error(error, crate::mount::ErrorPhase::Checkpoint, crate::mount::ErrorDisposition::Abort);
             // A commit can publish a newer transaction while this pass is
@@ -78,7 +70,7 @@ impl Mount {
         result
     }
 
-    fn checkpoint_staged(&self, pending: &[PendingCheckpoint]) -> Result<(), MountError> {
+    fn checkpoint_staged(&self, pending: &[PendingCheckpoint], last_seq: u32) -> Result<(), MountError> {
         let jinode = self.read_inode(self.sb.journal_inum)?;
         let log = super::ExtentLogReader::build(self, &jinode)?;
         let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
@@ -100,7 +92,10 @@ impl Mount {
         crate::fsync_latency::report(b"target-write", started_ns,
             pending.iter().map(|p| p.staged.len() as u64).sum());
 
-        Ok(())
+        // The transaction gate retains this journal view through home writes
+        // and tail retirement; rebuilding its inode mapping here is redundant.
+        self.mark_journal_clean_seq(&log, &jsb, last_seq.wrapping_add(1),
+            || pending.iter().map(|transaction| transaction.staged.len()).sum())
     }
 }
 
@@ -158,3 +153,7 @@ mod tests {
         assert_eq!(ensure_checkpoint_recorded(true), Ok(()));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/checkpoint_reader.rs"]
+mod reader_tests;
