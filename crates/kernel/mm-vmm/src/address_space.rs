@@ -102,6 +102,7 @@ mod fault;
 mod fork;
 mod layout_state;
 mod lifecycle;
+pub use lifecycle::UnpublishedRoot;
 mod mdwe;
 mod mempolicy;
 mod mmap_ops;

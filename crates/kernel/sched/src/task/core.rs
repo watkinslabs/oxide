@@ -3,6 +3,7 @@
 use super::*;
 
 pub struct TaskCore {
+    pub fault_reentry: hal::fault_reentry::FaultState,
     #[cfg(feature = "debug-smp")]
     pub dbg_canary_head: AtomicU64,
     pub tid:  u32,

@@ -21,7 +21,7 @@
 // register into a `PtRegs` (`pt_regs.rs` — the SAME frame the fault
 // and IRQ stubs build) and then loads the dispatcher's argument
 // registers FROM that frame, so the shuffle has no clobber hazard and
-// a5 stays readable (`syscalls::syscall_a5`).
+// a5 stays readable from the saved registers.
 
 use core::cell::UnsafeCell;
 
@@ -236,7 +236,7 @@ core::arch::global_asm!(
     "    mov  r8,  [rsp + 0x38]",              // a3 <- r10
     "    mov  r9,  [rsp + 0x48]",              // a4 <- r8
     // a5 (the frame's r9 slot) exceeds the 6 SysV register args and is read
-    // back out of the frame by `syscalls::syscall_a5`.
+    // back out of the frame by syscall dispatch.
     // SysV wants rsp 16-aligned AT the `call`. Entry rsp = gs:[8], a
     // 16-aligned kstack top; 22 pushes = 0xb0 ≡ 0 (mod 16) — no pad needed.
     "    call oxide_syscall_dispatch",         // returns u64 retval in rax

@@ -497,3 +497,35 @@ fn fault_publication_and_zap_distinguish_slots_in_the_target_root() {
     assert!(open(P4K, false));
     assert!(!open(P2M, false));
 }
+
+#[test]
+fn failed_explicit_install_leaves_only_owned_intermediate_tables_for_teardown() {
+    for available in 0..3 {
+        let mut root = alloc::boxed::Box::new(Table([0; ENTRIES_PER_TABLE]));
+        let root_pa = root.0.as_mut_ptr() as u64;
+        let mut tables = alloc::vec::Vec::new();
+        let mut alloc = || {
+            if tables.len() == available { return None; }
+            let mut table = alloc::boxed::Box::new(Table([0; ENTRIES_PER_TABLE]));
+            let pa = table.0.as_mut_ptr() as u64;
+            tables.push(table);
+            Some(pa)
+        };
+        let leaf = RootWalker::pack_4k_leaf(TEST_PA, crate::PageFlags::READ);
+        // SAFETY: root and all intermediate allocations are live, page-aligned boxes.
+        let result = unsafe { map_at_level_with_root::<RootWalker, _>(
+            root_pa, TEST_VA, 3, leaf, 0, &mut alloc,
+        ) };
+        assert_eq!(result, Err(WalkErr::AllocFailed));
+        let mut released = alloc::vec::Vec::new();
+        // SAFETY: this test is the sole owner of the inactive tree and all tables remain live.
+        unsafe { free_user_tree_leafmap::<RootWalker, _, _, _, _>(
+            root_pa, 0, &mut |_, _, _| panic!("uninstalled leaf freed"), &mut |_, _| panic!(),
+            &mut |_, _| panic!(), &mut |pa| released.push(pa),
+        ); }
+        released.sort_unstable();
+        let mut allocated: alloc::vec::Vec<_> = tables.iter().map(|t| t.0.as_ptr() as u64).collect();
+        allocated.sort_unstable();
+        assert_eq!(released, allocated);
+    }
+}

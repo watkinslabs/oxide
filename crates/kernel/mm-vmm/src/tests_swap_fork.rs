@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use std::collections::HashMap;
 use std::thread_local;
@@ -26,6 +27,7 @@ enum Leaf { Present(u64, u64), Swap(SwapEntry, bool) }
 
 thread_local! {
     static ROOTS: RefCell<HashMap<u64, HashMap<u64, Leaf>>> = RefCell::new(HashMap::new());
+    static FAIL_LEAF: core::cell::Cell<Option<u64>> = const { core::cell::Cell::new(None) };
     static ACTIVE: RefCell<u64> = RefCell::new(PARENT_ROOT);
 }
 
@@ -55,10 +57,13 @@ impl MmuOps for SwapForkMmu {
     }
     unsafe fn flush_va(_va: Va) {}
     fn flush_all_local() {}
-    unsafe fn map_at(root: u64, va: Va, pa: Pa, flags: PageFlags, _size: PageSize) -> Option<Pa> {
-        with_roots(|roots| match roots.entry(root).or_default().insert(va.0, Leaf::Present(pa.0, flags.bits())) {
-            Some(Leaf::Present(old, _)) if old != pa.0 => Some(Pa(old)),
-            _ => None,
+    unsafe fn map_at(root: u64, va: Va, pa: Pa, flags: PageFlags, _size: PageSize, _spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
+        if FAIL_LEAF.with(|slot| slot.get()) == Some(va.0) { return Err(WalkErr::AllocFailed); }
+        with_roots(|roots| {
+            let leaves = roots.entry(root).or_default();
+            if leaves.contains_key(&va.0) { return Err(WalkErr::AlreadyMapped); }
+            leaves.insert(va.0, Leaf::Present(pa.0, flags.bits()));
+            Ok(())
         })
     }
     fn swap_entry_at(root: u64, va: Va) -> Option<SwapEntry> {
@@ -207,4 +212,55 @@ fn an_unregistered_parent_hands_its_child_no_barrier() {
     ).unwrap();
     assert_eq!(child.root_pa(), CHILD_ROOT);
     assert!(!SwapForkMmu::nonpresent_uffd_wp_at(CHILD_ROOT, Va(TEST_VA)));
+}
+
+#[test]
+fn failed_fork_releases_partial_child_and_only_retains_installed_frames() {
+    thread_local! {
+        static RELEASED: RefCell<Vec<Leaf>> = const { RefCell::new(Vec::new()) };
+        static DROPPED_ROOT: core::cell::Cell<Option<u64>> = const { core::cell::Cell::new(None) };
+    }
+    unsafe extern "C" fn release_leaves(root: u64) {
+        with_roots(|roots| {
+            if let Some(leaves) = roots.remove(&root) {
+                RELEASED.with(|out| out.borrow_mut().extend(leaves.into_values()));
+            }
+        });
+    }
+    unsafe extern "C" fn release_root(root: u64) {
+        DROPPED_ROOT.with(|out| out.set(Some(root)));
+    }
+    let parent = parent_with_swap(VmaFlags::PRIVATE);
+    let start = TEST_VA + PAGE_BYTES;
+    parent.mmap(Some(hal::UserVirtAddr::new(start).unwrap()), (2 * PAGE_BYTES) as usize,
+        VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE | VmaFlags::ANONYMOUS,
+        VmaBacking::Anonymous, true).unwrap();
+    for n in 0..2 {
+        let flags = (PageFlags::READ | PageFlags::WRITE | PageFlags::USER).bits();
+        with_roots(|roots| roots.get_mut(&PARENT_ROOT).unwrap().insert(start + n * PAGE_BYTES,
+            Leaf::Present(0x10000 + n * PAGE_BYTES, flags)));
+    }
+    FAIL_LEAF.with(|slot| slot.set(Some(start + PAGE_BYTES)));
+    let mut retained = Vec::new();
+    let mut retained_swap = None;
+    {
+        // SAFETY: the empty hosted child root is exclusively owned by this scope.
+        let _owner = unsafe { crate::UnpublishedRoot::new(CHILD_ROOT, release_leaves, release_root) };
+        let result = parent.fork_cow_pages_with_swap::<SwapForkMmu, _, _, _, _>(
+            CHILD_ROOT, 0, |pa| retained.push(pa),
+            |_, swap| { retained_swap = Some(swap); Ok(()) },
+            |_| panic!("installed swap belongs to the child"), |_| panic!(),
+        );
+        assert!(matches!(result, Err(Error::NoMem)));
+    }
+    FAIL_LEAF.with(|slot| slot.set(None));
+    assert_eq!(retained, [0x10000]);
+    assert_eq!(DROPPED_ROOT.with(|out| out.get()), Some(CHILD_ROOT));
+    RELEASED.with(|out| {
+        let leaves = out.borrow();
+        assert_eq!(leaves.len(), 2);
+        assert!(leaves.iter().any(|v| matches!(v, Leaf::Present(0x10000, _))));
+        assert!(leaves.iter().any(|v| matches!(v, Leaf::Swap(entry, false) if Some(*entry) == retained_swap)));
+    });
+    assert!(SwapForkMmu::translate(Va(start + PAGE_BYTES)).unwrap().1.contains(PageFlags::WRITE));
 }

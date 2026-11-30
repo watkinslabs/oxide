@@ -39,6 +39,7 @@ use crate::Error;
 /// through unmap-then-map so this stays satisfied.
 #[derive(Default)]
 struct HostPt {
+    map_at_error: Option<hal::pt_walker::WalkErr>,
     marker: Option<u64>,
     leaves: HashMap<u64, (u64, u64)>, // va -> (pa, flags)
 }
@@ -106,14 +107,15 @@ impl MmuOps for HostMmu {
     unsafe fn flush_va(_va: Va) {}
     fn flush_all_local() {}
 
-    unsafe fn map_at(_root_pa: u64, va: Va, pa: Pa, flags: PageFlags, _size: PageSize) -> Option<Pa> {
-        // For tests we have a single PT. Treat map_at like map; if a
-        // different PA is at the slot, overwrite (Linux semantics) and
-        // return the displaced PA per the F157-A1 trait contract.
+    unsafe fn map_at(_root_pa: u64, va: Va, pa: Pa, flags: PageFlags, _size: PageSize, _spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
         pt_with(|pt| {
+            if let Some(error) = pt.map_at_error { return Err(error); }
+            if pt.leaves.get(&va.0).is_some_and(|(old, _)| *old != pa.0) {
+                return Err(hal::pt_walker::WalkErr::AlreadyMapped);
+            }
             if pt.marker == Some(va.0) { pt.marker = None; }
-            let prev = pt.leaves.insert(va.0, (pa.0, flags.bits()));
-            prev.filter(|(old, _)| (old >> 12) != (pa.0 >> 12)).map(|(old, _)| Pa(old))
+            pt.leaves.insert(va.0, (pa.0, flags.bits()));
+            Ok(())
         })
     }
 
@@ -370,4 +372,36 @@ fn an_ordinary_read_fault_installs_a_page_with_no_barrier() {
     let flags = pt_with(|pt| PageFlags::from_bits_retain(pt.leaves.get(&0x51_0000).expect("page installed").1));
     assert!(!flags.contains(PageFlags::UFFD_WP));
     assert!(flags.contains(PageFlags::WRITE));
+}
+
+#[test]
+fn failed_page_table_install_releases_first_touch_frame_and_charge() {
+    use hal::pt_walker::WalkErr;
+    for (walk_error, fault_error) in [
+        (WalkErr::AllocFailed, Error::NoMem),
+        (WalkErr::AlreadyMapped, Error::Fault),
+        (WalkErr::HitHugeOrBlock, Error::Fault),
+    ] {
+        reset_pt();
+        let mm = mk_anon_as(0x40_0000, 0x40_2000);
+        let fresh = fresh_pa();
+        let drops = Cell::new(0);
+        let charges = Cell::new(0);
+        pt_with(|pt| pt.map_at_error = Some(walk_error));
+        // SAFETY: fresh_pa supplies writable storage for a zero-filled anonymous page.
+        let result = unsafe {
+            mm.handle_page_fault_cow_rmap::<HostMmu, _, _, _, _, _, _, _, _, _>(
+                hal::UserVirtAddr::new(0x40_0000).unwrap(),
+                FaultKind::NotPresent { access: FaultAccess::Write }, 0, false,
+                || Some(fresh), |_| 0,
+                |pa| { assert_eq!(pa, fresh); drops.set(drops.get() + 1); },
+                |_, _, _| panic!("uninstalled page acquired rmap"), |_| {},
+                |_| false, || { charges.set(charges.get() + 1); Ok(()) },
+                || charges.set(charges.get() - 1), |_| {},
+            )
+        };
+        assert_eq!(result, Err(fault_error));
+        assert_eq!((drops.get(), charges.get()), (1, 0));
+        assert!(HostMmu::translate(Va(0x40_0000)).is_none());
+    }
 }

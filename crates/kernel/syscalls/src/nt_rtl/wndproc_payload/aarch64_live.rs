@@ -24,7 +24,7 @@ pub(crate) fn begin(hwnd: u64, message: u64, wparam: u64, wndproc: u64, bytes: &
             if !mm.find_vma(target).is_some_and(|vma| vma.prot.contains(vmm::VmaProt::EXEC)) { return Err(INVALID); }
         }
     }
-    let regs = hal_aarch64::current_svc_frame();
+    let regs = crate::arch_frame::current_svc_frame();
     if regs.is_null() { return Err(INVALID); }
     // SAFETY: active syscall frame belongs exclusively to this current Task.
     let frame = unsafe { &mut *regs };

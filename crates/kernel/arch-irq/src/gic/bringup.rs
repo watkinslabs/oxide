@@ -84,6 +84,10 @@ pub unsafe fn enable(gicd_va: u64, gicr_va: u64) -> GicStatus {
         super::sgi::enable_sgi_on(gicr_va, super::sgi::RESCHED_SGI);
         super::sgi::enable_sgi_on(gicr_va, super::sgi::CALL_FUNCTION_SGI);
 
+        // Register the banked timer line before diagnostics or scheduler startup.
+        // APs replay this same level-triggered registration on their own GICR.
+        hal_aarch64::timer::timer_disarm();
+        super::lines::enable_intid_level(crate::gicdef::CNTV_PPI);
         GicStatus::Enabled { typer, gicd_iidr, gicr_typer_lo }
     }
 }

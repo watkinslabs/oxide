@@ -25,6 +25,7 @@ impl AddressSpace {
         new_root_pa: u64,
         hhdm_offset: u64,
         mut alloc_frame: F,
+        mut release_frame: impl FnMut(u64),
     ) -> KResult<Arc<Self>> {
         let src = self.vmas.read();
         let mut dst = VmaTree::new();
@@ -65,9 +66,13 @@ impl AddressSpace {
                         core::ptr::copy_nonoverlapping(s, d, PAGE_SIZE_BYTES as usize);
                     }
                     let pte_flags = vma.page_flags();
-                    // SAFETY: new_root_pa carries kernel-half clone of master per P2-19; va page-aligned in user range; dst_pa fresh; flags carry USER per `11§5`.
-                    unsafe {
-                        M::map_at(new_root_pa, Va(va), Pa(dst_pa), pte_flags, PageSize::P4K);
+                    let mapped = hal::table_frames::with_spare(new_root_pa, |spare| {
+                        // SAFETY: the child root is unpublished and the destination is a fresh frame.
+                        unsafe { M::map_at(new_root_pa, Va(va), Pa(dst_pa), pte_flags, PageSize::P4K, spare) }
+                    });
+                    if let Err(error) = mapped {
+                        release_frame(dst_pa);
+                        return Err(crate::map_walk_error(error));
                     }
                     // Eager fork copies base pages only; a huge mapping never
                     // reaches here because it takes the shared path.

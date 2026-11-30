@@ -162,8 +162,6 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
     // Production timer arming will live alongside scheduler bring-up.
     debug_irq! {
         let pre = gic::TICK_COUNT.load(core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: GIC is mapped + enabled; INTID 27 is the QEMU-virt CNTV PPI.
-        unsafe { gic::enable_intid(27); }
         // SAFETY: timer sysregs are unprivileged at EL1; INTID 27 was just enabled at the distributor.
         unsafe { arm_timer::timer_periodic(10_000); }
         // SAFETY: opening DAIF.I lets the GIC deliver the CNTV line via VBAR_EL1[0x280] → oxide_arm_irq_dispatch.

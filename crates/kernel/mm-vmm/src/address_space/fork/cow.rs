@@ -278,8 +278,6 @@ impl AddressSpace {
                 // M::translate reads the active PT for the parent.
                 if let Some((src_pa, src_flags)) = Some(M::translate(Va(va))).flatten() {
                     let pa = src_pa.0 & !(step - 1);
-                    // Bump per-page refcount: child + parent both ref it.
-                    inc_ref(pa);
                     // Compute child PTE flags. If the VMA is writable,
                     // strip the W bit so first-write triggers
                     // copy-on-write split. Else use the VMA prot
@@ -305,10 +303,16 @@ impl AddressSpace {
                     if (0x7ffff6000000..0x7ffff8000000).contains(&va) {
                         crate::tailwatch::log_install(b"fork", 2, 0, va, pa, new_root_pa);
                     }
-                    // SAFETY: new_root_pa carries kernel-half clone; va aligned in user range; flags carry USER per `11§5`; pa is the parent's mapped frame whose refcount we just bumped.
-                    unsafe {
-                        M::map_at(new_root_pa, Va(va), Pa(pa), child_flags, granule);
+                    let mapped = hal::table_frames::with_spare(new_root_pa, |spare| {
+                        // SAFETY: child is unpublished; the locked parent VMA pins its source leaf.
+                        unsafe { M::map_at(new_root_pa, Va(va), Pa(pa), child_flags, granule, spare) }
+                    });
+                    if let Err(error) = mapped {
+                        // Earlier private parent leaves may already be write-protected.
+                        hal::tlb::shootdown_others_all(self.cpumask_full().as_words());
+                        return Err(crate::map_walk_error(error));
                     }
+                    inc_ref(pa);
                     tally.add(class_of(&vma.backing), step / PAGE_SIZE_BYTES);
                     // If parent's PTE was writable, remap RO so the
                     // next parent write also triggers COW split. The

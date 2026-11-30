@@ -39,9 +39,13 @@ impl MmuOps for RecMmu {
     }
     unsafe fn flush_va(_va: Va) {}
     fn flush_all_local() {}
-    unsafe fn map_at(_root: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa> {
-        // SAFETY: this fixture records one address space and owns its simulated leaf.
-        unsafe { Self::map(va, pa, flags, size) }
+    unsafe fn map_at(_root: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize, _spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
+        if Self::translate(va).is_some_and(|(old, _)| old != pa) {
+            return Err(hal::pt_walker::WalkErr::AlreadyMapped);
+        }
+        // SAFETY: the hosted fixture has one active root and the slot was checked above.
+        unsafe { Self::map(va, pa, flags, size); }
+        Ok(())
     }
     unsafe fn activate(_root_pa: u64) {}
 }

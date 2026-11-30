@@ -89,8 +89,9 @@ impl AddressSpace {
             let installed = unsafe {
                 self.map_if_absent_when::<M>(vma, Va(va), Pa(frame.pa), flags, PageSize::P4K, || snapshot.current())
             };
-            if !installed {
+            if installed != Ok(true) {
                 dec_ref(frame.pa);
+                if installed.is_err() { break; }
             }
             va += PAGE_SIZE_BYTES;
         }

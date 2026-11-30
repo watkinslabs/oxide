@@ -142,9 +142,9 @@ impl AddressSpace {
                     let installed = unsafe {
                         self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
                     };
-                    if !installed {
+                    if installed != Ok(true) {
                         dec_ref(spa);
-                        return Ok(());
+                        return installed.map(|_| ());
                     }
                     if around_ok && !matches!(access, FaultAccess::Write) {
                         // SAFETY: the demand leaf is committed and the same
@@ -450,9 +450,9 @@ impl AddressSpace {
                 let installed = unsafe {
                     self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K, || snapshot.current())
                 };
-                if !installed {
+                if installed != Ok(true) {
                     dec_ref(pa);
-                    return Ok(());
+                    return installed.map(|_| ());
                 }
                 if around_ok && !matches!(access, FaultAccess::Write) {
                     // SAFETY: the demand leaf is committed and the same live

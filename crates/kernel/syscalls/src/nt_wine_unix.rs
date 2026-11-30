@@ -217,7 +217,7 @@ fn enter_x64_native_unix_call(callable: u64, call: NtCall) -> Result<(), u64> {
 
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
 fn enter_aarch64_native_unix_call(callable: u64, call: NtCall) -> Result<(), u64> {
-    let frame = hal_aarch64::current_svc_frame();
+    let frame = crate::arch_frame::current_svc_frame();
     if frame.is_null() { return Err(STATUS_INVALID_PARAMETER); }
     // SAFETY: current_svc_frame is this task's live SVC frame and the NT
     // dispatcher exclusively owns it until the exception-return epilogue.

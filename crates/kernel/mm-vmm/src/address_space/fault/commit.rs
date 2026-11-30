@@ -40,7 +40,7 @@ impl AddressSpace {
         pa: Pa,
         flags: PageFlags,
         size: PageSize,
-    ) -> bool {
+    ) -> crate::KResult<bool> {
         // SAFETY: caller transfers the aligned leaf and mapping reference.
         unsafe { self.map_if_absent_when::<M>(expected, va, pa, flags, size, || true) }
     }
@@ -49,8 +49,8 @@ impl AddressSpace {
     /// # SAFETY: same frame lifetime and alignment as map_if_absent.
     pub(super) unsafe fn map_if_absent_when<M: MmuOps>(
         &self, expected: &Vma, va: Va, pa: Pa, flags: PageFlags, size: PageSize,
-        current: impl FnOnce() -> bool,
-    ) -> bool {
+        current: impl Fn() -> bool,
+    ) -> crate::KResult<bool> {
         // SAFETY: the caller owns the mapping reference for this installation.
         unsafe { self.commit_fault_leaf::<M>(expected, va, pa, flags, size, current, |_| {}) }
     }
@@ -60,26 +60,25 @@ impl AddressSpace {
     /// The caller owns the aligned frame and a reference suitable for the requested leaf.
     pub(super) unsafe fn commit_fault_leaf<M: MmuOps>(
         &self, expected: &Vma, va: Va, pa: Pa, flags: PageFlags, size: PageSize,
-        current: impl FnOnce() -> bool, installed: impl FnOnce(&Vma),
-    ) -> bool {
-        let tree = self.vmas.read();
-        let Some(address) = hal::UserVirtAddr::new(va.0) else { return false };
-        let Some(live) = tree.find_containing(address) else { return false };
-        if !vma_matches(live, expected) { return false; }
-        let _pt = self.lock_page_table();
-        // SAFETY: the mapping guard pins the live range and the PTE lock covers this walk and install.
-        let available = unsafe { M::fault_slot_available(self.root_pa(), va, size, flags.contains(PageFlags::UFFD_WP)) };
-        if !available || !current() {
-            return false;
-        }
-        // SAFETY: the held per-mm lock serializes the empty-slot check and
-        // install. The CPU running a prefault can own a different translation root.
-        let replaced = unsafe { M::map_at(self.root_pa(), va, pa, flags, size) };
-        debug_assert!(replaced.is_none(), "empty PTE install displaced a leaf");
-        if replaced.is_none() {
+        current: impl Fn() -> bool, mut installed: impl FnMut(&Vma),
+    ) -> crate::KResult<bool> {
+        hal::table_frames::with_spare(self.root_pa(), |spare| {
+            let tree = self.vmas.read();
+            let Some(address) = hal::UserVirtAddr::new(va.0) else { return Ok(false) };
+            let Some(live) = tree.find_containing(address) else { return Ok(false) };
+            if !vma_matches(live, expected) { return Ok(false); }
+            let _pt = self.lock_page_table();
+            // SAFETY: the mapping guard pins the live range and the PTE lock covers this walk and install.
+            let available = unsafe { M::fault_slot_available(self.root_pa(), va, size, flags.contains(PageFlags::UFFD_WP)) };
+            if !available || !current() {
+                return Ok(false);
+            }
+            // SAFETY: the held per-mm lock serializes the empty-slot check and
+            // install. The CPU running a prefault can own a different translation root.
+            unsafe { M::map_at(self.root_pa(), va, pa, flags, size, spare)?; }
             self.accounting.install_pte(live);
             installed(live);
-        }
-        replaced.is_none()
+            Ok(true)
+        }).map_err(crate::map_walk_error)
     }
 }

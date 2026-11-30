@@ -91,10 +91,15 @@ impl MmuOps for MultiMmu {
     }
     unsafe fn flush_va(_va: Va) {}
     fn flush_all_local() {}
-    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, _s: PageSize) -> Option<Pa> {
+    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, _s: PageSize, _spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
         ROOTS.with(|r| {
-            let prev = r.borrow_mut().entry(root_pa).or_default().insert(va.0, (pa.0, flags.bits()));
-            prev.filter(|(old, _)| (old >> 12) != (pa.0 >> 12)).map(|(old, _)| Pa(old))
+            let mut roots = r.borrow_mut();
+            let leaves = roots.entry(root_pa).or_default();
+            if leaves.get(&va.0).is_some_and(|(old, _)| *old != pa.0) {
+                return Err(hal::pt_walker::WalkErr::AlreadyMapped);
+            }
+            leaves.insert(va.0, (pa.0, flags.bits()));
+            Ok(())
         })
     }
     unsafe fn activate(root_pa: u64) { activate_root(root_pa); }

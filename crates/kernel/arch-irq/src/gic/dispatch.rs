@@ -96,8 +96,8 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
         // so the level-triggered line drops and re-arms for the next
         // period; otherwise the IRQ would re-fire immediately on
         // eret. Period is published by `arm_timer::timer_periodic`.
-        if intid == 27 { crate::irqstat::hit_timer(); }
-        if intid == 27 {
+        if intid == crate::gicdef::CNTV_PPI { crate::irqstat::hit_timer(); }
+        if intid == crate::gicdef::CNTV_PPI {
             let p = hal_aarch64::timer::period() as u64;
             if p != 0 {
                 // SAFETY: CNTV_TVAL_EL0 is an unprivileged sysreg; writing it advances CVAL past the current count, deasserting the line.
@@ -128,7 +128,7 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
         unsafe { eoi(raw); }
         // Timer-hook work is BSP-only. APs arm their own CNTV (above,
         // per-CPU reload stays) and reach here too; they only resched.
-        if intid == 27 {
+        if intid == crate::gicdef::CNTV_PPI {
             // /proc/stat per-CPU cputime accounting runs on EVERY CPU when its
             // own CNTV timer fires (Linux per-CPU kcpustat). Was the timer
             // taken from EL0 (user)? SPSR_EL1 mode bits 3:0 == 0 (EL0t) = user.

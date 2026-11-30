@@ -7,16 +7,11 @@
 // exception handling.
 
 pub mod paranoid;
-mod frame;
 mod stubs;
 #[path = "fault_labels.rs"]
 mod labels;
 
 pub use stubs::vector_stub_addr;
-#[allow(unused_imports)]
-pub use frame::{capture_current_fault_frame, current_fault_frame, current_fault_rip,
-    current_fault_rsp, restore_current_fault_frame};
-
 use crate::pt_regs::PtRegs;
 
 /// Optional fault handler. Default is `default_handler` which
@@ -25,9 +20,9 @@ use crate::pt_regs::PtRegs;
 /// is in. The returned `bool` is the recovery signal: `true` =
 /// asm pops the frame and `iretq`s (CPU retries the faulting
 /// instruction); `false` = asm halts forever.
-pub type FaultHandler = fn(vec: u64, error: u64, rip: u64, cr2: u64) -> bool;
+pub type FaultHandler = fn(&PtRegs, u64) -> bool;
 
-fn default_handler(_vec: u64, _error: u64, _rip: u64, _cr2: u64) -> bool { false }
+fn default_handler(_regs: &PtRegs, _cr2: u64) -> bool { false }
 
 static FAULT_HANDLER: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(default_handler as *const () as *mut ());
@@ -133,12 +128,12 @@ pub unsafe fn install_fault_handler(h: FaultHandler) -> FaultHandler {
     unsafe { core::mem::transmute::<*mut (), FaultHandler>(prev) }
 }
 
-// Sole caller is `oxide_fault_print_rust`, which only exists on the kernel target.
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-fn current_handler() -> FaultHandler {
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+fn dispatch(regs: &PtRegs, cr2: u64) -> bool {
     let p = FAULT_HANDLER.load(core::sync::atomic::Ordering::Acquire);
     // SAFETY: non-null by initialisation; written only by `install_fault_handler` with valid `FaultHandler` values.
-    unsafe { core::mem::transmute::<*mut (), FaultHandler>(p) }
+    let handler = unsafe { core::mem::transmute::<*mut (), FaultHandler>(p) };
+    handler(regs, cr2)
 }
 
 /// NMI backtrace: dump this CPU's id + RIP/RSP/RFLAGS + GPRs. Called from
@@ -226,9 +221,6 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
         klog::write_primary_hex_u64(f.rsp);
         klog::write_primary_raw(b"\n");
     }
-    // F158: publish the live frame so the kernel SIGSEGV delivery path
-    // can rewrite it for catchable user signals.
-    let _frame_guard = frame::publish(regs);
     // NMI (vector 2): cross-CPU backtrace poke from the hard-lockup
     // detector / sysrq. NMI is delivered through IF=0, so this lands even
     // on a CPU spinning in a spinlock deadlock with interrupts masked.
@@ -292,9 +284,10 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
     // says nothing about kernel nesting, and cannot run away this way: it is
     // either resolved or turned into a signal, and either answer returns to
     // userspace rather than re-entering the dispatcher one frame deeper.
-    if (f.cs & 3) == 0
-        && hal::fault_reentry::enter(fault_cpu(), fault_key(f.vector, f.rip, cr2), f.rsp,
-                                     hal::KERNEL_STACK_BYTES as u64) == hal::fault_reentry::Verdict::Runaway {
+    let guard = (!f.from_user()).then(|| hal::fault_reentry::enter(
+        fault_cpu, fault_key(f.vector, f.rip, cr2), f.rsp,
+    ));
+    if matches!(guard, Some(Err(_))) {
         // Same emit gate as the oops printer below: `debug-watchdog` is
         // default-on via the boot crates, so every shipped build carries this
         // line and a healthy boot emits none of it.
@@ -317,7 +310,7 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
     // demand-page) is normal kernel operation per `11§5` — silent in
     // production, no log line. Only log loudly when we're about to
     // halt (handler returned false → unrecoverable).
-    let mut handled = (current_handler())(f.vector, f.error, f.rip, cr2);
+    let mut handled = dispatch(f, cr2);
     if !handled && (f.cs & 3) == 0 && fixup_eligible(f.vector, cr2) {
         if let Some(fixup) = crate::exception_table::lookup(f.rip) {
             f.rip = fixup;
@@ -447,10 +440,6 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
         // is indistinguishable from a wedge.
         if klog::oops::panic_on_oops() { klog::oops::escalate_oops(); }
     }
-    // Retire this frame's runaway record. The fault is settled — resolved,
-    // fixed up, or about to halt — so it is no longer in flight and must not
-    // make the next fault at the same address look like a recursion.
-    if (f.cs & 3) == 0 { hal::fault_reentry::leave(fault_cpu(), f.rsp); }
     handled
 }
 
@@ -459,7 +448,7 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
 /// structure is up — a fault during early boot is exactly when it must.
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) fn fault_cpu() -> usize { hal::fault_reentry::slot(crate::cpuid::initial_apic_id() as u64) }
+pub(crate) fn fault_cpu() -> usize { crate::cpuid::initial_apic_id() as usize }
 
 /// What makes two faults "the same" for the runaway guard: a #PF repeats on its
 /// faulting ADDRESS, everything else on the instruction that raised it.
@@ -492,4 +481,46 @@ pub fn fixup_eligible(vector: u64, cr2: u64) -> bool {
         VEC_GP => true,
         _ => false,
     }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    extern crate std;
+
+    #[test]
+    fn nested_dispatch_and_worker_handoff_keep_the_original_trap_registers() {
+        fn resolve(regs: &PtRegs, address: u64) -> bool {
+            assert_eq!(regs.rcx, address);
+            if regs.vector == 14 {
+                let nested = PtRegs { rcx: address + 1, vector: 13, ..PtRegs::default() };
+                // Resume the outer work on a distinct worker while a different
+                // frame from the same task is dispatched on the original one.
+                std::thread::scope(|scope| {
+                    let resume = scope.spawn(|| assert_eq!(regs.rsp, 0x1234));
+                    assert!(dispatch(&nested, address + 1));
+                    resume.join().unwrap();
+                });
+                assert_eq!(regs.rcx, address);
+            }
+            true
+        }
+        let outer = PtRegs { rcx: 0x56, rsp: 0x1234, vector: 14, ..PtRegs::default() };
+        // SAFETY: only this hosted test installs a handler, both functions are static.
+        let previous = unsafe { install_fault_handler(resolve) };
+        assert!(dispatch(&outer, 0x56));
+        // SAFETY: every invocation completed and the saved handler is static.
+        unsafe { install_fault_handler(previous); }
+    }
+
+    #[test]
+    fn page_fault_entry_snapshots_cr2_before_interrupt_enable() {
+        let asm = include_str!("fault/stubs.rs");
+        let capture = asm.find("call oxide_fault_capture_cr2").unwrap();
+        let forward = capture + asm[capture..].find("mov  rsi, rax").unwrap();
+        let sti = forward + asm[forward..].find("    sti").unwrap();
+        let dispatch = sti + asm[sti..].find("call oxide_fault_print_rust").unwrap();
+        assert!(capture < forward && forward < sti && sti < dispatch);
+    }
+
 }

@@ -44,6 +44,26 @@ fn program(deadline_ns: u64) -> bool {
 pub fn install() {
     #[cfg(target_os = "oxide-kernel")]
     sched::timers::install_deadline_programmer(program);
+    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+    start_arm_clockevent(crate::gic::gicr_base());
+}
+
+/// Bring this CPU's registered virtual timer online before it can schedule.
+/// # C: O(deadline selection)
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub(crate) fn start_arm_clockevent(gicr: u64) {
+    use crate::gicdef::{GICR_ISENABLER0, GICR_SGI_OFFSET};
+    assert_ne!(gicr, 0, "missing clockevent redistributor");
+    let enabled = (gicr + GICR_SGI_OFFSET + GICR_ISENABLER0 as u64) as *const u32;
+    // SAFETY: CPU bring-up supplies this PE's mapped redistributor after private IRQ setup.
+    let enabled = unsafe { enabled.read_volatile() };
+    assert!(start_clockevent(enabled, || program(sched::timers::next_interrupt_deadline())),
+        "virtual timer PPI or first scheduler deadline unavailable");
+}
+
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "oxide-kernel")))]
+fn start_clockevent(enabled: u32, arm: impl FnOnce() -> bool) -> bool {
+    enabled & (1 << crate::gicdef::CNTV_PPI) != 0 && arm()
 }
 
 // `rearm` used to do two unrelated jobs at once, and because they have
@@ -101,4 +121,12 @@ pub fn service_wait_deadlines() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn virtual_timer_requires_its_local_ppi_and_an_accepted_deadline() {
+        use super::start_clockevent;
+        assert!(!start_clockevent(3, || panic!("armed disabled boot CPU timer")));
+        let enabled = 3 | (1 << crate::gicdef::CNTV_PPI);
+        assert!(!start_clockevent(enabled, || false));
+        assert!(start_clockevent(enabled, || true));
+    }
 }

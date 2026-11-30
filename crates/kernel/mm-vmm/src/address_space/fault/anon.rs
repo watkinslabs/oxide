@@ -63,10 +63,10 @@ impl AddressSpace {
                     live.anon_pages.store(true, core::sync::atomic::Ordering::Release);
                 })
         };
-        if !installed {
+        if installed != Ok(true) {
             dec_ref(pa);
             uncharge_anon();
-            return Ok(());
+            return installed.map(|_| ());
         }
         Ok(())
     }

@@ -18,7 +18,7 @@ const LAPIC_VA: u64 = KERNEL_DEVICE_BASE | (LAPIC_PHYS & 0xFFFF_FFFF);
 /// `hal_x86_64::mmu_ops::X86Mmu`), enables LAPIC, runs the polled
 /// + IRQ-driven timer smokes (gated `debug-vmm` / `debug-irq`).
 /// # SAFETY: caller is the boot path; allocator up; PMM ready;
-/// `mmu_ops::set_hhdm_offset` + `set_frame_alloc` already invoked
+/// `mmu_ops::set_hhdm_offset` + `hal::table_frames::install_frames` already invoked
 /// for x86; single-CPU; IRQs masked at entry.
 /// # C: O(walk depth × 2) for the maps; spin loops dominate runtime.
 /// # Ctx: pre-init, IRQ-off (entry), single-CPU

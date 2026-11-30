@@ -154,9 +154,9 @@ impl AddressSpace {
                 let installed = unsafe {
                     self.map_if_absent::<M>(&vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
                 };
-                if !installed {
+                if installed != Ok(true) {
                     dec_ref(pa);
-                    return Ok(());
+                    return installed.map(|_| ());
                 }
                 Ok(())
             }

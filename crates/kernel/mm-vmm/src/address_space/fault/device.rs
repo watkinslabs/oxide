@@ -34,8 +34,8 @@ impl AddressSpace {
                 vma, Va(va_page), Pa(pa), vma.page_flags(), PageSize::P4K,
             )
         };
-        if !installed { dec_ref(pa); }
-        Ok(())
+        if installed != Ok(true) { dec_ref(pa); }
+        installed.map(|_| ())
     }
 
     /// Map a kernel-owned frame such as vvar into userspace.
@@ -69,8 +69,8 @@ impl AddressSpace {
         let installed = unsafe {
             self.map_if_absent::<M>(vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
         };
-        if !installed { dec_ref(pa); }
-        Ok(())
+        if installed != Ok(true) { dec_ref(pa); }
+        installed.map(|_| ())
     }
 
     /// Map a VMA_PFNMAP-style physical device range directly into userspace.
@@ -105,7 +105,6 @@ impl AddressSpace {
         // driver for as long as the mapping exists, so there is no frame lifetime here.
         unsafe {
             self.map_if_absent::<M>(vma, Va(va_page), Pa(base_pa + off), pte_flags, PageSize::P4K)
-        };
-        Ok(())
+        }.map(|_| ())
     }
 }
