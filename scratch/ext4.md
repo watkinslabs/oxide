@@ -32,6 +32,10 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 | OPEN | B3682-ext4-journal-credit-admission | Producer/completion lock ordering | Admit writeback before invalidation/dirty transfer; immediate write/mmap before page/mapping locks; DIO reserves conversion at submission; truncate/fallocate before DIO drain. Reserved async capacity differs from active handles; ordered commit cannot wait for itself. |
 | OPEN | B3682-ext4-journal-credit-admission | Atomic operations and coherent restart | Include quota qtree/index/allocator/ACL/orphan and failure cleanup costs before allocation. Nested operations retain one handle; extension nonblocking, restart stops/unlocks/revalidates at explicit cursor boundaries. No closure replay or unanchored inode/EA restart. |
 
+Producer budget: reserve the union of inode-table and mapping paths, allocation/free bitmaps and GDT/superblocks, journalled payload+zeroout, quota index/record/free-list/qinfo and quota-file mapping/growth/undo; revokes cover all eligible retired/aborted physical blocks. Quota self-exemption terminates growth recursion. Reserve before dirty transfer/mapping/page/DIO locks, stop only at a completed mapping boundary, release and revalidate before the next admission.
+
+KI1112 blocks a bounded one-block data-journal grant: split fallback can journal up to32767 zero blocks for one converted block. The ordinary zeroout threshold does not cover originally-unwritten fallback. Initialization versus logical-zero semantics, running/checkpoint aliases and initialization-before-commit durability must be resolved before importing a bounded data-credit formula. No raw zero bypass or weakened fallback has been added.
+
 Final namespace publication bounds (unlink/rmdir4, hardlink4, existing-destination rename8, exchange8, absent-destination rename6; whiteout adds one inode) exclude growth, quota, retirement and cleanup. They are not complete admission budgets. Existing postmutation size refusal and512/2048batch thresholds remain until the complete producer contract is wired; no partial credit engine is claimed.
 
 ## Ownership map and lock obligations
@@ -57,7 +61,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory is35:22 ext4-scope items (21 ext4-owner plus legacy branch-owned KI0974) and13 VFS-owner items (17 DEFECT,5 MISSING,8 PERF,5 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 are now closed; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not35 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory is36:23 ext4-scope items (22 ext4-owner plus legacy branch-owned KI0974) and13 VFS-owner items (18 DEFECT,5 MISSING,8 PERF,5 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 are now closed; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -92,13 +96,13 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All35 live program IDs (34 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All36 live program IDs (35 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
 | RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024, KI-0974 | KI0974 was omitted from this routing: original stale frame-store root removed in7d9065450, dedicated stale-root/reuse and fresh guest qualification remain. Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,10. |
 | OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
-| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
+| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999, KI-1093, KI-1112 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
