@@ -194,6 +194,10 @@ must use grouped paths from day one.
    checkpoint versions and pin current entries until durable checkpoint retirement.
    Clean reclamation and prefetch never replace transaction-pinned images.
    Failed publication retains running ownership behind the abort gate.
+   Allocation bitmap bytes live only in canonical metadata buffers; prefetch
+   and allocation share that owner. Allocator group indexes are derived scan
+   summaries, updated under group ownership and invalidated only for changed
+   reservation masks; normal handle stop/commit does not clear every group.
    Allocation/free owns bitmap and descriptor counters, including
    directory counts. The freeing transaction retains physical intervals until
    commit; allocator scans mask those intervals without copying the interval

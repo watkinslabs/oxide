@@ -128,11 +128,6 @@ impl Mount {
         if !staged.is_empty() || !self.state.lock().running_forgets.is_empty() {
             self.commit_metadata_deferred(staged.clone())?;
             let mut s = self.state.lock();
-            s.block_bitmap_cache.clear();
-            s.group_free_order.clear();
-            s.group_free_order_index.clear();
-            s.group_avg_fragment_order.clear();
-            s.group_avg_fragment_index.clear();
             // Checkpoint membership already pins canonical current images.
             // Retire only running membership under sealed update admission.
             s.finish_running_metadata(true);

@@ -126,8 +126,8 @@ impl Mount {
         if published && should_free() == Some(true) {
             self.record_freed_metadata(blocks);
         }
-        if published && should_free() == Some(true) {
-            for (group, off, bitmap) in bitmaps { self.publish_group_bitmap(group, off, bitmap); }
+        if published && should_free() == Some(true) && self.optimize_scan() {
+            for (group, _, bitmap) in bitmaps { self.update_group_summary(group, &bitmap); }
         }
         Ok(published)
     }

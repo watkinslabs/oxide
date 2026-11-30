@@ -172,7 +172,7 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     mount.run_journaled(|handle| {
         for index in 0..3 {
             handle.fail_metadata_write_after_for_tests(index);
-            assert_eq!(handle.try_alloc_run_in_group_reserved(0, 1, None, false, None), Err(MountError::BlockIo));
+            assert_eq!(handle.try_alloc_run_in_group_reserved(0, 1, None, false, None, false), Err(MountError::BlockIo));
             assert_eq!(snapshot(handle), original);
             handle.fail_metadata_write_after_for_tests(index);
             assert_eq!(handle.claim_replayed_inode(ino, true), Err(MountError::BlockIo));
@@ -184,4 +184,61 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     let reopened = Mount::open(disk).unwrap();
     assert_eq!(snapshot(&reopened), original);
     assert_eq!(inode_snapshot(&reopened), original_inodes);
+}
+
+#[test]
+fn packed_free_orders_match_independent_bit_oracle_across_word_boundaries() {
+    let mut seed = 0x5a3c_07e9u32;
+    for bits in [0, 1, 7, 8, 9, 31, 63, 64, 65, 127, 128, 129, 257] {
+        for pattern in 0..40 {
+            let mut bytes = alloc::vec![0u8; (bits as usize + 7) / 8];
+            for byte in &mut bytes {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *byte = match pattern { 0 => 0, 1 => 0xff, 2 => 0x55, 3 => 0x80, _ => (seed >> 24) as u8 };
+            }
+            let (mut run, mut largest, mut free, mut fragments) = (0u32, 0u32, 0u32, 0u32);
+            for bit in 0..bits {
+                if bytes[bit as usize / 8] & (1 << (bit % 8)) == 0 {
+                    if run == 0 { fragments += 1; }
+                    run += 1; free += 1; largest = largest.max(run);
+                } else { run = 0; }
+            }
+            let expected = if fragments == 0 { (None, None) } else {
+                (Some(largest.ilog2() as u8), Some(super::scan::fragment_order_for_len(free / fragments)))
+            };
+            assert_eq!(super::scan::free_space_orders(&bytes, bits), expected, "bits={bits} pattern={pattern}");
+        }
+    }
+}
+
+#[test]
+fn metadata_only_commit_preserves_loaded_allocation_indexes_in_both_modes() {
+    use block::{BlockDevice, BlockRequest, MemDisk};
+    for image in [include_bytes!("../../../tests/mini.img").as_slice(),
+        include_bytes!("../../../tests/mini-j.img").as_slice()] {
+        for batch in [false, true] {
+            let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+            disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
+            let options = crate::mount_opts::Ext4Behaviour {
+                mb_optimize_scan: Some(true), prefetch_block_bitmaps: true, ..Default::default()
+            };
+            let mount = Mount::open_with_behaviour(disk, true, options, false).unwrap();
+            let snapshot = || {
+                let state = mount.state.lock();
+                (state.group_free_order.clone(), state.group_free_order_index.clone(),
+                 state.group_avg_fragment_order.clone(), state.group_avg_fragment_index.clone())
+            };
+            let before = snapshot();
+            assert!(!before.0.is_empty());
+            if batch { mount.begin_batch(); }
+            mount.run_journaled(|mount| {
+                let (mut bytes, _) = mount.read_inode_bytes(2)?;
+                bytes[2..4].copy_from_slice(&319u16.to_le_bytes());
+                mount.write_inode_bytes(2, &bytes)
+            }).unwrap();
+            if batch { mount.commit_batch().unwrap(); }
+            assert_eq!(snapshot(), before, "unrelated metadata must not rebuild every group");
+            assert_eq!(mount.read_inode(2).unwrap().uid, 319);
+        }
+    }
 }

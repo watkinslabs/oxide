@@ -4,13 +4,24 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7736 merged borrowed checkpoint/request payload ownership into main50c526076; prior cohorts are included. Finished B3673 refs are deleted. Active checkout kernel-B3657 on fresh B3674-ext4-stripe-contract-coverage. KI1103 owns integration contract reconciliation; KI1093 full credit/restart claim retained via guarded transfer. No allocator policy change to impose a guarantee that normalized goal-first allocation does not provide.
+PR7737 merged stripe coverage reconciliation into main1d5b78754; PR7736 payload-copy removal and PR7735 checkpoint reader ownership are included. Finished B3672/B3673/B3674 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3675-ext4-bitmap-state-owner from exact main; KI1093 claim transferred through guarded CLI. KI1104 critical duplicated bitmap-byte owner takes precedence: prove warmed-cache double allocation, migrate bitmap consumers and prefetch to canonical metadata bytes, retain only derived allocator indexes, and remove competing byte store and whole-cache commit resets. Full pre-mutation credits, extension/restart, completion reservations and lock-order caller migration remain incomplete. No persistent layout cache or alternative journal engine introduced.
+
+## B3675 canonical bitmap-byte ownership
+
+| Status | Branch | Contract | Evidence / limit |
+|---|---|---|---|
+| FIXED / PENDING MERGE | B3675-ext4-bitmap-state-owner | KI1104 duplicate allocation | Baseline prefetch+batch returns block25 twice. Sourcebecb8759d removes block_bitmap_cache; allocation and prefetch read canonical metadata, with descriptor-selected initialization/checksum validation. No key-unit workaround or competing byte map. |
+| FOCUSED-PASS | B3675-ext4-bitmap-state-owner | Derived scan indexes | Existing optimize_scan policy selects index maintenance once per allocation request. One packed bitmap walk derives both orders; PA/pending-free mask release invalidates affected groups. Normal stop/commit/error preserves unrelated indexes; full replay alone resets all. Reintroduced blanket reset is RED; retained indexes GREEN in immediate/batch and journal/no-journal modes. |
+| FOCUSED-PASS | B3675-ext4-bitmap-state-owner | Integrated checks | Allocator units50 plus retained-index unit1 and native34 =85 passing focused checks; native includes bitmap owner3, allocator4, multi-group conformance1, PA publication2, pending frees2 and journal22. Both kernel target checks pass. Narrow independent source review found no blocking ownership/lock/progress/error/mask edge. No fresh guest/full suite. |
+| MEASURED / NO SPEEDUP CLAIM | B3675-ext4-bitmap-state-owner | Native allocation hot loop | Interleaved same-CPU samples54/revision: baseline main1d5b78754 median2776ns, candidate2823ns (1.017x). Correct unprefetched input,128 allocations/sample. Initial eager bit-scan4178ns was rejected; packed summaries and disabled-index work removal followed. Native hosted scope, not Linux syscall parity. Logs B3675-cost-ab.{log,json}; source B3675-allocator-cost.rs under /home/nd/ai/ext4-current. |
+
+A legacy balloc_uninit_e2fsck target unexpectedly exercised full-desktop image copies (7 cases passed before termination reached the already-completed process). Its owned temporary directory was verified removed. This was outside the requested fixture scope; CLAUDE.md now requires inspecting fixture inputs and explicit authorization before retained-media copies. Final focused runs use miniature/bounded synthetic images. No persistent VM copy remains from that run.
 
 ## B3674 stripe contract coverage
 
 | Status | Branch | Owner boundary | Evidence |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3674-ext4-stripe-contract-coverage | KI1103 normalized allocation contract | Source4692bc37c preserves exact fallocate stripe preference and verifies normalized fresh-write/append contiguous initialized mapping, full data and independent reopen. Existing goal unit checks exact-stripe alignment and larger unaligned-goal acceptance. No production allocator change. |
+| MERGED / FOCUSED-PASS | B3674-ext4-stripe-contract-coverage | KI1103 normalized allocation contract | Source4692bc37c preserves exact fallocate stripe preference and verifies normalized fresh-write/append contiguous initialized mapping, full data and independent reopen. Existing goal unit checks exact-stripe alignment and larger unaligned-goal acceptance. No production allocator change. |
 | FOCUSED-PASS | B3674-ext4-stripe-contract-coverage | Test-only reconciliation | mount_opt_effects_image25 plus actual goal unit1 pass; no kernel rebuild because source is unchanged from prior both-target checks. Test parent460 and allocation child135 lines. No new guest/full suite or performance measurement. |
 
 ## B3673 checkpoint and request payload ownership
@@ -124,7 +135,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 - Never wait for cache leases, outstanding I/O or journal restart while retaining a lock needed by their completion. Bounded restart must stop the current handle and release/revalidate relevant operation state before committing or reacquiring.
 - Short MountState/index spinlocks protect state transitions only; blocking device I/O and teardown run outside them. Verify deferred release under real socket/IRQ/workqueue contexts as well as hosted execution.
 
-## Confirmed repair inventory
+## Historical B3669 audit inventory
 
 | Status | Branch | Issue / source evidence | Consequence and unified repair |
 |---|---|---|---|
@@ -141,7 +152,21 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 | SOURCE | B3669-shared-metadata-rollback | KI-1093: `mount.rs:149`, `mount/transaction.rs:123`, `journal.rs:144`, `mount/batch.rs:191` | Handles admit mutation without journal credits; capacity is checked after staging. Reserve metadata and revoke credits before mutation; define extend/stop/unlock/revalidate/restart per operation |
 | SOURCE COST | B3669-shared-metadata-rollback | KI-1092: `mount/blocks/inode.rs:15`, `mount/metadata/descriptors.rs:15`, `rootfs/framecache/dirty.rs:59,150` | Known-inode reads copy whole GDT; per-inode fsync scans global stores; reclaim copies/scans stores per victim. Remove repeated unrelated work through existing owners, after lifetime/correctness contracts; no measured speed claim yet |
 
-These are dependency groups, not the complete number of bugs. Seven new findings KI-1087–1093 were filed separately; existing umbrella issues remain open. Current ledger routing includes 46 ext4-owner rows + 15 VFS-owner rows = 61 live work items (42 DEFECT, 6 MISSING, 8 PERF, 5 COVERAGE). This is an ownership-query work inventory, not 61 newly reproduced bugs; stale historical rows must be reconciled against current code and evidence. Historical issue rows need evidence reconciliation before counting them as fixed.
+## Current inventory reconciliation
+
+Current live inventory after named-row reconciliation is48:33 ext4-owner items plus15 VFS-owner items (29 DEFECT,6 MISSING,8 PERF,5 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not48 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+
+| Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
+|---|---|---|---|
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0976/0977 polled EOF and DIO exclusion | d4698b889; dio_polled_image EOF, sparse boundary, punch/mode-change in-flight write drainage. Exhaustive admission races and guest coverage remain qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0978/0979 committed revoke prefix and recovery read errors | d4698b889; revoke commit/uncommitted alternatives, all-three-pass read faults, dirty-log retention image. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0980 home-write barrier before clean marker | d4698b889; journal_image recovery flush-failure retains log and later retry succeeds. Volatile-cache reorder oracle remains broader qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0982/0985 dirty truncate prefix and KEEP_SIZE live EOF | d4698b889, strengthened27bf9b6e3; zero_range_image dirty-prefix/preallocation and cache_truncate_publication_image lifecycle controls. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0986 feature-specific journal admission/recovery | 4628f94dd; feature/geometry checks, incomplete-tail/read-failure controls and every recovery-write-cut image. Exhaustive feature/media combinations remain qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1081/1085 pending frees/discard and retained PA admission | 0b9d7e648; pending_frees_image durability/refusal plus PA pressure/lease identity/mask and allocation-publication controls. Full credit pressure remains KI1093. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1082/1083/1084 EA cleanup, create charge and xattr serialization | fe6b2b957 completes0b9d7e648; xattr_publication_image failure/reopen/concurrency and quota_create_rollback_image owned-charge cleanup. |
+| OPEN | B3675-ext4-bitmap-state-owner | KI1086 wide sector writers | bb2256c62 andfe6b2b957 migrated live mapping/xattr/quota bodies, but orphan finalization still clears only low32; actual high-counter mutation/xattr/quota controls remain missing. Freed slots, not demonstrated live-file corruption. |
+
 
 ## Dependency-ordered execution and exit gates
 
@@ -173,15 +198,14 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All 61 matching live ledger IDs have exactly one primary group below. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All48 matching live ledger IDs have exactly one primary group below. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
 | RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024 | Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,10. |
-| OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-0978, KI-0979, KI-0980, KI-0984, KI-0986, KI-0987, KI-0988, KI-0989, KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
-| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0985, KI-0991, KI-0996, KI-0997, KI-0999, KI-1004, KI-1081, KI-1083, KI-1085, KI-1086, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
-| OPEN | B3669-shared-metadata-rollback | Namespace and xattr publication | KI-0995, KI-1007, KI-1082, KI-1084, KI-1095 | Steps1,3,4. Include ALL callers and persistent/cached outcomes; not rename-only coverage. |
-| OPEN | B3669-shared-metadata-rollback | Mapping and page-cache integration | KI-0976, KI-0977, KI-0982 | Steps1,3,5. Read/write/mmap/DIO/ranges/writeback/reclaim share the lifetime contract. |
+| OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-0984, KI-0987, KI-0988, KI-0989, KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
+| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0991, KI-0996, KI-0997, KI-0999, KI-1004, KI-1086, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
+| OPEN | B3669-shared-metadata-rollback | Namespace and xattr publication | KI-0995, KI-1007, KI-1095 | Steps1,3,4. Include ALL callers and persistent/cached outcomes; not rename-only coverage. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1067, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft/accounting, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |

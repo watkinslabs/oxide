@@ -257,7 +257,6 @@ impl Mount {
                     self.filesystem_error(error, crate::mount::ErrorPhase::Journal, crate::mount::ErrorDisposition::Abort);
                 }
             } else { self.state.lock().finish_running_metadata(false); }
-            self.refresh_cached_meta();
             match (operation, publication) {
                 (Err(original), Err(MountError::JournalAborted)) => Err(original),
                 (_, Err(error)) => Err(error),
@@ -279,13 +278,10 @@ impl Mount {
         f(self)
     }
 
-    /// Run a top-level create op with `creating` set (which defers the
-    /// size-triggered batch commit until AFTER the transaction gate is released:
-    /// the batch commit's `dev.flush` SLEEPS on the virtio completion, and
-    /// yielding I/O while the gate is held livelocks a spinning contender). The
-    /// gate is now taken inside `run_journaled` for EVERY mutator, so creates no
-    /// longer need a separate lock; the commit still drains the running_buffers atomically
-    /// under `state.lock`, so ordering is preserved.
+    /// Create entry uses the existing size-trigger suppression policy while
+    /// run_journaled_deferred owns actual handle admission. Completed metadata
+    /// stays transaction-owned across an operation error; creation retains
+    /// its resource cleanup contract. Successful return requests batch commit.
     /// # C: same as the inner op + amortized O(1) deferred commit
     pub(crate) fn create_op<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
@@ -296,25 +292,15 @@ impl Mount {
             self.creating.store(false, ::core::sync::atomic::Ordering::Release);
             r
         };
-        let v = match r {
-            Ok(v) => v,
-            Err(e) => {
-                self.refresh_cached_meta();
-                return Err(e);
-            }
-        };
+        let v = r?;
         self.maybe_commit_batch()?;
         Ok(v)
     }
 
-    /// Drop allocator summaries after a failed operation restores the
-    /// canonical current metadata image. # C: O(1)
-    pub(crate) fn refresh_cached_meta(&self) {
-        // A failed batched operation may have restored bitmap bytes in the
-        // current metadata image after the allocator published a cache entry. Drop all bitmap
-        // snapshots so the next group scan revalidates against that view.
+    /// Replay bypasses live allocation publication; retire derived indexes
+    /// before normal allocation resumes. # C: O(indexed groups)
+    pub(crate) fn invalidate_allocator_summaries(&self) {
         let mut s = self.state.lock();
-        s.block_bitmap_cache.clear();
         s.group_free_order.clear();
         s.group_free_order_index.clear();
         s.group_avg_fragment_order.clear();

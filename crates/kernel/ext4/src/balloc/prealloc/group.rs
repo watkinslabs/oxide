@@ -197,7 +197,7 @@ impl Mount {
         entries.push(GroupPrealloc { blocks, reserved: 0 });
         trim_group_preallocations(entries);
         drop(s);
-        self.invalidate_prealloc_groups([group]);
+        self.invalidate_group_summaries([group]);
     }
 
     /// Restore a locality PA prefix after its allocation context was aborted.

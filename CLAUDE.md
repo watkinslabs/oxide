@@ -158,6 +158,10 @@ PR-time gate: both-arch builds, hosted tests with 10M-op proptests, miri, loom, 
 - Don't move docs to `docs/v1/` — versioning is git tags.
 - Don't claim work needs human-in-the-loop QEMU testing.
 
+## Storage fixture scope
+
+Before running a storage test target, inspect its fixture inputs. A small native target name does not prove small fixtures: `balloc_uninit_e2fsck` copies full desktop root images. Do not select targets or cases that copy retained VM media without explicit user authorization for that qualification. Use checked-in miniature images or bounded synthetic filesystems for focused repair checks; verify ownership and cleanup of any temporary fixture.
+
 ## Boots (HARD RULES — the wall-clock rules)
 
 **NO BOOTS FOR TESTING. A BOOT IS FINAL VERIFICATION ONLY — ONE, AT THE END.** Testing is a harness: a hosted test is milliseconds; a boot is minutes plus a build and serialises against every other lane on the box.
