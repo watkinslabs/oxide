@@ -239,6 +239,13 @@ impl Mount {
     pub(super) fn write_legacy_at_inner(
         &self, ino: u32, off: u64, data: &[u8], meta: Option<super::meta::InodeMetaUpdate>, conversion: Option<&super::delalloc::Conversion>,
     ) -> Result<(), MountError> {
+        self.write_legacy_at_inner_prepared(ino, off, data, meta, conversion, Vec::new(), 0)
+    }
+
+    pub(super) fn write_legacy_at_inner_prepared(
+        &self, ino: u32, off: u64, data: &[u8], meta: Option<super::meta::InodeMetaUpdate>,
+        conversion: Option<&super::delalloc::Conversion>, mut prepared: Vec<crate::jbd2::StagedBlock>, add_flags: u32,
+    ) -> Result<(), MountError> {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
         let inode = self.read_inode(ino)?;
@@ -274,7 +281,8 @@ impl Mount {
                 let mut block = if fresh || len == bs_us { vec![0; bs_us] }
                     else { self.read_file_block(&inode, logical)? };
                 block[in_off..end_off].copy_from_slice(&data[written..written + len]);
-                self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), physical * bs, &block)?;
+                if inode.is_dir() { tables.insert(physical, block); }
+                else { self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), physical * bs, &block)?; }
                 written += len;
             }
             let new_size = inode.size.max(end);
@@ -285,7 +293,9 @@ impl Mount {
             self.account_i_blocks_delta(ino, old_sectors, sectors)?;
             raw[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());
             if let Some(update) = meta { self.stamp_inode_meta_fields(&mut raw, update); }
-            let path = tables.into_iter().map(|(target_lba, data)| crate::jbd2::StagedBlock { target_lba, data }).collect();
+            raw[0x20..0x24].copy_from_slice(&(inode.i_flags | add_flags).to_le_bytes());
+            let mut path: Vec<_> = tables.into_iter().map(|(target_lba, data)| crate::jbd2::StagedBlock { target_lba, data }).collect();
+            path.append(&mut prepared);
             self.write_inode_and_path(ino, &raw, true, path, None)
                 .map_err(|error| self.rollback_i_blocks_delta(ino, sectors, old_sectors, error))
         })();

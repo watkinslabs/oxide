@@ -40,7 +40,7 @@ impl Mount {
         uid: u32,
         gid: u32,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_file_inode_inner(parent_ino, name, mode_perm, uid, gid, None)
+        self.create_file_inode_inner(parent_ino, name, mode_perm, uid, gid, None, || Ok(()), || Ok(()))
     }
 
     /// Create a regular inode and persist the already-decided ACLs before its
@@ -53,8 +53,10 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_file_inode_inner(parent_ino, name, mode_perm, uid, gid, Some(acl))
+        self.create_file_inode_inner(parent_ino, name, mode_perm, uid, gid, Some(acl), charge, cleanup)
     }
 
     /// VFS create variant using the already-resolved parent inode image. The
@@ -68,11 +70,13 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
         let parent_ino = parent.ino;
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            m.with_new_inode(parent_group, false, |new| {
+            m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
             let node = m.init_inode_with_parent(parent, new_ino,
                 S_IFREG | (mode_perm & 0x0FFF), 1, uid, gid)?;
@@ -81,7 +85,7 @@ impl Mount {
             m.dir_link_in_transaction_with_inode(parent, name, new_ino, dir::DT_REG)?;
             new.published();
             Ok((new_ino, node))
-            })
+            }, charge, cleanup)
         })
     }
 
@@ -93,12 +97,14 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: Option<&crate::acl::Inherited>,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
         // Parent namespace exclusion and per-group allocation ownership are
         // retained independently of the shared journal handle.
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            m.with_new_inode(parent_group, false, |new| {
+            m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
             let node = m.init_inode(parent_ino, new_ino, S_IFREG | (mode_perm & 0x0FFF), 1, uid, gid)?;
             new.initialized();
@@ -106,7 +112,7 @@ impl Mount {
             m.dir_link_in_transaction(parent_ino, name, new_ino, dir::DT_REG)?;
             new.published();
             Ok((new_ino, node))
-            })
+            }, charge, cleanup)
         })
     }
 
@@ -142,7 +148,7 @@ impl Mount {
         uid: u32,
         gid: u32,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_dir_inode_inner(parent_ino, name, mode_perm, uid, gid, None, None)
+        self.create_dir_inode_inner(parent_ino, name, mode_perm, uid, gid, None, None, || Ok(()), || Ok(()))
     }
 
     /// Create a directory and persist its inherited ACLs before publishing the
@@ -155,8 +161,10 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_dir_inode_inner(parent_ino, name, mode_perm, uid, gid, Some(acl), None)
+        self.create_dir_inode_inner(parent_ino, name, mode_perm, uid, gid, Some(acl), None, charge, cleanup)
     }
 
     /// VFS mkdir variant using the locked parent inode image for inheritance
@@ -170,8 +178,10 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_dir_inode_inner(parent.ino, name, mode_perm, uid, gid, Some(acl), Some(parent))
+        self.create_dir_inode_inner(parent.ino, name, mode_perm, uid, gid, Some(acl), Some(parent), charge, cleanup)
     }
 
     fn create_dir_inode_inner(
@@ -183,11 +193,13 @@ impl Mount {
         gid: u32,
         acl: Option<&crate::acl::Inherited>,
         parent: Option<&inode::Inode>,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
         self.create_op(|m| {
             let bs = m.sb.block_size as usize;
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            m.with_new_inode(parent_group, true, |new| {
+            m.with_new_inode_cleanup(parent_group, true, |new| {
             let new_ino = new.ino;
             let mut node = match parent {
                 Some(parent) => m.init_inode_with_parent(parent, new_ino,
@@ -205,7 +217,7 @@ impl Mount {
             m.dir_link_with_parent_link(&parent_node, name, new_ino)?;
             new.published();
             Ok((new_ino, node))
-            })
+            }, charge, cleanup)
         })
     }
 
@@ -222,11 +234,15 @@ impl Mount {
         uid: u32,
         gid: u32,
     ) -> Result<u32, MountError> {
-        let bs = self.sb.block_size as usize;
-        if target.is_empty() || target.len() > bs {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
-        }
-        self.create_symlink_inner(None, parent_ino, name, target, uid, gid)
+        self.create_symlink_inner(None, parent_ino, name, target, uid, gid, || Ok(()), || Ok(()))
+    }
+
+    /// Create a symlink whose allocation owns its quota charge completion.
+    /// # C: same as create_symlink
+    pub(crate) fn create_symlink_with_cleanup(&self, parent: u32, name: &[u8], target: &[u8], uid: u32, gid: u32,
+        charge: impl FnOnce() -> Result<(), MountError>, cleanup: impl FnOnce() -> Result<(), MountError>) -> Result<u32, MountError>
+    {
+        self.create_symlink_inner(None, parent, name, target, uid, gid, charge, cleanup)
     }
 
     /// VFS symlink variant using the caller's locked parent inode image for
@@ -238,12 +254,10 @@ impl Mount {
         target: &[u8],
         uid: u32,
         gid: u32,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        let bs = self.sb.block_size as usize;
-        if target.is_empty() || target.len() > bs {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
-        }
-        self.create_symlink_inner(Some(parent), parent.ino, name, target, uid, gid)
+        self.create_symlink_inner(Some(parent), parent.ino, name, target, uid, gid, charge, cleanup)
     }
 
     fn create_symlink_inner(
@@ -254,11 +268,16 @@ impl Mount {
         target: &[u8],
         uid: u32,
         gid: u32,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
         let bs = self.sb.block_size as usize;
+        if target.is_empty() || target.len() > bs {
+            return Err(MountError::Inode(inode::InodeError::BadLen));
+        }
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            m.with_new_inode(parent_group, false, |new| {
+            m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
             let mut bytes = match parent {
                 Some(parent) => m.init_inode_with_parent_bytes(parent, new_ino, S_IFLNK | 0o777, 1, uid, gid)?.1,
@@ -293,7 +312,7 @@ impl Mount {
             }
             new.published();
             Ok(new_ino)
-            })
+            }, charge, cleanup)
         })
     }
 
@@ -312,7 +331,7 @@ impl Mount {
         uid: u32,
         gid: u32,
     ) -> Result<u32, MountError> {
-        self.create_mknod_inner(parent_ino, name, mode, rdev, uid, gid, None)
+        self.create_mknod_inner(parent_ino, name, mode, rdev, uid, gid, None, || Ok(()), || Ok(()))
     }
 
     /// Create a special inode with its inherited access ACL in the allocation
@@ -326,8 +345,10 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        self.create_mknod_inner(parent_ino, name, mode, rdev, uid, gid, Some(acl))
+        self.create_mknod_inner(parent_ino, name, mode, rdev, uid, gid, Some(acl), charge, cleanup)
     }
 
     /// VFS mknod variant using the caller's locked parent inode image for
@@ -341,9 +362,11 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: &crate::acl::Inherited,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
         self.create_op(|m| m.create_mknod_in_transaction_with_parent(
-            Some(parent), parent.ino, name, mode, rdev, uid, gid, Some(acl)))
+            Some(parent), parent.ino, name, mode, rdev, uid, gid, Some(acl), charge, cleanup))
     }
 
     fn create_mknod_inner(
@@ -355,18 +378,12 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: Option<&crate::acl::Inherited>,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        self.create_op(|m| m.create_mknod_in_transaction(parent_ino, name, mode, rdev, uid, gid, acl))
+        self.create_op(|m| m.create_mknod_in_transaction_with_parent(None, parent_ino, name, mode, rdev, uid, gid, acl, charge, cleanup))
     }
 
-    /// Create a special inode while the caller owns the journal transaction.
-    /// # C: O(parent entries) + 1 inode allocation + 2 block I/Os
-    pub(crate) fn create_mknod_in_transaction(
-        &self, parent_ino: u32, name: &[u8], mode: u16, rdev: u32, uid: u32, gid: u32,
-        acl: Option<&crate::acl::Inherited>,
-    ) -> Result<u32, MountError> {
-        self.create_mknod_in_transaction_with_parent(None, parent_ino, name, mode, rdev, uid, gid, acl)
-    }
 
     fn create_mknod_in_transaction_with_parent(
         &self,
@@ -378,6 +395,8 @@ impl Mount {
         uid: u32,
         gid: u32,
         acl: Option<&crate::acl::Inherited>,
+        charge: impl FnOnce() -> Result<(), MountError>,
+        cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
         let ftype = mode & S_IFMT;
         let dirent_dt = match ftype {
@@ -388,7 +407,7 @@ impl Mount {
             _ => return Err(MountError::Inode(inode::InodeError::BadLen)),
         };
         let parent_group = (parent_ino - 1) / self.sb.inodes_per_group;
-        self.with_new_inode(parent_group, false, |new| {
+        self.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
         let mut bytes = self.new_inode_bytes(mode, 1, uid, gid);
         match parent {
@@ -407,7 +426,7 @@ impl Mount {
         }
         new.published();
             Ok(new_ino)
-            })
+            }, charge, cleanup)
     }
 }
 

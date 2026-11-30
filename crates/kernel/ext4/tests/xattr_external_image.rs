@@ -93,7 +93,7 @@ fn large_xattr_spills_to_external_block_and_reads_back() {
     assert!(facl != 0, "overflowing xattr allocated an external block");
 
     let blk = read_fs_block(&disk.0, facl, m.sb.block_size);
-    let decoded = ext4::xattr::decode_block(&blk);
+    let decoded = ext4::xattr::decode_block(&blk).unwrap();
     let got = decoded.iter().find(|(k, _)| k == "user.big").expect("xattr in external block");
     assert_eq!(got.1, big, "external xattr value round-trips");
 }
@@ -141,7 +141,7 @@ fn identical_external_xattrs_share_and_release_mbcache_block() {
     let (a_after, _) = m.read_inode_bytes(a).unwrap();
     assert_eq!(file_acl(&a_after), block, "the unchanged inode keeps the shared block");
     let once = read_fs_block(&disk.0, block, m.sb.block_size);
-    let decoded = ext4::xattr::decode_block(&once);
+    let decoded = ext4::xattr::decode_block(&once).unwrap();
     assert_eq!(decoded.iter().find(|(k, _)| k == "user.same").map(|(_, v)| v), Some(&value),
         "copy-on-write preserves the other inode's physical xattrs");
     assert_eq!(u32::from_le_bytes([once[4], once[5], once[6], once[7]]), 1);
@@ -279,7 +279,7 @@ fn fstests_026_one_block_value_and_long_entry_fit() {
     for size in [bs - 56, bs - 55, bs] {
         m.store_xattrs(ino, &[entry(&long, &vec![42; size])]).unwrap();
         let from_disk = vfs::SimpleXattrs::new();
-        m.load_xattrs(ino, &from_disk);
+        m.load_xattrs(ino, &from_disk).unwrap();
         assert_eq!(from_disk.get(&long), Some(vec![42; size]));
         assert_eq!(e2fsck_clean(&dump_disk(&disk.0, disk.1)), Some(true), "{size}");
     }

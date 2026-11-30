@@ -5,14 +5,20 @@
 mod claim;
 mod discard;
 mod group;
+mod grant;
 mod inode;
 mod locality;
 mod reclaim;
 
-pub(crate) use group::GroupPrealloc;
-pub(crate) use inode::InodePrealloc;
+pub(crate) use group::{GroupPrealloc, group_prealloc_order, trim_group_preallocations};
+pub(crate) use grant::{PreallocOwner, PreallocRequest};
+pub(crate) use inode::{InodePrealloc, InodePaLease};
 pub(crate) use locality::{locality_cpu, locality_cpu_count};
 
 #[cfg(test)]
 #[path = "prealloc/tests/reservations.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "prealloc/tests/leases.rs"]
+mod inode_pa_leases;

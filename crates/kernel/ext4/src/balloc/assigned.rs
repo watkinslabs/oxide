@@ -35,6 +35,9 @@ impl Mount {
                 let mask = 1 << (bit & 7);
                 let byte = &mut disk[(bit / 8) as usize];
                 if (*byte & mask != 0) != assigned {
+                    if assigned && self.state.lock().pending_frees.contains(start + u64::from(bit - first)) {
+                        return Err(MountError::BadBlock);
+                    }
                     if assigned { *byte |= mask; } else { *byte &= !mask; }
                     changed_bits.push(start + u64::from(bit - first));
                 }
@@ -49,6 +52,12 @@ impl Mount {
                 crate::csum::stamp_group_desc_csum(&self.sb, &mut descriptors, group);
                 let delta = if assigned { -i64::from(used) } else { i64::from(used) };
                 self.publish_allocation(group, &descriptors, off, &disk, super::FreeCount::Blocks(delta), None)?;
+                if !assigned {
+                    let mut state = self.state.lock();
+                    if state.shadow.is_some() {
+                        for &block in &changed_bits { state.pending_frees.insert(block..block + 1); }
+                    }
+                }
                 for block in changed_bits { changed_bit(block); }
                 self.publish_group_bitmap(group, off, disk);
                 changed += used;

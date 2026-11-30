@@ -1,12 +1,6 @@
-// ext4 `i_op->rename` — same-dir and cross-dir rename, plus the RENAME_EXCHANGE
-// and RENAME_WHITEOUT variants. Split out of `special.rs` per `08§7`.
-//
-// What lives here that did not exist before: the ENOTEMPTY gate on a
-// directory destination (without it a rename over a populated directory ran
-// `Mount::rmdir`, whose contract is "caller-verified-empty", and freed the
-// destination's blocks with its children still linked), the cross-parent `..`
-// repoint + parent `i_links_count` fixups for a moved directory, the EMLINK
-// ceiling, and the four Linux timestamp stamps.
+mod publication;
+
+// Shared ext4 rename owner for syscall and direct-path callers.
 
 use alloc::sync::Arc;
 
@@ -73,6 +67,7 @@ pub(crate) struct RenameSides<'a> {
     pub(crate) to_p: u32,
     pub(crate) target: u32,
     pub(crate) dest_victim: Option<u32>,
+    pub(crate) ctx: Option<vfs::CreateCtx<'a>>,
 }
 
 impl RenameSides<'_> {
@@ -85,7 +80,7 @@ impl RenameSides<'_> {
 /// backend; WHITEOUT materialises the char-dev marker below).
 /// # C: O(dir entries)
 pub(crate) fn ext4_rename2(
-    inode: &Inode, old_name: &str, new_dir: &Inode, new_name: &str, flags: u32,
+    inode: &Inode, old_name: &str, new_dir: &Inode, new_name: &str, flags: u32, ctx: &vfs::CreateCtx<'_>,
 ) -> KResult<()> {
     if flags & !(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT) != 0 {
         return Err(VfsError::Einval);
@@ -99,7 +94,8 @@ pub(crate) fn ext4_rename2(
     let (from_p, to_p) = (d.ino, nd.ino);
     let target = d.st.lookup_child_ino_result(from_p, old_name).map_err(super::super::ops::namei_error_from_mount)?;
     let dest_victim = optional_victim(d.st.lookup_child_ino_result(to_p, new_name))?;
-    let s = RenameSides { st: &d.st, from_p, to_p, target, dest_victim };
+    let s = RenameSides { st: &d.st, from_p, to_p, target, dest_victim,
+        ctx: Some(vfs::CreateCtx { idmap: ctx.idmap, cred: ctx.cred, umask: ctx.umask }) };
     let (moved_is_dir, swapped_is_dir) = rename_sides(&s, old_name.as_bytes(), new_name.as_bytes(), flags)?;
     // Mirror the on-disk `..` accounting into the two cached VFS directory
     // inodes so `stat(2)`'s `st_nlink` agrees with the image without a
@@ -111,10 +107,8 @@ pub(crate) fn ext4_rename2(
             if !moved_is_dir && swapped_is_dir { new_dir.drop_nlink(); inode.inc_nlink(); }
         }
     } else if moved_is_dir {
-        // A replaced directory victim surrendered the destination's incoming
-        // link inside `Mount::rmdir`, so the destination's count already
-        // balances the arriving `..` and only the source parent drops one
-        // (Linux `simple_rename`'s `drop_nlink(old_dir)` in both branches).
+        // The same namespace publication retires the victim directory's
+        // incoming parent link, balancing the arriving moved-directory link.
         if dest_victim.is_some() { inode.drop_nlink(); }
         else if from_p != to_p { inode.drop_nlink(); new_dir.inc_nlink(); }
     }
@@ -132,7 +126,7 @@ pub(crate) fn ext4_rename2(
 /// `rename_at`. # C: O(dir entries)
 pub(crate) fn rename_sides(s: &RenameSides<'_>, old_name: &[u8], new_name: &[u8], flags: u32) -> KResult<(bool, bool)> {
     if s.from_p == s.to_p && old_name == new_name { return Ok((false, false)); }
-    if s.dest_victim == Some(s.target) && flags & RENAME_WHITEOUT == 0 { return Ok((false, false)); }
+    if s.dest_victim == Some(s.target) { return Ok((false, false)); }
     project_inherit_allows_child(s.mount(), s.to_p, s.target)?;
     let source = s.mount().read_inode(s.target).map_err(|_| VfsError::Eio)?;
     let victim = s.dest_victim.map(|ino| s.mount().read_inode(ino)).transpose().map_err(|_| VfsError::Eio)?;
@@ -149,18 +143,13 @@ pub(crate) fn rename_sides(s: &RenameSides<'_>, old_name: &[u8], new_name: &[u8]
 fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout: bool,
     src: &crate::Inode, dest_raw: Option<&crate::Inode>) -> KResult<()> {
     let mount = s.mount();
-    let ftype = dirent_dt(src);
     let src_is_dir = src.is_dir();
     let dest_is_dir = dest_raw.as_ref().map(|i| i.is_dir()).unwrap_or(false);
+    if dest_raw.is_some_and(|inode| inode.links_count == 0) { return Err(VfsError::Eio); }
+    if src_is_dir && dest_raw.is_some() && !dest_is_dir { return Err(VfsError::Enotdir); }
+    if !src_is_dir && dest_is_dir { return Err(VfsError::Eisdir); }
 
-    // Linux `ext4_rename`: `if (!ext4_empty_dir(new.inode)) return -ENOTEMPTY`.
-    // Linux reaches that test only for a directory SOURCE because `may_delete`
-    // already answered EISDIR for a non-directory source onto a directory
-    // victim; the emptiness test is keyed on the VICTIM here so the path-based
-    // `rename_at` API — which has no VFS layer above it — cannot hand a
-    // populated directory to `Mount::rmdir`, whose contract is
-    // "caller-verified-empty" and which would otherwise free the victim's
-    // blocks and inode with its children still linked.
+    // Type agreement precedes directory emptiness and allocation admission.
     if dest_is_dir {
         if let Some(dst) = dest_raw.as_ref() {
             if !ext4_empty_dir(mount, dst) { return Err(VfsError::Enotempty); }
@@ -183,71 +172,85 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
         return Err(VfsError::Eio);
     }
 
-    // A whiteout is a freshly allocated character device in the source
-    // directory, so it receives that directory's default ACL before the
-    // rename transaction links the marker at the vacated name.
-    let whiteout_acl = if whiteout {
-        let parent = s.st.wrap_any_ino(s.from_p).ok_or(VfsError::Eio)?;
-        Some(crate::acl::inherit(&parent, WHITEOUT_MODE, 0, vfs::posix_acl::NewKind::Other)?)
-    } else {
-        None
-    };
-
-    if let Some(acl) = whiteout_acl.as_ref() {
-        super::super::quota::charge_new_inode(s.st, s.from_p, acl.mode, 0, 0)?;
-    }
     let now = mount.current_time();
-    let cross_dir_move = src_is_dir && s.from_p != s.to_p;
-    let mut dest_out = None;
     let rename = mount.run_journaled_deferred(|m| {
-        // Existing destinations are rewritten in place: removal would lose
-        // the victim name before the replacement has passed preparation.
-        if let Some(victim) = s.dest_victim {
-            let mut edits = alloc::vec![crate::mount::DirReplacement {
-                parent: s.to_p, name: to_name, expected: victim, inode: s.target, file_type: ftype,
-            }, crate::mount::DirReplacement {
-                parent: s.from_p, name: from_name, expected: s.target, inode: 0, file_type: ftype,
-            }];
-            if cross_dir_move {
-                edits.push(crate::mount::DirReplacement { parent: s.target, name: b"..",
-                    expected: s.from_p, inode: s.to_p, file_type: crate::dir::DT_DIR });
-            }
-            m.replace_dir_entries(&edits)?;
-        } else {
-            m.dir_link_in_transaction(s.to_p, to_name, s.target, ftype)?;
-        }
-        if s.dest_victim.is_none() { m.dir_unlink_in_transaction(s.from_p, from_name)?; }
-        if let Some(acl) = whiteout_acl.as_ref() {
-            m.create_mknod_in_transaction(s.from_p, from_name, acl.mode, 0, 0, 0, Some(acl))?;
-        }
-        if let Some(victim) = s.dest_victim {
-            let links = if dest_is_dir {
-                // Replacement retires the victim inode, never the new name.
-                m.adjust_nlink_ctime_in_transaction(victim, -i32::from(dest_raw.unwrap().links_count), Some(now))?
-            } else { m.adjust_nlink_ctime_in_transaction(victim, -1, Some(now))? };
-            if links == 0 { m.orphan_add(victim)?; }
-            if dest_is_dir { m.adjust_nlink_in_transaction(s.to_p, -1)?; }
-            dest_out = Some(crate::ialloc::UnlinkOutcome { parent: s.to_p, ino: victim, links, ctime: now });
-        }
-        if cross_dir_move {
-            if s.dest_victim.is_none() { m.set_dotdot_in_transaction(s.target, s.to_p)?; }
-            m.adjust_nlink_in_transaction(s.from_p, -1)?;
-            m.adjust_nlink_in_transaction(s.to_p, 1)?;
-        }
-        m.touch_inode_ctime_in_transaction(s.target, now)?;
-        m.touch_inode_mtime_ctime_in_transaction(s.from_p, now)?;
-        if s.from_p != s.to_p { m.touch_inode_mtime_ctime_in_transaction(s.to_p, now)?; }
-        Ok(())
+        if whiteout {
+            let parent = s.st.wrap_any_ino(s.from_p).ok_or(crate::MountError::BlockIo)?;
+            let root_ctx = vfs::CreateCtx::root();
+            let ctx = s.ctx.as_ref().unwrap_or(&root_ctx);
+            let (uid, gid, mode) = vfs::prepare_create_owner_mode(ctx.idmap, &parent, WHITEOUT_MODE,
+                0o7777, crate::inode::S_IFCHR, ctx.cred, 0);
+            let acl = crate::acl::inherit(&parent, mode, 0, vfs::posix_acl::NewKind::Other)
+                .map_err(crate::MountError::Quota)?;
+            let group = (s.from_p - 1) / m.sb.inodes_per_group;
+            m.with_new_inode_cleanup(group, false, |new| {
+                m.init_inode(s.from_p, new.ino, acl.mode, 1, uid, gid)?;
+                new.initialized();
+                acl.store(m, new.ino)?;
+                let result = publish_plain(s, from_name, to_name, src, dest_raw, Some(new.ino), now)?;
+                new.published();
+                Ok(result)
+            }, || super::super::quota::charge_new_inode(s.st, s.from_p, acl.mode, uid, gid)
+                .map_err(crate::MountError::Quota),
+            || super::super::quota::rollback_new_inode_charge(s.st, s.from_p, acl.mode, uid, gid)
+                .map_err(|_| crate::MountError::BlockIo))
+        } else { publish_plain(s, from_name, to_name, src, dest_raw, None, now) }
     });
-    if let Err(e) = rename {
-        mount.refresh_cached_meta();
-        if let Some(acl) = whiteout_acl.as_ref() {
-            let _ = super::super::quota::rollback_new_inode_charge(s.st, s.from_p, acl.mode, 0, 0);
-        }
-        return Err(super::regular::vfs_error_from_mount(e));
-    }
-    if let Some(out) = dest_out { s.st.after_unlink(out)?; }
+    // Preparation may complete harmless capacity growth even when the final
+    // rename fails. Keep canonical parent geometry current on both outcomes.
+    refresh_parent_geometry(s);
+    let out = rename.map_err(super::regular::vfs_error_from_mount)?;
+    if let Some(out) = out { s.st.after_unlink(out)?; }
     Ok(())
+}
+
+fn publish_plain(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], src: &crate::Inode,
+    dest: Option<&crate::Inode>, whiteout: Option<u32>, now: vfs::Timespec64)
+    -> Result<Option<crate::ialloc::UnlinkOutcome>, crate::MountError>
+{
+    let m = s.mount();
+    let ftype = dirent_dt(src);
+    let parent = m.read_inode(s.to_p)?;
+    let insertion = if s.dest_victim.is_none() {
+        Some(m.prepare_dir_insert(&parent, to_name, s.target, ftype)?)
+    } else { None };
+    // Capacity growth can move the source name; resolve existing entries only
+    // after insertion preparation has completed its structural mutation.
+    let mut edits = alloc::vec::Vec::new();
+    if let Some(victim) = s.dest_victim {
+        edits.push(crate::mount::DirReplacement { parent: s.to_p, name: to_name,
+            expected: victim, inode: s.target, file_type: ftype });
+    }
+    edits.push(crate::mount::DirReplacement { parent: s.from_p, name: from_name,
+        expected: s.target, inode: whiteout.unwrap_or(0),
+        file_type: if whiteout.is_some() { crate::dir::DT_CHR } else { ftype } });
+    let cross = s.from_p != s.to_p;
+    if cross && src.is_dir() {
+        edits.push(crate::mount::DirReplacement { parent: s.target, name: b"..",
+            expected: s.from_p, inode: s.to_p, file_type: crate::dir::DT_DIR });
+    }
+    let prepared = m.prepare_dir_entries(&edits)?;
+    let mut changes = alloc::vec::Vec::new();
+    publication::change(&mut changes, s.target, 0, false, false);
+    let cross_link = i32::from(cross && src.is_dir());
+    publication::change(&mut changes, s.from_p, -cross_link, false, true);
+    publication::change(&mut changes, s.to_p, cross_link - i32::from(dest.is_some_and(|d| d.is_dir())), false, true);
+    if let Some(victim) = dest {
+        publication::change(&mut changes, victim.ino, -1, victim.is_dir(), false);
+    }
+    if let Some(marker) = whiteout { publication::change(&mut changes, marker, 0, false, false); }
+    publication::publish(m, insertion.as_ref(), &prepared, &changes,
+        s.dest_victim.map(|ino| (ino, s.to_p)), now)
+}
+
+fn refresh_parent_geometry(s: &RenameSides<'_>) {
+    let Some(sb) = s.st.i_sb() else { return; };
+    for ino in [s.from_p, s.to_p] {
+        if let Some(inode) = sb.ilookup(super::ids::ext4_wrap_ino(ino)) {
+            if let Some(data) = inode.private::<Ext4StatData>() { data.refresh_namespace_size(&inode); }
+        }
+        if s.from_p == s.to_p { break; }
+    }
 }
 
 /// `ext4_cross_rename` (`RENAME_EXCHANGE`): swap the two existing entries in
@@ -284,17 +287,13 @@ fn cross_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], src: &cra
             edits.push(crate::mount::DirReplacement { parent: bino, name: b"..",
                 expected: s.to_p, inode: s.from_p, file_type: crate::dir::DT_DIR });
         }
-        m.replace_dir_entries(&edits)?;
-        if cross {
-            // `ext4_update_dir_count`: a delta only exists when the pair is
-            // mixed — swapping two directories leaves both counts intact.
-            if src_is_dir && !dst_is_dir { m.adjust_nlink_in_transaction(s.from_p, -1)?; m.adjust_nlink_in_transaction(s.to_p, 1)?; }
-            if !src_is_dir && dst_is_dir { m.adjust_nlink_in_transaction(s.from_p, 1)?; m.adjust_nlink_in_transaction(s.to_p, -1)?; }
-        }
-        m.touch_inode_ctime_in_transaction(s.target, now)?;
-        m.touch_inode_ctime_in_transaction(bino, now)?;
-        m.touch_inode_mtime_ctime_in_transaction(s.from_p, now)?;
-        if cross { m.touch_inode_mtime_ctime_in_transaction(s.to_p, now)?; }
-        Ok(())
+        let prepared = m.prepare_dir_entries(&edits)?;
+        let mut changes = alloc::vec::Vec::new();
+        publication::change(&mut changes, s.target, 0, false, false);
+        publication::change(&mut changes, bino, 0, false, false);
+        let delta = if cross { i32::from(dst_is_dir) - i32::from(src_is_dir) } else { 0 };
+        publication::change(&mut changes, s.from_p, delta, false, true);
+        publication::change(&mut changes, s.to_p, -delta, false, true);
+        publication::publish(m, None, &prepared, &changes, None, now).map(|_| ())
     }).map_err(|_| VfsError::Eio)
 }

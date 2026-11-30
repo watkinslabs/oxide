@@ -378,7 +378,7 @@ impl RootfsState {
         let target = self.mount.lookup_in_dir(&parent, from_name).map_err(namei_error_from_mount)?;
         let dest_parent = self.mount.read_inode(to_p).map_err(namei_error_from_mount)?;
         let dest_victim = super::inode::optional_victim(self.mount.lookup_in_dir(&dest_parent, to_name))?;
-        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim }, from_name.to_vec(), to_name.to_vec()))
+        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim, ctx: None }, from_name.to_vec(), to_name.to_vec()))
     }
 
     /// Plain path-based rename. Shares `ext4_rename2`'s body with the

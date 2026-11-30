@@ -1,65 +1,96 @@
-use alloc::{vec, vec::Vec};
+//! Inode-local preallocation owns free bitmap ranges and retained claim leases.
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::Mount;
 
-/// One contiguous tail reserved for regular-file data.
 pub(crate) struct InodePrealloc {
     pub(crate) logical_start: u32,
     pub(crate) blocks: Vec<u64>,
-    pub(crate) used: Vec<bool>,
+    pub(crate) used: Vec<AtomicBool>,
+    leases: AtomicU32,
+    closed: AtomicBool,
 }
 
-pub(super) fn inode_pa_blocks(pa: &InodePrealloc, logical: u32, want: u32) -> Option<Vec<u64>> {
-    let offset = logical.checked_sub(pa.logical_start)? as usize;
-    if offset >= pa.blocks.len() || pa.used[offset] { return None; }
-    let mut blocks = Vec::new();
-    for n in offset..pa.blocks.len() {
-        if pa.used[n] || blocks.len() == want as usize { break; }
-        blocks.push(pa.blocks[n]);
+pub(crate) struct InodePaLease {
+    owner: Arc<InodePrealloc>,
+    offset: usize,
+    len: usize,
+}
+
+impl InodePrealloc {
+    /// Retain a normalized free-bitmap reservation. # C: O(blocks)
+    pub(crate) fn new(logical_start: u32, blocks: Vec<u64>) -> Arc<Self> {
+        Arc::new(Self { logical_start, used: (0..blocks.len()).map(|_| AtomicBool::new(false)).collect(),
+            blocks, leases: AtomicU32::new(0), closed: AtomicBool::new(false) })
     }
-    (!blocks.is_empty()).then_some(blocks)
+    /// Whether a selected allocation context still owns this reservation. # C: O(1)
+    pub(super) fn leased(&self) -> bool { self.leases.load(Ordering::Acquire) != 0 }
+    /// Close lookup admission; active leases keep their original bitmap mask. # C: O(1)
+    pub(super) fn close(&self) { self.closed.store(true, Ordering::Release); }
+    /// No free reservation remains once closed users drain or every bit retires. # C: O(blocks)
+    fn inactive(&self) -> bool {
+        (self.closed.load(Ordering::Acquire) && !self.leased()) || self.used.iter().all(|used| used.load(Ordering::Acquire))
+    }
+}
+
+impl InodePaLease {
+    /// Borrow only this allocation context's selected physical range. # C: O(1)
+    pub(crate) fn blocks(&self) -> &[u64] { &self.owner.blocks[self.offset..self.offset + self.len] }
+    /// Retire reservation ownership after its actual bitmap claim. # C: O(log selected blocks)
+    pub(crate) fn consume(&self, physical: u64) -> bool {
+        let Ok(index) = self.blocks().binary_search(&physical) else { return false; };
+        !self.owner.used[self.offset + index].swap(true, Ordering::AcqRel)
+    }
+}
+impl Drop for InodePaLease {
+    fn drop(&mut self) { self.owner.leases.fetch_sub(1, Ordering::Release); }
+}
+
+pub(super) fn prune(map: &mut BTreeMap<u32, Vec<Arc<InodePrealloc>>>) {
+    map.retain(|_, entries| { entries.retain(|pa| !pa.inactive()); !entries.is_empty() });
+}
+
+fn inode_pa_range(pa: &InodePrealloc, logical: u32, want: u32) -> Option<(usize, usize)> {
+    let offset = logical.checked_sub(pa.logical_start)? as usize;
+    if offset >= pa.blocks.len() || pa.closed.load(Ordering::Acquire) || pa.leased()
+        || pa.used[offset].load(Ordering::Acquire) { return None; }
+    let len = pa.used[offset..].iter().take(want as usize).take_while(|bit| !bit.load(Ordering::Acquire)).count();
+    (len != 0).then_some((offset, len))
+}
+
+#[cfg(test)]
+pub(super) fn inode_pa_blocks(pa: &InodePrealloc, logical: u32, want: u32) -> Option<Vec<u64>> {
+    let (offset, len) = inode_pa_range(pa, logical, want)?;
+    Some(pa.blocks[offset..offset + len].to_vec())
 }
 
 impl Mount {
-    /// Return contiguous free physical blocks from an overlapping inode PA.
-    /// Linux permits a request to consume an interior PA block, not only its
-    /// sequential head. # C: O(N PAs + request)
-    pub(crate) fn peek_inode_prealloc(&self, ino: u32, logical: u32, want: u32)
-        -> Option<Vec<u64>>
-    {
-        if want == 0 { return Some(Vec::new()); }
-        let s = self.state.lock();
-        let pas = s.inode_prealloc.get(&ino)?;
-        pas.iter().find_map(|pa| inode_pa_blocks(pa, logical, want))
+    /// Retain the exact PA identity before releasing the lookup index. Pressure
+    /// cannot reclaim its mask until this allocation context ends. # C: O(N PAs + request)
+    pub(crate) fn peek_inode_prealloc(&self, ino: u32, logical: u32, want: u32) -> Option<InodePaLease> {
+        if want == 0 { return None; }
+        let mut state = self.state.lock();
+        prune(&mut state.inode_prealloc);
+        for pa in state.inode_prealloc.get(&ino)? {
+            let Some((offset, len)) = inode_pa_range(pa, logical, want) else { continue; };
+            pa.leases.fetch_add(1, Ordering::AcqRel);
+            return Some(InodePaLease { owner: Arc::clone(pa), offset, len });
+        }
+        None
     }
 
-    /// Retire one block from an inode PA after its extent was published. # C: O(N PAs)
-    pub(crate) fn consume_inode_prealloc(&self, ino: u32, logical: u32) -> bool {
-        let mut s = self.state.lock();
-        let Some(pas) = s.inode_prealloc.get_mut(&ino) else { return false; };
-        let Some((idx, offset)) = pas.iter().enumerate().find_map(|(idx, pa)| {
-            let offset = logical.checked_sub(pa.logical_start)? as usize;
-            (offset < pa.blocks.len() && !pa.used[offset]).then_some((idx, offset))
-        }) else { return false; };
-        pas[idx].used[offset] = true;
-        if pas[idx].used.iter().all(|used| *used) { pas.remove(idx); }
-        if pas.is_empty() { s.inode_prealloc.remove(&ino); }
-        true
-    }
-
-    /// Keep an unconsumed tail for this inode's next sequential write. # C: O(1)
+    /// Test construction uses the same indexed reservation object. # C: O(blocks)
+    #[cfg(test)]
     pub(crate) fn add_inode_prealloc(&self, ino: u32, logical_start: u32, blocks: Vec<u64>) {
         if blocks.is_empty() { return; }
-        let group = self.group_of_block(blocks[0]);
-        self.state.lock().inode_prealloc.entry(ino).or_default()
-            .push(InodePrealloc { logical_start, used: vec![false; blocks.len()], blocks });
-        let _ = self.refresh_prealloc_summary(group);
+        self.state.lock().inode_prealloc.entry(ino).or_default().push(InodePrealloc::new(logical_start, blocks));
     }
 
-    /// Count unused blocks retained by inode-local preallocation. # C: O(N PA blocks)
-    /// # C: O(N PA blocks)
+    /// Count unconsumed reservations, including ones retained by a claim lease. # C: O(N PA blocks)
     pub fn inode_prealloc_free_blocks(&self) -> u32 {
-        self.state.lock().inode_prealloc.values().flat_map(|pas| pas.iter())
-            .map(|pa| pa.used.iter().filter(|used| !**used).count() as u32)
-            .sum()
+        let mut state = self.state.lock();
+        prune(&mut state.inode_prealloc);
+        state.inode_prealloc.values().flat_map(|pas| pas.iter())
+            .map(|pa| pa.used.iter().filter(|used| !used.load(Ordering::Acquire)).count() as u32).sum()
     }
 }

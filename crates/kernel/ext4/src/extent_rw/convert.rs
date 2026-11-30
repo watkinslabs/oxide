@@ -70,7 +70,7 @@ impl Mount {
         let extra = ibody_extra_isize(&bytes, isize);
         if extra != 0 {
             let hdr = crate::csum::EXT4_GOOD_OLD_INODE_SIZE + extra;
-            let mut entries = crate::xattr::decode_ibody(&bytes, hdr, isize);
+            let mut entries = crate::xattr::decode_ibody(&bytes, hdr, isize)?;
             entries.retain(|(name, _)| name != "system.data");
             crate::xattr::encode_ibody(&mut bytes, hdr, isize, &entries)
                 .map_err(|_| MountError::NotExtents)?;

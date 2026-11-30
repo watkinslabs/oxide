@@ -174,6 +174,7 @@ impl Mount {
             xattr_block_cache: alloc::collections::BTreeMap::new(),
             ea_inode_cache: alloc::collections::BTreeMap::new(),
             batch: false,
+            pending_frees: Default::default(),
             handles: alloc::collections::BTreeMap::new(),
             sealing_handles: false,
             active_handles: 0,

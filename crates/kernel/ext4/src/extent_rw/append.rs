@@ -1,3 +1,5 @@
+mod publication;
+
 use crate::inode::{self, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
 use alloc::vec::Vec;
@@ -51,25 +53,26 @@ impl Mount {
                     false, false, Some(physical));
                 if result.is_ok() {
                     match source {
-                        AppendPrealloc::Inode => { self.consume_inode_prealloc(ino, new_logical); }
+                        AppendPrealloc::Inode(lease) => { lease.consume(physical); }
                         AppendPrealloc::Group(cpu, group) => {
                             self.consume_group_prealloc_on_cpu(cpu, group, physical);
                         }
                     }
-                } else if let AppendPrealloc::Group(cpu, group) = source {
-                    self.restore_group_prealloc_on_cpu(cpu, group, alloc::vec![physical]);
+                } else {
+                    match source {
+                        AppendPrealloc::Inode(lease) => { lease.consume(physical); }
+                        AppendPrealloc::Group(cpu, group) => { self.consume_group_prealloc_on_cpu(cpu, group, physical); }
+                    }
                 }
                 if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
                 return result;
             }
             let hint = self.append_hint_group(ino, new_logical)?;
-            let (physical, tail) = self.fresh_append_allocation(ino, hint, cur_size, new_logical)?;
+            let physical = self.fresh_append_allocation(ino, hint, cur_size, new_logical)?;
             let result = self.insert_logical_block_with_inode_bytes(
                 ino, &mut ino_bytes, ino_byte_off, new_logical, data, new_size,
                 false, false, Some(physical));
-            if result.is_ok() {
-                self.add_inode_prealloc(ino, new_logical.saturating_add(1), tail);
-            }
+            if result.is_err() { self.release_inode_prealloc(ino)?; }
             if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
             return result;
         }
@@ -108,13 +111,13 @@ impl Mount {
     fn append_preallocated_block(&self, ino: u32, logical: u32)
         -> Result<Option<(u64, AppendPrealloc)>, MountError>
     {
-        if let Some(blocks) = self.peek_inode_prealloc(ino, logical, 1) {
-            if let Some(&block) = blocks.first() {
+        if let Some(lease) = self.peek_inode_prealloc(ino, logical, 1) {
+            if let Some(&block) = lease.blocks().first() {
                 // A stale reservation is dropped, not fatal: fall through to a
                 // normal allocation as the reference does.
                 if self.claim_prealloc_block(block)? {
-                    return Ok(Some((block, AppendPrealloc::Inode)));
-                }
+                    return Ok(Some((block, AppendPrealloc::Inode(lease))));
+                } else { lease.consume(block); }
             }
         }
         let extents = self.extent_map(ino)?;
@@ -148,30 +151,10 @@ impl Mount {
     /// ownership after its blocks are returned to the free bitmap.
     /// # C: O(N_groups * block_size * request)
     fn fresh_append_allocation(&self, ino: u32, hint: u32, current_size: u64, logical: u32)
-        -> Result<(u64, Vec<u64>), MountError>
+        -> Result<u64, MountError>
     {
         let want = super::prealloc::tail_blocks(self.sb.block_size as u64, current_size, logical, 1) + 1;
-        let flags = self.data_reserve_flags(ino);
-        let stream_ino = (current_size.saturating_add(self.sb.block_size as u64 - 1)
-            / self.sb.block_size as u64 > 16).then_some(ino);
-        let blocks = match self.alloc_blocks_for_inode(stream_ino, hint, want, flags) {
-            Ok(blocks) => blocks,
-            Err(MountError::NoSpace) => self.alloc_blocks_for_inode(stream_ino, hint, 1, flags)?,
-            Err(e) => return Err(e),
-        };
-        let physical = blocks[0];
-        let mut tail = blocks[1..].to_vec();
-        let mut freed = 0usize;
-        while freed < tail.len() {
-            if let Err(e) = self.free_block(tail[freed]) {
-                for &block in tail.iter().skip(freed + 1) { let _ = self.free_block(block); }
-                let _ = self.free_block(physical);
-                return Err(e);
-            }
-            freed += 1;
-        }
-        tail.shrink_to_fit();
-        Ok((physical, tail))
+        self.alloc_append_with_prealloc(ino, hint, want, logical, self.data_reserve_flags(ino))
     }
 
     /// Map one unwritten block using an inode image already carried by the
@@ -232,9 +215,18 @@ impl Mount {
         defer_data: bool,
         physical: Option<u64>,
     ) -> Result<u32, MountError> {
+        self.insert_logical_block_with_metadata(ino, ino_bytes, ino_byte_off, logical, data, new_size,
+            unwritten, defer_data, physical, Vec::new())
+    }
+
+    pub(super) fn insert_logical_block_with_metadata(
+        &self, ino: u32, ino_bytes: &mut Vec<u8>, ino_byte_off: u64, logical: u32,
+        data: &[u8], new_size: u64, unwritten: bool, defer_data: bool, physical: Option<u64>,
+        prepared: Vec<crate::jbd2::StagedBlock>,
+    ) -> Result<u32, MountError> {
         let mut data_block = physical;
         let result = self.insert_owned_block(ino, ino_bytes, ino_byte_off, logical, data, new_size,
-            unwritten, defer_data, &mut data_block);
+            unwritten, defer_data, &mut data_block, prepared);
         // Until the extent root publishes, this call owns the primary block,
         // including one supplied from a preallocation or mballoc run.
         if let Some(unlinked) = data_block { self.free_block(unlinked)?; }
@@ -251,7 +243,7 @@ impl Mount {
         new_size: u64,
         unwritten: bool,
         defer_data: bool,
-        data_block: &mut Option<u64>,
+        data_block: &mut Option<u64>, prepared: Vec<crate::jbd2::StagedBlock>,
     ) -> Result<u32, MountError> {
         let mut i_block: [u8; I_BLOCK_LEN] = {
             let mut b = [0u8; I_BLOCK_LEN];
@@ -261,13 +253,15 @@ impl Mount {
         let hdr = inode::parse_extent_header(&i_block)?;
         if hdr.depth > EXT4_MAX_EXTENT_DEPTH { return Err(MountError::DepthUnsupported); }
         if hdr.depth == 0 {
-            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, data_block);
+            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, data_block, prepared);
         }
 
         let gen = Self::inode_generation(ino_bytes);
         let leaf_extents = self.leaf_extents_for_insert(&i_block, &hdr, logical)?;
         if Self::extent_vec_contains(&leaf_extents, logical) {
-            return Ok(logical);
+            // A coupled directory publication requires a genuinely new map;
+            // an unwritten existing extent must not swallow its metadata.
+            return if prepared.is_empty() { Ok(logical) } else { Err(MountError::BadBlock) };
         }
 
         let only_leaf = if hdr.depth == 1 && hdr.entries == 1 {
@@ -321,7 +315,7 @@ impl Mount {
         // A single external leaf whose merged records fit in the inode can be
         // dropped in this transaction. One data block replaces one metadata
         // block, so both the sector count and the quota charge stay constant.
-        if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4) {
+        if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4 && prepared.is_empty()) {
             Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
             if let Err(e) = self.account_i_blocks_delta(ino, data_charged, prev_i_blocks) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
@@ -342,7 +336,7 @@ impl Mount {
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
 
-        let mut path = Vec::new();
+        let mut path = prepared;
         let insert = self.insert_into_inline_root(ino, gen, &mut i_block, hdr, logical, new_extent, hint_group, &mut path);
         let (actual_extra_meta_sectors, allocated_meta_blocks) = match insert {
             Ok(r) => r,
@@ -365,6 +359,6 @@ impl Mount {
 }
 
 enum AppendPrealloc {
-    Inode,
+    Inode(crate::balloc::prealloc::InodePaLease),
     Group(usize, u32),
 }

@@ -3,21 +3,30 @@ use crate::{Mount, MountError};
 impl Mount {
     /// Whether an in-memory PA can hide free blocks from a new allocation. # C: O(1)
     pub(crate) fn has_prealloc(&self) -> bool {
-        let s = self.state.lock();
+        let mut s = self.state.lock();
+        super::inode::prune(&mut s.inode_prealloc);
         !s.inode_prealloc.is_empty() || !s.group_prealloc.is_empty()
     }
 
-    /// Hide inode-PA tails from an in-memory allocation bitmap. The disk
-    /// bitmap remains the authority and deliberately does not contain these
-    /// reservations, matching ext4_mb_generate_from_pa().
-    pub(crate) fn mask_group_prealloc(&self, group: u32, bitmap: &mut [u8]) {
+    /// Hide preallocation and transaction-pending frees from allocator scans.
+    /// The canonical bitmap retains its own allocation bits; these owners
+    /// exclude ranges whose distinct lifetimes prohibit a new grant.
+    pub(crate) fn mask_allocation_reservations(&self, group: u32, bitmap: &mut [u8]) {
         let first = crate::balloc::group_first_block(&self.sb, group);
-        let s = self.state.lock();
+        let mut s = self.state.lock();
+        super::inode::prune(&mut s.inode_prealloc);
+        let end = first + u64::from(self.blocks_in_group(group));
+        for range in s.pending_frees.iter_overlaps(first..end) {
+            for block in range.start.max(first)..range.end.min(end) {
+                let bit = block - first;
+                bitmap[bit as usize >> 3] |= 1 << (bit & 7);
+            }
+        }
         for pas in s.inode_prealloc.values() {
             for pa in pas {
                 if pa.blocks.first().map(|&block| self.group_of_block(block)) != Some(group) { continue; }
-                for (&block, &used) in pa.blocks.iter().zip(&pa.used) {
-                    if used { continue; }
+                for (&block, used) in pa.blocks.iter().zip(&pa.used) {
+                    if used.load(core::sync::atomic::Ordering::Acquire) { continue; }
                     if let Some(bit) = block.checked_sub(first) {
                         if bit < u64::from(self.blocks_in_group(group)) {
                             bitmap[bit as usize >> 3] |= 1 << (bit & 7);

@@ -30,7 +30,7 @@ fn ibody_encode_decode_roundtrip() {
     encode_ibody(&mut b, HDR, ISIZE, &entries).expect("encode");
     // magic present
     assert_eq!(u32::from_le_bytes([b[HDR], b[HDR+1], b[HDR+2], b[HDR+3]]), EXT4_XATTR_MAGIC);
-    let mut got = decode_ibody(&b, HDR, ISIZE);
+    let mut got = decode_ibody(&b, HDR, ISIZE).unwrap();
     got.sort();
     let mut want = entries.clone();
     want.sort();
@@ -48,7 +48,7 @@ fn ibody_xattr_name_preserves_non_utf8_suffix_bytes() {
     let name_start = HDR + 4 + ENTRY_HDR_LEN;
     assert_eq!(b[HDR + 4] as usize, raw_suffix.len());
     assert_eq!(&b[name_start..name_start + raw_suffix.len()], raw_suffix);
-    assert_eq!(decode_ibody(&b, HDR, ISIZE), entries);
+    assert_eq!(decode_ibody(&b, HDR, ISIZE).unwrap(), entries);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn empty_entries_leaves_no_magic() {
     let mut b = blank_inode();
     encode_ibody(&mut b, HDR, ISIZE, &[]).expect("encode empty");
     // region is all-zero → no magic → decode empty
-    assert!(decode_ibody(&b, HDR, ISIZE).is_empty());
+    assert!(decode_ibody(&b, HDR, ISIZE).unwrap().is_empty());
     for &byte in &b[HDR..ISIZE] { assert_eq!(byte, 0); }
 }
 
@@ -76,7 +76,7 @@ fn posix_acl_zero_name_len() {
     // entry name_len must be 0, name_index 2
     assert_eq!(b[HDR + 4], 0, "posix_acl entry has zero-length name");
     assert_eq!(b[HDR + 5], 2, "posix_acl_access name_index = 2");
-    let got = decode_ibody(&b, HDR, ISIZE);
+    let got = decode_ibody(&b, HDR, ISIZE).unwrap();
     assert_eq!(got, entries);
 }
 
@@ -95,7 +95,7 @@ fn external_block_decode() {
     blk[p + 8..p + 12].copy_from_slice(&1u32.to_le_bytes());              // value_size
     blk[p + ENTRY_HDR_LEN..p + ENTRY_HDR_LEN + 1].copy_from_slice(name);
     blk[value_pos] = b'v';
-    let got = decode_block(&blk);
+    let got = decode_block(&blk).unwrap();
     assert_eq!(got, alloc::vec![("user.x".to_string(), b"v".to_vec())]);
 }
 
@@ -109,5 +109,5 @@ fn external_xattr_name_preserves_non_utf8_suffix_bytes() {
     let name_start = BLOCK_HDR_LEN + ENTRY_HDR_LEN;
     assert_eq!(blk[BLOCK_HDR_LEN] as usize, raw_suffix.len());
     assert_eq!(&blk[name_start..name_start + raw_suffix.len()], raw_suffix);
-    assert_eq!(decode_block(&blk), entries);
+    assert_eq!(decode_block(&blk).unwrap(), entries);
 }

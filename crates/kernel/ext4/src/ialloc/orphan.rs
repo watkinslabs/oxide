@@ -30,7 +30,10 @@ impl Mount {
     }
 
     /// Add one inode to an empty orphan-file slot. # C: O(file blocks)
-    fn orphan_file_add(&self, ino: u32) -> Result<bool, MountError> {
+    fn orphan_file_add_with_metadata(&self, ino: u32, extra: &[(u64, usize)],
+        modify: &mut impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        enroll: &impl Fn() -> bool, admit: &impl Fn() -> bool) -> Result<Option<bool>, MountError>
+    {
         let file = self.orphan_file_inode()?;
         let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
         let mut vacant = None;
@@ -41,18 +44,28 @@ impl Mount {
             for slot in 0..cap {
                 let off = slot * 4;
                 let existing = u32::from_le_bytes(data[off..off+4].try_into().unwrap());
-                if existing == ino { return Ok(true); }
+                if existing == ino { return self.metadata_modify_ranges_if(extra, modify, admit).map(Some); }
                 if existing == 0 && vacant.is_none() { vacant = Some((logical, phys, off)); }
             }
         }
         if let Some((logical, phys, off)) = vacant {
-            let mut data = self.read_file_block_meta(&file, logical)?;
-            data[off..off+4].copy_from_slice(&ino.to_le_bytes());
-            stamp_orphan(&self.sb, &file, phys, &mut data);
-            self.write_file_block_meta(&file, logical, &data)?;
-            return Ok(true);
+            let _ = logical;
+            let mut ranges = Vec::with_capacity(1 + extra.len());
+            ranges.extend_from_slice(extra);
+            ranges.push((phys * u64::from(self.sb.block_size), self.sb.block_size as usize));
+            let published = self.metadata_modify_ranges_if(&ranges, |index, data| {
+                if index < extra.len() { return modify(index, data); }
+                if enroll() {
+                    self.orphan_file_capacity(&file, phys, data)?;
+                    if data[off..off + 4] != [0; 4] { return Err(MountError::BadBlock); }
+                    data[off..off + 4].copy_from_slice(&ino.to_le_bytes());
+                    stamp_orphan(&self.sb, &file, phys, data);
+                    Ok(())
+                } else { Ok(()) }
+            }, admit)?;
+            return Ok(Some(published));
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Find the persistent orphan-file slot while the caller owns orphan_lock.
@@ -145,15 +158,47 @@ impl Mount {
     /// Filesystems without a journal retain the open inode via its VFS owner.
     /// # C: O(orphan inodes + orphan-file slots)
     pub fn orphan_add(&self, ino: u32) -> Result<(), MountError> {
-        if !self.has_data_journal() { return Ok(()); }
+        self.orphan_add_with_metadata(ino, &[], |_, _| Ok(()))
+    }
+
+    /// Publish recovery enrollment with the mutation that makes it necessary.
+    /// Extra ranges compose after chain fields, including the same inode slot.
+    /// # C: O(orphan entries + touched metadata blocks)
+    pub(crate) fn orphan_add_with_metadata(&self, ino: u32, extra: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.orphan_add_with_metadata_if(ino, extra, modify, || true)
+    }
+
+    /// Caller mutations run first on the current images. Their local decision
+    /// determines whether the same publication adds a recovery record.
+    /// # C: O(orphan entries + touched metadata blocks)
+    pub(crate) fn orphan_add_with_metadata_if(&self, ino: u32, extra: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        enroll: impl Fn() -> bool) -> Result<(), MountError>
+    {
+        self.orphan_add_with_metadata_admitted(ino, extra, modify, enroll, || true).map(|_| ())
+    }
+
+    /// A contended candidate lifetime vetoes publication; its caller drains
+    /// the exact retained candidate only after all chain/buffer locks release.
+    /// # C: O(orphan entries + touched metadata blocks)
+    pub(crate) fn orphan_add_with_metadata_admitted(&self, ino: u32, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        enroll: impl Fn() -> bool, admit: impl Fn() -> bool) -> Result<bool, MountError>
+    {
+        if !self.has_data_journal() { return self.metadata_modify_ranges_if(extra, modify, admit); }
         self.run_journaled(|m| {
             // SAFETY: filesystem mutations run in sleepable process context.
             let _chain = unsafe { m.orphan_lock.lock() };
             let head = m.read_sb_last_orphan()?;
-            if m.orphan_predecessor(head, ino)?.is_some() { return Ok(()); }
-            if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
-                && m.orphan_file_add(ino)? { return Ok(()); }
-            m.publish_orphan_links(&[(ino, head)], Some(ino))
+            if m.orphan_predecessor(head, ino)?.is_some() { return m.metadata_modify_ranges_if(extra, modify, admit); }
+            if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
+                if let Some(published) = m.orphan_file_add_with_metadata(ino, extra, &mut modify, &enroll, &admit)? {
+                    return Ok(published);
+                }
+            }
+            m.publish_orphan_links_with_metadata(&[(ino, head)], Some(ino), extra, modify, enroll, admit)
         })
     }
 
@@ -187,13 +232,25 @@ impl Mount {
     /// Caller owns the orphan chain. Buffer ownership covers fresh inode/SB
     /// images through one publication, including two slots in the same block.
     fn publish_orphan_links(&self, links: &[(u32, u32)], head: Option<u32>) -> Result<(), MountError> {
-        let mut ranges = Vec::with_capacity(links.len() + usize::from(head.is_some()));
+        self.publish_orphan_links_with_metadata(links, head, &[], |_, _| Ok(()), || true, || true).map(|_| ())
+    }
+
+    fn publish_orphan_links_with_metadata(&self, links: &[(u32, u32)], head: Option<u32>, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        enroll: impl Fn() -> bool, admit: impl Fn() -> bool) -> Result<bool, MountError>
+    {
+        let base = links.len() + usize::from(head.is_some());
+        let mut ranges = Vec::with_capacity(base + extra.len());
+        ranges.extend_from_slice(extra);
         for &(ino, _) in links {
             let off = self.inode_byte_offset(ino)?;
             ranges.push((off, self.sb.inode_size as usize));
         }
         if head.is_some() { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
-        self.metadata_modify_ranges(&ranges, |index, bytes| {
+        let published = self.metadata_modify_ranges_if(&ranges, |index, bytes| {
+            if index < extra.len() { return modify(index, bytes); }
+            if !enroll() { return Ok(()); }
+            let index = index - extra.len();
             if let Some(&(ino, next)) = links.get(index) {
                 #[cfg(not(target_os = "oxide-kernel"))]
                 self.check_inode_write_for_tests(ino)?;
@@ -205,9 +262,9 @@ impl Mount {
                 crate::csum::stamp_superblock_csum(&self.sb, bytes);
             }
             Ok(())
-        })?;
-        for &(ino, _) in links { self.mark_inode_dirty(ino, false); }
-        Ok(())
+        }, admit)?;
+        if published { for &(ino, _) in links { self.mark_inode_dirty(ino, false); } }
+        Ok(published)
     }
 
     /// Read the persistent orphan-list head. # C: O(1) metadata read
@@ -262,9 +319,13 @@ impl Mount {
         if !self.inode_allocated(ino)? { return Ok(false); }
         let inode = self.read_inode(ino)?;
         use crate::inode::{flags::EXT4_EA_INODE_FL, S_IFREG, S_IFLNK, S_IFSOCK, S_IFIFO, S_IFCHR, S_IFBLK};
-        if inode.dtime > self.sb.inodes_count || inode.dtime == ino || inode.i_flags & EXT4_EA_INODE_FL != 0
+        if inode.dtime > self.sb.inodes_count || inode.dtime == ino
             || !matches!(inode.file_type(), S_IFREG | S_IFDIR | S_IFLNK | S_IFSOCK | S_IFIFO | S_IFCHR | S_IFBLK) {
             return Ok(false);
+        }
+        if inode.i_flags & EXT4_EA_INODE_FL != 0 {
+            let (raw, _) = self.read_inode_bytes(ino)?;
+            if !inode.is_reg() || inode.links_count != 0 || Self::ea_inode_refcount(&raw) != 0 { return Ok(false); }
         }
         if inode.links_count == 0 {
             self.free_orphan_inode_inner(ino, true)?;

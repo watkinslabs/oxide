@@ -1,15 +1,10 @@
-// ext4 htree (indexed directory) hash + index descent.
-// Read of an htree directory works via the
-// linear leaf scan in `lookup_in_dir` (leaf blocks are ordinary
-// `ext4_dir_entry_2` blocks). For WRITE we must place a new name in
-// the leaf block whose hash range covers `hash(name)`, so Linux's own
-// hash lookup finds it. We descend and rebalance the dx index through the
-// supported two interior levels; a full third-level root remains a bounded
-// `DirFull` rather than corrupting the index.
+// Indexed directory lookup descends hash ranges and collision continuations.
+// Mutation prepares valid capacity growth, then returns the selected insertion
+// location to the canonical namespace metadata publication owner.
 
 use crate::dir;
 use crate::inode::Inode;
-use crate::mount::{Mount, MountError};
+use crate::mount::{Mount, MountError, PreparedDirInsert};
 use crate::superblock::Superblock;
 
 extern crate alloc;
@@ -18,6 +13,8 @@ extern crate alloc;
 mod hash;
 #[path = "htree/grow.rs"]
 mod grow;
+#[path = "htree/publication.rs"]
+mod publication;
 use hash::DirectoryHash;
 
 /// `EXT4_INDEX_FL` in `i_flags` — directory uses an htree index.
@@ -74,10 +71,10 @@ impl Mount {
     /// the on-disk hash ranges stay valid and Linux's lookup finds the
     /// new entry. A full target leaf returns `DirFull`.
     /// # C: O(index entries) + 1 leaf RMW
-    pub(crate) fn htree_insert(
-        &self, dir_node: &Inode, dir_ino: u32, gen: u32,
-        name: &[u8], child_ino: u32, file_type: u8, parent_link: bool,
-    ) -> Result<(), MountError> {
+    pub(crate) fn prepare_htree_insert<'m, 'n>(
+        &'m self, dir_node: &Inode, dir_ino: u32, gen: u32,
+        name: &'n [u8], child_ino: u32, file_type: u8,
+    ) -> Result<PreparedDirInsert<'m, 'n>, MountError> {
         let bs = self.sb.block_size as usize;
         let usable = crate::csum::dir_usable_len(&self.sb, bs);
         let root = self.read_file_block_meta(dir_node, 0)?;
@@ -111,13 +108,13 @@ impl Mount {
         if leaf.len() < bs { leaf.resize(bs, 0); }
         match dir::insert(&mut leaf[..usable], child_ino, file_type, name) {
             Ok(()) => {
-                return self.publish_dir_leaf_insert(dir_node, leaf_lblk, name, child_ino, file_type, parent_link);
+                return self.prepare_dir_leaf_insert(dir_node, leaf_lblk, name, child_ino, file_type);
             }
             Err(dir::DirError::Full) => {} // full leaf → split (Linux `ext4_dx_add_entry`)
             Err(e) => return Err(MountError::Dir(e)),
         }
         self.htree_split(dir_node, dir_ino, gen, leaf_lblk, dx_lblk, count_off,
-                         hash_version, name, child_ino, file_type, parent_link)
+                         hash_version, name, child_ino, file_type)
     }
 
     /// Split the full leaf `leaf_lblk` (Linux `ext4_dx_add_entry` → `do_split`):
@@ -126,21 +123,23 @@ impl Mount {
     /// dx block at `dx_lblk`. A full dx block grows the index a level first.
     /// # C: O(entries) + 2 leaf writes + 1 dx write
     #[allow(clippy::too_many_arguments)]
-    fn htree_split(
-        &self, dir_node: &Inode, dir_ino: u32, gen: u32,
+    fn htree_split<'m, 'n>(
+        &'m self, dir_node: &Inode, dir_ino: u32, gen: u32,
         leaf_lblk: u32, dx_lblk: u32, count_off: usize, hash_version: u8,
-        new_name: &[u8], new_ino: u32, new_ft: u8, parent_link: bool,
-    ) -> Result<(), MountError> {
+        new_name: &'n [u8], new_ino: u32, new_ft: u8,
+    ) -> Result<PreparedDirInsert<'m, 'n>, MountError> {
         let bs = self.sb.block_size as usize;
         let usable = crate::csum::dir_usable_len(&self.sb, bs);
         let hasher = DirectoryHash::for_dir(self, dir_node, hash_version);
-
+        let mut leased = alloc::vec![self.resolve_pblock(dir_node, leaf_lblk)?, self.resolve_pblock(dir_node, dx_lblk)?];
+        leased.sort_unstable(); leased.dedup();
+        let guards = self.metadata_write_guards_for_lbas(&leased);
         let dx = self.read_file_block_meta(dir_node, dx_lblk)?;
         let limit = u16::from_le_bytes([dx[count_off], dx[count_off + 1]]);
         let count = u16::from_le_bytes([dx[count_off + 2], dx[count_off + 3]]);
         if count >= limit {
             return self.htree_grow(dir_node, dir_ino, gen, leaf_lblk, dx_lblk, count_off,
-                                   hash_version, new_name, new_ino, new_ft, parent_link);
+                                   hash_version, new_name, new_ino, new_ft);
         }
 
         // Gather all entries (existing leaf + the new one) tagged by hash, sorted.
@@ -185,31 +184,31 @@ impl Mount {
         let old_buf = self.build_leaf_block(bs, usable, &ents[..split], dir_ino, gen)?;
         let new_buf = self.build_leaf_block(bs, usable, &ents[split..], dir_ino, gen)?;
 
-        self.run_journaled(|m| {
-            let new_lblk = m.append_dir_block(dir_ino, &new_buf)?;
-            m.write_file_block_meta(dir_node, leaf_lblk, &old_buf)?;
-            let mut dx = m.read_file_block_meta(dir_node, dx_lblk)?;
-            let count = u16::from_le_bytes([dx[count_off + 2], dx[count_off + 3]]) as usize;
-            // dx_entry k at count_off + k*8; entry 0 holds {limit,count,block}.
-            // Find the sorted insert slot i in 1..=count (entry hashes ascending).
-            let mut i = 1usize;
-            while i < count {
-                let o = count_off + i * 8;
-                let h = u32::from_le_bytes([dx[o], dx[o + 1], dx[o + 2], dx[o + 3]]);
-                if h > split_hash { break; }
-                i += 1;
-            }
-            let src = count_off + i * 8;
-            let end = count_off + count * 8;
-            dx.copy_within(src..end, src + 8);
-            dx[src..src + 4].copy_from_slice(&split_hash.to_le_bytes());
-            dx[src + 4..src + 8].copy_from_slice(&new_lblk.to_le_bytes());
-            dx[count_off + 2..count_off + 4].copy_from_slice(&((count as u16) + 1).to_le_bytes());
-            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut dx, count_off);
-            m.write_file_block_meta(dir_node, dx_lblk, &dx)
-        })?;
+        let new_lblk = u32::try_from(dir_node.size.div_ceil(bs as u64)).map_err(|_| MountError::BadBlock)?;
+        let mut dx = dx;
+        let count = u16::from_le_bytes([dx[count_off + 2], dx[count_off + 3]]) as usize;
+        let mut i = 1usize;
+        while i < count {
+            let o = count_off + i * 8;
+            let h = u32::from_le_bytes(dx[o..o + 4].try_into().unwrap());
+            if h > split_hash { break; }
+            i += 1;
+        }
+        let src = count_off + i * 8;
+        let end = count_off + count * 8;
+        dx.copy_within(src..end, src + 8);
+        dx[src..src + 4].copy_from_slice(&split_hash.to_le_bytes());
+        dx[src + 4..src + 8].copy_from_slice(&new_lblk.to_le_bytes());
+        dx[count_off + 2..count_off + 4].copy_from_slice(&((count as u16) + 1).to_le_bytes());
+        crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut dx, count_off);
+        let prepared = alloc::vec![
+            crate::jbd2::StagedBlock { target_lba: self.resolve_pblock(dir_node, leaf_lblk)?, data: old_buf },
+            crate::jbd2::StagedBlock { target_lba: self.resolve_pblock(dir_node, dx_lblk)?, data: dx },
+        ];
+        self.append_dir_with_metadata(dir_ino, &new_buf, prepared, 0)?;
+        drop(guards);
         let grown = self.read_inode(dir_ino)?;
-        self.htree_insert(&grown, dir_ino, gen, new_name, new_ino, new_ft, parent_link)
+        self.prepare_htree_insert(&grown, dir_ino, gen, new_name, new_ino, new_ft)
     }
 
     /// Build a leaf dir block from `ents` (a run of `{_hash, ino, ft, name}`):
@@ -226,68 +225,6 @@ impl Mount {
         }
         crate::csum::stamp_dirent_tail(&self.sb, dir_ino, gen, &mut buf);
         Ok(buf)
-    }
-
-    /// Convert a FULL single-block linear directory to an INDEXED (htree) one
-    /// (Linux `make_indexed_dir`): move block 0's real entries to a fresh leaf,
-    /// reformat block 0 as a dx_root pointing at it, set EXT4_INDEX_FL, then
-    /// insert `(name → child)` through the now-indexed htree path. This is what
-    /// keeps directory lookup O(log N) instead of letting a linear dir grow
-    /// unbounded. # C: O(entries) + 3 block writes
-    pub(crate) fn htree_create(
-        &self, dir_ino: u32, gen: u32, name: &[u8], child_ino: u32, file_type: u8, parent_link: bool,
-    ) -> Result<(), MountError> {
-        let bs = self.sb.block_size as usize;
-        let usable = crate::csum::dir_usable_len(&self.sb, bs);
-        let dir_node = self.read_inode(dir_ino)?;
-
-        // Collect block 0's real entries (everything but `.` and `..`).
-        let blk0 = self.read_file_block_meta(&dir_node, 0)?;
-        let mut dotdot = dir_ino;
-        let mut reals: alloc::vec::Vec<(u32, u32, u8, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
-        dir::iter_active(&blk0[..usable.min(blk0.len())], |e| {
-            if e.name == b"." {}
-            else if e.name == b".." { dotdot = e.inode; }
-            else { reals.push((0, e.inode, e.file_type, e.name.to_vec())); }
-            true
-        }).map_err(MountError::Dir)?;
-
-        // The single leaf holds every real entry (it has more room than block 0
-        // did — no `.`/`..` — so a full block 0's entries fit with the new one).
-        let leaf = self.build_leaf_block(bs, usable, &reals, dir_ino, gen)?;
-
-        // Reformat block 0 as a dx_root: dot(12) + dotdot(12, rec_len spans the
-        // rest to hide the index from a linear reader) + dx_root_info + entries[0].
-        let mut root = alloc::vec![0u8; bs];
-        root[0..4].copy_from_slice(&dir_ino.to_le_bytes());
-        root[4..6].copy_from_slice(&12u16.to_le_bytes());
-        root[6] = 1; root[7] = dir::DT_DIR; root[8] = b'.';
-        root[12..16].copy_from_slice(&dotdot.to_le_bytes());
-        root[16..18].copy_from_slice(&((bs - 12) as u16).to_le_bytes());
-        root[18] = 2; root[19] = dir::DT_DIR; root[20] = b'.'; root[21] = b'.';
-        root[0x1C] = self.sb.def_hash_version; // dx_root_info.hash_version
-        root[0x1D] = 8;                        // info_length
-        root[0x1E] = 0;                        // indirect_levels
-        let root_limit = crate::csum::dx_entry_limit(&self.sb, bs, 0x20);
-        root[0x20..0x22].copy_from_slice(&root_limit.to_le_bytes()); // entry0.limit
-        root[0x22..0x24].copy_from_slice(&1u16.to_le_bytes());       // entry0.count
-
-        self.run_journaled(|m| {
-            let leaf_lblk = m.append_dir_block(dir_ino, &leaf)?;
-            let mut r = root.clone();
-            r[0x24..0x28].copy_from_slice(&leaf_lblk.to_le_bytes()); // entry0.block → leaf
-            crate::csum::stamp_dx_tail(&self.sb, dir_ino, gen, &mut r, 0x20);
-            m.write_file_block_meta(&dir_node, 0, &r)?;
-            // Set EXT4_INDEX_FL (i_flags @ 0x20) on the dir inode.
-            let (mut ib, _off) = m.read_inode_bytes(dir_ino)?;
-            let fl = u32::from_le_bytes([ib[0x20], ib[0x21], ib[0x22], ib[0x23]]) | EXT4_INDEX_FL;
-            ib[0x20..0x24].copy_from_slice(&fl.to_le_bytes());
-            m.write_inode_bytes(dir_ino, &ib)
-        })?;
-
-        // Now indexed — insert the triggering entry through the htree path.
-        let d2 = self.read_inode(dir_ino)?;
-        self.htree_insert(&d2, dir_ino, gen, name, child_ino, file_type, parent_link)
     }
 
     /// Find the logical dir block whose hash range covers `hash` in a

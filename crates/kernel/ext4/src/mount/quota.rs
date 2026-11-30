@@ -2,6 +2,12 @@ use alloc::sync::Weak;
 
 use super::{Mount, MountError};
 
+/// Hidden value storage is charged to referencing parents, never twice to
+/// its own backing inode. Call after obtaining the operation's actual raw inode.
+fn owns_data_quota(raw: &crate::Inode) -> bool {
+    raw.i_flags & crate::inode::flags::EXT4_EA_INODE_FL == 0
+}
+
 impl Mount {
     /// Back-stamp the owning VFS superblock for quota accounting. # C: O(1)
     pub fn set_vfs_superblock(&self, sb: Weak<vfs::SuperBlock>) {
@@ -26,6 +32,7 @@ impl Mount {
         let Some(sb) = self.active_data_quota(ino) else { return Ok(()) };
         let owned;
         let raw = if let Some(raw) = raw { raw } else { owned = self.read_inode(ino)?; &owned };
+        if !owns_data_quota(raw) { return Ok(()); }
         let ids = [vfs::Kqid::user(raw.uid), vfs::Kqid::group(raw.gid), vfs::Kqid::project(raw.i_projid)];
         vfs::quota::dquot_adjust_space(&sb, ids, used, reserved, enforce).map_err(MountError::Quota)
     }
@@ -35,6 +42,7 @@ impl Mount {
         if old_sectors == new_sectors { return Ok(()); }
         let Some(sb) = self.active_data_quota(ino) else { return Ok(()) };
         let raw = self.read_inode(ino)?;
+        if !owns_data_quota(&raw) { return Ok(()); }
         if let Some(st) = sb.fs_info_as::<crate::rootfs::RootfsState>() {
             let store = st.frame_stores.lock().get(&(ino, raw.generation)).and_then(Weak::upgrade);
             if store.is_some_and(|store| store.delayed.record_sectors(old_sectors, new_sectors)) { return Ok(()); }

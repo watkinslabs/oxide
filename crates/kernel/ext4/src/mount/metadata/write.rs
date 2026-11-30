@@ -72,13 +72,29 @@ impl Mount {
         self.metadata_modify_ranges_seeded(ranges, &[], modify)
     }
 
+    /// Prepare canonical ranges, then admit publication without sleeping.
+    /// A veto drops unpublished bytes so a caller can release locks and wait
+    /// on its actual contested resource before trying admission again.
+    /// # C: O(N log N + touched blocks * block_size)
+    pub(crate) fn metadata_modify_ranges_if(&self, ranges: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> bool) -> Result<bool, MountError>
+    {
+        self.metadata_modify_ranges_seeded_if(ranges, &[], modify, admit)
+    }
+
     /// Full-block replacements already protected by their caller's group or
     /// descriptor owner need no old-image read. Other blocks use canonical bytes.
     /// # C: O(N log N + touched blocks * block_size)
     pub(crate) fn metadata_modify_ranges_seeded(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
-        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        if ranges.is_empty() { return Ok(()); }
+        self.metadata_modify_ranges_seeded_if(ranges, seeds, modify, || true).map(|_| ())
+    }
+
+    fn metadata_modify_ranges_seeded_if(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> bool) -> Result<bool, MountError>
+    {
+        if ranges.is_empty() { return Ok(admit()); }
         let bs = u64::from(self.sb.block_size);
         let mut lbas = Vec::with_capacity(ranges.len());
         for &(off, len) in ranges {
@@ -106,7 +122,9 @@ impl Mount {
             #[cfg(not(target_os = "oxide-kernel"))]
             if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
         }
-        self.publish_prepared_metadata(staged)
+        if !admit() { return Ok(false); }
+        self.publish_prepared_metadata(staged)?;
+        Ok(true)
     }
 
     /// Metadata write: RMWs the affected fs block(s). Inside a

@@ -1,7 +1,7 @@
 // Mapped write planning and rollback share the caller's decoded inode snapshot.
 use alloc::vec;
 use alloc::vec::Vec;
-use super::{ReservedRun, reserve_hole_runs, restore_group_reservations, take_reserved};
+use super::{ReservedRun, reserve_hole_runs, restore_group_reservations, take_reserved, consume_inode_reservation};
 use crate::inode;
 use crate::mount::{Mount, MountError};
 
@@ -187,12 +187,26 @@ impl Mount {
                         let mut flags = self.data_reserve_flags(ino);
                         flags.delayed = conversion.map_or(0, |c| c.credit(lb, 1));
                         match self.claim_prealloc_block_with_flags(block, flags) {
-                            Ok(true) => { if let Some(c) = conversion { c.planned(lb, 1); } }
+                            Ok(true) => {
+                                if let Some(c) = conversion { c.planned(lb, 1); }
+                                if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
+                                    if inode_pa { consume_inode_reservation(&reserved, lb, block); }
+                                    if group_pa { self.consume_group_prealloc_on_cpu(
+                                        cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
+                                }
+                            }
                             // The reservation is stale -- the bitmap already owns
                             // this block. Using it anyway would hand one block to
                             // two files, so drop the reservation and let the
                             // ordinary allocator serve this logical block.
-                            Ok(false) => { physical = None; pa_phys = None; }
+                            Ok(false) => {
+                                if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
+                                    if inode_pa { consume_inode_reservation(&reserved, lb, block); }
+                                    if group_pa { self.consume_group_prealloc_on_cpu(
+                                        cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
+                                }
+                                physical = None; pa_phys = None;
+                            }
                             Err(e) => {
                                 return Err(e);
                             }
@@ -206,13 +220,6 @@ impl Mount {
                     // for every newly mapped block in a clustered writeback.
                     allocated.push(lb);
                     self.refresh_write_inode(ino, inode, Some(&ib))?;
-                    if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
-                        if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
-                        if from_group_pa {
-                            let cpu = group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
-                            let _ = self.consume_group_prealloc_on_cpu(cpu, self.group_of_block(block), block);
-                        }
-                    }
                     self.resolve_pblock(inode, lb)?
                 };
                 pending.push((phys, blk));
@@ -224,14 +231,6 @@ impl Mount {
         if let Err(cause) = write {
             return Err(WriteError::Undo { cause, old_size: cur_size, old_sectors,
                 allocated, reserved, unused_from: reserved_at });
-        }
-        for run in &reserved {
-            if let Some(start) = run.prefix_start {
-                self.add_inode_prealloc(ino, start, run.prefix_blocks.clone());
-            }
-            if let Some(start) = run.tail_start {
-                self.add_inode_prealloc(ino, start, run.tail_blocks.clone());
-            }
         }
         Ok(())
     }

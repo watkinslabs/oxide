@@ -40,13 +40,6 @@ impl Mount {
         self.alloc_blocks_for_inode_goal(None, hint, count, flags, None)
     }
 
-    /// Allocate data blocks with Linux's per-inode stream goal. # C: O(N_groups * block_size * count)
-    pub(crate) fn alloc_blocks_for_inode(&self, ino: Option<u32>, hint: u32, count: u32, flags: ReserveFlags)
-        -> Result<Vec<u64>, MountError>
-    {
-        self.alloc_blocks_for_inode_goal(ino, hint, count, flags, None)
-    }
-
     /// Allocate with the physical neighbour carried by the inode mapping
     /// owner. Linux's mballoc tries this goal in the selected group before
     /// entering the broader buddy/bitmap criteria; `None` preserves callers
@@ -81,7 +74,34 @@ impl Mount {
         goal_phys: Option<u64>, best_effort: bool,
     ) -> Result<Vec<u64>, MountError>
     {
+        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal_phys, best_effort, None)
+    }
+
+    /// Allocate one append block and reserve its normalized tail without
+    /// publishing unused bitmap bits. # C: one existing allocator scan
+    pub(crate) fn alloc_append_with_prealloc(&self, ino: u32, hint: u32, count: u32, logical: u32,
+        flags: ReserveFlags) -> Result<u64, MountError>
+    {
+        let stream = (logical > 16).then_some(ino);
+        self.alloc_blocks_goal_reserved(stream, hint, count, flags, None, true, Some(prealloc::PreallocRequest { owner: prealloc::PreallocOwner::Inode(ino), logical, offset: 0, requested: 1 }))
+            .and_then(|blocks| blocks.first().copied().ok_or(MountError::NoSpace))
+    }
+
+    /// Publish only requested blocks while reserving a normalized buddy range.
+    /// # C: one existing allocator scan
+    pub(crate) fn alloc_data_with_prealloc(&self, ino: Option<u32>, hint: u32, count: u32,
+        flags: ReserveFlags, goal: Option<u64>, pa: prealloc::PreallocRequest) -> Result<Vec<u64>, MountError>
+    {
+        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal, true, Some(pa))
+    }
+
+    fn alloc_blocks_goal_reserved(
+        &self, ino: Option<u32>, hint: u32, count: u32, flags: ReserveFlags,
+        goal_phys: Option<u64>, best_effort: bool, pa: Option<prealloc::PreallocRequest>,
+    ) -> Result<Vec<u64>, MountError>
+    {
         if count == 0 { return Ok(Vec::new()); }
+        let requested = pa.map_or(count, |request| request.requested.min(count));
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_alloc_block.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
         #[cfg(not(target_os = "oxide-kernel"))]
@@ -91,15 +111,15 @@ impl Mount {
                 // A test fault counts allocation attempts, not bitmap writes.
                 // A multiblock request is atomic, so a fault within its span
                 // rejects the request before reserving any of its blocks.
-                if left <= count {
+                if left <= requested {
                     self.faults.alloc_block_after.store(0, Ordering::Release);
                     return Err(MountError::BlockIo);
                 }
-                self.faults.alloc_block_after.fetch_sub(count, Ordering::AcqRel);
+                self.faults.alloc_block_after.fetch_sub(requested, Ordering::AcqRel);
             }
         }
         let optimize = self.optimize_scan();
-        let _claim = self.claim_physical(count, flags)?;
+        let _claim = self.claim_physical(requested, flags)?;
         self.run_journaled(|m| {
             let groups = m.sb.group_count();
             if groups == 0 { return Err(MountError::NoSpace); }
@@ -124,7 +144,7 @@ impl Mount {
                     }
                     for group in candidates {
                         tried.insert(group);
-                        if let Some(run) = m.try_alloc_run_in_group(group, count, goal_phys)? {
+                        if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa)? {
                             if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                             return Ok(run);
                         }
@@ -133,7 +153,7 @@ impl Mount {
                 for off in 0..groups {
                     let group = (start + off) % groups;
                     if tried.contains(&group) { continue; }
-                    if let Some(run) = m.try_alloc_run_in_group(group, count, goal_phys)? {
+                    if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa)? {
                         if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                         return Ok(run);
                     }
@@ -143,7 +163,7 @@ impl Mount {
                 if retries == 3 || !m.has_prealloc() {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.sb.r_blocks_count);
-                    if let Some(run) = if best_effort { m.alloc_best_effort_run(count)? } else { None } {
+                    if let Some(run) = if best_effort { m.alloc_best_effort_run(count, pa)? } else { None } {
                         if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                         return Ok(run);
                     }
@@ -153,7 +173,7 @@ impl Mount {
                 if freed == 0 {
                     freed = m.discard_inode_preallocations(count)?;
                     if freed == 0 {
-                        if let Some(run) = if best_effort { m.alloc_best_effort_run(count)? } else { None } {
+                        if let Some(run) = if best_effort { m.alloc_best_effort_run(count, pa)? } else { None } {
                             if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                             return Ok(run);
                         }
@@ -213,54 +233,8 @@ impl Mount {
     /// allocation has on the superblock's reserved blocks.
     /// # C: O(N_groups * block_size) worst-case
     pub fn alloc_block_flags(&self, hint: u32, flags: ReserveFlags) -> Result<u64, MountError> {
-        #[cfg(not(target_os = "oxide-kernel"))]
-        if self.faults.next_alloc_block.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
-        #[cfg(not(target_os = "oxide-kernel"))]
-        {
-            let left = self.faults.alloc_block_after.load(Ordering::Acquire);
-            if left != 0 && self.faults.alloc_block_after.fetch_sub(1, Ordering::AcqRel) == 1 {
-                return Err(MountError::BlockIo);
-            }
-        }
-        let optimize = self.optimize_scan();
-        // Who is asking, and what claim their allocation has on the reserve.
-        // Read before the journal scope: the credentials belong to the caller,
-        // not to whichever context happens to drain the transaction.
-        let _claim = self.claim_physical(1, flags)?;
-        self.run_journaled(|m| {
-            let groups = m.sb.group_count();
-            if groups == 0 { return Err(MountError::NoSpace); }
-            // The reserve gate, before any group is scanned: a caller with no
-            // claim on the reserved blocks is out of space while they are all
-            // that is left, exactly as if the bitmaps were full.
-            let freest = if optimize { m.freest_group(groups) } else { None };
-            let preferred = if optimize {
-                m.group_for_request(groups, 1, hint, !flags.use_reserved)
-            } else { None };
-            let start = preferred.unwrap_or_else(|| scan::scan_start(hint, groups, optimize, freest));
-            let mut tried = alloc::collections::BTreeSet::new();
-            if optimize {
-                let candidates = {
-                    let s = self.state.lock();
-                    scan::indexed_candidates(&s.group_free_order_index,
-                        &s.group_avg_fragment_index, groups, 1, hint, !flags.use_reserved)
-                };
-                for group in candidates {
-                    tried.insert(group);
-                    if let Some(blk) = m.try_alloc_in_group(group)? { return Ok(blk); }
-                }
-            }
-            for off in 0..groups {
-                let g = (start + off) % groups;
-                if tried.contains(&g) { continue; }
-                if let Some(blk) = m.try_alloc_in_group(g)? {
-                    return Ok(blk);
-                }
-            }
-            #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-            log_alloc_no_space(b"single-scan-exhausted", 1, m.state_free_blocks(), m.sb.r_blocks_count);
-            Err(MountError::NoSpace)
-        })
+        self.alloc_blocks_flags(hint, 1, flags)?
+            .into_iter().next().ok_or(MountError::NoSpace)
     }
 
     /// Whether this mount scans block groups in free-space order. The mount
@@ -360,7 +334,7 @@ impl Mount {
     /// available elsewhere is what shatters a file into minimum-sized extents,
     /// and the deeper extent tree then costs more than the allocation saved.
     /// # C: O(N_groups) descriptor reads + one group scan
-    fn alloc_best_effort_run(&self, count: u32) -> Result<Option<Vec<u64>>, MountError> {
+    fn alloc_best_effort_run(&self, count: u32, pa: Option<prealloc::PreallocRequest>) -> Result<Option<Vec<u64>>, MountError> {
         if count == 0 { return Ok(None); }
         let groups = self.sb.group_count();
         let gdt_bytes = self.read_gdt_bytes()?;
@@ -372,7 +346,7 @@ impl Mount {
         }
         ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, group) in ranked {
-            if let Some(run) = self.try_alloc_run_in_group_sized(group, count, None, true)? {
+            if let Some(run) = self.try_alloc_run_in_group_reserved(group, count, None, true, pa)? {
                 return Ok(Some(run));
             }
         }

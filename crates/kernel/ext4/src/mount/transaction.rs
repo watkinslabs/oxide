@@ -259,6 +259,8 @@ impl Mount {
                     let mut state = self.state.lock();
                     state.committed_generation = state.running_generation;
                     state.running_generation = 0;
+                    drop(state);
+                    self.retire_committed_frees()?;
                 }
                 Ok(())
             })();

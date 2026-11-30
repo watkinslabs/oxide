@@ -103,10 +103,4 @@ impl Mount {
         Ok(PreparedDirEdits { mount: self, edits, entries: prepared, ranges })
     }
 
-    /// Publish replacements/removals once, composing edits to a shared leaf.
-    /// Caller holds namespace inode locks. # C: O(directory blocks + edits)
-    pub(crate) fn replace_dir_entries(&self, edits: &[DirReplacement<'_>]) -> Result<(), MountError> {
-        let prepared = self.prepare_dir_entries(edits)?;
-        self.metadata_modify_ranges(prepared.ranges(), |index, bytes| prepared.apply(index, bytes))
-    }
 }

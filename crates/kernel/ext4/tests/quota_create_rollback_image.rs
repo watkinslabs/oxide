@@ -275,3 +275,31 @@ fn vfs_create_family_inode_write_and_cleanup_dirty_failure_releases_project_quot
     assert_eq!(after.dqb_curinodes, base.dqb_curinodes, "failed i_op tmpfile must release inode quota");
     assert_eq!(after.dqb_curspace, base.dqb_curspace, "failed i_op tmpfile must not change block quota");
 }
+
+#[test]
+fn failed_create_cleanup_keeps_charge_until_recoverable_inode_is_reclaimed() {
+    common::boot_hosted_pmm();
+    let (fs, sb) = mount_result(seeded_quota_disk()).unwrap();
+    set_project_dir(&fs, b"/proj", 123);
+    let qid = Kqid::project(123);
+    let before = quota(&sb, qid);
+    let dir = fs.state().lookup_inode_any(b"/proj").unwrap();
+    let m = &fs.state().mount;
+    let free = m.state_free_inodes();
+    m.begin_batch();
+    m.fail_inode_write_for_tests(dir.ino() as u32, 0);
+    m.fail_next_free_block_for_tests();
+    assert!(dir.mkdir("unpublished", 0o755, &CreateCtx::root()).is_err());
+    assert!(dir.lookup("unpublished").is_err());
+    let orphan = m.read_sb_last_orphan().unwrap();
+    assert_ne!(orphan, 0, "failed cleanup must retain a recovery owner");
+    assert_eq!(m.state_free_inodes(), free - 1);
+    let partial = quota(&sb, qid);
+    assert_eq!(partial.dqb_curinodes, before.dqb_curinodes + 1,
+        "a recoverable allocated inode must retain its charge");
+    assert!(partial.dqb_curspace > before.dqb_curspace);
+    fs.state().free_orphan_inode(orphan).unwrap();
+    assert_eq!(m.state_free_inodes(), free);
+    let after = quota(&sb, qid);
+    assert_eq!((after.dqb_curinodes, after.dqb_curspace), (before.dqb_curinodes, before.dqb_curspace));
+}

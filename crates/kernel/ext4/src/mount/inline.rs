@@ -46,7 +46,7 @@ pub(crate) fn read_inline_data(
             crate::csum::EXT4_GOOD_OLD_INODE_SIZE
                 + ibody_extra_isize(&raw, mount.sb.inode_size as usize),
             mount.sb.inode_size as usize,
-        );
+        )?;
         let value = extra.into_iter()
             .find_map(|(name, value)| (name == "system.data").then_some(value))
             .ok_or(MountError::NotFound)?;
@@ -80,7 +80,7 @@ pub(crate) fn fits(mount: &Mount, ino: u32, end: u64) -> Result<bool, MountError
     let extra = ibody_extra_isize(&raw, isize);
     if extra == 0 { return Ok(false); }
     let hdr = crate::csum::EXT4_GOOD_OLD_INODE_SIZE + extra;
-    let mut entries = crate::xattr::decode_ibody(&raw, hdr, isize);
+    let mut entries = crate::xattr::decode_ibody(&raw, hdr, isize)?;
     entries.retain(|(name, _)| name != "system.data");
     entries.push((String::from("system.data"), alloc::vec![0; end as usize - I_BLOCK_LEN]));
     Ok(crate::xattr::encode_ibody(&mut raw, hdr, isize, &entries).is_ok())
@@ -227,7 +227,7 @@ pub(crate) fn set_dotdot_inline(
 pub(crate) fn replace_inline_dir_entry(mount: &Mount, inode: &Inode, raw: &mut [u8],
     name: &[u8], expected: u32, child: u32, file_type: u8) -> Result<(), MountError>
 {
-    let mut body = decode_inline_body(raw, inode.size as usize)?;
+    let mut body = decode_inline_body(raw, inline_body_size(raw)?)?;
     if name == b".." {
         if u32::from_le_bytes(body[..INLINE_DOTDOT_BYTES].try_into().unwrap()) != expected { return Err(MountError::NotFound); }
         body[..INLINE_DOTDOT_BYTES].copy_from_slice(&child.to_le_bytes());
@@ -248,10 +248,10 @@ pub(crate) fn replace_inline_dir_entry(mount: &Mount, inode: &Inode, raw: &mut [
 
 /// Prepare insertion against a current inline inode slot, without publishing
 /// intermediate growth. # C: O(inline bytes + ibody xattrs)
-pub(crate) fn insert_inline_dir_entry(_mount: &Mount, inode: &Inode, raw: &mut [u8],
+pub(crate) fn insert_inline_dir_entry(_mount: &Mount, _inode: &Inode, raw: &mut [u8],
     child: u32, file_type: u8, name: &[u8]) -> Result<(), MountError>
 {
-    let mut body = decode_inline_body(raw, inode.size as usize)?;
+    let mut body = decode_inline_body(raw, inline_body_size(raw)?)?;
     let prefix = body.len().min(I_BLOCK_LEN);
     match dir::insert(&mut body[INLINE_DOTDOT_BYTES..prefix], child, file_type, name) {
         Ok(()) => return encode_inline_body(raw, &body),
@@ -287,12 +287,18 @@ pub(crate) fn insert_inline_dir_entry(_mount: &Mount, inode: &Inode, raw: &mut [
     encode_inline_body(raw, &body)
 }
 
+fn inline_body_size(raw: &[u8]) -> Result<usize, MountError> {
+    let low = u32::from_le_bytes(raw[0x04..0x08].try_into().unwrap()) as u64;
+    let high = u32::from_le_bytes(raw[0x6c..0x70].try_into().unwrap()) as u64;
+    usize::try_from(low | high << 32).map_err(|_| MountError::BadBlock)
+}
+
 fn decode_inline_body(raw: &[u8], size: usize) -> Result<Vec<u8>, MountError> {
     if size < INLINE_DOTDOT_BYTES || raw.len() < 0x28 + I_BLOCK_LEN { return Err(MountError::BlockIo); }
     let mut body = raw[0x28..0x28 + size.min(I_BLOCK_LEN)].to_vec();
     if size > I_BLOCK_LEN {
         let extra = crate::xattr::decode_ibody(raw,
-            crate::csum::EXT4_GOOD_OLD_INODE_SIZE + ibody_extra_isize(raw, raw.len()), raw.len());
+            crate::csum::EXT4_GOOD_OLD_INODE_SIZE + ibody_extra_isize(raw, raw.len()), raw.len())?;
         let tail = extra.into_iter().find(|(key, _)| key == "system.data").ok_or(MountError::NotFound)?.1;
         if tail.len() < size - I_BLOCK_LEN { return Err(MountError::BlockIo); }
         body.extend_from_slice(&tail[..size - I_BLOCK_LEN]);
@@ -311,7 +317,7 @@ fn encode_inline_body(raw: &mut [u8], body: &[u8]) -> Result<(), MountError> {
     raw[0x6C..0x70].fill(0);
     if extra != 0 {
         let hdr = crate::csum::EXT4_GOOD_OLD_INODE_SIZE + extra;
-        let mut entries = crate::xattr::decode_ibody(raw, hdr, raw.len());
+        let mut entries = crate::xattr::decode_ibody(raw, hdr, raw.len())?;
         entries.retain(|(key, _)| key != "system.data");
         if size > I_BLOCK_LEN { entries.push((String::from("system.data"), body[I_BLOCK_LEN..].to_vec())); }
         crate::xattr::encode_ibody(raw, hdr, raw.len(), &entries).map_err(|_| MountError::NotExtents)?;

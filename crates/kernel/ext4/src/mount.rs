@@ -39,7 +39,7 @@ mod csum_trace;
 pub use core::set_ctx_id_hook;
 pub(crate) use csum_trace::first_csum_failure;
 mod dirs;
-pub(crate) use dirs::DirReplacement;
+pub(crate) use dirs::{DirReplacement, PreparedDirEdits, PreparedDirInsert};
 mod direct;
 mod errors;
 #[cfg(not(target_os = "oxide-kernel"))]
@@ -248,16 +248,14 @@ pub struct MountState {
     /// Last successful stream-allocation group, keyed by the Linux-style
     /// inode hash slot. The allocator uses this as the next stream goal.
     pub(crate) stream_last_groups: alloc::collections::BTreeMap<u32, u32>,
-    /// Per-inode data preallocation tails. The bitmap owns these blocks on
-    /// disk, while this table owns their not-yet-mapped logical range.
-    pub(crate) inode_prealloc: alloc::collections::BTreeMap<u32, Vec<crate::balloc::prealloc::InodePrealloc>>,
-    /// Linux mbcache's ext4 xattr-block index: h_hash -> candidate block
-    /// numbers. The block bytes remain owned by metadata_cache; this index is
-    /// only a lookup accelerator and never a second xattr representation.
-    pub(crate) xattr_block_cache: alloc::collections::BTreeMap<u32, Vec<u64>>,
-    /// Linux EA-inode mbcache index: value hash -> hidden inode numbers. The
-    /// inode bytes remain canonical on disk; this is only a candidate index.
-    pub(crate) ea_inode_cache: alloc::collections::BTreeMap<u32, Vec<u32>>,
+    /// Per-inode preallocation identities reserve disk-free tails. The bitmap
+    /// owns consumed allocations; retained leases own in-flight selection and
+    /// the same indexed PA remains masked until its lease can retire.
+    pub(crate) inode_prealloc: alloc::collections::BTreeMap<u32, Vec<Arc<crate::balloc::prealloc::InodePrealloc>>>,
+    /// Xattr cache entries own share-candidate lifetimes, never block bytes.
+    pub(crate) xattr_block_cache: alloc::collections::BTreeMap<u32, Vec<Arc<crate::xattr::cache::CacheEntry>>>,
+    /// EA cache entries own value-candidate lifetimes, never inode bytes.
+    pub(crate) ea_inode_cache: alloc::collections::BTreeMap<u32, Vec<Arc<crate::xattr::cache::CacheEntry>>>,
     /// Cross-operation batching (Linux jbd2 running-transaction model). When
     /// set, the `shadow` PERSISTS across `run_journaled` scopes: each op joins
     /// the running transaction instead of committing its own, and the batch is
@@ -266,10 +264,12 @@ pub struct MountState {
     /// pay a full journal commit and checkpoint per operation — the systematic
     /// sysinit slowness. Opt-in per mount (rootfs enables it).
     pub(crate) batch: bool,
+    /// Freed bitmap ranges remain unavailable until this transaction commits.
+    /// The bitmap owns allocation; these intervals own pre-commit reuse exclusion.
+    pub(crate) pending_frees: crate::range_set::Intervals,
     /// Active journal handles (batch mode only), keyed by execution context.
     /// Each context retains one nested handle; the running transaction owns
     /// all published metadata regardless of an individual operation result.
-    /// Keyed by LBA (BTreeMap), recording remains O(log n) per staged block.
     pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
     /// Number of contexts with at least one live handle user. Maintained with
     /// `handles` under `state`; the running-update predicate stays O(1).

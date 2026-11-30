@@ -29,37 +29,30 @@ impl Mount {
     /// Only the existing metadata publication owner makes them visible.
     /// # C: O(blocks + affected groups * block_size + metadata bytes)
     pub(crate) fn free_blocks_with_metadata(&self, blocks: &[u64], extra: &[(u64, &[u8])]) -> Result<(), MountError> {
-        let result = self.run_journaled(|m| m.prepare_block_frees(blocks, extra));
-        if result.is_ok() && self.behaviour().discard {
-            for &block in blocks { self.issue_discard(block); }
-        }
-        result
+        let ranges: alloc::vec::Vec<_> = extra.iter().map(|(off, bytes)| (*off, bytes.len())).collect();
+        self.run_journaled(|m| m.prepare_block_frees(blocks, &ranges,
+            |index, slot| { slot.copy_from_slice(extra[index].1); Ok(()) }, || Some(true))).map(|_| ())
     }
 
-    /// Hand one freed filesystem block back to the device (`-o discard`).
-    ///
-    /// A device advertising no discard limit is not asked — an unsupported
-    /// operation is not a capability probe. Failure is dropped on purpose: the
-    /// block IS free, the trim is an optimisation, and turning a device's
-    /// refusal into a failed `unlink` would be the worse answer. That is also
-    /// what the reference does with the one error it expects here.
-    /// # C: O(1) submission
-    fn issue_discard(&self, phys_blk: u64) {
-        if !self.dev.supports_discard() { return; }
-        let dev_bs = self.dev.block_size() as u64;
-        if dev_bs == 0 { return; }
-        let fs_bs = self.sb.block_size as u64;
-        // The filesystem block is addressed in device sectors. One smaller than
-        // a sector covers no whole sector of its own, so trimming it would
-        // reach a neighbouring block's live data.
-        if fs_bs < dev_bs { return; }
-        let per_fs_block = fs_bs / dev_bs;
-        let mut req = block::BlockRequest::new_discard(phys_blk * per_fs_block, per_fs_block as u32);
-        let _ = self.dev.submit_sync(&mut req);
+    /// Decide the final shared-block release from fresh guarded owner bytes.
+    /// None vetoes publication; caller may drain its captured lease after all
+    /// these locks are released. False publishes the shared decrement only.
+    /// # C: O(group metadata + caller ranges)
+    pub(crate) fn free_block_with_metadata_if(&self, block: u64, extra: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, should_free: impl Fn() -> Option<bool>)
+        -> Result<bool, MountError>
+    {
+        self.run_journaled(|m| m.prepare_block_frees(&[block], extra, modify, should_free))
     }
 
-    fn prepare_block_frees(&self, blocks: &[u64], extra: &[(u64, &[u8])]) -> Result<(), MountError> {
+    fn prepare_block_frees(&self, blocks: &[u64], extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, should_free: impl Fn() -> Option<bool>)
+        -> Result<bool, MountError>
+    {
         use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
+        if blocks.is_empty() {
+            return self.metadata_modify_ranges_if(extra, modify, || should_free().is_some());
+        }
         let mut by_group: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &block in blocks {
             #[cfg(not(target_os = "oxide-kernel"))]
@@ -102,15 +95,23 @@ impl Mount {
             writes.push((crate::mount::gdt_block_byte_offset_for(&self.sb, index as u32),
                 &descriptors[index * bs..((index + 1) * bs).min(descriptors.len())]));
         }
-        writes.extend_from_slice(extra);
-        let mut ranges: Vec<_> = writes.iter().map(|(off, bytes)| (*off, bytes.len())).collect();
+        let mut ranges = extra.to_vec();
+        ranges.extend(writes.iter().map(|(off, bytes)| (*off, bytes.len())));
         ranges.push((crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN));
-        self.metadata_modify_ranges(&ranges, |index, slot| {
-            if let Some((_, bytes)) = writes.get(index) { slot.copy_from_slice(bytes); Ok(()) }
+        let published = self.metadata_modify_ranges_if(&ranges, |index, slot| {
+            if index < extra.len() { return modify(index, slot); }
+            if should_free() != Some(true) { return Ok(()); }
+            if let Some((_, bytes)) = writes.get(index - extra.len()) { slot.copy_from_slice(bytes); Ok(()) }
             else { self.adjust_free_count(slot, super::FreeCount::Blocks(blocks.len() as i64)) }
-        })?;
-        for (group, off, bitmap) in bitmaps { self.publish_group_bitmap(group, off, bitmap); }
-        Ok(())
+        }, || should_free().is_some())?;
+        if published && should_free() == Some(true) {
+            let mut state = self.state.lock();
+            for &block in blocks { state.pending_frees.insert(block..block + 1); }
+        }
+        if published && should_free() == Some(true) {
+            for (group, off, bitmap) in bitmaps { self.publish_group_bitmap(group, off, bitmap); }
+        }
+        Ok(published)
     }
 
     #[cfg(not(target_os = "oxide-kernel"))]

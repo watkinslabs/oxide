@@ -6,6 +6,7 @@ mod assigned;
 mod bitmap;
 mod counters;
 mod free;
+mod free_pending;
 mod group;
 pub(crate) mod prealloc;
 mod request;

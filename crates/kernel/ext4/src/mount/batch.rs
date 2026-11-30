@@ -52,13 +52,13 @@ impl Mount {
         let result = if needed { self.commit_batch_inner() } else { Ok(false) };
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-commit", commit_ns, staged_blocks);
-        result?;
+        let barriered = result?;
         if wait_checkpoint { self.checkpoint_pending()?; }
         // Journal commits already published a durable recovery record.
         // Direct writes have no such fence: synchronous callers must flush
         // even when only file data changed and no metadata commit was needed.
         // Background direct writeback leaves the barrier generation untouched.
-        if !self.has_data_journal() && self.behaviour().barrier
+        if !barriered && !self.has_data_journal() && self.behaviour().barrier
             && (wait_checkpoint || inode.is_some())
         {
             self.dev.flush().map_err(|_| MountError::BlockIo)?;
@@ -66,7 +66,7 @@ impl Mount {
             self.mark_generation_barriered(generation);
             return Ok(true);
         }
-        Ok(false)
+        Ok(barriered)
     }
 
     /// Exclude other transaction handles until the returned guard is released.
@@ -133,7 +133,7 @@ impl Mount {
                 .collect()
         };
         if !staged.is_empty() {
-            let seq = self.commit_metadata_deferred(staged.clone())?;
+            self.commit_metadata_deferred(staged.clone())?;
             self.cache_committed(&staged);
             let mut s = self.state.lock();
             s.block_bitmap_cache.clear();
@@ -156,7 +156,8 @@ impl Mount {
             s.shadow = Some(alloc::collections::BTreeMap::new());
             s.committed_generation = s.running_generation;
             s.running_generation = 0;
-            return Ok(seq == 0);
+            drop(s);
+            return self.retire_committed_frees();
         }
         // Dirty metadata remains shadow-visible until every journal/home write
         // succeeds. Readers therefore see one coherent version throughout
@@ -166,7 +167,8 @@ impl Mount {
         state.shadow = Some(alloc::collections::BTreeMap::new());
         state.committed_generation = state.committed_generation.max(state.running_generation);
         state.running_generation = 0;
-        Ok(false)
+        drop(state);
+        self.retire_committed_frees()
     }
 
     /// Keep the running transaction bounded at top-level operation boundaries.

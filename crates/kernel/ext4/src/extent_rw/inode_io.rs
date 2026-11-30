@@ -88,7 +88,7 @@ impl Mount {
         Ok(())
     }
 
-    pub(super) fn write_inode_and_path(&self, ino: u32, bytes: &[u8], datasync: bool, mut path: Vec<StagedBlock>, retired_leaf: Option<u64>)
+    pub(super) fn write_inode_and_path(&self, ino: u32, bytes: &[u8], datasync: bool, path: Vec<StagedBlock>, retired_leaf: Option<u64>)
         -> Result<(), MountError>
     {
         #[cfg(not(target_os = "oxide-kernel"))]
@@ -107,19 +107,13 @@ impl Mount {
             self.metadata_write(byte_off, &owned)?;
         } else {
             let bs = u64::from(self.sb.block_size);
-            let lba = byte_off / bs;
-            let inner = (byte_off % bs) as usize;
-            let mut lbas: Vec<_> = path.iter().map(|block| block.target_lba).collect();
-            lbas.push(lba);
-            lbas.sort_unstable();
-            if lbas.windows(2).any(|w| w[0] == w[1]) { return Err(MountError::CorruptExtentTree); }
-            let _guards = self.metadata_write_guards_for_lbas(&lbas);
-            #[cfg(not(target_os = "oxide-kernel"))]
-            if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
-            let mut image = self.read_metadata_block(lba)?;
-            image.get_mut(inner..inner + owned.len()).ok_or(MountError::BadBlock)?.copy_from_slice(&owned);
-            path.push(StagedBlock { target_lba: lba, data: image });
-            self.publish_prepared_metadata(path)?;
+            let mut ranges: Vec<_> = path.iter().map(|block| (block.target_lba * bs, block.data.len())).collect();
+            ranges.push((byte_off, owned.len()));
+            self.metadata_modify_ranges(&ranges, |index, bytes| {
+                if let Some(block) = path.get(index) { bytes.copy_from_slice(&block.data); }
+                else { bytes.copy_from_slice(&owned); }
+                Ok(())
+            })?;
         }
         self.mark_inode_dirty(ino, datasync);
         Ok(())

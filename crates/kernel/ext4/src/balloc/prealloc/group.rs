@@ -18,7 +18,7 @@ const GROUP_PREALLOC_ORDER_BUCKETS: u8 = 10;
 /// Linux indexes locality PAs by `fls(request_len) - 1`, then searches that
 /// bucket and larger buckets. Keep the same bounded order domain rather than
 /// merging unrelated request sizes into one list.
-pub(super) fn group_prealloc_order(blocks: u32) -> u8 {
+pub(crate) fn group_prealloc_order(blocks: u32) -> u8 {
     if blocks <= 1 { return 0; }
     (u32::BITS - 1 - blocks.leading_zeros())
         .min(u32::from(GROUP_PREALLOC_ORDER_BUCKETS - 1)) as u8
@@ -29,7 +29,7 @@ pub(super) fn group_prealloc_order(blocks: u32) -> u8 {
 /// back to five, retaining the largest free reservations. This hysteresis is
 /// deliberate: trimming on every insertion would make the list churn, while
 /// retaining eight after overflow would change Linux's reclaim pressure. # C: O(N log N)
-pub(super) fn trim_group_preallocations(entries: &mut Vec<GroupPrealloc>) {
+pub(crate) fn trim_group_preallocations(entries: &mut Vec<GroupPrealloc>) {
     if entries.len() <= GROUP_PREALLOC_LIST_LIMIT { return; }
     let mut busy = Vec::new();
     let mut free = Vec::new();
@@ -188,6 +188,7 @@ impl Mount {
     /// context.  The caller must pass the CPU sampled before a blocking
     /// allocation, matching Linux's `raw_cpu_ptr(s_locality_groups)` lifetime.
     /// # C: O(N)
+    #[cfg(test)]
     pub(crate) fn add_group_prealloc_on_cpu(&self, cpu: usize, group: u32, request: u32, blocks: Vec<u64>) {
         if blocks.is_empty() { return; }
         let mut s = self.state.lock();
@@ -196,7 +197,7 @@ impl Mount {
         entries.push(GroupPrealloc { blocks, reserved: 0 });
         trim_group_preallocations(entries);
         drop(s);
-        let _ = self.refresh_prealloc_summary(group);
+        self.invalidate_prealloc_groups([group]);
     }
 
     /// Restore a locality PA prefix after its allocation context was aborted.
@@ -223,10 +224,9 @@ impl Mount {
             if remaining.is_empty() { break; }
         }
         drop(s);
-        if !remaining.is_empty() {
-            // A block already consumed from a PA was returned to the bitmap
-            // by the transaction rollback; restore it as a new PA object.
-            self.add_group_prealloc_on_cpu(cpu, group, remaining.len() as u32, remaining);
-        }
+        // Missing entries were already consumed into durable allocation.
+        // Only still-indexed busy reservations can be restored; recreating
+        // a consumed entry could resurrect a transaction-pending free.
+
     }
 }

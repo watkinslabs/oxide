@@ -102,7 +102,7 @@ impl Mount {
         // extents + surviving extent-tree metadata blocks across the
         // whole tree, matching Linux's i_blocks accounting.
         let sectors = self.count_all_sectors_planned(&i_block, &node_writes)?
-            .saturating_add(super::external_xattr_sectors(&self.sb, &bytes));
+            .saturating_add(self.xattr_sectors(&bytes)?);
         let old_sectors = u32::from_le_bytes([bytes[0x1C], bytes[0x1D], bytes[0x1E], bytes[0x1F]]);
         if account_quota { self.account_i_blocks_delta(ino, old_sectors, sectors)?; }
         bytes[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());

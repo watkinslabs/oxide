@@ -60,7 +60,7 @@ impl Mount {
         // never publish it into the clean/advisory cache before commit.
         if self.state.lock().shadow.is_some() { return; }
         let mut visible = bitmap.clone();
-        self.mask_group_prealloc(group, &mut visible);
+        self.mask_allocation_reservations(group, &mut visible);
         let order = scan::largest_free_order(&visible, self.blocks_in_group(group));
         let avg = scan::average_fragment_order(&visible, self.blocks_in_group(group));
         let mut s = self.state.lock();

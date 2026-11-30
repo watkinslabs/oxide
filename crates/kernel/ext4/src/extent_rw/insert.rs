@@ -366,14 +366,16 @@ impl Mount {
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
         i_block: &mut [u8; I_BLOCK_LEN], hdr: inode::ExtentHeader,
         new_size: u64, logical: u32, data: &[u8], unwritten: bool, defer_data: bool,
-        data_block: &mut Option<u64>,
+        data_block: &mut Option<u64>, prepared: Vec<crate::jbd2::StagedBlock>,
     ) -> Result<u32, MountError> {
         let bs = self.sb.block_size as usize;
         let gen = Self::inode_generation(ino_bytes);
         let spb = self.sb.sectors_per_block();
         let mut extents = Self::inline_extents(i_block, &hdr)?;
         if Self::extent_vec_contains(&extents, logical) {
-            return Ok(logical);
+            // A coupled directory publication requires a genuinely new map;
+            // an unwritten existing extent must not swallow its metadata.
+            return if prepared.is_empty() { Ok(logical) } else { Err(MountError::BadBlock) };
         }
         let hint_group = Self::extent_hint_group(self, &extents, logical);
         let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
@@ -414,7 +416,7 @@ impl Mount {
         }
 
         let mut leaf_lba = None;
-        let mut path = Vec::new();
+        let mut path = prepared;
         let mut extra_meta_sectors = 0;
         if extents.len() <= 4 {
             Self::write_inline_extents(i_block, hdr, &extents);
