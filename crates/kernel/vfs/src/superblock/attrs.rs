@@ -166,15 +166,6 @@ impl SuperBlock {
     /// `0` ⇒ the SB is being / has been torn down. # C: O(1)
     pub fn s_active(&self) -> u32 { self.s_active.load(Ordering::Acquire) }
 
-    /// `s_count` snapshot — existence/lookup references (Linux `s->s_count`).
-    /// # C: O(1)
-    pub fn s_count(&self) -> u32 { self.s_count.load(Ordering::Acquire) }
-
-    /// Take one extra `s_count` (Linux `grab_super`/`__put_super` pairing).
-    /// Bumped by an [`sget`] hit; the matching drop is the SB's own teardown.
-    /// # C: O(1)
-    pub fn s_count_inc(&self) { self.s_count.fetch_add(1, Ordering::AcqRel); }
-
     /// `grab_super` (Linux `atomic_inc_not_zero(&s->s_active)`): take one extra
     /// active reference IFF the SB is still live (count != 0). Returns `false`
     /// once teardown has begun so an sget-style lookup never resurrects a dying

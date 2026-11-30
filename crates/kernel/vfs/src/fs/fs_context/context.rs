@@ -38,7 +38,7 @@ fn new_security() -> Option<Arc<dyn FsContextSecurity>> {
 }
 
 pub struct FsContext {
-    pub(super) ops:           Arc<dyn FsContextOps>,
+    pub(super) ops:           Option<Arc<dyn FsContextOps>>,
     pub(super) fs_type:       Arc<dyn FileSystemType>,
     pub(super) purpose:       FsContextPurpose,
     pub(super) phase:         FsContextPhase,
@@ -55,7 +55,7 @@ pub struct FsContext {
     /// filesystem whose superblock identity depends on it must tolerate that.
     pub(super) mount_target:  Option<String>,
     pub(super) root:          Option<Arc<Dentry>>,
-    pub(super) sb:            Option<Arc<SuperBlock>>,
+    pub(super) sb:            Option<crate::ActiveSuper>,
     pub(super) fs_private:    Arc<dyn Any + Send + Sync>,
     pub(super) log:           Vec<String>,
     pub(super) security:      Option<Arc<dyn FsContextSecurity>>,
@@ -85,25 +85,35 @@ impl FsContext {
     pub fn for_mount_with_cred(fs_type: Arc<dyn FileSystemType>, sb_flags: u64,
         creator_cred: crate::namei::Cred) -> Self {
         let mut fc = Self::alloc(fs_type, FsContextPurpose::Mount, FsContextPhase::CreateParams, sb_flags, SB_FLAGS_USER_MASK, creator_cred);
-        if let Some(ops) = fc.fs_type.init_fs_context() { fc.ops = ops; }
+        fc.init_ops();
         fc
     }
+    /// # C: O(context initialization)
     pub fn for_submount(fs_type: Arc<dyn FileSystemType>, sb_flags: u64) -> Self {
         let mut fc = Self::alloc(fs_type, FsContextPurpose::Submount, FsContextPhase::CreateParams, sb_flags, SB_FLAGS_USER_MASK, crate::namei::Cred::root());
-        if let Some(ops) = fc.fs_type.init_fs_context() { fc.ops = ops; }
+        fc.init_ops();
         fc
     }
-    pub fn for_reconfigure(sb: Arc<SuperBlock>, root: Arc<Dentry>, sb_flags: u64, sb_flags_mask: u64) -> Self {
+    /// # C: O(context initialization)
+    pub fn for_reconfigure(sb: Arc<SuperBlock>, root: Arc<Dentry>, sb_flags: u64, sb_flags_mask: u64) -> KResult<Self> {
+        Self::for_reconfigure_with_cred(sb, root, sb_flags, sb_flags_mask, crate::namei::Cred::root())
+    }
+
+    /// Open a reconfiguration context in the caller's credential snapshot. # C: O(1)
+    pub fn for_reconfigure_with_cred(sb: Arc<SuperBlock>, root: Arc<Dentry>, sb_flags: u64,
+        sb_flags_mask: u64, creator_cred: crate::namei::Cred) -> KResult<Self> {
+        let active = crate::ActiveSuper::acquire(&sb).ok_or(crate::VfsError::Estale)?;
         let fs_type = sb.s_type.clone();
-        let mut fc = Self::alloc(fs_type, FsContextPurpose::Reconfigure, FsContextPhase::AwaitingReconf, sb_flags, sb_flags_mask & SB_FLAGS_USER_MASK, crate::namei::Cred::root());
-        fc.root = Some(root);
-        fc.sb = Some(sb);
-        fc
+        let mut fc = Self::alloc(fs_type, FsContextPurpose::Reconfigure, FsContextPhase::AwaitingReconf, sb_flags, sb_flags_mask & SB_FLAGS_USER_MASK, creator_cred);
+        fc.root = Some(crate::dcache::dget(&root));
+        fc.sb = Some(active);
+        fc.init_ops();
+        Ok(fc)
     }
 
     fn alloc(fs_type: Arc<dyn FileSystemType>, purpose: FsContextPurpose, phase: FsContextPhase, sb_flags: u64, sb_flags_mask: u64, creator_cred: crate::namei::Cred) -> Self {
         Self {
-            ops: Arc::new(ClassicMountFsContextOps),
+            ops: None,
             fs_type, purpose, phase, sb_flags, sb_flags_mask,
             source: None, params: Vec::new(), monolithic: None, mount_target: None,
             root: None, sb: None, fs_private: Arc::new(()), log: Vec::new(), security: new_security(),
@@ -111,7 +121,23 @@ impl FsContext {
         }
     }
 
-    pub fn set_ops(&mut self, ops: Arc<dyn FsContextOps>) { self.ops = ops; }
+    /// # C: O(backend initialization)
+    pub(super) fn init_ops(&mut self) {
+        self.ops = Some(self.fs_type.init_fs_context().unwrap_or_else(|| Arc::new(ClassicMountFsContextOps)));
+    }
+
+    /// # C: O(1)
+    pub(super) fn ready_ops(&self) -> Arc<dyn FsContextOps> {
+        self.ops.as_ref().expect("initialized filesystem context").clone()
+    }
+
+    /// # C: O(backend release)
+    pub(super) fn free_ops(&mut self) {
+        if let Some(ops) = self.ops.take() { ops.free(self); }
+    }
+
+    /// # C: O(operations teardown)
+    pub fn set_ops(&mut self, ops: Arc<dyn FsContextOps>) { self.ops = Some(ops); }
     pub fn set_security(&mut self, sec: Arc<dyn FsContextSecurity>) { self.security = Some(sec); }
     pub fn security(&self) -> Option<&Arc<dyn FsContextSecurity>> { self.security.as_ref() }
     pub fn fs_type(&self) -> &Arc<dyn FileSystemType> { &self.fs_type }
@@ -121,7 +147,14 @@ impl FsContext {
     pub fn sb_flags_mask(&self) -> u64 { self.sb_flags_mask }
     pub fn source(&self) -> Option<&str> { self.source.as_deref() }
     pub fn root(&self) -> Option<&Arc<Dentry>> { self.root.as_ref() }
-    pub fn sb(&self) -> Option<&Arc<SuperBlock>> { self.sb.as_ref() }
+    /// # C: O(1)
+    pub fn sb(&self) -> Option<&Arc<SuperBlock>> { self.sb.as_ref().map(crate::ActiveSuper::sb) }
+
+    /// # C: O(dentry release)
+    pub(crate) fn take_active(&mut self) -> Option<crate::ActiveSuper> {
+        if let Some(root) = self.root.take() { crate::dcache::dput(root); }
+        self.sb.take()
+    }
     pub fn params(&self) -> &[FsParameter] { &self.params }
     pub fn fs_private(&self) -> &Arc<dyn Any + Send + Sync> { &self.fs_private }
     pub fn set_source(&mut self, src: &str) { self.source = Some(src.to_string()); }
@@ -254,8 +287,13 @@ impl FsContext {
     pub fn invalf<T>(&mut self, msg: &str) -> KResult<T> { self.errorf(msg); Err(crate::types::VfsError::Einval) }
 }
 
-pub fn put_fs_context(mut fc: FsContext) {
-    if let Some(sec) = fc.security.clone() { sec.free(&mut fc); }
-    let ops = fc.ops.clone();
-    ops.free(&mut fc);
+/// # C: O(context and filesystem teardown)
+pub fn put_fs_context(fc: FsContext) { drop(fc); }
+
+impl Drop for FsContext {
+    fn drop(&mut self) {
+        drop(self.take_active());
+        self.free_ops();
+        if let Some(sec) = self.security.take() { sec.free(self); }
+    }
 }

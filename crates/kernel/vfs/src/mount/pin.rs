@@ -14,6 +14,17 @@ impl MountPin {
         Some(Self(mount))
     }
 
+    /// Protect a source observed during a mount-tree walk. # C: O(1)
+    pub(super) fn try_live(mount: &Arc<Mount>) -> Option<Self> {
+        use core::sync::atomic::Ordering;
+        if mount.is_detached() { return None; }
+        mount.mnt_count.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |count| count.checked_add(1).filter(|_| count > 0)).ok()?;
+        let pin = Self(mount.clone());
+        if pin.0.is_detached() { return None; }
+        Some(pin)
+    }
+
     /// Borrow the mount protected by this reference. # C: O(1)
     pub fn mount(&self) -> &Arc<Mount> { &self.0 }
 }

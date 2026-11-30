@@ -56,10 +56,10 @@ fn tfile(ino: u64) -> InodeRef {
         vfs::default_inode_ops(), vfs::default_file_ops()).build()
 }
 
-fn realized_sb(root: InodeRef, dev: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(root: InodeRef, dev: u64) -> vfs::ActiveSuper {
     let f: Arc<dyn FileSystem> = Arc::new(TFs { root: root.clone() });
     common::ensure_fs_type(&f);
-    common::realize_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsfs-test"))
+    common::realize_active_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsfs-test"))
 }
 
 /// A fresh caller mount namespace with a root filesystem in it — the state every

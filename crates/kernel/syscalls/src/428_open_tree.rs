@@ -93,7 +93,9 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         if let Err(e) = vfs::mount::may_clone_mount_tree(&mnt, &vp.dentry, recursive) {
             return crate::namei_common::errno_from_vfs(e);
         }
-        let tree = vfs::mount::clone_mount_tree(&mnt, recursive);
+        let tree = match vfs::mount::clone_mount_tree(&mnt, recursive) {
+            Ok(tree) => tree, Err(e) => return crate::namei_common::errno_from_vfs(e),
+        };
         if tree.is_empty() { return -(Errno::Einval.as_i32() as i64); }
         // Linux's `create_new_namespace` (reached from
         // `open_tree(OPEN_TREE_CLONE)` via `open_new_namespace`): `if (user_ns !=

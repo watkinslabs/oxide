@@ -199,9 +199,7 @@ pub fn root_for_mount_id(mnt_id: u64) -> Option<InodeRef> {
 /// The mounted fs's ROOT DENTRY for `mnt_id` (Linux `mnt->mnt_root`). The
 /// namei keystone primitive. # C: O(log N)
 pub fn root_dentry_for_mount_id(mnt_id: u64) -> Option<Arc<Dentry>> {
-    let m = mount_by_id(mnt_id)?;
-    if let Some(r) = m.mnt_root.lock().clone() { return Some(r); }
-    m.sb().s_root()
+    mount_by_id(mnt_id)?.mnt_root()
 }
 
 /// The mountpoint dentry `mnt_id` is attached on, plus its parent mount id

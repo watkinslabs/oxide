@@ -1,8 +1,6 @@
 // 433 fspick — one syscall, one file (docs/53 §0). Moved verbatim from fsmount.rs.
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::string::ToString;
-
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
@@ -52,7 +50,14 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
         Some(r) => r, None => return -(Errno::Einval.as_i32() as i64),
     };
     let sb_flags = sb.s_flags();
-    let fc = vfs::fs::FsContext::for_reconfigure(sb, root, sb_flags, vfs::fs::SB_FLAGS_USER_MASK);
-    let inode = FsContextInode::new_reconfigure(mnt.sb().s_type.name().to_string(), fc);
-    install_fd(inode, "[fscontext]", f.cloexec)
+    let cred = match sched::live::current().and_then(crate::pathresolve::file_cred_for) {
+        Some(cred) => cred, None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    let fc = match vfs::fs::FsContext::for_reconfigure_with_cred(
+        sb, root, sb_flags, vfs::fs::SB_FLAGS_USER_MASK, cred.dac().clone()) {
+        Ok(fc) => fc, Err(e) => return crate::namei_common::errno_from_vfs(e),
+    };
+    let file = vfs::fs::new_fs_context_file(fc, cred, |inode|
+        vfs::dcache::d_alloc_pseudo("[fscontext]", inode, &crate::anon_dname::ANON_INODE_OPS));
+    install_file(file, f.cloexec)
 }

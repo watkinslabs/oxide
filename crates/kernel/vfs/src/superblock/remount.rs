@@ -13,11 +13,13 @@ impl Drop for ReadonlyTransition<'_> {
 }
 
 impl SuperBlock {
+    /// # C: O(log mounts)
     pub(crate) fn link_mount(&self, m: &Arc<Mount>) {
-        self.s_mounts.lock().insert(m.mnt_id, Arc::downgrade(m));
+        self.s_mounts.with(|mounts| mounts.insert(m.mnt_id, Arc::downgrade(m)));
     }
 
-    pub(crate) fn unlink_mount(&self, id: u64) { self.s_mounts.lock().remove(&id); }
+    /// # C: O(log mounts)
+    pub(crate) fn unlink_mount(&self, id: u64) { self.s_mounts.with(|mounts| mounts.remove(&id)); }
 
     pub(crate) fn readonly_transition(&self) -> bool {
         self.s_readonly_remount.load(Ordering::SeqCst)
@@ -36,11 +38,11 @@ impl SuperBlock {
         let transition = ReadonlyTransition(self);
         if !going_ro { return Ok(transition); }
         let mut mounts = Vec::new();
-        {
-            let instances = self.s_mounts.lock();
+        self.s_mounts.with(|instances| -> KResult<()> {
             mounts.try_reserve(instances.len()).map_err(|_| VfsError::Enomem)?;
             mounts.extend(instances.values().filter_map(Weak::upgrade));
-        }
+            Ok(())
+        })?;
         if mounts.iter().any(|m| m.writers() > 0) { return Err(VfsError::Ebusy); }
         Ok(transition)
     }

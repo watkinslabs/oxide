@@ -9,12 +9,12 @@ use super::*;
 use super::propagation::peer_mirrors;
 
 /// Unlink one published mount under MOUNT_WRITE. The successful caller owns
-/// a temporary mntget until it can release the mount outside the writer lock.
+/// its structural reference until release outside the writer lock.
 /// # C: O(siblings)
-fn unlink_mount(m: &Arc<Mount>, ns: u64) -> bool {
+pub(super) fn unlink_mount(m: &Arc<Mount>, ns: u64) -> bool {
     let id = m.mnt_id;
     if m.namespace_id() != ns || !super::MOUNTS.lock().contains_key(&id) { return false; }
-    super::mntget(m);
+    // Transfer the namespace's structural reference to release_detached.
     let parent = m.parent_id.load(Ordering::Acquire);
     if let Some(d) = m.mountpoint() { super::hash_remove(parent, super::dptr(&d), id); }
     super::unlink_from_parent(m);
@@ -24,7 +24,7 @@ fn unlink_mount(m: &Arc<Mount>, ns: u64) -> bool {
     true
 }
 
-fn release_detached(m: &Arc<Mount>) {
+pub(super) fn release_detached(m: &Arc<Mount>) {
     super::mnt_expire_remove_any(m.mnt_id);
     super::mntput(m);
 }

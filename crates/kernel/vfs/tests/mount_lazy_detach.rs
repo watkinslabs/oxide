@@ -75,12 +75,14 @@ fn lazy_detach_of_busy_mount_defers_put_super() {
     assert!(a.is_detached(), "/a flagged MNT_DETACHED");
 
     // /a/b had no external pin → torn down immediately on detach.
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(b.sb().s_active(), 0, "unpinned child SB torn down at detach");
     // /a is pinned → its SB teardown is DEFERRED (this is the fails-before line).
     assert_eq!(a.sb().s_active(), 1, "pinned /a SB teardown deferred past detach");
 
     // Drop the last external reference → deferred `put_super` runs now.
     vfs::mount::mntput(&a);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(a.sb().s_active(), 0, "final mntput completes the deferred teardown");
 }
 
@@ -100,6 +102,7 @@ fn lazy_detach_without_pin_tears_down_now() {
 
     assert_eq!(vfs::mount::unregister_top(&common::dentry("/a"), true), 2, "subtree detached");
     assert!(a.is_detached(), "/a flagged MNT_DETACHED");
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(a.sb().s_active(), 0, "unpinned lazy detach tears the SB down at once");
 }
 
@@ -131,6 +134,7 @@ fn open_description_keeps_detached_mount_alive_until_final_close() {
     assert_eq!(m.sb().s_active(), 1);
     drop(duplicate);
     assert_eq!(m.mnt_count(), 0);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(m.sb().s_active(), 0, "last close performs deferred teardown");
 }
 

@@ -60,7 +60,7 @@ fn make_tdir(ino: u64) -> InodeRef {
 /// caller's `MS_*` word — i.e. exactly `do_new_mount` → `do_add_mount`.
 fn mount_with(p: &str, ino: u64, ms: u64) -> Arc<vfs::mount::Mount> {
     let fs: Arc<dyn FileSystem> = Arc::new(TFs(ino));
-    let sb = common::realize_sb(fs, None, ino, String::from(p));
+    let sb = common::realize_active_sb(fs, None, ino, String::from(p));
     vfs::mount::attach_sb_with_flags_at(Some(common::dentry(p)), sb, ms_to_mnt(ms), None)
         .expect("graft");
     common::mount_at_path_exact(p).expect("mount exists")

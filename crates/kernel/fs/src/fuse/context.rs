@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::fs::{FsContext, FsContextOps, FsParamVerdict, FsParameter, FsValue, ParamResult};
-use vfs::{File, SuperBlock, VfsError, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT,
+use vfs::{File, ActiveSuper, VfsError, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT,
     S_IFREG, S_IFSOCK};
 
 use super::{dev, fs::MountOpts, mount_from_context, FUSE_PARAMS};
@@ -141,10 +141,10 @@ impl FsContextOps for FuseContextOps {
         Ok(ParamResult::Consumed)
     }
 
-    fn get_tree(&self, fc: &mut FsContext) -> Result<Arc<SuperBlock>, VfsError> {
+    fn get_tree(&self, fc: &mut FsContext) -> Result<ActiveSuper, VfsError> {
         let (file, options) = state(fc).lock().finish()?;
         let fs = mount_from_context(options, &file)?;
-        vfs::fs::superblock_from_filesystem(
+        vfs::fs::active_superblock_from_filesystem(
             fc.fs_type().clone(), fs, None, "fuse".into(), fc.sb_flags(),
         )
     }

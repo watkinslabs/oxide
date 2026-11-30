@@ -32,7 +32,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, 
 use sync::{MountTable as MountClass, MountWrite as MountWriteClass, Spinlock};
 
 use crate::dentry::Dentry;
-use crate::fs::{superblock_from_filesystem, FileSystem, KResult};
+use crate::fs::{active_superblock_from_filesystem, FileSystem, KResult};
+use crate::ActiveSuper;
 use crate::inode::InodeRef;
 use crate::mntns::{self, get_mountpoint, put_mountpoint, Mountpoint};
 use crate::superblock::{FileSystemType, SuperBlock};
@@ -49,6 +50,8 @@ pub use crate::mntns::{
 // Mount-propagation engine (peer/slave fan-out) lives in a submodule to hold
 // the line cap; its public surface stays `vfs::mount::*` verbatim.
 mod anon;
+mod cleanup;
+pub use cleanup::{drain_delayed_mounts, set_mount_cleanup_hooks, MountTaskWork};
 mod pin;
 pub use pin::MountPin;
 pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, create_ns_mount, dissolve_anon, graft_anon_mount_at};

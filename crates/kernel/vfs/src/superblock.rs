@@ -33,6 +33,8 @@ mod encoding;
 mod flags;
 mod icache;
 mod lifecycle;
+mod active;
+pub use active::ActiveSuper;
 mod model;
 mod ops;
 mod registry;
@@ -122,12 +124,7 @@ pub struct SuperBlock {
     /// This is the refcount the mount table's O(N) `Arc::ptr_eq` scan stands in
     /// for (mount.rs D6). # consumers: D6 last-umount teardown, sget sb sharing.
     s_active: AtomicU32,
-    /// `s_count` — the existence/lookup refcount (Linux `super_block.s_count`),
-    /// distinct from `s_active`: it counts references that merely keep the SB
-    /// OBJECT alive (an [`sget`] lookup walking `fs_supers`, a `grab_super`
-    /// retry), whereas `s_active` counts live mounts. Born at 1; an `sget` hit
-    /// bumps it ([`SuperBlock::s_count_inc`]). # consumers: D6 sget sb sharing.
-    s_count: AtomicU32,
+
     /// `s_maxbytes` — largest file size this fs can represent (write-path cap).
     pub s_maxbytes: u64,
     /// `s_max_links` — zero means unlimited; nonzero caps hardlinks in `vfs_link`.
@@ -168,7 +165,7 @@ pub struct SuperBlock {
     /// Each stage drains only its own class before the next stage closes.
     s_writers_count: [AtomicU32; 3],
     s_readonly_remount: core::sync::atomic::AtomicBool,
-    s_mounts: Spinlock<BTreeMap<u64, Weak<crate::mount::Mount>>, SbClass>,
+    s_mounts: crate::irq_lock::IrqLock<BTreeMap<u64, Weak<crate::mount::Mount>>, SbClass>,
     /// `s_id` — `"/dev/vda1"`, `"tmpfs"`; `/proc/mounts` source column.
     pub s_id: String,
     /// `s_sysfs_name` — programmatic handle under `/sys/fs/<fstype>/...`.

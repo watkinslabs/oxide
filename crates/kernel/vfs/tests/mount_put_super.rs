@@ -91,6 +91,7 @@ fn single_mount_last_umount_puts_super() {
     assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "no teardown while mounted");
 
     common::unregister("/data");
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(sb.s_active(), 0, "last umount drops the active ref to zero");
     assert_eq!(ops.puts.load(Ordering::Relaxed), 1, "put_super ran exactly once");
     assert!(ops.syncs.load(Ordering::Relaxed) >= 1, "sync_filesystem ran before put_super");
@@ -117,12 +118,14 @@ fn shared_sb_survives_until_last_mount() {
     // Unmount the clone in the child ns: 2→1, NO teardown.
     set_namespace(&child);
     common::unregister("/data");
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(sb.s_active(), 1, "one mount still holds the shared SB");
     assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "shared SB not torn down early");
 
     // Unmount the original in the parent ns: 1→0 → put_super.
     set_namespace(&parent);
     common::unregister("/data");
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(sb.s_active(), 0, "last mount gone → SB inactive");
     assert_eq!(ops.puts.load(Ordering::Relaxed), 1, "put_super ran once, on the LAST drop");
 }
@@ -153,6 +156,7 @@ fn reap_ns_puts_private_sb_keeps_shared() {
     // Last task of the child ns exits → reap.
     set_namespace(&parent);
     drop(child);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(priv_ops.puts.load(Ordering::Relaxed), 1, "ns-private SB torn down on reap");
     assert_eq!(priv_sb.s_active(), 0, "private SB inactive after reap");
     assert_eq!(shared_ops.puts.load(Ordering::Relaxed), 0, "shared SB survives reap");
@@ -175,11 +179,65 @@ fn namespace_reap_defers_teardown_until_its_open_file_closes() {
     let file = vfs::File::new_at(ino, m.sb().s_root().unwrap(), vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root());
     set_namespace(&parent);
     drop(child);
+    vfs::mount::drain_delayed_mounts();
     assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
     assert!(m.is_detached());
     assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "foreign descriptor keeps the filesystem alive");
     assert_eq!(m.sb().s_active(), 1);
     drop(file);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
     assert_eq!(m.sb().s_active(), 0);
+}
+
+#[test]
+fn closing_unmoved_mount_consumes_mount_hold_after_last_file_pin() {
+    let _g = guard();
+    let ns = common::namespace_for_key(0xD65);
+    set_namespace(&ns);
+    let (fs, ops) = count_fs(5);
+    let active = common::realize_active_sb(fs, None, 0, String::from("unmoved"));
+    let sb = active.sb().clone();
+    let m = vfs::mount::create_anon_mount(active, 0, 0, None).unwrap();
+    let open_root = || {
+        let root = m.mnt_root().unwrap();
+        vfs::File::new_at(root.inode().unwrap(), root, vfs::OpenFlags::O_PATH, m.mnt_id, vfs::FileCred::root())
+    };
+    let creator = open_root();
+    creator.set_need_unmount(m.mnt_id);
+    let reader = open_root();
+    drop(creator);
+    assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 0);
+    drop(reader);
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "last close queues filesystem cleanup");
+    vfs::mount::drain_delayed_mounts();
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
+    assert!(m.mnt_root().is_none());
+    assert_eq!(sb.s_active(), 0);
+}
+
+#[test]
+fn abandoned_detached_tree_releases_clones_with_raw_observer_alive() {
+    let _g = guard();
+    let ns = common::namespace_for_key(0xD66);
+    set_namespace(&ns);
+    common::register("/", plain_fs(1)).unwrap();
+    let (fs, ops) = count_fs(6);
+    common::register("/source", fs).unwrap();
+    let source = common::mount_at_path_exact("/source").unwrap();
+    let root = source.mnt_root().unwrap();
+    let root_refs = root.d_count();
+    let tree = vfs::mount::clone_mount_tree(&source, false).unwrap();
+    assert_eq!(root.d_count(), root_refs + 1);
+    let observer = tree[0].m.clone();
+    assert_eq!(source.sb().s_active(), 2);
+    drop(tree);
+    vfs::mount::drain_delayed_mounts();
+    assert_eq!(root.d_count(), root_refs);
+    assert_eq!(source.sb().s_active(), 1);
+    assert!(observer.mnt_root().is_none());
+    common::unregister("/source");
+    vfs::mount::drain_delayed_mounts();
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
 }

@@ -121,7 +121,7 @@ fn publish_super(sb: &Arc<SuperBlock>) {
 
 /// Find-or-create a superblock for the backing
 /// device `dev`. If a LIVE registered instance already serves `dev` AND is still
-/// active ([`SuperBlock::grab_active`]), SHARE it: bump `s_count` and return it
+/// active ([`SuperBlock::grab_active`]), SHARE it: acquire one active reference and return it
 /// (the caller owns one extra active ref to pair with `deactivate_super` at
 /// umount). Otherwise `build()` a fresh instance, register it, and return it.
 /// This is the dedup used by the mount table's device-backed fill-super path;
@@ -152,7 +152,7 @@ pub(crate) fn sget_checked(dev: u64, check: impl FnOnce(&SuperBlock) -> KResult<
     if let Some(sb) = sb_by_dev(dev) {
         if sb.s_active() != 0 {
             check(&sb)?;
-            if sb.grab_active() { sb.s_count_inc(); return Ok((sb, true)); }
+            if sb.grab_active() { return Ok((sb, true)); }
         }
     }
     match build() {

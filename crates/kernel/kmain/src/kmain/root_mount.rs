@@ -54,7 +54,7 @@ pub fn log_available_roots(spec: &[u8]) {
 /// The mounted root: the filesystem to graft at `/` and the registered type
 /// name to graft it under.
 pub struct MountedRoot {
-    pub sb: Arc<vfs::SuperBlock>,
+    pub sb: vfs::ActiveSuper,
     pub source: Option<Arc<str>>,
     pub fstype: &'static str,
 }
@@ -63,7 +63,7 @@ pub struct MountedRoot {
 /// for the life of the kernel. The overlay's layer stack holds inodes of this
 /// filesystem, not the filesystem itself, and the root is never unmounted.
 #[cfg(target_os = "oxide-kernel")]
-struct BootLayers { _lower: Arc<vfs::SuperBlock>, _upper: Arc<fs::tmpfs::TmpfsFs> }
+struct BootLayers { _lower: vfs::ActiveSuper, _upper: Arc<fs::tmpfs::TmpfsFs> }
 
 #[cfg(target_os = "oxide-kernel")]
 static ROOT_LAYERS: sync::Spinlock<Option<BootLayers>, sync::TaskList> =
@@ -133,7 +133,7 @@ fn volatile_over(root: &MountedRoot) -> Option<MountedRoot> {
     let overlay = realize_root(overlayfs::FS_NAME, ovl, "/")?;
     // Overlay inodes retain their lower inodes, whose i_sb is weak. Pin the
     // lower mount to keep its device and journal live while the overlay is root.
-    *ROOT_LAYERS.lock() = Some(BootLayers { _lower: root.sb.clone(), _upper: upper_fs });
+    *ROOT_LAYERS.lock() = Some(BootLayers { _lower: vfs::ActiveSuper::acquire(root.sb.sb())?, _upper: upper_fs });
     Some(overlay)
 }
 
@@ -148,7 +148,8 @@ unsafe fn try_mount_as(ty: &[u8], spec: &[u8], dev: &Arc<dyn block::BlockDevice>
             let ty = vfs::fs::get_fs_type("ext4")?;
             let source = core::str::from_utf8(spec).ok()?;
             let flags = if dev.is_read_only() { vfs::superblock::SB_RDONLY } else { 0 };
-            let sb = ext4::rootfs::Ext4Mount::get_tree_bdev(ty, dev.clone(), dev_t.into(), source.into(), "", flags).ok()?;
+            let sb = vfs::ActiveSuper::from_legacy_mount(||
+                ext4::rootfs::Ext4Mount::get_tree_bdev(ty, dev.clone(), dev_t.into(), source.into(), "", flags)).ok()?;
             ext4::rootfs::publish_boot_root(&sb).ok()?;
             Some(MountedRoot { sb, source: Some(source.into()), fstype: "ext4" })
         }
@@ -167,6 +168,6 @@ unsafe fn try_mount_as(ty: &[u8], spec: &[u8], dev: &Arc<dyn block::BlockDevice>
 #[cfg(target_os = "oxide-kernel")]
 fn realize_root(fstype: &'static str, fs: Arc<dyn vfs::fs::FileSystem>, source: &str) -> Option<MountedRoot> {
     let ty = vfs::fs::get_fs_type(fstype)?;
-    let sb = vfs::fs::superblock_from_filesystem(ty, fs, None, source.into(), 0).ok()?;
+    let sb = vfs::fs::active_superblock_from_filesystem(ty, fs, None, source.into(), 0).ok()?;
     Some(MountedRoot { sb, source: None, fstype })
 }

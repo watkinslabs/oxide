@@ -33,17 +33,20 @@ pub(crate) fn read_cstr_req(p: u64, max: usize) -> Result<String, i64> {
 
 /// # C: O(1)
 pub(crate) fn install_fd(inode: vfs::InodeHold, name: &str, cloexec: bool) -> i64 {
-    let cur = match sched::live::current() {
-        Some(c) => c,
-        None => return -(Errno::Ebadf.as_i32() as i64),
-    };
-    // SAFETY: running task on this CPU; preempt-off; sole reader of fd_table slot.
-    let fdt = match unsafe { cur.fd_table_ref() } {
-        Some(t) => t.clone(),
-        None => return -(Errno::Ebadf.as_i32() as i64),
-    };
     let dentry = vfs::dcache::d_alloc_pseudo(name, inode.inode().clone(), &crate::anon_dname::ANON_INODE_OPS);
-    let file = File::new(inode.inode().clone(), dentry, OpenFlags::O_RDWR);
+    install_file(File::new(inode.inode().clone(), dentry, OpenFlags::O_RDWR), cloexec)
+}
+
+/// Install one already initialized open description. Failed admission releases it.
+/// # C: O(fd slots)
+pub(crate) fn install_file(file: Arc<File>, cloexec: bool) -> i64 {
+    let cur = match sched::live::current() {
+        Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    // SAFETY: current task owns its fd-table slot; clone retains the table through installation.
+    let fdt = match unsafe { cur.fd_table_ref() } {
+        Some(t) => t.clone(), None => return -(Errno::Ebadf.as_i32() as i64),
+    };
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => { if cloexec { let _ = fdt.set_cloexec(fd, true); } fd as i64 }
         Err(e) => -(e as i64),

@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::fs::{FsContext, FsContextOps, FsParamVerdict, FsParameter, FsValue, ParamResult};
-use vfs::{File, SuperBlock, VfsError};
+use vfs::{File, ActiveSuper, VfsError};
 
 use super::{
     resolve_fd, AutofsFs, AutofsMountOptions, AutofsMountType, AUTOFS_PARAMS,
@@ -158,11 +158,11 @@ impl FsContextOps for AutofsContextOps {
         Ok(ParamResult::Consumed)
     }
 
-    fn get_tree(&self, fc: &mut FsContext) -> Result<Arc<SuperBlock>, VfsError> {
+    fn get_tree(&self, fc: &mut FsContext) -> Result<ActiveSuper, VfsError> {
         let options = state(fc).lock().mount_options()?;
         if options.pgrp_set && !pgrp_exists(options.pgrp) { return Err(VfsError::Einval); }
         let fs = AutofsFs::from_context(options);
-        vfs::fs::superblock_from_filesystem(
+        vfs::fs::active_superblock_from_filesystem(
             fc.fs_type().clone(), fs, None, "autofs".into(), fc.sb_flags(),
         )
     }

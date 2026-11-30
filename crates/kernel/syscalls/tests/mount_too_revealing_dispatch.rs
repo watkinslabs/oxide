@@ -31,7 +31,7 @@ use syscalls::mount_dispatch::{dispatch_mount, MountCaps};
 use vfs::inode::Inode;
 use vfs::mount::{MNT_LOCK_ATIME, MNT_LOCK_READONLY, MNT_RDONLY, MNT_RELATIME, MS_RDONLY};
 use vfs::superblock::SB_I_USERNS_REQUIRED;
-use vfs::{FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{FileType, InodeBuilder, InodeOps, InodeHold, KResult, VfsError};
 
 #[path = "../../vfs/tests/common/mod.rs"]
 mod common;
@@ -63,15 +63,15 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct RootDirOps;
 impl InodeOps for RootDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(plain_dir(0xD670_0100)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeHold> { Ok(plain_dir(0xD670_0100)) }
 }
-fn plain_dir(ino: u64) -> InodeRef {
-    InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755), Arc::new(RootDirOps), vfs::default_file_ops()).build()
+fn plain_dir(ino: u64) -> InodeHold {
+    InodeHold::adopt(InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755), Arc::new(RootDirOps), vfs::default_file_ops()).build())
 }
 struct RootFs { tag: &'static str }
 impl FileSystem for RootFs {
     fn name(&self) -> &str { self.tag }
-    fn root(&self) -> Option<InodeRef> { Some(plain_dir(1)) }
+    fn root(&self) -> Option<InodeHold> { Some(plain_dir(1)) }
 }
 
 /// A fresh mount namespace owned by a fresh CHILD user namespace — the shape
@@ -91,7 +91,7 @@ fn unprivileged_ns(tag: &'static str) {
 const REVEAL_ROOT_INO: u64 = 0xDEAD_0001;
 struct RevealRootOps;
 impl InodeOps for RevealRootOps {
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeHold> {
         if n == "kcore" { Ok(plain_dir(0xDEAD_0002)) } else { Err(VfsError::Enoent) }
     }
 }
@@ -99,9 +99,9 @@ struct RevealFs;
 impl FileSystem for RevealFs {
     fn name(&self) -> &str { "revealproc" }
     fn s_iflags(&self) -> u64 { SB_I_USERNS_REQUIRED }
-    fn root(&self) -> Option<InodeRef> {
-        Some(InodeBuilder::new(REVEAL_ROOT_INO, vfs::mk_mode(FileType::Directory, 0o755),
-            Arc::new(RevealRootOps), vfs::default_file_ops()).build())
+    fn root(&self) -> Option<InodeHold> {
+        Some(InodeHold::adopt(InodeBuilder::new(REVEAL_ROOT_INO, vfs::mk_mode(FileType::Directory, 0o755),
+            Arc::new(RevealRootOps), vfs::default_file_ops()).build()))
     }
 }
 fn register_revealproc() {
@@ -118,7 +118,7 @@ fn register_revealproc() {
 /// `copy_mnt_ns`, not through the syscall under test.
 fn graft_visible(at: &str, mnt_flags: u64) -> Arc<vfs::mount::Mount> {
     let ty = vfs::fs::get_fs("revealproc").expect("registered");
-    let sb = ty.construct(None, at, "").expect("superblock");
+    let sb = vfs::ActiveSuper::from_legacy_mount(|| ty.construct(None, at, "")).expect("superblock");
     assert_eq!(sb.s_iflags(), SB_I_USERNS_REQUIRED,
         "superblock_from_filesystem stamps FileSystem::s_iflags (fill_super)");
     vfs::mount::attach_sb_with_flags_at(Some(common::dentry(at)), sb, mnt_flags, None)

@@ -87,3 +87,19 @@ fn final_close_linearizes_remote_admission_and_returns_rejected_payload() {
     assert_eq!(seen, if accepted { std::vec![1, 4] } else { std::vec![1] });
     assert!(!pending(&owner));
 }
+
+#[test]
+fn resume_work_rejects_kernel_threads_and_closed_tasks_and_runs_accepted_work() {
+    let owner = task(23006);
+    let events = Arc::new(Mutex::new(std::vec::Vec::new()));
+    let work = record(&owner, &events, 1);
+    let (token, retained) = add_resume(&owner, TaskWork::try_new().unwrap(), work.clone()).err().unwrap();
+    assert!(Arc::ptr_eq(&work, &retained));
+    owner.kernel_thread.store(false, Ordering::Release);
+    assert!(add_resume(&owner, token, retained).is_ok());
+    assert!(pending(&owner));
+    dispatch_as(&owner, &owner, true);
+    assert_eq!(*events.lock().unwrap(), [1]);
+    let (_, rejected) = add_resume(&owner, TaskWork::try_new().unwrap(), work.clone()).err().unwrap();
+    assert!(Arc::ptr_eq(&work, &rejected));
+}

@@ -20,7 +20,7 @@ use vfs::Dentry;
 
 pub use crate::mount_capable::{mount_capable, MountCaps};
 
-fn graft_mount(sb: Arc<vfs::SuperBlock>, target_d: &Arc<Dentry>, parent_hint: Option<u64>,
+fn graft_mount(sb: vfs::ActiveSuper, target_d: &Arc<Dentry>, parent_hint: Option<u64>,
     mnt_flags: u64, lock_flags: u32, source: Arc<str>) -> i64 {
     match vfs::mount::attach_sb_with_source_at(Some(target_d.clone()), sb, mnt_flags, lock_flags,
         parent_hint, Some(source)) {
@@ -94,11 +94,12 @@ pub fn dispatch_mount(source: Option<&str>, fstype: &str, target: &str, target_d
             return crate::vfs_errno::errno_from_vfs(e);
         }
         let sb = match fc.sb() {
-            Some(s) => s.clone(),
+            Some(s) => match vfs::ActiveSuper::acquire(s) {
+                Some(owner) => owner, None => return -(Errno::Einval.as_i32() as i64),
+            },
             None => return -(Errno::Einval.as_i32() as i64),
         };
-        // Release the context BEFORE grafting so the mount holds the same
-        // superblock reference count the pre-context path handed it.
+        // The mount takes an independent active owner before the context closes.
         let devname = Arc::from(fc.source().unwrap_or("none"));
         vfs::fs::put_fs_context(fc);
         let mnt_flags = vfs::mount::ms_to_mnt(ms_flags);
@@ -110,14 +111,9 @@ pub fn dispatch_mount(source: Option<&str>, fstype: &str, target: &str, target_d
         // already-visible instance imposes, which ride the same `mnt_flags`
         // word in Linux and a separate internal word here. The refusal returns
         // BEFORE `graft_mount`, so nothing is left attached.
-        let lock_flags = match vfs::mount::mount_too_revealing(&sb, mnt_flags) {
+        let lock_flags = match vfs::mount::mount_too_revealing(sb.sb(), mnt_flags) {
             Ok(l) => l,
             Err(_) => {
-                // Linux's `fc_mount` result is `__free(mntput)`, so refusing
-                // here releases the just-built superblock. Drop the active ref
-                // `fill_super` took, or the instance leaks (and, for a
-                // device-backed type, keeps `fs_supers` occupied).
-                sb.deactivate_super();
                 return -(Errno::Eperm.as_i32() as i64);
             }
         };

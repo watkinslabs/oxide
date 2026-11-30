@@ -50,6 +50,7 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    /// Create an empty callback list. # C: O(1)
     pub(crate) fn new() -> Self {
         Self { list: Spinlock::new(List { head: None, closed: false }), notify: AtomicU8::new(0) }
     }
@@ -64,6 +65,7 @@ impl Task {
     /// # C: O(1)
     pub fn clear_worker_notify(&self) { self.task_work.notify.fetch_and(!WORKER, Ordering::Release); }
 
+    /// Read the callback and worker notification bits. # C: O(1)
     pub(crate) fn notified(&self) -> bool { self.task_work.notify.load(Ordering::Acquire) != 0 }
 }
 
@@ -73,6 +75,34 @@ impl Task {
 pub fn add<T: Callback + 'static>(target: &Arc<Task>, token: TaskWork, payload: Arc<T>)
     -> Result<(), (TaskWork, Arc<T>)>
 {
+    let was_empty = link(target, token, payload)?;
+    #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+    if was_empty { crate::live::signal_wake_up(target); }
+    #[cfg(not(any(target_os = "oxide-kernel", feature = "hosted", test)))]
+    let _ = was_empty;
+    Ok(())
+}
+
+/// Admit work for the running user task's next return. Publishing the work bit
+/// suffices for the current task, which already owns the CPU.
+/// # C: O(1)
+pub fn add_current<T: Callback + 'static>(token: TaskWork, payload: Arc<T>)
+    -> Result<(), (TaskWork, Arc<T>)>
+{
+    let Some(task) = crate::current() else { return Err((token, payload)); };
+    add_resume(task, token, payload)
+}
+
+fn add_resume<T: Callback + 'static>(task: &Task, token: TaskWork, payload: Arc<T>)
+    -> Result<(), (TaskWork, Arc<T>)>
+{
+    if task.kernel_thread.load(Ordering::Acquire) { return Err((token, payload)); }
+    link(task, token, payload).map(|_| ())
+}
+
+fn link<T: Callback + 'static>(target: &Task, token: TaskWork, payload: Arc<T>)
+    -> Result<bool, (TaskWork, Arc<T>)>
+{
     let mut list = target.task_work.list.lock_irqsave::<RegIrq>();
     if list.closed { return Err((token, payload)); }
     let was_empty = list.head.is_none();
@@ -81,13 +111,14 @@ pub fn add<T: Callback + 'static>(target: &Arc<Task>, token: TaskWork, payload: 
     node.callback = Some(payload);
     list.head = Some(node);
     target.task_work.notify.fetch_or(CALLBACK, Ordering::Release);
-    drop(list);
-    #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
-    if was_empty { crate::live::signal_wake_up(target); }
-    #[cfg(not(any(target_os = "oxide-kernel", feature = "hosted", test)))]
-    let _ = was_empty;
-    Ok(())
+    Ok(was_empty)
 }
+
+#[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+#[path = "mount.rs"]
+mod mount;
+#[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+pub use mount::install_mount_cleanup;
 
 /// Whether this task has callbacks to run at its next safe point.
 /// # C: O(1)
