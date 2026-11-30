@@ -320,7 +320,28 @@ impl Inode {
     /// `i_blocks`. # C: O(1)
     pub fn blocks(&self) -> u64 { self.i_blocks.load(Ordering::Relaxed) }
     /// Set `i_flags`. # C: O(1)
-    pub fn set_i_flags(&self, flags: u32) { self.i_flags.store(flags, Ordering::Relaxed); }
+    pub fn set_i_flags(&self, flags: u32) {
+        // Directory removal is final for this inode even if fileattr sampled
+        // its previous flags before the removal completed.
+        let _ = self.i_flags.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |old| Some(flags | (old & super::flags::S_DEAD)));
+    }
+
+    /// Check whether a directory still admits lookup or iteration. # C: O(1)
+    pub(crate) fn check_live_dir(&self) -> crate::KResult<()> {
+        if self.i_flags() & super::flags::S_DEAD != 0 { return Err(crate::VfsError::Enoent); }
+        Ok(())
+    }
+
+    /// Commit a successful directory removal under the victim's exclusive i_rwsem.
+    /// # C: backend-dependent
+    pub(super) fn remove_directory(&self, remove: impl FnOnce() -> crate::KResult<()>) -> crate::KResult<()> {
+        let _victim = self.inode_lock();
+        self.check_live_dir()?;
+        remove()?;
+        self.i_flags.fetch_or(super::flags::S_DEAD, Ordering::Release);
+        Ok(())
+    }
 
     /// `IS_SYNC(inode)`: the `chattr +S` per-inode
     /// synchronous-write flag. Makes every write on this inode behave as if the

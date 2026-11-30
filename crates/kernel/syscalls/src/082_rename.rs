@@ -12,7 +12,7 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 use crate::namei_common::{
-    child_dentry, child_inode, drop_child_cache, errno_from_vfs, parent_mount_readonly,
+    lookup_child_dentry, drop_child_cache, errno_from_vfs, parent_mount_readonly,
     read_user_path, resolve_rename_parent_at,
 };
 use crate::perms_common::AT_FDCWD;
@@ -137,19 +137,21 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
 
     // Resolve, authorize and publish the same source and destination. A
     // delegation wait releases these locks and retries with fresh bindings.
-    let _write = match vfs::mount::mount_write_guard(old_parent.mnt_id) {
+    let write = match vfs::mount::mount_write_guard(old_parent.mnt_id) {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
-    let parents = vfs::lock_rename(&old_parent.inode, &new_parent.inode);
-    let old_victim = match child_inode(old_parent, old_name) { Ok(v) => v, Err(rv) => return rv };
-    let new_target = match child_inode(new_parent, new_name) { Ok(v) => v, Err(rv) => return rv };
+    let parents = match vfs::lock_rename(write.superblock(), old_parent, new_parent) {
+        Ok(locks) => locks, Err(e) => return errno_from_vfs(e),
+    };
+    let source_dentry = match lookup_child_dentry(old_parent, old_name) { Ok(v) => v, Err(rv) => return rv };
+    let dest_victim = match lookup_child_dentry(new_parent, new_name) { Ok(v) => v, Err(rv) => return rv };
+    let old_victim = source_dentry.as_ref().and_then(|d| d.inode());
+    let new_target = dest_victim.as_ref().and_then(|d| d.inode());
     if let Err(e) = rename_policy::check_existence(old_victim.is_some(), new_target.is_some(), flags) {
         return err(e);
     }
     let Some(old_victim) = old_victim else { return err(Errno::Enoent) };
 
-    let source_dentry = child_dentry(old_parent, old_name);
-    let dest_victim = if new_target.is_some() { child_dentry(new_parent, new_name) } else { None };
     let trap = classify_trap(old_parent, source_dentry.as_ref(), new_parent, dest_victim.as_ref());
     if let Err(e) = rename_policy::check_trap(trap, flags) { return err(e); }
 
@@ -205,7 +207,7 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
             if let Err(e) = vfs::file::try_break_deleg(i, delegation) { return errno_from_vfs(e); }
         }
     }
-    let r = old_parent.inode.rename_child(old_name, &new_parent.inode, new_name, flags, &vfs::CreateCtx::root());
+    let r = old_parent.inode.rename_over(old_name, &new_parent.inode, new_name, flags, &vfs::CreateCtx::root(), new_target.as_ref());
     match r {
         Ok(())  => {
             if flags & RENAME_EXCHANGE != 0 {

@@ -319,31 +319,24 @@ pub(crate) fn child_exists(parent: &vfs::VfsPath, leaf: &str) -> Result<bool, i6
     }
 }
 
-/// Lookup a child inode below an exact parent. `None` means a real negative
-/// result; other lookup failures preserve their errno. # C: O(1) expected + fs lookup
-pub(crate) fn child_inode(parent: &vfs::VfsPath, leaf: &str) -> Result<Option<vfs::InodeRef>, i64> {
+/// Resolve the child once under its exact parent. A negative dentry or ENOENT
+/// is absent; other backend errors retain their errno. # C: O(lookup)
+pub(crate) fn lookup_child_dentry(parent: &vfs::VfsPath, leaf: &str)
+    -> Result<Option<Arc<vfs::Dentry>>, i64>
+{
     if let Some(d) = vfs::d_lookup(&parent.dentry, leaf) {
-        return Ok(d.inode());
+        return Ok(d.inode().is_some().then_some(d));
     }
     match parent.inode.lookup(leaf) {
-        Ok(i) => Ok(Some(i)),
+        Ok(i) => Ok(Some(vfs::d_add(&parent.dentry, leaf, i))),
         Err(vfs::VfsError::Enoent) => Ok(None),
         Err(e) => Err(errno_from_vfs(e)),
     }
 }
 
-/// Capture the positive child dentry under an already-resolved parent, without
-/// rendering/re-walking the full path. Used before unlink/rmdir so the VFS tail
-/// can update the exact alias the backend removed. # C: O(1) expected + fs lookup
+/// Best-effort capture for callers whose operation resolves its own errno. # C: O(lookup)
 pub(crate) fn child_dentry(parent: &vfs::VfsPath, leaf: &str) -> Option<Arc<vfs::Dentry>> {
-    match vfs::d_lookup(&parent.dentry, leaf) {
-        Some(d) if d.inode().is_some() => Some(d),
-        Some(_) => None,
-        None => match parent.inode.lookup(leaf) {
-            Ok(i) => Some(vfs::d_add(&parent.dentry, leaf, i)),
-            Err(_) => None,
-        },
-    }
+    lookup_child_dentry(parent, leaf).ok().flatten()
 }
 
 /// Read-only check by the already-resolved owning mount. # C: O(log N)

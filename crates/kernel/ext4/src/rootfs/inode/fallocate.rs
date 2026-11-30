@@ -44,10 +44,11 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     match mode & FALLOC_FL_MODE_MASK {
         // Preallocation: map the range as UNWRITTEN extents (no data I/O).
         FALLOC_FL_ALLOCATE_RANGE => {
+            let raw = d.st.mount.preallocation_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;
             grow_check(inode, d, keep_size, off, len)?;
             let transfer = crate::extent_rw::delalloc::Conversion::new(&d.st.mount, &d.frames);
             let result = d.st.mount.run_journaled(|m| {
-                m.fallocate_inner(d.ino, off, len, keep_size, Some(&transfer))?;
+                m.preallocate_extents(raw, off, len, keep_size, Some(&transfer))?;
                 transfer.finish_quota()
             });
             result.map_err(|e| fs_err(&d.st, e))?;

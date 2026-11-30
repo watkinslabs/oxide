@@ -32,11 +32,7 @@ impl Mount {
         let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
         let bs = self.sb.block_size as u64;
         self.run_journaled(|m| {
-            let original = m.read_inode(ino)?;
-            if original.i_flags & (inode::EXT4_EXTENTS_FL | inode::EXT4_INLINE_DATA_FL) == 0 {
-                return Err(MountError::NotExtents);
-            }
-            m.fallocate_inner(ino, offset, len, keep_size, None)?;
+            m.preallocate_extents(m.preallocation_inode(ino)?, offset, len, keep_size, None)?;
             let inode = m.read_inode(ino)?;
             let first = offset.div_ceil(bs);
             let after = end / bs;

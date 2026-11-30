@@ -1,9 +1,9 @@
 //! `inode->i_rwsem` (D29) + `O_APPEND` cross-writer atomicity (D37).
 //!
 //! Covers the three SAFETY contracts the locking change must hold:
-//!   1. `lock_rename` orders the two parent `i_rwsem`s DETERMINISTICALLY (by
-//!      address), so two concurrent renames naming the pair in opposite arg
-//!      order acquire in the SAME order — no ABBA hang — and a same-directory
+//!   1. `lock_rename` orders the two parent `i_rwsem`s with the ancestor first under
+//!      the filesystem topology mutex, so opposite-direction cross-parent
+//!      renames serialize — no ABBA hang — and a same-directory
 //!      rename locks the single `i_rwsem` exactly ONCE (re-locking the
 //!      non-reentrant spin-rwsem would self-deadlock).
 //!   2. `O_APPEND` writes from two DIFFERENT open file descriptions on one
@@ -33,6 +33,20 @@ fn dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), default_inode_ops(), default_file_ops()).build()
 }
 
+mod common;
+
+struct RenameFs;
+impl vfs::fs::FileSystem for RenameFs { fn name(&self) -> &str { "rename-lock-test" } }
+
+fn rename_tree(parent: InodeRef, child: InodeRef) -> (Arc<vfs::SuperBlock>, vfs::VfsPath, vfs::VfsPath) {
+    let sb = common::realize_sb(Arc::new(RenameFs), Some(parent.clone()),
+        vfs::superblock::next_anon_dev(), "rename-lock-test".into());
+    let root = Dentry::new_root_in_sb(parent.clone(), &sb);
+    let leaf = Dentry::new_child(&root, "child", Some(child.clone()));
+    (sb, vfs::VfsPath { mnt_id: 0, dentry: root, inode: parent, last_component: None },
+         vfs::VfsPath { mnt_id: 0, dentry: leaf, inode: child, last_component: None })
+}
+
 /// Run `f` on a worker thread; FAIL (not hang) if it does not finish within the
 /// watchdog window — the deadlock detector for every blocking lock test.
 fn within_watchdog<F: FnOnce() + Send + 'static>(what: &str, f: F) {
@@ -51,28 +65,27 @@ fn within_watchdog<F: FnOnce() + Send + 'static>(what: &str, f: F) {
 /// non-reentrant spin-rwsem and the watchdog would fire.
 #[test]
 fn lock_rename_same_dir_locks_once() {
-    let d = dir(1);
+    let (sb, d, _) = rename_tree(dir(1), dir(2));
     within_watchdog("same-dir lock_rename", move || {
-        let g = lock_rename(&d, &d);
+        let g = lock_rename(Some(&sb), &d, &d).unwrap();
         drop(g);
     });
 }
 
 /// Two concurrent renames naming the SAME pair of directories in OPPOSITE
-/// argument order must not deadlock: address-order acquisition gives both the
-/// same order. Loop many times to shake out any ABA window.
+/// argument order serialize on the filesystem topology lock. Loop many times to shake out any ABA window.
 #[test]
 fn lock_rename_opposite_order_no_deadlock() {
-    let a = dir(10);
-    let b = dir(11);
+    let (sb, a, b) = rename_tree(dir(10), dir(11));
     within_watchdog("cross-order lock_rename", move || {
-        let a2 = Arc::clone(&a);
-        let b2 = Arc::clone(&b);
+        let sb2 = sb.clone();
+        let a2 = a.clone();
+        let b2 = b.clone();
         let t1 = thread::spawn(move || {
-            for _ in 0..5_000 { let g = lock_rename(&a, &b); drop(g); }
+            for _ in 0..5_000 { let g = lock_rename(Some(&sb), &a, &b).unwrap(); drop(g); }
         });
         let t2 = thread::spawn(move || {
-            for _ in 0..5_000 { let g = lock_rename(&b2, &a2); drop(g); }
+            for _ in 0..5_000 { let g = lock_rename(Some(&sb2), &b2, &a2).unwrap(); drop(g); }
         });
         t1.join().unwrap();
         t2.join().unwrap();
@@ -84,21 +97,21 @@ fn lock_rename_opposite_order_no_deadlock() {
 /// must BLOCK until the first releases — observed via an ordering flag.
 #[test]
 fn lock_rename_is_mutually_exclusive() {
-    let a = dir(20);
-    let b = dir(21);
+    let (sb, a, b) = rename_tree(dir(20), dir(21));
     let released_first = Arc::new(AtomicBool::new(false));
     let second_saw_release = Arc::new(AtomicBool::new(false));
 
     let rf = Arc::clone(&released_first);
     let ss = Arc::clone(&second_saw_release);
-    let a2 = Arc::clone(&a);
-    let b2 = Arc::clone(&b);
+    let sb2 = sb.clone();
+    let a2 = a.clone();
+    let b2 = b.clone();
 
     within_watchdog("mutual exclusion", move || {
-        let g1 = lock_rename(&a, &b);
+        let g1 = lock_rename(Some(&sb), &a, &b).unwrap();
         let waiter = thread::spawn(move || {
             // Blocks here until g1 drops; the flag must already be set by then.
-            let g2 = lock_rename(&b2, &a2);
+            let g2 = lock_rename(Some(&sb2), &b2, &a2).unwrap();
             ss.store(rf.load(Ordering::Acquire), Ordering::Release);
             drop(g2);
         });
@@ -230,15 +243,50 @@ fn exclusive_excludes_shared() {
 #[test]
 fn rename_lock_with_unrelated_shared_lookup() {
     static INO: AtomicU64 = AtomicU64::new(40);
-    let a = dir(INO.fetch_add(1, Ordering::Relaxed));
-    let b = dir(INO.fetch_add(1, Ordering::Relaxed));
+    let (sb, a, b) = rename_tree(dir(INO.fetch_add(1, Ordering::Relaxed)), dir(INO.fetch_add(1, Ordering::Relaxed)));
     let c = dir(INO.fetch_add(1, Ordering::Relaxed));
     within_watchdog("rename + unrelated lookup", move || {
-        let g = lock_rename(&a, &b);
+        let g = lock_rename(Some(&sb), &a, &b).unwrap();
         let t = thread::spawn(move || {
             for _ in 0..1_000 { let r = c.inode_lock_shared(); drop(r); }
         });
         t.join().unwrap();
         drop(g);
     });
+}
+
+#[test]
+fn cross_rename_waiting_on_ancestor_leaves_child_available_for_rmdir() {
+    struct Remove;
+    impl vfs::InodeOps for Remove {
+        fn rmdir(&self, _: &Inode, _: &str) -> KResult<()> { Ok(()) }
+    }
+    let parent = InodeBuilder::new(120, mk_mode(FileType::Directory, 0o755),
+        Arc::new(Remove), default_file_ops()).build();
+    let (sb, parent, child) = rename_tree(parent, dir(121));
+    within_watchdog("rmdir versus descendant-first rename", move || {
+        let locked = parent.inode.inode_lock();
+        let (ready, started) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let old = child.clone();
+        let new = parent.clone();
+        let rename = thread::spawn(move || {
+            ready.send(()).unwrap();
+            let _rename = lock_rename(Some(&sb), &old, &new).unwrap();
+            done.send(()).unwrap();
+        });
+        started.recv().unwrap();
+        assert!(matches!(finished.recv_timeout(Duration::from_millis(30)), Err(mpsc::RecvTimeoutError::Timeout)));
+        parent.inode.rmdir_with_victim("child", &child.inode).unwrap();
+        drop(locked);
+        finished.recv_timeout(WATCHDOG).unwrap();
+        rename.join().unwrap();
+    });
+}
+
+#[test]
+fn cross_rename_rejects_disconnected_directories() {
+    let (sb, a, mut b) = rename_tree(dir(122), dir(123));
+    b.dentry = Dentry::new_root_in_sb(b.inode.clone(), &sb);
+    assert!(matches!(lock_rename(Some(&sb), &a, &b), Err(vfs::VfsError::Exdev)));
 }
