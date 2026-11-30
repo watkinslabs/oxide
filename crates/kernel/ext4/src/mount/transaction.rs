@@ -1,7 +1,10 @@
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 use crate::jbd2::StagedBlock;
-use super::super::{JournalHandle, Mount, MountError};
+use super::super::{Mount, MountError};
+
+#[path = "transaction/handle.rs"]
+mod handle;
 use super::ctx_id;
 use super::super::io::read_byte_range;
 use super::metadata::publish_metadata;
@@ -141,17 +144,16 @@ impl Mount {
             self.txn_release();
             return r;
         }
-        self.journal_handle_start();
+        let handle = self.journal_handle_start();
         // Linux journal handles do not hold a superblock-wide mutex while
         // unrelated inode work runs. The handle remains registered, while
         // metadata_write() owns individual buffers through publication.
         self.txn_release();
         let r = f(self);
         self.txn_acquire();
-        self.journal_handle_stop();
+        drop(handle);
         let result = r;
         self.txn_release();
-        self.batch_wait.wake_all();
         if result.is_ok() { self.maybe_commit_batch()?; }
         result
     }
@@ -159,8 +161,7 @@ impl Mount {
     pub(crate) fn current_handle(&self) -> bool {
         let id = ctx_id();
         let state = self.state.lock();
-        state.handles.contains_key(&id) || (!state.batch && state.running_buffers.is_some()
-            && self.txn_owner.load(::core::sync::atomic::Ordering::Acquire) == id)
+        state.handles.contains_key(&id)
     }
 
     /// Try to claim the transaction gate, retaining same-context reentrancy.
@@ -214,18 +215,6 @@ impl Mount {
         }
     }
 
-    /// Retain one nested handle user and maintain the O(1) running-handle count.
-    /// `handles` removes an entry exactly when its last user retires, so a
-    /// newly inserted context is the one transition that increments it.
-    /// # C: O(log N) map admission + O(1) count update
-    pub(in crate::mount) fn journal_handle_start(&self) {
-        let id = crate::mount::core::ctx_id();
-        let mut s = self.state.lock();
-        if !s.handles.contains_key(&id) { s.active_handles += 1; }
-        s.handles.entry(id)
-            .or_insert_with(|| JournalHandle { depth: 0 }).depth += 1;
-    }
-
     fn run_immediate<R>(&self, f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError> {
         let outer = self.state.lock().running_buffers.is_none();
         let result = self.run_journaled_inner(f, |m, blocks| m.commit_metadata_deferred(blocks));
@@ -239,16 +228,16 @@ impl Mount {
     {
         let (already_open, batch) = { let s = self.state.lock(); (s.running_buffers.is_some(), s.batch) };
         if already_open {
-            if !batch { return f(self); }
-            self.journal_handle_start();
-            let r = f(self);
-            match r {
-                Ok(v) => { self.journal_handle_stop(); self.maybe_commit_batch()?; Ok(v) }
-                Err(e) => { self.journal_handle_stop(); Err(e) }
-            }
+            let handle = self.journal_handle_start();
+            let result = f(self);
+            drop(handle);
+            if batch && result.is_ok() { self.maybe_commit_batch()?; }
+            result
         } else {
             self.state.lock().running_buffers = Some(alloc::collections::BTreeSet::new());
+            let handle = self.journal_handle_start();
             let operation = f(self);
+            drop(handle);
             let publication: Result<(), MountError> = (|| {
                 let staged = self.snapshot_running_metadata()?;
                 if !staged.is_empty() || !self.state.lock().running_forgets.is_empty() {
@@ -277,7 +266,7 @@ impl Mount {
         }
     }
 
-    /// Join the current batch with a nested handle reference, without re-entering the
+    /// Retain the caller's current transaction handle without re-entering the
     /// transaction gate or asking the batch owner to consider a commit. The
     /// caller must already own the outer transaction; this is the Linux-shaped
     /// equivalent of a helper receiving the caller's existing journal handle.
@@ -285,12 +274,9 @@ impl Mount {
     pub(crate) fn run_journaled_joined<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
-        if !self.batch_is_running() { return f(self); }
-        self.journal_handle_start();
-        match f(self) {
-            Ok(v) => { self.journal_handle_stop(); Ok(v) }
-            Err(e) => { self.journal_handle_stop(); Err(e) }
-        }
+        pmm::kassert!(self.current_handle(), "joined metadata requires an active journal handle");
+        let _handle = self.journal_handle_start();
+        f(self)
     }
 
     /// Run a top-level create op with `creating` set (which defers the
@@ -431,3 +417,7 @@ impl Mount {
 #[cfg(test)]
 #[path = "transaction/prefetch_tests.rs"]
 mod prefetch_tests;
+
+#[cfg(test)]
+#[path = "transaction/handle_tests.rs"]
+mod handle_tests;
