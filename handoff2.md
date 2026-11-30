@@ -1,9 +1,10 @@
 # Unified filesystem repair integration
 
 First command `git status --short` in /home/nd/oxide/kernel-B3657.
-Canonical remote origin is GitFoundry. main tracks origin/main. GitHub is mirror only.
-Only local branches main and B3658-ext4-correctness; only worktrees main + current.
-Main9ec8271ce, active production e01a20991, earlier pushed3de9b716c. Pending docs/tools commit and final verification before PR merge. No new feature edits until merge and new branch from fetched main.
+Canonical origin/main8314fc099 merged PR7720; production candidate bf5cee9ce. Current B3659-vfs-directory-lifecycle starts from that exact main. Only main/current branches, two worktrees; no new copies.
+User requires targeted checks only. Do not repeat full suites or unchanged builds.
+Active lanes: blockio KI1011 public legacy fallocate rejection (3 focused cases pass; inline DAX routing review pending); locks KI1012 generic S_DEAD and canonical superblock cross-parent rename locking. No agent commits/builds/VMs.
+Root owns integration, ledger, runtime and PRs.
 
 ## Source and proof
 
@@ -16,15 +17,16 @@ Module cleanup e01a20991 passed allocator76, core62 and ext4 directory462unit+16
 ## Critical ARM boot repair
 
 Old probe had completed4KiB blockread: IoWait.done1, queue0avail/used/seen55,pending0. kernel_init queued onCPU0; bothCPUsidle. CPU0PPI27 disabled but pending, CNTV_CTL5; CPU1enabled. BSP timer enabled only after spawningPID1, too late for ELFinterpreter I/O wait. Canonical perCPU clockevent now initialized before sleepable boot work; no smoke-owned timer setup. Idle masks before final need_resched check and ARM WFI, enables handler delivery after wake.
-Clockevent release builds bothPASS, logs /home/nd/ai/ext4-current/clockevent-{x86,arm}.log. ARMheadlessserviceprobe completed0, two serviceversions+hashes,100process launches,namespace fork,100file/link/rename/cmp+sync. ARMrootpostprobe e2fsck-fn0. Logs arm-clockevent-service-probe.log and arm-root-post-clockevent-probe.fsck. No QEMU running.
-That ELF predates final raw-directory-size correction and module moves. Build final source once on both arches, run same probe and paired cases, then merge. Do not overclaim final artifact match from earlier proof.
+Clockevent release builds bothPASS, logs /home/nd/ai/ext4-current/clockevent-{x86,arm}.log. ARMheadlessserviceprobe completed0, two serviceversions+hashes,100process launches,namespace fork,100file/link/rename/cmp+sync. ARMrootpostprobe e2fsck-fn0. Logs arm-clockevent-service-probe.log and arm-root-post-clockevent-probe.fsck. Latest merged candidate builds/probes supersede this earlier proof; see below.
+Final bf5 release builds both PASS, hashes merge-kernels.sha256. Both service probes completed0. Full integration already completed: ext4 1080pass/9ignored, VFS1967pass/1ignored; final-native-summary.json. Do not rerun suites.
 
 ## Runtime inputs
 
 Reuse target/builds/mm-{x,a} kernel outputs and b3657-c9-{gx,ga} guest stages/images. Both4GiB2CPU. ARM RAM physical1..5GiB,3930812KiB usable.
-Both stage GRUB configs currently service-probe init, NOT desktop. Originals /home/nd/ai/ext4-current/desktop{,-arm}-grub.cfg.
+X86 stage restored desktop and rebuilt ISO only; ARM stage still service-probe init. Originals /home/nd/ai/ext4-current/desktop{,-arm}-grub.cfg.
 One artifact workspace /home/nd/ai/ext4-current. No extra disk clones/worktrees. Preserve text before deleting stopped runner disk images and reuse workspace.
-PairedLinux30/30 and earlier frozenx86Oxide30/30 original guest cases pass.0399s,4714s,7552s vsLinux4/1/2; old471520s. Whole-second values not syscall parity. Isolated039repeat10s and host scratch e2fsck0. history/batch4-oxide retains three-case output; current oxide retains039-only output/disks. input hashes now copied per run by run.sh.
+Final paired039/471/755: Linux4/0/2sec, Oxide8/4/2sec. Whole-second resolution; no ratio for zero or syscall parity claim. All30 unique original cases attempted pass both systems. Logs merge-paired-{linux,oxide}.log.
+Live x86 QEMU: existing b3657-c9-gx4GiB2CPU, bf5 ELF, QMP /tmp/oxide-current.qmp, GDB21681. Verify process before assuming live. Serial target/boot-logs/x86_64-20261130-020322.log. GNOME visibly rendered, Nautilus opened VM root without crash; screenshots desktop-current.png, nautilus-root.png external. Home/Firefox responsiveness still to check. Use QMP keyboard, never host Nautilus. Never fsck active disks.
 X86 root and ARMroot baselines repaired/checked offline before probes; do not infer historical corruption cause without proof. Linuxreadonly samex86image ran both serviceELFs successfully.
 
 ## Remaining full-goal work
