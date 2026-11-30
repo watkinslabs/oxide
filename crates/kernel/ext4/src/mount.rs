@@ -284,6 +284,8 @@ pub struct Mount {
     /// installed when the VFS-facing `RootfsState` takes ownership of the
     /// freshly opened mount; standalone hosted Mount users remain synchronous.
     pub(crate) self_ref: Spinlock<Weak<Mount>, SuperblockLockClass>,
+    /// Mount-time geometry/format snapshot; live mutable fields are owned by
+    /// canonical superblock metadata, including feature advertisement/counters.
     pub sb: Superblock,
     pub(crate) quota_activation: sched::rwsem::RwSem<()>,
     pub(crate) claimed_blocks: ::core::sync::atomic::AtomicU64,

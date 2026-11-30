@@ -38,6 +38,8 @@ pub(crate) const SIGNED_HASH: u32 = 1;
 pub(crate) const UNSIGNED_HASH: u32 = 2;
 const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+/// Extended attributes may occupy inode bodies and external blocks.
+pub const COMPAT_EXT_ATTR: u32 = 0x0008;
 pub const COMPAT_FAST_COMMIT: u32 = 0x0400;
 pub const COMPAT_ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat` METADATA_CSUM bit.
@@ -237,6 +239,7 @@ pub const SB_OFF_STATE:          usize = 0x3A;
 /// `s_errors` (__le16 @0x3C): on-disk ext4 error policy.
 pub const SB_OFF_ERRORS:         usize = 0x3C;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
+pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;
 pub const SB_OFF_FEATURE_RO_COMPAT: usize = 0x64;
 
@@ -305,7 +308,7 @@ impl Superblock {
             magic,
             mount_state:       rd_u16(buf, SB_OFF_STATE),
             errors:            rd_u16(buf, SB_OFF_ERRORS),
-            feature_compat:    rd_u32(buf, 0x5C),
+            feature_compat:    rd_u32(buf, SB_OFF_FEATURE_COMPAT),
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
             feature_ro_compat: rd_u32(buf, SB_OFF_FEATURE_RO_COMPAT),
             inode_size,

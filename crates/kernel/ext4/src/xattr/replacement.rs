@@ -3,6 +3,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::cell::{Cell, RefCell};
 use crate::{Mount, MountError};
 use super::lifecycle::NewXattrBlock;
+use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN};
 
 #[derive(Clone, Copy)]
 pub(crate) struct XattrUpdate {
@@ -36,6 +37,16 @@ impl Mount {
             for &ea in &candidates { ranges.push((self.inode_byte_offset(ea)?, self.sb.inode_size as usize)); }
             let parent_index = ranges.len();
             ranges.push((inode_off, self.sb.inode_size as usize));
+            // Inspect current bytes without copying a superblock or adding a
+            // mutable feature cache. The guarded publisher below composes a
+            // first advertisement with the parent and any orphan/free updates.
+            let feature_byte = SUPERBLOCK_OFFSET + SB_OFF_FEATURE_COMPAT as u64;
+            let bs = u64::from(self.sb.block_size);
+            let current = self.read_metadata_block_shared(feature_byte / bs)?;
+            let off = (feature_byte % bs) as usize;
+            let advertise = u32::from_le_bytes(current[off..off + 4].try_into().unwrap()) & COMPAT_EXT_ATTR == 0;
+            let feature_index = ranges.len();
+            if advertise { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
             self.account_i_blocks_delta64(ino, old, new)?;
             let result = self.with_prepared_orphan_add_many(&candidates, &ranges, |index, bytes| {
                 if !waiting.borrow().is_empty() { return Ok(()); }
@@ -84,6 +95,11 @@ impl Mount {
                         crate::timestamp::set_xtime(bytes, self.sb.inode_size as usize, 0x0c, 0x84, update.ctime);
                         crate::csum::stamp_inode_csum(&self.sb, ino, bytes);
                     }
+                } else if advertise && index == feature_index {
+                    let off = SB_OFF_FEATURE_COMPAT;
+                    let flags = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                    bytes[off..off + 4].copy_from_slice(&(flags | COMPAT_EXT_ATTR).to_le_bytes());
+                    crate::csum::stamp_superblock_csum(&self.sb, bytes);
                 }
                 Ok(())
             }, |ea| last.borrow().contains(&ea), |ranges, apply| {

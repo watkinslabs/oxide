@@ -205,7 +205,9 @@ must use grouped paths from day one.
    Orphan finalization adds deletion stamp and recovery splice
    to that publication. New inode creation owns pre-publication cleanup.
    The ext4 per-inode xattr mutex owns lazy load, complete mutation and cache
-   publication; failed decoding never marks an empty cache loaded. Shared xattr
+   publication; failed decoding never marks an empty cache loaded. First xattr
+   publication advertises its compatible feature in the same prepared metadata
+   set, reading current superblock bytes without a parallel feature cache. Shared xattr
    indexes retain lease identities, not duplicate bytes or refcounts. Candidate
    drain waits run after allocator, orphan and buffer ownership is released.
    Single-block and multiblock requests share grant/reclaim admission; normalized
