@@ -56,10 +56,10 @@ pub(crate) fn release_existing_inode_retry(st: &RootfsState, ino: u32, raw: &cra
     }
 }
 
-/// Release complete inode quota usage without detaching cached dquots. # C: O(1)+VFS quota
+/// Release the inode charge after physical owners released their space. # C: O(1)+VFS quota
 pub(crate) fn release_existing_inode_usage(st: &RootfsState, raw: &crate::Inode) -> vfs::KResult<()> {
     let Some(sb) = st.i_sb() else { return Ok(()); };
-    let usage = vfs::DquotUsage { space: raw.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
+    let usage = vfs::DquotUsage::inode(0, 0);
     vfs::dquot_free_inode(&sb, raw.uid, raw.gid, raw.i_projid, usage)
 }
 

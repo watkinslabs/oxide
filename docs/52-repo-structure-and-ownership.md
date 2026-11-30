@@ -186,7 +186,14 @@ must use grouped paths from day one.
    journal ownership unless its current transaction already protects it.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
-   dependencies. The journal superblock defines full and fast-log boundaries.
+   dependencies. Its running transaction owns dirty metadata; nested handles
+   retain admission depth without operation-local whole-block undo. Buffer
+   writers prepare canonical ranges and compose same-block edits before one
+   publication. Allocation/free owns bitmap and descriptor counters, including
+   directory counts; orphan finalization adds deletion stamp and recovery splice
+   to that publication. New inode creation owns pre-publication cleanup.
+   Physical mapping removal owns block-quota release; final inode deletion owns
+   inode-quota release. The journal superblock defines full and fast-log boundaries.
    Mount recovery validates the logical prefix before applying the full log.
    Ext4 resolves its committed inode, directory and extent records through
    the allocation and metadata owners before retiring the recovery anchor.

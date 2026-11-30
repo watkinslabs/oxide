@@ -63,6 +63,52 @@ impl Mount {
         owners.into_iter().map(|owner| owner.write_lock(id)).collect()
     }
 
+    /// Modify single-block ranges from their current canonical images and
+    /// publish their complete set once. Overlapping ranges compose in order.
+    /// # C: O(N log N + touched blocks * block_size)
+    pub(crate) fn metadata_modify_ranges(&self, ranges: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.metadata_modify_ranges_seeded(ranges, &[], modify)
+    }
+
+    /// Full-block replacements already protected by their caller's group or
+    /// descriptor owner need no old-image read. Other blocks use canonical bytes.
+    /// # C: O(N log N + touched blocks * block_size)
+    pub(crate) fn metadata_modify_ranges_seeded(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        if ranges.is_empty() { return Ok(()); }
+        let bs = u64::from(self.sb.block_size);
+        let mut lbas = Vec::with_capacity(ranges.len());
+        for &(off, len) in ranges {
+            let lba = off / bs;
+            if len == 0 || lba >= self.sb.blocks_count() || len as u64 > bs - off % bs {
+                return Err(MountError::BadBlock);
+            }
+            lbas.push(lba);
+        }
+        lbas.sort_unstable();
+        lbas.dedup();
+        let _guards = self.metadata_write_guards_for_lbas(&lbas);
+        let mut staged = Vec::with_capacity(lbas.len());
+        for &lba in &lbas {
+            let data = match seeds.iter().find(|(off, data)| *off / bs == lba && *off % bs == 0 && data.len() as u64 == bs) {
+                Some((_, data)) => data.to_vec(),
+                None => self.read_metadata_block(lba)?,
+            };
+            staged.push(StagedBlock { target_lba: lba, data });
+        }
+        for (index, &(off, len)) in ranges.iter().enumerate() {
+            let slot = lbas.binary_search(&(off / bs)).map_err(|_| MountError::BadBlock)?;
+            let inner = (off % bs) as usize;
+            modify(index, staged[slot].data.get_mut(inner..inner + len).ok_or(MountError::BadBlock)?)?;
+            #[cfg(not(target_os = "oxide-kernel"))]
+            if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
+        }
+        self.publish_prepared_metadata(staged)
+    }
+
     /// Metadata write: RMWs the affected fs block(s). Inside a
     /// `run_journaled` scope, stages the resulting full-block
     /// payloads in the in-memory shadow buffer (later reads from
@@ -109,20 +155,7 @@ impl Mount {
         if s.shadow.is_some() {
             s.ensure_running_generation();
             s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
-            let id = crate::mount::core::ctx_id();
-            for block in staged {
-                let lba = block.target_lba;
-                let record = s.batch && s.handles.get(&id).and_then(|handle| handle.frames.last())
-                    .is_some_and(|frame| !frame.contains_key(&lba));
-                if record {
-                    let prev = s.shadow.as_ref().unwrap().get(&lba).cloned();
-                    s.handles.get_mut(&id).unwrap().frames.last_mut().unwrap().insert(lba, prev);
-                }
-                s.shadow.as_mut().unwrap().insert(lba, block.data);
-                if let Some(entry) = s.metadata_buffers.get(&lba) {
-                    entry.buffer.transaction_owner.store(id, Ordering::Release);
-                }
-            }
+            for block in staged { s.shadow.as_mut().unwrap().insert(block.target_lba, block.data); }
             return Ok(());
         }
         drop(s);

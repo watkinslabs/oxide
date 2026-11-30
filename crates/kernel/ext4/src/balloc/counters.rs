@@ -29,40 +29,44 @@ impl Mount {
     pub(crate) fn publish_allocation(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
         bitmap: &[u8], delta: FreeCount, inode: Option<(u64, &[u8])>) -> Result<(), MountError>
     {
-        use crate::jbd2::StagedBlock;
-        let bs = u64::from(self.sb.block_size);
-        let (gd_off, gd) = self.gdt_slot(group, gdt);
-        let sb_off = crate::superblock::SUPERBLOCK_OFFSET;
-        let extra = inode.unwrap_or((0, &[]));
-        let len = if inode.is_some() { 4 } else { 3 };
-        let mut lbas = [bitmap_offset / bs, gd_off / bs, sb_off / bs, extra.0 / bs];
-        let lbas = &mut lbas[..len];
-        lbas.sort_unstable();
-        if lbas.windows(2).any(|w| w[0] == w[1]) { return Err(MountError::BadBlock); }
-        let _guards = self.metadata_write_guards_for_lbas(lbas);
-        let mut staged = Vec::with_capacity(len);
-        let updates = [(bitmap_offset, bitmap), (gd_off, gd), (sb_off, &[][..]), extra];
-        for &(off, data) in &updates[..len] {
-            #[cfg(not(target_os = "oxide-kernel"))]
-            if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
-            let lba = off / bs;
-            let inner = (off % bs) as usize;
-            let mut image = if data.len() == bs as usize && inner == 0 {
-                data.to_vec()
-            } else {
-                let mut image = self.read_metadata_block(lba)?;
-                image[inner..inner + data.len()].copy_from_slice(data);
-                image
-            };
-            if off == sb_off {
-                self.adjust_free_count(&mut image[inner..inner + crate::superblock::SUPERBLOCK_LEN], delta)?;
-            }
-            staged.push(StagedBlock { target_lba: lba, data: image });
+        match inode {
+            Some((off, bytes)) => self.publish_allocation_with_ranges(group, gdt, bitmap_offset, bitmap, delta,
+                &[(off, bytes.len())], |_, slot| { slot.copy_from_slice(bytes); Ok(()) }),
+            None => self.publish_allocation_with_ranges(group, gdt, bitmap_offset, bitmap, delta,
+                &[], |_, _| Ok(())),
         }
-        self.publish_prepared_metadata(staged)
     }
 
-    fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {
+    /// Compose caller-owned metadata with the bitmap, descriptor and free
+    /// counter before any allocation change becomes visible. Extra ranges may
+    /// share those blocks; their mutations observe the adjusted counters.
+    /// # C: O(N log N + touched blocks * block_size)
+    pub(crate) fn publish_allocation_with_ranges(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
+        bitmap: &[u8], delta: FreeCount, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        let (gd_off, gd) = self.gdt_slot(group, gdt);
+        let sb_off = crate::superblock::SUPERBLOCK_OFFSET;
+        let bs = u64::from(self.sb.block_size);
+        let mut owners = [bitmap_offset / bs, gd_off / bs, sb_off / bs];
+        owners.sort_unstable();
+        if owners.windows(2).any(|pair| pair[0] == pair[1]) { return Err(MountError::BadBlock); }
+        let mut ranges = Vec::with_capacity(3 + extra.len());
+        ranges.extend_from_slice(&[(bitmap_offset, bitmap.len()), (gd_off, gd.len()),
+            (sb_off, crate::superblock::SUPERBLOCK_LEN)]);
+        ranges.extend_from_slice(extra);
+        let seeds = [(bitmap_offset, bitmap), (gd_off, gd)];
+        self.metadata_modify_ranges_seeded(&ranges, &seeds, |index, slot| {
+            match index {
+                0 => { if bitmap.len() as u64 != bs { slot.copy_from_slice(bitmap); } Ok(()) },
+                1 => { if gd.len() as u64 != bs { slot.copy_from_slice(gd); } Ok(()) },
+                2 => self.adjust_free_count(slot, delta),
+                _ => modify(index - 3, slot),
+            }
+        })
+    }
+
+    pub(super) fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {
         match delta {
             FreeCount::Blocks(delta) => {
                 let lo = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].try_into().unwrap());

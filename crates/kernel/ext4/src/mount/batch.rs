@@ -101,7 +101,7 @@ impl Mount {
         self.checkpoint_pending()?;
 
         // Small hosted/standalone mounts run one transaction per operation.
-        // Use the same handle rollback and commit contract as a mounted batch,
+        // Use the same handle admission and publication contract as a mounted batch,
         // then restore the mount's original batching policy.
         let batched = {
             let mut state = self.state.lock();
@@ -113,9 +113,9 @@ impl Mount {
             }
             batched
         };
-        self.batch_frame_push();
+        self.journal_handle_start();
         let result = self.stage_inode_flags(ino, flags, ctime).and_then(|()| self.commit_batch_inner());
-        if result.is_ok() { self.batch_frame_commit(); } else { self.batch_frame_rollback(); }
+        self.journal_handle_stop();
         if !batched {
             let mut state = self.state.lock();
             state.batch = false;
@@ -136,9 +136,6 @@ impl Mount {
             let seq = self.commit_metadata_deferred(staged.clone())?;
             self.cache_committed(&staged);
             let mut s = self.state.lock();
-            for entry in s.metadata_buffers.values() {
-                entry.buffer.transaction_owner.store(0, core::sync::atomic::Ordering::Release);
-            }
             s.block_bitmap_cache.clear();
             s.group_free_order.clear();
             s.group_free_order_index.clear();
@@ -222,67 +219,21 @@ impl Mount {
         Ok(())
     }
 
-    pub(super) fn batch_frame_commit(&self) {
+    /// Stop one nested user. Published metadata remains in the transaction
+    /// on operation error; callers own cleanup of their unlinked resources.
+    pub(super) fn journal_handle_stop(&self) {
         let mut s = self.state.lock();
         let id = crate::mount::core::ctx_id();
-        let handle = match s.handles.get_mut(&id) { Some(handle) => handle, None => return };
-        let frame = match handle.frames.pop() { Some(f) => f, None => return };
-        if let Some(parent) = handle.frames.last_mut() {
-            for (lba, prev) in frame { parent.entry(lba).or_insert(prev); }
-        }
-        if handle.frames.is_empty() {
+        let Some(handle) = s.handles.get_mut(&id) else { return; };
+        debug_assert!(handle.depth != 0);
+        handle.depth -= 1;
+        if handle.depth == 0 {
             s.handles.remove(&id);
             debug_assert!(s.active_handles != 0);
             s.active_handles -= 1;
         }
     }
 
-    pub(super) fn batch_frame_rollback(&self) {
-        let id = crate::mount::core::ctx_id();
-        let frame = {
-            let mut s = self.state.lock();
-            let Some(handle) = s.handles.get_mut(&id) else { return; };
-            let frame = handle.frames.pop().unwrap_or_default();
-            if handle.frames.is_empty() {
-                s.handles.remove(&id);
-                debug_assert!(s.active_handles != 0);
-                s.active_handles -= 1;
-            }
-            frame
-        };
-        let affected: alloc::vec::Vec<u64> = frame.keys().copied().collect();
-        // Keep the same ownership order as allocator updates: the cached GDT
-        // image is protected before any metadata-buffer ownership is taken.
-        // Reversing this order lets an allocator hold GDT while waiting for a
-        // buffer that rollback holds while refreshing GDT.
-        // SAFETY: process context, with no spinlock held.
-        let _gdt_guard = unsafe { self.gdt_lock.lock() };
-        // The shadow restore is itself a metadata write. Keep every block in
-        // the frame exclusively owned from before the restore through mirror
-        // refresh; otherwise another handle can RMW a block between those
-        // two steps and resurrect bytes this rollback just removed.
-        let _rollback_guards = self.metadata_write_guards_for_lbas(&affected);
-        let mut restored = alloc::vec::Vec::new();
-        {
-            let mut s = self.state.lock();
-            for (lba, prev) in frame {
-                let owned = s.metadata_buffers.get(&lba)
-                    .is_some_and(|entry| entry.buffer.transaction_owner.load(core::sync::atomic::Ordering::Acquire) == id);
-                if !owned { continue; }
-                if let Some(shadow) = s.shadow.as_mut() {
-                    match prev {
-                        Some(bytes) => { shadow.insert(lba, bytes); }
-                        None => { shadow.remove(&lba); }
-                    }
-                    restored.push(lba);
-                }
-            }
-        }
-        // Rebuild only mirrors whose metadata blocks this handle restored.
-        // A whole-mount refresh could overwrite a concurrent handle's newer
-        // descriptor/counter state once handles share the running batch.
-        self.refresh_cached_meta_for(&restored);
-    }
 }
 
 pub(super) struct BatchCommitGuard<'a>(&'a Mount);

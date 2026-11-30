@@ -23,8 +23,8 @@ impl Mount {
         self.run_journaled(|m| m.truncate_inode_inner(m.read_inode(ino)?, old_size, new_len, meta, true))
     }
 
-    /// Final-deletion truncate. The namespace layer releases the inode's full
-    /// pre-deletion usage atomically, so block teardown must not release it again.
+    /// Final-deletion truncate releases physical-block quota at the same
+    /// boundary as its mapping. A later inode-finalization retry cannot lose it.
     pub(crate) fn truncate_inode_for_deletion(&self, ino: u32) -> Result<(), MountError> {
         self.run_journaled(|m| {
             let inode = m.read_inode(ino)?;
@@ -33,7 +33,7 @@ impl Mount {
             if inode.i_blocks == 0 || inode.fast_symlink_target().is_some() || !(inode.is_reg() || inode.is_dir() || inode.is_link()) {
                 return Ok(());
             }
-            m.truncate_inode_inner(inode, inode.size, 0, None, false)
+            m.truncate_inode_inner(inode, inode.size, 0, None, true)
         })
     }
 
@@ -63,7 +63,7 @@ impl Mount {
         // Shrink path. Free every data block at logical index >= blocks_keep
         // and reclaim any extent-tree metadata block that becomes orphaned.
         let blocks_keep = (new_len + bs - 1) / bs;
-        let (mut bytes, _off_inode) = self.read_inode_bytes(ino)?;
+        let (mut bytes, off_inode) = self.read_inode_bytes(ino)?;
         let gen = Self::inode_generation(&bytes);
         let mut i_block = [0u8; I_BLOCK_LEN];
         i_block.copy_from_slice(&bytes[0x28..0x28 + I_BLOCK_LEN]);
@@ -110,19 +110,22 @@ impl Mount {
         bytes[0x04..0x08].copy_from_slice(&((new_len & 0xFFFF_FFFF) as u32).to_le_bytes());
         bytes[0x6C..0x70].copy_from_slice(&((new_len >> 32) as u32).to_le_bytes());
         if let Some(meta) = meta { self.stamp_inode_meta_fields(&mut bytes, meta); }
-        for (lba, mut buf) in node_writes {
-            if let Err(e) = self.write_extent_block(ino, gen, lba, &mut buf) {
-                return Err(self.rollback_truncate_quota(ino, sectors, old_sectors, account_quota, e));
-            }
-        }
-        if let Err(e) = self.write_inode_bytes_data(ino, &bytes) {
+        // Prepare every surviving node, inode slot and returned bitmap bit
+        // before any of them becomes visible. A failed preparation leaves
+        // the old mapping and quota owner intact.
+        let prepared = (|| {
+            #[cfg(not(target_os = "oxide-kernel"))]
+            self.check_inode_write_for_tests(ino)?;
+            for (_, buf) in &mut node_writes { self.prepare_extent_block(ino, gen, buf)?; }
+            crate::csum::stamp_inode_csum(&self.sb, ino, &mut bytes);
+            let mut writes: Vec<_> = node_writes.iter().map(|(lba, buf)| (*lba * bs, buf.as_slice())).collect();
+            writes.push((off_inode, bytes.as_slice()));
+            self.free_blocks_with_metadata(&blocks_to_free, &writes)
+        })();
+        if let Err(e) = prepared {
             return Err(self.rollback_truncate_quota(ino, sectors, old_sectors, account_quota, e));
         }
-        for b in blocks_to_free {
-            if let Err(e) = self.free_block(b) {
-                return Err(self.rollback_truncate_quota(ino, sectors, old_sectors, account_quota, e));
-            }
-        }
+        self.mark_inode_dirty(ino, true);
         Ok(())
     }
 

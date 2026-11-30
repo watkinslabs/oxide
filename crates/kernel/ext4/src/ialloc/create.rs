@@ -3,7 +3,6 @@ extern crate alloc;
 use alloc::vec;
 
 use crate::dir;
-use crate::gdt;
 use crate::inode::{self, I_BLOCK_LEN, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use crate::mount::{Mount, MountError};
 
@@ -73,12 +72,16 @@ impl Mount {
         let parent_ino = parent.ino;
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            let new_ino = m.alloc_inode_in_transaction(parent_group)?;
+            m.with_new_inode(parent_group, false, |new| {
+            let new_ino = new.ino;
             let node = m.init_inode_with_parent(parent, new_ino,
                 S_IFREG | (mode_perm & 0x0FFF), 1, uid, gid)?;
+            new.initialized();
             acl.store(m, new_ino)?;
             m.dir_link_in_transaction_with_inode(parent, name, new_ino, dir::DT_REG)?;
+            new.published();
             Ok((new_ino, node))
+            })
         })
     }
 
@@ -91,16 +94,19 @@ impl Mount {
         gid: u32,
         acl: Option<&crate::acl::Inherited>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        // Serialize the whole create (Linux `ext4_lock_group` + txn): concurrent
-        // creates must not double-allocate an inode/block or race the shadow.
-        // `create_op` holds `op_lock` for the op and defers the batch commit.
+        // Parent namespace exclusion and per-group allocation ownership are
+        // retained independently of the shared journal handle.
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            let new_ino = m.alloc_inode_in_transaction(parent_group)?;
+            m.with_new_inode(parent_group, false, |new| {
+            let new_ino = new.ino;
             let node = m.init_inode(parent_ino, new_ino, S_IFREG | (mode_perm & 0x0FFF), 1, uid, gid)?;
+            new.initialized();
             if let Some(acl) = acl { acl.store(m, new_ino)?; }
             m.dir_link_in_transaction(parent_ino, name, new_ino, dir::DT_REG)?;
+            new.published();
             Ok((new_ino, node))
+            })
         })
     }
 
@@ -181,37 +187,25 @@ impl Mount {
         self.create_op(|m| {
             let bs = m.sb.block_size as usize;
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            let new_ino = m.alloc_inode_in_transaction(parent_group)?;
+            m.with_new_inode(parent_group, true, |new| {
+            let new_ino = new.ino;
             let mut node = match parent {
                 Some(parent) => m.init_inode_with_parent(parent, new_ino,
                     S_IFDIR | (mode_perm & 0x0FFF), 2, uid, gid)?,
                 None => m.init_inode(parent_ino, new_ino,
                     S_IFDIR | (mode_perm & 0x0FFF), 2, uid, gid)?,
             };
+            new.initialized();
             let blk = m.new_directory_block(&node, parent_ino);
             m.append_block_with_inode(new_ino, &blk, &mut node)?;
             m.set_inode_size(new_ino, bs as u64)?;
             node.size = bs as u64;
             if let Some(acl) = acl { acl.store(m, new_ino)?; }
-            match parent {
-                Some(parent) => m.dir_link_in_transaction_with_inode(parent, name, new_ino, dir::DT_DIR)?,
-                None => m.dir_link_in_transaction(parent_ino, name, new_ino, dir::DT_DIR)?,
-            }
-            let ng = (new_ino - 1) / m.sb.inodes_per_group;
-            // SAFETY: process context, with no spinlock held.
-            let _gdt_guard = unsafe { m.gdt_lock.lock() };
-            let mut gdt_bytes = m.read_gdt_bytes()?;
-            gdt::adjust_used_dirs(&mut gdt_bytes, ng, &m.sb, 1)?;
-            m.persist_gdt_slot_bytes_meta(ng, &gdt_bytes)?;
-            // Persist the parent's new '..' reference in the same transaction
-            // as the child and dirent. Read the staged slot so directory growth
-            // above is retained; the caller's parent image predates that growth.
-            // Parent namespace exclusion is sleepable, not a held spinlock.
-            let (mut pb, _poff) = m.read_inode_bytes(parent_ino)?;
-            let pl = u16::from_le_bytes([pb[0x1A], pb[0x1B]]).saturating_add(1);
-            pb[0x1A..0x1C].copy_from_slice(&pl.to_le_bytes());
-            m.write_inode_bytes(parent_ino, &pb)?;
+            let parent_node = match parent { Some(parent) => parent.clone(), None => m.read_inode(parent_ino)? };
+            m.dir_link_with_parent_link(&parent_node, name, new_ino)?;
+            new.published();
             Ok((new_ino, node))
+            })
         })
     }
 
@@ -264,7 +258,8 @@ impl Mount {
         let bs = self.sb.block_size as usize;
         self.create_op(|m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
-            let new_ino = m.alloc_inode_in_transaction(parent_group)?;
+            m.with_new_inode(parent_group, false, |new| {
+            let new_ino = new.ino;
             let mut bytes = match parent {
                 Some(parent) => m.init_inode_with_parent_bytes(parent, new_ino, S_IFLNK | 0o777, 1, uid, gid)?.1,
                 None => {
@@ -274,6 +269,7 @@ impl Mount {
                     m.init_inode_with_parent_bytes(&parent, new_ino, S_IFLNK | 0o777, 1, uid, gid)?.1
                 }
             };
+            new.initialized();
             if target.len() <= I_BLOCK_LEN {
                 let flags = u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap());
                 bytes[0x20..0x24].copy_from_slice(&(flags & !inode::EXT4_EXTENTS_FL).to_le_bytes());
@@ -295,7 +291,9 @@ impl Mount {
                 Some(parent) => m.dir_link_in_transaction_with_inode(parent, name, new_ino, dir::DT_LNK)?,
                 None => m.dir_link_in_transaction(parent_ino, name, new_ino, dir::DT_LNK)?,
             }
+            new.published();
             Ok(new_ino)
+            })
         })
     }
 
@@ -390,7 +388,8 @@ impl Mount {
             _ => return Err(MountError::Inode(inode::InodeError::BadLen)),
         };
         let parent_group = (parent_ino - 1) / self.sb.inodes_per_group;
-        let new_ino = self.alloc_inode_in_transaction(parent_group)?;
+        self.with_new_inode(parent_group, false, |new| {
+            let new_ino = new.ino;
         let mut bytes = self.new_inode_bytes(mode, 1, uid, gid);
         match parent {
             Some(parent) => self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?,
@@ -400,12 +399,15 @@ impl Mount {
             bytes[0x28..0x2C].copy_from_slice(&rdev.to_le_bytes());
         }
         self.write_inode_bytes(new_ino, &bytes)?;
+        new.initialized();
         if let Some(acl) = acl { acl.store(self, new_ino)?; }
         match parent {
             Some(parent) => self.dir_link_in_transaction_with_inode(parent, name, new_ino, dirent_dt)?,
             None => self.dir_link_in_transaction(parent_ino, name, new_ino, dirent_dt)?,
         }
-        Ok(new_ino)
+        new.published();
+            Ok(new_ino)
+            })
     }
 }
 

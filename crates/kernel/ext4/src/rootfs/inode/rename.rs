@@ -132,6 +132,7 @@ pub(crate) fn ext4_rename2(
 /// `rename_at`. # C: O(dir entries)
 pub(crate) fn rename_sides(s: &RenameSides<'_>, old_name: &[u8], new_name: &[u8], flags: u32) -> KResult<(bool, bool)> {
     if s.from_p == s.to_p && old_name == new_name { return Ok((false, false)); }
+    if s.dest_victim == Some(s.target) && flags & RENAME_WHITEOUT == 0 { return Ok((false, false)); }
     project_inherit_allows_child(s.mount(), s.to_p, s.target)?;
     let source = s.mount().read_inode(s.target).map_err(|_| VfsError::Eio)?;
     let victim = s.dest_victim.map(|ino| s.mount().read_inode(ino)).transpose().map_err(|_| VfsError::Eio)?;
@@ -199,19 +200,37 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
     let cross_dir_move = src_is_dir && s.from_p != s.to_p;
     let mut dest_out = None;
     let rename = mount.run_journaled_deferred(|m| {
-        if s.dest_victim.is_some() {
-            dest_out = Some(if dest_is_dir { m.unlink_dir_in_transaction(s.to_p, to_name, now)? }
-                else { m.unlink_in_transaction(s.to_p, to_name, now)? });
+        // Existing destinations are rewritten in place: removal would lose
+        // the victim name before the replacement has passed preparation.
+        if let Some(victim) = s.dest_victim {
+            let mut edits = alloc::vec![crate::mount::DirReplacement {
+                parent: s.to_p, name: to_name, expected: victim, inode: s.target, file_type: ftype,
+            }, crate::mount::DirReplacement {
+                parent: s.from_p, name: from_name, expected: s.target, inode: 0, file_type: ftype,
+            }];
+            if cross_dir_move {
+                edits.push(crate::mount::DirReplacement { parent: s.target, name: b"..",
+                    expected: s.from_p, inode: s.to_p, file_type: crate::dir::DT_DIR });
+            }
+            m.replace_dir_entries(&edits)?;
+        } else {
+            m.dir_link_in_transaction(s.to_p, to_name, s.target, ftype)?;
         }
-        m.dir_link_in_transaction(s.to_p, to_name, s.target, ftype)?;
-        m.dir_unlink_in_transaction(s.from_p, from_name)?;
+        if s.dest_victim.is_none() { m.dir_unlink_in_transaction(s.from_p, from_name)?; }
         if let Some(acl) = whiteout_acl.as_ref() {
             m.create_mknod_in_transaction(s.from_p, from_name, acl.mode, 0, 0, 0, Some(acl))?;
         }
+        if let Some(victim) = s.dest_victim {
+            let links = if dest_is_dir {
+                // Replacement retires the victim inode, never the new name.
+                m.adjust_nlink_ctime_in_transaction(victim, -i32::from(dest_raw.unwrap().links_count), Some(now))?
+            } else { m.adjust_nlink_ctime_in_transaction(victim, -1, Some(now))? };
+            if links == 0 { m.orphan_add(victim)?; }
+            if dest_is_dir { m.adjust_nlink_in_transaction(s.to_p, -1)?; }
+            dest_out = Some(crate::ialloc::UnlinkOutcome { parent: s.to_p, ino: victim, links, ctime: now });
+        }
         if cross_dir_move {
-            // `ext4_rename_dir_prepare`/`_finish` + `ext4_dec_count(old.dir)` /
-            // `ext4_inc_count(new.dir)`: the moved directory's `..` follows it.
-            m.set_dotdot_in_transaction(s.target, s.to_p)?;
+            if s.dest_victim.is_none() { m.set_dotdot_in_transaction(s.target, s.to_p)?; }
             m.adjust_nlink_in_transaction(s.from_p, -1)?;
             m.adjust_nlink_in_transaction(s.to_p, 1)?;
         }
@@ -243,14 +262,30 @@ fn cross_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], src: &cra
     let (src_is_dir, dst_is_dir) = (src.is_dir(), dst.is_dir());
     let now = mount.current_time();
     let cross = s.from_p != s.to_p;
+    if cross && src_is_dir != dst_is_dir {
+        let gaining = if src_is_dir { s.to_p } else { s.from_p };
+        let parent = mount.read_inode(gaining).map_err(|_| VfsError::Eio)?;
+        if super::links::dir_link_max_reached(parent.links_count, parent.i_flags, mount.sb.feature_ro_compat) {
+            return Err(VfsError::Emlink);
+        }
+    }
     mount.run_journaled_deferred(|m| {
-        m.dir_unlink_in_transaction(s.from_p, from_name)?;
-        m.dir_unlink_in_transaction(s.to_p, to_name)?;
-        m.dir_link_in_transaction(s.from_p, from_name, bino, dirent_dt(dst))?;
-        m.dir_link_in_transaction(s.to_p, to_name, s.target, dirent_dt(src))?;
+        let mut edits = alloc::vec![
+            crate::mount::DirReplacement { parent: s.from_p, name: from_name, expected: s.target,
+                inode: bino, file_type: dirent_dt(dst) },
+            crate::mount::DirReplacement { parent: s.to_p, name: to_name, expected: bino,
+                inode: s.target, file_type: dirent_dt(src) },
+        ];
+        if cross && src_is_dir {
+            edits.push(crate::mount::DirReplacement { parent: s.target, name: b"..",
+                expected: s.from_p, inode: s.to_p, file_type: crate::dir::DT_DIR });
+        }
+        if cross && dst_is_dir {
+            edits.push(crate::mount::DirReplacement { parent: bino, name: b"..",
+                expected: s.to_p, inode: s.from_p, file_type: crate::dir::DT_DIR });
+        }
+        m.replace_dir_entries(&edits)?;
         if cross {
-            if src_is_dir { m.set_dotdot_in_transaction(s.target, s.to_p)?; }
-            if dst_is_dir { m.set_dotdot_in_transaction(bino, s.from_p)?; }
             // `ext4_update_dir_count`: a delta only exists when the pair is
             // mixed — swapping two directories leaves both counts intact.
             if src_is_dir && !dst_is_dir { m.adjust_nlink_in_transaction(s.from_p, -1)?; m.adjust_nlink_in_transaction(s.to_p, 1)?; }

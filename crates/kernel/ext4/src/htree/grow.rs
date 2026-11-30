@@ -11,7 +11,7 @@ impl Mount {
     pub(super) fn htree_grow(
         &self, dir_node: &Inode, dir_ino: u32, gen: u32,
         leaf_lblk: u32, dx_lblk: u32, count_off: usize, hash_version: u8,
-        new_name: &[u8], new_ino: u32, new_ft: u8,
+        new_name: &[u8], new_ino: u32, new_ft: u8, parent_link: bool,
     ) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
 
@@ -40,7 +40,7 @@ impl Mount {
                 }
                 self.htree_grow_root(dir_node, dir_ino, gen)?;
                 let d2 = self.read_inode(dir_ino)?;
-                return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
+                return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft, parent_link);
             }
 
             // Build the new node: fake header + upper-half entries; entry 0 is its
@@ -87,7 +87,7 @@ impl Mount {
 
             // Retry the original insert: re-descends root → the correct (roomy) node.
             let d2 = self.read_inode(dir_ino)?;
-            return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft);
+            return self.htree_insert(&d2, dir_ino, gen, new_name, new_ino, new_ft, parent_link);
         }
 
         let root = self.read_file_block_meta(dir_node, 0)?;
@@ -134,7 +134,7 @@ impl Mount {
         // resolve `node_lblk`). The leaf is reached through the node; retry there.
         let d2 = self.read_inode(dir_ino)?;
         self.htree_split(&d2, dir_ino, gen, leaf_lblk, node_lblk, node_count_off,
-                         hash_version, new_name, new_ino, new_ft)
+                         hash_version, new_name, new_ino, new_ft, parent_link)
     }
 
     /// Add one interior level below the fixed dx root. This is Linux's

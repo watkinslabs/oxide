@@ -27,8 +27,8 @@ impl Mount {
     }
 
     /// Remove and free an inode's external xattr block during final deletion.
-    /// The caller releases the inode's complete pre-deletion `i_blocks` quota
-    /// charge, so this disk teardown must not emit a second quota delta.
+    /// The inode's reference owns its quota charge. Retire that charge with
+    /// successful detachment, independently of later final inode deletion.
     /// # C: O(entries + released EA extents)
     pub(crate) fn free_external_xattr_for_deletion(&self, ino: u32) -> Result<(), MountError> {
         let (mut bytes, _) = self.read_inode_bytes(ino)?;
@@ -39,8 +39,13 @@ impl Mount {
         if block == 0 { return Ok(()); }
 
         let image = self.read_metadata_block(block)?;
+        let old_sectors = Self::i_blocks_of(&bytes);
         Self::detach_external_block(&mut bytes, self.sb.block_size as usize);
-        self.write_inode_bytes(ino, &bytes)?;
+        let sectors = Self::i_blocks_of(&bytes);
+        self.account_i_blocks_delta(ino, old_sectors, sectors)?;
+        if let Err(error) = self.write_inode_bytes(ino, &bytes) {
+            return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, error));
+        }
         self.release_xattr_block(block, &image)
     }
 }

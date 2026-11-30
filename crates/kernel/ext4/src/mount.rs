@@ -39,6 +39,7 @@ mod csum_trace;
 pub use core::set_ctx_id_hook;
 pub(crate) use csum_trace::first_csum_failure;
 mod dirs;
+pub(crate) use dirs::DirReplacement;
 mod direct;
 mod errors;
 #[cfg(not(target_os = "oxide-kernel"))]
@@ -113,10 +114,6 @@ pub(crate) enum WritebackState { Writable, ReadOnly, Closed }
 /// as Linux keeps lock/completion and JBD2 membership on the buffer head
 /// rather than creating separate read and write owners.
 pub(crate) struct MetadataBuffer {
-    /// Context that most recently dirtied this buffer in the running
-    /// transaction. This is JBD2 buffer membership, not a second byte image;
-    /// rollback uses it to avoid restoring an older handle over a newer one.
-    pub(crate) transaction_owner: ::core::sync::atomic::AtomicU64,
     pub(crate) write_owner: ::core::sync::atomic::AtomicU64,
     pub(crate) write_depth: ::core::sync::atomic::AtomicU32,
     pub(crate) write_wait: sched::live::WaitList,
@@ -147,17 +144,15 @@ impl MetadataEntry {
     }
 }
 
-/// The in-memory equivalent of Linux's `handle_t`. The handle owns operation
-/// frames; metadata buffers remain the authoritative per-block ownership
-/// objects shared by the running transaction.
+/// Nested users retain the same handle; dirty bytes belong to the running
+/// transaction, never to an operation-local before-image.
 pub(crate) struct JournalHandle {
-    pub(crate) frames: Vec<alloc::collections::BTreeMap<u64, Option<Vec<u8>>>>,
+    pub(crate) depth: usize,
 }
 
 impl MetadataBuffer {
     pub(crate) fn new() -> Self {
-        Self { transaction_owner: ::core::sync::atomic::AtomicU64::new(0),
-               write_owner: ::core::sync::atomic::AtomicU64::new(0),
+        Self { write_owner: ::core::sync::atomic::AtomicU64::new(0),
                write_depth: ::core::sync::atomic::AtomicU32::new(0),
                write_wait: sched::live::WaitList::new() }
     }
@@ -272,11 +267,11 @@ pub struct MountState {
     /// sysinit slowness. Opt-in per mount (rootfs enables it).
     pub(crate) batch: bool,
     /// Active journal handles (batch mode only), keyed by execution context.
-    /// Each handle owns operation frames recording the pre-op shadow value of
-    /// every LBA it stages; a failed handle restores only its own frames.
+    /// Each context retains one nested handle; the running transaction owns
+    /// all published metadata regardless of an individual operation result.
     /// Keyed by LBA (BTreeMap), recording remains O(log n) per staged block.
     pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
-    /// Number of contexts with at least one live batch frame. Maintained with
+    /// Number of contexts with at least one live handle user. Maintained with
     /// `handles` under `state`; the running-update predicate stays O(1).
     /// Close new top-level handles while the commit owner drains admitted updates.
     pub(crate) sealing_handles: bool,

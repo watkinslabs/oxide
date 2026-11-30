@@ -143,7 +143,8 @@ impl Mount {
         self.release_inode_prealloc(ino)?;
         let keep = new_len.saturating_add(bs - 1) / bs;
         let ptrs = self.sb.block_size / 4;
-        let mut raw = self.read_inode_bytes(ino)?.0;
+        let (mut raw, inode_offset) = self.read_inode_bytes(ino)?;
+        let mut node_writes = Vec::new();
         let mut data_free = Vec::new();
         let mut meta_free = Vec::new();
 
@@ -163,7 +164,7 @@ impl Mount {
             let off = 0x28 + root_idx * 4;
             let root = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as u64;
             if root == 0 { continue; }
-            if self.prune_legacy_node(root, depth, base, keep, ptrs, &mut data_free, &mut meta_free)? {
+            if self.prune_legacy_node(root, depth, base, keep, ptrs, &mut data_free, &mut meta_free, &mut node_writes)? {
                 raw[off..off + 4].fill(0);
                 meta_free.push(root);
             }
@@ -176,18 +177,25 @@ impl Mount {
         raw[0x6C..0x70].copy_from_slice(&((new_len >> 32) as u32).to_le_bytes());
         raw[0x1C..0x20].copy_from_slice(&new_sectors.to_le_bytes());
         if let Some(update) = meta { self.stamp_inode_meta_fields(&mut raw, update); }
-        if let Err(error) = self.write_inode_bytes_data(ino, &raw) {
+        let publication = (|| {
+            #[cfg(not(target_os = "oxide-kernel"))]
+            self.check_inode_write_for_tests(ino)?;
+            crate::csum::stamp_inode_csum(&self.sb, ino, &mut raw);
+            let mut writes: Vec<_> = node_writes.iter().map(|(lba, bytes): &(u64, Vec<u8>)| (*lba * bs, bytes.as_slice())).collect();
+            writes.push((inode_offset, raw.as_slice()));
+            data_free.extend(meta_free);
+            self.free_blocks_with_metadata(&data_free, &writes)
+        })();
+        if let Err(error) = publication {
             return Err(if account_quota { self.rollback_i_blocks_delta(ino, new_sectors, old_sectors, error) } else { error });
         }
-        for block in data_free.into_iter().chain(meta_free.into_iter()) {
-            self.free_block(block)?;
-        }
+        self.mark_inode_dirty(ino, true);
         Ok(())
     }
 
     fn prune_legacy_node(
         &self, lba: u64, level: usize, base: u64, keep: u64, ptrs: u32,
-        data_free: &mut Vec<u64>, meta_free: &mut Vec<u64>,
+        data_free: &mut Vec<u64>, meta_free: &mut Vec<u64>, node_writes: &mut Vec<(u64, Vec<u8>)>,
     ) -> Result<bool, MountError> {
         let mut table = self.read_metadata_block(lba)?;
         let span = (0..level.saturating_sub(1)).fold(1u64, |v, _| v.saturating_mul(u64::from(ptrs)));
@@ -206,9 +214,9 @@ impl Mount {
                 }
             } else {
                 let remove = if child_base >= keep {
-                    self.prune_legacy_node(child, level - 1, child_base, 0, ptrs, data_free, meta_free)?
+                    self.prune_legacy_node(child, level - 1, child_base, 0, ptrs, data_free, meta_free, node_writes)?
                 } else {
-                    self.prune_legacy_node(child, level - 1, child_base, keep, ptrs, data_free, meta_free)?
+                    self.prune_legacy_node(child, level - 1, child_base, keep, ptrs, data_free, meta_free, node_writes)?
                 };
                 if !remove { continue; }
                 table[off..off + 4].fill(0);
@@ -217,7 +225,7 @@ impl Mount {
             }
         }
         let empty = table.chunks_exact(4).all(|p| p == [0, 0, 0, 0]);
-        if changed && !empty { self.metadata_write(lba * self.sb.block_size as u64, &table)?; }
+        if changed && !empty { node_writes.push((lba, table)); }
         Ok(empty)
     }
 

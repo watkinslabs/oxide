@@ -1,3 +1,8 @@
+// Directory entry publication and lookup share the canonical metadata owner.
+mod replace;
+mod insert;
+pub(crate) use replace::DirReplacement;
+
 use alloc::vec::Vec;
 
 use crate::dir;
@@ -105,18 +110,26 @@ impl Mount {
     pub(crate) fn dir_link_in_transaction_with_inode(
         &self, dir_node: &Inode, name: &[u8], child_ino: u32, file_type: u8,
     ) -> Result<(), MountError> {
-        self.dir_link_inner_with_inode(dir_node, name, child_ino, file_type)
+        self.dir_link_inner_with_inode(dir_node, name, child_ino, file_type, false)
+    }
+
+    /// Publish mkdir's name and parent link increment under the same metadata
+    /// buffer owner. Capacity growth is independently valid. # C: O(dir blocks)
+    pub(crate) fn dir_link_with_parent_link(&self, dir_node: &Inode, name: &[u8], child_ino: u32)
+        -> Result<(), MountError>
+    {
+        self.dir_link_inner_with_inode(dir_node, name, child_ino, dir::DT_DIR, true)
     }
 
     fn dir_link_inner(&self, dir_ino: u32, name: &[u8], child_ino: u32, file_type: u8)
         -> Result<(), MountError>
     {
         let dir_node = self.read_inode(dir_ino)?;
-        self.dir_link_inner_with_inode(&dir_node, name, child_ino, file_type)
+        self.dir_link_inner_with_inode(&dir_node, name, child_ino, file_type, false)
     }
 
     fn dir_link_inner_with_inode(&self, dir_node: &Inode, name: &[u8],
-                                 child_ino: u32, file_type: u8) -> Result<(), MountError>
+                                 child_ino: u32, file_type: u8, parent_link: bool) -> Result<(), MountError>
     {
         if !dir_node.is_dir() { return Err(MountError::NotDir); }
         if !self.strict_name_valid(&dir_node, name) {
@@ -129,20 +142,20 @@ impl Mount {
         let usable = crate::csum::dir_usable_len(&self.sb, bs);
 
         if flags & crate::inode::EXT4_INLINE_DATA_FL != 0 {
-            match super::inline::insert_inline_dir(self, dir_node, child_ino, file_type, name) {
+            match self.publish_inline_dir_insert(dir_node, child_ino, file_type, name, parent_link) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(MountError::NotExtents) => {
                     self.convert_inline_data(dir_ino, dir_node, 0, &[])?;
                     let converted = self.read_inode(dir_ino)?;
-                    return self.dir_link_inner_with_inode(&converted, name, child_ino, file_type);
+                    return self.dir_link_inner_with_inode(&converted, name, child_ino, file_type, parent_link);
                 }
                 Err(e) => return Err(e),
             }
         }
 
         if (flags & EXT4_INDEX_FL) != 0 {
-            return self.htree_insert(&dir_node, dir_ino, gen, name, child_ino, file_type);
+            return self.htree_insert(&dir_node, dir_ino, gen, name, child_ino, file_type, parent_link);
         }
 
         let total = dir_node.size;
@@ -151,7 +164,7 @@ impl Mount {
             let mut blk = self.read_file_block_meta(&dir_node, fb)?;
             if blk.len() < bs { blk.resize(bs, 0); }
             match dir::insert(&mut blk[..usable], child_ino, file_type, name) {
-                Ok(()) => return self.write_dir_block(&dir_node, dir_ino, gen, fb, &mut blk),
+                Ok(()) => return self.publish_dir_leaf_insert(dir_node, fb, name, child_ino, file_type, parent_link),
                 Err(dir::DirError::Full) => continue,
                 Err(e) => return Err(MountError::Dir(e)),
             }
@@ -161,16 +174,15 @@ impl Mount {
         // `make_indexed_dir` at the 1→2 block boundary; keeps lookup O(log N)).
         use crate::superblock::COMPAT_DIR_INDEX;
         if nblocks == 1 && (self.sb.feature_compat & COMPAT_DIR_INDEX) != 0 {
-            return self.htree_create(dir_ino, gen, name, child_ino, file_type);
+            return self.htree_create(dir_ino, gen, name, child_ino, file_type, parent_link);
         }
         let mut newblk = alloc::vec![0u8; bs];
         newblk[0..4].copy_from_slice(&0u32.to_le_bytes());
         newblk[4..6].copy_from_slice(&(usable as u16).to_le_bytes());
-        dir::insert(&mut newblk[..usable], child_ino, file_type, name)
-            .map_err(MountError::Dir)?;
         crate::csum::stamp_dirent_tail(&self.sb, dir_ino, gen, &mut newblk);
-        self.append_dir_block(dir_ino, &newblk)?;
-        Ok(())
+        let logical = self.append_dir_block(dir_ino, &newblk)?;
+        let grown = self.read_inode(dir_ino)?;
+        self.publish_dir_leaf_insert(&grown, logical, name, child_ino, file_type, parent_link)
     }
 
     /// Remove `name` from directory `dir_ino`. Returns the inode

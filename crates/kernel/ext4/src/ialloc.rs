@@ -17,6 +17,7 @@ use crate::inode::{
 use crate::mount::{Mount, MountError};
 
 mod create;
+mod create_cleanup;
 mod anonymous;
 mod orphan;
 mod project;
@@ -116,20 +117,26 @@ impl Mount {
     /// the on-disk bitmap + counters mutated.
     /// # C: O(N_groups * block_size) worst-case
     pub fn alloc_inode(&self, hint: u32) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.alloc_inode_inner(hint))
+        self.run_journaled(|m| m.alloc_inode_inner(hint, false))
     }
 
     /// Allocate an inode while the caller owns the journal transaction. # C: O(N_groups * block_size)
     pub(crate) fn alloc_inode_in_transaction(&self, hint: u32) -> Result<u32, MountError> {
-        self.run_journaled_joined(|m| m.alloc_inode_inner(hint))
+        self.alloc_inode_typed_in_transaction(hint, false)
     }
 
-    fn alloc_inode_inner(&self, hint: u32) -> Result<u32, MountError> {
+    /// Allocate one typed inode, publishing directory accounting with its bitmap.
+    /// # C: O(groups * block_size)
+    pub(crate) fn alloc_inode_typed_in_transaction(&self, hint: u32, directory: bool) -> Result<u32, MountError> {
+        self.run_journaled_joined(|m| m.alloc_inode_inner(hint, directory))
+    }
+
+    fn alloc_inode_inner(&self, hint: u32, directory: bool) -> Result<u32, MountError> {
         let groups = self.sb.group_count();
         if groups == 0 { return Err(MountError::NoSpace); }
         for off in 0..groups {
             let g = (hint + off) % groups;
-            if let Some(ino) = self.try_alloc_inode_in_group(g, None)? {
+            if let Some(ino) = self.try_alloc_inode_in_group(g, None, directory)? {
                 return Ok(ino);
             }
         }
@@ -160,11 +167,11 @@ impl Mount {
         if ino < self.sb.first_ino || ino > self.sb.inodes_count { return Err(MountError::BadBlock); }
         let group = (ino - 1) / self.sb.inodes_per_group;
         let bit = (ino - 1) % self.sb.inodes_per_group;
-        self.try_alloc_inode_in_group(group, Some((bit, directory)))?;
+        self.try_alloc_inode_in_group(group, Some(bit), directory)?;
         Ok(())
     }
 
-    fn try_alloc_inode_in_group(&self, group: u32, exact: Option<(u32, bool)>) -> Result<Option<u32>, MountError> {
+    fn try_alloc_inode_in_group(&self, group: u32, exact: Option<u32>, directory: bool) -> Result<Option<u32>, MountError> {
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
         let _group_guard = unsafe { group_lock.lock() };
@@ -188,7 +195,7 @@ impl Mount {
         } else {
             self.read_inode_bitmap(&gdt_bytes, group, ibm_byte_off)?
         };
-        let bit = if let Some((bit, _)) = exact {
+        let bit = if let Some(bit) = exact {
             let bit = bit as usize;
             if bitmap[bit >> 3] & (1 << (bit & 7)) != 0 { return Ok(None); }
             if gd_orig.free_inodes_count == 0 { return Err(MountError::BadBlock); }
@@ -222,7 +229,7 @@ impl Mount {
         if ipg % 8 != 0 { bitmap[ipg >> 3] |= 0xFFu8 << (ipg % 8); }
         for byte in bitmap[(ipg + 7) / 8..].iter_mut() { *byte = 0xFF; }
         let mut gd = gd_orig;
-        if exact.is_some_and(|(_, dir)| dir) { gd.used_dirs_count += 1; }
+        if directory { gd.used_dirs_count = gd.used_dirs_count.checked_add(1).ok_or(MountError::BadBlock)?; }
         gd.free_inodes_count = gd.free_inodes_count.saturating_sub(1);
         gdt::write_descriptor_counters(&mut gdt_bytes, group, &self.sb, &gd)?;
         crate::csum::set_inode_bitmap_csum(&self.sb, &mut gdt_bytes, group, &bitmap);
@@ -239,6 +246,21 @@ impl Mount {
     /// already have freed the file's data blocks.
     /// # C: O(1) bitmap I/O
     pub fn free_inode(&self, ino: u32) -> Result<(), MountError> {
+        self.free_inode_typed(ino, false)
+    }
+
+    /// Free one typed inode and its directory accounting in the same publication.
+    /// # C: O(block_size)
+    pub(crate) fn free_inode_typed(&self, ino: u32, directory: bool) -> Result<(), MountError> {
+        self.free_inode_typed_with_metadata(ino, directory, &[], |_, _| Ok(()))
+    }
+
+    /// Free the inode and publish its final owner-specific metadata together.
+    /// Caller-owned ranges may share the counter or inode-table blocks.
+    /// # C: O(touched metadata blocks * block_size)
+    pub(crate) fn free_inode_typed_with_metadata(&self, ino: u32, directory: bool, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
         if ino == 0 || ino > self.sb.inodes_count {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
@@ -260,10 +282,12 @@ impl Mount {
             bitmap[bidx >> 3] &= !mask;
             let mut gd = gd_orig;
             gd.free_inodes_count = gd.free_inodes_count.saturating_add(1);
+            if directory { gd.used_dirs_count = gd.used_dirs_count.checked_sub(1).ok_or(MountError::BadBlock)?; }
             gdt::write_descriptor_counters(&mut gdt_bytes, group, &m.sb, &gd)?;
             crate::csum::set_inode_bitmap_csum(&m.sb, &mut gdt_bytes, group, &bitmap);
             crate::csum::stamp_group_desc_csum(&m.sb, &mut gdt_bytes, group);
-            m.publish_allocation(group, &gdt_bytes, ibm_byte_off, &bitmap, FreeCount::Inodes(1), None)?;
+            m.publish_allocation_with_ranges(group, &gdt_bytes, ibm_byte_off, &bitmap,
+                FreeCount::Inodes(1), extra, &mut modify)?;
             Ok(())
         })
     }

@@ -7,9 +7,10 @@ use vfs::fs::FileSystem;
 
 #[test]
 fn completed_nested_writeback_survives_enclosing_handle_error() {
+    for batch in [false, true] {
     common::boot_hosted_pmm();
     let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);
-    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk, None, "delalloc").unwrap();
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk.clone(), None, "delalloc").unwrap();
     let mount: Arc<dyn FileSystem> = fs.clone();
     let sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, "ext4".into());
     let m = &fs.state().mount;
@@ -17,7 +18,7 @@ fn completed_nested_writeback_survives_enclosing_handle_error() {
     let free = m.state_free_blocks();
     let block = u64::from(m.sb.block_size);
     file.write(0, &[0x71]).unwrap();
-    m.begin_batch();
+    if batch { m.begin_batch(); }
     let result: Result<(), _> = m.run_journaled(|_| {
         file.i_mapping().unwrap().writeback().unwrap();
         Err(ext4::MountError::BlockIo)
@@ -28,6 +29,17 @@ fn completed_nested_writeback_survives_enclosing_handle_error() {
     assert_eq!(file.i_mapping().unwrap().reserved_bytes(), 0);
     assert_eq!(sb.statfs().unwrap().f_bfree, free - 1);
     assert_eq!(m.read_file_block(&raw, 0).unwrap()[0], 0x71);
+    m.commit_batch().unwrap();
+    let image = std::env::temp_dir().join(format!("oxide-handle-publication-{}-{batch}.img", std::process::id()));
+    std::fs::write(&image, disk.snapshot()).unwrap();
+    let checked = std::process::Command::new("e2fsck").arg("-fn").arg(&image).output().unwrap();
+    std::fs::remove_file(&image).unwrap();
+    assert!(checked.status.success(), "independent checker rejected completed publication: {}{}",
+        String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+    let reread = ext4::Mount::open(disk).unwrap();
+    let persisted = reread.read_inode(file.ino() as u32).unwrap();
+    assert_eq!(reread.read_file_block(&persisted, 0).unwrap()[0], 0x71);
+    }
 }
 
 #[test]

@@ -76,23 +76,48 @@ where F: FnMut(&[u8]) -> bool {
         }
         let entry_name = &buf[off+8 .. off+8+name_len as usize];
         if inode_e != 0 && matches(entry_name) {
-            match prev_off {
-                Some(po) => {
-                    let prev_rec = u16::from_le_bytes([buf[po+4], buf[po+5]]) as usize;
-                    let new_prev = prev_rec + rec_len;
-                    buf[po+4..po+6].copy_from_slice(&(new_prev as u16).to_le_bytes());
-                }
-                None => {
-                    // First entry in the block: keep slot, mark deleted.
-                    buf[off..off+4].copy_from_slice(&0u32.to_le_bytes());
-                }
-            }
+            remove_slot(buf, off, prev_off, rec_len);
             return Ok(inode_e);
         }
         prev_off = Some(off);
         off += rec_len;
     }
     Err(DirError::NotFound)
+}
+
+/// Replace one existing name without changing record geometry. The expected
+/// inode prevents a stale namespace observation from replacing another entry.
+/// A zero replacement removes the entry through the canonical record owner.
+/// # C: O(entries)
+pub fn replace_matching<F>(buf: &mut [u8], expected: u32, inode: u32, file_type: u8,
+                          mut matches: F) -> Result<(), DirError>
+where F: FnMut(&[u8]) -> bool {
+    let mut off = 0;
+    let mut previous = None;
+    while off < buf.len() {
+        let (entry, next) = super::record::next_entry(buf, off)?;
+        if entry.inode != 0 && matches(entry.name) {
+            if entry.inode != expected { return Err(DirError::NotFound); }
+            if inode == 0 {
+                let len = entry.rec_len as usize;
+                remove_slot(buf, off, previous, len);
+                return Ok(());
+            }
+            buf[off..off + 4].copy_from_slice(&inode.to_le_bytes());
+            buf[off + 7] = file_type;
+            return Ok(());
+        }
+        previous = Some(off);
+        off = next;
+    }
+    Err(DirError::NotFound)
+}
+
+fn remove_slot(buf: &mut [u8], off: usize, previous: Option<usize>, len: usize) {
+    if let Some(prev) = previous {
+        let old = u16::from_le_bytes([buf[prev + 4], buf[prev + 5]]) as usize;
+        buf[prev + 4..prev + 6].copy_from_slice(&((old + len) as u16).to_le_bytes());
+    } else { buf[off..off + 4].fill(0); }
 }
 
 #[inline]

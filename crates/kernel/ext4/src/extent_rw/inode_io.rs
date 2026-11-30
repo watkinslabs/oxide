@@ -21,15 +21,21 @@ impl Mount {
         Ok(())
     }
 
+    /// Locate an inode slot without reading or copying its contents.
+    /// # C: O(1) descriptor lookup
+    pub(crate) fn inode_byte_offset(&self, ino: u32) -> Result<u64, MountError> {
+        let (group, index) = crate::gdt::locate_inode(&self.sb, ino)?;
+        let descriptor = self.group_desc(group)?;
+        Ok(descriptor.inode_table * u64::from(self.sb.block_size)
+            + u64::from(index) * u64::from(self.sb.inode_size))
+    }
+
     /// Read the raw on-disk inode slot bytes for `ino`. Returns the
     /// bytes + the byte offset they were read from (so the caller
     /// can write the mutated buffer back to the same slot).
     /// # C: O(1) I/O
     pub fn read_inode_bytes(&self, ino: u32) -> Result<(Vec<u8>, u64), MountError> {
-        let (group, idx) = crate::gdt::locate_inode(&self.sb, ino)?;
-        let gd = self.group_desc(group)?;
-        let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
-        let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
+        let byte_off = self.inode_byte_offset(ino)?;
         let bytes = self.read_meta_byte_range(byte_off, self.sb.inode_size as usize)?;
         Ok((bytes, byte_off))
     }
@@ -50,12 +56,9 @@ impl Mount {
         self.write_inode_and_path(ino, bytes, datasync, Vec::new(), None)
     }
 
-    pub(super) fn write_inode_and_path(&self, ino: u32, bytes: &[u8], datasync: bool, mut path: Vec<StagedBlock>, retired_leaf: Option<u64>)
-        -> Result<(), MountError>
-    {
-        #[cfg(not(target_os = "oxide-kernel"))]
+    #[cfg(not(target_os = "oxide-kernel"))]
+    pub(crate) fn check_inode_write_for_tests(&self, ino: u32) -> Result<(), MountError> {
         if self.faults.next_inode_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
-        #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.inode_write_ino.load(Ordering::Acquire) == ino {
             let n = self.faults.inode_write_ino_after.load(Ordering::Acquire);
             if n == 1 {
@@ -72,7 +75,6 @@ impl Mount {
                 );
             }
         }
-        #[cfg(not(target_os = "oxide-kernel"))]
         {
             let n = self.faults.inode_write_after.load(Ordering::Acquire);
             if n != 0 {
@@ -83,10 +85,15 @@ impl Mount {
                 let _ = self.faults.inode_write_after.compare_exchange(n, n - 1, Ordering::AcqRel, Ordering::Acquire);
             }
         }
-        let (group, idx) = crate::gdt::locate_inode(&self.sb, ino)?;
-        let gd = self.group_desc(group)?;
-        let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
-        let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
+        Ok(())
+    }
+
+    pub(super) fn write_inode_and_path(&self, ino: u32, bytes: &[u8], datasync: bool, mut path: Vec<StagedBlock>, retired_leaf: Option<u64>)
+        -> Result<(), MountError>
+    {
+        #[cfg(not(target_os = "oxide-kernel"))]
+        self.check_inode_write_for_tests(ino)?;
+        let byte_off = self.inode_byte_offset(ino)?;
         if bytes.len() != self.sb.inode_size as usize {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
@@ -140,7 +147,7 @@ impl Mount {
         Ok(())
     }
 
-    fn prepare_extent_block(&self, ino: u32, gen: u32, buf: &mut [u8]) -> Result<(), MountError> {
+    pub(super) fn prepare_extent_block(&self, ino: u32, gen: u32, buf: &mut [u8]) -> Result<(), MountError> {
         let _ = ino;
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_extent_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }

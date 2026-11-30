@@ -17,18 +17,31 @@ impl Mount {
     pub(crate) fn adjust_nlink_ctime_in_transaction(
         &self, ino: u32, delta: i32, ctime: Option<vfs::Timespec64>,
     ) -> Result<u16, MountError> {
-        let (mut bytes, _) = self.read_inode_bytes(ino)?;
+        let offset = self.inode_byte_offset(ino)?;
+        let mut nlink = 0;
+        self.metadata_modify_ranges(&[(offset, self.sb.inode_size as usize)], |_, bytes| {
+            nlink = self.modify_inode_nlink(ino, bytes, delta, ctime)?;
+            Ok(())
+        })?;
+        self.mark_inode_dirty(ino, false);
+        Ok(nlink)
+    }
+
+    /// Modify the current canonical inode slot as part of a prepared metadata
+    /// publication. Callers retain the inode mutation lock. # C: O(inode_size)
+    pub(crate) fn modify_inode_nlink(&self, ino: u32, bytes: &mut [u8], delta: i32,
+        ctime: Option<vfs::Timespec64>) -> Result<u16, MountError>
+    {
+        #[cfg(not(target_os = "oxide-kernel"))]
+        self.check_inode_write_for_tests(ino)?;
         let cur = u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]);
-        let new = if delta >= 0 {
-            cur.saturating_add(delta as u16)
-        } else {
-            cur.saturating_sub((-delta) as u16)
-        };
+        let new = if delta >= 0 { cur.saturating_add(delta as u16) }
+            else { cur.saturating_sub((-delta) as u16) };
         bytes[0x1A..0x1C].copy_from_slice(&new.to_le_bytes());
         if let Some(now) = ctime {
-            set_xtime(&mut bytes, self.sb.inode_size as usize, I_CTIME, I_CTIME_EXTRA, now);
+            set_xtime(bytes, self.sb.inode_size as usize, I_CTIME, I_CTIME_EXTRA, now);
         }
-        self.write_inode_bytes(ino, &bytes)?;
+        crate::csum::stamp_inode_csum(&self.sb, ino, bytes);
         Ok(new)
     }
 }
