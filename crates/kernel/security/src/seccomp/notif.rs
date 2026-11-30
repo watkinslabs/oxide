@@ -25,7 +25,7 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+
 
 use crate::seccomp::insn::SeccompData;
 
@@ -103,7 +103,7 @@ fn current_tid() -> Option<u32> { sched::current().map(|c| c.tid) }
 /// Route a listener descriptor's ioctl. `None` when the descriptor is not a
 /// listener, so a foreign inode reusing these command numbers is untouched.
 /// # C: O(N_notifications)
-pub fn handle_ioctl(file: &Arc<vfs::File>, cmd: u64, arg: u64) -> Option<i64> {
+pub fn handle_ioctl(file: &vfs::FileRef, cmd: u64, arg: u64) -> Option<i64> {
     let l = fd::listener_of_inode(file.inode())?;
     Some(ioctl::dispatch(&l, cmd as u32, arg))
 }

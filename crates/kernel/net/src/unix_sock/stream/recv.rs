@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{vec::Vec};
 use core::ops::Deref;
 
 use vfs;
@@ -11,18 +11,18 @@ use super::super::{GcRights, MsgCred, UnixEnd};
 /// false at either an SCM_RIGHTS or sender-credential boundary so MSG_WAITALL
 /// terminates without syscall-layer knowledge of queue records.
 pub struct StreamFiles {
-    files: Vec<Arc<vfs::File>>,
+    files: Vec<vfs::FileRef>,
     cred_stop: bool,
     oob_stop: bool,
     sender: Option<MsgCred>,
 }
 
 impl StreamFiles {
-    fn new(files: Vec<Arc<vfs::File>>, cred_stop: bool) -> Self {
+    fn new(files: Vec<vfs::FileRef>, cred_stop: bool) -> Self {
         Self { files, cred_stop, oob_stop: false, sender: None }
     }
 
-    fn with_sender(files: Vec<Arc<vfs::File>>, cred_stop: bool, oob_stop: bool,
+    fn with_sender(files: Vec<vfs::FileRef>, cred_stop: bool, oob_stop: bool,
         sender: Option<MsgCred>) -> Self
     { Self { files, cred_stop, oob_stop, sender } }
 
@@ -49,12 +49,12 @@ pub fn stream_recv_continues(waitall: bool, peek: bool, total: usize, capacity: 
 }
 
 impl Deref for StreamFiles {
-    type Target = [Arc<vfs::File>];
+    type Target = [vfs::FileRef];
     fn deref(&self) -> &Self::Target { &self.files }
 }
 
 impl IntoIterator for StreamFiles {
-    type Item = Arc<vfs::File>;
+    type Item = vfs::FileRef;
     type IntoIter = alloc::vec::IntoIter<Self::Item>;
     fn into_iter(self) -> Self::IntoIter { self.files.into_iter() }
 }

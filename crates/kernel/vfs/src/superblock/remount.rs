@@ -25,6 +25,18 @@ impl SuperBlock {
         self.s_readonly_remount.load(Ordering::SeqCst)
     }
 
+    /// Observe attached mounts and detached mounts with outstanding pins.
+    /// Each entry was live when sampled. # C: O(mount instances)
+    pub fn live_mounts(&self) -> KResult<Vec<Arc<Mount>>> {
+        let mut mounts = Vec::new();
+        self.s_mounts.with(|instances| -> KResult<()> {
+            mounts.try_reserve(instances.len()).map_err(|_| VfsError::Enomem)?;
+            mounts.extend(instances.values().filter_map(Weak::upgrade).filter(|m| m.has_live_refs()));
+            Ok(())
+        })?;
+        Ok(mounts)
+    }
+
     /// Caller holds s_umount exclusively. In-flight namespace writes, shared
     /// writable page faults, and file-lifetime mount references exclude RO.
     pub(super) fn start_readonly_change(&self, going_ro: bool) -> KResult<ReadonlyTransition<'_>> {
@@ -37,12 +49,7 @@ impl SuperBlock {
         }
         let transition = ReadonlyTransition(self);
         if !going_ro { return Ok(transition); }
-        let mut mounts = Vec::new();
-        self.s_mounts.with(|instances| -> KResult<()> {
-            mounts.try_reserve(instances.len()).map_err(|_| VfsError::Enomem)?;
-            mounts.extend(instances.values().filter_map(Weak::upgrade));
-            Ok(())
-        })?;
+        let mounts = self.live_mounts()?;
         if mounts.iter().any(|m| m.writers() > 0) { return Err(VfsError::Ebusy); }
         Ok(transition)
     }

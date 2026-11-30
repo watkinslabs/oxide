@@ -16,7 +16,6 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use syscall::errno::Errno;
-use vfs::File;
 
 use super::Task;
 use core::any::Any;
@@ -37,7 +36,7 @@ pub const IO_RINGFD_REG_MAX: usize = 16;
 pub const IO_RINGFD_ALLOC_ANY: u32 = u32::MAX;
 
 /// The registered-ring slot array itself. Allocated on first registration.
-pub type RegisteredRings = [Option<Arc<File>>; IO_RINGFD_REG_MAX];
+pub type RegisteredRings = [Option<vfs::FileRef>; IO_RINGFD_REG_MAX];
 
 /// One io_uring BPF filter registration, kept in the order it was made.
 ///
@@ -135,7 +134,7 @@ impl Task {
     /// `EINVAL` for an out-of-range explicit offset, `EBUSY` when the named
     /// slot is taken or when an any-slot request finds the array full.
     /// # C: O(IO_RINGFD_REG_MAX)
-    pub fn io_uring_ring_install(&self, offset: u32, file: Arc<File>) -> Result<u32, Errno> {
+    pub fn io_uring_ring_install(&self, offset: u32, file: vfs::FileRef) -> Result<u32, Errno> {
         // Bounds first: an out-of-range request must not be what allocates the
         // context for a task that has registered nothing.
         let explicit = if offset == IO_RINGFD_ALLOC_ANY { None } else { Some(slot_index(offset)?) };
@@ -174,7 +173,7 @@ impl Task {
     /// the array is even indexed); `EBADF` for an empty in-range slot once
     /// the array exists — "no such slot" vs. "that slot names no descriptor".
     /// # C: O(1)
-    pub fn io_uring_ring_lookup(&self, offset: u32) -> Result<Arc<File>, Errno> {
+    pub fn io_uring_ring_lookup(&self, offset: u32) -> Result<vfs::FileRef, Errno> {
         let idx = slot_index(offset)?;
         let g = self.registered_rings.lock();
         let Some(slots) = g.as_ref() else { return Err(Errno::Einval) };
@@ -239,6 +238,7 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
+    use vfs::File;
     use super::*;
     use crate::task::SchedClass;
     use vfs::OpenFlags;
@@ -247,7 +247,7 @@ mod tests {
 
     /// A file standing in for a ring descriptor. What makes a slot legal is
     /// decided by the ring layer; the array only cares that it holds one file.
-    fn ring(ino: u64) -> Arc<File> {
+    fn ring(ino: u64) -> vfs::FileRef {
         let inode = vfs::InodeBuilder::new(ino, vfs::S_IFCHR | 0o600,
             Arc::new(vfs::DefaultInodeOps), Arc::new(vfs::DefaultFileOps)).build();
         let d = vfs::Dentry::new(None, alloc::string::String::from("ring"), inode.clone());

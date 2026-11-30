@@ -1,10 +1,10 @@
 // File sinks use the same unlink, permission and exclusive-create paths as the current task.
 
-use alloc::sync::Arc;
+
 use core::sync::atomic::Ordering;
 use ::fs::coredump::file::{core_open_flags, split_parent, CORE_FILE_MODE};
 
-pub(crate) fn open(path: &str, suid_safe: bool) -> Option<(Arc<vfs::File>, u32)> {
+pub(crate) fn open(path: &str, suid_safe: bool) -> Option<(vfs::FileRef, u32)> {
     if path.is_empty() || path.ends_with('/') { return None }
     let cur = sched::live::current()?;
     let mut cred = crate::pathresolve::current_cred();

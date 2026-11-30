@@ -369,7 +369,7 @@ mod tests {
     use super::*;
     use vfs::{Dentry, File, OpenFlags};
 
-    fn open_file(inode: vfs::InodeRef) -> Arc<File> {
+    fn open_file(inode: vfs::InodeRef) -> vfs::FileRef {
         let dentry = Dentry::new_anon(Arc::clone(&inode));
         File::new(inode, dentry, OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK)
     }

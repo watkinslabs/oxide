@@ -65,7 +65,7 @@ struct AsyncOps {
 impl InodeOps for AsyncOps {}
 
 impl FileOps for AsyncOps {
-    fn fasync_file(&self, fd: i32, file: &Arc<File>, on: bool) -> KResult<()> {
+    fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> KResult<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         file.set_fasync_state(fd, on);
         Ok(())
@@ -101,13 +101,13 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_default_file(ft: FileType, flags: OpenFlags) -> Arc<File> {
+fn mk_default_file(ft: FileType, flags: OpenFlags) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), default_file_ops()).build();
     File::new(Arc::clone(&ino), Dentry::new_root(ino), flags)
 }
 
-fn mk_async_file(flags: OpenFlags, ops: Arc<AsyncOps>) -> Arc<File> {
+fn mk_async_file(flags: OpenFlags, ops: Arc<AsyncOps>) -> vfs::FileRef {
     let i_op: Arc<dyn InodeOps> = ops.clone();
     let f_op: Arc<dyn FileOps> = ops;
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
@@ -116,7 +116,7 @@ fn mk_async_file(flags: OpenFlags, ops: Arc<AsyncOps>) -> Arc<File> {
     File::new(Arc::clone(&ino), Dentry::new_root(ino), flags)
 }
 
-fn context(file: Arc<File>) -> (Arc<FdTable>, i32, &'static Task) {
+fn context(file: vfs::FileRef) -> (Arc<FdTable>, i32, &'static Task) {
     let fdt = Arc::new(FdTable::new());
     let fd = fdt.alloc(file).unwrap();
     let task = install_current_with_fdt(Arc::clone(&fdt));

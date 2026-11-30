@@ -13,7 +13,7 @@ use crate::test_support::unpoliced;
 struct Batch { imported: Vec<u32>, published: Vec<(u32, u32)> }
 
 impl BatchIo for Batch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(netlink_file()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(netlink_file()) }
 
     fn import(&mut self, index: u32, mode: ImportMode) -> KResult<Message> {
         let _ = (index, mode);
@@ -63,7 +63,7 @@ fn compat_layout_marker_reaches_the_batch_selected_by_the_syscall_entry() {
 struct PartialBatch { imported: Vec<u32>, published: Vec<(u32, u32)> }
 
 impl BatchIo for PartialBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(netlink_file()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(netlink_file()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self, index: u32) -> KResult<Option<Message>> {
         self.imported.push(index);
@@ -102,7 +102,7 @@ fn sendmmsg_marks_every_nonfinal_entry_as_batched() {
 struct RestartBatch { imported: Vec<u32>, published: Vec<(u32, u32)>, fail_at: u32 }
 
 impl BatchIo for RestartBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(netlink_file()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(netlink_file()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self, index: u32) -> KResult<Option<Message>> {
         self.imported.push(index);
@@ -139,10 +139,10 @@ fn sendmmsg_keeps_the_completed_prefix_when_a_later_entry_restarts() {
     assert_eq!(io.published, [(0, 16)]);
 }
 
-struct RegularBatch { target: Arc<vfs::File>, imported: bool }
+struct RegularBatch { target: vfs::FileRef, imported: bool }
 
 impl BatchIo for RegularBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> {
         self.imported = true;
         Ok(Message::default())

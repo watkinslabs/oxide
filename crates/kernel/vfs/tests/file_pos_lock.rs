@@ -51,7 +51,7 @@ impl FileOps for RecOps {
     }
 }
 
-fn file_for(rec: &Arc<Recorder>) -> Arc<File> {
+fn file_for(rec: &Arc<Recorder>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0xD9, mk_mode(rec.ft, 0o644), default_inode_ops(), Arc::new(RecOps))
         .private(rec.clone())
         .build();

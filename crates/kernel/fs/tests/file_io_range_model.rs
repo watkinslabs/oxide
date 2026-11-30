@@ -47,14 +47,14 @@ fn boot_hosted_pmm() {
 /// RLIM_INFINITY, i.e. "no RLIMIT_FSIZE clamp" for the copy path.
 const NO_FSIZE_LIMIT: u64 = u64::MAX;
 
-fn open(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn open(inode: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     boot_hosted_pmm();
     let d = Dentry::new_root(inode.clone());
     File::new(inode.clone(), d, flags)
 }
 
 /// One tmpfs with a populated source file and an empty destination file.
-fn fixture(src_bytes: &[u8]) -> (Arc<TmpfsFs>, Arc<File>, Arc<File>, vfs::InodeHold, vfs::InodeHold) {
+fn fixture(src_bytes: &[u8]) -> (Arc<TmpfsFs>, vfs::FileRef, vfs::FileRef, vfs::InodeHold, vfs::InodeHold) {
     let fs = TmpfsFs::new(String::from("fixture"));
     let root = fs.root_inode();
     let si = root.create_child("src", 0o644, &CreateCtx::root()).expect("create src");

@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 type Factory = fn() -> Arc<InetSocket>;
 
-fn file(sock: Arc<InetSocket>, flags: vfs::OpenFlags) -> Arc<vfs::File> {
+fn file(sock: Arc<InetSocket>, flags: vfs::OpenFlags) -> vfs::FileRef {
     let inode = make_inet_socket_inode(sock);
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
     vfs::File::new(inode, dentry, flags)

@@ -43,16 +43,16 @@ fn dir_inode(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755),
                       default_inode_ops(), default_file_ops()).build()
 }
-fn file_on(i: &InodeRef) -> Arc<File> {
+fn file_on(i: &InodeRef) -> vfs::FileRef {
     let d = Dentry::new(None, "f".into(), Arc::clone(i));
     File::new(Arc::clone(i), d, OpenFlags::O_RDONLY)
 }
-fn hold(f: &Arc<File>, flavour: i32, ty: i32, owner: i32) {
+fn hold(f: &vfs::FileRef, flavour: i32, ty: i32, owner: i32) {
     f.set_lease_of(flavour, ty);
     f.f_setown(owner, vfs::file::owner_type::F_OWNER_PID, 0, 0);
     vfs::file::lease_register(f);
 }
-fn release(f: &Arc<File>) {
+fn release(f: &vfs::FileRef) {
     f.set_lease_of(FL_NONE, F_UNLCK);
     vfs::file::lease_unregister(f);
 }

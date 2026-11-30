@@ -29,7 +29,7 @@ pub struct ExternalCmd {
     pub cmd: LinuxIoUringCmd,
     req: Arc<IoReq>,
     callback_slot: super::iowq::jobs::Credit,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     abi_file: *mut c_void,
     claims: CmdClaims,
     bvecs: Spinlock<Vec<NativeBioVec>, CmdLockClass>,
@@ -54,7 +54,7 @@ impl ExternalCmd {
     /// Allocate a command whose first byte is the ABI `io_uring_cmd`.
     /// # C: O(1)
     fn new(req: Arc<IoReq>, owner: Arc<super::iowq::Owner>, callback_slot: super::iowq::jobs::Credit,
-        file: Arc<vfs::File>, abi_file: *mut c_void) -> Arc<Self> {
+        file: vfs::FileRef, abi_file: *mut c_void) -> Arc<Self> {
         Arc::new(Self {
             cmd: LinuxIoUringCmd { file: abi_file, sqe: req.sqe.raw.as_ptr(), cmd_op: req.sqe.off as u32,
                 flags: req.sqe.op_flags, pdu: [0; 32], unused: [0; 8] },

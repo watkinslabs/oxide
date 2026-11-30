@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use sync::{Spinlock, TaskList as AioLockClass};
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::aio_abi::geometry::{admit_aio_nr, order_for_pages, AIO_MAX_NR_DEFAULT};
 use crate::aio_abi::ring::advance_tail;
@@ -37,12 +37,12 @@ pub struct ActiveReq {
     /// User `struct iocb *`; the key `io_cancel` matches on.
     pub obj: u64,
     pub data: u64,
-    pub file: Arc<File>,
+    pub file: vfs::FileRef,
     /// Requested mask, already widened with the always-reported error/hangup
     /// bits.
     pub events: u32,
     /// `aio_resfd` eventfd to signal when this request completes.
-    pub resfd: Option<Arc<File>>,
+    pub resfd: Option<vfs::FileRef>,
 }
 
 /// The physically contiguous, refcounted run backing one ring, plus where it

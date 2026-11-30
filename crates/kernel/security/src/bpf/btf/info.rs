@@ -41,7 +41,7 @@ fn put_u64(bytes: &mut [u8], off: usize, value: u64) {
     bytes[off..off + U64_SIZE].copy_from_slice(&value.to_ne_bytes());
 }
 
-fn object_from_fd(fd: i32) -> Result<alloc::sync::Arc<vfs::File>, Errno> {
+fn object_from_fd(fd: i32) -> Result<vfs::FileRef, Errno> {
     let cur = sched::current().ok_or(Errno::Ebadfd)?;
     // SAFETY: the running task pins its descriptor table throughout this syscall.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(Errno::Ebadfd)?.clone();

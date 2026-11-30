@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring_abi::bundle::BufEntry;
 use crate::io_uring_abi::restriction::Restrictions;
@@ -72,7 +72,7 @@ pub struct GroupPeek {
 /// One registered-file slot; `file` is `None` for the sparse empty slot.
 #[derive(Clone, Default)]
 pub struct RegFile {
-    pub file: Option<Arc<File>>,
+    pub file: Option<vfs::FileRef>,
     pub tag: u64,
 }
 
@@ -84,7 +84,7 @@ pub struct IoUringReg {
     /// `None` = no file registration has been done.
     pub files: Option<Vec<RegFile>>,
     /// Completion eventfd — signalled on every CQE post.
-    pub eventfd: Option<Arc<File>>,
+    pub eventfd: Option<vfs::FileRef>,
     /// Registered as the async-only variant.
     pub eventfd_async: bool,
     /// Personalities, indexed by id-1; a `None` slot has been unregistered.

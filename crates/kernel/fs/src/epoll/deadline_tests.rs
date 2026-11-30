@@ -51,7 +51,7 @@ fn member_inode(deadline_ns: u64) -> InodeRef {
 
 /// One epoll instance watching one deadline-backed member. The member file is
 /// returned because the interest holds it weakly.
-fn watching(deadline_ns: u64) -> (InodeRef, Arc<EpollData>, Arc<File>) {
+fn watching(deadline_ns: u64) -> (InodeRef, Arc<EpollData>, vfs::FileRef) {
     let ep_inode = make_epoll();
     let ep = epoll_data_of_inode(&ep_inode).expect("fresh epoll inode carries its state");
     let inode = member_inode(deadline_ns);
@@ -65,7 +65,7 @@ fn watching(deadline_ns: u64) -> (InodeRef, Arc<EpollData>, Arc<File>) {
 
 fn make_epoll() -> InodeRef { super::make_epoll_inode() }
 
-fn epoll_file(ep_inode: &InodeRef) -> Arc<File> {
+fn epoll_file(ep_inode: &InodeRef) -> vfs::FileRef {
     let dentry = vfs::Dentry::new_root(Arc::clone(ep_inode));
     File::new(Arc::clone(ep_inode), dentry, vfs::OpenFlags::O_RDONLY)
 }

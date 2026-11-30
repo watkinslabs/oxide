@@ -91,7 +91,7 @@ pub struct ThreadGroup {
     /// stream the launcher opened under its own credentials in its own
     /// namespaces. Retaining the open file, rather than a pathname, is what
     /// keeps the kernel from resolving a per-user socket as root.
-    pub nt_registry_endpoint: Spinlock<Option<Arc<vfs::File>>, TaskListClass>,
+    pub nt_registry_endpoint: Spinlock<Option<vfs::FileRef>, TaskListClass>,
     /// Serializes one registry request/response exchange at a time over the
     /// single process-owned endpoint, so concurrent NT threads cannot
     /// interleave frames on the shared connection.
@@ -381,10 +381,10 @@ impl ThreadGroup {
         *self.nt_bootstrap.lock() = image.map(|bytes| Arc::<[u8]>::from(bytes));
     }
     /// Return the process-owned connected registry endpoint. # C: O(1)
-    pub fn nt_registry_endpoint(&self) -> Option<Arc<vfs::File>> { self.nt_registry_endpoint.lock().clone() }
+    pub fn nt_registry_endpoint(&self) -> Option<vfs::FileRef> { self.nt_registry_endpoint.lock().clone() }
     /// Install or clear the endpoint admitted for this NT process. The pin on
     /// the open file outlives the launcher's descriptor table. # C: O(1)
-    pub fn set_nt_registry_endpoint(&self, file: Option<Arc<vfs::File>>) {
+    pub fn set_nt_registry_endpoint(&self, file: Option<vfs::FileRef>) {
         *self.nt_registry_endpoint.lock() = file;
     }
     /// The process' `signalfd` readiness source, handed to every thread's

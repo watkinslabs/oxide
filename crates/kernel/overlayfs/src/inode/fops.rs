@@ -9,7 +9,7 @@
 extern crate alloc;
 
 use alloc::string::String;
-use alloc::sync::Arc;
+
 use vfs::file_ops::{DirContext, FileOps};
 use vfs::types::FileType;
 use vfs::{Dentry, File, Inode, InodeHold, InodeRef, KResult, OpenFlags, VfsError};
@@ -97,6 +97,6 @@ impl FileOps for OvlOps {
     }
 }
 
-fn backing_file(inode: InodeHold, flags: OpenFlags) -> Arc<File> {
+fn backing_file(inode: InodeHold, flags: OpenFlags) -> vfs::FileRef {
     File::new(inode.inode().clone(), Dentry::new(None, String::new(), inode.inode().clone()), flags)
 }

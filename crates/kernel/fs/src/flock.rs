@@ -3,7 +3,7 @@
 //
 // The lock owner is the OPEN FILE DESCRIPTION (Linux `flock_make_lock`:
 // `flc_owner = filp`), so a lock is shared by every `dup(2)` of the fd and
-// inherited by `fork(2)` — both keep the same `Arc<vfs::File>` alive and its
+// inherited by `fork(2)` — both keep the same open description alive and its
 // address is the owner key. It is released only when the LAST reference drops
 // (`File::Drop` → `locks_remove_file`), never on a `close` of one dup.
 use vfs::{FlockKind, FlockTry};
@@ -20,14 +20,14 @@ pub const LOCK_MAND: u32 = 32;
 /// Apply a flock op for an open File. Returns 0 on success or a
 /// negative errno.
 /// # C: O(holders)
-pub fn flock(file: &alloc::sync::Arc<vfs::File>, op_in: u32) -> i64 {
+pub fn flock(file: &vfs::FileRef, op_in: u32) -> i64 {
     use syscall::errno::Errno;
     let op = op_in & !LOCK_NB;
     let nb = (op_in & LOCK_NB) != 0;
     if op != LOCK_SH && op != LOCK_EX && op != LOCK_UN {
         return -(Errno::Einval.as_i32() as i64);
     }
-    let file_id  = alloc::sync::Arc::as_ptr(file) as *const u8 as usize;
+    let file_id = file.identity();
     let ctx = file.inode().file_lock_context();
     let wait_key = ctx.wait_key();
     if op == LOCK_UN {

@@ -1,7 +1,7 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+
 use hal::USER_VA_END;
 use syscall::errno::Errno;
 use vfs::{File, InodeRef, OpenFlags};
@@ -39,7 +39,7 @@ pub(crate) fn install_fd(inode: vfs::InodeHold, name: &str, cloexec: bool) -> i6
 
 /// Install one already initialized open description. Failed admission releases it.
 /// # C: O(fd slots)
-pub(crate) fn install_file(file: Arc<File>, cloexec: bool) -> i64 {
+pub(crate) fn install_file(file: vfs::FileRef, cloexec: bool) -> i64 {
     let cur = match sched::live::current() {
         Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
     };
@@ -92,7 +92,7 @@ pub(crate) fn fd_inode(fd: i32) -> Option<InodeRef> {
 /// reference held for the caller, O_PATH descriptions included. `fsconfig`'s
 /// `FSCONFIG_SET_FD` pins the file this way so the parameter survives the
 /// caller closing the fd mid-parse. # C: O(1)
-pub(crate) fn fd_file(fd: i32) -> Option<Arc<File>> {
+pub(crate) fn fd_file(fd: i32) -> Option<vfs::FileRef> {
     let cur = sched::live::current()?;
     // SAFETY: running task on this CPU; preempt-off; sole reader of fd_table slot.
     let fdt = unsafe { cur.fd_table_ref() }?.clone();

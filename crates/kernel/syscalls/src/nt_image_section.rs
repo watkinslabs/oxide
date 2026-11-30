@@ -65,7 +65,7 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
     Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
 }
 
-fn read_file(file: &Arc<vfs::File>, size: u64) -> Option<Vec<u8>> {
+fn read_file(file: &vfs::FileRef, size: u64) -> Option<Vec<u8>> {
     let len = usize::try_from(size).ok()?;
     let mut blob = Vec::new();
     blob.try_reserve_exact(len).ok()?;

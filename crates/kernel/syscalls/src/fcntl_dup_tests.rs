@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use vfs::{Dentry, FdTable, File, FileType, InodeBuilder, OpenFlags, VfsError,
           default_file_ops, default_inode_ops, mk_mode};
 
-fn file(ino: u64) -> Arc<File> {
+fn file(ino: u64) -> vfs::FileRef {
     let inode = InodeBuilder::new(
         ino, mk_mode(FileType::Regular, 0o600), default_inode_ops(), default_file_ops(),
     ).build();
@@ -15,8 +15,8 @@ fn file(ino: u64) -> Arc<File> {
 struct ReuseContext {
     fdt: Arc<FdTable>,
     source: i32,
-    original: Arc<File>,
-    replacement: Arc<File>,
+    original: vfs::FileRef,
+    replacement: vfs::FileRef,
 }
 
 static REUSE: Mutex<Option<ReuseContext>> = Mutex::new(None);

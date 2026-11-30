@@ -10,7 +10,7 @@ impl vfs::FileOps for FlushOps {
     }
 }
 
-fn file(flushes: &Arc<AtomicUsize>, ino: u64) -> Arc<vfs::File> {
+fn file(flushes: &Arc<AtomicUsize>, ino: u64) -> vfs::FileRef {
     let ops: Arc<dyn vfs::FileOps> = Arc::new(FlushOps(flushes.clone()));
     let inode = vfs::InodeBuilder::new(ino, vfs::mk_mode(vfs::FileType::Regular, 0o600),
         vfs::default_inode_ops(), ops.clone()).build();

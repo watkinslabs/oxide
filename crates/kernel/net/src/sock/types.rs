@@ -143,7 +143,7 @@ pub struct InetSocket {
     pub unix_bound: Spinlock<Option<Arc<crate::UnixListener>>, SockLockClass>,
     /// The socket's canonical open-file description.  AF_UNIX policy checks
     /// read its immutable `f_cred`, just as the kernel socket path does.
-    pub(crate) file: Spinlock<alloc::sync::Weak<vfs::File>, SockLockClass>,
+    pub(crate) file: Spinlock<vfs::WeakFile, SockLockClass>,
     /// The socket's own security label, taken from the creating task when the
     /// socket is created and never changed afterwards.
     ///
@@ -164,7 +164,7 @@ impl core::ops::Deref for InetSocket {
 
 impl InetSocket {
     /// Associate the socket with its owning open file description. # C: O(1)
-    pub fn set_file(&self, file: &Arc<vfs::File>) {
+    pub fn set_file(&self, file: &vfs::FileRef) {
         *self.file.lock() = Arc::downgrade(file);
         // A TCP connection is notified of urgent arrival from the receive
         // path, which never holds the socket, so the transport entry carries

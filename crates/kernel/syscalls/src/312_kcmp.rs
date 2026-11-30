@@ -59,8 +59,7 @@ pub fn sys_kcmp(args: &SyscallArgs) -> i64 {
             let f2 = t2.clone_fd_table().and_then(|t| t.get(idx2 as i32).ok());
             // Linux guarantees -EBADF if either fd is not allocated.
             match (f1, f2) {
-                (Some(f1), Some(f2)) => ptr_cmp(Arc::as_ptr(&f1) as usize,
-                                                Arc::as_ptr(&f2) as usize),
+                (Some(f1), Some(f2)) => ptr_cmp(f1.identity(), f2.identity()),
                 _ => errno(Errno::Ebadf),
             }
         }

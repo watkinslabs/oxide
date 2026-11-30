@@ -1,7 +1,7 @@
 // `mq_open(2)` (slot `NR_MQ_OPEN`) and `mq_unlink(2)` (slot `NR_MQ_UNLINK`).
 
 use alloc::string::String;
-use alloc::sync::Arc;
+
 
 use syscall::errno::Errno;
 use vfs::{File, InodeRef, OpenFlags};
@@ -61,7 +61,7 @@ fn install(inode: InodeRef, name: &str, oflag: i32) -> i64 {
                                              &crate::live::anon_dname::MQUEUE_OPS);
     let fl = OpenFlags::from_bits_retain((oflag & (O_ACCMODE | O_NONBLOCK)) as u32);
     model::open_ref(&q);
-    let file: Arc<File> = File::new(inode, dentry, fl);
+    let file: vfs::FileRef = File::new(inode, dentry, fl);
     match fdt.install_limit(file, fl | OpenFlags::O_CLOEXEC, cur.nofile_soft()) {
         Ok(fd) => fd as i64,
         Err(e) => -(e as i64),

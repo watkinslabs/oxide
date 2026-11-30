@@ -25,7 +25,7 @@ fn source_groups(protocol: u16, dgram: &[u8], multicast_group: u32) -> u32 {
 }
 
 /// Netlink datagram recvmsg using one imported msghdr snapshot. # C: O(payload)
-pub(crate) fn recv_pinned(file: &alloc::sync::Arc<vfs::File>, file_nonblock: bool, user: &RecvUser, flags: u64) -> i64 {
+pub(crate) fn recv_pinned(file: &vfs::FileRef, file_nonblock: bool, user: &RecvUser, flags: u64) -> i64 {
     let inode = file.inode();
     let sock = match inode.private::<::netlink::NetlinkSocket>() { Some(sock) => sock, None => return err(Errno::Enotsock) };
     if flags & MSG_OOB != 0 { return err(Errno::Eopnotsupp); }

@@ -1,7 +1,7 @@
 use super::*;
 use namespace_identity::NamespaceRef;
 
-fn inode_file(inode: InodeHold) -> Arc<vfs::File> {
+fn inode_file(inode: InodeHold) -> vfs::FileRef {
     let dentry = vfs::Dentry::new(None, String::from("nsfs"), Arc::clone(&inode));
     vfs::File::new(Arc::clone(&inode), dentry, vfs::OpenFlags::O_RDONLY)
 }
@@ -11,7 +11,7 @@ fn uts_owner() -> NamespaceRef {
     namespace_identity::allocate(NamespaceKind::Uts, user, None).unwrap()
 }
 
-fn ns_file(owner: NamespaceRef) -> Arc<vfs::File> {
+fn ns_file(owner: NamespaceRef) -> vfs::FileRef {
     inode_file(ns_node(&NsInode::new(NsKind::Uts, NsOwner::Uts(owner))))
 }
 
@@ -21,7 +21,7 @@ fn task(tid: u32, name: &'static str) -> sched::Task {
     task
 }
 
-fn proc_ns_file(source: &sched::Task, kind: NsKind) -> Arc<vfs::File> {
+fn proc_ns_file(source: &sched::Task, kind: NsKind) -> vfs::FileRef {
     let link = ns_inode_for(source, kind).unwrap();
     let captured = link.private::<NsInode>().unwrap();
     inode_file(ns_node(captured))

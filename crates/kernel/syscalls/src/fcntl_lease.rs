@@ -59,7 +59,7 @@ pub(crate) fn write_delegation(arg: u64, d_type: i32) -> Result<(), i64> {
 /// # C: O(N_leases)
 pub(crate) fn set_lease(
     cur: &sched::Task,
-    file: &alloc::sync::Arc<vfs::File>,
+    file: &vfs::FileRef,
     kind: vfs::file::LeaseKind,
     ty: i32,
 ) -> i64 {

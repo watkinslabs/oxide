@@ -12,10 +12,10 @@
 // the generic descriptor resolution that only knows about the entry's own
 // `fd`.
 
-use alloc::sync::Arc;
+
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring_abi::splice::{prep, SpliceOp};
 
@@ -24,7 +24,7 @@ use super::router::Op;
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// Resolve a descriptor of the submitting task. # C: O(1)
-fn task_file(fd: i32) -> Result<Arc<File>, i64> {
+fn task_file(fd: i32) -> Result<vfs::FileRef, i64> {
     let Some(cur) = sched::live::current() else { return Err(err(Errno::Ebadf)) };
     // SAFETY: running task on this CPU; preempt-off; sole reader of the fd_table slot for the splice input descriptor.
     let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return Err(err(Errno::Ebadf)) };
@@ -33,7 +33,7 @@ fn task_file(fd: i32) -> Result<Arc<File>, i64> {
 
 /// The input description: a registered file when the entry said so, otherwise
 /// a descriptor of the task. # C: O(1)
-fn in_file(op: &Op, sp: &SpliceOp) -> Result<Arc<File>, i64> {
+fn in_file(op: &Op, sp: &SpliceOp) -> Result<vfs::FileRef, i64> {
     if sp.fd_in_fixed { super::fdres::fixed_file(op.inode, sp.fd_in as u32) }
     else { task_file(sp.fd_in) }
 }
@@ -42,7 +42,7 @@ fn in_file(op: &Op, sp: &SpliceOp) -> Result<Arc<File>, i64> {
 /// reference orders it: a descriptor that names nothing is `EBADF` even when
 /// the transfer would have moved no bytes, so a caller cannot mistake a bad
 /// descriptor for an empty transfer. # C: O(1)
-fn operands(op: &Op) -> Result<(SpliceOp, Arc<File>, Arc<File>), i64> {
+fn operands(op: &Op) -> Result<(SpliceOp, vfs::FileRef, vfs::FileRef), i64> {
     let sp = prep(op.sqe).map_err(err)?;
     let out = task_file(op.fd)?;
     let inf = in_file(op, &sp)?;

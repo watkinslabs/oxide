@@ -81,7 +81,7 @@ fn record_boot(driver_key: ScanoutDriverKey) -> u32 {
         fn cap(&self, cap: u64) -> u64 { crate::default_cap(cap) }
     }
 
-    fn open_file(inode: vfs::InodeRef) -> Arc<File> {
+    fn open_file(inode: vfs::InodeRef) -> vfs::FileRef {
         let dentry = Dentry::new_anon(Arc::clone(&inode));
         File::new(inode, dentry, OpenFlags::O_RDWR)
     }

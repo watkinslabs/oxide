@@ -112,14 +112,14 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags, ops: Arc<Ops>) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags, ops: Arc<Ops>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), ops, default_file_ops()).size(100).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
     File::new(ino, dentry, flags)
 }
 
-fn context(file: Arc<File>) -> (Arc<FdTable>, i32, &'static Task) {
+fn context(file: vfs::FileRef) -> (Arc<FdTable>, i32, &'static Task) {
     let fdt = Arc::new(FdTable::new());
     let fd = fdt.alloc(file).unwrap();
     let task = install_current_with_fdt(Arc::clone(&fdt));

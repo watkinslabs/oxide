@@ -25,7 +25,7 @@ const FILE_ACTION_REMOVED: u32 = 2;
 struct Watch {
     handle: u32,
     owner_tid: u32,
-    directory: Arc<vfs::File>,
+    directory: vfs::FileRef,
     event: Arc<sched::nt_object::NtEvent>,
     io_status: u64,
     buffer: u64,

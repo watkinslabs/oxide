@@ -107,7 +107,7 @@ fn plain_mount() -> Arc<F2fs> {
 }
 
 /// A handle over `inode`, built the way an open builds one.
-fn handle(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn handle(inode: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     File::new(inode.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(inode)), flags)
 }
 

@@ -1,7 +1,7 @@
 //! `File` lifecycle: `f_count` / `get_file` / `fput` (Linux `__fput`).
-//! A `File` is one open file description; its refcount IS the `Arc<File>`
+//! A `File` is one open file description; its refcount is the logical `FileRef`
 //! strong count. `get_file` bumps it, `fput` drops one reference, and the
-//! LAST `fput` runs the backend release hook (`inode->on_release`, Linux
+//! last `fput` schedules the backend release hook (`inode->on_release`, Linux
 //! `file_operations->release`) EXACTLY ONCE — never per intermediate fput,
 //! never twice. This is the contract a dup'd / CLONE_FILES-shared description
 //! relies on: pty master hangs up the slave once, a pipe's last writer fires
@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use vfs::file::{fput, get_file};
+use vfs::file::{drain_delayed_files, fput, get_file};
 use vfs::inode::Inode;
 use vfs::{Dentry, File, FileOps, FileType, InodeBuilder, InodeRef, KResult, OpenFlags,
           default_inode_ops, mk_mode};
@@ -44,7 +44,7 @@ impl FileOps for RelOps {
 
 /// Build a `File` over a fresh `RelCounter`, returning the file plus the
 /// shared release/flush counters.
-fn file() -> (Arc<File>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+fn file() -> (vfs::FileRef, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let releases = Arc::new(AtomicUsize::new(0));
     let flushes  = Arc::new(AtomicUsize::new(0));
     let ino: InodeRef = InodeBuilder::new(0x5151, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(RelOps))
@@ -72,8 +72,12 @@ fn get_file_bumps_count_no_early_release() {
     assert_eq!(f.f_count(), 1, "fput of extra ref returns f_count to 1");
     assert_eq!(releases.load(Ordering::SeqCst), 0, "release must NOT fire on non-last fput");
 
-    fput(f); // last ref: runs on_release exactly once
-    assert_eq!(releases.load(Ordering::SeqCst), 1, "last fput runs release exactly once");
+    drain_delayed_files();
+    assert_eq!(releases.load(Ordering::SeqCst), 0, "remaining owner survives a drain");
+    fput(f);
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    drain_delayed_files();
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
 }
 
 /// The crux: with two references, ONLY the second `fput` releases, and it
@@ -94,7 +98,11 @@ fn release_runs_once_on_last_fput() {
     assert_eq!(releases.load(Ordering::SeqCst), 0, "still one ref (original) held");
 
     fput(f);
-    assert_eq!(releases.load(Ordering::SeqCst), 1, "release fires once, on the final fput");
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    drain_delayed_files();
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+    drain_delayed_files();
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
 }
 
 /// `fput` is the release path, NOT the per-close flush path: dropping the
@@ -105,6 +113,9 @@ fn fput_releases_but_does_not_flush() {
     let _g = SERIAL.lock().unwrap();
     let (f, releases, flushes) = file();
     fput(f);
-    assert_eq!(releases.load(Ordering::SeqCst), 1, "fput runs release");
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    assert_eq!(flushes.load(Ordering::SeqCst), 0);
+    drain_delayed_files();
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
     assert_eq!(flushes.load(Ordering::SeqCst), 0, "fput must not run the per-close flush");
 }

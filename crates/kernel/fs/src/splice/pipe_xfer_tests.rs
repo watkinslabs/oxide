@@ -65,7 +65,7 @@ impl FileOps for ShortOps {
 /// Unique inode numbers for the synthetic output descriptions.
 static NEXT_INO: AtomicUsize = AtomicUsize::new(0x5011_0000);
 
-fn out_file(ops: Arc<dyn FileOps>) -> Arc<File> {
+fn out_file(ops: Arc<dyn FileOps>) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed) as u64;
     let i: InodeRef = vfs::InodeBuilder::new(ino, vfs::mk_mode(vfs::FileType::Socket, 0o600),
                                              vfs::default_inode_ops(), ops).build();
@@ -75,7 +75,7 @@ fn out_file(ops: Arc<dyn FileOps>) -> Arc<File> {
 
 /// A pipe holding `n` bytes, with a live writer and reader so neither side of
 /// the leg reads EOF.
-fn loaded_pipe(n: usize) -> (InodeRef, Arc<File>) {
+fn loaded_pipe(n: usize) -> (InodeRef, vfs::FileRef) {
     let i: InodeRef = pipe::make_pipe_inode().expect("pipe inode");
     let d = Dentry::new_root(Arc::clone(&i));
     let f = File::new(Arc::clone(&i), d, OpenFlags::O_RDWR);

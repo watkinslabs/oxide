@@ -5,7 +5,7 @@ pub enum FilterError { PermissionDenied, Locked, NotAttached }
 
 /// Retained common socket-filter target for one open file description.
 pub struct FilterFile {
-    _file: Arc<vfs::File>,
+    _file: vfs::FileRef,
     filter: Arc<net::bpf_filter::SocketFilter>,
     option_context: (u64, u16),
     tcp_namespace: Option<network_namespace::NetworkNamespaceRef>,
@@ -13,7 +13,7 @@ pub struct FilterFile {
 
 impl FilterFile {
     /// Classify INET/UNIX/PACKET, NETLINK, or VSOCK without fd-table relookup. # C: O(1)
-    pub fn from_file(file: Arc<vfs::File>) -> Option<Self> {
+    pub fn from_file(file: vfs::FileRef) -> Option<Self> {
         if let Ok(socket) = file.inode().i_private().clone().downcast::<net::sock::InetSocket>() {
             let family = socket.family.load(core::sync::atomic::Ordering::Acquire);
             let tcp = matches!(family, net::sock::AF_INET | net::sock::AF_INET6)

@@ -48,7 +48,7 @@ fn reset_counters() {
     LAST_LEN.store(usize::MAX, Ordering::Relaxed);
 }
 
-fn file(dev: u64, flags: OpenFlags) -> (Arc<SuperBlock>, Arc<File>) {
+fn file(dev: u64, flags: OpenFlags) -> (Arc<SuperBlock>, vfs::FileRef) {
     let sb = sb(dev);
     let inode: InodeRef = InodeBuilder::new(dev + 100, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(CapOps))

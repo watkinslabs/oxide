@@ -9,7 +9,6 @@
 use alloc::sync::Arc;
 
 use vfs::{Inode, InodeBuilder, InodeRef, FileOps, FileType, default_inode_ops, mk_mode, get_next_ino};
-use vfs::File;
 
 use crate::io_uring_abi::layout::{
     Geometry, MmapRegion, mmap_region, NO_SQ_ARRAY,
@@ -203,7 +202,7 @@ pub fn make_io_uring_inode(data: Arc<IoUringInode>) -> InodeRef {
 /// Recover the ring state behind an fd's inode. Identity and the errno for a
 /// live fd that is not a ring both live in `crate::io_uring_identity`, which
 /// is the one place all three callers ask. # C: O(1)
-pub fn ring_of(file: &Arc<File>) -> Result<InodeRef, syscall::errno::Errno> {
+pub fn ring_of(file: &vfs::FileRef) -> Result<InodeRef, syscall::errno::Errno> {
     crate::io_uring_identity::admit_ring_fd(file)?;
     Ok(file.inode().clone())
 }

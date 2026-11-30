@@ -14,7 +14,7 @@ impl net::NetDev for PacketKickDev {
     }
 }
 
-fn packet_tx_ring_file() -> Arc<vfs::File> {
+fn packet_tx_ring_file() -> vfs::FileRef {
     let owner = network_namespace::initial();
     let iface = net::sock::stack().ifaces.register_in_ns(Arc::new(PacketKickDev),
         owner.id().as_u64());
@@ -41,9 +41,9 @@ fn packet_tx_ring_file() -> Arc<vfs::File> {
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
 }
 
-struct PacketKickIo { target: Arc<vfs::File>, events: Vec<&'static str> }
+struct PacketKickIo { target: vfs::FileRef, events: Vec<&'static str> }
 impl MessageIo for PacketKickIo {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> KResult<vfs::FileRef> {
         self.events.push("file"); Ok(self.target.clone())
     }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
@@ -66,9 +66,9 @@ fn packet_tx_ring_kick_skips_payload_materialization() {
     assert_eq!(io.events, ["file", "envelope"]);
 }
 
-struct PacketKickBatch { target: Arc<vfs::File>, payload_called: bool, published: bool }
+struct PacketKickBatch { target: vfs::FileRef, payload_called: bool, published: bool }
 impl BatchIo for PacketKickBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _index: u32, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self, _index: u32) -> KResult<Option<Message>> {
         Ok(Some(Message { requested_len: 1, ..Message::default() }))

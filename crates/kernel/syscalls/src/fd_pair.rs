@@ -1,6 +1,5 @@
-use alloc::sync::Arc;
 
-use vfs::{FdTable, File, OpenFlags};
+use vfs::{FdTable, OpenFlags};
 
 /// Reserve, copy out, construct, then atomically publish an fd pair. # C: O(1)
 pub(crate) fn install_fd_pair<P, C>(
@@ -12,7 +11,7 @@ pub(crate) fn install_fd_pair<P, C>(
 ) -> i64
 where
     P: FnMut(usize, i32) -> Result<(), i64>,
-    C: FnOnce() -> Result<(Arc<File>, Arc<File>), i64>,
+    C: FnOnce() -> Result<(vfs::FileRef, vfs::FileRef), i64>,
 {
     let first = match fdt.get_unused_fd_flags(reserve_flags, limit) {
         Ok(fd) => fd,
@@ -42,6 +41,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use vfs::File;
+    use alloc::sync::Arc;
     use super::*;
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -49,7 +50,7 @@ mod tests {
     use vfs::{default_file_ops, default_inode_ops, mk_mode};
     use vfs::{Dentry, FileType, InodeBuilder, InodeRef, VfsError};
 
-    fn file(ino: u64) -> Arc<File> {
+    fn file(ino: u64) -> vfs::FileRef {
         let inode: InodeRef = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).build();
         let dentry = Dentry::new(None, "pair".into(), Arc::clone(&inode));
         File::new(inode, dentry, OpenFlags::O_RDWR)

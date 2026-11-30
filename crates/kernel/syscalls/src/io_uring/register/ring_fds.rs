@@ -11,10 +11,10 @@
 // (the `resv`/`data` field checks and the partial-success convention) lives
 // in `io_uring_abi::register_op` (also ungated).
 
-use alloc::sync::Arc;
+
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring_abi::register_op::{ring_fds_reg_admission, ring_fds_result,
                                        ring_fds_unreg_admission, RSRC_UPDATE_BYTES};
@@ -46,7 +46,7 @@ fn write_offset(arg: u64, offset: u32) -> Result<(), Errno> {
 /// `EBADF` for no such fd, `EOPNOTSUPP` for a live fd that isn't a ring —
 /// Linux `io_ring_add_registered_fd` (`fget` + `io_is_uring_fops`).
 /// # C: O(1)
-fn ring_file(fd: i32) -> Result<Arc<File>, Errno> {
+fn ring_file(fd: i32) -> Result<vfs::FileRef, Errno> {
     let cur = sched::live::current().ok_or(Errno::Ebadf)?;
     // SAFETY: running task on this CPU; preempt-off; sole reader of the fd_table slot.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(Errno::Ebadf)?;

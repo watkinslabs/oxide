@@ -64,7 +64,7 @@ fn mount_at(at: &str) -> Arc<Mount> {
 }
 
 /// Build a write-open `File` threaded with `mnt_id`, as the open syscall does.
-fn wfile(mnt_id: u64) -> Arc<File> {
+fn wfile(mnt_id: u64) -> vfs::FileRef {
     let ino: InodeRef = rw_file();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root())

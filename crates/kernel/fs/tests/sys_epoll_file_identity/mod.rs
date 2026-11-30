@@ -48,8 +48,8 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     sched::set_current_hook(hooked_current);
     task
 }
-fn mk_poll_file(mask: Arc<AtomicU32>) -> Arc<File> { mk_poll_file_with_source(mask, Arc::new(vfs::PollSubscribers::new())) }
-fn mk_poll_file_with_source(mask: Arc<AtomicU32>, source: Arc<vfs::PollSubscribers>) -> Arc<File> {
+fn mk_poll_file(mask: Arc<AtomicU32>) -> vfs::FileRef { mk_poll_file_with_source(mask, Arc::new(vfs::PollSubscribers::new())) }
+fn mk_poll_file_with_source(mask: Arc<AtomicU32>, source: Arc<vfs::PollSubscribers>) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(PollOps(mask))).poll_subs_arc(source).build();
     File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR)

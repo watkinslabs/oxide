@@ -24,7 +24,7 @@ fn publish(endpoint: &Arc<crate::devfs::shared::EvdevEndpoint>) {
     assert!(publish_endpoint(Arc::clone(endpoint)), "publish endpoint for its event index");
 }
 
-fn open(endpoint: Arc<crate::devfs::shared::EvdevEndpoint>) -> Arc<File> {
+fn open(endpoint: Arc<crate::devfs::shared::EvdevEndpoint>) -> vfs::FileRef {
     let inode = make_evdev_inode_for(endpoint);
     let file = File::new(
         inode.clone(),

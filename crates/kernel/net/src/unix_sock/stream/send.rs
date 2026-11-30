@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{vec::Vec};
 
 use vfs;
 
@@ -40,7 +40,7 @@ impl UnixPair {
     /// delivers them exactly with that byte (Linux skb-`fp` semantics)
     /// rather than popping them ahead of their D-Bus message.
     /// # C: O(data.len() + fds)
-    pub fn write_with_fds(&self, end: UnixEnd, data: &[u8], fds: Vec<Arc<vfs::File>>) -> Result<usize, UnixStreamError> {
+    pub fn write_with_fds(&self, end: UnixEnd, data: &[u8], fds: Vec<vfs::FileRef>) -> Result<usize, UnixStreamError> {
         self.write_with_rights(end, data, GcRights::from_files(fds))
     }
 

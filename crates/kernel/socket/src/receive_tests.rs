@@ -7,20 +7,20 @@ use super::*;
 // each takes the crate's one claim on it. The claim is not a convention: the
 // publication path checks it, so a test that forgets fails on its first run.
 
-fn regular_file(ino: u64) -> Arc<vfs::File> {
+fn regular_file(ino: u64) -> vfs::FileRef {
     let inode = vfs::InodeBuilder::new(ino, vfs::mk_mode(vfs::FileType::Regular, 0o600),
         vfs::default_inode_ops(), vfs::default_file_ops()).build();
     let dentry = vfs::Dentry::new(None, String::from("scm-rights"), inode.clone());
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
 }
 
-fn socket_file(socket: Arc<net::sock::InetSocket>) -> Arc<vfs::File> {
+fn socket_file(socket: Arc<net::sock::InetSocket>) -> vfs::FileRef {
     let inode = net::sock::make_inet_socket_inode(socket);
     let dentry = vfs::Dentry::new(None, String::from("socket"), inode.clone());
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
 }
 
-fn queued_cycle() -> (Arc<net::UnixMsgPair>, Arc<vfs::File>, alloc::sync::Weak<vfs::File>, Arc<net::UnixPair>) {
+fn queued_cycle() -> (Arc<net::UnixMsgPair>, vfs::FileRef, vfs::WeakFile, Arc<net::UnixPair>) {
     let cycle = net::UnixPair::new();
     let cycle_file = regular_file(0x8559);
     net::unix_sock::register_file(&cycle_file, &cycle.gc_node(net::UnixEnd::A));

@@ -14,13 +14,13 @@ pub(crate) struct SocketFileRef {
     /// long as the classified socket is in use (Linux `fget`/`fput`). Dropping
     /// the field would drop the pin, not just a getter.
     #[allow(dead_code, reason = "RAII fget pin on the open file description; read by nobody by design")]
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     socket: Arc<InetSocket>,
 }
 
 /// AF_VSOCK socket plus the `fget`-style file pin held for the syscall duration.
 pub(crate) struct VsockFileRef {
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     socket: Arc<net::vsock_socket::VsockSocket>,
 }
 
@@ -57,7 +57,7 @@ pub(crate) const AF_INET6:    u32 = 10;
 
 /// Classify an already-pinned file as INET/AF_UNIX while retaining its pin.
 /// # C: O(1)
-pub(crate) fn socket_from_file(file: Arc<vfs::File>) -> Option<SocketFileRef> {
+pub(crate) fn socket_from_file(file: vfs::FileRef) -> Option<SocketFileRef> {
     let socket = inode_as_inet_socket(file.inode())?;
     Some(SocketFileRef { file, socket })
 }
@@ -81,7 +81,7 @@ pub(crate) fn inode_as_vsock(inode: &vfs::InodeRef) -> Option<Arc<net::vsock_soc
 
 /// Classify an already-pinned file as AF_VSOCK while retaining its file pin.
 /// # C: O(1)
-pub(crate) fn vsock_from_file(file: Arc<vfs::File>) -> Option<VsockFileRef> {
+pub(crate) fn vsock_from_file(file: vfs::FileRef) -> Option<VsockFileRef> {
     let socket = inode_as_vsock(file.inode())?;
     Some(VsockFileRef { file, socket })
 }
@@ -89,7 +89,7 @@ pub(crate) fn vsock_from_file(file: Arc<vfs::File>) -> Option<VsockFileRef> {
 #[cfg(target_os = "oxide-kernel")]
 /// Resolve an fd to its vfs::File Arc (running task's fd table).
 /// # C: O(1)
-pub(crate) fn fd_file(fd: u64) -> Option<Arc<vfs::File>> {
+pub(crate) fn fd_file(fd: u64) -> Option<vfs::FileRef> {
     let cur = sched::live::current()?;
     // SAFETY: running task on this CPU; sole reader of fd_table slot.
     // Borrow current->files like Linux; FdTable::get supplies the file pin
@@ -102,8 +102,8 @@ pub(crate) fn fd_file(fd: u64) -> Option<Arc<vfs::File>> {
 /// reference to the operation. Linux's `fdget()`/`fdput()` pair has this
 /// shape: a concurrent close and descriptor reuse cannot change the object
 /// an in-flight syscall operates on. # C: O(1)
-pub(crate) fn resolve_once<T>(fd: u64, resolve: impl FnOnce(u64) -> Option<Arc<vfs::File>>,
-                              operation: impl FnOnce(Option<Arc<vfs::File>>) -> T) -> T {
+pub(crate) fn resolve_once<T>(fd: u64, resolve: impl FnOnce(u64) -> Option<vfs::FileRef>,
+                              operation: impl FnOnce(Option<vfs::FileRef>) -> T) -> T {
     operation(resolve(fd))
 }
 
@@ -113,7 +113,7 @@ pub(crate) fn resolve_once<T>(fd: u64, resolve: impl FnOnce(u64) -> Option<Arc<v
 pub(crate) enum Routed {
     Netlink(crate::netlink_fd::NetlinkFileRef),
     Vsock(VsockFileRef),
-    Inet(Arc<vfs::File>, SocketFileRef),
+    Inet(vfs::FileRef, SocketFileRef),
 }
 
 /// Resolve an fd ONCE and route it per `sock_route`. The single lookup is the
@@ -148,7 +148,7 @@ pub(crate) fn classify(fd: u64, op: crate::sock_route::ControlOp,
 /// between the classification and the dispatch — `accept(2)` reserves its
 /// descriptor there. # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn routed_from(endpoint: crate::sock_route::Endpoint, file: Arc<vfs::File>)
+pub(crate) fn routed_from(endpoint: crate::sock_route::Endpoint, file: vfs::FileRef)
     -> Result<Routed, syscall::errno::Errno>
 {
     use crate::sock_route::Endpoint;

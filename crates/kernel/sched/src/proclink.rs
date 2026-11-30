@@ -75,7 +75,7 @@ pub fn task_root_vfs(tid_opt: Option<u32>) -> KResult<VfsPath> {
 /// reopen) instead of reopening the underlying path. None if no such
 /// task or fd.
 /// # C: O(1)
-pub fn proc_fd_file(tid_opt: Option<u32>, fd: i32) -> Option<alloc::sync::Arc<vfs::File>> {
+pub fn proc_fd_file(tid_opt: Option<u32>, fd: i32) -> Option<vfs::FileRef> {
     let task = match tid_opt {
         Some(tid) => crate::live::registry::lookup(tid)?,
         None      => crate::live::registry::lookup(crate::live::current()?.tid)?,

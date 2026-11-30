@@ -200,7 +200,7 @@ mod tests {
     use alloc::sync::Arc;
     use vfs::{Dentry, File, InodeBuilder, OpenFlags};
 
-    fn open_file() -> Arc<File> {
+    fn open_file() -> vfs::FileRef {
         let inode = InodeBuilder::new(
             0x4452_4d41,
             vfs::mk_mode(vfs::FileType::CharDev, 0o666),

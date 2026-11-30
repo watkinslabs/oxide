@@ -1,7 +1,6 @@
-use alloc::sync::Arc;
 
 /// Publish one socket file with descriptor flags in the same fd-table critical section. # C: O(fd words)
-pub(crate) fn install(fdt: &vfs::FdTable, file: Arc<vfs::File>, nofile: usize,
+pub(crate) fn install(fdt: &vfs::FdTable, file: vfs::FileRef, nofile: usize,
                       cloexec: bool) -> vfs::KResult<i32> {
     let flags = if cloexec { vfs::OpenFlags::O_CLOEXEC } else { vfs::OpenFlags::empty() };
     fdt.install_limit(file, flags, nofile)
@@ -9,11 +8,12 @@ pub(crate) fn install(fdt: &vfs::FdTable, file: Arc<vfs::File>, nofile: usize,
 
 #[cfg(test)]
 mod tests {
+    use alloc::sync::Arc;
     use super::*;
     use std::sync::Barrier;
     use std::thread;
 
-    fn file(ino: u64) -> Arc<vfs::File> {
+    fn file(ino: u64) -> vfs::FileRef {
         let inode = vfs::InodeBuilder::new(
             ino, vfs::mk_mode(vfs::FileType::Socket, 0o600),
             vfs::default_inode_ops(), vfs::default_file_ops(),

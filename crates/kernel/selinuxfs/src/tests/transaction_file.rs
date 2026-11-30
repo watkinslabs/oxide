@@ -33,7 +33,7 @@ const GDM_SUBJECT: &str = "system_u:system_r:xdm_t:s0";
 const TTY_LABEL: &str = "system_u:object_r:tty_device_t:s0";
 
 /// One open description on a transaction node, as userspace opens it.
-fn description(kind: TxKind) -> Arc<File> {
+fn description(kind: TxKind) -> vfs::FileRef {
     let inode = make_transaction(kind);
     File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR)
 }

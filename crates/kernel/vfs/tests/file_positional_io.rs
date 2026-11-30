@@ -38,7 +38,7 @@ impl FileOps for MemOps {
     }
 }
 
-fn mem_file(init: &[u8], flags: OpenFlags) -> Arc<File> {
+fn mem_file(init: &[u8], flags: OpenFlags) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x9ead, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(MemOps))
         .size(init.len() as u64)
         .private(Arc::new(MemData(Mutex::new(init.to_vec()))))
@@ -47,7 +47,7 @@ fn mem_file(init: &[u8], flags: OpenFlags) -> Arc<File> {
     File::new(ino, dentry, flags)
 }
 
-fn fifo_file(flags: OpenFlags) -> Arc<File> {
+fn fifo_file(flags: OpenFlags) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0xf1f0, mk_mode(FileType::Fifo, 0o644), default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new(None, "p".into(), Arc::clone(&ino));
     File::new(ino, dentry, flags)

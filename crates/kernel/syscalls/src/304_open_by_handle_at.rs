@@ -261,7 +261,7 @@ where F: Fn(&Arc<vfs::dentry::Dentry>) -> bool
 
 /// Install the reopened file under the RLIMIT_NOFILE soft cap, honoring
 /// O_CLOEXEC. # C: O(1)
-fn fdt_alloc(cur: &sched::Task, file: alloc::sync::Arc<File>, flags: u32) -> Result<i64, i64> {
+fn fdt_alloc(cur: &sched::Task, file: vfs::FileRef, flags: u32) -> Result<i64, i64> {
     // SAFETY: fd_table slot single-mutator per `13§5`; running task on this CPU; Arc clone.
     let fdt = match unsafe { cur.fd_table_ref() } {
         Some(t) => t.clone(), None => return Err(err(Errno::Ebadf)),

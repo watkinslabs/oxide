@@ -59,14 +59,14 @@ pub fn ruleset_from_fd(fd: i32) -> Result<Arc<Ruleset>, Errno> {
 
 /// Whether a descriptor is a ruleset fd. A ruleset fd may not anchor a rule.
 /// # C: O(1)
-pub fn is_ruleset_file(f: &Arc<vfs::File>) -> bool {
+pub fn is_ruleset_file(f: &vfs::FileRef) -> bool {
     f.inode().private::<LandlockRulesetInode>().is_some()
 }
 
 /// Classify a descriptor offered as a rule's `parent_fd`. The verdict itself
 /// is `landlock::abi::rule_target_fd_ok`; this only reads the descriptor.
 /// # C: O(1)
-pub fn rule_target_fd(f: &Arc<vfs::File>) -> ::landlock::abi::RuleTargetFd {
+pub fn rule_target_fd(f: &vfs::FileRef) -> ::landlock::abi::RuleTargetFd {
     let inode = f.inode();
     ::landlock::abi::RuleTargetFd {
         is_ruleset: is_ruleset_file(f),

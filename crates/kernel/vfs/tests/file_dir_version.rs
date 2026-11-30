@@ -27,7 +27,7 @@ fn plaindir() -> InodeRef {
     InodeBuilder::new(0xD2, mk_mode(FileType::Directory, 0o755), default_inode_ops(), default_file_ops()).build()
 }
 
-fn open_dir(inode: InodeRef) -> Arc<File> {
+fn open_dir(inode: InodeRef) -> vfs::FileRef {
     let d = Dentry::new(None, "d".into(), Arc::clone(&inode));
     File::new(inode, d, OpenFlags::O_DIRECTORY)
 }

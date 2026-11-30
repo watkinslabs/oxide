@@ -181,7 +181,7 @@ pub(crate) fn resolve_fd_at(dirfd: i32) -> Result<vfs::VfsPath, i64> {
 }
 
 /// Pin the open file description while holding the fd-table lookup lock. # C: O(1)
-fn open_file_at(dirfd: i32) -> Result<Arc<vfs::File>, i64> {
+fn open_file_at(dirfd: i32) -> Result<vfs::FileRef, i64> {
     let ebadf = -(Errno::Ebadf.as_i32() as i64);
     let cur = current_task().ok_or(ebadf)?;
     // SAFETY: running task on this CPU; sole reader of its fd_table slot.

@@ -5,7 +5,7 @@ use super::TransportError;
 /// Transport identity is a canonical ThreadGroup pointer and a pinned open file.
 pub(super) struct Capability {
     pub group: Weak<ThreadGroup>,
-    pub _file: Arc<vfs::File>,
+    pub _file: vfs::FileRef,
     pub socket: Arc<net::sock::InetSocket>,
     pub pair: Arc<net::UnixPair>,
     pub end: net::UnixEnd,
@@ -13,7 +13,7 @@ pub(super) struct Capability {
 
 impl Capability {
     /// Classify the already-pinned file exactly once. # C: O(1)
-    pub(super) fn pin(group: &Arc<ThreadGroup>, file: Arc<vfs::File>) -> Result<Self, TransportError> {
+    pub(super) fn pin(group: &Arc<ThreadGroup>, file: vfs::FileRef) -> Result<Self, TransportError> {
         let socket = crate::net_common::inode_as_inet_socket(file.inode()).ok_or(TransportError::Invalid)?;
         let (pair, end) = match &*socket.kind.lock() {
             net::sock::SockKind::Unix(pair, end) => (pair.clone(), *end),

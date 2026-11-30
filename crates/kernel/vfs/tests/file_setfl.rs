@@ -25,7 +25,7 @@ fn reg_inode() -> InodeRef {
     InodeBuilder::new(0x5F, mk_mode(FileType::Regular, 0), default_inode_ops(), default_file_ops()).build()
 }
 
-fn file(flags: u32) -> Arc<File> {
+fn file(flags: u32) -> vfs::FileRef {
     let ino: InodeRef = reg_inode();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new(ino, d, OpenFlags::from_bits_retain(flags))

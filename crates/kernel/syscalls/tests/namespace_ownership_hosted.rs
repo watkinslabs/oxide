@@ -120,7 +120,7 @@ fn args(flags: u64) -> syscall::SyscallArgs {
     syscall::SyscallArgs { a0: flags, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }
 }
 
-fn file(ino: u64) -> Arc<File> {
+fn file(ino: u64) -> vfs::FileRef {
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o600),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new(None, "unshare-files".into(), inode.clone());

@@ -28,7 +28,7 @@ pub fn watch_key(c: &Ctx, args: &SyscallArgs) -> i64 {
 
 /// The open file behind a descriptor of the calling task. # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
-fn current_file(fd: i32) -> Option<alloc::sync::Arc<vfs::File>> {
+fn current_file(fd: i32) -> Option<vfs::FileRef> {
     let cur = sched::current()?;
     // SAFETY: the running task on this CPU with preemption off is the sole reader of its own fd-table slot.
     let fdt = unsafe { cur.fd_table_ref() }?.clone();
@@ -38,4 +38,4 @@ fn current_file(fd: i32) -> Option<alloc::sync::Arc<vfs::File>> {
 /// Hosted builds have no descriptor table; the core is driven directly by the
 /// tests, which pass a queue rather than a descriptor.
 #[cfg(not(target_os = "oxide-kernel"))]
-fn current_file(_fd: i32) -> Option<alloc::sync::Arc<vfs::File>> { None }
+fn current_file(_fd: i32) -> Option<vfs::FileRef> { None }

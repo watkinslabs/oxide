@@ -25,7 +25,7 @@ const NS_PER_SEC: u64 = 1_000_000_000;
 /// # C: O(dump size)
 pub unsafe fn write_for_current(signo: i32, regs: *const crate::sig_dispatch::UserRegs,
                                 payload: Option<hal::SigPayload>,
-                                open: fn(&str, bool) -> Option<(alloc::sync::Arc<vfs::File>, u32)>) {
+                                open: fn(&str, bool) -> Option<(vfs::FileRef, u32)>) {
     let Some(cur) = sched::live::current() else { return };
     let cx = snapshot(&cur, signo);
     // Linux `coredump_skip`: `cprm->dumpable == TASK_DUMPABLE_OFF` produces NO

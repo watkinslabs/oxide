@@ -21,7 +21,7 @@ impl FileOps for MarkOps {
     fn write(&self, _i: &Inode, _off: u64, b: &[u8]) -> KResult<usize> { Ok(b.len()) }
 }
 
-fn file(flags: OpenFlags) -> Arc<File> {
+fn file(flags: OpenFlags) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(
         11, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(MarkOps)).build();
     let d = Dentry::new(None, "f".into(), ino.clone());

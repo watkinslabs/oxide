@@ -212,6 +212,10 @@ fn active_owner_original_description_releases_despite_reopen_and_path_observers(
     assert_eq!(&buf[..n], b"i survived dup\n");
     drop(survivor);
     table.close(dup).unwrap();
+    assert_eq!(sb.s_active(), 1, "the queued file still owns its context");
+    vfs::file::drain_delayed_files();
     assert_eq!(sb.s_active(), 0);
     assert!(Arc::ptr_eq(path.inode(), reopened.inode()));
+    drop((path, reopened));
+    vfs::file::drain_delayed_files();
 }

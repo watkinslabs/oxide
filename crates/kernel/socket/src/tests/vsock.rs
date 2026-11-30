@@ -19,9 +19,9 @@ fn vsock_oob_imports_envelope_only() {
     assert_eq!(io.events, ["file", "envelope"]);
 }
 
-struct VsockBatch { target: Arc<vfs::File>, modes: Vec<ImportMode> }
+struct VsockBatch { target: vfs::FileRef, modes: Vec<ImportMode> }
 impl BatchIo for VsockBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _index: u32, mode: ImportMode) -> KResult<Message> {
         self.modes.push(mode); Ok(Message::default())
     }

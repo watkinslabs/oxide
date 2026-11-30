@@ -5,8 +5,6 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
-
 use crate::file::File;
 use crate::inode::RecordOwner;
 use crate::types::KResult;
@@ -28,13 +26,26 @@ pub fn files_owner(table: *const super::FdTable) -> RecordOwner {
 /// descriptor table's locks on it even while a `dup(2)` stays open. OFD
 /// records and BSD flocks are the last-reference case instead and ride
 /// `File::drop` (`locks_remove_file`). # C: O(N_records)
-pub fn filp_close(owner: RecordOwner, file: Arc<File>) -> KResult<()> {
-    let result = file.flush(owner);
-    {
-        let flctx = file.inode().file_lock_context();
-        if flctx.remove_records_for(owner) { crate::file_lock_wake(flctx.wait_key()); }
-    }
+pub fn filp_close(owner: RecordOwner, file: crate::FileRef) -> KResult<()> {
+    let result = filp_flush(owner, &file);
     drop(file);
     super::fire_file_ref_drop_hook();
+    result
+}
+
+/// Flush a removed descriptor and consume its final use synchronously.
+/// # Ctx: sleepable process context, no descriptor-table lock
+/// # C: O(N_records + final filesystem release)
+pub fn filp_close_sync(owner: RecordOwner, file: crate::FileRef) -> KResult<()> {
+    let result = filp_flush(owner, &file);
+    crate::file::fput_close_sync(file);
+    super::fire_file_ref_drop_hook();
+    result
+}
+
+fn filp_flush(owner: RecordOwner, file: &File) -> KResult<()> {
+    let result = file.flush(owner);
+    let flctx = file.inode().file_lock_context();
+    if flctx.remove_records_for(owner) { crate::file_lock_wake(flctx.wait_key()); }
     result
 }

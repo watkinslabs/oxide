@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
@@ -35,7 +35,7 @@ pub struct AddFd {
     /// Identifies this request to the supervisor waiting on it.
     pub seq: u64,
     /// The supervisor's open file description being handed over.
-    pub file: Arc<vfs::File>,
+    pub file: vfs::FileRef,
     /// `O_CLOEXEC` or nothing.
     pub newfd_flags: u32,
     /// The supervisor picked the descriptor number.
@@ -185,7 +185,7 @@ impl Inner {
     /// injection with the reply is refused while other injections are still
     /// queued, because the reply would race them.
     /// # C: O(N)
-    pub fn addfd_queue(&mut self, id: u64, file: Arc<vfs::File>, req: &AddfdReq)
+    pub fn addfd_queue(&mut self, id: u64, file: vfs::FileRef, req: &AddfdReq)
         -> Result<u64, Errno>
     {
         let seq = self.next_seq;

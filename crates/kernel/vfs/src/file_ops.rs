@@ -268,7 +268,7 @@ pub trait FileOps: Send + Sync {
     /// Default means no fasync op installed; async-capable stream backends call
     /// [`File::set_fasync_state`] to link/unlink the open description.
     /// # C: backend-dependent
-    fn fasync_file(&self, _fd: i32, _file: &Arc<File>, _on: bool) -> KResult<()> {
+    fn fasync_file(&self, _fd: i32, _file: &crate::FileRef, _on: bool) -> KResult<()> {
         Err(VfsError::Enotty)
     }
 
@@ -381,8 +381,8 @@ pub trait FileOps: Send + Sync {
     /// drops). MUST NOT panic/block (runs from `File` Drop). # C: O(1)
     fn on_release(&self, _inode: &Inode) {}
 
-    /// Last-close hook with access to the open file description.
-    /// # C: O(1)
+    /// Final-description release runs sleepably, outside caller locks.
+    /// # C: backend dependent; # Ctx: process
     fn on_release_file(&self, file: &File) {
         self.on_release(file.inode())
     }

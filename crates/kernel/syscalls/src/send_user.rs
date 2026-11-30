@@ -1,4 +1,4 @@
-use alloc::sync::Arc;
+
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
@@ -247,7 +247,7 @@ impl<'a> SendMsgIo<'a> {
 }
 
 impl socket::MessageIo for SendMsgIo<'_> {
-    fn file(&mut self) -> socket::KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> socket::KResult<vfs::FileRef> {
         // SAFETY: running task on this CPU; preempt-off; fd-table view is stable for lookup.
         let table = unsafe { self.task.fd_table_ref() }.ok_or(socket::Error::Ebadf)?;
         table.get(self.fd).map_err(|_| socket::Error::Ebadf)
@@ -297,7 +297,7 @@ impl<'a> SendtoIo<'a> {
 }
 
 impl socket::MessageIo for SendtoIo<'_> {
-    fn file(&mut self) -> socket::KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> socket::KResult<vfs::FileRef> {
         // SAFETY: running task on this CPU; preempt-off; fd-table view is stable for lookup.
         let table = unsafe { self.task.fd_table_ref() }.ok_or(socket::Error::Ebadf)?;
         table.get(self.fd).map_err(|_| socket::Error::Ebadf)
@@ -353,7 +353,7 @@ impl<'a> SendBatchIo<'a> {
 }
 
 impl socket::BatchIo for SendBatchIo<'_> {
-    fn file(&mut self) -> socket::KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> socket::KResult<vfs::FileRef> {
         // SAFETY: running task on this CPU; preempt-off; fd-table view is stable for lookup.
         let table = unsafe { self.task.fd_table_ref() }.ok_or(socket::Error::Ebadf)?;
         table.get(self.fd).map_err(|_| socket::Error::Ebadf)

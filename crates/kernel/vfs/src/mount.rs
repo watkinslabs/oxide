@@ -51,7 +51,7 @@ pub use crate::mntns::{
 // the line cap; its public surface stays `vfs::mount::*` verbatim.
 mod anon;
 mod cleanup;
-pub use cleanup::{drain_delayed_mounts, set_mount_cleanup_hooks, MountTaskWork};
+pub use cleanup::{drain_delayed_mounts, set_mount_cleanup_hooks};
 mod pin;
 pub use pin::MountPin;
 pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, create_ns_mount, dissolve_anon, graft_anon_mount_at};

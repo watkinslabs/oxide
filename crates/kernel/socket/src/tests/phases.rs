@@ -21,10 +21,10 @@ fn classification_retains_original_file_across_fd_reuse() {
     assert!(!Arc::ptr_eq(target.file(), &replacement));
 }
 
-struct Single { target: Arc<vfs::File>, imported: bool }
+struct Single { target: vfs::FileRef, imported: bool }
 
 impl MessageIo for Single {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> {
         self.imported = true;
         Ok(Message::default())
@@ -40,10 +40,10 @@ fn single_send_rejects_regular_file_before_message_import() {
     assert!(!io.imported);
 }
 
-struct EnvelopeProbe { target: Arc<vfs::File>, message: Message, payload_called: bool }
+struct EnvelopeProbe { target: vfs::FileRef, message: Message, payload_called: bool }
 
 impl MessageIo for EnvelopeProbe {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> { Ok(self.target.clone()) }
+    fn file(&mut self) -> KResult<vfs::FileRef> { Ok(self.target.clone()) }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> { Err(Error::Eio) }
     fn import_envelope(&mut self) -> KResult<Option<Message>> { Ok(Some(self.message.clone())) }
     fn import_payload(&mut self, _message: &mut Message) -> KResult<()> {

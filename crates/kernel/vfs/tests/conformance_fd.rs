@@ -37,7 +37,7 @@ fn directory(ino: u64) -> InodeRef {
 fn fifo(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Fifo, 0o644), default_inode_ops(), default_file_ops()).build()
 }
-fn mk_file(inode: InodeRef, flags: OpenFlags) -> Arc<File> {
+fn mk_file(inode: InodeRef, flags: OpenFlags) -> vfs::FileRef {
     let d = Dentry::new_root(inode.clone());
     File::new(inode, d, flags)
 }

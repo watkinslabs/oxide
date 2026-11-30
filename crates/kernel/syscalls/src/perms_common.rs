@@ -5,9 +5,9 @@
 #![cfg(target_os = "oxide-kernel")]
 
 extern crate alloc;
-use alloc::sync::Arc;
+
 use syscall::errno::Errno;
-use vfs::{File, InodeRef};
+use vfs::{InodeRef};
 
 /// Wall-clock ns for the inode_times overlay (mtime/ctime stamping) — Linux
 /// `current_time` reads `ktime_get_coarse_real_ts64`, i.e.
@@ -79,7 +79,7 @@ pub(crate) fn resolve_xattr_at_mnt(dirfd: i32, path_ptr: u64, at_flags: u32) -> 
 }
 
 /// Resolve an open fd to its `Arc<File>` (carries `mnt_id` for EROFS). # C: O(1)
-pub(crate) fn resolve_fd_file(fd: i32) -> Result<Arc<File>, i64> {
+pub(crate) fn resolve_fd_file(fd: i32) -> Result<vfs::FileRef, i64> {
     let cur = sched::live::current().ok_or(-(Errno::Ebadf.as_i32() as i64))?;
     // SAFETY: running task on this CPU; preempt-off; sole reader of fd_table slot.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(-(Errno::Ebadf.as_i32() as i64))?.clone();

@@ -122,7 +122,7 @@ fn install_current_with_fdt_cred(fdt: Arc<FdTable>, uid: u32, gid: u32, caps: u6
     task
 }
 
-fn mk_file(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, perm: u16, uid: u32, gid: u32) -> Arc<File> {
+fn mk_file(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, perm: u16, uid: u32, gid: u32) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, perm), default_inode_ops(), fop).size(size).owner(uid, gid).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));
@@ -139,7 +139,7 @@ fn remap_sb(block_size: u32) -> &'static Arc<SuperBlock> {
     Box::leak(Box::new(sb))
 }
 
-fn mk_file_on_sb(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, perm: u16, uid: u32, gid: u32, sb: &'static Arc<SuperBlock>) -> Arc<File> {
+fn mk_file_on_sb(ft: FileType, flags: OpenFlags, size: u64, fop: Arc<dyn FileOps>, perm: u16, uid: u32, gid: u32, sb: &'static Arc<SuperBlock>) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, perm), default_inode_ops(), fop).size(size).owner(uid, gid).sb(Arc::downgrade(sb)).build();
     let dentry = Dentry::new_root(Arc::clone(&ino));

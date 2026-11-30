@@ -48,7 +48,7 @@ fn record_clone(_ino: &InodeRef, _writable: bool) {
     CLONE_CALLS.fetch_add(1, Ordering::AcqRel);
 }
 
-fn mk_file(ino: u64) -> Arc<File> {
+fn mk_file(ino: u64) -> vfs::FileRef {
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new_root(Arc::clone(&inode));

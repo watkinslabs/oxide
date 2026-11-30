@@ -18,7 +18,7 @@ use crate::inode_ops::CreateCtx;
 use crate::namei::{path_lookup_at_root_cred, vfs_create_at, Cred, LookupFlags, VfsPath};
 use crate::types::{FileType, KResult, OpenFlags, VfsError};
 
-use super::{File, FileCred};
+use super::FileCred;
 
 /// Split an absolute pathname into the directory to look up and the leaf to
 /// open in it. `None` when the path names no final component.
@@ -52,7 +52,7 @@ fn lookup_dir(root: &Arc<Dentry>, root_mnt: u64, dir: &str, cred: &Cred) -> KRes
 /// # C: O(path components) + backend open
 pub fn kernel_open_at_root(
     root: &Arc<Dentry>, root_mnt: u64, path: &str, flags: OpenFlags, mode: u32, cred: Cred,
-) -> KResult<Arc<File>> {
+) -> KResult<super::FileRef> {
     let (dir, name) = split_parent(path).ok_or(VfsError::Einval)?;
     let parent = lookup_dir(root, root_mnt, dir, &cred)?;
 

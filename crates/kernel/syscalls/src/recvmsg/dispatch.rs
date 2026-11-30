@@ -23,7 +23,7 @@ pub(crate) enum InetRecvKind { Other, Packet, Tcp }
 
 /// One fget-style pin and concrete socket classification reused for a receive batch.
 pub(crate) struct RecvTarget {
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     kind: RecvKind,
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn lookup(fd: u64) -> Result<RecvTarget, i64> {
 }
 
 /// Classify an already-pinned file as a receive target. # C: O(1)
-pub(crate) fn from_file(file: Arc<vfs::File>) -> Result<RecvTarget, i64> {
+pub(crate) fn from_file(file: vfs::FileRef) -> Result<RecvTarget, i64> {
     let inode = file.inode();
     let kind = if let Ok(sock) = inode.i_private().clone().downcast::<::netlink::NetlinkSocket>() {
         RecvKind::Netlink(sock)

@@ -19,7 +19,7 @@ const PROT_WRITE: u64 = 2;
 
 struct PerfRingBacking {
     rb:   Arc<PerfBuffer>,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     /// The event whose ring this is. Held directly: the last unmap detaches
     /// the buffer from it, and looking the event up again through the inode
     /// would be a second path to the same object.
@@ -69,7 +69,7 @@ impl vmm::FileBacking for PerfRingBacking {
 
 /// Resolve a perf-fd mapping, allocating the ring on first `mmap`.
 /// `None` = not a perf fd. # C: O(mapped pages)
-pub(crate) fn backing(file: &Arc<vfs::File>, off: u64, len: u64, prot: u64, flags: u64)
+pub(crate) fn backing(file: &vfs::FileRef, off: u64, len: u64, prot: u64, flags: u64)
     -> Option<Result<Arc<dyn vmm::FileBacking>, i64>>
 {
     let inode = file.inode();

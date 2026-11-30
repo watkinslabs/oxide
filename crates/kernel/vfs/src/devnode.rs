@@ -342,7 +342,7 @@ pub unsafe fn opened_chrdev_uring_file_drop(file: &File, raw: *mut core::ffi::c_
 }
 /// Build the retained character driver's mapping object for this exact open.
 /// # C: driver-dependent
-pub fn opened_chrdev_mmap_backing(file: &Arc<File>, off: u64)
+pub fn opened_chrdev_mmap_backing(file: &crate::FileRef, off: u64)
     -> Option<KResult<Option<Arc<dyn vmm::FileBacking>>>>
 {
     let (devt, ops) = opened_chrdev(file)?;

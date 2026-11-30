@@ -135,6 +135,19 @@ pub fn queue_work(func: WorkFn, arg: usize) -> bool {
     queue_work_on(this_cpu(), func, arg)
 }
 
+/// Drive an existing pool from a hosted process-context worker.
+/// # Safety
+/// The caller provides exclusive hosted worker control of a valid CPU pool
+/// and a sleepable context with interrupts enabled and no locks held.
+/// # C: O(staged work × CPUs + queued work) plus callback costs
+#[cfg(feature = "hosted")]
+pub unsafe fn drain_hosted(cpu: usize) {
+    super::incoming::install();
+    // SAFETY: hosted worker control includes the lock-free process handoff
+    // normally driven by ksoftirqd before the kworker runs.
+    unsafe { crate::bh::do_softirq_process(); drain(cpu); }
+}
+
 /// Items this CPU's worker has completed. Monotonic.
 /// # C: O(1)
 pub fn completed_on(cpu: usize) -> u64 {

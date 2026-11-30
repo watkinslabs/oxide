@@ -79,7 +79,7 @@ fn install_current_with_fdt(fdt: Arc<FdTable>) -> &'static Task {
     task
 }
 
-fn mk_file(ft: FileType, size: u64, blocks: u64) -> Arc<File> {
+fn mk_file(ft: FileType, size: u64, blocks: u64) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(ft, 0o644), default_inode_ops(), default_file_ops())
         .size(size).blocks(blocks).build();
@@ -87,7 +87,7 @@ fn mk_file(ft: FileType, size: u64, blocks: u64) -> Arc<File> {
     File::new(ino, dentry, OpenFlags::O_RDONLY)
 }
 
-fn fioqsize(file: Arc<File>, out: &mut i64) -> i64 {
+fn fioqsize(file: vfs::FileRef, out: &mut i64) -> i64 {
     let fdt = Arc::new(FdTable::new());
     let fd = fdt.alloc(Arc::clone(&file)).unwrap();
     let task = install_current_with_fdt(Arc::clone(&fdt));

@@ -77,7 +77,7 @@ fn lookup(root: &Arc<Dentry>, root_mnt: u64, path: &str) -> vfs::VfsPath {
     ).expect("path resolves")
 }
 
-fn write_file_at(p: &vfs::VfsPath) -> Arc<File> {
+fn write_file_at(p: &vfs::VfsPath) -> vfs::FileRef {
     File::new_at(p.inode.clone(), p.dentry.clone(), OpenFlags::O_WRONLY, p.mnt_id, vfs::FileCred::root())
 }
 

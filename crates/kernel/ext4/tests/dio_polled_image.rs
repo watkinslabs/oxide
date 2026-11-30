@@ -87,7 +87,7 @@ fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<Super
     (m, sb)
 }
 
-fn seeded_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> Arc<File> {
+fn seeded_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> vfs::FileRef {
     let st = m.state();
     let root = st.lookup_path(b"/").expect("root");
     let ino = st.mount.create_file(root, b"polled.bin", 0o644, 0, 0).expect("create");
@@ -97,7 +97,7 @@ fn seeded_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> Arc<File> {
 }
 
 fn preallocated_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize, blocks: usize)
-    -> (Arc<File>, u32) {
+    -> (vfs::FileRef, u32) {
     let st = m.state();
     let root = st.lookup_path(b"/").expect("root");
     let ino = st.mount.create_file(root, b"polled-prealloc.bin", 0o644, 0, 0).expect("create");
@@ -106,7 +106,7 @@ fn preallocated_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize, blocks: usize)
     (File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)), OpenFlags::O_RDWR), ino)
 }
 
-fn hole_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> (Arc<File>, u32) {
+fn hole_file(m: &Arc<ext4::rootfs::Ext4Mount>, bs: usize) -> (vfs::FileRef, u32) {
     let st = m.state();
     let root = st.lookup_path(b"/").expect("root");
     let ino = st.mount.create_file(root, b"polled-hole.bin", 0o644, 0, 0).expect("create");

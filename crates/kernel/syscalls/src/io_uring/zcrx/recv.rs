@@ -86,7 +86,7 @@ fn copy_chunk(ring: &Arc<IoUringInode>, ifq: &ZcrxIfq, user_data: u64, bytes: &[
 /// ready, and zero means the peer is finished. `ENOTCONN` and `EPROTONOSUPPORT`
 /// carry the same meanings they do for an ordinary receive on the same
 /// description. # C: O(bytes delivered)
-pub fn recv_once(ring: &Arc<IoUringInode>, ifq: &ZcrxIfq, file: &Arc<vfs::File>,
+pub fn recv_once(ring: &Arc<IoUringInode>, ifq: &ZcrxIfq, file: &vfs::FileRef,
                  user_data: u64, want: u32) -> i64
 {
     let Some(sock) = crate::net_common::inode_as_inet_socket(&file.inode()) else {

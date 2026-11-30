@@ -67,7 +67,7 @@ impl FileOps for RecOps {
 
 /// Build a regular file whose address space and `f_op` both report into `log`.
 fn fixture(log: &Log, wb_fail: bool, fsync_fail: Option<VfsError>, flags: OpenFlags)
-    -> Arc<File>
+    -> vfs::FileRef
 {
     let ops: Arc<dyn FileOps> = Arc::new(RecOps { log: log.clone(), fail: fsync_fail });
     let inode: InodeRef = InodeBuilder::new(

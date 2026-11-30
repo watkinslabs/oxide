@@ -1,5 +1,6 @@
 //! One FIFO for pool-owned entries and caller-reserved work.
 use core::{cell::UnsafeCell, sync::atomic::{AtomicU8, Ordering}};
+use super::incoming::IncomingLink;
 use super::pool::{self, Work, WorkFn, WORK_CAPACITY};
 
 const PENDING: u8 = 1;
@@ -11,10 +12,12 @@ pub struct StaticWork {
     func: WorkFn,
     arg: usize,
     state: AtomicU8,
+    pub(super) incoming: IncomingLink,
     next: UnsafeCell<Option<Link>>,
 }
 
-// SAFETY: PENDING gives one pool exclusive ownership of the link. Evacuation
+// SAFETY: the incoming list transfers a PENDING node to exactly one pool.
+// Only the locked pool may access its non-atomic FIFO link. Evacuation
 // unlinks before republishing. Running items have no linked node and cannot
 // be enqueued again until their current callback finishes.
 unsafe impl Sync for StaticWork {}
@@ -22,19 +25,20 @@ unsafe impl Sync for StaticWork {}
 impl StaticWork {
     /// Reserve an item without allocating. # C: O(1)
     pub const fn new(func: WorkFn, arg: usize) -> Self {
-        Self { func, arg, state: AtomicU8::new(0), next: UnsafeCell::new(None) }
+        Self { func, arg, state: AtomicU8::new(0), incoming: IncomingLink::new(), next: UnsafeCell::new(None) }
     }
 
-    /// Schedule on an active pool. The item supplies its own queue storage.
-    /// # C: O(1) on the current CPU, O(CPUs) during hotplug
+    /// Schedule from any context, including while holding a driver spinlock.
+    /// # C: O(1) uncontended, retries on concurrent incoming publications
     pub fn schedule(&'static self) { self.schedule_on(pool::this_cpu()); }
 
-    /// Coalesce a pending request or place its node. # C: O(1) on an active target, O(CPUs) when redirected
+    /// Coalesce or publish for process-context placement. # C: O(1) uncontended, retries on CAS contention
     pub(super) fn schedule_on(&'static self, cpu: usize) {
-        if self.state.fetch_or(PENDING, Ordering::AcqRel) == 0 { self.submit(cpu); }
+        if self.state.fetch_or(PENDING, Ordering::AcqRel) == 0 { super::incoming::push(self, cpu); }
     }
 
-    fn submit(&'static self, cpu: usize) {
+    /// Place this claimed node on an active worker pool. # C: O(CPUs) worst case
+    pub(super) fn submit(&'static self, cpu: usize) {
         let work = Work { func: self.func, arg: self.arg, reserved: Some(self) };
         assert!(pool::enqueue_placed(cpu, work), "reserved work requires an active worker pool");
     }

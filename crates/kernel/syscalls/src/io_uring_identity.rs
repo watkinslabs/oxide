@@ -14,25 +14,25 @@
 //! "oxide-kernel")]`, so a `#[cfg(test)]` block anywhere beneath it compiles
 //! out entirely and reports nothing.
 
-use alloc::sync::Arc;
+
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 /// Linux `io_is_uring_fops`. # C: O(1)
-pub fn is_io_uring_file(file: &Arc<File>) -> bool { file.inode().i_fop().is_io_uring() }
+pub fn is_io_uring_file(file: &vfs::FileRef) -> bool { file.inode().i_fop().is_io_uring() }
 
 /// `io_uring_enter`/`io_uring_register` resolving their first argument —
 /// Linux `io_uring_ctx_get_file()` reports `EOPNOTSUPP` for a live fd that is
 /// not a ring, not `EINVAL` and not `EBADF`. # C: O(1)
-pub fn admit_ring_fd(file: &Arc<File>) -> Result<(), Errno> {
+pub fn admit_ring_fd(file: &vfs::FileRef) -> Result<(), Errno> {
     if is_io_uring_file(file) { Ok(()) } else { Err(Errno::Eopnotsupp) }
 }
 
 /// `IORING_REGISTER_FILES` resolving one slot — Linux refuses to register a
 /// ring as a fixed file (`io_is_uring_fops` → `EBADF`), which is what stops a
 /// ring from pinning itself. # C: O(1)
-pub fn admit_fixed_file(file: &Arc<File>) -> Result<(), Errno> {
+pub fn admit_fixed_file(file: &vfs::FileRef) -> Result<(), Errno> {
     if is_io_uring_file(file) { Err(Errno::Ebadf) } else { Ok(()) }
 }
 
