@@ -255,3 +255,24 @@ fn nonzero_next_free_entry_neighbor_is_atomic_with_full_head_removal() {
     }
     }
 }
+
+#[test]
+fn failed_prefix_cleanup_aborts_admission_without_publishing_partial_tree() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(&common::project_quota::image(), 512);
+    let (fs, sb) = mounted(disk.clone());
+    sb.sync_fs(true).unwrap();
+    let mount = &fs.state().mount;
+    let (_, before) = quota_bytes(mount);
+    let ids = audit(&before).ids;
+    mount.fail_quota_qblk_write_after_for_tests(1);
+    mount.fail_next_quota_info_write_for_tests();
+    assert_eq!(vfs::quota_getquota(&sb, vfs::Kqid::project(NEW_ID)), Err(vfs::VfsError::Eio));
+    assert_eq!(mount.create_file(2, b"after-cleanup-abort", 0o600, 0, 0),
+        Err(ext4::MountError::JournalAborted), "failed cleanup closes subsequent mutation admission");
+    let snapshot = disk.snapshot();
+    let (reopened, _) = mounted(common::crash::CrashDisk::new(&snapshot, 512));
+    let (_, bytes) = quota_bytes(&reopened.state().mount);
+    assert_eq!(audit(&bytes).ids, ids, "no partial qtree became durable");
+    check_media(&snapshot, "cleanup-abort");
+}
