@@ -137,6 +137,9 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
 
     // Resolve, authorize and publish the same source and destination. A
     // delegation wait releases these locks and retries with fresh bindings.
+    let _write = match vfs::mount::mount_write_guard(old_parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let parents = vfs::lock_rename(&old_parent.inode, &new_parent.inode);
     let old_victim = match child_inode(old_parent, old_name) { Ok(v) => v, Err(rv) => return rv };
     let new_target = match child_inode(new_parent, new_name) { Ok(v) => v, Err(rv) => return rv };

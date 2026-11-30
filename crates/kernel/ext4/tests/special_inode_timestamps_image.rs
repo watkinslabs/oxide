@@ -49,12 +49,29 @@ fn special_creation_and_link_change_times() {
     st.link_inode_at(st.mount.lookup_path(b"/alias").unwrap(), b"/last").unwrap();
     assert_eq!((target.ctime(), target.nlink()), (Some(last), 4));
 
+    let ino = st.mount.lookup_path(b"/alias").unwrap();
+    tick(8);
+    st.mount.fail_inode_write_for_tests(ino, 0);
+    assert!(root.unlink_child_with_victim("another", &target).is_err());
+    assert!(st.lookup_path(b"/another").is_some());
+    assert_eq!((target.ctime(), target.nlink()), (Some(last), 4));
+
+    let unlinked = tick(9);
+    root.unlink_child_with_victim("another", &target).unwrap();
+    for live in [target.clone(), root.lookup("alias").unwrap()] {
+        let k = live.getattr(&id);
+        assert_eq!((k.btime, k.mtime, k.ctime, k.nlink), (Some(birth), birth, unlinked, 3));
+    }
+    assert_eq!((root.mtime(), root.ctime()), (Some(unlinked), Some(unlinked)));
+    let disk_inode = st.mount.read_inode(ino).unwrap();
+    assert_eq!((disk_inode.links_count, disk_inode.mtime, disk_inode.ctime), (3, birth, unlinked));
+
     sb.sync_fs(true).unwrap();
     drop((root, target, sb, fs));
     let reopened = Ext4Mount::open(disk).unwrap();
     let st = reopened.state();
     let k = st.lookup_inode_any(b"/alias").unwrap().getattr(&id);
-    assert_eq!((k.btime, k.mtime, k.ctime, k.nlink), (Some(birth), birth, last, 4));
+    assert_eq!((k.btime, k.mtime, k.ctime, k.nlink), (Some(birth), birth, unlinked, 3));
     for (i, (path, _)) in specials.iter().enumerate() {
         let created = Timespec64::from_clock_ns(BASE + (i as u64 + 1) * STEP);
         let k = st.lookup_inode_any(path).unwrap().getattr(&id);

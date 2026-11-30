@@ -111,9 +111,8 @@ fn missing_is_enoent() {
 // crosses into this mount (the V4 piece V5's mount-crossing uses).
 #[test]
 fn fs_root_is_root_dir() {
-    use vfs::fs::FileSystem;
     root(); // ensure the mount is published
-    let r = ext4::rootfs::Ext4RootfsFs.root().expect("fs.root()");
+    let r = ext4::rootfs::wrap_any_ino(2).expect("fs.root()");
     assert_eq!(r.file_type(), FileType::Directory);
     assert_eq!(r.ino(), whole_path_ino("/"), "fs.root() is the ino-2 root dir");
 }

@@ -370,3 +370,81 @@ fn per_file_journal_mode_waits_for_submitted_direct_write() {
     assert_eq!(buf, vec![0xe7; bs]);
     assert!(direct.f_op().direct_read_file(&direct, 0, &mut buf).is_none());
 }
+
+#[test]
+fn polled_read_sees_the_unflushed_buffered_eof() {
+    let disk = PollDisk::from_image();
+    let (m, _sb) = mount(disk);
+    let bs = m.state().mount.sb.block_size as usize;
+    let file = seeded_file(&m, bs);
+    let payload = vec![0xab; bs];
+    assert_eq!(file.pwrite(&payload, bs as i64), Ok(bs));
+    let inode = file.inode().clone();
+    let direct = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(matches!(direct.submit_direct(DirectIo {
+        write: false, off: bs as u64, buf: vec![0; bs], sync_mode: SyncMode { dsync: false, sync: false },
+        done: Box::new(move |buf, r, _| tx.send((buf, r)).unwrap()),
+    }), DirectSubmit::Queued));
+    direct.iopoll();
+    let (data, result) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    assert_eq!(result, Ok(bs));
+    assert_eq!(data, payload);
+}
+
+#[test]
+fn punch_hole_waits_for_a_submitted_direct_write() {
+    use std::{sync::mpsc, time::Duration};
+    let disk = PollDisk::from_image();
+    let (m, _sb) = mount(disk.clone());
+    let bs = m.state().mount.sb.block_size as usize;
+    let file = seeded_file(&m, bs);
+    let inode = file.inode().clone();
+    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    let (io_tx, io_done) = mpsc::channel();
+    assert!(matches!(direct.submit_direct(DirectIo {
+        write: true, off: 0, buf: vec![0xe7; bs], sync_mode: SyncMode { dsync: false, sync: false },
+        done: Box::new(move |_, r, _| io_tx.send(r).unwrap()),
+    }), DirectSubmit::Queued));
+    let (started_tx, started) = mpsc::channel();
+    let (finish_tx, finished) = mpsc::channel();
+    let changer = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        finish_tx.send(inode.fallocate(vfs::uapi::FALLOC_FL_PUNCH_HOLE | vfs::uapi::FALLOC_FL_KEEP_SIZE, 0, bs as u64)).unwrap();
+    });
+    started.recv().unwrap();
+    let early = finished.recv_timeout(Duration::from_millis(40));
+    assert_eq!(disk.poll_completions(), 1);
+    assert_eq!(io_done.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(bs));
+    assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(finished.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+    changer.join().unwrap();
+    let mut got = vec![0xcc; bs];
+    assert_eq!(file.pread(&mut got, 0), Ok(bs));
+    assert_eq!(got, vec![0; bs]);
+}
+
+#[test]
+fn polled_sparse_read_zeroes_holes_and_leaves_bytes_after_eof_alone() {
+    let disk = PollDisk::from_image();
+    let (m, _sb) = mount(disk);
+    let bs = m.state().mount.sb.block_size as usize;
+    let file = seeded_file(&m, bs);
+    let offset = 3 * hal::PAGE_SIZE_BYTES as usize;
+    assert_eq!(file.pwrite(&[0x38; 17], offset as i64), Ok(17));
+    let inode = file.inode().clone();
+    let direct = File::new(inode.clone(), Dentry::new_root(inode), OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+    for (at, expected) in [(offset - bs, vec![0; bs]), (offset, vec![0x38; 17])] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(matches!(direct.submit_direct(DirectIo {
+            write: false, off: at as u64, buf: vec![0xdd; bs],
+            sync_mode: SyncMode { dsync: false, sync: false },
+            done: Box::new(move |buf, r, _| tx.send((buf, r)).unwrap()),
+        }), DirectSubmit::Queued));
+        direct.iopoll();
+        let (bytes, result) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(result, Ok(expected.len()));
+        assert_eq!(&bytes[..expected.len()], expected.as_slice());
+        assert!(bytes[expected.len()..].iter().all(|&b| b == 0xdd));
+    }
+}

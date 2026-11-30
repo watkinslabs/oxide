@@ -244,9 +244,9 @@ impl AddressSpace {
         let installed = unsafe {
             self.map_if_absent_when::<M>(vma, Va(t.va), Pa(frame.pa), pte_flags, t.size, || snapshot.current())
         };
-        if !installed {
+        if installed != Ok(true) {
             backing.huge_put_frame(frame.pa);
-            return Ok(());
+            return installed.map(|_| ());
         }
         Ok(())
     }

@@ -13,6 +13,8 @@ pub struct JournalSuperblock {
     pub block_size:    u32,
     /// Total number of journal blocks (incl. superblock).
     pub maxlen:        u32,
+    /// Reserved fast-commit blocks; zero unless the journal advertises this area.
+    pub fc_blocks:     u32,
     /// First block index that holds log data (skip header + revoke
     /// reserved area). Set to 1 by default.
     pub first:         u32,
@@ -36,6 +38,7 @@ pub enum JournalSuperblockError {
     BadType,
     BadFeatures,
     BadChecksumType,
+    BadGeometry,
     BadChecksum,
 }
 
@@ -43,7 +46,7 @@ impl JournalSuperblock {
     /// Parse the journal superblock from `buf` (≥ 1024 bytes).
     /// # C: O(1)
     pub fn parse(buf: &[u8]) -> Result<Self, JournalSuperblockError> {
-        if buf.len() < 0x100 { return Err(JournalSuperblockError::Short); }
+        if buf.len() < super::checksum::SUPERBLOCK_BYTES { return Err(JournalSuperblockError::Short); }
         // Header at offset 0..12.
         let magic = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
         if magic != super::JBD2_MAGIC { return Err(JournalSuperblockError::BadMagic); }
@@ -54,6 +57,17 @@ impl JournalSuperblock {
         if bt == 4 { uuid.copy_from_slice(&buf[0x30..0x40]); }
         let feature_compat = if bt == 4 { u32::from_be_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]) } else { 0 };
         let feature_incompat = if bt == 4 { u32::from_be_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]) } else { 0 };
+        let feature_ro = if bt == 4 { u32::from_be_bytes(buf[0x2c..0x30].try_into().unwrap()) } else { 0 };
+        if feature_incompat & !KNOWN_INCOMPAT != 0 || feature_ro != 0 { return Err(JournalSuperblockError::BadFeatures); }
+        let maxlen = u32::from_be_bytes(buf[0x10..0x14].try_into().unwrap());
+        let first = u32::from_be_bytes(buf[0x14..0x18].try_into().unwrap());
+        let start = u32::from_be_bytes(buf[0x1c..0x20].try_into().unwrap());
+        let fc_blocks = if feature_incompat & JBD2_INCOMPAT_FAST_COMMIT == 0 { 0 } else {
+            match u32::from_be_bytes(buf[0x54..0x58].try_into().unwrap()) { 0 => DEFAULT_FC_BLOCKS, n => n }
+        };
+        let full_end = maxlen.checked_sub(fc_blocks).ok_or(JournalSuperblockError::BadGeometry)?;
+        if first == 0 || full_end <= first || (bt == 4 && full_end < MIN_JOURNAL_BLOCKS)
+            || (start != 0 && !(first..full_end).contains(&start)) { return Err(JournalSuperblockError::BadGeometry); }
         let checksum_type = if bt == 4 { buf[0x50] } else { 0 };
         let v1 = feature_compat & JBD2_COMPAT_CHECKSUM != 0;
         let v2 = feature_incompat & JBD2_INCOMPAT_CSUM_V2 != 0;
@@ -79,16 +93,51 @@ impl JournalSuperblock {
         Ok(JournalSuperblock {
             block_type: bt,
             block_size:       u32::from_be_bytes([buf[0x0C], buf[0x0D], buf[0x0E], buf[0x0F]]),
-            maxlen:           u32::from_be_bytes([buf[0x10], buf[0x11], buf[0x12], buf[0x13]]),
-            first:            u32::from_be_bytes([buf[0x14], buf[0x15], buf[0x16], buf[0x17]]),
+            maxlen, fc_blocks, first,
             sequence:         u32::from_be_bytes([buf[0x18], buf[0x19], buf[0x1A], buf[0x1B]]),
-            start:            u32::from_be_bytes([buf[0x1C], buf[0x1D], buf[0x1E], buf[0x1F]]),
+            start,
             feature_compat,
             feature_incompat,
-            feature_ro:       if bt == 4 { u32::from_be_bytes([buf[0x2C], buf[0x2D], buf[0x2E], buf[0x2F]]) } else { 0 },
+            feature_ro,
             uuid,
             checksum_type,
         })
+    }
+
+    /// Reserve the configured logical tail when beginning a new writable log.
+    pub(crate) fn configured_fast_blocks(&self, raw: &[u8]) -> Result<u32, JournalSuperblockError> {
+        if self.block_type != 4 { return Err(JournalSuperblockError::BadFeatures); }
+        let count = u32::from_be_bytes(raw[0x54..0x58].try_into().unwrap());
+        let count = if count == 0 { DEFAULT_FC_BLOCKS } else { count };
+        if self.maxlen.saturating_sub(count) < MIN_JOURNAL_BLOCKS
+            || self.maxlen.saturating_sub(count) <= self.first { return Err(JournalSuperblockError::BadGeometry); }
+        Ok(count)
+    }
+
+    pub(crate) fn enable_fast_log(&mut self, raw: &mut [u8]) -> Result<(), JournalSuperblockError> {
+        self.fc_blocks = self.configured_fast_blocks(raw)?;
+        self.feature_incompat |= JBD2_INCOMPAT_FAST_COMMIT;
+        raw[0x28..0x2c].copy_from_slice(&self.feature_incompat.to_be_bytes());
+        Ok(())
+    }
+
+    /// Exclusive end of the circular full-transaction log. # C: O(1)
+    pub fn full_log_end(&self) -> u32 { self.maxlen.saturating_sub(self.fc_blocks) }
+
+    /// Appended fast-commit blocks are linear. The first reserved block is skipped.
+    /// # C: O(1)
+    pub fn fast_log(&self) -> core::ops::Range<u32> {
+        self.full_log_end().saturating_add(1)..self.maxlen
+    }
+
+    /// Return the physical backing length only after validating the journal's view of it.
+    /// # C: O(1)
+    pub fn validate_backing(&self, block_size: u32, inode_blocks: u64) -> Result<(), JournalSuperblockError> {
+        if self.block_size != block_size || u64::from(self.maxlen) > inode_blocks
+            || self.maxlen - self.first < MIN_JOURNAL_BLOCKS - 1 {
+            return Err(JournalSuperblockError::BadGeometry);
+        }
+        Ok(())
     }
 
     /// Returns `true` iff the journal needs replay (start != 0).
@@ -159,6 +208,11 @@ pub const JBD2_INCOMPAT_64BIT:     u32 = 0x0002;
 pub const JBD2_INCOMPAT_ASYNC_COMMIT: u32 = 0x0004;
 pub const JBD2_INCOMPAT_CSUM_V2:   u32 = 0x0008;
 pub const JBD2_INCOMPAT_CSUM_V3:   u32 = 0x0010;
+pub const JBD2_INCOMPAT_FAST_COMMIT: u32 = 0x0020;
+const KNOWN_INCOMPAT: u32 = JBD2_INCOMPAT_REVOKE | JBD2_INCOMPAT_64BIT | JBD2_INCOMPAT_ASYNC_COMMIT
+    | JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3 | JBD2_INCOMPAT_FAST_COMMIT;
+const DEFAULT_FC_BLOCKS: u32 = 256;
+const MIN_JOURNAL_BLOCKS: u32 = 1024;
 
 #[cfg(test)]
 mod tests {

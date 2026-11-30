@@ -81,7 +81,7 @@ pub use regs::{TCR_EL1_BASE, TCR_EL1_KERNEL, TCR_EL1_TBI0,
 };
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub use badstack::{install_probe as install_badstack_probe, BadStackProbe};
-pub use vbar::{arm_overflow_stack, call_on_irq_stack, install_default as install_default_vbar, current_svc_frame, current_stack_pointer, on_irq_stack, set_current_kstack_top, set_current_svc_frame, set_irq_stack_top, SvcFrame, VECTOR_ENTRY_BYTES, VECTOR_TABLE_SIZE};
+pub use vbar::{arm_overflow_stack, call_on_irq_stack, install_default as install_default_vbar, current_stack_pointer, on_irq_stack, set_current_kstack_top, set_irq_stack_top, SvcFrame, VECTOR_ENTRY_BYTES, VECTOR_TABLE_SIZE};
 pub use signal::{build_signal_frame, min_sigstksz, sigframe_base, sigframe_range, restart_ignored_syscall, restart_via_restart_syscall, restore_signal_frame, rt_sigreturn_frame_range, svc_frame_user_sp};
 pub use fault::{fault_key, install_ctx_dump, install_fault_handler, CtxDumpFn, FaultHandler};
 pub use por::{arch_max_pkey, poe_enabled, por_init_value, por_write_default, read_por, setup_poe, write_por};
@@ -189,28 +189,13 @@ pub fn halt() {
     }
 }
 
-/// Unmask IRQs and park — the aarch64 half of Linux `raw_safe_halt`,
-/// `msr daifclr, #2` then `dsb sy; wfi`.
-///
-/// No interrupt shadow is needed and none exists: `wfi` completes on a pending
-/// interrupt whether or not `PSTATE.I` admits it, so a wakeup that lands
-/// between the unmask and the park is either taken as an exception first or
-/// ends the `wfi` immediately. What is NOT survivable is parking with the mask
-/// still closed — the core wakes from `wfi` on the pending interrupt, never
-/// takes it, and the idle loop spins on a wakeup it can never service, which
-/// silences the tick exactly as x86's masked `hlt` does.
-/// # C: O(1)
-/// # Ctx: idle path, entered with interrupts masked
+/// Park with IRQs masked so a pending IRQ wakes WFI before its handler runs.
+/// The idle loop masks IRQs before testing for runnable work and expects them
+/// enabled again on return. # C: O(1) plus the park
 pub fn safe_halt() {
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    {
-        // SAFETY: unmasks the IRQ bit of DAIF at EL1 and parks the core until a
-        // wake event; `dsb sy` retires earlier accesses so a wakeup published
-        // by another CPU is observable before the park.
-        unsafe {
-            core::arch::asm!("msr daifclr, #2", "dsb sy", "wfi", options(nomem, nostack));
-        }
-    }
+    // SAFETY: the idle CPU owns DAIF.I; IRQs are admitted after leaving WFI.
+    unsafe { core::arch::asm!("dsb sy", "wfi", "msr daifclr, #2", "isb", options(nostack)); }
 }
 
 /// Memory barrier ordering MMIO writes per `06§2`.

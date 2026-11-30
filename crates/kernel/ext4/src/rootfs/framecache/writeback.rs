@@ -5,7 +5,7 @@
 // cap) — this module owns the plan/flush machinery; the parent owns state
 // and the read/write hot paths.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
@@ -20,16 +20,16 @@ impl Drop for WritebackGuard<'_> {
 }
 
 #[inline(never)]
-fn start_writeback(dirty: &mut BTreeSet<u64>, writeback: &mut BTreeMap<u64, u32>, idxs: Vec<u64>) -> Vec<u64> {
-    for idx in &idxs {
+fn start_writeback(dirty: &mut BTreeMap<u64,u8>, writeback: &mut BTreeMap<u64, u32>, idxs: Vec<(u64,u8)>) -> Vec<(u64,u8)> {
+    for (idx, _) in &idxs {
         dirty.remove(idx);
         *writeback.entry(*idx).or_insert(0) += 1;
     }
     idxs
 }
 
-fn finish_writeback(writeback: &mut BTreeMap<u64, u32>, idxs: &[u64]) {
-    for idx in idxs {
+fn finish_writeback(writeback: &mut BTreeMap<u64, u32>, idxs: &[(u64,u8)]) {
+    for (idx, _) in idxs {
         let Some(count) = writeback.get_mut(idx) else { continue };
         *count -= 1;
         if *count == 0 { writeback.remove(idx); }
@@ -100,18 +100,18 @@ impl Ext4FrameStore {
         }
     }
 
-    fn take_dirty_all(&self) -> Vec<u64> {
+    fn take_dirty_all(&self) -> Vec<(u64,u8)> {
         let mut d = self.dirty.lock();
         let mut writeback = self.writeback.lock();
-        let pages = d.iter().copied().collect();
+        let pages = d.iter().map(|(&i,&mask)| (i,mask)).collect();
         let pages = start_writeback(&mut d, &mut writeback, pages);
         if !pages.is_empty() { vfs::memory_accounting::account_file_cache_writeback_begin(pages.len() as u64); }
         pages
     }
 
-    fn take_dirty_range(&self, lo: u64, hi: u64) -> Vec<u64> {
+    fn take_dirty_range(&self, lo: u64, hi: u64) -> Vec<(u64,u8)> {
         let mut d = self.dirty.lock();
-        let hit: Vec<u64> = d.range(lo..hi).copied().collect();
+        let hit: Vec<(u64,u8)> = d.range(lo..hi).map(|(&i,&mask)| (i,mask)).collect();
         let mut writeback = self.writeback.lock();
         let hit = start_writeback(&mut d, &mut writeback, hit);
         if !hit.is_empty() { vfs::memory_accounting::account_file_cache_writeback_begin(hit.len() as u64); }
@@ -122,7 +122,7 @@ impl Ext4FrameStore {
     /// runs WITHOUT the `pages` lock held. Any failure aborts the journal batch
     /// and re-marks the whole planned set dirty.
     #[inline(never)]
-    fn writeback_idxs(&self, idxs: Vec<u64>) -> Result<(), ()> {
+    fn writeback_idxs(&self, idxs: Vec<(u64,u8)>) -> Result<(), ()> {
         if idxs.is_empty() { return Ok(()); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_writeback();
@@ -137,12 +137,20 @@ impl Ext4FrameStore {
         let mut plan: Vec<(u64, u64, usize)> = Vec::new();
         {
             let g = self.pages.lock();
-            for idx in &idxs {
+            for (idx, mask) in &idxs {
                 if g.contains_key(idx) {
                     let page_start = *idx * PG as u64;
                     if page_start >= size { continue; }
                     let len = ((size - page_start) as usize).min(PG);
-                    plan.push((*idx, page_start, len));
+                    let granule = (self.st.mount.sb.block_size as usize).min(PG);
+                    let mut sub = 0;
+                    while sub < len {
+                        if mask & (1 << (sub / granule)) == 0 { sub += granule; continue; }
+                        let start = sub;
+                        sub += granule;
+                        while sub < len && mask & (1 << (sub / granule)) != 0 { sub += granule; }
+                        plan.push((*idx, page_start + start as u64, sub.min(len) - start));
+                    }
                 }
             }
         }
@@ -154,6 +162,7 @@ impl Ext4FrameStore {
         // I/O for systemd-hwdb. Linux writeback constructs bounded contiguous
         // BIOs from adjacent dirty cache pages; our byte-oriented block API
         // uses this temporary cluster buffer for the same ownership and order.
+        let mut submitted = 0;
         let rv = self.st.mount.run_journaled_deferred(|m| {
             let mut cursor = 0usize;
             while cursor < plan.len() {
@@ -213,14 +222,15 @@ impl Ext4FrameStore {
                     super::verify::verify_pa_live(self.ino, plan[next].0, pa, "writeback_idxs");
                     // SAFETY: pa is pinned and page-locked by lock_cache_page;
                     // [0, len) is within the page.
-                    let slice = unsafe { core::slice::from_raw_parts(base, len) };
+                    let slice = unsafe { core::slice::from_raw_parts(base.add((candidate_start % PG as u64) as usize), len) };
                     cluster.extend_from_slice(slice);
                     self.unlock_cache_page(pa);
                     next_start += len as u64;
                     next += 1;
                 }
                 if !cluster.is_empty() {
-                    if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster) {
+                    let conversion = crate::extent_rw::delalloc::Conversion::new(m, self);
+                    if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster, &conversion) {
                         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                         crate::rootfs::fserror::log_eio(b"writeback", &_error);
                         #[cfg(feature = "debug-fillverify")]
@@ -234,41 +244,55 @@ impl Ext4FrameStore {
                             klog::write_raw(b"]\n");
                         }
                         failed = true;
-                    }
+                    } else { submitted = next; }
                 }
+                if failed { break; }
                 cursor = if next == cursor { cursor + 1 } else { next };
             }
-            if failed { Err(crate::mount::MountError::BlockIo) } else { Ok(()) }
+            if failed && submitted == 0 { Err(crate::mount::MountError::BlockIo) } else { Ok(()) }
         });
-        let mut redirtied = 0u64;
+        let mut retry = BTreeMap::new();
         if failed || rv.is_err() {
-            let mut d = self.dirty.lock();
-            for (idx, _, _) in &plan {
-                if d.insert(*idx) { redirtied += 1; }
+            let first = if rv.is_ok() { submitted } else { 0 };
+            for &(idx, start, len) in &plan[first..] {
+                *retry.entry(idx).or_insert(0u8) |= self.dirty_mask(start, start + len as u64);
             }
         }
-        finish_writeback(&mut self.writeback.lock(), &idxs);
-        vfs::memory_accounting::account_file_cache_writeback_complete(idxs.len() as u64, redirtied);
+        self.finish_pages(&idxs, retry);
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"writeback", writeback_started_ns, idxs.len() as u64);
-        if failed || rv.is_err() { Err(()) } else { Ok(()) }
+        if failed { Err(()) } else { rv.map_err(|_| ()) }
+    }
+
+    fn finish_pages(&self, pages: &[(u64,u8)], retry: BTreeMap<u64,u8>) {
+        let mut redirtied = 0u64;
+        if !retry.is_empty() {
+            let mut d = self.dirty.lock();
+            for (idx, mask) in retry {
+                let bits = d.entry(idx).or_insert(0);
+                if *bits == 0 { redirtied += 1; }
+                *bits |= mask;
+            }
+        }
+        finish_writeback(&mut self.writeback.lock(), pages);
+        vfs::memory_accounting::account_file_cache_writeback_complete(pages.len() as u64, redirtied);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::collections::BTreeMap;
     use alloc::vec;
 
     use super::{finish_writeback, start_writeback};
 
     #[test]
     fn overlapping_writebacks_hold_state_until_the_last_completion() {
-        let mut dirty = BTreeSet::from([7]);
+        let mut dirty = BTreeMap::from([(7,1)]);
         let mut writeback = BTreeMap::new();
-        let first = start_writeback(&mut dirty, &mut writeback, vec![7]);
-        dirty.insert(7);
-        let second = start_writeback(&mut dirty, &mut writeback, vec![7]);
+        let first = start_writeback(&mut dirty, &mut writeback, vec![(7,1)]);
+        dirty.insert(7,1);
+        let second = start_writeback(&mut dirty, &mut writeback, vec![(7,1)]);
 
         finish_writeback(&mut writeback, &first);
         assert_eq!(writeback.get(&7), Some(&1));

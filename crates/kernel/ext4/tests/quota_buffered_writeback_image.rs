@@ -92,7 +92,7 @@ fn buffered_writeback_charges_project_quota_on_success() {
 }
 
 #[test]
-fn buffered_writeback_edquot_leaves_disk_and_quota_unchanged() {
+fn buffered_write_edquot_leaves_disk_and_quota_unchanged() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
@@ -110,8 +110,8 @@ fn buffered_writeback_edquot_leaves_disk_and_quota_unchanged() {
     vfs::quota_enable_limits(&sb, vfs::QuotaType::Project).expect("enable limits");
 
     let file = m.state().wrap_file(ino).expect("wrap file");
-    assert_eq!(file.write(0, &vec![0x42; bs]).expect("buffered write"), bs);
-    assert_eq!(file.i_mapping().expect("mapping").writeback(), Err(()));
+    assert_eq!(file.write(0, &vec![0x42; bs]), Err(vfs::VfsError::Edquot));
+    assert_eq!(file.i_mapping().expect("mapping").writeback(), Ok(()));
 
     let after_raw = m.state().mount.read_inode(ino).expect("raw after");
     assert_eq!(m.state().mount.state_free_blocks(), before_free);
@@ -148,7 +148,7 @@ fn buffered_writeback_data_failure_rolls_project_quota_back_and_redirties() {
 }
 
 #[test]
-fn buffered_writeback_quota_rollback_dirty_failure_surfaces_quota_error() {
+fn buffered_writeback_quota_rollback_dirty_failure_preserves_quota_for_retry() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
@@ -169,6 +169,126 @@ fn buffered_writeback_quota_rollback_dirty_failure_surfaces_quota_error() {
     assert_eq!(m.state().mount.state_free_blocks(), before_free);
     assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
     assert_eq!(after_raw.size, before_raw.size);
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace,
-        before_q.dqb_curspace + bs as u64);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
+    file.i_mapping().unwrap().writeback().expect("retry both data and quota writeback");
+    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid), before_q.dqb_curspace + bs as u64);
+}
+
+#[test]
+fn delayed_block_quota_moves_between_reserved_and_used_on_writeback() {
+    common::boot_hosted_pmm();
+    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let qid = Kqid::project(0);
+    let file = m.state().create_at(b"/reserved", 0o600).unwrap();
+    let other = m.state().create_at(b"/competing", 0o600).unwrap();
+    let bs = u64::from(m.state().mount.sb.block_size);
+    let quota = || vfs::quota_getquota(&sb, qid).unwrap();
+    let before = quota();
+    let used = before.dqb_curspace;
+    let reserved = before.dqb_rsvspace;
+    vfs::quota_setquota(&sb, qid, MemDqblk { dqb_bhardlimit: used + reserved + bs, ..before }).unwrap();
+    vfs::quota_enable_limits(&sb, vfs::QuotaType::Project).unwrap();
+    let check = |used, reserved| {
+        let q = quota();
+        assert_eq!((q.dqb_curspace, q.dqb_rsvspace), (used, reserved));
+    };
+    assert_eq!(file.write(0, &[1]), Ok(1));
+    assert_eq!(file.write(2, &[2]), Ok(1));
+    check(used, reserved + bs);
+    assert_eq!(other.write(0, &[3]), Err(vfs::VfsError::Edquot));
+    file.truncate(0).unwrap();
+    check(used, reserved);
+    assert_eq!(other.write(0, &[4]), Ok(1));
+    m.state().mount.fail_next_data_write_for_tests();
+    let mapping = other.i_mapping().unwrap();
+    assert_eq!(mapping.writeback(), Err(()));
+    check(used, reserved + bs);
+    mapping.writeback().unwrap();
+    check(used + bs, reserved);
+    assert_eq!(other.write(0, &[5]), Ok(1));
+    check(used + bs, reserved);
+    assert_eq!(other.write(bs, &[6]), Err(vfs::VfsError::Edquot));
+}
+
+#[test]
+fn project_id_change_transfers_delayed_bytes_with_the_inode() {
+    common::boot_hosted_pmm();
+    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let file = m.state().create_at(b"/transfer-pending", 0o600).unwrap();
+    let bs = u64::from(m.state().mount.sb.block_size);
+    let quota = |id| vfs::quota_getquota(&sb, Kqid::project(id)).unwrap();
+    let initial = quota(0);
+    let inherited = quota(77);
+    file.write(0, &[0x41]).unwrap();
+    let mut attr = file.fileattr_get().unwrap();
+    attr.fsx_projid = 77;
+    file.fileattr_set(&attr).unwrap();
+    assert_eq!(quota(0).dqb_rsvspace, initial.dqb_rsvspace);
+    assert_eq!(quota(77).dqb_rsvspace, inherited.dqb_rsvspace + bs);
+    file.i_mapping().unwrap().writeback().unwrap();
+    assert_eq!(quota(77).dqb_rsvspace, inherited.dqb_rsvspace);
+    assert_eq!(quota(77).dqb_curspace, inherited.dqb_curspace + bs);
+}
+
+#[test]
+fn final_orphan_eviction_releases_delayed_quota_and_bitmap_claims() {
+    common::boot_hosted_pmm();
+    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let qid = Kqid::project(0);
+    let quota = || vfs::quota_getquota(&sb, qid).unwrap();
+    let file = m.state().create_anonymous_at(b"/", 0o600).unwrap();
+    let initial = quota();
+    let free = sb.statfs().unwrap().f_bfree;
+    let ino = file.ino() as u32;
+    file.write(0, &[0xc8]).unwrap();
+    assert_eq!(quota().dqb_rsvspace, initial.dqb_rsvspace + u64::from(m.state().mount.sb.block_size));
+    drop(file);
+    m.state().evict_orphan(ino).unwrap();
+    assert_eq!(quota().dqb_rsvspace, initial.dqb_rsvspace);
+    assert_eq!(sb.statfs().unwrap().f_bfree, free);
+}
+
+#[test]
+fn enabling_project_quota_includes_blocks_dirtied_while_it_was_off() {
+    common::boot_hosted_pmm();
+    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let kind = vfs::QuotaType::Project;
+    vfs::quota_off(&sb, kind).unwrap();
+    let file = m.state().create_at(b"/before-quota-on", 0o600).unwrap();
+    let bs = u64::from(m.state().mount.sb.block_size);
+    file.write(0, &[0x42]).unwrap();
+    sb.s_op.quota_on(&sb, kind, vfs::QFMT_VFS_V1, None).unwrap();
+    let qid = Kqid::project(0);
+    let pending = vfs::quota_getquota(&sb, qid).unwrap();
+    assert_eq!(pending.dqb_rsvspace, bs);
+    file.i_mapping().unwrap().writeback().unwrap();
+    let settled = vfs::quota_getquota(&sb, qid).unwrap();
+    assert_eq!(settled.dqb_rsvspace, 0);
+    assert_eq!(settled.dqb_curspace, pending.dqb_curspace + bs);
+}
+
+#[test]
+fn partial_writeback_charges_only_submitted_ranges_until_retry() {
+    common::boot_hosted_pmm();
+    let (fs, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let m = &fs.state().mount;
+    let file = fs.state().create_at(b"/partial-quota", 0o600).unwrap();
+    let quota = || {
+        let record = vfs::quota_getquota(&sb, Kqid::project(0)).unwrap();
+        (record.dqb_curspace, record.dqb_rsvspace)
+    };
+    let (used, reserved) = quota();
+    let bytes = u64::from(m.sb.block_size);
+    file.write(0, &[0x77]).unwrap();
+    file.write(2 * bytes, &[0x44]).unwrap();
+    let mapping = file.i_mapping().unwrap();
+    m.begin_batch();
+    m.fail_data_write_after_for_tests(1);
+    assert_eq!(mapping.writeback(), Err(()));
+    assert_eq!(quota(), (used + bytes, reserved + bytes));
+    mapping.writeback().unwrap();
+    assert_eq!(quota(), (used + 2 * bytes, reserved));
+    let raw = m.read_inode(file.ino() as u32).unwrap();
+    assert_eq!(m.read_file_block(&raw, 0).unwrap()[0], 0x77);
+    assert_eq!(m.read_file_block(&raw, 2).unwrap()[0], 0x44);
 }

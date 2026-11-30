@@ -69,6 +69,7 @@ impl Task {
             #[cfg(feature = "debug-lockdep")]
             lockdep: alloc::boxed::Box::new(sync::lock_order::TaskLocks::new()),
             core: TaskCore {
+                fault_reentry: hal::fault_reentry::FaultState::new(),
                 #[cfg(feature = "debug-smp")]
                 dbg_canary_head: AtomicU64::new(task_canary_head(tid)),
                 tid,
@@ -188,14 +189,6 @@ impl Task {
                 pkey_rights:   AtomicU64::new(crate::pkey_rights::init_value()),
                 shstk_features: AtomicU64::new(0),
                 shstk_locked:   AtomicU64::new(0),
-                #[cfg(target_arch = "aarch64")]
-                svc_frame:     core::sync::atomic::AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_frame:   AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_rsp:     AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_rip:     AtomicU64::new(0),
                 seccomp_filters: Spinlock::new(alloc::vec::Vec::new()),
                 seccomp_mode:    AtomicU8::new(0),
                 robust_list_head: AtomicU64::new(0),

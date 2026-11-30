@@ -394,6 +394,17 @@ struct LiveIdleCpu;
 #[cfg(target_os = "oxide-kernel")]
 impl idle::IdleOps for LiveIdleCpu {
     /// # C: O(1)
+    fn disable_irqs(&mut self) {
+        #[cfg(target_arch = "aarch64")] use hal_aarch64::ArmIrqGate as Gate;
+        #[cfg(target_arch = "x86_64")] use hal_x86_64::X86IrqGate as Gate;
+        // SAFETY: the idle task owns the local IRQ mask until the park exits.
+        unsafe { use sync::IrqGate; let _ = Gate::save_disable(); }
+    }
+
+    /// # C: O(1)
+    fn need_resched(&self) -> bool { preempt::need_resched() }
+
+    /// # C: O(1)
     fn irqs_enabled(&self) -> bool { !preempt::irqs_disabled() }
 
     /// # C: O(1) plus the park

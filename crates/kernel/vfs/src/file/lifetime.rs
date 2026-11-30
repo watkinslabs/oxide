@@ -22,16 +22,6 @@ impl Drop for File {
                 crate::mount::dissolve_anon(&m);
             }
         }
-        // Release the inode write reference this description took at open
-        // (Linux `__fput` → `put_file_access`). Held for the WHOLE lifetime of
-        // the description, so a running executable stays `ETXTBSY`-protected
-        // against write-opens until the last fd referring to it is closed.
-        if self.holds_write_ref() { self.inode.put_write_access(); }
-        // …and the reader reference (Linux `put_file_access` →
-        // `i_readcount_dec`), taken by the same constructor that took the
-        // write one. A lease requester learns it is alone only once every
-        // other description that had the file open has been through here.
-        if self.holds_read_ref() { self.inode.i_readcount_dec(); }
         self.release_epoll_links();
         // Drop any lease / dnotify registration (Linux `__fput` → `locks_remove_file`
         // / `dnotify_flush`). Weaks self-expire, but prune eagerly + fix the counters.
@@ -80,6 +70,19 @@ impl Drop for File {
         // is held here (only atomics read above); on_release must not
         // block or panic. pty MASTER uses this to hang up the slave.
         self.f_op.on_release_file(self);
+        // Release the inode write reference this description took at open
+        // (Linux `__fput` → `put_file_access`). Held for the WHOLE lifetime of
+        // the description, so a running executable stays `ETXTBSY`-protected
+        // against write-opens until the last fd referring to it is closed.
+        if self.holds_write_ref() { self.inode.put_write_access(); }
+        if self.f_mode.contains(super::Fmode::WRITER) {
+            if let Some(m) = self.vfsmount() { crate::mount::mnt_put_write_access(&m); }
+        }
+        // …and the reader reference (Linux `put_file_access` →
+        // `i_readcount_dec`), taken by the same constructor that took the
+        // write one. A lease requester learns it is alone only once every
+        // other description that had the file open has been through here.
+        if self.holds_read_ref() { self.inode.i_readcount_dec(); }
         // D11: release the `d_count` ref taken in `new_at` (Linux `dput` in
         // `__fput`). At zero the dentry is unused — `d_op->d_delete` may evict
         // it (pseudo-fs), otherwise it joins the dcache LRU for the shrinker.

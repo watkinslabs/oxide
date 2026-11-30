@@ -9,6 +9,25 @@ use super::hooks::RunStats;
 use super::switch::{schedule, schedule_once};
 use crate::live::runqueue::{global, install_global, uninstall_global, Runqueue};
 
+impl AsRef<hal::fault_reentry::FaultState> for Task {
+    fn as_ref(&self) -> &hal::fault_reentry::FaultState { &self.core.fault_reentry }
+}
+
+#[cfg(target_os = "oxide-kernel")]
+fn fault_owner() -> Option<hal::fault_reentry::TaskOwner> {
+    use crate::live::runqueue::RqIrq;
+    // SAFETY: IRQ exclusion stabilizes the local runqueue from CPU lookup
+    // through cloning its current reference. The returned pin survives migration.
+    unsafe {
+        let flags = RqIrq::save_disable();
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        let task = global().map(|rq| rq.current_arc() as hal::fault_reentry::TaskOwner);
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        RqIrq::restore(flags);
+        task
+    }
+}
+
 /// Counters incremented by the schedule paths. Hosted-test access
 /// via the `RunStats` snapshot returned from teardown.
 pub(super) static VOLUNTARY: AtomicU32 = AtomicU32::new(0);
@@ -53,6 +72,8 @@ pub unsafe fn install_default_runqueue() {
         #[cfg(target_arch = "aarch64")]
         { hal_aarch64::ArmCpuOps::current_cpu() as u16 }
     };
+    #[cfg(target_os = "oxide-kernel")]
+    hal::fault_reentry::set_current_owner(fault_owner);
     let idle = build_idle_task(cpu);
     // SAFETY: per fn contract; first writer wins; we just confirmed `global().is_none()`.
     unsafe { build_and_install_runqueue(cpu, idle); }
@@ -184,7 +205,22 @@ pub fn current() -> Option<&'static Task> {
         task.debug_check_canary("current_ref");
         Some(task)
     }
-    #[cfg(not(all(target_os = "oxide-kernel", target_arch = "x86_64")))]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
+    {
+        // CPU selection and its runqueue's current pointer form one snapshot.
+        // Once identified, the executing task stays alive through migration.
+        // SAFETY: no scheduling or sleeping in the local runqueue lookup;
+        // restore the caller's IRQ state even when no runqueue is installed.
+        unsafe {
+            let flags = hal_aarch64::ArmIrqGate::save_disable();
+            core::sync::atomic::compiler_fence(Ordering::SeqCst);
+            let task = global().map(|rq| rq.current_ref());
+            core::sync::atomic::compiler_fence(Ordering::SeqCst);
+            hal_aarch64::ArmIrqGate::restore(flags);
+            task
+        }
+    }
+    #[cfg(not(target_os = "oxide-kernel"))]
     {
         let rq = global()?;
         // SAFETY: the installed local runqueue owns the currently executing task.

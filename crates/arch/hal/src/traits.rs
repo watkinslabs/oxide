@@ -115,20 +115,15 @@ pub trait MmuOps {
     /// # C: O(1) local
     fn flush_all_local();
 
-    /// Like `map` but installs into the page-table tree rooted at
-    /// `root_pa` instead of the active CR3 / TTBR0. Used by
-    /// `AddressSpace::fork` per docs/11§7 to populate child page
-    /// tables without temporarily activating them.
-    /// Returns the displaced frame like [`MmuOps::map`] (`Some(old_pa)` iff a
-    /// different present leaf was torn down). Fork populates a FRESH child
-    /// root, so in practice this is always `None`; the return keeps the two
-    /// installers symmetric for callers that account displaced frames.
-    /// # SAFETY: caller asserts `root_pa` is a valid kernel-owned
-    /// PT root frame; `va` and `pa` aligned per `size`; per-AS PT
-    /// lock held.
-    /// # C: O(1)
-    /// # Ctx: under PT lock per `06§3.6`
-    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa>;
+    /// Install an explicit-root leaf without displacing another mapping. Take
+    /// the supplied spare only to publish a missing intermediate table. Return
+    /// AllocFailed when another table is needed, or the actual walker conflict.
+    /// # Safety
+    /// The caller serializes this root and owns aligned, live frames. Every
+    /// supplied spare must be an unpublished table charged to this root.
+    /// # C: O(walk depth)
+    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize,
+        spare: &mut Option<u64>) -> Result<(), pt_walker::WalkErr>;
 
     /// Move one raw 4 KiB leaf within an explicit user root. The leaf is not
     /// decoded: present, swap, migration, and marker state all move exactly

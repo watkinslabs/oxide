@@ -220,3 +220,52 @@ fn private_and_shared_vmas_share_the_canonical_file_interval_owner() {
     assert!(mm.tear_file_page_if(uva(0x5000), &rmap, 8, || { tears += 1; true }));
     assert_eq!(tears, 1, "the live private file page reaches the machine half once");
 }
+
+#[test]
+fn writeback_rearms_shared_alias_with_mmap_exclusive_and_flushes_without_pt_lock() {
+    let owner = FileRmap::new();
+    let backing: Arc<dyn FileBacking> = Arc::new(TestBacking { rmap: owner.clone() });
+    let mm = AddressSpace::new(0x23000).unwrap();
+    for (va, flags, may) in [
+        (0x4000, VmaFlags::SHARED, VmaProt::READ | VmaProt::WRITE),
+        (0x8000, VmaFlags::PRIVATE, VmaProt::READ | VmaProt::WRITE),
+        (0xc000, VmaFlags::SHARED, VmaProt::READ),
+    ] {
+        mm.mmap_with_may(Some(uva(va)), 0x2000, VmaProt::READ, may, flags,
+            VmaBacking::File { backing: backing.clone(), off: 0x7000 }, true).unwrap();
+    }
+    let _exclusive = mm.vmas.write();
+    let mut protected = None;
+    let mut flushed = None;
+    owner.clean_shared_page(8, |target, va| {
+        assert!(target.try_reclaim_pt().is_none());
+        assert_eq!(protected.replace(va), None);
+        true
+    }, |target, va| {
+        assert!(target.try_reclaim_pt().is_some());
+        assert_eq!(owner.live_target_count(), 3);
+        flushed = Some(va);
+    });
+    assert_eq!((protected, flushed), (Some(0x5000), Some(0x5000)));
+}
+
+#[test]
+fn replaced_shared_interval_never_authorizes_an_old_writeback_visit() {
+    let owner = FileRmap::new();
+    let backing: Arc<dyn FileBacking> = Arc::new(TestBacking { rmap: owner.clone() });
+    let mm = AddressSpace::new(0x24000).unwrap();
+    let install = |off| mm.mmap(Some(uva(0x4000)), 0x1000, VmaProt::READ | VmaProt::WRITE,
+        VmaFlags::SHARED, VmaBacking::File { backing: backing.clone(), off }, true).unwrap();
+    install(0);
+    for index in 0..128 {
+        owner.visit_range(index, index + 1, |seq, target, va, _, _| {
+            mm.munmap(uva(va), 0x1000).unwrap();
+            install((index + 1) * hal::PAGE_SIZE_BYTES);
+            assert!(!owner.with_writable_pte(seq, &target, || panic!("stale VA reused")));
+        });
+    }
+    let mut last = None;
+    owner.clean_shared_page(128, |_, va| { last = Some(va); false },
+        |_, _| panic!("unchanged PTE flushed"));
+    assert_eq!(last, Some(0x4000));
+}

@@ -38,7 +38,8 @@ impl Mount {
             let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
             let jsb = super::JournalSuperblock::parse(&sb_bytes)
                 .map_err(super::map_journal_superblock_error)?;
-            self.mark_journal_clean_seq(&log, &jsb, last_seq)
+            self.mark_journal_clean_seq(&log, &jsb, last_seq.wrapping_add(1),
+                || pending.iter().map(|transaction| transaction.staged.len()).sum())
         });
         if result.is_err() {
             // A commit can publish a newer transaction while this pass is
@@ -97,17 +98,6 @@ impl Mount {
         crate::fsync_latency::report(b"target-write", started_ns,
             pending.iter().map(|p| p.staged.len() as u64).sum());
 
-        #[cfg(feature = "debug-fsync-latency")]
-        let flush_started_ns = crate::fsync_latency::now_ns();
-        // The clean marker is allowed to lag: if it is lost, recovery repeats
-        // an idempotent metadata transaction. If it is observed as clean, the
-        // preceding flush proves every target block reached stable storage.
-        if self.behaviour().barrier {
-            self.dev.flush().map_err(|_| MountError::BlockIo)?;
-        }
-        #[cfg(feature = "debug-fsync-latency")]
-        crate::fsync_latency::report(b"target-flush", flush_started_ns,
-            pending.iter().map(|p| p.staged.len() as u64).sum());
         Ok(())
     }
 }

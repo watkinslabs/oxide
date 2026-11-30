@@ -62,6 +62,9 @@ pub(crate) fn link_path_at(srcp: &vfs::VfsPath, dirfd: i32, raw_link: &str) -> i
     if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
     if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&src) { return rv; }
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: 0 };
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = { let _g = parent.inode.inode_lock(); parent.inode.link_child(&src, &name, &ctx) };
     match r {
         Ok(())  => {

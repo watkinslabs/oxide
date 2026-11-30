@@ -1,12 +1,4 @@
-//! A2 (ext4fix §2.2): a rw ext4 mount marks the on-disk superblock
-//! not-cleanly-unmounted (clears `EXT4_VALID_FS`) + bumps `s_mnt_count` +
-//! records `s_mtime`; a clean unmount (Ext4Mount drop) restores `EXT4_VALID_FS`.
-//!
-//! Without this the superblock state never reflects an oxide session, so a
-//! real-Linux `e2fsck` / `mount` cannot tell a crashed fs from a clean one
-//! (the fsck-interop half of the "uncleanly shut down" divergence).
-//!
-//! Image: mini-j.img (journaled — the SB writeback runs through run_journaled).
+//! A journalled writable mount advertises recovery and preserves its saved validity state.
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -37,15 +29,16 @@ fn shared_disk() -> Arc<dyn BlockDevice> {
     disk
 }
 
-/// Read `(s_state, s_mnt_count)` straight off the backing device.
-fn read_sb(disk: &Arc<dyn BlockDevice>) -> (u16, u16) {
+/// Read state, mount count and incompatible features directly from the medium.
+fn read_sb(disk: &Arc<dyn BlockDevice>) -> (u16, u16, u32) {
     let mut req = BlockRequest {
         op: BlockOp::Read, start_block: 0, len_blocks: 4, buffer: alloc::vec![0u8; 2048], ..Default::default() };
     disk.submit_sync(&mut req).expect("read sb");
     let b = &req.buffer;
     let state = u16::from_le_bytes([b[SB_BYTE + OFF_STATE], b[SB_BYTE + OFF_STATE + 1]]);
     let mnt = u16::from_le_bytes([b[SB_BYTE + OFF_MNT_COUNT], b[SB_BYTE + OFF_MNT_COUNT + 1]]);
-    (state, mnt)
+    let off = SB_BYTE + ext4::superblock::SB_OFF_FEATURE_INCOMPAT;
+    (state, mnt, u32::from_le_bytes(b[off..off+4].try_into().unwrap()))
 }
 
 #[test]
@@ -54,18 +47,20 @@ fn mount_marks_dirty_unmount_marks_clean() {
     NOW.store(T_MOUNT, core::sync::atomic::Ordering::Relaxed);
 
     let disk = shared_disk();
-    let (state0, mnt0) = read_sb(&disk);
+    let (state0, mnt0, inc0) = read_sb(&disk);
     assert_eq!(state0 & EXT4_VALID_FS, EXT4_VALID_FS, "image starts cleanly unmounted");
 
-    // Mount rw: VALID_FS clears, mount count bumps.
+    assert_eq!(inc0 & ext4::superblock::INCOMPAT_RECOVER, 0);
     let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("mount");
-    let (state1, mnt1) = read_sb(&disk);
-    assert_eq!(state1 & EXT4_VALID_FS, 0, "rw mount clears VALID_FS (not-clean)");
+    let (state1, mnt1, inc1) = read_sb(&disk);
+    assert_eq!(state1, state0, "journalled mounts preserve on-disk validity");
+    assert_ne!(inc1 & ext4::superblock::INCOMPAT_RECOVER, 0);
     assert_eq!(mnt1, mnt0.wrapping_add(1), "mount count bumped");
 
-    // Clean unmount (drop): VALID_FS restored.
+
     drop(m);
-    let (state2, mnt2) = read_sb(&disk);
+    let (state2, mnt2, inc2) = read_sb(&disk);
     assert_eq!(state2 & EXT4_VALID_FS, EXT4_VALID_FS, "clean unmount restores VALID_FS");
+    assert_eq!(inc2 & ext4::superblock::INCOMPAT_RECOVER, 0);
     assert_eq!(mnt2, mnt1, "unmount does not bump the mount count");
 }

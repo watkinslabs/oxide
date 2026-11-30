@@ -316,10 +316,12 @@ impl EpollData {
     pub(super) fn rescan_levels(&self) {
         let entries = self.entries.lock().clone();
         for item in entries {
-            let state = item.state.lock();
-            let queue = state.active && state.armed
-                && state.events & EPOLLET == 0 && item.ready(state.events) != 0;
-            drop(state);
+            let (active, armed, events) = {
+                let state = item.state.lock();
+                (state.active, state.armed, state.events)
+            };
+            let queue = active && armed
+                && events & EPOLLET == 0 && item.ready(events) != 0;
             if queue {
                 #[cfg(feature = "debug-epoll")]
                 if diag_slot() {
@@ -337,9 +339,10 @@ impl EpollData {
     /// Earliest monotonic deadline at which a timer-backed interest can become
     /// ready without a source callback. # C: O(N_entries)
     pub(super) fn next_poll_deadline(&self) -> Option<u64> {
-        self.entries.lock().iter().filter_map(|item| {
-            let state = item.state.lock();
-            if !state.active || !state.armed { return None; }
+        let entries = self.entries.lock().clone();
+        entries.iter().filter_map(|item| {
+            let live = { let state = item.state.lock(); state.active && state.armed };
+            if !live { return None; }
             item.file.upgrade().and_then(|file| file.poll_deadline_ns())
         }).min()
     }
@@ -350,11 +353,13 @@ impl EpollData {
     pub(super) fn queue_expired_deadlines(&self, now_ns: u64) {
         let entries = self.entries.lock().clone();
         for item in entries {
-            let state = item.state.lock();
-            let expired = state.active && state.armed
+            let (active, armed, events) = {
+                let state = item.state.lock();
+                (state.active, state.armed, state.events)
+            };
+            let expired = active && armed
                 && item.file.upgrade().and_then(|file| file.poll_deadline_ns()).is_some_and(|d| d <= now_ns)
-                && item.ready(state.events) != 0;
-            drop(state);
+                && item.ready(events) != 0;
             if expired { EpItem::queue(&item, false); }
         }
     }
@@ -562,3 +567,7 @@ mod identity_tests;
 #[cfg(test)]
 #[path = "epoll/deadline_tests.rs"]
 mod deadline_tests;
+
+#[cfg(test)]
+#[path = "epoll/callback_tests.rs"]
+mod callback_tests;

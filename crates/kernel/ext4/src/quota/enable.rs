@@ -88,6 +88,10 @@ fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaT
         None => Arc::new(Ext4QuotaOps::new(st.clone())),
     };
     let ext4 = ops_as_ext4(ops.as_ref()).ok_or(vfs::VfsError::Einval)?;
+    // SAFETY: quota activation owns no mapping or page lock. Existing dirty
+    // blocks cannot be added, converted, transferred or discarded while this
+    // class is seeded from the quota file and the live mappings.
+    let _activation = unsafe { st.mount.quota_activation.write() };
     vfs::quota_on(sb, kind, fmt, ops.clone())?;
     ext4.set_file(kind, ino, fmt, hidden);
     sb.s_dquot.load_info(kind, info);
@@ -103,6 +107,26 @@ fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaT
         dq.set_dqblk(dqblk);
         sb.s_dquot.dqput(dq);
     }
+    let stores: Vec<_> = st.frame_stores.lock().iter().filter_map(|(&(number,_), store)|
+        store.upgrade().map(|store| (number,store))).collect();
+    let hydrate = (|| {
+        for (number, store) in stores {
+            let reserved = store.delayed.reserved_bytes(&st.mount);
+            if reserved == 0 || number == ino { continue; }
+            let raw = st.mount.read_inode(number).map_err(|_| vfs::VfsError::Eio)?;
+            let id = match kind {
+                vfs::QuotaType::User => raw.uid,
+                vfs::QuotaType::Group => raw.gid,
+                vfs::QuotaType::Project => raw.i_projid,
+            };
+            let dq = sb.s_dquot.dqget(vfs::Kqid { kind, id })?;
+            let result = dq.charge_unchecked(vfs::DquotUsage { space: 0, reserved_space: reserved, inodes: 0 });
+            sb.s_dquot.dqput(dq);
+            result?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = hydrate { rollback_quota_on(sb,kind,ext4)?; return Err(e); }
     Ok(())
 }
 

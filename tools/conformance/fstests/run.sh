@@ -12,6 +12,7 @@ args=$(cat "$run/cmdline")
 linux_img=$run/linux.bzImage
 out="$run/$guest"
 mkdir "$out" "$out/results"
+cp "$run/inputs.sha256" "$run/upstream-revision" "$run/selected-cases" "$out/"
 cp --sparse=always --reflink=auto "$run/base.img" "$out/root.img"
 cp --sparse=always --reflink=auto "$run/test-template.img" "$out/test.img"
 truncate -s 512M "$out/scratch.img"
@@ -23,6 +24,7 @@ for disk in root test scratch evidence; do
             -device "virtio-blk-pci,drive=$disk,serial=fstests-$disk,bus=pcie.0,disable-legacy=on")
 done
 qemu-system-x86_64 -machine q35 -accel kvm -cpu Haswell-v4 -smp 2 -m 4G -no-reboot -display none \
+    -qmp "unix:$out/qmp.sock,server=on,wait=off" \
     -device virtio-rng-pci,bus=pcie.0,disable-legacy=on -nic none -monitor none -serial "file:$out/serial.log" "${disks[@]}" "${boot[@]}" >"$out/qemu.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT

@@ -349,7 +349,7 @@ fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     vfs::quota_setquota(&sb2, qid, MemDqblk::new()).expect("clear quota");
     vfs::quota_sync(&sb2, vfs::QuotaType::Project).expect("sync clear");
     vfs::quota_off(&sb2, vfs::QuotaType::Project).expect("quota_off clear");
-    drop(sb2);
+    drop((sb2, _m2));
 
     let (_m3, sb3) = mount(disk);
     sb3.s_op.quota_on(&sb3, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, None).expect("quota_on final");

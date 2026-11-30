@@ -17,8 +17,8 @@ use super::super::state::RootfsState;
 pub(crate) struct Ext4FileData {
     pub(crate) st:        Arc<RootfsState>,
     pub(crate) ino:       u32,
-    /// Serialize a journal mode change against new direct submissions. Completions
-    /// retire their DIO tokens without reacquiring this admission semaphore.
+    /// Range changes exclude new direct submissions while existing tokens drain.
+    /// Completions retire their tokens without reacquiring admission.
     pub(crate) dio_admission: sched::rwsem::RwSem<()>,
     /// The on-disk `i_flags` word, held in memory the way the reference holds
     /// `EXT4_I(inode)->i_flags`. `stat` needs it for the statx attribute bits,
@@ -115,6 +115,17 @@ impl Ext4FileData {
         // atomic state changed by DioToken::drop, and no lock is held here.
         let _ = unsafe { sched::live::wait_event_uninterruptible(&self.dio_wait,
             || self.dio_count.load(Ordering::Acquire) == 0) };
+    }
+
+    /// Close admission before draining outstanding extent snapshots. The guard
+    /// spans the change so a new submitter cannot race the final zero count.
+    /// # C: O(in-flight completions)
+    pub(crate) fn exclude_dio(&self) -> sched::rwsem::RwSemWriteGuard<'_, ()> {
+        // SAFETY: process-context mutation enters before taking mapping locks
+        // needed by completion, and no spinlock is held while waiting.
+        let admission = unsafe { self.dio_admission.write() };
+        self.wait_dio();
+        admission
     }
 
     fn finish_swap_mutation(&self) {

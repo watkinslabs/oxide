@@ -5,7 +5,7 @@
 pub fn remount_flags(d: &Arc<Dentry>, flags: u64) -> KResult<()> {
     let namespace = current_namespace();
     let m = mount_exact_at(namespace.id(), d).ok_or(VfsError::Einval)?;
-    apply_remount(&m, flags)
+    remount_flags_by_id(m.mnt_id, flags)
 }
 
 /// As [`remount_flags`] but identifies the mount by the `mnt_id` the path walk
@@ -18,11 +18,12 @@ pub fn remount_flags(d: &Arc<Dentry>, flags: u64) -> KResult<()> {
 /// `/proc/sys` bind then succeeds instead of EINVAL (step NAMESPACE status=226
 /// once the procfs replication exposed the remount). # C: O(log N)
 pub fn remount_flags_by_id(mnt_id: u64, flags: u64) -> KResult<()> {
-    let m = mount_by_id(mnt_id).ok_or(VfsError::Einval)?;
+    let pin = MountPin::by_id(mnt_id).ok_or(VfsError::Einval)?;
+    let m = pin.mount();
     // [D32] Uniform cross-ns guard via `check_mnt` (the ns-AGNOSTIC `mount_by_id`
     // arena lookup must be gated before mutating a by-id handle).
-    if !check_mnt(&m) { return Err(VfsError::Einval); }
-    apply_remount(&m, flags)
+    if !check_mnt(m) { return Err(VfsError::Einval); }
+    apply_remount(m, flags)
 }
 
 /// `mount(2) MS_REMOUNT` for a non-bind remount: update the superblock flags
@@ -30,37 +31,40 @@ pub fn remount_flags_by_id(mnt_id: u64, flags: u64) -> KResult<()> {
 /// `MNT_*` option bits. A backend remount failure leaves both flag sets
 /// unchanged, matching Linux's fail-before commit shape. # C: O(dirty)
 pub fn remount_super_flags_by_id(mnt_id: u64, flags: u64, data: &str) -> KResult<()> {
-    let m = mount_by_id(mnt_id).ok_or(VfsError::Einval)?;
-    if !check_mnt(&m) { return Err(VfsError::Einval); }
-    let (old, new) = proposed_mnt_flags(&m, flags);
-    // Linux `do_remount`: the locked-flag ladder runs BEFORE the superblock is
-    // reconfigured, so a refused relax leaves the SB untouched.
-    if !can_change_locked_flags(&m, new) { return Err(VfsError::Eperm); }
-    if (new & MNT_RDONLY) != 0 && (old & MNT_RDONLY) == 0 && m.mnt_writers.load(Ordering::Acquire) > 0 {
-        return Err(VfsError::Ebusy);
-    }
-    let sb_set = ms_to_sb(flags);
-    m.sb.reconfigure_super(sb_set, SB_REMOUNT_MASK & !sb_set, data)?;
-    m.flags.store(new, Ordering::Release);
-    mntns::bump_gen(m.namespace_id());
-    Ok(())
+    let pin = MountPin::by_id(mnt_id).ok_or(VfsError::Einval)?;
+    let m = pin.mount();
+    if !check_mnt(m) { return Err(VfsError::Einval); }
+    m.sb.with_s_umount_write(|| {
+        {
+            let _write = MOUNT_WRITE.lock();
+            let (_, new) = proposed_mnt_flags(m, flags);
+            if !can_change_locked_flags(m, new) { return Err(VfsError::Eperm); }
+        }
+        let sb_set = ms_to_sb(flags);
+        m.sb.reconfigure_locked(sb_set, SB_REMOUNT_MASK & !sb_set, data, || Ok(()))?;
+        let _write = MOUNT_WRITE.lock();
+        let (_, new) = proposed_mnt_flags(m, flags);
+        m.flags.store(new, Ordering::Release);
+        mntns::bump_gen(m.namespace_id());
+        Ok(())
+    })
 }
 
 /// Shared option update for both [`remount_flags`] variants. `flags` is the
 /// mount(2) MS_* REQUEST mask; it is mapped to the per-mount MNT_* space
 /// ([`ms_to_mnt`]) before being committed (D10). # C: O(1)
 fn apply_remount(m: &Arc<Mount>, flags: u64) -> KResult<()> {
-    let (old, new) = proposed_mnt_flags(m, flags);
-    // Linux `do_reconfigure_mnt`: `can_change_locked_flags` → EPERM, ahead of the
-    // writer (EBUSY) check. An unprivileged user-namespace holder therefore
-    // cannot remount away a protection its parent namespace froze.
-    if !can_change_locked_flags(m, new) { return Err(VfsError::Eperm); }
-    if (new & MNT_RDONLY) != 0 && (old & MNT_RDONLY) == 0 && m.mnt_writers.load(Ordering::Acquire) > 0 {
-        return Err(VfsError::Ebusy);
-    }
-    m.flags.store(new, Ordering::Release);
-    mntns::bump_gen(m.namespace_id());
-    Ok(())
+    m.sb.with_s_umount_read(|| {
+        let _write = MOUNT_WRITE.lock();
+        let (old, new) = proposed_mnt_flags(m, flags);
+        if !can_change_locked_flags(m, new) { return Err(VfsError::Eperm); }
+        let _hold = if new & MNT_RDONLY != 0 && old & MNT_RDONLY == 0 {
+            Some(write_access::WriterHold::new(m)?)
+        } else { None };
+        m.flags.store(new, Ordering::Release);
+        mntns::bump_gen(m.namespace_id());
+        Ok(())
+    })
 }
 
 fn proposed_mnt_flags(m: &Arc<Mount>, flags: u64) -> (u64, u64) {
@@ -121,16 +125,42 @@ pub fn mnt_is_readonly(m: &Mount) -> bool {
     (m.flags.load(Ordering::Acquire) & MNT_RDONLY) != 0 || m.sb().is_readonly()
 }
 
-/// `mnt_want_write` (Linux): begin a write on `m`, EROFS if read-only, else
-/// bump the writer count (blocks a concurrent remount-RO). # C: O(1)
+/// Admit filesystem mutation before inode locks, holding both freeze and
+/// mount-remount protection until `mnt_drop_write`. # C: O(1) or sleeps
 pub fn mnt_want_write(m: &Mount) -> KResult<()> {
-    if mnt_is_readonly(m) { return Err(VfsError::Erofs); }
-    m.mnt_writers.fetch_add(1, Ordering::AcqRel);
+    if !m.sb().sb_start_write() { return Err(VfsError::Erofs); }
+    if let Err(error) = mnt_get_write_access(m) {
+        m.sb().sb_end_write();
+        return Err(error);
+    }
     Ok(())
 }
 
 /// `mnt_drop_write` (Linux): end a write begun by `mnt_want_write`. # C: O(1)
-pub fn mnt_drop_write(m: &Mount) { m.mnt_writers.fetch_sub(1, Ordering::AcqRel); }
+pub fn mnt_drop_write(m: &Mount) {
+    mnt_put_write_access(m);
+    m.sb().sb_end_write();
+}
+
+/// Scoped mount mutation admission, released on every return path.
+pub struct MountWriteGuard(Option<MountPin>);
+
+impl Drop for MountWriteGuard {
+    fn drop(&mut self) { if let Some(m) = self.0.take() { mnt_drop_write(m.mount()); } }
+}
+
+/// Hold the resolved mount across a namespace mutation. Anonymous paths have
+/// no mount; a vanished concrete mount is an error. # C: O(log N) or sleeps
+pub fn mount_write_guard(mnt_id: u64) -> KResult<MountWriteGuard> {
+    if mnt_id == 0 { return Ok(MountWriteGuard(None)); }
+    let m = MountPin::by_id(mnt_id).ok_or(VfsError::Enodev)?;
+    mount_write_guard_pin(Some(m))
+}
+
+pub(crate) fn mount_write_guard_pin(pin: Option<MountPin>) -> KResult<MountWriteGuard> {
+    if let Some(m) = &pin { mnt_want_write(m.mount())?; }
+    Ok(MountWriteGuard(pin))
+}
 
 /// `check_mnt`: true iff mount `m` belongs to the
 /// CALLER's mount namespace. The uniform guard that keeps a by-id / by-fd /

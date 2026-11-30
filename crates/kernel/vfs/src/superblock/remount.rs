@@ -1,0 +1,47 @@
+//! All live mount instances, including detached ones, participate in the
+//! superblock's readonly transition. Counts stay with the mounts themselves.
+
+use super::{SuperBlock, FREEZE_WAIT_LOCK};
+use alloc::{sync::{Arc, Weak}, vec::Vec};
+use core::sync::atomic::Ordering;
+use crate::{mount::Mount, KResult, VfsError};
+
+pub(super) struct ReadonlyTransition<'a>(&'a SuperBlock);
+
+impl Drop for ReadonlyTransition<'_> {
+    fn drop(&mut self) { self.0.s_readonly_remount.store(false, Ordering::SeqCst); }
+}
+
+impl SuperBlock {
+    pub(crate) fn link_mount(&self, m: &Arc<Mount>) {
+        self.s_mounts.lock().insert(m.mnt_id, Arc::downgrade(m));
+    }
+
+    pub(crate) fn unlink_mount(&self, id: u64) { self.s_mounts.lock().remove(&id); }
+
+    pub(crate) fn readonly_transition(&self) -> bool {
+        self.s_readonly_remount.load(Ordering::SeqCst)
+    }
+
+    /// Caller holds s_umount exclusively. In-flight namespace writes, shared
+    /// writable page faults, and file-lifetime mount references exclude RO.
+    pub(super) fn start_readonly_change(&self, going_ro: bool) -> KResult<ReadonlyTransition<'_>> {
+        {
+            let _gate = FREEZE_WAIT_LOCK.lock();
+            if going_ro && self.s_writers_count[..2].iter().any(|c| c.load(Ordering::Acquire) != 0) {
+                return Err(VfsError::Ebusy);
+            }
+            self.s_readonly_remount.store(true, Ordering::SeqCst);
+        }
+        let transition = ReadonlyTransition(self);
+        if !going_ro { return Ok(transition); }
+        let mut mounts = Vec::new();
+        {
+            let instances = self.s_mounts.lock();
+            mounts.try_reserve(instances.len()).map_err(|_| VfsError::Enomem)?;
+            mounts.extend(instances.values().filter_map(Weak::upgrade));
+        }
+        if mounts.iter().any(|m| m.writers() > 0) { return Err(VfsError::Ebusy); }
+        Ok(transition)
+    }
+}

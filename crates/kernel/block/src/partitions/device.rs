@@ -28,6 +28,7 @@ impl PartitionDevice {
 }
 
 impl BlockDevice for PartitionDevice {
+    fn is_read_only(&self) -> bool { self.parent.is_read_only() }
     fn block_size(&self) -> u32 { self.parent.block_size() }
     fn dax_region(&self) -> Option<crate::DaxRegion> {
         let parent = self.parent.dax_region()?;

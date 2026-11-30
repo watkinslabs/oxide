@@ -308,6 +308,9 @@ pub fn sector_size(dev_t: u32) -> Option<u32> {
     by_dev(dev_t).map(|d| d.dev.block_size())
 }
 
+/// Linux BLKROGET for a registered disk or partition. # C: O(disks)
+pub fn is_read_only(dev_t: u32) -> Option<bool> { by_dev(dev_t).map(|disk| disk.dev.is_read_only()) }
+
 #[cfg(test)]
 #[path = "devbridge/tests.rs"]
 mod tests;

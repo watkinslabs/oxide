@@ -44,9 +44,7 @@ pub struct RootfsState {
     /// Zero for a mount whose device is not a registered disk: nothing is
     /// accumulating its writes, so there is no baseline to take.
     pub wr_start: u64,
-    /// FIFREEZE state (Linux `sb->s_writers.frozen`). Set by
-    /// `Ext4SuperOps::freeze_fs`, cleared by `thaw_fs`. PER MOUNT.
-    pub frozen: core::sync::atomic::AtomicBool,
+
 }
 
 impl RootfsState {
@@ -63,7 +61,6 @@ impl RootfsState {
             orphans: sync::Spinlock::new(Vec::new()),
             cache_hits:   core::sync::atomic::AtomicU64::new(0),
             cache_misses: core::sync::atomic::AtomicU64::new(0),
-            frozen:       core::sync::atomic::AtomicBool::new(false),
         });
         // Every mount announces itself: the reports it publishes are per
         // mount, and this is the one point every open path funnels through.
@@ -141,6 +138,7 @@ impl RootfsState {
     pub fn set_sb(self: &Arc<Self>, sb: Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         self.mount.set_vfs_superblock(sb.clone());
         let live = sb.upgrade().ok_or(vfs::VfsError::Enodev)?;
+        live.set_fs_info(self.clone());
         // Linux publishes the on-disk timestamp window at mount time,
         // BEFORE the fs is usable, so `timestamp_truncate`
         // clamps utimes/current_time to what ext4 can actually store: whole
@@ -157,12 +155,20 @@ impl RootfsState {
                 .map_err(|_| vfs::VfsError::Einval)?;
         }
         *self.sb.lock() = sb;
-        if let Err(e) = self.enable_mount_quotas(&live, false) {
+        let setup = self.enable_mount_quotas(&live, false).and_then(|_| {
+            self.mount.finish_orphan_recovery(live.sb_rdonly()).map_err(|_| vfs::VfsError::Eio)
+        });
+        if let Err(err) = setup {
+            // Failed recovery must retain evidence on disk for the next mount.
+            crate::commit_timer::unregister(&self.mount);
+            if let Some(dev) = crate::sysfs::mount_dir(self) { crate::surfaces::run_withdraw(&dev); }
             self.mount.set_vfs_superblock(Weak::new());
             *self.sb.lock() = Weak::new();
-            return Err(e);
+            return Err(err);
         }
-        let _ = self.mount.orphan_cleanup();
+        // Recovery has finished. Ordinary mutations join the running
+        // transaction until writeback, journal pressure or an explicit sync.
+        if !live.sb_rdonly() { self.mount.begin_batch(); }
         Ok(())
     }
 
@@ -183,16 +189,6 @@ impl RootfsState {
     #[inline(never)]
     pub fn open(dev: Arc<dyn BlockDevice>) -> KResult<Arc<Self>> {
         let mount = Mount::open_with_orphan_cleanup(dev, false).map_err(|_| BlockError::Eio)?;
-        Ok(Self::new(Arc::new(mount)))
-    }
-
-    /// Open `dev` with the behavioural options already decided, so the open
-    /// itself can honour the ones that change what it does — `noload` being
-    /// the whole reason the parse runs first. # C: O(N_groups + 1024)
-    pub fn open_with_behaviour(dev: Arc<dyn BlockDevice>, behaviour: crate::mount_opts::Ext4Behaviour)
-        -> KResult<Arc<Self>>
-    {
-        let mount = Mount::open_with_behaviour(dev, false, behaviour).map_err(|_| BlockError::Eio)?;
         Ok(Self::new(Arc::new(mount)))
     }
 

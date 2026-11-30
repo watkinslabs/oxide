@@ -46,6 +46,8 @@ Form: `<doc>§<sec>` (e.g. `13§4`). Every reference must resolve. When user say
 
 ## Semantic verification (HARD RULE)
 
+Linux sources are behavioral reference material. Write independent native implementations and tests against Oxide APIs from verified observable contracts. Keep upstream source downloads outside this repository. External test suites may provide independent compatibility comparisons.
+
 Verify externally defined behavior (errno values, error ordering, capability checks, layouts, flag masks) against complete primary reference material before claiming it. Never assert from memory or summaries. Repository comments/docs state only the resulting ABI, observable behavior, invariant, or standard section — never name, path-link, quote, or cite external implementation source files. Tests are the durable provenance: encode verified behavior and error ordering so the contract is re-checkable without citing another codebase.
 
 **Validate the kernel from outside the implementation.** For a changed cross-subsystem contract, exercise the actual userspace entry points together. Run the applicable unmodified upstream test on Linux and Oxide with matched inputs. Where no upstream case covers the interaction, use the same focused userspace probe on both. Check the observation the caller depends on, including errors and ordering. For storage and lifetime changes, verify persistence with an independent reader or offline checker. When asynchronous work is involved, cover both queued and in-flight work across teardown and reuse. A hosted test can isolate the cause. Report guest results, skips, and unverified cases separately.
@@ -344,7 +346,9 @@ git worktree add -b "$name" ../kernel-${name%%-*} origin/main
 
 **Pre-push gate red on `main` itself:** first prove it is pre-existing (your branch touches none of the failing crates; or the same gate fails on a clean `origin/main`), then file or cite the `KI-NNNN` row for the breakage, then push with ONLY the specific `SKIP_*` flag that gate names (`SKIP_LINT_RATCHET`/`SKIP_HOSTED_GATE`/`SKIP_TEST_BUILD_GATE`/`SKIP_FEATURE_GATE`/`SKIP_STACK_GATE`/`SKIP_SMOKE`) and say so in the PR body. Never blanket-skip gates your change could actually fail, and never skip without the ledger row — a bypass with no row is a hidden disable. **Never pipe a state-changing command when its exit status is the evidence** (`git push | tail` reports `tail`'s status): run it directly or check `${PIPESTATUS[0]}`; before reporting a push landed, fetch and verify the remote ref SHA.
 
-**PRs:** `gh pr create` then `gh pr merge --merge --delete-branch=true`; no local merges to `main`; delete remote + local branch on merge.
+**Canonical integration remote:** `origin` is GitFoundry for this checkout. Local `main` tracks `origin/main`; `github` is a mirror and must not supply integration baselines. Verify remote URLs and refs before choosing a PR client. Use `gf pr create --base main --head <branch> --body-file <file>` and `gf pr merge <number> --merge --delete-branch` for GitFoundry. No local merges to `main`; delete finished remote and local branches after server merge.
+
+**Close the integration cohort before the next branch.** Commit and push the coherent current work, merge its validated PR, fetch the canonical remote, fast-forward local main, and start the next branch from that exact main. Reuse the current working checkout when practical. Audit refs and worktrees before fan-out; an old branch name does not prove missing work. Check ancestry, patch equivalence and current production callers before replaying an older change. Remove merged or proven superseded refs, preserving any genuinely unique unfinished work until reconciled. Agent implementation work has explicit file ownership and no independent merge authority.
 
 **Never (without explicit user confirmation):**
 - Force-push to `main` or anyone else's branch.

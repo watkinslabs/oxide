@@ -102,7 +102,7 @@ impl Mount {
     {
         if self.batch_is_running() { return self.run_batch_handle(f); }
         self.txn_acquire();
-        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, false));
+        let r = self.check_journal_writable().and_then(|()| self.run_immediate(f));
         self.txn_release();
         r
     }
@@ -116,7 +116,7 @@ impl Mount {
     {
         if self.batch_is_running() { return self.run_batch_handle(f); }
         self.txn_acquire();
-        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, true));
+        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, |m, blocks| m.commit_metadata_deferred(blocks)));
         self.txn_release();
         r
     }
@@ -133,10 +133,22 @@ impl Mount {
     fn run_batch_handle<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
-        self.txn_acquire();
+        let me = ctx_id();
+        loop {
+            self.txn_acquire();
+            let admitted = {
+                let state = self.state.lock();
+                !state.sealing_handles || state.handles.contains_key(&me)
+            };
+            if admitted { break; }
+            self.txn_release();
+            // SAFETY: top-level admission waits with the transaction gate released.
+            unsafe { sched::live::wait_event_uninterruptible(&self.batch_wait,
+                || !self.state.lock().sealing_handles); }
+        }
         if let Err(e) = self.check_journal_writable() { self.txn_release(); return Err(e); }
         if !self.batch_is_running() {
-            let r = self.run_journaled_inner(f, false);
+            let r = self.run_immediate(f);
             self.txn_release();
             return r;
         }
@@ -155,6 +167,13 @@ impl Mount {
         self.batch_wait.wake_all();
         if result.is_ok() { self.maybe_commit_batch()?; }
         result
+    }
+
+    pub(crate) fn current_handle(&self) -> bool {
+        let id = ctx_id();
+        let state = self.state.lock();
+        state.handles.contains_key(&id) || (!state.batch && state.shadow.is_some()
+            && self.txn_owner.load(::core::sync::atomic::Ordering::Acquire) == id)
     }
 
     /// Try to claim the transaction gate, retaining same-context reentrancy.
@@ -221,17 +240,20 @@ impl Mount {
             .frames.push(alloc::collections::BTreeMap::new());
     }
 
-    fn run_journaled_inner<R, F>(&self, f: F, defer_checkpoint: bool) -> Result<R, MountError>
+    fn run_immediate<R>(&self, f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError> {
+        let outer = self.state.lock().shadow.is_none();
+        let value = self.run_journaled_inner(f, |m, blocks| m.commit_metadata_deferred(blocks))?;
+        if outer { self.checkpoint_pending()?; }
+        Ok(value)
+    }
+
+    pub(crate) fn run_journaled_inner<R, F>(&self, f: F,
+        publish: impl FnOnce(&Self, Vec<StagedBlock>) -> Result<u32, MountError>) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
         let (already_open, batch) = { let s = self.state.lock(); (s.shadow.is_some(), s.batch) };
         if already_open {
             if !batch { return f(self); }
-            // Batch mode: this op JOINS the running transaction. Push an undo
-            // frame so a failure rolls back only THIS op's staged blocks (and
-            // its metadata-buffer mutations, refreshed from the restored shadow)
-            // without discarding prior batched ops. Success merges the frame up
-            // (or drops it at top level, leaving the writes in the running txn).
             self.batch_frame_push();
             let r = f(self);
             match r {
@@ -240,39 +262,24 @@ impl Mount {
             }
         } else {
             self.state.lock().shadow = Some(alloc::collections::BTreeMap::new());
-            let r = f(self);
-            let shadow = self.state.lock().shadow.take().unwrap_or_default();
-            match r {
-                Ok(v) => {
-                    if !shadow.is_empty() {
-                        let staged: Vec<StagedBlock> = shadow.into_iter()
-                            .map(|(target_lba, data)| StagedBlock { target_lba, data })
-                            .collect();
-                        if defer_checkpoint {
-                            self.commit_metadata_deferred(staged.clone())?;
-                        } else {
-                            self.commit_metadata(staged.clone())?;
-                        }
-                        self.cache_committed(&staged);
-                        let mut s = self.state.lock();
-                        for entry in s.metadata_buffers.values() {
-                            entry.buffer.transaction_owner.store(0, ::core::sync::atomic::Ordering::Release);
-                        }
-                        s.block_bitmap_cache.clear();
-                        s.group_free_order.clear();
-                        s.group_free_order_index.clear();
-                        s.group_avg_fragment_order.clear();
-                        s.group_avg_fragment_index.clear();
-                        s.committed_generation = s.running_generation;
-                        s.running_generation = 0;
+            let result = f(self).and_then(|value| {
+                let staged: Vec<StagedBlock> = self.state.lock().shadow.as_ref().into_iter().flatten()
+                    .map(|(&target_lba, data)| StagedBlock { target_lba, data: data.clone() }).collect();
+                if !staged.is_empty() {
+                    publish(self, staged.clone())?;
+                    self.cache_committed(&staged);
+                    let mut state = self.state.lock();
+                    for entry in state.metadata_buffers.values() {
+                        entry.buffer.transaction_owner.store(0, ::core::sync::atomic::Ordering::Release);
                     }
-                    Ok(v)
+                    state.committed_generation = state.running_generation;
+                    state.running_generation = 0;
                 }
-                Err(e) => {
-                    self.refresh_cached_meta();
-                    Err(e)
-                }
-            }
+                Ok(value)
+            });
+            self.state.lock().shadow.take();
+            self.refresh_cached_meta();
+            result
         }
     }
 
@@ -284,8 +291,7 @@ impl Mount {
     pub(crate) fn run_journaled_joined<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
-        let batch = { let s = self.state.lock(); s.shadow.is_some() && s.batch };
-        if !batch { return f(self); }
+        if !self.batch_is_running() { return f(self); }
         self.batch_frame_push();
         match f(self) {
             Ok(v) => { self.batch_frame_commit(); Ok(v) }
@@ -362,8 +368,8 @@ impl Mount {
         let tid = s.running_generation;
         if tid == 0 { return; }
         let e = s.inode_generations.entry(ino).or_insert((0, 0));
-        e.0 = tid;
-        if datasync { e.1 = tid; }
+        e.0 = e.0.max(tid);
+        if datasync { e.1 = e.1.max(tid); }
     }
 
     pub(crate) fn inode_sync_needed(&self, ino: u32, datasync: bool) -> bool {
@@ -418,12 +424,23 @@ impl Mount {
     /// superblock rather than maintaining a second mutable counter.
     /// # C: O(1) cached metadata read
     pub fn state_free_blocks(&self) -> u64 {
-        let Ok(sb) = self.read_meta_byte_range(
-            crate::superblock::SUPERBLOCK_OFFSET,
-            crate::superblock::SUPERBLOCK_LEN) else { return self.sb.free_blocks_count; };
-        let lo = u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_BLOCKS_LO..crate::superblock::SB_OFF_FREE_BLOCKS_LO + 4].try_into().unwrap()) as u64;
-        let hi = u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_BLOCKS_HI..crate::superblock::SB_OFF_FREE_BLOCKS_HI + 4].try_into().unwrap()) as u64;
-        (hi << 32) | lo
+        let bs = u64::from(self.sb.block_size);
+        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
+        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let decode = |bytes: &[u8]| {
+            let sb = &bytes[offset..];
+            let read = |off: usize| u32::from_le_bytes(sb[off..off+4].try_into().unwrap()) as u64;
+            read(crate::superblock::SB_OFF_FREE_BLOCKS_LO) | read(crate::superblock::SB_OFF_FREE_BLOCKS_HI) << 32
+        };
+        {
+            let state = self.state.lock();
+            if let Some(block) = state.shadow.as_ref().and_then(|shadow| shadow.get(&lba)) {
+                if block.len() == bs as usize { return decode(block); }
+            } else if let Some(block) = state.metadata_cache.get(&lba) {
+                if block.len() == bs as usize { return decode(block); }
+            }
+        }
+        self.read_metadata_block_shared(lba).map_or(self.sb.free_blocks_count, |bytes| decode(&bytes))
     }
 
     /// Read the authoritative free-inodes counter from the superblock buffer.

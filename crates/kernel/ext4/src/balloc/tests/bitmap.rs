@@ -1,5 +1,8 @@
-use super::*;
-
+use super::{find_first_clear, group_first_block, init_block_bitmap_for_group};
+use super::bitmap::blocks_in_group_sb;
+use super::request::stream_goal_slot_with_slots;
+use super::runs::{find_contiguous_run, find_goal_run};
+use crate::{gdt, Mount, MountError, Superblock};
 
 fn test_sb(blocks: u32, bpg: u32, ipg: u32, reserved_gdt: u16) -> Superblock {
     let mut b = [0u8; crate::superblock::SUPERBLOCK_LEN];
@@ -142,4 +145,43 @@ fn block_uninit_bitmap_marks_last_group_tail_used() {
     assert!(!bit_set(&bm, 100), "last real block remains allocatable unless metadata owns it");
     assert!(bit_set(&bm, 101), "tail bit past group end must be used");
     assert_eq!(find_first_clear(&bm, sb.blocks_per_group), Some(2));
+}
+
+#[test]
+fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
+    use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+
+    let bytes = include_bytes!("../../../tests/mini.img");
+    let disk = MemDisk::<sync::TaskList>::new(512, bytes.len() as u64 / 512);
+    disk.submit_sync(&mut BlockRequest {
+        op: BlockOp::Write, start_block: 0, len_blocks: (bytes.len() / 512) as u32,
+        buffer: bytes.to_vec(), ..Default::default()
+    }).unwrap();
+    let mount = Mount::open(disk.clone()).unwrap();
+    let group = mount.group_desc(0).unwrap();
+    let bitmap = |m: &Mount| m.read_metadata_block(group.block_bitmap).unwrap();
+    let snapshot = |m: &Mount| (m.state_free_blocks(), m.group_desc(0).unwrap().free_blocks_count, bitmap(m));
+    let original = snapshot(&mount);
+    let inode_snapshot = |m: &Mount| {
+        (m.state_free_inodes(), m.group_desc(0).unwrap().free_inodes_count,
+         m.read_metadata_block(group.inode_bitmap).unwrap())
+    };
+    let original_inodes = inode_snapshot(&mount);
+    let ino = (mount.sb.first_ino..=mount.sb.inodes_count).find(|&n| !mount.inode_allocated(n).unwrap()).unwrap();
+    mount.begin_batch();
+    mount.run_journaled(|handle| {
+        for index in 0..3 {
+            handle.fail_metadata_write_after_for_tests(index);
+            assert_eq!(handle.try_alloc_in_group(0), Err(MountError::BlockIo));
+            assert_eq!(snapshot(handle), original);
+            handle.fail_metadata_write_after_for_tests(index);
+            assert_eq!(handle.claim_replayed_inode(ino, true), Err(MountError::BlockIo));
+            assert_eq!(inode_snapshot(handle), original_inodes);
+        }
+        Ok(())
+    }).unwrap();
+    mount.commit_batch().unwrap();
+    let reopened = Mount::open(disk).unwrap();
+    assert_eq!(snapshot(&reopened), original);
+    assert_eq!(inode_snapshot(&reopened), original_inodes);
 }

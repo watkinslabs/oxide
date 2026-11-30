@@ -236,6 +236,7 @@ pub fn init_blk(init: BlkInit) -> u32 {
         bounce_dma,
         // The reference derives the queue's write-cache mode straight from
         // the negotiated `F_FLUSH` bit: that bit IS the cache mode.
+        read_only: init.drv_features & virtio::blk::VIRTIO_BLK_F_RO != 0,
         write_cache: virtio::cache_mode_writeback(init.drv_features),
         zoned,
         poisoned: core::sync::atomic::AtomicBool::new(false),

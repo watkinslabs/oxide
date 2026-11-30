@@ -14,6 +14,7 @@ use super::{idle_park, IdleOps};
 #[derive(Default)]
 struct Cpu {
     irqs_on: bool,
+    wake: bool,
     /// Platform driver present, and whether its park admits interrupts.
     driver: Option<bool>,
     halts: u32,
@@ -32,6 +33,11 @@ impl Cpu {
 }
 
 impl IdleOps for Cpu {
+    fn disable_irqs(&mut self) { self.irqs_on = false; }
+    fn need_resched(&self) -> bool {
+        assert!(!self.irqs_on, "IRQ may consume the wake before halt");
+        self.wake
+    }
     fn irqs_enabled(&self) -> bool { self.irqs_on }
     fn cpuidle_park(&mut self) -> bool {
         let Some(admits) = self.driver else { return false };
@@ -56,6 +62,8 @@ impl IdleOps for Cpu {
 struct MaskedHaltCpu(Cpu);
 
 impl IdleOps for MaskedHaltCpu {
+    fn disable_irqs(&mut self) { self.0.disable_irqs(); }
+    fn need_resched(&self) -> bool { self.0.need_resched() }
     fn irqs_enabled(&self) -> bool { self.0.irqs_enabled() }
     fn cpuidle_park(&mut self) -> bool { self.0.cpuidle_park() }
     fn safe_halt(&mut self) {
@@ -141,4 +149,14 @@ fn a_halt_that_does_not_admit_interrupts_parks_the_cpu_masked() {
     // between one lost wakeup and a CPU that never returns.
     assert_eq!(cpu.0.reports, 1);
     assert!(cpu.0.irqs_enabled());
+}
+
+#[test]
+fn a_wake_before_idle_entry_returns_to_schedule_without_parking() {
+    for driver in [None, Some(true)] {
+        let mut cpu = Cpu { irqs_on: true, wake: true, driver, ..Cpu::default() };
+        idle_park(&mut cpu);
+        assert_eq!((cpu.halts, cpu.driver_parks), (0, 0));
+        assert!(cpu.irqs_on && cpu.wake);
+    }
 }

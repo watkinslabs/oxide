@@ -5,6 +5,8 @@
 // the media. Writing into that range has to make the written part initialized
 // WITHOUT publishing the rest, and without paying for the whole preallocation.
 
+mod zeroout;
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -31,6 +33,12 @@ impl Mount {
     /// # C: O(inline bytes + N extent allocations)
     pub(crate) fn convert_inline_data(
         &self, ino: u32, inode: &crate::inode::Inode, off: u64, data: &[u8],
+    ) -> Result<(), MountError> {
+        self.convert_inline_data_claimed(ino, inode, off, data, None)
+    }
+
+    pub(crate) fn convert_inline_data_claimed(
+        &self, ino: u32, inode: &crate::inode::Inode, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion>,
     ) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
         let off = usize::try_from(off).map_err(|_| MountError::BlockIo)?;
@@ -81,8 +89,12 @@ impl Mount {
                 ino, &mut bytes, inode_byte_off, 0, &block, new_size, false, false, None,
             )?;
         } else {
-            let blocks = (new_size.saturating_add(bs as u64 - 1) / bs as u64) as usize;
-            for logical in 0..blocks {
+            self.write_inode_bytes(ino, &bytes)?;
+            let first = off / bs;
+            let after = end.div_ceil(bs);
+            let prefix = (!old.is_empty() && (data.is_empty() || first != 0)).then_some(0);
+            let touched = if data.is_empty() { 0..0 } else { first..after };
+            for logical in prefix.into_iter().chain(touched) {
                 let block_start = logical * bs;
                 let block_end = block_start.saturating_add(bs);
                 let mut data_block = alloc::vec![0u8; bs];
@@ -98,9 +110,12 @@ impl Mount {
                     data_block[write_start - block_start..write_end - block_start]
                         .copy_from_slice(&data[write_start - off..write_end - off]);
                 }
+                let logical = u32::try_from(logical).map_err(|_| MountError::BadBlock)?;
+                let physical = conversion.filter(|c| c.credit(logical, 1) != 0)
+                    .map(|c| c.alloc_data(ino, logical, 0)).transpose()?;
                 self.insert_logical_block_with_inode_bytes(
-                    ino, &mut bytes, inode_byte_off, logical as u32, &data_block,
-                    new_size, false, false, None,
+                    ino, &mut bytes, inode_byte_off, logical, &data_block,
+                    new_size, false, false, physical,
                 )?;
             }
         }
@@ -179,9 +194,9 @@ impl Mount {
 
     /// Make `file_blk` initialized within its unwritten extent.
     ///
-    /// Small extents are zeroed and converted whole; a larger one is SPLIT so
-    /// only `file_blk` becomes written and the surrounding preallocation stays
-    /// unwritten. Either way the converted block itself is zeroed first, so a
+    /// A small extent wholly inside the resulting EOF may be zeroed and
+    /// converted whole. An extent crossing EOF or the zeroout size limit
+    /// is split at the written block. The converted blocks are zeroed first, so a
     /// caller that writes only part of it cannot expose the stale media bytes
     /// underneath — the guarantee the unwritten flag was carrying.
     ///
@@ -202,22 +217,31 @@ impl Mount {
         if inode.i_flags & crate::inode::EXT4_EXTENTS_FL == 0 {
             return Ok(false);
         }
-        let runs = self.collect_phys_extents(&inode.i_block)?;
-        let Some(hit) = runs.iter().position(|r|
-            r.unwritten && file_blk >= r.logical && file_blk < r.logical + r.len)
-        else { return Ok(false); };                     // written extent, or a hole
-
-        let (mut ibytes, _off) = self.read_inode_bytes(ino)?;
-
-        let r = &runs[hit];
-        let (es, phys, len) = (r.logical, r.phys, r.len);
-        let split = len > self.max_zeroout_blocks();
+        let hdr = crate::inode::parse_extent_header(&inode.i_block)?;
+        let leaf = if hdr.depth == 0 { None } else {
+            match self.external_leaf(inode, hdr, file_blk) {
+                Ok(leaf) => Some(leaf),
+                Err(MountError::NotFound) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        };
+        let (entries, slice) = leaf.as_ref().map_or((hdr, inode.i_block.as_slice()), |(_, buf, hdr)| (*hdr, buf.as_slice()));
+        let Some((slot, extent)) = (0..entries.entries).find_map(|i| {
+            let e = crate::inode::parse_inline_extent_slice(slice, &entries, i)?;
+            (e.is_unwritten() && file_blk >= e.block && file_blk - e.block < e.real_len()).then_some((i,e))
+        }) else { return Ok(false) };
+        let (es, phys, len) = (extent.block, extent.start_lba(), extent.real_len());
+        let eof_blocks = inode.size.div_ceil(u64::from(self.sb.block_size))
+            .max(u64::from(file_blk) + 1);
+        let split = len > self.max_zeroout_blocks() || u64::from(es) + u64::from(len) > eof_blocks;
 
         // Zero only what actually becomes written: the whole run when it is
         // small enough to convert wholesale, otherwise just the target block.
         let (zero_from, zero_len) = if split { (file_blk, 1) } else { (es, len) };
         self.zero_extent_blocks(inode, phys + (zero_from - es) as u64, zero_len)?;
 
+        let runs = self.collect_phys_extents(&inode.i_block)?;
+        let hit = runs.iter().position(|r| r.logical == es).ok_or(MountError::CorruptExtentTree)?;
         let mut out: Vec<Extent> = Vec::with_capacity(runs.len() + 2);
         for (i, run) in runs.iter().enumerate() {
             if i != hit {
@@ -233,14 +257,27 @@ impl Mount {
                 out.push(mk_extent(es, phys, file_blk - es, true));
             }
             out.push(mk_extent(file_blk, phys + (file_blk - es) as u64, 1, false));
-            let tail = es + len;
-            if file_blk + 1 < tail {
-                out.push(mk_extent(file_blk + 1, phys + (file_blk + 1 - es) as u64,
-                                   tail - (file_blk + 1), true));
+            let used = file_blk - es + 1;
+            if used < len {
+                out.push(mk_extent(file_blk + 1, phys + u64::from(used), len - used, true));
             }
         }
-        out.sort_unstable_by_key(|e| e.block);
-
+        // The split preserves logical order. Rejoin a converted block with
+        // contiguous written neighbors before choosing the extent-tree depth.
+        Self::merge_extent_records(&mut out);
+        if let Some((lba, buf, _)) = leaf {
+            // An unchanged tree shape needs only one checksummed leaf edit.
+            // When a split, neighbor merge, or root contraction changes the
+            // shape, let the extent-tree publication path handle the rewrite.
+            if out.len() > usize::from(hdr.max) && out.len() == runs.len()
+                && out.iter().zip(&runs).all(|(e,r)| (e.block,e.real_len(),e.start_lba()) == (r.logical,r.len,r.phys)) {
+                let mut bytes = alloc::sync::Arc::unwrap_or_clone(buf);
+                crate::inode::write_inline_extent_slice(&mut bytes, slot, &out[hit]);
+                self.write_extent_block(ino, inode.generation, lba, &mut bytes)?;
+                return Ok(true);
+            }
+        }
+        let (mut ibytes, _) = self.read_inode_bytes(ino)?;
         self.replace_conversion_tree(ino, &mut ibytes, &out)?;
         Ok(true)
     }
@@ -257,7 +294,16 @@ impl Mount {
         let hdr = crate::inode::parse_extent_header(root)?;
         let mut old_nodes = Vec::new();
         self.collect_extent_meta(root, &hdr, &mut old_nodes)?;
-        let (old_sectors, sectors) = self.write_extent_tree(ino, bytes, extents)?;
+        let old_root = *root;
+        let (old_sectors, sectors) = match self.write_extent_tree(ino, bytes, extents) {
+            Ok(sectors) => sectors,
+            Err(error @ (MountError::NoSpace | MountError::Quota(vfs::VfsError::Edquot))) => {
+                // Split failure is the operation error if its last-resort zeroout fails.
+                return self.zeroout_conversion(ino, &old_root, &old_nodes, extents, error)
+                    .map_err(|_| error);
+            }
+            Err(error) => return Err(error),
+        };
         for block in old_nodes {
             if let Err(e) = self.free_block(block) {
                 return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));

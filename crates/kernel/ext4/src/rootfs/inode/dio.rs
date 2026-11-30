@@ -112,10 +112,11 @@ impl DioState {
     /// completion. The first device error is the transfer's error. # C: O(1)
     fn complete(self: &Arc<Self>, at: usize, req: BlockRequest, result: block::KResult<()>) {
         if result.is_ok() {
-            let mut buf = self.buf.lock();
-            let end = at.saturating_add(req.buffer.len()).min(buf.len());
-            let n = end.saturating_sub(at);
-            buf[at..end].copy_from_slice(&req.buffer[..n]);
+            if !self.write && at < self.result_len {
+                let mut buf = self.buf.lock();
+                let n = req.buffer.len().min(self.result_len - at);
+                buf[at..at + n].copy_from_slice(&req.buffer[..n]);
+            }
         } else {
             let mut error = self.error.lock();
             if error.is_none() { *error = Some(VfsError::Eio); }
@@ -201,7 +202,7 @@ pub(crate) fn can_poll(file: &File) -> bool {
 /// the synchronous Linux-shaped owner until they have a process-context
 /// completion owner of their own.
 /// # C: O(extents) planning plus O(requests) submission
-pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
+pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     let Some(data) = file.inode().private_arc::<Ext4FileData>() else {
         return DirectSubmit::Unsupported(io);
     };
@@ -217,22 +218,30 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
         || io.off % dev_bs != 0 || (io.len() as u64) % dev_bs != 0 {
         return DirectSubmit::Failed(VfsError::Einval);
     }
-    let inode = match data.st.mount.read_inode(data.ino) {
-        Ok(i) => i,
-        Err(_) => return DirectSubmit::Failed(VfsError::Eio),
-    };
     let end = match io.off.checked_add(io.len() as u64) {
         Some(v) => v,
         None => return DirectSubmit::Failed(VfsError::Einval),
     };
+    let mut inode_lock = if io.write || data.st.mount.behaviour().dio_read_nolock_enabled() {
+        None
+    } else {
+        Some(file.inode().inode_lock_shared())
+    };
+    // SAFETY: direct preparation may flush dirty pages and replace the extent
+    // root. Lookup must use the inode published after this writeback.
+    let mut invalidate = unsafe { data.frames.invalidate_lock.write() };
+    if data.frames.writeback_range_locked(io.off, end).is_err() {
+        return DirectSubmit::Failed(VfsError::Eio);
+    }
+    let size = file.inode().size();
     // Extending and partial-tail writes need ext4 allocation/size publication
     // and therefore stay on the synchronous owner, just as Linux's iomap
     // write path does when it cannot finish metadata in the poll context.
-    if io.write && end > inode.size { return DirectSubmit::Unsupported(io); }
-    let result_len = if io.off >= inode.size {
+    if io.write && end > size { return DirectSubmit::Unsupported(io); }
+    let result_len = if io.off >= size {
         0
     } else {
-        core::cmp::min(io.len() as u64, inode.size - io.off) as usize
+        core::cmp::min(io.len() as u64, size - io.off) as usize
     };
     let request_end = if result_len == 0 {
         io.off
@@ -240,17 +249,6 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
         core::cmp::min(end, io.off.saturating_add(
             ((result_len as u64 + bs - 1) / bs) * bs))
     };
-    let _inode_lock = if io.write || data.st.mount.behaviour().dio_read_nolock_enabled() {
-        None
-    } else {
-        Some(file.inode().inode_lock_shared())
-    };
-    // SAFETY: direct preparation may flush dirty pages and replace the extent
-    // root. Lookup must use the inode published after this writeback.
-    let _invalidate = unsafe { data.frames.invalidate_lock.write() };
-    if data.frames.writeback_range_locked(io.off, end).is_err() {
-        return DirectSubmit::Failed(VfsError::Eio);
-    }
     let inode = match data.st.mount.read_inode(data.ino) {
         Ok(inode) => inode,
         Err(_) => return DirectSubmit::Failed(VfsError::Eio),
@@ -283,9 +281,8 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
                 // Keep that allocation in the process-context preparation
                 // owner; the completion owner below converts only bytes the
                 // device actually completed.
-                drop(_inode_lock);
-                drop(_invalidate);
-                data.wait_dio();
+                drop(invalidate);
+                drop(inode_lock.take());
                 let _mutation = match data.begin_swap_mutation(file.inode()) {
                     Ok(m) => m,
                     Err(e) => return DirectSubmit::Failed(e),
@@ -294,7 +291,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
                 let _inode_lock = file.inode().inode_lock();
                 // SAFETY: preparation is process context, no spinlock is
                 // held, and this is the canonical extent/cache gate.
-                let _invalidate = unsafe { data.frames.invalidate_lock.write() };
+                invalidate = unsafe { data.frames.invalidate_lock.write() };
                 if data.frames.writeback_range_locked(io.off, end).is_err() {
                     return DirectSubmit::Failed(VfsError::Eio);
                 }
@@ -335,6 +332,7 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
         (plan.requests, plan.unwritten)
     } else {
         let mut plans: Vec<(usize, u64, usize)> = Vec::new();
+        let mut covered = 0;
         for run in extents {
             let run_start = u64::from(run.logical) * bs;
             let run_end = run_start.saturating_add(u64::from(run.len) * bs);
@@ -346,11 +344,19 @@ pub(crate) fn submit(file: &File, io: DirectIo) -> DirectSubmit {
             let bytes = (finish - start) as usize;
             let phys = run.phys.saturating_add(logical_blocks);
             let at = (start - io.off) as usize;
+            io.buf[covered..at.min(result_len)].fill(0);
+            covered = at.saturating_add(bytes).min(result_len);
             plans.push((at, phys, bytes));
         }
+        io.buf[covered..result_len].fill(0);
         (plans, Vec::new())
     };
+    // Publish the token before exposing the snapshot to a range mutation.
+    // A device may complete inline and immediately reacquire the mapping lock.
     let token = data.begin_dio();
+    drop(invalidate);
+    drop(inode_lock);
+    drop(_admit);
     let write = io.write;
     let off = io.off;
     if write { file.file_update_time(); }

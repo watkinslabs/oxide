@@ -58,11 +58,11 @@ fn check_layout(block_size: u32) {
         let group = ((GOAL + offset) % GROUPS) as usize;
         assert!(!initial[group].is_empty());
         for &expected in &initial[group] {
-            assert_eq!(m.alloc_block(GOAL), Ok(expected), "block size {block_size}, group {group}");
+            assert_eq!(m.alloc_block_nofail(GOAL), Ok(expected), "block size {block_size}, group {group}");
         }
     }
     assert_eq!(m.state_free_blocks(), 0);
-    assert_eq!(m.alloc_block(GOAL), Err(MountError::NoSpace));
+    assert_eq!(m.alloc_block_nofail(GOAL), Err(MountError::NoSpace));
     m.commit_batch().unwrap();
 
     // Free eight disjoint runs in the goal group and verify every group's
@@ -84,9 +84,9 @@ fn check_layout(block_size: u32) {
     assert_eq!(free_by_group(&reopened, &disk.snapshot()), expected);
     assert_eq!(reopened.sb.free_blocks_count, expected[GOAL as usize].len() as u64);
     for &block in &expected[GOAL as usize] {
-        assert_eq!(reopened.alloc_block(GOAL), Ok(block));
+        assert_eq!(reopened.alloc_block_nofail(GOAL), Ok(block));
     }
-    assert_eq!(reopened.alloc_block(GOAL), Err(MountError::NoSpace));
+    assert_eq!(reopened.alloc_block_nofail(GOAL), Err(MountError::NoSpace));
 }
 
 #[test]

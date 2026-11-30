@@ -160,6 +160,35 @@ must use grouped paths from day one.
    `crates/kernel/cgroup` owns cgroup identity and file ABI;
    scheduler task-group execution state is keyed by that identity and owned by
    `sched` per `13a§7` and `26§4.2`.
+9c. `crates/kernel/vfs` owns device-keyed superblock identity and mount attachment.
+   Boot root, boot home, and userspace ext4 mounts enter the same superblock
+   lookup. Mount IDs identify attachments independently of shared device state.
+   Open file descriptions retain one mount lifetime pin through final inode
+   release. Mount IDs are reporting identity, never a substitute for that pin.
+   Namespace destruction and explicit unmount share the same detach owner.
+   The same superblock owns separate WRITE, PAGEFAULT and FS freeze admission.
+   Mount mutation guards enter before inode locks; shared faults enter before
+   filesystem fault dispatch. Optional atime and lazy inode-table writes use
+   nonblocking admission. Ext4 final orphan cleanup enters FS admission before
+   journal ownership unless its current transaction already protects it.
+   `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
+   orphan membership, journal recovery, and transaction-owned ordered-data
+   dependencies. The journal superblock defines full and fast-log boundaries.
+   Mount recovery validates the logical prefix before applying the full log.
+   Ext4 resolves its committed inode, directory and extent records through
+   the allocation and metadata owners before retiring the recovery anchor.
+   Every writable ext4 superblock starts its running transaction
+   through the same mount lifecycle. Commit pins its data dependencies and
+   releases journal admission before waiting for mapping I/O. The block layer
+   owns media read-only capability and durability barriers. Device poll callbacks
+   run outside epoll interest and item spinlocks.
+9d. Architecture exception entry passes its stack-owned frame through fault
+    resolution; syscall user frames are derived from the task's kernel stack.
+    `sched::Task` owns kernel-fault recursion across sleep and migration.
+    MM prepares page-table allocations before taking the installation lock;
+    failed installation and fork retain no unpublished frame ownership.
+    Per-CPU clockevent bringup precedes sleepable boot work. The idle owner
+    masks interrupts before its final reschedule test and architecture park.
 10. `crates/drivers/drv-simplefb` owns firmware-framebuffer validation after
     handoff, WC mapping, format conversion, and fbdev/fbcon lifetime. Boot
     parsers only populate `BootInfo.framebuffer`; `kmain` only sequences the

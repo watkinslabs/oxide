@@ -37,7 +37,7 @@ pub fn sigprocmask(tid: u32, how: u64, prior: u64, new: u64) {
         let saved_pc: u64 = {
             #[cfg(target_arch = "aarch64")]
             {
-                let p = hal_aarch64::current_svc_frame();
+                let p = crate::arch_frame::current_svc_frame();
                 if p.is_null() { 0 } else {
                     // SAFETY: live SvcFrame on running task's kernel stack per single-mutator invariant.
                     unsafe { (*p).elr_el1 }

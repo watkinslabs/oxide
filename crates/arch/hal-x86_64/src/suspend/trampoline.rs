@@ -181,10 +181,11 @@ pub unsafe fn install_wakeup_trampoline() -> Option<u64> {
     // stub; the identity mapping is what keeps it executing across the
     // paging-on transition, and it goes only in the master tables the stub
     // itself loads.
-    unsafe {
+    let mapped = hal::table_frames::with_spare(master, |spare| unsafe {
         <crate::mmu_ops::X86Mmu as MmuOps>::map_at(master, Va(WAKEUP_TRAMP_PA), Pa(WAKEUP_TRAMP_PA),
-            PageFlags::READ | PageFlags::WRITE | PageFlags::EXEC, PageSize::P4K);
-    }
+            PageFlags::READ | PageFlags::WRITE | PageFlags::EXEC, PageSize::P4K, spare)
+    });
+    mapped.ok()?;
     Some(WAKEUP_TRAMP_PA)
 }
 

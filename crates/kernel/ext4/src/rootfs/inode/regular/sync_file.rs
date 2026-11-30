@@ -29,7 +29,7 @@ pub(crate) fn ext4_sync_file(inode: &Inode, datasync: bool) -> KResult<()> {
     // buffers need not have updated the directory inode's own sync tid.
     let regular = inode.file_type() == FileType::Regular;
     st.mount.commit_batch_for(regular.then_some((_ino, datasync)),
-        !regular && st.mount.sb.journal_inum == 0).map_err(|e| fs_err(&st, e))?;
+        !regular && !st.mount.has_data_journal()).map_err(|e| fs_err(&st, e))?;
     if let Some(d) = inode.private::<Ext4FileData>() {
         d.timestamp_staged.store(false, core::sync::atomic::Ordering::Release);
     }

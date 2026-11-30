@@ -109,6 +109,7 @@ impl File {
             f_op,
             dentry,
             mnt_id,
+            mnt: crate::mount::MountPin::by_id(mnt_id),
             f_mode,
             f_cred: cred,
             private_data: AtomicU64::new(0),
@@ -176,23 +177,19 @@ impl File {
     /// on the open path, before the fd is installed. # C: O(1)
     pub fn set_landlock_access(&self, a: u64) { self.landlock_access.store(a, Ordering::Release); }
 
-    /// Resolve `f_path.mnt` to its `Mount`, if still mounted. # C: O(log N)
+    /// Original mount, retained across namespace detachment. # C: O(1)
     pub fn vfsmount(&self) -> Option<Arc<crate::mount::Mount>> {
-        if self.mnt_id == 0 { return None; }
-        crate::mount::mount_by_id(self.mnt_id)
+        self.mnt.as_ref().map(|pin| pin.mount().clone())
     }
 
-    /// True iff a write through this open file description must be refused
-    /// `EROFS` because its mount or backing superblock is read-only (Linux
-    /// `mnt_want_write` → `__mnt_want_write` + `sb_rdonly`). Reads the mount
-    /// the file was opened THROUGH (the captured `f_path.vfsmount`, recovered
-    /// by `mnt_id`) — O(1) by mount-id lookup — instead of re-deriving the
-    /// absolute pathname and re-walking it on every write, which could resolve
-    /// a DIFFERENT mount than the one the file was opened through if the tree
-    /// changed since open. An anon file (`mnt_id == 0`: pipe/socket/eventfd/…)
-    /// has no vfsmount and is never mount-RO-blocked; its backend governs
-    /// writability directly.
-    /// # C: O(log N)
+    /// Admit mutation through the original mount, including after detach. # C: O(1) or sleeps
+    pub fn mount_write_guard(&self) -> crate::KResult<crate::mount::MountWriteGuard> {
+        crate::mount::mount_write_guard_pin(self.mnt.clone())
+    }
+
+    /// Refuse writes when the retained mount or its superblock is read-only.
+    /// The original attachment remains authoritative after namespace detach.
+    /// Anonymous and special files leave admission to their backend. # C: O(1)
     pub(super) fn mnt_readonly(&self) -> bool {
         // Linux `mnt_want_write` protects filesystem data. Character and block
         // device writes are driver operations and remain valid on a read-only

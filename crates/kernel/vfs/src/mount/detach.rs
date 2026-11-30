@@ -8,49 +8,61 @@
 use super::*;
 use super::propagation::peer_mirrors;
 
-/// The structural removal of ONE mount — the single choke point every detach
-/// path funnels through (`umount(2)`, `d_invalidate`, the expiry sweep, and
-/// `shrink_submounts`): unlink from the parent's child list, drop the
-/// `struct mountpoint` reference, leave the mount arena and its namespace index
-/// (which is where a mount-namespace watcher is told), leave the mount hash,
-/// leave every expire list, flag `MNT_DETACHED`, then either tear the
-/// superblock down or defer that to the final `mntput`, and give the namespace
-/// its `nr_mounts` slot back.
-///
-/// One implementation because the paths had drifted: the expiry reap did not
-/// return its namespace slot and left the reaped mount queued on its expire
-/// list, so a namespace that auto-expired mounts slowly lost headroom against
-/// its own mount cap and swept ids that no longer named anything.
+/// Unlink one published mount under MOUNT_WRITE. The successful caller owns
+/// a temporary mntget until it can release the mount outside the writer lock.
 /// # C: O(siblings)
-pub(super) fn detach_one(m: &Arc<Mount>) {
-    let ns = m.namespace_id();
+fn unlink_mount(m: &Arc<Mount>, ns: u64) -> bool {
     let id = m.mnt_id;
-    let mp = m.mountpoint();
+    if m.namespace_id() != ns || !super::MOUNTS.lock().contains_key(&id) { return false; }
+    super::mntget(m);
     let parent = m.parent_id.load(Ordering::Acquire);
-    // [D28a] writer-serialized structural removal: unlink + MOUNTPOINTS drop +
-    // MOUNTS remove + MOUNT_HASH remove atomically w.r.t. other writers. The
-    // (possibly sleeping) `put_super_if_last` runs AFTER the lock is released.
-    {
-        let _w = super::MOUNT_WRITE.lock();
-        if let Some(d) = mp.as_ref() { super::hash_remove(parent, super::dptr(d), id); }
-        super::unlink_from_parent(m);
-        if let Some(o) = m.mnt_mp.lock().take() { put_mountpoint(&o); }
-        super::mounts_unpublish(id);
-    }
-    // Lazy-umount deferral (Linux `umount_tree` + `mntput_no_expire`): the mount
-    // is now unlinked from the tree (`MNT_DETACHED`). If an external reference
-    // still pins it (an open file's `f_path.mnt`), DEFER the superblock teardown
-    // to the final `mntput`; otherwise tear it down now, gated so a sibling
-    // sharing the superblock blocks it.
+    if let Some(d) = m.mountpoint() { super::hash_remove(parent, super::dptr(&d), id); }
+    super::unlink_from_parent(m);
+    if let Some(o) = m.mnt_mp.lock().take() { put_mountpoint(&o); }
+    super::mounts_unpublish(id);
     m.mark_detached();
-    if m.mnt_count() == 0 { super::put_super_if_last(&m.sb); }
-    // Linux `list_del_init(&mnt->mnt_expire)`: a mount that has left the tree is
-    // no longer any automounter's to expire.
-    super::mnt_expire_remove_any(id);
-    // Linux `umount_tree`: a detached mount leaves its namespace tree, so drop
-    // its slot from `mnt_ns->nr_mounts` (frees cap headroom for a re-mount).
+    true
+}
+
+fn release_detached(m: &Arc<Mount>) {
+    super::mnt_expire_remove_any(m.mnt_id);
+    super::mntput(m);
+}
+
+/// Detach one mount and publish one change to its namespace. # C: O(siblings)
+pub(super) fn detach_one(m: &Arc<Mount>) -> bool {
+    let ns = m.namespace_id();
+    {
+        let _writer = super::MOUNT_WRITE.lock();
+        if !unlink_mount(m, ns) { return false; }
+    }
     mntns::dec_mounts(ns, 1);
     mntns::bump_gen(ns);
+    release_detached(m);
+    true
+}
+
+/// Detach a tree in one namespace change. Per-mount notifications accompany
+/// each unlink. Final mntput may sleep and follows publication of the tree.
+/// # C: O(mounts × siblings)
+pub(super) fn detach_tree(ns: u64, mut mounts: Vec<Arc<Mount>>) -> usize {
+    let mut count = 0;
+    {
+        let _writer = super::MOUNT_WRITE.lock();
+        // Keep every snapshot reference alive until the writer lock is released.
+        for i in 0..mounts.len() {
+            if unlink_mount(&mounts[i], ns) {
+                mounts.swap(count, i);
+                count += 1;
+            }
+        }
+    }
+    if count != 0 {
+        mntns::dec_mounts(ns, count as u64);
+        mntns::bump_gen(ns);
+        for m in &mounts[..count] { release_detached(m); }
+    }
+    count
 }
 
 /// [`detach_one`] plus Linux's `UMOUNT_PROPAGATE`: the mirror copy of `m` under
@@ -58,9 +70,8 @@ pub(super) fn detach_one(m: &Arc<Mount>) {
 /// detached, `m` included. # C: O(N_targets × depth)
 pub(super) fn detach_with_propagation(m: &Arc<Mount>) -> usize {
     let mut n = 0;
-    for mirror in peer_mirrors(m) { detach_one(&mirror); n += 1; }
-    detach_one(m);
-    n + 1
+    for mirror in peer_mirrors(m) { n += usize::from(detach_one(&mirror)); }
+    n + usize::from(detach_one(m))
 }
 
 /// `umount`: remove the mount rooted exactly at mountpoint dentry `d`.
@@ -77,8 +88,7 @@ fn unregister_mount(target: Arc<Mount>) -> usize {
     // accounting) must let go BEFORE the structural removal, or its reference
     // outlives the mount it was taken on. Runs with no mount lock held.
     crate::sb_pin::kill_sb_pins(crate::sb_pin::sb_key(&target.sb));
-    detach_one(&target);
-    1
+    usize::from(detach_one(&target))
 }
 
 /// Detach EVERY mount whose mountpoint dentry == `d` (pointer identity), in
@@ -93,7 +103,7 @@ pub(crate) fn detach_mounts_on(d: &Arc<Dentry>) -> usize {
         .filter(|m| m.mountpoint().map(|mp| super::dptr(&mp) == dp).unwrap_or(false))
         .cloned().collect();
     let mut removed = 0;
-    for m in victims.iter() { detach_one(m); removed += 1; }
+    for m in victims.iter() { removed += usize::from(detach_one(m)); }
     removed
 }
 
@@ -149,7 +159,5 @@ pub fn unregister_top(d: &Arc<Dentry>, detach_subtree: bool) -> usize {
     for mirror in peer_mirrors(&top) { detach_one(&mirror); }
     let remove_ids: Vec<u64> = if detach_subtree { super::subtree_ids(ns, top_id) } else { alloc::vec![top_id] };
     let victims: Vec<Arc<Mount>> = remove_ids.iter().filter_map(|id| mount_by_id(*id)).collect();
-    let mut removed = 0;
-    for m in victims.iter() { detach_one(m); removed += 1; }
-    removed
+    detach_tree(ns, victims)
 }

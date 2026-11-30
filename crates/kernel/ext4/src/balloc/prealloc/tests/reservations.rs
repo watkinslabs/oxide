@@ -1,6 +1,6 @@
-use super::{consume_group_prealloc_block, group_prealloc_order, inode_pa_blocks, reinsert_group_preallocs,
-            select_group_pa, trim_group_preallocations,
-            release_group_prealloc_reservation, GroupPrealloc, InodePrealloc};
+use super::group::{consume_group_prealloc_block, group_prealloc_order, reinsert_group_preallocs,
+            select_group_pa, trim_group_preallocations, release_group_prealloc_reservation, GroupPrealloc};
+use super::inode::{inode_pa_blocks, InodePrealloc};
 use alloc::vec;
 
 #[test]

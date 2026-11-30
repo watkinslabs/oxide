@@ -35,8 +35,9 @@
 /// signal (`vmm::fault_signal`).
 /// # C: O(1)
 #[cfg(target_arch = "x86_64")]
-pub fn force_user_fault_x86(vec: u64, err: u64, pc: u64, cr2: u64,
+pub fn force_user_fault_x86(regs: &hal_x86_64::PtRegs, cr2: u64,
                             failure: Option<vmm::fault_signal::FaultFailure>) -> bool {
+    let (vec, err, pc) = (regs.vector, regs.error, regs.rip);
     use hal::fault_class::x86_64 as fc;
     let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault(err), cr2) }
                            else { (fc::trap(vec), fc::trap_addr(vec, pc)) };
@@ -48,11 +49,7 @@ pub fn force_user_fault_x86(vec: u64, err: u64, pc: u64, cr2: u64,
     use sched::nt_exception::fault::x86_64 as nt;
     if sched::nt_exception::fault::publish_for_current(
         if vec == fc::TRAP_PF { Some(nt::page_fault(err, cr2, pc)) } else { nt::trap(vec, pc) }) { return true; }
-    // The entry publisher snapshots RSP with the live frame. Never
-    // dereference the CPU-global frame pointer here: a fault resolver may
-    // switch tasks before signal reporting, and a stale pointer can name a
-    // released task stack.
-    let sp = hal_x86_64::current_fault_rsp();
+    let sp = regs.rsp;
     sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, pc, sp, err, vma_at(pc));
     raise(cls, addr);
     true
@@ -90,24 +87,22 @@ extern "C" fn oxide_arm_user_cache_maint(op: hal_aarch64::user_cache::UserCacheO
 }
 
 /// aarch64 form. `esr` is ESR_EL1, `far` FAR_EL1 (the faulting address for the
-/// abort classes) and `elr` the faulting PC. `failure` carries the same
+/// abort classes) and `regs` the exception's saved state. `failure` carries the same
 /// resolver reason as the x86 form and is consulted through the same one
 /// mapping — the two architectures do not each own a copy of this decision.
 /// # C: O(1)
 #[cfg(target_arch = "aarch64")]
-pub fn force_user_fault_arm(esr: u64, far: u64, elr: u64,
+pub fn force_user_fault_arm(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame,
                             failure: Option<vmm::fault_signal::FaultFailure>) -> bool {
+    let elr = regs.elr_el1;
     use hal::fault_class::aarch64 as fc;
     let Some(cls) = resolver_signal(failure, fc::sync(esr)) else { return true; };
     // The abort classes report FAR_EL1; every other synchronous EL0 exception
     // (BRK, illegal state, FP) names the instruction that raised it.
     let addr = if fc::from_el0(esr) || matches!(fc::ec(esr), fc::EC_PC_ALIGN | fc::EC_SP_ALIGN)
                { far } else { elr };
-    let sp_el0: u64;
-    // SAFETY: `mrs sp_el0` is a side-effect-free privileged read at EL1; SP_EL0 still holds the interrupted EL0 stack pointer inside the fault vector.
-    unsafe { core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack, preserves_flags)); }
     // The reference reports ESR in the `error` position on this arch.
-    sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, elr, sp_el0, esr, vma_at(elr));
+    sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, elr, regs.sp_el0, esr, vma_at(elr));
     raise(cls, addr);
     true
 }
@@ -213,7 +208,8 @@ fn signum_from(signo: u8) -> sched::signum::Signum {
 /// is queued so a crash under a debug build still names the faulting register
 /// state; the fault itself is reported through `force_user_fault_x86`.
 #[cfg(target_arch = "x86_64")]
-pub(super) fn trace_user_fault_x86(vec: u64, err: u64, rip: u64, cr2: u64) {
+pub(super) fn trace_user_fault_x86(regs: &hal_x86_64::PtRegs, cr2: u64) {
+    let (vec, err, rip) = (regs.vector, regs.error, regs.rip);
     let _ = (vec, err, rip, cr2); // consumed only by the cfg-gated dumps below
     #[cfg(any(feature = "debug-irq", feature = "debug-faultdiag"))]
     {
@@ -230,10 +226,8 @@ pub(super) fn trace_user_fault_x86(vec: u64, err: u64, rip: u64, cr2: u64) {
         // oxide_fault_print_rust (which only fires when the handler
         // returns false); the SIGSEGV path diverges before that block
         // runs, so we mirror the dump here.
-        let gp = hal_x86_64::current_fault_frame();
-        if !gp.is_null() {
-            // SAFETY: stub-built PtRegs on the kernel stack; valid for read while we're in fault dispatch (the stub doesn't pop until after the Rust dispatcher returns — which it doesn't here, since we diverge — so the slots stay live for the schedule()-away that follows).
-            let g = unsafe { &*gp };
+        {
+            let g = regs;
             klog::write_raw(b"[FAULT] rax=");  klog::write_hex_u64(g.rax);
             klog::write_raw(b" rbx=");          klog::write_hex_u64(g.rbx);
             klog::write_raw(b" rcx=");          klog::write_hex_u64(g.rcx);
@@ -256,8 +250,8 @@ pub(super) fn trace_user_fault_x86(vec: u64, err: u64, rip: u64, cr2: u64) {
 
 /// aarch64 form of [`trace_user_fault_x86`].
 #[cfg(target_arch = "aarch64")]
-pub(super) fn trace_user_fault_arm(esr: u64, far: u64, elr: u64) {
-    let _ = (esr, far, elr); // consumed only by the cfg-gated dumps below
+pub(super) fn trace_user_fault_arm(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame) {
+    let _ = (esr, far, regs); // consumed only by the cfg-gated dumps below
     #[cfg(any(feature = "debug-irq", feature = "debug-boot"))]
     {
         use core::sync::atomic::Ordering;
@@ -277,18 +271,8 @@ pub(super) fn trace_user_fault_arm(esr: u64, far: u64, elr: u64) {
         klog::write_raw(b" ec=");       klog::write_hex_u64((esr >> 26) & 0x3f);
         klog::write_raw(b" dfsc=");     klog::write_hex_u64(esr & 0x3f);
         klog::write_raw(b" far=");      klog::write_hex_u64(far);
-        klog::write_raw(b" elr=");      klog::write_hex_u64(elr);
-        // Dump user SP_EL0 (= user SP at fault). EL1 fault context
-        // preserves SP_EL0 — `mrs` reads it directly without
-        // touching any per-task save area. Catches stack-corruption
-        // bugs where x9 / x29 derived from `sp+const` look like
-        // small constants (e.g. F204 dropbear sha256_compress).
-        let sp_el0: u64;
-        // SAFETY: `mrs sp_el0` is a privileged read at EL1 with no
-        // side effects; sp_el0 holds the interrupted EL0 SP per
-        // ARMv8 D1.7.
-        unsafe { core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack, preserves_flags)); }
-        klog::write_raw(b" sp=");       klog::write_hex_u64(sp_el0);
+        klog::write_raw(b" elr=");      klog::write_hex_u64(regs.elr_el1);
+        klog::write_raw(b" sp=");       klog::write_hex_u64(regs.sp_el0);
         klog::write_raw(b"\n");
     }
 }

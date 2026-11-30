@@ -1,19 +1,20 @@
 use super::*;
 
 /// # C: O(log N_vmas) + O(walk depth) on demand-page; O(1) reject
-pub fn user_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
+pub fn user_fault_handler(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame) -> bool {
+    let elr = regs.elr_el1;
     use hal::{fault_class::aarch64::from_el0, uregs::aarch64::untagged_addr};
     let user_mode = from_el0(esr);
     let addr = untagged_addr(far);
     let kind = match classify_arm_abort(esr, addr) {
         Some(k) => k,
-        None if user_mode => return force_user_fault_arm(esr, far, elr, None),
+        None if user_mode => return force_user_fault_arm(esr, far, regs, None),
         None => return false,
     };
     // Linux `FAULT_FLAG_USER`: EC 0x20/0x24 are instruction/data aborts from a
     // LOWER exception level (EL0 user); 0x21/0x25 are the same-EL (kernel
     // uaccess) forms, which clear the flag.
-    let failure = match handle(addr, kind, user_mode, elr) {
+    let failure = match handle(addr, kind, user_mode, elr, regs) {
         Ok(())  => return true,
         Err(f)  => f,
     };
@@ -78,8 +79,8 @@ pub fn user_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
     // access): EC=0x20/0x24 are EL0 (user), EC=0x21/0x25 are EL1
     // same-EL (kernel-side). Only terminate the task on the EL0 case.
     if user_mode {
-        signal::trace_user_fault_arm(esr, far, elr);
-        return force_user_fault_arm(esr, far, elr, Some(failure));
+        signal::trace_user_fault_arm(esr, far, regs);
+        return force_user_fault_arm(esr, far, regs, Some(failure));
     }
     false
 }

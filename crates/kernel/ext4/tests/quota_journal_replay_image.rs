@@ -205,7 +205,7 @@ fn crash_during_quota_update(point: CrashPoint, id: u32) -> (alloc::vec::Vec<u8>
     // EIO even though the media snapshot is valid for the recovery assertion.
     let result = vfs::quota_setquota(&sb, qid, want);
     assert!(result.is_ok() || disk.crashed(), "unexpected pre-crash quota error: {result:?}");
-    let _ = vfs::quota_sync(&sb, QuotaType::User);
+    let _ = sb.sync_fs(true);
     assert!(disk.crashed(), "power was actually cut during the quota update");
 
     let crashed = disk.snapshot();
@@ -333,13 +333,13 @@ fn a_quota_record_insert_commits_as_one_transaction() {
     let jsb_sector = journal_sb_sector(&m);
     let qid = Kqid::user(SECOND_ID);
 
-    // One synchronous mark-dirty commit must contain the new tree block, its
-    // parent pointer, the record, and the quota-file header. Splitting those
-    // across transactions makes a crash between them expose a half-linked
-    // tree; deferring them to Q_SYNC misses Linux's journalled-quota contract.
+    // The link, record, and file header join one running transaction.
+    // A filesystem sync publishes them without a prior Q_SYNC.
     disk.watch(jsb_sector);
     vfs::quota_setquota(&sb, qid, MemDqblk { dqb_bhardlimit: CRASH_BHARD, ..MemDqblk::new() })
         .expect("setquota");
+    assert_eq!(disk.publishes(), 0, "mark_dirty joins the running journal handle");
+    sb.sync_fs(true).expect("commit the running transaction");
     assert_eq!(disk.publishes(), 1, "the complete quota-tree insertion is one transaction");
     vfs::quota_sync(&sb, QuotaType::User).expect("later Q_SYNC");
     assert_eq!(

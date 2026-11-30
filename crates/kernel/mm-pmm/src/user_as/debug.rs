@@ -108,7 +108,7 @@ pub fn install_lock_step_hook() {
 /// off (returns before any work).
 /// # C: O(log N_vmas) + O(walk depth)
 #[cfg(feature = "debug-cow")]
-pub(super) fn segv_dump(rip: u64, cr2: u64, err: u64) {
+pub(super) fn segv_dump(rip: u64, cr2: u64, err: u64, #[cfg(target_arch = "x86_64")] g: &hal_x86_64::PtRegs) {
     fn dump_vma(label: &[u8], v: Option<vmm::Vma>) {
         klog::write_raw(label);
         match v {
@@ -246,10 +246,7 @@ pub(super) fn segv_dump(rip: u64, cr2: u64, err: u64) {
         // fsbase==0 is the tell.
         #[cfg(target_arch = "x86_64")]
         {
-            let g = hal_x86_64::current_fault_frame();
-            if !g.is_null() {
-                // SAFETY: current_fault_frame() returns the live PtRegs the per-vector stub pushed on the kernel stack; we only read.
-                let g = unsafe { &*g };
+            {
                 klog::write_raw(b" rax="); klog::write_hex_u64(g.rax);
                 klog::write_raw(b" rbx="); klog::write_hex_u64(g.rbx);
                 klog::write_raw(b" rcx="); klog::write_hex_u64(g.rcx);

@@ -187,7 +187,15 @@ impl Inode {
     pub fn mmap_dax_frame(&self, off: u64) -> Option<u64> { self.i_fop.mmap_dax_frame(self, off) }
     /// A shared mapping is about to write this page (`page_mkwrite`).
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    pub fn mmap_page_mkwrite(self: &InodeRef, off: u64) -> KResult<()> { self.i_fop.mmap_page_mkwrite(self, off) }
+    pub fn mmap_page_mkwrite(self: &InodeRef, off: u64) -> KResult<()> {
+        let sb = self.i_sb();
+        if let Some(sb) = &sb {
+            if !sb.sb_start_pagefault() { return Err(crate::types::VfsError::Erofs); }
+        }
+        let result = self.i_fop.mmap_page_mkwrite(self, off);
+        if let Some(sb) = sb { sb.sb_end_pagefault(); }
+        result
+    }
     /// Huge-page size this inode's pages ARE, or 0 for base pages
     /// (`hstate_inode`). # C: O(1)
     pub fn huge_page_size(&self) -> u64 { self.i_fop.huge_page_size(self) }

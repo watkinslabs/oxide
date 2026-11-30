@@ -10,7 +10,7 @@ const RESULT_BYTES: u64 = 8;
 /// # C: O(1) plus lifecycle completion
 pub(crate) fn callback_return(call: NtCall) -> u64 {
     if call.args.a1 != RESULT_BYTES { return NO_CALLBACK; }
-    let regs = hal_aarch64::current_svc_frame();
+    let regs = crate::arch_frame::current_svc_frame();
     if regs.is_null() { return NO_CALLBACK; }
     let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return NO_CALLBACK; };
     let Ok(result) = uaccess::get_user_u64(call.args.a0) else { return ACCESS_VIOLATION; };

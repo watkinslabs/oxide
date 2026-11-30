@@ -7,15 +7,10 @@
 // (`Mount::read_file_block`) rather than zeroing, and the inode's `Drop`
 // `dec_ref`s every frame back to the buddy.
 //
-// Persistence: `read`/`write` go write-through to disk via the existing
-// `Mount::write_at` path; a `MAP_SHARED` writable mmap mutates the frame
-// directly (no syscall), so its dirty data only reaches disk at an explicit
-// flush — `writeback`/`writeback_range`, driven by `fsync`/`msync` and the
-// inode `Drop`. Dirty tracking follows Linux's page_mkwrite boundary: a frame
-// handed out by `shared_frame` remains clean until a shared write fault is
-// admitted.
+// Buffered writes and writable shared faults dirty these frames; writeback
+// converts their delayed extents and writes the same cached bytes.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -28,6 +23,9 @@ mod readahead;
 use super::state::RootfsState;
 
 mod cachestat;
+mod extents;
+#[cfg(test)]
+pub(crate) use extents::SeekCursor;
 mod dirty;
 mod invalidate;
 #[cfg(feature = "debug-fillverify")]
@@ -119,7 +117,8 @@ pub(crate) struct Ext4FrameStore {
     /// Dirty page indices (Linux `PAGECACHE_TAG_DIRTY`). Pages are tagged by
     /// `page_mkwrite` immediately before a shared mapping becomes writable;
     /// read-side frame lookup remains clean.
-    dirty: Spinlock<BTreeSet<u64>, TaskListClass>,
+    dirty: Spinlock<BTreeMap<u64, u8>, TaskListClass>,
+    pub(crate) delayed: crate::extent_rw::delalloc::DelayedBlocks,
     /// Per-index writeback references. A page can be dirtied and queued again
     /// while an earlier flush is still copying it, so this is a count rather
     /// than a boolean. It is the authoritative `cachestat` writeback state.
@@ -178,7 +177,8 @@ impl Ext4FrameStore {
             size: AtomicU64::new(size),
             readahead_queued: AtomicBool::new(false),
             pages: Spinlock::new(BTreeMap::new()),
-            dirty: Spinlock::new(BTreeSet::new()),
+            dirty: Spinlock::new(BTreeMap::new()),
+            delayed: crate::extent_rw::delalloc::DelayedBlocks::new(),
             writeback: Spinlock::new(BTreeMap::new()),
             me: Spinlock::new(Weak::new()),
             registered: AtomicBool::new(false),
@@ -424,7 +424,12 @@ impl Ext4FrameStore {
                 // until this transient I/O reference has been acquired.
                 unsafe { pmm::setup::inc_object_ref(pa); }
             }
-            if !pmm::setup::lock_page(pa) { continue; }
+            if !pmm::setup::lock_page(pa) {
+                // SAFETY: page validation failed before taking a lock. Release
+                // exactly the transient reference acquired under pages above.
+                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+                return Err(VfsError::Eio);
+            }
             if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: release the transient non-PTE pin acquired above.
@@ -446,7 +451,7 @@ impl Ext4FrameStore {
         if pmm::setup::frame_mapcount(pa) != 0 { return None; }
         let mut pages = self.pages.lock();
         let idx = pages.iter().find_map(|(&idx, page)| (page.pa == pa).then_some(idx))?;
-        if self.dirty.lock().contains(&idx) || self.writeback.lock().contains_key(&idx) { return None; }
+        if self.dirty.lock().contains_key(&idx) || self.writeback.lock().contains_key(&idx) { return None; }
         let page = pages.remove(&idx)?;
         drop(pages);
         // Reclaim leaves a shadow, stamped with the nonresident age, so a later
@@ -471,53 +476,6 @@ impl Ext4FrameStore {
     /// # C: O(1)
     pub(crate) fn set_size_max(&self, size: u64) { self.size.fetch_max(size, Ordering::AcqRel); }
 
-    /// Prepare a buffered shared-mapping write at `off`. Linux's
-    /// `page_mkwrite` dirties the page before the PTE becomes writable; a
-    /// clean mapping fault must remain clean until this hook is reached.
-    /// # C: O(PG/bs) on miss, O(log N) on hit
-    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64) -> KResult<()> {
-        let idx = off / PG as u64;
-        let pa = self.lock_cache_page(idx)?;
-        // Bind before dirtying: writeback can run before the fault installs its PTE.
-        // SAFETY: the pinned and locked ext4 cache frame belongs to this inode and page index.
-        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &inode.file_rmap(), idx as u64); }
-        self.mark_dirty(idx);
-        self.unlock_cache_page(pa);
-        Ok(())
-    }
-
-    // Range eviction — truncate's unconditional drop (`invalidate_range`) and
-    // the DONTNEED hint's best-effort one (`try_invalidate_pages`) — lives in
-    // the `invalidate` child module.
-
-    // ── internals ────────────────────────────────────────────────────────
-
-    fn mark_dirty(&self, idx: u64) {
-        #[cfg(feature = "debug-fillverify")]
-        self.sums.lock().remove(&idx); // DIAG: page may legitimately change now
-        if self.dirty.lock().insert(idx) { vfs::memory_accounting::account_file_cache_dirty(1); }
-        if !self.registered.swap(true, Ordering::AcqRel) {
-            if let Some(arc) = self.me.lock().upgrade() { dirty::register(&arc); }
-        }
-        // Pin for as long as there is anything to write. Dropped again by
-        // `unpin_if_clean` once the flusher, a sync, or eviction has emptied
-        // the dirty set.
-        let mut pin = self.pin.lock();
-        if pin.is_none() { *pin = self.me.lock().upgrade(); }
-    }
-
-    /// Release the dirty pin once nothing is outstanding.
-    ///
-    /// The caller must hold its own reference to this store: dropping the pin
-    /// can be the release that frees it, and it must not be the one taken while
-    /// a method is running on `&self`. Every caller reached this store by
-    /// upgrading out of a registry, so it does.
-    /// # C: O(1)
-    pub(crate) fn unpin_if_clean(&self) {
-        if !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty() { return; }
-        let released = self.pin.lock().take();
-        drop(released);
-    }
 
 }
 mod io;

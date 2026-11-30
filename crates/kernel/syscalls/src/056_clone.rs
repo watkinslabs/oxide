@@ -92,6 +92,8 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
                 None    => return errno(Errno::Enomem),
             }
         };
+        // SAFETY: new_root was just allocated above and has never run on a CPU.
+        let root_owner = unsafe { vmm::UnpublishedRoot::new(new_root, pmm::user_as::exit_mmap, pmm::user_as::mmdrop) };
         let hhdm = pmm::user_as::hhdm_offset();
         // F157: COW fork (Linux's fork-time page-table COW semantic). Walks parent
         // PT, bumps struct-page refcount via inc_ref, maps same PA
@@ -103,7 +105,9 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         // sharing (a shared frame mapped writable); if not, fork is exonerated.
         #[cfg(all(target_arch = "x86_64", feature = "debug-eager-fork"))]
         let res = parent_mm.fork_copy_pages::<hal_x86_64::mmu_ops::X86Mmu, _>(
-            new_root, hhdm, pmm::setup::alloc_one_frame);
+            new_root, hhdm, pmm::setup::alloc_one_frame,
+            // SAFETY: the eager copy never installed this fresh leaf.
+            |pa| unsafe { pmm::setup::dec_and_maybe_free_frame(pa) });
         #[cfg(all(target_arch = "x86_64", not(feature = "debug-eager-fork")))]
         let res = loop {
             let parked = core::cell::Cell::new(false);
@@ -168,10 +172,11 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         };
         match res {
             Ok(m) => {
-                pmm::user_as::install_teardown(&m);
+                root_owner.publish(&m);
                 m
             }
-            Err(_) => return errno(Errno::Enomem),
+            Err(vmm::Error::NoMem) => return errno(Errno::Enomem),
+            Err(_) => return errno(Errno::Efault),
         }
     };
     let child_tid = sched::live::next_tid();

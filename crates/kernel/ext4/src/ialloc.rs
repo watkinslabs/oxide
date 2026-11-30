@@ -9,13 +9,12 @@
 
 use alloc::vec::Vec;
 
-use crate::balloc::find_first_clear;
+use crate::balloc::{find_first_clear, FreeCount};
 use crate::gdt;
 use crate::inode::{
     self, ExtentHeader, Inode, EXT4_EXT_MAGIC, I_BLOCK_LEN, S_IFDIR, S_IFMT, S_IFREG,
 };
 use crate::mount::{Mount, MountError};
-use crate::superblock::SB_OFF_FREE_INODES;
 
 mod create;
 mod anonymous;
@@ -84,6 +83,10 @@ const DELETED_DTIME: u32 = 1_700_000_000;
 /// freed.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct UnlinkOutcome {
+    /// Directory whose entry was removed.
+    pub parent: u32,
+    /// Timestamp persisted for the directory and the victim.
+    pub ctime: vfs::Timespec64,
     /// The inode the removed directory entry pointed at.
     pub ino: u32,
     /// `i_links_count` after the decrement.
@@ -126,14 +129,42 @@ impl Mount {
         if groups == 0 { return Err(MountError::NoSpace); }
         for off in 0..groups {
             let g = (hint + off) % groups;
-            if let Some(ino) = self.try_alloc_inode_in_group(g)? {
+            if let Some(ino) = self.try_alloc_inode_in_group(g, None)? {
                 return Ok(ino);
             }
         }
         Err(MountError::NoSpace)
     }
 
-    fn try_alloc_inode_in_group(&self, group: u32) -> Result<Option<u32>, MountError> {
+    /// Read and validate a materialized group inode bitmap.
+    fn read_inode_bitmap(&self, descriptors: &[u8], group: u32, off: u64) -> Result<Vec<u8>, MountError> {
+        let bitmap = self.read_meta_byte_range(off, self.sb.block_size as usize)?;
+        if !crate::csum::verify_inode_bitmap_csum_at(&self.sb, descriptors, group, &bitmap) {
+            crate::mount::first_csum_failure(b"inode-bitmap", u64::from(group), off);
+            return Err(MountError::BadChecksum);
+        }
+        Ok(bitmap)
+    }
+
+    pub(crate) fn inode_allocated(&self, ino: u32) -> Result<bool, MountError> {
+        let (group, index) = gdt::locate_inode(&self.sb, ino)?;
+        let descriptors = self.read_gdt_bytes()?;
+        if gdt::inode_uninit(&descriptors, group, &self.sb) { return Ok(false); }
+        let desc = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
+        let bitmap = self.read_inode_bitmap(&descriptors, group, desc.inode_bitmap * u64::from(self.sb.block_size))?;
+        let bits = bitmap.get(index as usize / 8).ok_or(MountError::BadBlock)?;
+        Ok(bits & (1 << (index % 8)) != 0)
+    }
+
+    pub(crate) fn claim_replayed_inode(&self, ino: u32, directory: bool) -> Result<(), MountError> {
+        if ino < self.sb.first_ino || ino > self.sb.inodes_count { return Err(MountError::BadBlock); }
+        let group = (ino - 1) / self.sb.inodes_per_group;
+        let bit = (ino - 1) % self.sb.inodes_per_group;
+        self.try_alloc_inode_in_group(group, Some((bit, directory)))?;
+        Ok(())
+    }
+
+    fn try_alloc_inode_in_group(&self, group: u32, exact: Option<(u32, bool)>) -> Result<Option<u32>, MountError> {
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
         let _group_guard = unsafe { group_lock.lock() };
@@ -141,7 +172,7 @@ impl Mount {
         let _gdt_guard = unsafe { self.gdt_lock.lock() };
         let mut gdt_bytes = self.read_gdt_bytes()?;
         let gd_orig = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
-        if gd_orig.free_inodes_count == 0 { return Ok(None); }
+        if exact.is_none() && gd_orig.free_inodes_count == 0 { return Ok(None); }
         let ibm_byte_off = gd_orig.inode_bitmap * (self.sb.block_size as u64);
         // EXT4_BG_INODE_UNINIT groups (mkfs's lazy bitmap init on large images)
         // have no materialized on-disk inode bitmap: it's implicitly all-free.
@@ -155,17 +186,17 @@ impl Mount {
         let mut bitmap = if uninit {
             alloc::vec![0u8; self.sb.block_size as usize]
         } else {
-            let bm = self.read_meta_byte_range(ibm_byte_off, self.sb.block_size as usize)?;
-            if !crate::csum::verify_inode_bitmap_csum_at(&self.sb, &gdt_bytes, group, &bm) {
-                crate::mount::first_csum_failure(b"inode-bitmap-alloc", group as u64, ibm_byte_off);
-                return Err(MountError::BadChecksum);
-            }
-            bm
+            self.read_inode_bitmap(&gdt_bytes, group, ibm_byte_off)?
         };
-        let bit = match find_first_clear(&bitmap, self.sb.inodes_per_group) {
+        let bit = if let Some((bit, _)) = exact {
+            let bit = bit as usize;
+            if bitmap[bit >> 3] & (1 << (bit & 7)) != 0 { return Ok(None); }
+            if gd_orig.free_inodes_count == 0 { return Err(MountError::BadBlock); }
+            bit
+        } else { match find_first_clear(&bitmap, self.sb.inodes_per_group) {
             Some(b) => b,
             None    => return Ok(None),
-        };
+        } };
         // Group 0's low inodes are reserved (1..s_first_ino); the first
         // allocatable inode is `s_first_ino` → 0-based bit `s_first_ino - 1`
         // (10 for the stock first_ino=11). Read from the sb, not hardcoded.
@@ -191,6 +222,7 @@ impl Mount {
         if ipg % 8 != 0 { bitmap[ipg >> 3] |= 0xFFu8 << (ipg % 8); }
         for byte in bitmap[(ipg + 7) / 8..].iter_mut() { *byte = 0xFF; }
         let mut gd = gd_orig;
+        if exact.is_some_and(|(_, dir)| dir) { gd.used_dirs_count += 1; }
         gd.free_inodes_count = gd.free_inodes_count.saturating_sub(1);
         gdt::write_descriptor_counters(&mut gdt_bytes, group, &self.sb, &gd)?;
         crate::csum::set_inode_bitmap_csum(&self.sb, &mut gdt_bytes, group, &bitmap);
@@ -198,10 +230,7 @@ impl Mount {
         // clear EXT4_BG_INODE_UNINIT — exactly as Linux ext4_new_inode.
         gdt::on_inode_allocated(&mut gdt_bytes, group, &self.sb, final_bit as u32);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        self.metadata_write(ibm_byte_off, &bitmap)?;
-        self.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-        self.persist_sb_free_inodes_meta(-1)?;
-        self.flush_pending_tx()?;
+        self.publish_allocation(group, &gdt_bytes, ibm_byte_off, &bitmap, FreeCount::Inodes(-1), None)?;
         let ino = group * self.sb.inodes_per_group + final_bit as u32 + 1;
         Ok(Some(ino))
     }
@@ -224,11 +253,7 @@ impl Mount {
             let mut gdt_bytes = m.read_gdt_bytes()?;
             let gd_orig = gdt::parse_descriptor(&gdt_bytes, group, &m.sb)?;
             let ibm_byte_off = gd_orig.inode_bitmap * (m.sb.block_size as u64);
-            let mut bitmap = m.read_meta_byte_range(ibm_byte_off, m.sb.block_size as usize)?;
-            if !crate::csum::verify_inode_bitmap_csum_at(&m.sb, &gdt_bytes, group, &bitmap) {
-                crate::mount::first_csum_failure(b"inode-bitmap-free", group as u64, ibm_byte_off);
-                return Err(MountError::BadChecksum);
-            }
+            let mut bitmap = m.read_inode_bitmap(&gdt_bytes, group, ibm_byte_off)?;
             let bidx = bit as usize;
             let mask = 1u8 << (bidx & 7);
             if (bitmap[bidx >> 3] & mask) == 0 { return Err(MountError::DoubleFree); }
@@ -238,26 +263,9 @@ impl Mount {
             gdt::write_descriptor_counters(&mut gdt_bytes, group, &m.sb, &gd)?;
             crate::csum::set_inode_bitmap_csum(&m.sb, &mut gdt_bytes, group, &bitmap);
             crate::csum::stamp_group_desc_csum(&m.sb, &mut gdt_bytes, group);
-            m.metadata_write(ibm_byte_off, &bitmap)?;
-            m.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-            m.persist_sb_free_inodes_meta(1)?;
-            m.flush_pending_tx()?;
+            m.publish_allocation(group, &gdt_bytes, ibm_byte_off, &bitmap, FreeCount::Inodes(1), None)?;
             Ok(())
         })
-    }
-
-    /// # C: O(1)
-    pub(crate) fn persist_sb_free_inodes_meta(&self, delta: i64) -> Result<(), MountError> {
-        let mut sb_buf = self.read_meta_byte_range(
-            crate::superblock::SUPERBLOCK_OFFSET,
-            crate::superblock::SUPERBLOCK_LEN,
-        )?;
-        let old = u32::from_le_bytes(sb_buf[SB_OFF_FREE_INODES..SB_OFF_FREE_INODES+4].try_into().unwrap());
-        let next = if delta >= 0 { old.saturating_add(delta as u32) } else { old.saturating_sub(delta.unsigned_abs() as u32) };
-        sb_buf[SB_OFF_FREE_INODES..SB_OFF_FREE_INODES+4]
-            .copy_from_slice(&next.to_le_bytes());
-        crate::csum::stamp_superblock_csum(&self.sb, &mut sb_buf);
-        self.metadata_write(crate::superblock::SUPERBLOCK_OFFSET, &sb_buf)
     }
 
     /// `__ext4_unlink`: drop `name` from `parent_ino` and
@@ -276,69 +284,55 @@ impl Mount {
     ///
     /// The caller completes the sequence via `RootfsState::after_unlink`; a
     /// crash before eviction is recovered by `orphan_cleanup` at next mount.
-    /// # C: O(N parent entries) + 1 inode write (+1 SB/inode write when orphaned)
+    /// # C: O(N parent entries) + 2 inode writes (+1 SB/inode write when orphaned)
     pub fn unlink(&self, parent_ino: u32, name: &[u8]) -> Result<UnlinkOutcome, MountError> {
-        self.run_journaled(|m| m.unlink_in_transaction(parent_ino, name))
+        self.run_journaled(|m| {
+            let now = m.current_time();
+            let removed = m.unlink_in_transaction(parent_ino, name, now)?;
+            m.touch_inode_mtime_ctime_in_transaction(parent_ino, now)?;
+            Ok(removed)
+        })
     }
 
     /// Complete unlink while the caller owns the journal transaction.
     /// # C: O(N parent entries) + 1 inode write (+1 SB/inode write when orphaned)
-    pub(crate) fn unlink_in_transaction(&self, parent_ino: u32, name: &[u8])
+    pub(crate) fn unlink_in_transaction(&self, parent_ino: u32, name: &[u8], now: vfs::Timespec64)
         -> Result<UnlinkOutcome, MountError>
     {
         let ino = self.dir_unlink_in_transaction(parent_ino, name)?;
-        let (mut bytes, _off) = self.read_inode_bytes(ino)?;
-        let mut links = u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]);
-        links = links.saturating_sub(1);
-        bytes[0x1A..0x1C].copy_from_slice(&links.to_le_bytes());
-        self.write_inode_bytes(ino, &bytes)?;
+        let links = self.adjust_nlink_ctime_in_transaction(ino, -1, Some(now))?;
         // `orphan_add` re-reads the slot, so it must follow the nlink write.
         if links == 0 { self.orphan_add(ino)?; }
-        Ok(UnlinkOutcome { ino, links })
+        Ok(UnlinkOutcome { parent: parent_ino, ino, links, ctime: now })
     }
 
-    /// `ext4_rmdir`: remove the (caller-verified-empty) directory `name` from
-    /// `parent_ino`. Unlike `unlink` (which decrements a hardlink count), a
-    /// directory removal: frees ALL the victim's data blocks (via `truncate` —
-    /// any extent-tree depth, with `i_blocks` accounting), drops its group's
-    /// `bg_used_dirs_count`, clears the victim inode (`i_links_count`=0, dtime),
-    /// frees its inode bit, and decrements the PARENT's `i_links_count` (the
-    /// victim's `..` back-link is gone). One atomic (re-entrant) journal scope.
-    /// Returns the freed inode number. # C: O(parent entries + victim blocks)
-    pub fn rmdir(&self, parent_ino: u32, name: &[u8]) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.rmdir_in_transaction(parent_ino, name))
+    /// Unlink an empty directory. Its blocks, xattrs and inode slot belong to
+    /// the orphan until the last VFS reference is released.
+    /// # C: O(parent entries + orphan lookup)
+    pub fn rmdir(&self, parent: u32, name: &[u8]) -> Result<UnlinkOutcome, MountError> {
+        self.run_journaled(|m| {
+            let now = m.current_time();
+            let out = m.unlink_dir_in_transaction(parent, name, now)?;
+            m.touch_inode_mtime_ctime_in_transaction(parent, now)?;
+            Ok(out)
+        })
     }
 
-    /// Complete directory removal while the caller owns the journal transaction.
-    /// # C: O(parent entries + victim blocks)
-    pub(crate) fn rmdir_in_transaction(&self, parent_ino: u32, name: &[u8])
-        -> Result<u32, MountError>
+    /// Preserve the orphan's disk size and mappings until eviction. Rmdir
+    /// clears the live VFS directory size after the namespace update.
+    /// # C: O(parent entries + orphan lookup)
+    pub(crate) fn unlink_dir_in_transaction(&self, parent: u32, name: &[u8],
+        now: vfs::Timespec64) -> Result<UnlinkOutcome, MountError>
     {
-        let target = self.dir_unlink_in_transaction(parent_ino, name)?;
-        // Free every data block of the directory (all extents, any depth).
-        self.truncate_inode_for_deletion(target)?;
-        self.free_external_xattr_for_deletion(target)?;
-        // No longer a directory in its block group.
-        let g = (target - 1) / self.sb.inodes_per_group;
-        {
-            // SAFETY: process context, with no spinlock held.
-            let _gdt_guard = unsafe { self.gdt_lock.lock() };
-            let mut gdt_bytes = self.read_gdt_bytes()?;
-            gdt::adjust_used_dirs(&mut gdt_bytes, g, &self.sb, -1)?;
-            self.persist_gdt_slot_bytes_meta(g, &gdt_bytes)?;
-        }
-        // Clear the victim inode: links=0 + deletion time.
-        let (mut b, _) = self.read_inode_bytes(target)?;
-        b[0x1A..0x1C].copy_from_slice(&0u16.to_le_bytes());
-        b[0x14..0x18].copy_from_slice(&DELETED_DTIME.to_le_bytes());
-        self.write_inode_bytes(target, &b)?;
-        self.free_inode(target)?;
-        // Parent loses the child's `..` back-reference.
-        let (mut pb, _) = self.read_inode_bytes(parent_ino)?;
-        let pl = u16::from_le_bytes([pb[0x1A], pb[0x1B]]).saturating_sub(1);
-        pb[0x1A..0x1C].copy_from_slice(&pl.to_le_bytes());
-        self.write_inode_bytes(parent_ino, &pb)?;
-        Ok(target)
+        use crate::timestamp::{set_xtime, I_CTIME, I_CTIME_EXTRA};
+        let ino = self.dir_unlink_in_transaction(parent, name)?;
+        let (mut bytes, _) = self.read_inode_bytes(ino)?;
+        bytes[0x1A..0x1C].fill(0);
+        set_xtime(&mut bytes, self.sb.inode_size as usize, I_CTIME, I_CTIME_EXTRA, now);
+        self.write_inode_bytes(ino, &bytes)?;
+        self.orphan_add(ino)?;
+        self.adjust_nlink_in_transaction(parent, -1)?;
+        Ok(UnlinkOutcome { parent, ino, links: 0, ctime: now })
     }
 
     /// Write a fresh inode struct (mode + nlink + owner + empty extent

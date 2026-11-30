@@ -13,6 +13,9 @@ pub(super) struct EpollIrqLock<T>(Spinlock<T, TaskListClass>);
 impl<T> EpollIrqLock<T> {
     pub(super) const fn new(value: T) -> Self { Self(Spinlock::new(value)) }
 
+    #[cfg(test)]
+    pub(super) fn try_lock(&self) -> Option<sync::Guard<'_, T, TaskListClass>> { self.0.try_lock() }
+
     #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
     pub(super) fn lock(
         &self,

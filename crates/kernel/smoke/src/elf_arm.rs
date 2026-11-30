@@ -134,8 +134,9 @@ const USER_RIP_BRK: u64 = 0x400080 + 36;
 /// EL0 abort fault (instruction fetch / data access faults that
 /// hit a registered VMA); on the deliberate `brk` from sys_exit's
 /// eret landing, logs the success line.
-fn elf_smoke_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
-    if pmm::user_as::user_fault_handler(esr, far, elr) {
+fn elf_smoke_fault_handler(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame) -> bool {
+    let elr = regs.elr_el1;
+    if pmm::user_as::user_fault_handler(esr, far, regs) {
         return true;
     }
     let ec = (esr >> 26) & 0x3F;
@@ -268,16 +269,6 @@ pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     // log with no way to interact (`make qemu-arm` was useless).
     spawn_init_from_rootfs_arm(map_vdso);
 
-    // F152-arm: re-arm CNTV periodic timer for the userland phase.
-    // The canary smoke disarmed CNTV; without re-arming, the only
-    // periodic-tick hook on ARM (`tick_poll_combined` →
-    // `rx_drain_softirq`) never fires, so virtio-net rx frames stack
-    // up forever and DHCP/UDP/TCP recv never wake user tasks.
-    // Mirrors the x86 lapic::timer_periodic call in smoke::elf::run_as_task.
-    // SAFETY: GIC INTID 27 was already enabled by canary; enable_intid is idempotent (GICD_ISENABLER* sets the bit; harmless to re-set).
-    unsafe { arch_irq::gic::enable_intid(27); }
-    // SAFETY: CNTV_TVAL_EL0 + CNTV_CTL_EL0 are unprivileged at EL1; canary disarmed CNTV; we re-arm with a 1ms period to drive the userland tick_poll path.
-    unsafe { hal_aarch64::timer::timer_periodic(1_000_000); }
 }
 
 /// aarch64 mirror of `crate::elf::spawn_user_blob_smoke` for the

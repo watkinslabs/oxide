@@ -31,6 +31,13 @@ pub(crate) struct InodeMetaUpdate {
 }
 
 impl Mount {
+    /// Namespace mutation time at the precision this filesystem can store. # C: O(1)
+    pub(crate) fn current_time(&self) -> Timespec64 {
+        let now = Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
+        let (gran, min, max) = crate::timestamp::time_range_for_inode_size(self.sb.inode_size as usize);
+        now.clamp_secs(min, max).floor_gran(gran)
+    }
+
     /// Persist `s_volume_name` through the journal. Linux `FS_IOC_SETFSLABEL`
     /// copies exactly `EXT4_LABEL_MAX` zero-padded bytes. # C: O(SB rw)
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {

@@ -425,11 +425,12 @@ pub unsafe fn bring_up_aps_x86(_info: &BootInfo) -> usize {
     // SAFETY: TRAMP_PA is conventional low RAM not owned by any kernel
     // subsystem after boot; identity map is torn down implicitly (page
     // only touched during bring-up); RWX needed for the 16/32/64 code.
-    unsafe {
+    let mapped = hal::table_frames::with_spare(cr3, |spare| unsafe {
         <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::map_at(
             cr3, Va(TRAMP_PA), Pa(TRAMP_PA),
-            PageFlags::READ | PageFlags::WRITE | PageFlags::EXEC, PageSize::P4K);
-    }
+            PageFlags::READ | PageFlags::WRITE | PageFlags::EXEC, PageSize::P4K, spare)
+    });
+    if mapped.is_err() { return 0; }
 
     let bsp = crate::lapic::local_apic_id();
     let mut started = 0usize;

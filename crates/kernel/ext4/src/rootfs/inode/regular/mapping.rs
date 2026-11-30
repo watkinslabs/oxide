@@ -27,8 +27,14 @@ impl AddressSpaceOps for Ext4FileMapping {
         // Linux dirties a medium-backed page in page_mkwrite, not in the
         // read-side shared-frame lookup. This is the sole owner for a
         // buffered MAP_SHARED write fault.
+        if self.data.st.mount.delayed_window() == 0 {
+            // SAFETY: allocating a previously sparse range may replace the extent root.
+            let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
+            return self.data.frames.page_mkwrite(inode, off, true);
+        }
+        // SAFETY: delayed faults only reserve space while retaining their inode mapping.
         let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
-        self.data.frames.page_mkwrite(inode, off)
+        self.data.frames.page_mkwrite(inode, off, false)
     }
 
     fn read_at(&self, off: u64, dst: &mut [u8]) -> KResult<usize> {
@@ -76,6 +82,8 @@ impl AddressSpaceOps for Ext4FileMapping {
     fn try_invalidate_pages(&self, start_idx: u64, end_idx: u64) -> usize {
         self.data.frames.try_invalidate_pages(start_idx, end_idx)
     }
+
+    fn reserved_bytes(&self) -> u64 { self.data.frames.delayed.reserved_bytes(&self.data.st.mount) }
 
     fn size(&self) -> u64 { self.data.size_hint.load(Ordering::Acquire) }
 }

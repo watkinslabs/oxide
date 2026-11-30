@@ -156,7 +156,7 @@ impl Mount {
     }
 
     /// Active writer count (Linux `mnt_writers`). # C: O(1)
-    pub fn writers(&self) -> i32 { self.mnt_writers.load(Ordering::Acquire) }
+    pub fn writers(&self) -> i32 { self.mnt_writers.load(Ordering::SeqCst).max(0) }
 
     /// Per-mount `MNT_*` option bits (Linux `mnt->mnt_flags`). # C: O(1)
     pub fn flags(&self) -> u64 { self.flags.load(Ordering::Acquire) }
@@ -444,7 +444,7 @@ fn new_mount(sb: Arc<SuperBlock>, rendered: String, mountpoint: Option<Arc<Dentr
     let mnt_root = sb.s_root();
     #[cfg(feature = "debug-mnt")]
     mntcreate_log("new_mount", mnt_id, parent_id, mountpoint.as_ref(), mnt_root.as_ref(), Some(&sb));
-    Arc::new(Mount {
+    let m = Arc::new(Mount {
         devname: source.unwrap_or_else(|| Arc::from(sb.s_type.name())),
         sb, rendered_path: Spinlock::new(rendered), mountpoint: Spinlock::new(mountpoint),
         parent_id: AtomicU64::new(parent_id), mnt_id,
@@ -462,7 +462,13 @@ fn new_mount(sb: Arc<SuperBlock>, rendered: String, mountpoint: Option<Arc<Dentr
         mnt_internal_flags: AtomicU32::new(0),
         mnt_idmap: Spinlock::new(Arc::new(crate::idmap::Idmap::identity())),
         anon_ns: Spinlock::new(None),
-    })
+    });
+    m.sb.link_mount(&m);
+    m
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) { self.sb.unlink_mount(self.mnt_id); }
 }
 
 /// The `mnt_idmap` of mount `mnt_id`, or the identity map for an unknown /

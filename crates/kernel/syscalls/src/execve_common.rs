@@ -5,7 +5,7 @@
 // and shebang-chain resolution.
 //
 // SvcFrame note (aarch64): the aarch64 execve_inner patches the
-// saved SVC frame via `hal_aarch64::current_svc_frame()` so the
+// saved SVC frame via `crate::arch_frame::current_svc_frame()` so the
 // eret epilogue restores ELR_EL1 / SP_EL0 / SPSR_EL1 / x0 from the
 // live saved tail — see the per-arch `execve_inner` in
 // 059_execve.rs.

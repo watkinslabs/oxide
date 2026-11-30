@@ -69,3 +69,23 @@ fn concurrent_mounts_open_disk_once_until_the_final_detach() {
     assert_eq!(disk_state(&disk), (true, active.1 + 1));
     assert!(reopened.deactivate_super());
 }
+
+#[test]
+fn boot_then_userspace_mount_reuses_root_inode_device_and_journal() {
+    let disk = CrashDisk::new(include_bytes!("mini-j.img"), 512);
+    let key = vfs::mkdev(241, 73);
+    let encoded = vfs::new_encode_dev(key).into();
+    let open = |source: &str| Ext4Mount::get_tree_bdev(fs_type("ext4"), disk.clone(),
+        encoded, source.into(), "", 0).unwrap();
+    let boot = open("/dev/vda1");
+    ext4::rootfs::publish_boot_root(&boot).unwrap();
+    let initial = disk_state(&disk);
+    let second = open("/dev/disk/by-label/oxide");
+    assert!(Arc::ptr_eq(&boot, &second));
+    assert_eq!(second.s_dev, u64::from(key));
+    assert!(Arc::ptr_eq(&second.s_root_inode().unwrap(), &ext4::rootfs::wrap_any_ino(2).unwrap()));
+    assert_eq!(disk_state(&disk), initial);
+    assert!(!second.deactivate_super());
+    assert_eq!(disk_state(&disk), initial);
+    assert!(boot.deactivate_super());
+}

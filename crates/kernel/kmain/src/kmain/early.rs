@@ -307,13 +307,17 @@ fn init_pmm_and_arch(info: &BootInfo) {
         debug_pmm! { smoke::pmm::run(_p); }
         #[cfg(feature = "debug-memtest")]
         smoke::memtest::run(_p);
+        static PT_FRAMES: hal::table_frames::FrameOps = hal::table_frames::FrameOps {
+            alloc: pmm::setup::alloc_page_table_frame,
+            free: pmm::setup::free_one_frame,
+        };
+        hal::table_frames::install_frames(&PT_FRAMES);
         // SAFETY: single boot CPU with IRQs off and no task yet scheduled, so
         // these one-shot HAL installs (HHDM base, PT-frame allocator, IST
         // stacks + gates) have no concurrent reader of the state they publish.
         #[cfg(target_arch = "x86_64")]
         unsafe {
             hal_x86_64::mmu_ops::set_hhdm_offset(info.hhdm_offset);
-            hal_x86_64::mmu_ops::set_frame_alloc(pmm::setup::alloc_page_table_frame);
             hal_x86_64::setup_ist_stacks(0);
             hal_x86_64::install_ist_gates();
         }
@@ -322,10 +326,9 @@ fn init_pmm_and_arch(info: &BootInfo) {
         #[cfg(target_arch = "aarch64")]
         unsafe {
             hal_aarch64::mmu_ops::set_hhdm_offset(info.hhdm_offset);
-            hal_aarch64::mmu_ops::set_frame_alloc(pmm::setup::alloc_page_table_frame);
         }
         // C213: arm the electric-fence guard arena. Must follow set_hhdm_offset
-        // + set_frame_alloc (MmuOps::map needs both) and the heap being global;
+        // + hal::table_frames::install_frames (MmuOps::map needs both) and the heap being global;
         // still early — before the heavy allocation burst + first user fork, so
         // early small objects get fenced and the arena's kernel-half PT entries
         // land in the master every later AS copies. No-op unless debug-efence.

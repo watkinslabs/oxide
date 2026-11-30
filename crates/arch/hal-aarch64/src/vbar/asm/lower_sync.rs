@@ -152,21 +152,7 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Stash sp (= base of saved SVC frame) into the global so the
-    // dispatcher can locate the saved ELR_EL1 / SP_EL0 / x0 slots
-    // for syscalls that need to redirect the post-eret state
-    // (sys_execve overwrites ELR_EL1 + SP_EL0 to land at the new
-    //  program; sys_fork copies parent regs into the child frame).
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
-    // Pass the live entry frame explicitly, like Linux do_el0_svc(regs).
-    // It must not be rediscovered from the per-CPU cache after IRQs open:
-    // a context switch can replace that cache before the task owns the frame.
+    // Pass the task-stack frame directly to syscall dispatch.
     "    mov  x6, sp",
     // Shuffle Linux SVC args (x8=nr, x0..x4=a0..a4) into Rust AAPCS64
     // (x0=nr, x1..x5=a0..a4, x6=frame). Bottom-up so we don't clobber sources.
@@ -210,13 +196,6 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    bl   oxide_arm_software_step_handler",
     "    str  x0,       [sp, #0xc8]",
@@ -301,13 +280,6 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    bl   oxide_arm_undef_handler",
     "    str  x0,       [sp, #0xc8]",
@@ -337,9 +309,6 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    mrs  x1, esr_el1",
     // A trapped operation can demand-page and block on I/O.

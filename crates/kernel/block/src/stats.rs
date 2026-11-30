@@ -96,6 +96,7 @@ impl StatsDev {
 }
 
 impl BlockDevice for StatsDev {
+    fn is_read_only(&self) -> bool { self.inner.is_read_only() }
     fn block_size(&self) -> u32 { self.inner.block_size() }
     /// Preserve the provider's byte-addressable DAX ownership through the
     /// accounting decorator; capability discovery must not stop at stats.

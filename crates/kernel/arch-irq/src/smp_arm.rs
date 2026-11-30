@@ -39,12 +39,8 @@ pub unsafe fn ap_init(aff0: u32) {
         crate::gic::ap_cpu_interface_enable(ap_va);
         crate::gic::enable_sgi_on(ap_va, crate::gic::RESCHED_SGI);
         crate::gic::enable_sgi_on(ap_va, crate::gic::CALL_FUNCTION_SGI);
+        hal_aarch64::timer::timer_disarm();
         crate::gic::enable_registered_ppis_on(ap_va);
-        // Enable this AP's CNTV virtual-timer PPI (INTID 27) + arm it
-        // periodic so the AP preempts on its own tick, not just resched
-        // SGIs. The dispatcher's UART/softirq work is BSP-gated; an AP
-        // tick only reschedules. Period matches the BSP (10_000).
-        crate::gic::enable_sgi_on(ap_va, 27);
         if cold { sched::live::install_default_runqueue(); }
         // F699: arm THIS AP's per-CPU IRQ stack before its timer starts
         // ticking (below). Runs on the AP with TPIDR set by ap_main and IRQs
@@ -55,7 +51,7 @@ pub unsafe fn ap_init(aff0: u32) {
                 None => klog::write_raw(b"[IRQSTK] AP hardirq stack alloc failed; on task stack\n"),
             }
         }
-        hal_aarch64::timer::timer_periodic(10_000);
+        crate::deadline::start_arm_clockevent(ap_va);
     }
 }
 

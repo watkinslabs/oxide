@@ -29,7 +29,7 @@ const GROUP_PREALLOC_MAX_REQUEST: u32 = 16;
 /// An existing extent terminates a request; physical contiguity must never be
 /// claimed across a mapped logical block. # C: O(N_extents + N_hole_runs)
 fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino: u32,
-    current_size: u64, preallocate: bool) -> Result<Vec<ReservedRun>, MountError>
+    current_size: u64, preallocate: bool, conversion: Option<&super::delalloc::Conversion<'_>>) -> Result<Vec<ReservedRun>, MountError>
 {
     let mut runs = Vec::new();
     let mut cursor = first as u64;
@@ -118,7 +118,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             } else { super::prealloc::tail_blocks(m.sb.block_size as u64, current_size, start as u32, count) })
         } else { count };
         let normalized_prefix = start.saturating_sub(allocation_start) as usize;
-        let flags = m.data_reserve_flags(ino);
+        let mut flags = m.data_reserve_flags(ino);
+        flags.delayed = conversion.map_or(0, |c| c.credit(start as u32, count));
         let stream_ino = if preallocate && !group_prealloc { Some(ino) } else { None };
         let mut allocated = m.alloc_data_blocks_best_effort(stream_ino, hint, reserve_count, flags, goal_phys);
         if matches!(&allocated, Err(MountError::NoSpace)) && group_prealloc {
@@ -166,6 +167,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     for &block in blocks.iter() { let _ = m.free_block(block); }
                     return Err(MountError::NoSpace);
                 }
+                if let Some(c) = conversion { c.planned(start as u32, requested as u32); }
                 let request_end = prefix_len + requested;
                 let prefix = blocks[..prefix_len].to_vec();
                 let tail = blocks[request_end..].to_vec();
@@ -240,29 +242,32 @@ fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
 impl Mount {
     // Decoding an inode and removing its mappings use separate stack frames.
     #[inline(never)]
-    fn rollback_sectors(&self, ino: u32) -> Option<u32> {
-        u32::try_from(self.read_inode(ino).ok()?.i_blocks).ok()
+    fn rollback_sectors(&self, ino: u32) -> Result<u32, MountError> {
+        u32::try_from(self.read_inode(ino)?.i_blocks).map_err(|_| MountError::Inode(inode::InodeError::BadLen))
     }
 
-    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, blocks: &[u32])
+    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, old_sectors: u32, blocks: &[u32])
         -> Result<(), MountError>
     {
         let mut first_err = None;
+        // A failed punch restores its quota adjustment. Its nested journal
+        // frame can also restore the inode, hiding the allocation from an
+        // after-the-fact comparison. Track only successful quota releases.
+        let mut charged = i64::from(self.rollback_sectors(ino)?);
         for &lb in blocks.iter().rev() {
-            let before = self.rollback_sectors(ino);
             // Only newly mapped extent blocks enter this undo list. Remove the
             // entire allocation even when KEEP_SIZE puts it past the visible EOF.
             let removed = self.run_journaled_joined(|m| {
                 m.release_inode_prealloc(ino)?;
                 m.punch_blocks_rebuild(ino, lb, lb)
             });
-            if let Err(mut err) = removed {
-                if let (Some(before), Some(after)) = (before, self.rollback_sectors(ino)) {
-                    if let Err(qe) = self.account_i_blocks_delta(ino, before, after) { err = qe; }
-                }
-                if first_err.is_none() { first_err = Some(err); }
+            match removed {
+                Ok((before, after)) => charged += i64::from(after) - i64::from(before),
+                Err(e) => { first_err.get_or_insert(e); }
             }
         }
+        let charged = u32::try_from(charged).map_err(|_| MountError::Inode(inode::InodeError::BadLen))?;
+        self.account_i_blocks_delta(ino, charged, old_sectors)?;
         if let Err(e) = self.set_inode_size(ino, old_size) {
             if first_err.is_none() { first_err = Some(e); }
         }
@@ -335,13 +340,16 @@ impl Mount {
     /// Caller invalidates any page cache.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled(|m| m.write_at_inner(ino, off, data))
+        self.run_journaled(|m| m.write_at_inner(ino, off, data, None))
     }
 
     /// Write a page-cache cluster inside the active writeback transaction.
     /// # C: O(file growth + N_blocks_in_range) I/O
-    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled_joined(|m| m.write_at_inner(ino, off, data))
+    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8], conversion: &super::delalloc::Conversion) -> Result<(), MountError> {
+        self.run_journaled_joined(|m| {
+            m.write_at_inner(ino, off, data, Some(conversion))?;
+            conversion.finish_quota()
+        })
     }
 
     /// Allocate the blocks touched by a buffered write when delayed allocation
@@ -349,19 +357,17 @@ impl Mount {
     /// metadata publication cannot expose stale media contents. Carry the
     /// journal-visible inode image through the range: the old loop reread the
     /// inode table once per block. # C: O(N_blocks × N_extents) + 1 inode read
-    pub(crate) fn prepare_nodelalloc(&self, ino: u32, off: u64, len: usize) -> Result<(), MountError> {
+    pub(crate) fn prepare_nodelalloc(&self, ino: u32, off: u64, len: usize, transfer: &super::delalloc::Conversion) -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
-        let flags = self.read_inode(ino)?.i_flags;
-        if flags & (inode::EXT4_INLINE_DATA_FL | inode::EXT4_EXTENTS_FL) == 0 {
-            // Legacy indirect writeback owns allocation at write time through
-            // `write_legacy_at_inner`; it has no unwritten-extent state to
-            // pre-install here. Do not send its pointer array to the extent
-            // parser merely because nodelalloc is enabled.
-            return Ok(());
-        }
-        if flags & inode::EXT4_INLINE_DATA_FL != 0 { return Ok(()); }
-        let bs = self.sb.block_size as u64;
+        let raw = self.read_inode(ino)?;
         let end = off.checked_add(len as u64).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
+        if raw.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
+            if crate::mount::inline::fits(self, ino, raw.size.max(end))? { return Ok(()); }
+            self.convert_inline_data_claimed(ino, &raw, 0, &[], Some(transfer))?;
+        } else if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 {
+            return self.fallocate_legacy_inode_inner(ino, off, len as u64, true, Some(transfer));
+        }
+        let bs = self.sb.block_size as u64;
         let first = off / bs;
         let last = (end - 1) / bs;
         if last > u32::MAX as u64 { return Err(MountError::Inode(inode::InodeError::BadLen)); }
@@ -373,9 +379,10 @@ impl Mount {
                     logical >= u64::from(run.logical)
                         && logical < u64::from(run.logical) + u64::from(run.len));
                 if !mapped {
+                    let logical = logical as u32;
+                    let physical = if transfer.credit(logical, 1) == 0 { None } else { Some(transfer.alloc_data(ino, logical, 0)?) };
                     m.map_unwritten_block_inner_with_inode_bytes(
-                        ino, &mut inode_bytes, inode_byte_off, logical as u32,
-                        core::cmp::max(inode.size, end), None)?;
+                        ino, &mut inode_bytes, inode_byte_off, logical, core::cmp::max(inode.size, end), physical)?;
                 }
             }
             Ok(())
@@ -386,21 +393,21 @@ impl Mount {
     /// original `i_size` is restored after allocation without freeing extents.
     /// # C: O(file growth)
     pub fn fallocate_inode(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
-        self.run_journaled(|m| m.fallocate_inner(ino, offset, len, keep_size))
+        self.run_journaled(|m| m.fallocate_inner(ino, offset, len, keep_size, None))
     }
 
-    pub(super) fn fallocate_inner(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
+    pub(crate) fn fallocate_inner(&self, ino: u32, offset: u64, len: u64, keep_size: bool, conversion: Option<&super::delalloc::Conversion<'_>>) -> Result<(), MountError> {
         let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
         if len == 0 { return Ok(()); }
         let mut current = self.read_inode(ino)?;
         // Linux ext4 converts inline data before entering any fallocate
         // mode. Inline payload bytes are not an indirect pointer tree.
         if current.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
-            self.convert_inline_data(ino, &current, 0, &[])?;
+            self.convert_inline_data_claimed(ino, &current, 0, &[], conversion)?;
             current = self.read_inode(ino)?;
         }
         if current.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.fallocate_legacy_inode_inner(ino, offset, len, keep_size);
+            return self.fallocate_legacy_inode_inner(ino, offset, len, keep_size, conversion);
         }
         let old_size = current.size;
         let bs = self.sb.block_size as u64;
@@ -425,7 +432,7 @@ impl Mount {
         let (mut inode_bytes, inode_byte_off) = self.read_inode_bytes(ino)?;
         let initial = inode::Inode::parse(&inode_bytes, &self.sb)?;
         let extents = self.collect_phys_extents(&initial.i_block)?;
-        let reserved = reserve_hole_runs(self, first_lb, last_lb, &extents, ino, old_size, false)?;
+        let reserved = reserve_hole_runs(self, first_lb, last_lb, &extents, ino, old_size, false, conversion)?;
         let mut reserved_at = vec![0usize; reserved.len()];
         for lb in first_lb..=last_lb {
             // `insert_logical_block_with_inode_bytes` updates this image
@@ -442,7 +449,7 @@ impl Mount {
             };
             if let Err(e) = self.map_unwritten_block_inner_with_inode_bytes(
                 ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
-                let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+                let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
                 for (idx, run) in reserved.iter().enumerate() {
                     for &block in run.blocks.iter().skip(reserved_at[idx]) {
                         let _ = self.free_block(block);
@@ -453,32 +460,32 @@ impl Mount {
             if !was_mapped { allocated.push(lb); }
         }
         if let Err(e) = self.set_inode_size(ino, final_size) {
-            let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+            let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
             return Err(e);
         }
         Ok(())
     }
 
-    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8])
+    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
         -> Result<(), MountError>
     {
         if data.is_empty() { return Ok(()); }
-        self.write_by_layout(ino, off, data).map_err(|error| error.finish(self, ino))
+        self.write_by_layout(ino, off, data, conversion).map_err(|error| error.finish(self, ino))
     }
 
     // Keep the decoded inode off the subsequent extent rollback stack.
     #[inline(never)]
-    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8])
+    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
         -> Result<(), mapped::WriteError>
     {
         let mut snapshot = self.read_inode(ino);
         let inode = snapshot.as_mut().map_err(|error| *error)?;
-        if super::super::mount::inline::write_inline_data(self, ino, inode, off, data)? {
+        if super::super::mount::inline::write_inline_data_claimed(self, ino, inode, off, data, conversion)? {
             return Ok(());
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.write_legacy_at_inner(ino, off, data, None).map_err(Into::into);
+            return self.write_legacy_at_inner(ino, off, data, None, conversion).map_err(Into::into);
         }
-        self.write_extent_data(ino, inode, off, data)
+        self.write_extent_data(ino, inode, off, data, conversion)
     }
 }

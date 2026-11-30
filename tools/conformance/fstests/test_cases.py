@@ -12,6 +12,25 @@ from result import report
 
 
 class SelectedCases(unittest.TestCase):
+    def test_helpers_invoked_by_common_scripts_are_staged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / "build"
+            group = build / "tests/generic"
+            group.mkdir(parents=True)
+            (group / "023").write_text(". ./common/renameat2\n")
+            (group / "023.out").write_text("expected\n")
+            (group / "group.list").write_text("023 auto quick\n")
+            helper = build / "src/renameat2"
+            helper.parent.mkdir()
+            helper.write_text("runtime helper")
+            helper.chmod(0o755)
+            (build / "src/renameat2.c").write_text("source")
+            payload = root / "payload"
+            stage(build, payload, ["generic/023"])
+            self.assertEqual((payload / "src/renameat2").read_bytes(), helper.read_bytes())
+            self.assertFalse((payload / "src/renameat2.c").exists())
+
     def test_named_case_must_be_present_once_and_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)

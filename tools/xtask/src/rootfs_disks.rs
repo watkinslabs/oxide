@@ -320,7 +320,7 @@ fn build_home(blobs: &std::path::Path, arch: &str) -> Result<(), u8> {
     }
     {
         let mut c = Command::new("mkfs.ext4");
-        c.args(["-F", "-b", "4096", "-O", "^has_journal",
+        c.args(["-F", "-b", "4096", "-O", "has_journal",
                 "-L", "oxide-home", home_img.to_str().unwrap()]);
         run(c)?;
     }

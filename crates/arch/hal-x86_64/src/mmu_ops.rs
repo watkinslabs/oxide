@@ -7,7 +7,7 @@
 //   - Frame allocator (set when PMM init publishes a stable handle).
 //
 // Both must be initialised before any `MmuOps::map`/`unmap`/`translate`
-// call. The setup APIs `set_hhdm_offset` and `set_frame_alloc` panic
+// call. The setup APIs `set_hhdm_offset` and `hal::table_frames::install_frames` panic
 // if invoked twice with conflicting values to catch double-init bugs.
 //
 // v1 scope: 4 KiB leaves only. Huge-page support (`PageSize::P2M` /
@@ -15,9 +15,10 @@
 // 2 MiB+1 GiB block leaves; today's only caller is the device-MMIO
 // mapper which is 4 KiB by definition.
 
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use hal::{kassert, pt_walker, MmuOps, Pa, PageFlags, PageSize, Va};
 use hal::pt_walker::PtWalker;
+use hal::table_frames::alloc_frame;
 use crate::vmm::PtWalkerX86;
 
 /// Bottom (4 KiB) level of the shared four-level walk.
@@ -35,11 +36,6 @@ const PAGE_MASK: u64 = hal::PAGE_SIZE_BYTES - 1;
 /// path calls `set_hhdm_offset` once with the real value.
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 
-/// Frame allocator function pointer. Stored as `*mut ()` because
-/// `AtomicPtr<fn(u64) -> Option<u64>>` isn't a stable form. The
-/// transmute back is sound: we only ever store `fn(u64) -> Option<u64>`
-/// values and only read them via the same type.
-static FRAME_ALLOC: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Set the kernel HHDM offset for `MmuOps` walks. Idempotent only
 /// if invoked with the same value; conflicting values panic via
@@ -56,30 +52,6 @@ pub unsafe fn set_hhdm_offset(offset: u64) {
 /// # C: O(1)
 pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
-}
-
-/// Set the typed page-table allocator. `root_pa == 0` creates a root;
-/// otherwise the argument names the exact owning address-space root for an
-/// intermediate table frame.
-/// # SAFETY: caller is the boot path; `f` lives for the rest of
-/// the kernel's lifetime; single-CPU; no concurrent MmuOps users.
-/// # C: O(1)
-pub unsafe fn set_frame_alloc(f: fn(u64) -> Option<u64>) {
-    let p = f as *const () as *mut ();
-    let prev = FRAME_ALLOC.swap(p, Ordering::Release);
-    kassert!(prev.is_null() || prev == p, "MmuOps frame alloc double-init mismatch");
-}
-
-/// Read the configured frame allocator. Returns `None` if not yet
-/// set or if the allocator itself returns `None`.
-fn alloc_frame(root_pa: u64) -> Option<u64> {
-    let p = FRAME_ALLOC.load(Ordering::Acquire);
-    if p.is_null() { return None; }
-    // SAFETY: only `set_frame_alloc` writes this slot, and it only
-    // accepts `fn(u64) -> Option<u64>` values. The transmute back to
-    // the same type is sound.
-    let f: fn(u64) -> Option<u64> = unsafe { core::mem::transmute(p) };
-    f(root_pa)
 }
 
 /// Kernel master PML4 PA — captured at boot from CR3 before any
@@ -332,7 +304,7 @@ impl MmuOps for X86Mmu {
     /// PT root (the child PT during `fork`).
     /// # SAFETY: per trait contract.
     /// # C: O(walk depth)
-    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa> {
+    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize, spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
         let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
         kassert!(hhdm != 0, "MmuOps::map_at called before set_hhdm_offset");
         let (leaf_level, page_bytes, leaf) = match size {
@@ -342,20 +314,13 @@ impl MmuOps for X86Mmu {
         };
         kassert!(va.0 % page_bytes == 0, "MmuOps::map_at va misaligned");
         kassert!(pa.0 % page_bytes == 0, "MmuOps::map_at pa misaligned");
-        let mut alloc = || alloc_frame(root_pa);
+        let mut alloc = || spare.take();
         // SAFETY: caller asserts root_pa valid + caller holds PT lock; HHDM covers PT memory; alloc_frame returns kernel-owned frames.
-        let r = unsafe {
+        unsafe {
             pt_walker::map_at_level_with_root::<PtWalkerX86, _>(
                 root_pa, va.0, leaf_level, leaf, hhdm, &mut alloc,
             )
-        };
-        // Fork populates a FRESH child root, so the leaf slot is always empty
-        // (a present leaf here is a build-the-child-over-dirty-root bug → the
-        // kassert fires). Hence no frame is ever displaced: return `None`. The
-        // `Option<Pa>` return only exists to keep `map_at` symmetric with
-        // `map` for callers that account displaced frames generically.
-        kassert!(r.is_ok(), "MmuOps::map_at walker failure");
-        None
+        }
     }
 
     unsafe fn move_leaf_4k_at(root_pa: u64, old: Va, new: Va)

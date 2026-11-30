@@ -47,6 +47,9 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend rmdir (Linux
     // `do_rmdir` locks the parent); dropped before the dcache invalidate below.
     let victim_inode = victim.as_ref().and_then(|d| d.inode());
+    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
     let r = { let _g = parent.inode.inode_lock(); match victim_inode.as_ref() {
         Some(inode) => parent.inode.rmdir_with_victim(&name, inode),
         None => parent.inode.rmdir(&name),

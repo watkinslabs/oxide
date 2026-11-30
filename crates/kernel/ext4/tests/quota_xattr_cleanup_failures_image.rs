@@ -76,7 +76,8 @@ fn file_acl(ino_bytes: &[u8]) -> u64 {
 #[test]
 fn xattr_shrink_free_failure_preserves_quota_and_xattr_state() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let inode = m.state().create_at(b"/xattr-free-fail-state.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
@@ -102,6 +103,13 @@ fn xattr_shrink_free_failure_preserves_quota_and_xattr_state() {
     assert_eq!(m.state().mount.state_free_blocks(), before_free);
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
     assert_eq!(inode.getxattr("user.big").expect("xattr cache after"), value);
+    sb.sync_fs(true).unwrap();
+    drop((inode, sb, m));
+    let (m, sb) = mount_result(disk).unwrap();
+    assert_eq!(m.state().mount.read_inode(ino).unwrap().i_blocks, before_raw.i_blocks);
+    assert_eq!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace, before_q.dqb_curspace);
+    let reopened = m.state().wrap_file(ino).unwrap();
+    assert_eq!(reopened.getxattr("user.big").unwrap(), value);
 }
 
 #[test]

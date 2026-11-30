@@ -157,6 +157,9 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         let display = crate::open_display::render(dir.mnt_id, &dir.dentry);
         let cred = crate::pathresolve::current_cred();
         let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: umask as u16 };
+        let _write = match vfs::mount::mount_write_guard(dir.mnt_id) {
+            Ok(g) => g, Err(e) => return crate::namei_common::errno_from_vfs(e),
+        };
         match dir.inode.tmpfile(req_mode, &ctx) {
             Ok(i)  => {
                 i.set_state(vfs::I_LINKABLE, 0);

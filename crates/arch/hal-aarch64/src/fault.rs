@@ -1,17 +1,4 @@
-// EL1 exception printer per `21§5`. Called from
-// `oxide_default_vector_handler` (asm in `vbar.rs`) with the three
-// system registers most useful for triage:
-//
-//   x0 = ESR_EL1   exception syndrome (cause + ISS)
-//   x1 = FAR_EL1   fault address (data/instruction abort)
-//   x2 = ELR_EL1   return address (instruction at exception)
-//   x3 = saved x30 user link register
-//   x4 = SP_EL0    user stack pointer
-//   x5 = x8        indirect branch target at the fault
-//   x6 = x26       dynamic-loader initializer-list base
-//
-// Emits a one-line summary via the non-allocating primary console route then returns; the
-// asm caller halts via `wfi` after `bl`.
+// EL1 abort dispatch receives the saved ESR, FAR and the interrupted stack frame.
 
 // Abort exception classes. Ungated: the runaway guard keys every build's abort
 // on FAR_EL1 rather than ELR_EL1 and so reads all four, alongside the uaccess
@@ -31,21 +18,15 @@ const MPIDR_AFF_MASK: u64 = 0x0000_00ff_00ff_ffff;
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 const EC_FP_SIMD_TRAP: u32 = 0x07;
 
-/// Saved-`ELR_EL1` byte offset in the 288-byte exception frame. Shared by all
-/// four vector frames (SVC / software-step / undef / fault) per `vbar/asm.rs`.
-// Written only by the exception-table fixup arm (kernel target only).
-#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-const FRAME_ELR_OFF: u64 = 176;
-
 /// Optional fault handler. Default is `default_handler` which
 /// returns `false` (= asm halts). Kernel installs a real handler
 /// via `install_fault_handler` once VMM AddressSpace integration
 /// is in. The returned `bool` is the recovery signal: `true` =
 /// asm `eret`s (CPU retries the faulting instruction); `false` =
 /// asm `wfi`s forever.
-pub type FaultHandler = fn(esr: u64, far: u64, elr: u64) -> bool;
+pub type FaultHandler = fn(esr: u64, far: u64, regs: &crate::SvcFrame) -> bool;
 
-fn default_handler(_esr: u64, _far: u64, _elr: u64) -> bool { false }
+fn default_handler(_esr: u64, _far: u64, _regs: &crate::SvcFrame) -> bool { false }
 
 /// Fatal-fault context-dump hook. `sched` owns the task / kstack / switch-ring
 /// state a register-corruption post-mortem needs, but `sched` depends on this
@@ -101,7 +82,7 @@ fn current_handler() -> FaultHandler {
 /// # C: O(1)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 fn fault_cpu() -> usize {
-    hal::fault_reentry::slot(crate::cpuid::mpidr_el1() & MPIDR_AFF_MASK)
+    (crate::cpuid::mpidr_el1() & MPIDR_AFF_MASK) as usize
 }
 
 /// What makes two aborts "the same" for the runaway guard: an abort repeats on
@@ -118,28 +99,14 @@ pub fn fault_key(esr: u64, far: u64, elr: u64) -> u64 {
 /// `true` if the registered handler chose to recover (= caller
 /// asm should `eret`), `false` to halt.
 ///
-/// # SAFETY: caller is the shared default vector handler. We only
-/// read function arguments; klog uses the global byte sink.
-/// # C: O(constant)
-/// # Ctx: exception, IRQ-off (DAIF set by handler)
+/// # SAFETY: the vector owns the complete interrupted frame until exception return.
+/// # C: O(handler)
 #[no_mangle]
-pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
-                                                  x30: u64, sp_el0: u64, x8: u64, x26: u64,
-                                                  frame: u64) -> bool {
-    // EL1-origin only, decided from the frame's saved SPSR. An EL0 abort cannot
-    // run away this way: it is either resolved or turned into a signal, and
-    // either answer returns to userspace rather than re-entering the dispatcher
-    // one frame deeper — and its SP names the USER stack, which says nothing
-    // about kernel nesting.
+pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, regs: &mut crate::SvcFrame) -> bool {
+    let elr = regs.elr_el1;
+    let frame = core::ptr::from_mut(&mut *regs) as u64;
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    let mut from_kernel = false;
-    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    if frame != 0 {
-        // SAFETY: the vector passes its live, 288-byte SvcFrame base.
-        let spsr = unsafe { (*(frame as *const crate::SvcFrame)).spsr_el1 };
-        let from_user = hal::uregs::aarch64::user_mode(spsr);
-        from_kernel = !from_user;
-    }
+    let from_kernel = !hal::uregs::aarch64::user_mode(regs.spsr_el1);
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     {
         const CACHE_MAINT: u64 = 1 << 8;
@@ -147,8 +114,7 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
             // A faultable cache instruction holds the validated PTE lock. Its
             // caller handles demand paging after releasing the mapping.
             if let Some(fixup) = crate::exception_table::lookup(elr) {
-                // SAFETY: the vector supplied the interrupted EL1 frame; the fixup belongs to this PC.
-                unsafe { (*(frame as *mut crate::SvcFrame)).elr_el1 = fixup; }
+                regs.elr_el1 = fixup;
                 return true;
             }
         }
@@ -161,9 +127,9 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
     // memory, and the state that produced a runaway is the last state to trust
     // with that.
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    if from_kernel
-        && hal::fault_reentry::enter(fault_cpu(), fault_key(esr, far, elr), frame,
-                                     hal::KERNEL_STACK_BYTES as u64) == hal::fault_reentry::Verdict::Runaway {
+    let guard = from_kernel.then(|| hal::fault_reentry::enter(fault_cpu, fault_key(esr, far, elr), frame));
+    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+    if matches!(guard, Some(Err(_))) {
         // Same emit gate as the oops printer below: `debug-watchdog` is
         // default-on via the boot crates, so every shipped build carries this
         // line and a healthy boot emits none of it.
@@ -189,9 +155,9 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
     // `mut` only on the kernel target: the two recovery blocks below that
     // reassign `handled` are both `#[cfg(aarch64 + oxide-kernel)]`.
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    let mut handled = (current_handler())(esr, far, elr);
+    let mut handled = (current_handler())(esr, far, regs);
     #[cfg(not(all(target_arch = "aarch64", target_os = "oxide-kernel")))]
-    let handled = (current_handler())(esr, far, elr);
+    let handled = (current_handler())(esr, far, regs);
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     if !handled && (((esr >> 26) & 0x3f) as u32) == EC_FP_SIMD_TRAP {
         // v1 keeps FP/SIMD enabled for kernel and userspace. A firmware or
@@ -205,16 +171,7 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
         let ec = ((esr >> 26) & 0x3f) as u32;
         if !handled && matches!(ec, EC_INSN_ABORT_SAME | EC_DATA_ABORT_SAME) && far < hal::USER_VA_END {
             if let Some(fixup) = crate::exception_table::lookup(elr) {
-                // Redirect the post-eret PC by patching the FRAME's ELR slot,
-                // not the live ELR_EL1: the vector's `kernel_exit` restores
-                // ELR/SPSR from the frame (it must — a handler that blocks lets
-                // another task's exception clobber the system registers), so a
-                // live-register write would be discarded.
-                // SAFETY: `frame` is this exception's 288-byte frame base on the
-                // current kernel stack, published by oxide_default_vector_handler;
-                // FRAME_ELR_OFF is its saved-ELR_EL1 slot. `fixup` is
-                // linker-retained executable text.
-                unsafe { core::ptr::write_volatile((frame + FRAME_ELR_OFF) as *mut u64, fixup); }
+                regs.elr_el1 = fixup;
                 handled = true;
             }
         }
@@ -238,13 +195,13 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
             klog::write_primary_raw(b" elr=");
             klog::write_primary_hex_u64(elr);
             klog::write_primary_raw(b" lr=");
-            klog::write_primary_hex_u64(x30);
+            klog::write_primary_hex_u64(regs.x30);
             klog::write_primary_raw(b" sp=");
-            klog::write_primary_hex_u64(sp_el0);
+            klog::write_primary_hex_u64(regs.sp_el0);
             klog::write_primary_raw(b" x8=");
-            klog::write_primary_hex_u64(x8);
+            klog::write_primary_hex_u64(regs.gp[8]);
             klog::write_primary_raw(b" x26=");
-            klog::write_primary_hex_u64(x26);
+            klog::write_primary_hex_u64(regs.x19_x28[7]);
             // For data/instruction-abort EC values, decode the ISS DFSC
             // sub-field per ARM ARM D17.2.40 / D17.2.36.
             if matches!(ec, EC_INSN_ABORT_LOWER | EC_INSN_ABORT_SAME | EC_DATA_ABORT_LOWER | EC_DATA_ABORT_SAME) {
@@ -266,7 +223,7 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
             unsafe { crate::showregs::dump(frame); }
         }
         #[cfg(not(any(feature = "debug-irq", feature = "debug-watchdog")))]
-        { let _ = (esr, far, elr, x30, sp_el0, x8, x26); }
+        { let _ = (esr, far, elr); }
         // Register-corruption post-mortem (kstack-slot ownership of the
         // interrupted SP, the task's saved arch_ctx, the switch save/restore
         // ring). No-op unless a producer was installed; only ever runs on an
@@ -277,11 +234,6 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, elr: u64,
         // it this CPU simply halts, which is indistinguishable from a wedge.
         if klog::oops::panic_on_oops() { klog::oops::escalate_oops(); }
     }
-    // Retire this frame's runaway record. The abort is settled — resolved,
-    // fixed up, or about to halt — so it is no longer in flight and must not
-    // make the next abort at the same address look like a recursion.
-    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    if from_kernel { hal::fault_reentry::leave(fault_cpu(), frame); }
     handled
 }
 
@@ -343,6 +295,10 @@ const fn decode_dfsc(iss: u64) -> &'static [u8] {
         _        => b"other",
     }
 }
+
+#[cfg(test)]
+#[path = "fault/tests/frame.rs"]
+mod frame_tests;
 
 #[cfg(test)]
 mod tests {

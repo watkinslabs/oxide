@@ -12,6 +12,39 @@ use super::{accounting, unregister_live_address_space, AddressSpace};
 
 type Teardown = unsafe extern "C" fn(u64);
 
+/// A private page-table root before an AddressSpace can take ownership of it.
+/// Failed fork construction uses the same leaf/table release as a complete mm.
+pub struct UnpublishedRoot {
+    pa: u64,
+    exit: Teardown,
+    drop_root: Teardown,
+}
+
+impl UnpublishedRoot {
+    /// # Safety
+    /// The caller transfers a newly allocated inactive root. The two callbacks
+    /// must release its leaf/table references and root frame respectively.
+    /// # C: O(1)
+    pub unsafe fn new(pa: u64, exit: Teardown, drop_root: Teardown) -> Self {
+        Self { pa, exit, drop_root }
+    }
+
+    /// Transfer ownership to the successfully built child. # C: O(1)
+    pub fn publish(self, mm: &AddressSpace) {
+        assert_eq!(self.pa, mm.root_pa());
+        mm.set_lifecycle(self.exit, self.drop_root);
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for UnpublishedRoot {
+    fn drop(&mut self) {
+        // SAFETY: this private root has never run; the guard exclusively owns
+        // all installed leaf references, partial intermediate tables, and root.
+        unsafe { (self.exit)(self.pa); (self.drop_root)(self.pa); }
+    }
+}
+
 fn callback(raw: u64) -> Option<Teardown> {
     if raw == 0 { return None; }
     // SAFETY: `set_lifecycle` stores only a `Teardown` function pointer cast
@@ -128,6 +161,18 @@ mod tests {
         EXIT.store(0, Ordering::Release);
         ROOT.store(0, Ordering::Release);
         guard
+    }
+
+    #[test]
+    fn successful_root_transfer_defers_both_release_callbacks_to_the_mm() {
+        let _guard = reset();
+        let mm = AddressSpace::new(0x121000).unwrap();
+        // SAFETY: this test owns the synthetic root; callbacks count its release.
+        let owner = unsafe { UnpublishedRoot::new(mm.root_pa(), exit, root) };
+        owner.publish(&mm);
+        assert_eq!((EXIT.load(Ordering::Acquire), ROOT.load(Ordering::Acquire)), (0, 0));
+        drop(mm);
+        assert_eq!((EXIT.load(Ordering::Acquire), ROOT.load(Ordering::Acquire)), (1, 1));
     }
 
     #[test]

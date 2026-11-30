@@ -28,6 +28,7 @@ use crate::rwsem::VfsRwsem;
 use crate::types::Ino;
 
 mod attrs;
+mod remount;
 mod encoding;
 mod flags;
 mod icache;
@@ -163,10 +164,11 @@ pub struct SuperBlock {
     /// `s_writers.frozen` — current freeze level (`SB_UNFROZEN`..`SB_FREEZE_COMPLETE`).
     /// `freeze_super`/`thaw_super` ratchet it; `sb_start_write` gates on it.
     s_writers_frozen: AtomicU32,
-    /// In-flight `sb_start_write` holders (write/pagefault). `freeze_super`
-    /// blocks NEW writers via the level then drains these (Linux percpu_rwsem
-    /// write-side); a future blocking layer waits on it. # consumers: freeze drain.
-    s_writers_count: AtomicU32,
+    /// In-flight holders indexed by WRITE, PAGEFAULT, and FS admission level.
+    /// Each stage drains only its own class before the next stage closes.
+    s_writers_count: [AtomicU32; 3],
+    s_readonly_remount: core::sync::atomic::AtomicBool,
+    s_mounts: Spinlock<BTreeMap<u64, Weak<crate::mount::Mount>>, SbClass>,
     /// `s_id` — `"/dev/vda1"`, `"tmpfs"`; `/proc/mounts` source column.
     pub s_id: String,
     /// `s_sysfs_name` — programmatic handle under `/sys/fs/<fstype>/...`.

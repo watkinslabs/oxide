@@ -87,11 +87,10 @@ pub struct File {
     /// inode's; the snapshot is the open-time binding). # C: O(1)
     f_op: Arc<dyn FileOps>,
     dentry: Arc<Dentry>,
-    /// `f_path.vfsmount` resolved by id (Linux `struct path.mnt`). The
-    /// mount the file was opened through, recovered from the lookup's
-    /// `VfsPath.mnt_id`. `0` = anonymous inode (pipe/eventfd/socket/…)
-    /// with no vfsmount, matching Linux `anon_inode` files.
+    /// Stable attachment identifier sampled from the resolved path.
     mnt_id: u64,
+    /// The open description pins its mount through final inode release.
+    mnt: Option<crate::mount::MountPin>,
     /// `f_mode` (FMODE_*), derived from the open access mode once at
     /// construction. Immutable for the life of the open description.
     f_mode: Fmode,

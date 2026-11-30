@@ -88,14 +88,5 @@ pub fn snapshot_ns_map(from: &mntns::MntNamespaceRef, to: &mntns::MntNamespaceRe
 
 /// Reap every mount belonging to `ns` (Linux `free_mnt_ns`). # C: O(N_ns_mounts)
 pub(crate) fn reap_ns(ns: u64) {
-    let mounts = mounts_in_ns(ns);
-    hash_drop_ids(&mounts.iter().map(|m| m.mnt_id).collect::<Vec<_>>());
-    for m in mounts.iter() {
-        if let Some(o) = m.mnt_mp.lock().take() { put_mountpoint(&o); }
-        m.mnt_mounts.lock().clear();
-        mounts_unpublish(m.mnt_id);
-        put_super_if_last(&m.sb);
-    }
-    mntns::dec_mounts(ns, mounts.len() as u64);
-    mntns::bump_gen(ns);
+    detach::detach_tree(ns, mounts_in_ns(ns));
 }

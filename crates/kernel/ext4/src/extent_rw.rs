@@ -21,6 +21,7 @@
 
 mod append;
 mod collect;
+pub(crate) mod delalloc;
 mod convert;
 mod inode_io;
 pub(crate) mod meta;
@@ -29,6 +30,8 @@ mod nlink;
 mod punch;
 mod records;
 mod shift;
+mod replay;
+pub(crate) use replay::LoggedExtent;
 mod zero;
 mod truncate;
 mod write;
@@ -61,3 +64,6 @@ pub(super) fn external_xattr_sectors(sb: &crate::Superblock, inode: &[u8]) -> u3
     let hi = u16::from_le_bytes([inode[0x76], inode[0x77]]);
     if lo == 0 && hi == 0 { 0 } else { sb.sectors_per_block() }
 }
+
+#[cfg(test)]
+mod extent_cases;

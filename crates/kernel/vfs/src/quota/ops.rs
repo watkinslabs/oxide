@@ -68,6 +68,8 @@ pub trait DquotOperations: Send + Sync {
     }
     /// Snapshot quota-file inode state for Q_XGETQSTAT*. # C: FS-dependent
     fn file_stat(&self, _kind: QuotaType) -> KResult<QuotaFileStat> { Ok(QuotaFileStat::default()) }
+    /// Refresh a visible quota file after its filesystem has committed the new records. # C: FS-dependent
+    fn invalidate_file_pages(&self, _sb: &SuperBlock, _kind: QuotaType) -> KResult<()> { Ok(()) }
     /// Free quota-file information after one class is fully disabled. # C: FS-dependent
     fn free_file_info(&self, _kind: QuotaType) -> KResult<()> { Ok(()) }
     /// Filesystem-specific inode initialization hook. # C: FS-dependent

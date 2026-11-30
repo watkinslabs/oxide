@@ -17,7 +17,7 @@ pub fn set_ctx_id_hook(f: fn() -> u64) {
 
 /// Unique-per-concurrent-context id for the transaction gate.
 #[cfg(target_os = "oxide-kernel")]
-pub(super) fn ctx_id() -> u64 {
+pub(crate) fn ctx_id() -> u64 {
     let raw = CTX_ID_HOOK.load(::core::sync::atomic::Ordering::Acquire);
     if raw == 0 { return 1; } // pre-registration: boot is single-threaded
     // SAFETY: `raw` is a `fn() -> u64` pointer stored only by set_ctx_id_hook.
@@ -31,7 +31,7 @@ pub(super) fn ctx_id() -> u64 {
 /// Host builds: a unique nonzero id per thread (thread-local, stable) so the
 /// concurrent-churn tests exercise real cross-context serialization.
 #[cfg(not(target_os = "oxide-kernel"))]
-pub(super) fn ctx_id() -> u64 {
+pub(crate) fn ctx_id() -> u64 {
     std::thread_local!(static ID: u64 = {
         static NEXT: ::core::sync::atomic::AtomicU64 = ::core::sync::atomic::AtomicU64::new(2);
         NEXT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed)

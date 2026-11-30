@@ -1,77 +1,35 @@
-# Handoff — Notepad dropdown reparent repair in progress
+# Unified filesystem repair integration
 
-First command: `git status --short`
-Worktree /home/nd/oxide/kernel-B3630, branch B3630-paint-region-collapse.
-Read CLAUDE.md and scratch/B3630-reparent-validation.md before editing.
-Main read-only afa38ce09. User authorized merging PR7680; full Notepad goal remains incomplete.
-User requires defect-free Notepad borders/buttons/Open/Save/About/dropdowns.
-Consult actual Wine11.16 source ../windows_reference/wine-source and Linux ../reference.
-Wine release/debug profiles explicit; do not fork/patch runtime source/catalog.
+First command `git status --short` in /home/nd/oxide/kernel-B3657.
+Canonical remote origin is GitFoundry. main tracks origin/main. GitHub is mirror only.
+Only local branches main and B3658-ext4-correctness; only worktrees main + current.
+Main9ec8271ce, active production e01a20991, earlier pushed3de9b716c. Pending docs/tools commit and final verification before PR merge. No new feature edits until merge and new branch from fetched main.
 
-## Current source
+## Source and proof
 
-- KI0927 claimedce1380c8e. Reparent runtime/tests/spec repair ready for source commit.
-  Actual SetParent only mutated WindowManager; ComboLBox remained native child
-  clipped inside its original combo after canonical move to desktop.
-  New opcode9 carries native-parent HWND64 plus Rect16; zero means desktop.
-  Existing XID/retained surface preserved by checked X reparent, no shadow owner.
-  tree_api publishes after GUI unlock. Real-X-server test and actual hook test
-  pass; deleting X request/publication produces intended RED. Backend101PASS.
-  Snapshot/codec tests, both target checks,3277syscalls and both native buildsPASS.
-  Kernel release/frame/static running session88034; logs /tmp/B3630-reparent-*.
-  Required next: finish tests, both native builds, both kernel builds/features/
-  frame gates; compare static paths versus334x86/277ARM baseline, KI0019.
-  Backend regression covers retained pixels and native/unknown-parent refusals.
-- KI0924 ca07ea578 FIXED: namespace lacked permanent WindowStations parent.
-  Actual bootstrap path test RED ParentMissing then4PASS,104objects/2029schedPASS.
-  Both builds/features/frame PASS, static334/277 unchanged, exceptions7664/6368.
-- KI0925 795fcf64b FIXED: segmented exact menu OCR recovers underlined File.
-  Real screenshot RED before,2testsGREEN,19adjacentPASS, actualguest initial-token
-  and File/Open clicksPASS. Both fix ledger closures currently uncommitted.
-- Source/push remote last verified795fcf64b. ce1380c8e not yet pushed.
-  Push exceptions only SKIP_LINT_RATCHET=1 SKIP_TEST_BUILD_GATE=1 SKIP_STACK_GATE=1
-  per KI0019; hosted/features mandatory. PR body /tmp/B3630-pr-body.md needs update.
+All production implementations committed. Latest module moves preserve bodies/APIs and bring touched files below500 lines. Agents idle/frozen; no separate agent branches/worktrees.
+Core d8d54f634 includes explicit x86/ARM frames, task-owned recursion, fallible map_at and prepared page tables, CPU clockevent bringup and race-free idle.
+Filesystem4628f94dd includes physical/quota delayed admission, prepared allocation/extent/indirect publication, freeze/shutdown markers, bounded full/fast-log recovery and directory final-eviction ownership. Raw/live directory size distinction fixed and native41/41green.
+VFS3de9b716c retains real mount pins and mount-only writer access through final close; serializes readonly backend transition across attached/detached aliases. Freeze remains operation-scoped. VFS71+ext4 remount10 checks, root18File checks passed.
+Module cleanup e01a20991 passed allocator76, core62 and ext4 directory462unit+16image. Old Notepad static harness failure KI0486/KI0574 remains pre-existing; relocated mapping assertions pass.
 
-## Guest evidence
+## Critical ARM boot repair
 
-- No VM live. Latest4192826 exited0 at1789047577.5589137 without issued shutdown.
-  Runner87874; helper /tmp/B3630-desktop-verification.py prepare|run.
-  target/B3630-desktop-verification-debug/live.json and uart-4192767.log.
-  Single Notepad start54.219tid13c6; screenDCs nowNONZERO.
-  Filename edit height15px, readable *.txt. DiagnosticPE /tmp/B3630-desktop-probe.log
-  exits0; previousnamespace image exited7. Sourceprobe scratch/B3630-dc-probe/.
-  Initialtoken and File/Open pass, dialog decoration checkFAIL: severe stripes,
-  missing title/chrome, black/blank filelist. Full Save/About unverified.
-- Measured arrow click702,545 focuses file-type combo100013; no visible list.
-  Alt+Down positions list100014398,556..713,586; XGetImage fails8, invisible.
-  Down+Enter changes Text files->All files. Selection reaches control;
-  native reparent missing as above. Encoding NOT tested before VM exited.
-- Images /tmp/B3630-desktop-{initial,open,dropdown,dropdown-key,selected}.png.
-  /tmp/B3630-desktop-encoding.png is STALE previous screenshot; NOT evidence.
-  Failed encoding scripts used unavailable QMP after VM exit; no input occurred.
-- Stagedkernel e04ec52945893be256529255aa7b4345c695b2d2f268d30698617832998a6681.
-  ISO69f01dad499311c11dd1b7f0e47f2a6c00a0ee3e1e074e825c1b56c0015bcf82.
-  Wine11.16debug stamp000982e8e976863f0a29925ab7426d09808a3e61c125c18decc4cf77f27af5da.
-  Predates reparent repair. Native trace KI0926 unobserved; rawDC trace works.
+Old probe had completed4KiB blockread: IoWait.done1, queue0avail/used/seen55,pending0. kernel_init queued onCPU0; bothCPUsidle. CPU0PPI27 disabled but pending, CNTV_CTL5; CPU1enabled. BSP timer enabled only after spawningPID1, too late for ELFinterpreter I/O wait. Canonical perCPU clockevent now initialized before sleepable boot work; no smoke-owned timer setup. Idle masks before final need_resched check and ARM WFI, enables handler delivery after wake.
+Clockevent release builds bothPASS, logs /home/nd/ai/ext4-current/clockevent-{x86,arm}.log. ARMheadlessserviceprobe completed0, two serviceversions+hashes,100process launches,namespace fork,100file/link/rename/cmp+sync. ARMrootpostprobe e2fsck-fn0. Logs arm-clockevent-service-probe.log and arm-root-post-clockevent-probe.fsck. No QEMU running.
+That ELF predates final raw-directory-size correction and module moves. Build final source once on both arches, run same probe and paired cases, then merge. Do not overclaim final artifact match from earlier proof.
 
-## Earlier repairs and open scope
+## Runtime inputs
 
-- KI0922 b1a9c0feb shared containing paint backings;1560IPC/3276syscalls/
-  278boundary testsPASS,3controlsRED; both builds/features/framePASS. KI0887
-  full paint/border/dialog acceptance remains open. scratch/B3630-shared-paint-validation.md.
-- KI0921 18869d93e compositor parent draw versus retained replay;110tests then,
-  4controlsRED; both nativebuilds. scratch/B3630-parent-replay-verification.md.
-- KI0920 598ecf668 mouse parking repaired; pointer stays at clicked target
-  through observation. X RECORD proved immediate parking moved releaseoutside.
-- KI0863 dialog harness lacks actual selection/encoding/popup geometry checks;
-  currently opens file-type dropdown and Esc only. Must complete acceptance.
-- KI0885 full scrollbar pointer tracking/setters/accessibility, KI0904
-  EnableWindow callbacks, KI0398 bitmap caret, KI0917 quit filtering remain.
-- ARM Windows PE execution/callback gaps KI0699/0703/0704 remain; native/kernel
-  ARM builds do not establish ARM Notepad guest acceptance.
-- native ARM .cargo/config.toml uses Fedora sysroot; run builds from userspace/probes.
-  Existing system sysroot provisioned cached packages; KI0421/KI0691 remain.
-- packages branchB3630-wine-profiles6830f27; images553217b; no remotes.
-  Preserve images .dist-old-layout. Main tree untouched.
-- Never fmt/stash/reset/amend/blanket stage. Stage named files; commit hooks
-  require all tracked edits staged. Current root worktree clean outside lane.
+Reuse target/builds/mm-{x,a} kernel outputs and b3657-c9-{gx,ga} guest stages/images. Both4GiB2CPU. ARM RAM physical1..5GiB,3930812KiB usable.
+Both stage GRUB configs currently service-probe init, NOT desktop. Originals /home/nd/ai/ext4-current/desktop{,-arm}-grub.cfg.
+One artifact workspace /home/nd/ai/ext4-current. No extra disk clones/worktrees. Preserve text before deleting stopped runner disk images and reuse workspace.
+PairedLinux30/30 and earlier frozenx86Oxide30/30 original guest cases pass.0399s,4714s,7552s vsLinux4/1/2; old471520s. Whole-second values not syscall parity. Isolated039repeat10s and host scratch e2fsck0. history/batch4-oxide retains three-case output; current oxide retains039-only output/disks. input hashes now copied per run by run.sh.
+X86 root and ARMroot baselines repaired/checked offline before probes; do not infer historical corruption cause without proof. Linuxreadonly samex86image ran both serviceELFs successfully.
+
+## Remaining full-goal work
+
+Matrix scratch/C1583-ext4-compatibility.md +casesCSV remains sole coverage authority:350KUnit14direct11adapted15partial310unmapped;71ext4fstests10passes61unrun;809generic20passes789unrun. All71ext4nativecontracts planned, not qualified.
+KI1004/1007 generic shared-journal caller migration stillopen: Linux handles do not promise per-operation metadata rewind. Current allocator/writeback owners preserve partial progress; create/whiteout/exchange/xattr callers stillneed correct failure ownership before obsolete generic undo removal. FC replay qualifies threepartial registrations; writer and Linux-produced directory commit proof remainopen.
+KI1011 public fallocate on legacy nonextent inode wrongly succeeds; internal legacy allocation mustremain. KI1012 generic S_DEAD neverpublished; readdir_dots mustcheck before synthetic entries. Linuxhost rawgetdents64 afterrmdir returnsENOENT; libc enumeration hides it asEOF; createatENOENT,nlink0. Host result linux-dead-directory-contract.json. Root owns next genericVFSrepair aftermainmerge.
+Active persistent goal complete Linux-shaped ext4/VFS maturity and performance. Do not mark achieved from this batch or desktop boot. User authorizes explicit checks skips to avoid redundancy and requires merged cohorts/fresh baselines/no duplicate work.

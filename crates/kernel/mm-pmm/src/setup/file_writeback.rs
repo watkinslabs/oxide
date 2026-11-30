@@ -9,29 +9,19 @@ use hal::pt_walker::{self, PtWalker};
 pub fn clean_file_page_mappings(pa: u64, index: u64) {
     let Some(owner) = crate::setup::file_rmap_for_pa(pa) else { return; };
     owner.invalidate_fault_frames();
-    let _ = owner.walk_page(index, |mm, va| {
-        let changed = {
-            let _pt = mm.lock_page_table();
-            let Some(uva) = hal::UserVirtAddr::new(va) else { return; };
-            let Some(vma) = mm.find_vma(uva) else { return; };
-            if !vma.flags.contains(vmm::VmaFlags::SHARED)
-                || !vma.file_rmap.as_ref().is_some_and(|rmap| alloc::sync::Arc::ptr_eq(rmap, &owner)) {
-                return;
-            }
-            let vmm::VmaBacking::File { off, .. } = vma.backing else { return; };
-            if (off + va - vma.start.as_u64()) / hal::PAGE_SIZE_BYTES != index { return; }
-            #[cfg(target_arch = "x86_64")]
-            type Walker = hal_x86_64::vmm::PtWalkerX86;
-            #[cfg(target_arch = "aarch64")]
-            type Walker = hal_aarch64::vmm::PtWalkerArm;
-            // SAFETY: the Arc owns the live root, its PTE lock serializes leaf
-            // replacement, and the caller owns the locked, pinned cache frame.
-            unsafe { write_protect_leaf::<Walker>(mm.root_pa(), va, pa, super::direct_map_base()) }
-        };
+    owner.clean_shared_page(index, |mm, va| {
+        #[cfg(target_arch = "x86_64")]
+        type Walker = hal_x86_64::vmm::PtWalkerX86;
+        #[cfg(target_arch = "aarch64")]
+        type Walker = hal_aarch64::vmm::PtWalkerArm;
+        // SAFETY: the rmap walk pins the mm and stabilizes its writable shared
+        // interval and PTE. The caller pins the cache frame until I/O completes.
+        unsafe { write_protect_leaf::<Walker>(mm.root_pa(), va, pa, super::direct_map_base()) }
+    }, |mm, va| {
         #[cfg(target_os = "oxide-kernel")]
-        if changed { crate::user_as::flush_reclaim_mapping(&mm, va); }
+        crate::user_as::flush_reclaim_mapping(mm, va);
         #[cfg(not(target_os = "oxide-kernel"))]
-        let _ = changed; // Hosted page tables have no CPU TLB.
+        let _ = (mm, va);
     });
 }
 

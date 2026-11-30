@@ -15,6 +15,12 @@ impl Mount {
     /// scope. `DoubleFree` if the bit was already clear.
     /// # C: O(block_size) within one group
     pub fn free_block(&self, phys_blk: u64) -> Result<(), MountError> {
+        self.free_block_with_inode(phys_blk, None)
+    }
+
+    /// A tree contraction removes its parent reference and frees the former
+    /// leaf in one publication, once both updates have been prepared.
+    pub(crate) fn free_block_with_inode(&self, phys_blk: u64, inode: Option<(u64, &[u8])>) -> Result<(), MountError> {
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_free_block.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
         #[cfg(not(target_os = "oxide-kernel"))]
@@ -24,7 +30,7 @@ impl Mount {
                 return Err(MountError::BlockIo);
             }
         }
-        let r = self.free_block_inner(phys_blk);
+        let r = self.free_block_inner(phys_blk, inode);
         // The block is now free as far as the filesystem is concerned, so tell
         // the device it no longer has to preserve those contents. Issued AFTER
         // the bitmap transaction, never before: a discard that landed first and
@@ -55,7 +61,7 @@ impl Mount {
         let _ = self.dev.submit_sync(&mut req);
     }
 
-    fn free_block_inner(&self, phys_blk: u64) -> Result<(), MountError> {
+    fn free_block_inner(&self, phys_blk: u64, inode: Option<(u64, &[u8])>) -> Result<(), MountError> {
         self.run_journaled(|m| {
             let (group, bit) = m.locate_block(phys_blk)?;
             let group_lock = m.group_lock(group);
@@ -91,9 +97,7 @@ impl Mount {
             gdt::write_descriptor_counters(&mut gdt_bytes, group, &m.sb, &gd)?;
             crate::csum::set_block_bitmap_csum(&m.sb, &mut gdt_bytes, group, &disk_bitmap);
             crate::csum::stamp_group_desc_csum(&m.sb, &mut gdt_bytes, group);
-            m.metadata_write(bbm_byte_off, &disk_bitmap)?;
-            m.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-            m.persist_sb_free_blocks_meta(1)?;
+            m.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap, super::FreeCount::Blocks(1), inode)?;
             m.flush_pending_tx()?;
             m.publish_group_bitmap(group, bbm_byte_off, bitmap);
             Ok(())

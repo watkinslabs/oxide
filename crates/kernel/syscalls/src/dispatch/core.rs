@@ -197,19 +197,12 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.r9, f.rsp, f.rip));
     #[cfg(target_arch = "aarch64")]
     let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.gp[5], f.sp_el0, f.elr_el1));
-    let process_irqs = crate::dispatch_frame_order::bind_then_enable(
-        entry_frame,
-        |_frame| {
-            if let Some(task) = dispatch_task {
-                #[cfg(target_arch = "aarch64")]
-                task.security.svc_frame.store(_frame as u64, core::sync::atomic::Ordering::Release);
-                task.record_syscall_snapshot(sched::SyscallSnapshot {
-                    nr: nr as u32, args: [a0, a1, a2, a3, a4, a5], sp, ip,
-                });
-            }
-        },
-        super::process_irq::ProcessIrqs::enable,
-    );
+    if let Some(task) = dispatch_task {
+        task.record_syscall_snapshot(sched::SyscallSnapshot {
+            nr: nr as u32, args: [a0, a1, a2, a3, a4, a5], sp, ip,
+        });
+    }
+    let process_irqs = super::process_irq::ProcessIrqs::enable();
     let orig_nr = nr;
     #[cfg(target_arch = "aarch64")]
     let nr = syscall::arm_abi::aarch64_nr_to_x86(nr);
@@ -375,7 +368,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     drop(ret_work);
     #[cfg(feature = "debug-syscost")]
     let ret_loop = phase(crate::syscost_phase::PH_RETURN_LOOP);
-    let regs = crate::arch_frame::current_user_regs();
+    let regs = entry_frame;
     // SAFETY: syscall-return tail on the running task's own kernel stack; the
     // entry frame is live and exclusively owned until the epilogue consumes it.
     let rv_out = unsafe { crate::exit_to_user::exit_to_user_mode_loop(regs, Some(rv), false) };
@@ -387,7 +380,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // this task for the whole dispatch, including any schedule() above.
     #[cfg(all(target_arch = "aarch64", feature = "debug-smp"))]
     if nr == syscall::nrs::NR_WAIT4 {
-        let frame = crate::arch_frame::current_svc_frame();
+        let frame = entry_frame;
         if !frame.is_null() {
             // SAFETY: the task-owned frame is live until the assembly SVC
             // epilogue consumes it after this dispatcher returns.
@@ -412,13 +405,18 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
 #[no_mangle]
 pub unsafe extern "C" fn oxide_nt_syscall_dispatch(
     entry: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
-    #[cfg(target_arch = "aarch64")] _entry_frame: *mut hal_aarch64::SvcFrame,
+    #[cfg(target_arch = "aarch64")] entry_frame: *mut hal_aarch64::SvcFrame,
 ) -> u64 {
     #[cfg(feature = "debug-syscost")]
     let transition_start = crate::nt_transition_measure::start();
-    // SAFETY: `syscall_a5` reads the sixth argument saved by this
-    // architecture's syscall entry stub before any nested call can replace it.
-    let a5 = unsafe { crate::syscall_a5::read() };
+    #[cfg(target_arch = "x86_64")]
+    let entry_frame = hal_x86_64::current_pt_regs();
+    // SAFETY: native syscall entry owns the complete saved register frame until return.
+    let frame = unsafe { entry_frame.as_ref() };
+    #[cfg(target_arch = "aarch64")]
+    let a5 = frame.map_or(0, |f| f.gp[5]);
+    #[cfg(target_arch = "x86_64")]
+    let a5 = frame.map_or(0, |f| f.r9);
     let args = SyscallArgs { a0, a1, a2, a3, a4, a5 };
     let Some(call) = crate::nt_dispatch::decode_entry(entry, args) else {
         #[cfg(feature = "debug-syscost")]

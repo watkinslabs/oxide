@@ -66,51 +66,8 @@ fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::E
     Ok((m, sb))
 }
 
-fn read_fs_block(disk: &Arc<dyn BlockDevice>, fs_lba: u64, fs_bs: u32) -> std::vec::Vec<u8> {
-    let sectors = fs_bs / SECTOR;
-    let mut req = BlockRequest {
-        op: BlockOp::Read, start_block: fs_lba * sectors as u64,
-        len_blocks: sectors, buffer: std::vec![0u8; fs_bs as usize], ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-    req.buffer
-}
+use common::extent_tree::pin_tree_maxes;
 
-fn write_fs_block(disk: &Arc<dyn BlockDevice>, fs_lba: u64, fs_bs: u32, buffer: std::vec::Vec<u8>) {
-    let sectors = fs_bs / SECTOR;
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: fs_lba * sectors as u64, len_blocks: sectors, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-}
-
-fn extent_entries(buf: &[u8]) -> u16 { u16::from_le_bytes([buf[2], buf[3]]) }
-fn extent_depth(buf: &[u8]) -> u16 { u16::from_le_bytes([buf[6], buf[7]]) }
-
-fn idx_lba(buf: &[u8], idx: usize) -> u64 {
-    let off = 12 + idx * 12;
-    let lo = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
-    let hi = u16::from_le_bytes([buf[off + 8], buf[off + 9]]);
-    ((hi as u64) << 32) | lo as u64
-}
-
-fn pin_external_maxes(disk: &Arc<dyn BlockDevice>, sb: &ext4::Superblock,
-                      ino: u32, gen: u32, fs_lba: u64, fs_bs: u32) {
-    let mut buf = read_fs_block(disk, fs_lba, fs_bs);
-    let entries = extent_entries(&buf);
-    let depth = extent_depth(&buf);
-    buf[4..6].copy_from_slice(&entries.to_le_bytes());
-    ext4::csum::stamp_extent_block_csum(sb, ino, gen, &mut buf);
-    write_fs_block(disk, fs_lba, fs_bs, buf.clone());
-    if depth > 0 {
-        for i in 0..entries as usize { pin_external_maxes(disk, sb, ino, gen, idx_lba(&buf, i), fs_bs); }
-    }
-}
-
-fn pin_tree_maxes(disk: &Arc<dyn BlockDevice>, sb: &ext4::Superblock,
-                  ino: u32, gen: u32, i_block: &[u8], fs_bs: u32) {
-    if extent_depth(i_block) == 0 { return; }
-    for i in 0..extent_entries(i_block) as usize {
-        pin_external_maxes(disk, sb, ino, gen, idx_lba(i_block, i), fs_bs);
-    }
-}
 
 fn quota_space_matches_i_blocks(m: &ext4::rootfs::Ext4Mount, sb: &SuperBlock, ino: u32, qid: Kqid) -> u64 {
     let raw = m.state().mount.read_inode(ino).expect("read raw inode");
@@ -160,7 +117,7 @@ fn external_extent_edquot_precharge_does_not_allocate_data_or_meta() {
     }
     let raw = m.state().mount.read_inode(ino).expect("raw after seed");
     assert_eq!(ext4::parse_extent_header(&raw.i_block).expect("extent header").depth, 1);
-    pin_tree_maxes(&disk, &m.state().mount.sb, ino, raw.generation, &raw.i_block, m.state().mount.sb.block_size);
+    pin_tree_maxes(&disk, &m, ino, &raw);
 
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before limit");
     vfs::quota_setquota(&sb, qid, MemDqblk {

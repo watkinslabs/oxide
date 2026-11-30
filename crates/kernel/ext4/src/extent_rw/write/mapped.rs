@@ -7,8 +7,8 @@ use crate::mount::{Mount, MountError};
 
 pub(super) enum WriteError {
     Direct(MountError),
-    Undo { cause: MountError, old_size: u64, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
-           unused_from: Option<Vec<usize>> },
+    Undo { cause: MountError, old_size: u64, old_sectors: u32, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
+           unused_from: Vec<usize> },
 }
 
 impl From<MountError> for WriteError {
@@ -22,18 +22,16 @@ impl WriteError {
     #[cold]
     #[inline(never)]
     pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
-        let (cause, old_size, allocated, reserved, unused_from) = match self {
+        let (cause, old_size, old_sectors, allocated, reserved, unused_from) = match self {
             Self::Direct(error) => return error,
-            Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
-                (cause, old_size, allocated, reserved, unused_from),
+            Self::Undo { cause, old_size, old_sectors, allocated, reserved, unused_from } =>
+                (cause, old_size, old_sectors, allocated, reserved, unused_from),
         };
-        let result = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+        let result = mount.rollback_allocated_logical_blocks(ino, old_size, old_sectors, &allocated);
         restore_group_reservations(mount, &reserved);
-        if let Some(offsets) = unused_from {
-            for (run, used) in reserved.iter().zip(offsets) {
-                if run.from_inode_pa || run.from_group_pa { continue; }
-                for &block in run.blocks.iter().skip(used) { let _ = mount.free_block(block); }
-            }
+        for (run, used) in reserved.iter().zip(unused_from) {
+            if run.from_inode_pa || run.from_group_pa { continue; }
+            for &block in run.blocks.iter().skip(used) { let _ = mount.free_block(block); }
         }
         result.err().unwrap_or(cause)
     }
@@ -56,11 +54,12 @@ impl Mount {
     // Keep the extent allocation plan off inline-conversion and legacy-write stacks.
     #[inline(never)]
     pub(super) fn write_extent_data(&self, ino: u32, inode: &mut inode::Inode, off: u64,
-        data: &[u8]) -> Result<(), WriteError>
+        data: &[u8], conversion: Option<&crate::extent_rw::delalloc::Conversion>) -> Result<(), WriteError>
     {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
         let cur_size = inode.size;
+        let old_sectors = inode.i_blocks as u32;
         let end = off + data.len() as u64;
         let new_size = core::cmp::max(cur_size, end);
         let cur_blocks = (cur_size + bs - 1) / bs;
@@ -127,7 +126,7 @@ impl Mount {
         // data PA that a later file could consume.
         let allow_prealloc = inode.is_reg() && u64::from(first_lb) <= cur_blocks;
         let reserved = reserve_hole_runs(
-            self, first_lb, last_lb, &initial_extents, ino, cur_size, allow_prealloc
+            self, first_lb, last_lb, &initial_extents, ino, cur_size, allow_prealloc, conversion
         )?;
         let mut reserved_at = vec![0usize; reserved.len()];
         // Keep the inode/extent snapshot in-core for the common mapped-block
@@ -135,107 +134,96 @@ impl Mount {
         // walk; rereading the inode-table block for every logical block turns
         // a clustered writeback BIO into serialized metadata I/O. Refresh it
         // only after an operation that actually changes the extent state.
-        let mut written = 0usize;
-        for lb in first_lb..=last_lb {
-            // An UNWRITTEN (fallocate-preallocated) extent must be converted to a
-            // written extent before write_file_block (else it rejects with
-            // NotFound). No-op for a written extent or a hole.
-            let converted = self.convert_unwritten_at_cached(ino, lb, inode)?;
-            if converted { self.refresh_write_inode(ino, inode, None)?; }
-            let blk_start_byte = (lb as u64) * bs;
-            let in_blk_off = if blk_start_byte >= off { 0usize }
-                             else { (off - blk_start_byte) as usize };
-            let blk_end_byte = blk_start_byte + bs;
-            let copy_end_in_blk = if end >= blk_end_byte { bs_us }
-                                  else { (end - blk_start_byte) as usize };
-            let copy_len = copy_end_in_blk - in_blk_off;
-            let full_block = in_blk_off == 0 && copy_len == bs_us;
-            // Resolve once and retain the physical result.  The old path
-            // walked the same extent tree again after assembling the block,
-            // and worse, collapsed every lookup error into "hole".  A real
-            // corrupt-tree/I/O error must not turn into a fresh allocation.
-            let mapped_phys = match self.resolve_pblock(inode, lb) {
-                Ok(phys) => Some(phys),
-                Err(MountError::NotFound) => None,
-                Err(error) => return Err(error.into()),
-            };
-            // Base contents: the existing block if mapped, else zeros (a hole /
-            // partial-block write starts from zeros — Linux sparse semantics).
-            // A full-block write fully specifies the block, so skip the read.
-            let mut blk = if full_block {
-                alloc::vec![0u8; bs_us]
-            } else if mapped_phys.is_some() {
-                self.read_file_block(inode, lb)?
-            } else {
-                alloc::vec![0u8; bs_us]
-            };
-            if blk.len() < bs_us { blk.resize(bs_us, 0); }
-            blk[in_blk_off..in_blk_off + copy_len]
-                .copy_from_slice(&data[written .. written + copy_len]);
-            let phys = if let Some(mapped_phys) = mapped_phys {
-                mapped_phys
-            } else {
-                // Allocate + map THIS logical block as a WRITTEN extent (leaving
-                // the gap holes) WITHOUT writing the data now — deferred to the
-                // coalesced flush below. `extent_vec_contains` guards a re-map.
-                let vis = core::cmp::max(inode.size, blk_end_byte);
-                let (mut ib, ioff) = self.read_inode_bytes(ino)?;
-                let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
-                let mut pa_phys = physical.and_then(|(block, from_inode_pa, from_group_pa, group_cpu)|
-                    (from_inode_pa || from_group_pa).then_some((block, from_inode_pa, from_group_pa, group_cpu)));
-                if let Some((block, _, _, _)) = pa_phys {
-                    match self.claim_prealloc_block(block) {
-                        Ok(true) => {}
-                        // The reservation is stale -- the bitmap already owns
-                        // this block. Using it anyway would hand one block to
-                        // two files, so drop the reservation and let the
-                        // ordinary allocator serve this logical block.
-                        Ok(false) => { physical = None; pa_phys = None; }
-                        Err(e) => {
-                            return Err(WriteError::Undo { cause: e, old_size: cur_size,
-                                allocated, reserved, unused_from: None });
+        let write = (|| -> Result<(), MountError> {
+            let mut written = 0usize;
+            for lb in first_lb..=last_lb {
+                // An UNWRITTEN (fallocate-preallocated) extent must be converted to a
+                // written extent before write_file_block (else it rejects with
+                // NotFound). No-op for a written extent or a hole.
+                let converted = self.convert_unwritten_at_cached(ino, lb, inode)?;
+                if converted { self.refresh_write_inode(ino, inode, None)?; }
+                let blk_start_byte = (lb as u64) * bs;
+                let in_blk_off = if blk_start_byte >= off { 0usize }
+                                 else { (off - blk_start_byte) as usize };
+                let blk_end_byte = blk_start_byte + bs;
+                let copy_end_in_blk = if end >= blk_end_byte { bs_us }
+                                      else { (end - blk_start_byte) as usize };
+                let copy_len = copy_end_in_blk - in_blk_off;
+                let full_block = in_blk_off == 0 && copy_len == bs_us;
+                // Resolve once and retain the physical result.  The old path
+                // walked the same extent tree again after assembling the block,
+                // and worse, collapsed every lookup error into "hole".  A real
+                // corrupt-tree/I/O error must not turn into a fresh allocation.
+                let mapped_phys = match self.resolve_pblock(inode, lb) {
+                    Ok(phys) => Some(phys),
+                    Err(MountError::NotFound) => None,
+                    Err(error) => return Err(error),
+                };
+                // Base contents: the existing block if mapped, else zeros (a hole /
+                // partial-block write starts from zeros — Linux sparse semantics).
+                // A full-block write fully specifies the block, so skip the read.
+                let mut blk = if full_block {
+                    alloc::vec![0u8; bs_us]
+                } else if mapped_phys.is_some() {
+                    self.read_file_block(inode, lb)?
+                } else {
+                    alloc::vec![0u8; bs_us]
+                };
+                if blk.len() < bs_us { blk.resize(bs_us, 0); }
+                blk[in_blk_off..in_blk_off + copy_len]
+                    .copy_from_slice(&data[written .. written + copy_len]);
+                let phys = if let Some(mapped_phys) = mapped_phys {
+                    mapped_phys
+                } else {
+                    // Allocate + map THIS logical block as a WRITTEN extent (leaving
+                    // the gap holes) WITHOUT writing the data now — deferred to the
+                    // coalesced flush below. `extent_vec_contains` guards a re-map.
+                    let vis = core::cmp::max(inode.size, blk_end_byte);
+                    let (mut ib, ioff) = self.read_inode_bytes(ino)?;
+                    let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
+                    let mut pa_phys = physical.and_then(|(block, from_inode_pa, from_group_pa, group_cpu)|
+                        (from_inode_pa || from_group_pa).then_some((block, from_inode_pa, from_group_pa, group_cpu)));
+                    if let Some((block, _, _, _)) = pa_phys {
+                        let mut flags = self.data_reserve_flags(ino);
+                        flags.delayed = conversion.map_or(0, |c| c.credit(lb, 1));
+                        match self.claim_prealloc_block_with_flags(block, flags) {
+                            Ok(true) => { if let Some(c) = conversion { c.planned(lb, 1); } }
+                            // The reservation is stale -- the bitmap already owns
+                            // this block. Using it anyway would hand one block to
+                            // two files, so drop the reservation and let the
+                            // ordinary allocator serve this logical block.
+                            Ok(false) => { physical = None; pa_phys = None; }
+                            Err(e) => {
+                                return Err(e);
+                            }
                         }
                     }
-                }
-                if let Err(e) = self.alloc_written_block_defer_with_physical(
-                    ino, &mut ib, ioff, lb, vis, physical.map(|(block, _, _, _)| block)) {
-                    if let Some((block, from_inode_pa, from_group_pa, _group_cpu)) = pa_phys {
-                        // The extent inserter owns cleanup of the claimed
-                        // physical block on every post-selection error.
-                        if from_inode_pa {
-                            let _ = self.rollback_inode_prealloc_claim(ino, lb, block);
-                        }
+                    self.alloc_written_block_defer_with_physical(
+                        ino, &mut ib, ioff, lb, vis, physical.map(|(block, _, _, _)| block))?;
+                    // The inserter updates `ib` through the same journal-visible
+                    // inode image it publishes. Re-parse that image directly;
+                    // rereading the inode table here duplicated one metadata read
+                    // for every newly mapped block in a clustered writeback.
+                    allocated.push(lb);
+                    self.refresh_write_inode(ino, inode, Some(&ib))?;
+                    if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
+                        if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
                         if from_group_pa {
-                            let _ = self.free_block(block);
+                            let cpu = group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
+                            let _ = self.consume_group_prealloc_on_cpu(cpu, self.group_of_block(block), block);
                         }
                     }
-                    return Err(WriteError::Undo { cause: e, old_size: cur_size,
-                        allocated, reserved, unused_from: Some(reserved_at) });
-                }
-                // The inserter updates `ib` through the same journal-visible
-                // inode image it publishes. Re-parse that image directly;
-                // rereading the inode table here duplicated one metadata read
-                // for every newly mapped block in a clustered writeback.
-                self.refresh_write_inode(ino, inode, Some(&ib))?;
-                if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
-                    if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
-                    if from_group_pa {
-                        let cpu = group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
-                        let _ = self.consume_group_prealloc_on_cpu(cpu, self.group_of_block(block), block);
-                    }
-                }
-                allocated.push(lb);
-                self.resolve_pblock(inode, lb)?
-            };
-            pending.push((phys, blk));
-            written += copy_len;
-        }
-        if let Err(e) = self.flush_pending_data_writes(inode, pending) {
-            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
-        }
-        // Persist the (potentially partial-block) i_size.
-        if let Err(e) = self.set_inode_size(ino, new_size) {
-            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
+                    self.resolve_pblock(inode, lb)?
+                };
+                pending.push((phys, blk));
+                written += copy_len;
+            }
+            self.flush_pending_data_writes(inode, pending)?;
+            self.set_inode_size(ino, new_size)
+        })();
+        if let Err(cause) = write {
+            return Err(WriteError::Undo { cause, old_size: cur_size, old_sectors,
+                allocated, reserved, unused_from: reserved_at });
         }
         for run in &reserved {
             if let Some(start) = run.prefix_start {

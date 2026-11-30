@@ -28,13 +28,13 @@ impl RootfsState {
     /// is the last reference and frees immediately.
     /// # C: O(1), or the eviction cost when it frees here
     pub fn after_unlink(self: &Arc<Self>, out: UnlinkOutcome) -> Result<(), vfs::VfsError> {
-        if !out.orphaned() { self.sync_incore_nlink(out); return Ok(()); }
+        if !out.orphaned() { self.publish_unlink_metadata(out); return Ok(()); }
         self.orphan_insert(out.ino);
-        if self.sync_incore_nlink(out) { return Ok(()); }
+        if self.publish_unlink_metadata(out) { return Ok(()); }
         self.evict_orphan(out.ino)
     }
 
-    /// Push the on-disk `i_links_count` into the cached inode and report
+    /// Publish directory and victim metadata to the cached inodes and report
     /// whether anyone still HOLDS it. The on-disk value is the truth: a stale
     /// in-core count would leave `drop_inode` believing the file is still
     /// linked and the blocks would never come back.
@@ -46,10 +46,14 @@ impl RootfsState {
     /// strong reference NOTHING can ever `iput` this inode and the caller must
     /// evict it now or the space leaks until umount.
     /// # C: O(log N_ino)
-    fn sync_incore_nlink(&self, out: UnlinkOutcome) -> bool {
+    fn publish_unlink_metadata(&self, out: UnlinkOutcome) -> bool {
         let sb = match self.i_sb() { Some(s) => s, None => return false };
+        if let Some(parent) = sb.ilookup(ext4_wrap_ino(out.parent)) {
+            let _ = parent.set_times(None, Some(out.ctime), out.ctime);
+        }
         let victim = match sb.ilookup(ext4_wrap_ino(out.ino)) { Some(v) => v, None => return false };
         victim.set_nlink(out.links as u32);
+        let _ = victim.set_times(None, None, out.ctime);
         Arc::strong_count(&victim) > 1
     }
 
@@ -60,8 +64,8 @@ impl RootfsState {
     /// meantime (`linkat` on an O_TMPFILE, `orphan_del` already ran).
     /// # C: O(N_extents) block frees + 1 inode free
     pub fn evict_orphan(&self, ino: u32) -> Result<(), vfs::VfsError> {
-        let r = self.free_orphan_inode(ino);
+        self.free_orphan_inode(ino)?;
         self.orphan_remove(ino);
-        r
+        Ok(())
     }
 }

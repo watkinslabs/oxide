@@ -20,6 +20,13 @@ def validate(names):
 def stage(build, payload, names):
     helpers = payload / "src"
     helpers.mkdir(parents=True, exist_ok=True)
+    # Common scripts invoke helpers indirectly. Stage the built runtime
+    # inventory so test prerequisites do not depend on literal call sites.
+    for binary in (build / "src").rglob("*"):
+        if binary.is_file() and binary.stat().st_mode & 0o111:
+            destination = helpers / binary.relative_to(build / "src")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(binary, destination)
     for name in validate(names):
         test = build / "tests" / name
         if not test.is_file():
@@ -27,13 +34,6 @@ def stage(build, payload, names):
         destination = payload / "tests" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(test, destination)
-        # Package the named upstream helpers available in this host build.
-        # Optional helpers absent at build time remain visible as upstream skips.
-        helper_pattern = r"""(?:_require_test_program\s+["']?|(?:\$here/)?src/)([A-Za-z0-9_.+-]+)"""
-        for program in set(re.findall(helper_pattern, test.read_text())):
-            binary = build / "src" / program
-            if binary.is_file() and binary.stat().st_mode & 0o111:
-                shutil.copy2(binary, helpers)
         shutil.copy2(test.parent / "group.list", destination.parent)
         for sidecar in test.parent.glob(test.name + ".*"):
             if sidecar.is_file():

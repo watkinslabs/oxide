@@ -2,24 +2,14 @@
 
 pub use ::fs::sig_dispatch::UserRegs;
 
-/// The live entry frame of the syscall currently dispatching — Linux's `regs`
-/// argument, threaded from `entry_SYSCALL_64` / `el0_svc` all the way to
-/// `arch_do_signal_or_restart`. ONE accessor for both arches so no caller has
-/// to know which per-CPU slot or stack offset holds it.
-///
-/// aarch64 uses only the TASK-owned pointer installed from the explicit entry
-/// argument before IRQs open. The per-CPU slot is an architecture/switch cache,
-/// not a second authority another task can make us rediscover (B2328/F206).
+/// Outer user frame on the running task’s own kernel stack.
 /// # C: O(1)
 pub fn current_user_regs() -> *mut UserRegs {
     #[cfg(target_arch = "aarch64")]
     {
-        use core::sync::atomic::Ordering;
-        sched::current()
-            .map(|task| task.security.svc_frame.load(Ordering::Acquire))
-            .filter(|frame| *frame != 0)
-            .map(|frame| frame as *mut UserRegs)
-            .unwrap_or(core::ptr::null_mut())
+        sched::current().and_then(|task| hal_aarch64::SvcFrame::at_stack_top(
+            task.kernel_stack.load(core::sync::atomic::Ordering::Acquire),
+        )).unwrap_or(core::ptr::null_mut())
     }
     #[cfg(target_arch = "x86_64")]
     { hal_x86_64::current_pt_regs() }

@@ -187,7 +187,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // SAFETY: next_arc aliases the next Task's arch_ctx; will be active on this CPU after swap_current; size fits per compile-time assert.
     let next_ctx_ptr: *const ArchCtx = unsafe { next_arc.arch_ctx_ptr::<ArchCtx>() };
 
-    crate::live::schedule::entry_frame::save_outgoing(prev_ref);
 
     #[cfg(feature = "debug-lockdep")]
     sync::lock_order::release::<sync::Runqueue, _>(&rq.inner);
@@ -200,15 +199,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     crate::install_task_allocation_context(unsafe { rq.current_ref() }, next_root == 0);
     #[cfg(target_arch = "aarch64")]
     {
-        // `current_svc_frame()` is per-CPU, while a blocked syscall's frame is
-        // per-task. Restore the incoming task's frame pointer before switching
-        // stacks so clone/exec/signal code cannot read or rewrite the task that
-        // last entered SVC on this CPU.
-        // SAFETY: `swap_current` just published the incoming task as
-        // `rq.current`, and `schedule` runs preempt-off, so the runqueue's Arc
-        // keeps this borrow alive for the whole read.
-        let frame = unsafe { rq.current_ref() }.security.svc_frame.load(Ordering::Acquire);
-        hal_aarch64::set_current_svc_frame(frame);
         // Publish the incoming task's kernel-stack bounds for the exception-entry
         // bad-stack check. x86 has published its equivalent on every switch since
         // `set_rsp0`/`set_syscall_kstack` below; aarch64 had no per-CPU record of
@@ -424,8 +414,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // an underflow that pins `in_interrupt()` forever. Keep the local count
     // intact across the register switch.
 
-    // SAFETY: the runqueue owns the incoming task throughout this preempt-off switch window.
-    crate::live::schedule::entry_frame::restore_incoming(unsafe { rq.current_ref() });
 
     // SAFETY: prev_ctx_ptr aliases prev's arch_ctx buffer (kept alive by `prev_arc` until after switch returns); next_ctx_ptr aliases next's arch_ctx (kept alive by the new `current` Arc); both buffers were init'd via `new_kernel_with_irq_frame`.
     unsafe { ArchCtx::switch(prev_ctx_ptr, next_ctx_ptr); }
