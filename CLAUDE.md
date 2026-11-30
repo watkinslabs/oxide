@@ -407,13 +407,15 @@ Read `docs/MANIFEST.md` → the spec your work touches → ask the user before d
 - Changes touching multiple specs: list the specs first, action second.
 - When uncertain, say so. Don't smooth-talk.
 
-## Autonomous-run discipline (HARD RULE)
+## Deliverable and execution control (HARD RULE)
 
-On "continue / keep going / work through everything":
-
-1. **Do not stop until the project is done** — the next phase, and the one after, until `00§3` is exhausted or a hard blocker (unresolvable compile fail, missing external resource, destructive op needing confirmation) appears.
-2. **No intermediate stopping-point announcements** ("natural seam", "clean place to pause") — they cost the user hours of assumed-background wall-clock. Start the next phase.
-3. **No EOD-style summaries between phases** — update docs, push the PR, start the next branch, silently.
-4. A long phase is many small PRs, not an excuse.
-5. Writing "this is a natural stopping point"? Stop that sentence and start the next branch.
-6. Only (a) explicit user instruction, (b) genuine blocker, or (c) red tests/build with root cause unfound after ~3 attempts justifies stopping.
+1. **User scope is the boundary.** “Continue” resumes the current requested deliverable; it does not authorize advancing through the rest of `00§3` or selecting unrelated repairs.
+2. **Pin acceptance before implementation.** Use the existing active plan to name the outcome, owned files/invariants, and focused checks. Keep one plan; do not restart discovery or create competing plans.
+3. **Settle the shared interface before delegation.** Until it exists, one implementation owner. Delegate only concrete independent implementation with exclusive files and one integrator; no speculative discovery fan-out.
+4. **Prove prerequisites.** File new findings in the ledger. Expand implementation only for a demonstrated blocker of current acceptance or reproduced corruption risk. Name the blocking callsite and minimum necessary repair before editing. A potentially useful improvement is not a prerequisite.
+5. **Analysis must lead to a change.** Stop investigating once evidence supports the next concrete implementation. Do not re-audit merged owners without new failing evidence or a changed input. If two work steps produce neither implementation nor evidence changing the next action, report that and correct the approach instead of expanding discovery.
+6. **Verification has a fixed purpose.** Run affected cases during development and integration checks after source stabilizes. Repeat a passing check only for relevant changed inputs or a named unresolved question. No full-suite runs for each patch; no test-only rebuild loops presented as implementation progress.
+7. **Close the deliverable.** Keep coherent changes integrated and remove superseded owners. Do not merge a partial core engine beside unbudgeted legacy callers. Do not replace the central deliverable with a succession of prerequisite-only PRs.
+8. **Report outcomes.** State which acceptance requirements are implemented, validated, failing, or unverified. Test counts, branches, documents and PRs do not establish completion of the requested outcome.
+9. **Cost claims require evidence.** Do not invent run settings, user authorization, billing causes or spending limits. Use only limits the user actually specified. Never blame continuation machinery for implementation choices.
+10. **Latest user steering applies immediately.** A request to explain or correct execution behavior takes precedence over continuing engineering tools in that turn. Preserve work; do not resume code, tests or delegation while answering a different explicit request.
