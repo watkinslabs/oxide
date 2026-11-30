@@ -155,6 +155,29 @@ def cmd_claim(rid, branch):
     rewrite(ledger_path(), lines, load_rows(lines))
 
 
+def cmd_transfer_claim(rid, expected_branch, new_branch):
+    """Compare-and-transfer one live claim; stale retries never overwrite it."""
+    for branch in (expected_branch, new_branch):
+        if not branch or re.search(r"[\s|\[\]]", branch):
+            sys.exit("issues: claim branches must be nonempty ledger-safe tokens")
+    lines, rows = load(ledger_path())
+    i, c = find(rows, rid)
+    if c[1] != f"IN-PROGRESS {expected_branch}":
+        sys.exit(f"issues: {rid} is {c[1]}, expected IN-PROGRESS {expected_branch}")
+    markers = list(re.finditer(r"\[CLAIMED ([^\] ]+) (\d{4}-\d{2}-\d{2})\]", c[4]))
+    if (len(markers) != 1 or markers[0].start() != 0
+            or markers[0].group(1) != expected_branch or c[4].count("[CLAIMED ") != 1):
+        sys.exit(f"issues: {rid} needs exactly one leading claim marker matching {expected_branch}")
+    # An explicit same-owner request is a byte-preserving no-op. Repeating an
+    # old->new transfer with the stale old expectation is rejected above.
+    if expected_branch == new_branch:
+        return
+    c[1] = f"IN-PROGRESS {new_branch}"
+    c[4] = f"[CLAIMED {new_branch} {date.today().isoformat()}]" + c[4][markers[0].end():]
+    lines[i] = fmt_row(c)
+    rewrite(ledger_path(), lines, load_rows(lines))
+
+
 def cmd_fix(rid, sha):
     lines, rows = load(ledger_path())
     i, c = find(rows, rid)
@@ -247,6 +270,8 @@ def main(argv):
         cmd_show(argv[1])
     elif cmd == "--add" and len(argv) == 6:
         cmd_add(*argv[1:])
+    elif cmd == "--transfer-claim" and len(argv) == 4:
+        cmd_transfer_claim(argv[1], argv[2], argv[3])
     elif cmd == "--claim" and len(argv) == 3:
         cmd_claim(argv[1], argv[2])
     elif cmd == "--fix" and len(argv) == 3:

@@ -380,6 +380,7 @@ Every issue, breakage, divergence, gap, flake, or thing-worth-noting gets a row 
 - `tools/issues.sh --query [status=..] [class=..] [sev=..] [owner=..] [grep=RE]` — brief matching rows; `--show KI-NNNN` — full row.
 - `--add CLASS SEV OWNER 'issue' 'evidence'` — files a row, prints its id.
 - `--claim KI-NNNN <branch>` — marks it yours (see `Claim work before starting`).
+- `--transfer-claim KI-NNNN <old-branch> <new-branch>` — moves an existing claim after branch reconciliation; expected old status and claim marker must match.
 - `--fix KI-NNNN <sha>` — flips to FIXED and moves the row to `scratch/archive/fixed-issues.md`, id preserved. Run in the fixing PR.
 - `--check` — shape/id/cap validation (CI gate). Evidence cells cap at 2000 chars — park longer detail in `scratch/archive/`.
 
