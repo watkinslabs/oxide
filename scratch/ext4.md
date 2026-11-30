@@ -203,7 +203,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory after reconciliation and quota-cleanup completion is36:23 ext4-owner items plus13 VFS-owner items (17 DEFECT,5 MISSING,8 PERF,6 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory is36:23 ext4-owner items plus13 VFS-owner items (17 DEFECT,5 MISSING,8 PERF,6 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. This cohort closes new conversion-cost KI1107, adds baseline coverage KI1108, and routes previously omitted KI0974 for qualification of its earlier stale-root repair. These are open work items, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
