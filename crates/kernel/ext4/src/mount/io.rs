@@ -34,6 +34,7 @@ impl Mount {
     }
 
     pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
+        if data.is_empty() { return Ok(()); }
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) { return Err(MountError::BlockIo); }
         // `data=journal`: file data goes through the journal WITH the metadata
@@ -49,7 +50,17 @@ impl Mount {
         // but a normal write may still target one of those blocks. Keep the
         // two cache views coherent by making the next metadata read reload it.
         self.invalidate_metadata_cache_range(byte_off, data.len());
+        if mode.orders_data() { self.ordered_data_completed(); }
         Ok(())
+    }
+
+    /// Retain the device-cache dependency of completed physical data in its
+    /// current metadata transaction. No future dirty-file work is enrolled.
+    /// # C: O(1)
+    pub(crate) fn ordered_data_completed(&self) {
+        if !self.has_data_journal() { return; }
+        let mut state = self.state.lock();
+        if state.running_buffers.is_some() { state.data_flush_pending = true; }
     }
 
     /// Write one journal block, carrying this mount's `journal_ioprio=`.

@@ -1,7 +1,6 @@
 use alloc::sync::Arc;
 
 mod mountfs;
-mod sync_policy;
 
 use super::inode::{build_file_inode, build_stat_inode, ext4_wrap_ino};
 use super::state::RootfsState;

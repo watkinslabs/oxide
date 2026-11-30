@@ -38,6 +38,17 @@ fn run_metadata_prefetch(raw: usize) {
     job.run();
 }
 
+impl crate::mount::MountState {
+    /// Allocate the running metadata transaction number. # C: O(1)
+    pub(super) fn ensure_running_generation(&mut self) -> u64 {
+        if self.running_generation == 0 {
+            self.next_generation = self.next_generation.wrapping_add(1).max(1);
+            self.running_generation = self.next_generation;
+        }
+        self.running_generation
+    }
+}
+
 impl Mount {
     /// Queue an inode-table window for cache warming. Only an executing worker
     /// pins the mount. A refused request completes on the caller's borrowed mount.

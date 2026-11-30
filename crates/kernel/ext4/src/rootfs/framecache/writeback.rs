@@ -6,6 +6,7 @@
 // and the read/write hot paths.
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
@@ -13,10 +14,13 @@ use super::{Ext4FrameStore, PG};
 
 /// One writeback admitted before final inode eviction.  The counter spans the
 /// complete dirty-tag removal, page copy and journal I/O sequence.
-struct WritebackGuard<'a> { store: &'a Ext4FrameStore }
+struct WritebackGuard { store: Arc<Ext4FrameStore> }
 
-impl Drop for WritebackGuard<'_> {
-    fn drop(&mut self) { self.store.finish_writeback(); }
+impl Drop for WritebackGuard {
+    fn drop(&mut self) {
+        self.store.finish_writeback();
+        self.store.unpin_if_clean();
+    }
 }
 
 #[inline(never)]
@@ -47,14 +51,14 @@ impl Ext4FrameStore {
     /// test closes `false read -> eviction publishes -> counter increment`:
     /// eviction may observe zero in that window, but this entrant then sees
     /// `evicting` and retires without touching storage. # C: O(1)
-    fn begin_writeback(&self) -> Option<WritebackGuard<'_>> {
+    fn begin_writeback(&self) -> Option<WritebackGuard> {
         if self.evicting.load(Ordering::Acquire) { return None; }
         self.active_writebacks.fetch_add(1, Ordering::AcqRel);
         if self.evicting.load(Ordering::Acquire) {
             self.finish_writeback();
             return None;
         }
-        Some(WritebackGuard { store: self })
+        Some(WritebackGuard { store: self.self_arc() })
     }
 
     /// Flush dirty frames (whole file) to disk via `Mount::write_at`
@@ -309,4 +313,38 @@ mod tests {
         finish_writeback(&mut writeback, &second);
         assert!(!writeback.contains_key(&7));
     }
+
+    #[test]
+    fn completion_releases_clean_pin_but_preserves_retry_and_other_writeback() {
+        use alloc::sync::Arc;
+        use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+        use super::Ext4FrameStore;
+        let image = include_bytes!("../../../tests/mini-j.img");
+        let dev = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+        dev.submit_sync(&mut BlockRequest { op: BlockOp::Write, start_block: 0,
+            len_blocks: image.len() as u32 / 512, buffer: image.to_vec(), ..Default::default() }).unwrap();
+        let state = crate::rootfs::RootfsState::new(Arc::new(crate::Mount::open(dev).unwrap()));
+        let store = Ext4FrameStore::new(state, 2, 0);
+        let weak = Arc::downgrade(&store);
+        store.mark_dirty(7, 1);
+        let first = store.begin_writeback().unwrap();
+        let pages = store.take_dirty_all();
+        let second = store.begin_writeback().unwrap();
+        store.mark_dirty(7, 1);
+        let retry = store.take_dirty_all();
+        store.finish_pages(&pages, Default::default());
+        drop(first);
+        assert!(store.pin.lock().is_some(), "other writeback retains resource ownership");
+        store.finish_pages(&retry, [(7, 1)].into_iter().collect());
+        drop(second);
+        assert!(store.pin.lock().is_some(), "failed pages retain retry ownership");
+        let last = store.begin_writeback().unwrap();
+        let pages = store.take_dirty_all();
+        store.finish_pages(&pages, Default::default());
+        drop(last);
+        assert!(store.pin.lock().is_none(), "completion releases clean self-pin without journal dispatch");
+        drop(store);
+        assert!(weak.upgrade().is_none(), "no clean store cycle survives completion");
+    }
+
 }

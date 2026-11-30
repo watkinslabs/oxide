@@ -171,16 +171,6 @@ fn multiple_background_commits_checkpoint_in_order() {
         "the newest pending transaction reached its home directory block");
 }
 
-/// The barrier decision itself, stated once: the waiting pass and only it,
-/// and only on a mount that did not ask for the flush to be dropped.
-#[test]
-fn only_the_waiting_pass_of_a_barrier_mount_owes_a_barrier() {
-    assert!(!sync_fs_needs_barrier(false, true));
-    assert!(sync_fs_needs_barrier(true, true));
-    assert!(!sync_fs_needs_barrier(false, false));
-    assert!(!sync_fs_needs_barrier(true, false), "-o nobarrier takes no device flush");
-}
-
 /// `-o nobarrier` reaches the device, not just the option state.
 #[test]
 fn nobarrier_removes_the_device_flush_a_full_sync_would_take() {
@@ -242,5 +232,5 @@ fn the_behavioural_options_land_where_their_consumers_read_them() {
     assert!(b.discard);
     assert!(b.noload);
     assert!(b.barrier, "an option the string did not name keeps its default");
-    assert_eq!(b.data, crate::mount_opts::DataMode::Ordered);
+    assert_eq!(b.data, crate::mount_opts::DataMode::Writeback, "noload has no active data journal");
 }

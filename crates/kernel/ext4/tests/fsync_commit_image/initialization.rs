@@ -1,12 +1,12 @@
 //! Observe stable initialization at the commit boundary, before later flushes.
 use super::*;
 
-struct Watch { offset: usize, len: usize, observed: Option<bool> }
+struct Watch { offset: usize, len: usize, expected: u8, observed: Option<bool> }
 struct InitializationDev { inner: Arc<CountingDev>, watch: Mutex<Option<Watch>> }
 impl InitializationDev {
     fn new() -> Arc<Self> { Arc::new(Self { inner: CountingDev::new(IMAGE), watch: Mutex::new(None) }) }
     fn arm(&self, physical: u64, blocks: usize, bs: usize) {
-        *self.watch.lock().unwrap() = Some(Watch { offset: physical as usize * bs, len: blocks * bs, observed: None });
+        *self.watch.lock().unwrap() = Some(Watch { offset: physical as usize * bs, len: blocks * bs, expected: 0, observed: None });
     }
 }
 impl BlockDevice for InitializationDev {
@@ -18,7 +18,7 @@ impl BlockDevice for InitializationDev {
             .is_ok_and(|header| header.block_type == ext4::jbd2::BlockType::Commit) {
             if let Some(watch) = self.watch.lock().unwrap().as_mut().filter(|watch| watch.observed.is_none()) {
                 let media = self.inner.media.lock().unwrap();
-                watch.observed = Some(media.stable[watch.offset..watch.offset + watch.len].iter().all(|&byte| byte == 0));
+                watch.observed = Some(media.stable[watch.offset..watch.offset + watch.len].iter().all(|&byte| byte == watch.expected));
             }
         }
         self.inner.submit_sync(req)
@@ -122,5 +122,33 @@ fn retained_checkpoint_data_cannot_overwrite_reinitialized_extent() {
         for (offset, byte) in reopened.read_file_block(&inode, logical).unwrap().into_iter().enumerate() {
             assert_eq!(byte, if logical == 1 && offset == 17 { 0x71 } else { 0 });
         }
+    }
+}
+
+#[test]
+fn file_sync_orders_already_submitted_other_inode_data_in_the_same_transaction() {
+    common::boot_hosted_pmm();
+    for older_anchor in [false, true] {
+        let dev = InitializationDev::new();
+        let fs = ext4::rootfs::Ext4Mount::open_with_data(dev.clone(), None, "data=ordered").unwrap();
+        let mount = &fs.state().mount;
+        mount.begin_batch();
+        if older_anchor { create(&fs, b"/older").vfs_fsync(false).unwrap(); }
+        let a = create(&fs, b"/trigger");
+        let b = create(&fs, b"/submitted");
+        let ino = b.inode().ino() as u32;
+        let bs = mount.sb.block_size as usize;
+        // This producer has already allocated and submitted data, unlike
+        // unrelated future delalloc pages. Its mapping belongs to this TID.
+        mount.write_at(ino, 0, &vec![0x42; bs]).unwrap();
+        let physical = mount.extent_map(ino).unwrap()[0].1;
+        dev.arm(physical, 1, bs);
+        dev.watch.lock().unwrap().as_mut().unwrap().expected = 0x42;
+        a.vfs_fsync(false).unwrap();
+        assert_eq!(dev.watch.lock().unwrap().as_ref().unwrap().observed, Some(true),
+            "the committed transaction orders all already-submitted data, not only the syncing inode");
+        let recovered = ext4::Mount::open(dev.inner.crash_copy()).unwrap();
+        let raw = recovered.read_inode(ino).unwrap();
+        assert!(recovered.read_file_block(&raw, 0).unwrap().iter().all(|&byte| byte == 0x42));
     }
 }

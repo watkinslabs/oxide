@@ -3,7 +3,6 @@ use alloc::sync::Arc;
 use vfs::superblock::SB_RDONLY;
 
 use super::RootfsState;
-use super::sync_policy::sync_fs_needs_barrier;
 
 /// `super_operations` for an ext4 mount (Linux `ext4_statfs`): live on-disk
 /// block/inode accounting read from the per-mount `RootfsState`. Installed as
@@ -121,48 +120,15 @@ impl vfs::SuperOps for Ext4SuperOps {
         inode.set_state(vfs::inode::I_FREEING | vfs::inode::I_CLEAR, vfs::inode::I_DIRTY);
     }
 
-    /// `s_op->sync_fs`. The `wait` argument selects how far this pass goes, and
-    /// ignoring it — which is what this did — makes every whole-filesystem sync
-    /// pay for the expensive half TWICE, because the sync path deliberately
-    /// issues both passes.
-    ///
-    /// Either pass starts the journal commit: the point of the non-waiting pass
-    /// is to get every filesystem's commit MOVING before any of them is waited
-    /// on. Only the waiting pass takes the device barrier, because a barrier is
-    /// a claim about writes that have already completed — issuing one on the
-    /// pass that does not wait guarantees nothing and costs a full device flush
-    /// per mount per `sync(2)`.
-    /// # C: O(dirty) + one device flush when `wait`
+    /// Whole-filesystem sync submits this mount's dirty data before its one
+    /// metadata/durability owner. The waiting pass requests stable completion.
+    /// # C: O(dirty pages + staged metadata)
     fn sync_fs(&self, wait: bool) -> vfs::KResult<()> {
         if self.st.mount.writeback_state() == crate::mount::WritebackState::ReadOnly { return Ok(()); }
-        // sync(2)/syncfs(2): flush buffered file-data pages (Linux buffered
-        // writes sit dirty in the page cache until writeback) before the
-        // journal tx + device flush. fsync/msync flush per-inode; this is the
-        // whole-fs pass.
-        // Scoped to THIS mount: `syncfs(2)` syncs the filesystem containing the
-        // fd, never a peer ext4 mount the caller did not name.
-        let flush = if wait {
-            crate::rootfs::framecache::flush_dirty(Some(&self.st.mount))
-        } else {
-            crate::rootfs::framecache::flush_dirty_nowait(Some(&self.st.mount))
-        };
-        flush.map_err(|_| vfs::VfsError::Eio)?;
-        // Drain the running batched transaction (Linux `sync_fs` IS the
-        // per-superblock durability point). `flush_pending_tx` is a no-op —
-        // under cross-op batching the metadata sits in `MountState.running_buffers`
-        // until `commit_batch`, so syncfs(2)/freeze must commit it here or
-        // return success with metadata not yet on disk. This makes `sync_fs`
-        // authoritative for EVERY ext4 mount (incl. non-root `/home`), not
-        // just the root helper `commit_rootfs_journal`.
-        if wait {
-            self.st.mount.commit_batch().map_err(|_| vfs::VfsError::Eio)?;
-        } else {
-            self.st.mount.commit_batch_background().map_err(|_| vfs::VfsError::Eio)?;
-        }
-        if sync_fs_needs_barrier(wait, self.st.opts().behaviour.barrier) {
-            self.st.mount.dev.flush().map_err(|_| vfs::VfsError::Eio)?;
-        }
-        Ok(())
+        crate::rootfs::framecache::writeback_dirty(Some(&*self.st.mount))
+            .map_err(|_| vfs::VfsError::Eio)?;
+        self.st.mount.commit_batch_for(None, wait).map(|_| ())
+            .map_err(|_| vfs::VfsError::Eio)
     }
 
     fn freeze_fs(&self) -> vfs::KResult<()> {
@@ -198,6 +164,8 @@ impl vfs::SuperOps for Ext4SuperOps {
             mount.admit_writable_remount(sb.s_type.name() == "ext3")?;
             if mount.has_data_journal() { mount.configure_journal_format().map_err(|_| vfs::VfsError::Eio)?; }
         }
+        // The VFS read-only transition already drained writers and synced
+        // data under the old policy before invoking this metadata phase.
         mount.set_opts(*next);
         let update = || -> vfs::KResult<()> {
             if next_mode == ReadOnly {
@@ -412,8 +380,8 @@ impl RootfsState {
 
     fn finish_shutdown(&self) -> vfs::KResult<()> {
         use vfs::VfsError::Eio;
-        if let Some(sb) = self.i_sb() { vfs::quota::quota_shutdown(&sb)?; }
         crate::rootfs::framecache::writeback_dirty(Some(&self.mount)).map_err(|_| Eio)?;
+        if let Some(sb) = self.i_sb() { vfs::quota::quota_shutdown(&sb)?; }
         self.mount.commit_batch().map_err(|_| Eio)?;
         let orphans = self.orphans.lock().clone();
         for ino in orphans { self.evict_orphan(ino)?; }

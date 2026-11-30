@@ -125,8 +125,9 @@ impl Mount {
     pub(crate) fn convert_unwritten_range(
         &self, ino: u32, ranges: &[(u32, u32)],
     ) -> Result<(), MountError> {
-        if ranges.is_empty() { return Ok(()); }
+        if !ranges.iter().any(|&(_, blocks)| blocks != 0) { return Ok(()); }
         self.run_journaled_deferred(|m| {
+            m.ordered_data_completed();
             m.set_extent_state(ino, ranges, false)
         })
     }

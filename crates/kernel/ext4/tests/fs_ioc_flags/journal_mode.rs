@@ -75,6 +75,9 @@ fn journal_mode_after_failed_journal_commit_stays_read_only() {
     assert_eq!(inode.fileattr_set(&want), Err(VfsError::Eio));
     assert!(disk.crashed());
     assert_eq!(inode.fileattr_set(&want), Err(VfsError::Erofs));
+    let ordinary = FileAttr { flags: want.flags | FS_NODUMP_FL, ..Default::default() };
+    assert_eq!(inode.fileattr_set(&ordinary), Err(VfsError::Erofs),
+        "ordinary flag publication must preserve canonical aborted-journal errno too");
     let restored = ext4::Mount::open(CrashDisk::new(&disk.snapshot(), SECTOR)).unwrap();
     assert_eq!(restored.read_inode(ino).unwrap().i_flags & FS_JOURNAL_DATA_FL, 0);
 }
@@ -128,4 +131,29 @@ fn live_toggle_moves_mapped_data_through_journal_then_back_to_home_writes() {
     assert_eq!(home(), 0x33);
     store(0x77);
     assert_eq!(home(), 0x77);
+}
+
+#[test]
+fn journal_mode_change_does_not_allocate_another_files_future_dirty_data() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(IMAGE, SECTOR);
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk, None, "data=ordered,delalloc").unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe472, String::from("ext4"));
+    let target = fs.state().create_at(b"/mode-only", 0o600).unwrap();
+    let future = fs.state().create_at(b"/future-dirty", 0o600).unwrap();
+    let future_ino = fs.state().lookup_path(b"/future-dirty").unwrap();
+    fs.state().mount.begin_batch();
+    future.write(0, &[0x91; 512]).unwrap();
+    let reservation = future.i_mapping().unwrap().reserved_bytes();
+    assert!(reservation > 0);
+    assert!(fs.state().mount.extent_map(future_ino).unwrap().is_empty());
+    let flags = target.fileattr_get().unwrap().flags;
+    target.fileattr_set(&FileAttr { flags: flags | FS_JOURNAL_DATA_FL, ..Default::default() }).unwrap();
+    assert!(fs.state().mount.extent_map(future_ino).unwrap().is_empty(),
+        "mode publication must not execute another inode's future allocation work");
+    assert_eq!(future.i_mapping().unwrap().reserved_bytes(), reservation);
+    let mut payload = [0; 512];
+    assert_eq!(future.read(0, &mut payload).unwrap(), 512);
+    assert_eq!(payload, [0x91; 512]);
 }
