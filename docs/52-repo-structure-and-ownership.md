@@ -20,7 +20,7 @@ drift between `kernel/src`, ad-hoc `crates/*`, and one-off folders.
 1. `kernel/` is the integration crate, not the primary home of
    subsystem implementation.
 2. Subsystem behavior lives in domain crates under `crates/`.
-3. Arch-specific behavior lives in arch crates only.
+3. Hardware-specific behavior lives in arch crates. Architecture-selected ABI encodings live at the owning subsystem's UAPI boundary. VFS `open_flags` owns the typed open word and its architecture values; syscall decoding, handle decoding and file status updates consume that owner.
 4. Native GUI state remains in `ipc::win32_window`: `class` owns registration
    and class-bound creation, `extra` owns per-HWND extra/scalar storage inside
    the canonical window vector, `state` owns window/message work, and

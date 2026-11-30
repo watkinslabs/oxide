@@ -85,47 +85,7 @@ impl FileType {
     }
 }
 
-bitflags::bitflags! {
-    /// `open(2)` flag bits per `15§6.1`. Numeric values match Linux
-    /// x86_64 exactly. Subset for v1; expand alongside their first
-    /// real consumer.
-    #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
-    pub struct OpenFlags: u32 {
-        const O_RDONLY    = 0;
-        const O_WRONLY    = 1;
-        const O_RDWR      = 2;
-        const O_CREAT     = 0o100;
-        const O_EXCL      = 0o200;
-        const O_TRUNC     = 0o1000;
-        const O_APPEND    = 0o2000;
-        const O_NONBLOCK  = 0o4000;
-        const O_DIRECTORY = 0o200000;
-        const O_NOFOLLOW  = 0o400000;
-        const O_CLOEXEC   = 0o2000000;
-        // D22: status / open-time bits with no VFS data-path consumer YET, but
-        // declared so the typed set is the single source of truth and
-        // `from_bits_truncate` no longer SILENTLY STRIPS them off the open word
-        // (Linux keeps them in `f_flags`). Values match the generic open-flag
-        // uapi encoding; aarch64 shares them.
-        /// `O_NOCTTY` — don't make this terminal the process's controlling tty.
-        const O_NOCTTY    = 0o400;
-        /// `O_DSYNC` — synchronised I/O data integrity (data + size metadata).
-        const O_DSYNC     = 0o10000;
-        /// `O_DIRECT` — minimise page-cache buffering for this fd.
-        const O_DIRECT    = 0o40000;
-        /// `O_LARGEFILE` — allow >2 GiB offsets (kernel-implicit on 64-bit).
-        const O_LARGEFILE = 0o100000;
-        /// `O_NOATIME` — don't update `i_atime` on read through this fd.
-        const O_NOATIME   = 0o1000000;
-        /// `O_SYNC` — synchronised I/O file integrity (`__O_SYNC | O_DSYNC`).
-        const O_SYNC      = 0o4010000;
-        /// `O_PATH` — fd-reference only (no read/write; resolves the path).
-        const O_PATH      = 0o10000000;
-        /// `O_TMPFILE` — create an unnamed temp inode (`__O_TMPFILE |
-        /// O_DIRECTORY`); the dir operand names the host directory.
-        const O_TMPFILE   = 0o20200000;
-    }
-}
+pub use crate::open_flags::OpenFlags;
 
 bitflags::bitflags! {
     /// `statx` request-mask bits per `15§6` (subset).

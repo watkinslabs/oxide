@@ -16,10 +16,8 @@ use std::sync::Arc;
 use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, OpenFlags,
           default_file_ops, default_inode_ops, mk_mode};
 
-/// `O_DIRECT` / `O_NOATIME` are settable status flags not declared in
-/// `OpenFlags`; set them as raw bits exactly how the syscall layer forwards
-/// the user's `arg` word.
-const O_DIRECT:  u32 = 0o40000;
+/// Pass native status bits as the syscall forwards the user argument.
+const O_DIRECT:  u32 = OpenFlags::O_DIRECT.bits();
 const O_NOATIME: u32 = 0o1000000;
 
 /// Minimal regular inode; `set_fl` touches no I/O so the body is unused.

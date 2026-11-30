@@ -58,6 +58,7 @@ mod superblock_wb;
 pub mod writeback;
 pub mod timespec;
 pub mod types;
+pub mod open_flags;
 pub mod uapi;
 pub mod poll_subs;
 pub mod pseudo_ino;
