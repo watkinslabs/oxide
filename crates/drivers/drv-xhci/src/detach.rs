@@ -48,7 +48,7 @@ fn detach_one(controller: &Arc<Controller>, device: &Arc<UsbDevice>) -> bool {
         device.state.lock_bh::<XhciBh>().storage_names.clear();
         for detach in detaches { detach.wait_for_drain(); }
     }
-    crate::probe_input::remove_hid_input(&device.state.lock_bh::<XhciBh>());
+    crate::probe_input::remove_hid_input(&mut device.state.lock_bh::<XhciBh>());
     let mut state = controller.state.lock_bh::<XhciBh>();
     let Some(index) = state.devices.iter().position(|present| Arc::ptr_eq(present, device)) else { return true; };
     let device = state.devices.remove(index);

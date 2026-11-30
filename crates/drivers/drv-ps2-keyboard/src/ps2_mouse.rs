@@ -85,10 +85,6 @@ pub(crate) struct Assembler {
 impl Assembler {
     pub(crate) const fn new(mode: PacketMode) -> Self { Self { bytes: [0; 4], len: 0, mode } }
 
-    /// Drop a partial packet when the controller device lifecycle changes.
-    /// # C: O(1)
-    pub(crate) fn clear(&mut self) { self.len = 0; }
-
     /// Consume one auxiliary byte and return a packet only at packet boundary.
     /// # C: O(1)
     pub(crate) fn push(&mut self, byte: u8) -> Option<Packet> {

@@ -8,6 +8,7 @@ extern crate std;
 // - `identity`: normalized capabilities, modalias, and uevent rendering.
 // - `packet`: synchronization-frame assembly.
 // - `controller`: bounded XInput snapshots over canonical EV_KEY/EV_ABS state.
+// - `locking`: IRQ-safe registry and callback publication locks.
 // - `registry`: canonical device identities, publication, and hook boundary.
 // - `repeat`: software key autorepeat lifecycle.
 // - `state`: event validation and canonical dynamic state.
@@ -21,6 +22,11 @@ mod controller;
 mod query;
 mod raw;
 mod registry;
+mod locking;
+mod live_device;
+mod metadata;
+pub use live_device::{device_handle, device_handle_for_key, DeviceHandle};
+pub use registry::InputMetadata;
 mod repeat;
 mod state;
 mod types;
@@ -31,7 +37,7 @@ pub use registry::{
     clear_devices_for_tests, count,
     device, devices_snapshot, disconnect_device, evdev_id_for_device,
     raw_input_dropped, take_raw_input,
-    install, install_and_publish,
+    install, install_handle, install_and_publish, install_and_publish_handle,
     name_of, publish_evdev, push_evdev_event, remove_device,
     set_evdev_hooks, set_native_key_hook, set_native_rel_hook, dispatch_native_key_event,
     dispatch_native_rel_event, set_native_mouse_hook, dispatch_native_mouse_event,

@@ -22,12 +22,10 @@ fn now_ns() -> u64 {
     }
 }
 
-fn repeat_arg(dev: &VirtioInputDev) -> usize {
-    dev.input_id as usize
-}
-
-fn repeat_identity(arg: usize) -> u32 {
-    arg as u32
+// The timer owns one reference until its terminal callback or cancellation.
+fn drop_owner(arg: usize) {
+    // SAFETY: arm transfers exactly one Arc to this timer's owned-drop callback.
+    unsafe { drop(alloc::sync::Arc::from_raw(arg as *const crate::live_device::InstalledDevice)); }
 }
 
 fn state_bit(bits: &[u8], code: u16) -> bool {
@@ -41,11 +39,12 @@ fn repeat_enabled(dev: &VirtioInputDev) -> bool {
         && dev.repeat[REP_PERIOD as usize] != 0
 }
 
-fn arm(dev: &mut VirtioInputDev, delay_ms: u32) {
+fn arm(handle: &crate::DeviceHandle, dev: &mut VirtioInputDev, delay_ms: u32) {
     disarm(dev);
     if delay_ms == 0 { return; }
     let deadline = now_ns().saturating_add(u64::from(delay_ms).saturating_mul(MSEC_NS));
-    dev.repeat_timer = Some(timer::register_oneshot(deadline, repeat_arg(dev), repeat_fire));
+    let owner = alloc::sync::Arc::into_raw(handle.0.clone()) as usize;
+    dev.repeat_timer = Some(timer::register_oneshot_owned(deadline, owner, repeat_fire, drop_owner));
 }
 
 fn disarm(dev: &mut VirtioInputDev) {
@@ -55,7 +54,7 @@ fn disarm(dev: &mut VirtioInputDev) {
 }
 
 /// # C: O(packet values)
-pub(crate) fn accepted_packet(dev: &mut VirtioInputDev, values: &[InputValue]) {
+pub(crate) fn accepted_packet(handle: &crate::DeviceHandle, dev: &mut VirtioInputDev, values: &[InputValue]) {
     for value in values {
         if value.ev_type != EV_KEY || value.value == KEY_REPEAT { continue; }
         if value.value == KEY_RELEASED {
@@ -64,7 +63,7 @@ pub(crate) fn accepted_packet(dev: &mut VirtioInputDev, values: &[InputValue]) {
             }
         } else if repeat_enabled(dev) {
             dev.repeat_key = Some(value.code);
-            arm(dev, dev.repeat[REP_DELAY as usize]);
+            arm(handle, dev, dev.repeat[REP_DELAY as usize]);
         }
     }
 }
@@ -75,27 +74,30 @@ pub(crate) fn cancel(dev: &mut VirtioInputDev) {
     dev.repeat_key = None;
 }
 
-fn repeat_fire(arg: usize) {
-    let input_id = repeat_identity(arg);
-    let dispatch = {
-        let mut devices = crate::registry::DEVICES.lock();
-        let Some(dev) = devices.iter_mut().find(|dev| dev.input_id == input_id) else {
-            return;
-        };
-        dev.repeat_timer = None;
-        let Some(code) = dev.repeat_key else { return; };
-        if !state_bit(&dev.key_state.bits, code) { return; }
-        let Some(accepted) = dev.accept_event(EV_KEY, code, KEY_REPEAT) else { return; };
-        let _ = dev.stage_accepted(EV_KEY, code, accepted);
-        let values = dev.flush_synthetic_report().unwrap_or_default();
-        let dispatch = (dev.evdev_id, dev.is_pointer, values);
-        let period = dev.repeat[REP_PERIOD as usize];
-        if period != 0 {
-            arm(dev, period);
-        }
-        dispatch
+fn repeat_fire(arg: usize, fired: timer::TimerId) {
+    let ptr = arg as *const crate::live_device::InstalledDevice;
+    // SAFETY: dispatch retains its timer-owned Arc throughout this callback.
+    let handle = unsafe {
+        alloc::sync::Arc::increment_strong_count(ptr);
+        crate::DeviceHandle(alloc::sync::Arc::from_raw(ptr))
     };
-    crate::registry::dispatch_values(dispatch.0, dispatch.1, &dispatch.2);
+    let mut state = handle.state();
+    let dev = &mut **state;
+    if !dev.connected || dev.repeat_timer != Some(fired) { return; }
+    dev.repeat_timer = None;
+    let Some(code) = dev.repeat_key else { return; };
+    if !state_bit(&dev.key_state.bits, code) { return; }
+    let Some(accepted) = dev.accept_event(EV_KEY, code, KEY_REPEAT) else { return; };
+    let _ = dev.stage_accepted(EV_KEY, code, accepted);
+    let values = dev.flush_synthetic_report().unwrap_or_default();
+
+    let period = dev.repeat[REP_PERIOD as usize];
+    if period != 0 {
+        arm(&handle, dev, period);
+    }
+    crate::registry::dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+    dev.recycle_report(values);
+    if code < crate::BTN_LEFT { crate::dispatch_native_key_event(code, true, true); }
 }
 
 #[cfg(test)]

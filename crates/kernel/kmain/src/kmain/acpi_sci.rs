@@ -1,8 +1,9 @@
 //! x86 FADT SCI interrupt bridge.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use hal_x86_64::X86IrqGate;
+use sync::{Spinlock, TaskList};
 
-static FIXED_EVDEV: AtomicU32 = AtomicU32::new(u32::MAX);
+static FIXED_BUTTONS: Spinlock<Option<input::DeviceHandle>, TaskList> = Spinlock::new(None);
 
 /// Install the platform input owner for ACPI power and sleep buttons before
 /// the SCI enables any PM1 fixed source.
@@ -10,12 +11,13 @@ pub(crate) fn install_fixed_events() {
     let mut dev = input::VirtioInputDev::empty_platform_boxed(0xAC01_0001);
     dev.name[..10].copy_from_slice(b"ACPI fixed");
     dev.name_len = 10;
+    dev.name_present = true;
     dev.ev_bits[input::EV_KEY as usize / 8] |= 1 << (input::EV_KEY % 8);
     for key in [input::KEY_POWER, input::KEY_SLEEP] {
         dev.key_bits.bits[key as usize / 8] |= 1 << (key % 8);
     }
-    let Some((_, evdev)) = input::install_and_publish(dev) else { return; };
-    FIXED_EVDEV.store(evdev, Ordering::Release);
+    let Some(handle) = input::install_and_publish_handle(dev) else { return; };
+    *FIXED_BUTTONS.lock_irqsave::<X86IrqGate>() = Some(handle);
     let _ = firmware::acpi::events::register_fixed_event(8, power_button);
     let _ = firmware::acpi::events::register_fixed_event(9, sleep_button);
 }
@@ -24,16 +26,20 @@ fn power_button() { queue_button(input::KEY_POWER); }
 fn sleep_button() { queue_button(input::KEY_SLEEP); }
 
 fn queue_button(key: u16) {
-    let evdev = FIXED_EVDEV.load(Ordering::Acquire);
-    if evdev == u32::MAX { return; }
-    let _ = sched::live::workqueue::queue_work(emit_button, (evdev as usize) | ((key as usize) << 32));
+    let Some(input_id) = FIXED_BUTTONS.lock_irqsave::<X86IrqGate>().as_ref().map(|dev| dev.input_id) else { return; };
+    let _ = sched::live::workqueue::queue_work(emit_button, (input_id as usize) | ((key as usize) << 32));
 }
 
 fn emit_button(argument: usize) {
-    let evdev = argument as u32;
+    let input_id = argument as u32;
     let key = (argument >> 32) as u16;
-    let _ = input::push_evdev_event(evdev, input::EV_KEY, key, 1);
-    let _ = input::push_evdev_event(evdev, input::EV_KEY, key, 0);
+    let handle = FIXED_BUTTONS.lock_irqsave::<X86IrqGate>().as_ref().filter(|dev| dev.input_id == input_id).cloned();
+    if let Some(handle) = handle {
+        for value in [1, 0] {
+            let _ = handle.report(input::EV_KEY, key, value);
+            let _ = handle.report(input::EV_SYN, input::SYN_REPORT, 0);
+        }
+    }
 }
 
 /// Route the FADT SCI through its MADT override and the owning I/O APIC.

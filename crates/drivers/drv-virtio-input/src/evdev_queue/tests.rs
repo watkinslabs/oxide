@@ -197,3 +197,27 @@ fn a_queue_with_no_masks_delivers_every_value() {
     assert_eq!(queue.try_pop_bytes(&mut bytes), Some(bytes.len()));
     assert_eq!(record_code(&bytes, 0), KEY_WITHHELD);
 }
+
+#[test]
+fn filtered_overflow_uses_the_open_time_ring_and_retains_admitted_tail() {
+    let queue = EvdevClientQueue::new();
+    let capacity = queue.buf.lock().events.capacity();
+    assert!(capacity >= QUEUE_CAP);
+    assert!(queue.mask_set(u32::from(crate::EV_KEY), &key_mask(KEY_ADMITTED)));
+
+    let mut packet = alloc::vec::Vec::new();
+    for sequence in 0..QUEUE_CAP {
+        packet.push(value(crate::EV_KEY, KEY_WITHHELD, 0));
+        packet.push(value(crate::EV_KEY, KEY_ADMITTED, sequence as i32));
+    }
+    packet.push(value(crate::EV_SYN, crate::SYN_REPORT, 0));
+    queue.push_packet(&packet, times());
+
+    let buffer = queue.buf.lock();
+    assert_eq!(buffer.events.capacity(), capacity);
+    assert_eq!(buffer.ready, QUEUE_CAP);
+    assert_eq!(buffer.events[0].code, crate::SYN_DROPPED);
+    assert_eq!(buffer.events[1].value, 2);
+    assert_eq!(buffer.events[QUEUE_CAP - 2].value, (QUEUE_CAP - 1) as i32);
+    assert_eq!(buffer.events[QUEUE_CAP - 1].code, crate::SYN_REPORT);
+}

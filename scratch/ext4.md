@@ -4,7 +4,18 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-Live boot blocker KI1124 takes priority on B3688-input-irq-lock-owner in the retained main checkout. Exact guest stack proves sysfs input-device snapshot interrupted by input softirq reentering DEVICES; PS2 also enters from hard IRQ. Own input registry/hook lock discipline and output callback lifetime only. Enforce IRQ-save acquisition through one private input lock wrapper using existing arch gates; no second registry. Acceptance: hosted interrupt-injection regression with old-code RED, nested IRQ-state restoration and unlocked callback reentry; both kernel checks; final both-arch boot verification after source freezes. Preserve live VM evidence and B3687 journal WIP.
+B3688 owns the input deadlock observed during early userspace boot. B3687 retains the unfinished ext4 journal-credit work. The live input stack identified a sysfs projection interrupted on the same CPU while holding the input registry; virtio softirq tried to acquire that registry from the interrupt tail. Both stacks and the matching ELF are recorded under KI-1124.
+
+| Owner | Repaired path | Focused evidence |
+|---|---|---|
+| Topology and sysfs | One retained input installation per device. Driver-model lookup retains one match. Sysfs reads capabilities from its model owner. | Real VFS resolution and removal; same-minor replacement; IRQ injection while reading mutable input state. |
+| Input event order | Each device serializes state, ordered packet delivery, native enqueue and output admission under IRQ-save. Producers and timers retain the installation. | Stale hardware report, stale queued output, rejected output state, nested IRQ mask restoration, synthetic release. |
+| Virtio rings | Retire/recycle under transport exclusion; submit the copied batch after unlock. A concurrent drainer leaves pending work with the same queue. | Completion during delivery; replacement between two reports; corrupt completions. |
+| Evdev | One published endpoint per minor. Readers retain that endpoint and their own unread buffer. One immutable membership snapshot serves a packet. | Concurrent client close/open, grab at last close, filter/overflow, disconnect/rebind. |
+| Repeat and native delivery | Timer mutation saves IRQ state and expiry releases the queue before calling input. Native handlers enqueue to one ordered worker before returning to the producer. | Timer cancellation and release; keyboard and button release capacity under saturation. |
+| Generic asynchronous poll | KI-1126 tracks per-request wake attribution and synchronous completion under a source subscriber lock. | Independent code finding outside the captured boot stack. |
+
+Guest acceptance exercises the single-vCPU boot, input sysfs reads, trigger/settle and the GDM service on both architectures. The captured fault establishes the input defect; ext4 journal admission, desktop interaction, and syscall latency have separate acceptance criteria.
 
 PR7748 merged quota acquire/cache/IO ownership into main fc56fa579. Finished B3685 local/remote refs deleted. Active checkout kernel-B3657 on B3686-ext4-quota-prefix-cleanup from exact main. KI1093/1121 transferred; full credits and insertion-prefix cleanup remain open. No new worktree or guest disk copy.
 

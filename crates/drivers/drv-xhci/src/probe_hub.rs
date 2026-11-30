@@ -63,7 +63,7 @@ fn hub_event_work(_arg: usize) {
             let mut controller_state = controller.state.lock_bh::<XhciBh>();
             if !controller_state.devices.iter().any(|existing| existing.state.lock_bh::<XhciBh>().device.topology() == request.topology)
             { let _ = add_usb_device(&mut controller_state, child); }
-            else { crate::probe_input::remove_hid_input(&child.state.lock_bh::<XhciBh>()); }
+            else { crate::probe_input::remove_hid_input(&mut child.state.lock_bh::<XhciBh>()); }
             }
         }
     }

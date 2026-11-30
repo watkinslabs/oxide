@@ -3,7 +3,8 @@ use alloc::sync::Arc;
 use vfs::{Dentry, File, OpenFlags, POLL_ERR, POLL_HUP, POLL_IN};
 
 use crate::devfs::fileops::make_evdev_inode_for;
-use crate::devfs::shared::{evdev_open, publish_endpoint, test_endpoint, unpublish_exact};
+use crate::devfs::publication::{publish_endpoint, unpublish_exact};
+use crate::devfs::shared::{evdev_open, test_endpoint};
 use crate::evdev_queue::{EventTimes, INPUT_EVENT_BYTES};
 
 const EVENT_TYPE_OFF: usize = core::mem::size_of::<u64>() * 2;
@@ -152,4 +153,56 @@ fn reused_event_number_cannot_retarget_old_open_file() {
         (crate::EV_KEY, REPLACEMENT_KEY_CODE, KEY_VALUE),
     );
     assert!(unpublish_exact(&replacement));
+}
+
+#[test]
+fn in_flight_fanout_survives_client_close_and_excludes_later_open() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    struct Wake {
+        entered: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+    impl vfs::EpollNotify for Wake {
+        fn notify(&self) {
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv_timeout(Duration::from_secs(5))
+                .expect("membership changes must complete during the wake callback");
+        }
+    }
+
+    let _serial = super::serialize();
+    const EVDEV_ID: u32 = 5;
+    const INPUT_ID: u32 = 50;
+    let endpoint = test_endpoint(EVDEV_ID, INPUT_ID);
+    publish(&endpoint);
+    let first = open(Arc::clone(&endpoint));
+    let second = open(Arc::clone(&endpoint));
+    let closed_subs = second.poll_subscribers().unwrap();
+    let before = closed_subs.generation();
+    let (entered, entered_rx) = mpsc::channel();
+    let (resume_tx, resume) = mpsc::channel();
+    let subscriber: Arc<dyn vfs::EpollNotify> = Arc::new(Wake { entered, resume: Mutex::new(resume) });
+    let first_subs = first.poll_subscribers().unwrap();
+    first_subs.subscribe(0, Arc::downgrade(&subscriber));
+
+    let sender = Arc::clone(&endpoint);
+    let delivery = std::thread::spawn(move || {
+        sender.push_packet(&[
+            value(crate::EV_KEY, KEY_CODE, KEY_VALUE),
+            value(crate::EV_SYN, crate::SYN_REPORT, 0),
+        ], times());
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("first client woke");
+    vfs::file::fput_close_sync(second);
+    let later = open(Arc::clone(&endpoint));
+    resume_tx.send(()).unwrap();
+    delivery.join().unwrap();
+    first_subs.unsubscribe(0);
+
+    assert_eq!(closed_subs.generation(), before);
+    assert_eq!(later.poll() & POLL_IN, 0);
+    assert_ne!(first.poll() & POLL_IN, 0);
+    assert!(unpublish_exact(&endpoint));
 }

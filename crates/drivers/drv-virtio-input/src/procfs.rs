@@ -39,15 +39,9 @@ fn event_parent_canon_exact(dev: &drv::Device) -> Option<String> {
 
 fn devices_body() -> Vec<u8> {
     let mut out = Vec::new();
-    let mut devices = crate::devices_snapshot();
-    // The general sort reserves a scratch frame sized for a large input, which
-    // a kernel stack cannot spare. The table is bounded by the evdev minor
-    // count, so order it by walking that space instead.
-    devices.sort_unstable_by_key(|d| d.evdev_id);
-    for dev in devices {
-        let Some(model_dev) = crate::devfs::model_device(dev.evdev_id) else {
-            continue;
-        };
+    for id in 0..input::MAX_INPUT_DEVICES as u32 {
+        let Some(model_dev) = crate::devfs::model_device(id) else { continue; };
+        let Some(dev) = model_dev.owner::<input::DeviceHandle>() else { continue; };
         let Some(sysfs_parent) = event_parent_canon_exact(&model_dev) else {
             continue;
         };

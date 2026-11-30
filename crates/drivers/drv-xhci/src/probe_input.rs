@@ -18,31 +18,41 @@ fn advertise_field(dev: &mut input::VirtioInputDev, field: crate::hid_report::In
         _ => {}
     }
 }
-pub(crate) fn platform_id(bdf: pci::Bdf, slot: u8) -> u32 { crate::identity::input_platform_id(bdf, slot) }
 
 #[inline(never)]
-pub(crate) fn install_hid_input(bdf: pci::Bdf, slot: u8, layout: Option<&crate::hid_report::ReportLayout>) -> Option<u32> {
-    let layout = layout?;
-    let mut dev = input::VirtioInputDev::empty_platform_boxed(platform_id(bdf, slot));
+pub(crate) fn install_hid_input(bdf: pci::Bdf, slot: u8, layout: &crate::hid_report::ReportLayout) -> Option<input::DeviceHandle> {
+    let mut dev = input::VirtioInputDev::empty_platform_boxed(crate::identity::input_platform_id(bdf, slot));
     for index in 0..layout.len() {
         let field = layout.field(index)?;
         advertise_field(&mut dev, field);
     }
     if dev.ev_bits.iter().all(|bits| *bits == 0) { return None; }
-    let (_, evdev) = input::install(dev)?;
-    input::publish_evdev(evdev).then_some(evdev)
+    input::install_and_publish_handle(dev)
 }
 
 pub(crate) fn publish_report(device: &mut UsbDeviceState, report: &[u8]) {
-    let Some(evdev) = device.evdev else { return; };
+    let Some(handle) = device.input.as_ref() else { return; };
     let Some(decoder) = device.decoder.as_mut() else { return; };
-    for event in decoder.decode(report).into_iter().flatten() { match event { crate::hid::Event::Key { code, value } => { let _ = input::push_evdev_event(evdev, input::EV_KEY, code, value); }, crate::hid::Event::Relative { code, value } => { let _ = input::push_evdev_event(evdev, input::EV_REL, code, value); } } }
+    for event in decoder.decode(report).into_iter().flatten() {
+        match event {
+            crate::hid::Event::Key { code, value } => { let _ = handle.report(input::EV_KEY, code, value); }
+            crate::hid::Event::Relative { code, value } => { let _ = handle.report(input::EV_REL, code, value); }
+        }
+    }
 }
 
-pub(crate) fn remove_hid_input(device: &UsbDeviceState) {
-    if let Some(platform) = device.input_platform { let _ = input::disconnect_device(input::InputDeviceKey::platform(platform)); }
-    if let Some(evdev) = device.evdev { let _ = input::unpublish_evdev(evdev); }
-    if let Some(platform) = device.input_platform { let _ = input::remove_device(input::InputDeviceKey::platform(platform)); }
+pub(crate) fn unpublish_hid_input(device: &mut UsbDeviceState) {
+    if let Some(handle) = device.input.take() {
+        handle.disconnect();
+        let _ = handle.unpublish_evdev();
+        let _ = handle.remove();
+    }
+}
+
+pub(crate) fn remove_hid_input(device: &mut UsbDeviceState) {
+    // A queued worker can still retain the detached USB device.
+    device.decoder = None;
+    unpublish_hid_input(device);
 }
 
 #[cfg(test)]

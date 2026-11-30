@@ -57,6 +57,34 @@ use core::ffi::c_char;
     }
 
     #[test]
+    fn late_module_event_cannot_target_a_reused_minor() {
+        let _modules = crate::test_serial::claim();
+        let old = input_allocate_device();
+        let replacement = input_allocate_device();
+        // SAFETY: the test owns both live KPI allocations through their final unregister.
+        unsafe {
+            input_set_capability(old, u32::from(EV_KEY), u32::from(KEY_A));
+            input_set_capability(replacement, u32::from(EV_KEY), u32::from(KEY_A));
+            assert_eq!(input_register_device(old), LINUX_OK);
+            let old_handle = (*owned(old)).handle.lock_irqsave::<InputIrq>().clone().unwrap();
+            old_handle.disconnect();
+            assert!(old_handle.unpublish_evdev());
+            assert_eq!(old_handle.remove(), Some(old_handle.evdev_id));
+            assert_eq!(input_register_device(replacement), LINUX_OK);
+            let new_handle = (*owned(replacement)).handle.lock_irqsave::<InputIrq>().clone().unwrap();
+            assert_eq!(old_handle.evdev_id, new_handle.evdev_id);
+            input_report_key(old, KEY_A, STATE_ACTIVE);
+            let snapshot = input::device(new_handle.evdev_id).unwrap();
+            assert!(!model_bit(snapshot.state_bits(EV_KEY).unwrap(), KEY_A));
+            input_unregister_device(old);
+            input_report_key(replacement, KEY_A, STATE_ACTIVE);
+            let snapshot = input::device(new_handle.evdev_id).unwrap();
+            assert!(model_bit(snapshot.state_bits(EV_KEY).unwrap(), KEY_A));
+            input_unregister_device(replacement);
+        }
+    }
+
+    #[test]
     fn register_exports_capabilities_to_evdev_model() {
         let _modules = crate::test_serial::claim();
         let dev = input_allocate_device();
@@ -81,7 +109,8 @@ use core::ffi::c_char;
             input_event(dev, EV_SND, SND_BELL, STATE_ACTIVE);
             input_event(dev, EV_SW, SW_LID, STATE_ACTIVE);
             assert_eq!(input_register_device(dev), LINUX_OK);
-            let id = (*owned(dev)).evdev_id;
+            let handle = (*owned(dev)).handle.lock_irqsave::<InputIrq>().clone().unwrap();
+            let id = handle.evdev_id;
             let model = input::device(id).expect("registered input model");
             assert_eq!(model.name_len, NAME.len() - 1);
             assert_eq!(&model.name[..model.name_len], &NAME[..NAME.len() - 1]);
@@ -116,7 +145,7 @@ use core::ffi::c_char;
                 model.state_bits(EV_LED).expect("led state")[0] & (1u8 << LED_NUML),
                 0,
             );
-            let key = VirtioChildDeviceKey::from_raw((*owned(dev)).oxide_key);
+            let key = handle.device_key();
             assert!(
                 input::set_inhibited_by_identity(key, model.input_id, id, true).is_some(),
             );
@@ -138,7 +167,7 @@ use core::ffi::c_char;
             (*dev).name = NAME.as_ptr() as *const c_char;
             input_set_capability(dev, u32::from(EV_FF), u32::from(FF_RUMBLE));
             assert_eq!(input_register_device(dev), -LINUX_EINVAL);
-            assert!(!(*owned(dev)).registered);
+            assert!((*owned(dev)).handle.lock_irqsave::<InputIrq>().is_none());
             input_free_device(dev);
         }
     }

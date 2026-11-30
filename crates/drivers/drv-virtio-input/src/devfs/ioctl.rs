@@ -4,7 +4,7 @@ mod mask;
 
 use vfs::{File, InodeRef};
 
-use crate::devfs::shared::{evdev_open, EvdevIdentity};
+use crate::devfs::shared::evdev_open;
 
 #[inline]
 fn ioc_nr(req: u64) -> u32 {
@@ -89,14 +89,6 @@ fn uread_u32(arg: u64) -> Option<u32> {
     let mut b = [0u8; core::mem::size_of::<u32>()];
     uaccess::copy_from_user(&mut b, arg).ok()?;
     Some(u32::from_le_bytes(b))
-}
-
-fn exact_device(identity: EvdevIdentity) -> Option<alloc::boxed::Box<input::VirtioInputDev>> {
-    input::device(identity.evdev_id).filter(|dev| {
-        dev.device_key == identity.device_key
-            && dev.input_id == identity.input_id
-            && dev.evdev_id == identity.evdev_id
-    })
 }
 
 /// Is this open file an evdev client? Linux answers with the file's own
@@ -230,7 +222,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
     if !valid_user_range(arg, required as u64) {
         return Some(err(Errno::Efault));
     }
-    let dev = exact_device(identity);
+    let dev = opened.model();
 
     let rv: i64 = {
         match nr {
@@ -239,7 +231,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 0
             }
             nr if nr == crate::EVIOCGID_NR as u32 => {
-                let Some(dev) = dev.as_ref() else {
+                let Some(dev) = dev else {
                     return Some(err(Errno::Enodev));
                 };
                 let ids = dev.ids;
@@ -255,7 +247,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 uwrite(arg, &b, size.max(crate::EVDEV_ID_BYTES));
                 0
             }
-            nr if nr == crate::EVIOCGNAME_NR as u32 => match dev.as_ref() {
+            nr if nr == crate::EVIOCGNAME_NR as u32 => match dev {
                 Some(d) if d.name_present => {
                     let len = d.name_len.min(d.name.len());
                     let mut b = [0u8; crate::EVDEV_STR_BYTES];
@@ -265,7 +257,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 Some(_) => err(Errno::Enoent),
                 None => err(Errno::Enodev),
             },
-            nr if nr == crate::EVIOCGPHYS_NR as u32 => match dev.as_ref() {
+            nr if nr == crate::EVIOCGPHYS_NR as u32 => match dev {
                 Some(d) if d.phys_present => {
                     let len = d.phys_len.min(d.phys.len());
                     let mut b = [0u8; crate::EVDEV_STR_BYTES];
@@ -275,7 +267,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 Some(_) => err(Errno::Enoent),
                 None => err(Errno::Enodev),
             },
-            nr if nr == crate::EVIOCGUNIQ_NR as u32 => match dev.as_ref() {
+            nr if nr == crate::EVIOCGUNIQ_NR as u32 => match dev {
                 Some(d) if d.serial_present => {
                     let len = d.serial_len.min(d.serial.len());
                     let mut b = [0u8; crate::EVDEV_STR_BYTES];
@@ -285,7 +277,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 Some(_) => err(Errno::Enoent),
                 None => err(Errno::Enodev),
             },
-            nr if nr == crate::EVIOCGPROP_NR as u32 => match dev.as_ref() {
+            nr if nr == crate::EVIOCGPROP_NR as u32 => match dev {
                 Some(d) => uwrite(
                     arg,
                     &d.prop_bits[..bitmap_bytes(input::INPUT_PROP_CNT)],
@@ -323,7 +315,7 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
             }
             nr if (crate::EVIOCGBIT_BASE_NR as u32..crate::EVIOCGABS_BASE_NR as u32).contains(&nr) => {
                 let ev_type = (nr - crate::EVIOCGBIT_BASE_NR as u32) as u16;
-                match dev.as_ref() {
+                match dev {
                     Some(dev) => match dev.capability_bits(ev_type) {
                         Some(bits) => uwrite(arg, bits, size),
                         None => err(Errno::Einval),
@@ -339,7 +331,8 @@ pub fn handle_evdev_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                     identity.evdev_id,
                     axis,
                 ) else {
-                    return Some(if exact_device(identity).is_some() {
+                    return Some(if input::device_handle(identity.evdev_id)
+                        .is_some_and(|dev| dev.input_id == identity.input_id && dev.device_key == identity.device_key) {
                         err(Errno::Einval)
                     } else {
                         err(Errno::Enodev)

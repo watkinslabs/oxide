@@ -2,7 +2,9 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::model::{devices, Device};
+use crate::model::{device_by_addr, Device};
+#[cfg(test)]
+use crate::model::devices;
 use crate::KResult;
 
 const BLOCK_ROOT: &str = "devices/virtual/block";
@@ -137,16 +139,14 @@ fn registered_device_canon(dev: &Device) -> Option<String> {
 /// devices or incomplete ancestry return `None`; no alternate root is invented.
 /// # C: O(N_devices + parent depth)
 pub fn device_canon(bus: &str, addr: &str) -> Option<String> {
-    let snapshot = devices();
-    registered_device_canon(find(&snapshot, bus, addr)?)
+    registered_device_canon(device_by_addr(bus, addr)?.as_ref())
 }
 
 /// Canonical path for this exact object. A removed object does not alias a
 /// same-name replacement, and incomplete ancestry fails closed.
 /// # C: O(N_devices + parent depth)
 pub fn device_canon_exact(dev: &Device) -> Option<String> {
-    let snapshot = devices();
-    let current = find(&snapshot, dev.bus, &dev.addr)?;
+    let current = device_by_addr(dev.bus, &dev.addr)?;
     if !core::ptr::eq(current.as_ref(), dev) {
         return None;
     }

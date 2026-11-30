@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc};
 
 use crate::devfs::{make_evdev_inode, register_node, unregister_node};
-use crate::devfs::shared::EVDEV_DEVICES;
+use crate::devfs::model_device;
 use crate::evdev_queue::MAX_EVDEV;
 
 const VIRTIO_VENDOR_ID: u16 = 0x1af4;
@@ -80,7 +80,7 @@ fn register_node_rejects_removed_exact_parent() {
     drv::device_del(&parent);
 
     assert!(!register_node(id, Some(&parent)));
-    assert!(EVDEV_DEVICES.lock()[id as usize].is_none());
+    assert!(model_device(id).is_none());
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn register_node_rejects_parent_with_removed_transitive_ancestor() {
     drv::device_del(&pci);
 
     assert!(!register_node(id, Some(&parent)));
-    assert!(EVDEV_DEVICES.lock()[id as usize].is_none());
+    assert!(model_device(id).is_none());
     drv::device_del(&parent);
 }
 
@@ -124,7 +124,7 @@ fn unregister_then_register_restores_model_owned_event_node() {
 
     for _ in 0..2 {
         assert!(register_node(id, None));
-        assert!(EVDEV_DEVICES.lock()[id as usize].is_some());
+        assert!(model_device(id).is_some());
         assert_eq!(
             drv::devices()
                 .iter()
@@ -133,7 +133,7 @@ fn unregister_then_register_restores_model_owned_event_node() {
             1,
         );
         assert!(unregister_node(id));
-        assert!(EVDEV_DEVICES.lock()[id as usize].is_none());
+        assert!(model_device(id).is_none());
     }
 }
 
@@ -153,8 +153,53 @@ fn register_node_leaves_slot_free_when_model_publication_conflicts() {
     )).expect("conflict device registration");
 
     assert!(!register_node(id, None));
-    assert!(EVDEV_DEVICES.lock()[id as usize].is_none());
+    assert!(model_device(id).is_none());
     drv::device_del(&conflict);
     assert!(register_node(id, None));
+    assert!(unregister_node(id));
+}
+
+#[test]
+fn published_model_retains_the_input_installation_across_minor_reuse() {
+    let _serial = super::serialize();
+    let install = || {
+        let model = super::test_dev(0);
+        let handle = input::install_handle(model).unwrap();
+        assert!(register_node(handle.evdev_id, None));
+        let dev = model_device(handle.evdev_id).unwrap();
+        assert_eq!(dev.owner::<input::DeviceHandle>().unwrap().input_id, handle.input_id);
+        (handle, dev)
+    };
+    let (first, first_model) = install();
+    assert!(unregister_node(first.evdev_id));
+    first.remove().unwrap();
+    assert!(!crate::publish_device_node(&first, None));
+    let (second, _) = install();
+    assert_eq!(first.evdev_id, second.evdev_id);
+    assert_ne!(first.input_id, second.input_id);
+    assert_eq!(first_model.owner::<input::DeviceHandle>().unwrap().input_id, first.input_id);
+    assert!(!crate::devfs::unregister_device(&first));
+    assert_eq!(model_device(second.evdev_id).unwrap().owner::<input::DeviceHandle>().unwrap().input_id, second.input_id);
+    assert!(unregister_node(second.evdev_id));
+    second.remove().unwrap();
+}
+
+#[test]
+fn removed_reservation_cannot_attach_or_roll_back_the_republished_model() {
+    use crate::devfs::publication::{attach_model, publish_endpoint, unpublish_exact};
+    use crate::devfs::shared::test_endpoint;
+
+    let _serial = super::serialize();
+    let id = (MAX_EVDEV - 1) as u32;
+    let old = test_endpoint(id, id);
+    assert!(publish_endpoint(Arc::clone(&old)));
+    assert!(unregister_node(id));
+    assert!(register_node(id, None));
+    let live = model_device(id).unwrap();
+
+    let late = Arc::new(drv::Device::new("input", alloc::format!("event{id}"), 0, 0, id));
+    assert!(!attach_model(&old, &late));
+    assert!(!unpublish_exact(&old));
+    assert!(Arc::ptr_eq(&model_device(id).unwrap(), &live));
     assert!(unregister_node(id));
 }

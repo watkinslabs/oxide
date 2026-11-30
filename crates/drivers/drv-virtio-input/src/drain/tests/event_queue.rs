@@ -49,7 +49,6 @@ impl Fixture {
             notify_va: (&mut self.notify as *mut u16) as u64,
             notify_off: 0,
         };
-        let statusq = virtio::VirtQueueResource { index: 1, ..eventq };
         let mut eventq_owner = virtio::VirtioSplitQueue::new(eventq, 0).expect("event queue");
         let mut event_desc_slots = [u16::MAX; queue::MAX_EVENT_BUFFERS as usize];
         let event_buffers = queue::post_event_buffers(
@@ -57,9 +56,10 @@ impl Fixture {
             self.frames.0.as_mut_ptr() as u64,
             &mut event_desc_slots,
         ).expect("event buffers");
-        let statusq_owner = virtio::VirtioSplitQueue::new(statusq, 0).expect("status queue");
         QueueCtx {
-            device_key: key(DEVICE_KEY_RAW),
+            input: super::input_device(key(DEVICE_KEY_RAW)),
+            event_batch: Some(alloc::vec::Vec::with_capacity(size.into())),
+            poll_again: false,
             bdf: pci::Bdf { segment: 0, bus: 0, device: 0, function: 0 },
             cfg_va: 0,
             hhdm: 0,
@@ -68,7 +68,7 @@ impl Fixture {
             buf_dma: self.frames.0.as_mut_ptr() as u64,
             event_buffers,
             event_desc_slots,
-            statusq: Some(statusq_owner),
+            statusq: None,
             status_buf_pa: 0,
             status_buf_dma: 0,
             status: super::super::status::StatusState::new(size)
@@ -130,7 +130,9 @@ fn invalid_later_event_descriptor_rejects_entire_snapshot() {
         TWO_ENTRY_QUEUE_SIZE,
     );
 
-    ring::drain_one(&mut ctx, 0);
+    let mut events = ctx.event_batch.take().expect("receive buffer");
+    ring::retire(&mut ctx, &mut events);
+    assert!(events.is_empty());
 
     assert_rejected_without_partial_delivery(&fixture, &ctx, before);
 }
@@ -165,7 +167,9 @@ fn duplicate_event_descriptor_rejects_entire_snapshot() {
         TWO_ENTRY_QUEUE_SIZE,
     );
 
-    ring::drain_one(&mut ctx, 0);
+    let mut events = ctx.event_batch.take().expect("receive buffer");
+    ring::retire(&mut ctx, &mut events);
+    assert!(events.is_empty());
 
     assert_rejected_without_partial_delivery(&fixture, &ctx, before);
 }
@@ -190,7 +194,134 @@ fn short_event_completion_rejects_entire_snapshot() {
         SINGLE_ENTRY_QUEUE_SIZE,
     );
 
-    ring::drain_one(&mut ctx, 0);
+    let mut events = ctx.event_batch.take().expect("receive buffer");
+    ring::retire(&mut ctx, &mut events);
+    assert!(events.is_empty());
 
     assert_rejected_without_partial_delivery(&fixture, &ctx, before);
+}
+
+const FIRST_REL: u32 = 11;
+const SECOND_REL: u32 = 22;
+const THIRD_REL: u32 = 33;
+
+fn complete_relative(ctx: &QueueCtx, value: u32) {
+    let q = ctx.eventq.as_ref().expect("event queue").resource();
+    // SAFETY: the hosted queue owns these aligned fixture pages. The device consumes
+    // each available descriptor once, writes its posted buffer, and publishes used.idx last.
+    unsafe {
+        let used_idx = (q.device_pa as *mut u16).add(1);
+        let seq = core::ptr::read_volatile(used_idx);
+        let ring_pos = usize::from(seq % q.size);
+        let head = core::ptr::read_volatile(
+            (q.driver_pa as *const u16).add(2 + ring_pos),
+        );
+        let desc = (q.desc_pa as *const virtio::queue::Desc).add(usize::from(head));
+        let dma = core::ptr::read_volatile(desc.cast::<u64>());
+        core::ptr::write_volatile(dma as *mut VirtioInputEvent, VirtioInputEvent {
+            ty: crate::EV_REL, code: input::REL_X, value,
+        });
+        let used = (q.device_pa + RING_ENTRIES_OFF as u64) as *mut u32;
+        core::ptr::write_volatile(used.add(2 * ring_pos), u32::from(head));
+        core::ptr::write_volatile(used.add(2 * ring_pos + 1), EVENT_BYTES as u32);
+        core::ptr::write_volatile(used_idx, seq.wrapping_add(1));
+    }
+}
+
+fn poll_from_first_callback(_code: u16, value: i32) -> bool {
+    if value == FIRST_REL as i32 {
+        let contexts = super::CTXS.try_lock().expect("transport lock released before callback");
+        complete_relative(contexts[0].as_ref().expect("queue"), THIRD_REL);
+        drop(contexts);
+        queue::drain_softirq();
+    }
+    true
+}
+
+#[test]
+fn nested_poll_preserves_order_and_drains_completions_posted_during_delivery() {
+    let _devices = crate::registry::own_device_table();
+    let _guard = TEST_LOCK.lock();
+    super::reset();
+    let mut fixture = Fixture::new();
+    let ctx = fixture.context(TWO_ENTRY_QUEUE_SIZE);
+    complete_relative(&ctx, FIRST_REL);
+    complete_relative(&ctx, SECOND_REL);
+    {
+        let mut contexts = queue::lock_contexts();
+        contexts[0] = Some(ctx);
+        queue::schedule_installed_queue();
+    }
+    input::set_native_rel_hook(Some(poll_from_first_callback));
+    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
+    unsafe { softirq::run_pending(); }
+    input::set_native_rel_hook(None);
+
+    let values: alloc::vec::Vec<_> = input::take_raw_input(0, usize::MAX).unwrap()
+        .into_iter().map(|event| event.value as u32).collect();
+    assert_eq!(values, [FIRST_REL, SECOND_REL, THIRD_REL]);
+    super::reset();
+}
+
+#[test]
+fn in_flight_batch_cannot_report_to_or_reassign_storage_to_replacement_queue() {
+    let _devices = crate::registry::own_device_table();
+    let _guard = TEST_LOCK.lock();
+    super::reset();
+    let mut fixture = Fixture::new();
+    let ctx = fixture.context(TWO_ENTRY_QUEUE_SIZE);
+    complete_relative(&ctx, FIRST_REL);
+    complete_relative(&ctx, SECOND_REL);
+    let old_id = ctx.input.input_id;
+    super::CTXS.lock()[0] = Some(ctx);
+
+    let mut reports = alloc::vec::Vec::new();
+    queue::drain_slot(0, |device, event| {
+        let accepted = ring::deliver_event(device, event);
+        reports.push((event.value, accepted));
+        if event.value == FIRST_REL {
+            assert!(super::CTXS.try_lock().is_some());
+            let key = key(DEVICE_KEY_RAW);
+            let _ = queue::take_eventq(key).expect("installed transport");
+            assert_eq!(input::remove_device(key), Some(0));
+            super::CTXS.lock()[0] = Some(super::ctx(key));
+        }
+        accepted
+    });
+    assert_eq!(reports, [(FIRST_REL, true), (SECOND_REL, false)]);
+
+    assert_ne!(input::device_handle(0).expect("replacement").input_id, old_id);
+    assert!(input::take_raw_input(0, usize::MAX).unwrap().is_empty());
+    let contexts = super::CTXS.lock();
+    let ctx = contexts[0].as_ref().expect("replacement transport");
+    assert_eq!(ctx.event_batch.as_ref().expect("replacement storage").capacity(),
+        usize::from(super::queue().size));
+    drop(contexts);
+    super::reset();
+}
+
+#[test]
+fn activation_recovers_first_completion_whose_irq_preceded_handler_installation() {
+    let _devices = crate::registry::own_device_table();
+    let _guard = TEST_LOCK.lock();
+    super::reset();
+    let mut fixture = Fixture::new();
+    let ctx = fixture.context(SINGLE_ENTRY_QUEUE_SIZE);
+    complete_relative(&ctx, FIRST_REL);
+    queue::raise_drain();
+    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
+    unsafe { softirq::run_pending(); }
+    assert!(input::take_raw_input(0, 1).unwrap().is_empty());
+
+    {
+        let mut contexts = queue::lock_contexts();
+        contexts[0] = Some(ctx);
+        queue::schedule_installed_queue();
+    }
+    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
+    unsafe { softirq::run_pending(); }
+    let raw = input::take_raw_input(0, 1).unwrap();
+    assert_eq!(raw.len(), 1);
+    assert_eq!(raw[0].value, FIRST_REL as i32);
+    super::reset();
 }
