@@ -257,7 +257,6 @@ impl Mount {
                     self.filesystem_error(error, crate::mount::ErrorPhase::Journal, crate::mount::ErrorDisposition::Abort);
                 }
             } else { self.state.lock().finish_running_metadata(false); }
-            self.refresh_cached_meta();
             match (operation, publication) {
                 (Err(original), Err(MountError::JournalAborted)) => Err(original),
                 (_, Err(error)) => Err(error),
@@ -296,25 +295,15 @@ impl Mount {
             self.creating.store(false, ::core::sync::atomic::Ordering::Release);
             r
         };
-        let v = match r {
-            Ok(v) => v,
-            Err(e) => {
-                self.refresh_cached_meta();
-                return Err(e);
-            }
-        };
+        let v = r?;
         self.maybe_commit_batch()?;
         Ok(v)
     }
 
-    /// Drop allocator summaries after a failed operation restores the
-    /// canonical current metadata image. # C: O(1)
-    pub(crate) fn refresh_cached_meta(&self) {
-        // A failed batched operation may have restored bitmap bytes in the
-        // current metadata image after the allocator published a cache entry. Drop all bitmap
-        // snapshots so the next group scan revalidates against that view.
+    /// Replay bypasses live allocation publication; retire derived indexes
+    /// before normal allocation resumes. # C: O(indexed groups)
+    pub(crate) fn invalidate_allocator_summaries(&self) {
         let mut s = self.state.lock();
-        s.block_bitmap_cache.clear();
         s.group_free_order.clear();
         s.group_free_order_index.clear();
         s.group_avg_fragment_order.clear();

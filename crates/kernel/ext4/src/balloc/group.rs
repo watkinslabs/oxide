@@ -8,7 +8,7 @@ impl Mount {
     /// publishing only the requested prefix in the disk bitmap.
     /// # C: O(blocks in group + grant)
     pub(super) fn try_alloc_run_in_group_reserved(&self, group: u32, count: u32, goal_phys: Option<u64>,
-        best_effort: bool, pa: Option<super::prealloc::PreallocRequest>) -> Result<Option<Vec<u64>>, MountError>
+        best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool) -> Result<Option<Vec<u64>>, MountError>
     {
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
@@ -21,10 +21,7 @@ impl Mount {
         if u32::from(gd_orig.free_blocks_count) < floor { return Ok(None); }
         let bbm_byte_off = gd_orig.block_bitmap * (self.sb.block_size as u64);
         let uninit = gdt::block_uninit(&gdt_bytes, group, &self.sb);
-        let cached = self.cached_group_bitmap(bbm_byte_off);
-        let mut bitmap = if let Some(bitmap) = cached {
-            bitmap
-        } else if uninit {
+        let mut bitmap = if uninit {
             init_block_bitmap_for_group(&self.sb, &gdt_bytes, group)?
         } else {
             let bitmap = self.read_meta_byte_range(bbm_byte_off, self.sb.block_size as usize)?;
@@ -103,7 +100,7 @@ impl Mount {
             }
         }
         self.flush_pending_tx()?;
-        self.publish_group_bitmap(group, bbm_byte_off, disk_bitmap);
+        if indexed { self.update_group_summary(group, &disk_bitmap); }
         Ok(Some((0..count).map(|n| first_phys + u64::from(start + n)).collect()))
     }
 }

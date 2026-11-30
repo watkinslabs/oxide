@@ -4,18 +4,6 @@ use core::sync::atomic::Ordering;
 use crate::mount::{Mount, MountError};
 
 impl Mount {
-    /// Reservation changes invalidate only advisory scan indexes; the cached
-    /// bitmap remains authoritative. # C: O(groups log indexed groups)
-    pub(super) fn invalidate_prealloc_groups(&self, groups: impl IntoIterator<Item = u32>) {
-        let mut state = self.state.lock();
-        for group in groups {
-            let old = state.group_free_order.remove(&group);
-            super::super::scan::replace_order_index(&mut state.group_free_order_index, group, old, None);
-            let old = state.group_avg_fragment_order.remove(&group);
-            super::super::scan::replace_order_index(&mut state.group_avg_fragment_index, group, old, None);
-        }
-    }
-
     /// Reclaim unused inode PAs in group order; retained allocation contexts
     /// keep their original PA and bitmap mask until lease release.
     /// # C: O(N_groups * N_PAs + released PA blocks)
@@ -42,7 +30,7 @@ impl Mount {
                 state.inode_prealloc.retain(|_, entries| !entries.is_empty());
             }
         }
-        self.invalidate_prealloc_groups(changed);
+        self.invalidate_group_summaries(changed);
         Ok(free)
     }
 }

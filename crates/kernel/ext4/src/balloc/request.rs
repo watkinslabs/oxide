@@ -144,7 +144,7 @@ impl Mount {
                     }
                     for group in candidates {
                         tried.insert(group);
-                        if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa)? {
+                        if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa, optimize)? {
                             if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                             return Ok(run);
                         }
@@ -153,7 +153,7 @@ impl Mount {
                 for off in 0..groups {
                     let group = (start + off) % groups;
                     if tried.contains(&group) { continue; }
-                    if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa)? {
+                    if let Some(run) = m.try_alloc_run_in_group_reserved(group, count, goal_phys, false, pa, optimize)? {
                         if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                         return Ok(run);
                     }
@@ -240,7 +240,7 @@ impl Mount {
     /// Whether this mount scans block groups in free-space order. The mount
     /// option decides it; a mount that named none gets the answer its own size
     /// implies. # C: O(1)
-    fn optimize_scan(&self) -> bool {
+    pub(super) fn optimize_scan(&self) -> bool {
         self.behaviour().mb_optimize_scan
             .unwrap_or_else(|| scan::optimize_scan_default(self.sb.group_count()))
     }
@@ -346,7 +346,7 @@ impl Mount {
         }
         ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, group) in ranked {
-            if let Some(run) = self.try_alloc_run_in_group_reserved(group, count, None, true, pa)? {
+            if let Some(run) = self.try_alloc_run_in_group_reserved(group, count, None, true, pa, self.optimize_scan())? {
                 return Ok(Some(run));
             }
         }

@@ -19,7 +19,7 @@ impl Mount {
                 if entries.is_empty() { state.inode_prealloc.remove(&ino); }
             }
         }
-        self.invalidate_prealloc_groups(groups);
+        self.invalidate_group_summaries(groups);
         Ok(())
     }
 
@@ -59,7 +59,7 @@ impl Mount {
             }
             state.group_prealloc.retain(|_, entries| !entries.is_empty());
         }
-        self.invalidate_prealloc_groups(changed);
+        self.invalidate_group_summaries(changed);
         Ok(free)
     }
 }

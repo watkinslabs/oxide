@@ -10,6 +10,7 @@ impl Mount {
         mut changed_bit: impl FnMut(u64)) -> Result<u32, MountError> {
         self.check_inode_blocks(start, u64::from(count))?;
         let mut changed = 0;
+        let indexed = self.optimize_scan();
         while count != 0 {
             let (group, first) = self.locate_block(start)?;
             let len = count.min(self.sb.blocks_per_group - first);
@@ -56,7 +57,7 @@ impl Mount {
                     self.record_freed_metadata(&changed_bits);
                 }
                 for block in changed_bits { changed_bit(block); }
-                self.publish_group_bitmap(group, off, disk);
+                if indexed { self.update_group_summary(group, &disk); }
                 changed += used;
             }
             start += u64::from(len);

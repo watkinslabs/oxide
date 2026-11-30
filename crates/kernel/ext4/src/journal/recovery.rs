@@ -75,7 +75,7 @@ impl Mount {
             // Replay bypasses Mount's normal metadata publication path. Drop
             // buffered metadata and allocator summaries before subsequent lookups.
             self.invalidate_all_metadata_cache();
-            self.refresh_cached_meta();
+            self.invalidate_allocator_summaries();
         }
         if fast.present() {
             let mut checkpointed = false;

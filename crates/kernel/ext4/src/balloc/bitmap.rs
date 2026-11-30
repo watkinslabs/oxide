@@ -5,13 +5,14 @@ use super::scan;
 impl Mount {
     /// Eagerly load every allocation bitmap requested by the Linux-compatible
     /// `prefetch_block_bitmaps` option. The normal lazy path and this path
-    /// publish through the same bitmap cache and summaries.
+    /// read canonical metadata buffers; indexed scans derive group summaries.
+    /// # C: O(groups * bitmap bytes + descriptor bytes)
     pub(crate) fn prefetch_block_bitmaps(&self) -> Result<(), MountError> {
+        let gdt_bytes = self.read_gdt_bytes()?;
+        let indexed = self.optimize_scan();
         for group in 0..self.sb.group_count() {
-            let gdt_bytes = self.read_gdt_bytes()?;
             let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
             let byte_off = gd.block_bitmap * self.sb.block_size as u64;
-            if self.state.lock().block_bitmap_cache.contains_key(&byte_off) { continue; }
             let uninit = gdt::block_uninit(&gdt_bytes, group, &self.sb);
             let bitmap = if uninit {
                 init_block_bitmap_for_group(&self.sb, &gdt_bytes, group)?
@@ -24,7 +25,7 @@ impl Mount {
                 }
                 bitmap
             };
-            self.publish_group_bitmap(group, byte_off, bitmap);
+            if indexed { self.update_group_summary(group, &bitmap); }
         }
         Ok(())
     }
@@ -50,21 +51,15 @@ impl Mount {
         end.saturating_sub(first) as u32
     }
 
-    /// Publish the validated bitmap and its free-space summaries only
-    /// after the metadata transaction is durable. The summary is advisory;
-    /// the bitmap remains the allocation authority.
+    /// Derive allocation scan indexes from current, validated bitmap bytes.
+    /// Caller holds group ownership or exclusive mount construction admission.
+    /// Bytes remain owned only by the canonical metadata buffer.
     /// # C: O(block_size)
-    pub(super) fn publish_group_bitmap(&self, group: u32, byte_off: u64, bitmap: Vec<u8>) {
-        // A running JBD2 transaction owns the running_buffers image. A per-operation
-        // bitmap result may be older than another handle's staged bytes, so
-        // never publish it into the clean/advisory cache before commit.
-        if self.state.lock().running_buffers.is_some() { return; }
-        let mut visible = bitmap.clone();
+    pub(super) fn update_group_summary(&self, group: u32, bitmap: &[u8]) {
+        let mut visible = bitmap.to_vec();
         self.mask_allocation_reservations(group, &mut visible);
-        let order = scan::largest_free_order(&visible, self.blocks_in_group(group));
-        let avg = scan::average_fragment_order(&visible, self.blocks_in_group(group));
+        let (order, avg) = scan::free_space_orders(&visible, self.blocks_in_group(group));
         let mut s = self.state.lock();
-        s.block_bitmap_cache.insert(byte_off, bitmap);
         let old_order = s.group_free_order.insert(group, order.unwrap_or(0));
         scan::replace_order_index(&mut s.group_free_order_index, group, old_order, order);
         if order.is_none() { s.group_free_order.remove(&group); }
@@ -73,13 +68,18 @@ impl Mount {
         if avg.is_none() { s.group_avg_fragment_order.remove(&group); }
     }
 
-    pub(super) fn cached_group_bitmap(&self, byte_off: u64) -> Option<Vec<u8>> {
-        let s = self.state.lock();
-        // Dirty running_buffers bytes are the sole transaction image; a clean cached
-        // bitmap is not eligible while that LBA is staged.
-        if s.running_buffers.as_ref().is_some_and(|running_buffers| running_buffers.contains(&byte_off)) { return None; }
-        s.block_bitmap_cache.get(&byte_off).cloned()
+    /// Reservation-mask changes retire only affected advisory group indexes.
+    /// # C: O(groups log indexed groups)
+    pub(super) fn invalidate_group_summaries(&self, groups: impl IntoIterator<Item = u32>) {
+        let mut state = self.state.lock();
+        for group in groups {
+            let old = state.group_free_order.remove(&group);
+            scan::replace_order_index(&mut state.group_free_order_index, group, old, None);
+            let old = state.group_avg_fragment_order.remove(&group);
+            scan::replace_order_index(&mut state.group_avg_fragment_index, group, old, None);
+        }
     }
+
 }
 
 /// Group N's first physical block on the FS.

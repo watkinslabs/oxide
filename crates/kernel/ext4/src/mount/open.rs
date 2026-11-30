@@ -172,7 +172,6 @@ impl Mount {
             metadata_epoch: 0,
             metadata_buffers: alloc::collections::BTreeMap::new(),
             metadata_prefetches: alloc::collections::BTreeSet::new(),
-            block_bitmap_cache: alloc::collections::BTreeMap::new(),
             group_free_order: alloc::collections::BTreeMap::new(),
             group_free_order_index: alloc::collections::BTreeMap::new(),
             group_avg_fragment_order: alloc::collections::BTreeMap::new(),

@@ -11,6 +11,8 @@ impl Mount {
         let barrier = !self.has_data_journal() && self.behaviour().barrier;
         if barrier { self.dev.flush().map_err(|_| MountError::BlockIo)?; }
         let pending = core::mem::take(&mut self.state.lock().pending_frees);
+        self.invalidate_group_summaries(pending.0.iter().flat_map(|(&start, &end)|
+            self.group_of_block(start)..=self.group_of_block(end - 1)));
         if self.behaviour().discard && self.dev.supports_discard() {
             let device_bs = u64::from(self.dev.block_size());
             let fs_bs = u64::from(self.sb.block_size);

@@ -17,15 +17,42 @@ pub fn optimize_scan_default(groups: u32) -> bool { groups >= LINEAR_SCAN_THRESH
 /// The summary is advisory; the bitmap remains the allocation authority.
 /// # C: O(max_bits)
 pub fn largest_free_order(bitmap: &[u8], max_bits: u32) -> Option<u8> {
-    let mut best = 0u32;
-    let mut run = 0u32;
-    for bit in 0..max_bits {
-        if bitmap[bit as usize >> 3] & (1u8 << (bit & 7)) == 0 { run += 1; }
-        else { best = best.max(run); run = 0; }
+    free_space_orders(bitmap, max_bits).0
+}
+
+/// Derive largest-run and average-fragment orders in one bitmap walk.
+/// # C: O(max_bits)
+pub fn free_space_orders(bitmap: &[u8], max_bits: u32) -> (Option<u8>, Option<u8>) {
+    let (mut best, mut run, mut free, mut fragments) = (0u32, 0u32, 0u32, 0u32);
+    let bytes = max_bits.div_ceil(8) as usize;
+    for start in (0..bytes).step_by(8) {
+        let count = (max_bits - start as u32 * 8).min(64);
+        let mask = if count == 64 { u64::MAX } else { (1u64 << count) - 1 };
+        let mut packed = [0u8; 8];
+        let len = (bytes - start).min(8);
+        packed[..len].copy_from_slice(&bitmap[start..start + len]);
+        let mut clear = !u64::from_le_bytes(packed) & mask;
+        free += clear.count_ones();
+        fragments += (clear & !(clear << 1)).count_ones();
+        if run != 0 && clear & 1 != 0 { fragments -= 1; }
+        if clear == mask { run += count; best = best.max(run); continue; }
+        let mut end = 0;
+        while clear != 0 {
+            let gap = clear.trailing_zeros();
+            let len = (clear >> gap).trailing_ones();
+            if gap != 0 { run = 0; }
+            run += len;
+            best = best.max(run);
+            let consumed = gap + len;
+            end += consumed;
+            if consumed == 64 { break; }
+            clear >>= consumed;
+        }
+        if end != count { run = 0; }
     }
-    best = best.max(run);
-    if best == 0 { return None; }
-    Some((u32::BITS - 1 - best.leading_zeros()) as u8)
+    if fragments == 0 { return (None, None); }
+    (Some((u32::BITS - 1 - best.leading_zeros()) as u8),
+     Some(fragment_order_for_len(free / fragments)))
 }
 
 /// Return Linux mballoc's average-fragment xarray order for `len`.
@@ -53,21 +80,7 @@ pub fn best_available_goal_len(len: u32, trim_order: u8) -> Option<u32> {
 /// function used by the reference implementation; groups with no free
 /// fragment have no entry. # C: O(max_bits)
 pub fn average_fragment_order(bitmap: &[u8], max_bits: u32) -> Option<u8> {
-    let mut free = 0u32;
-    let mut fragments = 0u32;
-    let mut in_free = false;
-    for bit in 0..max_bits {
-        let clear = bitmap[bit as usize >> 3] & (1u8 << (bit & 7)) == 0;
-        if clear {
-            free += 1;
-            if !in_free { fragments += 1; in_free = true; }
-        } else {
-            in_free = false;
-        }
-    }
-    if fragments == 0 { return None; }
-    let average = free / fragments;
-    Some(fragment_order_for_len(average))
+    free_space_orders(bitmap, max_bits).1
 }
 
 /// Replace one group's membership in an order-indexed summary. This is the

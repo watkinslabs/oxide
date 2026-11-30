@@ -221,10 +221,6 @@ pub struct MountState {
     /// metadata cache remains the byte owner; this set only suppresses
     /// duplicate work items until their owner completes.
     pub(crate) metadata_prefetches: alloc::collections::BTreeSet<u64>,
-    /// Validated block bitmaps retained for repeated mballoc group scans.
-    /// Linux keeps bitmap/buddy state resident after a group is loaded; this
-    /// map is the bitmap half of that ownership boundary.
-    pub(crate) block_bitmap_cache: alloc::collections::BTreeMap<u64, Vec<u8>>,
     /// Largest free buddy order known for each group. A missing entry means
     /// that group has not yet had its bitmap scanned by this mount.
     pub(crate) group_free_order: alloc::collections::BTreeMap<u32, u8>,
@@ -261,7 +257,7 @@ pub struct MountState {
     /// Freed bitmap ranges remain unavailable until this transaction commits.
     /// The bitmap owns allocation; these intervals own pre-commit reuse exclusion.
     pub(crate) pending_frees: crate::range_set::Intervals,
-    /// Active journal handles (batch mode only), keyed by execution context.
+    /// Active journal handles in immediate and batch modes, keyed by execution context.
     /// Each context retains one nested handle; the running transaction owns
     /// all published metadata regardless of an individual operation result.
     pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
