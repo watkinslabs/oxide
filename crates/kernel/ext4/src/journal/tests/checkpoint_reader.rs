@@ -55,3 +55,21 @@ fn checkpoint_retains_one_journal_view_through_home_write_and_retirement() {
     let bytes = log.read_journal_block(0).unwrap();
     assert!(!super::super::JournalSuperblock::parse(&bytes).unwrap().needs_recovery());
 }
+
+#[test]
+fn journal_request_moves_payload_and_retains_alignment_and_priority_owner() {
+    let image = include_bytes!("../../../tests/mini-j.img");
+    let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+    disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
+    let mount = Mount::open(disk).unwrap();
+    let bytes = alloc::vec![0xb3; 1024];
+    let original = bytes.as_ptr();
+    let request = mount.journal_write_request(2048, bytes).unwrap();
+    assert_eq!(request.buffer.as_ptr(), original);
+    assert_eq!(request.start_block, 4);
+    assert_eq!(request.len_blocks, 2);
+    assert_eq!(request.ioprio, mount.journal_request_ioprio());
+    assert!(matches!(mount.journal_write_request(1, alloc::vec![0; 512]), Err(MountError::BlockIo)));
+    assert!(matches!(mount.journal_write_request(0, alloc::vec![0; 513]), Err(MountError::BlockIo)));
+    assert!(matches!(mount.journal_write_request(0, Vec::new()), Err(MountError::BlockIo)));
+}
