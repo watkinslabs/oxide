@@ -11,11 +11,27 @@ use syscall::errno::Errno;
 /// reporting, no polling.
 const WAIT_FOR_EXIT: u64 = 0;
 
+/// A helper whose parent still owns its waitable exit status.
+pub(super) struct PendingChild {
+    vpid: u32,
+    _signal: crate::child_wait::ChildWaitSignal,
+}
+
+impl PendingChild {
+    /// Transfer the pre-fork child-wait admission to the reaper. # C: O(1)
+    pub(super) fn new(vpid: u32, signal: crate::child_wait::ChildWaitSignal) -> Self {
+        Self { vpid, _signal: signal }
+    }
+
+    /// Collect the child before restoring the parent's signal policy. # C: O(N_wakeups)
+    pub(super) fn wait(self) -> i32 { wait_for(self.vpid) }
+}
+
 /// Block until `vpid` terminates and return its `wait(2)`-encoded status.
 /// `-ECHILD` if it is not (or no longer) our child.
 /// # C: O(N_wakeups)
 #[inline(never)]
-pub fn wait_for(vpid: u32) -> i32 {
+fn wait_for(vpid: u32) -> i32 {
     let Some(me) = sched::live::current() else { return -(Errno::Echild.as_i32()) };
     let tid = me.tid;
     let tgid = me.tgid.load(core::sync::atomic::Ordering::Acquire);

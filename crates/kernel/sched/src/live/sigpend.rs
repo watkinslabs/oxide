@@ -18,7 +18,7 @@ pub use crate::signum::Signum;
 /// Raise a kernel-generated, thread-directed `sig` against the running task —
 /// Linux `send_sig(sig, current, 1)` (`SEND_SIG_PRIV`). The SIGPIPE / SIGXFSZ
 /// producers. Routed through the ONE enqueue so the record carries
-/// `si_code = SI_KERNEL` and a SIG_IGN disposition cannot swallow it.
+/// `si_code = SI_KERNEL`.
 /// # C: O(1)
 pub fn send_signal_self(sig: Signum) { super::send::send_sig_priv_self(sig); }
 

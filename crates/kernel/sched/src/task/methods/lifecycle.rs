@@ -262,7 +262,7 @@ impl Task {
             sigaltstack_sp:    AtomicU64::new(0),
             sigaltstack_size:  AtomicU64::new(0),
             sigaltstack_flags: AtomicU32::new(2 /* SS_DISABLE */),
-            sigactions: UnsafeCell::new(Arc::new(SigActions::new())),
+            sigactions: UnsafeCell::new(Arc::new(if starts_in_user { SigActions::new() } else { SigActions::for_kernel_thread() })),
             parent_arc: Spinlock::new(None),
             cmdline:    Spinlock::new(None),
             exe_path:   Spinlock::new(None),

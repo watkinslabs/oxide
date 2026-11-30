@@ -21,7 +21,8 @@ const PARENT: u32 = 700;
 const CHILD:  u32 = 701;
 
 fn published(tid: u32) -> Arc<Task> {
-    let t = Arc::new(Task::new(tid, "p", SchedClass::Normal { weight: 1024 }));
+    let t = Arc::new(Task::new_user(tid, "p", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     t.exit_signal.store(Signum::Sigchld as u8, Ordering::Release);
     t.security.vtgid.store(tid, Ordering::Release);
     crate::registry::insert(&t);
@@ -174,7 +175,8 @@ fn an_autoreaped_child_is_never_accounted() {
 fn a_childs_cost_is_visible_to_every_thread_of_the_reaping_process() {
     let _g = registry_test_lock();
     let (p, c) = fixture();
-    let mut sib = Task::new(PARENT + 1, "t", SchedClass::Normal { weight: 1024 });
+    let mut sib = Task::new_user(PARENT + 1, "t", SchedClass::Normal { weight: 1024 },
+        p.clone_mm().unwrap());
     sib.join_thread_group(Arc::clone(&p.thread_group));
     sib.tgid.store(p.tid, Ordering::Release);
     let sib = Arc::new(sib);

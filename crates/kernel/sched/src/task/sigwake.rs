@@ -51,10 +51,8 @@ impl Task {
     /// copied the remainder to `rmtp` and never armed the restart block, so a
     /// stop/cont pair silently skipped `restart_syscall(2)` (B1456).
     ///
-    /// Linux drops an ignored signal at send time, so it is never pending at
-    /// all; this kernel posts every signal and filters at the consumer, so the
-    /// ignored-but-pending bits are cleared here to reach the same end state
-    /// (a sleeper that parks forever must not leave them in `SigPnd`).
+    /// The sender honors the disposition at enqueue. Recheck pending signals
+    /// here because an action or mask may have changed since enqueue.
     /// # C: O(N_sig)
     pub fn sleep_wake(&self) -> SleepWake {
         use core::sync::atomic::Ordering;
@@ -188,7 +186,10 @@ mod tests {
     const SIG_IGN: u64 = 1;
     const HANDLER: u64 = 0x5555_7430;
 
-    fn task() -> Task { Task::new(0x7430, "sigwake", SchedClass::Normal { weight: 1024 }) }
+    fn task() -> Task {
+        Task::new_user(0x7430, "sigwake", SchedClass::Normal { weight: 1024 },
+            vmm::AddressSpace::new(0).unwrap())
+    }
 
     fn act(t: &Task, sig: Signum, handler: u64) {
         t.rt_sigaction(sig as usize, Some(SaHandler { handler, flags: 0, restorer: 0, mask: 0 })).unwrap();

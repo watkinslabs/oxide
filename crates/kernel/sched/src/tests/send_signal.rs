@@ -25,7 +25,8 @@ const SIGRTMIN: u32 = signum::RT_SIGNAL_MIN;
 const HANDLER: u64 = 0x4000;
 
 fn task(tid: u32) -> Arc<Task> {
-    let t = Arc::new(Task::new(tid, "send", SchedClass::Normal { weight: 1024 }));
+    let t = Arc::new(Task::new_user(tid, "send", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     t.pid.attach(&t);
     t
 }
@@ -35,6 +36,19 @@ fn sender() -> SigSource { SigSource::User { pid: 4242, uid: 1000 } }
 fn install(t: &Task, sig: u32, handler: u64) {
     let _ = t.sigactions_ref().set_action(sig as usize,
         Some(SaHandler { handler, flags: 0, restorer: 0, mask: 0 }));
+}
+
+#[test]
+fn worker_birth_ignores_shutdown_signals_without_interrupting_waits() {
+    let worker = crate::task::dup::new_kthread_arc(7000, "khelper", SchedClass::Normal { weight: 1024 });
+    worker.pid.attach(&worker);
+    for sig in [Signum::Sigterm, Signum::Sigkill] {
+        for source in [sender(), SigSource::Kernel] {
+            send::send_signal(&worker, sig as u32, source, SigTarget::Process).unwrap();
+        }
+    }
+    assert_eq!(worker.pending_signals(), 0);
+    assert!(!crate::interruptible_work_pending(&worker));
 }
 
 #[test]
@@ -74,16 +88,27 @@ fn an_explicitly_ignored_signal_is_dropped_at_send_time() {
 }
 
 #[test]
-fn a_kernel_generated_send_is_not_dropped_by_sig_ign() {
+fn a_kernel_generated_send_honors_user_sig_ign_after_exec() {
     let t = task(704);
+    assert!(t.sigactions_ref().get(SIGTERM).is_default());
     install(&t, SIGTERM, SIG_IGN);
-    // `SEND_SIG_PRIV` forces past the disposition — this is why a tty hangup
-    // still reaches a process that installed `signal(SIGHUP, SIG_IGN)` when the
-    // kernel decides it must.
-    assert_eq!(send::send_signal(&t, SIGTERM, SigSource::Kernel, SigTarget::Process), Ok(()));
-    assert_ne!(t.pending_signals() & Signum::Sigterm.bit(), 0);
-    let rec = t.dequeue_pending(SIGTERM).unwrap().unwrap();
-    assert_eq!(rec.code, signum::SI_KERNEL);
+    install(&t, SIGCHLD, HANDLER);
+    t.sigactions_ref().reset_caught();
+    assert!(t.sigactions_ref().get(SIGCHLD).is_default());
+    assert!(t.sigactions_ref().get(SIGTERM).is_ignored());
+    send::send_signal(&t, SIGTERM, SigSource::Kernel, SigTarget::Process).unwrap();
+    assert_eq!(t.pending_signals(), 0);
+}
+
+#[test]
+fn worker_can_accept_a_normally_ignored_signal() {
+    let worker = crate::task::dup::new_kthread_arc(7001, "worker", SchedClass::Normal { weight: 1024 });
+    worker.pid.attach(&worker);
+    worker.allow_signal(SIGCHLD).unwrap();
+    send::send_signal(&worker, SIGCHLD, sender(), SigTarget::Process).unwrap();
+    assert!(crate::interruptible_work_pending(&worker));
+    assert_eq!(worker.dequeue_pending(SIGCHLD).unwrap().unwrap().pid, 4242);
+    assert!(!crate::interruptible_work_pending(&worker));
 }
 
 #[test]

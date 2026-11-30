@@ -35,8 +35,7 @@ fn members(pgid: u32) -> Vec<PgrpMember> {
 }
 
 /// Linux `__kill_pgrp_info(sig, SEND_SIG_PRIV, pgrp)`: post `sig` to every
-/// PROCESS in `pgid`. Kernel-generated, so the orphaned-pgrp SIGHUP/SIGCONT
-/// pair cannot be swallowed by a SIG_IGN disposition, and the SIGCONT arm runs
+/// PROCESS in `pgid`. The SIGCONT arm runs
 /// `prepare_signal`'s stop-flush + resume. # C: O(N_tasks)
 fn kill_pgrp(pgid: u32, sig: Signum) {
     for t in registry::tasks_in_pgrp(pgid) {

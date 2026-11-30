@@ -373,3 +373,5 @@ fn pid_stat_reads_job_control_from_the_canonical_pid_identities() {
     assert_eq!(fields[4], "42", "field 5 is pgrp");
     assert_eq!(fields[5], "42", "field 6 is session");
 }
+#[path = "tests/task_flags.rs"]
+mod task_flags;

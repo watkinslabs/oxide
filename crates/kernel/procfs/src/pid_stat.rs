@@ -64,6 +64,7 @@ pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     for f in 5u32..=52 {
         if f == 5 { push(&mut out, b" "); push_u64(&mut out, pgrp); }
         else if f == 6 { push(&mut out, b" "); push_u64(&mut out, session); }
+        else if f == 9 { push(&mut out, b" "); push_u64(&mut out, crate::task_flags::flags(&task)); }
         else if f == 14 { push(&mut out, b" "); push_u64(&mut out, utime); }
         else if f == 15 { push(&mut out, b" "); push_u64(&mut out, stime); }
         else if f == 16 { push(&mut out, b" "); push_u64(&mut out, sched::clock::ns_to_clk_tck(cutime_ns)); }
