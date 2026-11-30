@@ -42,7 +42,7 @@ impl File {
         klog::write_raw(b"[VFS-WRITE-EROFS] op=");
         klog::write_raw(op);
         klog::write_raw(b" mnt_id=");
-        klog::write_dec_u64(self.mnt_id);
+        klog::write_dec_u64(self.mnt_id());
         if let Some(m) = self.vfsmount() {
             klog::write_raw(b" mnt_ns=");
             klog::write_dec_u64(m.namespace_id());

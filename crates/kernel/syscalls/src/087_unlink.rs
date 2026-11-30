@@ -57,7 +57,7 @@ pub(crate) fn unlink_at(dirfd: i32, raw: &str) -> i64 {
                 return rv;
             }
             let cred = crate::pathresolve::current_cred();
-            if let Err(e) = vfs::namei::may_delete_dentry(&parent.inode, d, false, &cred) {
+            if let Err(e) = vfs::namei::may_delete_dentry(parent.inode(), d, false, &cred) {
                 let rv = errno_from_vfs(e);
                 #[cfg(feature = "debug-udevdb")]
                 crate::namei_common::trace_udevdb_path(b"unlink", &p, rv);
@@ -77,7 +77,7 @@ pub(crate) fn unlink_at(dirfd: i32, raw: &str) -> i64 {
     // are affected: the parent directory loses a name, then the victim itself
     // loses a link. After every permission gate above, before the backend drops
     // the name.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
+    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(parent.inode()) { return rv; }
     if let Some(i) = victim.as_ref().and_then(|d| d.inode()) {
         if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&i) { return rv; }
     }
@@ -91,12 +91,12 @@ pub(crate) fn unlink_at(dirfd: i32, raw: &str) -> i64 {
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend unlink (Linux
     // `do_unlinkat` locks the parent); dropped before the dcache delete below.
     let victim_inode = victim.as_ref().and_then(|d| d.inode());
-    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+    let _write = match parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
-    let r = { let _g = parent.inode.inode_lock(); match victim_inode.as_ref() {
-        Some(inode) => parent.inode.unlink_child_with_victim(&name, inode),
-        None => parent.inode.unlink_child(&name),
+    let r = { let _g = parent.inode().inode_lock(); match victim_inode.as_ref() {
+        Some(inode) => parent.inode().unlink_child_with_victim(&name, inode),
+        None => parent.inode().unlink_child(&name),
     }};
     let rv = match r {
         // D30: backend `i_op->unlink` ran first; now `d_unlink` reflects it —
@@ -116,7 +116,7 @@ pub(crate) fn unlink_at(dirfd: i32, raw: &str) -> i64 {
                 }
                 None    => drop_child_cache(&parent, &name),
             }
-            vfs::fire_dirent_delete(&parent.inode, &name, false);
+            vfs::fire_dirent_delete(parent.inode(), &name, false);
             0
         }
         Err(e)  => errno_from_vfs(e),

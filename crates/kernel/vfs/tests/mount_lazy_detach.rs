@@ -116,7 +116,7 @@ fn open_description_keeps_detached_mount_alive_until_final_close() {
     let ino = InodeBuilder::new(0xD70, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
         .sb(Arc::downgrade(m.sb())).build();
     let d = vfs::Dentry::new(None, "kept".into(), ino.clone());
-    let file = vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root());
+    let file = vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root()).unwrap();
     let duplicate = file.clone();
     assert_eq!(m.mnt_count(), 1, "one mount pin per open description");
     assert_eq!(vfs::mount::unregister_top(&common::dentry("/open"), true), 1);

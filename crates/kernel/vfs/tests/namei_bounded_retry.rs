@@ -78,7 +78,7 @@ fn relentless_renames_still_terminate_with_correct_result() {
     for _ in 0..3000u32 {
         let p = vfs::path_lookup_path(root.clone(), root.clone(), "/a/b/c", LookupFlags::default())
             .expect("walk terminates via the bounded-degrade valve");
-        assert_eq!(p.inode.ino(), 0xC, "degraded result is still correct (Arc-walk is mem-safe)");
+        assert_eq!(p.inode().ino(), 0xC, "degraded result is still correct (Arc-walk is mem-safe)");
     }
     stop.store(true, Ordering::Relaxed);
     mover.join().unwrap();

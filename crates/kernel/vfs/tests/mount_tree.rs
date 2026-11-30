@@ -331,7 +331,7 @@ fn ns_reap_on_last_task_exit() {
 // (6) pivot_root invokes the chroot_fs_refs hook with (old_root, new_root).
 static HOOK_OLD: AtomicU64 = AtomicU64::new(0);
 static HOOK_NEW: AtomicU64 = AtomicU64::new(0);
-fn record_chroot(old: u64, new: u64) { HOOK_OLD.store(old, Ordering::Release); HOOK_NEW.store(new, Ordering::Release); }
+fn record_chroot(old: &vfs::VfsPath, new: &vfs::VfsPath) { HOOK_OLD.store(old.mnt_id(), Ordering::Release); HOOK_NEW.store(new.mnt_id(), Ordering::Release); }
 
 #[test]
 fn pivot_root_fires_chroot_refs() {

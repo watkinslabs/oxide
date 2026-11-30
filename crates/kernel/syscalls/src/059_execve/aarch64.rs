@@ -124,7 +124,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     if ::fs::inotify::perm_marks_present() {
         if let Ok(p) = core::str::from_utf8(&path_owned) {
             if let Ok(vp) = crate::pathresolve::resolve_path_raw(p, true) {
-                let inode = vp.inode;
+                let inode = vp.inode().clone();
                 if let Err(e) = ::fs::inotify::check_open_exec_perm(&inode) {
                     return -(e.as_i32() as i64);
                 }
@@ -186,7 +186,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
         },
         // `st_dev` of the image's filesystem, which the mapping record reports
         // so a consumer can match it against the object it opens.
-        dev: exec_vp.map_or(0, |vp| vp.inode.fsid()),
+        dev: exec_vp.map_or(0, |vp| vp.inode().fsid()),
     };
     let img = match elf_load::load_image(
         exec_image, Some(&crate::execve_common::open_interp), &new_as, &rnd) {
@@ -271,7 +271,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
             // so a failure here means someone opened it for write in between —
             // rare, and non-fatal: the exec has already committed, so we keep
             // the old deny rather than unwind a live image.
-            if let Some(vp) = exec_vp { let _ = cur.set_exe_inode(Some(vp.inode.clone())); }
+            if let Some(vp) = exec_vp { let _ = cur.set_exe_inode(Some(vp.inode().clone())); }
             // Linux `load_elf_binary`/`set_task_comm`: execve always resets
             // comm to the basename of the newly-exec'd file, overriding any
             // prior prctl(PR_SET_NAME) rename — a fresh program image gets a
@@ -303,7 +303,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     crate::exec_transition::selinux_commit(cur, &selinux);
     drop(_exec_update);
     drop(old_mm);
-    if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(&vp.inode); }
+    if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(vp.inode()); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
         return -(e.as_i32() as i64);
     }

@@ -20,7 +20,7 @@ use format::{push, push_cpumask, push_cpulist, push_dec, push_hex16, push_octal,
 /// caller cannot silently omit one and ship a plausible-looking constant.
 pub struct Status<'a> {
     pub name:   &'a str,
-    pub umask:  u32,
+    pub umask:  Option<u32>,
     pub state:  &'a str,
     pub tgid:   u64,
     /// Linux `task_numa_group_id` — 0 without NUMA balancing.
@@ -88,7 +88,9 @@ pub struct Status<'a> {
 pub fn render(s: &Status) -> Vec<u8> {
     let mut o = Vec::with_capacity(1024);
     push(&mut o, b"Name:\t"); push(&mut o, s.name.as_bytes());
-    push(&mut o, b"\nUmask:\t"); push_octal(&mut o, s.umask as u64, 4);
+    if let Some(mask) = s.umask {
+        push(&mut o, b"\nUmask:\t"); push_octal(&mut o, mask as u64, 4);
+    }
     push(&mut o, b"\nState:\t"); push(&mut o, s.state.as_bytes());
     push(&mut o, b"\nTgid:\t"); push_dec(&mut o, s.tgid);
     push(&mut o, b"\nNgid:\t"); push_dec(&mut o, s.ngid);

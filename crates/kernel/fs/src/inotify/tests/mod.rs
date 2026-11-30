@@ -55,7 +55,7 @@ fn init_args(flags: u32, event_f_flags: u32, admin: bool, audit: bool) -> i32 {
     crate::inotify::validate::validate_fanotify_init_post_charge(flags, audit)
 }
 
-fn path_err(r: Result<InodeRef, i64>) -> i64 {
+fn path_err(r: Result<vfs::VfsPath, i64>) -> i64 {
     match r {
         Ok(_) => 0,
         Err(e) => e,

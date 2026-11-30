@@ -309,15 +309,7 @@ pub fn setattr_should_drop_sgid(idmap: &Idmap, inode: &Inode, cred: &Cred) -> u3
 /// precision the filesystem cannot persist. Inodes without an `i_sb`
 /// (anon/pseudo) keep full-ns values — their granularity is implicitly 1 ns.
 pub fn notify_change(idmap: &Idmap, inode: &InodeRef, ia: &mut Iattr, cred: &Cred) -> KResult<()> {
-    reject_symlink_mode(inode, ia.valid)?;
-    setattr_prepare(idmap, inode, ia, cred)?;
-    check_owner_mappings(idmap, inode, ia.valid, ia.uid, ia.gid)?;
-    // An attribute change moves ctime, so it invalidates a delegation holder's
-    // cached copy: break the delegation before the change lands, AFTER every
-    // permission gate above (a caller who may not chmod must not be able to
-    // recall someone else's delegation). Plain leases are untouched.
-    crate::file::break_deleg(inode)?;
-    notify_change_applied(idmap, inode, ia)
+    notify_change_inner(idmap, inode, ia, cred, None)
 }
 
 /// `notify_change` disallows changing the mode of symlinks. The VFS
@@ -334,40 +326,49 @@ fn reject_symlink_mode(inode: &InodeRef, valid: u32) -> KResult<()> {
     Ok(())
 }
 
-/// Mount-aware `notify_change` — the form every attribute-changing syscall
-/// (chmod / chown / truncate / ftruncate / utimes) converges on. Adds, ahead of
-/// [`notify_change`], the two things a syscall has that a bare inode does not:
-/// the `mnt_want_write` read-only gate on the mount the object was reached
-/// through, and the mount's idmap. `now_ns` is the caller's monotonic stamp for
-/// `ctime` (Linux `current_time(inode)`), applied on every change per
-/// `setattr_copy`.
-///
-/// oxide backs the public device nodes (`/dev/null`, `/dev/zero`, `/dev/full`,
-/// `/dev/random`, `/dev/urandom`) with ONE shared inode across every mount
-/// namespace where Linux gives each private `/dev` its own copy; a per-session
-/// ownership reset would otherwise lock every other process out of them, so
-/// those nodes report success and keep their as-created world-rw value. The DAC
-/// decision above still runs. # C: O(ngroups)
+/// Admit the attribute change against the resolved path's original mount.
+/// The guard spans permission checks, delegation break and backend mutation.
+/// # C: O(ngroups + backend setattr)
+pub fn notify_change_path(path: &crate::VfsPath, ia: &mut Iattr, cred: &Cred, now_ns: u64) -> KResult<()> {
+    let write = path.write_guard()?;
+    notify_change_with_write(&write, path.inode(), ia, cred, now_ns)
+}
+
+/// A caller such as truncate already owns write admission while acquiring inode
+/// write access. Use that same attachment for id translation through final setattr.
+/// # C: O(ngroups + backend setattr)
+pub fn notify_change_with_write(write: &crate::mount::MountWriteGuard, inode: &InodeRef,
+    ia: &mut Iattr, cred: &Cred, now_ns: u64) -> KResult<()> {
+    let mapping = write.mount_pin().map(|pin| pin.mount().idmap());
+    notify_change_inner(mapping.as_deref().unwrap_or(&crate::idmap::IDENTITY), inode, ia, cred, Some(now_ns))
+}
+
+/// Legacy numeric callers must acquire the published mount before changing the inode.
+/// A missing concrete attachment cannot supply write admission or an idmap.
+/// # C: O(log mounts + ngroups + backend setattr)
 pub fn notify_change_mnt(inode: &InodeRef, mnt_id: u64, ia: &mut Iattr, cred: &Cred, now_ns: u64)
-    -> KResult<()>
-{
-    if mnt_id != 0 {
-        if let Some(m) = crate::mount::mount_by_id(mnt_id) {
-            if (m.flags() & crate::mount::MNT_RDONLY) != 0 { return Err(VfsError::Erofs); }
-        }
-    }
-    let idmap = crate::mount::idmap_for(mnt_id);
+    -> KResult<()> {
+    let pin = if mnt_id == 0 { None } else {
+        Some(crate::mount::MountPin::by_id(mnt_id).ok_or(VfsError::Estale)?)
+    };
+    let write = crate::mount::mount_write_guard_pin(pin)?;
+    notify_change_with_write(&write, inode, ia, cred, now_ns)
+}
+
+fn notify_change_inner(idmap: &Idmap, inode: &InodeRef, ia: &mut Iattr, cred: &Cred,
+    syscall_ctime: Option<u64>) -> KResult<()> {
     reject_symlink_mode(inode, ia.valid)?;
-    setattr_prepare(&idmap, inode, ia, cred)?;
-    check_owner_mappings(&idmap, inode, ia.valid, ia.uid, ia.gid)?;
-    if inode.is_public_device() && ia.valid & (ATTR_UID | ATTR_GID | ATTR_MODE) != 0 {
+    setattr_prepare(idmap, inode, ia, cred)?;
+    check_owner_mappings(idmap, inode, ia.valid, ia.uid, ia.gid)?;
+    // Public device nodes share one inode across namespaces. Preserve their
+    // as-created mode and owner on syscall changes after checking permissions.
+    if syscall_ctime.is_some() && inode.is_public_device() && ia.valid & (ATTR_UID | ATTR_GID | ATTR_MODE) != 0 {
         return Ok(());
     }
-    // Same delegation break as [`notify_change`], after every gate and before
-    // the change lands.
+    // A denied caller must never be able to recall a delegation.
     crate::file::break_deleg(inode)?;
-    ia.ctime = Timespec64::from_clock_ns(now_ns);
-    notify_change_applied(&idmap, inode, ia)
+    if let Some(now_ns) = syscall_ctime { ia.ctime = Timespec64::from_clock_ns(now_ns); }
+    notify_change_applied(idmap, inode, ia)
 }
 
 /// `notify_change` minus the DAC gate — the apply half, shared by

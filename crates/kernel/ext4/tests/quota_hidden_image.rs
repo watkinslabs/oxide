@@ -408,7 +408,7 @@ fn named_project_quota_file_persists_outside_hidden_inode() {
     let (m3, sb3) = mount(disk);
     let root3 = sb3.s_root().expect("root dentry remount");
     let qpath3 = vfs::path_lookup_path(root3.clone(), root3, "/visible.quota", vfs::LookupFlags::default()).expect("resolve visible remount");
-    assert_eq!(m3.state().mount.lookup_path(b"/visible.quota").expect("visible lookup"), qpath3.inode.ino() as u32);
+    assert_eq!(m3.state().mount.lookup_path(b"/visible.quota").expect("visible lookup"), qpath3.inode().ino() as u32);
     sb3.s_op.quota_on(&sb3, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&qpath3)).expect("quota_on visible remount");
     let got = vfs::quota_getquota(&sb3, qid).expect("getquota visible remount");
     assert_eq!(got.dqb_bhardlimit, want.dqb_bhardlimit);

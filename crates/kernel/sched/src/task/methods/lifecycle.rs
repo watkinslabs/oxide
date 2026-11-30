@@ -267,7 +267,7 @@ impl Task {
             cmdline:    Spinlock::new(None),
             exe_path:   Spinlock::new(None),
             exe_inode:  Spinlock::new(None),
-            fs_context: Spinlock::new(Arc::new(super::super::FsContext::new())),
+            fs_context: Spinlock::new(Some(Arc::new(super::super::FsContext::new()))),
             environ:    Spinlock::new(None),
             io_context: Spinlock::new(crate::ioprio::IoContext::new(crate::ioprio::DEFAULT)),
             spawn_ns:   AtomicU64::new(0),

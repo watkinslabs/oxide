@@ -72,8 +72,7 @@ fn child_path(t: &Tree, parent: &Arc<Dentry>, parent_inode: &InodeRef, name: &st
     let inode = parent_inode.mkdir(name, mode, &CreateCtx::root()).expect("mkdir");
     let dentry = Dentry::new_child(parent, name, Some(Arc::clone(&inode)));
     dentry.set_hashed(true);
-    (VfsPath { mnt_id: ANON_MNT, dentry: dentry.clone(), inode: Arc::clone(&inode),
-               last_component: None }, dentry, inode)
+    (VfsPath::new(ANON_MNT, dentry.clone(), Arc::clone(&inode), None).unwrap(), dentry, inode)
 }
 
 fn enoent() -> i64 { -(Errno::Enoent.as_i32() as i64) }
@@ -109,7 +108,7 @@ fn getcwd_renders_the_dentry_pair_not_a_captured_string() {
     // correct `(mnt, dentry)` pair. Linux has no such string — `getcwd` walks
     // the dentry chain every call — so the answer must come from the pair.
     task.set_fs_cwd(String::from("/stale-and-wrong"), a);
-    assert_eq!(task.fs_context_snapshot().cwd(), "/stale-and-wrong",
+    assert_eq!(task.fs_context_snapshot().expect("live task fs").cwd(), "/stale-and-wrong",
         "fixture must actually hold a divergent cached string");
     assert_eq!(getcwd_path().expect("cwd"), "/real",
         "getcwd must render the live (vfsmount, dentry) pair, never a captured path string");
@@ -139,7 +138,7 @@ fn chdir_rejects_a_non_directory_with_enotdir() {
     install_current("cwd-notdir");
     let file = t.root_inode.create_child("f", FILE_MODE, &CreateCtx::root()).expect("create");
     let dentry = Dentry::new_child(&t.root_dentry, "f", Some(Arc::clone(&file)));
-    let path = VfsPath { mnt_id: ANON_MNT, dentry, inode: Arc::clone(&file), last_component: None };
+    let path = VfsPath::new(ANON_MNT, dentry, Arc::clone(&file), None).unwrap();
 
     assert_eq!(set_fs_pwd(path, &Cred::root()), enotdir());
     assert_eq!(getcwd_path().expect("cwd unchanged"), "/", "a failed chdir must not move the pwd");
@@ -164,4 +163,50 @@ fn getcwd_without_a_running_task_is_einval() {
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_current();
     assert_eq!(getcwd_path(), Err(-(Errno::Einval.as_i32() as i64)));
+}
+
+#[test]
+fn getcwd_tracks_mount_identity_across_bind_and_lazy_detach() {
+    use vfs::fs::{FileSystem, FsType};
+    use vfs::mount;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    thread_local! {
+        static NS: vfs::mntns::MntNamespaceRef =
+            vfs::mntns::allocate(vfs::mntns::initial().owner_user_namespace()).unwrap();
+    }
+    mount::set_current_ns_provider(|| NS.with(Clone::clone));
+    let fs = TmpfsFs::new("cwd-bind".into());
+    let ty = FsType::new(fs.name(), fs.magic(), fs.fs_flags(),
+        Box::new(|_, _, _, _, _, _| unreachable!("mount explicitly supplies tmpfs")));
+    mount::register_typed(ty, None, fs).unwrap();
+    let root = mount::root_path_for_ns(mount::current_ns()).unwrap();
+    let mkdir = |name: &str| {
+        let inode = root.inode().mkdir(name, DIR_MODE, &CreateCtx::root()).unwrap();
+        vfs::d_add(root.dentry(), name, inode)
+    };
+    let mp = mkdir("alias");
+    let leaf = mkdir("leaf");
+    mount::register_bind_clone_at(Some(mp.clone()), root.mnt_id(), root.dentry().clone(),
+        Some(root.mnt_id())).unwrap();
+    let cwd = vfs::path_lookup_owned_cred(&root, &root, "/alias/leaf", vfs::LookupFlags::default(),
+        Cred::root()).unwrap();
+    assert!(Arc::ptr_eq(cwd.dentry(), &leaf));
+    assert_ne!(cwd.mnt_id(), root.mnt_id());
+
+    let task = install_current("cwd-detach");
+    task.set_fs_root("/".into(), root);
+    assert_eq!(set_fs_pwd(cwd, &Cred::root()), 0);
+    assert_eq!(getcwd_path().unwrap(), "/alias/leaf");
+    assert_eq!(mount::unregister_top(&mp, true), 1);
+    assert_eq!(getcwd_path().unwrap(), "(unreachable)/leaf");
+
+    // The harness keeps its task descriptor alive. Release its namespace paths.
+    let t = tree();
+    let reset = VfsPath::new(ANON_MNT, t.root_dentry, Arc::clone(&t.root_inode), None).unwrap();
+    task.set_fs_root("/".into(), reset.clone());
+    task.set_fs_cwd("/".into(), reset);
+    clear_current();
+    mount::set_current_ns_provider(vfs::mntns::initial);
+    mount::drain_delayed_mounts();
 }

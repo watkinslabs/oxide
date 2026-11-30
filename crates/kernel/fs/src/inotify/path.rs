@@ -1,8 +1,7 @@
-use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 use syscall::errno::Errno;
-use vfs::InodeRef;
+use vfs::VfsPath;
 use vfs::namei::root_dentry;
 
 /// Linux `current_cred()`; the snapshot layout itself is owned by
@@ -23,24 +22,21 @@ fn namespace_root() -> Result<vfs::VfsPath, i64> {
     let (mnt_id, dentry) = vfs::mount::namespace_root_path(ns, &global)
         .unwrap_or((vfs::mount::MNT_ID_NONE, global));
     let inode = dentry.inode().ok_or(errno(Errno::Enoent))?;
-    Ok(vfs::VfsPath { mnt_id, dentry, inode, last_component: None })
+    vfs::VfsPath::new(mnt_id, dentry, inode, None).map_err(|e| -(e as i64))
 }
 
 fn current_start_root() -> Result<(vfs::VfsPath, vfs::VfsPath), i64> {
     let cur = sched::current().ok_or(errno(Errno::Ebadf))?;
-    let snapshot = cur.fs_context_snapshot();
-    let root = snapshot.root_vfs().unwrap_or(namespace_root()?);
+    let snapshot = cur.fs_context_snapshot().ok_or(errno(Errno::Enoent))?;
+    let root = match snapshot.root_vfs() { Some(root) => root, None => namespace_root()? };
     let start = snapshot.cwd_vfs().unwrap_or_else(|| root.clone());
     Ok((start, root))
 }
 
-pub(super) fn resolve_watch_path(raw: &str, no_follow_final: bool, only_dir: bool) -> Result<InodeRef, i64> {
+pub(super) fn resolve_watch_path(raw: &str, no_follow_final: bool, only_dir: bool) -> Result<VfsPath, i64> {
     let (start, root) = current_start_root()?;
     resolve_watch_path_at(
-        start.dentry,
-        start.mnt_id,
-        root.dentry,
-        root.mnt_id,
+        &start, &root,
         raw,
         no_follow_final,
         only_dir,
@@ -49,31 +45,26 @@ pub(super) fn resolve_watch_path(raw: &str, no_follow_final: bool, only_dir: boo
 }
 
 pub(crate) fn resolve_watch_path_at(
-    start: Arc<vfs::Dentry>,
-    start_mnt_id: u64,
-    root: Arc<vfs::Dentry>,
-    root_mnt_id: u64,
+    start: &vfs::VfsPath,
+    root: &vfs::VfsPath,
     raw: &str,
     no_follow_final: bool,
     only_dir: bool,
     cred: vfs::Cred,
-) -> Result<InodeRef, i64> {
+) -> Result<VfsPath, i64> {
     let flags = vfs::LookupFlags {
         no_follow_final,
         follow: !no_follow_final,
         directory: only_dir,
         ..Default::default()
     };
-    vfs::path_lookup_at_root_cred(
-        start,
-        start_mnt_id,
-        root,
-        root_mnt_id,
+    vfs::path_lookup_owned_cred(
+        start, root,
         raw,
         flags,
         cred.clone(),
     ).and_then(|p| {
-        vfs::inode_permission(&p.inode, vfs::MAY_READ, &cred)?;
-        Ok(p.inode)
+        vfs::inode_permission(p.inode(), vfs::MAY_READ, &cred)?;
+        Ok(p)
     }).map_err(|e| -(e as i64))
 }

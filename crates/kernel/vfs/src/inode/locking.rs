@@ -55,20 +55,20 @@ pub struct RenameLockGuard<'a> {
 pub fn lock_rename<'a>(sb: Option<&'a crate::SuperBlock>, old: &'a crate::VfsPath,
                        new: &'a crate::VfsPath) -> crate::KResult<RenameLockGuard<'a>> {
     use alloc::sync::Arc;
-    if Arc::ptr_eq(&old.dentry, &new.dentry) {
-        return Ok(RenameLockGuard { _first: old.inode.i_rwsem().write(), _second: None, _topology: None });
+    if Arc::ptr_eq(&old.dentry(), &new.dentry()) {
+        return Ok(RenameLockGuard { _first: old.inode().i_rwsem().write(), _second: None, _topology: None });
     }
     let topology = sb.ok_or(crate::VfsError::Exdev)?.s_vfs_rename_mutex.write();
-    let mut ancestor = old.dentry.clone();
-    while !Arc::ptr_eq(&ancestor, &new.dentry) {
+    let mut ancestor = old.dentry().clone();
+    while !Arc::ptr_eq(&ancestor, &new.dentry()) {
         let Some(parent) = ancestor.parent() else { break; };
         ancestor = parent;
     }
-    let (first, second) = if Arc::ptr_eq(&ancestor, &new.dentry) {
-        (&new.inode, &old.inode)
+    let (first, second) = if Arc::ptr_eq(&ancestor, &new.dentry()) {
+        (&new.inode(), &old.inode())
     } else {
-        if !new.dentry.is_subdir_of(&ancestor) { return Err(crate::VfsError::Exdev); }
-        (&old.inode, &new.inode)
+        if !new.dentry().is_subdir_of(&ancestor) { return Err(crate::VfsError::Exdev); }
+        (&old.inode(), &new.inode())
     };
     let first_lock = first.i_rwsem().write();
     let second_lock = (!Arc::ptr_eq(first, second)).then(|| second.i_rwsem().write());

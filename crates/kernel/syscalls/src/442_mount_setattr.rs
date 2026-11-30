@@ -187,12 +187,12 @@ pub fn mount_setattr_at(dirfd: i32, path: Option<&str>, path_ptr: u64, at_flags:
         Ok(path) => path,
         Err(rv) => return rv,
     };
-    let mounted = vfs::mount::root_dentry_for_mount_id(path.mnt_id)
-        .map(|root| Arc::ptr_eq(&root, &path.dentry)).unwrap_or(false);
+    let mounted = vfs::mount::root_dentry_for_mount_id(path.mnt_id())
+        .map(|root| Arc::ptr_eq(&root, path.dentry())).unwrap_or(false);
     if !mounted { return neg(Errno::Einval); }
 
     if let Some(req) = idmap.as_ref() {
-        let Some(mount) = vfs::mount::mount_by_id(path.mnt_id) else {
+        let Some(mount) = vfs::mount::mount_by_id(path.mnt_id()) else {
             return neg(Errno::Einval);
         };
         // A path lookup landed on it, so it is reachable from a live mount
@@ -206,7 +206,7 @@ pub fn mount_setattr_at(dirfd: i32, path: Option<&str>, path_ptr: u64, at_flags:
         return crate::namei_common::errno_from_vfs(error);
     }
     match vfs::mount::mnt_setattr_attached(
-        path.mnt_id, set_mnt, clr_mnt, prop, recursive,
+        path.mnt_id(), set_mnt, clr_mnt, prop, recursive,
     ) {
         Ok(()) => 0,
         Err(error) => crate::namei_common::errno_from_vfs(error),

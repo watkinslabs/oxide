@@ -36,7 +36,7 @@ struct KernelPivotOps {
 fn resolve_directory(raw: u64) -> Result<(vfs::VfsPath, String), i64> {
     let name = read_user_path_required(raw)?;
     let path = crate::pathresolve::resolve_path_raw(&name, false).map_err(errno_from_vfs)?;
-    if path.inode.file_type() != vfs::FileType::Directory {
+    if path.inode().file_type() != vfs::FileType::Directory {
         return Err(-(Errno::Enotdir.as_i32() as i64));
     }
     Ok((path, name))
@@ -71,15 +71,15 @@ impl PivotOps for KernelPivotOps {
         // Prefer the mountpoint dentry; fall back to the crossed dentry so a
         // `new_root` naming no mount at all still carries an identity the
         // ladder can reject with the errno Linux gives it.
-        let nr_d = self.new_mountpoint.clone().unwrap_or_else(|| new_path.dentry.clone());
+        let nr_d = self.new_mountpoint.clone().unwrap_or_else(|| new_path.dentry().clone());
         #[cfg(feature = "debug-mount")]
         {
             klog::write_raw(b"[MNTCREATE] syscall=pivot_root flags=0x0 recursive=false target=");
             klog::write_raw(vfs::mount::render_path_for_mount(
-                old_path.mnt_id, &old_path.dentry).as_bytes());
+                old_path.mnt_id(), old_path.dentry()).as_bytes());
             klog::write_raw(b"\n");
         }
-        vfs::mount::pivot_root_from(&nr_d, &old_path.dentry, root).map_err(errno_from_vfs)
+        vfs::mount::pivot_root_from(&nr_d, old_path.dentry(), root).map_err(errno_from_vfs)
     }
 }
 
@@ -89,9 +89,9 @@ impl PivotOps for KernelPivotOps {
 fn current_root() -> Option<vfs::mount::PivotRoot> {
     let cur = sched::live::current()?;
     let ns = sched::live::current_mount_ns();
-    let snap = cur.fs_context_snapshot();
+    let snap = cur.fs_context_snapshot()?;
     let (mnt_id, dentry) = match snap.root_vfs() {
-        Some(p) if p.mnt_id != vfs::mount::MNT_ID_NONE => (p.mnt_id, Some(p.dentry)),
+        Some(p) if p.mnt_id() != vfs::mount::MNT_ID_NONE => (p.mnt_id(), Some(p.dentry().clone())),
         // No recorded root path: the task's root is the namespace root, which
         // is a mount root by definition.
         _ => (vfs::mount::root_mount_id(ns)?, None),

@@ -248,6 +248,7 @@ pub fn do_exit(status: i32) -> i64 {
             // SAFETY: this running task owns its descriptor-table slot, and
             // its user mappings have retired before the open files close.
             unsafe { task.replace_fd_table(None); }
+            task.exit_fs();
             // Linux `do_exit`: `if (group_dead) disassociate_ctty(1)`, after
             // the files and fs are gone and BEFORE the parent is notified. A
             // session leader's last thread hangs its terminal up — foreground

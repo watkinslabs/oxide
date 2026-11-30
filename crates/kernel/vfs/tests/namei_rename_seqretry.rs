@@ -106,7 +106,7 @@ fn rename_during_walk_is_detected_and_restarts() {
     // restarts, then resolves cleanly from the now-consistent dcache.
     let p = vfs::path_lookup_path(root.clone(), root.clone(), "/d/leaf", LookupFlags::default())
         .expect("walk completes despite a mid-walk rename");
-    assert_eq!(p.inode.ino(), 0xC, "result is correct (restart re-resolved, not torn)");
+    assert_eq!(p.inode().ino(), 0xC, "result is correct (restart re-resolved, not torn)");
     assert_eq!(TRIG.fired.load(Ordering::SeqCst), 1,
         "the rename fired once DURING the walk — proving the seqretry restart path ran");
 }
@@ -137,7 +137,7 @@ fn concurrent_renames_never_tear_the_result() {
     for _ in 0..4000u32 {
         let p = vfs::path_lookup_path(root.clone(), root.clone(), "/a/b/c", LookupFlags::default())
             .expect("walk completes under concurrent renames");
-        assert_eq!(p.inode.ino(), 0xC, "result never torn by a concurrent rename");
+        assert_eq!(p.inode().ino(), 0xC, "result never torn by a concurrent rename");
     }
     mover.join().unwrap();
 }

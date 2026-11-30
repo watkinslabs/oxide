@@ -19,7 +19,7 @@ pub(crate) fn sys_fchmodat_flags(args: &SyscallArgs, flags: u32) -> i64 {
     #[cfg(feature = "debug-mount")]
     let empty_path = crate::namei_common::read_user_path(args.a1).map(|p| p.is_empty()).unwrap_or(false);
     let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
-    let (inode, mnt_id) = match resolve_at_target_mnt(args.a0 as i32, args.a1, flags, follow) {
+    let path = match resolve_at_target_mnt(args.a0 as i32, args.a1, flags, follow) {
         Ok(p) => p, Err(rv) => {
             #[cfg(feature = "debug-mount")]
             if empty_path { log_fchmodat_empty(args.a0 as i32, rv); }
@@ -30,7 +30,7 @@ pub(crate) fn sys_fchmodat_flags(args: &SyscallArgs, flags: u32) -> i64 {
             return rv;
         }
     };
-    let rv = do_chmod(&inode, mnt_id, args.a2 as u16);
+    let rv = do_chmod(&path, args.a2 as u16);
     #[cfg(feature = "debug-mount")]
     if empty_path { log_fchmodat_empty(args.a0 as i32, rv); }
     #[cfg(feature = "debug-mount")]

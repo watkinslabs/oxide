@@ -41,12 +41,13 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
     };
     #[cfg(feature = "debug-syscost")]
     let __ph_resolve = core::cell::Cell::new(Some(crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE)));
-    let st = match crate::pathresolve::with_stat_target_at(dirfd, path_ptr, lf, |dentry, inode, mnt_id| {
+    let st = match crate::pathresolve::with_stat_target_at(dirfd, path_ptr, lf, |dentry, inode, mount| {
         #[cfg(feature = "debug-syscost")]
         drop(__ph_resolve.take());
         #[cfg(feature = "debug-syscost")]
         let _attr = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_GETATTR);
-        vfs::vfs_getattr(dentry, inode, &vfs::mount::idmap_for(mnt_id))
+        let idmap = mount.map(|pin| pin.mount().idmap());
+        vfs::vfs_getattr(dentry, inode, idmap.as_deref().unwrap_or(&vfs::IDENTITY))
     }) {
         Ok(Ok(st)) => st,
         Ok(Err(e)) => return -(e as i64),

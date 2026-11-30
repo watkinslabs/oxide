@@ -66,7 +66,7 @@ fn error_exit_leaves_dcache_usable() {
         Some(VfsError::Enoent));
     let ok = vfs::path_lookup_path(root.clone(), root.clone(), "/a/hostname", LookupFlags::default())
         .expect("cache usable after an erroring walk");
-    assert_eq!(ok.inode.ino(), 0xC);
+    assert_eq!(ok.inode().ino(), 0xC);
 }
 
 #[test]

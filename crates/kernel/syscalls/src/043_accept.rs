@@ -167,7 +167,7 @@ fn accept_common(args: &SyscallArgs, flags: u64) -> i64 {
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
         Some(cred) => cred, None => refuse!(-(Errno::Esrch.as_i32() as i64)),
     };
-    let file = vfs::File::new_at(inode, dentry, fl, 0, file_cred);
+    let file = vfs::File::new_anonymous(inode, dentry, fl, file_cred);
     if let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) {
         net::bind_file(&file, &sock);
     }

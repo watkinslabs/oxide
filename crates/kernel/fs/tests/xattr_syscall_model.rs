@@ -32,7 +32,7 @@ fn tree() -> Arc<Dentry> {
 fn resolve(root: &Arc<Dentry>, path: &str, follow: bool) -> InodeRef {
     let lf = LookupFlags { no_follow_final: !follow, follow, ..Default::default() };
     vfs::path_lookup_at_root_cred(root.clone(), 0, root.clone(), 0, path, lf, vfs::Cred::root())
-        .expect("lookup").inode
+        .expect("lookup").inode().clone()
 }
 
 #[test]

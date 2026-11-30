@@ -183,7 +183,7 @@ fn sock_inode(ino: u64) -> InodeRef {
 
 fn path_of(dentry: Arc<Dentry>) -> VfsPath {
     let inode = dentry.inode().expect("test dentry inode");
-    VfsPath { mnt_id: 1, dentry, inode, last_component: None }
+    VfsPath::new(0, dentry, inode, None).unwrap()
 }
 
 fn resolve_domain(parent: Option<&Arc<Domain>>, rules: &[InodeRef]) -> Arc<Domain> {
@@ -200,7 +200,7 @@ fn owner_socket(owner: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, vf
     let sock = Arc::new(crate::sock::InetSocket::new_unix());
     let inode = crate::sock::make_inet_socket_inode(sock.clone());
     let dentry = Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
-    let file = vfs::File::new_at(inode, dentry, vfs::OpenFlags::O_RDWR, 0,
+    let file = vfs::File::new_anonymous(inode, dentry, vfs::OpenFlags::O_RDWR,
         vfs::FileCred::root().with_security(owner));
     assert!(crate::bind_file(&file, &sock));
     (sock, file)

@@ -41,10 +41,10 @@ fn mount_target_keeps_walked_parent_mount_identity_for_shared_dentry() {
     let proc_vp = vfs::path_lookup_at_root_cred(
         root.clone(), root_id, root.clone(), root_id, "/proc",
         LookupFlags::default(), Cred::root()).expect("proc path");
-    let proc_id = proc_vp.mnt_id;
+    let proc_id = proc_vp.mnt_id();
 
     let stage_proc = common::dentry("/stage/proc");
-    vfs::mount::register_bind_clone_under(root_id, stage_proc.clone(), proc_id, proc_vp.dentry.clone())
+    vfs::mount::register_bind_clone_under(root_id, stage_proc.clone(), proc_id, proc_vp.dentry().clone())
         .expect("stage proc bind");
     let stage_proc_id = vfs::mount::mount_at_path_exact(&stage_proc).expect("stage proc mount").mnt_id;
 
@@ -55,9 +55,9 @@ fn mount_target_keeps_walked_parent_mount_identity_for_shared_dentry() {
         root.clone(), root_id, root, root_id, "/stage/proc/kallsyms", Cred::root())
         .expect("staged kallsyms target");
 
-    assert!(Arc::ptr_eq(&src.dentry, &target.mountpoint),
+    assert!(Arc::ptr_eq(src.dentry(), &target.mountpoint),
         "bind clone should share the procfs leaf dentry");
-    assert_eq!(target.parent.mnt_id, stage_proc_id,
+    assert_eq!(target.parent.mnt_id(), stage_proc_id,
         "mount-target lookup must return the walked bind mount parent, not the source /proc parent");
 }
 
@@ -78,12 +78,12 @@ fn mount_target_accepts_resolved_dot_components() {
     let dot = vfs::mountpoint_lookup_at_root_cred(
         work.clone(), root_id, root.clone(), root_id, ".", Cred::root(),
     ).expect("relative dot mount target");
-    assert_eq!(dot.parent.mnt_id, root_id);
+    assert_eq!(dot.parent.mnt_id(), root_id);
     assert!(Arc::ptr_eq(&dot.mountpoint, &work));
 
     let dotdot = vfs::mountpoint_lookup_at_root_cred(
         work, root_id, root.clone(), root_id, "..", Cred::root(),
     ).expect("relative dotdot mount target");
-    assert_eq!(dotdot.parent.mnt_id, root_id);
+    assert_eq!(dotdot.parent.mnt_id(), root_id);
     assert!(Arc::ptr_eq(&dotdot.mountpoint, &root));
 }

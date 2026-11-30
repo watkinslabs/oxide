@@ -29,22 +29,22 @@ use super::types::VfsPath;
 pub fn vfs_create_at(dir: &VfsPath, name: &str, mode: u32, ctx: &CreateCtx<'_>)
     -> KResult<(InodeRef, Arc<Dentry>)>
 {
-    let _write = crate::mount::mount_write_guard(dir.mnt_id)?;
-    may_create(&dir.inode, ctx.cred)?;
+    let _write = dir.write_guard()?;
+    may_create(&dir.inode(), ctx.cred)?;
     // A new name changes the directory, so a delegation holder's cached listing
     // must be recalled before the object appears. After the permission gate: a
     // caller who may not create here must not be able to recall someone else's
     // delegation. One place, so every in-kernel creator does it.
-    crate::file::break_deleg(&dir.inode)?;
+    crate::file::break_deleg(&dir.inode())?;
     // The parent's `i_rwsem` is held EXCLUSIVE across the backend create, so a
     // second creator of the same name sees the first one's entry.
-    let _dir_lock = dir.inode.inode_lock();
-    dir.inode.check_live_dir()?;
-    let inode = dir.inode.create_child_unchecked(name, mode, ctx)?;
-    crate::namei::inode_created(&dir.inode, &inode, name);
-    let dentry = crate::file::publish_open_dentry(&dir.dentry, name, inode);
+    let _dir_lock = dir.inode().inode_lock();
+    dir.inode().check_live_dir()?;
+    let inode = dir.inode().create_child_unchecked(name, mode, ctx)?;
+    crate::namei::inode_created(&dir.inode(), &inode, name);
+    let dentry = crate::file::publish_open_dentry(&dir.dentry(), name, inode);
     let inode = dentry.inode().ok_or(crate::VfsError::Enoent)?;
     drop(_dir_lock);
-    crate::file::fire_dirent_create(&dir.inode, name, false);
+    crate::file::fire_dirent_create(&dir.inode(), name, false);
     Ok((inode, dentry))
 }

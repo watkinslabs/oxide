@@ -39,7 +39,7 @@ fn log_access_rofs_detail(dirfd: i32, path_ptr: u64, vp: &vfs::VfsPath, m: &vfs:
         klog::write_raw(b" path=");
         klog::write_raw(path.as_bytes());
         klog::write_raw(b" resolved_mnt=");
-        klog::write_dec_u64(vp.mnt_id);
+        klog::write_dec_u64(vp.mnt_id());
         klog::write_raw(b" mount_ns=");
         klog::write_dec_u64(m.namespace_id());
         klog::write_raw(b" mnt_flags=0x");
@@ -86,8 +86,8 @@ pub(crate) fn do_access(dirfd: i32, path_ptr: u64, mode: u32, flags: u32) -> i64
             return rv;
         }
     };
-    if mode & X_OK != 0 && matches!(vp.inode.file_type(), vfs::FileType::Regular) {
-        if let Some(m) = vfs::mount::mount_by_id(vp.mnt_id) {
+    if mode & X_OK != 0 && matches!(vp.inode().file_type(), vfs::FileType::Regular) {
+        if let Some(m) = vp.mount_pin().map(|pin| pin.mount()) {
             if m.is_noexec() {
                 #[cfg(feature = "debug-mount")]
                 log_runtime_access("access_noexec", dirfd, path_ptr, -(Errno::Eacces.as_i32() as i64));
@@ -104,10 +104,10 @@ pub(crate) fn do_access(dirfd: i32, path_ptr: u64, mode: u32, flags: u32) -> i64
         log_runtime_access("access", dirfd, path_ptr, 0);
         return 0;
     } // F_OK: existence only (already resolved).
-    match vfs::inode_permission(&vp.inode, mask, &cred) {
+    match vfs::inode_permission(vp.inode(), mask, &cred) {
         Ok(())  => {
-            if mode & W_OK != 0 && !access_special_file(vp.inode.file_type()) {
-                if let Some(m) = vfs::mount::mount_by_id(vp.mnt_id) {
+            if mode & W_OK != 0 && !access_special_file(vp.inode().file_type()) {
+                if let Some(m) = vp.mount_pin().map(|pin| pin.mount()) {
                     if m.is_readonly() {
                         #[cfg(feature = "debug-mount")]
                         {

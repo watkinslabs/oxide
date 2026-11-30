@@ -21,13 +21,13 @@ fn resolve_block_source(
     access: u32,
 ) -> vfs::KResult<(Arc<dyn block::BlockDevice>, Option<u64>)> {
     let vp = crate::pathresolve::resolve_path_raw(source, false)?;
-    if vp.inode.file_type() != FileType::BlockDev {
+    if vp.inode().file_type() != FileType::BlockDev {
         return Err(vfs::VfsError::Enotblk);
     }
-    if !vfs::may_open_dev(vp.mnt_id) {
+    if !vp.mount_pin().is_some_and(|pin| vfs::may_open_dev_mount(pin.mount())) {
         return Err(vfs::VfsError::Eacces);
     }
-    let rdev = vp.inode.rdev();
+    let rdev = vp.inode().rdev();
     // Linux `lookup_bdev` checks nodev but not block-inode DAC.
     // `bdev_file_open_by_dev` then checks device policy before ENXIO.
     vfs::device_permission(FileType::BlockDev, rdev, access)?;

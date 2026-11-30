@@ -53,6 +53,14 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
         Ok(p) => p,
         Err(e) => return crate::namei_common::errno_from_vfs(e),
     };
+    let result = unmount_path(cur, &resolved, flags);
+    resolved.put_no_expire();
+    result
+}
+
+/// Run unmount with the resolver's single mount reference. # C: O(N_subtree)
+fn unmount_path(cur: &sched::Task, resolved: &vfs::VfsPath, flags: u64) -> i64 {
+    use vfs::mount::MNT_FORCE;
     // Linux `ksys_umount` resolves the path (`user_path_at`) BEFORE `path_umount`
     // → `can_umount`, whose rungs run in THIS order: `may_mount()`,
     // `path_mounted()`, `check_mnt()`, `MNT_LOCKED`, then the `MNT_FORCE`
@@ -63,17 +71,17 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
     // crosses into the mounted filesystem at the final component, so a mount
     // target lands on that filesystem's root dentry; anything else names a
     // directory inside a filesystem, not a mount.
-    let at_mount_root = vfs::mount::root_dentry_for_mount_id(resolved.mnt_id)
-        .map(|r| Arc::ptr_eq(&resolved.dentry, &r)).unwrap_or(false);
+    let at_mount_root = resolved.mount_pin().and_then(|pin| pin.mount().mnt_root())
+        .map(|r| Arc::ptr_eq(resolved.dentry(), &r)).unwrap_or(false);
     if !at_mount_root { return -(Errno::Einval.as_i32() as i64); }
-    let Some(target_mount) = vfs::mount::mount_by_id(resolved.mnt_id) else {
+    let Some(target_mount) = resolved.mount_pin().map(|pin| pin.mount()) else {
         return -(Errno::Einval.as_i32() as i64);
     };
     // `check_mnt` + the optimistic `MNT_LOCKED` test. `do_umount` repeats both
     // under the namespace lock (they live in [`vfs::mount::umount_check`]);
     // Linux tests them here first because they are cheap and they must outrank
     // the force rung.
-    if !vfs::mount::check_mnt(&target_mount) { return -(Errno::Einval.as_i32() as i64); }
+    if !vfs::mount::check_mnt(target_mount) { return -(Errno::Einval.as_i32() as i64); }
     if target_mount.is_locked() { return -(Errno::Einval.as_i32() as i64); }
     // `if (flags & MNT_FORCE && !ns_capable(sb->s_user_ns, CAP_SYS_ADMIN))
     // return -EPERM` — a forced unmount needs authority over the FILESYSTEM's
@@ -81,7 +89,7 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
     if (flags & MNT_FORCE) != 0 && !cur.has_cap(sched::cap::SYS_ADMIN) {
         return -(Errno::Eperm.as_i32() as i64);
     }
-    let _display = vfs::mount::render_path_for_mount(resolved.mnt_id, &resolved.dentry);
+    let _display = vfs::mount::render_path_for_mount(resolved.mnt_id(), resolved.dentry());
     if fs::selinux::perm::superblock_permission(&target_mount.sb(), "unmount").is_err() {
         return -(Errno::Eacces.as_i32() as i64);
     }
@@ -96,9 +104,9 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
     // expiry that unmounts on the FIRST call tears mounts down the moment they
     // go briefly idle), MNT_LOCKED (an unprivileged user namespace must not
     // reveal what a locked mount covers), and `check_mnt`.
-    let root_mnt = cur.fs_context_snapshot().root_vfs().map(|r| r.mnt_id);
+    let root_mnt = cur.fs_root_vfs().map(|r| r.mnt_id());
     let Some(facts) = vfs::mount::umount_facts(
-        resolved.mnt_id, flags, root_mnt, cur.has_cap(sched::cap::SYS_ADMIN)) else {
+        resolved.mnt_id(), flags, root_mnt, cur.has_cap(sched::cap::SYS_ADMIN)) else {
         return -(Errno::Einval.as_i32() as i64);
     };
     let plan = vfs::mount::umount_check(flags, &facts);
@@ -124,7 +132,7 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
         // reconfigures the superblock read-only rather than detaching it —
         // there is nothing underneath to expose.
         return match vfs::mount::mnt_setattr_attached(
-            resolved.mnt_id, vfs::mount::MNT_RDONLY, 0, None, false) {
+            resolved.mnt_id(), vfs::mount::MNT_RDONLY, 0, None, false) {
             Ok(()) => 0,
             Err(e) => crate::namei_common::errno_from_vfs(e),
         };
@@ -148,8 +156,8 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
     // the rules themselves are unit-tested in `vfs::mount::{shrink,busy}`.
     let recursive = outcome == vfs::mount::Umount::DetachTree;
     if !recursive {
-        vfs::mount::shrink_submounts(&target_mount);
-        if vfs::mount::propagate_mount_busy(&target_mount, vfs::mount::UMOUNT_SYSCALL_REFCNT) {
+        vfs::mount::shrink_submounts(target_mount);
+        if vfs::mount::propagate_mount_busy(target_mount, vfs::mount::UMOUNT_SYSCALL_REFCNT) {
             return -(Errno::Ebusy.as_i32() as i64);
         }
     }
@@ -157,7 +165,7 @@ fn sys_umount2_impl(args: &SyscallArgs) -> i64 {
     // the mount id back to it. `umount_check`'s `has_parent` rung already
     // refused a namespace root, which is the only mount without one. Resolved
     // AFTER the shrink: it reaps mounts, never the target itself.
-    let Some((target_d, _)) = vfs::mount::mountpoint_of(resolved.mnt_id) else {
+    let Some((target_d, _)) = vfs::mount::mountpoint_of(resolved.mnt_id()) else {
         return -(Errno::Einval.as_i32() as i64);
     };
     // `s_dev` of the filesystem this mount exposes, captured while the mount is

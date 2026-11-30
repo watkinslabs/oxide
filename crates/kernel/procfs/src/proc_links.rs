@@ -64,12 +64,7 @@ impl InodeOps for ProcLinkOps {
         if let Some(d) = inode.private::<ProcLinkData>() {
             if let Some((tid_opt, fd)) = d.jump_fd {
                 if let Some(f) = sched::proclink::proc_fd_file(tid_opt, fd) {
-                    return Ok(LinkTarget::Jump(VfsPath {
-                        mnt_id: f.mnt_id(),
-                        dentry: f.dentry().clone(),
-                        inode:  f.inode().clone(),
-                        last_component: None,
-                    }));
+                    return Ok(LinkTarget::Jump(VfsPath::from_file(&f)));
                 }
                 return Err(VfsError::Enoent);
             }

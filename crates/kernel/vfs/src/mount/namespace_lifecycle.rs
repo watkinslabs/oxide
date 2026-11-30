@@ -1,12 +1,17 @@
 /// `mntget` (Linux `mntget`): pin a long-lived external reference on `m`. # C: O(1)
 pub fn mntget(m: &Arc<Mount>) {
     m.mnt_count.fetch_add(1, Ordering::AcqRel);
-    m.mnt_internal_flags.fetch_and(!MNT_EXPIRE_MARK, Ordering::AcqRel);
 }
 
 /// `mntput` (Linux `mntput_no_expire`): drop a long-lived mount reference.
 /// # C: O(1) (O(tree) on last)
 pub fn mntput(m: &Arc<Mount>) {
+    m.mnt_internal_flags.fetch_and(!MNT_EXPIRE_MARK, Ordering::AcqRel);
+    mntput_no_expire(m);
+}
+
+/// Release a reference without changing the expiry mark used by umount. # C: O(1)
+pub fn mntput_no_expire(m: &Arc<Mount>) {
     let prev = m.mnt_count.fetch_sub(1, Ordering::AcqRel);
     hal::kassert!(prev > 0, "mntput: mount reference underflow");
     if prev == 1 {

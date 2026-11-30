@@ -1,219 +1,110 @@
-extern crate alloc;
+//! Owning name-resolution state and bounded rename restart policy.
 use alloc::sync::Arc;
-
-use crate::dentry::Dentry;
-use crate::inode::InodeRef;
-use crate::types::{KResult, VfsError};
-
-use super::{dotdot_step, follow_mount_down, Cred, LookupFlags, VfsPath};
+use crate::{Dentry, KResult, VfsError};
+use super::{Cred, LookupFlags, VfsPath};
 
 pub struct Nameidata {
-    pub cur_mnt_id: u64,
-    pub cur_dentry: Arc<Dentry>,
-    pub cur_inode: InodeRef,
-    pub root_mnt_id: u64,
-    pub root_dentry: Arc<Dentry>,
-    /// Inode paired with `root_dentry`, matching Linux's `nd->root` path
-    /// snapshot. Absolute walks reuse it instead of taking the dentry inode
-    /// lock a second time at the root jump.
-    pub root_inode: InodeRef,
-    /// Linux `nd->depth` — symlink NESTING depth: the count of suspended
-    /// link-remainder frames currently on the resume stack (rises on a frame
-    /// push, falls on `put_link` resume). Capped at [`MAX_NESTED_LINKS`].
+    pub current: VfsPath,
+    pub root: VfsPath,
     pub depth: u32,
-    /// Linux `nd->total_link_count` — TOTAL symlinks followed in this
-    /// resolution (monotonic, never decremented). Capped at
-    /// [`MAX_SYMLINK_DEPTH`] (`MAXSYMLINKS` = 40) — the cycle guard.
     pub total_link_count: u32,
     pub flags: LookupFlags,
     pub cred: Cred,
-    /// LOOKUP_RCU live state (Linux `nd->flags & LOOKUP_RCU`). Seeded from
-    /// `flags.rcu`; CLEARED by `unlazy_walk` (legitimized → ref walk) or by
-    /// `terminate_walk` (error/teardown exit). Persists across a bounded
-    /// rename-seqretry restart so a still-lazy walk re-attempts in rcu mode;
-    /// a fallback restart clears it so the retry is a plain ref walk.
     pub rcu: bool,
 }
 
-/// Bounded number of whole-walk restarts (Linux retries the lock-free walk a
-/// bounded number of times before falling to the ref walk). On exhaustion the
-/// walk PROCEEDS with the Arc-walk result (seqretries ignored) — the `Arc`
-/// already guarantees memory safety, so this bounded-degrade valve can never
-/// livelock the walk (the apex boot-safety property of the D22 work).
 const MAX_WALK_RESTARTS: u32 = 16;
-
-/// One pass of the component walk either RESOLVED a final `VfsPath`, or hit a
-/// rename-seqretry / rcu-legitimize failure that demands a bounded RESTART
-/// (Linux `retry_estale` / `try_to_unlazy` failure → re-walk).
 pub(crate) enum WalkOutcome { Done(VfsPath), Restart }
 
 impl Nameidata {
-    /// Build the walk state from a `start` (dirfd/cwd base) and a resolution
-    /// `root`. Both are normalised through any mountpoint they sit on (Linux
-    /// holds `(vfsmount, dentry)`; a covered base resolves inside the mounted
-    /// fs). # C: O(start/root mount stack)
+    /// Resolve legacy bare bases to retained namespace positions. # C: O(mount depth)
     pub fn new(start: Arc<Dentry>, root: Arc<Dentry>, flags: LookupFlags, cred: Cred) -> KResult<Self> {
         let namespace = crate::mount::current_namespace();
         let ns = namespace.id();
-        // Seed each follow-down with the mount that CONTAINS the base dentry, not
-        // the ns-root mount. The caller hands bare dentries (no `vfsmount`); a
-        // base sitting inside a sub-mount (chroot/pivot staging dir) lives in that
-        // sub-mount, not the root, so `__lookup_mnt(cur_mnt_id, d)` must key on the
-        // true containing mount for the crossing to resolve. The seed `mnt_id` the
-        // walk carries is the design linchpin — ns-correctness flows from
-        // `cur_mnt_id` through the `(parent_mnt_id, dentry)` strict hash.
-        let (root, root_base) = match crate::mount::namespace_root_path(ns, &root) {
-            Some((mnt_id, dentry)) => (dentry, mnt_id),
-            None => {
-                let mnt_id = crate::mount::containing_mount_id(ns, &root);
-                (root, mnt_id)
-            }
+        let retain = |dentry: Arc<Dentry>| -> KResult<VfsPath> {
+            let (id, dentry) = crate::mount::namespace_root_path(ns, &dentry)
+                .unwrap_or_else(|| (crate::mount::containing_mount_id(ns, &dentry), dentry));
+            let inode = dentry.inode().ok_or(VfsError::Enoent)?;
+            let mut path = VfsPath::new(id, dentry, inode, None)?;
+            path.follow_mounts()?;
+            Ok(path)
         };
-        let (mut root_dentry, ri, mut root_mnt_id) = follow_mount_down(root, root_base)?;
-        let (start, start_base) = match crate::mount::namespace_root_path(ns, &start) {
-            Some((mnt_id, dentry)) => (dentry, mnt_id),
-            None => {
-                let mnt_id = crate::mount::containing_mount_id(ns, &start);
-                (start, mnt_id)
-            }
-        };
-        let (cur_dentry, cur_inode, cur_mnt_id) = follow_mount_down(start, start_base)?;
-        // RESOLVE_IN_ROOT (openat2): the dirfd (START) becomes the resolution
-        // root, so `to_root()` (absolute paths / absolute symlink restarts) and
-        // `dotdot_step` (`..` clamp) all confine to it, overriding the passed
-        // `root` (Linux sets `nd->root = nd->path` for LOOKUP_IS_SCOPED+IN_ROOT).
-        // RESOLVE_BENEATH (`beneath_exdev`) likewise scopes resolution to the
-        // dirfd, but ERRORS on escape (handled in `walk`) instead of clamping.
-        let root_inode = if flags.in_root || flags.beneath_exdev {
-            root_dentry = cur_dentry.clone(); root_mnt_id = cur_mnt_id; cur_inode.clone()
-        } else { ri };
-        let rcu = flags.rcu;
-        Ok(Nameidata { cur_mnt_id, cur_dentry, cur_inode, root_mnt_id, root_dentry, root_inode, depth: 0, total_link_count: 0, flags, cred, rcu })
+        let root = retain(root)?;
+        let start = retain(start)?;
+        Self::from_paths(start, root, flags, cred)
     }
 
-    /// Build the walk state for an `*at` resolution whose `start`/`root` arrive
-    /// WITH their real mount ids (the dirfd `File` carries `f.mnt_id()`; the cwd
-    /// `VfsPath` carries `mnt_id`). Unlike [`Nameidata::new`], this SKIPS the
-    /// `containing_mount_id` guess — the caller already knows the mount the base
-    /// lives in (the file was opened through it), so the seed `mnt_id` is the
-    /// exact mount, not a region-containment best-guess. This is what makes a
-    /// dirfd that names a BIND mount resolve relative paths (and `..`) through
-    /// the bind's own mount identity instead of the canonical mount the
-    /// stringified `absolute_path()` would re-resolve to (D17 / dcache D16). Both
-    /// ids are still normalised through any over-mount via `follow_mount_down`.
-    /// # C: O(start/root mount stack)
-    pub fn new_at(
-        start: Arc<Dentry>, start_mnt_id: u64,
-        root: Arc<Dentry>, root_mnt_id: u64,
-        flags: LookupFlags, cred: Cred,
-    ) -> KResult<Self> {
-        // The caller supplied full `struct path` identities. They are already
-        // post-crossing positions; following mounts again can cross into a
-        // different stack layered on the same dentry (pivot_root(stage,stage)
-        // leaves old-root mounted under the new `/`).
-        let mut root_dentry = root;
-        let mut root_mnt_id = root_mnt_id;
-        let cur_dentry = start;
-        let cur_inode = cur_dentry.inode().ok_or(VfsError::Enoent)?;
-        let cur_mnt_id = start_mnt_id;
-        let mut root_inode = if Arc::ptr_eq(&cur_dentry, &root_dentry) {
-            cur_inode.clone()
-        } else {
-            root_dentry.inode().ok_or(VfsError::Enoent)?
-        };
-        // RESOLVE_IN_ROOT / RESOLVE_BENEATH: the dirfd (START) IS the resolution
-        // root (same override as `new`).
-        if flags.in_root || flags.beneath_exdev {
-            root_dentry = cur_dentry.clone(); root_mnt_id = cur_mnt_id; root_inode = cur_inode.clone();
-        }
-        let rcu = flags.rcu;
-        Ok(Nameidata { cur_mnt_id, cur_dentry, cur_inode, root_mnt_id, root_dentry, root_inode, depth: 0, total_link_count: 0, flags, cred, rcu })
+    /// Acquire published numeric bases once; owned callers use from_paths. # C: O(log mounts)
+    pub fn new_at(start: Arc<Dentry>, start_id: u64, root: Arc<Dentry>, root_id: u64,
+        flags: LookupFlags, cred: Cred) -> KResult<Self> {
+        let inode = start.inode().ok_or(VfsError::Enoent)?;
+        let root_inode = if Arc::ptr_eq(&start, &root) { inode.clone() }
+            else { root.inode().ok_or(VfsError::Enoent)? };
+        let start = VfsPath::new(start_id, start, inode, None)?;
+        let root = VfsPath::new(root_id, root, root_inode, None)?;
+        Self::from_paths(start, root, flags, cred)
     }
 
-    /// Reset the current position to the resolution root (absolute path /
-    /// absolute symlink target). # C: O(1)
+    /// Start from already-owned paths, including namespace-detached mounts. # C: O(1)
+    pub fn from_paths(current: VfsPath, root: VfsPath, flags: LookupFlags, cred: Cred) -> KResult<Self> {
+        let root = if flags.in_root || flags.beneath_exdev { current.clone() } else { root };
+        let rcu = flags.rcu;
+        Ok(Self { current, root, depth: 0, total_link_count: 0, flags, cred, rcu })
+    }
+
+    /// Reset to the retained resolution root. # C: O(1)
     pub(super) fn to_root(&mut self) -> KResult<()> {
-        self.cur_dentry = self.root_dentry.clone();
-        self.cur_mnt_id = self.root_mnt_id;
-        self.cur_inode = self.root_inode.clone();
+        self.current = self.root.clone();
         Ok(())
     }
 
-    /// `..` — `follow_dotdot` clamped at the resolution root. Returns `true`
-    /// when the step was an escape attempt clamped at the root (the caller
-    /// turns this into `EXDEV` under `beneath_exdev`). # C: O(stack)
-    pub(super) fn handle_dotdot(&mut self) -> bool {
-        dotdot_step(
-            &mut self.cur_dentry, &mut self.cur_mnt_id, &mut self.cur_inode,
-            &self.root_dentry, self.root_mnt_id,
-        )
-    }
-
-    /// `terminate_walk` — the SINGLE error/teardown exit
-    /// of the walk. In the default ref/Arc walk the resolver pins NOTHING via
-    /// `d_count` (the `Arc` in `cur_dentry` is the only hold and drops on
-    /// return), so the body is the rcu-mode unwind: leave LOOKUP_RCU
-    /// (`nd->flags &= ~LOOKUP_RCU`) so any restart begins as a clean ref walk
-    /// and no lazy read-side leaks out of the failed resolution. Returns `e`
-    /// unchanged so every error site funnels through one exit
-    /// (`Err(self.terminate_walk(e))`). D28: lands the single-exit plumbing —
-    /// load-bearing once a real rcu read-side / saved-link `d_count` stack is
-    /// held (Step C / a later lane); a no-op net effect on the Arc walk today.
-    /// # C: O(1)
-    pub(super) fn terminate_walk(&mut self, e: VfsError) -> VfsError {
-        self.rcu = false;
-        e
-    }
-
-    /// `unlazy_walk` / `try_to_unlazy` — leave LOOKUP_RCU
-    /// at a point that must block or take a lock (symlink `get_link`, mount
-    /// crossing, the final component, a blocking permission check, or a dcache
-    /// miss that needs `i_op->lookup` under `i_rwsem`). LEGITIMIZE the freshly
-    /// resolved `child`: the dcache probe already returned an owning `Arc`, so
-    /// it supplies the lifetime hold that Linux's raw-pointer d_count would
-    /// provide. Re-validate the per-dentry (`cseq`) and global (`m_seq`) rename
-    /// seqcounts before continuing. On success drop RCU mode and continue as a
-    /// ref/Arc walk; on failure return `false` so the caller restarts.
-    /// # C: O(1)
-    pub(super) fn unlazy_walk(&mut self, child: &Arc<Dentry>, cseq: u32, m_seq: u32) -> bool {
-        if !self.rcu { return true; }
-        // Clear RCU before consuming the validation result. A raced dentry
-        // restarts from the saved root in the ordinary reference walk.
-        self.rcu = false;
-        let raced = child.read_seqretry(cseq) || crate::dcache::rename_lock_retry(m_seq);
-        !raced
-    }
-
-    /// Resolve `path` from the current state to a final `VfsPath`. Drives a
-    /// BOUNDED restart loop over [`walk_inner`]: a rename raced mid-walk (the
-    /// D22 per-component `d_seq` / global `rename_lock` seqretry) or an rcu
-    /// legitimize failure restarts the walk from the snapshotted start, up to
-    /// [`MAX_WALK_RESTARTS`]; on exhaustion a final un-validated pass PROCEEDS
-    /// with the Arc-walk result (the bounded-degrade valve — cannot livelock).
-    /// All errors exit through the single [`terminate_walk`]. # C:
-    /// O(restarts × components × dir-lookup) + O(symlinks)
-    pub fn walk(&mut self, path: &str) -> KResult<VfsPath> {
-        // Snapshot the start position so a restart re-walks from scratch.
-        let s_mnt = self.cur_mnt_id;
-        let s_dentry = self.cur_dentry.clone();
-        let s_inode = self.cur_inode.clone();
-        let mut attempt = 0u32;
+    /// Ascend and clamp at the exact retained mount/dentry resolution root. # C: O(mount depth)
+    pub(super) fn handle_dotdot(&mut self) -> KResult<bool> {
         loop {
-            let validate = attempt < MAX_WALK_RESTARTS;
-            match self.walk_inner(path, validate) {
-                Ok(WalkOutcome::Done(p)) => return Ok(p),
-                Ok(WalkOutcome::Restart) => {
-                    attempt += 1;
-                    self.cur_mnt_id = s_mnt;
-                    self.cur_dentry = s_dentry.clone();
-                    self.cur_inode = s_inode.clone();
-                    self.depth = 0;
-                    self.total_link_count = 0;
-                    // `self.rcu` persists (a seqretry restart re-attempts lazily);
-                    // a fallback restart already cleared it in `unlazy_walk`.
+            if self.current.mnt_id() == self.root.mnt_id()
+                && Arc::ptr_eq(self.current.dentry(), self.root.dentry()) { return Ok(true); }
+            if self.current.dentry().is_root() && self.current.mnt_id() != self.root.mnt_id() {
+                if let Some((point, parent)) = crate::mount::mountpoint_of(self.current.mnt_id()) {
+                    let inode = point.inode().ok_or(VfsError::Enoent)?;
+                    self.current = VfsPath::new(parent, point, inode, None)?;
                     continue;
                 }
-                Err(e) => return Err(self.terminate_walk(e)),
+            }
+            break;
+        }
+        if let Some(parent) = self.current.dentry().parent() {
+            if let Some(inode) = parent.inode() { self.current.set_dentry(parent, inode); }
+        }
+        Ok(false)
+    }
+
+    /// Leave lazy mode on error; retained paths are released by the resolver. # C: O(1)
+    pub(super) fn terminate_walk(&mut self, error: VfsError) -> VfsError {
+        self.rcu = false;
+        error
+    }
+
+    /// Validate rename sequences before leaving lazy mode. # C: O(1)
+    pub(super) fn unlazy_walk(&mut self, child: &Arc<Dentry>, seq: u32, global: u32) -> bool {
+        if !self.rcu { return true; }
+        self.rcu = false;
+        !child.read_seqretry(seq) && !crate::dcache::rename_lock_retry(global)
+    }
+
+    /// Resolve with the existing bounded rename-restart policy. # C: O(restarts × components)
+    pub fn walk(&mut self, path: &str) -> KResult<VfsPath> {
+        let start = self.current.clone();
+        let mut attempt = 0;
+        loop {
+            match self.walk_inner(path, attempt < MAX_WALK_RESTARTS) {
+                Ok(WalkOutcome::Done(path)) => return Ok(path),
+                Ok(WalkOutcome::Restart) => {
+                    attempt += 1;
+                    self.current = start.clone();
+                    self.depth = 0;
+                    self.total_link_count = 0;
+                }
+                Err(error) => return Err(self.terminate_walk(error)),
             }
         }
     }

@@ -20,7 +20,7 @@ use syscall::errno::Errno;
 pub fn read_program(path: &[u8], envp: &[Vec<u8>]) -> Result<Vec<u8>, i32> {
     let vp = resolve(path, envp)?;
     exec_permitted(&vp)?;
-    read_all(&vp.inode).ok_or(-(Errno::Eio.as_i32()))
+    read_all(vp.inode()).ok_or(-(Errno::Eio.as_i32()))
 }
 
 fn resolve(path: &[u8], envp: &[Vec<u8>]) -> Result<vfs::VfsPath, i32> {
@@ -52,25 +52,23 @@ fn lookup(path: &[u8]) -> Result<vfs::VfsPath, i32> {
     let ns = vfs::mount::current_ns();
     let root = vfs::mount::root_path_for_ns(ns).ok_or(-(Errno::Enoent.as_i32()))?;
     let text = vfs::path_from_bytes(path);
-    let root_mnt = root.mnt_id;
-    vfs::path_lookup_at_root_cred(
-        root.dentry.clone(), root_mnt, root.dentry, root_mnt,
+    vfs::path_lookup_owned_cred(&root, &root,
         &text, vfs::LookupFlags::default(), vfs::Cred::root())
         .map_err(errno_of)
 }
 
 fn exec_permitted(vp: &vfs::VfsPath) -> Result<(), i32> {
-    if vp.inode.file_type() != vfs::FileType::Regular {
+    if vp.inode().file_type() != vfs::FileType::Regular {
         // A directory is EACCES to exec, matching the file-type ladder an
         // `execve` applies before it looks at permissions.
         return Err(-(Errno::Eacces.as_i32()));
     }
-    if let Some(m) = vfs::mount::mount_by_id(vp.mnt_id) {
+    if let Some(m) = vp.mount_pin().map(|pin| pin.mount()) {
         if m.is_noexec() || m.sb().is_noexec() || m.sb().is_sb_i_noexec() {
             return Err(-(Errno::Eacces.as_i32()));
         }
     }
-    vfs::inode_permission(&vp.inode, vfs::MAY_EXEC, &vfs::Cred::root()).map_err(errno_of)
+    vfs::inode_permission(vp.inode(), vfs::MAY_EXEC, &vfs::Cred::root()).map_err(errno_of)
 }
 
 fn read_all(inode: &vfs::InodeRef) -> Option<Vec<u8>> {

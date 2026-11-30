@@ -17,7 +17,7 @@ pub fn path_lookup(
     flags: LookupFlags,
 ) -> KResult<(InodeRef, Arc<Dentry>)> {
     let p = path_lookup_path(start, root, path, flags)?;
-    Ok((p.inode, p.dentry))
+    Ok((p.inode().clone(), p.dentry().clone()))
 }
 
 /// Resolve `path` to a full `VfsPath`, preserving the mount identity that owns
@@ -105,23 +105,28 @@ pub fn mountpoint_lookup_at_root_cred(
     path: &str,
     cred: Cred,
 ) -> KResult<MountTarget> {
+    let start = VfsPath::new(start_mnt_id, start.clone(), start.inode().ok_or(VfsError::Enoent)?, None)?;
+    let root = VfsPath::new(root_mnt_id, root.clone(), root.inode().ok_or(VfsError::Enoent)?, None)?;
+    mountpoint_lookup_owned_cred(&start, &root, path, cred)
+}
+
+/// Resolve a mount target from retained start/root paths. # C: O(components + symlinks)
+pub fn mountpoint_lookup_owned_cred(start: &VfsPath, root: &VfsPath, path: &str, cred: Cred) -> KResult<MountTarget> {
     let final_component = path.rsplit('/').find(|component| !component.is_empty());
     if path == "/" || matches!(final_component, Some(".") | Some("..")) {
-        let p = path_lookup_at_root_cred(
-            start, start_mnt_id, root, root_mnt_id, path, LookupFlags::default(), cred)?;
+        let p = path_lookup_owned_cred(start, root, path, LookupFlags::default(), cred)?;
         return Ok(mount_target_from_resolved_path(p));
     }
-    let parent = path_lookup_at_root_cred(
-        start, start_mnt_id, root, root_mnt_id, path,
+    let parent = path_lookup_owned_cred(start, root, path,
         LookupFlags { parent: true, ..Default::default() }, cred)?;
     if parent.last_type() != LastType::Norm { return Err(VfsError::Einval); }
     let name = parent.last_component.as_deref().ok_or(VfsError::Einval)?;
-    let pi = parent.dentry.inode().ok_or(VfsError::Enoent)?;
-    let mountpoint = match crate::d_lookup(&parent.dentry, name) {
+    let pi = parent.dentry().inode().ok_or(VfsError::Enoent)?;
+    let mountpoint = match crate::d_lookup(&parent.dentry(), name) {
         Some(d) if !d.is_negative() => d,
         _ => {
             let ci = pi.lookup(name)?;
-            crate::d_add(&parent.dentry, name, ci)
+            crate::d_add(&parent.dentry(), name, ci)
         }
     };
     Ok(MountTarget { parent, mountpoint })
@@ -134,5 +139,11 @@ pub fn mountpoint_lookup_at_root_cred(
 /// rewritten to the mount's old parent/mountpoint.
 /// # C: O(1)
 pub fn mount_target_from_resolved_path(p: VfsPath) -> MountTarget {
-    MountTarget { mountpoint: p.dentry.clone(), parent: p }
+    MountTarget { mountpoint: p.dentry().clone(), parent: p }
+}
+
+/// Resolve from owning path snapshots without namespace-ID relookup. # C: O(components + symlinks)
+pub fn path_lookup_owned_cred(start: &VfsPath, root: &VfsPath, path: &str,
+    flags: LookupFlags, cred: Cred) -> KResult<VfsPath> {
+    Nameidata::from_paths(start.clone(), root.clone(), flags, cred)?.walk(path)
 }

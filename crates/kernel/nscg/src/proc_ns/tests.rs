@@ -18,7 +18,7 @@ fn symlink(kind: NsKind, owner: NsOwner) -> InodeHold {
 
 fn followed(link: &vfs::InodeRef) -> InodeHold {
     match link.follow_link().unwrap() {
-        LinkTarget::Jump(path) => InodeHold::acquire(&path.inode),
+        LinkTarget::Jump(path) => InodeHold::acquire(path.inode()),
         LinkTarget::Path(_) => panic!("nsfs magic link must jump"),
     }
 }

@@ -167,6 +167,8 @@ must use grouped paths from day one.
    lookup. Mount IDs identify attachments independently of shared device state.
    Open file descriptions retain one mount lifetime pin through final inode
    release. Mount IDs are reporting identity, never a substitute for that pin.
+   Resolved paths retain mount and logical dentry ownership; task contexts,
+   lookup, file open and mutations share that path. IDs derive from the owner.
    Namespace destruction and explicit unmount share the same detach owner.
    Move-only active-superblock owners keep filesystem resources live; metadata
    allocation references do not. Realized contexts and mounts own independent

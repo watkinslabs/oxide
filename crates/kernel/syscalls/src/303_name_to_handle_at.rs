@@ -84,8 +84,8 @@ pub fn sys_name_to_handle_at(args: &SyscallArgs) -> i64 {
             return rv;
         }
     };
-    let inode = path.inode.clone();
-    let mount_id = path.mnt_id;
+    let inode = path.inode().clone();
+    let mount_id = path.mnt_id();
     let is_dir = inode.file_type() == vfs::FileType::Directory;
 
     // A filesystem that cannot turn its own handles back into inodes must not
@@ -94,7 +94,7 @@ pub fn sys_name_to_handle_at(args: &SyscallArgs) -> i64 {
     // inode's own back-pointer is unset on every filesystem that synthesizes
     // its inodes, which is precisely the set that overrides the handle width.
     let sb = vfs::export::export_sb(
-        vfs::mount::mount_by_id(mount_id).map(|m| m.sb().clone()), inode.i_sb());
+        path.mount_pin().map(|pin| pin.mount().sb().clone()), inode.i_sb());
     if let Some(sb) = sb.as_ref() {
         if !vfs::export::can_encode_fh(sb) { return err(Errno::Eopnotsupp); }
     }
@@ -123,7 +123,7 @@ pub fn sys_name_to_handle_at(args: &SyscallArgs) -> i64 {
     // alongside AT_HANDLE_CONNECTABLE, so the resolved dentry always has a
     // parent here unless it is a filesystem root.
     let parent = if opts.connectable && !is_dir {
-        let pi = path.dentry.parent().and_then(|p| p.inode());
+        let pi = path.dentry().parent().and_then(|p| p.inode());
         match pi {
             Some(p) => Some((p.ino(), p.i_generation())),
             None    => return err(Errno::Estale),

@@ -25,8 +25,8 @@ fn staged_root_exposes_plain_ext4_var_tmp_before_pivot() {
         root.clone(), source_root, root.clone(), source_root,
         "/run/systemd/mount-rootfs/var/tmp", LookupFlags::default(), vfs::Cred::root())
         .expect("systemd destination /run/systemd/mount-rootfs/var/tmp must resolve through staged /");
-    assert_eq!(var_tmp.inode.ino(), 0x19, "staged root must expose the source rootfs /var/tmp dentry");
-    assert_eq!(vfs::mount::render_path_for_mount(var_tmp.mnt_id, &var_tmp.dentry),
+    assert_eq!(var_tmp.inode().ino(), 0x19, "staged root must expose the source rootfs /var/tmp dentry");
+    assert_eq!(vfs::mount::render_path_for_mount(var_tmp.mnt_id(), var_tmp.dentry()),
         "/run/systemd/mount-rootfs/var/tmp",
         "rendered identity for plain rootfs children must stay under the staged root");
 }
@@ -84,8 +84,8 @@ fn private_devices_tmpfs_dev_move_into_staged_root_succeeds() {
         new_root.clone(), new_root_id, new_root.clone(), new_root_id, "/dev",
         LookupFlags::default(), vfs::Cred::root())
         .expect("private /dev must survive pivot");
-    assert_eq!(dev.mnt_id, tmp_dev_id, "private /dev mount identity must survive pivot");
-    assert_eq!(dev.inode.ino(), 0x602, "post-pivot /dev must resolve private tmpfs root");
+    assert_eq!(dev.mnt_id(), tmp_dev_id, "private /dev mount identity must survive pivot");
+    assert_eq!(dev.inode().ino(), 0x602, "post-pivot /dev must resolve private tmpfs root");
     let post_pivot = vfs::mount::mount_by_id(tmp_dev_id)
         .expect("post-pivot private /dev mount");
     assert_eq!(post_pivot.flags() & vfs::mount::MNT_RDONLY, 0,

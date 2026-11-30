@@ -174,6 +174,9 @@ impl Mount {
     pub(crate) fn has_live_refs(&self) -> bool { self.mnt_count.load(Ordering::Acquire) > 0 }
 
     /// External reference count, excluding the published mount tree’s reference. # C: O(1)
+    pub fn total_mnt_count(&self) -> i32 { self.mnt_count.load(Ordering::Acquire) }
+
+    /// External references excluding the published tree reference. # C: O(1)
     pub fn mnt_count(&self) -> i32 {
         self.mnt_count.load(Ordering::Acquire) - i32::from(!self.is_detached())
     }
@@ -421,9 +424,7 @@ pub fn root_mount_id(ns: u64) -> Option<u64> { mntns::ns_root_id(ns) }
 /// not chrooted". `None` before the root filesystem is mounted. # C: O(log N)
 pub fn root_path_for_ns(ns: u64) -> Option<crate::VfsPath> {
     let mnt_id = root_mount_id(ns)?;
-    let dentry = crate::mount::root_dentry_for_mount_id(mnt_id)?;
-    let inode = dentry.inode()?;
-    Some(crate::VfsPath { mnt_id, dentry, inode, last_component: None })
+    crate::mount::MountPin::by_id(mnt_id)?.root_path().ok()
 }
 
 /// `mnt_id` of `m`'s parent mount — the value RECORDED at attach. # C: O(1)

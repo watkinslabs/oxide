@@ -13,7 +13,7 @@ fn log_path_error(op: &str, path_ptr: u64, rv: i64) {
 }
 
 /// Resolve a legacy path xattr target; l-variants pass `follow=false`. # C: O(N_path)
-fn resolve_legacy_path(path_ptr: u64, follow: bool) -> Result<(vfs::InodeRef, u64), i64> {
+fn resolve_legacy_path(path_ptr: u64, follow: bool) -> Result<vfs::VfsPath, i64> {
     let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
     resolve_xattr_at_mnt(AT_FDCWD, path_ptr, flags)
 }
@@ -30,11 +30,11 @@ pub fn sys_setxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
     let ctx = match ::fs::xattr::import_set(args.a1, args.a2, args.a3 as usize, args.a4 as u32) {
         Ok(c) => c, Err(rv) => return rv,
     };
-    let (inode, mnt_id) = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
+    let path = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
         #[cfg(feature = "debug-mount")] log_path_error("setxattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = with_mnt_write(mnt_id, || ::fs::xattr::set_on(&inode, ctx));
+    let rv = with_mnt_write(&path, || ::fs::xattr::set_on(path.inode(), ctx));
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("setxattr", args.a0, rv); }
     rv
 }
@@ -45,17 +45,17 @@ pub fn sys_fsetxattr(args: &SyscallArgs) -> i64 {
         Ok(c) => c, Err(rv) => return rv,
     };
     let f = match resolve_fd(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    with_mnt_write(f.mnt_id(), || ::fs::xattr::set_on(f.inode(), ctx))
+    with_mnt_write(&vfs::VfsPath::from_file(&f), || ::fs::xattr::set_on(f.inode(), ctx))
 }
 
 /// `getxattr/lgetxattr` work shared by slots 191/192. # C: O(N_path + N_xattrs)
 pub fn sys_getxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
     let name = match ::fs::xattr::import_name(args.a1) { Ok(n) => n, Err(rv) => return rv };
-    let (inode, _) = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
+    let path = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
         #[cfg(feature = "debug-mount")] log_path_error("getxattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = ::fs::xattr::get_on(&inode, &name, args.a2, args.a3 as usize);
+    let rv = ::fs::xattr::get_on(path.inode(), &name, args.a2, args.a3 as usize);
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("getxattr", args.a0, rv); }
     rv
 }
@@ -69,11 +69,11 @@ pub fn sys_fgetxattr(args: &SyscallArgs) -> i64 {
 
 /// `listxattr/llistxattr` work shared by slots 194/195. # C: O(N_path + N_xattrs)
 pub fn sys_listxattr_path(args: &SyscallArgs, follow: bool) -> i64 {
-    let (inode, _) = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
+    let path = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
         #[cfg(feature = "debug-mount")] log_path_error("listxattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = ::fs::xattr::list_on(&inode, args.a1, args.a2 as usize);
+    let rv = ::fs::xattr::list_on(path.inode(), args.a1, args.a2 as usize);
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("listxattr", args.a0, rv); }
     rv
 }
@@ -87,11 +87,11 @@ pub fn sys_flistxattr(args: &SyscallArgs) -> i64 {
 /// `removexattr/lremovexattr` work shared by slots 197/198. # C: O(N_path + N_xattrs)
 pub fn sys_removexattr_path(args: &SyscallArgs, follow: bool) -> i64 {
     let name = match ::fs::xattr::import_name(args.a1) { Ok(n) => n, Err(rv) => return rv };
-    let (inode, mnt_id) = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
+    let path = match resolve_legacy_path(args.a0, follow) { Ok(p) => p, Err(rv) => {
         #[cfg(feature = "debug-mount")] log_path_error("removexattr_resolve", args.a0, rv);
         return rv;
     } };
-    let rv = with_mnt_write(mnt_id, || ::fs::xattr::remove_on(&inode, &name));
+    let rv = with_mnt_write(&path, || ::fs::xattr::remove_on(path.inode(), &name));
     #[cfg(feature = "debug-mount")] if rv < 0 { log_path_error("removexattr", args.a0, rv); }
     rv
 }
@@ -100,7 +100,7 @@ pub fn sys_removexattr_path(args: &SyscallArgs, follow: bool) -> i64 {
 pub fn sys_fremovexattr(args: &SyscallArgs) -> i64 {
     let name = match ::fs::xattr::import_name(args.a1) { Ok(n) => n, Err(rv) => return rv };
     let f = match resolve_fd(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    with_mnt_write(f.mnt_id(), || ::fs::xattr::remove_on(f.inode(), &name))
+    with_mnt_write(&vfs::VfsPath::from_file(&f), || ::fs::xattr::remove_on(f.inode(), &name))
 }
 
 /// `setxattrat(dfd, path, at_flags, name, xattr_args*, usize)` — slot 463.
@@ -114,7 +114,7 @@ pub fn sys_setxattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_dirfd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    with_mnt_write(p.mnt_id, || ::fs::xattr::set_on(&p.inode, ctx))
+    with_mnt_write(&p, || ::fs::xattr::set_on(p.inode(), ctx))
 }
 
 /// `getxattrat(dfd, path, at_flags, name, xattr_args*, usize)` — slot 464.
@@ -127,7 +127,7 @@ pub fn sys_getxattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_dirfd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    ::fs::xattr::get_on(&p.inode, &name, value_ptr, size)
+    ::fs::xattr::get_on(p.inode(), &name, value_ptr, size)
 }
 
 /// `listxattrat(dfd, path, at_flags, list, size)` — slot 465. Takes the buffer
@@ -139,7 +139,7 @@ pub fn sys_listxattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_fd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    ::fs::xattr::list_on(&p.inode, args.a3, args.a4 as usize)
+    ::fs::xattr::list_on(p.inode(), args.a3, args.a4 as usize)
 }
 
 /// `removexattrat(dfd, path, at_flags, name)` — slot 466. # C: O(N_path + N_xattrs)
@@ -150,5 +150,5 @@ pub fn sys_removexattrat(args: &SyscallArgs) -> i64 {
     let p = match crate::pathresolve::resolve_at_or_fd(args.a0 as i32, args.a1, args.a2 as u32) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    with_mnt_write(p.mnt_id, || ::fs::xattr::remove_on(&p.inode, &name))
+    with_mnt_write(&p, || ::fs::xattr::remove_on(p.inode(), &name))
 }

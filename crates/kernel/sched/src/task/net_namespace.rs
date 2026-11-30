@@ -71,12 +71,13 @@ impl Task {
         self.release_namespaces();
     }
 
-    /// Release namespace membership before publishing terminal task state.
-    /// # C: O(1) + final-owner drop
-    /// # Ctx: caller holds no `TaskPi` or runqueue lock
-    /// # Lk: takes `Namespace` (rank 75), then `TaskPi` (rank 105)
-    /// # Sleeps: no
+    /// Release task resources before publishing terminal task state.
+    /// # C: O(1) + final-owner teardown
+    /// # Ctx: sleepable process or kthread context, IRQs enabled, no caller locks
+    /// # Lk: releases the fs slot lock before path puts and terminal publication
+    /// # Sleeps: yes, final root or pwd dput may evict an inode
     pub fn mark_done(&self) {
+        self.exit_fs();
         // Native NT process/thread handles wait on the task-owned terminal
         // completion before the task's namespaces and scheduler ownership are
         // released. The task Arc retained by the handle keeps this predicate

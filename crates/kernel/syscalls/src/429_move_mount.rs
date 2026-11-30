@@ -31,28 +31,28 @@ fn resolve_move_target_at(dirfd: i32, raw: &str, side: crate::move_mount_policy:
     -> Result<(vfs::MountTarget, alloc::string::String), i64> {
     let raw = trim_move_path(raw)?;
     if let Some(p) = crate::pathresolve::procfd_path(raw) {
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         let target = vfs::mount_target_from_resolved_path(p);
         return Ok((target, display));
     }
     if raw == "/" {
         let p = crate::pathresolve::resolve_at_path(dirfd, raw, side_lookup(side, false))?;
-        let target = vfs::MountTarget { parent: p.clone(), mountpoint: p.dentry.clone() };
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let target = vfs::MountTarget { parent: p.clone(), mountpoint: p.dentry().clone() };
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         return Ok((target, display));
     }
     let parent = crate::pathresolve::resolve_parent_at_flags(dirfd, raw, side_lookup(side, true))?;
     if parent.last_type() != vfs::LastType::Norm { return Err(-(Errno::Einval.as_i32() as i64)); }
     let name = parent.last_component.as_deref().ok_or(-(Errno::Einval.as_i32() as i64))?;
-    let pi = parent.dentry.inode().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-    let mountpoint = match vfs::d_lookup(&parent.dentry, name) {
+    let pi = parent.dentry().inode().ok_or(-(Errno::Enoent.as_i32() as i64))?;
+    let mountpoint = match vfs::d_lookup(parent.dentry(), name) {
         Some(d) if !d.is_negative() => d,
         _ => {
             let ci = pi.lookup(name).map_err(crate::namei_common::errno_from_vfs)?;
-            vfs::d_add(&parent.dentry, name, ci)
+            vfs::d_add(parent.dentry(), name, ci)
         }
     };
-    let display = vfs::mount::render_path_for_mount(parent.mnt_id, &mountpoint);
+    let display = vfs::mount::render_path_for_mount(parent.mnt_id(), &mountpoint);
     Ok((vfs::MountTarget { parent, mountpoint }, display))
 }
 
@@ -124,7 +124,7 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
             args.a2 as i32, args.a3, syscall::at::AT_EMPTY_PATH) {
             Ok(p) => p, Err(rv) => return rv,
         };
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         (vfs::mount_target_from_resolved_path(p), display)
     } else {
         match resolve_move_target_at(args.a2 as i32, &to_path, f.to) {
@@ -132,7 +132,7 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
         }
     };
     let target_d = target_mt.mountpoint.clone();
-    let target_mnt = target_mt.parent.mnt_id;
+    let target_mnt = target_mt.parent.mnt_id();
 
     // Linux security_move_mount() checks the destination mountpoint before
     // any detached or existing mount is grafted there. The target inode is
@@ -201,13 +201,13 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
     // join the source's sharing group (Linux `do_set_group`). Both sides must
     // be mount roots, which is what `path_mounted` asks of each resolved path.
     if f.set_group {
-        let (Some(from_m), Some(to_m)) = (vfs::mount::mount_by_id(from_vp.mnt_id),
-                                          vfs::mount::mount_by_id(target_mt.parent.mnt_id)) else {
+        let (Some(from_m), Some(to_m)) = (vfs::mount::mount_by_id(from_vp.mnt_id()),
+                                          vfs::mount::mount_by_id(target_mt.parent.mnt_id())) else {
             return -(Errno::Einval.as_i32() as i64);
         };
-        let from_at_root = vfs::mount::root_dentry_for_mount_id(from_vp.mnt_id)
-            .map(|r| alloc::sync::Arc::ptr_eq(&r, &from_vp.dentry)).unwrap_or(false);
-        let to_at_root = vfs::mount::root_dentry_for_mount_id(target_mt.parent.mnt_id)
+        let from_at_root = vfs::mount::root_dentry_for_mount_id(from_vp.mnt_id())
+            .map(|r| alloc::sync::Arc::ptr_eq(&r, from_vp.dentry())).unwrap_or(false);
+        let to_at_root = vfs::mount::root_dentry_for_mount_id(target_mt.parent.mnt_id())
             .map(|r| alloc::sync::Arc::ptr_eq(&r, &target_d)).unwrap_or(false);
         return match vfs::mount::set_group(&from_m, from_at_root, &to_m, to_at_root) {
             Ok(()) => 0,
@@ -218,18 +218,18 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
     // target, so the target path must BE that mount's root; anything else has
     // no top mount to go beneath.
     if f.beneath {
-        let top_id = target_mt.parent.mnt_id;
+        let top_id = target_mt.parent.mnt_id();
         let at_root = vfs::mount::root_dentry_for_mount_id(top_id)
             .map(|r| alloc::sync::Arc::ptr_eq(&r, &target_d)).unwrap_or(false);
         if !at_root { return -(Errno::Einval.as_i32() as i64); }
-        return match vfs::mount::move_mount_beneath(from_vp.mnt_id, top_id) {
+        return match vfs::mount::move_mount_beneath(from_vp.mnt_id(), top_id) {
             Ok(()) => 0,
             Err(e) => crate::namei_common::errno_from_vfs(e),
         };
     }
     // Destination mount id from the walk: disambiguates a `to` sitting in a bind
     // mount (shared dentries defeat `parent_by_dentry`). Falls back to `target_d`.
-    match vfs::mount::move_mount_by_id_to_rendered(from_vp.mnt_id, Some(target_mnt), &target_d, target) {
+    match vfs::mount::move_mount_by_id_to_rendered(from_vp.mnt_id(), Some(target_mnt), &target_d, target) {
         Ok(())                    => 0,
         Err(vfs::VfsError::Ebusy) => -(Errno::Ebusy.as_i32() as i64),
         Err(_)                    => -(Errno::Einval.as_i32() as i64),

@@ -66,15 +66,15 @@ fn task_fs_context_starts_at_the_namespace_root() {
     let root_mnt = vfs::mount::root_mount_id(ns).expect("namespace root mount id");
 
     let task = Task::new(0x1472, "init", SchedClass::Normal { weight: 1024 });
-    let snapshot = task.fs_context_snapshot();
+    let snapshot = task.fs_context_snapshot().expect("live task fs");
 
     let root = snapshot.root_vfs().expect(
         "fs_struct.root must be the namespace root after init_mount_tree, not unset");
-    assert_eq!(root.mnt_id, root_mnt, "fs_struct.root carries the root mount id");
-    assert_eq!(root.inode.ino(), ROOT_INO);
+    assert_eq!(root.mnt_id(), root_mnt, "fs_struct.root carries the root mount id");
+    assert_eq!(root.inode().ino(), ROOT_INO);
 
     let pwd = snapshot.cwd_vfs().expect("fs_struct.pwd is set by init_mount_tree too");
-    assert_eq!(pwd.mnt_id, root_mnt);
+    assert_eq!(pwd.mnt_id(), root_mnt);
     assert_eq!(snapshot.root(), "/");
     assert_eq!(snapshot.cwd(), "/");
 }
@@ -86,8 +86,8 @@ fn namespace_root_path_pairs_mount_id_with_its_own_mnt_root() {
     let ns = vfs::mount::current_ns();
     let mnt_id = vfs::mount::root_mount_id(ns).expect("namespace root mount id");
     let path = vfs::mount::root_path_for_ns(ns).expect("namespace root struct path");
-    assert_eq!(path.mnt_id, mnt_id);
-    assert!(Arc::ptr_eq(&path.dentry,
+    assert_eq!(path.mnt_id(), mnt_id);
+    assert!(Arc::ptr_eq(path.dentry(),
         &vfs::mount::root_dentry_for_mount_id(mnt_id).expect("mnt_root")));
     assert!(vfs::mount::root_path_for_ns(0xDEAD_BEEF).is_none(),
         "an unmounted namespace has no root path");

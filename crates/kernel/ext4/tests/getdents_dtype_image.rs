@@ -212,6 +212,6 @@ fn open_removed_directory_returns_enoent_before_reading_ext4_dots() {
     assert_eq!(vfs::readdir_dots(&held, dir.ino(), root.ino(), 0, &mut sink),
                (Err(vfs::VfsError::Enoent), 0));
     assert!(sink.recs.is_empty());
-    let path = vfs::VfsPath { inode: Arc::clone(&dir), dentry: held.dentry().clone(), mnt_id: 0, last_component: None };
+    let path = vfs::VfsPath::from_file(&held);
     assert_eq!(vfs::vfs_create_at(&path, "new", 0o600, &ctx).err(), Some(vfs::VfsError::Enoent));
 }

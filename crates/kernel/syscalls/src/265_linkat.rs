@@ -56,9 +56,7 @@ pub fn sys_linkat(args: &SyscallArgs) -> i64 {
         if !cred.cap_dac_read_search && !same_cred(file.f_cred(), &cred) {
             return -(Errno::Enoent.as_i32() as i64);
         }
-        let inode = file.inode().clone();
-        let srcp = vfs::VfsPath { mnt_id: file.mnt_id(), dentry: file.dentry().clone(),
-                                  inode, last_component: None };
+        let srcp = vfs::VfsPath::from_file(&file);
         return crate::s086_link::link_path_at(&srcp, args.a2 as i32, &link);
     }
 

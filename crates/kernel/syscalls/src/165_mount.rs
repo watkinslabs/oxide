@@ -170,10 +170,10 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
         // a remount names a MOUNT, not a directory inside one. Without this,
         // `mount -o remount,ro /var/log` silently remounted whatever mount
         // happens to contain `/var/log` — a much wider change than asked for.
-        let at_mount_root = vfs::mount::root_dentry_for_mount_id(vp.mnt_id)
-            .map(|r| alloc::sync::Arc::ptr_eq(&vp.dentry, &r)).unwrap_or(false);
+        let at_mount_root = vfs::mount::root_dentry_for_mount_id(vp.mnt_id())
+            .map(|r| alloc::sync::Arc::ptr_eq(vp.dentry(), &r)).unwrap_or(false);
         if !at_mount_root { return -(Errno::Einval.as_i32() as i64); }
-        if let Some(mount) = vfs::mount::mount_by_id(vp.mnt_id) {
+        if let Some(mount) = vfs::mount::mount_by_id(vp.mnt_id()) {
             if fs::selinux::perm::superblock_permission(&mount.sb(), "remount").is_err() {
                 return -(Errno::Eacces.as_i32() as i64);
             }
@@ -182,7 +182,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
             // A bind remount changes only the per-mount MNT_* bits; the option
             // string names the SUPERBLOCK's configuration and has no meaning
             // for one mount of it.
-            vfs::mount::remount_flags_by_id(vp.mnt_id, flags & MS_REMOUNTABLE)
+            vfs::mount::remount_flags_by_id(vp.mnt_id(), flags & MS_REMOUNTABLE)
         } else {
             let data = if data_p != 0 {
                 match read_user_cstr_owned(data_p, MOUNT_DATA_MAX) {
@@ -191,7 +191,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
             } else {
                 String::new()
             };
-            vfs::mount::remount_super_flags_by_id(vp.mnt_id, flags & MS_REMOUNTABLE, &data)
+            vfs::mount::remount_super_flags_by_id(vp.mnt_id(), flags & MS_REMOUNTABLE, &data)
         };
         return match r {
             Ok(()) => 0,
@@ -209,8 +209,8 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
         // Bind-as-clone (docs/16§6): source is a normal resolved `struct path`
         // (crossing the final mount), target is a mount-target `struct path`
         // (not crossing the final mountpoint) with the walked parent mount id.
-        let source_d = source_vp.dentry.clone();
-        let source_mnt = source_vp.mnt_id;
+        let source_d = source_vp.dentry().clone();
+        let source_mnt = source_vp.mnt_id();
         let source_ok = vfs::mount::mount_by_id(source_mnt).map(|m| vfs::mount::check_mnt(&m)).unwrap_or(false);
         #[cfg(feature = "debug-mount")]
         if target_raw.starts_with("/proc/self/fd/") || source_raw == "/" {
@@ -225,7 +225,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
             klog::write_raw(b" target=");
             klog::write_raw(target_raw.as_bytes());
             klog::write_raw(b" target_parent=");
-            klog::write_dec_u64(target_mt.parent.mnt_id);
+            klog::write_dec_u64(target_mt.parent.mnt_id());
             klog::write_raw(b"\n");
         }
         if !source_ok {
@@ -247,7 +247,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
             if locked_kids { return -(Errno::Einval.as_i32() as i64); }
         }
         let target_d = target_mt.mountpoint.clone();
-        let target_parent_mnt = target_mt.parent.mnt_id;
+        let target_parent_mnt = target_mt.parent.mnt_id();
         let target_ok = vfs::mount::mount_by_id(target_parent_mnt).map(|m| vfs::mount::check_mnt(&m)).unwrap_or(false);
         #[cfg(feature = "debug-mount")]
         if target_raw.starts_with("/proc/self/fd/") || source_raw == "/" {
@@ -308,9 +308,9 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
         let vp = match crate::pathresolve::resolve_path_raw(&target_raw, false) {
             Ok(p) => p, Err(e) => return crate::namei_common::errno_from_vfs(e),
         };
-        let at_mount_root = vfs::mount::root_dentry_for_mount_id(vp.mnt_id)
-            .map(|r| alloc::sync::Arc::ptr_eq(&vp.dentry, &r)).unwrap_or(false);
-        let m = vfs::mount::mount_by_id(vp.mnt_id);
+        let at_mount_root = vfs::mount::root_dentry_for_mount_id(vp.mnt_id())
+            .map(|r| alloc::sync::Arc::ptr_eq(vp.dentry(), &r)).unwrap_or(false);
+        let m = vfs::mount::mount_by_id(vp.mnt_id());
         let facts = vfs::mount::ChangeTypeFacts {
             at_mount_root,
             // `may_change_propagation`'s `is_mounted()` rung: the mount must
@@ -327,7 +327,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
         // MS_REC rides in `req.recurse` (systemd `make-rslave /` before
         // pivot_root: without the recursion the bind-cloned service rootfs
         // stays SHARED and pivot_root EINVALs).
-        return match vfs::mount::change_type_by_id(vp.mnt_id, req) {
+        return match vfs::mount::change_type_by_id(vp.mnt_id(), req) {
             Ok(()) => 0,
             Err(e) => crate::namei_common::errno_from_vfs(e),
         };
@@ -350,7 +350,7 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
         // mount whose shared dentries make `parent_by_dentry` ambiguous, but the
         // final component must remain the mountpoint dentry rather than crossing
         // into an existing mount there (systemd PrivateDevices MS_MOVE to /dev).
-        let mr = vfs::mount::move_mount_by_id_to_rendered(src_vp.mnt_id, Some(target_mt.parent.mnt_id), &target_mt.mountpoint, target.clone());
+        let mr = vfs::mount::move_mount_by_id_to_rendered(src_vp.mnt_id(), Some(target_mt.parent.mnt_id()), &target_mt.mountpoint, target.clone());
         return match mr {
             Ok(())                    => 0,
             Err(vfs::VfsError::Ebusy) => -(Errno::Ebusy.as_i32() as i64),
@@ -383,5 +383,5 @@ fn sys_mount_impl(args: &SyscallArgs) -> i64 {
     // by `do_add_mount`. `flags` was dropped here, so every `mount -o
     // ro,nosuid,nodev,noexec` produced a rw/suid/dev/exec mount.
     mount_fstype_at(source.as_deref(), &fstype, &target, &target_mt.mountpoint,
-        Some(target_mt.parent.mnt_id), &data, flags)
+        Some(target_mt.parent.mnt_id()), &data, flags)
 }

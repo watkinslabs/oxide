@@ -31,7 +31,7 @@ fn system32_symlink_resolves_a_dll_with_default_and_windows_flags() {
         let root = staged_root();
         let found = path_lookup_path(root.clone(), root, "/windows/c/windows/system32/imm32.dll", flags)
             .unwrap_or_else(|e| panic!("lookup failed: {e:?}"));
-        assert_eq!(found.inode.file_type(), FileType::Regular);
+        assert_eq!(found.inode().file_type(), FileType::Regular);
     }
 }
 
@@ -39,5 +39,5 @@ fn system32_symlink_resolves_a_dll_with_default_and_windows_flags() {
 fn the_z_drive_symlink_reaches_the_root_tree() {
     let root = staged_root();
     let found = path_lookup_path(root.clone(), root, "/windows/z/usr/local/lib/oxide/windows/x86_64-windows/imm32.dll", windows_flags()).unwrap();
-    assert_eq!(found.inode.file_type(), FileType::Regular);
+    assert_eq!(found.inode().file_type(), FileType::Regular);
 }

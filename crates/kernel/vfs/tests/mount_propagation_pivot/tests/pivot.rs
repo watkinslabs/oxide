@@ -63,8 +63,8 @@ fn full_service_setup_pivot_and_switch_root_detach() {
         new_root.clone(), stage_id, new_root.clone(), stage_id, "/dev",
         LookupFlags::default(), vfs::Cred::root())
         .expect("post-pivot /dev must resolve");
-    assert_ne!(dev.mnt_id, stage_id, "post-pivot /dev must remain a carried submount");
-    assert_eq!(dev.inode.ino(), 0x502, "post-pivot /dev must resolve the carried devtmpfs root");
+    assert_ne!(dev.mnt_id(), stage_id, "post-pivot /dev must remain a carried submount");
+    assert_eq!(dev.inode().ino(), 0x502, "post-pivot /dev must resolve the carried devtmpfs root");
 
     // 6. umount2(old_root, MNT_DETACH): the old root is now stacked under `/`.
     //    systemd's `pivot_root(., .); umount2(., MNT_DETACH)` idiom. The old-root
@@ -90,7 +90,7 @@ fn full_service_setup_pivot_and_switch_root_detach() {
         new_root.clone(), stage_id, new_root, stage_id, "/run",
         LookupFlags::default(), vfs::Cred::root())
         .expect("post-pivot /run must resolve through tmpfs, not ext4 underlay");
-    assert_ne!(run_dir.inode.ino(), 0x13, "/run fell back to ext4 underlay");
+    assert_ne!(run_dir.inode().ino(), 0x13, "/run fell back to ext4 underlay");
 }
 
 

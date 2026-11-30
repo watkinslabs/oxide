@@ -115,7 +115,7 @@ fn create_files(domain: u32, raw_type: u32, protocol: u32, has_net_raw: bool, cu
         if spec.nonblock { flags |= vfs::OpenFlags::O_NONBLOCK; }
         let file_cred = crate::pathresolve::file_cred_for(&cur)
             .ok_or(-(Errno::Esrch.as_i32() as i64))?;
-        let f = vfs::File::new_at(inode, dentry, flags, 0, file_cred);
+        let f = vfs::File::new_anonymous(inode, dentry, flags, file_cred);
         let sock = crate::net_common::inode_as_inet_socket(f.inode()).expect("socketpair inode");
         net::bind_file(&f, &sock);
         Ok(f)

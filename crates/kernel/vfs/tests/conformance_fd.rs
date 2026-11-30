@@ -16,7 +16,6 @@
 #![allow(dead_code)]
 extern crate alloc;
 
-use std::sync::Arc;
 
 use conformance::corpus::{run_corpus, Case};
 use conformance::oracle;

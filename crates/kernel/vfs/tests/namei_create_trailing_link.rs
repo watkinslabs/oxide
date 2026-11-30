@@ -100,7 +100,7 @@ fn build_root() -> Arc<Dentry> {
 fn parent_of(root: &Arc<Dentry>, path: &str, follow: bool) -> vfs::KResult<(u64, String)> {
     let flags = LookupFlags { parent: true, follow, ..Default::default() };
     vfs::path_lookup_path(root.clone(), root.clone(), path, flags)
-        .map(|p| (p.inode.ino(), p.last_component.clone().unwrap_or_default()))
+        .map(|p| (p.inode().ino(), p.last_component.clone().unwrap_or_default()))
 }
 
 // The reported defect, in its original form: nothing in the guest could write
@@ -222,7 +222,7 @@ fn the_flag_rule_and_the_walk_agree_on_the_same_link() {
     excl.set_open_create_trailing(true, false);
 
     let got = |f: LookupFlags| vfs::path_lookup_path(root.clone(), root.clone(), "/etc/resolv.conf", f)
-        .map(|p| (p.inode.ino(), p.last_component.clone().unwrap_or_default()));
+        .map(|p| (p.inode().ino(), p.last_component.clone().unwrap_or_default()));
 
     assert_eq!(got(plain), Ok((INO_RUN, "stub".to_string())));
     assert_eq!(got(excl), Ok((INO_ETC, "resolv.conf".to_string())));

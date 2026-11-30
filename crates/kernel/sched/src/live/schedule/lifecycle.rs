@@ -238,7 +238,7 @@ pub fn current_mount_ns() -> u64 {
 /// # C: O(1) + clone
 pub fn current_chroot_root() -> Option<String> {
     let c = current()?;
-    let r = c.fs_context_snapshot().root();
+    let r = c.fs_context_snapshot()?.root();
     if r == "/" { None } else { Some(r) }
 }
 
@@ -260,12 +260,13 @@ pub fn current_chroot_root() -> Option<String> {
 /// notification because the runqueue holds a reference to the running task,
 /// exactly as `rq->curr` does.
 ///
-/// Ordering: notify BEFORE `Task::mark_done`, which releases the namespaces the
-/// reaper lookup and the orphaned-process-group walk read. The reference has
-/// the same order — `exit_notify` runs while the namespaces are still live.
-/// # C: O(threads in group) + notification
-/// # Ctx: the dying task, on its own stack
+/// Release root and pwd before notifying waiters or publishing terminal state.
+///
+/// # C: O(threads in group) + notification and final-owner teardown
+/// # Ctx: sleepable process or kthread context, IRQs enabled, no caller locks
+/// # Sleeps: yes, final root or pwd dput may evict an inode
 pub fn mark_done(task: &Task) {
+    task.exit_fs();
     exit_notify(task);
     task.mark_done();
 }

@@ -108,12 +108,7 @@ fn build_root(stale_for: u32) -> (Arc<Dentry>, Arc<FlakyDir>) {
 }
 
 fn install_root(root_dentry: &Arc<Dentry>) {
-    root::set(VfsPath {
-        mnt_id: 1,
-        dentry: root_dentry.clone(),
-        inode: root_dentry.inode().unwrap(),
-        last_component: None,
-    });
+    root::set(VfsPath::new(0, root_dentry.clone(), root_dentry.inode().unwrap(), None).unwrap());
 }
 
 #[test]
@@ -125,7 +120,7 @@ fn a_stale_walk_is_re_walked_once_and_the_second_walk_result_is_returned() {
 
     let p = at::resolve_at_path_cred(at::AT_FDCWD, "/thing", LookupFlags::default(), vfs::Cred::root())
         .expect("the retry walk resolves the name the first walk found stale");
-    assert_eq!(p.inode.ino(), 50);
+    assert_eq!(p.inode().ino(), 50);
     assert_eq!(fs.calls.load(Ordering::SeqCst), 2, "exactly one extra walk");
     root::clear();
 }

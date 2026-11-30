@@ -215,7 +215,7 @@ fn assert_removed_dir(file: &vfs::File) {
                    (Err(vfs::VfsError::Enoent), cookie));
         assert!(sink.recs.is_empty());
     }
-    let path = vfs::VfsPath { inode: dir.clone(), dentry: file.dentry().clone(), mnt_id: 0, last_component: None };
+    let path = vfs::VfsPath::from_file(&file);
     assert_eq!(vfs::vfs_create_at(&path, "child", 0o644, &CreateCtx::root()).err(),
                Some(vfs::VfsError::Enoent));
 }

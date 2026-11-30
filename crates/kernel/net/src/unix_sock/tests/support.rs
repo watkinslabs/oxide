@@ -15,5 +15,5 @@ pub(super) fn anon_file() -> vfs::FileRef {
         alloc::sync::Arc::new(NullOps),
     ).build();
     let d = vfs::Dentry::new(None, "s".into(), alloc::sync::Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDWR, 0, vfs::FileCred::root())
+    vfs::File::new_anonymous(ino, d, vfs::OpenFlags::O_RDWR, vfs::FileCred::root())
 }

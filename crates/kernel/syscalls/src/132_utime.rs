@@ -23,7 +23,7 @@ pub fn sys_utime(args: &SyscallArgs) -> i64 {
     } else {
         match read_utimbuf(times_ptr) { Ok(t) => Some(t), Err(rv) => return rv }
     };
-    let (inode, mnt_id) = match resolve_target(AT_FDCWD, path_ptr, false, false) {
+    let path = match resolve_target(AT_FDCWD, path_ptr, false, false) {
         Ok(t) => t, Err(rv) => return rv,
     };
     let now = now();
@@ -31,5 +31,5 @@ pub fn sys_utime(args: &SyscallArgs) -> i64 {
         Some(t) => iattr_from_times(t, now),
         None => iattr_touch(now),
     };
-    crate::perms_common::notify_change(&inode, mnt_id, ia)
+    crate::perms_common::notify_change(&path, ia)
 }

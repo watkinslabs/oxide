@@ -61,7 +61,7 @@ fn direct_fifo_vector_is_one_packet() {
     let ino = vfs::make_fifo_inode(FIFO_INO, 0o600, Weak::new());
     let flags = OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK | OpenFlags::O_DIRECT;
     let fop = fs::pipe::fifo_open(&ino, flags.bits()).expect("fifo open");
-    let file = File::new_at_fop(Arc::clone(&ino), Dentry::new_root(ino), flags, 0, vfs::FileCred::root(), fop);
+    let file = File::new_at_fop(Arc::clone(&ino), Dentry::new_root(ino), flags, 0, vfs::FileCred::root(), fop).unwrap();
     assert_eq!(file.write_iter(&[b"ab", b"cd"]), Ok(4));
 
     let mut head = [0u8; 2];

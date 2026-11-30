@@ -17,7 +17,7 @@ fn log_runtime_fchmod(f: &vfs::File, rv: i64) {
 /// # C: O(1)
 pub fn sys_fchmod(args: &SyscallArgs) -> i64 {
     let f = match resolve_fd_file(args.a0 as i32) { Ok(f) => f, Err(rv) => return rv };
-    let rv = do_chmod(f.inode(), f.mnt_id(), args.a1 as u16);
+    let rv = do_chmod(&vfs::VfsPath::from_file(&f), args.a1 as u16);
     #[cfg(feature = "debug-udevdb")]
     crate::namei_common::trace_udevdb_file(b"fchmod", &f, rv);
     #[cfg(feature = "debug-mount")]

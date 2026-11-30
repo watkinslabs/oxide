@@ -118,7 +118,7 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
         .sb(Arc::downgrade(&inode_sb))
         .build();
     let d = vfs::Dentry::new(None, "quota-xfs-onoff-unsupported-fd".into(), Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
+    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 fn install_fd(file: vfs::FileRef) -> i32 {
@@ -136,7 +136,7 @@ fn install_block_target(target_sb: &Arc<vfs::SuperBlock>, special_sb: &Arc<vfs::
         .rdev(target_sb.s_dev as u32)
         .build();
     let d = vfs::Dentry::new(None, "quota-xfs-onoff-unsupported-block".into(), Arc::clone(&ino));
-    *SPECIAL_PATH.lock().unwrap() = Some(vfs::VfsPath { mnt_id: 0, dentry: d, inode: ino, last_component: None });
+    *SPECIAL_PATH.lock().unwrap() = Some(vfs::VfsPath::new(0, d, ino, None).unwrap());
 }
 
 #[test]

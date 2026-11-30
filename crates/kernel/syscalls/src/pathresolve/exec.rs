@@ -21,7 +21,7 @@ pub fn open_exec(path: &[u8]) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), i64
     let s = vfs::path_from_bytes(path);
     let vp = resolve_path_raw(&s, false).map_err(crate::namei_common::errno_from_vfs)?;
     exec_permission(&vp)?;
-    let blob = read_exec_inode(&vp.inode)
+    let blob = read_exec_inode(vp.inode())
         .ok_or(-(syscall::errno::Errno::Eio.as_i32() as i64))?;
     Ok((blob, vp))
 }
@@ -33,14 +33,14 @@ pub fn open_exec(path: &[u8]) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), i64
 /// # C: O(ngroups)
 pub fn exec_permission(vp: &vfs::VfsPath) -> Result<(), i64> {
     use syscall::errno::Errno;
-    crate::execveat_at::may_exec_file_type(vp.inode.file_type())
+    crate::execveat_at::may_exec_file_type(vp.inode().file_type())
         .map_err(|e| -(e.as_i32() as i64))?;
     // `path_noexec(path)`: `(mnt->mnt_flags & MNT_NOEXEC) ||
     // (mnt->mnt_sb->s_iflags & SB_I_NOEXEC)`. `s_iflags` is the KERNEL-INTERNAL
     // word procfs/sysfs/pseudo-fs stamp at fill-super — a different field from
     // the user-visible `s_flags` `SB_NOEXEC`, and the only one those backends
     // set, so testing `s_flags` alone let an execve off /proc or /sys through.
-    if let Some(m) = vfs::mount::mount_by_id(vp.mnt_id) {
+    if let Some(m) = vp.mount_pin().map(|pin| pin.mount()) {
         if m.is_noexec() || m.sb().is_noexec() || m.sb().is_sb_i_noexec() {
             return Err(-(Errno::Eacces.as_i32() as i64));
         }
@@ -48,7 +48,7 @@ pub fn exec_permission(vp: &vfs::VfsPath) -> Result<(), i64> {
     // The sandbox execute right, applied to every interpreter in a shebang
     // chain because each one is opened for execution in turn.
     crate::landlock::check(vp, ::landlock::uapi::ACCESS_FS_EXECUTE)?;
-    vfs::inode_permission(&vp.inode, vfs::MAY_EXEC, &super::cred::current_cred())
+    vfs::inode_permission(vp.inode(), vfs::MAY_EXEC, &super::cred::current_cred())
         .map_err(crate::namei_common::errno_from_vfs)
 }
 

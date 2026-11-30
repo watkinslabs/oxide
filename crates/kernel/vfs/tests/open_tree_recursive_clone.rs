@@ -188,16 +188,16 @@ fn empty_path_clone_uses_dirfd_mount() {
         s_root.clone(), root_id, s_root.clone(), root_id, "/proc",
         LookupFlags::default(), Cred::root(),
     ).expect("walk /proc through mounted procfs");
-    assert_eq!(proc_vp.mnt_id, proc_id, "/proc walk crosses into the proc mount");
+    assert_eq!(proc_vp.mnt_id(), proc_id, "/proc walk crosses into the proc mount");
 
     let empty_vp = vfs::path_lookup_at_root_cred(
-        proc_vp.dentry.clone(), proc_vp.mnt_id, s_root.clone(), root_id, "",
+        proc_vp.dentry().clone(), proc_vp.mnt_id(), s_root.clone(), root_id, "",
         LookupFlags { empty: true, ..Default::default() }, Cred::root(),
     ).expect("open_tree(dirfd, \"\", AT_EMPTY_PATH) resolves the dirfd path");
-    assert_eq!(empty_vp.mnt_id, proc_id,
+    assert_eq!(empty_vp.mnt_id(), proc_id,
         "AT_EMPTY_PATH must operate on the dirfd mount, not return ENOENT or the namespace root");
 
-    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(empty_vp.mnt_id).unwrap(), true).unwrap();
+    let nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(empty_vp.mnt_id()).unwrap(), true).unwrap();
     assert_eq!(nodes.iter().filter(|n| n.rel.is_empty()).count(), 1,
         "open_tree empty-path clone has exactly one clone root");
     assert_eq!(nodes.iter().find(|n| n.rel.is_empty()).unwrap().m.sb().s_type.name(), "apifs_test",

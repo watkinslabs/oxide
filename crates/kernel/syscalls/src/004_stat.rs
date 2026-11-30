@@ -28,11 +28,11 @@ pub(crate) fn stat_impl(args: &SyscallArgs, follow: bool) -> i64 {
         Ok(p)  => p,
         Err(rv) => return rv,
     };
-    let inode = vp.inode;
+    let inode = vp.inode().clone();
     // vfs_getattr → i_op->getattr (default generic_fillattr): one place for
     // the S_IF* mapping + native inode metadata + idmap-out owner ids.
-    let idmap = vfs::mount::idmap_for(vp.mnt_id);
-    let st = match vfs::vfs_getattr(&vp.dentry, &inode, &idmap) { Ok(st) => st, Err(e) => return -(e as i64) };
+    let idmap = vp.idmap();
+    let st = match vfs::vfs_getattr(vp.dentry(), &inode, &idmap) { Ok(st) => st, Err(e) => return -(e as i64) };
     let dev = u64::from(st.dev.raw());
     let out = match new_stat_from_kstat(&st, dev) {
         Ok(o) => o,

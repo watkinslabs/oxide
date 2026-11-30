@@ -118,7 +118,7 @@ fn setup() -> i32 {
     let root_inode = InodeBuilder::new(ROOT_INO, mk_mode(FileType::Directory, 0o755),
                                        default_inode_ops(), default_file_ops()).build();
     let root_dentry = Dentry::new_root(root_inode.clone());
-    root::set(VfsPath { mnt_id: 1, dentry: root_dentry, inode: root_inode, last_component: None });
+    root::set(VfsPath::new(0, root_dentry, root_inode, None).unwrap());
 
     let inode = regular_file(TARGET_INO);
     let dentry = Dentry::new_root(inode.clone());
@@ -139,7 +139,7 @@ fn null_path_with_at_empty_path_targets_the_open_fd() {
     reset();
     let fd = setup();
     let p = at::resolve_at_or_dirfd(fd, 0, AT_EMPTY_PATH).expect("NULL + AT_EMPTY_PATH is legal");
-    assert_eq!(p.inode.ino(), TARGET_INO);
+    assert_eq!(p.inode().ino(), TARGET_INO);
     reset();
 }
 
@@ -152,7 +152,7 @@ fn null_path_with_at_fdcwd_falls_through_to_filename_lookup_on_the_cwd() {
     reset();
     setup();
     let p = at::resolve_at_or_dirfd(at::AT_FDCWD, 0, AT_EMPTY_PATH).expect("cwd, not EBADF");
-    assert_eq!(p.inode.ino(), ROOT_INO);
+    assert_eq!(p.inode().ino(), ROOT_INO);
     reset();
 }
 
@@ -189,7 +189,7 @@ fn list_and_remove_send_a_null_path_to_the_fd_table_even_for_at_fdcwd() {
     let fd = setup();
     assert_eq!(at::resolve_at_or_fd(at::AT_FDCWD, 0, AT_EMPTY_PATH).err(), Some(ebadf()));
     let p = at::resolve_at_or_fd(fd, 0, AT_EMPTY_PATH).expect("a real fd still works");
-    assert_eq!(p.inode.ino(), TARGET_INO);
+    assert_eq!(p.inode().ino(), TARGET_INO);
     assert_eq!(at::resolve_at_or_fd(fd, 0, 0).err(), Some(efault()), "no AT_EMPTY_PATH, NULL is EFAULT");
     assert_eq!(at::resolve_at_or_fd(-7, 0, AT_EMPTY_PATH).err(), Some(ebadf()));
     reset();
@@ -203,7 +203,7 @@ fn stat_empty_fd_uses_pinned_inode_without_a_directory_search_credential() {
     let flags = vfs::LookupFlags { empty: true, ..Default::default() };
     cred::SNAPSHOTS.store(0, Ordering::Relaxed);
     for name in [namei_common::EMPTY, 0] {
-        assert_eq!(at::resolve_at_lookup_maybe_null(fd, name, flags).unwrap().inode.ino(), TARGET_INO);
+        assert_eq!(at::resolve_at_lookup_maybe_null(fd, name, flags).unwrap().inode().ino(), TARGET_INO);
         assert_eq!(at::resolve_at_lookup_maybe_null(812, name, flags).err(), Some(ebadf()));
     }
     let stat_ino = |fd, name, flags| at::with_stat_target_at(fd, name, flags, |_, i, _| i.ino());

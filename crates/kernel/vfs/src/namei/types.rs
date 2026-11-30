@@ -1,10 +1,8 @@
 extern crate alloc;
-use alloc::string::String;
 use alloc::sync::Arc;
 
 use crate::dentry::Dentry;
 use crate::namei::group_list::GroupList;
-use crate::inode::InodeRef;
 
 pub const MAX_SYMLINK_DEPTH: u32 = 40;
 
@@ -225,17 +223,7 @@ impl Default for Cred {
     fn default() -> Self { Cred::root() }
 }
 
-/// Linux-style resolved path: a dentry is only meaningful together with the
-/// mount that owns it. `inode` is cached from `dentry`/mount crossing for the
-/// current lookup result. `last_component` carries the leaf name under
-/// LOOKUP_PARENT (else `None`).
-#[derive(Clone)]
-pub struct VfsPath {
-    pub mnt_id: u64,
-    pub dentry: Arc<Dentry>,
-    pub inode: InodeRef,
-    pub last_component: Option<String>,
-}
+pub use super::path::VfsPath;
 
 /// Mount syscall target: the final mountpoint dentry plus the parent path's
 /// exact mount identity. Linux attaches a mount to `(parent vfsmount, dentry)`;
@@ -269,18 +257,4 @@ pub enum LinkTarget {
     Path(alloc::vec::Vec<u8>),
     /// Magic-link jump target — reset the walk's `(mnt,dentry,inode)` here.
     Jump(VfsPath),
-}
-
-impl VfsPath {
-    /// Classify the LOOKUP_PARENT leaf (`last_component`) as Linux `last_type`.
-    /// `Root` when there is no leaf — a full (non-PARENT) walk, or a PARENT walk
-    /// of `/` whose leaf clamps at the resolution root. # C: O(1)
-    pub fn last_type(&self) -> LastType {
-        match self.last_component.as_deref() {
-            None       => LastType::Root,
-            Some(".")  => LastType::Dot,
-            Some("..") => LastType::Dotdot,
-            Some(_)    => LastType::Norm,
-        }
-    }
 }

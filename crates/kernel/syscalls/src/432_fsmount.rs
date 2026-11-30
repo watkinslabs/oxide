@@ -117,8 +117,12 @@ pub fn sys_fsmount(args: &SyscallArgs) -> i64 {
     }
     // A real path fd over (mount, root dentry): it carries the mount id,
     // resolves as a dirfd, and dissolves its mount if closed unmoved.
-    let path = vfs::VfsPath {
-        mnt_id: anon.mnt_id, dentry: mnt_root, inode: root_inode, last_component: None,
+    let path = match vfs::VfsPath::new(anon.mnt_id, mnt_root, root_inode, None) {
+        Ok(path) => path,
+        Err(error) => {
+            vfs::mount::dissolve_anon(&anon);
+            return crate::namei_common::errno_from_vfs(error);
+        }
     };
     install_mount_path_fd(path, anon.mnt_id, admitted.cloexec)
 }

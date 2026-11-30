@@ -468,8 +468,8 @@ pub fn is_registered_mountpoint(d: &Arc<Dentry>) -> bool {
 // type-checked with no `unsafe`. Pivot-only (cold) path.
 static CHROOT_HOOK: Spinlock<Option<ChrootRefsHook>, MountClass> = Spinlock::new(None);
 
-/// Signature of the chroot-refs hook: `(old_root_mnt_id, new_root_mnt_id)`.
-pub type ChrootRefsHook = fn(u64, u64);
+/// Pivot fixup receives the exact old and new owning paths acquired before commit.
+pub type ChrootRefsHook = fn(&crate::VfsPath, &crate::VfsPath);
 
 /// Install the chroot-refs hook (kernel boot / test). # C: O(1)
 pub fn set_chroot_refs_hook(f: ChrootRefsHook) {
@@ -478,7 +478,7 @@ pub fn set_chroot_refs_hook(f: ChrootRefsHook) {
 
 /// Invoke the chroot-refs hook after a pivot_root commit (no-op if unset).
 /// # C: O(1) + hook cost
-pub fn chroot_fs_refs(old_root: u64, new_root: u64) {
+pub fn chroot_fs_refs(old_root: &crate::VfsPath, new_root: &crate::VfsPath) {
     // Copy the fn ptr out and drop the lock before calling into sched.
     let f = *CHROOT_HOOK.lock();
     if let Some(f) = f { f(old_root, new_root); }

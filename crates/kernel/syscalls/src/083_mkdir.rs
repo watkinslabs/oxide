@@ -37,7 +37,7 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
     // returning EEXIST (success), not EROFS. resolve_parent is a read-only
     // walk, so reordering it ahead of these checks cannot leak the parent's
     // EROFS.
-    if !matches!(parent.inode.file_type(), vfs::FileType::Directory) {
+    if !matches!(parent.inode().file_type(), vfs::FileType::Directory) {
         let rv = -(Errno::Enotdir.as_i32() as i64);
         #[cfg(feature = "debug-udevdb")]
         crate::namei_common::trace_udevdb_path(b"mkdir", &p, rv);
@@ -73,7 +73,7 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
     if let Err(rv) = crate::landlock::check_parent(&parent,
         ::landlock::uapi::ACCESS_FS_MAKE_DIR) { return rv; }
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::may_create(&parent.inode, &cred) {
+    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
         let rv = errno_from_vfs(e);
         #[cfg(feature = "debug-udevdb")]
         crate::namei_common::trace_udevdb_path(b"mkdir", &p, rv);
@@ -83,15 +83,15 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
     // owner (Linux `->mkdir(struct mnt_idmap *, ...)`).
     // A new name changes the parent directory: recall any delegation on it
     // before the subdirectory appears, after every permission gate above.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
+    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(parent.inode()) { return rv; }
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: umask as u16 };
     // D29: hold the parent dir's `i_rwsem` EXCLUSIVE across the backend mkdir
     // (Linux `filename_create` → `->mkdir`). Scope is just the op; the rank-40
     // i_rwsem is dropped before the rank-50/60 object-cache drop below.
-    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+    let _write = match parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
-    let r = { let _g = parent.inode.inode_lock(); parent.inode.mkdir_unchecked(&name, mode, &ctx) };
+    let r = { let _g = parent.inode().inode_lock(); parent.inode().mkdir_unchecked(&name, mode, &ctx) };
     match r {
         Ok(inode) => {
             #[cfg(feature = "debug-udevdb")]
@@ -99,8 +99,8 @@ pub fn sys_mkdir(args: &SyscallArgs) -> i64 {
             #[cfg(feature = "debug-mount")]
             if p.contains("/run/systemd/journal") { crate::mount_common::mnt_log("mkdir", &p, 0); }
             drop_child_cache(&parent, &name);
-            vfs::inode_created(&parent.inode, inode.inode(), &name);
-            vfs::fire_dirent_create(&parent.inode, &name, true);
+            vfs::inode_created(parent.inode(), inode.inode(), &name);
+            vfs::fire_dirent_create(parent.inode(), &name, true);
             0
         }
         Err(e) => {

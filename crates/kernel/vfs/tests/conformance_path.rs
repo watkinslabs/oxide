@@ -92,7 +92,7 @@ fn open_o_nofollow_on_symlink_eloop() -> (Outcome, Outcome) {
     let oxide = Outcome::from_oxide_rv(
         match path_lookup_path(root.clone(), root, "/link", flags) {
             Err(e) => errno_rv(e),
-            Ok(vp) => match vfs::may_open(&vp.inode, true, false, &cred()) {
+            Ok(vp) => match vfs::may_open(vp.inode(), true, false, &cred()) {
                 Ok(()) => 0,
                 Err(e) => errno_rv(e),
             }
@@ -116,10 +116,10 @@ fn mkdir_eexist() -> (Outcome, Outcome) {
     let root_inode = fx::dir(2, &[("existing", fx::dir(fx::next_ino(), &[]))]);
     let root = vfs::Dentry::new_root(root_inode);
     let parent = path_lookup_path(root.clone(), root, "/existing", LookupFlags { parent: true, ..Default::default() }).unwrap();
-    let oxide = Outcome::from_oxide_rv(match parent.inode.lookup("existing") {
+    let oxide = Outcome::from_oxide_rv(match parent.inode().lookup("existing") {
         Ok(_) => -(VfsError::Eexist as i64),
-        Err(VfsError::Enoent) => match vfs::may_create(&parent.inode, &cred()) {
-            Ok(()) => parent.inode.mkdir("existing", 0o755, &CreateCtx::root()).map(|_| 0).unwrap_or_else(errno_rv),
+        Err(VfsError::Enoent) => match vfs::may_create(parent.inode(), &cred()) {
+            Ok(()) => parent.inode().mkdir("existing", 0o755, &CreateCtx::root()).map(|_| 0).unwrap_or_else(errno_rv),
             Err(e) => errno_rv(e),
         },
         Err(e) => errno_rv(e),
@@ -159,15 +159,15 @@ fn rmdir_enoent() -> (Outcome, Outcome) {
 }
 
 fn rmdir_seq(parent: &vfs::VfsPath, name: &str) -> i64 {
-    let victim = match parent.inode.lookup(name) {
+    let victim = match parent.inode().lookup(name) {
         Ok(v) => Some(v),
         Err(VfsError::Enoent) => None,
         Err(e) => return errno_rv(e),
     };
     if let Some(v) = victim.as_ref() {
-        if let Err(e) = vfs::namei::may_delete(&parent.inode, v, true, &cred()) { return errno_rv(e); }
+        if let Err(e) = vfs::namei::may_delete(parent.inode(), v, true, &cred()) { return errno_rv(e); }
     }
-    match parent.inode.rmdir(name) { Ok(()) => 0, Err(e) => errno_rv(e) }
+    match parent.inode().rmdir(name) { Ok(()) => 0, Err(e) => errno_rv(e) }
 }
 
 // ------------------------------------------------------------ rename -----
@@ -298,8 +298,8 @@ fn fstatat_symlink_nofollow_type_tag() -> (Outcome, Outcome) {
     let root = vfs::Dentry::new_root(root_inode);
     let nofollow = path_lookup_path(root.clone(), root.clone(), "/link", LookupFlags { no_follow_final: true, ..Default::default() }).unwrap();
     let follow = path_lookup_path(root.clone(), root, "/link", LookupFlags { follow: true, ..Default::default() }).unwrap();
-    let oxide_lstat_tag = if matches!(nofollow.inode.file_type(), FileType::Symlink) { 1 } else { 2 };
-    let oxide_stat_tag = if matches!(follow.inode.file_type(), FileType::Symlink) { 1 } else { 2 };
+    let oxide_lstat_tag = if matches!(nofollow.inode().file_type(), FileType::Symlink) { 1 } else { 2 };
+    let oxide_stat_tag = if matches!(follow.inode().file_type(), FileType::Symlink) { 1 } else { 2 };
     let host_ok = host_lstat.is_success() && host_stat.is_success()
         && host_lstat.ret == 1 && host_stat.ret == 2;
     let oxide_ok = oxide_lstat_tag == 1 && oxide_stat_tag == 2;
@@ -318,7 +318,7 @@ fn readlink_einval_on_non_symlink() -> (Outcome, Outcome) {
     let root_inode = fx::dir(2, &[("f", fx::regular_file(fx::next_ino()))]);
     let root = vfs::Dentry::new_root(root_inode);
     let vp = path_lookup_path(root.clone(), root, "/f", LookupFlags { no_follow_final: true, ..Default::default() }).unwrap();
-    let oxide = if !matches!(vp.inode.file_type(), FileType::Symlink) { Outcome::err(libc::EINVAL) } else { unreachable!() };
+    let oxide = if !matches!(vp.inode().file_type(), FileType::Symlink) { Outcome::err(libc::EINVAL) } else { unreachable!() };
     (host, oxide)
 }
 
