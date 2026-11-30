@@ -135,7 +135,7 @@ pub use locked::{
 // state, shared by open_tree and the deferred fsmount representation.
 mod idmapped;
 pub use idmapped::{can_idmap_mount, can_idmap_superblock, idmap_facts_for, IdmapFacts,
-    IdmapSet, mnt_setattr_attached, mnt_setattr_detached_tree};
+    IdmapSet, mnt_setattr_attached, mnt_setattr_detached_tree, mnt_setattr_anon_mount};
 
 // mount_too_revealing: the visibility constraint on an unprivileged user-ns
 // mount of a FS_USERNS_MOUNT_RESTRICTED filesystem (procfs/sysfs). A submodule

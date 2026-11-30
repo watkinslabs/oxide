@@ -41,7 +41,7 @@ fn test_dir(ino: u64) -> InodeRef {
 fn test_fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(TestFs { ino }) }
 
 #[test]
-fn detached_clone_pins_source_then_rebinds_to_destination() {
+fn detached_clone_owns_anonymous_namespace_and_rebinds_to_destination() {
     common::install();
     vfs::mount::set_current_ns_provider(current_namespace);
     let init = vfs::mntns::initial();
@@ -60,11 +60,13 @@ fn detached_clone_pins_source_then_rebinds_to_destination() {
     common::register("/", test_fs(2)).unwrap();
     let destination_root = vfs::mount::root_mount_id(destination_id).unwrap();
     drop(source);
-    assert!(vfs::mntns::ns_by_id(source_id).is_some(),
-        "detached mount-object tree retains the exact source owner");
+    assert!(vfs::mntns::ns_by_id(source_id).is_none(),
+        "the detached clone must not keep its source namespace alive");
+    assert_ne!(tree.root_mount().namespace_id(), source_id);
+    assert!(vfs::mount::anon_ns_root(tree.root_mount()));
 
     let target = common::dentry("/attached");
-    assert_eq!(vfs::mount::commit_tree_hashonly_at(tree, &target, destination_root), 1);
+    assert_eq!(vfs::mount::commit_tree_hashonly_at(&tree, &target, destination_root), Ok(1));
 
     assert!(vfs::mntns::ns_by_id(source_id).is_none(),
         "source finalizes after the detached tree releases its owner");

@@ -154,3 +154,39 @@ fn first_mount_enables_filesystem_width_and_preserves_existing_journal_width() {
         }
     }
 }
+
+#[test]
+fn mounted_footprint_matches_real_record_stream_at_descriptor_and_revoke_boundaries() {
+    use crate::jbd2::{emit::{self, descriptor_capacity_for, revoke_capacity_for}, StagedBlock};
+    for wide in [false, true] {
+        for metadata_csum in [false, true] {
+            for checksum in [false, true] {
+                let mut sb = filesystem(metadata_csum);
+                if wide { sb.feature_incompat |= crate::superblock::INCOMPAT_64BIT; }
+                else { sb.feature_incompat &= !crate::superblock::INCOMPAT_64BIT; }
+                let (mut header, mut bytes) = input();
+                header.feature_incompat &= !JBD2_INCOMPAT_64BIT;
+                let options = Ext4Behaviour { journal_checksum: Some(checksum), ..Default::default() };
+                let format = JournalFormat::resolve(&header, &bytes, options, &sb).unwrap();
+                format.configure(&mut header, &mut bytes).unwrap();
+                let cap = descriptor_capacity_for(format.block_size as usize, format.bit64, format.checksum);
+                let rcap = revoke_capacity_for(format.block_size as usize, format.bit64, format.checksum);
+                assert_eq!(format.transaction_blocks(0, 0).unwrap(), 0);
+                assert!(format.transaction_blocks(usize::MAX, 0).is_err());
+                for metadata in [0, 1, cap, cap + 1] {
+                    for revokes in [0, 1, rcap, rcap + 1] {
+                        if metadata == 0 && revokes == 0 { continue; }
+                        let staged: alloc::vec::Vec<_> = (0..metadata).map(|n| StagedBlock {
+                            target_lba: n as u64, data: alloc::vec![0x71; format.block_size as usize] }).collect();
+                        let revoked: alloc::vec::Vec<_> = (0..revokes as u64).collect();
+                        let mut emitted = 0;
+                        emit::emit_transaction_with_revokes_split(1, &staged, &revoked,
+                            format.block_size as usize, format.bit64, &header.uuid, format.checksum,
+                            |_, _| { emitted += 1; Ok::<_, ()>(()) }).unwrap();
+                        assert_eq!(format.transaction_blocks(metadata, revokes).unwrap(), emitted);
+                    }
+                }
+            }
+        }
+    }
+}

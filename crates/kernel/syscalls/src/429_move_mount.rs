@@ -167,27 +167,6 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
                 Err(e) => crate::namei_common::errno_from_vfs(e),
             };
         }
-        let inode = match fd_inode(from_fd) {
-            Some(i) => i, None => return -(Errno::Ebadf.as_i32() as i64),
-        };
-        if let Some(mo) = inode.private::<MountObjectInode>() {
-            // D24 Stage 1a: an open_tree-cloned SUBTREE → splice it under the
-            // target HASH-ONLY (adds the (clone_root,/proc) etc. strict-hash
-            // entries; the legacy `mounted_mounts` walk oracle is untouched, so
-            // boot stays green this stage). TAKE it so the inode's Drop does not
-            // also release the now-committed clones.
-            let tree = { mo.detached_tree.lock().take() };
-            if let Some(tree) = tree {
-                // A commit that spliced NOTHING is a failed graft, not a
-                // success: reporting 0 here left the caller believing its
-                // detached tree was attached while the fd had already given it
-                // up (the `take()` above), leaking the clone.
-                let n = vfs::mount::commit_tree_hashonly_at(tree, &target_d, target_mnt);
-                if n == 0 { return -(Errno::Einval.as_i32() as i64); }
-                return 0;
-            }
-            return -(Errno::Einval.as_i32() as i64);
-        }
         return -(Errno::Einval.as_i32() as i64);
     }
     // Mode (b): relocate an existing mount.
@@ -251,6 +230,7 @@ fn anon_mount_of_fd(fd: i32) -> Option<alloc::sync::Arc<vfs::mount::Mount>> {
     let file = fdt.get(fd).ok()?;
     let id = file.need_unmount();
     if id == 0 { return None; }
-    let m = vfs::mount::mount_by_id(id)?;
+    let m = file.vfsmount()?;
+    if m.mnt_id != id { return None; }
     if vfs::mount::anon_ns_root(&m) { Some(m) } else { None }
 }

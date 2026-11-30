@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 
 use hal::USER_VA_END;
 use syscall::errno::Errno;
-use vfs::{File, InodeRef, OpenFlags};
+use vfs::{File, OpenFlags};
 
 /// Read a user pathname that may legally be empty for AT_EMPTY_PATH-style mount
 /// operations. Path bytes are opaque Linux bytes, so decode with the VFS
@@ -79,11 +79,6 @@ pub(crate) fn install_path_fd(path: vfs::VfsPath, cloexec: bool) -> i64 {
         }
         Err(e) => -(e as i64),
     }
-}
-
-/// # C: O(1)
-pub(crate) fn fd_inode(fd: i32) -> Option<InodeRef> {
-    fd_file(fd).map(|f| f.inode().clone())
 }
 
 /// `fget_raw(fd)` — the open file description behind `fd` with a

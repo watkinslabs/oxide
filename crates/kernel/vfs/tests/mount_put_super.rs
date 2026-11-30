@@ -185,6 +185,9 @@ fn namespace_reap_defers_teardown_until_its_open_file_closes() {
     assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "foreign descriptor keeps the filesystem alive");
     assert_eq!(m.sb().s_active(), 1);
     drop(file);
+    assert_eq!(ops.puts.load(Ordering::Relaxed), 0, "queued final fput still owns its mount pin");
+    vfs::file::drain_delayed_files();
+    assert_eq!(m.mnt_count(), 0, "file executor releases the last external mount pin");
     vfs::mount::drain_delayed_mounts();
     assert_eq!(ops.puts.load(Ordering::Relaxed), 1);
     assert_eq!(m.sb().s_active(), 0);
@@ -241,7 +244,7 @@ fn abandoned_detached_tree_releases_clones_with_raw_observer_alive() {
     let root_refs = root.d_count();
     let tree = vfs::mount::clone_mount_tree(&source, false).unwrap();
     assert_eq!(root.d_count(), root_refs + 1);
-    let observer = tree[0].m.clone();
+    let observer = tree.root_mount().clone();
     assert_eq!(source.sb().s_active(), 2);
     drop(tree);
     vfs::mount::drain_delayed_mounts();

@@ -1,21 +1,6 @@
-//! D24 Stage 1a — recursive `open_tree(OPEN_TREE_CLONE[, AT_RECURSIVE])` +
-//! HASH-ONLY `move_mount` commit. Drives the real global mount engine through
-//! the new public wiring ([`vfs::mount::clone_mount_tree`] /
-//! [`commit_tree_hashonly`]) over a DEV-BACKED rootfs
-//! fixture + api-mounts, no QEMU.
-//!
-//! Pins the whole point of Stage 1a:
-//!   * a cloned `/proc` is reachable in the STRICT hash under the NEW root id
-//!     (`__lookup_mnt(clone_root, /proc) == clone`), AND
-//!   * the ORIGINAL `(ns_root, /proc)` hash entry is NOT clobbered, AND
-//!   * the legacy `dentry.mounted_mounts` walk oracle is untouched (no
-//!     `wire_crossing`), AND
-//!   * dropping an uncommitted clone tree balances `s_active`.
-//!
-//! The dev-backed rootfs is what exposes the global `/proc` dentry to the clone:
-//! the clone root SHARES the rootfs SB via `sget`, so its `mnt_root` is the
-//! GLOBAL `s_root` and `/proc` under it is the SAME mountpoint dentry as the
-//! original — confirming the live-gnome `dev_id() == Some` premise.
+//! Open-tree clone and graft through the canonical anonymous mount owner.
+//! The returned file owns its walked root and complete subtree until graft or
+//! final file-description put. Destination admission is whole-tree atomic.
 
 mod common;
 
@@ -151,7 +136,7 @@ fn recursive_clone_hashonly_no_clobber() {
 
     // move_mount: commit hash-only under a staging dentry.
     let staging = child(&_s_root, "staging");
-    let n = vfs::mount::commit_tree_hashonly(nodes, &staging);
+    let n = vfs::mount::commit_tree_hashonly(&nodes, &staging).unwrap();
     assert!(n >= 2, "both root + proc clones committed (got {})", n);
 
     // NEW: (clone_root, /proc) is now resolvable in the strict hash.
@@ -208,7 +193,7 @@ fn empty_path_clone_uses_dirfd_mount() {
 #[test]
 fn detached_clone_commit_under_bind_stage_uses_walked_parent_mount() {
     let _g = guard();
-    let (_ns, root_id, _proc_id, _dev, s_root, _proc_d) = setup();
+    let (_ns, root_id, _proc_id, _dev, s_root, proc_d) = setup();
     let dev_d = child(&s_root, "dev");
     register(Some(dev_d.clone()), Arc::new(ApiFs { root_ino: NEXT_INO.fetch_add(1, Ordering::Relaxed) }))
         .expect("dev mount");
@@ -216,19 +201,24 @@ fn detached_clone_commit_under_bind_stage_uses_walked_parent_mount() {
 
     let stage = child(&s_root, "stage");
     let root_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(root_id).unwrap(), true).unwrap();
-    let n = vfs::mount::commit_tree_hashonly_at(root_nodes, &stage, root_id);
+    let n = vfs::mount::commit_tree_hashonly_at(&root_nodes, &stage, root_id).unwrap();
     assert!(n >= 2, "stage receives root clone and submount clones");
-    let stage_id = vfs::mount::__lookup_mnt(root_id, &stage).expect("stage root clone").mnt_id;
+    let stage_mount = vfs::mount::__lookup_mnt(root_id, &stage).expect("stage root clone");
+    let stage_id = stage_mount.mnt_id;
+    assert_eq!(stage_mount.mount_point_str(), "/stage");
+    let staged_proc = vfs::mount::__lookup_mnt(stage_id, &proc_d).expect("stage proc clone");
+    assert_eq!(staged_proc.mount_point_str(), "/stage/proc", "all child paths rebase with the graft");
 
     // The staged /dev slot is the same dentry as the original /dev slot because
     // the cloned root shares the dev-backed rootfs s_root. A detached mount
     // committed here must therefore use the walked parent mount id (stage_id);
     // deriving by dentry ancestry alone picks root_id.
     let dev_nodes = vfs::mount::clone_mount_tree(&vfs::mount::mount_by_id(dev_id).unwrap(), true).unwrap();
-    let n = vfs::mount::commit_tree_hashonly_at(dev_nodes, &dev_d, stage_id);
+    let n = vfs::mount::commit_tree_hashonly_at(&dev_nodes, &dev_d, stage_id).unwrap();
     assert_eq!(n, 1, "root-only /dev detached clone committed");
     let staged_dev = vfs::mount::__lookup_mnt(stage_id, &dev_d)
         .expect("detached /dev clone must be attached under staged root");
+    assert_eq!(staged_dev.mount_point_str(), "/stage/dev", "the walked bind parent defines the destination path");
     assert_ne!(staged_dev.mnt_id, dev_id, "staged /dev clone is distinct from original /dev");
     assert_eq!(staged_dev.parent_id.load(Ordering::Acquire), stage_id,
         "staged /dev clone parent must be the walked stage root, not original root");
@@ -320,3 +310,72 @@ fn replace(map: Arc<vfs::idmap::Idmap>) -> vfs::mount::IdmapSet {
 
 #[allow(dead_code)]
 fn _unused(_: VfsError) {}
+
+#[test]
+fn walked_subdirectory_clone_excludes_siblings_and_uses_real_path_file_lifetime() {
+    let _g = guard();
+    let (_, root_id, _, _, root, _) = setup();
+    let base = child(&root, "subtree");
+    let inside = child(&base, "inside");
+    register(Some(inside.clone()), Arc::new(ApiFs { root_ino: NEXT_INO.fetch_add(1, Ordering::Relaxed) })).unwrap();
+    let source = vfs::mount::mount_by_id(root_id).unwrap();
+    let tree = vfs::mount::clone_mount_tree_at(&source, &base, true).unwrap();
+    assert_eq!(tree.len(), 2, "only the walked subtree and its own submount are cloned");
+    assert!(Arc::ptr_eq(&tree.root_mount().mnt_root().unwrap(), &base));
+    let clone_id = tree.root_mount().mnt_id;
+    let clone_ns = tree.root_mount().namespace_id();
+    let observer = tree.root_mount().clone();
+    assert_ne!(clone_ns, source.namespace_id());
+    let file = tree.into_file(vfs::FileCred::root()).unwrap();
+    assert!(Arc::ptr_eq(file.dentry(), &base));
+    assert!(Arc::ptr_eq(file.inode(), &base.inode().unwrap()));
+    assert_eq!(file.mnt_id(), clone_id);
+    let reopened = vfs::File::new_path(&vfs::VfsPath::from_file(&file), vfs::OpenFlags::O_PATH,
+        vfs::FileCred::root());
+    assert_eq!(reopened.need_unmount(), 0, "a new ordinary description does not own dissolution");
+    let dup = vfs::file::get_file(&file);
+    vfs::file::fput(file);
+    assert!(vfs::mount::mount_by_id(clone_id).is_some(), "dup retains the same description");
+    vfs::file::fput(dup);
+    assert!(vfs::mount::mount_by_id(clone_id).is_some(), "queued final description still owns its mount");
+    vfs::file::drain_delayed_files();
+    vfs::mount::drain_delayed_mounts();
+    assert!(vfs::mount::snapshot_ns_view(clone_ns).is_empty(), "final file put dissolves every child");
+    assert!(vfs::mount::mount_by_id(clone_id).is_none());
+    assert_eq!(reopened.mnt_id(), clone_id, "ordinary reopen still refers to its detached attachment");
+    assert!(observer.mnt_root().is_some(), "ordinary reopen pins filesystem lifetime, not anonymous ownership");
+    vfs::file::fput(reopened);
+    vfs::file::drain_delayed_files();
+    vfs::mount::drain_delayed_mounts();
+    assert!(observer.mnt_root().is_none(), "an Arc metadata observer cannot retain mount resources");
+}
+
+#[test]
+fn destination_limit_rejects_whole_anonymous_tree_without_consuming_source() {
+    let _g = guard();
+    let (ns, root_id, _, _, root, _) = setup();
+    let source = vfs::mount::mount_by_id(root_id).unwrap();
+    let tree = vfs::mount::clone_mount_tree(&source, true).unwrap();
+    let clone_id = tree.root_mount().mnt_id;
+    let anon_ns = tree.root_mount().namespace_id();
+    let count = tree.len();
+    assert!(count >= 2);
+    let target = child(&root, "atomic-target");
+    let before = vfs::mntns::ns_nr_mounts(ns);
+    struct Restore(u64);
+    impl Drop for Restore { fn drop(&mut self) { vfs::mntns::set_sysctl_mount_max(self.0); } }
+    let restore = Restore(vfs::mntns::sysctl_mount_max());
+    vfs::mntns::set_sysctl_mount_max(before + count as u64 - 1);
+    assert_eq!(vfs::mount::commit_tree_hashonly_at(&tree, &target, root_id), Err(VfsError::Enospc));
+    assert_eq!(vfs::mntns::ns_nr_mounts(ns), before);
+    assert_eq!(vfs::mntns::ns_pending_mounts(ns), 0);
+    assert_eq!(tree.root_mount().namespace_id(), anon_ns);
+    assert!(vfs::mount::anon_ns_root(tree.root_mount()));
+    assert_eq!(tree.len(), count);
+    assert!(vfs::mount::__lookup_mnt(root_id, &target).is_none());
+    drop(restore);
+    assert_eq!(vfs::mount::commit_tree_hashonly_at(&tree, &target, root_id), Ok(count));
+    assert_eq!(vfs::mntns::ns_nr_mounts(ns), before + count as u64);
+    assert_eq!(tree.root_mount().mnt_id, clone_id, "retry grafts the original complete tree");
+    assert!(vfs::mount::snapshot_ns_view(anon_ns).is_empty());
+}

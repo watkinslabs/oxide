@@ -74,14 +74,14 @@ impl Mount {
             {
                 let mut state = self.state.lock();
                 state.sealing_handles = true;
-                if state.active_handles == 0 { break; }
+                if state.handles.is_empty() { break; }
             }
             self.txn_release();
             // SAFETY: commit admission holds no lock while active metadata
             // handles finish and notify the mount's batch waiters.
             let _ = unsafe {
                 sched::live::wait_event_uninterruptible(&self.batch_wait,
-                    || self.state.lock().active_handles == 0)
+                    || self.state.lock().handles.is_empty())
             };
         }
         BatchCommitGuard(self)
@@ -174,7 +174,7 @@ impl Mount {
         { return Ok(()); }
         let blocks = {
             let s = self.state.lock();
-            if s.active_handles != 0 { 0 } else { s.running_buffers.as_ref().map_or(0, |m| m.len()) }
+            if !s.handles.is_empty() { 0 } else { s.running_buffers.as_ref().map_or(0, |m| m.len()) }
         };
         if blocks >= BATCH_CEILING_BLOCKS {
             self.batch_full.store(true, ::core::sync::atomic::Ordering::Release);

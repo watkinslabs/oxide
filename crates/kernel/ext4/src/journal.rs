@@ -141,14 +141,19 @@ impl Mount {
         } else {
             self.journal_format.as_ref().ok_or(MountError::UnsupportedFeature)?.begin_recording(&mut jsb, &mut sb_bytes)?;
         }
-        let transaction_blocks = crate::jbd2::emit::transaction_block_count_with_revokes_for(
-            staged.len(), revokes.len(), bs, bit64, checksum_mode).map_err(|_| MountError::NoSpace)?;
+        let transaction_blocks = if recovered.is_some() {
+            let blocks = crate::jbd2::emit::transaction_block_count_with_revokes_for(
+                staged.len(), revokes.len(), bs, bit64, checksum_mode).map_err(|_| MountError::NoSpace)?;
+            u32::try_from(blocks).map_err(|_| MountError::NoSpace)?
+        } else {
+            self.journal_format.as_ref().ok_or(MountError::UnsupportedFeature)?
+                .transaction_blocks(staged.len(), revokes.len())?
+        };
         let (mut cursor, first_pending) = {
             let state = self.state.lock();
             (state.journal_cursor.unwrap_or_else(|| LogCursor::new(jsb.start, jsb.first, jsb.full_log_end(), jsb.sequence)),
              state.pending_checkpoints.is_empty())
         };
-        let transaction_blocks = transaction_blocks as u32;
         if let Some((tid, tail)) = recovered {
             // Leave the old recovery anchor readable through every write of the
             // replacement transaction. Switch to its descriptor only once the

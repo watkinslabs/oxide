@@ -182,8 +182,13 @@ must use grouped paths from day one.
    Move-only active-superblock owners keep filesystem resources live; metadata
    allocation references do not. Realized contexts and mounts own independent
    active uses. Open descriptions own configuration contexts; inode observers
-   and reopened descriptions do not inherit them. Detached clone trees have
-   one consuming commit or abandonment path; no parallel unrealized mount state.
+   and reopened descriptions do not inherit them. Walked-root clones prepare
+   real mounts in an independent anonymous namespace, then transfer dissolution
+   to the ordinary O_PATH File description. No inode-private clone registry or
+   source-namespace lifetime pin remains. Clone and fsmount graft share whole-tree
+   admission before source changes; failure retains the original tree and errno.
+   Final queued File cleanup dissolves every ungrafted child outside the mount
+   writer; metadata observers and reopened descriptions inherit no dissolution.
    FileRef owns logical file lifetime; one private description allocation keeps
    backend/OFD identity stable through deferred final release. Logical weak
    observers cannot resurrect pending cleanup. Final file and mount publication
@@ -204,7 +209,11 @@ must use grouped paths from day one.
    already match. Ordinary emitters validate this owner and use loaded features;
    remount requests never renegotiate checksum layout. Clean fast-log suppression
    and next-anchor re-arming retain the same reserved tail. No cached journal byte
-   image, extent map or parallel admission owner is introduced.
+   image, extent map or parallel admission owner is introduced. The existing
+   handle map alone owns active context membership; sealing tests its emptiness
+   directly rather than maintaining a second active count. Ordinary transaction
+   sizing consumes the mounted format and the existing record emitter footprint;
+   retained-format recovery remains separate.
    Unwritten-state conversion, hole removal and mapping shifts
    share the existing affected-path extent editor and prepared publication owner;
    full-map reconstruction is reserved for replay. Conversion split failure
