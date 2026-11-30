@@ -1,6 +1,4 @@
-use alloc::vec::Vec;
 
-use crate::jbd2::StagedBlock;
 
 use super::{Mount, MountError};
 
@@ -11,14 +9,14 @@ impl Mount {
         {
             let mut s = self.state.lock();
             s.batch = true;
-            if s.shadow.is_none() { s.shadow = Some(alloc::collections::BTreeMap::new()); }
+            if s.running_buffers.is_none() { s.running_buffers = Some(alloc::collections::BTreeSet::new()); }
         }
         self.txn_release();
     }
 
     /// Commit the running transaction while excluding metadata readers and
-    /// mutators from the shadow-drain through the final target-device write.
-    /// # C: O(N shadow blocks) + one journal commit
+    /// mutators from the running_buffers-drain through the final target-device write.
+    /// # C: O(N running_buffers blocks) + one journal commit
     pub fn commit_batch(&self) -> Result<(), MountError> {
         self.commit_batch_for(None, true).map(|_| ())
     }
@@ -26,7 +24,7 @@ impl Mount {
     /// Commit the running transaction from the periodic journal owner. The
     /// commit record is made durable, but its home blocks remain for the
     /// checkpoint pass instead of extending this timer's critical section.
-    /// # C: O(N shadow blocks) journal I/O; home writeback is asynchronous
+    /// # C: O(N running_buffers blocks) journal I/O; home writeback is asynchronous
     pub(crate) fn commit_batch_background(&self) -> Result<(), MountError> {
         self.commit_batch_for(None, false).map(|_| ())
     }
@@ -45,7 +43,7 @@ impl Mount {
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-gate", gate_ns, 0);
         #[cfg(feature = "debug-fsync-latency")]
-        let staged_blocks = self.state.lock().shadow.as_ref().map_or(0, |s| s.len() as u64);
+        let staged_blocks = self.state.lock().running_buffers.as_ref().map_or(0, |s| s.len() as u64);
         #[cfg(feature = "debug-fsync-latency")]
         let commit_ns = crate::fsync_latency::now_ns();
         let _gate = gate;
@@ -107,9 +105,9 @@ impl Mount {
             let mut state = self.state.lock();
             let batched = state.batch;
             if !batched {
-                debug_assert!(state.shadow.is_none());
+                debug_assert!(state.running_buffers.is_none());
                 state.batch = true;
-                state.shadow = Some(alloc::collections::BTreeMap::new());
+                state.finish_running_metadata(true);
             }
             batched
         };
@@ -119,52 +117,36 @@ impl Mount {
         if !batched {
             let mut state = self.state.lock();
             state.batch = false;
-            state.shadow = None;
+            state.running_buffers = None;
         }
         result.map(|_| ())
     }
 
     pub(super) fn commit_batch_inner(&self) -> Result<bool, MountError> {
-        let staged: Vec<StagedBlock> = {
-            let s = self.state.lock();
-            if !s.batch { return Ok(false); }
-            s.shadow.as_ref().into_iter().flatten()
-                .map(|(&target_lba, data)| StagedBlock { target_lba, data: data.clone() })
-                .collect()
-        };
-        if !staged.is_empty() {
+        if !self.state.lock().batch { return Ok(false); }
+        let staged = self.snapshot_running_metadata()?;
+        if !staged.is_empty() || !self.state.lock().running_forgets.is_empty() {
             self.commit_metadata_deferred(staged.clone())?;
-            self.cache_committed(&staged);
             let mut s = self.state.lock();
             s.block_bitmap_cache.clear();
             s.group_free_order.clear();
             s.group_free_order_index.clear();
             s.group_avg_fragment_order.clear();
             s.group_avg_fragment_index.clear();
-            // Retire the committed blocks from the running transaction. They
-            // are on the device and `cache_committed` has just published them
-            // to the clean buffer cache, so every reader still sees them —
-            // but leaving them staged made the NEXT commit collect and write
-            // them a second time, and the one after that a third, so a batch
-            // of N commits wrote O(N^2) blocks. Only the empty-staged path
-            // below used to reset the shadow, which is the path that never
-            // runs while a workload is dirtying metadata.
-            //
-            // Safe to reset here rather than merge: the commit runs inside the
-            // transaction gate, which excludes mutators from staging a newer
-            // version for the whole of it.
-            s.shadow = Some(alloc::collections::BTreeMap::new());
+            // Checkpoint membership already pins canonical current images.
+            // Retire only running membership under sealed update admission.
+            s.finish_running_metadata(true);
             s.committed_generation = s.running_generation;
             s.running_generation = 0;
             drop(s);
             return self.retire_committed_frees();
         }
-        // Dirty metadata remains shadow-visible until every journal/home write
+        // Current metadata remains transaction-pinned until every journal/home write
         // succeeds. Readers therefore see one coherent version throughout
         // writeback; the transaction gate excludes mutators from adding a newer
         // version before this committed generation is retired.
         let mut state = self.state.lock();
-        state.shadow = Some(alloc::collections::BTreeMap::new());
+        state.finish_running_metadata(true);
         state.committed_generation = state.committed_generation.max(state.running_generation);
         state.running_generation = 0;
         drop(state);
@@ -197,7 +179,7 @@ impl Mount {
         { return Ok(()); }
         let blocks = {
             let s = self.state.lock();
-            if s.active_handles != 0 { 0 } else { s.shadow.as_ref().map_or(0, |m| m.len()) }
+            if s.active_handles != 0 { 0 } else { s.running_buffers.as_ref().map_or(0, |m| m.len()) }
         };
         if blocks >= BATCH_CEILING_BLOCKS {
             self.batch_full.store(true, ::core::sync::atomic::Ordering::Release);
@@ -210,7 +192,7 @@ impl Mount {
                 // mount-state lock; the flusher wakes it after the commit.
                 let _ = unsafe { sched::live::wait_event_uninterruptible(&self.batch_wait, || {
                     let s = self.state.lock();
-                    s.shadow.as_ref().map_or(true, |shadow| shadow.len() < BATCH_CEILING_BLOCKS)
+                    s.running_buffers.as_ref().map_or(true, |running_buffers| running_buffers.len() < BATCH_CEILING_BLOCKS)
                 }) };
             }
         }

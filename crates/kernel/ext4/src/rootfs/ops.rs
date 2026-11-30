@@ -351,12 +351,17 @@ impl RootfsState {
     ) -> Result<(), crate::MountError> {
         let sb = self.i_sb();
         let now = self.mount.current_time();
-        let nlink = self.mount.run_journaled_deferred(|m| {
-            m.dir_link_in_transaction(parent, name, ino, ftype)?;
-            let nlink = m.adjust_nlink_ctime_in_transaction(ino, 1, Some(now))?;
-            if nlink == 1 { m.orphan_del(ino)?; }
-            Ok(nlink)
-        })?;
+        let result = self.mount.run_journaled_deferred(|m| {
+            m.publish_namespace_link(parent, name, ino, ftype, now)
+        });
+        // Completed capacity growth is valid even if final insertion fails.
+        if let Some(directory) = sb.as_ref().and_then(|sb| sb.ilookup(ext4_wrap_ino(parent))) {
+            if let Some(data) = directory.private::<super::inode::Ext4StatData>() {
+                data.invalidate_raw();
+                data.refresh_namespace_size(&directory);
+            }
+        }
+        let nlink = result?;
         if nlink == 1 { self.orphan_remove(ino); }
         if let Some(target) = live.cloned().or_else(|| sb.and_then(|sb| sb.ilookup(ext4_wrap_ino(ino)))) {
             target.set_nlink(u32::from(nlink));

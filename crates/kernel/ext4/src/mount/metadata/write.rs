@@ -129,9 +129,9 @@ impl Mount {
 
     /// Metadata write: RMWs the affected fs block(s). Inside a
     /// `run_journaled` scope, stages the resulting full-block
-    /// payloads in the in-memory shadow buffer (later reads from
+    /// payloads in the in-memory running_buffers buffer (later reads from
     /// the same LBA see the new bytes); the scope close commits
-    /// all shadow blocks as one JBD2 transaction. Outside any
+    /// all running_buffers blocks as one JBD2 transaction. Outside any
     /// scope, commits immediately as its own transaction.
     /// # C: O(N affected fs blocks) RMW + (in-scope: O(1) stage / out-of-scope: 1 journal txn)
     pub fn metadata_write(&self, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
@@ -170,15 +170,19 @@ impl Mount {
             return Err(MountError::BadBlock);
         }
         let mut s = self.state.lock();
-        if s.shadow.is_some() {
+        if s.running_buffers.is_some() {
             s.ensure_running_generation();
             s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
-            for block in staged { s.shadow.as_mut().unwrap().insert(block.target_lba, block.data); }
+            for block in staged {
+                s.running_forgets.remove(&block.target_lba);
+                s.running_buffers.as_mut().unwrap().insert(block.target_lba);
+                super::cache::publish_metadata(&mut s, block.target_lba, Arc::new(block.data));
+            }
             return Ok(());
         }
         drop(s);
         self.commit_metadata(staged.clone())?;
-        self.cache_committed(&staged);
+        self.publish_home_metadata(&staged);
         Ok(())
     }
 }

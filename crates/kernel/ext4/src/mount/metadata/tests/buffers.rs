@@ -180,7 +180,7 @@ fn concurrent_cold_metadata_read_has_one_device_owner() {
     });
     let mount = Arc::new(Mount::open(Arc::clone(&disk) as Arc<dyn BlockDevice>).unwrap());
     let lba = mount.group_desc(0).unwrap().inode_table as u64;
-    mount.state.lock().metadata_cache.clear();
+    mount.state.lock().evict_clean_metadata();
     disk.target.store(lba * u64::from(mount.sb.block_size) / 512, Ordering::Release);
     let a = Arc::clone(&mount);
     let b = Arc::clone(&mount);
@@ -206,7 +206,7 @@ fn failed_metadata_owner_is_removed_and_the_next_reader_retries() {
     });
     let mount = Arc::new(Mount::open(Arc::clone(&disk) as Arc<dyn BlockDevice>).unwrap());
     let lba = mount.group_desc(0).unwrap().inode_table as u64;
-    mount.state.lock().metadata_cache.clear();
+    mount.state.lock().evict_clean_metadata();
     disk.target.store(lba * u64::from(mount.sb.block_size) / 512, Ordering::Release);
     disk.failed.store(true, Ordering::Release);
 
@@ -234,7 +234,7 @@ fn concurrent_failed_metadata_read_shares_one_error_before_retry() {
     });
     let mount = Arc::new(Mount::open(Arc::clone(&disk) as Arc<dyn BlockDevice>).unwrap());
     let lba = mount.group_desc(0).unwrap().inode_table as u64;
-    mount.state.lock().metadata_cache.clear();
+    mount.state.lock().evict_clean_metadata();
     disk.target.store(lba * u64::from(mount.sb.block_size) / 512, Ordering::Release);
     disk.failed.store(true, Ordering::Release);
 

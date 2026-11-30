@@ -42,6 +42,8 @@ impl Ext4MountOpts {
             // reaches `other` is a key nothing in this filesystem reads.
             if o.behaviour.parse_one(key, val)? {
                 if key == "errors" { o.errors_specified = true; }
+                if key == "data" { o.data_specified = true; }
+                if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
                 continue;
             }
             if unsupported_ext4_option(key) { return Err(VfsError::Einval); }

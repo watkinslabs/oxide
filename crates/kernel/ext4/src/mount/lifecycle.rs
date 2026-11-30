@@ -17,6 +17,7 @@ impl Mount {
     /// Block journal admission through the final home-block write. Recovery
     /// bits describe the journal itself and must survive independently of it.
     fn write_state(&self, transition: Transition) -> Result<(), MountError> {
+        self.flush_error_history()?;
         let owner = self.begin_ordered_commit().ok_or(MountError::BlockIo)?;
         let _updates = owner.submit(self.lock_journal_updates())?;
         self.check_journal_writable()?;

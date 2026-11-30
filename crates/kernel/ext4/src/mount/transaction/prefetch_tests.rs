@@ -34,6 +34,6 @@ fn completed_or_failed_worker_releases_window() {
         MetadataPrefetchJob::new(&mount, lba, 1).unwrap().run();
         let state = mount.state.lock();
         assert!(!state.metadata_prefetches.contains(&lba));
-        assert_eq!(state.metadata_cache.contains_key(&lba), lba == 0);
+        assert_eq!(state.metadata_image(lba).is_some(), lba == 0);
     }
 }

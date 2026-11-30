@@ -55,10 +55,10 @@ impl Mount {
     /// the bitmap remains the allocation authority.
     /// # C: O(block_size)
     pub(super) fn publish_group_bitmap(&self, group: u32, byte_off: u64, bitmap: Vec<u8>) {
-        // A running JBD2 transaction owns the shadow image. A per-operation
+        // A running JBD2 transaction owns the running_buffers image. A per-operation
         // bitmap result may be older than another handle's staged bytes, so
         // never publish it into the clean/advisory cache before commit.
-        if self.state.lock().shadow.is_some() { return; }
+        if self.state.lock().running_buffers.is_some() { return; }
         let mut visible = bitmap.clone();
         self.mask_allocation_reservations(group, &mut visible);
         let order = scan::largest_free_order(&visible, self.blocks_in_group(group));
@@ -75,9 +75,9 @@ impl Mount {
 
     pub(super) fn cached_group_bitmap(&self, byte_off: u64) -> Option<Vec<u8>> {
         let s = self.state.lock();
-        // Dirty shadow bytes are the sole transaction image; a clean cached
+        // Dirty running_buffers bytes are the sole transaction image; a clean cached
         // bitmap is not eligible while that LBA is staged.
-        if s.shadow.as_ref().is_some_and(|shadow| shadow.contains_key(&byte_off)) { return None; }
+        if s.running_buffers.as_ref().is_some_and(|running_buffers| running_buffers.contains(&byte_off)) { return None; }
         s.block_bitmap_cache.get(&byte_off).cloned()
     }
 }

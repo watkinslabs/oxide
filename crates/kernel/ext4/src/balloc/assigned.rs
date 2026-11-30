@@ -53,10 +53,7 @@ impl Mount {
                 let delta = if assigned { -i64::from(used) } else { i64::from(used) };
                 self.publish_allocation(group, &descriptors, off, &disk, super::FreeCount::Blocks(delta), None)?;
                 if !assigned {
-                    let mut state = self.state.lock();
-                    if state.shadow.is_some() {
-                        for &block in &changed_bits { state.pending_frees.insert(block..block + 1); }
-                    }
+                    self.record_freed_metadata(&changed_bits);
                 }
                 for block in changed_bits { changed_bit(block); }
                 self.publish_group_bitmap(group, off, disk);

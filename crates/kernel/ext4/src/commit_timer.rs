@@ -141,7 +141,10 @@ pub fn tick(now_ns: u64) {
     // retained by the previous pass before publishing any new commit, but do
     // not immediately checkpoint a transaction this pass just committed.
     // This keeps home-block writeback off the timer's commit critical path.
-    for m in &mounts { while_active(m, || { let _ = m.checkpoint_pending_background(); }); }
+    for m in &mounts { while_active(m, || {
+        let _ = m.flush_error_history();
+        let _ = m.checkpoint_pending_background();
+    }); }
     // Outside the registry lock: a commit sleeps on device I/O, and holding a
     // spinlock across that would park every other mount's registration behind
     // this one's disk.

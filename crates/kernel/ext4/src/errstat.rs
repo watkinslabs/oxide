@@ -156,6 +156,24 @@ impl ErrRecord {
         }
     }
 
+    /// Encode the recorded fields without replacing unrelated superblock state.
+    /// # C: O(1)
+    pub fn write_to(&self, sb: &mut [u8]) -> Result<(), MountError> {
+        if sb.len() < SB_OFF_LAST_ERROR_ERRCODE + 1 { return Err(MountError::BadBlock); }
+        sb[SB_OFF_ERROR_COUNT..SB_OFF_ERROR_COUNT + 4].copy_from_slice(&self.count.to_le_bytes());
+        for (event, time, hi, ino, block, code) in [
+            (self.first, SB_OFF_FIRST_ERROR_TIME, SB_OFF_FIRST_ERROR_TIME_HI, SB_OFF_FIRST_ERROR_INO, SB_OFF_FIRST_ERROR_BLOCK, SB_OFF_FIRST_ERROR_ERRCODE),
+            (self.last, SB_OFF_LAST_ERROR_TIME, SB_OFF_LAST_ERROR_TIME_HI, SB_OFF_LAST_ERROR_INO, SB_OFF_LAST_ERROR_BLOCK, SB_OFF_LAST_ERROR_ERRCODE),
+        ] {
+            sb[time..time + 4].copy_from_slice(&(event.time_secs as u32).to_le_bytes());
+            sb[hi] = (event.time_secs >> 32) as u8;
+            sb[ino..ino + 4].copy_from_slice(&event.ino.to_le_bytes());
+            sb[block..block + 8].copy_from_slice(&event.block.to_le_bytes());
+            sb[code] = event.errcode;
+        }
+        Ok(())
+    }
+
     /// Add one filesystem error.
     ///
     /// `first` is filled only while it is empty — the volume's first error is

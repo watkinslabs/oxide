@@ -10,6 +10,17 @@ use crate::mount::{Mount, MountError};
 use core::sync::atomic::Ordering;
 
 impl Mount {
+    /// A failed unpublished-resource cleanup has no persistent recovery owner.
+    /// Stop admission before the enclosing handle can commit its allocations.
+    /// # C: O(blocks + affected groups * block_size)
+    pub(crate) fn free_unpublished_blocks(&self, blocks: &[u64]) -> Result<(), MountError> {
+        if blocks.is_empty() { return Ok(()); }
+        self.free_blocks_with_metadata(blocks, &[]).map_err(|error| {
+            if error == MountError::JournalAborted { return error; }
+            self.filesystem_error(error, crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort)
+        })
+    }
+
     /// Free a block previously returned by `alloc_block`. Clears
     /// the bitmap bit + bumps both counters. Wraps in a journal
     /// scope. `DoubleFree` if the bit was already clear.
@@ -30,8 +41,16 @@ impl Mount {
     /// # C: O(blocks + affected groups * block_size + metadata bytes)
     pub(crate) fn free_blocks_with_metadata(&self, blocks: &[u64], extra: &[(u64, &[u8])]) -> Result<(), MountError> {
         let ranges: alloc::vec::Vec<_> = extra.iter().map(|(off, bytes)| (*off, bytes.len())).collect();
-        self.run_journaled(|m| m.prepare_block_frees(blocks, &ranges,
-            |index, slot| { slot.copy_from_slice(extra[index].1); Ok(()) }, || Some(true))).map(|_| ())
+        self.free_blocks_with_metadata_modify(blocks, &ranges,
+            |index, slot| { slot.copy_from_slice(extra[index].1); Ok(()) })
+    }
+
+    /// Compose fresh caller-owned fields with all returned allocation bits.
+    /// # C: O(blocks + affected groups * block_size + metadata bytes)
+    pub(crate) fn free_blocks_with_metadata_modify(&self, blocks: &[u64], extra: &[(u64, usize)],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.run_journaled(|m| m.prepare_block_frees(blocks, extra, modify, || Some(true))).map(|_| ())
     }
 
     /// Decide the final shared-block release from fresh guarded owner bytes.
@@ -105,8 +124,7 @@ impl Mount {
             else { self.adjust_free_count(slot, super::FreeCount::Blocks(blocks.len() as i64)) }
         }, || should_free().is_some())?;
         if published && should_free() == Some(true) {
-            let mut state = self.state.lock();
-            for &block in blocks { state.pending_frees.insert(block..block + 1); }
+            self.record_freed_metadata(blocks);
         }
         if published && should_free() == Some(true) {
             for (group, off, bitmap) in bitmaps { self.publish_group_bitmap(group, off, bitmap); }
@@ -116,9 +134,13 @@ impl Mount {
 
     #[cfg(not(target_os = "oxide-kernel"))]
     fn check_block_free_for_tests(&self) -> Result<(), MountError> {
-        if self.faults.next_free_block.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
+        if self.faults.next_free_block.swap(false, Ordering::AcqRel) {
+            self.faults.free_failures.fetch_add(1, Ordering::AcqRel);
+            return Err(MountError::BlockIo);
+        }
         let left = self.faults.free_block_after.load(Ordering::Acquire);
         if left != 0 && self.faults.free_block_after.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.faults.free_failures.fetch_add(1, Ordering::AcqRel);
             return Err(MountError::BlockIo);
         }
         Ok(())

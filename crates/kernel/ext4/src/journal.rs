@@ -22,7 +22,6 @@ use crate::jbd2::{
     JournalSuperblockError,
     JournalLogReader,
     StagedBlock, LogCursor, TransactionError,
-    transaction_block_count_for,
 };
 use crate::jbd2::checksum::ChecksumMode;
 
@@ -78,8 +77,10 @@ impl Mount {
     pub(crate) fn commit_metadata_deferred(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
         self.check_journal_writable()?;
         let result = self.publish_metadata(staged, None);
-        if matches!(result, Err(MountError::BlockIo)) && self.has_data_journal() {
-            self.journal_aborted.store(true, core::sync::atomic::Ordering::Release);
+        if let Err(error) = result {
+            if error == MountError::BlockIo || crate::mount::errors::is_inconsistency(&error) {
+                self.filesystem_error(error, crate::mount::ErrorPhase::Journal, crate::mount::ErrorDisposition::Abort);
+            }
         }
         result
     }
@@ -92,7 +93,9 @@ impl Mount {
     }
 
     fn publish_metadata(&self, staged: Vec<StagedBlock>, recovered: Option<(u32, u32)>) -> Result<u32, MountError> {
-        if staged.is_empty() { return Ok(0); }
+        let revokes: Vec<u64> = self.state.lock().running_forgets.iter()
+            .filter_map(|(&lba, &kind)| (kind == crate::mount::JournalForget::Revoke).then_some(lba)).collect();
+        if staged.is_empty() && revokes.is_empty() { return Ok(0); }
         #[cfg(feature = "debug-fsync-latency")]
         let staged_blocks = staged.len() as u64;
         if !self.has_data_journal() {
@@ -139,8 +142,16 @@ impl Mount {
             log.write_journal_block(0, &sb_bytes)?;
             self.dev.flush().map_err(|_| MountError::BlockIo)?;
         }
-        let transaction_blocks = transaction_block_count_for(staged.len(), bs, bit64, checksum_mode)
-            .map_err(|_| MountError::NoSpace)?;
+        if !revokes.is_empty() && jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE == 0 {
+            if jsb.block_type != 4 { return Err(MountError::UnsupportedFeature); }
+            jsb.feature_incompat |= crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE;
+            sb_bytes[0x28..0x2c].copy_from_slice(&jsb.feature_incompat.to_be_bytes());
+            if !jsb.stamp_checksum(&mut sb_bytes) { return Err(MountError::BadChecksum); }
+            if behaviour.barrier { log.write_journal_block_durable(0, &sb_bytes)?; }
+            else { log.write_journal_block(0, &sb_bytes)?; }
+        }
+        let transaction_blocks = crate::jbd2::emit::transaction_block_count_with_revokes_for(
+            staged.len(), revokes.len(), bs, bit64, checksum_mode).map_err(|_| MountError::NoSpace)?;
         let (mut cursor, first_pending) = {
             let state = self.state.lock();
             (state.journal_cursor.unwrap_or_else(|| LogCursor::new(jsb.start, jsb.first, jsb.full_log_end(), jsb.sequence)),
@@ -212,8 +223,8 @@ impl Mount {
         // the body itself was coalesced into a large BIO. Async commit still
         // posts this record before waiting for the body; synchronous commit
         // waits for the body first via JournalBodyWriter::flush.
-        let emit_result = crate::jbd2::emit_transaction_split(
-            seq, &staged, bs, bit64, &jsb.uuid, checksum_mode,
+        let emit_result = crate::jbd2::emit::emit_transaction_with_revokes_split(
+            seq, &staged, &revokes, bs, bit64, &jsb.uuid, checksum_mode,
             |is_commit, block| {
                 let at = cursor.reserve(1);
                 if is_commit {
@@ -281,7 +292,10 @@ impl Mount {
         // crash happens before home writeback, recovery replays this record.
         // The clean-superblock write is made only after the target flush.
         let mut state = self.state.lock();
-        state.pending_checkpoints.push(PendingCheckpoint { staged, seq });
+        state.commit_metadata_forgets();
+        state.pin_checkpoint_metadata(&staged);
+        state.pending_checkpoints.push(PendingCheckpoint {
+            staged: staged.into_iter().map(|block| (block.target_lba, block)).collect(), seq });
         state.journal_cursor = Some(cursor);
         state.journal_used = state.journal_used.saturating_add(transaction_blocks as u32);
         Ok(seq)

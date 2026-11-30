@@ -15,7 +15,7 @@ use crate::mount::{Mount, MountError};
 /// One committed transaction retained until all of its home blocks have been
 /// written and the journal superblock can be advanced past it.
 pub(crate) struct PendingCheckpoint {
-    pub(crate) staged: Vec<StagedBlock>,
+    pub(crate) staged: BTreeMap<u64, StagedBlock>,
     pub(crate) seq: u32,
 }
 
@@ -41,7 +41,8 @@ impl Mount {
             self.mark_journal_clean_seq(&log, &jsb, last_seq.wrapping_add(1),
                 || pending.iter().map(|transaction| transaction.staged.len()).sum())
         });
-        if result.is_err() {
+        if let Err(error) = result {
+            self.filesystem_error(error, crate::mount::ErrorPhase::Checkpoint, crate::mount::ErrorDisposition::Abort);
             // A commit can publish a newer transaction while this pass is
             // writing home blocks. Putting the taken list back by assignment
             // drops that one, and the log space it accounts for is never
@@ -54,6 +55,7 @@ impl Mount {
         } else {
             {
                 let mut state = self.state.lock();
+                for transaction in &pending { state.release_checkpoint_metadata(transaction.staged.values()); }
                 state.journal_cursor = None;
                 state.journal_used = 0;
             }
@@ -117,7 +119,7 @@ fn ensure_checkpoint_recorded(needs_recovery: bool) -> Result<(), MountError> {
 fn coalesce_checkpoint_blocks(pending: &[PendingCheckpoint]) -> Vec<StagedBlock> {
     let mut latest = BTreeMap::new();
     for transaction in pending {
-        for block in &transaction.staged {
+        for block in transaction.staged.values() {
             latest.insert(block.target_lba, block.clone());
         }
     }
@@ -135,8 +137,8 @@ mod tests {
     #[test]
     fn checkpoint_keeps_newest_image_for_repeated_home_block() {
         let pending = [
-            PendingCheckpoint { staged: alloc::vec![block(20, 1), block(22, 3)], seq: 1 },
-            PendingCheckpoint { staged: alloc::vec![block(20, 2), block(21, 4)], seq: 2 },
+            PendingCheckpoint { staged: [block(20, 1), block(22, 3)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 1 },
+            PendingCheckpoint { staged: [block(20, 2), block(21, 4)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 2 },
         ];
         let staged = coalesce_checkpoint_blocks(&pending);
         assert_eq!(staged.iter().map(|b| b.target_lba).collect::<Vec<_>>(), [20, 21, 22]);

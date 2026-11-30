@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use super::super::block_header::{BlockHeader, BlockType};
 use super::super::checksum::{self, ChecksumMode};
 use super::descriptor::{build_descriptor_block_for, descriptor_capacity_for, escape_journal_payload};
+use super::revoke::{build_revoke_block_for, revoke_capacity_for};
 use super::{EmitError, StagedBlock, TransactionError};
 
 /// Journal slots occupied by one transaction.
@@ -18,10 +19,21 @@ pub fn transaction_block_count(staged_len: usize, block_size: usize, bit64: bool
 pub fn transaction_block_count_for(
     staged_len: usize, block_size: usize, bit64: bool, checksum_mode: ChecksumMode,
 ) -> Result<usize, EmitError> {
-    if staged_len == 0 { return Err(EmitError::Empty); }
-    let cap = descriptor_capacity_for(block_size, bit64, checksum_mode);
-    if cap == 0 { return Err(EmitError::BlockSize); }
-    Ok(staged_len + staged_len.div_ceil(cap) + 1)
+    transaction_block_count_with_revokes_for(staged_len, 0, block_size, bit64, checksum_mode)
+}
+
+/// Slots for metadata and revoke records, including a terminal commit.
+/// # C: O(1)
+pub fn transaction_block_count_with_revokes_for(
+    staged_len: usize, revoke_len: usize, block_size: usize, bit64: bool, mode: ChecksumMode,
+) -> Result<usize, EmitError> {
+    if staged_len == 0 && revoke_len == 0 { return Err(EmitError::Empty); }
+    let cap = descriptor_capacity_for(block_size, bit64, mode);
+    let rcap = revoke_capacity_for(block_size, bit64, mode);
+    if cap == 0 || rcap == 0 { return Err(EmitError::BlockSize); }
+    staged_len.checked_add(staged_len.div_ceil(cap))
+        .and_then(|n| n.checked_add(revoke_len.div_ceil(rcap)))
+        .and_then(|n| n.checked_add(1)).ok_or(EmitError::BlockSize)
 }
 
 /// Stream one complete unchecksummed transaction in journal order.
@@ -41,31 +53,8 @@ pub fn emit_transaction_for<E, F>(
     uuid: &[u8; 16], checksum_mode: ChecksumMode, mut write: F,
 ) -> Result<(), TransactionError<E>>
 where F: FnMut(&[u8]) -> Result<(), E> {
-    transaction_block_count_for(staged.len(), block_size, bit64, checksum_mode)
-        .map_err(TransactionError::Emit)?;
-    let cap = descriptor_capacity_for(block_size, bit64, checksum_mode);
-    let checksum_seed = checksum::checksum_seed(uuid);
-    let mut transaction_csum = 0xFFFF_FFFF;
-    for group in staged.chunks(cap) {
-        let descriptor = build_descriptor_block_for(
-            seq, group, block_size, bit64, uuid, checksum_mode, checksum_seed,
-        ).map_err(TransactionError::Emit)?;
-        if checksum_mode == ChecksumMode::V1 {
-            transaction_csum = checksum::transaction_checksum_update(transaction_csum, &descriptor);
-        }
-        write(&descriptor).map_err(TransactionError::Write)?;
-        for s in group {
-            let mut data = s.data.clone();
-            if data.len() != block_size { data.resize(block_size, 0); }
-            escape_journal_payload(&mut data);
-            if checksum_mode == ChecksumMode::V1 {
-                transaction_csum = checksum::transaction_checksum_update(transaction_csum, &data);
-            }
-            write(&data).map_err(TransactionError::Write)?;
-        }
-    }
-    let commit = build_commit_block_for(seq, block_size, checksum_mode, checksum_seed, transaction_csum);
-    write(&commit).map_err(TransactionError::Write)
+    emit_transaction_with_revokes_split(seq, staged, &[], block_size, bit64, uuid,
+        checksum_mode, |_, block| write(block))
 }
 
 /// Emit the body and commit record through one sink. The boolean is false for
@@ -74,13 +63,34 @@ where F: FnMut(&[u8]) -> Result<(), E> {
 /// body I/O, but before waiting for those body requests to finish.
 pub fn emit_transaction_split<E, F>(
     seq: u32, staged: &[StagedBlock], block_size: usize, bit64: bool,
-    uuid: &[u8; 16], checksum_mode: ChecksumMode, mut write: F,
+    uuid: &[u8; 16], checksum_mode: ChecksumMode, write: F,
 ) -> Result<(), TransactionError<E>>
 where
     F: FnMut(bool, &[u8]) -> Result<(), E>,
 {
-    transaction_block_count_for(staged.len(), block_size, bit64, checksum_mode)
+    emit_transaction_with_revokes_split(seq, staged, &[], block_size, bit64, uuid, checksum_mode, write)
+}
+
+/// Canonical transaction stream; revoke records precede descriptors and data.
+/// The sink receives true only for the terminal commit record.
+/// # C: O(staged bytes + revoke entries)
+pub fn emit_transaction_with_revokes_split<E, F>(
+    seq: u32, staged: &[StagedBlock], revokes: &[u64], block_size: usize, bit64: bool,
+    uuid: &[u8; 16], checksum_mode: ChecksumMode, mut write: F,
+) -> Result<(), TransactionError<E>>
+where F: FnMut(bool, &[u8]) -> Result<(), E> {
+    transaction_block_count_with_revokes_for(staged.len(), revokes.len(), block_size, bit64, checksum_mode)
         .map_err(TransactionError::Emit)?;
+    if !bit64 && (revokes.iter().any(|&n| n > u64::from(u32::MAX))
+        || staged.iter().any(|s| s.target_lba > u64::from(u32::MAX))) {
+        return Err(TransactionError::Emit(EmitError::BlockNumber));
+    }
+    let seed = checksum::checksum_seed(uuid);
+    for group in revokes.chunks(revoke_capacity_for(block_size, bit64, checksum_mode)) {
+        let block = build_revoke_block_for(seq, group, block_size, bit64, checksum_mode, seed)
+            .map_err(TransactionError::Emit)?;
+        write(false, &block).map_err(TransactionError::Write)?;
+    }
     let cap = descriptor_capacity_for(block_size, bit64, checksum_mode);
     let checksum_seed = checksum::checksum_seed(uuid);
     let mut transaction_csum = 0xFFFF_FFFF;
