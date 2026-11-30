@@ -179,6 +179,11 @@ must use grouped paths from day one.
    Mount recovery validates the logical prefix before applying the full log.
    Ext4 resolves its committed inode, directory and extent records through
    the allocation and metadata owners before retiring the recovery anchor.
+   Read-only remount retains recovery markers when orphan slots remain and
+   reports failed recovery qualification without reopening writer admission.
+   Frozen snapshots may retain orphan slots with a checkpointed clean journal.
+   CPU-mask publication owns writer IRQ exclusion through the common HAL
+   local interrupt primitives; architecture IRQ gates use those same primitives.
    Every writable ext4 superblock starts its running transaction
    through the same mount lifecycle. Commit pins its data dependencies and
    releases journal admission before waiting for mapping I/O. The block layer

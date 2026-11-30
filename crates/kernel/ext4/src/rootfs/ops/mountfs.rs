@@ -201,7 +201,11 @@ impl vfs::SuperOps for Ext4SuperOps {
                     mount.release_all_inode_prealloc().map_err(|_| vfs::VfsError::Eio)?;
                     mount.release_all_group_prealloc().map_err(|_| vfs::VfsError::Eio)?;
                     vfs::quota_suspend_sysfiles(&sb)?;
-                    mount.mark_state_clean().and_then(|_| mount.commit_batch()).map_err(|_| vfs::VfsError::Eio)?;
+                    // A failed recovery qualification leaves the volume read-only
+                    // with its recovery markers intact; it cannot reopen writers.
+                    if let Err(err) = mount.mark_state_readonly() {
+                        crate::rootfs::fserror::report_mount(mount, err);
+                    }
                 }
             } else {
                 self.st.enable_mount_quotas(&sb, true)?;

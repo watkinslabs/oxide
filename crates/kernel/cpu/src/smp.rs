@@ -240,15 +240,21 @@ where F: FnOnce() {
         && !callable_cpumask().contains(cpu as usize)
 }
 
-/// Publish that `cpu` has left the online set and is entering architecture
-/// play-dead. The frozen set records only successful transitions. # C: O(1)
-pub fn finish_offline(cpu: u32) {
+/// Publish that this CPU has stopped accepting work and is entering its
+/// architecture park state. The online bit acknowledges terminal stop.
+/// # C: O(1)
+pub fn publish_cpu_offline(cpu: u32) {
     let _ = ACTIVE_MASK.clear_cpu(cpu as usize, Ordering::AcqRel);
     let _ = CAPACITY_MASK.clear_cpu(cpu as usize, Ordering::AcqRel);
     let _ = CALLABLE_MASK.clear_cpu(cpu as usize, Ordering::AcqRel);
     if ONLINE_MASK.clear_cpu(cpu as usize, Ordering::AcqRel) {
         ONLINE.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Complete a suspend CPU-down and record the CPU for thaw. # C: O(1)
+pub fn finish_offline(cpu: u32) {
+    publish_cpu_offline(cpu);
     let _ = FROZEN.set(cpu as usize, Ordering::AcqRel);
     if let Some(s) = HOTPLUG.get(cpu as usize) { s.store(HP_OFFLINE, Ordering::Release); }
     let _ = HOTPLUG_OWNER.compare_exchange(cpu, NO_HOTPLUG_OWNER,

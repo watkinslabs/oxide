@@ -22,7 +22,7 @@
 // Arm64 still bypasses queued TLB invalidations because its broadcast TLBI
 // reaches every CPU in hardware, but other call kinds use its SGI transport.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a queued cross-CPU call asks the target to do.
 ///
@@ -43,14 +43,8 @@ pub enum CallKind {
     /// but only if this CPU currently has that address space loaded. The
     /// reference's `flush_ldt`.
     LdtReload = 2,
-    /// Record this CPU as stopped and park it forever — the reference's
-    /// reboot IPI, used to take every other CPU off the machine before a
-    /// kexec relocation overwrites the pages they are executing out of.
-    ///
-    /// The one handler that never returns, and the only one for which that is
-    /// correct: its caller must not wait on the queue slot (`wait: false`) and
-    /// waits on [`stopped_words`] instead, which the handler publishes BEFORE
-    /// it parks.
+    /// Leave the online CPU set and park indefinitely. The caller sends
+    /// asynchronously and observes the online mask for acknowledgement.
     Stop = 3,
     /// Full memory barrier for a globally registered membarrier target.
     MembarrierGlobalMb = 4,
@@ -100,37 +94,6 @@ impl CallKind {
 /// Sentinel VA meaning "flush everything", not a single page. `u64::MAX` is
 /// never a valid user VA.
 pub const ALL: u64 = u64::MAX;
-
-/// CPUs that have run [`CallKind::Stop`] and parked.
-///
-/// Lives beside the kind rather than in the subsystem that asks for the stop:
-/// the handler is here, and a counter kept elsewhere would be a second record
-/// of the same fact that only one of the two updates.
-/// Fixed word capacity of the architecture stop transport.
-pub const STOPPED_WORDS: usize = crate::MAX_CPUS.div_ceil(u64::BITS as usize);
-
-static STOPPED: [AtomicU64; STOPPED_WORDS] = [const { AtomicU64::new(0) }; STOPPED_WORDS];
-
-/// Record `cpu` as stopped. Called by the handler immediately before it parks,
-/// so a waiter that observes the bit knows the CPU is no longer executing
-/// anything that could be relocated out from under it.
-/// # C: O(1)
-pub fn mark_stopped(cpu: u32) {
-    let word = cpu as usize / u64::BITS as usize;
-    if word < STOPPED_WORDS { STOPPED[word].fetch_or(1u64 << (cpu % u64::BITS), Ordering::Release); }
-}
-
-/// The set of parked CPUs.
-/// # C: O(words)
-pub fn stopped_words() -> [u64; STOPPED_WORDS] {
-    let mut words = [0; STOPPED_WORDS];
-    let mut i = 0;
-    while i < STOPPED_WORDS {
-        words[i] = STOPPED[i].load(Ordering::Acquire);
-        i += 1;
-    }
-    words
-}
 
 /// `fn(mask, kind, arg, wait)`. Stored as `usize` because `AtomicPtr` over a
 /// function pointer is not a stable atomic form; only `set_call_hook` writes

@@ -55,6 +55,28 @@ fn online_transitions_are_idempotent_and_reversible() {
 }
 
 #[test]
+fn terminal_stop_retires_each_target_once_without_enrolling_it_for_thaw() {
+    let _serial = reset();
+    let last = crate::MAX_CPUS as u32 - 1;
+    // SAFETY: the serial fixture owns every simulated CPU lifecycle transition.
+    unsafe { mark_online(0); mark_online(1); mark_online(last); }
+    let requested = terminal_stop::targets(online_cpumask(), 1);
+    assert_eq!(requested.count_ones(), 2);
+    assert!(requested.contains(0) && requested.contains(last as usize));
+    for cpu in [last, last, 0] {
+        publish_cpu_offline(cpu);
+        for mask in [online_cpumask(), active_cpumask(), capacity_cpumask(), callable_cpumask()] {
+            assert!(!mask.contains(cpu as usize));
+            assert!(mask.contains(1));
+        }
+        assert_eq!(online_count(), if cpu == last { 2 } else { 1 });
+        assert_eq!(terminal_stop::converged(online_cpumask(), requested), cpu == 0);
+        assert!(frozen_cpumask().is_empty());
+        assert_eq!(offline_result(cpu), None);
+    }
+}
+
+#[test]
 fn online_set_is_published_through_the_canonical_cpumask() {
     let _serial = reset();
     // SAFETY: hosted-test single-thread invariant; each logical bit has one writer.

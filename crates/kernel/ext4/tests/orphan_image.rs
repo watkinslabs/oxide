@@ -296,3 +296,36 @@ fn final_orphan_cleanup_obeys_internal_freeze_admission() {
     }).unwrap();
     assert_eq!(sb.sb_writers(), 0);
 }
+
+#[test]
+fn readonly_remount_keeps_recovery_when_orphan_file_is_not_empty() {
+    use ext4::superblock::{INCOMPAT_RECOVER, RO_COMPAT_ORPHAN_PRESENT,
+        SB_OFF_FEATURE_INCOMPAT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
+    let disk = build_orphan_file_disk();
+    let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+    let sb = common::realize_sb(fs.clone(), None, 8, "readonly-orphans".into());
+    let m = &fs.state().mount;
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    sb.reconfigure_super(vfs::superblock::SB_RDONLY, 0, "").unwrap();
+    assert!(sb.is_readonly(), "recovery qualification must not reject remount-ro");
+    assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_INCOMPAT as u64) & INCOMPAT_RECOVER, 0);
+    assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
+    assert_eq!(m.read_inode(ino).unwrap().links_count, 0);
+    assert!(m.error_record().count > 0);
+}
+
+#[test]
+fn readonly_remount_clears_recovery_after_orphan_file_is_empty() {
+    use ext4::superblock::{INCOMPAT_RECOVER, RO_COMPAT_ORPHAN_PRESENT,
+        SB_OFF_FEATURE_INCOMPAT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
+    let disk = build_orphan_file_disk();
+    let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+    let sb = common::realize_sb(fs.clone(), None, 9, "readonly-empty".into());
+    sb.reconfigure_super(vfs::superblock::SB_RDONLY, 0, "").unwrap();
+    assert_eq!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_INCOMPAT as u64) & INCOMPAT_RECOVER, 0);
+    assert_eq!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
+    assert_eq!(fs.state().mount.error_record().count, 0);
+    sb.reconfigure_super(0, vfs::superblock::SB_RDONLY, "").unwrap();
+    assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_INCOMPAT as u64) & INCOMPAT_RECOVER, 0);
+    assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
+}

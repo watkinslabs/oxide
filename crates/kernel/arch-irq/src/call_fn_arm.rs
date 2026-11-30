@@ -26,11 +26,15 @@ fn exec(kind: u32, arg: u64) {
         Some(CallKind::MembarrierPrivateRseq) => sched::membarrier::service_private_rseq(arg),
         Some(CallKind::CpuFreq) => firmware::acpi::cpufreq::service_remote(arg),
         Some(CallKind::CpuOffline) => request_offline_tail(),
-        Some(CallKind::Stop) => loop {
-            // SAFETY: terminal machine-stop handler; masking IRQs then WFI
-            // keeps this CPU from executing pages the caller may replace.
-            unsafe { core::arch::asm!("msr daifset, #2", "wfi", options(nomem, nostack, preserves_flags)); }
-        },
+        Some(CallKind::Stop) => {
+            // SAFETY: this target is entering an irreversible EL1 park state.
+            unsafe { core::arch::asm!("msr daifset, #0xf", options(nostack, preserves_flags)); }
+            cpu::smp::publish_cpu_offline(this_cpu() as u32);
+            loop {
+                // SAFETY: a terminal PE stays parked even if a wake event arrives.
+                unsafe { core::arch::asm!("wfe", "wfi", options(nomem, nostack, preserves_flags)); }
+            }
+        }
         None => {}
     }
 }
