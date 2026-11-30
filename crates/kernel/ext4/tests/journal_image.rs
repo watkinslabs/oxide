@@ -107,14 +107,12 @@ fn shadow_buffer_lets_subsequent_reads_see_staged_bytes() {
 }
 
 #[test]
-fn create_file_inside_scope_atomically() {
-    // Wrap an entire create_file in run_journaled — the alloc_inode
-    // (modifies inode bitmap + GDT + SB), init_inode (writes new
-    // inode bytes), and dir_link (writes parent's dir block) all
-    // share the same shadow + commit as one transaction.
+fn create_file_public_entry_is_atomic() {
+    // The public creator admits its full allocation/publication lifetime.
+    // Bitmap, inode and namespace metadata share that operation's transaction.
     let disk = build_disk();
     let m = ext4::Mount::open(disk.clone()).unwrap();
-    let n = m.run_journaled(|mm| mm.create_file(2, b"atomic", 0o644, 0, 0)).unwrap();
+    let n = m.create_file(2, b"atomic", 0o644, 0, 0).unwrap();
     assert!(n > 0);
     // Re-open: file is visible (transaction committed).
     drop(m);

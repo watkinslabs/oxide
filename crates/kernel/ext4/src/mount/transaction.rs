@@ -289,6 +289,8 @@ impl Mount {
         f(self)
     }
 
+    /// Outer create entry: invoke before acquiring any journal handle. Its
+    /// activation read ownership spans quota charge, publication and cleanup.
     /// Create entry uses the existing size-trigger suppression policy while
     /// run_journaled_deferred owns actual handle admission. Completed metadata
     /// stays transaction-owned across an operation error; creation retains
@@ -297,6 +299,8 @@ impl Mount {
     pub(crate) fn create_op<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
+        // SAFETY: enter before journal admission; retain through publication and cleanup.
+        let _quota_activation = unsafe { self.quota_activation.read() };
         let r = {
             self.creating.store(true, ::core::sync::atomic::Ordering::Release);
             let r = self.run_journaled_deferred(f);

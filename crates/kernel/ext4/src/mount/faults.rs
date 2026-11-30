@@ -63,6 +63,11 @@ impl HostedFaults {
 }
 
 impl Mount {
+    /// Observe availability of the existing activation writer. # C: O(1)
+    pub fn quota_activation_write_available_for_tests(&self) -> bool {
+        self.quota_activation.try_write().is_some()
+    }
+
     /// Hosted observation: reset canonical metadata lookup requests, including
     /// cache hits. # C: O(1)
     pub fn reset_metadata_read_count_for_tests(&self) { self.faults.metadata_reads.store(0, Ordering::Release); }

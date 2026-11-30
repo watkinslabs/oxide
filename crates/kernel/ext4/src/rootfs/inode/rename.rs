@@ -173,6 +173,8 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
     }
 
     let now = mount.current_time();
+    // SAFETY: whiteout owns a new inode lifetime; admission follows this guard.
+    let _quota_activation = if whiteout { Some(unsafe { mount.quota_activation.read() }) } else { None };
     let rename = mount.run_journaled_deferred(|m| {
         if whiteout {
             let parent = s.st.wrap_any_ino(s.from_p).ok_or(crate::MountError::BlockIo)?;
