@@ -274,7 +274,7 @@ pub(crate) fn register_with_render(
         &card_name,
         "drm",
         (DRM_MAJOR, card_id),
-        Arc::new(move || make_card_inode(card_id)),
+        Arc::new(move || vfs::InodeHold::adopt(make_card_inode(card_id))),
         parent,
     ) else {
         return false;
@@ -296,7 +296,7 @@ pub(crate) fn register_with_render(
             &render_name,
             "drm",
             (DRM_MAJOR, render_minor),
-            Arc::new(move || make_render_inode_at(card_id, render_minor)),
+            Arc::new(move || vfs::InodeHold::adopt(make_render_inode_at(card_id, render_minor))),
             parent,
         ) else {
             RENDER_CARDS.lock()[slot] = None;

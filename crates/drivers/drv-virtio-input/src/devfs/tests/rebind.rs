@@ -27,23 +27,23 @@ fn times() -> EventTimes {
 
 /// The `/dev` node inode the devtmpfs hook would mint for the CURRENT
 /// registration of `id`, straight from the published model device's factory.
-fn published_node(id: u32) -> vfs::InodeRef {
+fn published_node(id: u32) -> vfs::InodeHold {
     let dev = EVDEV_DEVICES.lock()[id as usize].clone().expect("published model device");
     let factory = dev.node_factory.clone().expect("evdev node factory");
     factory()
 }
 
-fn try_open_node(inode: vfs::InodeRef) -> Result<Arc<File>, VfsError> {
+fn try_open_node(inode: vfs::InodeHold) -> Result<Arc<File>, VfsError> {
     let file = File::new(
-        inode.clone(),
-        Dentry::new_anon(inode),
+        inode.inode().clone(),
+        Dentry::new_anon(inode.inode().clone()),
         OpenFlags::O_RDONLY | OpenFlags::O_NONBLOCK,
     );
     file.open_hook()?;
     Ok(file)
 }
 
-fn open_node(inode: vfs::InodeRef) -> Arc<File> {
+fn open_node(inode: vfs::InodeHold) -> Arc<File> {
     try_open_node(inode).expect("open published evdev node")
 }
 

@@ -50,7 +50,7 @@ fn file(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 fn casefolded_root(s_dev: u64, charset: &str, strict: bool) -> (Arc<SuperBlock>, Arc<Dentry>) {
     let sb = mount(s_dev);
     let ops = sb_enable_casefold(&sb, charset, strict).expect("encoding loads");
-    let root = d_make_root_ops(dir(&sb, 1, true), &sb, Some(ops));
+    let root = d_make_root_ops(vfs::InodeHold::adopt(dir(&sb, 1, true)), &sb, Some(ops));
     (sb, root)
 }
 
@@ -85,7 +85,7 @@ fn an_encoding_this_kernel_cannot_serve_is_refused() {
 fn a_casefolded_directory_finds_a_name_by_any_spelling() {
     let _g = guard();
     let (sb, root) = casefolded_root(0x75, "utf8", false);
-    d_add(&root, "École", file(&sb, 10));
+    d_add(&root, "École", vfs::InodeHold::adopt(file(&sb, 10)));
     for spelling in ["École", "école", "ÉCOLE", "e\u{301}cole", "E\u{301}COLE"] {
         let hit = d_lookup(&root, spelling).unwrap_or_else(|| panic!("{spelling} should hit"));
         assert_eq!(hit.name(), "École");
@@ -97,8 +97,8 @@ fn a_casefolded_directory_finds_a_name_by_any_spelling() {
 fn full_folding_and_hangul_reach_the_dcache() {
     let _g = guard();
     let (sb, root) = casefolded_root(0x76, "utf8", false);
-    d_add(&root, "Straße", file(&sb, 11));
-    d_add(&root, "한국", file(&sb, 12));
+    d_add(&root, "Straße", vfs::InodeHold::adopt(file(&sb, 11)));
+    d_add(&root, "한국", vfs::InodeHold::adopt(file(&sb, 12)));
     assert!(d_lookup(&root, "STRASSE").is_some());
     assert!(d_lookup(&root, "strasse").is_some());
     assert!(d_lookup(&root, "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}").is_some());
@@ -111,8 +111,8 @@ fn a_directory_without_the_flag_stays_case_sensitive() {
     let sb = mount(0x77);
     let ops = sb_enable_casefold(&sb, "utf8", false).unwrap();
     // The instance declared an encoding, but THIS directory did not opt in.
-    let root = d_make_root_ops(dir(&sb, 2, false), &sb, Some(ops));
-    d_add(&root, "École", file(&sb, 13));
+    let root = d_make_root_ops(vfs::InodeHold::adopt(dir(&sb, 2, false)), &sb, Some(ops));
+    d_add(&root, "École", vfs::InodeHold::adopt(file(&sb, 13)));
     assert!(d_lookup(&root, "École").is_some(), "exact name still resolves");
     assert!(d_lookup(&root, "école").is_none(), "no folding without S_CASEFOLD");
     assert!(d_lookup(&root, "e\u{301}cole").is_none());
@@ -159,11 +159,11 @@ fn reconnected_directory_keeps_the_superblocks_name_operations() {
     let _g = guard();
     let (sb, root) = casefolded_root(0x80, "utf8", false);
     let inode = dir(&sb, 20, true);
-    let retained = vfs::d_obtain_alias(inode.clone());
+    let retained = vfs::d_obtain_alias(vfs::InodeHold::acquire(&inode));
     let target = vfs::d_alloc(&root, "École");
-    let connected = vfs::d_splice_alias(inode, &target);
+    let connected = vfs::d_splice_alias(vfs::InodeHold::adopt(inode), &target);
     assert!(Arc::ptr_eq(&connected, &retained));
     assert!(Arc::ptr_eq(&d_lookup(&root, "ÉCOLE").unwrap(), &retained));
-    let child = d_add(&connected, "Child", file(&sb, 21));
+    let child = d_add(&connected, "Child", vfs::InodeHold::adopt(file(&sb, 21)));
     assert!(Arc::ptr_eq(&d_lookup(&connected, "CHILD").unwrap(), &child));
 }

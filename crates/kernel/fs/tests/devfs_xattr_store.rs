@@ -36,7 +36,7 @@ fn get(ino: &InodeRef, name: &str) -> Result<Vec<u8>, i64> {
 /// root, then the directory's own `->lookup` for the component. Nothing here
 /// touches devfs's internals, so a store granted only through some test-visible
 /// side door could not satisfy it.
-fn dev_node(name: &str) -> InodeRef {
+fn dev_node(name: &str) -> vfs::InodeHold {
     let root = devfs::instance().root().expect("devtmpfs has a mount root");
     let op = alloc::sync::Arc::clone(root.i_op());
     op.lookup(&root, name).expect("the node resolves under /dev")
@@ -44,8 +44,8 @@ fn dev_node(name: &str) -> InodeRef {
 
 /// Publish a node under `/dev` through the registration funnel every driver's
 /// hotplug path uses, then resolve it by walk.
-fn published_dev_node(path: &'static str, name: &str) -> InodeRef {
-    devfs::register(path, devfs::misc::make_null_inode());
+fn published_dev_node(path: &'static str, name: &str) -> vfs::InodeHold {
+    devfs::register(path, vfs::InodeHold::adopt(devfs::misc::make_null_inode()));
     dev_node(name)
 }
 

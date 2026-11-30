@@ -321,7 +321,7 @@ fn fiemap_and_seek_observe_delayed_runs_before_writeback() {
     let entry = &extents[0];
     assert_eq!((entry.logical, entry.physical, entry.length, entry.flags),
         (3 * bs, 0, bs, FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_LAST));
-    let fd = File::new(file.clone(), Dentry::new_root(file.clone()), OpenFlags::O_RDWR);
+    let fd = File::new(Arc::clone(&file), Dentry::new_root(Arc::clone(&file)), OpenFlags::O_RDWR);
     assert_eq!(fd.seek(SeekFrom::Data, 0), Ok(3 * bs));
     assert_eq!(fd.seek(SeekFrom::Hole, (3 * bs) as i64), Ok(3 * bs + 1));
     file.i_mapping().unwrap().writeback().unwrap();

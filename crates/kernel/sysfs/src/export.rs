@@ -40,7 +40,7 @@ impl vfs::SuperOps for SysfsSuperOps {
 
     /// Resolve only an identity retained by the one live sysfs kernfs tree.
     /// # C: O(nodes)
-    fn fh_to_dentry(&self, _sb: &SuperBlock, ino: Ino, _generation: u32) -> Option<InodeRef> {
+    fn fh_to_dentry(&self, _sb: &SuperBlock, ino: Ino, _generation: u32) -> Option<vfs::InodeHold> {
         sys_root().find_ino(ino)
     }
 

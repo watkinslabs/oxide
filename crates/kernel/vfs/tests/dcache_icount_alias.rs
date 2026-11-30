@@ -36,7 +36,7 @@ fn inode(sb: &Arc<SuperBlock>, ino: u64, ft: FileType, nlink: u32) -> InodeRef {
 }
 /// A root dentry over a fresh directory inode, for use as a `d_add` parent.
 fn root(sb: &Arc<SuperBlock>) -> Arc<vfs::Dentry> {
-    d_make_root(inode(sb, 1, FileType::Directory, 2), sb)
+    d_make_root(vfs::InodeHold::adopt(inode(sb, 1, FileType::Directory, 2)), sb)
 }
 
 /// A dcache `d_add` bind takes one `i_count` reference; a `d_delete` (sole-user
@@ -49,7 +49,7 @@ fn d_add_bind_bumps_and_release_lowers_icount() {
     let ino = inode(&sb, 20, FileType::Regular, 1); // born i_count == 1, nlink 1
     assert_eq!(ino.i_count(), 1, "fresh inode born i_count == 1");
 
-    let d = d_add(&r, "f", ino.clone());
+    let d = d_add(&r, "f", vfs::InodeHold::acquire(&ino));
     assert_eq!(ino.i_count(), 2, "d_add bind took one counted i_count ref");
     assert!(d.holds_icount(), "dentry records its counted hold");
 
@@ -69,7 +69,7 @@ fn fresh_d_add_keeps_inode_live_after_lookup_iput() {
     let r = root(&sb);
     let ino = inode(&sb, LOOKUP_INO, FileType::Regular, 1);
 
-    let d = d_add(&r, "lookup", ino.clone());
+    let d = d_add(&r, "lookup", vfs::InodeHold::acquire(&ino));
     assert!(d.holds_icount(), "fresh d_add took the dentry count");
     assert_eq!(sb.i_aliases(LOOKUP_INO).len(), 1, "fresh d_add recorded its alias");
     vfs::file::iput(ino.clone());
@@ -87,7 +87,7 @@ fn dentry_drop_releases_counted_hold() {
     let r = root(&sb);
     let ino = inode(&sb, 23, FileType::Regular, 1);
     let dd = d_alloc(&r, "k"); // negative, sole-owned by us (not cached in parent)
-    d_instantiate(&dd, ino.clone());
+    d_instantiate(&dd, vfs::InodeHold::acquire(&ino));
     assert_eq!(ino.i_count(), 2, "d_instantiate took the counted hold");
     assert!(dd.holds_icount());
 
@@ -105,7 +105,7 @@ fn dentry_drop_releases_iput_before_dentry_storage_reclaim() {
     let r = root(&sb);
     let ino = inode(&sb, 24, FileType::Regular, 1);
     let d = d_alloc(&r, "z");
-    d_instantiate(&d, ino.clone());
+    d_instantiate(&d, vfs::InodeHold::acquire(&ino));
     assert_eq!(ino.i_count(), 2, "instantiate took the counted hold");
 
     drop(d);
@@ -121,7 +121,7 @@ fn last_alias_drop_of_unlinked_inode_evicts() {
     let sb = sb();
     let r = root(&sb);
     let ino = inode(&sb, 21, FileType::Regular, 0); // nlink 0 (unlinked-on-create)
-    let d = d_add(&r, "g", ino.clone()); // count: born1 + grab = 2
+    let d = d_add(&r, "g", vfs::InodeHold::acquire(&ino)); // count: born1 + grab = 2
 
     // Model the create/lookup caller transferring its born/iget reference to the
     // dentry (Linux `d_instantiate` consumes it): release that one ref.
@@ -141,7 +141,7 @@ fn open_file_blocks_eviction_on_dentry_drop() {
     let sb = sb();
     let r = root(&sb);
     let ino = inode(&sb, 22, FileType::Regular, 0); // nlink 0
-    let d = d_add(&r, "h", ino.clone()); // born1 + grab = 2
+    let d = d_add(&r, "h", vfs::InodeHold::acquire(&ino)); // born1 + grab = 2
     let file = File::new(ino.clone(), d.clone(), OpenFlags::O_RDWR); // igrab = 3
 
     sb.iput(ino.clone()); // creator ref transfer: 3 → 2

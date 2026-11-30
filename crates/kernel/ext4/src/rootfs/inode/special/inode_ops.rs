@@ -27,7 +27,7 @@ impl Ext4StatInodeOps {
     }
 
     fn create_impl(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx,
-                   check_existing: bool) -> KResult<InodeRef> {
+                   check_existing: bool) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
@@ -60,7 +60,7 @@ impl Ext4StatInodeOps {
     }
 
     fn mkdir_impl(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx,
-                  check_existing: bool) -> KResult<InodeRef> {
+                  check_existing: bool) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         if !crate::rootfs::inode::links::dir_link_headroom(inode.nlink()) {
@@ -154,7 +154,7 @@ impl Ext4StatInodeOps {
 }
 
 impl InodeOps for Ext4StatInodeOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let raw = d.raw.lock().clone();
@@ -270,11 +270,11 @@ impl InodeOps for Ext4StatInodeOps {
         Ok(target)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         self.mkdir_impl(inode, name, mode, ctx, true)
     }
 
-    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         self.mkdir_impl(inode, name, mode, ctx, false)
     }
 
@@ -286,15 +286,15 @@ impl InodeOps for Ext4StatInodeOps {
         self.rmdir_impl(inode, name, Some(victim))
     }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         self.create_impl(inode, name, mode, ctx, true)
     }
 
-    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         self.create_impl(inode, name, mode, ctx, false)
     }
 
-    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode as u16,

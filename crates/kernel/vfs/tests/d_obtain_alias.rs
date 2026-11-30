@@ -29,8 +29,8 @@ impl SuperOps for RamFsOps {
 struct RamDirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, inode: &Inode, n: &str) -> KResult<InodeRef> {
-        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -48,7 +48,7 @@ fn ramfile(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 
 fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
     let sb = SuperBlock::new(Arc::new(RamFsType), Arc::new(RamFsOps), 0x858458f6, s_dev, 4096, "ramfs".into(), Arc::new(()));
-    vfs::d_make_root(ramdir(&sb, 2), &sb);
+    vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
     sb
 }
 
@@ -57,10 +57,10 @@ fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
 #[test]
 fn obtain_alias_fresh_inode_is_disconnected_parentless() {
     let sb = mount_ramfs(1);
-    let inode = sb.iget(11, || ramfile(&sb, 11));
+    let inode = sb.iget(11, || vfs::InodeHold::adopt(ramfile(&sb, 11)));
     assert_eq!(sb.i_aliases(11).len(), 0, "no alias before d_obtain_alias");
 
-    let anon = d_obtain_alias(inode.clone());
+    let anon = d_obtain_alias(vfs::InodeHold::acquire(&inode));
     assert!(Arc::ptr_eq(&anon.inode().unwrap(), &inode), "anon dentry refers to the inode");
     assert!(anon.is_disconnected(), "D_DISCONNECTED set");
     assert_ne!(anon.flags() & D_DISCONNECTED, 0);
@@ -81,10 +81,10 @@ fn obtain_alias_reuses_existing_directory_alias() {
     let dino: InodeRef = ramdir(&sb, 30);
     // Give it an existing alias under a parent (the d_add path records it).
     let root = sb.s_root().unwrap();
-    let existing = vfs::d_add(&root, "d", dino.clone());
+    let existing = vfs::d_add(&root, "d", vfs::InodeHold::acquire(&dino));
     assert_eq!(sb.i_aliases(30).len(), 1);
 
-    let got = d_obtain_alias(dino.clone());
+    let got = d_obtain_alias(vfs::InodeHold::acquire(&dino));
     assert!(Arc::ptr_eq(&got, &existing), "directory: reuse the one existing alias");
     assert_eq!(sb.i_aliases(30).len(), 1, "no second dentry created for the dir");
 }
@@ -94,9 +94,9 @@ fn obtain_alias_reuses_existing_directory_alias() {
 #[test]
 fn obtain_alias_idempotent_on_anon() {
     let sb = mount_ramfs(3);
-    let inode = sb.iget(40, || ramfile(&sb, 40));
-    let a1 = d_obtain_alias(inode.clone());
-    let a2 = d_obtain_alias(inode.clone());
+    let inode = sb.iget(40, || vfs::InodeHold::adopt(ramfile(&sb, 40)));
+    let a1 = d_obtain_alias(vfs::InodeHold::acquire(&inode));
+    let a2 = d_obtain_alias(vfs::InodeHold::acquire(&inode));
     assert!(Arc::ptr_eq(&a1, &a2), "second call reuses the anon alias");
     assert_eq!(sb.i_aliases(40).len(), 1, "still a single alias");
 }
@@ -105,7 +105,7 @@ fn obtain_alias_idempotent_on_anon() {
 #[test]
 fn obtain_alias_sbless_inode_graceful() {
     let inode: InodeRef = InodeBuilder::new(99, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).build();
-    let anon: Arc<Dentry> = d_obtain_alias(inode.clone());
+    let anon: Arc<Dentry> = d_obtain_alias(vfs::InodeHold::acquire(&inode));
     assert!(anon.is_disconnected());
     assert!(anon.parent().is_none());
     assert!(Arc::ptr_eq(&anon.inode().unwrap(), &inode));

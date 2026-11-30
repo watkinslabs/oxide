@@ -98,13 +98,13 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
     // `filename_create` → `->mkdir`); dropped before the dcache update below.
     let r = { let _g = parent.inode.inode_lock(); parent.inode.mkdir_unchecked(&name, mode, &ctx) };
     match r {
-        Ok(_) => {
+        Ok(inode) => {
             #[cfg(feature = "debug-udevdb")]
             crate::namei_common::trace_udevdb_path(b"mkdirat", &p, 0);
             #[cfg(feature = "debug-mount")]
             trace_runtime_dir("mkdirat", raw, Some(&p), 0);
             drop_child_cache(&parent, &name);
-            vfs::notify_inode_created(&parent.inode, &name);
+            vfs::inode_created(&parent.inode, inode.inode(), &name);
             vfs::fire_dirent_create(&parent.inode, &name, true);
             0
         }

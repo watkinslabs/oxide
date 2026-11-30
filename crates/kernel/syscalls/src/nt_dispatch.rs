@@ -1436,7 +1436,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 let backing = if let Some(file) = section.file() {
                     vmm::VmaBacking::File {
-                        backing: crate::mmap_file::InodeFileBacking::new(file.inode().clone()), off: offset,
+                        backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset,
                     }
                 } else {
                     vmm::VmaBacking::KernelBytes { data: section.bytes(), off: offset as usize }

@@ -1,6 +1,6 @@
 use alloc::sync::{Arc, Weak};
 
-use vfs::{FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, PollSubscribers, VfsError, default_inode_ops, mk_mode};
+use vfs::{FileOps, FileType, Inode, InodeBuilder, KResult, PollSubscribers, VfsError, default_inode_ops, mk_mode};
 use vfs::superblock::SuperBlock;
 
 use super::inode::{fsid_of, iget_or_build};
@@ -13,7 +13,7 @@ impl FileOps for TmpfsErrFileOps {
 /// F152: socket-type tmpfs inode. bind(AF_UNIX, path) materialises one of
 /// these at `path` so stat() returns S_IFSOCK + chmod() flows through normal
 /// VFS. All I/O errors — datagram queueing lives in `net`. # C: O(1)
-pub(super) fn make_tmpfs_sock_inode(perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> InodeRef {
+pub(super) fn make_tmpfs_sock_inode(perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> vfs::InodeHold {
     let ino = acct.alloc_ino();
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {
@@ -31,7 +31,7 @@ pub(super) fn make_tmpfs_sock_inode(perm: u16, uid: u32, gid: u32, sb: Weak<Supe
 /// Special tmpfs inode created by mknod(2), mainly FIFO nodes under /run. The
 /// mode (`ft` + `perm`) is stamped into the inode; `rdev` is meaningful only
 /// for device nodes. # C: O(1)
-pub(super) fn make_tmpfs_special_inode(ft: FileType, perm: u16, rdev: u32, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> InodeRef {
+pub(super) fn make_tmpfs_special_inode(ft: FileType, perm: u16, rdev: u32, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> vfs::InodeHold {
     let ino = acct.alloc_ino();
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {

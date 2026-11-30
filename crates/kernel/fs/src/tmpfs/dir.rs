@@ -76,7 +76,7 @@ impl TmpfsDirData {
 /// Build a fresh tmpfs directory inode (`ino`, `perm` permission bits, owned by
 /// `sb`). `i_nlink` defaults to 2 (`.` + the parent's link), per Linux
 /// `simple_fs`. # C: O(1)
-pub(super) fn make_tmpfs_dir_inode(ino: Ino, perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: Arc<TmpfsSb>) -> InodeRef {
+pub(super) fn make_tmpfs_dir_inode(ino: Ino, perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: Arc<TmpfsSb>) -> vfs::InodeHold {
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {
         let mut b = InodeBuilder::new(ino, mk_mode(FileType::Directory, perm),
@@ -128,12 +128,12 @@ impl InodeOps for TmpfsDirOps {
 
     /// A casefolded directory resolves every spelling of a name to the one
     /// child that carries it. # C: O(1), O(N_children) when folding
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<TmpfsDirData>().ok_or(VfsError::Enotdir)?;
         casefold::name_ok(inode, name)?;
         let g = d.kids.lock();
         let key = casefold::stored_key(inode, &g, name).ok_or(VfsError::Enoent)?;
-        g.names.get(&key).cloned().ok_or(VfsError::Enoent)
+        g.names.get(&key).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 
     /// `simple_empty`: this instance's child index IS the directory. # C: O(1)
@@ -152,7 +152,7 @@ impl InodeOps for TmpfsDirOps {
     /// layer). The new dir starts at `i_nlink == 2` (`.` + this parent's link
     /// down) and the PARENT gains a link (the child's `..`), matching Linux
     /// `simple_mkdir`/`inc_nlink(dir)`. # C: O(log N)
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let dd = inode.private::<TmpfsDirData>().ok_or(VfsError::Enotdir)?;
         casefold::name_ok(inode, name)?;
         let mut g = dd.kids.lock();
@@ -166,7 +166,7 @@ impl InodeOps for TmpfsDirOps {
         // attribute is inherited, so a subtree cannot silently revert to
         // byte-exact lookups halfway down.
         casefold::inherit(inode, &d);
-        g.insert(inode, name, d.clone());
+        g.insert(inode, name, Arc::clone(&d));
         inode.inc_nlink(); // child's ".." adds a link to this parent dir
         Ok(d)
     }
@@ -188,17 +188,19 @@ impl InodeOps for TmpfsDirOps {
             }
         }
         if let Some(victim) = g.remove(inode, name) {
+            let victim = vfs::InodeHold::acquire(&victim);
             victim.set_nlink(0);   // emptied dir: drop "." + parent's link down
             inode.drop_nlink();    // the child's ".." no longer points at us
             // reclaim the dir inode (f_ffree) from the mount and its owner
             quota::free_inode(&dd.acct, QuotaOwner::of(&victim));
+            drop(g);
         }
         Ok(())
     }
 
     /// `create` — a fresh regular file honouring the caller-supplied `mode`
     /// (perm bits; umask is applied at the syscall layer). # C: O(log N)
-    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let dd = inode.private::<TmpfsDirData>().ok_or(VfsError::Enotdir)?;
         casefold::name_ok(inode, name)?;
         let mut g = dd.kids.lock();
@@ -207,7 +209,7 @@ impl InodeOps for TmpfsDirOps {
             0o7777, vfs::types::S_IFREG, ctx.cred, ctx.umask);
         quota::alloc_inode(&dd.acct, QuotaOwner::new(uid, gid))?;
         let child = make_tmpfs_file_inode(false, m & 0o7777, uid, gid, dd.sb_weak(), dd.acct.clone());
-        g.insert(inode, name, child.clone());
+        g.insert(inode, name, Arc::clone(&child));
         Ok(child)
     }
 
@@ -217,7 +219,7 @@ impl InodeOps for TmpfsDirOps {
     /// when its last fd closes; a later `linkat(AT_EMPTY_PATH)` re-links it.
     /// Owner = caller fsuid/fsgid (idmap-mapped), perm = `mode` with umask
     /// cleared. Like `create_anonymous` it is not inode-charged (no name). # C: O(1)
-    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let dd = inode.private::<TmpfsDirData>().ok_or(VfsError::Enotdir)?;
         let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode as u16,
             0o7777, vfs::types::S_IFREG, ctx.cred, ctx.umask);
@@ -240,10 +242,12 @@ impl InodeOps for TmpfsDirOps {
             Some(i) if i.file_type() == FileType::Directory => Err(VfsError::Eisdir),
             Some(_) => {
                 let victim = g.remove(inode, name).expect("present");
+                let victim = vfs::InodeHold::acquire(&victim);
                 victim.drop_nlink();
                 // Reclaim the inode only when the last name is gone (a hardlink
                 // target with nlink>0 keeps its single charged inode). # D33
                 if victim.nlink() == 0 { quota::free_inode(&dd.acct, QuotaOwner::of(&victim)); }
+                drop(g);
                 Ok(())
             }
         }
@@ -257,7 +261,9 @@ impl InodeOps for TmpfsDirOps {
         if casefold::taken(inode, &g, name) { return Err(VfsError::Eexist); }
         let (uid, gid) = vfs::prepare_symlink_owner(ctx.idmap, inode, ctx.cred);
         quota::alloc_inode(&dd.acct, QuotaOwner::new(uid, gid))?;
-        g.insert(inode, name, make_tmpfs_symlink_inode(target, uid, gid, dd.sb_weak(), dd.acct.clone()));
+        let child = make_tmpfs_symlink_inode(target, uid, gid, dd.sb_weak(), dd.acct.clone());
+        g.insert(inode, name, Arc::clone(&child));
+        drop(g);
         Ok(())
     }
 
@@ -275,19 +281,20 @@ impl InodeOps for TmpfsDirOps {
             mode, mode, ctx.cred, ctx.umask);
         quota::alloc_inode(&dd.acct, QuotaOwner::new(uid, gid))?;
         let perm = m & 0o7777;
-        let child: InodeRef = match mode & S_IFMT {
+        let child = match mode & S_IFMT {
             S_IFIFO  => make_tmpfs_special_inode(FileType::Fifo, perm, 0, uid, gid, sb, dd.acct.clone()),
             S_IFSOCK => make_tmpfs_sock_inode(perm, uid, gid, sb, dd.acct.clone()),
-            S_IFCHR  => make_device_node_inode(
+            S_IFCHR  => vfs::InodeHold::adopt(make_device_node_inode(
                 dd.acct.alloc_ino(), FileType::CharDev,
-                Devt::from_raw(rdev), perm, sb),
-            S_IFBLK  => make_device_node_inode(
+                Devt::from_raw(rdev), perm, sb)),
+            S_IFBLK  => vfs::InodeHold::adopt(make_device_node_inode(
                 dd.acct.alloc_ino(), FileType::BlockDev,
-                Devt::from_raw(rdev), perm, sb),
+                Devt::from_raw(rdev), perm, sb)),
             _ => { quota::free_inode(&dd.acct, QuotaOwner::new(uid, gid)); return Err(VfsError::Einval); }
         };
         child.attach_xattr_accounting(dd.acct.clone());
-        g.insert(inode, name, child);
+        g.insert(inode, name, Arc::clone(&child));
+        drop(g);
         Ok(())
     }
 
@@ -348,7 +355,7 @@ impl InodeOps for TmpfsDirOps {
         }
         let moved = sdir.remove(inode, old_name).ok_or(VfsError::Enoent)?;
         let moved_is_dir = moved.file_type() == FileType::Directory;
-        let replaced = ddir.remove(new_dir, new_name);
+        let replaced = ddir.remove(new_dir, new_name).as_ref().map(vfs::InodeHold::acquire);
         if let Some(victim) = replaced.as_ref() {
             if victim.file_type() == FileType::Directory { victim.set_nlink(0); }
             else { victim.drop_nlink(); }
@@ -356,8 +363,8 @@ impl InodeOps for TmpfsDirOps {
         }
         if flags & RENAME_WHITEOUT != 0 {
             let sb = sdir.sb_weak();
-            let wo = make_device_node_inode(sdir.acct.alloc_ino(), FileType::CharDev, Devt::from_raw(0), 0, sb);
-            sdir.insert(inode, old_name, wo);
+            let wo = vfs::InodeHold::adopt(make_device_node_inode(sdir.acct.alloc_ino(), FileType::CharDev, Devt::from_raw(0), 0, sb));
+            sdir.insert(inode, old_name, Arc::clone(&wo));
         }
         ddir.insert(new_dir, new_name, moved);
         // A moved directory takes its `..` with it: the replaced-victim case

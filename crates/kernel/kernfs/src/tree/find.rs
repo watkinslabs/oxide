@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vfs::{Ino, InodeRef};
+use vfs::Ino;
 
 use super::{PseudoDir, PseudoEntry};
 
@@ -9,7 +9,7 @@ impl PseudoDir {
     /// Resolve an inode number through this tree's canonical live nodes.
     /// Detached entries are absent because removal deletes them from the same
     /// child map this walk consults. # C: O(nodes)
-    pub fn find_ino(self: &Arc<PseudoDir>, ino: Ino) -> Option<InodeRef> {
+    pub fn find_ino(self: &Arc<PseudoDir>, ino: Ino) -> Option<vfs::InodeHold> {
         if self.ino == ino { return Some(self.as_inode()); }
         let dirs = {
             let children = self.children.lock();

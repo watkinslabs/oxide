@@ -48,13 +48,13 @@ fn boot_hosted_pmm() {
 struct Ext4DirData { kids: BTreeMap<String, InodeRef> }
 struct Ext4DirOps;
 impl InodeOps for Ext4DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<Ext4DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio) }
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio) }
     fn symlink(&self, _inode: &Inode, _name: &str, _target: &[u8], _ctx: &CreateCtx) -> KResult<()> {
         Err(VfsError::Eio) }
@@ -68,7 +68,7 @@ fn ext4_dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct NamedType(&'static str);
 impl FileSystemType for NamedType {
@@ -185,7 +185,7 @@ impl Proc {
                 Some(d) if !d.is_negative() => d,
                 _ => vfs::d_add(&p.dentry, name, inode.clone()),
             };
-            return Ok(self.install(VfsPath { mnt_id: p.mnt_id, dentry: d, inode, last_component: None }, readable, writable));
+            return Ok(self.install(VfsPath { mnt_id: p.mnt_id, dentry: d, inode: Arc::clone(&inode), last_component: None }, readable, writable));
         }
         let p = self.lookup(dirfd, path, LookupFlags::default())?;
         vfs::may_open(&p.inode, readable, writable, &self.cred)?;
@@ -298,7 +298,7 @@ impl Proc {
         let nn = np.last_component.as_deref().unwrap();
         let victim = op.inode.lookup(on)?;
         let target = np.inode.lookup(nn).ok();
-        vfs::namei::may_rename(&op.inode, &victim, &np.inode, target.as_ref(), 0, Arc::ptr_eq(&op.dentry, &np.dentry), &self.cred)?;
+        vfs::namei::may_rename(&op.inode, &victim, &np.inode, target.as_deref(), 0, Arc::ptr_eq(&op.dentry, &np.dentry), &self.cred)?;
         op.inode.rename_child(on, &np.inode, nn, 0, &CreateCtx { idmap: &vfs::IDENTITY, cred: &self.cred, umask: self.umask })
     }
     fn linkat(&self, src: &str, dst: &str) -> KResult<()> {

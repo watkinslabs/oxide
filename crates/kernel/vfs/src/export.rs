@@ -107,7 +107,7 @@ pub fn encode_fh(sb: &crate::SuperBlock, inode: &InodeRef, parent: Option<(Ino, 
 /// Turn a payload minted by [`encode_fh`] back into an inode on `sb`. `None`
 /// covers both a payload this filesystem cannot parse and an identity that no
 /// longer names anything. # C: O(log N_ino)
-pub fn decode_fh(sb: &crate::SuperBlock, bytes: &[u8], handle_type: i32) -> Option<InodeRef> {
+pub fn decode_fh(sb: &crate::SuperBlock, bytes: &[u8], handle_type: i32) -> Option<crate::InodeHold> {
     let fid = sb.s_op.export_decode_fh_raw(bytes, handle_type).ok()?;
     sb.s_op.fh_to_dentry_raw(sb, &fid)
 }
@@ -141,14 +141,14 @@ pub fn export_sb(mount_sb: Option<alloc::sync::Arc<crate::SuperBlock>>,
 /// a filesystem with a backing store overrides the hook so an EVICTED inode
 /// still resolves (re-read from the store) instead of reporting `ESTALE`.
 /// # C: O(log N_ino)
-pub fn ilookup_generation(sb: &crate::SuperBlock, ino: Ino, generation: u32) -> Option<InodeRef> {
+pub fn ilookup_generation(sb: &crate::SuperBlock, ino: Ino, generation: u32) -> Option<crate::InodeHold> {
     // The filesystem ROOT is reachable by definition and is pinned by `s_root`
     // for the mount's whole life, but it is built during fill-super — before
     // the superblock exists — so it never entered the inode cache. Resolving it
     // from `s_root` is what lets the reconnect walk terminate at the top of the
     // tree instead of reporting the root itself stale.
-    let inode = sb.ilookup(ino)
-        .or_else(|| sb.s_root_inode().filter(|r| r.ino() == ino))?;
+    let inode = sb.ilookup_hold(ino)
+        .or_else(|| sb.s_root_inode().filter(|r| r.ino() == ino).as_ref().map(crate::InodeHold::acquire))?;
     if generation_matches(&inode, generation) { Some(inode) } else { None }
 }
 
@@ -156,7 +156,7 @@ pub fn ilookup_generation(sb: &crate::SuperBlock, ino: Ino, generation: u32) -> 
 /// Reuses a live alias when the inode already has one, so a decoded handle to
 /// an object that IS in the tree yields its real, named dentry.
 /// # C: O(N_aliases)
-pub fn fh_alias(inode: InodeRef) -> Arc<Dentry> { crate::dcache::d_obtain_alias(inode) }
+pub fn fh_alias(inode: crate::InodeHold) -> Arc<Dentry> { crate::dcache::d_obtain_alias(inode) }
 
 /// Directory scan collecting the name whose entry points at `want`.
 struct NameOf {
@@ -212,7 +212,7 @@ pub fn get_name(parent: &InodeRef, child_ino: Ino) -> Option<String> {
 pub fn reconnect_child(parent_dentry: &Arc<Dentry>, name: &str, child: &InodeRef)
     -> Option<Arc<Dentry>>
 {
-    let d = crate::dcache::d_add(parent_dentry, name, child.clone());
+    let d = crate::dcache::d_add(parent_dentry, name, crate::InodeHold::acquire(child));
     match d.inode() {
         Some(i) if i.ino() == child.ino() => Some(d),
         _ => None,

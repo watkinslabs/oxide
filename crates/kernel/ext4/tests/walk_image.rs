@@ -47,7 +47,7 @@ fn root() -> Arc<Dentry> {
     let mount = ext4::Mount::open(build_disk()).expect("mount walk.img");
     ext4::rootfs::set_test_mount(mount);
     let root_inode = ext4::rootfs::lookup_inode_any(b"/").expect("root inode");
-    Dentry::new_root(root_inode)
+    vfs::Dentry::new_root(Arc::clone(&root_inode))
 }
 
 fn look(path: &str, f: LookupFlags) -> vfs::KResult<(InodeRef, Arc<Dentry>)> {

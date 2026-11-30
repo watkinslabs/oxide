@@ -173,6 +173,7 @@ impl AddressSpace {
         }
         let old_end = old.as_u64().checked_add(old_size as u64).ok_or(Error::Inval)?;
         let move_or_expand = fixed || dontunmap || new_size > old_size;
+        let mut retired = alloc::vec::Vec::new();
         if dontunmap {
             // DONTUNMAP requires MAYMOVE, forbids resize, and is
             // disallowed for VM_DONTEXPAND/VM_PFNMAP mappings. Oxide
@@ -200,13 +201,13 @@ impl AddressSpace {
                 }
             }
             let new_va = match self.mmap_preserving_prot_locked(
-                &mut vmas,
+                &mut vmas, &mut retired,
                 hint,
                 new_size,
                 src_vma.prot,
                 src_vma.may_prot,
                 src_vma.flags,
-                moved_backing,
+                &moved_backing,
                 fixed,
                 (&src_vma, old),
             ) {
@@ -218,7 +219,7 @@ impl AddressSpace {
                 // created is abandoned, mirroring the reference's revert-then-
                 // unmap-the-new-area error path.
                 let end = new_va.as_u64() + new_size as u64;
-                let _ = self.munmap_locked(&mut vmas, new_va, end);
+                let _ = self.munmap_locked(&mut vmas, new_va, end, &mut retired);
                 remap_failed(watch);
                 return Err(e);
             }
@@ -230,6 +231,7 @@ impl AddressSpace {
                 vmas.set_uffd_range(new_va, end, Some(Arc::clone(&w.ctx)), w.modes);
             }
             drop(vmas);
+            drop(retired);
             self.remap_done(watch, old.as_u64(), new_va.as_u64(), old_size as u64);
             return Ok(new_va);
         }
@@ -252,7 +254,7 @@ impl AddressSpace {
             if let Some(da) = UserVirtAddr::new(drop_va) {
                 if let Some(end) = UserVirtAddr::new(old.as_u64() + old_size as u64) {
                     zap(&vmas, drop_va, (old_size - new_size) as u64)?;
-                    self.munmap_locked(&mut vmas, da, end.as_u64())?;
+                    self.munmap_locked(&mut vmas, da, end.as_u64(), &mut retired)?;
                 }
             }
             return Ok(old);
@@ -289,13 +291,13 @@ impl AddressSpace {
             }
         }
         let new_va = match self.mmap_preserving_prot_locked(
-            &mut vmas,
+            &mut vmas, &mut retired,
             hint,
             new_size,
             src_vma.prot,
             src_vma.may_prot,
             src_vma.flags,
-            moved_backing,
+            &moved_backing,
             fixed,
             (&src_vma, old),
         ) {
@@ -309,7 +311,7 @@ impl AddressSpace {
             // The source has not been unmapped yet, so abandoning the
             // destination leaves the caller's mapping exactly as it was.
             let end = new_va.as_u64() + new_size as u64;
-            let _ = self.munmap_locked(&mut vmas, new_va, end);
+            let _ = self.munmap_locked(&mut vmas, new_va, end, &mut retired);
             remap_failed(watch);
             return Err(e);
         }
@@ -317,7 +319,7 @@ impl AddressSpace {
             zap(&vmas, old.as_u64() + new_size as u64, (old_size - new_size) as u64)?;
         }
         let old_end_va = old.as_u64() + old_size as u64;
-        let _ = self.munmap_locked(&mut vmas, old, old_end_va);
+        let _ = self.munmap_locked(&mut vmas, old, old_end_va, &mut retired);
         // The move is complete before the monitor is told, and the monitor is
         // told before the caller returns: the mapping is never observable at
         // its new address by anyone the monitor has not yet heard about.
@@ -326,6 +328,7 @@ impl AddressSpace {
             vmas.set_uffd_range(new_va, end, Some(Arc::clone(&w.ctx)), w.modes);
         }
         drop(vmas);
+        drop(retired);
         self.remap_done(watch, old.as_u64(), new_va.as_u64(), old_size as u64);
         Ok(new_va)
     }

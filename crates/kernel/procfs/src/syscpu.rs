@@ -92,7 +92,7 @@ fn root_lookup(name: &str) -> KResult<InodeRef> {
 
 struct SysCpuRootOps;
 impl InodeOps for SysCpuRootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> { root_lookup(name) }
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> { root_lookup(name).map(vfs::InodeHold::adopt) }
 }
 impl FileOps for SysCpuRootOps {
     /// The `cpuN` set is the LIVE online mask, re-read per call, so a CPU going
@@ -142,9 +142,9 @@ fn cpu_n_lookup(c: usize, name: &str) -> KResult<InodeRef> {
 
 struct SysCpuNOps;
 impl InodeOps for SysCpuNOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<SysCpuNInode>().ok_or(VfsError::Einval)?;
-        cpu_n_lookup(d.c, name)
+        cpu_n_lookup(d.c, name).map(vfs::InodeHold::adopt)
     }
 }
 impl FileOps for SysCpuNOps {
@@ -206,10 +206,10 @@ fn topo_attr_body(c: usize, name: &str) -> Option<String> {
 
 struct SysCpuTopologyOps;
 impl InodeOps for SysCpuTopologyOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<SysCpuTopologyInode>().ok_or(VfsError::Einval)?;
         match topo_attr_body(d.c, name) {
-            Some(body) => Ok(attr(crate::ids::CPU_TOPOLOGY_ATTR + d.c as Ino, body)),
+            Some(body) => Ok(vfs::InodeHold::adopt(attr(crate::ids::CPU_TOPOLOGY_ATTR + d.c as Ino, body))),
             None => Err(VfsError::Enoent),
         }
     }

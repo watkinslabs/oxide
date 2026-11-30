@@ -51,7 +51,7 @@ fn mounted() -> Arc<F2fs> { mounted_on().0 }
 
 /// A regular file of `bytes` bytes under the root, and the interface inode for
 /// it. The bytes are written through the interface so the file has real blocks.
-fn file_of(fs: &Arc<F2fs>, name: &str, bytes: usize) -> InodeRef {
+fn file_of(fs: &Arc<F2fs>, name: &str, bytes: usize) -> vfs::InodeHold {
     let root = fs.root_inode().expect("root");
     let ctx = vfs::CreateCtx::root();
     F2fsOps.create(&root, name, vfs::mk_mode(vfs::FileType::Regular, 0o644), &ctx)

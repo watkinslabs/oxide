@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use pmm::hugetlb;
 use sync::{Spinlock, TaskList as TaskListClass};
 use vfs::superblock::SuperBlock;
-use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, InodeRef, KResult,
+use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, KResult,
           VfsError, mk_mode};
 
 use super::accounting::{HugetlbfsSb, ReservationPlan};
@@ -254,7 +254,7 @@ pub fn reserve_mapping(inode: &Inode, off: u64, len: u64) -> KResult<()> {
 /// Build a hugetlbfs regular-file inode on `sb_acct`'s mount.
 /// # C: O(1)
 pub(super) fn make_file_inode(perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>,
-                              acct: Arc<HugetlbfsSb>) -> Option<InodeRef> {
+                              acct: Arc<HugetlbfsSb>) -> Option<vfs::InodeHold> {
     if !acct.charge_inode() { return None; }
     let ino = next_ino();
     let sb2 = sb.clone();

@@ -27,12 +27,12 @@ struct TransportInputData {
 struct TransportInputOps;
 
 impl InodeOps for TransportInputOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let parent = inode.private::<TransportInputData>().ok_or(VfsError::Einval)?;
         let info = children(&parent.bus, &parent.addr).into_iter()
             .find(|info| parent_name(info) == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_input_parent_dir(info.addr))
+        Ok(vfs::InodeHold::adopt(make_input_parent_dir(info.addr)))
     }
 }
 
@@ -66,12 +66,12 @@ pub(crate) fn make_transport_input_dir(bus: &str, addr: &str) -> InodeRef {
 struct VirtualInputOps;
 
 impl InodeOps for VirtualInputOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let info = input_devs().into_iter()
             .filter(|info| info.device.parent().is_none())
             .find(|info| parent_name(info) == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_input_parent_dir(info.addr))
+        Ok(vfs::InodeHold::adopt(make_input_parent_dir(info.addr)))
     }
 }
 

@@ -52,6 +52,25 @@ fn held_inode_not_evicted_then_reclaimed_on_last_drop() {
     assert!(sb.ilookup(ino).is_none(), "last ref gone -> reclaimed");
 }
 
+#[test]
+fn removing_a_stored_inode_completes_its_last_logical_put() {
+    let sb = live_sb();
+    let root = sb.s_root_inode().unwrap();
+    let file = root.create_child("detached", 0o600, &CreateCtx::root()).unwrap();
+    let observer = Arc::clone(&file);
+    drop(file);
+    assert_eq!(observer.i_count(), 0);
+    let found = root.lookup("detached").unwrap();
+    assert!(Arc::ptr_eq(&found, &observer));
+    assert_eq!(observer.i_count(), 1);
+    drop(found);
+
+    root.unlink_child("detached").unwrap();
+    assert_eq!(observer.nlink(), 0);
+    assert_ne!(observer.i_state() & vfs::inode::I_CLEAR, 0);
+    assert!(sb.ilookup(observer.ino()).is_none());
+}
+
 // [inode D2] A second create of the SAME name path after reclaim yields a
 // DISTINCT inode (fresh ino), and both never collide in the icache.
 #[test]

@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use vfs::{Dentry, FileType, Inode, InodeRef, KResult, LookupFlags, VfsError};
+use vfs::{Dentry, FileType, Inode, KResult, LookupFlags, VfsError};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -28,15 +28,15 @@ impl vfs::InodeOps for RacingDirOps {
     // The gate admits ext4/tmpfs/ramfs by superblock; this synthetic root has
     // none, so it opts in the way /run's tmpfs is admitted in the live case.
     fn negative_dentry_ok(&self, _inode: &Inode, _name: &str) -> bool { true }
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
         if n != "system_bus_socket" { return Err(VfsError::Enoent); }
         // First backend consultation: the miss the resolver saw before the
         // create. Everything after it: the created file.
         if LEAF_LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0 {
             return Err(VfsError::Enoent);
         }
-        Ok(vfs::InodeBuilder::new(0x51F0, vfs::mk_mode(FileType::Socket, 0o666),
-            vfs::default_inode_ops(), vfs::default_file_ops()).build())
+        Ok(vfs::InodeHold::adopt(vfs::InodeBuilder::new(0x51F0, vfs::mk_mode(FileType::Socket, 0o666),
+            vfs::default_inode_ops(), vfs::default_file_ops()).build()))
     }
 }
 

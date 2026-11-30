@@ -29,7 +29,7 @@ fn guard() -> MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_
 fn d_drop_unhashes_and_forgets() {
     let _g = guard();
     let r = Dentry::new_root(dir(1));
-    let c = d_add(&r, "victim", dir(40));
+    let c = d_add(&r, "victim", vfs::InodeHold::adopt(dir(40)));
     assert!(c.is_hashed());
     assert!(d_lookup(&r, "victim").is_some());
     assert!(r.cached_child("victim").is_some());
@@ -45,7 +45,7 @@ fn d_drop_unhashes_and_forgets() {
 fn d_drop_child_unhashes_from_object_parent() {
     let _g = guard();
     let r = Dentry::new_root(dir(4));
-    let c = d_add(&r, "object", dir(43));
+    let c = d_add(&r, "object", vfs::InodeHold::adopt(dir(43)));
     assert!(c.is_hashed());
     assert!(d_lookup(&r, "object").is_some());
 
@@ -63,7 +63,7 @@ fn forget_child_alone_leaves_global_hash_entry() {
     // HASHED and a global d_lookup still hits it.
     let _g = guard();
     let r = Dentry::new_root(dir(2));
-    let c = d_add(&r, "halfgone", dir(41));
+    let c = d_add(&r, "halfgone", vfs::InodeHold::adopt(dir(41)));
     r.forget_child("halfgone");
     assert!(r.cached_child("halfgone").is_none(), "gone from parent index");
     assert!(c.is_hashed(), "but STILL hashed — the orphan d_drop fixes");
@@ -82,7 +82,7 @@ fn freed_dentry_is_not_resurrected_from_bucket() {
     // lookup; see `dcache::hash::Bucket` doc + `c7d034785`).
     let _g = guard();
     let r = Dentry::new_root(dir(3));
-    let c = d_add(&r, "ephemeral", dir(42));
+    let c = d_add(&r, "ephemeral", vfs::InodeHold::adopt(dir(42)));
     assert!(d_lookup(&r, "ephemeral").is_some());
     // Strong refs: local `c` + the parent's d_subdirs entry + the hash
     // bucket's own owning Arc. Remove the parent's index entry (without

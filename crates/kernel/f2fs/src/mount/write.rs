@@ -9,7 +9,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vfs::{FileType, InodeRef, KResult, VfsError};
+use vfs::{FileType, KResult, VfsError};
 
 use crate::mode;
 use crate::volume::NewInode;
@@ -35,7 +35,7 @@ impl F2fs {
     /// a directory or a symbolic link does not.
     /// # C: O(depth) blocks
     pub fn make(self: &Arc<Self>, dir: u32, name: &str, mode_word: u16, uid: u32, gid: u32,
-                rdev: u32, body: Option<&[u8]>, named: bool) -> KResult<InodeRef> {
+                rdev: u32, body: Option<&[u8]>, named: bool) -> KResult<vfs::InodeHold> {
         let spec = NewInode { mode: mode_word, uid, gid, rdev, now: now() };
         let ino = {
             let mut v = self.volume_now();
@@ -94,7 +94,7 @@ impl F2fs {
 
     /// Make an inode under `dir` that no name reaches. # C: O(1 block)
     pub fn tmpfile(self: &Arc<Self>, dir: u32, mode_word: u16, uid: u32, gid: u32)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         let spec = NewInode { mode: mode_word, uid, gid, rdev: 0, now: now() };
         let ino = self.volume_now().tmpfile(dir, &spec).map_err(errno_to_vfs)?;
         self.balance(true)?;

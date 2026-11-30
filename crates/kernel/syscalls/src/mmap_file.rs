@@ -3,19 +3,17 @@
 // handler dispatches on. Ext4 regular files and shmem use the inode's
 // address space. A backing supplies a read cache for inodes without one.
 
-#![cfg(target_os = "oxide-kernel")]
-
 use alloc::sync::Arc;
 
 use block::{BlockError, CachedPage, InodeId, KResult as BlockResult, PageCache};
-use vfs::{InodeRef, MAY_WRITE};
+use vfs::{File, MAY_WRITE};
 use vfs::inode::inode_owner_or_capable;
 use vfs::idmap::IDENTITY;
 use vmm::{FileBacking, FileBackingError, SharedFrame};
 
 /// File backing for `VmaBacking::File`.
 pub struct InodeFileBacking {
-    inode: InodeRef,
+    file: Arc<File>,
     /// Read fallback for an inode without an address space.
     cache: PageCache,
     /// Path this backing was established from, for the mapping table a core
@@ -24,59 +22,41 @@ pub struct InodeFileBacking {
     /// `FMODE_NOREUSE` on the fd this mapping was established through
     /// (`vmm::FileBacking::noreuse`), snapshotted at `mmap(2)` time — see
     /// that trait method's doc for why this is a snapshot, not a live read.
-    /// `false` for every backing with no originating open file description
-    /// (anon-via-MAP_ANON hugetlbfs/tmpfs, `execve`'s image mapping).
     noreuse: bool,
 }
 
 impl InodeFileBacking {
+    /// Retain the open file description until the last mapping releases this backing.
     /// # C: O(1)
-    pub fn new(inode: InodeRef) -> Arc<Self> {
-        inode.igrab();
-        Arc::new(Self { inode, cache: PageCache::new(), path: alloc::vec::Vec::new(), noreuse: false })
-    }
-
-    /// Same, naming the path the mapping was established from.
-    /// # C: O(path)
-    pub fn new_named(inode: InodeRef, path: alloc::vec::Vec<u8>) -> Arc<Self> {
-        inode.igrab();
-        Arc::new(Self { inode, cache: PageCache::new(), path, noreuse: false })
-    }
-
-    /// Same as [`Self::new_named`], carrying the mapping fd's `FMODE_NOREUSE`
-    /// (`vfs::Fmode::NOREUSE`) forward into the backing so the fault path's
-    /// `vma_has_recency` predicate can read it back. # C: O(path)
-    pub fn new_named_from_file(inode: InodeRef, path: alloc::vec::Vec<u8>, noreuse: bool) -> Arc<Self> {
-        inode.igrab();
-        Arc::new(Self { inode, cache: PageCache::new(), path, noreuse })
+    pub fn new(file: Arc<File>, path: alloc::vec::Vec<u8>) -> Arc<Self> {
+        let noreuse = file.f_mode().contains(vfs::Fmode::NOREUSE);
+        Arc::new(Self { file, cache: PageCache::new(), path, noreuse })
     }
 }
 
-impl Drop for InodeFileBacking {
-    fn drop(&mut self) {
-        // Linux's VMA retains its vm_file after the establishing fd closes;
-        // this counted inode hold is the equivalent in the backing bridge.
-        // Release it while this backing still owns the inode, so ext4
-        // eviction cannot race a final file-backed fault through this object.
-        vfs::file::iput(self.inode.clone());
-    }
+/// Give shared-anonymous and SysV memory a single open file description at creation.
+/// # C: O(1)
+pub(crate) fn anonymous_file(created: vfs::InodeHold) -> Arc<vfs::File> {
+    let inode = created.inode();
+    let dentry = vfs::dcache::d_alloc_pseudo("anon", inode.clone(), &crate::anon_dname::MEMFD_OPS);
+    vfs::File::new_at(inode.clone(), dentry, vfs::OpenFlags::O_RDWR, 0, sched::cred::current_vfs_file_cred())
 }
 
 const PAGE: usize = 4096;
 
 impl FileBacking for InodeFileBacking {
     fn mprotect(&self, shared_write: bool, executable: bool, execmod: bool) -> Result<(), FileBackingError> {
-        ::fs::selinux::perm::mprotect_file(&self.inode, shared_write, executable, execmod)
+        ::fs::selinux::perm::mprotect_file(self.file.inode(), shared_write, executable, execmod)
             .map_err(vfs_error)
     }
-    fn dev(&self) -> u64 { u64::from(self.inode.stat_dev().raw()) }
+    fn dev(&self) -> u64 { u64::from(self.file.inode().stat_dev().raw()) }
 
     /// `hstate_file` — the huge-page granule this file's pages ARE, or 0 for a
     /// file of ordinary base pages. Read from the inode's own filesystem, so a
     /// mapping cannot disagree with the file it maps about how big its pages
     /// are.
     /// # C: O(1)
-    fn huge_page_size(&self) -> u64 { self.inode.huge_page_size() }
+    fn huge_page_size(&self) -> u64 { self.file.inode().huge_page_size() }
 
     /// A private mapping's write gets a copy of the huge page that only that
     /// mapping owns, so the write never reaches the file or any other mapper.
@@ -85,23 +65,23 @@ impl FileBacking for InodeFileBacking {
     /// The caller pins the source huge frame of this backing throughout the copy.
     unsafe fn huge_cow_frame(&self, source_pa: u64) -> Result<Option<SharedFrame>, FileBackingError> {
         // SAFETY: the MM holds the mapping source pinned during this call.
-        unsafe { self.inode.huge_cow_frame(source_pa) }
+        unsafe { self.file.inode().huge_cow_frame(source_pa) }
             .map(|frame| frame.map(|frame| SharedFrame { pa: frame.pa, map_ref_held: frame.map_ref_held }))
             .map_err(vfs_error)
     }
 
     /// # C: O(log nr)
-    fn huge_put_frame(&self, pa: u64) { self.inode.huge_put_frame(pa) }
+    fn huge_put_frame(&self, pa: u64) { self.file.inode().huge_put_frame(pa) }
 
     /// Read through the inode's address space when present. The fallback
     /// caches page-aligned reads from the inode. The fault handler zero-fills
     /// the tail of a short read.
     fn read_at(&self, off: u64, dst: &mut [u8]) -> Result<usize, FileBackingError> {
-        if let Some(m) = self.inode.i_mapping() {
+        if let Some(m) = self.file.inode().i_mapping() {
             return m.read_at(off, dst).map_err(vfs_error);
         }
         let mut written = 0usize;
-        let inode_id = InodeId(self.inode.ino());
+        let inode_id = InodeId(self.file.inode().ino());
         // DIAG (debug-mount): every File-fault re-read of the libc .data/.bss
         // region (file off 0x1e6000..0x1e8000). If the lock page (0x1e7000) is
         // served MORE THAN ONCE for a process, a re-fault discarded ld.so's
@@ -110,7 +90,7 @@ impl FileBacking for InodeFileBacking {
         if off >= 0x1e6000 && off < 0x1e8000 {
             let pid = sched::live::current().map(|c| c.tid).unwrap_or(0);
             klog::write_raw(b"[mnt] FILEREAD ino=");
-            klog::write_hex_u64(self.inode.ino());
+            klog::write_hex_u64(self.file.inode().ino());
             klog::write_raw(b" off=");
             klog::write_hex_u64(off);
             klog::write_raw(b" pid=");
@@ -122,7 +102,7 @@ impl FileBacking for InodeFileBacking {
             let page_off = cur_off & !((PAGE - 1) as u64);
             let in_page  = (cur_off - page_off) as usize;
             let want     = core::cmp::min(PAGE - in_page, dst.len() - written);
-            let inode = Arc::clone(&self.inode);
+            let inode = Arc::clone(self.file.inode());
             let p_off = page_off;
             let page_res: BlockResult<Arc<CachedPage>> = self.cache.read_page_with(
                 inode_id,
@@ -169,7 +149,7 @@ impl FileBacking for InodeFileBacking {
         if off == 0x1e7000 && dst.len() >= 0xfe9 {
             let pid = sched::live::current().map(|c| c.tid).unwrap_or(0);
             klog::write_raw(b"[mnt] LOCKBYTE ino=");
-            klog::write_hex_u64(self.inode.ino());
+            klog::write_hex_u64(self.file.inode().ino());
             klog::write_raw(b" served0xfe8=");
             klog::write_hex_u64(dst[0xfe8] as u64);
             klog::write_raw(b" pid=");
@@ -179,10 +159,10 @@ impl FileBacking for InodeFileBacking {
         Ok(written)
     }
 
-    fn size_hint(&self) -> u64 { self.inode.size() }
-    fn ino(&self) -> u64 { self.inode.ino() }
-    fn i_nlink(&self) -> u32 { self.inode.nlink() }
-    fn i_mode(&self) -> u16 { self.inode.i_mode() }
+    fn size_hint(&self) -> u64 { self.file.inode().size() }
+    fn ino(&self) -> u64 { self.file.inode().ino() }
+    fn i_nlink(&self) -> u32 { self.file.inode().nlink() }
+    fn i_mode(&self) -> u16 { self.file.inode().i_mode() }
 
     /// # C: O(1)
     fn map_path(&self) -> Option<&[u8]> {
@@ -198,18 +178,18 @@ impl FileBacking for InodeFileBacking {
     /// in a `MAP_SHARED` file page be keyed on the file rather than on a
     /// physical page that eviction and re-read can move.
     /// # C: O(1)
-    fn object_id(&self) -> u64 { Arc::as_ptr(&self.inode) as *const u8 as u64 }
-    fn file_rmap(&self) -> Option<Arc<vmm::FileRmap>> { Some(self.inode.file_rmap()) }
+    fn object_id(&self) -> u64 { Arc::as_ptr(self.file.inode()) as *const u8 as u64 }
+    fn file_rmap(&self) -> Option<Arc<vmm::FileRmap>> { Some(self.file.inode().file_rmap()) }
     /// MAP_SHARED: defer to the inode's page-frame store (tmpfs/memfd return
     /// a real frame; other inodes default to None → copy path). # C: O(log N)
     fn shared_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
-        self.inode.mmap_shared_frame(off)
+        self.file.inode().mmap_shared_frame(off)
             .map(|frame| frame.map(|frame| SharedFrame { pa: frame.pa, map_ref_held: frame.map_ref_held }))
             .map_err(vfs_error)
     }
 
     fn resident_huge_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
-        let Some(mapping) = self.inode.i_mapping() else { return Ok(None); };
+        let Some(mapping) = self.file.inode().i_mapping() else { return Ok(None); };
         mapping.resident_huge_frame(off)
             .map(|frame| frame.map(|frame| SharedFrame { pa: frame.pa, map_ref_held: frame.map_ref_held }))
             .map_err(vfs_error)
@@ -218,20 +198,20 @@ impl FileBacking for InodeFileBacking {
     /// Forward the filesystem's direct-access frame owner. DAX mappings do
     /// not acquire a PMM reference: the block device owns the physical range.
     /// # C: O(1) or filesystem mapping
-    fn dax_frame(&self, off: u64) -> Option<u64> { self.inode.mmap_dax_frame(off) }
+    fn dax_frame(&self, off: u64) -> Option<u64> { self.file.inode().mmap_dax_frame(off) }
 
     /// MAP_SHARED write fault: tell the inode's address space before the write
     /// is allowed to land, so the filesystem can reserve the block, refuse an
     /// unwritable object, zero a post-EOF tail and dirty the page. An inode with
     /// no address space has nothing to tell. # C: O(indirection depth) blocks
     fn page_mkwrite(&self, off: u64) -> Result<(), FileBackingError> {
-        self.inode.mmap_page_mkwrite(off).map_err(vfs_error)
+        self.file.inode().mmap_page_mkwrite(off).map_err(vfs_error)
     }
 
     /// Memory-backed shared storage is a property of the inode's address
     /// space, not of this handle to it. # C: O(1)
     fn is_shmem(&self) -> bool {
-        self.inode.i_mapping().is_some_and(|m| m.is_shmem())
+        self.file.inode().i_mapping().is_some_and(|m| m.is_shmem())
     }
 
     /// Publish a new shmem page only if the inode index was empty and the
@@ -239,7 +219,7 @@ impl FileBacking for InodeFileBacking {
     /// Returns false when another index owner won. The callback consumes the
     /// mapping reference on success; the backing releases it on failure.
     fn fill_hole(&self, off: u64, bytes: &[u8], install: &mut dyn FnMut(u64) -> bool) -> Result<bool, FileBackingError> {
-        self.inode.i_mapping().ok_or(FileBackingError::OpNotSupp)?.fill_hole(off, bytes, install)
+        self.file.inode().i_mapping().ok_or(FileBackingError::OpNotSupp)?.fill_hole(off, bytes, install)
             .map_err(vfs_error)
     }
 
@@ -247,7 +227,7 @@ impl FileBacking for InodeFileBacking {
     /// address_space keep using the one-page copy fault path: their generic
     /// byte-vector cache cannot safely be installed as a PMM PTE.
     fn fault_around_frame(&self, off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
-        let Some(mapping) = self.inode.i_mapping() else { return Ok(None); };
+        let Some(mapping) = self.file.inode().i_mapping() else { return Ok(None); };
         mapping.fault_around_frame(off)
             .map(|frame| frame.map(|frame| SharedFrame {
                 pa: frame.pa,
@@ -258,19 +238,19 @@ impl FileBacking for InodeFileBacking {
 
     /// # C: O(log N_pages)
     fn backing_holds_page(&self, off: u64) -> bool {
-        self.inode.i_mapping().is_some_and(|m| m.backing_holds_page(off))
+        self.file.inode().i_mapping().is_some_and(|m| m.backing_holds_page(off))
     }
 
     /// # C: O(populated pages)
     fn page_counts(&self) -> (u64, u64) {
-        self.inode.i_mapping().map_or((0, 0), |m| m.page_counts())
+        self.file.inode().i_mapping().map_or((0, 0), |m| m.page_counts())
     }
 
     /// `msync(MS_SYNC)`/range fsync writeback over the inode address_space.
     /// Inodes without an address_space have no mapped dirty frame store here.
     /// # C: O(N_dirty in range)
     fn writeback_range(&self, start: u64, end: u64) -> Result<(), ()> {
-        if let Some(m) = self.inode.i_mapping() { m.writeback_range(start, end) } else { Ok(()) }
+        if let Some(m) = self.file.inode().i_mapping() { m.writeback_range(start, end) } else { Ok(()) }
     }
 
     /// `msync(MS_SYNC)` durability leg — `vfs_fsync_range(vm_file, .., 1)`.
@@ -279,31 +259,31 @@ impl FileBacking for InodeFileBacking {
     /// here and inclusive there. # C: O(N_dirty in range) + O(journal tx)
     fn fsync_range(&self, start: u64, end: u64) -> Result<(), ()> {
         let end_incl = if end == 0 { return Ok(()) } else { end - 1 };
-        self.inode.mapping_fsync_range(start, end_incl).map_err(|_| ())
+        self.file.inode().mapping_fsync_range(start, end_incl).map_err(|_| ())
     }
 
     /// Non-faulting `mincore(2)` page-cache query. # C: O(log N_pages)
     fn mincore_page(&self, off: u64) -> bool {
-        if let Some(m) = self.inode.i_mapping() {
+        if let Some(m) = self.file.inode().i_mapping() {
             return m.mincore_page(off);
         }
         let page_off = off & !((PAGE - 1) as u64);
-        self.cache.lookup(InodeId(self.inode.ino()), page_off)
+        self.cache.lookup(InodeId(self.file.inode().ino()), page_off)
             .map_or(false, |p| p.flags().contains(block::PageFlags::UPTODATE))
     }
 
     /// Linux `can_do_mincore()` file leg. # C: O(permission-check)
     fn mincore_can_reveal(&self) -> bool {
-        let cred = crate::pathresolve::current_cred();
-        inode_owner_or_capable(&IDENTITY, self.inode.as_ref(), &cred)
-            || self.inode.permission(MAY_WRITE, &cred).is_ok()
+        let cred = sched::cred::current_vfs_cred();
+        inode_owner_or_capable(&IDENTITY, self.file.inode().as_ref(), &cred)
+            || self.file.inode().permission(MAY_WRITE, &cred).is_ok()
     }
 
     /// `MADV_REMOVE` file punch-hole leg — Linux `madvise_remove` issues
     /// `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`. # C: filesystem-dependent
     fn madvise_remove(&self, off: u64, len: u64) -> Result<(), FileBackingError> {
         let mode = vfs::uapi::FALLOC_FL_PUNCH_HOLE | vfs::uapi::FALLOC_FL_KEEP_SIZE;
-        self.inode.fallocate(mode, off, len).map_err(|e| match e {
+        self.file.inode().fallocate(mode, off, len).map_err(|e| match e {
             vfs::VfsError::Eacces => FileBackingError::Acces,
             vfs::VfsError::Ebadf => FileBackingError::Badf,
             vfs::VfsError::Einval => FileBackingError::Inval,
@@ -316,7 +296,7 @@ impl FileBacking for InodeFileBacking {
     }
 
     fn madvise_pageout(&self, off: u64, len: u64) -> Option<Result<usize, FileBackingError>> {
-        self.inode.i_mapping()?.madvise_pageout(off, len).map(|result| result.map_err(vfs_error))
+        self.file.inode().i_mapping()?.madvise_pageout(off, len).map(|result| result.map_err(vfs_error))
     }
 }
 

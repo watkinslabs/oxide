@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use vfs::file_ops::{DirContext, FileOps};
 use vfs::types::FileType;
-use vfs::{Dentry, File, Inode, InodeRef, KResult, OpenFlags, VfsError};
+use vfs::{Dentry, File, Inode, InodeHold, InodeRef, KResult, OpenFlags, VfsError};
 
 use crate::readdir;
 
@@ -97,6 +97,6 @@ impl FileOps for OvlOps {
     }
 }
 
-fn backing_file(inode: InodeRef, flags: OpenFlags) -> Arc<File> {
-    File::new(inode.clone(), Dentry::new(None, String::new(), inode), flags)
+fn backing_file(inode: InodeHold, flags: OpenFlags) -> Arc<File> {
+    File::new(inode.inode().clone(), Dentry::new(None, String::new(), inode.inode().clone()), flags)
 }

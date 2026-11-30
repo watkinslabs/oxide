@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use core::any::Any;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use sync::{Inode as InodeClass, RwLock};
+use sync::{Inode as InodeClass, RwLock, Spinlock};
 
 use crate::file_ops::FileOps;
 use crate::inode_ops::InodeOps;
@@ -110,6 +110,8 @@ pub struct Inode {
     /// timestamp paths refuse to run before the wall clock is installed).
     pub(super) dirtied_time_when: AtomicU64,
     pub(super) i_count:        AtomicU32,
+    /// Serializes a cache reference acquisition against the final put decision.
+    pub(crate) i_lock: Spinlock<(), InodeClass>,
     pub(super) i_version:      AtomicU64,
     pub(super) i_fsid:         AtomicU64,
     /// Set when VFS instantiates this inode into an owning superblock.  Pseudo
@@ -203,6 +205,7 @@ impl Inode {
             i_state: AtomicU32::new(0),
             dirtied_time_when: AtomicU64::new(0),
             i_count: AtomicU32::new(1),
+            i_lock: Spinlock::new(()),
             i_version: AtomicU64::new(self.i_version.load(Ordering::Relaxed)),
             i_fsid: AtomicU64::new(self.i_fsid.load(Ordering::Relaxed)),
             i_sb: RwLock::new(Arc::downgrade(sb)),

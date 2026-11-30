@@ -133,16 +133,8 @@ impl Nameidata {
                 drop(_backend_cost);
                 #[cfg(feature = "debug-resolve-cost")]
                 let _install_cost = crate::resolve_cost::dentry_install();
-                // D3/D37: `lookup` returned `ci` carrying the iget/build hold;
-                // `d_add` takes the dentry's OWN counted hold (`grab_inode_hold`).
-                // Release the walk's temporary so `i_count` tracks (aliases + open
-                // files) and can reach 0 for eviction (Linux `d_splice_alias`/
-                // `d_add` consumes the caller's iget ref). iput AFTER the grab →
-                // never evicts a live inode; on the race-loser path the dentry
-                // already counts its inode, so this drops the redundant build.
-                let child_inode = ci.clone();
-                let child = crate::dcache::d_add_with_hash(&self.cur_dentry, comp, ci.clone(), hash);
-                crate::file::iput(ci);
+                let child = crate::dcache::d_add_with_hash(&self.cur_dentry, comp, ci, hash);
+                let child_inode = child.inode().ok_or(VfsError::Enoent)?;
                 Ok(ChildLookup::Found(child, child_inode))
             }
             Err(VfsError::Enoent) => {
@@ -170,10 +162,9 @@ impl Nameidata {
                     if super::neg_cache_recheck(&self.cur_inode, comp) {
                         if let Ok(ci) = self.cur_inode.lookup(comp) {
                             crate::dcache::d_drop(&negative);
-                            let child_inode = ci.clone();
                             let child = crate::dcache::d_add_with_hash(
-                                &self.cur_dentry, comp, ci.clone(), hash);
-                            crate::file::iput(ci);
+                                &self.cur_dentry, comp, ci, hash);
+                            let child_inode = child.inode().ok_or(VfsError::Enoent)?;
                             return Ok(ChildLookup::Found(child, child_inode));
                         }
                     }

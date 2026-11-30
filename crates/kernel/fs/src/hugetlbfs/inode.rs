@@ -21,6 +21,7 @@ pub(super) fn next_ino() -> Ino { NEXT_INO.fetch_add(1, Ordering::Relaxed) }
 /// lookup of the same number returns the SAME `Arc`. A file on a mount with no
 /// superblock (the kernel-private mount) has no cache to register in.
 /// # C: O(log N_ino)
-pub(super) fn iget_or_build(sb: &Weak<SuperBlock>, ino: Ino, build: impl FnOnce() -> InodeRef) -> InodeRef {
+pub(super) fn iget_or_build(sb: &Weak<SuperBlock>, ino: Ino, build: impl FnOnce() -> InodeRef) -> vfs::InodeHold {
+    let build = || vfs::InodeHold::adopt(build());
     match sb.upgrade() { Some(s) => s.iget(ino, build), None => build() }
 }

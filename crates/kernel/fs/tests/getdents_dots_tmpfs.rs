@@ -45,7 +45,7 @@ impl DirEmit for Sink {
 }
 
 /// `/fixture` with one child of each type the dirent ABI can name.
-fn fixture() -> (Arc<TmpfsFs>, vfs::InodeRef, vfs::InodeRef) {
+fn fixture() -> (Arc<TmpfsFs>, vfs::InodeHold, vfs::InodeHold) {
     let fs = TmpfsFs::new(String::from("fixture"));
     let root = fs.root_inode();
     let dir = root.mkdir("dir", 0o755, &CreateCtx::root()).expect("mkdir dir");

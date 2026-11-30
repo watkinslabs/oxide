@@ -71,7 +71,7 @@ pub fn remove(stack: &Arc<LayerStack>, parent: &OvlEntry, entry: &OvlEntry, name
 }
 
 /// Remove the whiteouts inside a directory that is being removed. # C: O(entries)
-fn clear_whiteouts(stack: &Arc<LayerStack>, upper: &InodeRef) -> Result<(), Errno> {
+fn clear_whiteouts(stack: &Arc<LayerStack>, upper: &vfs::InodeHold) -> Result<(), Errno> {
     let list = readdir::merged(stack, &OvlEntry { upper: Some(upper.clone()),
                                                   ..OvlEntry::default() })?;
     for e in readdir::whiteouts(&list) {

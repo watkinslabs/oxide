@@ -42,9 +42,9 @@ pub fn install(target: &sched::Task, nstype: u64, cur: &sched::Task) -> i64 {
     if crate::s101_ptrace_perm::may_access(cur, target).is_err() { return err(Errno::Eperm); }
     // Snapshot first: `ns_inode_for` retains the target's exact owner, so a
     // target that exits mid-install cannot swap what we are about to enter.
-    // The retained `InodeRef` is what keeps each borrowed `NsInode` — and the
+    // The counted hold keeps each borrowed `NsInode` — and the
     // namespace owner behind it — alive across both phases.
-    let mut planned: alloc::vec::Vec<(nscg::NsKind, vfs::InodeRef)> = alloc::vec::Vec::new();
+    let mut planned: alloc::vec::Vec<(nscg::NsKind, vfs::InodeHold)> = alloc::vec::Vec::new();
     for bit in INSTALL_ORDER {
         if nstype & bit == 0 { continue; }
         let Some(kind) = kind_for(bit) else { continue };

@@ -124,7 +124,7 @@ pub fn publish_attr(subsys: &str, dir: &str, name: &str, mode: u16,
     let mut path = parent;
     path.push('/');
     path.push_str(name);
-    fs_root().insert_path(&path, inode);
+    fs_root().insert_path(&path, vfs::InodeHold::adopt(inode));
     Ok(())
 }
 

@@ -24,7 +24,7 @@ use vfs::{Dentry, FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError,
 // keys on dentry identity (`Arc::as_ptr`), so the inode body is irrelevant.
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build()

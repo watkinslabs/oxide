@@ -22,14 +22,14 @@ struct TestFs { ino: u64 }
 
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "open-tree-mntns-owner" }
-    fn root(&self) -> Option<InodeRef> { Some(test_dir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(test_dir(self.ino))) }
 }
 
 struct TestDirOps;
 
 impl vfs::InodeOps for TestDirOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
-        Ok(test_dir(0xB865))
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(test_dir(0xB865)))
     }
 }
 

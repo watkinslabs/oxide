@@ -86,7 +86,7 @@ fn create_stamps_now_and_write_advances_mtime() {
     assert_eq!(inode.ctime(), Some(ts(mmap_time)));
     assert_eq!(inode.atime(), Some(ts(T_CREATE)));
 
-    let file = vfs::File::new(inode.clone(), vfs::Dentry::new_root(inode.clone()), vfs::OpenFlags::O_RDWR);
+    let file = vfs::File::new(Arc::clone(&inode), vfs::Dentry::new_root(Arc::clone(&inode)), vfs::OpenFlags::O_RDWR);
     file.vfs_fsync(false).expect("persist the last timestamp in this dirty burst");
     drop(file);
 

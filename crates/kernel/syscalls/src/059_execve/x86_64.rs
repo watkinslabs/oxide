@@ -260,7 +260,10 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     trace_swap_exec_stage(&path_owned, b"before-elf-load");
     let exec_image = elf_load::Image {
         blob,
-        file: exec_vp.map(crate::execve_common::image_backing),
+        file: match exec_vp.map(crate::execve_common::image_backing).transpose() {
+            Ok(file) => file,
+            Err(rc) => return rc,
+        },
         // `st_dev` of the image's filesystem, which the mapping record reports
         // so a consumer can match it against the object it opens.
         dev: exec_vp.map_or(0, |vp| vp.inode.fsid()),

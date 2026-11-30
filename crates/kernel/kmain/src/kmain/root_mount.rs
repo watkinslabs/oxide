@@ -123,7 +123,7 @@ pub unsafe fn mount_root_device(spec: &[u8], dev: Arc<dyn block::BlockDevice>, d
 /// # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
 fn volatile_over(root: &MountedRoot) -> Option<MountedRoot> {
-    let lower = root.sb.s_root_inode()?;
+    let lower = vfs::InodeHold::acquire(&root.sb.s_root_inode()?);
     let upper_fs = fs::tmpfs::TmpfsFs::new(String::from("rootovl"));
     let base = upper_fs.root_inode();
     let ctx = vfs::inode_ops::CreateCtx::root();

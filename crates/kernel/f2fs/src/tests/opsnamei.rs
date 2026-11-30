@@ -32,9 +32,9 @@ fn mounted() -> Arc<F2fs> {
     F2fs::open_with(dev, "/dev/fake", true, Options::defaults()).expect("mount")
 }
 
-fn root(fs: &Arc<F2fs>) -> InodeRef { fs.root_inode().expect("root") }
+fn root(fs: &Arc<F2fs>) -> vfs::InodeHold { fs.root_inode().expect("root") }
 
-fn file(dir: &InodeRef, name: &str) -> InodeRef {
+fn file(dir: &InodeRef, name: &str) -> vfs::InodeHold {
     dir.create_child(name, 0o644, &CreateCtx::root()).expect("create")
 }
 

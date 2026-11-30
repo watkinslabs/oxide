@@ -20,7 +20,7 @@ use vfs::{Dentry, FileType, KResult, SbStatFs, SuperBlock, SuperOps, VfsError};
 
 struct DirOps;
 impl vfs::InodeOps for DirOps {
-    fn lookup(&self, _inode: &vfs::Inode, _name: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &vfs::Inode, _name: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn dir(ino: u64) -> InodeRef {
     vfs::inode::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), vfs::default_file_ops()).build()
@@ -50,7 +50,7 @@ fn guard() -> MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_
 
 /// Build a root dentry whose `d_sb` is `sb`; children inherit the sb.
 fn root_in(sb: &Arc<SuperBlock>) -> Arc<Dentry> {
-    vfs::dcache::d_make_root(dir(1), sb)
+    vfs::dcache::d_make_root(vfs::InodeHold::adopt(dir(1)), sb)
 }
 
 // A fresh dentry made unused (dget→dput-to-0) lands on the LRU; shrink_dcache_sb

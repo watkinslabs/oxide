@@ -19,7 +19,7 @@ pub struct ProcRootInode {
     user_ns: namespace_identity::NamespaceRef,
 }
 
-fn proc_root_lookup(d: &ProcRootInode, name: &str) -> KResult<InodeRef> {
+fn proc_root_lookup(d: &ProcRootInode, name: &str) -> KResult<vfs::InodeHold> {
     // `subset=pid` (Linux `proc_lookup`: `if (fs_info->pidonly ==
     // PROC_PIDONLY_ON) return ERR_PTR(-ENOENT)`) removes every non-process
     // entry from the mount. The `self`/`thread-self` links and the pid
@@ -29,14 +29,14 @@ fn proc_root_lookup(d: &ProcRootInode, name: &str) -> KResult<InodeRef> {
     let statics_visible = crate::fs_info::static_entries_visible(&d.info);
     if statics_visible {
         if let Some(i) = d.children.get(name) {
-            return Ok(i.clone());
+            return Ok(vfs::InodeHold::acquire(i));
         }
     }
     if name == "self" {
-        return Ok(crate::proc_links::make_proc_self_link());
+        return Ok(vfs::InodeHold::adopt(crate::proc_links::make_proc_self_link()));
     }
     if name == "thread-self" {
-        return Ok(crate::proc_links::make_proc_thread_self_link());
+        return Ok(vfs::InodeHold::adopt(crate::proc_links::make_proc_thread_self_link()));
     }
     if statics_visible {
         if let Some(i) = crate::reg::proc_reg().lookup_path(name) {
@@ -52,13 +52,13 @@ fn proc_root_lookup(d: &ProcRootInode, name: &str) -> KResult<InodeRef> {
     if !super::pid_access::pid_visible(&d.info, tid, crate::fs_info::HidePid::NoAccess) {
         return Err(VfsError::Enoent);
     }
-    Ok(make_proc_pid_dir(tid, false, true, d.user_ns.clone()))
+    Ok(vfs::InodeHold::adopt(make_proc_pid_dir(tid, false, true, d.user_ns.clone())))
 }
 
 struct ProcRootOps;
 
 impl InodeOps for ProcRootOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ProcRootInode>().ok_or(VfsError::Einval)?;
         proc_root_lookup(d, name)
     }

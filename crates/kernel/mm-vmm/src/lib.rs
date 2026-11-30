@@ -131,6 +131,8 @@ mod stub_tests {
 mod tests;
 #[cfg(test)]
 mod tests_mmap_setup;
+#[cfg(test)]
+mod tests_vma_retirement;
 
 // F157: comprehensive memory torture test suite — boundary
 // conditions, fragmentation, fork chains, churn stress, brk

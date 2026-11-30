@@ -41,8 +41,9 @@ pub fn get_namespace(identity: &Arc<sched::pid::PidIdentity>, kind: NsKind, arg:
         Ok(inode) => inode,
         Err(_) => return -(Errno::Esrch.as_i32() as i64),
     };
-    let dentry = vfs::d_obtain_alias(Arc::clone(&inode));
-    let file = vfs::File::new(inode, dentry, OpenFlags::O_RDONLY);
+    let raw = inode.inode().clone();
+    let dentry = vfs::d_obtain_alias(inode);
+    let file = vfs::File::new(raw, dentry, OpenFlags::O_RDONLY);
     // SAFETY: the caller is the running task on this CPU and owns a stable fd-table slot.
     let Some(table) = (unsafe { cur.fd_table_ref() }) else {
         return -(Errno::Ebadf.as_i32() as i64);

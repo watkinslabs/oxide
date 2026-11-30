@@ -19,7 +19,7 @@ use vfs::file_ops::{DirContext, DirEmit};
 use vfs::fs::FileSystem;
 use vfs::inode_ops::CreateCtx;
 use vfs::types::{FileType, S_IFREG};
-use vfs::{InodeRef, KResult, SbStatFs, SuperOps};
+use vfs::{InodeHold, InodeRef, KResult, SbStatFs, SuperOps};
 
 use crate::config::{Config, XinoMode};
 use crate::err::{to_errno, to_vfs};
@@ -37,13 +37,13 @@ pub use crate::uapi::OVERLAYFS_SUPER_MAGIC;
 /// A mounted overlay.
 pub struct OverlayFs {
     stack: Arc<LayerStack>,
-    root: InodeRef,
+    root: InodeHold,
 }
 
 /// How a layer path is turned into a directory. The mount layer supplies it,
 /// so this crate needs nothing from the path-walking machinery and can be
 /// driven from a test with layers that are not mounted anywhere.
-pub type Resolve<'a> = &'a dyn Fn(&str) -> Result<InodeRef, Errno>;
+pub type Resolve<'a> = &'a dyn Fn(&str) -> Result<InodeHold, Errno>;
 
 impl OverlayFs {
     /// Build a mount from an option string.
@@ -86,7 +86,7 @@ impl OverlayFs {
     }
 
     /// The root of the merged tree. # C: O(1)
-    pub fn root_inode(&self) -> InodeRef { self.root.clone() }
+    pub fn root_inode(&self) -> InodeHold { self.root.clone() }
     /// The layers behind it. # C: O(1)
     pub fn layers(&self) -> &Arc<LayerStack> { &self.stack }
     /// Can anything be written to this mount? # C: O(1)
@@ -117,7 +117,7 @@ fn check_paths(config: &Config) -> Result<(), Errno> {
 }
 
 /// Resolve one layer path, refusing anything that is not a directory. # C: O(1)
-fn dir(resolve: Resolve, path: &str) -> Result<InodeRef, Errno> {
+fn dir(resolve: Resolve, path: &str) -> Result<InodeHold, Errno> {
     let i = resolve(path)?;
     if i.file_type() != FileType::Directory { return Err(Errno::Enotdir); }
     Ok(i)
@@ -132,7 +132,7 @@ fn dir(resolve: Resolve, path: &str) -> Result<InodeRef, Errno> {
 /// to be one operation.
 /// # C: O(work incompat entries)
 fn work_dirs(resolve: Resolve, base: &str, index: bool, volatile: bool, creator_cred: &vfs::Cred)
-    -> Result<(Option<InodeRef>, Option<InodeRef>), Errno> {
+    -> Result<(Option<InodeHold>, Option<InodeHold>), Errno> {
     let b = dir(resolve, base)?;
     let work = subdir(&b, WORKDIR_NAME, creator_cred)?;
     refuse_incompatible(&work)?;
@@ -186,7 +186,7 @@ fn refuse_incompatible(work: &InodeRef) -> Result<(), Errno> {
 
 /// Publish the marker which makes an unflushed upper incompatible with reuse.
 /// # C: O(path components)
-fn create_volatile_marker(work: &InodeRef, creator_cred: &vfs::Cred) -> Result<(), Errno> {
+fn create_volatile_marker(work: &InodeHold, creator_cred: &vfs::Cred) -> Result<(), Errno> {
     let mut dir = work.clone();
     let mut parts = VOLATILE_DIRTY_NAME.split('/').peekable();
     while let Some(name) = parts.next() {
@@ -208,7 +208,7 @@ fn create_volatile_marker(work: &InodeRef, creator_cred: &vfs::Cred) -> Result<(
 }
 
 /// Get or create a subdirectory of the work base. # C: O(1)
-fn subdir(base: &InodeRef, name: &str, creator_cred: &vfs::Cred) -> Result<InodeRef, Errno> {
+fn subdir(base: &InodeRef, name: &str, creator_cred: &vfs::Cred) -> Result<InodeHold, Errno> {
     match base.lookup(name) {
         Ok(i) if i.file_type() == FileType::Directory => Ok(i),
         Ok(_) => Err(Errno::Enotdir),
@@ -225,8 +225,8 @@ fn subdir(base: &InodeRef, name: &str, creator_cred: &vfs::Cred) -> Result<Inode
 const WORKDIR_MODE: u32 = vfs::types::S_IFDIR as u32;
 
 /// Assemble the stack from the resolved layers. # C: O(layers)
-fn build(config: Config, upper: Option<InodeRef>, workdir: Option<InodeRef>,
-         indexdir: Option<InodeRef>, resolve: Resolve, creator_cred: vfs::Cred) -> Result<Arc<LayerStack>, Errno> {
+fn build(config: Config, upper: Option<InodeHold>, workdir: Option<InodeHold>,
+         indexdir: Option<InodeHold>, resolve: Resolve, creator_cred: vfs::Cred) -> Result<Arc<LayerStack>, Errno> {
     let upper_layer = upper.as_ref().map(|u| Layer::new(u.clone(), 0, 0, false));
     let mut lower = Vec::new();
     let mut root = OvlEntry { upper: upper.clone(), upper_alias: upper.is_some(),
@@ -249,7 +249,7 @@ fn build(config: Config, upper: Option<InodeRef>, workdir: Option<InodeRef>,
 }
 
 /// Are every layer's objects numbered in one space already? # C: O(layers)
-fn same_filesystem(upper: &Option<InodeRef>, root: &OvlEntry) -> bool {
+fn same_filesystem(upper: &Option<InodeHold>, root: &OvlEntry) -> bool {
     let first = upper.as_ref().or(root.lower.first().map(|p| &p.inode));
     let Some(f) = first else { return true };
     let id = f.i_sb().map(|s| s.s_dev);
@@ -280,7 +280,7 @@ impl FileSystem for OverlayFs {
     fn name(&self) -> &str { "overlay" }
     fn magic(&self) -> u64 { OVERLAYFS_SUPER_MAGIC }
     fn sb_flags(&self) -> u64 { vfs::superblock::SB_POSIXACL }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<InodeHold> { Some(self.root.clone()) }
     fn show_options(&self) -> String {
         params::show(&self.stack.config, self.stack.xino.same_fs())
     }
@@ -354,7 +354,7 @@ impl SuperOps for OverlaySuper {
     /// Rebuild the merged inode from its persistent upper/lower origin.
     /// # C: O(layers + index lookup)
     fn fh_to_dentry_raw(&self, _sb: &vfs::SuperBlock,
-                        fid: &vfs::export::fid::ExportFid) -> Option<InodeRef>
+                        fid: &vfs::export::fid::ExportFid) -> Option<InodeHold>
     {
         let record = fh::decode(&fid.raw).ok()?;
         let (layer, real) = if record.is_upper {
@@ -372,7 +372,7 @@ impl SuperOps for OverlaySuper {
 
     /// Return the shared overlay parent kept by a decoded directory inode.
     /// # C: O(1)
-    fn get_parent(&self, _sb: &vfs::SuperBlock, dir: &InodeRef) -> Option<InodeRef> {
+    fn get_parent(&self, _sb: &vfs::SuperBlock, dir: &InodeRef) -> Option<InodeHold> {
         crate::inode::node::ovl_of(dir)?.parent.as_ref()?.inode()
     }
 
@@ -404,7 +404,7 @@ impl SuperOps for OverlaySuper {
 
 /// Assemble one decoded real object, including the persistent index link.
 /// # C: O(1) expected
-fn entry_for(this: &OverlaySuper, layer: &Arc<Layer>, real: &InodeRef, is_upper: bool,
+fn entry_for(this: &OverlaySuper, layer: &Arc<Layer>, real: &InodeHold, is_upper: bool,
              record: &[u8]) -> OvlEntry {
     if is_upper {
         let lower = origin::get(&this.stack.config, real, crate::uapi::Marker::Origin)
@@ -428,8 +428,8 @@ fn entry_for(this: &OverlaySuper, layer: &Arc<Layer>, real: &InodeRef, is_upper:
 
 /// Rebuild the connected overlay parent chain required by directory export.
 /// # C: O(depth · entries)
-fn decode_path(this: &OverlaySuper, layer: &Arc<Layer>, real: &InodeRef, is_upper: bool,
-               depth: usize) -> Option<InodeRef> {
+fn decode_path(this: &OverlaySuper, layer: &Arc<Layer>, real: &InodeHold, is_upper: bool,
+               depth: usize) -> Option<InodeHold> {
     if depth >= vfs::export::MAX_RECONNECT_DEPTH { return None; }
     if real.ino() == layer.root.ino() { return Some(make_inode(&this.stack, this.stack.root.clone(), None, "")); }
     let sb = real.i_sb()?;

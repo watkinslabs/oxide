@@ -28,7 +28,7 @@ struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
     fn magic(&self) -> u64 { 0x7466_7300 }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 /// A `file_system_type` whose `mount` (fill_super) records the `src`/`opts` it

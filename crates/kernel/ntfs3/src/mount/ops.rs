@@ -34,9 +34,9 @@ impl NtfsOps {
     }
 
     /// Build the inode for a record. # C: O(record bytes)
-    fn child(node: &NtfsNode, number: u64) -> KResult<InodeRef> {
+    fn child(node: &NtfsNode, number: u64) -> KResult<vfs::InodeHold> {
         let info = node.fs.volume.lock().stat(number).map_err(errno_to_vfs)?;
-        Ok(node_inode(Arc::clone(&node.fs), info))
+        Ok(vfs::InodeHold::adopt(node_inode(Arc::clone(&node.fs), info)))
     }
 
     fn stream_name(name: &str) -> Option<Vec<u16>> { crate::name::encode(name) }
@@ -63,7 +63,7 @@ impl InodeOps for NtfsOps {
         vfs::setattr::simple_setattr(inode, idmap, ia)
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let node = Self::dir_of(inode)?;
         let (base, stream) = match node.fs.options().streams {
             StreamInterface::Windows => name.split_once(':')
@@ -76,9 +76,9 @@ impl InodeOps for NtfsOps {
         let info = node.fs.volume.lock().stat(hit.reference.number).map_err(errno_to_vfs)?;
         match stream {
             Some(stream) if info.streams.iter().any(|n| Self::stream_name(n).as_deref() == Some(&stream)) =>
-                Ok(stream_inode(Arc::clone(&node.fs), info, stream)),
+                Ok(vfs::InodeHold::adopt(stream_inode(Arc::clone(&node.fs), info, stream))),
             Some(_) => Err(VfsError::Enoent),
-            None => Ok(node_inode(Arc::clone(&node.fs), info)),
+            None => Ok(vfs::InodeHold::adopt(node_inode(Arc::clone(&node.fs), info))),
         }
     }
 
@@ -91,14 +91,14 @@ impl InodeOps for NtfsOps {
     /// mount's `fmask=`/`dmask=` answer rather than anything the creator asked
     /// for, because the medium stores an access-control list and not a mode.
     fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         let node = Self::dir_of(inode)?;
         let hit = node.fs.volume.lock().create_file(node.info.number, name, now())
             .map_err(errno_to_vfs)?;
         Self::child(node, hit.reference.number)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let node = Self::dir_of(inode)?;
         let hit = node.fs.volume.lock().create_dir(node.info.number, name, now())
             .map_err(errno_to_vfs)?;

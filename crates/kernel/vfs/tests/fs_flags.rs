@@ -16,7 +16,7 @@ fn tdir() -> InodeRef {
 struct PseudoFs;
 impl FileSystem for PseudoFs {
     fn name(&self) -> &str { "tmpfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 /// A block-device backed backend (ext4-shaped): `FS_REQUIRES_DEV`.
@@ -24,7 +24,7 @@ struct DiskFs;
 impl FileSystem for DiskFs {
     fn name(&self) -> &str { "ext4" }
     fn fs_flags(&self) -> FsFlags { FsFlags::FS_REQUIRES_DEV }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 /// A network fs that drives `d_move` itself (`FS_RENAME_DOES_D_MOVE`) and is
@@ -35,7 +35,7 @@ impl FileSystem for NetFs {
     fn fs_flags(&self) -> FsFlags {
         FsFlags::FS_REQUIRES_DEV | FsFlags::FS_RENAME_DOES_D_MOVE | FsFlags::FS_USERNS_MOUNT
     }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 #[test]

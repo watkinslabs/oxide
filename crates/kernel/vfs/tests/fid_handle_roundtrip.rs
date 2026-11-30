@@ -34,7 +34,7 @@ fn ramfile(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 
 /// A handle is `(ino, generation)`; the resolve step is the superblock's
 /// export hook, exactly as slot 304 calls it.
-fn resolve(sb: &Arc<SuperBlock>, ino: u64, generation: u32) -> Option<InodeRef> {
+fn resolve(sb: &Arc<SuperBlock>, ino: u64, generation: u32) -> Option<vfs::InodeHold> {
     sb.s_op.fh_to_dentry(sb, ino, generation)
 }
 
@@ -76,7 +76,7 @@ fn backend_generation_wins_over_the_superblock_counter() {
 #[test]
 fn handle_resolves_back_to_same_inode() {
     let sb = sb();
-    let resident = sb.iget(77, || ramfile(&sb, 77));
+    let resident = sb.iget(77, || vfs::InodeHold::adopt(ramfile(&sb, 77)));
     let (ino, generation) = (resident.ino(), resident.i_generation());
 
     let reopened = resolve(&sb, ino, generation).expect("resident inode resolves");
@@ -91,12 +91,12 @@ fn handle_resolves_back_to_same_inode() {
 fn recycled_inode_number_does_not_resolve_through_the_old_handle() {
     let sb = sb();
     let handle = {
-        let first = sb.iget(90, || ramfile(&sb, 90));
+        let first = sb.iget(90, || vfs::InodeHold::adopt(ramfile(&sb, 90)));
         (first.ino(), first.i_generation())
     }; // first dropped → its icache Weak is dead
 
     // Same number, new object, new incarnation.
-    let second = sb.iget(90, || ramfile(&sb, 90));
+    let second = sb.iget(90, || vfs::InodeHold::adopt(ramfile(&sb, 90)));
     assert_eq!(second.ino(), handle.0, "the NUMBER was reused");
     assert_ne!(second.i_generation(), handle.1, "…but the incarnation differs");
 
@@ -113,7 +113,7 @@ fn recycled_inode_number_does_not_resolve_through_the_old_handle() {
 #[test]
 fn unversioned_wildcard_matches_but_mismatch_does_not() {
     let sb = sb();
-    let i = sb.iget(31, || ramfile(&sb, 31));
+    let i = sb.iget(31, || vfs::InodeHold::adopt(ramfile(&sb, 31)));
     assert!(resolve(&sb, 31, vfs::export::GENERATION_ANY).is_some(), "wildcard matches");
     assert!(resolve(&sb, 31, i.i_generation()).is_some(), "exact match");
     assert!(resolve(&sb, 31, i.i_generation().wrapping_add(1)).is_none(), "mismatch rejected");
@@ -130,11 +130,11 @@ fn unversioned_wildcard_matches_but_mismatch_does_not() {
 #[test]
 fn an_unversioned_inode_is_not_a_wildcard() {
     let sb = sb();
-    let unversioned = sb.iget(41, || {
+    let unversioned = sb.iget(41, || vfs::InodeHold::adopt({
         InodeBuilder::new(41, mk_mode(FileType::Regular, 0o644),
             default_inode_ops(), default_file_ops())
             .sb(Arc::downgrade(&sb)).generation(vfs::export::GENERATION_ANY).build()
-    });
+    }));
     assert_eq!(unversioned.i_generation(), vfs::export::GENERATION_ANY);
     assert!(resolve(&sb, 41, vfs::export::GENERATION_ANY).is_some(),
         "a handle with no generation still resolves");
@@ -182,7 +182,7 @@ fn a_filesystem_that_cannot_decode_refuses_to_encode() {
 fn stale_handle_yields_no_inode() {
     let sb = sb();
     let handle = {
-        let tmp = sb.iget(99, || ramfile(&sb, 99));
+        let tmp = sb.iget(99, || vfs::InodeHold::adopt(ramfile(&sb, 99)));
         (tmp.ino(), tmp.i_generation())
     };
     assert!(resolve(&sb, handle.0, handle.1).is_none(), "stale handle does not resolve");
@@ -195,7 +195,7 @@ fn stale_handle_yields_no_inode() {
 #[test]
 fn fh_to_parent_decodes_like_fh_to_dentry() {
     let sb = sb();
-    let dir = sb.iget(4, || ramfile(&sb, 4));
+    let dir = sb.iget(4, || vfs::InodeHold::adopt(ramfile(&sb, 4)));
     let a = sb.s_op.fh_to_parent(&sb, 4, dir.i_generation()).expect("parent resolves");
     assert!(Arc::ptr_eq(&dir, &a));
     assert!(sb.s_op.fh_to_parent(&sb, 4, dir.i_generation().wrapping_add(1)).is_none(),

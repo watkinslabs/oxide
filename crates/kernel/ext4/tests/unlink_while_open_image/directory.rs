@@ -11,8 +11,8 @@ fn check_directory_lifetime(replace: bool) {
         if replace { moved = Some(root.mkdir("source", 0o755, &ctx).unwrap().ino() as u32); }
         let dir = parent.mkdir("removed", 0o755, &ctx).unwrap();
         let ino = dir.ino() as u32;
-        let fd = File::new(dir.clone(), Dentry::new_root(dir.clone()), OpenFlags::O_RDONLY);
-        vfs::file::iput(dir);
+        let fd = File::new(Arc::clone(&dir), Dentry::new_root(Arc::clone(&dir)), OpenFlags::O_RDONLY);
+        drop(dir);
         let mount = &m.state().mount;
         let before = mount.read_inode(ino).unwrap();
         let free = (mount.state_free_inodes(), mount.state_free_blocks());

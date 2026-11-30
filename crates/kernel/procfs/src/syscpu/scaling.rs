@@ -81,15 +81,15 @@ fn table(group: Group) -> &'static [(&'static str, u16)] {
 struct DirOps;
 
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DirData>().ok_or(VfsError::Einval)?;
         if !present(data.cpu) { return Err(VfsError::Enoent); }
         if data.group == Group::Policy && name == attrs::STATS_DIR {
-            return Ok(make_dir(data.cpu, Group::Stats, crate::ids::CPU_SCALING_STATS_DIR));
+            return Ok(vfs::InodeHold::adopt(make_dir(data.cpu, Group::Stats, crate::ids::CPU_SCALING_STATS_DIR)));
         }
         let (attr, mode) = table(data.group).iter().find(|(attr, _)| *attr == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_attr(data.cpu, data.group, attr, *mode))
+        Ok(vfs::InodeHold::adopt(make_attr(data.cpu, data.group, attr, *mode)))
     }
 }
 

@@ -81,7 +81,7 @@ fn all_roots_ensure0() -> Vec<Arc<PseudoDir>> {
 /// superblock. The shared leaf `InodeRef` is cloned into each root, matching the
 /// single-devtmpfs-inode identity. An explicit non-zero `ns` targets that ns
 /// only (private-`/dev` construction). # C: O(ns·depth)
-pub fn register(ns: u64, full_path: &str, inode: InodeRef) {
+pub fn register(ns: u64, full_path: &str, inode: vfs::InodeHold) {
     // Every leaf is created on devtmpfs's one shared superblock. Driver
     // factories cannot know that identity, and the generic device-node builder
     // also serves mknod on other filesystems, so stamp it at this join.
@@ -96,7 +96,7 @@ pub fn register(ns: u64, full_path: &str, inode: InodeRef) {
     // rather than at each of their constructors.
     inode.declare_xattr_store();
     if ns == 0 {
-        for r in all_roots_ensure0() { r.insert_path(full_path, InodeRef::clone(&inode)); }
+        for r in all_roots_ensure0() { r.insert_path(full_path, inode.clone()); }
     } else {
         ns_root(ns).insert_path(full_path, inode);
     }
@@ -115,7 +115,7 @@ pub fn register_dir(ns: u64, path: &str) {
 
 /// Resolve `full_path` in namespace `ns`. Leaf mid-path → `None`; dir as the
 /// final component → the dir; empty path → the ns root. # C: O(depth)
-pub fn lookup(ns: u64, full_path: &str) -> Option<InodeRef> {
+pub fn lookup(ns: u64, full_path: &str) -> Option<vfs::InodeHold> {
     let root = {
         let g = ROOTS.lock();
         Arc::clone(g.get(&ns)?)
@@ -176,7 +176,7 @@ mod ns_visibility_tests {
     #[test]
     fn canonical_mount_owner_final_drop_reaps_snapshot_tree() {
         let init = vfs::mntns::initial();
-        register(0, "/dev/b865-owner", crate::misc::make_null_inode());
+        register(0, "/dev/b865-owner", vfs::InodeHold::adopt(crate::misc::make_null_inode()));
         let child = vfs::mntns::allocate(init.owner_user_namespace()).unwrap();
         let id = child.id();
         snapshot_ns(&init, &child);
@@ -200,7 +200,7 @@ mod ns_visibility_tests {
         let child = child_namespace();
         let child_id = child.id();
         snapshot_ns(&init, &child); // worker unshares before the device probes
-        register(0, "/dev/input/s1b_event0", crate::misc::make_null_inode()); // late probe, ns0
+        register(0, "/dev/input/s1b_event0", vfs::InodeHold::adopt(crate::misc::make_null_inode())); // late probe, ns0
         assert!(lookup(child_id, "/dev/input/s1b_event0").is_some(),
             "runtime-registered node visible in child mount ns (devtmpfs is shared)");
         assert!(lookup(0, "/dev/input/s1b_event0").is_some(), "and in ns0");
@@ -229,7 +229,7 @@ mod ns_visibility_tests {
         let a = child_namespace();
         let b = child_namespace();
         let (a_id, b_id) = (a.id(), b.id());
-        register(0, "/dev/s1b_card0", crate::misc::make_null_inode());
+        register(0, "/dev/s1b_card0", vfs::InodeHold::adopt(crate::misc::make_null_inode()));
         snapshot_ns(&init, &a);
         snapshot_ns(&init, &b);
         assert!(lookup(a_id, "/dev/s1b_card0").is_some());
@@ -247,7 +247,7 @@ mod ns_visibility_tests {
         let init = vfs::mntns::initial();
         let a = child_namespace();
         let a_id = a.id();
-        register(0, "/dev/s1b_hot0", crate::misc::make_null_inode());
+        register(0, "/dev/s1b_hot0", vfs::InodeHold::adopt(crate::misc::make_null_inode()));
         snapshot_ns(&init, &a);
         assert!(lookup(a_id, "/dev/s1b_hot0").is_some());
         let removed = unregister_subtree_all_inodes("/dev/s1b_hot0");
@@ -261,7 +261,7 @@ mod ns_visibility_tests {
         let init = vfs::mntns::initial();
         let a = child_namespace();
         let a_id = a.id();
-        let inode = crate::misc::make_null_inode();
+        let inode = vfs::InodeHold::adopt(crate::misc::make_null_inode());
         let ino = inode.ino();
         register(0, "/dev/s1b_inode_hot0", inode);
         snapshot_ns(&init, &a);

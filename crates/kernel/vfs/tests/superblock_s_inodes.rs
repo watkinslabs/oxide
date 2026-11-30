@@ -39,9 +39,9 @@ fn empty_sb_has_no_inodes() {
 fn s_inodes_returns_live_inodes_in_ino_order() {
     let sb = sb();
     // Insert out of order; the BTreeMap-backed list must come back ascending.
-    let _a = sb.iget(30, || make_ramfile(30));
-    let _b = sb.iget(10, || make_ramfile(10));
-    let _c = sb.iget(20, || make_ramfile(20));
+    let _a = sb.iget(30, || vfs::InodeHold::adopt(make_ramfile(30)));
+    let _b = sb.iget(10, || vfs::InodeHold::adopt(make_ramfile(10)));
+    let _c = sb.iget(20, || vfs::InodeHold::adopt(make_ramfile(20)));
     let inos: Vec<u64> = sb.s_inodes().iter().map(|i| i.ino()).collect();
     assert_eq!(inos, vec![10, 20, 30], "s_inodes is ino-ordered");
     assert_eq!(sb.nr_cached_inodes(), 3);
@@ -50,8 +50,8 @@ fn s_inodes_returns_live_inodes_in_ino_order() {
 #[test]
 fn s_inodes_skips_dead_slots() {
     let sb = sb();
-    let _live = sb.iget(10, || make_ramfile(10));
-    drop(sb.iget(20, || make_ramfile(20))); // only Arc dropped → Weak dead
+    let _live = sb.iget(10, || vfs::InodeHold::adopt(make_ramfile(10)));
+    drop(sb.iget(20, || vfs::InodeHold::adopt(make_ramfile(20)))); // only Arc dropped → Weak dead
     // The dead inode's slot lingers (lazy reclaim) but is NOT a live inode.
     let inos: Vec<u64> = sb.s_inodes().iter().map(|i| i.ino()).collect();
     assert_eq!(inos, vec![10], "dead-Weak slot excluded from the live list");
@@ -62,9 +62,9 @@ fn s_inodes_skips_dead_slots() {
 #[test]
 fn for_each_inode_visits_every_live_inode() {
     let sb = sb();
-    let _a = sb.iget(1, || make_ramfile(1));
-    let _b = sb.iget(2, || make_ramfile(2));
-    let _c = sb.iget(3, || make_ramfile(3));
+    let _a = sb.iget(1, || vfs::InodeHold::adopt(make_ramfile(1)));
+    let _b = sb.iget(2, || vfs::InodeHold::adopt(make_ramfile(2)));
+    let _c = sb.iget(3, || vfs::InodeHold::adopt(make_ramfile(3)));
     let mut sum = 0u64;
     sb.for_each_inode(|i| sum += i.ino());
     assert_eq!(sum, 6, "callback ran once per live inode");
@@ -73,7 +73,7 @@ fn for_each_inode_visits_every_live_inode() {
 #[test]
 fn for_each_inode_callback_may_reenter_sb() {
     let sb = sb();
-    let _a = sb.iget(5, || make_ramfile(5));
+    let _a = sb.iget(5, || vfs::InodeHold::adopt(make_ramfile(5)));
     // The walk snapshots + drops the icache lock before the callback, so an
     // ilookup inside the body must not self-deadlock.
     let mut found = false;

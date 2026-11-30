@@ -60,6 +60,9 @@ pub fn build_proc_root() -> alloc::collections::BTreeMap<alloc::string::String, 
         c.insert(crate::devicetree::PROC_DEVICE_TREE.to_string(),
                  crate::proc_links::make_fixed_link(crate::ids::PROC_DEVICE_TREE_LINK, t));
     }
+    for inode in c.values() {
+        drop(vfs::InodeHold::adopt(Arc::clone(inode)));
+    }
     crate::root_children::insert(&mut c);
     c
 }

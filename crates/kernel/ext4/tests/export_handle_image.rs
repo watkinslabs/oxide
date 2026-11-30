@@ -51,7 +51,7 @@ fn mount() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
 fn handle_of(i: &InodeRef) -> (u64, u32) { (i.ino(), i.i_generation()) }
 
 /// What slot 304 does with it.
-fn decode(sb: &Arc<SuperBlock>, h: (u64, u32)) -> Option<InodeRef> {
+fn decode(sb: &Arc<SuperBlock>, h: (u64, u32)) -> Option<vfs::InodeHold> {
     sb.s_op.fh_to_dentry(sb, h.0, h.1)
 }
 

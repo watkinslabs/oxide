@@ -1,5 +1,6 @@
 // Address-space-owned mmap placement and insertion.
 
+use alloc::vec::Vec;
 use hal::UserVirtAddr;
 
 use crate::hole::hole_clear;
@@ -147,12 +148,13 @@ impl AddressSpace {
     pub(crate) fn mmap_preserving_prot_locked(
         &self,
         tree: &mut VmaTree,
+        retired: &mut Vec<Vma>,
         hint: Option<UserVirtAddr>,
         len: usize,
         prot: VmaProt,
         may_prot: VmaProt,
         flags: VmaFlags,
-        backing: VmaBacking,
+        backing: &VmaBacking,
         fixed: bool,
         source: (&Vma, UserVirtAddr),
     ) -> KResult<UserVirtAddr> {
@@ -162,7 +164,7 @@ impl AddressSpace {
             (false, hint) => MmapPlacement::Advisory(hint),
         };
         self.mmap_with_may_at_inner_locked(
-            tree, placement, len, prot, may_prot, flags, backing, MdweMode::Preserve, Some(source),
+            tree, retired, placement, len, prot, may_prot, flags, backing, MdweMode::Preserve, Some(source),
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
             MmapError::Exists => Error::Inval,
@@ -180,8 +182,12 @@ impl AddressSpace {
         backing: VmaBacking,
         mdwe: MdweMode,
     ) -> Result<UserVirtAddr, MmapError> {
+        // Both the incoming backing (including rejection) and displaced mappings
+        // outlive the write guard. Their final file release can enter filesystem I/O.
+        let mut retired = Vec::new();
         let mut tree = self.vmas.write();
-        self.mmap_with_may_at_inner_locked(&mut tree, placement, len, prot, may_prot, flags, backing, mdwe, None)
+        self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
+            flags, &backing, mdwe, None)
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
@@ -191,12 +197,13 @@ impl AddressSpace {
     fn mmap_with_may_at_inner_locked(
         &self,
         tree: &mut VmaTree,
+        retired: &mut Vec<Vma>,
         placement: MmapPlacement,
         len: usize,
         prot: VmaProt,
         may_prot: VmaProt,
         flags: VmaFlags,
-        backing: VmaBacking,
+        backing: &VmaBacking,
         mdwe: MdweMode,
         source: Option<(&Vma, UserVirtAddr)>,
     ) -> Result<UserVirtAddr, MmapError> {
@@ -220,7 +227,7 @@ impl AddressSpace {
         // A caller may also require a coarser granule than the backing does;
         // the mapping must satisfy both, so the placement granule is whichever
         // is larger.
-        let align = match &backing {
+        let align = match backing {
             VmaBacking::File { backing, .. } => backing.huge_page_size().max(1),
             _ => 1,
         }.max(match placement {
@@ -264,7 +271,7 @@ impl AddressSpace {
         if !crate::mmap_hook::admit_mmap_addr(start_va.as_u64()) {
             return Err(Error::Access.into());
         }
-        if let VmaBacking::File { backing, off } = &backing {
+        if let VmaBacking::File { backing, off } = backing {
             let mut setup = FileMmapSetup::new(start_va, end_va, off / hal::PAGE_SIZE_BYTES);
             if let Err(error) = backing.mmap_setup(&mut setup) {
                 return Err(match error {
@@ -287,7 +294,7 @@ impl AddressSpace {
         // Linux `mmap_region`: MDWE precedes `mapping_map_writable`, and both
         // precede MAP_FIXED teardown. Hold the reservation until the rmap edge
         // is attached, excluding a concurrent `F_SEAL_WRITE` transaction.
-        let _writable_reservation = match &backing {
+        let _writable_reservation = match backing {
             VmaBacking::File { backing, .. }
                 if flags.contains(VmaFlags::SHARED)
                     && may_prot.contains(VmaProt::WRITE) =>
@@ -304,22 +311,21 @@ impl AddressSpace {
             // mapping whose object refuses splitting fails the whole mmap and
             // leaves the old mapping intact.
             if tree.refuses_split(start_va, end) { return Err(Error::Inval.into()); }
-            let removed = tree.remove_range(start_va, end);
-            for vma in &removed { self.accounting.remove_vma(vma); }
+            self.detach_vma_range(tree, start_va, end.as_u64(), retired);
         }
         let added = if let Some((original, old)) = source {
             let mut relocated = original.clone();
             relocated.anon_pgoff = original.anon_page_index(old).expect("validated remap source");
             relocated.start = start_va;
             relocated.end = end_va;
-            relocated.backing = backing;
+            relocated.backing = backing.clone();
             // mremap completes a tracking monitor's registration after moving
             // the PTEs. A nontracking monitor releases its old registration.
             relocated.uffd = None;
             relocated.flags = flags.difference(VmaFlags::UFFD_MASK);
             relocated
         } else {
-            Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing)
+            Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone())
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
         self.accounting.add_vma(&added);

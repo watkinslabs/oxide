@@ -41,7 +41,7 @@ fn guard() -> MutexGuard<'static, ()> {
 /// dentry that procA grafts onto.
 struct FacDirOps;
 impl InodeOps for FacDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(facdir(0x9000)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(facdir(0x9000))) }
 }
 fn facdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(FacDirOps), default_file_ops()).build()
@@ -52,7 +52,7 @@ fn facdir(ino: u64) -> InodeRef {
 struct RootFs;
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "ext4" }
-    fn root(&self) -> Option<InodeRef> { Some(facdir(2)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(2))) }
 }
 
 /// Singleton-root pseudo-fs (procfs/sysfs shape): its `root()` inode becomes the
@@ -61,7 +61,7 @@ impl FileSystem for RootFs {
 struct PseudoFs { ino: u64 }
 impl FileSystem for PseudoFs {
     fn name(&self) -> &str { "proc" }
-    fn root(&self) -> Option<InodeRef> { Some(facdir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(self.ino))) }
 }
 
 fn register(mp: Arc<vfs::Dentry>, fs: Arc<dyn FileSystem>) -> KResult<()> {

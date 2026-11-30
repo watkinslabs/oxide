@@ -14,7 +14,7 @@ impl PseudoDir {
     /// same behaviour (i_op/i_fop/i_private/rdev — identical device + routing
     /// ino) but its OWN mutable owner/mode so per-namespace chmod/chown does not
     /// leak. # C: O(1)
-    fn clone_device_leaf(leaf: &InodeRef) -> InodeRef {
+    fn clone_device_leaf(leaf: &InodeRef) -> vfs::InodeHold {
         let inode = InodeBuilder::new(
             leaf.ino(),
             leaf.i_mode() as u32,
@@ -29,7 +29,7 @@ impl PseudoDir {
         // Preserve the public-device (perm-immutable) mark so a per-namespace
         // copy of /dev/null etc. keeps its universal-access invariant too.
         if leaf.is_public_device() { inode.mark_public_device(); }
-        inode
+        vfs::InodeHold::adopt(inode)
     }
 
     /// Recursive namespace copy. The clone keeps the owning filesystem's
@@ -48,7 +48,7 @@ impl PseudoDir {
                 PseudoEntry::Dir(dir) => *dir = dir.clone_with_binding(binding),
                 // Device-node owner and mode are mutable per private namespace.
                 PseudoEntry::Leaf(inode) if matches!(inode.file_type(), FileType::CharDev | FileType::BlockDev) => {
-                    *inode = Self::clone_device_leaf(inode);
+                    *inode = Arc::clone(&Self::clone_device_leaf(inode));
                 }
                 PseudoEntry::Leaf(_) => {}
             }

@@ -141,7 +141,7 @@ fn project_inherit_namespace_ops_account_project_quota() {
     m.state().unlink_at(b"/proj/fifo").expect("unlink final name of a still-held inode");
     assert_eq!(m.state().lookup_path(b"/proj/fifo"), None, "the name goes immediately");
     assert_eq!(curinodes(&sb, qid), 6, "unlink of a HELD inode keeps its charge until eviction");
-    vfs::file::iput(file);
+    drop(file);
     assert_eq!(curinodes(&sb, qid), 5, "the last iput evicts the orphan and releases the charge");
 
     m.state().rmdir_at(b"/proj/subdir").expect("rmdir child");
@@ -193,7 +193,7 @@ fn project_inherit_vfs_inode_ops_account_project_quota() {
     assert_eq!(curinodes(&sb, qid), 5, "the charge survives an unlink that still has an i_count holder");
     // The last `iput`, evicting the inode and freeing it, is what actually
     // gives the charge back.
-    vfs::file::iput(file);
+    drop(file);
     assert_eq!(curinodes(&sb, qid), 4, "eviction on the last iput releases the inode charge");
 }
 
@@ -358,7 +358,7 @@ fn project_inherit_write_append_and_xattr_account_project_space() {
         "the data and xattr blocks stay allocated until eviction");
 
     // Eviction and inode-free is the release point.
-    vfs::file::iput(file);
+    drop(file);
     let after = vfs::quota_getquota(&sb, qid).expect("quota after eviction");
     assert_eq!(after.dqb_curspace, base.dqb_curspace);
     assert_eq!(after.dqb_curinodes, base.dqb_curinodes);

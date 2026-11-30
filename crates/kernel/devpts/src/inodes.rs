@@ -91,13 +91,13 @@ fn endpoint_inode_owned(
 /// last-close.
 pub struct PtyAllocation {
     pair: Arc<LockedPair>,
-    master: InodeRef,
+    master: vfs::InodeHold,
     committed: bool,
 }
 
 impl PtyAllocation {
     /// Master inode returned by the ptmx open. # C: O(1)
-    pub fn master(&self) -> InodeRef { Arc::clone(&self.master) }
+    pub fn master(&self) -> vfs::InodeHold { self.master.clone() }
     /// Shared pair for tests and in-kernel consumers. # C: O(1)
     pub fn pair(&self) -> Arc<LockedPair> { Arc::clone(&self.pair) }
     /// Allocated per-instance index. # C: O(1)
@@ -120,8 +120,8 @@ pub fn allocate_pair(instance: &Arc<crate::DevptsFs>, devpts_mnt_id: u64,
     // Linux pty default: ICANON | ECHO | ISIG. tty::Pair::new starts raw; flip
     // to cooked here so userspace sees the expected default.
     pair.with_pair(|p| p.termios = tty::pty::default_termios());
-    let master = make_master_inode(Arc::clone(&pair));
-    let slave  = make_slave_inode(Arc::clone(&pair), &opts, fsuid, fsgid);
+    let master = vfs::InodeHold::adopt(make_master_inode(Arc::clone(&pair)));
+    let slave = vfs::InodeHold::adopt(make_slave_inode(Arc::clone(&pair), &opts, fsuid, fsgid));
     if let Err(e) = instance.root_dir().insert_leaf(&n.to_string(), slave) {
         pair.release_now();
         return Err(e);

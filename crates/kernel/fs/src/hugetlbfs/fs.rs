@@ -41,11 +41,11 @@ impl HugetlbfsFs {
         acct.charge_inode(); // the root inode itself counts
         let (uid, gid) = acct.owner();
         let root = make_dir_inode(ROOT_INO, acct.mode(), uid, gid, Weak::new(), acct.clone());
-        Arc::new(Self { root, sb: Spinlock::new(Weak::new()), acct })
+        Arc::new(Self { root: Arc::clone(&root), sb: Spinlock::new(Weak::new()), acct })
     }
 
     /// This instance's root inode. # C: O(1)
-    pub fn root_inode(&self) -> InodeRef { self.root.clone() }
+    pub fn root_inode(&self) -> vfs::InodeHold { vfs::InodeHold::acquire(&self.root) }
 }
 
 impl vfs::fs::FileSystem for HugetlbfsFs {
@@ -62,7 +62,7 @@ impl vfs::fs::FileSystem for HugetlbfsFs {
     /// # C: O(1)
     fn block_size(&self) -> u32 { self.acct.huge_size().bytes() as u32 }
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     /// # C: O(1)
     fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {
         Some(Arc::new(HugetlbfsSuperOps { acct: self.acct.clone() }))

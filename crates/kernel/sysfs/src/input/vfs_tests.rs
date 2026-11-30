@@ -17,7 +17,7 @@ const TEST_PCI_CLASS: u32 = 0x030000;
 fn hosted_sysfs_root() -> Arc<Dentry> {
     use vfs::fs::FileSystem;
 
-    Dentry::new_root(crate::SysfsFs.root().expect("hosted sysfs root inode"))
+    Dentry::new_root(Arc::clone(&crate::SysfsFs.root().expect("hosted sysfs root inode")))
 }
 
 fn resolve(root: &Arc<Dentry>, full_path: &str) -> Result<Arc<Dentry>, VfsError> {

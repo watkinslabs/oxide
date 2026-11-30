@@ -159,12 +159,12 @@ fn subsystem_target(minor: &DrmMinor) -> Option<Vec<u8>> {
 
 struct SysClassDrmOps;
 impl InodeOps for SysClassDrmOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let minor = minor_of(name).ok_or(VfsError::Enoent)?;
-        Ok(make_symlink_inode(
+        Ok(vfs::InodeHold::adopt(make_symlink_inode(
             alloc::format!("../../{}", drm_device_path(&minor).ok_or(VfsError::Enoent)?)
                 .into_bytes(),
-        ))
+        )))
     }
 }
 impl FileOps for SysClassDrmOps {
@@ -187,12 +187,12 @@ fn make_sys_class_drm_inode() -> InodeRef {
 
 struct SysDevicesVirtualDrmOps;
 impl InodeOps for SysDevicesVirtualDrmOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let minor = unparented_minors()
             .into_iter()
             .find(|m| m.name == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_drm_device_inode(minor))
+        Ok(vfs::InodeHold::adopt(make_drm_device_inode(minor)))
     }
 }
 impl FileOps for SysDevicesVirtualDrmOps {
@@ -217,12 +217,12 @@ struct ParentDrmData {
 
 struct ParentDrmOps;
 impl InodeOps for ParentDrmOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ParentDrmData>().ok_or(VfsError::Einval)?;
         drv::device_canon_exact(&d.parent).ok_or(VfsError::Enoent)?;
         let minor = minor_of_parent(d.parent.bus, &d.parent.addr, name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_drm_device_inode(minor))
+        Ok(vfs::InodeHold::adopt(make_drm_device_inode(minor)))
     }
 }
 impl FileOps for ParentDrmOps {
@@ -250,23 +250,23 @@ struct DrmDeviceData { minor: DrmMinor }
 
 struct DrmDeviceOps;
 impl InodeOps for DrmDeviceOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DrmDeviceData>().ok_or(VfsError::Einval)?;
         drm_device_path(&d.minor).ok_or(VfsError::Enoent)?;
         match name {
             "dev" => {
                 let body =
                     alloc::format!("{}:{}\n", ::drm::DRM_MAJOR, d.minor.minor).into_bytes();
-                Ok(make_body_inode(body, crate::ids::DRM_ATTR + d.minor.minor as Ino))
+                Ok(vfs::InodeHold::adopt(make_body_inode(body, crate::ids::DRM_ATTR + d.minor.minor as Ino)))
             }
-            "uevent" => Ok(make_drm_uevent_inode(d.minor.clone())),
+            "uevent" => Ok(vfs::InodeHold::adopt(make_drm_uevent_inode(d.minor.clone()))),
             // `subsystem` symlink is what makes udev read SUBSYSTEM=="drm".
-            "subsystem" => Ok(make_symlink_inode(
+            "subsystem" => Ok(vfs::InodeHold::adopt(make_symlink_inode(
                 subsystem_target(&d.minor).ok_or(VfsError::Enoent)?,
-            )),
-            "device" => Ok(make_symlink_inode(
+            ))),
+            "device" => Ok(vfs::InodeHold::adopt(make_symlink_inode(
                 device_link_target(&d.minor).ok_or(VfsError::Enoent)?,
-            )),
+            ))),
             _ => Err(VfsError::Enoent),
         }
     }

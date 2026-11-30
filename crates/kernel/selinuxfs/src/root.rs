@@ -58,7 +58,7 @@ pub fn selinux_root() -> Arc<PseudoDir> {
 pub fn populate() {
     if POPULATED.swap(true, Ordering::AcqRel) { return; }
     let root = root_dir();
-    for (path, inode) in fixed_nodes() { root.insert_path(&path, inode); }
+    for (path, inode) in fixed_nodes() { root.insert_path(&path, vfs::InodeHold::adopt(inode)); }
     rebuild_policy_nodes();
 }
 
@@ -101,7 +101,7 @@ const POLICY_DIRS: [&str; 4] = [booleans::BOOLEANS_DIR, classes::CLASS_DIR,
 pub fn rebuild_policy_nodes() {
     let root = root_dir();
     for dir in POLICY_DIRS { root.remove_subtree(dir); }
-    for (path, inode) in policy_nodes() { root.insert_path(&path, inode); }
+    for (path, inode) in policy_nodes() { root.insert_path(&path, vfs::InodeHold::adopt(inode)); }
 }
 
 /// Every node built from the loaded policy's tables. # C: O(classes × perms)

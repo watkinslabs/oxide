@@ -33,7 +33,7 @@ pub(super) fn admit_rename_flags(flags: u32) -> KResult<()> {
 pub struct NinepInodeOps;
 
 impl NinepInodeOps {
-    fn child(inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn child(inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = data(inode)?;
         let fid = walk_child(&d.mount, &d.fid, name)?;
         build_inode(&d.mount, &fid)
@@ -42,14 +42,14 @@ impl NinepInodeOps {
 
 impl InodeOps for NinepInodeOps {
     /// `Twalk` of one element from this directory's handle. # C: RPC
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         Self::child(inode, name)
     }
 
     /// Enumerate the authoritative directory and walk the preserved spelling
     /// of the one casefold match. Ambiguous remote names cannot represent one
     /// Windows directory and are rejected instead of choosing nondeterministically. # C: RPC per chunk
-    fn lookup_casefold(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup_casefold(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = data(inode)?;
         let mut cookie = 0u64;
         let mut matched = None;
@@ -77,7 +77,7 @@ impl InodeOps for NinepInodeOps {
     /// The operation transforms the handle it is given into the new file's, so
     /// the directory's own handle must not be the one sent: the parent inode
     /// would silently start naming the child. # C: two RPCs
-    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let d = data(inode)?;
         let working = d.mount.client.clone_fid(&d.fid).map_err(VfsError::from)?;
         d.mount.client
@@ -90,7 +90,7 @@ impl InodeOps for NinepInodeOps {
     }
 
     /// `Tmkdir` # C: two RPCs
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let d = data(inode)?;
         d.mount.client.mkdir(&d.fid, name, create_mode(mode, ctx), ctx.fsgid())
             .map_err(VfsError::from)?;

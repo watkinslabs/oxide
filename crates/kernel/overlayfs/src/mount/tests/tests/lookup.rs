@@ -31,6 +31,31 @@ fn repeated_lookup_returns_the_cached_overlay_inode() {
 }
 
 #[test]
+fn copy_up_retains_both_underlying_inodes_until_the_last_overlay_reference() {
+    let (layers, upper, lower) = image();
+    let lower_file = mkfile(&lower, "held", b"old");
+    let lower_observer = lower_file.inode().clone();
+    drop(lower_file);
+    let lower_baseline = lower_observer.i_count();
+    let fs = OverlayFs::open(OPTS, &layers.resolve(), true).unwrap();
+    let file = fs.root_inode().lookup("held").unwrap();
+    let alias = fs.root_inode().lookup("held").unwrap();
+    assert_eq!(file.i_count(), 2, "one acquired count per overlay lookup");
+    assert!(lower_observer.i_count() > lower_baseline);
+    file.write(0, b"new").unwrap();
+    let upper_file = upper.lookup("held").unwrap();
+    let upper_observer = upper_file.inode().clone();
+    drop(upper_file);
+    let upper_with_overlay = upper_observer.i_count();
+    drop(file);
+    assert_eq!(alias.i_count(), 1);
+    assert_eq!(upper_observer.i_count(), upper_with_overlay);
+    drop(alias);
+    assert_eq!(lower_observer.i_count(), lower_baseline);
+    assert_eq!(upper_observer.i_count() + 1, upper_with_overlay);
+}
+
+#[test]
 fn pure_upper_lookup_returns_the_cached_overlay_inode() {
     let (l, up, _lo) = image();
     mkfile(&up, "f", b"upper");

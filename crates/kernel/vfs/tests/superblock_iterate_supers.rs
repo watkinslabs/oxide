@@ -44,7 +44,7 @@ fn root_inode(ino: u64) -> InodeRef {
 /// no mount, which is the state a lazily-detached filesystem is left in.
 fn published(id: &str, ino: u64) -> (Arc<SuperBlock>, Arc<Ops>) {
     let ops = Arc::new(Ops { syncs: AtomicUsize::new(0) });
-    let sb = SuperBlock::from_ops(Arc::new(Ty), ops.clone(), Some(root_inode(ino)),
+    let sb = SuperBlock::from_ops(Arc::new(Ty), ops.clone(), Some(vfs::InodeHold::adopt(root_inode(ino))),
         MAGIC, next_anon_dev(), 4096, id.into(), Arc::new(()));
     register_super(&sb);
     (sb, ops)

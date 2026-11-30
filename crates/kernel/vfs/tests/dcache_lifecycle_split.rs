@@ -40,7 +40,7 @@ fn d_alloc_is_unhashed_negative() {
 fn d_add_is_hashed_positive_and_found() {
     let _g = guard();
     let r = Dentry::new_root(dir(2));
-    let c = d_add(&r, "file", dir(50));
+    let c = d_add(&r, "file", vfs::InodeHold::adopt(dir(50)));
     assert!(!c.is_negative());
     assert!(c.is_hashed(), "d_add HASHES the dentry");
     let hit = d_lookup(&r, "file").expect("d_add result is cache-visible");
@@ -65,7 +65,7 @@ fn d_instantiate_flips_negative_to_positive() {
     let r = Dentry::new_root(dir(4));
     let c = d_alloc(&r, "later");
     assert!(c.is_negative());
-    d_instantiate(&c, dir(60));
+    d_instantiate(&c, vfs::InodeHold::adopt(dir(60)));
     assert!(!c.is_negative(), "d_instantiate binds the inode");
     assert_eq!(c.flags() & D_NEGATIVE, 0);
 }
@@ -84,8 +84,8 @@ fn cache_child_first_wins_discards_racing_instantiation() {
     assert!(!Arc::ptr_eq(&w2, &second), "the loser is discarded");
 
     // d_add layers the same race-safety: same name twice ⇒ one canonical Arc.
-    let a = d_add(&r, "y", dir(80));
-    let b = d_add(&r, "y", dir(81));
+    let a = d_add(&r, "y", vfs::InodeHold::adopt(dir(80)));
+    let b = d_add(&r, "y", vfs::InodeHold::adopt(dir(81)));
     assert!(Arc::ptr_eq(&a, &b), "d_add returns the canonical shared dentry");
 
     let _ = shrink_dcache;

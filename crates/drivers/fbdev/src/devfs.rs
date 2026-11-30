@@ -286,7 +286,7 @@ pub fn register_node(idx: u32) -> bool {
         drv::Device::new("graphics", alloc::format!("fb{idx}"), 0, 0, idx)
             .with_devnode("graphics", alloc::format!("fb{idx}"), Some((FBDEV_MAJOR, idx)))
             .with_uevent_env(alloc::vec![alloc::string::String::from("DEVTYPE=fb")])
-            .with_node_factory(Arc::new(move || make_fb_inode(idx))),
+            .with_node_factory(Arc::new(move || vfs::InodeHold::adopt(make_fb_inode(idx)))),
     )) {
         Ok(dev) => dev,
         Err(_) => return false,

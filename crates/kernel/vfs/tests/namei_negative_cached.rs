@@ -35,9 +35,9 @@ static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 /// catches it.
 struct CountDirOps;
 impl vfs::InodeOps for CountDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
-        Ok(mk_leaf(0x5000))
+        Ok(vfs::InodeHold::adopt(mk_leaf(0x5000)))
     }
 }
 fn mk_countdir(ino: u64) -> InodeRef {

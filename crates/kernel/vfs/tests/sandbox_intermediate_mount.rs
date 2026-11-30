@@ -31,9 +31,9 @@ struct DirData { kids: BTreeMap<String, InodeRef> }
 /// `i_op->lookup` over the static `DirData` child table.
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -49,7 +49,7 @@ fn file(ino: u64) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 fn fs_type_for(fs: &Arc<dyn FileSystem>) -> Arc<dyn vfs::FileSystemType> {
     vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is mounted explicitly")))

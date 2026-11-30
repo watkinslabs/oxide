@@ -81,7 +81,7 @@ impl FileOps for DirFops {
 
 struct DirIops;
 impl InodeOps for DirIops {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 
 const ROOT_INO: u64 = 1;
@@ -90,7 +90,7 @@ struct DotFs { st: Arc<FsState> }
 
 impl FileSystem for DotFs {
     fn name(&self) -> &str { "dotfs" }
-    fn root(&self) -> Option<InodeRef> { Some(build(&self.st, ROOT_INO, true)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(build(&self.st, ROOT_INO, true))) }
     fn set_sb(&self, sb: Weak<SuperBlock>) -> KResult<()> {
         *self.st.sb.lock().unwrap_or_else(|e| e.into_inner()) = sb;
         Ok(())
@@ -124,14 +124,14 @@ fn mount() -> (Arc<FsState>, Arc<SuperBlock>) {
 /// Register an inode in the tree AND in the superblock's cache, as a backend's
 /// `iget` would.
 fn add(st: &Arc<FsState>, sb: &Arc<SuperBlock>, parent: u64, name: &str, ino: u64, dir: bool)
-    -> InodeRef
+    -> vfs::InodeHold
 {
     st.with(|t| {
         t.parent.insert(ino, parent);
         t.is_dir.insert(ino, dir);
         t.entries.entry(parent).or_default().push((String::from(name), ino));
     });
-    sb.iget(ino, || build(st, ino, dir))
+    sb.iget(ino, || vfs::InodeHold::adopt(build(st, ino, dir)))
 }
 
 /// A decoded directory THREE levels below the root — with nothing between it
@@ -201,7 +201,7 @@ fn a_cyclic_parent_chain_terminates() {
         t.entries.entry(21).or_default().push((String::from("x"), 20));
         t.entries.entry(20).or_default().push((String::from("y"), 21));
     });
-    let a = sb.iget(20, || build(&st, 20, true));
+    let a = sb.iget(20, || vfs::InodeHold::adopt(build(&st, 20, true)));
     assert!(vfs::export::reconnect_path(&sb, &a).is_none(), "a cycle is not reconnectable");
 }
 
@@ -211,7 +211,7 @@ fn a_cyclic_parent_chain_terminates() {
 fn a_self_parented_directory_without_a_root_is_unreconnectable() {
     let (st, sb) = mount();
     st.with(|t| { t.parent.insert(30, 30); t.is_dir.insert(30, true); });
-    let orphan = sb.iget(30, || build(&st, 30, true));
+    let orphan = sb.iget(30, || vfs::InodeHold::adopt(build(&st, 30, true)));
     assert!(vfs::export::reconnect_path(&sb, &orphan).is_none());
 }
 
@@ -237,7 +237,7 @@ fn an_acceptable_existing_alias_wins_over_a_fresh_one() {
     let named = vfs::export::reconnect_child(&pd, "one.txt", &child).expect("named dentry");
 
     // A decode that accepts anything takes the dentry it was handed.
-    let anon = vfs::export::fh_alias(child.clone());
+    let anon = vfs::export::fh_alias(vfs::InodeHold::acquire(&child));
     let any = vfs::export::find_acceptable_alias(&sb, &anon, |_| true).expect("accepts result");
     assert!(Arc::ptr_eq(&any, &anon), "the tested dentry wins when it is acceptable");
 

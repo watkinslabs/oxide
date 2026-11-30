@@ -74,20 +74,20 @@ fn dir_data(inode: &Inode) -> KResult<&CgDirData> {
 /// against the live hierarchy (`tree.rs`).
 struct CgDirOps;
 impl InodeOps for CgDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let cgid = dir_data(inode)?.cgid;
         // A control file of this cgroup → CgFile inode.
         if crate::node_has_file(cgid, name) {
-            return Ok(make_cg_file(cgid, name));
+            return Ok(vfs::InodeHold::adopt(make_cg_file(cgid, name)));
         }
         // A child cgroup → CgDir inode.
         if let Some(child) = crate::node_child_id(cgid, name) {
-            return Ok(make_cg_dir(child));
+            return Ok(vfs::InodeHold::adopt(make_cg_dir(child)));
         }
         Err(VfsError::Enoent)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         let cgid = dir_data(inode)?.cgid;
         #[cfg(feature = "debug-cgroup")]
         {
@@ -102,7 +102,7 @@ impl InodeOps for CgDirOps {
         // through the mount idmap — so a delegated user's sub-cgroups are
         // user-owned and their cgroup.procs is writable without a further chown.
         let id = crate::mkdir_child(cgid, name, ctx.fsuid(), ctx.fsgid())?;
-        Ok(make_cg_dir(id))
+        Ok(vfs::InodeHold::adopt(make_cg_dir(id)))
     }
 
     fn rmdir(&self, inode: &Inode, name: &str) -> KResult<()> {

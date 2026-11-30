@@ -33,10 +33,10 @@ struct DirData { kids: &'static [(&'static str, u64)] }
 /// off `i_private` and materialises the child via `node` (like ext4).
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, n: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Einval)?;
         for (name, ino) in d.kids {
-            if *name == n { return Ok(node(*ino)); }
+            if *name == n { return Ok(vfs::InodeHold::adopt(node(*ino))); }
         }
         Err(VfsError::Enoent)
     }
@@ -97,13 +97,13 @@ fn dentry(p: &str) -> Arc<Dentry> {
 struct RootFs;
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs" }
-    fn root(&self) -> Option<InodeRef> { Some(node(ROOT_INO)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(node(ROOT_INO))) }
 }
 
 struct ProcFs;
 impl FileSystem for ProcFs {
     fn name(&self) -> &str { "procfs" }
-    fn root(&self) -> Option<InodeRef> { Some(node(PROC_ROOT)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(node(PROC_ROOT))) }
 }
 
 fn register(mp: Option<Arc<Dentry>>, fs: Arc<dyn FileSystem>) -> KResult<()> {

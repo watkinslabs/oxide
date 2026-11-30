@@ -24,8 +24,14 @@ impl VmaTree {
     /// # C: O(K + log N), K = #intersecting VMAs
     pub fn remove_range_raw_end(&mut self, start: UserVirtAddr, end: u64) -> Vec<Vma> {
         let mut removed = Vec::new();
-        if start.as_u64() >= end { return removed; }
-        let Some(end_key) = raw_end_key(end) else { return removed };
+        self.remove_range_into(start, end, &mut removed);
+        removed
+    }
+
+    /// Append detached intervals to their outer mutation's retirement list. # C: O(K + log N)
+    pub(crate) fn remove_range_into(&mut self, start: UserVirtAddr, end: u64, removed: &mut Vec<Vma>) {
+        if start.as_u64() >= end { return; }
+        let Some(end_key) = raw_end_key(end) else { return };
 
         let mut keys: Vec<UserVirtAddr> = Vec::new();
         for (k, v) in self.overlapping(start, end_key) {
@@ -61,7 +67,6 @@ impl VmaTree {
             crate::vm_ops::vma_closed(&v);
         }
         self.publish();
-        removed
     }
 
     /// Apply `new_prot` over `[start, end)`, splitting VMAs at the

@@ -22,7 +22,7 @@ use alloc::sync::{Arc, Weak};
 use syscall::errno::Errno;
 
 use sectors::BlockSource;
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use crate::opts::Options;
 use crate::volume::{MountError, Volume};
@@ -117,7 +117,7 @@ impl SquashFs {
     pub fn is_writable(&self) -> bool { false }
 
     /// The root inode. # C: O(root inode bytes)
-    pub fn root_inode(self: &Arc<Self>) -> KResult<InodeRef> {
+    pub fn root_inode(self: &Arc<Self>) -> KResult<vfs::InodeHold> {
         let reference = self.volume().root_reference();
         node::inode_for(self, reference)
     }
@@ -164,7 +164,7 @@ impl vfs::fs::FileSystem for SquashFs {
     /// The root directory, for a caller that grafts this filesystem without
     /// having resolved a root of its own — which is what mounting an image AS
     /// the root does. Without it such a mount has no tree to walk at all.
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         self.me.upgrade().and_then(|fs| fs.root_inode().ok())
     }
     fn show_options(&self) -> String { crate::opts::show(*self.volume().options()) }

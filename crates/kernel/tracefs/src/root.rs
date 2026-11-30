@@ -64,7 +64,7 @@ pub fn register(full_path: &str, inode: InodeRef) {
         .strip_prefix("/sys/kernel/tracing/")
         .or_else(|| full_path.strip_prefix("/sys/kernel/tracing"))
         .unwrap_or(full_path);
-    trace_root().insert_path(rel, inode);
+    trace_root().insert_path(rel, vfs::InodeHold::adopt(inode));
 }
 
 /// Insert a debugfs file given its absolute `/sys/kernel/debug/...` path. # C: O(depth)
@@ -73,7 +73,7 @@ pub fn register_debug(full_path: &str, inode: InodeRef) {
         .strip_prefix("/sys/kernel/debug/")
         .or_else(|| full_path.strip_prefix("/sys/kernel/debug"))
         .unwrap_or(full_path);
-    debug_root().insert_path(rel, inode);
+    debug_root().insert_path(rel, vfs::InodeHold::adopt(inode));
 }
 
 /// Insert a configfs file given its absolute `/sys/kernel/config/...` path. # C: O(depth)
@@ -82,5 +82,5 @@ pub fn register_config(full_path: &str, inode: InodeRef) {
         .strip_prefix("/sys/kernel/config/")
         .or_else(|| full_path.strip_prefix("/sys/kernel/config"))
         .unwrap_or(full_path);
-    config_root().insert_path(rel, inode);
+    config_root().insert_path(rel, vfs::InodeHold::adopt(inode));
 }

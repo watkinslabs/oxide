@@ -213,7 +213,7 @@ pub fn sys_open_by_handle_at(args: &SyscallArgs) -> i64 {
     let file_cred = match crate::pathresolve::file_cred_for(cur) {
         Some(cred) => cred, None => return err(Errno::Esrch),
     };
-    let file = File::new_at(inode, dentry, oflags, mnt_id, file_cred);
+    let file = File::new_at(inode.inode().clone(), dentry, oflags, mnt_id, file_cred);
     if let Err(e) = file.open_hook() { return -(e as i64); }
     match fdt_alloc(cur, file, flags) { Ok(fd) => fd, Err(rv) => rv }
 }
@@ -248,7 +248,7 @@ where F: Fn(&Arc<vfs::dentry::Dentry>) -> bool
         if !acceptable(&d) { return Err(Errno::Eacces); }
         return Ok(d);
     }
-    let result = vfs::export::fh_alias(inode.clone());
+    let result = vfs::export::fh_alias(vfs::InodeHold::acquire(inode));
     if let Some(a) = vfs::export::find_acceptable_alias(sb, &result, &acceptable) { return Ok(a); }
     let (pino, pgen) = fid.fid.parent.ok_or(Errno::Estale)?;
     let parent = sb.s_op.fh_to_parent(sb, pino, pgen).ok_or(Errno::Estale)?;

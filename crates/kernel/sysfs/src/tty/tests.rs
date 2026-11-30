@@ -20,7 +20,7 @@ fn tty0_active_reports_foreground_vt() {
     let n = active.read(0, &mut buf).expect("read active");
     assert_eq!(&buf[..n], b"tty1\n");
 
-    let file = vfs::File::new(active.clone(), vfs::Dentry::new_root(active.clone()),
+    let file = vfs::File::new(active.inode().clone(), vfs::Dentry::new_root(active.inode().clone()),
         vfs::OpenFlags::O_RDONLY);
     TtyActiveFileOps.on_open_file(&file).expect("open active");
     assert_eq!(file.poll(), vfs::POLL_IN);

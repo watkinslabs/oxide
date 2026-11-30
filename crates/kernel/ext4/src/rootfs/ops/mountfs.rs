@@ -83,11 +83,11 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// a different object.
     /// # C: O(1) inode read
     fn fh_to_dentry(&self, sb: &vfs::SuperBlock, ino: vfs::Ino, generation: u32)
-        -> Option<vfs::InodeRef>
+        -> Option<vfs::InodeHold>
     {
         // A resident inode is the authoritative incarnation: return the SAME
         // `Arc` a path walk would, never a second parallel copy of one object.
-        if let Some(i) = sb.ilookup(ino) {
+        if let Some(i) = sb.ilookup_hold(ino) {
             return if vfs::export::generation_matches(&i, generation) { Some(i) } else { None };
         }
         if !crate::rootfs::inode::is_ext4_ino(ino) { return None; }
@@ -376,7 +376,7 @@ impl vfs::fs::FileSystem for Ext4Mount {
     fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {
         Some(self.ops.clone())
     }
-    fn root(&self) -> Option<vfs::InodeRef> { self.state().wrap_any_ino(2) }
+    fn root(&self) -> Option<vfs::InodeHold> { self.state().wrap_any_ino(2) }
     fn set_sb(&self, sb: alloc::sync::Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         if self.state().mount.writeback_state() == crate::mount::WritebackState::ReadOnly {
             if let Some(sb) = sb.upgrade() { sb.set_s_flags(SB_RDONLY, 0); }

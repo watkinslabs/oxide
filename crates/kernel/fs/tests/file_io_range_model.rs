@@ -47,27 +47,27 @@ fn boot_hosted_pmm() {
 /// RLIM_INFINITY, i.e. "no RLIMIT_FSIZE clamp" for the copy path.
 const NO_FSIZE_LIMIT: u64 = u64::MAX;
 
-fn open(inode: InodeRef, flags: OpenFlags) -> Arc<File> {
+fn open(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
     boot_hosted_pmm();
     let d = Dentry::new_root(inode.clone());
-    File::new(inode, d, flags)
+    File::new(inode.clone(), d, flags)
 }
 
 /// One tmpfs with a populated source file and an empty destination file.
-fn fixture(src_bytes: &[u8]) -> (Arc<TmpfsFs>, Arc<File>, Arc<File>, InodeRef, InodeRef) {
+fn fixture(src_bytes: &[u8]) -> (Arc<TmpfsFs>, Arc<File>, Arc<File>, vfs::InodeHold, vfs::InodeHold) {
     let fs = TmpfsFs::new(String::from("fixture"));
     let root = fs.root_inode();
     let si = root.create_child("src", 0o644, &CreateCtx::root()).expect("create src");
     let di = root.create_child("dst", 0o644, &CreateCtx::root()).expect("create dst");
-    let sw = open(si.clone(), OpenFlags::O_RDWR);
+    let sw = open(&si, OpenFlags::O_RDWR);
     assert_eq!(sw.write(src_bytes).expect("seed src"), src_bytes.len());
-    let src = open(si.clone(), OpenFlags::empty());
-    let dst = open(di.clone(), OpenFlags::O_WRONLY);
+    let src = open(&si, OpenFlags::empty());
+    let dst = open(&di, OpenFlags::O_WRONLY);
     (fs, src, dst, si, di)
 }
 
 fn read_all(inode: &InodeRef, n: usize) -> alloc::vec::Vec<u8> {
-    let f = open(inode.clone(), OpenFlags::empty());
+    let f = open(inode, OpenFlags::empty());
     let mut buf = alloc::vec![0u8; n];
     let got = f.read(&mut buf).expect("read back");
     buf.truncate(got);
@@ -118,10 +118,10 @@ fn copy_file_range_same_file_overlap_is_einval_and_writes_nothing() {
     let fs = TmpfsFs::new(String::from("overlap"));
     let root = fs.root_inode();
     let ino = root.create_child("f", 0o644, &CreateCtx::root()).expect("create f");
-    let seed = open(ino.clone(), OpenFlags::O_RDWR);
+    let seed = open(&ino, OpenFlags::O_RDWR);
     assert_eq!(seed.write(b"0123456789").unwrap(), 10);
-    let rd = open(ino.clone(), OpenFlags::empty());
-    let wr = open(ino.clone(), OpenFlags::O_WRONLY);
+    let rd = open(&ino, OpenFlags::empty());
+    let wr = open(&ino, OpenFlags::O_WRONLY);
     let (mut pi, mut po) = (0u64, 4u64);
     assert_eq!(copy_file_range(&rd, &mut pi, &wr, &mut po, 8, 0, NO_FSIZE_LIMIT),
         errno(Errno::Einval));
@@ -153,11 +153,11 @@ fn copy_file_range_fmode_and_type_gates() {
     let si = root.create_child("s", 0o644, &CreateCtx::root()).unwrap();
     let di = root.create_child("d", 0o644, &CreateCtx::root()).unwrap();
     let dir = root.mkdir("sub", 0o755, &CreateCtx::root()).unwrap();
-    let ro_out = open(di.clone(), OpenFlags::empty());
-    let rd_in = open(si.clone(), OpenFlags::empty());
-    let wr_out = open(di.clone(), OpenFlags::O_WRONLY);
-    let wo_in = open(si.clone(), OpenFlags::O_WRONLY);
-    let dir_f = open(dir.clone(), OpenFlags::empty());
+    let ro_out = open(&di, OpenFlags::empty());
+    let rd_in = open(&si, OpenFlags::empty());
+    let wr_out = open(&di, OpenFlags::O_WRONLY);
+    let wo_in = open(&si, OpenFlags::O_WRONLY);
+    let dir_f = open(&dir, OpenFlags::empty());
     let (mut a, mut b) = (0u64, 0u64);
     assert_eq!(copy_file_range(&rd_in, &mut a, &ro_out, &mut b, 4, 0, NO_FSIZE_LIMIT),
         errno(Errno::Ebadf), "output lacks FMODE_WRITE");
@@ -168,7 +168,7 @@ fn copy_file_range_fmode_and_type_gates() {
     assert_eq!(copy_file_range(&dir_f, &mut a, &wr_out, &mut b, 4, 0, NO_FSIZE_LIMIT),
         errno(Errno::Eisdir));
     // O_APPEND on the output is EBADF (not EINVAL as in splice).
-    let ap_out = open(di.clone(), OpenFlags::O_WRONLY | OpenFlags::O_APPEND);
+    let ap_out = open(&di, OpenFlags::O_WRONLY | OpenFlags::O_APPEND);
     let (mut a, mut b) = (0u64, 0u64);
     assert_eq!(copy_file_range(&rd_in, &mut a, &ap_out, &mut b, 4, 0, NO_FSIZE_LIMIT),
         errno(Errno::Ebadf));
@@ -186,10 +186,10 @@ fn copy_file_range_across_filesystems_is_exdev() {
     let di = b.root_inode().create_child("d", 0o644, &CreateCtx::root()).unwrap();
     si.set_fsid(0x5100_0001);
     di.set_fsid(0x5100_0002);
-    let seed = open(si.clone(), OpenFlags::O_RDWR);
+    let seed = open(&si, OpenFlags::O_RDWR);
     assert_eq!(seed.write(b"abcd").unwrap(), 4);
-    let src = open(si, OpenFlags::empty());
-    let dst = open(di, OpenFlags::O_WRONLY);
+    let src = open(&si, OpenFlags::empty());
+    let dst = open(&di, OpenFlags::O_WRONLY);
     let (mut p, mut q) = (0u64, 0u64);
     assert_eq!(copy_file_range(&src, &mut p, &dst, &mut q, 4, 0, NO_FSIZE_LIMIT),
         errno(Errno::Exdev));
@@ -210,7 +210,7 @@ fn sync_file_range_argument_ladder() {
     assert_eq!(sync_file_range(&src, 0, -1, 0), errno(Errno::Einval));
     assert_eq!(sync_file_range(&src, i64::MAX, 2, 0), errno(Errno::Einval), "endbyte wraps");
     // A read-only description is fine; the syscall never checks the access mode.
-    let ro = open(si, OpenFlags::empty());
+    let ro = open(&si, OpenFlags::empty());
     assert_eq!(sync_file_range(&ro, 0, 8, SYNC_FILE_RANGE_WRITE), 0);
 }
 
@@ -218,7 +218,7 @@ fn sync_file_range_argument_ladder() {
 #[test]
 fn sync_file_range_on_a_pipe_is_espipe() {
     let inode = fs::pipe::make_pipe_inode().expect("pipe inode");
-    let f = open(inode, OpenFlags::O_RDWR);
+    let f = open(&inode, OpenFlags::O_RDWR);
     assert_eq!(sync_file_range(&f, 0, 0, 0), errno(Errno::Espipe));
     // ... and the flag/offset checks still come FIRST.
     assert_eq!(sync_file_range(&f, 0, 0, 0x10), errno(Errno::Einval));
@@ -240,10 +240,10 @@ fn readahead_ladder_over_real_inodes() {
     assert_eq!(readahead(&src, 0, 1u64 << 63), errno(Errno::Einval));
     // A pipe has no address space → EINVAL (NOT ESPIPE: `readahead(2)` filters
     // on S_ISREG||S_ISBLK before `generic_fadvise` can report ESPIPE).
-    let p = open(fs::pipe::make_pipe_inode().expect("pipe inode"), OpenFlags::empty());
+    let p = open(&fs::pipe::make_pipe_inode().expect("pipe inode"), OpenFlags::empty());
     assert_eq!(readahead(&p, 0, 8), errno(Errno::Einval));
     // A directory is EINVAL too.
-    let dir = open(_fs.root_inode(), OpenFlags::empty());
+    let dir = open(&_fs.root_inode(), OpenFlags::empty());
     assert_eq!(readahead(&dir, 0, 8), errno(Errno::Einval));
     let _ = si;
 }

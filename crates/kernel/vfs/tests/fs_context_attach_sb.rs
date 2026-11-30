@@ -26,7 +26,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -37,7 +37,7 @@ struct PseudoBe { root_ino: u64 }
 impl FileSystem for PseudoBe {
     fn name(&self) -> &str { "fc_pseudo" }
     fn magic(&self) -> u64 { 0x1234 }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 
 /// A `file_system_type` whose `mount` (`fill_super`) builds a real SB over the

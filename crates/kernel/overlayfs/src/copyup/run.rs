@@ -15,7 +15,7 @@ use alloc::vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use syscall::errno::Errno;
 use vfs::types::{FileType, S_IFMT};
-use vfs::InodeRef;
+use vfs::{InodeHold, InodeRef};
 
 use crate::config::Config;
 use crate::err::to_errno;
@@ -127,7 +127,7 @@ fn one(stack: &Arc<LayerStack>, step: Step, lower: &InodeRef, temp: &InodeRef,
 
 /// Build the empty object the copy will be assembled in. Its type and device
 /// number are fixed here because neither can be changed afterwards. # C: O(1)
-fn create_temp(stack: &Arc<LayerStack>, workdir: &InodeRef, lower: &InodeRef, name: &str) -> Result<InodeRef, Errno> {
+fn create_temp(stack: &Arc<LayerStack>, workdir: &InodeRef, lower: &InodeRef, name: &str) -> Result<InodeHold, Errno> {
     let mode = lower.i_mode() as u32;
     stack.with_access_ctx(|ctx| match lower.file_type() {
         FileType::Regular => workdir.create_child(name, mode, ctx).map_err(to_errno),

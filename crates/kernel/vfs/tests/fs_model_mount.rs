@@ -27,7 +27,7 @@ impl FileSystemType for RamType {
             Arc::new(RamType), Arc::new(RamOps), RAM_MAGIC, dev, 4096, "t250ram".into(), Arc::new(()),
         );
         let root: InodeRef = ram_dir(2, &sb);
-        vfs::d_make_root(root, &sb);
+        vfs::d_make_root(vfs::InodeHold::adopt(root), &sb);
         Ok(sb)
     }
 }
@@ -44,9 +44,9 @@ struct RamDirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 /// Shared `i_op` resolving a name in the directory's `i_private` child table.
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<RamDirData>().unwrap();
-        d.kids.lock().unwrap().get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.lock().unwrap().get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 

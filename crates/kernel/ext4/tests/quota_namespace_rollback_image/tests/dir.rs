@@ -68,7 +68,7 @@ fn vfs_rmdir_keeps_quota_until_eviction_then_retries_a_failed_release() {
     assert_eq!(m.state().mount.state_free_inodes(), free);
     let held = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((held.dqb_curinodes, held.dqb_curspace), (charged.dqb_curinodes, charged.dqb_curspace));
-    vfs::file::iput(dir);
+    drop(dir);
     assert_eq!(m.state().mount.state_free_inodes(), free + 1);
     let closed = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((closed.dqb_curinodes, closed.dqb_curspace), (old.dqb_curinodes, old.dqb_curspace));

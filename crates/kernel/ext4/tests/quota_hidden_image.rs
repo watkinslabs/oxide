@@ -271,7 +271,7 @@ fn rename_overwrite_releases_replaced_project_quota_usage() {
     assert_eq!(held.dqb_curinodes, 2, "the overwritten victim stays charged while held");
     assert_eq!(held.dqb_curspace, dst_usage);
 
-    vfs::file::iput(dst);
+    drop(dst);
     let after = vfs::quota_getquota(&sb, qid).expect("quota after victim eviction");
     assert_eq!(after.dqb_curinodes, 1);
     assert_eq!(after.dqb_curspace, 0);

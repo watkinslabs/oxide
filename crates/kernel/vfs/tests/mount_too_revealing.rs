@@ -53,15 +53,15 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { name: &'static str, ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { self.name }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.ino))) }
 }
 /// Directory factory, like `common`'s fixture root: every name resolves to a
 /// fresh child directory, so a submount position under a mount of this fs
 /// (`/vis/kcore` — the masked path) can be materialised.
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(make_tdir(NEXT_TDIR_INO.fetch_add(1, AtomicOrdering::Relaxed)))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(make_tdir(NEXT_TDIR_INO.fetch_add(1, AtomicOrdering::Relaxed))))
     }
 }
 static NEXT_TDIR_INO: AtomicU64 = AtomicU64::new(0x9000);
@@ -252,7 +252,7 @@ fn a_bind_of_a_subdirectory_does_not_vouch() {
     // `mnt->mnt.mnt_root == mnt->mnt.mnt_sb->s_root`. Bind clones SHARE the
     // source's superblock and dentries, so the discriminator is mnt_root vs
     // s_root — never the mountpoint dentry (`docs/16§6`, bind dentry-sharing).
-    let sub = vfs::d_add(&full.mnt_root().expect("mnt_root"), "self", make_tdir(0x242));
+    let sub = vfs::d_add(&full.mnt_root().expect("mnt_root"), "self", vfs::InodeHold::adopt(make_tdir(0x242)));
     let root_id = vfs::mount::root_mount_id(ns.id()).expect("root mount");
     let tgt = common::dentry("/partial");
     vfs::mount::register_bind_clone_under(root_id, tgt.clone(), full.mnt_id, sub.clone())

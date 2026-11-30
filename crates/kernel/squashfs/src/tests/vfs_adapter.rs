@@ -38,7 +38,7 @@ fn fixture() -> Arc<SquashFs> {
         .build_bytes())
 }
 
-fn lookup(root: &InodeRef, name: &str) -> Result<InodeRef, VfsError> {
+fn lookup(root: &InodeRef, name: &str) -> Result<vfs::InodeHold, VfsError> {
     root.i_op().lookup(root, name)
 }
 

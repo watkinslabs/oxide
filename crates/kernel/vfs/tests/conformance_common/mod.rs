@@ -44,22 +44,22 @@ struct DirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 pub struct WDirOps;
 
 impl InodeOps for WDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
-        inode.private::<DirData>().unwrap().kids.lock().unwrap().get(name).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
+        inode.private::<DirData>().unwrap().kids.lock().unwrap().get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
-    fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let mut kids = inode.private::<DirData>().unwrap().kids.lock().unwrap();
         if kids.contains_key(name) { return Err(VfsError::Eexist); }
         let child = regular_file(next_ino());
         kids.insert(name.to_string(), child.clone());
-        Ok(child)
+        Ok(vfs::InodeHold::acquire(&child))
     }
-    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let mut kids = inode.private::<DirData>().unwrap().kids.lock().unwrap();
         if kids.contains_key(name) { return Err(VfsError::Eexist); }
         let child = dir(next_ino(), &[]);
         kids.insert(name.to_string(), child.clone());
-        Ok(child)
+        Ok(vfs::InodeHold::acquire(&child))
     }
     fn rmdir(&self, inode: &Inode, name: &str) -> KResult<()> {
         let mut kids = inode.private::<DirData>().unwrap().kids.lock().unwrap();

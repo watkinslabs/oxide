@@ -29,8 +29,8 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(dir(NEXT_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(dir(NEXT_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn dir(ino: u64) -> InodeRef {
@@ -40,7 +40,7 @@ fn dir(ino: u64) -> InodeRef {
 struct RootFs;
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs_cgroup_ro_test" }
-    fn root(&self) -> Option<InodeRef> { Some(dir(0xC610_0001)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(dir(0xC610_0001))) }
 }
 
 struct CgFileOps;
@@ -55,8 +55,8 @@ fn cgroup_file() -> InodeRef {
 
 struct CgDirOps;
 impl InodeOps for CgDirOps {
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
-        if n == "cgroup.subtree_control" { Ok(cgroup_file()) } else { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        if n == "cgroup.subtree_control" { Ok(vfs::InodeHold::adopt(cgroup_file())) } else { Err(VfsError::Enoent) }
     }
 }
 fn cgroup_root() -> InodeRef {
@@ -67,7 +67,7 @@ struct CgroupFs;
 impl FileSystem for CgroupFs {
     fn name(&self) -> &str { "cgroup2" }
     fn magic(&self) -> u64 { 0x6367_7270 }
-    fn root(&self) -> Option<InodeRef> { Some(cgroup_root()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(cgroup_root())) }
 }
 
 fn lookup(root: &Arc<Dentry>, root_mnt: u64, path: &str) -> vfs::VfsPath {

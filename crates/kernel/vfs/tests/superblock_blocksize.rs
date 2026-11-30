@@ -21,7 +21,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -34,7 +34,7 @@ impl FileSystem for BsFs {
     fn name(&self) -> &str { "bsfs" }
     fn magic(&self) -> u64 { 0x0102_1994 }
     fn block_size(&self) -> u32 { self.bs }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(0xB1)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(0xB1))) }
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn default_block_size_is_4096() {
     impl FileSystem for DefFs {
         fn name(&self) -> &str { "deffs" }
         fn magic(&self) -> u64 { 0xEF53 }
-        fn root(&self) -> Option<InodeRef> { Some(make_tdir(0xD1)) }
+        fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(0xD1))) }
     }
     common::register("/bsdef", Arc::new(DefFs)).expect("register");
     let m = common::mount_at_path_exact("/bsdef").expect("mount");

@@ -70,7 +70,7 @@ fn read_file(file: &Arc<vfs::File>, size: u64) -> Option<Vec<u8>> {
     let mut blob = Vec::new();
     blob.try_reserve_exact(len).ok()?;
     blob.resize(len, 0);
-    let backing = crate::mmap_file::InodeFileBacking::new(file.inode().clone());
+    let backing = crate::mmap_file::InodeFileBacking::new(file.clone(), alloc::vec::Vec::new());
     let mut at = 0usize;
     while at < len {
         let end = (at + READ_CHUNK_BYTES).min(len);

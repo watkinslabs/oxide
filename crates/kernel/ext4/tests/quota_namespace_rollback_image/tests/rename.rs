@@ -56,7 +56,7 @@ fn rename_replacement_keeps_directory_quota_until_final_iput() {
     assert_eq!(dest.nlink(), 0);
     let held = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((held.dqb_curinodes, held.dqb_curspace), (charged.dqb_curinodes, charged.dqb_curspace));
-    vfs::file::iput(dest);
+    drop(dest);
     let final_quota = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((final_quota.dqb_curinodes, final_quota.dqb_curspace), (initial.dqb_curinodes, initial.dqb_curspace));
 }
@@ -100,7 +100,7 @@ fn vfs_rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
     assert_eq!(held_q.dqb_curinodes, before_q.dqb_curinodes, "the victim stays charged while held");
     assert_eq!(held_q.dqb_curspace, before_q.dqb_curspace);
 
-    vfs::file::iput(dst);
+    drop(dst);
 
     assert_eq!(m.state().mount.state_free_blocks(), before_free_blocks + (victim_space / bs),
         "eviction gave the victim's blocks back");

@@ -15,7 +15,7 @@ use network_namespace::NetworkNamespaceRef;
 use vfs::inode::InodeBuilder;
 use vfs::inode_ops::{default_inode_ops, mk_mode};
 use vfs::file_ops::default_file_ops;
-use vfs::{FileType, Ino, Inode, InodeOps, InodeRef, KResult, LinkTarget, VfsError, VfsPath};
+use vfs::{FileType, Ino, Inode, InodeOps, InodeHold, KResult, LinkTarget, VfsError, VfsPath};
 
 use crate::owner::NsOwner;
 
@@ -135,8 +135,9 @@ impl InodeOps for NsLinkOps {
     fn get_link(&self, inode: &Inode) -> KResult<LinkTarget> {
         let d = inode.private::<NsInode>().ok_or(VfsError::Einval)?;
         let target = ns_node(d);
-        let dentry = vfs::d_obtain_alias(target.clone());
-        Ok(LinkTarget::Jump(VfsPath { mnt_id: 0, dentry, inode: target, last_component: None }))
+        let inode = Arc::clone(&target);
+        let dentry = vfs::d_obtain_alias(target);
+        Ok(LinkTarget::Jump(VfsPath { mnt_id: 0, dentry, inode, last_component: None }))
     }
 }
 
@@ -144,14 +145,14 @@ impl InodeOps for NsLinkOps {
 /// inode whose `i_private` carries `(kind, id)` for `setns(2)` to downcast. Not
 /// a symlink (Linux nsfs files aren't links; only the `/proc/.../ns/<t>` entry
 /// is), so the walk terminates here instead of re-following. # C: O(1)
-fn ns_node(ns: &NsInode) -> InodeRef {
-    InodeBuilder::new(ns.ino(), mk_mode(FileType::Regular, 0o444), default_inode_ops(), default_file_ops())
+fn ns_node(ns: &NsInode) -> InodeHold {
+    InodeHold::adopt(InodeBuilder::new(ns.ino(), mk_mode(FileType::Regular, 0o444), default_inode_ops(), default_file_ops())
         .private(Arc::new(ns.clone_for_node()))
-        .build()
+        .build())
 }
 
 /// Build an nsfs node retaining a concrete network namespace owner. # C: O(1)
-pub fn net_ns_inode(namespace: NetworkNamespaceRef) -> InodeRef {
+pub fn net_ns_inode(namespace: NetworkNamespaceRef) -> InodeHold {
     let ns = NsInode::new(NsKind::Net, NsOwner::Net(namespace));
     ns_node(&ns)
 }
@@ -171,7 +172,7 @@ pub fn net_ns_from_fd(fdt: &vfs::FdTable, fd: i32) -> KResult<NetworkNamespaceRe
 /// Build an nsfs node retaining a concrete MOUNT namespace owner — the node a
 /// walk through `/proc/<pid>/ns/mnt` lands on, and the object a mark or a
 /// `setns` names when it says "that mount namespace". # C: O(1)
-pub fn mnt_ns_inode(namespace: vfs::mntns::MntNamespaceRef) -> InodeRef {
+pub fn mnt_ns_inode(namespace: vfs::mntns::MntNamespaceRef) -> InodeHold {
     let ns = NsInode::new(NsKind::Mnt, NsOwner::Mnt(namespace));
     ns_node(&ns)
 }
@@ -181,11 +182,11 @@ pub fn mnt_ns_inode(namespace: vfs::mntns::MntNamespaceRef) -> InodeRef {
 /// [`ns_node`]; `readlink` yields the "<type>:[<ino>]" text; the captured
 /// the namespace in `i_private` for an `O_NOFOLLOW`/`O_PATH` `setns`.
 /// Returns `ENOENT` when lookup races task namespace release. # C: O(1)
-pub fn ns_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
+pub fn ns_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeHold> {
     let ns = NsInode::new(kind, owner_for(task, kind)?);
-    Ok(InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777), Arc::new(NsLinkOps), default_file_ops())
+    Ok(InodeHold::adopt(InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777), Arc::new(NsLinkOps), default_file_ops())
         .private(Arc::new(ns))
-        .build())
+        .build()))
 }
 
 /// The nsfs node a descriptor for `task`'s `kind` namespace refers to — what a
@@ -193,7 +194,7 @@ pub fn ns_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
 /// namespace-descriptor ioctls hand back without a procfs path in between.
 /// Same retained owner, so `setns(2)` downcasts it identically.
 /// Returns `ENOENT` when the lookup races task namespace release. # C: O(1)
-pub fn ns_fd_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
+pub fn ns_fd_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeHold> {
     Ok(ns_node(&NsInode::new(kind, owner_for(task, kind)?)))
 }
 

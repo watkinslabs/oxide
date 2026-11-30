@@ -16,7 +16,7 @@ pub struct ProcPidNsDirInode {
 struct ProcPidNsDirOps;
 
 impl InodeOps for ProcPidNsDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ProcPidNsDirInode>().ok_or(VfsError::Einval)?;
         let kind = match nscg::proc_ns::NsKind::from_leaf(name) {
             Some(k) => k,

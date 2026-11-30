@@ -23,13 +23,13 @@ struct NetStatsData {
 /// builds a live `BodyInode` from the iface's `NetDev::stats()`.
 struct NetStatsOps;
 impl InodeOps for NetStatsOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<NetStatsData>().ok_or(VfsError::Einval)?;
         let v = d.dev.stats().field(name).ok_or(VfsError::Enoent)?;
         let mut buf: Vec<u8> = Vec::with_capacity(20);
         let _ = core::fmt::Write::write_fmt(&mut VecFmt(&mut buf),
             format_args!("{}\n", v));
-        Ok(make_body_inode(buf, crate::ids::NET_STATS_ATTR))
+        Ok(vfs::InodeHold::adopt(make_body_inode(buf, crate::ids::NET_STATS_ATTR)))
     }
 }
 impl FileOps for NetStatsOps {

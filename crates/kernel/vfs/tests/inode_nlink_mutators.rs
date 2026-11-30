@@ -41,8 +41,8 @@ fn icache_seeds_nlink_from_built_inode() {
     // Uncached ino has no stored count.
     assert_eq!(sb.i_nlink(7), None, "uncached inode has no stored link count");
     // iget seeds the slot from the built inode's `nlink()`: dir=2, regular=1.
-    let _d: InodeRef = sb.iget(7, || dir(7));
-    let _r: InodeRef = sb.iget(8, || reg(8));
+    let _d = sb.iget(7, || vfs::InodeHold::adopt(dir(7)));
+    let _r = sb.iget(8, || vfs::InodeHold::adopt(reg(8)));
     assert_eq!(sb.i_nlink(7), Some(2), "directory seeds nlink=2 (. + parent)");
     assert_eq!(sb.i_nlink(8), Some(1), "regular file seeds nlink=1");
 }
@@ -50,7 +50,7 @@ fn icache_seeds_nlink_from_built_inode() {
 #[test]
 fn set_inc_drop_nlink_maintain_stored_count() {
     let sb = sb();
-    let _r: InodeRef = sb.iget(8, || reg(8));
+    let _r = sb.iget(8, || vfs::InodeHold::adopt(reg(8)));
     assert_eq!(sb.i_nlink(8), Some(1));
 
     // link(2): a second hard link.
@@ -72,7 +72,7 @@ fn set_inc_drop_nlink_maintain_stored_count() {
 #[test]
 fn drop_to_zero_is_the_evict_predicate() {
     let sb = sb();
-    let _r: InodeRef = sb.iget(8, || reg(8));
+    let _r = sb.iget(8, || vfs::InodeHold::adopt(reg(8)));
     // Last name removed: drop 1 → 0 makes it an eviction candidate.
     sb.drop_nlink(8);
     assert_eq!(sb.i_nlink(8), Some(0), "last link dropped");
@@ -82,7 +82,7 @@ fn drop_to_zero_is_the_evict_predicate() {
 #[test]
 fn drop_saturates_at_zero_and_set_revives() {
     let sb = sb();
-    let _r: InodeRef = sb.iget(8, || reg(8));
+    let _r = sb.iget(8, || vfs::InodeHold::adopt(reg(8)));
     sb.drop_nlink(8);
     sb.drop_nlink(8); // already 0 — must saturate, never underflow-wrap to u32::MAX
     assert_eq!(sb.i_nlink(8), Some(0), "drop_nlink saturates at zero");

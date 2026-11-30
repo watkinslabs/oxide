@@ -204,7 +204,7 @@ fn create_entry(name: *const c_char, parent: *mut LinuxDentry, inode: Option<Ino
     if is_dir {
         tracefs::debug_root().ensure_dir_path(&path);
     } else {
-        tracefs::debug_root().insert_path(&path, inode.unwrap_or_else(|| empty_file(mode)));
+        tracefs::debug_root().insert_path(&path, vfs::InodeHold::adopt(inode.unwrap_or_else(|| empty_file(mode))));
     }
     Box::into_raw(Box::new(LinuxDentry { magic: DENTRY_MAGIC, root: DEBUGFS_ROOT, path }))
 }
@@ -215,7 +215,7 @@ pub(crate) fn create_inode_entry(name: *const c_char, parent: *mut LinuxDentry, 
 
 pub(crate) fn create_path_entry(path: String, inode: InodeRef) -> *mut LinuxDentry {
     let _g = LOCK.lock();
-    tracefs::debug_root().insert_path(&path, inode);
+    tracefs::debug_root().insert_path(&path, vfs::InodeHold::adopt(inode));
     dentry_handle(path)
 }
 

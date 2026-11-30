@@ -217,7 +217,21 @@ fn map_named(cur: &sched::Task, name: alloc::string::String, pointer: u64, size:
         _ => return STATUS_NO_MEMORY,
     };
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-    let backing = crate::mmap_file::InodeFileBacking::new_named(vp.inode, path.into_bytes());
+    if let Err(e) = crate::landlock::check(&vp, ::landlock::uapi::ACCESS_FS_READ_FILE) {
+        return crate::nt_file_policy::status_from_errno(e);
+    }
+    if let Err(e) = vfs::inode_permission(&vp.inode, vfs::MAY_READ, &crate::pathresolve::current_cred()) {
+        return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e));
+    }
+    let Some(cred) = crate::pathresolve::file_cred_for(cur) else {
+        return crate::nt_file_status::STATUS_ACCESS_DENIED;
+    };
+    let file = match vfs::file::open_file_at(vp.inode, vp.dentry, vfs::OpenFlags::O_RDONLY,
+        vp.mnt_id, cred, None) {
+        Ok(file) => file,
+        Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)),
+    };
+    let backing = crate::mmap_file::InodeFileBacking::new(file, path.into_bytes());
     let address = match mm.mmap(None, mapped as usize, vmm::VmaProt::READ, vmm::VmaFlags::PRIVATE,
         vmm::VmaBacking::File { backing, off: 0 }, false) {
         Ok(address) => address.as_u64(),

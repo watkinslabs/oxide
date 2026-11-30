@@ -38,8 +38,8 @@ fn ext4_regular_file_remap_is_unsupported_like_linux() {
     let disk = shared_disk();
     let (m, _sb) = mount(disk);
     let inode = m.state().create_at(b"/src.bin", 0o644).expect("create");
-    let dentry = Dentry::new_root(inode.clone());
-    let file = File::new(inode, dentry, OpenFlags::O_RDWR);
+    let dentry = Dentry::new_root(Arc::clone(&inode));
+    let file = File::new(Arc::clone(&inode), dentry, OpenFlags::O_RDWR);
 
     assert!(!file.supports_remap_file_range());
     assert_eq!(file.remap_file_range(0, &file, 0, 4096, 0), Err(VfsError::Eopnotsupp));

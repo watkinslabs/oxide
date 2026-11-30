@@ -209,7 +209,7 @@ fn iop_create_reused_ino_rebuilds_cached_type() {
     assert_eq!(stale_file.nlink(), 0, "name gone, inode still alive");
     // Dropping the last reference is what runs `ext4_evict_inode` and returns
     // the inode number to the allocator.
-    vfs::file::iput(stale_file);
+    drop(stale_file);
     let new_dir = root.mkdir("reuse", 0o755, &CreateCtx::root()).expect("mkdir reused name");
 
     assert_eq!(new_dir.ino(), stale_ino, "fixture reused the freed inode number");

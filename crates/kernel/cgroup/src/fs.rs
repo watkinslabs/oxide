@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 
 use vfs::fs::FileSystem;
-use vfs::{Dentry, InodeRef, KResult};
+use vfs::{Dentry, KResult};
 
 use crate::{inode, is_mounted, state::TREE, tree};
 
@@ -46,9 +46,9 @@ impl FileSystem for CgroupFs {
     /// Resolve a `/sys/fs/cgroup/...` path by synthesizing from the
     /// hierarchy.
     /// # C: O(components · log n)
-    fn root(&self) -> Option<InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         if !is_mounted() { return None; }
-        Some(inode::make_cg_dir(tree::ROOT))
+        Some(vfs::InodeHold::adopt(inode::make_cg_dir(tree::ROOT)))
     }
 }
 
@@ -74,9 +74,9 @@ pub fn mount_at(mount_point: &str, mp: Option<Arc<Dentry>>) -> KResult<()> {
     if mount_point != "/" && mp.is_none() { return Err(vfs::VfsError::Enoent); }
     let first = TREE.lock().mount_root();
     let fs = Arc::new(CgroupFs::new(mount_point));
-    let root = inode::make_cg_dir(caller_mount_root_cg());
+    let root = vfs::InodeHold::adopt(inode::make_cg_dir(caller_mount_root_cg()));
     let ty = vfs::fs::get_fs_type("cgroup2").ok_or(vfs::VfsError::Enodev)?;
-    match vfs::mount::register_bind_typed(ty, mp, fs, root) {
+    match vfs::mount::register_bind_typed(ty, mp, fs, Arc::clone(&root)) {
         Ok(()) => Ok(()),
         Err(vfs::VfsError::Eexist) if !first => Ok(()),
         Err(e) => Err(e),
@@ -86,9 +86,9 @@ pub fn mount_at(mount_point: &str, mp: Option<Arc<Dentry>>) -> KResult<()> {
 /// fs_context `get_tree` realize for the unified cgroup2 hierarchy, rooted at
 /// the caller's cgroup-namespace root.
 /// # C: O(1)
-pub fn realize_tree() -> (Arc<dyn FileSystem>, InodeRef) {
+pub fn realize_tree() -> (Arc<dyn FileSystem>, vfs::InodeHold) {
     let _ = TREE.lock().mount_root();
     let fs: Arc<dyn FileSystem> = Arc::new(CgroupFs::new(""));
-    let root = inode::make_cg_dir(caller_mount_root_cg());
+    let root = vfs::InodeHold::adopt(inode::make_cg_dir(caller_mount_root_cg()));
     (fs, root)
 }

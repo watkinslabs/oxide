@@ -59,7 +59,7 @@ impl DirEmit for Sink {
 }
 
 /// Populate `/dtypes` with one child per representable type and list it.
-fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeRef, Sink) {
+fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeHold, Sink) {
     let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
     let st = m.state();
     let root = st.wrap_any_ino(2).expect("root inode");
@@ -212,6 +212,6 @@ fn open_removed_directory_returns_enoent_before_reading_ext4_dots() {
     assert_eq!(vfs::readdir_dots(&held, dir.ino(), root.ino(), 0, &mut sink),
                (Err(vfs::VfsError::Enoent), 0));
     assert!(sink.recs.is_empty());
-    let path = vfs::VfsPath { inode: dir, dentry: held.dentry().clone(), mnt_id: 0, last_component: None };
+    let path = vfs::VfsPath { inode: Arc::clone(&dir), dentry: held.dentry().clone(), mnt_id: 0, last_component: None };
     assert_eq!(vfs::vfs_create_at(&path, "new", 0o600, &ctx).err(), Some(vfs::VfsError::Enoent));
 }

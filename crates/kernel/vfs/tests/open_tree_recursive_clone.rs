@@ -46,8 +46,8 @@ static NEXT_INO: AtomicU64 = AtomicU64::new(0x1000);
 // mountpoint position (`/proc`, `/staging`) materialises through the dcache.
 struct FacOps;
 impl InodeOps for FacOps {
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(facdir(NEXT_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(facdir(NEXT_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn facdir(ino: u64) -> InodeRef {
@@ -60,7 +60,7 @@ impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs_test" }
     fn magic(&self) -> u64 { 0xEF53 }
     fn dev_id(&self) -> Option<u64> { Some(self.dev) }
-    fn root(&self) -> Option<InodeRef> { Some(facdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(self.root_ino))) }
     fn fs_flags(&self) -> FsFlags { FsFlags::FS_ALLOW_IDMAP }
 }
 
@@ -68,7 +68,7 @@ impl FileSystem for RootFs {
 struct ApiFs { root_ino: u64 }
 impl FileSystem for ApiFs {
     fn name(&self) -> &str { "apifs_test" }
-    fn root(&self) -> Option<InodeRef> { Some(facdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(self.root_ino))) }
 }
 
 fn register(mp: Option<Arc<Dentry>>, fs: Arc<dyn FileSystem>) -> KResult<()> {

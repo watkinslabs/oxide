@@ -49,10 +49,10 @@ fn build() -> (Arc<SuperBlock>, Arc<FailOps>) {
 /// A file resident on `sb`, BOUND to it — the state an inode read in from a real
 /// filesystem is in, and the binding `mapping_set_error` follows to reach the
 /// filesystem-wide latch.
-fn file(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
+fn file(sb: &Arc<SuperBlock>, ino: u64) -> vfs::InodeHold {
     let i = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops())
         .sb(Arc::downgrade(sb)).nlink(1).build();
-    sb.iget(ino, || i)
+    sb.iget(ino, || vfs::InodeHold::adopt(i))
 }
 
 /// What an `fsync` on this file would report, and what a `syncfs` on this
@@ -121,9 +121,10 @@ fn eviction_latches_a_failed_metadata_write() {
     let i = file(&sb, 45);
     sb.mark_inode_dirty(45, I_DIRTY_SYNC);
 
-    sb.iput(i.clone()); // last reference: iput_final writes the inode out, and fails
+    let observed = i.inode().clone();
+    drop(i); // last reference: iput_final writes the inode out, and fails
 
-    assert_eq!(latched(&sb, &i), (Some(EIO), Some(EIO)),
+    assert_eq!(latched(&sb, &observed), (Some(EIO), Some(EIO)),
         "the eviction-time failure survives the inode leaving the cache");
 }
 
@@ -134,8 +135,9 @@ fn the_filesystem_latch_survives_the_evicted_inode() {
     let (sb, _ops) = build();
     let i = file(&sb, 46);
     sb.mark_inode_dirty(46, I_DIRTY_SYNC);
-    sb.iput(i.clone());
+    let observed = i.inode().clone();
     drop(i);
+    drop(observed);
     assert!(sb.ilookup(46).is_none(), "the inode is gone from the cache");
 
     let mut fd_sb = 0u32;

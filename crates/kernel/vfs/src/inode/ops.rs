@@ -23,18 +23,18 @@ impl Inode {
     }
 
     /// `i_op->lookup`. # C: backend-dependent
-    pub fn lookup(&self, name: &str) -> KResult<InodeRef> { self.check_live_dir()?; self.i_op.lookup(self, name) }
+    pub fn lookup(&self, name: &str) -> KResult<crate::InodeHold> { self.check_live_dir()?; self.i_op.lookup(self, name) }
     /// Resolve a name through the filesystem's casefold owner. # C: backend-dependent
-    pub fn lookup_casefold(&self, name: &str) -> KResult<InodeRef> { self.i_op.lookup_casefold(self, name) }
+    pub fn lookup_casefold(&self, name: &str) -> KResult<crate::InodeHold> { self.i_op.lookup_casefold(self, name) }
     /// `i_op->create`. # C: backend-dependent
-    pub fn create_child(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.create(self, name, mode, ctx) }
+    pub fn create_child(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.create(self, name, mode, ctx) }
     /// `i_op->create` with the VFS negative-dentry proof already established.
-    pub fn create_child_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.create_unchecked(self, name, mode, ctx) }
+    pub fn create_child_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.create_unchecked(self, name, mode, ctx) }
     /// `i_op->mkdir`. # C: backend-dependent
-    pub fn mkdir(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.mkdir(self, name, mode, ctx) }
+    pub fn mkdir(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.mkdir(self, name, mode, ctx) }
     /// `i_op->mkdir` with the VFS negative-dentry proof already established.
     /// # C: backend-dependent
-    pub fn mkdir_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.mkdir_unchecked(self, name, mode, ctx) }
+    pub fn mkdir_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.mkdir_unchecked(self, name, mode, ctx) }
     /// `i_op->rmdir`. # C: backend-dependent
     pub fn rmdir(&self, name: &str) -> KResult<()> { self.i_op.rmdir(self, name) }
     pub fn rmdir_with_ctx(&self, name: &str, ctx: &CreateCtx) -> KResult<()> {
@@ -80,7 +80,7 @@ impl Inode {
         }
     }
     /// `i_op->tmpfile`. # C: backend-dependent
-    pub fn tmpfile(&self, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.tmpfile(self, mode, ctx) }
+    pub fn tmpfile(&self, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.tmpfile(self, mode, ctx) }
     /// `i_op->update_time`. # C: O(1)
     pub fn update_time(&self, now: Timespec64, flags: u32) -> KResult<()> { self.i_op.update_time(self, now, flags) }
     /// `i_op->sync_lazytime` — flush a deferred timestamp. # C: backend-dependent

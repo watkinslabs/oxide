@@ -247,7 +247,7 @@ fn sound_addr(dev_name: &str) -> String {
 }
 
 fn add_sound_node(owner: crate::SoundOwnerKey, card: u32, class: &'static str, dev_name: String, dev_t: (u32, u32), minor: u64) -> Option<Arc<drv::Device>> {
-    let factory: drv::NodeFactory = Arc::new(move || make_snd_inode(owner, card, minor));
+    let factory: drv::NodeFactory = Arc::new(move || vfs::InodeHold::adopt(make_snd_inode(owner, card, minor)));
     let addr = sound_addr(&dev_name);
     drv::try_device_add(Arc::new(
         drv::Device::new(class, addr, 0, 0, minor as u32)

@@ -58,14 +58,14 @@ fn boot_hosted_pmm() {
 struct Ext4DirData { kids: BTreeMap<String, InodeRef> }
 struct Ext4DirOps;
 impl InodeOps for Ext4DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<Ext4DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
     fn symlink(&self, _inode: &Inode, _name: &str, _target: &[u8], _ctx: &CreateCtx) -> KResult<()> {
@@ -83,7 +83,7 @@ fn ext4_dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct NamedType(&'static str);
 impl FileSystemType for NamedType {
@@ -180,19 +180,19 @@ fn mkdir_abs(root: Arc<Dentry>, root_mnt: u64, path: &str) {
         .expect(path);
 }
 
-fn mkdir_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> InodeRef {
+fn mkdir_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
     parent.inode.mkdir(parent.last_component.as_deref().unwrap(), mode, ctx)
         .expect(path)
 }
 
-fn create_abs(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32) -> InodeRef {
+fn create_abs(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
     parent.inode.create_child(parent.last_component.as_deref().unwrap(), mode, &CreateCtx::root())
         .expect(path)
 }
 
-fn create_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> InodeRef {
+fn create_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
     parent.inode.create_child(parent.last_component.as_deref().unwrap(), mode, ctx)
         .expect(path)

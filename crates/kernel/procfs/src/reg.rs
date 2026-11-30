@@ -39,5 +39,5 @@ fn rel(full: &str) -> &str {
 /// instead of `devfs::register`.
 /// # C: O(depth)
 pub fn register(full_path: &str, inode: InodeRef) {
-    proc_reg().insert_path(rel(full_path), inode);
+    proc_reg().insert_path(rel(full_path), vfs::InodeHold::adopt(inode));
 }

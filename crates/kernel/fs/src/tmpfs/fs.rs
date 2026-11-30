@@ -123,7 +123,7 @@ impl TmpfsFs {
                           encoding: Option<(String, bool)>) -> Arc<Self> {
         acct.charge_inode(); // the root inode itself counts (Linux shmem)
         let root = make_tmpfs_dir_inode(ROOT_INO, perm, uid, gid, Weak::new(), acct.clone());
-        Arc::new(Self { root, sb: Spinlock::new(Weak::new()), acct, fsname, magic, encoding })
+        Arc::new(Self { root: Arc::clone(&root), sb: Spinlock::new(Weak::new()), acct, fsname, magic, encoding })
     }
     /// Build a tmpfs instance honouring a `mount(2)` `-o` option string
     /// (`data`) — `mode=`/`uid=`/`gid=` set the ROOT inode's permission bits
@@ -173,7 +173,7 @@ impl TmpfsFs {
     }
     /// This instance's root inode (`sb->s_root->d_inode`), handed to
     /// `register_bind` so the path walk crosses into the tree. # C: O(1)
-    pub fn root_inode(&self) -> InodeRef { self.root.clone() }
+    pub fn root_inode(&self) -> vfs::InodeHold { vfs::InodeHold::acquire(&self.root) }
     /// This instance's space accounting, the object every charge point takes.
     /// # C: O(1)
     #[cfg(test)]
@@ -200,7 +200,7 @@ impl vfs::fs::FileSystem for TmpfsFs {
     /// tmpfs block size = page size (statfs `f_bsize`). # C: O(1)
     fn block_size(&self) -> u32 { PG as u32 }
     /// This instance's root inode (mount table per-mount root). # C: O(1)
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     /// Install live tmpfs space accounting as this SB's `s_op` so `statfs(2)`/
     /// `df` report real `f_blocks`/`f_bfree`/`f_files`/`f_ffree` (D33/D6). # C: O(1)
     fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {

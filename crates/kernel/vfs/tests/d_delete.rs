@@ -56,7 +56,7 @@ fn sole_user_becomes_cached_negative() {
     let sb = mount_ramfs(1);
     let root = Dentry::new_root(ramdir(&sb, 2));
     let inode: InodeRef = ramfile(&sb, 50);
-    let d = vfs::d_add(&root, "f", inode);
+    let d = vfs::d_add(&root, "f", vfs::InodeHold::adopt(inode));
     assert!(d.is_hashed() && !d.is_negative(), "starts positive + hashed");
     assert_eq!(sb.i_aliases(50).len(), 1, "alias recorded");
     assert_eq!(d.d_count(), 0, "sole user (no extra holders)");
@@ -79,7 +79,7 @@ fn d_op_delete_drops_instead_of_caching() {
     let sb = mount_ramfs(2);
     let root = Dentry::new_root(ramdir(&sb, 2)).set_d_op(&DROP_OPS);
     let inode: InodeRef = ramfile(&sb, 60);
-    let d = vfs::d_add(&root, "g", inode);
+    let d = vfs::d_add(&root, "g", vfs::InodeHold::adopt(inode));
     assert!(d.is_hashed() && d.d_op().is_some(), "child inherited DROP_OPS");
     assert_eq!(sb.i_aliases(60).len(), 1);
 
@@ -99,7 +99,7 @@ fn shared_dentry_is_dropped_not_negated() {
     let sb = mount_ramfs(3);
     let root = Dentry::new_root(ramdir(&sb, 2));
     let inode: InodeRef = ramfile(&sb, 70);
-    let d = vfs::d_add(&root, "h", inode);
+    let d = vfs::d_add(&root, "h", vfs::InodeHold::adopt(inode));
     let h1 = vfs::dget(&d);
     let h2 = vfs::dget(&d);
     assert_eq!(d.d_count(), 2, "two extra holders -> shared");

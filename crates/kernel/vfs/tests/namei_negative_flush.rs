@@ -62,10 +62,10 @@ fn sb_named(name: &'static str, dev: u64) -> Arc<SuperBlock> {
 struct MutDirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 struct MutDirOps;
 impl InodeOps for MutDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
         let d = inode.private::<MutDirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.lock().unwrap().get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.lock().unwrap().get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -95,7 +95,7 @@ fn second_lookup_of_miss_served_from_cache() {
     LOOKUPS.store(0, Ordering::SeqCst);
     let sb = sb_named("ext4", 0x501);
     let root_inode = mut_dir(2, &sb);
-    let root = vfs::d_make_root(root_inode, &sb);
+    let root = vfs::d_make_root(vfs::InodeHold::adopt(root_inode), &sb);
 
     // First lookup of a missing name: slow path runs once → Enoent, negative cached.
     assert_eq!(vfs::path_lookup(root.clone(), root.clone(), "/ghost", LookupFlags::default()).err(),
@@ -120,7 +120,7 @@ fn create_after_miss_is_visible() {
     LOOKUPS.store(0, Ordering::SeqCst);
     let sb = sb_named("ext4", 0x502);
     let root_inode = mut_dir(2, &sb);
-    let root = vfs::d_make_root(root_inode.clone(), &sb);
+    let root = vfs::d_make_root(vfs::InodeHold::acquire(&root_inode), &sb);
 
     // 1) stat the not-yet-existing name → caches a negative.
     assert_eq!(vfs::path_lookup(root.clone(), root.clone(), "/new", LookupFlags::default()).err(),
@@ -148,7 +148,7 @@ fn pseudo_fs_miss_is_not_cached() {
     LOOKUPS.store(0, Ordering::SeqCst);
     let sb = sb_named("procfs", 0x503);
     let root_inode = mut_dir(2, &sb);
-    let root = vfs::d_make_root(root_inode, &sb);
+    let root = vfs::d_make_root(vfs::InodeHold::adopt(root_inode), &sb);
 
     assert_eq!(vfs::path_lookup(root.clone(), root.clone(), "/1234", LookupFlags::default()).err(),
         Some(VfsError::Enoent), "pseudo-fs miss is ENOENT");

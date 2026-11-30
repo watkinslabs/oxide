@@ -15,6 +15,24 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
         Some(i)
     }
 
+    /// Acquire a counted cache hit against final put. The hash snapshot pins
+    /// storage while taking i_lock. Revalidate in Inode → Superblock order.
+    /// # C: O(log N_ino) per raced replacement
+    pub fn ilookup_hold(&self, ino: Ino) -> Option<crate::InodeHold> {
+        loop {
+            let inode = self.icache_upgrade(ino)?;
+            let state = inode.i_lock.lock();
+            let cache = self.icache.lock();
+            if !cache.get(&ino).is_some_and(|e| e.inode.as_ptr() == Arc::as_ptr(&inode)) {
+                continue;
+            }
+            let hold = crate::InodeHold::try_acquire_locked(&inode);
+            drop(cache);
+            drop(state);
+            return hold;
+        }
+    }
+
     /// Mint the next `i_generation` for an inode this instance builds with no
     /// backend-supplied one. Never returns [`crate::export::GENERATION_ANY`],
     /// which is the "unversioned" wildcard a handle matches unconditionally —
@@ -40,23 +58,31 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
     /// `unlock_new_inode`); a concurrent `ilookup` upgrades the built `Arc` and
     /// wins. A stale/dying slot (`I_FREEING`/`I_WILL_FREE`) is rebuilt over.
     /// # C: O(log N_ino)
-    pub fn iget(&self, ino: Ino, build: impl FnOnce() -> InodeRef) -> InodeRef {
-        if let Some(i) = self.ilookup(ino) { i.igrab(); return i; }
+    pub fn iget(&self, ino: Ino, build: impl FnOnce() -> crate::InodeHold) -> crate::InodeHold {
+        if let Some(i) = self.ilookup_hold(ino) { return i; }
         let inode = build();
-        inode.set_state(I_NEW, 0);
-        let mut c = self.icache.lock();
-        if let Some(e) = c.get(&ino) {
-            if let Some(existing) = e.inode.upgrade() {
-                if !existing.is_freeing() { existing.igrab(); return existing; }
+        loop {
+            let mut cache = self.icache.lock();
+            let previous = cache.get(&ino).and_then(|entry| entry.inode.upgrade());
+            if previous.as_ref().is_some_and(|i| !i.is_freeing()) {
+                drop(cache);
+                drop(previous);
+                if let Some(winner) = self.ilookup_hold(ino) {
+                    if !Arc::ptr_eq(&winner, &inode) { inode.set_state(I_NEW, 0); }
+                    return winner;
+                }
+                continue;
             }
+            let aliases = cache.get(&ino).map(|entry| {
+                entry.aliases.iter().filter(|w| w.strong_count() != 0).cloned().collect::<Vec<_>>()
+            }).unwrap_or_default();
+            inode.set_state(I_NEW, 0);
+            cache.insert(ino, IcacheEntry { inode: Arc::downgrade(&inode), aliases });
+            inode.set_state(0, I_NEW);
+            drop(cache);
+            drop(previous);
+            return inode;
         }
-        // Preserve still-live aliases recorded while the inode was un-cached.
-        let aliases = c.get(&ino).map(|e| {
-            e.aliases.iter().filter(|w| w.upgrade().is_some()).cloned().collect::<Vec<_>>()
-        }).unwrap_or_default();
-        c.insert(ino, IcacheEntry { inode: Arc::downgrade(&inode), aliases });
-        inode.set_state(0, I_NEW); // unlock_new_inode
-        inode
     }
 
     /// `iput` — drop one `i_count` reference. On the LAST
@@ -69,20 +95,24 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
     /// cached for reuse (Linux leaves it on the LRU), exactly mirroring the
     /// kernel's keep-vs-evict split. # C: O(log N_ino)
     pub fn iput(&self, inode: InodeRef) {
-        if inode.i_count_dec() != 1 { return; } // not the last reference
-        // `iput`'s lazytime forcing point runs before the count reaches zero.
-        // An inode that still has a NAME must not carry a deferred timestamp into
-        // eviction, where the state — and with it the stamp — is simply
-        // dropped. A link-less inode is exempt: it is about to cease existing,
-        // so no I/O is spent persisting the times of a deleted file.
-        if inode.nlink() != 0 && inode.i_state() & I_DIRTY_TIME != 0 {
-            crate::writeback::sync_lazytime_on(
-                Some(self), &inode, crate::inode_times::realtime_now_ns());
+        if inode.put_unless_last() { return; }
+        loop {
+            let state = inode.i_lock.lock();
+            if inode.i_count_dec() != 1 { return; }
+            // A losing iget build never acquired the filesystem identity.
+            if inode.i_state() & I_NEW != 0 { return; }
+            if inode.nlink() != 0 && inode.i_state() & I_DIRTY_TIME != 0 {
+                inode.igrab();
+                drop(state);
+                crate::writeback::sync_lazytime_on(
+                    Some(self), &inode, crate::inode_times::realtime_now_ns());
+                continue;
+            }
+            if !self.s_op.drop_inode(&inode) { return; }
+            inode.set_state(I_WILL_FREE, 0);
+            break;
         }
-        // i_count is now 0 (iput_final). Consult the backend keep/evict policy.
-        if !self.s_op.drop_inode(&inode) { return; } // retain cached for reuse
         let ino = inode.ino();
-        inode.set_state(I_WILL_FREE, 0);
         // Linux `iput_final` flushes metadata only for an inode that still has a
         // NAME (`write_inode_now` runs in the branch reached with links intact).
         // A link-less inode is being DELETED — writing its metadata out costs
@@ -105,8 +135,11 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
         // The inode is leaving the cache. A mark that asked not to pin its
         // object leaves with it; one that did not is unaffected.
         crate::file::fire_inode_evict_hook(&inode);
-        self.wb_forget(ino); // dirty bits gone → drop the writeback pin
-        self.icache.lock().remove(&ino);
+        self.wb_forget(&inode); // dirty bits gone → drop the writeback pin
+        let mut cache = self.icache.lock();
+        if cache.get(&ino).is_some_and(|entry| entry.inode.as_ptr() == Arc::as_ptr(&inode)) {
+            cache.remove(&ino);
+        }
     }
 
     /// `iput`/reclaim hook — drop a cache slot whose inode is gone.

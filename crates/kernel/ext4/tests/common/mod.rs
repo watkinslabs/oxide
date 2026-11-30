@@ -18,7 +18,7 @@ use std::sync::Once;
 
 use boot_info::{BootInfo, BootMemKind, BootMemRegion};
 use vfs::fs::FileSystem;
-use vfs::{InodeRef, SimpleSuperOps, SuperBlock, SuperOps};
+use vfs::{InodeHold, SimpleSuperOps, SuperBlock, SuperOps};
 
 /// 64 MiB hosted pool — ample for any fixture file's pages plus the buddy
 /// bitmaps carved from the front.
@@ -54,7 +54,7 @@ pub fn boot_hosted_pmm() {
 }
 
 /// Build a hosted ext4 test superblock without using removed backend authority.
-pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_id: String) -> Arc<SuperBlock> {
+pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, dev: u64, s_id: String) -> Arc<SuperBlock> {
     let root = root.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| {
         Arc::new(SimpleSuperOps {
@@ -72,7 +72,7 @@ pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_i
 }
 
 /// Fallible hosted realization path matching the VFS fill-super boundary.
-pub fn realize_sb_result(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, _dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
+pub fn realize_sb_result(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, _dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
     let root = root.or_else(|| fs.root());
     let ty: Arc<dyn vfs::FileSystemType> =
         vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is not mounted through ->mount")));
@@ -80,7 +80,7 @@ pub fn realize_sb_result(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, _dev: 
 }
 
 /// Fallible hosted realization with `SB_RDONLY` set before `FileSystem::set_sb`.
-pub fn realize_sb_readonly_result(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
+pub fn realize_sb_readonly_result(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
     let root = root.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| {
         Arc::new(SimpleSuperOps {

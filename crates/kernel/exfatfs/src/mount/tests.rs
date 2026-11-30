@@ -71,8 +71,8 @@ fn an_open_unlinked_file_keeps_its_clusters_until_final_eviction() {
     let (fs, sb) = mounted();
     let root = sb.s_root_inode().expect("root");
     let inode = root.lookup("HELLO.TXT").expect("file");
-    let dentry = vfs::Dentry::new_root(inode.clone());
-    let file = vfs::File::new(inode.clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
+    let dentry = vfs::Dentry::new_root(inode.inode().clone());
+    let file = vfs::File::new(inode.inode().clone(), dentry.clone(), vfs::OpenFlags::O_RDONLY);
     let before = fs.volume.lock().free_clusters();
 
     root.unlink_child_with_victim("HELLO.TXT", &inode).expect("unlink");
@@ -84,7 +84,7 @@ fn an_open_unlinked_file_keeps_its_clusters_until_final_eviction() {
 
     drop(file);
     drop(dentry);
-    vfs::file::iput(inode);
+    drop(inode);
     assert_eq!(fs.volume.lock().free_clusters(), before + 1,
         "final eviction did not release the unlinked file's cluster");
 }

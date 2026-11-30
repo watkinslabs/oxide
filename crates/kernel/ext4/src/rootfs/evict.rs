@@ -39,22 +39,21 @@ impl RootfsState {
     /// in-core count would leave `drop_inode` believing the file is still
     /// linked and the blocks would never come back.
     ///
-    /// "Holds it" is `Arc::strong_count > 1` — one strong reference is the
-    /// handle `ilookup` just upgraded, so anything above that is a live owner
-    /// (an open `File`, a dentry alias) whose `iput` will reach
-    /// `evict_inode`. The icache itself keeps only a `Weak`, so with no other
-    /// strong reference NOTHING can ever `iput` this inode and the caller must
-    /// evict it now or the space leaks until umount.
+    /// Acquire a counted cache reference before publishing the last unlink.
+    /// Its release enters the same final-put owner as a file or dentry drop;
+    /// an uncounted memory observer cannot postpone filesystem reclaim.
+    /// Returns whether the cached inode lifecycle owns eventual eviction.
     /// # C: O(log N_ino)
     fn publish_unlink_metadata(&self, out: UnlinkOutcome) -> bool {
         let sb = match self.i_sb() { Some(s) => s, None => return false };
         if let Some(parent) = sb.ilookup(ext4_wrap_ino(out.parent)) {
             let _ = parent.set_times(None, Some(out.ctime), out.ctime);
         }
-        let victim = match sb.ilookup(ext4_wrap_ino(out.ino)) { Some(v) => v, None => return false };
+        let victim = match sb.ilookup_hold(ext4_wrap_ino(out.ino)) { Some(v) => v, None => return false };
         victim.set_nlink(out.links as u32);
         let _ = victim.set_times(None, None, out.ctime);
-        Arc::strong_count(&victim) > 1
+        drop(victim);
+        true
     }
 
     /// `ext4_evict_inode` for an inode whose links are gone: truncate every

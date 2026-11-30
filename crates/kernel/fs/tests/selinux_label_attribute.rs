@@ -156,7 +156,7 @@ fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
         TEST_MAGIC, TEST_DEV + 1, TEST_BLOCKSIZE, String::from("proc"), Arc::new(()));
     let root = InodeBuilder::new(1, mk_mode(FileType::Directory, 0o555),
         default_inode_ops(), default_file_ops()).build();
-    let root_d = d_make_root(root, &sb);
+    let root_d = d_make_root(vfs::InodeHold::adopt(root), &sb);
     let mut parent = root_d;
     let mut ino = 2;
     for component in nested.split('/').filter(|part| !part.is_empty()) {
@@ -166,7 +166,7 @@ fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
             mk_mode(FileType::Directory, 0o555)
         };
         let child = InodeBuilder::new(ino, mode, default_inode_ops(), default_file_ops()).build();
-        parent = d_add(&parent, component, child);
+        parent = d_add(&parent, component, vfs::InodeHold::adopt(child));
         ino += 1;
     }
     let inode = parent.inode().expect("the nested genfs dentry is positive");

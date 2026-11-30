@@ -47,8 +47,8 @@ fn mk_dir(ino: u64, ops: Arc<dyn vfs::InodeOps>, mode: u16) -> InodeRef {
 /// the vector the ROOT installed on it.
 struct PidDirOps;
 impl vfs::InodeOps for PidDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(mk_dir(0x4270, Arc::new(PidDirOps), 0o500))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(mk_dir(0x4270, Arc::new(PidDirOps), 0o500)))
     }
 }
 
@@ -56,8 +56,8 @@ impl vfs::InodeOps for PidDirOps {
 /// everything else keeps the default.
 struct RootOps;
 impl vfs::InodeOps for RootOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(mk_dir(0x4001, Arc::new(PidDirOps), 0o555))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(mk_dir(0x4001, Arc::new(PidDirOps), 0o555)))
     }
     fn child_d_op(&self, _inode: &Inode, name: &str) -> Option<&'static DentryOps> {
         if name.parse::<u32>().is_ok() { Some(&PID_OPS) } else { None }

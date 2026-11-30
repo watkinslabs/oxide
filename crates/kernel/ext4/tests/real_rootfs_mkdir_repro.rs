@@ -287,7 +287,7 @@ fn real_rootfs_systemd_symlink_walk() {
     disk.submit_sync(&mut req).unwrap();
     let m = ext4::rootfs::Ext4Mount::open(disk).expect("open rootfs");
     let root_inode = vfs::fs::FileSystem::root(&*m).expect("root inode");
-    let root = vfs::Dentry::new_root(root_inode);
+    let root = vfs::Dentry::new_root(Arc::clone(&root_inode));
     for path in ["/etc/systemd/system/default.target", "/usr/lib/systemd/system/default.target"] {
         match vfs::path_lookup(root.clone(), root.clone(), path, vfs::LookupFlags::default()) {
             Ok((inode, _)) => eprintln!("OK: VFS symlink walk {path} -> {:?} ino={}", inode.file_type(), inode.ino()),
@@ -343,8 +343,8 @@ fn real_hwdb_tmpfile_publish() {
         ..Default::default()
     }).expect("chmod anonymous hwdb");
     let payload = alloc::vec![0x48; 13_635_836];
-    let dentry = vfs::Dentry::new(None, String::from("(hwdb)"), tmp.clone());
-    let file = vfs::File::new(tmp.clone(), dentry, vfs::OpenFlags::O_WRONLY);
+    let dentry = vfs::Dentry::new(None, String::from("(hwdb)"), Arc::clone(&tmp));
+    let file = vfs::File::new(Arc::clone(&tmp), dentry, vfs::OpenFlags::O_WRONLY);
     assert_eq!(file.write(&payload).expect("buffer hwdb payload"), payload.len());
     tmp.i_mapping().expect("hwdb mapping").writeback().expect("write back hwdb payload");
     sb.sync_fs(true).expect("sync hwdb payload");

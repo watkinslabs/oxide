@@ -182,6 +182,12 @@ must use grouped paths from day one.
    Read-only remount retains recovery markers when orphan slots remain and
    reports failed recovery qualification without reopening writer admission.
    Frozen snapshots may retain orphan slots with a checkpointed clean journal.
+   VFS `InodeHold` owns counted inode acquisition and transfer across lookup,
+   creation, root, device factory and dentry publication. Physical Arc/Weak
+   observations are distinct. Last-put and checked acquisition share per-inode
+   state exclusion; recycled cache/writeback entries retire by allocation identity.
+   File-backed mappings retain their original File; MM retires removed VMAs and
+   failed incoming backings after write-lock, page-table and TLB work completes.
    CPU-mask publication owns writer IRQ exclusion through the common HAL
    local interrupt primitives; architecture IRQ gates use those same primitives.
    Every writable ext4 superblock starts its running transaction

@@ -51,7 +51,7 @@ fn d_instantiate_releases_hook_registry_before_callback() {
 
     let dentry = Dentry::new_negative(None, String::from("instantiate-probe"));
     let inode = crate::make_static_file_inode(b"instantiate-probe");
-    crate::dcache::d_instantiate(&dentry, inode);
+    crate::dcache::d_instantiate(&dentry, crate::InodeHold::adopt(inode));
     drop(restore);
 
     assert!(

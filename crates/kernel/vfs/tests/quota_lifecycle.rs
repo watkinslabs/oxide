@@ -115,14 +115,14 @@ fn sb() -> Arc<SuperBlock> {
     SuperBlock::new(Arc::new(TType), Arc::new(TOps), 0x5155, 0x1234, 4096, "quotafs".into(), Arc::new(()))
 }
 
-fn inode(sb: &Arc<SuperBlock>, uid: u32, gid: u32, projid: u32) -> vfs::InodeRef {
-    sb.iget(0x55, || {
+fn inode(sb: &Arc<SuperBlock>, uid: u32, gid: u32, projid: u32) -> vfs::InodeHold {
+    sb.iget(0x55, || vfs::InodeHold::adopt({
         InodeBuilder::new(0x55, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops())
             .sb(Arc::downgrade(sb))
             .owner(uid, gid)
             .projid(projid)
             .build()
-    })
+    }))
 }
 
 #[test]

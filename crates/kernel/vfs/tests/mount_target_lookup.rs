@@ -16,7 +16,7 @@ fn set_ns(ns: u64) { CUR_NS.store(ns, Ordering::Release); }
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 
 fn fs(name: &'static str, root: InodeRef) -> Arc<dyn FileSystem> {

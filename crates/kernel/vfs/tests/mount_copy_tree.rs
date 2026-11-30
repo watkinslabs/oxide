@@ -33,8 +33,8 @@ fn guard(ns: u64) -> MutexGuard<'static, ()> {
 static FAC_INO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x5000);
 struct FacOps;
 impl InodeOps for FacOps {
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(facdir(FAC_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(facdir(FAC_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn facdir(ino: u64) -> InodeRef {
@@ -43,7 +43,7 @@ fn facdir(ino: u64) -> InodeRef {
 struct FacFs { root_ino: u64 }
 impl FileSystem for FacFs {
     fn name(&self) -> &str { "facfs" }
-    fn root(&self) -> Option<InodeRef> { Some(facdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(self.root_ino))) }
 }
 fn facfs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(FacFs { root_ino: ino }) }
 

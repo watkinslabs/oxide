@@ -185,15 +185,6 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
                 if n == 0 { return -(Errno::Einval.as_i32() as i64); }
                 return 0;
             }
-            // open_tree clone (legacy non-recursive): bind the captured (fs, root).
-            if let Some((fs, root)) = mo.clone_of.as_ref() {
-                return match vfs::mount::register_bind_at(
-                    Some(target_d.clone()), fs.clone(), root.clone(), Some(target_mnt)) {
-                    Ok(_) => 0,
-                    Err(vfs::VfsError::Eexist) => -(Errno::Ebusy.as_i32() as i64),
-                    Err(e) => crate::namei_common::errno_from_vfs(e),
-                };
-            }
             // Graft the already-realized SB (Linux do_move_mount over a
             // fsmount object), then deliver mount propagation to the destination
             // peer group. [D51] The `fsmount(2)` property set stored on the

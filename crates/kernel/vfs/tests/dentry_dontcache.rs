@@ -15,7 +15,7 @@ fn dir(ino: u64) -> InodeRef {
 #[test]
 fn ordinary_hashed_dentry_is_retained_on_lru() {
     let r = Dentry::new_root(dir(1));
-    let c = d_add(&r, "keep", dir(10)); // hashed, d_count 0
+    let c = d_add(&r, "keep", vfs::InodeHold::adopt(dir(10))); // hashed, d_count 0
     let g = dget(&c);                   // 0 -> 1
     dput(g);                            // 1 -> 0: retained (hashed, not dontcache)
     assert!(c.is_hashed(), "retained dentry stays hashed");
@@ -28,7 +28,7 @@ fn ordinary_hashed_dentry_is_retained_on_lru() {
 #[test]
 fn dontcache_dentry_is_killed_at_final_dput() {
     let r = Dentry::new_root(dir(2));
-    let c = d_add(&r, "drop", dir(20)); // hashed, d_count 0
+    let c = d_add(&r, "drop", vfs::InodeHold::adopt(dir(20))); // hashed, d_count 0
     assert!(c.is_hashed());
     c.set_dontcache(true);
     assert!(c.is_dontcache());

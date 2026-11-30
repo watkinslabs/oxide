@@ -10,15 +10,15 @@ fn allocate(kind: NamespaceKind, owner: &NamespaceRef) -> NamespaceRef {
     namespace_identity::allocate(kind, owner.clone(), None).unwrap()
 }
 
-fn symlink(kind: NsKind, owner: NsOwner) -> InodeRef {
+fn symlink(kind: NsKind, owner: NsOwner) -> InodeHold {
     let ns = NsInode::new(kind, owner);
-    InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777),
-        Arc::new(NsLinkOps), default_file_ops()).private(Arc::new(ns)).build()
+    InodeHold::adopt(InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777),
+        Arc::new(NsLinkOps), default_file_ops()).private(Arc::new(ns)).build())
 }
 
-fn followed(link: &InodeRef) -> InodeRef {
+fn followed(link: &vfs::InodeRef) -> InodeHold {
     match link.follow_link().unwrap() {
-        LinkTarget::Jump(path) => path.inode,
+        LinkTarget::Jump(path) => InodeHold::acquire(&path.inode),
         LinkTarget::Path(_) => panic!("nsfs magic link must jump"),
     }
 }

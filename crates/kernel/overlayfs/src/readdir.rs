@@ -23,7 +23,7 @@ use syscall::errno::Errno;
 use vfs::dirent::DType;
 use vfs::file_ops::{DirContext, DirEmit};
 use vfs::types::FileType;
-use vfs::InodeRef;
+use vfs::{InodeHold, InodeRef};
 
 use crate::err::to_errno;
 use crate::layers::{LayerStack, OvlEntry};
@@ -66,7 +66,7 @@ fn one_layer(dir: &InodeRef) -> Result<Vec<(String, u64, DType)>, Errno> {
 /// keeps its position no matter what the layers above it gain.
 /// # C: O(total entries · log names)
 pub fn merged(stack: &Arc<LayerStack>, entry: &OvlEntry) -> Result<Vec<Entry>, Errno> {
-    let mut dirs: Vec<(InodeRef, bool, bool)> = Vec::new();
+    let mut dirs: Vec<(InodeHold, bool, bool)> = Vec::new();
     if let Some(u) = &entry.upper { dirs.push((u.clone(), true, false)); }
     for p in &entry.lower {
         if p.layer.data_only { continue; }

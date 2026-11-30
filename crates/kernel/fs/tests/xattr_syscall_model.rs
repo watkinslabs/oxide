@@ -25,7 +25,7 @@ fn tree() -> Arc<Dentry> {
     let root = fs.root_inode();
     root.create_child("file", 0o644, &CreateCtx::root()).expect("create /file");
     root.symlink_child("link", b"file", &CreateCtx::root()).expect("symlink /link");
-    Dentry::new_root(root)
+    Dentry::new_root(Arc::clone(&root))
 }
 
 /// The `follow`/`no-follow` resolution the plain vs `l` shims request.

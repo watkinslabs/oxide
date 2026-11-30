@@ -9,7 +9,7 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use vfs::{CreateCtx, FileType, Inode, InodeRef, VfsError};
+use vfs::{CreateCtx, FileType, Inode, InodeHold, VfsError};
 
 use super::super::TmpfsFs;
 
@@ -18,7 +18,7 @@ const FS_CASEFOLD_FL: u32 = vfs::inode::FS_CASEFOLD_FL;
 
 /// A mounted instance plus its root inode. The superblock has to be built for
 /// real: the encoding lives on it, and nothing folds without one.
-fn mount(data: &str) -> Option<(Arc<vfs::SuperBlock>, InodeRef)> {
+fn mount(data: &str) -> Option<(Arc<vfs::SuperBlock>, InodeHold)> {
     use vfs::fs::{FileSystem, FsFlags, FsType, superblock_from_filesystem};
     let fs = TmpfsFs::from_mount_data(String::from("/t"), data).ok()?;
     let root = fs.root_inode();
@@ -36,15 +36,15 @@ fn set_casefold(dir: &Inode, on: bool) -> Result<(), VfsError> {
     dir.i_op().fileattr_set(dir, &fa)
 }
 
-fn mkdir(dir: &Inode, name: &str) -> Result<InodeRef, VfsError> {
+fn mkdir(dir: &Inode, name: &str) -> Result<InodeHold, VfsError> {
     dir.i_op().mkdir(dir, name, 0o755, &CreateCtx::root())
 }
 
-fn create(dir: &Inode, name: &str) -> Result<InodeRef, VfsError> {
+fn create(dir: &Inode, name: &str) -> Result<InodeHold, VfsError> {
     dir.i_op().create(dir, name, 0o644, &CreateCtx::root())
 }
 
-fn lookup(dir: &Inode, name: &str) -> Result<InodeRef, VfsError> {
+fn lookup(dir: &Inode, name: &str) -> Result<InodeHold, VfsError> {
     dir.i_op().lookup(dir, name)
 }
 

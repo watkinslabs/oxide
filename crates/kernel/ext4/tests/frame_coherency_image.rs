@@ -162,7 +162,7 @@ fn direct_write_invalidates_a_resident_mapped_frame() {
     assert_eq!(inode.read(0, &mut cached).expect("fault mapped page"), bs);
     assert_eq!(cached, old, "resident mapping starts with the seeded bytes");
 
-    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()),
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)),
         OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let new = alloc::vec![0xE7u8; bs];
     assert_eq!(direct.pwrite(&new, 0).expect("direct overwrite"), bs);
