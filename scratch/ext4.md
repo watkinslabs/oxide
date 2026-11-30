@@ -4,7 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7745 merged canonical anonymous-mount ownership and journal membership into mainbfc10292f. Finished B3682 local/remote refs deleted. Active checkout kernel-B3657 on B3683-ext4-initialization-io-owner from exact main. KI1093/1112 transferred; complete credit admission and initialization-zeroout contract remain open. No new worktree or guest disk copy.
+PR7745 merged canonical anonymous-mount ownership and journal membership into mainbfc10292f. Finished B3682 local/remote refs deleted. Active checkout kernel-B3657 on B3683-ext4-initialization-io-owner from exact main. KI1093 transferred; initialization-zeroout repaired by332e322d8 awaits cohort merge, while full credit admission remains open. No new worktree or guest disk copy.
 
 ## Completed work — retained evidence
 
