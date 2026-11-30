@@ -372,3 +372,27 @@ fn concurrent_batch_additions_preserve_both_orphans() {
 
 #[path = "unlink_while_open_image/directory.rs"]
 mod directory;
+
+#[test]
+fn failed_final_orphan_eviction_retains_recovery_and_reports_writeback_error() {
+    let (disk, _) = build_disk();
+    let (fs, sb) = mount(disk);
+    let st = fs.state();
+    let m = &st.mount;
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    m.write_at(ino, 0, &[0x39; 1024]).unwrap();
+    m.commit_batch().unwrap();
+    st.orphan_insert(ino);
+    let inode = st.wrap_any_ino(ino).unwrap();
+    assert_eq!(inode.i_count(), 1);
+    let file_cursor = inode.wb_err().sample();
+    let fs_cursor = sb.s_wb_err.sample();
+    m.fail_next_free_block_for_tests();
+    sb.iput(inode.clone());
+    assert_eq!(inode.i_count(), 0);
+    assert_ne!(inode.i_state() & vfs::inode::I_CLEAR, 0, "failed disk reclaim still clears the in-core inode");
+    assert!(st.orphan_contains(ino));
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+    assert!(inode.wb_err().check(file_cursor), "final reclaim failure must survive inode eviction");
+    assert!(sb.s_wb_err.check(fs_cursor), "syncfs must observe a failure whose inode was evicted");
+}

@@ -114,7 +114,9 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// # C: O(N_extents) when it frees, else O(1)
     fn evict_inode(&self, inode: &vfs::Inode) {
         if inode.nlink() == 0 {
-            if let Some((st, ino)) = crate::rootfs::ext4_state_of(inode) { let _ = st.evict_orphan(ino); }
+            if let Some((st, ino)) = crate::rootfs::ext4_state_of(inode) {
+                if let Err(err) = st.evict_orphan(ino) { inode.mapping_set_error(err as i32); }
+            }
         }
         inode.set_state(vfs::inode::I_FREEING | vfs::inode::I_CLEAR, vfs::inode::I_DIRTY);
     }
