@@ -164,6 +164,7 @@ fn exiting_fair_task_survives_rmdir_until_its_last_scheduling_turn() {
     assert!(Arc::ptr_eq(&last, &task));
     drop(last);
     drop(task);
+    sync::rcu_barrier();
     assert!(rq.inner.lock().cfs.group_shape_for_test(id).is_none(),
         "unlinked fair group survived its last scheduler owner");
     // SAFETY: no runnable fixture task remains on the hosted CPU.
@@ -240,6 +241,7 @@ fn fair_group_unlinked_ancestry_lives_until_task_free_not_observer_drop() {
         assert!(held.cfs.group_shape_for_test(parent).is_some());
     }
     drop(task);
+    sync::rcu_barrier();
     let held = rq.inner.lock();
     assert!(held.cfs.group_shape_for_test(parent).is_none());
     assert!(held.cfs.group_shape_for_test(child).is_none());
@@ -275,5 +277,31 @@ fn fair_group_cold_rq_publishes_current_hierarchy_after_stale_seed() {
     drop(held);
     cgroup::rmdir_child(cgroup::ROOT_CGROUP, later_name).unwrap();
     // SAFETY: the fixture exclusively owns the CPU slot.
+    unsafe { runqueue::uninstall_global(); }
+}
+
+#[test]
+fn fair_group_vfs_rmdir_retires_rq_only_from_deferred_callback() {
+    use crate::live::runqueue::{self, Runqueue};
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    let (_fs, parent) = cgroup::realize_tree();
+    let name = "fair-retire-under-rmdir-lock";
+    let id = group(name);
+    let _descriptor = scheduler_group(id);
+    cgroup::set_group_release_hook(release_group);
+    let idle = Arc::new(Task::new(98_176, "idle", crate::SchedClass::Idle));
+    // SAFETY: this fixture exclusively owns the hosted CPU slot.
+    unsafe { runqueue::install_global(Runqueue::new(0, idle)); }
+    let rq = runqueue::global().unwrap();
+    {
+        let _parent_lock = parent.inode_lock();
+        let victim = parent.lookup(name).unwrap();
+        parent.rmdir_with_victim(name, victim.inode()).unwrap();
+        assert!(cgroup::node_child_id(cgroup::ROOT_CGROUP, name).is_none());
+    }
+    assert!(rq.inner.lock().cfs.group_shape_for_test(id).is_some(), "rmdir destroyed the fair rq entity on the VFS caller's stack");
+    sync::rcu_barrier();
+    assert!(rq.inner.lock().cfs.group_shape_for_test(id).is_none());
+    // SAFETY: no runnable fixture task remains on this CPU.
     unsafe { runqueue::uninstall_global(); }
 }

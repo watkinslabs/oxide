@@ -123,3 +123,5 @@ Lock instrumentation finding: `crates/shared/sync/src/lockdep.rs` explicitly imp
 - Migration: membership writer → group-use acquisition → TaskPi → rq; displaced use releases after TaskPi/rq guards. Final retirement releases GROUPS before acquiring each rq.
 - Cold CPU: GROUPS → exclusive private-rq reconciliation → GLOBALS publication; exclusive `get_mut` takes no rq lock. Ordinary group updates drop GROUPS before taking rq.
 - Atomic final TaskFree transfers its existing use to RCU; detached callback batches run after RCU state/incoming guards. No second retirement queue or polling registry.
+
+Namespace unlink can run under a VFS directory rwsem. Final physical group removal is always queued on the existing RCU callback path; IRQ-enabled caller context alone does not establish an unlocked caller. Child-to-parent physical removal stays in the deferred callback after each rq guard releases. RCU wait helpers can also help execute callbacks (KI-1058); normal cgroup/VFS/exit paths call neither helper.

@@ -5,7 +5,7 @@ First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
 - Active goal: ext4/VFS maturity, Linux-shaped owners and locking; dependable OS. User explicitly forbids full-suite reruns per edit. Run only named harness cases; final guest verification after combined source is ready.
 - Work ONLY in `/home/nd/oxide/kernel-B3657`; `/home/nd/oxide/kernel` is read-only main. CLAUDE.md is policy. No fmt, stashes, new worktrees or image copies. Explicit path manifests for staging. Integration owner alone commits/pushes/merges.
 - Main `41b15e590`; sole feature branch `B3664-process-exit-mm-lifecycle`. Source commit `f273acd57` pushed; claim commit `d2b6d089c` adds KI-1057. No PR/merge yet. Default worktree guard falsely rejects retained checkout; user previously authorized hook bypass for manual validation. GitFoundry origin; use gf.
-- Scheduler repair source is frozen and ready to commit from explicit B3664-fair-source-paths.txt (11 files). Root owns docs/ledger/handoff. All VMs stopped. Both corrected target checks passed; release builds and corrected guest verification are next.
+- Group repair cf5606799 pushed,10 focused cases + both target checks passed. Later actual VFS-lock control found immediate zero-user physical retirement under parent inode rwsem: new RED reproduced it, final5 lifecycle cases PASS after always-deferred physical removal. Current final delta: membership.rs + cgroup/tests.rs + root metadata. All VMs stopped. cf560 x86 release built but NOT boot-qualified; rebuild final delta, no repeat typechecks (release builds compile actual targets).
 
 ## Delivered source f273acd57
 
@@ -43,7 +43,7 @@ All logs `/home/nd/ai/ext4-current/`:
 
 ## Next actions
 
-1. Explicitly stage repaired source + root docs/ledger/handoff, commit/push. All selected native/target checks already passed; do not repeat them.
+1. Commit final VFS retirement delta + root metadata, then direct release builds. Final5 lifecycle cases passed; unchanged6 fair controls and earlier30 reused (41 unique focused cases). Do not repeat suites.
 2. Build combined kernels; stage existing b3657-c9-gx/ga, one corrected final boot per arch. No broad tests. ARM release build may need host signal tracing (KI-1025 unresolved).
 3. New scheduler source requires final guest verification; earlier f273 ARM panic blocks merge. Keep Linux/unchanged native results; do not rebuild disk images.
 4. Finish metadata matrix/handoff/ledger fixes then gf PR merge, fetch/verify, FF main, delete finished branch, reuse checkout for next branch. No goal-complete claim.
@@ -55,3 +55,5 @@ Final staging existing dirs: x86 cp ELF mm-x/x86_64-unknown-oxide-kernel/release
 Visible launcher env DISPLAY=:0 GDK_BACKEND=x11, unset OXIDE_QEMU_HEADLESS; OXIDE_QEMU_GDB=1 ports21681/21682; UART/QMP `/tmp/oxide-current.{uart,qmp}` and `/tmp/oxide-arm-current.{uart,qmp}`. `xtask grub --arch ... --id b3657-c9-g{x,a} --smp 2 --run-existing`. ARM last run wrapped strace -f -e trace=none -e signal=SIGTERM,SIGINT,SIGHUP; host tracing affects speed, no boot timing comparison. Guest UART helper `/tmp/oxide-send-command.py`; NEVER host Nautilus. Probe runner `/home/nd/ai/ext4-current/run-exit-mm-probe.py {x86,arm}` expects B3664-final launch logs. Shutdown guest `exec systemctl poweroff`. QMP native screen uses tools/notepad_qmp.QmpTransactions.screendump (gpu0), default ARM GTK can show old firmware (KI-1019 OPEN).
 
 Remaining rows: KI-1033/34/35 device vm_file/region/GEM lifetimes; KI-1036 old ARM nojournal persistence (B3663 root6 old unlinked, home31); KI-1037 home RECOVER; KI-1042/43 active superblock ownership leaks in anonymous mount/context close; KI-1044 ELF post-commit failure; KI-1045 PE common exec omissions; KI-1046 SQ per-ring creds; KI-1047 lane-health helper unexpectedly builds (DO NOT RUN); KI-1048 numeric-fd reassignment; KI-1051 worker replenishment; KI-1052 SQ group lifetime; KI-1053/54 cooperative/eventfd notification; KI-1055 driver IOPOLL completion; KI-1056 imported cancelable command ABI. KI-0216 stale no-engine text reconciled to actual remaining parity gaps. Broad upstream inventory remains350KUnit/71ext4fstests/809generic; custom lifecycle cases must not inflate those counts.
+
+KI-1058: existing synchronize_rcu/rcu_barrier helpers may help execute callbacks on caller stack. Normal group/VFS/exit paths invoke neither; do not claim only dedicated drainers execute callbacks. Remaining general RCU execution-owner reconciliation tracked separately. Final VFS regression logs B3664-group-vfs-{red,final}.log.

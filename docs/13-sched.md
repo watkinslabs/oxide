@@ -396,6 +396,6 @@ Task work has one per-task callback queue and notification owner. Landlock cross
 | Observation | Descriptor allocation references do not own runtime entities and never trigger physical offlining. |
 | Ancestry | Each registered child retains one parent use until its final per-CPU entity is removed. |
 | Migration | The membership writer covers canonical membership and task/runqueue assignment; release the displaced use after TaskPi/runqueue exclusion. |
-| Retirement | An unlinked group retires only after owning uses reach zero; release registry exclusion before taking per-CPU runqueue locks. |
+| Retirement | An unlinked group retires only after owning uses reach zero; enqueue final physical removal through the existing RCU callback path, never on the VFS unlink stack. Release registry exclusion before taking per-CPU runqueue locks. |
 | Atomic TaskFree | Transfer the existing logical use to the existing RCU drainer; callbacks execute after drainer queue guards are released. |
 | CPU publication | Reconcile the private hierarchy under registry exclusion through global runqueue publication; mutate the exclusively owned runqueue without acquiring its spinlock. |

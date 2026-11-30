@@ -28,7 +28,14 @@ fn put(id: u64) -> Option<Entry> {
     if !entry.linked && entry.uses == 0 { groups.remove(&id) } else { None }
 }
 
-pub(super) fn retire(mut removed: Option<Entry>) {
+/// Even a sleepable last put may be nested under a VFS inode semaphore.
+pub(super) fn retire(removed: Option<Entry>) {
+    if let Some(entry) = removed {
+        sync::call_rcu(alloc::boxed::Box::new(move || retire_from_callback(Some(entry))));
+    }
+}
+
+fn retire_from_callback(mut removed: Option<Entry>) {
     while let Some(entry) = removed {
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         crate::live::runqueue::offline_group(entry.group.id());
@@ -64,11 +71,12 @@ impl Drop for GroupSlot {
         // lock. Transfer that exact logical use to the existing RCU drainer.
         let id = *self.0.get_mut();
         if id == ROOT_GROUP_ID { return; }
-        let hold = GroupHold(id);
         if crate::preempt::in_atomic() || crate::preempt::irqs_disabled() {
-            sync::call_rcu(alloc::boxed::Box::new(move || drop(hold)));
+            // The callback owns this slot's logical use. If final, it already
+            // runs on the retirement side of the required grace period.
+            sync::call_rcu(alloc::boxed::Box::new(move || retire_from_callback(put(id))));
         } else {
-            drop(hold);
+            drop(GroupHold(id));
         }
     }
 }
