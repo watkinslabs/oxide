@@ -122,10 +122,10 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
         // inode-size update.
         d.st.mount.orphan_add(d.ino)
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
-        d.st.mount.fallocate_inode(d.ino, off, end - off, false)
+        d.st.mount.prepare_dax_blocks(d.ino, off, end - off, false)
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
         d.refresh_inode_usage(inode);
-        // `ext4_fallocate` with KEEP_SIZE clear allocates the blocks but the
+        // Preparing a growing DAX write allocates the blocks but the
         // extent owner does not publish i_size until the data is persistent.
         // The DAX fault preparation still needs the new logical EOF to admit
         // the page, so publish the in-core size at the same boundary Linux's
@@ -171,7 +171,7 @@ fn prepare_page_locked(d: &Ext4FileData, inode: &Inode, off: u64) -> vfs::KResul
         let runs = d.st.mount.collect_inode_phys_extents(&raw).map_err(|_| vfs::VfsError::Eio)?;
         if !runs.iter().any(|r| logical >= u64::from(r.logical)
             && logical < u64::from(r.logical) + u64::from(r.len)) {
-            d.st.mount.fallocate_inode(d.ino, logical * bs, bs, true)
+            d.st.mount.prepare_dax_blocks(d.ino, logical * bs, bs, true)
                 .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
         }
         let raw = d.st.mount.read_inode(d.ino).map_err(|_| vfs::VfsError::Eio)?;

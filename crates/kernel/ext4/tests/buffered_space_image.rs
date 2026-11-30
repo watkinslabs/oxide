@@ -281,6 +281,12 @@ fn legacy_direct_and_indirect_claims_transfer_to_the_bitmap() {
         let file = fs.state().wrap_file(ino).unwrap();
         let bs = u64::from(m.sb.block_size);
         let initial = sb.statfs().unwrap().f_bfree;
+        for mode in [vfs::uapi::FALLOC_FL_ALLOCATE_RANGE, vfs::uapi::FALLOC_FL_KEEP_SIZE] {
+            assert_eq!(file.fallocate(mode, 12 * bs, bs), Err(vfs::VfsError::Eopnotsupp));
+            assert_eq!(file.size(), 0);
+            assert_eq!(file.blocks(), 0);
+            assert_eq!(sb.statfs().unwrap().f_bfree, initial);
+        }
         assert_eq!(file.write(0, &[0x83]), Ok(1));
         assert_eq!(file.write(12 * bs, &[0x71]), Ok(1));
         if option == "delalloc" {

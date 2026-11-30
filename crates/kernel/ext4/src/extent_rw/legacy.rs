@@ -8,7 +8,7 @@ use crate::mount::{Mount, MountError};
 const DIRECT_BLOCKS: u32 = 12;
 
 impl Mount {
-    pub(crate) fn fallocate_legacy_inode_inner(
+    pub(super) fn prepare_legacy_blocks(
         &self, ino: u32, offset: u64, len: u64, keep_size: bool, conversion: Option<&super::delalloc::Conversion>,
     ) -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
