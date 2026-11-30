@@ -3,7 +3,7 @@
 First command `git status --short` in /home/nd/oxide/kernel-B3657.
 Canonical origin/main8314fc099 merged PR7720; production candidate bf5cee9ce. Current B3659-vfs-directory-lifecycle starts from that exact main. Only main/current branches, two worktrees; no new copies.
 User requires targeted checks only. Do not repeat full suites or unchanged builds.
-Active lanes: blockio KI1011 public legacy fallocate rejection (3 focused cases pass; inline DAX routing review pending); locks KI1012 generic S_DEAD and canonical superblock cross-parent rename locking. No agent commits/builds/VMs.
+KI1011 c8c8dcd17 and KI1012 6f65dbf44 committed; agents frozen. 25 focused VFS/ext4/tmpfs cases pass. New matched descriptor probe: Linux22/22, old x86 four failures, new x86 and ARM22/22 each. Both B3659 release builds pass. No full suite reruns. Logs external B3659-*; kernel hashes B3659-kernels.sha256.
 Root owns integration, ledger, runtime and PRs.
 
 ## Source and proof
@@ -35,3 +35,9 @@ Matrix scratch/C1583-ext4-compatibility.md +casesCSV remains sole coverage autho
 KI1004/1007 generic shared-journal caller migration stillopen: Linux handles do not promise per-operation metadata rewind. Current allocator/writeback owners preserve partial progress; create/whiteout/exchange/xattr callers stillneed correct failure ownership before obsolete generic undo removal. FC replay qualifies threepartial registrations; writer and Linux-produced directory commit proof remainopen.
 KI1011 public fallocate on legacy nonextent inode wrongly succeeds; internal legacy allocation mustremain. KI1012 generic S_DEAD neverpublished; readdir_dots mustcheck before synthetic entries. Linuxhost rawgetdents64 afterrmdir returnsENOENT; libc enumeration hides it asEOF; createatENOENT,nlink0. Host result linux-dead-directory-contract.json. Root owns next genericVFSrepair aftermainmerge.
 Active persistent goal complete Linux-shaped ext4/VFS maturity and performance. Do not mark achieved from this batch or desktop boot. User authorizes explicit checks skips to avoid redundancy and requires merged cohorts/fresh baselines/no duplicate work.
+
+## Immediate next work
+
+Finish B3659 PR merge, fetch canonical main, reuse checkout for fresh claimed branch. KI1014 concrete ARM ABI mismatch: VFS types.rs uses x86 O_DIRECTORY/O_NOFOLLOW/O_DIRECT/O_LARGEFILE/O_TMPFILE; syscall open_flags.rs separately fixes only NOFOLLOW, handle_policy/decode.rs and file/mode.rs repeat x86 constants. Reference confirms ARM directory=1<<14,nofollow=1<<15,direct=1<<16,largefile=1<<17. Unify one architecture-aware owner and consumers; targeted open/GETFL/SETFL/TMPFILE controls on both. Do not patch ext4.
+KI1013 overlay upper/workdir raw mutation bypass requires real parent/victim identity and canonical generic locks; no second overlay policy. KI1015 ARM shutdown stalled after sendingSIGTERM; raw registers captured but matching oldELF was overwritten. Do not overwrite live matching mm-a/mm-x ELF in future. Current candidate kernels6f65 production, mm-x/mm-a, both live GUI guests; verify PIDs/QMP. Current ARM log aarch64-20261130-021533.log, x86log x86_64-20261130-021226.log. Earlier ARM GNOME and Nautilus root visibly worked. Current ARM descriptor probe passes during desktop startup.
+Baseline x86 forced/early shutdown left pending journal/orphan state (B3659-x86-baseline-{root,home}.fsck exit4 with recovery skipped); no host repair was applied. New candidate mounted those images and passed descriptor probe. Verify recovery/persistence after a genuinely completed shutdown; do not call dirty read-only fsck a proven corruption cause.

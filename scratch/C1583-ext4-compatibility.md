@@ -21,6 +21,8 @@ Merged baseline `8314fc099` contains candidate `bf5cee9ce`. Its final integratio
 
 KI-1011 repair `c8c8dcd17` rejects public preallocation on indirect-format files before growth or allocation. Focused controls cover both allocation modes, unchanged size/block pointers/free space, buffered direct/indirect writes under delalloc and nodelalloc, and inline conversion. Internal DAX preparation retains initialized indirect allocation; DAX runtime is unverified by these native cases.
 
+KI-1012 repair `6f65dbf44` routes syscall rmdir through `rmdir_with_victim`, rename through `rename_over`, and getdents through the shared-lock admission in `readdir_dots`. Cross-parent rename retains superblock topology and ancestry-ordered parent locks through dcache publication. All 25 focused tmpfs/ext4/locking cases passed. The unchanged [descriptor probe](../tools/conformance/vfs-dead-directory.py) passed all 22 observations on Linux and both Oxide architectures; the old x86 kernel failed four raw getdents observations. Evidence: external `B3659-{linux,x86,arm}-directory-contract.json`, baseline log, kernel hashes and both build logs. Overlay internal upper/workdir raw mutations still bypass this owner (KI-1013); ARM open-flag decoding (KI-1014) and stalled desktop shutdown (KI-1015) remain open.
+
 ## Coverage inventory
 
 Registrations include parameterized and config-conditional tests. The count describes the upstream source inventory. A port needs its own result and a control capable of failing. Black-box guest tests and hosted ports have separate evidence.
