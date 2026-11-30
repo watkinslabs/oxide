@@ -121,19 +121,22 @@ impl SigActions {
     /// Deep-copy action table for fork/clone without CLONE_SIGHAND. # C: O(64)
     pub fn fork_clone(&self) -> Self { Self { table: Spinlock::new(*self.table.lock()) } }
 
+    /// Copy while clearing caught actions and action metadata. # C: O(64)
+    pub fn fork_clone_cleared(&self) -> Self {
+        let copy = self.fork_clone(); copy.reset_caught(); copy
+    }
+
     /// Read one action slot for signal delivery. # C: O(1)
     pub fn get(&self, sig: u32) -> SaHandler { self.table.lock()[(sig - 1) as usize] }
 
-    /// Reset caught handlers at execve (`flush_signal_handlers`), which also
-    /// clears `SA_IMMUTABLE` — the new program inherits no forced disposition.
+    /// Reset caught handlers and all action metadata while retaining ignored
+    /// dispositions. The new image inherits no forced disposition.
     /// # C: O(64)
     pub fn reset_caught(&self) {
         let mut t = self.table.lock();
         for slot in t.iter_mut() {
-            if slot.handler != SIG_DFL && slot.handler != SIG_IGN {
-                *slot = SaHandler::default();
-            }
-            slot.flags &= !SA_IMMUTABLE;
+            let handler = if slot.handler == SIG_IGN { SIG_IGN } else { SIG_DFL };
+            *slot = SaHandler { handler, ..SaHandler::default() };
         }
     }
 

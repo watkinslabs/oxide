@@ -17,7 +17,7 @@ At birth a kernel worker owns a sighand initialized to `SIG_IGN` for every
 signal. A worker can accept an individual signal with `Task::allow_signal`;
 the same disposition table controls enqueue and interruptible waits. Fresh user
 tasks, including PID 1 and usermode helper children, start with `SIG_DFL`.
-Ordinary exec preserves `SIG_IGN` and resets caught handlers. A kernel-origin
+Ordinary exec preserves `SIG_IGN` and resets caught handlers and action metadata. `CLONE_CLEAR_SIGHAND` copies the parent table and applies the same reset. A kernel-origin
 signal honors these dispositions. A forced synchronous fault can explicitly
 restore its default action and unblock the signal before queueing it.
 

@@ -101,6 +101,20 @@ fn a_kernel_generated_send_honors_user_sig_ign_after_exec() {
 }
 
 #[test]
+fn cleared_copied_sighand_preserves_ignore_and_resets_all_metadata() {
+    let parent = task(705);
+    let ignored = SaHandler { handler: SIG_IGN, flags: 0x1400_0000,
+        restorer: 0x6000, mask: Signum::Sigterm.bit() };
+    parent.sigactions_ref().set_action(Signum::Sigusr1 as usize, Some(ignored)).unwrap();
+    parent.sigactions_ref().set_action(Signum::Sigusr2 as usize,
+        Some(SaHandler { handler: HANDLER, ..ignored })).unwrap();
+    let copied = parent.sigactions_ref().fork_clone_cleared();
+    assert_eq!(copied.get(Signum::Sigusr1 as u32), SaHandler { handler: SIG_IGN, ..SaHandler::default() });
+    assert_eq!(copied.get(Signum::Sigusr2 as u32), SaHandler::default());
+    assert_eq!(parent.sigactions_ref().get(Signum::Sigusr1 as u32), ignored);
+}
+
+#[test]
 fn worker_can_accept_a_normally_ignored_signal() {
     let worker = crate::task::dup::new_kthread_arc(7001, "worker", SchedClass::Normal { weight: 1024 });
     worker.pid.attach(&worker);
