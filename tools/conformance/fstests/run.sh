@@ -23,6 +23,7 @@ for disk in root test scratch evidence; do
             -device "virtio-blk-pci,drive=$disk,serial=fstests-$disk,bus=pcie.0,disable-legacy=on")
 done
 qemu-system-x86_64 -machine q35 -accel kvm -cpu Haswell-v4 -smp 2 -m 4G -no-reboot -display none \
+    -qmp "unix:$out/qmp.sock,server=on,wait=off" \
     -device virtio-rng-pci,bus=pcie.0,disable-legacy=on -nic none -monitor none -serial "file:$out/serial.log" "${disks[@]}" "${boot[@]}" >"$out/qemu.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT

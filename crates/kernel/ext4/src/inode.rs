@@ -24,6 +24,7 @@ pub mod dio;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const I_OFF_DTIME: usize = 0x14;
 /// `i_mode` file-type bits (top 4 bits) per ext4 spec.
 pub const S_IFMT:  u16 = 0xF000;
 pub const S_IFREG: u16 = 0x8000;
@@ -84,6 +85,8 @@ pub struct Inode {
     pub mode:        u16,
     pub size:        u64,
     pub links_count: u16,
+    /// Deletion time, or the next inode number while on the persistent orphan chain.
+    pub(crate) dtime: u32,
     /// On-disk `i_blocks` in 512-byte sectors (Linux `i_blocks_lo` @0x1C
     /// merged with `l_i_blocks_high` @0x74). The REAL allocation count —
     /// includes extent-tree metadata blocks and preallocated/`fallocate`d
@@ -91,7 +94,7 @@ pub struct Inode {
     /// preallocated files. Drives `st_blocks` (`getattr`) exactly as Linux
     /// `ext4_getattr`, not the size-derived `blocks_for` estimate.
     pub i_blocks:    u64,
-    fast_symlink: bool,
+    pub(crate) fast_symlink: bool,
     /// Owner uid: `i_uid` @0x02 (low u16) merged with `l_i_uid_high` @0x78
     /// (osd2 high u16). fs-domain id (Linux `i_uid`); the mount idmap maps it
     /// out at `getattr`. Drives `st_uid`.
@@ -194,6 +197,7 @@ impl Inode {
             mode,
             size: size_lo | (size_hi << 32),
             links_count: links,
+            dtime: u32::from_le_bytes(buf[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap()),
             i_blocks,
             fast_symlink: mode & S_IFMT == S_IFLNK
                 && i_flags_raw & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL) == 0

@@ -424,7 +424,12 @@ impl Ext4FrameStore {
                 // until this transient I/O reference has been acquired.
                 unsafe { pmm::setup::inc_object_ref(pa); }
             }
-            if !pmm::setup::lock_page(pa) { continue; }
+            if !pmm::setup::lock_page(pa) {
+                // SAFETY: page validation failed before taking a lock. Release
+                // exactly the transient reference acquired under pages above.
+                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+                return Err(VfsError::Eio);
+            }
             if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: release the transient non-PTE pin acquired above.
@@ -504,6 +509,7 @@ impl Ext4FrameStore {
         // the dirty set.
         let mut pin = self.pin.lock();
         if pin.is_none() { *pin = self.me.lock().upgrade(); }
+        if let Some(store) = pin.as_ref() { self.st.mount.enroll_ordered(store); }
     }
 
     /// Release the dirty pin once nothing is outstanding.
@@ -514,8 +520,11 @@ impl Ext4FrameStore {
     /// upgrading out of a registry, so it does.
     /// # C: O(1)
     pub(crate) fn unpin_if_clean(&self) {
-        if !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty() { return; }
-        let released = self.pin.lock().take();
+        let released = {
+            let mut pin = self.pin.lock();
+            if !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty() { return; }
+            pin.take()
+        };
         drop(released);
     }
 

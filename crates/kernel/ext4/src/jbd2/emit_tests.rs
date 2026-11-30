@@ -121,6 +121,7 @@ fn checksum_transactions_replay_and_reject_corruption() {
         };
         let mut blocks = std::vec![alloc::vec![0u8; bs]];
         blocks.extend(tx.clone());
+        blocks.push(alloc::vec![0; bs]);
         let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);
         let stats = replay(&VecJournal(blocks), &*disk, &sb).unwrap();
         assert_eq!(stats.blocks_applied, 2, "{mode:?} clean transaction");
@@ -132,6 +133,7 @@ fn checksum_transactions_replay_and_reject_corruption() {
             corrupt[corrupt_index][corrupt_byte] ^= 1;
             let mut blocks = std::vec![alloc::vec![0u8; bs]];
             blocks.extend(corrupt);
+            blocks.push(alloc::vec![0; bs]);
             let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);
             assert_eq!(replay(&VecJournal(blocks), &*disk, &sb), Err(ReplayError::BadChecksum));
         }
@@ -178,6 +180,7 @@ fn descriptor_data_commit_replays() {
     let staged = std::vec![s(5, 0xDE, bs), s(11, 0xAD, bs)];
     let mut blocks = std::vec![alloc::vec![0u8; bs]];
     blocks.extend(transaction(7, &staged, bs));
+    blocks.push(alloc::vec![0; bs]);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 32);
     let sb = super::super::JournalSuperblock {
         block_type: 4, block_size: bs as u32, maxlen: 32, first: 1, sequence: 7, start: 1,
@@ -212,7 +215,8 @@ fn full_batch_splits_descriptors_and_replays_one_transaction() {
     assert_ne!(second.last().unwrap().tag.flags & TAG_FLAG_LAST, 0);
     let mut blocks = std::vec![alloc::vec![0u8; bs]];
     blocks.extend(tx);
-    let maxlen = blocks.len() as u32 + 1;
+    blocks.push(alloc::vec![0; bs]);
+    let maxlen = blocks.len() as u32;
     let journal = VecJournal(blocks);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 512);
     let sb = super::super::JournalSuperblock {

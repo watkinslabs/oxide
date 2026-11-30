@@ -160,6 +160,16 @@ must use grouped paths from day one.
    `crates/kernel/cgroup` owns cgroup identity and file ABI;
    scheduler task-group execution state is keyed by that identity and owned by
    `sched` per `13a§7` and `26§4.2`.
+9c. `crates/kernel/vfs` owns device-keyed superblock identity and mount attachment.
+   Boot root, boot home, and userspace ext4 mounts enter the same superblock
+   lookup. Mount IDs identify attachments independently of shared device state.
+   `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
+   orphan membership, journal recovery, and transaction-owned ordered-data
+   dependencies. Every writable ext4 superblock starts its running transaction
+   through the same mount lifecycle. Commit pins its data dependencies and
+   releases journal admission before waiting for mapping I/O. The block layer
+   owns media read-only capability and durability barriers. Device poll callbacks
+   run outside epoll interest and item spinlocks.
 10. `crates/drivers/drv-simplefb` owns firmware-framebuffer validation after
     handoff, WC mapping, format conversion, and fbdev/fbcon lifetime. Boot
     parsers only populate `BootInfo.framebuffer`; `kmain` only sequences the

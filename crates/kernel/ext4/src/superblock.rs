@@ -49,6 +49,7 @@ pub const RO_COMPAT_HUGE_FILE:     u32 = 0x0008;
 pub const RO_COMPAT_DIR_NLINK:     u32 = 0x0020;
 pub const RO_COMPAT_EXTRA_ISIZE:   u32 = 0x0040;
 pub const RO_COMPAT_QUOTA:         u32 = 0x0100;
+pub const RO_COMPAT_READONLY: u32 = 0x1000;
 pub const RO_COMPAT_PROJECT:       u32 = 0x2000;
 pub const RO_COMPAT_ORPHAN_PRESENT: u32 = 0x0001_0000;
 

@@ -6,7 +6,7 @@ mod sync_policy;
 use super::inode::{build_file_inode, build_stat_inode, ext4_wrap_ino};
 use super::state::RootfsState;
 
-pub use mountfs::{Ext4Mount, Ext4SuperOps};
+pub use mountfs::Ext4Mount;
 
 /// ext4 dirent `file_type` byte for an inode's `S_IFMT`. Used by the atomic
 /// exchange/whiteout dirent rewrites so a swapped char/block/fifo/sock
@@ -360,8 +360,7 @@ impl RootfsState {
         &self, parent: u32, name: &[u8], ino: u32, ftype: u8, live: Option<&vfs::InodeRef>,
     ) -> Result<(), crate::MountError> {
         let sb = self.i_sb();
-        let now = vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
-        let now = sb.as_ref().map_or(now, |sb| sb.timestamp_truncate(now));
+        let now = self.mount.current_time();
         let nlink = self.mount.run_journaled_deferred(|m| {
             m.dir_link_in_transaction(parent, name, ino, ftype)?;
             let nlink = m.adjust_nlink_ctime_in_transaction(ino, 1, Some(now))?;

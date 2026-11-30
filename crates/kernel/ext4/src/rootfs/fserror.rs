@@ -54,6 +54,10 @@ pub(crate) fn is_inconsistency(e: &MountError) -> bool {
 /// watcher cannot be told about something the caller was never refused for.
 /// # C: O(1) + subscribers
 pub(crate) fn report(st: &RootfsState, e: MountError) -> vfs::VfsError {
+    report_mount(&st.mount, e)
+}
+
+pub(crate) fn report_mount(mount: &crate::Mount, e: MountError) -> vfs::VfsError {
     let bad = is_inconsistency(&e);
     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
     if bad { log_error(&e); }
@@ -62,9 +66,9 @@ pub(crate) fn report(st: &RootfsState, e: MountError) -> vfs::VfsError {
         // The volume's own history, before anything is done about the error:
         // `errors=panic` never returns, and an event the machine went down
         // over is exactly the one worth having recorded.
-        st.mount.record_error(&e);
-        act_on_error(st);
-        vfs::fire_fs_error(watcher_fsid(st), None, mapped as i32);
+        mount.record_error(&e);
+        act_on_error(mount);
+        vfs::fire_fs_error(mount.vfs_superblock().map_or(0, |sb| sb.s_dev), None, mapped as i32);
     }
     mapped
 }
@@ -99,8 +103,8 @@ pub(crate) fn action_for(policy: ErrorsPolicy) -> ErrorAction {
 /// makes every write path refuse — the permission check every writer already
 /// passes through, rather than a new refusal bolted onto each of them.
 /// # C: O(1)
-fn act_on_error(st: &RootfsState) {
-    let opts = st.opts();
+fn act_on_error(mount: &crate::Mount) {
+    let opts = mount.opts();
     if opts.behaviour.warn_on_error {
         // Linux's WARN_ON_ONCE is a production warning, not a debug trace:
         // it also honours panic_on_warn, so use the shared warning owner.
@@ -109,7 +113,7 @@ fn act_on_error(st: &RootfsState) {
     }
     match action_for(opts.behaviour.errors) {
         ErrorAction::KeepGoing => {}
-        ErrorAction::StopWriting => { if let Some(sb) = st.i_sb() { sb.set_readonly(true); } }
+        ErrorAction::StopWriting => { if let Some(sb) = mount.vfs_superblock() { sb.set_readonly(true); } }
         ErrorAction::Halt => hal::kassert!(false, "ext4: panic forced after filesystem error"),
     }
 }
@@ -124,6 +128,7 @@ fn act_on_error(st: &RootfsState) {
 #[cfg(any(feature = "debug-boot", feature = "debug-eio", feature = "debug-fillverify", test))]
 pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
     match e {
+        MountError::ReadOnly => b"read-only",
         MountError::BlockIo => b"block-io",
         MountError::JournalAborted => b"journal-aborted",
         MountError::Superblock(_) => b"superblock",
@@ -194,16 +199,6 @@ fn log_error(e: &MountError) {
     klog::write_raw(b"[EXT4-ERROR] kind=");
     klog::write_raw(error_kind(e));
     klog::write_raw(b"\n");
-}
-
-/// The filesystem identity a report carries: the `st_dev` every inode on this
-/// mount reports. It MUST be that number and not any other per-mount identity,
-/// because a watcher attaches its mark by `st_dev` — a report keyed on anything
-/// else reaches nobody. `0` for a mount whose superblock is already gone, which
-/// no mark can be attached to either.
-/// # C: O(1)
-fn watcher_fsid(st: &RootfsState) -> u64 {
-    st.sb.lock().upgrade().map(|sb| sb.s_dev).unwrap_or(0)
 }
 
 #[cfg(test)]

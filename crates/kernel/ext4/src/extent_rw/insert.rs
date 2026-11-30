@@ -463,7 +463,7 @@ impl Mount {
             };
             inode::write_extent_idx(i_block, 0, &idx0);
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, extra_meta_sectors, true) {
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.saturating_add(extra_meta_sectors)) {
             if let Some(lba) = leaf_lba { let _ = self.free_block(lba); }
             let _ = self.free_block(phys);
             return Err(e);

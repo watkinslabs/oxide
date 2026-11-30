@@ -220,6 +220,10 @@ impl vfs::DquotOperations for Ext4QuotaOps {
         Ok(vfs::QuotaFileStat { ino: ino as u64, blocks: inode.i_blocks, nextents })
     }
 
+    fn invalidate_file_pages(&self, sb: &vfs::SuperBlock, kind: vfs::QuotaType) -> vfs::KResult<()> {
+        self.st.invalidate_quota_file(sb, self.file_ino(kind)?)
+    }
+
     fn free_file_info(&self, kind: vfs::QuotaType) -> vfs::KResult<()> {
         self.clear_file(kind)
     }

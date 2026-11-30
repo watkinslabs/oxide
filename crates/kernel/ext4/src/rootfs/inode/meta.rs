@@ -158,6 +158,11 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     }
     // SAFETY: any previously admitted direct completions have retired. The gate keeps
     // new submissions out while we quiesce cache and mmap mutations for this inode.
+    let commit = if change_mode {
+        let owner = st.mount.begin_ordered_commit().ok_or(VfsError::Ebusy)?;
+        owner.submit_before_invalidation().map_err(|_| VfsError::Eio)?;
+        Some(owner)
+    } else { None };
     let _invalidate = regular.filter(|_| change_mode).map(|d| unsafe { d.frames.invalidate_lock.write() });
     if change_mode {
         if let Some(data) = regular {
@@ -165,7 +170,7 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
             data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
             data.frames.invalidate_range(0, u64::MAX);
         }
-        st.mount.persist_journal_mode(ino, new, ctime).map_err(|e|
+        st.mount.persist_journal_mode(commit.as_ref().unwrap(), ino, new, ctime).map_err(|e|
             if e == crate::MountError::JournalAborted { VfsError::Erofs } else { VfsError::Eio })?;
     } else {
         st.mount.persist_inode_flags(ino, new, ctime).map_err(|_| VfsError::Eio)?;
@@ -302,6 +307,7 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         }
         return Ok(());
     };
+    let _admission = inode.private::<Ext4FileData>().map(Ext4FileData::exclude_dio);
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -310,7 +316,6 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let old_ctime = inode.ctime().unwrap_or(Timespec64::ZERO);
     let raw_before = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     inode.set_blocks(raw_before.i_blocks as u64);
-    super::data::publish_size(inode, raw_before.size);
     let new_uid = if ia.valid & vfs::ATTR_UID != 0 { idmap.map_in_uid(ia.uid) } else { old_uid };
     let new_gid = if ia.valid & vfs::ATTR_GID != 0 { idmap.map_in_gid(ia.gid) } else { old_gid };
     let owner_changed = new_uid != old_uid || new_gid != old_gid;
@@ -346,9 +351,13 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
     // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
     let _invalidate = inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() });
-    st.mount.truncate_inode_with_meta(ino, ia.size, meta)
+    st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
         .map_err(super::regular::vfs_error_from_mount)?;
-    refresh_after_size_setattr(inode, ino, ia.size);
+    if let Some(d) = inode.private::<Ext4FileData>() {
+        super::data::publish_size(inode, ia.size);
+        d.refresh_inode_usage(inode);
+        d.frames.truncate_pages(inode, ia.size)?;
+    }
     let mut rest = *ia;
     rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
     if rest.valid == 0 { return Ok(()); }
@@ -384,13 +393,6 @@ fn size_setattr_meta(
         atime: if ia.valid & vfs::ATTR_ATIME != 0 { ia.atime } else { old_atime },
         mtime: if ia.valid & vfs::ATTR_MTIME != 0 { ia.mtime } else { old_mtime },
         ctime: if ia.valid & vfs::ATTR_CTIME != 0 { ia.ctime } else { old_ctime },
-    }
-}
-
-fn refresh_after_size_setattr(inode: &Inode, _ino: u32, new_size: u64) {
-    if let Some(d) = inode.private::<Ext4FileData>() {
-        d.frames.invalidate_range(new_size & !(4095u64), u64::MAX);
-        d.refresh_inode_usage(inode);
     }
 }
 

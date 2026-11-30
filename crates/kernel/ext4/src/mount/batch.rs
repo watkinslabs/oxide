@@ -37,30 +37,19 @@ impl Mount {
     pub(crate) fn commit_batch_for(&self, inode: Option<(u32, bool)>, wait_checkpoint: bool) -> Result<bool, MountError> {
         #[cfg(feature = "debug-fsync-latency")]
         let gate_ns = crate::fsync_latency::now_ns();
-        let Some(_commit_guard) = self.lock_journal_updates() else { return Ok(false); };
+        let Some(owner) = self.begin_ordered_commit() else { return Ok(false); };
+        let mut gate = self.lock_journal_updates();
+        let needed = inode.map_or(true, |(ino, datasync)| self.inode_sync_needed(ino, datasync))
+            || inode.is_some_and(|(ino, _)| self.has_ordered_inode(ino));
+        if needed { gate = owner.submit(gate)?; }
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-gate", gate_ns, 0);
-        let needed = inode.map_or(true, |(ino, datasync)| self.inode_sync_needed(ino, datasync));
         #[cfg(feature = "debug-fsync-latency")]
         let staged_blocks = self.state.lock().shadow.as_ref().map_or(0, |s| s.len() as u64);
         #[cfg(feature = "debug-fsync-latency")]
         let commit_ns = crate::fsync_latency::now_ns();
-        // Ordered-mode data submission is part of the commit, not a prelude to
-        // it: it allocates blocks and stages their bitmaps through the same
-        // transaction. Run outside the gate, alongside another context's
-        // writeback, two allocations read the same group bitmap and one
-        // overwrote the other -- an extent pointing at blocks the bitmap calls
-        // free, which the next allocation then hands to a second file.
-        let result = if !needed {
-            Ok(false)
-        } else {
-            #[cfg(feature = "debug-fsync-latency")]
-            let started_ns = crate::fsync_latency::now_ns();
-            let ordered = self.order_data_before_commit();
-            #[cfg(feature = "debug-fsync-latency")]
-            crate::fsync_latency::report(b"batch-order", started_ns, 0);
-            ordered.and_then(|()| self.commit_batch_inner())
-        };
+        let _gate = gate;
+        let result = if needed { self.commit_batch_inner() } else { Ok(false) };
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"batch-commit", commit_ns, staged_blocks);
         result?;
@@ -69,7 +58,7 @@ impl Mount {
         // Direct writes have no such fence: synchronous callers must flush
         // even when only file data changed and no metadata commit was needed.
         // Background direct writeback leaves the barrier generation untouched.
-        if self.sb.journal_inum == 0 && self.behaviour().barrier
+        if !self.has_data_journal() && self.behaviour().barrier
             && (wait_checkpoint || inode.is_some())
         {
             self.dev.flush().map_err(|_| MountError::BlockIo)?;
@@ -81,22 +70,15 @@ impl Mount {
     }
 
     /// Exclude other transaction handles until the returned guard is released.
-    fn lock_journal_updates(&self) -> Option<BatchCommitGuard<'_>> {
+    pub(super) fn lock_journal_updates(&self) -> BatchCommitGuard<'_> {
         loop {
             self.txn_acquire();
-            // The gate serializes committers. Only a recursive call from its
-            // owner can see the flag set here; another task must wait.
-            if self.committing_batch.load(core::sync::atomic::Ordering::Acquire) {
-                self.txn_release();
-                return None;
+            {
+                let mut state = self.state.lock();
+                state.sealing_handles = true;
+                if state.active_handles == 0 { break; }
             }
-            let (active, nested) = {
-                let s = self.state.lock();
-                (s.active_handles != 0, s.handles.contains_key(&super::core::ctx_id()))
-            };
-            if !active { break; }
             self.txn_release();
-            if nested { return None; }
             // SAFETY: commit admission holds no lock while active metadata
             // handles finish and notify the mount's batch waiters.
             let _ = unsafe {
@@ -104,19 +86,17 @@ impl Mount {
                     || self.state.lock().active_handles == 0)
             };
         }
-        self.committing_batch.store(true, core::sync::atomic::Ordering::Release);
-        Some(BatchCommitGuard(self))
+        BatchCommitGuard(self)
     }
 
     /// Drain and checkpoint the old data mode, then commit the inode's new mode
     /// as a separate synchronous transaction. No inode writer may join the
     /// transition between the checkpoint and flag publication. # C: O(staged blocks)
-    pub(crate) fn persist_journal_mode(&self, ino: u32, flags: u32, ctime: vfs::Timespec64)
+    pub(crate) fn persist_journal_mode(&self, _owner: &super::OrderedCommit, ino: u32, flags: u32, ctime: vfs::Timespec64)
         -> Result<(), MountError>
     {
-        let _gate = self.lock_journal_updates().ok_or(MountError::BlockIo)?;
+        let _gate = self.lock_journal_updates();
         self.check_journal_writable()?;
-        self.order_data_before_commit()?;
         self.commit_batch_inner()?;
         self.checkpoint_pending()?;
 
@@ -142,25 +122,6 @@ impl Mount {
             state.shadow = None;
         }
         result.map(|_| ())
-    }
-
-    /// `data=ordered`: put this mount's dirty file data on the device BEFORE
-    /// the metadata that references it commits.
-    ///
-    /// That ordering is the entire difference between `ordered` and
-    /// `writeback`. Without it a crash between the metadata commit and the data
-    /// writeback leaves a committed extent pointing at a block still holding
-    /// whatever was there before — someone else's deleted file, readable by
-    /// whoever now owns the extent. `writeback` accepts exactly that in
-    /// exchange for not waiting here; `journal` needs nothing here because its
-    /// data already went through the journal with the metadata.
-    ///
-    /// Runs under the reentrant transaction gate. All dirty inodes must be
-    /// ordered because the running metadata transaction spans the mount.
-    /// # C: O(N_dirty) when ordered, O(1) otherwise
-    fn order_data_before_commit(&self) -> Result<(), MountError> {
-        if !self.behaviour().data.orders_data() { return Ok(()); }
-        crate::rootfs::framecache::writeback_dirty(Some(self)).map_err(|_| MountError::BlockIo)
     }
 
     fn commit_batch_inner(&self) -> Result<bool, MountError> {
@@ -204,7 +165,10 @@ impl Mount {
         // succeeds. Readers therefore see one coherent version throughout
         // writeback; the transaction gate excludes mutators from adding a newer
         // version before this committed generation is retired.
-        self.state.lock().shadow = Some(alloc::collections::BTreeMap::new());
+        let mut state = self.state.lock();
+        state.shadow = Some(alloc::collections::BTreeMap::new());
+        state.committed_generation = state.committed_generation.max(state.running_generation);
+        state.running_generation = 0;
         Ok(false)
     }
 
@@ -230,7 +194,7 @@ impl Mount {
         /// Growth tolerated between the flag and the committer's next visit.
         const BATCH_CEILING_BLOCKS: usize = BATCH_MAX_BLOCKS * 4;
         if self.creating.load(::core::sync::atomic::Ordering::Acquire)
-            || self.committing_batch.load(::core::sync::atomic::Ordering::Acquire)
+            || self.commit_owner.load(::core::sync::atomic::Ordering::Acquire) != 0
         { return Ok(()); }
         let blocks = {
             let s = self.state.lock();
@@ -321,11 +285,11 @@ impl Mount {
     }
 }
 
-struct BatchCommitGuard<'a>(&'a Mount);
+pub(super) struct BatchCommitGuard<'a>(&'a Mount);
 
 impl Drop for BatchCommitGuard<'_> {
     fn drop(&mut self) {
-        self.0.committing_batch.store(false, ::core::sync::atomic::Ordering::Release);
+        self.0.state.lock().sealing_handles = false;
         self.0.txn_release();
         self.0.batch_wait.wake_all();
     }

@@ -173,6 +173,7 @@ impl BlkState {
     /// and rounding it to a boundary would reset a zone nobody named.
     /// # C: one request
     pub(super) fn issue_zone_mgmt(&self, op: ZoneMgmtOp, start_block: u64) -> KResult<()> {
+        self.check_write_access(BlockOp::Write)?;
         if self.zoned.is_none() { return Err(BlockError::Eopnotsupp); }
         let type_ = mgmt_command(op);
         let sector = if op == ZoneMgmtOp::ResetAll {
@@ -194,6 +195,7 @@ impl BlkState {
     /// past the drive's append limit is therefore refused, not chunked.
     /// # C: one request
     pub(super) fn issue_zone_append(&self, start_block: u64, buffer: &[u8]) -> KResult<u64> {
+        self.check_write_access(BlockOp::Write)?;
         let Some(info) = self.zoned else { return Err(BlockError::Eopnotsupp) };
         let bs = self.blk_size as usize;
         if buffer.is_empty() || buffer.len() % bs != 0 { return Err(BlockError::Einval); }

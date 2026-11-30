@@ -73,6 +73,7 @@ impl CoherentDev {
 }
 
 impl BlockDevice for CoherentDev {
+    fn is_read_only(&self) -> bool { self.inner.is_read_only() }
     fn block_size(&self) -> u32 { self.inner.block_size() }
     /// Cache-coherence wrapping does not change the DAX owner or its aperture.
     fn dax_region(&self) -> Option<crate::DaxRegion> { self.inner.dax_region() }

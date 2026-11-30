@@ -2,18 +2,18 @@
 
 Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
 
-## Verified coverage through B3640
+## Verified coverage through B3658
 
-| Population | Inventory | Oxide passes | Failures in this run | Ignored or pending |
+| Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 11 direct, 5 adapted, 2 partial | 0 in the mapped hosted cases | 332 unmapped, 2 adapted geometries still need BIGALLOC |
-| ext4-specific fstests | 71 | 5 | 1 | 65 unrun |
-| Generic fstests candidates | 809 | 4 | 0 | 805 unrun, applicability unclassified |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 11 adapted, 12 partial | 0 in the mapped hosted cases | 313 unmapped, 2 adapted allocation geometries still need BIGALLOC |
+| ext4-specific fstests | 71 | 9 passes | 1 incomplete | 61 unrun |
+| Generic fstests candidates | 809 | 19 passes | 1 failure | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Ten unchanged fstests ran on both guest kernels. Linux passed all ten. Oxide passed nine and failed one on the latest run of each named case, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Thirty unchanged fstests were attempted on both guest kernels. Linux passed all thirty. Oxide passed twenty-eight, failed generic/755, and ext4/039 remains incomplete, with zero skips. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
@@ -26,7 +26,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Open | C1583 | balloc | 29 | Unmapped. |
 | Partial | C1586 | block_validity | 17 | Three direct, three adapted and two partial cases cover block bounds, zone layout and lifecycle, sparse references, and journal ownership. Nine remain unmapped. |
 | Open | C1583 | dir | 6 | Unmapped. |
-| Open | C1583 | extents | 34 | Unmapped. |
+| Partial | B3658 | extents | 34 | 3 direct, 6 adapted, 10 partial, 15 unmapped. See the conversion and tree results below. |
 | Open | C1583 | extents_status | 33 | Unmapped. |
 | Open | C1583 | fast_commit | 11 | Unmapped. |
 | Open | C1583 | fsmap | 7 | Unmapped. |
@@ -49,13 +49,33 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 23 upstream objects, 350 case registrations. Guest suite inventory contains 71 ext4-specific and 809 generic numbered tests. Applicability and prerequisites must be evaluated per test. A skip remains outside the pass count.
 
+### Extent conversion and tree cases
+
+The comparison revision registers three parameter families under the name `test_split_convert` and 31 additional cases. The local 7.2-rc4 source registers only the three families. The pinned families contain 12, 6 and 12 vectors respectively. Each family counts once in the registration total.
+
+The image tests use 1 KiB blocks, logical blocks 10–12 and physical blocks 100–102. They exhaust real bitmap space with an occupied inline root to force a split allocation. The first family verifies all 12 geometries and data vectors. The second verifies all six through ZERO_RANGE. The third verifies nine through completed direct I/O or writeback. Three non-endio vectors require a per-superblock zeroout limit of zero. Oxide uses a fixed 32 KiB maximum, and its block map has no separately observable extent-status tree. Both high-level registrations therefore have partial coverage.
+
+On the full image, the original conversion returned ENOSPC. The repaired conversion checks the old map and EOF, preserves the requested data and zeroes the remainder required by the original extent state. Tests verify every physical byte against the zero or `X` vector, retain preallocation past EOF, and exercise an external leaf, metadata EIO and an actual project quota. A failed metadata write retains the entire original data extent. The encoded-address, written/unwritten length and merge-predicate cases use the pinned values directly. The case CSV records test names and omissions for each mapped registration.
+
+The full-image cleanup cases also verify that failed allocation across a preexisting mapping returns all newly reserved blocks and that truncating a two-leaf index returns 20 data blocks and both leaf blocks. A bridging insertion now collapses the single leaf back into the inode when four extents fit. The image checks both parent keys, each extent, the released leaf, i_blocks and rollback on an inode-write or bitmap-free error. A failed fallback data write preserves the original split errno and unwritten mapping. The new hosted runs contain 25 extent tests, one VFS preallocation test and one quota test. Registration counts include partial mappings, and separate data-integrity controls do not increase the upstream inventory.
+
+| Remaining extent registrations | Observable contract still to verify |
+|---|---|
+| Root search, multilevel navigation, extent precaching, hole/last-leaf queries, FIEMAP and ES cache | The block lookup API returns physical mappings or a hole. The Linux cases also inspect the nearest path, cached holes and delayed ranges, index traversal, FIEMAP cache flags and xattr extents. |
+| Leaf split, index split | Check the exact parent keys, leaf partition sizes and metadata block counts after the specified insertion sequence. Oxide currently splits overflowing record vectors at their midpoint. |
+| Partial-cluster removal, implied-cluster allocation, cluster mapping | These inputs require BIGALLOC cluster reservation and release. BIGALLOC remains outside current mount admission. |
+| Abutting-neighbor conversion | Transfer just the written edge to its initialized neighbor. The upstream case also disables small-range zeroout through the superblock setting. |
+| Extent shift | Check overlap rejection and logical-overflow rejection at the raw directional-shift entry. Successful user-visible shifts have separate coverage. |
+| Extent swap | Atomically exchange both inodes’ physical subranges and set the donor unwritten state. |
+| Extent transaction credits, fast-commit replay | Compare indexed insertion credit estimates and replay of extent changes in the fast-commit log. |
+
 ### Selecting the next guest cases
 
 The case CSV now includes the upstream group tags and directly invoked prerequisite helpers for all 880 numbered guest tests. Among unrun ext4-specific cases, 34 of 65 carry the upstream quick tag and 46 directly call the scratch-device requirement. Among unrun generic cases, 646 of 805 carry the quick tag and 303 directly call the scratch-device requirement. These categories overlap. Use them to select batches with a shared fixture. Conditional checks, helper arguments and dependencies inside imported functions still need inspection before classifying a test as applicable or unsupported.
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Eleven have direct mappings, five have adapted coverage, two have partial coverage and 332 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. 14 have direct mappings, 11 have adapted coverage, 12 have partial coverage and 313 await comparison. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -111,10 +131,16 @@ Linux and B3641 both kept the calling process in a renamed directory. Before B36
 | Allocate, grow, punch and reclaim | Regressions cover unwritten ranges, sparse growth, short symlink eviction, empty extent roots and obsolete extent-tree blocks. Two allocator ports use single-block clusters. | Match multi-block clusters, fragmented short allocation and boot-time block accounting (KI-0938, KI-0007, KI-0100, KI-0024). |
 | Create, link, rename and unlink | Guest checks cover statx, times and symlink cleanup. Hosted tests cover signed and folded hashes. New directory block reuse was repaired on main. | Port directory, namei and orphan registrations. Verify open-unlinked files, rename and orphan recovery across forced restart. |
 | Share buffered and mapped data | Reads could see stale bytes after disk zeroing. A read-first shared mapping could admit writes without recording modification time. Corrected paths pass zero-range and both mapped cases. Regular ext4 files attach the inode mapping. | Exercise truncate, concurrent writers, fsync and independent mappings. The separate fallback for files lacking an inode mapping has no observed double ownership on regular ext4. DAX still needs live validation (KI-0111). |
-| Sync, journal and checkpoint | Offline e2fsck passed after the named x86 cases. Journal checkpoint throughput is tracked in KI-0303. | Verify fsync/fdatasync ordering, device flush and error propagation, cut power at commit/checkpoint boundaries, replay, then compare durable data and metadata with Linux. |
-| Last unmount and device reuse | The old lazy initializer could overwrite a newly formatted device. The shared ext4 teardown now cancels and drains queued and active work. Three sampled metadata blocks survived reformat and a six-second wait. | Extend repeated detach/reformat under concurrent I/O and delayed writeback. Include failure halfway through mount and shutdown while references remain. |
+| File and filesystem sync | Regular-file `ext4_sync_file` drains the inode mapping and calls `Mount::commit_batch_for` with that inode’s dirty generation. `Ext4SuperOps::sync_fs` selects this mount’s dirty frames, starts the batch on the first pass, and waits for checkpoint and the configured barrier on the second. `commit_timer::tick` shares the mount transaction owner. Hosted controls include [file fsync](../crates/kernel/ext4/tests/fsync_commit_image.rs) and [syncfs persistence](../crates/kernel/ext4/tests/batch_syncfs_persists_image.rs). | Compare syscall return, durable bytes and barrier errors on the same device model. Journal throughput remains in KI-0303. |
+| Crash recovery | `Mount::open_with_behaviour` enters `recover_journal` before the VFS publishes the mount. B3658 scans to the last verified commit, collects revokes within that prefix, and streams surviving blocks home. A read error in any pass reaches the caller. Replay and live checkpoint use the same barrier before clearing the journal start. [Recovery controls](../crates/kernel/ext4/src/jbd2/replay/tests.rs) | KI-0978 through KI-0980. All 33 JBD2 unit cases and 19 journal image cases passed. The [mount failure and retry control](../crates/kernel/ext4/tests/journal_image/recovery.rs) observed an unchanged log after header-read and home-barrier failures, then recovered the committed file bytes on remount. A paired guest recovery run remains outstanding. |
+| Journal format admission | `JournalSuperblock::parse` validates the checksum combination and type. At the merged baseline, unknown incompatible bits and read-only-compatible features passed parsing. Recovery had no fast-commit area or record handler. | Verify format admission with dirty logs that require fast-commit replay and with unknown incompatible feature bits. All 11 fast-commit KUnit registrations remain unmapped. |
+| Orphan recovery | The VFS binds quotas before `RootfsState::set_sb` invokes the persistent orphan walk. Bare `Mount::open` requests the same walk directly. B3658 uses one per-inode recovery operation for both orphan-file and legacy layouts. Failed release stops mount. A linked orphan’s truncate and record removal share a transaction. [Interrupted-truncate control](../crates/kernel/ext4/tests/orphan_truncate_resume_image.rs) | KI-0984. Eight orphan image cases and the interrupted-truncate image case passed. One [fault control](../crates/kernel/ext4/tests/orphan_image.rs) covers linked and unlinked inodes in both layouts, the VFS mount error, raw orphan record and recovery bits after teardown, and inode/block counts and file data after retry. All 22 upstream orphan registrations remain unmapped. |
+| Freeze and thaw | `SuperBlock::freeze_super` drains writers. The merged ext4 freeze callback syncs the filesystem and sets an in-memory flag. Its thaw callback clears the flag. The [hosted freeze control](../crates/kernel/ext4/tests/freeze_image.rs) observes this state. | Check the raw recovery and orphan-present bits during freeze, after a failed flush, and on thaw before writers resume. The case inventory has eight generic freeze-tagged tests, all unrun. |
+| Last unmount and device reuse | `generic_shutdown_super` syncs and evicts inodes before `put_super`. `RootfsState::shutdown` unregisters and drains background work, flushes data and transactions, reaps orphans, releases reservations, then commits the clean mark. Three sampled metadata blocks survived reformat and a six-second wait. | At the merged baseline a read/free failure during orphan reaping or reservation cleanup can reach the clean stamp. Inject each failure and inspect the raw superblock after detach. Repeat device reuse with outstanding I/O. |
 | Persistent root, reboot and shutdown | Historical ledger records missing logs, EIO boots, repeated-boot damage and journal-enabled startup failures (KI-0005, KI-0017, KI-0022, KI-0023). These are outstanding reports, with no fresh reproduction rate in this run. | Boot the same persistent image repeatedly, retain pre/post checks and journal replay outcomes. Verify orderly poweroff separately from reaching a userspace prompt. |
 | Cross-architecture kernel | The ARM release panicked on a deferred wake (KI-0955). CPU1 spun in the terminal panic loop while CPU0 was idle. A matched clean-main control and one repeat of the exact candidate each reached userspace and SysRq in 27 seconds. Both ignored the power button through the 10-second shutdown deadline. | B3634 commit bf1b2d8a3 corrects three reproducible wake-ownership interleavings. Seven targeted hosted checks passed. One repaired ARM SMP boot reached systemd and SysRq in 27 seconds. The power button still timed out. B3635 separately parked the panicked CPU with zero host CPU time in a two-second sample. ARM has no paired fstests result here. |
+
+The pinned inventory has 51 unmapped lifecycle KUnit registrations across orphan (22), superblock (12), fast commit (11) and multiple-mount protection (6). The generic log (79), shutdown (37) and freeze (8) groups are all unrun. These tags overlap and their prerequisites still need classification. New hosted recovery controls do not change the upstream counts.
 
 KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use the case CSV to schedule one owner per previously unrun case with its prerequisites recorded before assigning a second workload.
 
@@ -123,7 +149,7 @@ KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use t
 Run the generator with the pinned Linux ext4 source directory, fstests checkout, complete Cargo test log and one text report per kernel and guest fixture. It reads numbered tests at the pinned fstests commit and rejects duplicate results for the same kernel and case.
 
 ```sh
-python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" --paired-retest B3642 "$LINUX_039" "$OXIDE_039" > scratch/C1583-ext4-cases.csv
+python3 tools/conformance/ext4-matrix.py "$LINUX_EXT4" "$FSTESTS" "$HOSTED_LOG" "$REPORTS"/*-result.log --additional-hosted "$BOUNDS_LOG" --additional-hosted "$ZONE_LOG" --additional-hosted "$REFERENCE_LOG" --additional-hosted "$EXTENT_CASES_LOG" --additional-hosted "$EXTENT_QUOTA_LOG" --additional-hosted "$EXTENT_FALLOC_LOG" --paired-retest B3637 "$LINUX_RETEST" "$OXIDE_RETEST" --paired-retest B3640 "$LINUX_026" "$OXIDE_026" --paired-retest B3642 "$LINUX_039" "$OXIDE_039" > scratch/C1583-ext4-cases.csv
 ```
 
 ## Measured performance
@@ -326,3 +352,63 @@ The thermal worker rearmed a one-second delay as one microsecond. Using typed du
 | User CPU time at delivery | 2.020 s | 2.090 s |
 
 The probe values are one run per build. The upstream suite used its original 0.5-second tolerance on both ARM boots.
+
+## B3658 additional paired coverage
+
+Ten additional unchanged cases ran on matched 4 GiB, two-vCPU x86 guests. Linux passed all ten. Oxide passed ext4/036, ext4/037, generic/029, generic/030, generic/071, generic/568, generic/796 and generic/797. Oxide failed ext4/038 reserved-orphan-head recovery and generic/092 preallocation/truncate extent reporting. No skips. Inputs and complete outputs remain in the single current paired workspace `/home/nd/ai/ext4-current`. The cases CSV records each result. Neither failure is credited as repaired pending rerun.
+
+B3658 batch 2 reran both failures and added ten original cases. Linux passed all twelve. Oxide passed ext4/021, ext4/038, generic/023, generic/024, generic/025, generic/092, generic/245, generic/377, generic/471, generic/799 and generic/806. Generic/755 failed because target ctime did not change after unlink. Generic/471 completed successfully in 520 seconds on Oxide, while Linux recorded zero whole seconds. This candidate predates shared ordinary-mount batching and its timing remains the pre-repair baseline. The complete guest result archive was extracted manually after a host runner parsing failure following the completion sentinel. No case result was inferred from that host error.
+
+### Native behavioral contracts for the 71 ext4 fstests
+
+The external scripts specify observable behavior. The table assigns each numbered case to its production entry point and a native Rust test fixture. The fixture column identifies where to exercise the behavior. Coverage credit requires independently authored assertions, a result, and an input that distinguishes the faulty implementation. Existing tests named here provide starting fixtures. The case CSV separately records observed external runs.
+
+| ext4/ cases | Native assertion and production owner | Rust test fixture or missing capability |
+|---|---|---|
+| 001 | Exercise ZERO_RANGE on holes, unwritten and written extents. Check bytes at the edges, extent state and EOF via the mounted file. | `zero_range_image`, `unwritten_convert_image`, VFS fallocate |
+| 003, 058 | Exercise multi-block allocator normalization on BIGALLOC and allocation pressure in groups of 256 blocks respectively. Remount and verify allocated blocks and counters. | `mballoc_conformance`, `balloc_image`. 003 needs cluster-aware allocation. |
+| 004, 023 | Restore a stream dump of a populated filesystem and compare both namespaces. Separately verify that a metadata-rich populated image can be saved, checked and reopened. | Mounted-file creation, attributes, read and readdir plus external dump/restore and e2fsprogs oracles. |
+| 005 | Request extent-to-indirect migration of a file with an initial hole. Verify the map and file contents across success or refusal. | `fs_ioc_flags_image`, VFS fileattr, `extent_rw/legacy` |
+| 006 | Populate a checksummed disk, apply reproducible corruptions, exercise mount and file operations, then check repair convergence and exercise the repaired image. | `csum_image`, `e2fsck_image`. Retain mutation locations and expected outcomes per input. |
+| 007, 008 | Corrupt the primary superblock or group descriptors. Reject the bad image at mount, then exercise the repaired filesystem. | `Mount::open`, `mount_image`, `csum_image` |
+| 009, 010 | Corrupt block or inode bitmaps. Attempt allocation through fallocate or create respectively, check refusal or constrained progress, repair and repeat. | `balloc_image`, `ialloc_image`, `e2fsck_image` |
+| 011, 012 | Admit a healthy MMP/journal image, reject a corrupted MMP block or internal journal superblock, then admit the repaired image. | Mount admission, MMP feature owner, JBD2 decoder, `journal_image`. MMP support needs a healthy read-write control. |
+| 013, 014 | Corrupt a populated inode-table block or the root directory block. Exercise lookups and modifications and check the repaired tree and allocation state. | Inode load and root-directory lookup, `dir_rw_image`, external repair |
+| 015, 016, 017, 018 | Exercise the owner that consumes each damaged block. Append through a corrupt extent tree, mkdir through a corrupt leaf or HTree, and set an attribute with a corrupt external EA block respectively. Verify successful operations after repair. | `extent_rw_image`, `dir_rw_image`, `indexed_casefold`, `xattr_external_image` |
+| 019 | Overwrite the data of a block-backed symlink. Lookup fails both before and after offline repair while the filesystem remains structurally valid. | VFS name resolution and ext4 symlink data read, `walk_image` |
+| 020, 307, 308 | Move extents against a donor. Check a sub-block EOF, compare file digests after compaction, and compare data and FIEMAP through two swaps respectively. | ext4 MOVE_EXT ioctl, direct/block mapping and FIEMAP. `fiemap_image` covers the observation side. |
+| 021 | Mount with a high journal sequence, create an inode and repeatedly fdatasync it. Check progress and correct transaction selection. | VFS fsync and mount transaction owner, `fsync_commit_image` |
+| 022, 026 | Increase the requested extra inode size with differently placed attrs, then inspect surviving attrs and slot size. For EA_INODE, check attribute sizes on either side of the in-inode/external boundary and reference accounting. | Inode metadata dirtying and `xattr`, `xattr_image`, `xattr_external_image` |
+| 024 | Create an encrypted partial-block file through a real policy/key, seed it as a linked orphan, and recover it during mount. | fscrypt and session keyring feeding `ialloc/orphan`; plain orphan coverage alone exercises a different path. |
+| 025 | Reject an impossible first meta block group on a BIGALLOC and META_BG image without damaging metadata. Include a healthy same-feature image. | Checked ext4 group geometry at mount admission, `mount_image` |
+| 027, 028, 029 | GETFSMAP must identify group metadata, bitmaps and inode tables, return identical records across batch sizes, and report a separately identified external journal device. | Filesystem-level GETFSMAP dispatch, group allocator and journal mapping. 029 needs two block devices. FIEMAP describes a different address space. |
+| 030, 031, 047 | On DAX media verify data through journal-mode switching and through inline-data handling. Verify attempts to set the DAX inode flag on inline data return the expected error. | `rootfs/inode/dax`, fileattr owner in `rootfs/inode/meta`, `mount/inline`, PMEM-backed block fixture |
+| 032, 033, 035 | Online grow across BIGALLOC cluster/group boundaries, the maximum representable inode count, and 1 KiB reserved-descriptor boundaries respectively. Check success/refusal at both sides and verify reopened geometry. | Resize ioctl and allocator/GDT publication. Use a sparse block-device fixture for the near-2³² inode case. |
+| 034, 055 | Enforce hard user quota while performing an unwritten conversion under dioread_nolock,nodelalloc. Separately exercise ownership transfer and create/unlink against a malformed quota index. | `quota_buffered_writeback_image`, `quota_owner_project_transfer_image`, `quota_qtree_failures_image` |
+| 036, 037, 038 | Recover a still-linked orphan. Check noload admission on a recovery-marked image. Reject or discard malformed orphan entries while preserving reserved inodes and their allocation bits. | `orphan_truncate_resume_image`, `readonly_mount_image`, `orphan_image`; all through mount admission. |
+| 039, 050, 051 | Toggle an individual file's journaling mode during writes up to ENOSPC. Check checkpoint-with-zeroout via ioctl and inspect the entire journal after the superblock. Force shutdown, remount and validate the superblock checksum and counters. | `fs_ioc_flags_image`, `fsync_commit_image`, ioctl dispatch to JBD2 checkpoint and mount shutdown |
+| 040, 041 | Load an inode with an invalid signed size, then try a buffered append at −1 and a direct append at −512. Verify safe rejection and no wrapped allocation. | Inode load, regular-file append and direct I/O, `extent_rw_image` |
+| 042, 043, 044 | Compare statfs overhead accounting in ext variants, then verify time precision on 128-byte and 256-byte inode formats via live stat and disk. | VFS StatFs, `mount_opt_effects_image`, `signed_timestamps_image`, `ext3_mount_image` |
+| 045, 048, 052 | Exercise the 65k subdirectory link threshold, check deleted dirent names are erased on deletion/conversion/split by inspecting raw blocks, and validate a deep LARGE_DIR after sustained directory growth. | `rootfs/inode/links`, `mount/dirs`, `htree`, `dir_rw_image`. Preserve distinct shallow, deep and raw-byte assertions. |
+| 046, 054, 271 | Check written data across a 5 GiB preallocated file and remount, reject a write through a deliberately inconsistent extent index without partially updating the tree, and sparse-write/truncate a synchronous file under noload. | `extent_rw_image`, `unwritten_convert_image`, `zero_range_image`, `mount/transaction` |
+| 049, 305 | A valid filesystem with large inode slots and small inode groups stays writable after background activity. Concurrent reads of ext4 mb_groups must survive repeated detach/reattach. | `itable_init`, mount lifecycle and procfs ext4 publication. Verify the proc entry exists and a successful read occurs before racing teardown. |
+| 053 | Check mount/remount acceptance, rejection and published state across pairs of options, quota activation, journal device selection and dummy encryption. | VFS fs_context, `mount_opts`, `quota_mount_opts_image`, `quota_remount_image`; an active external journal and active quotas must exercise their real owners. |
+| 056, 059, 060, 306 | Check sparse_super2 grow refusal and on-disk geometry, reject inconsistent reserved GDT with resize_inode off, grow a valid filesystem with resize_inode off, and allocate new blocks to a legacy indirect-format file after growth. | Resize ioctl, GDT/superblock, `extent_rw/legacy`, independent reopen and e2fsck |
+| 057 | Set and get fresh UUIDs while writers run on a metadata_csum_seed filesystem. Verify identity and metadata checksums after reopen. | ext4 UUID ioctl and superblock persistence |
+| 061, 062, 063 | Exercise atomic multiwriter I/O through unwritten conversion, atomic I/O under truncation and allocation pressure, and one multi-block atomic write spanning separately recorded contiguous extents. Check data units for tearing. | Block atomic units, VFS statx and RWF_ATOMIC, ext4 direct I/O and extent conversion. Include a device that actually advertises the requested units. |
+| 301, 302, 303, 304 | Defragment concurrently with direct I/O to the file, buffered I/O to the file plus direct I/O to the donor, two movers sharing a donor, and randomized inplace compaction respectively. | MOVE_EXT ioctl and extent locking vs direct/buffered I/O. `dio_polled_image` provides file I/O fixtures. |
+
+The paired harness currently exposes 512 MiB test and scratch virtio-blk devices. Read-only inspection of its base image and prepared payload found the e2fsprogs programs debugfs, e2image, e2fsck, mke2fs, resize2fs, tune2fs, dumpe2fs and e4defrag, plus keyctl, dmsetup, losetup, attr tools and staged xfs_io and compiled fstests helpers. The following prerequisites affect external guest verification and the design of native fixtures.
+
+| Cases | Additional prerequisite |
+|---|---|
+| 004, 006 | The guest lacks dump/restore and e2fuzz respectively. The population helper also uses dumpe2fs, e2image, punch-alternating, popdir.pl and optionally Python/popattr.py. |
+| 024 | The kernel must create a session keyring, accept an ext4 v1 encryption policy with the selected content and filename ciphers, write the file and recover it. The presence of keyctl alone does not exercise this. |
+| 029 | The runner needs a separate `SCRATCH_LOGDEV` and `USE_EXTERNAL=yes`. The evidence disk carries guest results. |
+| 030, 031, 047 | Provide a guest-visible filesystem DAX device, support for the requested DAX mount options, and inline data for 031/047. The current run attaches ordinary virtio-blk devices. |
+| 032, 052, 053 | Loop control, registration in /proc/devices, and a usable backing store are required. 052 uses a 20 GiB sparse file with 400,020 inodes on TEST. 053 uses a 10 MiB loop journal and 1 GiB scratch. |
+| 033 | Device mapper zero and snapshot targets, 4 GiB minimum scratch backing and the ext4 resize helper are required for the huge sparse logical device. |
+| 034, 053, 055 | The base image lacks quota, setquota, quotacheck, quotaon and repquota. The suite probes quota sysctls and V2 format support. The nobody account exists. 055 additionally requires the absent fsgqa and fsgqa2 accounts. |
+| 045, 046, 048, 056, 059, 060, 306 | Provision sufficient inode and block geometry. 045 creates more than 65,000 directories. 046 requires 6 GiB scratch, 048 formats 1 GiB, 056 requires 2 GiB, 059 requires 1 GiB, 060 requires 9 GiB and 306 grows to 1 GiB. |
+| 061, 062, 063 | The block device and mounted file must report usable atomic write units. 063 needs a filesystem maximum of at least two blocks and xfs_io with pwrite -A. 061/062 need an atomic-capable fio with libaio, which the guest lacks. |
+| 020, 301–304, 307, 308 | The defrag probe requires working MOVE_EXT, e4defrag, e4compact and FIEMAP. The concurrent 301–304 workloads also need fio with e4defrag and libaio engines, plus direct I/O. |

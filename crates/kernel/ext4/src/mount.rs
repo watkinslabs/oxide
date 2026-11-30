@@ -29,6 +29,8 @@ use crate::superblock::{Superblock, SuperblockError};
 
 mod blocks;
 mod batch;
+mod ordered;
+pub(crate) use ordered::OrderedCommit;
 mod core;
 pub(crate) use core::gdt_block_byte_offset_for;
 mod csum_trace;
@@ -55,6 +57,7 @@ pub(crate) use io::write_byte_range as io_write_byte_range;
 /// Errors at the Mount layer.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MountError {
+    ReadOnly,
     BlockIo,
     JournalAborted,
     Superblock(SuperblockError),
@@ -100,6 +103,10 @@ pub enum MountError {
     /// VFS quota layer rejected or failed accounting.
     Quota(vfs::VfsError),
 }
+
+/// Background writer and put_super ownership, serialized across remount.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WritebackState { Writable, ReadOnly, Closed }
 
 /// One persistent owner for a filesystem metadata block.  The clean bytes
 /// live in `metadata_cache`; this object is the synchronization identity, just
@@ -271,8 +278,11 @@ pub struct MountState {
     pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
     /// Number of contexts with at least one live batch frame. Maintained with
     /// `handles` under `state`; the running-update predicate stays O(1).
+    /// Close new top-level handles while the commit owner drains admitted updates.
+    pub(crate) sealing_handles: bool,
     pub(crate) active_handles: usize,
     pub(crate) next_generation: u64,
+    pub(crate) ordered: ordered::OrderedInodes,
     pub(crate) running_generation: u64,
     pub(crate) committed_generation: u64,
     pub(crate) barrier_generation: u64,
@@ -304,7 +314,9 @@ pub struct Mount {
     /// from publishing a descriptor image assembled from stale bytes.
     pub(crate) gdt_lock: sched::live::Mutex<()>,
     /// Serializes background filesystem I/O with the last superblock shutdown.
-    pub(crate) background_active: sched::live::Mutex<bool>,
+    pub(crate) background_active: sched::live::Mutex<WritebackState>,
+    /// Serializes the orphan chain and slot allocation across concurrent journal handles.
+    pub(crate) orphan_lock: sched::live::Mutex<()>,
     pub(crate) quota_sb: Spinlock<Weak<vfs::SuperBlock>, SuperblockLockClass>,
     /// This volume's error history, seeded at open from the superblock and
     /// extended by every filesystem error this mount finds. Lives on the mount
@@ -334,7 +346,7 @@ pub struct Mount {
     /// writes; those writes must not recursively start another batch commit.
     /// Linux's ordered-data phase completes writeback before the metadata
     /// commit, so nested `maybe_commit_batch` calls defer to this owner.
-    pub(crate) committing_batch: ::core::sync::atomic::AtomicBool,
+    pub(crate) commit_owner: ::core::sync::atomic::AtomicU64,
     /// The running batch has grown past its block budget and wants a commit.
     /// Set by the operation that filled it and cleared by the commit; the
     /// operation does NOT commit on its own stack. Committing there put the

@@ -49,17 +49,28 @@ impl Ext4FrameStore {
         Ok(())
     }
 
+    /// Keep the prefix of the last folio, including dirty bytes. Revoke file
+    /// and private mappings beyond EOF before and after removing cache pages.
+    /// Caller holds the mapping semaphore exclusively. # C: O(resident pages + VMAs)
+    pub(crate) fn truncate_pages(&self, inode: &vfs::Inode, size: u64) -> vfs::KResult<()> {
+        let first = size.div_ceil(PG as u64);
+        let rmap = inode.file_rmap();
+        rmap.unmap_truncate_range(first, u64::MAX);
+        self.invalidate_range(size, u64::MAX);
+        rmap.unmap_truncate_range(first, u64::MAX);
+        if !size.is_multiple_of(PG as u64) {
+            self.zero_cached_range(size, first.saturating_mul(PG as u64))?;
+        }
+        Ok(())
+    }
+
     /// Drop+`dec_ref` every resident frame whose whole page lies in
     /// `[start, end)` (Linux `truncate_inode_pages_range`), clearing dirty
     /// tags. A page is a victim iff `i·PG >= start && (i+1)·PG <= end`; pass a
-    /// page-floored `start` (e.g. truncate floors i_size) to also drop the
-    /// partial page so a refault re-reads zeros. Returns frames dropped.
+    /// page-aligned `start` to include that page. Returns frames dropped.
     /// # C: O(pages in range)
     pub(crate) fn invalidate_range(&self, start: u64, end: u64) -> usize {
-        // `start` is a byte offset at or before the first fully covered page;
-        // callers pass a page floor for truncate/invalidate. Rounding up here
-        // skips page zero for `[0, ...]` and leaves stale cached data visible.
-        let lo = start / PG as u64;                         // first FULLY-covered page
+        let lo = start.div_ceil(PG as u64);                 // first fully covered page
         let hi = if end == u64::MAX { u64::MAX } else { end / PG as u64 }; // exclusive
         if lo >= hi { return 0; }
         // Pick and unpublish each victim under ONE pages lock. Apart from

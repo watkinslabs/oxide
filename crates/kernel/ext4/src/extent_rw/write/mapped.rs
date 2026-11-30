@@ -7,7 +7,7 @@ use crate::mount::{Mount, MountError};
 
 pub(super) enum WriteError {
     Direct(MountError),
-    Undo { cause: MountError, old_size: u64, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
+    Undo { cause: MountError, old_size: u64, old_sectors: u32, allocated: Vec<u32>, reserved: Vec<ReservedRun>,
            unused_from: Option<Vec<usize>> },
 }
 
@@ -22,12 +22,12 @@ impl WriteError {
     #[cold]
     #[inline(never)]
     pub(super) fn finish(self, mount: &Mount, ino: u32) -> MountError {
-        let (cause, old_size, allocated, reserved, unused_from) = match self {
+        let (cause, old_size, old_sectors, allocated, reserved, unused_from) = match self {
             Self::Direct(error) => return error,
-            Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
-                (cause, old_size, allocated, reserved, unused_from),
+            Self::Undo { cause, old_size, old_sectors, allocated, reserved, unused_from } =>
+                (cause, old_size, old_sectors, allocated, reserved, unused_from),
         };
-        let result = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+        let result = mount.rollback_allocated_logical_blocks(ino, old_size, old_sectors, &allocated);
         restore_group_reservations(mount, &reserved);
         if let Some(offsets) = unused_from {
             for (run, used) in reserved.iter().zip(offsets) {
@@ -61,6 +61,7 @@ impl Mount {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
         let cur_size = inode.size;
+        let old_sectors = inode.i_blocks as u32;
         let end = off + data.len() as u64;
         let new_size = core::cmp::max(cur_size, end);
         let cur_blocks = (cur_size + bs - 1) / bs;
@@ -192,7 +193,7 @@ impl Mount {
                         // ordinary allocator serve this logical block.
                         Ok(false) => { physical = None; pa_phys = None; }
                         Err(e) => {
-                            return Err(WriteError::Undo { cause: e, old_size: cur_size,
+                            return Err(WriteError::Undo { cause: e, old_size: cur_size, old_sectors,
                                 allocated, reserved, unused_from: None });
                         }
                     }
@@ -209,7 +210,7 @@ impl Mount {
                             let _ = self.free_block(block);
                         }
                     }
-                    return Err(WriteError::Undo { cause: e, old_size: cur_size,
+                    return Err(WriteError::Undo { cause: e, old_size: cur_size, old_sectors,
                         allocated, reserved, unused_from: Some(reserved_at) });
                 }
                 // The inserter updates `ib` through the same journal-visible
@@ -231,11 +232,11 @@ impl Mount {
             written += copy_len;
         }
         if let Err(e) = self.flush_pending_data_writes(inode, pending) {
-            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
+            return Err(WriteError::Undo { cause: e, old_size: cur_size, old_sectors, allocated, reserved, unused_from: None });
         }
         // Persist the (potentially partial-block) i_size.
         if let Err(e) = self.set_inode_size(ino, new_size) {
-            return Err(WriteError::Undo { cause: e, old_size: cur_size, allocated, reserved, unused_from: None });
+            return Err(WriteError::Undo { cause: e, old_size: cur_size, old_sectors, allocated, reserved, unused_from: None });
         }
         for run in &reserved {
             if let Some(start) = run.prefix_start {

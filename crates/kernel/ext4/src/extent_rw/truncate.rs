@@ -9,13 +9,18 @@ impl Mount {
     /// Truncate `ino` to `new_len`, freeing trailing data and extent metadata.
     /// # C: O(N_extents) + N_blocks_freed I/O
     pub fn truncate_inode(&self, ino: u32, new_len: u64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.truncate_inode_inner(ino, new_len, None, true))
+        self.run_journaled(|m| {
+            let inode = m.read_inode(ino)?;
+            m.truncate_inode_inner(inode, inode.size, new_len, None, true)
+        })
     }
 
-    pub(crate) fn truncate_inode_with_meta(&self, ino: u32, new_len: u64, meta: InodeMetaUpdate)
+    /// Buffered writes can extend i_size before writeback updates the disk inode.
+    /// The caller samples the live EOF under the mapping invalidate lock.
+    pub(crate) fn truncate_file_inode(&self, ino: u32, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>)
         -> Result<(), MountError>
     {
-        self.run_journaled(|m| m.truncate_inode_inner(ino, new_len, Some(meta), true))
+        self.run_journaled(|m| m.truncate_inode_inner(m.read_inode(ino)?, old_size, new_len, meta, true))
     }
 
     /// Final-deletion truncate. The namespace layer releases the inode's full
@@ -28,16 +33,15 @@ impl Mount {
             if inode.i_blocks == 0 || inode.fast_symlink_target().is_some() || !(inode.is_reg() || inode.is_dir() || inode.is_link()) {
                 return Ok(());
             }
-            m.truncate_inode_inner(ino, 0, None, false)
+            m.truncate_inode_inner(inode, inode.size, 0, None, false)
         })
     }
 
-    pub(super) fn truncate_inode_inner(&self, ino: u32, new_len: u64, meta: Option<InodeMetaUpdate>, account_quota: bool)
+    fn truncate_inode_inner(&self, mut inode: inode::Inode, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>, account_quota: bool)
         -> Result<(), MountError>
     {
         let bs = self.sb.block_size as u64;
-        let mut inode = self.read_inode(ino)?;
-        let cur_size = inode.size;
+        let ino = inode.ino;
         // Inline payload bytes must be converted before truncate chooses an
         // extent or legacy pointer-tree owner; they are never indirect roots.
         if inode.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
@@ -45,18 +49,17 @@ impl Mount {
             inode = self.read_inode(ino)?;
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.truncate_legacy_inode_inner(ino, new_len, meta, account_quota);
+            return self.truncate_legacy_inode_inner(&inode, old_size, new_len, meta, account_quota);
         }
-        if new_len > cur_size {
+        if new_len > old_size {
             // Growth exposes zeros without allocating the new EOF block.
-            if cur_size % bs != 0 {
-                self.zero_block_part(&inode, cur_size, (new_len - cur_size).min(bs - cur_size % bs))?;
+            if old_size % bs != 0 {
+                self.zero_block_part(&inode, old_size, (new_len - old_size).min(bs - old_size % bs))?;
             }
             return self.set_inode_size_with_meta(ino, new_len, meta);
         }
-        // A shrink invalidates every logical PA tail at and beyond the old
-        // EOF. Linux discards inode preallocation before truncating.
-        if new_len < cur_size { self.release_inode_prealloc(ino)?; }
+        // Even an unchanged EOF can have KEEP_SIZE extents beyond it.
+        self.release_inode_prealloc(ino)?;
         // Shrink path. Free every data block at logical index >= blocks_keep
         // and reclaim any extent-tree metadata block that becomes orphaned.
         let blocks_keep = (new_len + bs - 1) / bs;

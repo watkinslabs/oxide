@@ -191,6 +191,31 @@ impl FileRmap {
         })
     }
 
+    /// Change verified shared-file PTEs during writeback. The interval sequence
+    /// identifies the exact published mapping, including its backing offset.
+    /// A replacement at the same VA gets a new sequence. The PTE operation
+    /// must be nonblocking and verify the expected frame. Shootdowns run after
+    /// releasing both locks. # C: O(N_vmas + visits log N_vmas)
+    pub fn clean_shared_page(
+        &self, index: u64, mut protect: impl FnMut(&AddressSpace, u64) -> bool,
+        mut flush: impl FnMut(&AddressSpace, u64),
+    ) {
+        self.visit_range(index, index.saturating_add(1), |seq, mm, va, _, _| {
+            if self.with_writable_pte(seq, &mm, || protect(&mm, va)) {
+                flush(&mm, va);
+            }
+        });
+    }
+
+    fn with_writable_pte(&self, seq: u64, mm: &AddressSpace, protect: impl FnOnce() -> bool) -> bool {
+        let _pt = mm.lock_page_table();
+        let state = self.state.lock();
+        let Ok(i) = state.targets.binary_search_by_key(&seq, |t| t.seq) else { return false; };
+        // This bit belongs only to shared mappings admitted with MAYWRITE.
+        // Private COW aliases and permanently read-only leaves need no rearm.
+        state.targets[i].may_write && protect()
+    }
+
     /// Yield the live VMA spans intersecting file-page range `[first, end)`.
     /// An increasing publication cursor makes this allocation-free: truncate cannot
     /// abandon PTE revocation because heap allocation failed. The callback
@@ -198,7 +223,12 @@ impl FileRmap {
     pub fn walk_range<F: FnMut(Arc<AddressSpace>, u64, u64, u64)>(
         &self, first: u64, end: u64, mut f: F,
     ) -> KResult<()> {
-        if end <= first { return Ok(()); }
+        self.visit_range(first, end, |_, mm, va, page, pages| f(mm, va, page, pages));
+        Ok(())
+    }
+
+    fn visit_range(&self, first: u64, end: u64, mut f: impl FnMut(u64, Arc<AddressSpace>, u64, u64, u64)) {
+        if end <= first { return; }
         let mut after = 0;
         loop {
             let visit = {
@@ -218,9 +248,8 @@ impl FileRmap {
             // Never call into an mm while the i_mmap interval lock is held: a
             // concurrent munmap/mprotect detaches under its VMA lock and must
             // not invert that order against pageout's PTE/VMA revalidation.
-            f(mm, va, page, pages);
+            f(seq, mm, va, page, pages);
         }
-        Ok(())
     }
 
     /// Invalidate speculative PTE installs before removing or write-protecting

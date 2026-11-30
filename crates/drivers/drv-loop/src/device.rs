@@ -179,6 +179,10 @@ impl LoopDevice {
 }
 
 impl BlockDevice for LoopDevice {
+    fn is_read_only(&self) -> bool {
+        self.state.lock().as_ref().is_some_and(|bound| bound.flags & LO_FLAGS_READ_ONLY != 0 || !bound.backing.writable())
+    }
+
     /// The device always addresses in 512-byte sectors whatever logical block
     /// size it advertises, so capacity arithmetic has one unit. # C: O(1)
     fn block_size(&self) -> u32 { SECTOR_BYTES as u32 }

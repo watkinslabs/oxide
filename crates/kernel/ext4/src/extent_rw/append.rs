@@ -265,6 +265,9 @@ impl Mount {
             return Ok(logical);
         }
 
+        let only_leaf = if hdr.depth == 1 && hdr.entries == 1 {
+            Some(inode::parse_extent_idx(&i_block, &hdr, 0).ok_or(MountError::NotFound)?.leaf_lba())
+        } else { None };
         let hint_group = Self::extent_hint_group(self, &leaf_extents, logical);
         let spb = self.sb.sectors_per_block();
         // Linux charges each allocation as it happens, never a prediction:
@@ -311,6 +314,22 @@ impl Mount {
         if let Err(e) = Self::insert_extent_record(&mut simulated_extents, new_extent) {
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
         }
+        // A single external leaf whose merged records fit in the inode can be
+        // dropped in this transaction. One data block replaces one metadata
+        // block, so both the sector count and the quota charge stay constant.
+        if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4) {
+            Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
+            if let Err(e) = self.account_i_blocks_delta(ino, data_charged, prev_i_blocks) {
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+            }
+            let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, prev_i_blocks)
+                .and_then(|()| self.free_block(leaf));
+            if let Err(e) = result {
+                let _ = self.free_block(phys);
+                return Err(e);
+            }
+            return Ok(logical);
+        }
         let extra_meta_sectors = match self.extra_meta_sectors_for_insert(&i_block, &hdr, logical, simulated_extents.len()) {
             Ok(v) => v,
             Err(e) => return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e)),
@@ -331,7 +350,7 @@ impl Mount {
             self.free_allocated_blocks(&allocated_meta_blocks);
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, Some(phys), &[], MountError::CorruptExtentTree));
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, extra_meta_sectors, true) {
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, charged_i_blocks) {
             self.free_allocated_blocks(&allocated_meta_blocks);
             let _ = self.free_block(phys);
             return Err(e);

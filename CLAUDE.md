@@ -46,6 +46,8 @@ Form: `<doc>§<sec>` (e.g. `13§4`). Every reference must resolve. When user say
 
 ## Semantic verification (HARD RULE)
 
+Linux sources are behavioral reference material. Write independent native implementations and tests against Oxide APIs from verified observable contracts. Keep upstream source downloads outside this repository. External test suites may provide independent compatibility comparisons.
+
 Verify externally defined behavior (errno values, error ordering, capability checks, layouts, flag masks) against complete primary reference material before claiming it. Never assert from memory or summaries. Repository comments/docs state only the resulting ABI, observable behavior, invariant, or standard section — never name, path-link, quote, or cite external implementation source files. Tests are the durable provenance: encode verified behavior and error ordering so the contract is re-checkable without citing another codebase.
 
 **Validate the kernel from outside the implementation.** For a changed cross-subsystem contract, exercise the actual userspace entry points together. Run the applicable unmodified upstream test on Linux and Oxide with matched inputs. Where no upstream case covers the interaction, use the same focused userspace probe on both. Check the observation the caller depends on, including errors and ordering. For storage and lifetime changes, verify persistence with an independent reader or offline checker. When asynchronous work is involved, cover both queued and in-flight work across teardown and reuse. A hosted test can isolate the cause. Report guest results, skips, and unverified cases separately.

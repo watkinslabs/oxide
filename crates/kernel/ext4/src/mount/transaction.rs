@@ -133,7 +133,19 @@ impl Mount {
     fn run_batch_handle<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
     {
-        self.txn_acquire();
+        let me = ctx_id();
+        loop {
+            self.txn_acquire();
+            let admitted = {
+                let state = self.state.lock();
+                !state.sealing_handles || state.handles.contains_key(&me)
+            };
+            if admitted { break; }
+            self.txn_release();
+            // SAFETY: top-level admission waits with the transaction gate released.
+            unsafe { sched::live::wait_event_uninterruptible(&self.batch_wait,
+                || !self.state.lock().sealing_handles); }
+        }
         if let Err(e) = self.check_journal_writable() { self.txn_release(); return Err(e); }
         if !self.batch_is_running() {
             let r = self.run_journaled_inner(f, false);
@@ -362,8 +374,8 @@ impl Mount {
         let tid = s.running_generation;
         if tid == 0 { return; }
         let e = s.inode_generations.entry(ino).or_insert((0, 0));
-        e.0 = tid;
-        if datasync { e.1 = tid; }
+        e.0 = e.0.max(tid);
+        if datasync { e.1 = e.1.max(tid); }
     }
 
     pub(crate) fn inode_sync_needed(&self, ino: u32, datasync: bool) -> bool {

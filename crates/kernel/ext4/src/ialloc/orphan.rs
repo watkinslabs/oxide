@@ -2,11 +2,10 @@
 
 use alloc::vec::Vec;
 use crate::gdt;
-use crate::inode::{Inode, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
+use crate::inode::{Inode, I_OFF_DTIME, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
 use crate::mount::{Mount, MountError};
 use crate::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
 
-const I_OFF_DTIME: usize = 0x14;
 const ORPHAN_FILE_MAGIC: u32 = 0x0B10_CA04;
 
 impl Mount {
@@ -35,20 +34,25 @@ impl Mount {
     fn orphan_file_add(&self, ino: u32) -> Result<bool, MountError> {
         let file = self.orphan_file_inode()?;
         let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
+        let mut vacant = None;
         for logical in 0..blocks {
             let phys = self.resolve_pblock(&file, logical)?;
-            let mut data = self.read_file_block_meta(&file, logical)?;
+            let data = self.read_file_block_meta(&file, logical)?;
             let cap = self.orphan_file_capacity(&file, phys, &data)?;
             for slot in 0..cap {
                 let off = slot * 4;
-                if data[off..off+4] == [0; 4] {
-                    data[off..off+4].copy_from_slice(&ino.to_le_bytes());
-                    stamp_orphan(&self.sb, &file, phys, &mut data);
-                    self.write_file_block_meta(&file, logical, &data)?;
-                    self.set_orphan_present(true)?;
-                    return Ok(true);
-                }
+                let existing = u32::from_le_bytes(data[off..off+4].try_into().unwrap());
+                if existing == ino { return Ok(true); }
+                if existing == 0 && vacant.is_none() { vacant = Some((logical, phys, off)); }
             }
+        }
+        if let Some((logical, phys, off)) = vacant {
+            let mut data = self.read_file_block_meta(&file, logical)?;
+            data[off..off+4].copy_from_slice(&ino.to_le_bytes());
+            stamp_orphan(&self.sb, &file, phys, &mut data);
+            self.write_file_block_meta(&file, logical, &data)?;
+            self.set_orphan_present(true)?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -90,7 +94,7 @@ impl Mount {
 
     /// Snapshot every non-zero orphan-file slot before recovery mutates it.
     /// # C: O(orphan-file blocks * slots)
-    fn orphan_file_entries(&self) -> Result<Vec<u32>, MountError> {
+    pub(crate) fn orphan_file_entries(&self) -> Result<Vec<u32>, MountError> {
         let file = self.orphan_file_inode()?;
         let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
         let mut out = Vec::new();
@@ -127,53 +131,69 @@ fn stamp_orphan(sb: &crate::superblock::Superblock, inode: &Inode, phys: u64, da
 }
 
 impl Mount {
-    /// Add `ino` to the persistent orphan list. # C: O(1) metadata transaction
+    /// Find an inode in the transaction's legacy orphan chain. The head's
+    /// predecessor is zero. # C: O(orphan inodes)
+    fn orphan_predecessor(&self, head: u32, ino: u32) -> Result<Option<u32>, MountError> {
+        let mut previous = 0;
+        let mut cur = head;
+        let mut remaining = self.sb.inodes_count;
+        while cur != 0 {
+            if remaining == 0 || cur > self.sb.inodes_count { return Err(MountError::BadBlock); }
+            if cur == ino { return Ok(Some(previous)); }
+            previous = cur;
+            let (bytes, _) = self.read_inode_bytes(cur)?;
+            cur = u32::from_le_bytes(bytes[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap());
+            remaining -= 1;
+        }
+        Ok(None)
+    }
+
+    /// Add an unlinked or truncated inode to the journal's recovery records.
+    /// Filesystems without a journal retain the open inode via its VFS owner.
+    /// # C: O(orphan inodes + orphan-file slots)
     pub fn orphan_add(&self, ino: u32) -> Result<(), MountError> {
+        if !self.has_data_journal() { return Ok(()); }
         self.run_journaled(|m| {
+            // SAFETY: filesystem mutations run in sleepable process context.
+            let _chain = unsafe { m.orphan_lock.lock() };
+            let head = m.read_sb_last_orphan()?;
+            if m.orphan_predecessor(head, ino)?.is_some() { return Ok(()); }
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
                 && m.orphan_file_add(ino)? { return Ok(()); }
-            let head = m.read_sb_last_orphan()?;
-            if head == ino { return Ok(()); }
-            let (mut bytes, _off) = m.read_inode_bytes(ino)?;
+            let (mut bytes, _) = m.read_inode_bytes(ino)?;
             bytes[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&head.to_le_bytes());
             m.write_inode_bytes(ino, &bytes)?;
             m.set_sb_last_orphan(ino)
         })
     }
 
-    /// Remove `ino` from the persistent orphan list. # C: O(N_orphans)
+    /// Remove a journaled orphan during ordinary inode operations. # C: O(orphan inodes + slots)
     pub fn orphan_del(&self, ino: u32) -> Result<(), MountError> {
+        if !self.has_data_journal() { return Ok(()); }
+        self.orphan_del_recovery(ino)
+    }
+
+    /// Remove a persistent recovery record, including a chain inherited on a
+    /// filesystem now mounted without a journal. # C: O(orphan inodes + slots)
+    pub(crate) fn orphan_del_recovery(&self, ino: u32) -> Result<(), MountError> {
         self.run_journaled(|m| {
+            // SAFETY: filesystem mutations run in sleepable process context.
+            let _chain = unsafe { m.orphan_lock.lock() };
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
                 && m.orphan_file_del(ino)? { return Ok(()); }
             let head = m.read_sb_last_orphan()?;
-            let (bytes, _off) = m.read_inode_bytes(ino)?;
-            let next = u32::from_le_bytes([
-                bytes[I_OFF_DTIME], bytes[I_OFF_DTIME + 1],
-                bytes[I_OFF_DTIME + 2], bytes[I_OFF_DTIME + 3],
-            ]);
-            if head == ino {
+            let Some(previous) = m.orphan_predecessor(head, ino)? else { return Ok(()); };
+            let (mut bytes, _) = m.read_inode_bytes(ino)?;
+            let next = u32::from_le_bytes(bytes[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap());
+            if next > m.sb.inodes_count || next == ino { return Err(MountError::BadBlock); }
+            if previous == 0 {
                 m.set_sb_last_orphan(next)?;
-            } else if head != 0 {
-                let mut cur = head;
-                let mut guard = m.sb.inodes_count;
-                while cur != 0 && cur != ino && guard > 0 {
-                    guard -= 1;
-                    let (mut bytes, _off) = m.read_inode_bytes(cur)?;
-                    let following = u32::from_le_bytes([
-                        bytes[I_OFF_DTIME], bytes[I_OFF_DTIME + 1],
-                        bytes[I_OFF_DTIME + 2], bytes[I_OFF_DTIME + 3],
-                    ]);
-                    if following == ino {
-                        bytes[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&next.to_le_bytes());
-                        m.write_inode_bytes(cur, &bytes)?;
-                        break;
-                    }
-                    cur = following;
-                }
+            } else {
+                let (mut prior, _) = m.read_inode_bytes(previous)?;
+                prior[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&next.to_le_bytes());
+                m.write_inode_bytes(previous, &prior)?;
             }
-            let (mut bytes, _off) = m.read_inode_bytes(ino)?;
-            bytes[I_OFF_DTIME..I_OFF_DTIME + 4].copy_from_slice(&0u32.to_le_bytes());
+            bytes[I_OFF_DTIME..I_OFF_DTIME + 4].fill(0);
             m.write_inode_bytes(ino, &bytes)
         })
     }
@@ -198,47 +218,78 @@ impl Mount {
     /// Reclaim every inode left on the orphan list by an interrupted update.
     /// # C: O(N_orphans × N_extents)
     pub fn orphan_cleanup(&self) -> Result<(), MountError> {
-        if self.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
-            let entries = self.orphan_file_entries()?;
-            for ino in entries {
-                let (bytes, _off) = self.read_inode_bytes(ino)?;
-                let links = u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]);
-                if links == 0 {
-                    let _ = self.free_orphan_inode(ino);
-                } else {
-                    let size = u32::from_le_bytes([bytes[0x04], bytes[0x05], bytes[0x06], bytes[0x07]]) as u64
-                        | (u32::from_le_bytes([bytes[0x6C], bytes[0x6D], bytes[0x6E], bytes[0x6F]]) as u64) << 32;
-                    let _ = self.truncate_inode(ino, size);
-                    let _ = self.orphan_del(ino);
-                }
+        let mut remaining = self.sb.inodes_count;
+        loop {
+            let head = self.read_sb_last_orphan()?;
+            if head == 0 { break; }
+            if remaining == 0 || !self.recover_orphan(head)? {
+                self.reject_orphan(true)?;
+                break;
             }
+            remaining -= 1;
         }
-        let mut head = self.read_sb_last_orphan()?;
-        let mut guard = self.sb.inodes_count;
-        while head != 0 && head <= self.sb.inodes_count && guard > 0 {
-            guard -= 1;
-            let (bytes, _off) = self.read_inode_bytes(head)?;
-            let next = u32::from_le_bytes([
-                bytes[I_OFF_DTIME], bytes[I_OFF_DTIME + 1],
-                bytes[I_OFF_DTIME + 2], bytes[I_OFF_DTIME + 3],
-            ]);
-            let links = u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]);
-            if links == 0 {
-                let _ = self.free_orphan_inode(head);
-            } else {
-                let size = u32::from_le_bytes([bytes[0x04], bytes[0x05], bytes[0x06], bytes[0x07]]) as u64
-                    | (u32::from_le_bytes([bytes[0x6C], bytes[0x6D], bytes[0x6E], bytes[0x6F]]) as u64) << 32;
-                let _ = self.truncate_inode(head, size);
-                let _ = self.orphan_del(head);
+        if self.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
+            for ino in self.orphan_file_entries()? {
+                if !self.recover_orphan(ino)? { self.reject_orphan(false)?; }
             }
-            head = next;
         }
         Ok(())
+    }
+
+    // A corrupt chain is abandoned. Invalid orphan-file slots stay available
+    // to offline repair and cannot cause their target inode to be modified.
+    fn reject_orphan(&self, legacy_head: bool) -> Result<(), MountError> {
+        use crate::superblock::{EXT4_ERROR_FS, SB_OFF_STATE};
+        self.run_journaled(|m| {
+            let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+            let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
+            sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
+            if legacy_head { sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4].fill(0); }
+            crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
+            m.metadata_write(SUPERBLOCK_OFFSET, &sb)
+        })?;
+        crate::rootfs::fserror::report_mount(self, MountError::BadBlock);
+        Ok(())
+    }
+
+    fn recover_orphan(&self, ino: u32) -> Result<bool, MountError> {
+        if ino < self.sb.first_ino || ino > self.sb.inodes_count
+            || self.sb.is_quota_inode(ino) || ino == self.sb.orphan_file_inum { return Ok(false); }
+        let (group, index) = gdt::locate_inode(&self.sb, ino)?;
+        let descriptors = self.read_gdt_bytes()?;
+        if gdt::inode_uninit(&descriptors, group, &self.sb) { return Ok(false); }
+        let desc = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
+        let bitmap = self.read_inode_bitmap(&descriptors, group, desc.inode_bitmap * u64::from(self.sb.block_size))?;
+        let bits = bitmap.get(index as usize / 8).ok_or(MountError::BadBlock)?;
+        if bits & (1 << (index % 8)) == 0 { return Ok(false); }
+        let inode = self.read_inode(ino)?;
+        use crate::inode::{flags::EXT4_EA_INODE_FL, S_IFREG, S_IFLNK, S_IFSOCK, S_IFIFO, S_IFCHR, S_IFBLK};
+        if inode.dtime > self.sb.inodes_count || inode.dtime == ino || inode.i_flags & EXT4_EA_INODE_FL != 0
+            || !matches!(inode.file_type(), S_IFREG | S_IFDIR | S_IFLNK | S_IFSOCK | S_IFIFO | S_IFCHR | S_IFBLK) {
+            return Ok(false);
+        }
+        if inode.links_count == 0 {
+            self.free_orphan_inode_inner(ino, true)?;
+        } else {
+            if !(inode.is_reg() || inode.is_dir() || (inode.is_link() && !inode.fast_symlink)) {
+                return Ok(false);
+            }
+            // Keep the restart record until every block past the durable EOF is freed.
+            self.run_journaled(|m| {
+                m.truncate_inode(ino, inode.size)?;
+                m.orphan_del_recovery(ino)
+            })?;
+        }
+        Ok(true)
     }
 
     /// Free an unlinked orphan after it leaves the persistent list.
     /// # C: O(N_extents) block frees + metadata transaction
     pub fn free_orphan_inode(&self, ino: u32) -> Result<(), MountError> {
+        self.free_orphan_inode_inner(ino, false)
+    }
+
+    fn free_orphan_inode_inner(&self, ino: u32, recovering: bool) -> Result<(), MountError> {
         // Linux ext4 evicts the inode's unused preallocation before reclaiming
         // the orphan.  Keep this at the filesystem deletion boundary so mount
         // recovery and direct Mount callers cannot leave an inode PA masked in
@@ -267,7 +318,7 @@ impl Mount {
             // the list first, then interrupted, is left with no links, no
             // dtime, its data blocks still marked in use and nothing on disk
             // that names it, which no recovery pass can reach.
-            m.orphan_del(ino)?;
+            if recovering { m.orphan_del_recovery(ino)?; } else { m.orphan_del(ino)?; }
             let (mut bytes, _off) = m.read_inode_bytes(ino)?;
             bytes[0x04..0x08].copy_from_slice(&0u32.to_le_bytes());
             bytes[0x6C..0x70].copy_from_slice(&0u32.to_le_bytes());

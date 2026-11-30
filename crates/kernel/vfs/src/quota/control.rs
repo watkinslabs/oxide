@@ -209,7 +209,12 @@ pub fn quota_sync(sb: &SuperBlock, kind: QuotaType) -> KResult<()> {
     if !sb.s_dquot.is_enabled(kind) { return Ok(()); }
     if let Some(ops) = sb.s_dquot.operations(kind) {
         write_kind(sb.s_dquot.dquots(), kind, ops.as_ref())?;
-        ops.write_info(kind, sb.s_dquot.info(kind))?;
+        let info = sb.s_dquot.info(kind);
+        ops.write_info(kind, info)?;
+        if info.dqi_flags & super::limits::DQF_SYS_FILE == 0 && sb.s_dquot.format(kind) != QFMT_SHMEM {
+            sb.sync_fs(true)?;
+            ops.invalidate_file_pages(sb, kind)?;
+        }
     }
     Ok(())
 }

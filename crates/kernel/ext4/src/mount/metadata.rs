@@ -129,10 +129,7 @@ impl Mount {
         let bs = self.sb.block_size as u64;
         {
             let mut s = self.state.lock();
-            if s.running_generation == 0 {
-                s.next_generation = s.next_generation.wrapping_add(1).max(1);
-                s.running_generation = s.next_generation;
-            }
+            s.ensure_running_generation();
         }
         let first_blk = byte_off / bs;
         let last_byte = byte_off + data.len() as u64;

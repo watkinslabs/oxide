@@ -7,15 +7,12 @@ use core::sync::atomic::Ordering;
 impl Mount {
     pub(super) fn persist_inode_after_append(
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, _ino_byte_off: u64,
-        i_block: &[u8; I_BLOCK_LEN], new_size: u64, extra_meta_sectors: u32, precharged: bool,
+        i_block: &[u8; I_BLOCK_LEN], new_size: u64, new_i_blocks: u32,
     ) -> Result<(), MountError> {
         ino_bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(i_block);
         ino_bytes[0x04..0x08].copy_from_slice(&((new_size & 0xFFFF_FFFF) as u32).to_le_bytes());
         ino_bytes[0x6C..0x70].copy_from_slice(&((new_size >> 32) as u32).to_le_bytes());
         let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
-        let added_sectors = self.sb.sectors_per_block() + extra_meta_sectors;
-        let new_i_blocks = prev_i_blocks.saturating_add(added_sectors);
-        if !precharged { self.account_i_blocks_delta(ino, prev_i_blocks, new_i_blocks)?; }
         ino_bytes[0x1C..0x20].copy_from_slice(&new_i_blocks.to_le_bytes());
         if let Err(e) = self.write_inode_bytes_data(ino, ino_bytes) {
             return Err(self.rollback_i_blocks_delta(ino, new_i_blocks, prev_i_blocks, e));

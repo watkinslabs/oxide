@@ -209,6 +209,16 @@ pub trait BlockDevice: Send + Sync {
     /// # C: O(1)
     fn block_size(&self) -> u32;
 
+    /// Linux bdev_read_only: media writability reported by its provider. # C: O(1)
+    fn is_read_only(&self) -> bool { false }
+
+    /// Reject write-class requests at admission, before DMA or cache mutation. # C: O(1)
+    fn check_write_access(&self, op: BlockOp) -> KResult<()> {
+        if matches!(op, BlockOp::Write | BlockOp::WriteZeroes { .. } | BlockOp::Discard) && self.is_read_only() {
+            Err(crate::BlockError::Erofs)
+        } else { Ok(()) }
+    }
+
     /// Linux `fs_dax_get_by_bdev`: the device's byte-addressable persistent
     /// memory aperture, if it has one. A block queue without a direct-memory
     /// owner must return `None`; ext4 then refuses `dax=always` instead of

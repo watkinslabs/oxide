@@ -102,11 +102,50 @@ fn quota_feature_mark_dirty_commits_without_q_sync() {
 
     vfs::quota_setquota(&writer_sb, qid, want).expect("set quota through the live VFS path");
 
-    // Keep the writer mounted: dropping it or issuing Q_SYNC would mask a
-    // deferred mark-dirty implementation by flushing the cached dquot.
-    let (_reader_mount, reader_sb) = mount(disk);
+    // Enumerating the tree goes through the quota-file reader, proving
+    // mark_dirty has linked the record without a Q_SYNC writeback.
+    assert_eq!(vfs::quota_getnextquota(&writer_sb, qid).unwrap(), (qid, want));
+    writer_sb.sync_fs(true).expect("publish the running transaction");
+    let cap = disk.capacity_blocks() as u32;
+    let mut image = BlockRequest::new_read(0, cap, SECTOR);
+    disk.submit_sync(&mut image).unwrap();
+    let (_reader_mount, reader_sb) = mount(shared_disk_from(image.buffer));
     assert_eq!(
         vfs::quota_getquota(&reader_sb, qid).expect("read synchronously committed quota"),
         want,
     );
+}
+
+#[test]
+fn visible_quota_sync_updates_warm_file_and_persists_its_qtree() {
+    common::boot_hosted_pmm();
+    let disk = shared_disk_from(IMAGE.to_vec());
+    let (fs, sb) = mount(disk.clone());
+    let file = fs.state().create_at(b"/project.quota", 0o600).unwrap();
+    let ino = file.ino() as u32;
+    let seed = empty_project_quota_file();
+    file.write(0, &seed).unwrap();
+    sb.sync_fs(true).unwrap();
+    let root = sb.s_root().unwrap();
+    let path = vfs::path_lookup_path(root.clone(), root, "/project.quota", vfs::LookupFlags::default()).unwrap();
+    sb.s_op.quota_on(&sb, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&path)).unwrap();
+    let mut count = [0u8; 4];
+    assert_eq!(file.read(20, &mut count), Ok(4));
+    assert_eq!(u32::from_le_bytes(count), 2);
+    let qid = Kqid::project(77);
+    let want = MemDqblk { dqb_bhardlimit: 65536, ..MemDqblk::new() };
+    vfs::quota_setquota(&sb, qid, want).unwrap();
+    sb.s_op.quota_sync(&sb, qid.kind).unwrap();
+    assert_eq!(file.read(20, &mut count), Ok(4));
+    assert!(u32::from_le_bytes(count) > 2, "open quota file sees the new tree");
+    let raw = fs.state().mount.read_inode(ino).unwrap();
+    assert_eq!(file.size(), raw.size);
+    let mut image = BlockRequest::new_read(0, disk.capacity_blocks() as u32, SECTOR);
+    disk.submit_sync(&mut image).unwrap();
+    let (other, other_sb) = mount(shared_disk_from(image.buffer));
+    let root = other_sb.s_root().unwrap();
+    let path = vfs::path_lookup_path(root.clone(), root, "/project.quota", vfs::LookupFlags::default()).unwrap();
+    other_sb.s_op.quota_on(&other_sb, qid.kind, vfs::QFMT_VFS_V1, Some(&path)).unwrap();
+    assert_eq!(vfs::quota_getquota(&other_sb, qid).unwrap(), want);
+    drop(other);
 }

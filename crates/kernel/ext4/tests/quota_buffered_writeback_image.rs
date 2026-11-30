@@ -148,7 +148,7 @@ fn buffered_writeback_data_failure_rolls_project_quota_back_and_redirties() {
 }
 
 #[test]
-fn buffered_writeback_quota_rollback_dirty_failure_surfaces_quota_error() {
+fn buffered_writeback_quota_rollback_dirty_failure_preserves_quota_for_retry() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
@@ -169,6 +169,7 @@ fn buffered_writeback_quota_rollback_dirty_failure_surfaces_quota_error() {
     assert_eq!(m.state().mount.state_free_blocks(), before_free);
     assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
     assert_eq!(after_raw.size, before_raw.size);
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace,
-        before_q.dqb_curspace + bs as u64);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
+    file.i_mapping().unwrap().writeback().expect("retry both data and quota writeback");
+    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid), before_q.dqb_curspace + bs as u64);
 }

@@ -93,13 +93,15 @@ fn chmod_chown_utimes_survive_remount() {
 
 #[test]
 fn size_setattr_persists_size_and_times_in_one_inode_write() {
+    common::boot_hosted_pmm();
     let disk = shared_disk();
     let (m, sb) = mount(disk.clone());
     let st = m.state();
     let inode = st.create_at(b"/truncate-d5.txt", 0o644).expect("create truncate-d5.txt");
     let ino = inode.ino() as u32;
     let bs = st.mount.sb.block_size as u64;
-    st.mount.write_at(ino, 0, &vec![0x41; (bs * 3) as usize]).expect("seed truncate file");
+    inode.write(0, &vec![0x41; (bs * 3) as usize]).expect("seed truncate file");
+    inode.i_mapping().unwrap().writeback().expect("persist seed blocks");
     let before = st.mount.read_inode(ino).expect("raw before size setattr");
     assert_eq!(before.size, bs * 3);
 

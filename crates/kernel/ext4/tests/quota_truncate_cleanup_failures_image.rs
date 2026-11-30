@@ -91,3 +91,36 @@ fn truncate_free_failure_preserves_quota_and_tree() {
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
     assert_eq!(m.state().mount.extent_map(ino).expect("extent map after"), before_map);
 }
+
+#[test]
+fn conversion_zeroes_only_requested_blocks_at_metadata_quota_limit() {
+    common::boot_hosted_pmm();
+    let (fs, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let mount = &fs.state().mount;
+    let ino = fs.state().create_at(b"/quota-split", 0o644).unwrap().ino() as u32;
+    let bs = u64::from(mount.sb.block_size);
+    for (start, len) in [(0,1), (2,1), (4,1), (10,3)] {
+        mount.write_at(ino, start * bs, &vec![b'X'; (len * bs) as usize]).unwrap();
+    }
+    let before = mount.extent_map(ino).unwrap();
+    assert_eq!(before.len(), 4);
+    let qid = Kqid::project(0);
+    let quota = vfs::quota_getquota(&sb, qid).unwrap();
+    vfs::quota_setquota(&sb, qid, vfs::MemDqblk {
+        dqb_bhardlimit: quota.dqb_curspace, dqb_curspace: quota.dqb_curspace,
+        dqb_curinodes: quota.dqb_curinodes, ..vfs::MemDqblk::new()
+    }).unwrap();
+    vfs::quota_enable_limits(&sb, vfs::QuotaType::Project).unwrap();
+    // A new allocation is refused, whereas an in-place conversion still fits.
+    assert_eq!(mount.write_at(ino, 23 * bs, &[0x63]), Err(ext4::MountError::Quota(vfs::VfsError::Edquot)));
+    let free = mount.state_free_blocks();
+    mount.zero_range_inode(ino, 11 * bs, bs, true, false).unwrap();
+    assert_eq!(mount.extent_map(ino).unwrap(), before);
+    assert_eq!(mount.state_free_blocks(), free);
+    assert_eq!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace, quota.dqb_curspace);
+    let raw = mount.read_inode(ino).unwrap();
+    for lb in [0, 2, 4, 10, 11, 12] {
+        let bytes = mount.read_file_block(&raw, lb).unwrap();
+        assert!(bytes.iter().all(|&b| b == if lb == 11 { 0 } else { b'X' }), "block {lb}");
+    }
+}

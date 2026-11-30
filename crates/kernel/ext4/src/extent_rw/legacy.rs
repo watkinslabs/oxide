@@ -123,19 +123,18 @@ impl Mount {
     }
 
     pub(crate) fn truncate_legacy_inode_inner(
-        &self, ino: u32, new_len: u64, meta: Option<super::meta::InodeMetaUpdate>,
+        &self, inode: &Inode, old_size: u64, new_len: u64, meta: Option<super::meta::InodeMetaUpdate>,
         account_quota: bool,
     ) -> Result<(), MountError> {
         let bs = self.sb.block_size as u64;
-        let inode = self.read_inode(ino)?;
-        if new_len >= inode.size {
-            if new_len == inode.size { return Ok(()); }
+        let ino = inode.ino;
+        if new_len > old_size {
             return self.write_legacy_at_inner(ino, new_len - 1, &[0], meta);
         }
         if new_len % bs != 0 && new_len != 0 {
             let logical = (new_len / bs) as u32;
-            if let Ok(phys) = self.resolve_pblock(&inode, logical) {
-                let mut block = self.read_file_block(&inode, logical)?;
+            if let Ok(phys) = self.resolve_pblock(inode, logical) {
+                let mut block = self.read_file_block(inode, logical)?;
                 block[(new_len % bs) as usize..].fill(0);
                 self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), phys * bs, &block)?;
             }

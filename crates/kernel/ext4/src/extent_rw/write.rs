@@ -240,29 +240,32 @@ fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
 impl Mount {
     // Decoding an inode and removing its mappings use separate stack frames.
     #[inline(never)]
-    fn rollback_sectors(&self, ino: u32) -> Option<u32> {
-        u32::try_from(self.read_inode(ino).ok()?.i_blocks).ok()
+    fn rollback_sectors(&self, ino: u32) -> Result<u32, MountError> {
+        u32::try_from(self.read_inode(ino)?.i_blocks).map_err(|_| MountError::Inode(inode::InodeError::BadLen))
     }
 
-    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, blocks: &[u32])
+    fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, old_sectors: u32, blocks: &[u32])
         -> Result<(), MountError>
     {
         let mut first_err = None;
+        // A failed punch restores its quota adjustment. Its nested journal
+        // frame can also restore the inode, hiding the allocation from an
+        // after-the-fact comparison. Track only successful quota releases.
+        let mut charged = i64::from(self.rollback_sectors(ino)?);
         for &lb in blocks.iter().rev() {
-            let before = self.rollback_sectors(ino);
             // Only newly mapped extent blocks enter this undo list. Remove the
             // entire allocation even when KEEP_SIZE puts it past the visible EOF.
             let removed = self.run_journaled_joined(|m| {
                 m.release_inode_prealloc(ino)?;
                 m.punch_blocks_rebuild(ino, lb, lb)
             });
-            if let Err(mut err) = removed {
-                if let (Some(before), Some(after)) = (before, self.rollback_sectors(ino)) {
-                    if let Err(qe) = self.account_i_blocks_delta(ino, before, after) { err = qe; }
-                }
-                if first_err.is_none() { first_err = Some(err); }
+            match removed {
+                Ok((before, after)) => charged += i64::from(after) - i64::from(before),
+                Err(e) => { first_err.get_or_insert(e); }
             }
         }
+        let charged = u32::try_from(charged).map_err(|_| MountError::Inode(inode::InodeError::BadLen))?;
+        self.account_i_blocks_delta(ino, charged, old_sectors)?;
         if let Err(e) = self.set_inode_size(ino, old_size) {
             if first_err.is_none() { first_err = Some(e); }
         }
@@ -442,7 +445,7 @@ impl Mount {
             };
             if let Err(e) = self.map_unwritten_block_inner_with_inode_bytes(
                 ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
-                let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+                let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
                 for (idx, run) in reserved.iter().enumerate() {
                     for &block in run.blocks.iter().skip(reserved_at[idx]) {
                         let _ = self.free_block(block);
@@ -453,7 +456,7 @@ impl Mount {
             if !was_mapped { allocated.push(lb); }
         }
         if let Err(e) = self.set_inode_size(ino, final_size) {
-            let _ = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+            let _ = self.rollback_allocated_logical_blocks(ino, old_size, initial.i_blocks as u32, &allocated);
             return Err(e);
         }
         Ok(())

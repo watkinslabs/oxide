@@ -5,6 +5,8 @@
 // the media. Writing into that range has to make the written part initialized
 // WITHOUT publishing the rest, and without paying for the whole preallocation.
 
+mod zeroout;
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -179,9 +181,9 @@ impl Mount {
 
     /// Make `file_blk` initialized within its unwritten extent.
     ///
-    /// Small extents are zeroed and converted whole; a larger one is SPLIT so
-    /// only `file_blk` becomes written and the surrounding preallocation stays
-    /// unwritten. Either way the converted block itself is zeroed first, so a
+    /// A small extent wholly inside the resulting EOF may be zeroed and
+    /// converted whole. An extent crossing EOF or the zeroout size limit
+    /// is split at the written block. The converted blocks are zeroed first, so a
     /// caller that writes only part of it cannot expose the stale media bytes
     /// underneath — the guarantee the unwritten flag was carrying.
     ///
@@ -204,14 +206,16 @@ impl Mount {
         }
         let runs = self.collect_phys_extents(&inode.i_block)?;
         let Some(hit) = runs.iter().position(|r|
-            r.unwritten && file_blk >= r.logical && file_blk < r.logical + r.len)
+            r.unwritten && file_blk >= r.logical && file_blk - r.logical < r.len)
         else { return Ok(false); };                     // written extent, or a hole
 
         let (mut ibytes, _off) = self.read_inode_bytes(ino)?;
 
         let r = &runs[hit];
         let (es, phys, len) = (r.logical, r.phys, r.len);
-        let split = len > self.max_zeroout_blocks();
+        let eof_blocks = inode.size.div_ceil(u64::from(self.sb.block_size))
+            .max(u64::from(file_blk) + 1);
+        let split = len > self.max_zeroout_blocks() || u64::from(es) + u64::from(len) > eof_blocks;
 
         // Zero only what actually becomes written: the whole run when it is
         // small enough to convert wholesale, otherwise just the target block.
@@ -233,14 +237,14 @@ impl Mount {
                 out.push(mk_extent(es, phys, file_blk - es, true));
             }
             out.push(mk_extent(file_blk, phys + (file_blk - es) as u64, 1, false));
-            let tail = es + len;
-            if file_blk + 1 < tail {
-                out.push(mk_extent(file_blk + 1, phys + (file_blk + 1 - es) as u64,
-                                   tail - (file_blk + 1), true));
+            let used = file_blk - es + 1;
+            if used < len {
+                out.push(mk_extent(file_blk + 1, phys + u64::from(used), len - used, true));
             }
         }
-        out.sort_unstable_by_key(|e| e.block);
-
+        // The split preserves logical order. Rejoin a converted block with
+        // contiguous written neighbors before choosing the extent-tree depth.
+        Self::merge_extent_records(&mut out);
         self.replace_conversion_tree(ino, &mut ibytes, &out)?;
         Ok(true)
     }
@@ -257,7 +261,16 @@ impl Mount {
         let hdr = crate::inode::parse_extent_header(root)?;
         let mut old_nodes = Vec::new();
         self.collect_extent_meta(root, &hdr, &mut old_nodes)?;
-        let (old_sectors, sectors) = self.write_extent_tree(ino, bytes, extents)?;
+        let old_root = *root;
+        let (old_sectors, sectors) = match self.write_extent_tree(ino, bytes, extents) {
+            Ok(sectors) => sectors,
+            Err(error @ (MountError::NoSpace | MountError::Quota(vfs::VfsError::Edquot))) => {
+                // Split failure is the operation error if its last-resort zeroout fails.
+                return self.zeroout_conversion(ino, &old_root, &old_nodes, extents, error)
+                    .map_err(|_| error);
+            }
+            Err(error) => return Err(error),
+        };
         for block in old_nodes {
             if let Err(e) = self.free_block(block) {
                 return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));

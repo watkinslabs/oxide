@@ -81,11 +81,11 @@ pub fn register(mount: &Arc<Mount>) {
 
 /// Remove this mount from future walks and drain any already-selected work
 /// before the caller releases the block device for reuse. # C: O(N_mounts)
-pub(crate) fn unregister(mount: &Arc<Mount>) -> bool {
+pub(crate) fn unregister(mount: &Arc<Mount>) -> crate::mount::WritebackState {
     MOUNTS.lock().retain(|r| r.mount.as_ptr() != Arc::as_ptr(mount));
     // SAFETY: final filesystem teardown is in process context with no spinlock held.
     let mut active = unsafe { mount.background_active.lock() };
-    core::mem::replace(&mut *active, false)
+    core::mem::replace(&mut *active, crate::mount::WritebackState::Closed)
 }
 
 /// A snapshot can outlive registry removal. Serialize the active check with
@@ -94,7 +94,7 @@ pub(crate) fn unregister(mount: &Arc<Mount>) -> bool {
 fn while_active(mount: &Mount, job: impl FnOnce()) {
     // Both walks can be called by writeback. A busy mount has a worker already.
     let Some(active) = mount.background_active.try_lock() else { return };
-    if *active { job(); }
+    if *active == crate::mount::WritebackState::Writable && !mount.vfs_superblock().is_some_and(|sb| sb.sb_rdonly()) { job(); }
 }
 
 /// Checkpoint retained transactions, then commit every registered journal whose

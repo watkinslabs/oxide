@@ -63,7 +63,7 @@ impl Mount {
     /// punched range (freeing the physical blocks + splitting straddling
     /// extents), then rebuild the tree from the survivors.
     /// # C: O(extents + freed blocks)
-    pub(super) fn punch_blocks_rebuild(&self, ino: u32, first: u32, last: u32) -> Result<(), MountError> {
+    pub(super) fn punch_blocks_rebuild(&self, ino: u32, first: u32, last: u32) -> Result<(u32, u32), MountError> {
         let (mut ibytes, _off) = self.read_inode_bytes(ino)?;
         let mut i_block = [0u8; I_BLOCK_LEN];
         i_block.copy_from_slice(&ibytes[0x28..0x28 + I_BLOCK_LEN]);
@@ -96,7 +96,7 @@ impl Mount {
                 return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
             }
         }
-        Ok(())
+        Ok((old_sectors, sectors))
     }
 
     /// Collect ONLY the extent-tree metadata node blocks (interior + leaf), not

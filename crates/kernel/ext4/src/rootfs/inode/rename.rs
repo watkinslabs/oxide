@@ -191,7 +191,7 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
             return Err(e);
         }
     }
-    let now = vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
+    let now = mount.current_time();
     let cross_dir_move = src_is_dir && s.from_p != s.to_p;
     let mut dest_out = None;
     let rename = mount.run_journaled_deferred(|m| {
@@ -200,7 +200,7 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
             // departing `..`, which is why the moved directory's arrival is
             // accounted separately below. A non-directory victim is unlinked,
             // which orphans it rather than freeing it (see `Mount::unlink`).
-            if dest_is_dir { m.rmdir_in_transaction(s.to_p, to_name)?; } else { dest_out = Some(m.unlink_in_transaction(s.to_p, to_name)?); }
+            if dest_is_dir { m.rmdir_in_transaction(s.to_p, to_name)?; } else { dest_out = Some(m.unlink_in_transaction(s.to_p, to_name, now)?); }
         }
         m.dir_link_in_transaction(s.to_p, to_name, s.target, ftype)?;
         m.dir_unlink_in_transaction(s.from_p, from_name)?;
@@ -261,7 +261,7 @@ fn cross_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8]) -> KResul
     let src = mount.read_inode(s.target).map_err(|_| VfsError::Eio)?;
     let dst = mount.read_inode(bino).map_err(|_| VfsError::Eio)?;
     let (src_is_dir, dst_is_dir) = (src.is_dir(), dst.is_dir());
-    let now = vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
+    let now = mount.current_time();
     let cross = s.from_p != s.to_p;
     mount.run_journaled_deferred(|m| {
         m.dir_unlink_in_transaction(s.from_p, from_name)?;

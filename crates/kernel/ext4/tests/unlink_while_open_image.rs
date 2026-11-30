@@ -31,10 +31,14 @@ const SECTOR: u32 = 512;
 const PAGE_SIZE: usize = 4096;
 
 fn build_disk() -> (Arc<dyn BlockDevice>, u64) {
-    let cap = (IMAGE.len() as u64) / (SECTOR as u64);
+    build_disk_with_image(IMAGE)
+}
+
+fn build_disk_with_image(image: &[u8]) -> (Arc<dyn BlockDevice>, u64) {
+    let cap = (image.len() as u64) / (SECTOR as u64);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
     let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: IMAGE.to_vec(), ..Default::default() };
+        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image.to_vec(), ..Default::default() };
     disk.submit_sync(&mut req).expect("seed memdisk");
     (disk, cap)
 }
@@ -298,4 +302,70 @@ fn an_orphan_still_held_at_umount_is_reaped_and_the_image_stays_clean() {
         // Everything drops here, mount included.
     }
     assert_fsck_clean(&disk, cap, "after an orphan survived to umount");
+}
+
+#[test]
+fn nojournal_unlink_preserves_open_fd_until_eviction_without_persistent_record() {
+    let (disk, cap) = build_disk_with_image(include_bytes!("mini.img"));
+    {
+        let (m, sb) = mount(disk.clone());
+        let free = m.state().mount.state_free_inodes();
+        let root = sb.s_root_inode().unwrap();
+        let inode = root.create_child("alive", 0o600, &CreateCtx::root()).unwrap();
+        let (fd, dentry) = open_file(&inode);
+        fd.pwrite(b"alive", 0).unwrap();
+        root.unlink_child("alive").unwrap();
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+        assert_eq!(m.state().mount.state_free_inodes(), free - 1);
+        let mut bytes = [0; 5];
+        assert_eq!(fd.pread(&mut bytes, 0).unwrap(), 5);
+        assert_eq!(&bytes, b"alive");
+        drop(fd);
+        drop(dentry);
+        vfs::file::iput(inode);
+        assert_eq!(m.state().mount.state_free_inodes(), free);
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+    }
+    assert_fsck_clean(&disk, cap, "no-journal unlink and final close");
+}
+
+#[test]
+fn repeated_orphan_add_at_tail_keeps_chain_acyclic() {
+    let (disk, _) = build_disk();
+    let m = ext4::Mount::open(disk).unwrap();
+    let tail = m.create_anonymous(2, 0o600).unwrap();
+    let head = m.create_anonymous(2, 0o600).unwrap();
+    m.orphan_add(tail).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), head);
+    m.free_orphan_inode(tail).unwrap();
+    m.free_orphan_inode(head).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    let (before, _) = m.read_inode_bytes(tail).unwrap();
+    m.orphan_del(tail).unwrap();
+    let (after, _) = m.read_inode_bytes(tail).unwrap();
+    assert_eq!(before, after, "deletion time of a released inode is preserved");
+}
+
+#[test]
+fn concurrent_batch_additions_preserve_both_orphans() {
+    let (disk, _) = build_disk();
+    let m = ext4::Mount::open(disk).unwrap();
+    let a = m.create_file(2, b"first", 0o600, 0, 0).unwrap();
+    let b = m.create_file(2, b"second", 0o600, 0, 0).unwrap();
+    m.begin_batch();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for ino in [a, b] {
+            let (m, barrier) = (&m, &barrier);
+            scope.spawn(move || { barrier.wait(); m.orphan_add(ino).unwrap(); });
+        }
+    });
+    let head = m.read_sb_last_orphan().unwrap();
+    assert!([a, b].contains(&head));
+    m.orphan_del(head).unwrap();
+    let tail = if head == a { b } else { a };
+    assert_eq!(m.read_sb_last_orphan().unwrap(), tail);
+    m.orphan_del(tail).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    m.commit_batch().unwrap();
 }

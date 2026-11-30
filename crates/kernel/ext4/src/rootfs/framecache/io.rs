@@ -46,10 +46,8 @@ impl Ext4FrameStore {
                 }
             }
             let want = (dst.len() - written).min(PG - pgoff).min((total - cur) as usize);
-            if want == 0 { break; }
-            // SAFETY: pa is an inode-owned frame kept alive for this read by
-            // the inode's reference; [pgoff, pgoff+want) ⊆ [0, PG); dst slice
-            // is distinct from the HHDM mirror.
+            // SAFETY: lock_cache_page holds a transient object reference and
+            // the PMM page lock. The bounded source and caller's dst are disjoint.
             unsafe { core::ptr::copy_nonoverlapping(base.add(pgoff), dst[written..].as_mut_ptr(), want); }
             written += want;
             self.unlock_cache_page(pa);

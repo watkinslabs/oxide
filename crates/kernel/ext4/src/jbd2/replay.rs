@@ -1,25 +1,15 @@
-// JBD2 replay: walk the journal from `sb.start`, collecting
-// descriptor → data → commit triples and applying them to the
-// underlying fs device. Stops at the first invalid block (no
-// magic / wrong sequence) or when the log wraps to the start
-// of an unsequenced transaction.
-//
-// Real JBD2 uses a 3-pass scan (PASS_SCAN, PASS_REVOKE,
-// PASS_REPLAY) to honour revoke records before applying log
-// data. v1 implements the same shape; revoke handling is
-// minimal (the in-memory revoke table is consulted during
-// PASS_REPLAY).
+//! Replay only committed journal transactions, honoring later committed revokes.
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use block::{BlockDevice, BlockRequest, types::BlockError};
+use block::{BlockDevice, BlockRequest};
 
 use super::block_header::{BlockHeader, BlockType, JBD2_MAGIC};
 use super::checksum::{self, ChecksumMode};
 use super::descriptor::{DescriptorIter, DescriptorTag, TAG_FLAG_ESCAPE, TAG_FLAG_LAST};
-use super::superblock::{JournalSuperblock, JBD2_INCOMPAT_64BIT, JBD2_INCOMPAT_REVOKE};
+use super::superblock::{JournalSuperblock, JBD2_INCOMPAT_64BIT};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ReplayError {
@@ -46,183 +36,126 @@ pub trait JournalLogReader {
 
 /// Run the JBD2 replay against `journal` (logical reader) +
 /// `target` (the fs block device the journal recovers to).
-/// `target_block_size` is the fs's own block size (= journal
-/// block size when the journal is internal, which is the
-/// only mode v1 supports).
+/// Scan the committed prefix, collect its revocations, then stream its data home.
 /// # C: O(journal_size / block_size) I/O
 pub fn replay<J: JournalLogReader>(
     journal:           &J,
     target:            &dyn BlockDevice,
     sb:                &JournalSuperblock,
 ) -> Result<ReplayStats, ReplayError> {
-    let bit64    = (sb.feature_incompat & JBD2_INCOMPAT_64BIT)     != 0;
-    let _revoke_on = (sb.feature_incompat & JBD2_INCOMPAT_REVOKE) != 0;
-    let checksum_mode = sb.checksum_mode();
-    let checksum_seed = checksum::checksum_seed(&sb.uuid);
     let mut stats = ReplayStats::default();
     if !sb.needs_recovery() { return Ok(stats); }
-
-    // Pass 1: scan revokes; track (blocknr, sequence-of-revoke).
-    let mut revoke_set: BTreeMap<u64, u32> = BTreeMap::new();
-    let mut cur = sb.start;
-    let mut seq = sb.sequence;
-    let mut transaction_csum = 0xFFFF_FFFF;
-    loop {
-        let blk = match journal.read_journal_block(cur) {
-            Ok(b) => b, Err(_) => break,
-        };
-        let header = match BlockHeader::parse(&blk) {
-            Ok(h) => h, Err(_) => break,
-        };
-        if header.sequence != seq {
-            // Reached unsequenced data — end of log.
-            break;
+    let mut revokes = BTreeMap::new();
+    let end = walk_log(journal, sb, None, |_| Ok(()))?;
+    walk_log(journal, sb, Some(end), |record| {
+        if record.header.block_type == BlockType::Revoke {
+            stats.revokes += collect_revokes(&record, sb, &mut revokes)?;
         }
-        match header.block_type {
-            BlockType::Descriptor => {
-                let tags = descriptor_tags(&blk, bit64, checksum_mode, checksum_seed)?;
-                if checksum_mode == ChecksumMode::V1 {
-                    transaction_csum = checksum::transaction_checksum_update(transaction_csum, &blk);
-                    let mut data_cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-                    for _ in &tags {
-                        let data = journal.read_journal_block(data_cur)
-                            .map_err(|_| ReplayError::BlockIo)?;
-                        transaction_csum = checksum::transaction_checksum_update(transaction_csum, &data);
-                        data_cur = wrap_advance(data_cur, 1, sb.first, sb.maxlen);
-                    }
+        Ok(())
+    })?;
+    walk_log(journal, sb, Some(end), |record| {
+        if record.header.block_type == BlockType::Descriptor {
+            let mut pos = record.pos;
+            for tag in record.tags {
+                pos = wrap_advance(pos, 1, sb.first, sb.maxlen);
+                if revokes.get(&tag.blocknr).is_some_and(|&seq| !tid_gt(record.header.sequence, seq)) {
+                    continue;
                 }
-                // Skip past descriptor's data blocks for revoke pass.
-                let n_data = tags.len() as u32;
-                cur = wrap_advance(cur, 1 + n_data, sb.first, sb.maxlen);
-            }
-            BlockType::Commit => {
-                if !verify_commit(&blk, checksum_mode, checksum_seed, transaction_csum) {
-                    return Err(ReplayError::BadChecksum);
+                let mut data = journal.read_journal_block(pos)?;
+                if data.len() != sb.block_size as usize { return Err(ReplayError::Corrupt); }
+                let mode = sb.checksum_mode();
+                if mode.has_block_checksums() {
+                    let sum = checksum::data_checksum(record.seed, record.header.sequence, &data);
+                    let expected = if mode == ChecksumMode::V2 { sum & 0xffff } else { sum };
+                    if expected != tag.checksum { return Err(ReplayError::BadChecksum); }
                 }
-                transaction_csum = 0xFFFF_FFFF;
-                seq = seq.wrapping_add(1);
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-            }
-            BlockType::Revoke => {
-                if checksum_mode.has_block_checksums()
-                    && !verify_block_tail(&blk, checksum_seed)
-                {
-                    return Err(ReplayError::BadChecksum);
+                if tag.flags & TAG_FLAG_ESCAPE != 0 {
+                    data[..4].copy_from_slice(&JBD2_MAGIC.to_be_bytes());
                 }
-                if blk.len() < 16 { return Err(ReplayError::Corrupt); }
-                let count_bytes = u32::from_be_bytes([blk[12], blk[13], blk[14], blk[15]]) as usize;
-                let block_end = blk.len().saturating_sub(
-                    if checksum_mode.has_block_checksums() { checksum::BLOCK_TAIL_BYTES } else { 0 },
-                );
-                if count_bytes < 16 || count_bytes > block_end {
-                    return Err(ReplayError::Corrupt);
-                }
-                let payload = &blk[16..count_bytes];
-                let stride = if bit64 { 8 } else { 4 };
-                let mut o = 0usize;
-                while o + stride <= payload.len() {
-                    let bn = if bit64 {
-                        u64::from_be_bytes([
-                            payload[o], payload[o+1], payload[o+2], payload[o+3],
-                            payload[o+4], payload[o+5], payload[o+6], payload[o+7],
-                        ])
-                    } else {
-                        u32::from_be_bytes([payload[o], payload[o+1], payload[o+2], payload[o+3]]) as u64
-                    };
-                    match revoke_set.get_mut(&bn) {
-                        Some(old) if tid_gt(seq, *old) => { *old = seq; }
-                        None => { revoke_set.insert(bn, seq); }
-                        _ => {}
-                    }
-                    stats.revokes += 1;
-                    o += stride;
-                }
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-            }
-            BlockType::SuperblockV1 | BlockType::SuperblockV2 => {
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
+                let offset = tag.blocknr.checked_mul(u64::from(sb.block_size)).ok_or(ReplayError::Corrupt)?;
+                write_target(target, offset, &data)?;
+                stats.blocks_applied += 1;
             }
         }
-        if cur == sb.start { break; }
-    }
-
-    // Pass 2: replay descriptor → data → commit.
-    let mut cur = sb.start;
-    let mut seq = sb.sequence;
-    let mut pending: Vec<(u64, Vec<u8>)> = Vec::new();
-    loop {
-        let blk = match journal.read_journal_block(cur) {
-            Ok(b) => b, Err(_) => break,
-        };
-        let header = match BlockHeader::parse(&blk) {
-            Ok(h) => h, Err(_) => break,
-        };
-        if header.sequence != seq { break; }
-        match header.block_type {
-            BlockType::Descriptor => {
-                let tags = descriptor_tags(&blk, bit64, checksum_mode, checksum_seed)?;
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-                for tag in &tags {
-                    let data = match journal.read_journal_block(cur) {
-                        Ok(b) => b, Err(_) => return Err(ReplayError::Corrupt),
-                    };
-                    cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-                    if checksum_mode.has_block_checksums() {
-                        let actual = checksum::data_checksum(checksum_seed, seq, &data);
-                        let matches = if checksum_mode == ChecksumMode::V2 {
-                            tag.checksum == (actual as u16) as u32
-                        } else {
-                            tag.checksum == actual
-                        };
-                        if !matches { return Err(ReplayError::BadChecksum); }
-                    }
-                    let mut payload = data;
-                    // ESCAPE: first 4 bytes of the data block were
-                    // overwritten to 0 because they would otherwise
-                    // collide with JBD2_MAGIC. Restore.
-                    if (tag.flags & TAG_FLAG_ESCAPE) != 0 {
-                        if payload.len() >= 4 {
-                            payload[0..4].copy_from_slice(&JBD2_MAGIC.to_be_bytes());
-                        }
-                    }
-                    pending.push((tag.blocknr, payload));
-                    if (tag.flags & TAG_FLAG_LAST) != 0 { break; }
-                }
-            }
-            BlockType::Commit => {
-                if checksum_mode != ChecksumMode::V1
-                    && !verify_commit(&blk, checksum_mode, checksum_seed, 0)
-                {
-                    return Err(ReplayError::BadChecksum);
-                }
-                // Apply all pending blocks (filtered by revoke set).
-                let bs = sb.block_size as u64;
-                for (bn, data) in pending.drain(..) {
-                    if revoke_set.get(&bn).map_or(false, |&revoke_seq| !tid_gt(seq, revoke_seq)) {
-                        continue;
-                    }
-                    write_target(target, bn * bs, &data)?;
-                    stats.blocks_applied += 1;
-                }
-                stats.txns_replayed += 1;
-                seq = seq.wrapping_add(1);
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-            }
-            BlockType::Revoke => {
-                if checksum_mode.has_block_checksums()
-                    && !verify_block_tail(&blk, checksum_seed)
-                {
-                    return Err(ReplayError::BadChecksum);
-                }
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-            }
-            BlockType::SuperblockV1 | BlockType::SuperblockV2 => {
-                cur = wrap_advance(cur, 1, sb.first, sb.maxlen);
-            }
-        }
-        if cur == sb.start { break; }
-    }
+        Ok(())
+    })?;
+    stats.txns_replayed = end.wrapping_sub(sb.sequence);
     Ok(stats)
+}
+
+struct Record<'a> {
+    pos: u32,
+    header: BlockHeader,
+    bytes: &'a [u8],
+    tags: &'a [DescriptorTag],
+    seed: u32,
+}
+
+/// The scan determines the exclusive committed transaction ID. Bounded walks
+/// require every previously scanned record, including across sequence rollover.
+fn walk_log<J: JournalLogReader>(journal: &J, sb: &JournalSuperblock, end: Option<u32>,
+    mut visit: impl FnMut(Record<'_>) -> Result<(), ReplayError>) -> Result<u32, ReplayError> {
+    let mut pos = sb.start;
+    let mut seq = sb.sequence;
+    if sb.first == 0 || pos < sb.first || pos >= sb.maxlen { return Err(ReplayError::Corrupt); }
+    let mut remaining = sb.maxlen - sb.first;
+    let seed = checksum::checksum_seed(&sb.uuid);
+    let mode = sb.checksum_mode();
+    let mut transaction_sum = u32::MAX;
+    while remaining != 0 && end != Some(seq) {
+        let bytes = journal.read_journal_block(pos)?;
+        if bytes.len() != sb.block_size as usize { return Err(ReplayError::Corrupt); }
+        let header = match BlockHeader::parse(&bytes) {
+            Ok(h) if h.sequence == seq && matches!(h.block_type,
+                BlockType::Descriptor | BlockType::Commit | BlockType::Revoke) => h,
+            _ => break,
+        };
+        let tags = if header.block_type == BlockType::Descriptor {
+            descriptor_tags(&bytes, sb.feature_incompat & JBD2_INCOMPAT_64BIT != 0, mode, seed)?
+        } else { Vec::new() };
+        let count = 1 + tags.len() as u32;
+        if count > remaining { return Err(ReplayError::Corrupt); }
+        if end.is_none() {
+            if header.block_type == BlockType::Descriptor && mode == ChecksumMode::V1 {
+                transaction_sum = checksum::transaction_checksum_update(transaction_sum, &bytes);
+                let mut data_pos = pos;
+                for _ in &tags {
+                    data_pos = wrap_advance(data_pos, 1, sb.first, sb.maxlen);
+                    let data = journal.read_journal_block(data_pos)?;
+                    transaction_sum = checksum::transaction_checksum_update(transaction_sum, &data);
+                }
+            } else if header.block_type == BlockType::Commit {
+                if !verify_commit(&bytes, mode, seed, transaction_sum) { return Err(ReplayError::BadChecksum); }
+                transaction_sum = u32::MAX;
+            }
+        }
+        if header.block_type == BlockType::Commit { seq = seq.wrapping_add(1); }
+        visit(Record { pos, header, bytes: &bytes, tags: &tags, seed })?;
+        pos = wrap_advance(pos, count, sb.first, sb.maxlen);
+        remaining -= count;
+    }
+    if end.is_some_and(|expected| expected != seq) { return Err(ReplayError::Corrupt); }
+    Ok(seq)
+}
+
+fn collect_revokes(record: &Record<'_>, sb: &JournalSuperblock,
+    revokes: &mut BTreeMap<u64, u32>) -> Result<u32, ReplayError> {
+    let block = record.bytes;
+    let tail = if sb.checksum_mode().has_block_checksums() {
+        if !verify_block_tail(block, record.seed) { return Err(ReplayError::BadChecksum); }
+        checksum::BLOCK_TAIL_BYTES
+    } else { 0 };
+    let count = u32::from_be_bytes(block.get(12..16).ok_or(ReplayError::Corrupt)?.try_into().unwrap()) as usize;
+    if count > block.len() - tail { return Err(ReplayError::Corrupt); }
+    let payload = block.get(16..count).ok_or(ReplayError::Corrupt)?;
+    let stride = if sb.feature_incompat & JBD2_INCOMPAT_64BIT != 0 { 8 } else { 4 };
+    if payload.len() % stride != 0 { return Err(ReplayError::Corrupt); }
+    for entry in payload.chunks_exact(stride) {
+        let bn = if stride == 8 { u64::from_be_bytes(entry.try_into().unwrap()) }
+            else { u64::from(u32::from_be_bytes(entry.try_into().unwrap())) };
+        revokes.insert(bn, record.header.sequence);
+    }
+    Ok((payload.len() / stride) as u32)
 }
 
 fn descriptor_tags(
@@ -297,124 +230,8 @@ fn write_target(target: &dyn BlockDevice, byte_off: u64, data: &[u8]) -> Result<
     let start = byte_off / bs;
     let n = (data.len() as u64 / bs) as u32;
     let mut req = BlockRequest::new_write(start, n, data.to_vec());
-    target.submit_sync(&mut req).map_err(|e| match e {
-        BlockError::Eio | BlockError::Einval => ReplayError::BlockIo,
-        _ => ReplayError::BlockIo,
-    })
+    target.submit_sync(&mut req).map_err(|_| ReplayError::BlockIo)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use super::super::block_header::{BlockHeader, BlockType};
-    use super::super::descriptor::{TAG_FLAG_LAST, TAG_FLAG_SAME_UUID};
-
-    /// Hosted JournalLogReader backed by a Vec<Vec<u8>> (one
-    /// entry per journal block index).
-    struct MemJournal { blocks: std::vec::Vec<std::vec::Vec<u8>> }
-    impl JournalLogReader for MemJournal {
-        fn read_journal_block(&self, jblk: u32) -> Result<std::vec::Vec<u8>, ReplayError> {
-            self.blocks.get(jblk as usize).cloned().ok_or(ReplayError::BlockIo)
-        }
-    }
-
-    use sync::TaskList;
-    use block::MemDisk;
-    use alloc::sync::Arc;
-
-    fn make_descriptor(seq: u32, target_blk: u64, bs: usize) -> std::vec::Vec<u8> {
-        let mut b = std::vec![0u8; bs];
-        BlockHeader { block_type: BlockType::Descriptor, sequence: seq }.write_to(&mut b);
-        // One tag: target_blk, LAST | SAME_UUID (no UUID payload).
-        // Since this is the first tag of the txn, real JBD2 emits
-        // a UUID; for our test we set SAME_UUID upfront so our
-        // parser doesn't try to consume 16 bytes of UUID.
-        let off = 12;
-        b[off..off+4].copy_from_slice(&(target_blk as u32).to_be_bytes());
-        b[off+4..off+8].copy_from_slice(&(TAG_FLAG_SAME_UUID | TAG_FLAG_LAST).to_be_bytes());
-        b
-    }
-
-    fn make_commit(seq: u32, bs: usize) -> std::vec::Vec<u8> {
-        let mut b = std::vec![0u8; bs];
-        BlockHeader { block_type: BlockType::Commit, sequence: seq }.write_to(&mut b);
-        b
-    }
-
-    fn make_revoke(seq: u32, target_blk: u32, bs: usize) -> std::vec::Vec<u8> {
-        let mut b = std::vec![0u8; bs];
-        BlockHeader { block_type: BlockType::Revoke, sequence: seq }.write_to(&mut b);
-        b[12..16].copy_from_slice(&20u32.to_be_bytes());
-        b[16..20].copy_from_slice(&target_blk.to_be_bytes());
-        b
-    }
-
-    fn make_data(byte: u8, bs: usize) -> std::vec::Vec<u8> { std::vec![byte; bs] }
-
-    fn make_journal_sb(start: u32, sequence: u32, bs: u32, maxlen: u32) -> JournalSuperblock {
-        JournalSuperblock {
-            block_type: 4,
-            block_size: bs, maxlen, first: 1, sequence, start,
-            feature_compat: 0, feature_incompat: 0, feature_ro: 0, uuid: [0u8; 16],
-            checksum_type: 0,
-        }
-    }
-
-    #[test]
-    fn replay_no_recovery_when_clean() {
-        let bs = 1024usize;
-        let blocks = std::vec![make_data(0, bs)];
-        let j = MemJournal { blocks };
-        let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);
-        let sb = make_journal_sb(0, 1, bs as u32, 16);
-        let stats = replay(&j, &*disk, &sb).unwrap();
-        assert_eq!(stats.txns_replayed, 0);
-    }
-
-    #[test]
-    fn replay_one_txn_writes_to_target() {
-        let bs = 1024usize;
-        // journal: [sb_pad, descriptor, data, commit]
-        let mut blocks = std::vec::Vec::new();
-        blocks.push(make_data(0, bs));                             // index 0 (would be SB; never read)
-        blocks.push(make_descriptor(5, 7, bs));                    // index 1
-        blocks.push(make_data(0xAB, bs));                          // index 2 (data for blk 7)
-        blocks.push(make_commit(5, bs));                           // index 3
-        let j = MemJournal { blocks };
-        let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);
-        let sb = make_journal_sb(1, 5, bs as u32, 16);
-        let stats = replay(&j, &*disk, &sb).unwrap();
-        assert_eq!(stats.txns_replayed, 1);
-        assert_eq!(stats.blocks_applied, 1);
-        // Verify target block 7 now has 0xAB.
-        let mut req = BlockRequest::new_read(7, 1, bs as u32);
-        disk.submit_sync(&mut req).unwrap();
-        assert_eq!(req.buffer[0], 0xAB);
-    }
-
-    #[test]
-    fn later_transaction_survives_earlier_revoke_across_tid_wrap() {
-        let bs = 1024usize;
-        let old = u32::MAX;
-        let new = 0;
-        let blocks = std::vec![
-            make_data(0, bs),
-            make_descriptor(old, 7, bs),
-            make_data(0xAA, bs),
-            make_revoke(old, 7, bs),
-            make_commit(old, bs),
-            make_descriptor(new, 7, bs),
-            make_data(0xBB, bs),
-            make_commit(new, bs),
-        ];
-        let j = MemJournal { blocks };
-        let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);
-        let sb = make_journal_sb(1, old, bs as u32, 16);
-        let stats = replay(&j, &*disk, &sb).unwrap();
-        assert_eq!(stats.txns_replayed, 2);
-        assert_eq!(stats.blocks_applied, 1, "revoke covers its txn, not a later one");
-        let mut req = BlockRequest::new_read(7, 1, bs as u32);
-        disk.submit_sync(&mut req).unwrap();
-        assert_eq!(req.buffer[0], 0xBB);
-    }
-}
+mod tests;

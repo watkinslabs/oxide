@@ -9,6 +9,12 @@ use crate::superblock::{
 /// write block 0 back (journaled). `now_secs` = wall clock in seconds since the
 /// epoch (0 pre-timesync — matches Linux writing an unset RTC). # C: O(SB rw)
 impl Mount {
+    /// Current mount writeback phase. # C: O(1)
+    pub(crate) fn writeback_state(&self) -> crate::mount::WritebackState {
+        // SAFETY: mount lifecycle callers run in sleepable task context.
+        *unsafe { self.background_active.lock() }
+    }
+
     fn write_state(&self, set_valid: bool, bump_mnt: bool, now_secs: u32)
         -> Result<(), MountError>
     {
@@ -24,7 +30,7 @@ impl Mount {
             // its committed-but-not-checkpointed transactions skipped, and the
             // journal is a write-ahead log nothing ever reads. The clean unmount
             // stamp clears it again.
-            if m.sb.journal_inum != 0 {
+            if m.has_data_journal() {
                 let cur_incompat = u32::from_le_bytes([
                     sb[SB_OFF_FEATURE_INCOMPAT],     sb[SB_OFF_FEATURE_INCOMPAT + 1],
                     sb[SB_OFF_FEATURE_INCOMPAT + 2], sb[SB_OFF_FEATURE_INCOMPAT + 3]]);
@@ -50,6 +56,46 @@ impl Mount {
             crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
             m.metadata_write(SUPERBLOCK_OFFSET, &sb)
         })
+    }
+
+    /// Orphans may need disk writes even when the resulting mount is RO.
+    /// Unknown RO-compatible layouts suppress orphan manipulation. # C: O(orphans)
+    pub(crate) fn finish_orphan_recovery(&self, read_only: bool) -> Result<(), MountError> {
+        if self.dev.is_read_only() || (read_only && self.behaviour().noload) { return Ok(()); }
+        if !read_only || self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT == 0 {
+            self.orphan_cleanup()?;
+        }
+        if read_only && self.sb.feature_incompat & INCOMPAT_RECOVER != 0 {
+            // ext4_mark_recovery_complete clears only RECOVER. A read-only
+            // mount does not alter mount count, clean/error state or mount time.
+            self.run_journaled(|m| {
+                let mut bytes = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+                let flags = &mut bytes[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4];
+                let value = u32::from_le_bytes((&*flags).try_into().unwrap());
+                flags.copy_from_slice(&(value & !INCOMPAT_RECOVER).to_le_bytes());
+                crate::csum::stamp_superblock_csum(&m.sb, &mut bytes);
+                m.metadata_write(SUPERBLOCK_OFFSET, &bytes)
+            })?;
+            self.commit_batch()?;
+        }
+        Ok(())
+    }
+
+    /// Recheck the medium and live filesystem before publishing a writable remount.
+    /// # C: O(orphan blocks + superblock)
+    pub(crate) fn admit_writable_remount(&self, ext3: bool) -> vfs::KResult<()> {
+        use vfs::VfsError::{Einval, Eio, Erofs};
+        if self.dev.is_read_only() { return Err(Erofs); }
+        let bytes = self.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN).map_err(|_| Eio)?;
+        let sb = crate::superblock::Superblock::parse(&bytes).map_err(|_| Eio)?;
+        if !crate::csum::verify_superblock_csum(&sb, &bytes) { return Err(Eio); }
+        if sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0 { return Err(Erofs); }
+        if ext3 { Self::mount_defaults(&*self.dev, Some(false)).map_err(|_| Erofs)?; }
+        if (self.behaviour().noload && sb.feature_incompat & INCOMPAT_RECOVER != 0)
+            || self.read_sb_last_orphan().map_err(|_| Eio)? != 0
+            || (sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
+                && !self.orphan_file_entries().map_err(|_| Eio)?.is_empty()) { return Err(Einval); }
+        Ok(())
     }
 
     /// Mount-time superblock stamp (Linux `ext4_setup_super` for a rw mount):

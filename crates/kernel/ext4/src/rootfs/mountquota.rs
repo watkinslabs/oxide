@@ -117,3 +117,21 @@ fn rollback_mount_quotas(sb: &vfs::SuperBlock, done: [bool; vfs::MAXQUOTAS]) -> 
 fn rollback_remount_quotas(sb: &vfs::SuperBlock, done: [bool; vfs::MAXQUOTAS]) -> vfs::KResult<()> {
     if done.iter().any(|done| *done) { vfs::quota_suspend_sysfiles(sb) } else { Ok(()) }
 }
+
+impl RootfsState {
+    /// Under Q_SYNC a visible quota file can have cached pages from before
+    /// the qtree update. Revoke those mappings after sync and publish the
+    /// quota inode's new geometry to readers of the same file. # C: O(pages + VMAs)
+    pub(crate) fn invalidate_quota_file(&self, sb: &vfs::SuperBlock, ino: u32) -> vfs::KResult<()> {
+        let Some(inode) = sb.ilookup(super::ext4_wrap_ino(ino)) else { return Ok(()); };
+        let _inode_guard = inode.inode_lock();
+        let data = inode.private::<super::inode::Ext4FileData>().ok_or(vfs::VfsError::Eio)?;
+        let raw = self.mount.read_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
+        // SAFETY: Q_SYNC runs in process context and retains no spinlock.
+        let _invalidate = unsafe { data.frames.invalidate_lock.write() };
+        data.frames.truncate_pages(&inode, 0)?;
+        super::inode::publish_size_max(&inode, raw.size);
+        inode.set_blocks(raw.i_blocks);
+        Ok(())
+    }
+}

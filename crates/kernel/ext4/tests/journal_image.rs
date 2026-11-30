@@ -480,3 +480,6 @@ fn partial_descriptor_and_data_body_without_commit_is_not_replayed() {
     assert_eq!(reopened.read_meta_byte_range(target * bs as u64, bs).unwrap(), before,
         "a partial descriptor/data body without a commit record is not replayable");
 }
+
+#[path = "journal_image/recovery.rs"]
+mod recovery;

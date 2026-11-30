@@ -62,7 +62,7 @@ fn unlink_frees_inode_and_blocks() {
     let out = m.unlink(2, b"toremove").unwrap();
     assert!(out.orphaned() && out.ino == n);
     assert!(m.lookup_path(b"/toremove").is_err(), "name is gone immediately");
-    assert_eq!(m.read_sb_last_orphan().unwrap(), n, "inode is on the on-disk orphan list");
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0, "no-journal unlink leaves the disk orphan head empty");
     assert_eq!(m.read_inode(n).unwrap().links_count, 0);
     assert!(m.state_free_blocks() < pre_blocks, "blocks NOT reclaimed at unlink time");
     assert!(m.state_free_inodes() < pre_inodes, "inode slot NOT reclaimed at unlink time");

@@ -242,6 +242,7 @@ impl AdmissionDev {
     }
 }
 impl BlockDevice for AdmissionDev {
+    fn is_read_only(&self) -> bool { self.inner.is_read_only() }
     fn block_size(&self) -> u32 { self.inner.block_size() }
     /// Admission/lifecycle gates decorate I/O only; Linux's DAX provider
     /// remains the underlying block device and must stay discoverable.
@@ -259,6 +260,7 @@ impl BlockDevice for AdmissionDev {
     fn supports_discard(&self) -> bool { self.inner.supports_discard() }
     fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
     fn submit(&self, mut request: BlockRequest, completion: BlockCompletion) {
+        if let Err(e) = self.check_write_access(request.op) { completion(request, Err(e)); return; }
         request.ioprio = crate::elevator::stamp(request.ioprio, sched::current_ioprio());
         let token = match self.admit() { Ok(token) => token, Err(error) => { completion(request, Err(error)); return; } };
         if request.op == crate::BlockOp::Discard {
@@ -270,6 +272,7 @@ impl BlockDevice for AdmissionDev {
         self.inner.submit(request, Box::new(move |request, result| { completion(request, result); drop(token); }));
     }
     fn submit_sync(&self, request: &mut BlockRequest) -> KResult<()> {
+        self.check_write_access(request.op)?;
         request.ioprio = crate::elevator::stamp(request.ioprio, sched::current_ioprio());
         let token = self.admit()?;
         let result = if request.op == crate::BlockOp::Discard { self.submit_discard_sync(request) } else { self.inner.submit_sync(request) };

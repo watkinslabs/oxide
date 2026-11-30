@@ -41,14 +41,14 @@ impl InodeOps for Ext4RegInodeOps {
     fn truncate(&self, inode: &Inode, len: u64) -> KResult<()> {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
-        d.wait_dio();
+        let _admission = d.exclude_dio();
         // SAFETY: truncate runs in process context and holds no spinlock; the
         // invalidate semaphore may sleep while an mmap/cache reader drains.
         let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-        d.st.mount.truncate_inode(d.ino, len).map_err(|e| fs_err(&d.st, e))?;
-        d.frames.invalidate_range(len & !(4095u64), u64::MAX);
+        d.st.mount.truncate_file_inode(d.ino, inode.size(), len, None).map_err(|e| fs_err(&d.st, e))?;
+        super::super::data::publish_size(inode, len);
         d.refresh_inode_usage(inode);
-        Ok(())
+        d.frames.truncate_pages(inode, len)
     }
 
     /// `ext4_fallocate` — mode dispatch lives in `fallocate.rs`; this slot adds
