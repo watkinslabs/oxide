@@ -12,6 +12,8 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 
 | Status | Branch | Completed owner / issue | Fixing source / evidence |
 |---|---|---|---|
+| FIXED / AWAITING MERGE | B3682-ext4-journal-credit-admission | Canonical anonymous mount/File owner, atomic whole-tree graft and walked-root/path rendering; KI1062/1064/1066/1113 | b4086b6a5. Removes inode-private clone state and source-namespace pin; creator File owns dissolution, dup retains description, metadata observer and ordinary reopen inherit no dissolution. Graft reserves whole subtree before source changes, retains source/errno on failure and uses existing render helpers.91 distinct focused native passes plus both kernel checks; actual file-owner and whole-tree-charge controls RED then GREEN. Guest/syscall runtime remains unqualified. |
+| VALIDATED / AWAITING MERGE | B3682-ext4-journal-credit-admission | Journal membership and exact mounted footprint | b4086b6a5 removes mirrored active-handle count; sealing reads canonical handle map. Ordinary publication uses mounted-format exact footprint with checked width conversion;6 format units include actual emitted descriptor/revoke boundary counts. Full pre-mutation admission, reserves and restart remain OPEN1093/1112. No new budget engine claimed. |
 | FIXED / MERGED | B3681-ext4-journal-admission-owner | Mounted journal geometry/width/checksum/async; KI1111 | 063118cb1, PR7744.53 focused native passes and both kernel checks. Replay retains old format; remount/emitter share loaded format; RO orphan/configuration flush retry and first-revoke clean-tail controls pass. No guest/performance claim. |
 | FIXED / MERGED | B3680-ext4-retry-allocation-contract | One regular append/write allocator, exact PA commit/abort and inode decoder; KI1108/1109/1110 | bb1819057, PR7743.51 focused passes, both kernel checks; repeated publication failures preserve physical retry identity. |
 | FIXED / MERGED | B3679-ext4-journal-budget-owner | Path-local unwritten conversion and owned ENOSPC fallback; KI1107 | 598c57f54, PR7742.78 focused passes; identified PA baseline failure subsequently repaired by B3680. Both kernel checks. |
@@ -61,7 +63,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory is36:23 ext4-scope items (22 ext4-owner plus legacy branch-owned KI0974) and13 VFS-owner items (18 DEFECT,5 MISSING,8 PERF,5 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 are now closed; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory is33:23 ext4-scope items (22 ext4-owner plus legacy branch-owned KI0974) and10 VFS-owner items (15 DEFECT,5 MISSING,8 PERF,5 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 and anonymous mount ownership/graft/root/rendering KI1062/1064/1066/1113 are now closed; KI1112 initialization-zeroout admission was newly filed and remains open; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not33 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -96,7 +98,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All36 live program IDs (35 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All33 live program IDs (32 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
@@ -105,7 +107,7 @@ All36 live program IDs (35 ext4/VFS-owner rows plus legacy branch-owned KI0974) 
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999, KI-1093, KI-1112 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
-| DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
+| DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
 
 ## Feature and coverage matrix
 
