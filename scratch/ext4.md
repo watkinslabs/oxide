@@ -6,6 +6,16 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 PR7742 merged affected-path conversion into maind7d193c1b. Finished B3679 local/remote refs deleted. Active checkout kernel-B3657 on B3680-ext4-retry-allocation-contract from exact main. KI1093 transferred; KI1108 claimed to reconcile the unchanged-main retry failure before further admission changes. No new worktree or guest disk copy.
 
+## B3680 one regular-file allocation and PA completion owner
+
+| Status | Branch | Item | Evidence / remaining boundary |
+|---|---|---|---|
+| FIXED / PENDING MERGE | B3680-ext4-retry-allocation-contract | KI1108/1109 retry and exact PA ownership | Sourcebb1819057 diagnoses real failure rather than weakening the oracle: first block75, failed inode publication at reserved76, retry wrongly chose77. Mapped write now retires inode/locality advisory claims after successful mapping insertion; unpublished bitmap cleanup precedes reservation abort. Original contiguity assertion passes, strengthened for16 repeated failures at1-block/locality and17-block/inode-PA sizes, exact maps/free counts/EOF/data and independent reopen. |
+| FIXED / PENDING MERGE | B3680-ext4-retry-allocation-contract | Remove append allocation divergence | Aligned regular append and ordinary write share write_inode_layout and existing reservation/mapping/error cleanup. Deletes append-only fresh/peek/goal/claim paths and allocator wrapper; directory/partial-block append keeps distinct metadata semantics. Stale group-claim reproduction RED on old alternate append, GREEN through shared mapped owner; no stranded busy slot remains. |
+| FIXED / PENDING MERGE | B3680-ext4-retry-allocation-contract | Exact concurrent locality claims | Commit/abort use one existing-PA partition helper. Abort releases its own physical block, not a different outstanding busy-prefix claim. Other busy blocks keep precise ownership across6 abort orders and48 mixed commit/abort schedules; physical union excludes only consumed blocks. No parallel claim registry or new lock. |
+| FIXED / PENDING MERGE | B3680-ext4-retry-allocation-contract | KI1110 canonical inode decode | Existing inode checksum/parse/identity owner extracted as decode_inode_slot. Append reuses its already-read canonical slot; ordinary inode read uses the same decoder. Corrupt covered-byte test requires append/write BadChecksum with unchanged slot/free count/mapping. No repeated slot read or alternate unchecked parser. |
+| FOCUSED-PASS | B3680-ext4-retry-allocation-contract | Validation | Native51PASS: preallocation units15, extent integration25, checksum10, targeted journaled append1. Both kernel target checks pass; source review found no blocker. Inode-PA release fixtures now intentionally exceed the shared small-file locality window before asserting inode-local tails. Source unchanged from target checks. Logs B3680-{retry-diagnostic,claims-before,stale-before,final-units,final-native,slot-validation,journal-append,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. No full suite, fresh guest or latency/parity claim. |
+
 ## B3679 bounded conversion prerequisite
 
 | Status | Branch | Item | Evidence / remaining boundary |
@@ -14,7 +24,7 @@ PR7742 merged affected-path conversion into maind7d193c1b. Finished B3679 local/
 | FOCUSED-PASS | B3679-ext4-journal-budget-owner | Bounded touched-path evidence | Two-leaf100-extent fixture retains root/untouched leaf identities and bytes; ordinary conversion with leaf room dirties exactly converted leaf+inode and allocates no metadata, for buffered and completed-range paths. Old source fails retained-root control. Full target leaf with ENOSPC uses no-allocation zeroout, leaves unrelated branch untouched and dirties two metadata blocks. No elapsed-time or Linux ratio claim. |
 | FOCUSED-PASS | B3679-ext4-journal-budget-owner | Quota and error ownership | Shared fallback planner validates leaves/ranges before data zeroing, prepares metadata then zeros hidden bytes before publishing flags. Original split error survives failed fallback; EIO never triggers fallback. Complete plan/publication attempt catches metadata-charge EDQUOT after successful physical split allocation and cleanup. New checker-valid8MiB quota test RED on candidate before that correction, GREEN with exact free/i_blocks/quota, independent reopen and e2fsck. Review found no remaining blocker. |
 | FIXED / MERGED HISTORICAL | B3679-ext4-journal-budget-owner | KI0991/0996 reconciled | Originald4698b889 introduced EOF-qualified small zeroout and ENOSPC/EDQUOT allocation-free completion. Existing EOF writeback and both conversion-direction/failed-zeroout controls pass; current cohort preserves these mechanisms and strengthens real quota evidence.24 historical repairs now archived, not24 new fixes. |
-| FOCUSED / BASELINE FAILURE | B3679-ext4-journal-budget-owner | Validation | Units28PASS; focused integration50PASS plus1FAIL (dio11, extent23PASS/1FAIL, mapping1, unwritten6, quota1, zero8). Total78PASS/1baselineFAIL. Both kernel target checks pass. KI1108 records exact retry-contiguity assertion failing unchanged on mainad57440b0; no assertion weakened. Logs B3679-{conversion-before,quota-before,quota-after,final-units,final-native,native-remaining,pa-main-baseline,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. No full suite, guest or performance qualification. |
+| FOCUSED / BASELINE FAILURE | B3679-ext4-journal-budget-owner | Validation | Units28PASS; focused integration50PASS plus1FAIL (dio11, extent23PASS/1FAIL, mapping1, unwritten6, quota1, zero8). Total78PASS/1baselineFAIL. Both kernel target checks pass. KI1108 recorded exact retry-contiguity assertion failing unchanged on mainad57440b0; later sourcebb1819057 repairs the real claim defect without weakening that assertion. Logs B3679-{conversion-before,quota-before,quota-after,final-units,final-native,native-remaining,pa-main-baseline,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. No full suite, guest or performance qualification. |
 | OPEN | B3679-ext4-journal-budget-owner | KI1093 full admission | Path-local conversion removes one unbounded prerequisite; no credit engine is claimed. Reuse existing exact emitter footprint and canonical handle map/log occupancy. Include quota/allocator costs; migrate admission before mapping/page/DIO locks and reserve completion capacity independently of active handles. Ordered writeback currently owns no credits and must not wait for its own commit. |
 
 ## B3678 canonical mount accounting
@@ -203,7 +213,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory is36:23 ext4-owner items plus13 VFS-owner items (17 DEFECT,5 MISSING,8 PERF,6 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. This cohort closes new conversion-cost KI1107, adds baseline coverage KI1108, and routes previously omitted KI0974 for qualification of its earlier stale-root repair. These are open work items, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory is35:22 ext4-owner items plus13 VFS-owner items (17 DEFECT,5 MISSING,8 PERF,5 COVERAGE). Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107 and retry/claim/decoder KI1108/1109/1110 are now closed; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not35 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -249,7 +259,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All36 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All35 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
@@ -257,7 +267,7 @@ All36 matching live ledger IDs have exactly one primary group below. Branch labe
 | OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
-| OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096, KI-1108 | KI1108 is a baseline retry-PA assertion requiring contract reconciliation. Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
+| OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
 
 ## Feature and coverage matrix
