@@ -88,6 +88,5 @@ pub fn snapshot_ns_map(from: &mntns::MntNamespaceRef, to: &mntns::MntNamespaceRe
 
 /// Reap every mount belonging to `ns` (Linux `free_mnt_ns`). # C: O(N_ns_mounts)
 pub(crate) fn reap_ns(ns: u64) {
-    let mounts = mounts_in_ns(ns);
-    for m in &mounts { detach::detach_one(m); }
+    detach::detach_tree(ns, mounts_in_ns(ns));
 }
