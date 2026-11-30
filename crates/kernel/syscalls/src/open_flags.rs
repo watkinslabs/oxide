@@ -10,44 +10,30 @@
 
 use syscall::errno::Errno;
 
-pub const O_CREAT:     u32 = 0o100;
-/// `O_EXCL` (asm-generic, both arches): with `O_CREAT`, an existing final
-/// component → `EEXIST`.
-pub const O_EXCL:      u32 = 0o200;
-pub const O_TRUNC:     u32 = 0o1000;
-pub const O_APPEND:    u32 = 0o2000;
-pub const O_DIRECTORY: u32 = 0o200000;
-// O_* flag VALUES are arch-specific (per-arch fcntl UAPI overrides):
-// x86_64 = asm-generic (O_NOFOLLOW=0o400000); aarch64 uses the arm override
-// (O_NOFOLLOW=0o100000, while 0x20000 is O_LARGEFILE which musl-aarch64 sets).
-#[cfg(not(target_arch = "aarch64"))]
-pub const O_NOFOLLOW:  u32 = 0o400000;
-#[cfg(target_arch = "aarch64")]
-pub const O_NOFOLLOW:  u32 = 0o100000;
-/// `__O_TMPFILE` (full `O_TMPFILE` = this | `O_DIRECTORY`).
-pub const O_TMPFILE:   u32 = 0o20000000;
-/// `O_PATH` (asm-generic, both arches): an fd-reference open with no read/write
-/// access — bypasses the access-mode permission check.
-pub const O_PATH:      u32 = 0o10000000;
-pub const O_CLOEXEC:   u32 = 0o2000000;
-/// `O_ACCMODE` mask + the writable access modes.
-pub const O_ACCMODE:   u32 = 0o3;
-pub const O_RDONLY:    u32 = 0o0;
-pub const O_WRONLY:    u32 = 0o1;
-pub const O_RDWR:      u32 = 0o2;
-/// `O_NONBLOCK` (asm-generic, both arches): a non-blocking conflicting open
-/// fails the lease-break with `EWOULDBLOCK` instead of waiting.
-pub const O_NONBLOCK:  u32 = 0o4000;
-pub const O_NOCTTY:    u64 = 0o400;
-pub const O_DSYNC:     u64 = 0o10000;
-pub const O_ASYNC:     u64 = 0o20000;
-pub const O_DIRECT:    u64 = 0o40000;
-pub const O_LARGEFILE: u64 = 0o100000;
-/// `O_NOATIME`: suppress the access-time update on every read through the
-/// resulting description. Owner-only; the gate is in the open permission ladder.
-pub const O_NOATIME:   u64 = 0o1000000;
-pub const __O_SYNC:    u64 = 0o4000000;
-pub const O_SYNC:      u64 = 0o4010000;
+// Raw decoding aliases use the same architecture-native owner as VFS.
+pub const O_CREAT: u32 = vfs::OpenFlags::O_CREAT.bits();
+pub const O_EXCL: u32 = vfs::OpenFlags::O_EXCL.bits();
+pub const O_TRUNC: u32 = vfs::OpenFlags::O_TRUNC.bits();
+pub const O_APPEND: u32 = vfs::OpenFlags::O_APPEND.bits();
+pub const O_DIRECTORY: u32 = vfs::OpenFlags::O_DIRECTORY.bits();
+pub const O_NOFOLLOW: u32 = vfs::OpenFlags::O_NOFOLLOW.bits();
+pub const O_PATH: u32 = vfs::OpenFlags::O_PATH.bits();
+pub const O_CLOEXEC: u32 = vfs::OpenFlags::O_CLOEXEC.bits();
+pub const O_ACCMODE: u32 = vfs::OpenFlags::O_ACCMODE.bits();
+pub const O_RDONLY: u32 = vfs::OpenFlags::O_RDONLY.bits();
+pub const O_WRONLY: u32 = vfs::OpenFlags::O_WRONLY.bits();
+pub const O_RDWR: u32 = vfs::OpenFlags::O_RDWR.bits();
+pub const O_NONBLOCK: u32 = vfs::OpenFlags::O_NONBLOCK.bits();
+/// Unnamed-file selector; O_DIRECTORY is validated separately.
+pub const O_TMPFILE: u32 = vfs::open_flags::__O_TMPFILE;
+pub const O_NOCTTY: u64 = vfs::OpenFlags::O_NOCTTY.bits() as u64;
+pub const O_DSYNC: u64 = vfs::OpenFlags::O_DSYNC.bits() as u64;
+pub const O_ASYNC: u64 = vfs::OpenFlags::O_ASYNC.bits() as u64;
+pub const O_DIRECT: u64 = vfs::OpenFlags::O_DIRECT.bits() as u64;
+pub const O_LARGEFILE: u64 = vfs::OpenFlags::O_LARGEFILE.bits() as u64;
+pub const O_NOATIME: u64 = vfs::OpenFlags::O_NOATIME.bits() as u64;
+pub const O_SYNC: u64 = vfs::OpenFlags::O_SYNC.bits() as u64;
+pub const __O_SYNC: u64 = vfs::open_flags::__O_SYNC as u64;
 pub const O_EMPTYPATH: u64 = 0o400000000;
 /// `OPENAT2_REGULAR`: openat2-only, lives in the upper 32 bits so it cannot
 /// alias any `open(2)` flag. Requires the final component be a regular file.

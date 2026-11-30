@@ -503,6 +503,15 @@ These are the bit-flag constants passed in syscall registers. They are the **sys
 
 ### 6.1 `open`/`openat`/`openat2` flags
 
+VFS owns one architecture-native flag vocabulary, shared by syscall normalization, handle decoding and status-flag updates. The table overrides the x86 values below on aarch64; all other listed bits are common. O_TMPFILE combines its common selector with the architecture's O_DIRECTORY.
+
+| Flag | x86_64 | aarch64 |
+|---|---:|---:|
+| O_DIRECTORY | 0o200000 | 0o40000 |
+| O_NOFOLLOW | 0o400000 | 0o100000 |
+| O_DIRECT | 0o40000 | 0o200000 |
+| O_LARGEFILE | 0o100000 | 0o400000 |
+
 ```rust
 pub mod open_flags {
     pub const O_RDONLY    : u32 = 0o0;

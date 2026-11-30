@@ -62,20 +62,10 @@ bitflags::bitflags! {
     }
 }
 
-/// `O_DIRECT` (asm-generic, 0o40000) and `O_NOATIME` (0o1000000) — settable
-/// via `F_SETFL` but not declared in `OpenFlags` (no in-`vfs` consumer yet),
-/// so they're matched here by raw value so the mask can preserve/update them
-/// exactly like Linux. `O_NDELAY` aliases `O_NONBLOCK` on both arches.
-pub(crate) const O_DIRECT:  u32 = 0o40000;
-pub(crate) const O_NOATIME: u32 = 0o1000000;
-
-/// `O_ASYNC`/`FASYNC` (same value on both arches, `0o20000`).
-/// Settable via `F_SETFL`; toggling it (de)registers the open file description
-/// for fasync SIGIO/SIGURG delivery to its `f_owner` (`setfl`'s
-/// `FASYNC` branch calling `f_op->fasync`). Not declared in `OpenFlags` (no
-/// other in-`vfs` consumer), so matched here by raw value, and the stored bit
-/// is read by `File::is_async`.
-pub(crate) const O_ASYNC: u32 = 0o20000;
+// Status-flag aliases retain the common architecture-native encoding.
+pub(crate) const O_DIRECT: u32 = OpenFlags::O_DIRECT.bits();
+pub(crate) const O_NOATIME: u32 = OpenFlags::O_NOATIME.bits();
+pub(crate) const O_ASYNC: u32 = OpenFlags::O_ASYNC.bits();
 
 /// `SETFL_MASK`: the only `f_flags` bits `fcntl(F_SETFL)`
 /// may change on an already-open file description. The access mode

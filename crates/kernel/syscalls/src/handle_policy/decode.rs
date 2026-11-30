@@ -28,7 +28,7 @@ pub const FILEID_VALID_USER_FLAGS: i32 = FILEID_IS_CONNECTABLE | FILEID_IS_DIR;
 /// `O_DIRECTORY`. The relaxed (non-`CAP_DAC_READ_SEARCH`) decode path is
 /// restricted to it, so the API stays deterministic instead of sometimes
 /// yielding a disconnected non-directory dentry.
-pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_DIRECTORY: u32 = vfs::OpenFlags::O_DIRECTORY.bits();
 
 /// `handle_to_path`'s header validation, run BEFORE the mount fd is resolved or
 /// any capability is consulted: a malformed handle is EINVAL even for an
