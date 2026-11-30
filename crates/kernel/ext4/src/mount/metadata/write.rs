@@ -41,7 +41,9 @@ impl Drop for MetadataWriteGuard {
 }
 
 impl Mount {
-    fn metadata_write_guards(&self, first: u64, count: u64) -> Vec<MetadataWriteGuard> {
+    /// Retain canonical writer identities for a contiguous physical range.
+    /// # C: O(count log cached buffers), waiting only outside the state lock
+    pub(crate) fn metadata_write_guards(&self, first: u64, count: u64) -> Vec<MetadataWriteGuard> {
         let id = crate::mount::core::ctx_id();
         let owners: Vec<Arc<MetadataBuffer>> = {
             let mut s = self.state.lock();

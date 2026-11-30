@@ -214,6 +214,14 @@ must use grouped paths from day one.
    directly rather than maintaining a second active count. Ordinary transaction
    sizing consumes the mounted format and the existing record emitter footprint;
    retained-format recovery remains separate.
+   Unwritten initialization uses bounded physical I/O only for unaliased blocks.
+   Canonical running/checkpoint buffer membership retains zero replacement in
+   redo for aliased blocks; no live-block free/revoke is invented. Transient
+   writer identities retire after each bounded cluster, including failed I/O.
+   The running transaction owns direct-initialization flush dependency until
+   successful retirement. With barriers enabled, publication satisfies it before
+   any commit record, including async and later-anchor transactions. Typed range
+   plans preserve distinct initialization and logical-zero data-mode semantics.
    Unwritten-state conversion, hole removal and mapping shifts
    share the existing affected-path extent editor and prepared publication owner;
    full-map reconstruction is reserved for replay. Conversion split failure

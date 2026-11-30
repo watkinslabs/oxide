@@ -11,7 +11,7 @@ pub(super) struct TreeEdit<'a> {
     pub(super) freed: Vec<u64>,
     pub(super) fresh: Vec<u64>,
     pub(super) conversion_fallback: Option<(MountError, u64)>,
-    pub(super) zeroes: Vec<(u64, u32)>,
+    pub(super) zeroes: Vec<crate::extent_rw::convert::ZeroRange>,
 }
 
 enum Entries { Leaf(Vec<Extent>), Index(Vec<ExtentIdx>) }

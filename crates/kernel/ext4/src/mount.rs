@@ -196,6 +196,9 @@ pub struct MountState {
     /// Running transaction membership only. Current readable bytes belong to
     /// MetadataEntry; frozen committed versions belong to checkpoint records.
     pub(crate) running_buffers: Option<alloc::collections::BTreeSet<u64>>,
+    /// Direct unwritten initialization must reach stable media before its
+    /// running transaction's commit can make initialized mappings replayable.
+    pub(crate) initialization_pending: bool,
     pub(crate) running_forgets: alloc::collections::BTreeMap<u64, JournalForget>,
     /// Committed transactions retained until their filesystem home blocks are
     /// checkpointed in order. The journal superblock remains dirty while this

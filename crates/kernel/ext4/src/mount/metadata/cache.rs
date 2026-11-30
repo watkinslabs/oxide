@@ -84,6 +84,7 @@ impl MountState {
     pub(crate) fn finish_running_metadata(&mut self, keep_open: bool) {
         let dirty = self.running_buffers.take();
         self.running_forgets.clear();
+        self.initialization_pending = false;
         if keep_open { self.running_buffers = Some(alloc::collections::BTreeSet::new()); }
         for lba in dirty.into_iter().flatten() { self.classify_metadata(lba); }
     }
