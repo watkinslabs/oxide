@@ -74,7 +74,7 @@ pub fn create_anon_mount_with_source(sb: ActiveSuper, mnt_flags: u64, lock_flags
     {
         let _writer = super::MOUNT_WRITE.lock();
         mntns::ns_set_root(ns.id(), mnt_id);
-        ns.nr_mounts.store(1, Ordering::Release);
+        ns.initialize_root_mount();
         *m.anon_ns.lock() = Some(Arc::clone(&ns));
         mounts_publish_anon(Arc::clone(&m));
     }
@@ -101,9 +101,10 @@ pub fn dissolve_anon(m: &Arc<Mount>) {
         let _writer = super::MOUNT_WRITE.lock();
         if !anon_ns_root(m) || !super::detach::unlink_mount(m, m.namespace_id()) { return; }
         mntns::ns_set_root(m.namespace_id(), 0);
-        m.anon_ns.lock().take().expect("anonymous mount owns its namespace")
+        let namespace = m.anon_ns.lock().take().expect("anonymous mount owns its namespace");
+        namespace.detach_mounts(1);
+        namespace
     };
-    mntns::dec_mounts(namespace.id(), 1);
     mntns::bump_gen(namespace.id());
     super::detach::release_detached(m);
     drop(namespace);
@@ -144,9 +145,10 @@ pub fn graft_anon_mount_at(m: &Arc<Mount>, mp: Arc<Dentry>, dest_base_mnt: u64) 
         mounts_publish_anon(Arc::clone(m));
         super::hash_insert(parent_id, super::dptr(&mp), m.mnt_id);
         reservation.commit();
-        m.anon_ns.lock().take().expect("anonymous mount owns its namespace")
+        let previous = m.anon_ns.lock().take().expect("anonymous mount owns its namespace");
+        previous.detach_mounts(1);
+        previous
     };
-    mntns::dec_mounts(previous.id(), 1);
     drop(previous);
     mntns::bump_gen(ns);
     Ok(())

@@ -221,7 +221,7 @@ fn the_recursive_namespace_form_counts_every_mount_it_copied() {
 
     let root = ns_root(held.id());
     assert_eq!(top.parent_id.load(Ordering::Acquire), root.mnt_id);
-    assert_eq!(held.nr_mounts.load(Ordering::Acquire), 3,
+    assert_eq!(held.mount_counts().0, 3,
         "root copy + the subtree's two mounts");
     let ids: Vec<u64> = vfs::mount::mounts_in_ns_snapshot(held.id())
         .iter().map(|m| m.mnt_id).collect();
@@ -242,5 +242,5 @@ fn the_non_recursive_namespace_form_takes_only_the_named_mount() {
     let (_top, held) = vfs::mount::create_new_namespace(NsMountSource::Tree {
         src, base, recursive: false,
     }).expect("namespace form");
-    assert_eq!(held.nr_mounts.load(Ordering::Acquire), 2, "root copy + the one mount");
+    assert_eq!(held.mount_counts().0, 2, "root copy + the one mount");
 }

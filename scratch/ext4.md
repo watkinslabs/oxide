@@ -4,14 +4,23 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7739 merged wide-count finalization, recovery-oracle repair and completed-issue reconciliation into mainc9443bb5d. Source8c6d18483 closes KI1086/1105; eight historical repair rows were moved against their actual earlier fixing commits. Finished B3676 local/remote refs deleted. Active checkout kernel-B3657 on fresh B3677-ext4-quota-cleanup-evidence from exact main. Remaining claims0997/1093 transferred via guarded CLI. Current scope is valid durable external-xattr cleanup evidence; full pre-mutation journal credits remain incomplete.
+PR7740 merged quota-cleanup qualification, first-xattr feature publication and historical epoll reconciliation into maina1b818beb. Finished B3677 local/remote refs deleted. Active checkout kernel-B3657 on B3678-vfs-mount-accounting-owner from exact main. KI1093 claim transferred; KI1067 claimed for canonical mount accounting. No new worktree or guest disk copy.
+
+## B3678 canonical mount accounting
+
+| Status | Branch | Item | Evidence / remaining boundary |
+|---|---|---|---|
+| FIXED / PENDING MERGE | B3678-vfs-mount-accounting-owner | KI1067 live/pending count transaction | Sourcefc6721077 replaces independent public atomics and duplicate numeric writers with one namespace-owned IRQ-safe arithmetic leaf. Typed reservations pin the namespace; commit transfers both fields under one lock, abort/detach conserve charges, checked subtraction rejects overflow. Initial anonymous root uses this owner without imposing graft admission. |
+| FIXED / PENDING MERGE | B3678-vfs-mount-accounting-owner | Structural publication and teardown | Ordinary/bind/root, copied namespaces, both clone publishers and anonymous graft commit charges under MOUNT_WRITE. Successful unlink releases charge in the same writer region; namespace pins and detached resources survive until outside it. Leaf acquires no further lock, allocates nothing and calls no callback. Read-only review found no blocker. |
+| FOCUSED-PASS | B3678-vfs-mount-accounting-owner | Native26 and both target checks | Conservation test fails on old code; eight workers mix reserve/commit/abort/detach and verify barrier-separated totals. Admission stress tracks occupied slots independently; wide internal counts reject overflow. Actual register/unregister race runs1000 cycles at cap2, leaves one root and zero pending. Existing mount cap/copy, owner-finalization and namespace constructors pass. Both kernel target checks pass; no full suite, fresh guest or speed claim. Logs B3678-{accounting-before,final-native,publication-race,kernel-x86_64,kernel-aarch64}.log under /home/nd/ai/ext4-current. |
+| OPEN | B3678-vfs-mount-accounting-owner | Remaining scope | KI1062/1064/1066 clone ownership, partial publication and subtree roots, plus KI1076 failed-open finalization, remain separate real defects. Full pre-mutation journal credits/restart remain KI1093; accounting closure does not imply mount lifecycle or filesystem qualification. |
 
 ## B3677 durable quota cleanup and xattr feature advertisement
 
 | Status | Branch | Contract | Evidence / limit |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3677-ext4-quota-cleanup-evidence | KI0997 durable external-xattr cleanup | Sourcef4fe344c5 migrates old hello.txt quota setup to checker-valid8MiB fixture. Normal free-preparation failure retains live/durable xattr+quota, successful retry releases exact block/sectors/quota. Unpublished cleanup failure proves injected fault, closed admission, failed sync, independent baseline recovery while failed mount remains alive, xattr/quota agreement, strict checker and successful recovered retry. Existing block cleanup owner reused; no handle undo reinstated. |
-| FIXED / PENDING MERGE | B3677-ext4-quota-cleanup-evidence | KI1106 missing compatible feature | Successful first xattr lacked EXT_ATTR: independent checker rejected i_file_acl/i_blocks/quota; disposable flag-only diagnostic passed, original remained RED. Existing replacement publisher now composes first feature OR/checksum with parent/storage/orphan/free ranges using canonical current SB bytes. Shared immutable read, no full-block inspection copy, shadow flag or second writer. |
+| FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | KI0997 durable external-xattr cleanup | Sourcef4fe344c5 migrates old hello.txt quota setup to checker-valid8MiB fixture. Normal free-preparation failure retains live/durable xattr+quota, successful retry releases exact block/sectors/quota. Unpublished cleanup failure proves injected fault, closed admission, failed sync, independent baseline recovery while failed mount remains alive, xattr/quota agreement, strict checker and successful recovered retry. Existing block cleanup owner reused; no handle undo reinstated. |
+| FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | KI1106 missing compatible feature | Successful first xattr lacked EXT_ATTR: independent checker rejected i_file_acl/i_blocks/quota; disposable flag-only diagnostic passed, original remained RED. Existing replacement publisher now composes first feature OR/checksum with parent/storage/orphan/free ranges using canonical current SB bytes. Shared immutable read, no full-block inspection copy, shadow flag or second writer. |
 | FOCUSED-PASS | B3677-ext4-quota-cleanup-evidence | Feature publication boundaries | First ibody mutation and early/late preparation failures cover1KiB plain and4KiB metadata-csum filesystems; concurrent first attributes preserve both values, exact quotas/free counts and all other compatible bits. Independent reopen/checker pass. Public xattrs and inherited ACLs reach this owner; inline helpers preserve existing/internal layout. Narrow review found no blocking lock/ownership/range-index edge. |
 | FOCUSED-PASS | B3677-ext4-quota-cleanup-evidence | Integrated checks | Native48PASS: ACLinherit4, blockcleanup13, xattrcleanup/feature5, externalxattr9, xattr6, publication11. Both kernel target checks pass. Shared recovery helper additionally returns owned recovered media/fs/sb for successful retry checks. No full suite, guest boot or performance claim; fixtures remain miniature/bounded8MiB with owned cleanup. |
 
@@ -88,7 +97,7 @@ Handle ownership unification is committed; it does not close KI1093 or complete 
 
 | Status | Branch | Invariant | Evidence / remaining validation |
 |---|---|---|---|
-| FIXED / PENDING MERGE | B3670-ext4-truncate-lifecycle | KI1098: one prepared truncate lifecycle | Both regular truncate and size-setattr enter one preparation/publication/completion owner. Actual dquot references and resident tail frame are retained before mapping publication; suffix retirement and cache completion require no record lookup or refill. Publisher returns actual block accounting; warning delivery follows mapping unlock. |
+| FIXED / MERGED | B3670-ext4-truncate-lifecycle | KI1098: one prepared truncate lifecycle | Both regular truncate and size-setattr enter one preparation/publication/completion owner. Actual dquot references and resident tail frame are retained before mapping publication; suffix retirement and cache completion require no record lookup or refill. Publisher returns actual block accounting; warning delivery follows mapping unlock. |
 | FOCUSED-PASS | B3670-ext4-truncate-lifecycle | Cancellation and quota ordering | VFS quota preparation4, five native truncate/cache cases and VFS quota preparation4 pass. Moving record acquisition after mapping publication makes native control fail with rawEOF4113 versus original12288; restoring ordering passes. Not a full suite or guest qualification. |
 | FOCUSED-PASS | B3670-ext4-truncate-lifecycle | Integrated checks | Clean-tail reclaim and 20 affected extent/legacy/shift cases pass. Both final kernel target checks pass; debug-fillverify harness compiles. No new guest boot or full-suite result. KI1099 post-EOF mapped-byte exposure reproduced RED and repaired via the same prepared cache owner, covering shrink and growth. |
 
@@ -183,7 +192,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-Current live inventory after reconciliation and quota-cleanup completion is37:23 ext4-owner items plus14 VFS-owner items (18 DEFECT,6 MISSING,8 PERF,5 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not37 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+Current live inventory after reconciliation and quota-cleanup completion is36:23 ext4-owner items plus13 VFS-owner items (17 DEFECT,6 MISSING,8 PERF,5 COVERAGE). New critical KI1104 is repaired by sourcebecb8759d. Thirteen historical mechanisms were repaired in merged source and are now closed against their fixing commits and named native evidence. This is work routing, not36 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -229,7 +238,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All37 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All36 matching live ledger IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
@@ -238,7 +247,7 @@ All37 matching live ledger IDs have exactly one primary group below. Branch labe
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0991, KI-0996, KI-0999, KI-1093 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,9. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
-| DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1067, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft/accounting, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
+| DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1062, KI-1064, KI-1066, KI-1076 | Steps1,5,6,10. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, cloned-tree lifetime/root/atomic graft, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
 
 ## Feature and coverage matrix
 

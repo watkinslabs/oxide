@@ -87,7 +87,7 @@ fn ns_root(ns: u64) -> Arc<Mount> {
     vfs::mount::mount_by_id(id).expect("and it is a live mount")
 }
 
-fn nr_mounts(ns: &vfs::mntns::MntNamespaceRef) -> u64 { ns.nr_mounts.load(Ordering::Acquire) }
+fn nr_mounts(ns: &vfs::mntns::MntNamespaceRef) -> u64 { ns.mount_counts().0 }
 
 // ---------------------------------------------------------------------------
 // 1. The shape: root copy underneath, new mount on top.

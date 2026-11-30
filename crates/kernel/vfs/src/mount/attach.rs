@@ -109,11 +109,9 @@ fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u6
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let ns = reservation.namespace_id();
     let mnt_flags = mnt_flags & MNT_OPTION_MASK;
-    // Per-ns mount cap (Linux `count_mounts` in `attach_recursive_mnt`): RESERVE
-    // one slot in `pending_mounts` BEFORE building any mount state; over
-    // `sysctl_mount_max` ⇒ ENOSPC. The reservation is rolled live by
-    // `commit_mounts` once the mount is in `MOUNTS`; there is no fallible step
-    // after this point, so no `abort_mounts` unwind path is reachable.
+    // The retained reservation charges admission before mount preparation.
+    // Publish the live charge under MOUNT_WRITE with the structural insert;
+    // failed preparation drops the reservation against the same owner.
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
     let mp = mp.filter(|d| !is_ns_root_dentry(d));
     let Some(d) = mp else {
@@ -133,8 +131,8 @@ fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u6
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
@@ -161,8 +159,8 @@ fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u6
         }
         mounts_publish(m);
         hash_insert(parent_id, dptr(&d), mnt_id);
+        reservation.commit();
     }
-    reservation.commit();
     mntns::bump_gen(ns);
     Ok(())
 }
@@ -259,8 +257,8 @@ pub fn register_bind_path_typed_at(s_type: Arc<dyn FileSystemType>, mp: Option<A
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
@@ -294,8 +292,8 @@ pub fn register_bind_clone_at(mp: Option<Arc<Dentry>>, source_mnt_id: u64,
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
@@ -385,8 +383,8 @@ fn graft_bind_realized_with_flags(mp_d: Arc<Dentry>, sb: ActiveSuper, root_dentr
         }
         mounts_publish(m);
         hash_insert(parent_id, dptr(&mp_d), mnt_id);
+        reservation.commit();
     }
-    reservation.commit();
     mntns::bump_gen(ns);
     Ok(())
 }

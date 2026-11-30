@@ -116,10 +116,10 @@ pub fn commit_tree_hashonly_at(mut tree: DetachedMountTree, dest_base: &Arc<Dent
             }
             mounts_publish(m.clone());
             hash_insert(parent_id, dptr(&mp_d), m.mnt_id);
+            reservation.commit();
         }
         #[cfg(feature = "debug-mnt")]
         mntcreate_log("commit_hashonly", m.mnt_id, parent_id, Some(&mp_d), m.mnt_root().as_ref(), Some(&m.sb));
-        reservation.commit();
         let mroot = m.mnt_root().unwrap_or_else(|| mp_d.clone());
         placed.push((rel, m.mnt_id, mroot));
         committed += 1;
