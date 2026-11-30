@@ -62,13 +62,20 @@ impl Mount {
     pub(crate) fn write_journal_byte_range(&self, byte_off: u64, data: &[u8])
         -> Result<(), MountError>
     {
+        self.write_journal_owned(byte_off, data.to_vec())
+    }
+
+    /// Transfer one complete request buffer to the journal device owner.
+    /// # C: one device write; no payload copy
+    pub(crate) fn write_journal_owned(&self, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
         let mut req = self.journal_write_request(byte_off, data)?;
         self.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
     }
 
     /// Build one aligned journal write without submitting it. JBD2's async
     /// commit path uses this to post body and commit requests independently.
-    pub(crate) fn journal_write_request(&self, byte_off: u64, data: &[u8])
+    /// # C: O(1); transfers payload allocation without copying
+    pub(crate) fn journal_write_request(&self, byte_off: u64, data: Vec<u8>)
         -> Result<BlockRequest, MountError>
     {
         let bs = self.dev.block_size() as u64;
@@ -78,7 +85,7 @@ impl Mount {
         }
         let blocks = data.len() as u64 / bs;
         if blocks > u32::MAX as u64 { return Err(MountError::BlockIo); }
-        let mut req = BlockRequest::new_write(byte_off / bs, blocks as u32, data.to_vec());
+        let mut req = BlockRequest::new_write(byte_off / bs, blocks as u32, data);
         req.ioprio = self.journal_request_ioprio();
         Ok(req)
     }

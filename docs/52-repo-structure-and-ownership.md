@@ -211,6 +211,10 @@ must use grouped paths from day one.
    inode-quota release. The journal superblock defines full and fast-log boundaries.
    A sealed checkpoint pass retains one journal mapping/header through home
    writes and tail retirement; failure restores pending ownership without reclamation.
+   Checkpoint target selection borrows newest retained block images; the shared
+   request coalescer copies only selected payloads into bounded device runs.
+   Owned runs transfer into the canonical journal request builder without a
+   second payload copy; synchronous body submission returns its buffer for reuse.
    Mount recovery validates the logical prefix before applying the full log.
    Ext4 resolves its committed inode, directory and extent records through
    the allocation and metadata owners before retiring the recovery anchor.

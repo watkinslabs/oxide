@@ -302,7 +302,7 @@ impl Mount {
     }
 
     /// Write each staged block to its target LBA verbatim.
-    fn apply_staged_to_target(&self, staged: &[StagedBlock]) -> Result<(), MountError> {
+    fn apply_staged_to_target<'a>(&self, staged: impl IntoIterator<Item = &'a StagedBlock>) -> Result<(), MountError> {
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::checkpoint();
         let bs = self.sb.block_size as u64;
@@ -314,14 +314,14 @@ impl Mount {
             // happened to dirty the block, so they carry the journal's
             // priority too. Coalesce adjacent targets into one BIO-sized
             // request, as Linux writeback does.
-            self.write_journal_byte_range(start_lba * bs, &run)?;
+            self.write_journal_owned(start_lba * bs, run)?;
         }
         Ok(())
     }
 }
 
-fn coalesce_target_writes(
-    staged: &[StagedBlock], block_bytes: usize, max_bytes: usize,
+fn coalesce_target_writes<'a>(
+    staged: impl IntoIterator<Item = &'a StagedBlock>, block_bytes: usize, max_bytes: usize,
 ) -> Result<Vec<(u64, Vec<u8>)>, MountError> {
     if block_bytes == 0 || max_bytes < block_bytes { return Err(MountError::BlockIo); }
     let mut runs = Vec::new();
@@ -426,13 +426,15 @@ impl<'a, 'm> JournalBodyWriter<'a, 'm> {
         if self.run.is_empty() { return Ok(()); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::journal();
+        let mut req = self.log.mount.journal_write_request(at, core::mem::take(&mut self.run))?;
         if self.async_io {
-            let req = self.log.mount.journal_write_request(at, &self.run)?;
             self.pending.push(block::submit_wait::submit_async(&*self.log.mount.dev, req));
         } else {
-            self.log.mount.write_journal_byte_range(at, &self.run)?;
+            let result = self.log.mount.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo);
+            self.run = req.buffer;
+            self.run.clear();
+            result?;
         }
-        self.run.clear();
         Ok(())
     }
 
@@ -443,7 +445,7 @@ impl<'a, 'm> JournalBodyWriter<'a, 'm> {
         self.flush()?;
         let bs = self.log.mount.sb.block_size as u64;
         let at = self.log.map(jblk).ok_or(MountError::NotFound)? * bs;
-        let req = self.log.mount.journal_write_request(at, data)?;
+        let req = self.log.mount.journal_write_request(at, data.to_vec())?;
         self.pending.push(block::submit_wait::submit_async(&*self.log.mount.dev, req));
         Ok(())
     }

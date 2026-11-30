@@ -87,7 +87,7 @@ impl Mount {
         #[cfg(feature = "debug-fsync-latency")]
         let started_ns = crate::fsync_latency::now_ns();
         let staged = coalesce_checkpoint_blocks(&pending);
-        self.apply_staged_to_target(&staged)?;
+        self.apply_staged_to_target(staged)?;
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"target-write", started_ns,
             pending.iter().map(|p| p.staged.len() as u64).sum());
@@ -109,13 +109,14 @@ fn ensure_checkpoint_recorded(needs_recovery: bool) -> Result<(), MountError> {
 /// transactions. The journal retains transaction order for recovery, but the
 /// checkpoint owner has the same single-buffer ownership Linux uses: once a
 /// block is dirtied again, an older checkpoint copy must not be written home
-/// separately. Sorting by target also lets the device writer coalesce adjacent
+/// separately. Borrow immutable retained images rather than copying payloads
+/// before deduplication. Sorting by target lets the device writer coalesce adjacent
 /// home blocks into larger requests.
-fn coalesce_checkpoint_blocks(pending: &[PendingCheckpoint]) -> Vec<StagedBlock> {
+fn coalesce_checkpoint_blocks(pending: &[PendingCheckpoint]) -> Vec<&StagedBlock> {
     let mut latest = BTreeMap::new();
     for transaction in pending {
         for block in transaction.staged.values() {
-            latest.insert(block.target_lba, block.clone());
+            latest.insert(block.target_lba, block);
         }
     }
     latest.into_values().collect()
@@ -140,6 +141,9 @@ mod tests {
         assert_eq!(staged[0].data, alloc::vec![2; 4]);
         assert_eq!(staged[1].data, alloc::vec![4; 4]);
         assert_eq!(staged[2].data, alloc::vec![3; 4]);
+        assert_eq!(staged[0].data.as_ptr(), pending[1].staged[&20].data.as_ptr());
+        assert_eq!(staged[1].data.as_ptr(), pending[1].staged[&21].data.as_ptr());
+        assert_eq!(staged[2].data.as_ptr(), pending[0].staged[&22].data.as_ptr());
     }
 
     #[test]
