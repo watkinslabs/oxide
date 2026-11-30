@@ -72,6 +72,8 @@ drift between `kernel/src`, ad-hoc `crates/*`, and one-off folders.
    never in kernel subsystem crates. This repo contains no general userspace runtime code — no libc, loader, NSS, PAM,
    package manager, or service manager (`29a§2`).
 
+Kernel helper child-wait admission lives in `umh::child_wait`. The pending-child token retains that signal policy until collection; spawn callers cannot invoke a separate unguarded reaper. Signal dispositions and private/shared pending queues remain owned by sched.
+
 ## 4
 
 ```text
