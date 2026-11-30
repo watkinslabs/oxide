@@ -26,10 +26,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use sync::{MountTable as MountClass, Spinlock};
 
 use crate::dentry::Dentry;
-use crate::fs::KResult;
 use crate::inode::{POLL_ERR, POLL_IN, POLL_PRI};
 use crate::poll_subs::PollSubscribers;
-use crate::types::VfsError;
 
 #[path = "mntns/current.rs"]
 mod current;

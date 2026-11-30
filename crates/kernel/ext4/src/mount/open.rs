@@ -195,7 +195,7 @@ impl Mount {
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
         let overhead_blocks = sb.group_metadata_overhead();
-        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        orphan_lock: sched::live::Mutex::new(()),
                        background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]
@@ -216,6 +216,7 @@ impl Mount {
                        #[cfg(not(target_os = "oxide-kernel"))]
                        test_cred: sync::Spinlock::new(None) };
         let mut revoke_available = false;
+        let mut journal_header = None;
         if m.sb.journal_inum != 0 {
             // The advertised journal is a required metadata owner. Ignoring a
             // failed read/map here would omit its blocks from system_zones and
@@ -233,10 +234,9 @@ impl Mount {
                         .map_err(crate::journal::map_journal_superblock_error)?;
                     jsb.validate_backing(m.sb.block_size, inode_blocks).map_err(crate::journal::map_journal_superblock_error)?;
                     revoke_available = jsb.block_type == 4;
-                    if m.sb.feature_compat & crate::superblock::COMPAT_FAST_COMMIT != 0 {
-                        jsb.configured_fast_blocks(&bytes).map_err(crate::journal::map_journal_superblock_error)?;
-                    }
-                    u64::from(jsb.maxlen)
+                    let blocks = u64::from(jsb.maxlen);
+                    journal_header = Some((jsb, bytes));
+                    blocks
                 };
                 m.overhead_blocks += journal_blocks;
             }
@@ -248,6 +248,8 @@ impl Mount {
         ctx.resolve_data_mode(m.has_data_journal(), revoke_available)
             .map_err(|_| MountError::UnsupportedFeature)?;
         m.opts.lock().behaviour = ctx.behaviour;
+        m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(
+            &header, &bytes, ctx.behaviour, &m.sb)).transpose()?;
         let needs_recovery = m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
         match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
             Err(_) => return Err(MountError::UnsupportedFeature),
@@ -259,7 +261,7 @@ impl Mount {
             Ok(_) => {}
         }
         if behaviour.prefetch_block_bitmaps { m.prefetch_block_bitmaps()?; }
-        if !read_only && !behaviour.noload { m.configure_journal_checksum()?; }
+        if !read_only && !behaviour.noload { m.configure_journal_format()?; }
         if cleanup_orphans { m.finish_orphan_recovery(read_only)?; }
         Ok(m)
     }

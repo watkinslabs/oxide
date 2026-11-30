@@ -195,7 +195,17 @@ must use grouped paths from day one.
    journal ownership unless its current transaction already protects it.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
-   dependencies. Unwritten-state conversion, hole removal and mapping shifts
+   dependencies. `journal::JournalFormat` owns immutable mounted geometry,
+   record width, checksum and async semantics, resolved once from the validated
+   initial journal/filesystem headers and mount request. First configuration enables
+   wide records for a wide filesystem and preserves an already-wide journal. Configuration follows retained-format replay and
+   precedes actual orphan recovery writes, including read-only mounts on writable
+   media. A failed configuration flush must complete on retry even if cached bytes
+   already match. Ordinary emitters validate this owner and use loaded features;
+   remount requests never renegotiate checksum layout. Clean fast-log suppression
+   and next-anchor re-arming retain the same reserved tail. No cached journal byte
+   image, extent map or parallel admission owner is introduced.
+   Unwritten-state conversion, hole removal and mapping shifts
    share the existing affected-path extent editor and prepared publication owner;
    full-map reconstruction is reserved for replay. Conversion split failure
    retires unpublished metadata before an allocation-free leaf plan, including

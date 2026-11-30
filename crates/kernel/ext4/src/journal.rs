@@ -13,6 +13,8 @@ use alloc::vec::Vec;
 mod checkpoint;
 mod recovery;
 mod log;
+mod format;
+pub(crate) use format::JournalFormat;
 pub use log::ExtentLogReader;
 mod fast_commit;
 pub(crate) use checkpoint::PendingCheckpoint;
@@ -23,7 +25,6 @@ use crate::jbd2::{
     JournalLogReader,
     StagedBlock, LogCursor, TransactionError,
 };
-use crate::jbd2::checksum::ChecksumMode;
 
 use crate::mount::{Mount, MountError};
 
@@ -113,35 +114,16 @@ impl Mount {
             Ok(s) => s,
             Err(e) => return Err(map_journal_superblock_error(e)),
         };
-        if !jsb.needs_recovery() && self.sb.feature_compat & crate::superblock::COMPAT_FAST_COMMIT != 0 {
-            jsb.enable_fast_log(&mut sb_bytes).map_err(map_journal_superblock_error)?;
+        // Recovery emits in the retained log's format. Ordinary commits use
+        // the first-mount negotiated format, never live remount preferences.
+        if recovered.is_none() {
+            self.journal_format.as_ref().ok_or(MountError::UnsupportedFeature)?.validate(&jsb)?;
         }
         let bs = jsb.block_size as usize;
         let bit64 = jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_64BIT != 0;
+        let checksum_mode = jsb.checksum_mode();
+        let async_commit = jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_ASYNC_COMMIT != 0;
         let behaviour = self.opts().behaviour;
-        let checksum_mode = if recovered.is_some() { jsb.checksum_mode() } else if behaviour.journal_async_commit || behaviour.journal_checksum == Some(true) {
-            if self.sb.has_metadata_csum() { ChecksumMode::V3 } else { ChecksumMode::V1 }
-        } else {
-            behaviour.journal_checksum.map(|enabled| {
-                if enabled {
-                    if self.sb.has_metadata_csum() { ChecksumMode::V3 } else { ChecksumMode::V1 }
-                } else { ChecksumMode::None }
-            }).unwrap_or_else(|| jsb.checksum_mode())
-        };
-        // A remount may have changed an explicit checksum option. The mount
-        // path applies it eagerly; this branch keeps the same invariant for a
-        // live remount before the first subsequent transaction.
-        if jsb.checksum_mode() != checksum_mode {
-            if jsb.needs_recovery() { return Err(MountError::UnsupportedFeature); }
-            if jsb.block_type != 4 { return Err(MountError::UnsupportedFeature); }
-            jsb.set_checksum_mode(checksum_mode);
-            sb_bytes[0x24..0x28].copy_from_slice(&jsb.feature_compat.to_be_bytes());
-            sb_bytes[0x28..0x2C].copy_from_slice(&jsb.feature_incompat.to_be_bytes());
-            sb_bytes[0x50] = jsb.checksum_type;
-            if !jsb.stamp_checksum(&mut sb_bytes) { return Err(MountError::BadChecksum); }
-            log.write_journal_block(0, &sb_bytes)?;
-            self.dev.flush().map_err(|_| MountError::BlockIo)?;
-        }
         if !revokes.is_empty() && jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE == 0 {
             if jsb.block_type != 4 { return Err(MountError::UnsupportedFeature); }
             jsb.feature_incompat |= crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE;
@@ -149,6 +131,15 @@ impl Mount {
             if !jsb.stamp_checksum(&mut sb_bytes) { return Err(MountError::BadChecksum); }
             if behaviour.barrier { log.write_journal_block_durable(0, &sb_bytes)?; }
             else { log.write_journal_block(0, &sb_bytes)?; }
+        }
+        // Capability publication above uses the original clean header. Arm
+        // the fast tail only in the pending dirty-anchor image below.
+        if recovered.is_some() {
+            if !jsb.needs_recovery() && self.sb.feature_compat & crate::superblock::COMPAT_FAST_COMMIT != 0 {
+                jsb.enable_fast_log(&mut sb_bytes).map_err(map_journal_superblock_error)?;
+            }
+        } else {
+            self.journal_format.as_ref().ok_or(MountError::UnsupportedFeature)?.begin_recording(&mut jsb, &mut sb_bytes)?;
         }
         let transaction_blocks = crate::jbd2::emit::transaction_block_count_with_revokes_for(
             staged.len(), revokes.len(), bs, bit64, checksum_mode).map_err(|_| MountError::NoSpace)?;
@@ -216,8 +207,7 @@ impl Mount {
         let seq = cursor.seq;
         #[cfg(feature = "debug-fsync-latency")]
         let journal_started_ns = crate::fsync_latency::now_ns();
-        let mut body = JournalBodyWriter::new(&log, bs, self.opts().behaviour.journal_async_commit);
-        let async_commit = self.opts().behaviour.journal_async_commit;
+        let mut body = JournalBodyWriter::new(&log, bs, async_commit);
         // Keep the commit record in its own device write. Linux's JBD2
         // commit phase is distinct from the descriptor/data body even when
         // the body itself was coalesced into a large BIO. Async commit still

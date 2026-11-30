@@ -4,6 +4,10 @@
 //
 // All multi-byte fields are big-endian per JBD2 convention.
 
+pub(crate) const FEATURE_COMPAT_OFFSET: usize = 0x24;
+pub(crate) const FEATURE_INCOMPAT_OFFSET: usize = 0x28;
+pub(crate) const CHECKSUM_TYPE_OFFSET: usize = 0x50;
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct JournalSuperblock {
     /// JBD2 superblock format: 3 is the legacy 1024-byte form, 4 carries
@@ -55,8 +59,8 @@ impl JournalSuperblock {
         // Body at offset 12 onward.
         let mut uuid = [0u8; 16];
         if bt == 4 { uuid.copy_from_slice(&buf[0x30..0x40]); }
-        let feature_compat = if bt == 4 { u32::from_be_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]) } else { 0 };
-        let feature_incompat = if bt == 4 { u32::from_be_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]) } else { 0 };
+        let feature_compat = if bt == 4 { u32::from_be_bytes(buf[FEATURE_COMPAT_OFFSET..FEATURE_COMPAT_OFFSET + 4].try_into().unwrap()) } else { 0 };
+        let feature_incompat = if bt == 4 { u32::from_be_bytes(buf[FEATURE_INCOMPAT_OFFSET..FEATURE_INCOMPAT_OFFSET + 4].try_into().unwrap()) } else { 0 };
         let feature_ro = if bt == 4 { u32::from_be_bytes(buf[0x2c..0x30].try_into().unwrap()) } else { 0 };
         if feature_incompat & !KNOWN_INCOMPAT != 0 || feature_ro != 0 { return Err(JournalSuperblockError::BadFeatures); }
         let maxlen = u32::from_be_bytes(buf[0x10..0x14].try_into().unwrap());
@@ -68,7 +72,7 @@ impl JournalSuperblock {
         let full_end = maxlen.checked_sub(fc_blocks).ok_or(JournalSuperblockError::BadGeometry)?;
         if first == 0 || full_end <= first || (bt == 4 && full_end < MIN_JOURNAL_BLOCKS)
             || (start != 0 && !(first..full_end).contains(&start)) { return Err(JournalSuperblockError::BadGeometry); }
-        let checksum_type = if bt == 4 { buf[0x50] } else { 0 };
+        let checksum_type = if bt == 4 { buf[CHECKSUM_TYPE_OFFSET] } else { 0 };
         let v1 = feature_compat & JBD2_COMPAT_CHECKSUM != 0;
         let v2 = feature_incompat & JBD2_INCOMPAT_CSUM_V2 != 0;
         let v3 = feature_incompat & JBD2_INCOMPAT_CSUM_V3 != 0;

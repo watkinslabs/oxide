@@ -72,8 +72,10 @@ fn dirty() -> (Vec<u8>, Expected) {
     let mut header = read_fs_block(&disk,jsb,BS);
     let word = |off: usize| u32::from_be_bytes(header[off..off+4].try_into().unwrap());
     let (full_tid,first,normal_end,flags) = (word(24),word(20),word(16)-word(84),word(40));
+    let prior = ext4::jbd2::JournalSuperblock::parse(&header).unwrap();
     header[28..32].copy_from_slice(&first.to_be_bytes());
     header[40..44].copy_from_slice(&(flags|32).to_be_bytes());
+    assert!(prior.stamp_checksum(&mut header));
     let parsed = ext4::jbd2::JournalSuperblock::parse(&header).unwrap();
     let mut pos = first;
     let staged = [ext4::StagedBlock { target_lba: phys, data: vec![0x67; BS] }];
@@ -278,4 +280,59 @@ fn dirty_journal_publishes_fast_geometry_and_clean_checkpoint_retires_it() {
         assert!(Mount::open(disk.clone()).is_err(),"accepted journal word at {pos}");
         assert_eq!(disk.snapshot(),bad);
     }
+}
+
+#[test]
+fn checkpointed_fast_geometry_rearms_for_successive_transactions() {
+    let image = fixture();
+    let disk: Arc<dyn BlockDevice> = PowerCutDisk::new(&image, SECTOR);
+    let mounted = Mount::open(disk.clone()).unwrap();
+    let journal = mounted.extent_map(mounted.sb.journal_inum).unwrap()[0].1;
+    let initial = read_fs_block(&disk, journal, BS);
+    assert!(mounted.sb.has_metadata_csum());
+    assert_eq!(ext4::jbd2::JournalSuperblock::parse(&initial).unwrap().checksum_mode(), ext4::jbd2::checksum::ChecksumMode::V3);
+    let configured = u32::from_be_bytes(initial[84..88].try_into().unwrap());
+    assert!(configured > 0);
+    let ino = mounted.create_file(2, b"twice", 0o600, 0, 0).unwrap();
+    for byte in [0x71, 0x92] {
+        mounted.write_at(ino, 0, &[byte]).unwrap();
+        let clean = ext4::jbd2::JournalSuperblock::parse(&read_fs_block(&disk, journal, BS)).unwrap();
+        assert_eq!(clean.start, 0);
+        assert_eq!(clean.fc_blocks, 0, "clean marker suppresses the active tail");
+        assert_eq!(mounted.read_file_block(&mounted.read_inode(ino).unwrap(), 0).unwrap()[0], byte);
+    }
+    drop(mounted);
+    let reopened = Mount::open(disk).unwrap();
+    assert_eq!(reopened.read_file_block(&reopened.read_inode(ino).unwrap(), 0).unwrap()[0], 0x92);
+}
+
+#[test]
+fn first_revoke_capability_keeps_clean_fast_marker_suppressed() {
+    const FEATURE_INCOMPAT_OFFSET: usize = 0x28;
+    use ext4::jbd2::superblock::{JournalSuperblock, JBD2_INCOMPAT_REVOKE};
+    let base = PowerCutDisk::new(&fixture(), SECTOR);
+    let mounted = Mount::open(base.clone()).unwrap();
+    let journal = mounted.extent_map(mounted.sb.journal_inum).unwrap()[0].1;
+    drop(mounted);
+    let mut image = base.snapshot();
+    let raw = &mut image[journal as usize * BS..(journal as usize + 1) * BS];
+    let mut parsed = JournalSuperblock::parse(raw).unwrap();
+    parsed.feature_incompat &= !JBD2_INCOMPAT_REVOKE;
+    raw[FEATURE_INCOMPAT_OFFSET..FEATURE_INCOMPAT_OFFSET + 4].copy_from_slice(&parsed.feature_incompat.to_be_bytes());
+    assert!(parsed.stamp_checksum(raw));
+    let disk = CrashDisk::new(&image, SECTOR);
+    let mounted = Mount::open(disk.clone()).unwrap();
+    let block = mounted.alloc_block(0).unwrap();
+    disk.arm(journal * BS as u64 / u64::from(SECTOR), CrashPoint::AfterCheckpoint);
+    let _interrupted = mounted.run_journaled(|mounted| {
+        mounted.metadata_write(block * BS as u64, &vec![0xA7; BS])?;
+        mounted.free_block(block)?;
+        Ok(())
+    });
+    assert!(disk.crashed(), "first-use capability publication must hit the clean-header cut");
+    let captured: Arc<dyn BlockDevice> = disk;
+    let clean = JournalSuperblock::parse(&read_fs_block(&captured, journal, BS)).unwrap();
+    assert_eq!(clean.start, 0);
+    assert_ne!(clean.feature_incompat & JBD2_INCOMPAT_REVOKE, 0);
+    assert_eq!(clean.fc_blocks, 0, "capability publication cannot arm a dirty fast-log anchor");
 }

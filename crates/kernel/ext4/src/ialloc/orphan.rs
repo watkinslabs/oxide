@@ -243,9 +243,11 @@ impl Mount {
     /// # C: O(N_orphans × N_extents)
     pub fn orphan_cleanup(&self) -> Result<(), MountError> {
         let mut remaining = self.sb.inodes_count;
+        let mut configured = false;
         loop {
             let head = self.read_sb_last_orphan()?;
             if head == 0 { break; }
+            if !configured { self.configure_journal_format()?; configured = true; }
             if remaining == 0 || !self.recover_orphan(head)? {
                 self.reject_orphan(true)?;
                 break;
@@ -253,7 +255,9 @@ impl Mount {
             remaining -= 1;
         }
         if self.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
-            for ino in self.orphan_file_entries()? {
+            let entries = self.orphan_file_entries()?;
+            if !entries.is_empty() && !configured { self.configure_journal_format()?; }
+            for ino in entries {
                 if !self.recover_orphan(ino)? { self.reject_orphan(false)?; }
             }
         }

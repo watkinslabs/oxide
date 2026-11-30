@@ -1,5 +1,5 @@
 //! Resolve requested options once journal capabilities are known.
-use super::{DataMode, DaxMode, Ext4MountOpts};
+use super::{DataMode, DaxMode, Ext4MountOpts, Ext4Behaviour};
 
 impl Ext4MountOpts {
     /// Resolve first-mount options before recovery or journal feature writes.
@@ -19,9 +19,10 @@ impl Ext4MountOpts {
     /// Validate a candidate against the mounted effective mode. A remount
     /// cannot change journaling policy underneath existing mappings.
     /// # C: O(1)
-    pub(crate) fn admit_remount_data_mode(&mut self, current: DataMode) -> vfs::KResult<()> {
-        if self.data_specified && self.behaviour.data != current { return Err(vfs::VfsError::Einval); }
-        self.behaviour.data = current;
+    pub(crate) fn admit_remount(&mut self, current: Ext4Behaviour) -> vfs::KResult<()> {
+        if self.data_specified && self.behaviour.data != current.data { return Err(vfs::VfsError::Einval); }
+        self.behaviour.data = current.data;
+        self.behaviour.journal_checksum = current.journal_checksum;
         self.admit_data_mode(true)
     }
 
@@ -74,9 +75,9 @@ mod tests {
     #[test]
     fn remount_preserves_effective_mode_and_refuses_mode_changes() {
         let mut ctx = request("");
-        ctx.admit_remount_data_mode(DataMode::Journal).unwrap();
+        ctx.admit_remount(Ext4Behaviour { data: DataMode::Journal, ..Default::default() }).unwrap();
         assert_eq!(ctx.behaviour.data, DataMode::Journal);
-        assert!(request("data=ordered").admit_remount_data_mode(DataMode::Journal).is_err());
-        assert!(request("dioread_nolock").admit_remount_data_mode(DataMode::Journal).is_err());
+        assert!(request("data=ordered").admit_remount(Ext4Behaviour { data: DataMode::Journal, ..Default::default() }).is_err());
+        assert!(request("dioread_nolock").admit_remount(Ext4Behaviour { data: DataMode::Journal, ..Default::default() }).is_err());
     }
 }
