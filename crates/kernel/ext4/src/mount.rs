@@ -32,7 +32,7 @@ mod batch;
 mod ordered;
 pub(crate) use ordered::OrderedCommit;
 mod core;
-pub(crate) use core::gdt_block_byte_offset_for;
+pub(crate) use core::{ctx_id, gdt_block_byte_offset_for};
 mod csum_trace;
 /// Register the current-context id source for the transaction gate (kernel).
 #[cfg(target_os = "oxide-kernel")]
@@ -300,6 +300,8 @@ pub struct Mount {
     /// freshly opened mount; standalone hosted Mount users remain synchronous.
     pub(crate) self_ref: Spinlock<Weak<Mount>, SuperblockLockClass>,
     pub sb: Superblock,
+    pub(crate) quota_activation: sched::rwsem::RwSem<()>,
+    pub(crate) claimed_blocks: ::core::sync::atomic::AtomicU64,
     pub(crate) system_zones: Vec<(u64, u64)>,
     /// Metadata and internal journal blocks excluded by BSD statfs.
     pub(crate) overhead_blocks: u64,

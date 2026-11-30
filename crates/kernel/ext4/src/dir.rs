@@ -16,6 +16,21 @@ pub const DT_FIFO:    u8 = 5;
 pub const DT_SOCK:    u8 = 6;
 pub const DT_LNK:     u8 = 7;
 
+/// ext4 dirent `file_type` byte for an inode's `S_IFMT`. Used by the atomic
+/// exchange/whiteout dirent rewrites so a swapped char/block/fifo/sock
+/// entry keeps its correct `d_type`, not a blanket `DT_REG`. # C: O(1)
+pub(crate) fn dirent_dt(i: &crate::Inode) -> u8 {
+    match i.mode & crate::inode::S_IFMT {
+        crate::inode::S_IFDIR  => crate::dir::DT_DIR,
+        crate::inode::S_IFLNK  => crate::dir::DT_LNK,
+        crate::inode::S_IFCHR  => crate::dir::DT_CHR,
+        crate::inode::S_IFBLK  => crate::dir::DT_BLK,
+        crate::inode::S_IFIFO  => crate::dir::DT_FIFO,
+        crate::inode::S_IFSOCK => crate::dir::DT_SOCK,
+        _                      => crate::dir::DT_REG,
+    }
+}
+
 /// Map an on-disk directory-record `file_type` byte to the VFS `DT_*` tag
 /// `getdents` packs. `has_filetype` is
 /// `EXT4_FEATURE_INCOMPAT_FILETYPE`: without it byte 7 is the high half of

@@ -9,7 +9,7 @@ impl Ext4FrameStore {
     /// already-running writeback, then discard every resident/dirty page while
     /// the orphan still owns its blocks.  `ext4_evict_inode` calls this before
     /// truncating and freeing the inode slot. # C: O(N_pages + active I/O)
-    pub(crate) fn discard_for_eviction(&self) {
+    pub(crate) fn discard_for_eviction(&self) -> vfs::KResult<()> {
         self.evicting.store(true, Ordering::Release);
         // SAFETY: eviction runs in process context after it has closed new
         // writeback admission and holds no page-cache lock across the wait.
@@ -17,10 +17,14 @@ impl Ext4FrameStore {
             || self.active_writebacks.load(Ordering::Acquire) == 0) };
         let _ = unsafe { sched::live::wait_event_uninterruptible(&self.fill_wait,
             || self.active_fills.load(Ordering::Acquire) == 0) };
-        self.invalidate_range(0, u64::MAX);
+        // SAFETY: the orphan has no user references. Wait for writers which
+        // sampled its old mapping before final eviction.
+        let _mapping = unsafe { self.invalidate_lock.write() };
+        self.invalidate_range_checked(0, u64::MAX)?;
         // An unlinked inode's pages are discarded, not written, so the dirty
         // pin has nothing left to wait for and must not keep the store alive.
         self.unpin_if_clean();
+        Ok(())
     }
 }
 

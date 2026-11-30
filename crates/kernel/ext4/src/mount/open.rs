@@ -195,6 +195,8 @@ impl Mount {
                        txn_depth: ::core::sync::atomic::AtomicU32::new(0),
                        txn_wait: sched::live::WaitList::new(),
                        commit_owner: ::core::sync::atomic::AtomicU64::new(0),
+                       quota_activation: sched::rwsem::RwSem::new(()),
+                       claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        journal_aborted: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),
@@ -218,7 +220,11 @@ impl Mount {
                     let bytes = read_byte_range(&*m.dev, first.phys * bs, bs as usize)?;
                     let jsb = crate::jbd2::superblock::JournalSuperblock::parse(&bytes)
                         .map_err(crate::journal::map_journal_superblock_error)?;
-                    inode_blocks.min(u64::from(jsb.maxlen))
+                    jsb.validate_backing(m.sb.block_size, inode_blocks).map_err(crate::journal::map_journal_superblock_error)?;
+                    if m.sb.feature_compat & crate::superblock::COMPAT_FAST_COMMIT != 0 {
+                        jsb.configured_fast_blocks(&bytes).map_err(crate::journal::map_journal_superblock_error)?;
+                    }
+                    u64::from(jsb.maxlen)
                 };
                 m.overhead_blocks += journal_blocks;
             }

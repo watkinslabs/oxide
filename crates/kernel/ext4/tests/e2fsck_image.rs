@@ -157,7 +157,7 @@ fn enospc_surfaces_and_leaves_fs_clean() {
             }
         }
         assert!(hit_enospc, "expected NoSpace once the fs filled up");
-        assert_eq!(m.state_free_blocks(), 0, "all blocks consumed at ENOSPC");
+        assert_eq!(m.state_free_blocks(), m.metadata_reserve(), "data exhaustion preserves extent metadata blocks");
     }
     // A failed (ENOSPC) append must not have left a half-committed write:
     // the image must still be e2fsck-clean.

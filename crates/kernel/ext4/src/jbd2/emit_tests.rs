@@ -116,7 +116,7 @@ fn checksum_transactions_replay_and_reject_corruption() {
             ChecksumMode::None => unreachable!(),
         };
         let sb = super::super::JournalSuperblock {
-            block_type: 4, block_size: bs as u32, maxlen: 16, first: 1, sequence: seq, start: 1,
+            fc_blocks: 0, block_type: 4, block_size: bs as u32, maxlen: 16, first: 1, sequence: seq, start: 1,
             feature_compat, feature_incompat, feature_ro: 0, uuid: UUID, checksum_type,
         };
         let mut blocks = std::vec![alloc::vec![0u8; bs]];
@@ -183,7 +183,7 @@ fn descriptor_data_commit_replays() {
     blocks.push(alloc::vec![0; bs]);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 32);
     let sb = super::super::JournalSuperblock {
-        block_type: 4, block_size: bs as u32, maxlen: 32, first: 1, sequence: 7, start: 1,
+        fc_blocks: 0, block_type: 4, block_size: bs as u32, maxlen: 32, first: 1, sequence: 7, start: 1,
         feature_compat: 0, feature_incompat: 0, feature_ro: 0, uuid: UUID, checksum_type: 0,
     };
     let stats = replay(&VecJournal(blocks), &*disk, &sb).unwrap();
@@ -220,7 +220,7 @@ fn full_batch_splits_descriptors_and_replays_one_transaction() {
     let journal = VecJournal(blocks);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 512);
     let sb = super::super::JournalSuperblock {
-        block_type: 4, block_size: bs as u32, maxlen, first: 1, sequence: 9, start: 1,
+        fc_blocks: 0, block_type: 4, block_size: bs as u32, maxlen, first: 1, sequence: 9, start: 1,
         feature_compat: 0, feature_incompat: 0, feature_ro: 0, uuid: UUID, checksum_type: 0,
     };
     let stats = replay(&journal, &*disk, &sb).unwrap();
@@ -252,7 +252,7 @@ fn transaction_wraps_at_superblock_first_and_replays() {
     assert_eq!(BlockHeader::parse(&blocks[4]).unwrap().block_type, BlockType::Commit);
     assert!(BlockHeader::parse(&blocks[1]).is_err());
     let sb = super::super::JournalSuperblock {
-        block_type: 4, block_size: bs as u32, maxlen: 20, first: 4, sequence: 11, start: 18,
+        fc_blocks: 0, block_type: 4, block_size: bs as u32, maxlen: 20, first: 4, sequence: 11, start: 18,
         feature_compat: 0, feature_incompat: 0, feature_ro: 0, uuid: UUID, checksum_type: 0,
     };
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(bs as u32, 16);

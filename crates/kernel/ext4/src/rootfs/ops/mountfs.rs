@@ -44,8 +44,8 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// # C: O(1)
     fn statfs(&self) -> vfs::KResult<vfs::SbStatFs> {
         let m = &self.st.mount;
-        let free_blocks = m.state_free_blocks();
-        let reserved = m.sb.r_blocks_count;
+        let free_blocks = m.unclaimed_free_blocks();
+        let reserved = m.sb.r_blocks_count.saturating_add(m.metadata_reserve());
         Ok(vfs::SbStatFs {
             f_type: crate::EXT4_SUPER_MAGIC as u64,
             f_bsize: m.sb.block_size,
@@ -114,14 +114,6 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// # C: O(N_extents) when it frees, else O(1)
     fn evict_inode(&self, inode: &vfs::Inode) {
         if inode.nlink() == 0 {
-            // Linux waits for inode writeback and removes every page-cache
-            // page before ext4 truncates/frees the orphan.  Reversing these
-            // operations lets a mapping that outlives `struct inode` write
-            // stale bytes through a reused inode/block (observed as dconf's
-            // `GVariant` payload replacing a Flatpak directory block).
-            if let Some(data) = inode.private::<crate::rootfs::inode::Ext4FileData>() {
-                data.frames.discard_for_eviction();
-            }
             if let Some((st, ino)) = crate::rootfs::ext4_state_of(inode) { let _ = st.evict_orphan(ino); }
         }
         inode.set_state(vfs::inode::I_FREEING | vfs::inode::I_CLEAR, vfs::inode::I_DIRTY);
@@ -172,14 +164,16 @@ impl vfs::SuperOps for Ext4SuperOps {
     }
 
     fn freeze_fs(&self) -> vfs::KResult<()> {
-        self.sync_fs(true)?;
-        self.st.frozen.store(true, core::sync::atomic::Ordering::Release);
-        Ok(())
+        // Wait for any worker admitted before the VFS blocked writers.
+        // SAFETY: freeze runs in process context while the VFS holds s_umount.
+        let mode = unsafe { self.st.mount.background_active.lock() };
+        if *mode != crate::mount::WritebackState::Writable { return Ok(()); }
+        self.st.mount.freeze_disk().map_err(|_| vfs::VfsError::Eio)
     }
 
     fn thaw_fs(&self) -> vfs::KResult<()> {
-        self.st.frozen.store(false, core::sync::atomic::Ordering::Release);
-        Ok(())
+        if self.st.mount.writeback_state() != crate::mount::WritebackState::Writable { return Ok(()); }
+        self.st.mount.thaw_disk().map_err(|_| vfs::VfsError::Eio)
     }
 
     fn remount_fs(&self, sb_flags: u64, data: &str) -> vfs::KResult<()> {
@@ -283,10 +277,7 @@ impl Ext4Mount {
 
     /// Shared VFS-facing post-open lifecycle. # C: O(1)
     fn finish_open(st: Arc<RootfsState>, dev_t: Option<u64>) -> block::types::KResult<Arc<Self>> {
-        // ext4_setup_super: a rw mount marks the fs not-cleanly-unmounted +
-        // bumps the mount count, so a crash before Drop is fsck-visible.
-        // Best-effort — a marginal SB write must not fail an otherwise-good
-        // mount (Linux logs and continues).
+        // Publish recovery state before this writable mount admits filesystem operations.
         if st.mount.writeback_state() == crate::mount::WritebackState::Writable {
             st.mount.mark_state_dirty().map_err(|_| block::types::BlockError::Eio)?;
         }
@@ -401,31 +392,22 @@ impl RootfsState {
             crate::surfaces::run_withdraw(&dev);
         }
         if mode == crate::mount::WritebackState::ReadOnly || self.i_sb().is_some_and(|sb| sb.sb_rdonly()) { return; }
-        // Linux `generic_shutdown_super` → `put_super` writes back before the
-        // final clean mark. Under cross-op batching the whole session's metadata
-        // sits in `MountState.shadow`; if the mount drops without an explicit
-        // sync it would be LOST. Drain it first, then reap orphans + mark clean,
-        // then drain again so the clean bit itself is a durable commit (not
-        // staged behind data in a shadow that dies with the mount).
-        if crate::rootfs::framecache::writeback_dirty(Some(&self.mount)).is_err()
-            || self.mount.commit_batch().is_err() { return; }
-        let orphans: alloc::vec::Vec<u32> = self.orphans.lock().drain(..).collect();
-        for ino in orphans {
-            if let Ok(inode) = self.mount.read_inode(ino) {
-                if inode.links_count == 0 {
-                    let _ = self.free_orphan_inode(ino);
-                }
-            }
+        if let Err(err) = self.finish_shutdown() {
+            if let Some(sb) = self.i_sb() { sb.s_wb_err.set(err as u32); }
+            crate::rootfs::fserror::report_mount(&self.mount, crate::MountError::BlockIo);
         }
-        // Drop regular-file inode PAs before marking the superblock clean;
-        // their bitmap reservations are mount-owned metadata, not live file
-        // extents, and must be returned during put_super.
-        let _ = self.mount.release_all_inode_prealloc();
-        let _ = self.mount.release_all_group_prealloc();
-        // ext4_put_super: orphans reaped and no writers remain — mark the fs
-        // cleanly unmounted. Best-effort on teardown.
-        let _ = self.mount.mark_state_clean();
-        let _ = self.mount.commit_batch();
+    }
+
+    fn finish_shutdown(&self) -> vfs::KResult<()> {
+        use vfs::VfsError::Eio;
+        if let Some(sb) = self.i_sb() { vfs::quota::quota_shutdown(&sb)?; }
+        crate::rootfs::framecache::writeback_dirty(Some(&self.mount)).map_err(|_| Eio)?;
+        self.mount.commit_batch().map_err(|_| Eio)?;
+        let orphans = self.orphans.lock().clone();
+        for ino in orphans { self.evict_orphan(ino)?; }
+        self.mount.release_all_inode_prealloc().map_err(|_| Eio)?;
+        self.mount.release_all_group_prealloc().map_err(|_| Eio)?;
+        self.mount.mark_state_clean().map_err(|_| Eio)
     }
 }
 

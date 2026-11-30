@@ -17,7 +17,8 @@ fn remove_populated_dir(m: &Mount, parent: u32) -> u64 {
     m.create_file(dir, b"child", 0o600, 0, 0).unwrap();
     let child = m.unlink(dir, b"child").unwrap();
     m.free_orphan_inode(child.ino).unwrap();
-    m.rmdir(parent, b"old").unwrap();
+    let removed = m.rmdir(parent, b"old").unwrap();
+    m.free_orphan_inode(removed.ino).unwrap();
     block
 }
 
@@ -34,7 +35,8 @@ fn new_directory_replaces_previous_generation_in_running_transaction() {
         let node = m.read_inode(dir).unwrap();
         assert_eq!(m.lookup_in_dir(&node, b"missing"), Err(MountError::NotFound));
         assert_eq!(m.lookup_in_dir(&node, b".."), Ok(ROOT));
-        m.rmdir(ROOT, b"next").unwrap();
+        let removed = m.rmdir(ROOT, b"next").unwrap();
+        m.free_orphan_inode(removed.ino).unwrap();
     }
 }
 

@@ -126,64 +126,59 @@ impl Mount {
     pub fn metadata_write(&self, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
-        let bs = self.sb.block_size as u64;
-        {
-            let mut s = self.state.lock();
+        if data.is_empty() { return Ok(()); }
+        let bs = u64::from(self.sb.block_size);
+        let end = byte_off.checked_add(data.len() as u64).ok_or(MountError::BadBlock)?;
+        let first = byte_off / bs;
+        let count = end.div_ceil(bs) - first;
+        let _guards = self.metadata_write_guards(first, count);
+        let mut staged = Vec::with_capacity(count as usize);
+        let mut copied = 0;
+        for lba in first..first + count {
+            let inner = if lba == first { (byte_off % bs) as usize } else { 0 };
+            let len = (bs as usize - inner).min(data.len() - copied);
+            let source = &data[copied..copied + len];
+            let bytes = if len == bs as usize {
+                source.to_vec()
+            } else {
+                let mut bytes = self.read_metadata_block(lba)?;
+                bytes[inner..inner + len].copy_from_slice(source);
+                bytes
+            };
+            staged.push(StagedBlock { target_lba: lba, data: bytes });
+            copied += len;
+        }
+        self.publish_prepared_metadata(staged)
+    }
+
+    /// All affected buffers are write-owned and fully prepared. A reader sees
+    /// this mutation's complete set of metadata blocks at one publication.
+    pub(crate) fn publish_prepared_metadata(&self, staged: Vec<StagedBlock>) -> Result<(), MountError> {
+        let bs = self.sb.block_size as usize;
+        if staged.iter().any(|block| block.target_lba >= self.sb.blocks_count() || block.data.len() != bs) {
+            return Err(MountError::BadBlock);
+        }
+        let mut s = self.state.lock();
+        if s.shadow.is_some() {
             s.ensure_running_generation();
-        }
-        let first_blk = byte_off / bs;
-        let last_byte = byte_off + data.len() as u64;
-        let last_blk_excl = (last_byte + bs - 1) / bs;
-        let n_blocks = (last_blk_excl - first_blk) as u32;
-        let inner_off = (byte_off - first_blk * bs) as usize;
-        let _write_guards = self.metadata_write_guards(first_blk, u64::from(n_blocks));
-        let mut full_buf: Vec<u8> = Vec::with_capacity((n_blocks as usize) * bs as usize);
-        for i in 0..n_blocks as u64 {
-            let lba = first_blk + i;
-            let block_bytes = self.read_metadata_block(lba)?;
-            full_buf.extend_from_slice(&block_bytes);
-        }
-        full_buf[inner_off .. inner_off + data.len()].copy_from_slice(data);
-        {
-            let mut s = self.state.lock();
-            if s.shadow.is_some() {
-                s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
-                // Batch mode: record each LBA's pre-op shadow value into the
-                // current op's undo frame BEFORE overwriting, so op failure can
-                // restore the shared running transaction. No frame => no undo
-                // (non-batch nested scope keeps the original commit-or-drop-all).
-                let id = crate::mount::core::ctx_id();
-                let record = s.batch && s.handles.get(&id).is_some_and(|handle| !handle.frames.is_empty());
-                for i in 0..n_blocks as u64 {
-                    let lba = first_blk + i;
-                    let lo = (i * bs) as usize;
-                    let hi = lo + bs as usize;
-                    if record {
-                        // O(log n) keyed record; keep only the EARLIEST pre-value
-                        // per LBA in this frame (contains_key guards the clone).
-                        if !s.handles.get(&id).unwrap().frames.last().unwrap().contains_key(&lba) {
-                            let prev = s.shadow.as_ref().unwrap().get(&lba).cloned();
-                            s.handles.get_mut(&id).unwrap().frames.last_mut().unwrap().insert(lba, prev);
-                        }
-                    }
-                    s.shadow.as_mut().unwrap().insert(lba, full_buf[lo..hi].to_vec());
-                    if let Some(entry) = s.metadata_buffers.get(&lba) {
-                        entry.buffer.transaction_owner.store(id, Ordering::Release);
-                    }
+            s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
+            let id = crate::mount::core::ctx_id();
+            for block in staged {
+                let lba = block.target_lba;
+                let record = s.batch && s.handles.get(&id).and_then(|handle| handle.frames.last())
+                    .is_some_and(|frame| !frame.contains_key(&lba));
+                if record {
+                    let prev = s.shadow.as_ref().unwrap().get(&lba).cloned();
+                    s.handles.get_mut(&id).unwrap().frames.last_mut().unwrap().insert(lba, prev);
                 }
-                return Ok(());
+                s.shadow.as_mut().unwrap().insert(lba, block.data);
+                if let Some(entry) = s.metadata_buffers.get(&lba) {
+                    entry.buffer.transaction_owner.store(id, Ordering::Release);
+                }
             }
+            return Ok(());
         }
-        let mut staged = Vec::with_capacity(n_blocks as usize);
-        for i in 0..n_blocks as u64 {
-            let lba = first_blk + i;
-            let lo = (i * bs) as usize;
-            let hi = lo + bs as usize;
-            staged.push(StagedBlock {
-                target_lba: lba,
-                data:       full_buf[lo..hi].to_vec(),
-            });
-        }
+        drop(s);
         self.commit_metadata(staged.clone())?;
         self.cache_committed(&staged);
         Ok(())

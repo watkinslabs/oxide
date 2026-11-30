@@ -51,7 +51,6 @@ impl Mount {
             data[off..off+4].copy_from_slice(&ino.to_le_bytes());
             stamp_orphan(&self.sb, &file, phys, &mut data);
             self.write_file_block_meta(&file, logical, &data)?;
-            self.set_orphan_present(true)?;
             return Ok(true);
         }
         Ok(false)
@@ -71,25 +70,11 @@ impl Mount {
                     data[off..off+4].fill(0);
                     stamp_orphan(&self.sb, &file, phys, &mut data);
                     self.write_file_block_meta(&file, logical, &data)?;
-                    if self.orphan_file_entries()?.is_empty() { self.set_orphan_present(false)?; }
                     return Ok(true);
                 }
             }
         }
         Ok(false)
-    }
-
-    /// Set the superblock's `ORPHAN_PRESENT` bit through its journal owner.
-    /// # C: O(1024-byte read/write)
-    fn set_orphan_present(&self, present: bool) -> Result<(), MountError> {
-        let mut bytes = self.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
-        let off = 0x64;
-        let mut bits = u32::from_le_bytes([bytes[off], bytes[off+1], bytes[off+2], bytes[off+3]]);
-        if present { bits |= crate::superblock::RO_COMPAT_ORPHAN_PRESENT; }
-        else { bits &= !crate::superblock::RO_COMPAT_ORPHAN_PRESENT; }
-        bytes[off..off+4].copy_from_slice(&bits.to_le_bytes());
-        crate::csum::stamp_superblock_csum(&self.sb, &mut bytes);
-        self.metadata_write(SUPERBLOCK_OFFSET, &bytes)
     }
 
     /// Snapshot every non-zero orphan-file slot before recovery mutates it.
@@ -255,13 +240,7 @@ impl Mount {
     fn recover_orphan(&self, ino: u32) -> Result<bool, MountError> {
         if ino < self.sb.first_ino || ino > self.sb.inodes_count
             || self.sb.is_quota_inode(ino) || ino == self.sb.orphan_file_inum { return Ok(false); }
-        let (group, index) = gdt::locate_inode(&self.sb, ino)?;
-        let descriptors = self.read_gdt_bytes()?;
-        if gdt::inode_uninit(&descriptors, group, &self.sb) { return Ok(false); }
-        let desc = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
-        let bitmap = self.read_inode_bitmap(&descriptors, group, desc.inode_bitmap * u64::from(self.sb.block_size))?;
-        let bits = bitmap.get(index as usize / 8).ok_or(MountError::BadBlock)?;
-        if bits & (1 << (index % 8)) == 0 { return Ok(false); }
+        if !self.inode_allocated(ino)? { return Ok(false); }
         let inode = self.read_inode(ino)?;
         use crate::inode::{flags::EXT4_EA_INODE_FL, S_IFREG, S_IFLNK, S_IFSOCK, S_IFIFO, S_IFCHR, S_IFBLK};
         if inode.dtime > self.sb.inodes_count || inode.dtime == ino || inode.i_flags & EXT4_EA_INODE_FL != 0

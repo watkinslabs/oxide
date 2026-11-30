@@ -47,7 +47,7 @@ fn make_data(byte: u8, bs: usize) -> std::vec::Vec<u8> { std::vec![byte; bs] }
 fn make_journal_sb(start: u32, sequence: u32, bs: u32, maxlen: u32) -> JournalSuperblock {
     JournalSuperblock {
         block_type: 4,
-        block_size: bs, maxlen, first: 1, sequence, start,
+        block_size: bs, maxlen, fc_blocks: 0, first: 1, sequence, start,
         feature_compat: 0, feature_incompat: 0, feature_ro: 0, uuid: [0u8; 16],
         checksum_type: 0,
     }
@@ -157,4 +157,20 @@ fn media_errors_survive_all_three_recovery_passes() {
         assert_eq!(replay(&fail, &*disk, &sb), Err(ReplayError::BlockIo), "block {block} read {fail_read}");
         assert_eq!(fail.reads.get(), fail_read);
     }
+}
+
+#[test]
+fn full_transaction_wraps_before_fast_commit_blocks() {
+    let size = 1024;
+    let mut sb = make_journal_sb(5, 105, size, 10);
+    sb.fc_blocks = 3;
+    let cursor = crate::jbd2::LogCursor::new(sb.start, sb.first, sb.full_log_end(), sb.sequence);
+    assert_eq!(cursor.usable(), 6);
+    let mut blocks = std::vec![std::vec![0; size as usize]; 7];
+    blocks[5] = make_descriptor(105, 2, size as usize);
+    blocks[6] = make_data(0x59, size as usize);
+    blocks[1] = make_commit(105, size as usize);
+    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(512, 32);
+    let stats = replay(&MemJournal { blocks }, &*disk, &sb).unwrap();
+    assert_eq!((stats.txns_replayed, stats.blocks_applied), (1, 1));
 }

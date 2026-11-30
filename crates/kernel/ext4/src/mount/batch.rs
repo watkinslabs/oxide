@@ -124,7 +124,7 @@ impl Mount {
         result.map(|_| ())
     }
 
-    fn commit_batch_inner(&self) -> Result<bool, MountError> {
+    pub(super) fn commit_batch_inner(&self) -> Result<bool, MountError> {
         let staged: Vec<StagedBlock> = {
             let s = self.state.lock();
             if !s.batch { return Ok(false); }

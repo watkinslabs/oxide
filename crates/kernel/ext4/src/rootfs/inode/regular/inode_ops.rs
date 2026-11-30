@@ -146,25 +146,7 @@ impl InodeOps for Ext4RegInodeOps {
     fn fiemap(&self, inode: &Inode, start: u64, len: u64,
               emit: &mut dyn FnMut(vfs::FiemapExtent) -> bool) -> KResult<()> {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
-        let bs = d.st.mount.sb.block_size.max(1) as u64;
-        let runs = d.st.mount.extent_map(d.ino).map_err(|e| fs_err(&d.st, e))?;
-        let range_end = start.saturating_add(len);
-        let last_idx = runs.len().wrapping_sub(1);
-        for (idx, &(rlog, rphys, rlen, unwritten)) in runs.iter().enumerate() {
-            let logical = rlog as u64 * bs;
-            let length  = rlen as u64 * bs;
-            let ext_end = logical.saturating_add(length);
-            // Report any extent whose byte span intersects the requested range;
-            // extents are reported whole (Linux does not split at the boundary).
-            if ext_end <= start || logical >= range_end { continue; }
-            let mut flags = 0u32;
-            if unwritten { flags |= vfs::inode::FIEMAP_EXTENT_UNWRITTEN; }
-            if idx == last_idx { flags |= vfs::inode::FIEMAP_EXTENT_LAST; }
-            if !emit(vfs::FiemapExtent { logical, physical: rphys * bs, length, flags }) {
-                break;
-            }
-        }
-        Ok(())
+        d.frames.fiemap(start, len, emit)
     }
 
     fn getxattr(&self, inode: &Inode, name: &str) -> Result<Vec<u8>, vfs::XattrError> {

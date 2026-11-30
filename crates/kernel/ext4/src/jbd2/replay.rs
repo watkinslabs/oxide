@@ -43,10 +43,29 @@ pub fn replay<J: JournalLogReader>(
     target:            &dyn BlockDevice,
     sb:                &JournalSuperblock,
 ) -> Result<ReplayStats, ReplayError> {
+    let end = scan(journal, sb)?;
+    replay_scanned(journal, target, sb, end)
+}
+
+/// The uncommitted transaction ID and its first log block. A partial
+/// descriptor or revoke does not move this boundary past the last commit.
+pub(crate) fn scan(journal: &impl JournalLogReader, sb: &JournalSuperblock) -> Result<(u32, u32), ReplayError> {
+    let mut tail = sb.start;
+    if !sb.needs_recovery() { return Ok((sb.sequence, tail)); }
+    let end = walk_log(journal, sb, None, |rec| {
+        if rec.header.block_type == BlockType::Commit {
+            tail = wrap_advance(rec.pos, 1, sb.first, sb.full_log_end());
+        }
+        Ok(())
+    })?;
+    Ok((end, tail))
+}
+
+pub(crate) fn replay_scanned(journal: &impl JournalLogReader, target: &dyn BlockDevice,
+    sb: &JournalSuperblock, (end, _): (u32, u32)) -> Result<ReplayStats, ReplayError> {
     let mut stats = ReplayStats::default();
     if !sb.needs_recovery() { return Ok(stats); }
     let mut revokes = BTreeMap::new();
-    let end = walk_log(journal, sb, None, |_| Ok(()))?;
     walk_log(journal, sb, Some(end), |record| {
         if record.header.block_type == BlockType::Revoke {
             stats.revokes += collect_revokes(&record, sb, &mut revokes)?;
@@ -57,7 +76,7 @@ pub fn replay<J: JournalLogReader>(
         if record.header.block_type == BlockType::Descriptor {
             let mut pos = record.pos;
             for tag in record.tags {
-                pos = wrap_advance(pos, 1, sb.first, sb.maxlen);
+                pos = wrap_advance(pos, 1, sb.first, sb.full_log_end());
                 if revokes.get(&tag.blocknr).is_some_and(|&seq| !tid_gt(record.header.sequence, seq)) {
                     continue;
                 }
@@ -97,8 +116,8 @@ fn walk_log<J: JournalLogReader>(journal: &J, sb: &JournalSuperblock, end: Optio
     mut visit: impl FnMut(Record<'_>) -> Result<(), ReplayError>) -> Result<u32, ReplayError> {
     let mut pos = sb.start;
     let mut seq = sb.sequence;
-    if sb.first == 0 || pos < sb.first || pos >= sb.maxlen { return Err(ReplayError::Corrupt); }
-    let mut remaining = sb.maxlen - sb.first;
+    if sb.first == 0 || pos < sb.first || pos >= sb.full_log_end() { return Err(ReplayError::Corrupt); }
+    let mut remaining = sb.full_log_end() - sb.first;
     let seed = checksum::checksum_seed(&sb.uuid);
     let mode = sb.checksum_mode();
     let mut transaction_sum = u32::MAX;
@@ -120,7 +139,7 @@ fn walk_log<J: JournalLogReader>(journal: &J, sb: &JournalSuperblock, end: Optio
                 transaction_sum = checksum::transaction_checksum_update(transaction_sum, &bytes);
                 let mut data_pos = pos;
                 for _ in &tags {
-                    data_pos = wrap_advance(data_pos, 1, sb.first, sb.maxlen);
+                    data_pos = wrap_advance(data_pos, 1, sb.first, sb.full_log_end());
                     let data = journal.read_journal_block(data_pos)?;
                     transaction_sum = checksum::transaction_checksum_update(transaction_sum, &data);
                 }
@@ -131,7 +150,7 @@ fn walk_log<J: JournalLogReader>(journal: &J, sb: &JournalSuperblock, end: Optio
         }
         if header.block_type == BlockType::Commit { seq = seq.wrapping_add(1); }
         visit(Record { pos, header, bytes: &bytes, tags: &tags, seed })?;
-        pos = wrap_advance(pos, count, sb.first, sb.maxlen);
+        pos = wrap_advance(pos, count, sb.first, sb.full_log_end());
         remaining -= count;
     }
     if end.is_some_and(|expected| expected != seq) { return Err(ReplayError::Corrupt); }

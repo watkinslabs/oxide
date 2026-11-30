@@ -45,7 +45,12 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         // Preallocation: map the range as UNWRITTEN extents (no data I/O).
         FALLOC_FL_ALLOCATE_RANGE => {
             grow_check(inode, d, keep_size, off, len)?;
-            d.st.mount.fallocate_inode(d.ino, off, len, keep_size).map_err(|e| fs_err(&d.st, e))?;
+            let transfer = crate::extent_rw::delalloc::Conversion::new(&d.st.mount, &d.frames);
+            let result = d.st.mount.run_journaled(|m| {
+                m.fallocate_inner(d.ino, off, len, keep_size, Some(&transfer))?;
+                transfer.finish_quota()
+            });
+            result.map_err(|e| fs_err(&d.st, e))?;
             // Reserving storage leaves buffered bytes and mapped folios live.
             // The persistent size can still lag a previous delayed write.
             let raw = d.st.mount.read_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;

@@ -25,7 +25,7 @@ impl Ext4FrameStore {
             let dirty = self.dirty.lock();
             let writeback = self.writeback.lock();
             pages.range(range.first..=range.last)
-                .map(|(&idx, _)| (idx, dirty.contains(&idx), writeback.contains_key(&idx)))
+                .map(|(&idx, _)| (idx, dirty.contains_key(&idx), writeback.contains_key(&idx)))
                 .collect()
         };
         for (idx, dirty, writeback) in resident {

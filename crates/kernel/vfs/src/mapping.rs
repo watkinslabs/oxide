@@ -368,6 +368,9 @@ pub trait AddressSpaceOps: Send + Sync {
 
     /// Logical size (Linux `i_size`) the cache reflects. # C: O(1)
     fn size(&self) -> u64;
+
+    /// Bytes charged to quota for writes awaiting block allocation. # C: backend-defined
+    fn reserved_bytes(&self) -> u64 { 0 }
 }
 
 #[cfg(test)]

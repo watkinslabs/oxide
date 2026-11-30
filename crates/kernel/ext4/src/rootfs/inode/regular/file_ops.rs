@@ -193,30 +193,35 @@ impl FileOps for Ext4RegFileOps {
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
-        let behaviour = d.st.mount.behaviour();
-        let immediate = !behaviour.delalloc || behaviour.data == crate::mount_opts::DataMode::Journal;
-        if !immediate {
-            // SAFETY: buffered dirtying may sleep, holding no frame or spin lock.
-            let _invalidate = unsafe { d.frames.invalidate_lock.read() };
-            return d.frames.write_buffered(inode, off, buf, false);
-        }
-        // SAFETY: immediate allocation can replace the root of the extent tree.
-        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-        let written = d.frames.write_buffered(inode, off, buf, true)?;
-        if written != 0 {
-            if let Ok(i) = d.st.mount.read_inode(d.ino) { inode.set_blocks(i.i_blocks as u64); }
+        let mut written = 0;
+        while written < buf.len() {
+            let pos = off.checked_add(written as u64).ok_or(VfsError::Efbig)?;
+            let capacity = d.st.mount.delayed_window();
+            let rest = &buf[written..];
+            let (result, length) = if capacity == 0 {
+                // SAFETY: immediate allocation may republish the inode's extent root.
+                let _mapping = unsafe { d.frames.invalidate_lock.write() };
+                let result = d.frames.write_buffered(inode, pos, rest, true);
+                if let Ok(raw) = d.st.mount.read_inode(d.ino) { inode.set_blocks(raw.i_blocks); }
+                (result, rest.len())
+            } else {
+                let length = rest.len().min(capacity.saturating_sub(pos % u64::from(d.st.mount.sb.block_size)) as usize);
+                // SAFETY: delayed writes retain the extent root across page and quota admission.
+                let _mapping = unsafe { d.frames.invalidate_lock.read() };
+                (d.frames.write_buffered(inode, pos, &rest[..length], false), length)
+            };
+            match result {
+                Ok(n) => { written += n; if n < length { break; } }
+                Err(_) if written != 0 => break,
+                Err(e) => return Err(e),
+            }
         }
         Ok(written)
     }
 
     fn seek_hole_data(&self, inode: &Inode, offset: u64, which: HoleOrData) -> KResult<u64> {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
-        let i = d.st.mount.read_inode(d.ino).map_err(|_| VfsError::Eio)?;
-        let size = i.size;
-        if offset >= size { return Err(VfsError::Enxio); }
-        let bs = d.st.mount.sb.block_size.max(1) as u64;
-        let runs = d.st.mount.collect_leaf_extents(&i.i_block).map_err(|_| VfsError::Eio)?;
-        seek_in_runs(&runs, bs, size, offset, which)
+        d.frames.seek(offset, which)
     }
 }
 
@@ -229,46 +234,4 @@ pub(super) fn dio_inode_supported(flags: u32) -> bool {
     flags & (crate::inode::EXT4_INLINE_DATA_FL
         | crate::inode::flags::EXT4_ENCRYPT_FL
         | crate::inode::flags::EXT4_VERITY_FL) == 0
-}
-
-/// Pure SEEK_HOLE/SEEK_DATA boundary resolver over a file's data runs.
-/// `runs` are `(first_logical_block, len_blocks)` ASCENDING by start block,
-/// non-overlapping; gaps between runs (and the region after the last run, up
-/// to `size`) are holes. `bs` = block size, `size` = i_size (bytes), `offset`
-/// = scan-start byte (caller guarantees `offset < size`). Mirrors Linux
-/// `ext4_seek_data`/`ext4_seek_hole` semantics. # C: O(N_runs)
-pub(super) fn seek_in_runs(runs: &[(u32, u32)], bs: u64, size: u64, offset: u64, which: HoleOrData)
-    -> KResult<u64>
-{
-    let b = offset / bs;
-    let contains = |blk: u64| runs.iter().any(|&(s, l)| blk >= s as u64 && blk < s as u64 + l as u64);
-    match which {
-        HoleOrData::Data => {
-            if contains(b) { return Ok(offset); }
-            for &(s, _l) in runs {
-                if (s as u64) > b {
-                    let byte = (s as u64) * bs;
-                    return if byte < size { Ok(byte) } else { Err(VfsError::Enxio) };
-                }
-            }
-            Err(VfsError::Enxio)
-        }
-        HoleOrData::Hole => {
-            if !contains(b) { return Ok(offset); }
-            let mut chain_end: Option<u64> = None;
-            for &(s, l) in runs {
-                let start = s as u64;
-                let end = start + l as u64;
-                match chain_end {
-                    None => { if b >= start && b < end { chain_end = Some(end); } }
-                    Some(ce) => {
-                        if start == ce { chain_end = Some(end); }
-                        else if start > ce { break; }
-                    }
-                }
-            }
-            let hole_byte = chain_end.map(|e| e * bs).unwrap_or(offset);
-            Ok(hole_byte.min(size))
-        }
-    }
 }

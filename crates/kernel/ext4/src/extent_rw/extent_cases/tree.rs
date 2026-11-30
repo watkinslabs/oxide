@@ -240,14 +240,15 @@ fn test_insert_extent_grow_and_merge_up() {
 
 
 fn insert_written(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::MountError> {
-    f.mount.run_journaled(|m| {
-        assert!(m.claim_prealloc_block(physical)?);
-        let (mut inode_bytes, offset) = m.read_inode_bytes(f.ino)?;
-        let size = m.read_inode(f.ino)?.size;
-        m.alloc_written_block_defer_with_physical(
-            f.ino, &mut inode_bytes, offset, logical, size, Some(physical),
-        )
-    })
+    f.mount.run_journaled(|_| insert_on_handle(f, logical, physical))
+}
+
+fn insert_on_handle(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::MountError> {
+    let m = &f.mount;
+    assert!(m.claim_prealloc_block(physical)?);
+    let (mut inode_bytes, offset) = m.read_inode_bytes(f.ino)?;
+    let size = m.read_inode(f.ino)?.size;
+    m.alloc_written_block_defer_with_physical(f.ino, &mut inode_bytes, offset, logical, size, Some(physical))
 }
 
 #[test]
@@ -261,15 +262,40 @@ fn failed_merge_up_keeps_original_leaf_and_allocation_counts() {
     let free = f.mount.state_free_blocks();
 
     for fail in [Mount::fail_next_inode_write_for_tests, Mount::fail_next_free_block_for_tests] {
-        fail(&f.mount);
-        assert_eq!(insert_written(&f, 13, 103), Err(crate::MountError::BlockIo));
-        f.expect(&runs);
-        let inode = f.mount.read_inode(f.ino).unwrap();
-        assert_eq!(inode.i_block, original.i_block);
-        assert_eq!(inode.i_blocks, original.i_blocks);
-        assert_eq!(f.mount.state_free_blocks(), free);
+        f.mount.run_journaled(|_| {
+            fail(&f.mount);
+            assert_eq!(insert_on_handle(&f, 13, 103), Err(crate::MountError::BlockIo));
+            f.expect(&runs);
+            let inode = f.mount.read_inode(f.ino)?;
+            assert_eq!(inode.i_block, original.i_block);
+            assert_eq!(inode.i_blocks, original.i_blocks);
+            assert_eq!(f.mount.state_free_blocks(), free);
+            Ok(())
+        }).unwrap();
     }
     insert_written(&f, 13, 103).unwrap();
     f.expect(&[(8, 98, 8, false), (18, 108, 2, false), (22, 112, 2, false), (26, 116, 2, false)]);
     assert_eq!(f.mount.state_free_blocks(), free);
+}
+
+#[test]
+fn failed_inode_publication_never_leaves_a_freed_data_block_in_a_reachable_leaf() {
+    let runs = [(2, 100, 1, false), (4, 102, 1, false), (6, 104, 1, false),
+                (8, 106, 1, false), (10, 108, 1, false)];
+    let f = Image::new(&runs, 20);
+    let free = f.mount.state_free_blocks();
+    f.mount.begin_batch();
+    f.mount.run_journaled(|m| {
+        let (mut raw, offset) = m.read_inode_bytes(f.ino)?;
+        let size = m.read_inode(f.ino)?.size;
+        assert!(m.claim_prealloc_block(120)?);
+        m.fail_next_inode_write_for_tests();
+        assert_eq!(m.alloc_written_block_defer_with_physical(f.ino, &mut raw, offset,
+            12, size, Some(120)), Err(crate::MountError::BlockIo));
+        f.expect(&runs);
+        assert_eq!(m.state_free_blocks(), free);
+        Ok(())
+    }).unwrap();
+    f.mount.commit_batch().unwrap();
+    f.expect(&runs);
 }

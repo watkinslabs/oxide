@@ -35,7 +35,7 @@ impl Mount {
         let new_size = cur_size + bs as u64;
         let raw = inode::Inode::parse(&ino_bytes, &self.sb)?;
         if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 && raw.i_flags & inode::EXT4_INLINE_DATA_FL == 0 {
-            self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None)?;
+            self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None, None)?;
             if let Some(node) = live { *node = self.read_inode(ino)?; }
             return Ok(new_logical);
         }
@@ -56,19 +56,8 @@ impl Mount {
                             self.consume_group_prealloc_on_cpu(cpu, group, physical);
                         }
                     }
-                } else {
-                    // Claiming a PA makes the block durable before the
-                    // extent mutation. If that mutation fails, return the
-                    // claim to the bitmap; leave the PA reservation itself
-                    // intact so a later retry can reuse it.
-                    match source {
-                        AppendPrealloc::Inode => {
-                            let _ = self.rollback_inode_prealloc_claim(ino, new_logical, physical);
-                        }
-                        AppendPrealloc::Group(cpu, group) => {
-                            let _ = self.rollback_group_prealloc_claim(cpu, group, physical);
-                        }
-                    }
+                } else if let AppendPrealloc::Group(cpu, group) = source {
+                    self.restore_group_prealloc_on_cpu(cpu, group, alloc::vec![physical]);
                 }
                 if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
                 return result;
@@ -80,11 +69,6 @@ impl Mount {
                 false, false, Some(physical));
             if result.is_ok() {
                 self.add_inode_prealloc(ino, new_logical.saturating_add(1), tail);
-            } else {
-                // The primary block was allocated separately from the PA
-                // tail. Roll it back too when extent publication fails.
-                let _ = self.free_block(physical);
-                for block in tail { let _ = self.free_block(block); }
             }
             if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
             return result;
@@ -248,6 +232,27 @@ impl Mount {
         defer_data: bool,
         physical: Option<u64>,
     ) -> Result<u32, MountError> {
+        let mut data_block = physical;
+        let result = self.insert_owned_block(ino, ino_bytes, ino_byte_off, logical, data, new_size,
+            unwritten, defer_data, &mut data_block);
+        // Until the extent root publishes, this call owns the primary block,
+        // including one supplied from a preallocation or mballoc run.
+        if let Some(unlinked) = data_block { self.free_block(unlinked)?; }
+        result
+    }
+
+    fn insert_owned_block(
+        &self,
+        ino: u32,
+        ino_bytes: &mut alloc::vec::Vec<u8>,
+        ino_byte_off: u64,
+        logical: u32,
+        data: &[u8],
+        new_size: u64,
+        unwritten: bool,
+        defer_data: bool,
+        data_block: &mut Option<u64>,
+    ) -> Result<u32, MountError> {
         let mut i_block: [u8; I_BLOCK_LEN] = {
             let mut b = [0u8; I_BLOCK_LEN];
             b.copy_from_slice(&ino_bytes[0x28..0x28 + I_BLOCK_LEN]);
@@ -256,7 +261,7 @@ impl Mount {
         let hdr = inode::parse_extent_header(&i_block)?;
         if hdr.depth > EXT4_MAX_EXTENT_DEPTH { return Err(MountError::DepthUnsupported); }
         if hdr.depth == 0 {
-            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, physical);
+            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, data_block);
         }
 
         let gen = Self::inode_generation(ino_bytes);
@@ -281,14 +286,13 @@ impl Mount {
         let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
         let data_charged = prev_i_blocks.saturating_add(spb);
         if let Err(e) = self.account_i_blocks_delta(ino, prev_i_blocks, data_charged) {
-            if let Some(phys) = physical { let _ = self.free_block(phys); }
             return Err(e);
         }
 
-        let phys = match physical {
+        let phys = match *data_block {
             Some(phys) => phys,
             None => match self.alloc_block_flags(hint_group, self.data_reserve_flags(ino)) {
-                Ok(phys) => phys,
+                Ok(phys) => { *data_block = Some(phys); phys },
                 Err(e) => {
                     return Err(self.rollback_i_blocks_delta(ino, data_charged, prev_i_blocks, e));
                 }
@@ -299,7 +303,7 @@ impl Mount {
         } else {
             if !defer_data {
                 if let Err(e) = self.write_new_extent_block(ino_bytes, phys, data) {
-                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
                 }
             }
             Self::extent_for(logical, phys)
@@ -312,7 +316,7 @@ impl Mount {
         // charges metadata blocks that are never allocated.
         let mut simulated_extents = leaf_extents;
         if let Err(e) = Self::insert_extent_record(&mut simulated_extents, new_extent) {
-            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
         // A single external leaf whose merged records fit in the inode can be
         // dropped in this transaction. One data block replaces one metadata
@@ -320,41 +324,41 @@ impl Mount {
         if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4) {
             Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
             if let Err(e) = self.account_i_blocks_delta(ino, data_charged, prev_i_blocks) {
-                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
-            let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, prev_i_blocks)
-                .and_then(|()| self.free_block(leaf));
+            let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, prev_i_blocks, Vec::new(), Some(leaf));
             if let Err(e) = result {
-                let _ = self.free_block(phys);
                 return Err(e);
             }
+            *data_block = None;
             return Ok(logical);
         }
         let extra_meta_sectors = match self.extra_meta_sectors_for_insert(&i_block, &hdr, logical, simulated_extents.len()) {
             Ok(v) => v,
-            Err(e) => return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e)),
+            Err(e) => return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e)),
         };
         let charged_i_blocks = data_charged.saturating_add(extra_meta_sectors);
         if let Err(e) = self.account_i_blocks_delta(ino, data_charged, charged_i_blocks) {
-            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
 
-        let insert = self.insert_into_inline_root(ino, gen, &mut i_block, hdr, logical, new_extent, hint_group);
+        let mut path = Vec::new();
+        let insert = self.insert_into_inline_root(ino, gen, &mut i_block, hdr, logical, new_extent, hint_group, &mut path);
         let (actual_extra_meta_sectors, allocated_meta_blocks) = match insert {
             Ok(r) => r,
             Err(e) => {
-                return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, Some(phys), &[], e));
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, &[], e));
             }
         };
         if actual_extra_meta_sectors != extra_meta_sectors {
             self.free_allocated_blocks(&allocated_meta_blocks);
-            return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, Some(phys), &[], MountError::CorruptExtentTree));
+            return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, &[], MountError::CorruptExtentTree));
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, charged_i_blocks) {
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, charged_i_blocks, path, None) {
             self.free_allocated_blocks(&allocated_meta_blocks);
-            let _ = self.free_block(phys);
             return Err(e);
         }
+        *data_block = None;
         Ok(logical)
     }
 

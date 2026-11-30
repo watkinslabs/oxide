@@ -1,6 +1,7 @@
 use crate::inode::{self, Extent, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
 use crate::balloc::reserve::ReserveFlags;
+use crate::jbd2::StagedBlock;
 use alloc::vec::Vec;
 
 use super::{EXT4_MAX_EXTENT_DEPTH, ExtentInsertResult};
@@ -14,13 +15,13 @@ impl Mount {
         hdr: inode::ExtentHeader,
         logical: u32,
         new_extent: Extent,
-        hint_group: u32,
+        hint_group: u32, path: &mut Vec<StagedBlock>,
     ) -> Result<(u32, Vec<u64>), MountError> {
         let bs = self.sb.block_size as usize;
         let spb = self.sb.sectors_per_block();
         let child_n = Self::inline_child_index_for_insert(i_block, &hdr, logical)?;
         let child_idx = inode::parse_extent_idx(i_block, &hdr, child_n).ok_or(MountError::NotFound)?;
-        let mut child = self.insert_into_extent_node(ino, gen, child_idx.leaf_lba(), hdr.depth - 1, logical, new_extent, hint_group)?;
+        let mut child = self.insert_into_extent_node(ino, gen, child_idx.leaf_lba(), hdr.depth - 1, logical, new_extent, hint_group, path)?;
 
         let mut idxs = Self::inline_indices(i_block, &hdr)?;
         idxs[child_n as usize].block = child.first_block;
@@ -77,7 +78,7 @@ impl Mount {
             generation: 0,
         };
         Self::write_slice_indices(&mut left_buf, left_hdr, &left_idxs);
-        if let Err(e) = self.write_extent_block(ino, gen, left_lba, &mut left_buf) {
+        if let Err(e) = self.stage_extent_block(path, ino, gen, left_lba, left_buf) {
             let _ = self.free_block(right_lba);
             let _ = self.free_block(left_lba);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
@@ -93,7 +94,7 @@ impl Mount {
             generation: 0,
         };
         Self::write_slice_indices(&mut right_buf, right_hdr, &right_idxs);
-        if let Err(e) = self.write_extent_block(ino, gen, right_lba, &mut right_buf) {
+        if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
             let _ = self.free_block(right_lba);
             let _ = self.free_block(left_lba);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
@@ -125,7 +126,7 @@ impl Mount {
         depth: u16,
         logical: u32,
         new_extent: Extent,
-        hint_group: u32,
+        hint_group: u32, path: &mut Vec<StagedBlock>,
     ) -> Result<ExtentInsertResult, MountError> {
         let bs = self.sb.block_size as usize;
         let spb = self.sb.sectors_per_block();
@@ -150,7 +151,7 @@ impl Mount {
                 let mut new_hdr = hdr;
                 new_hdr.entries = extents.len() as u16;
                 Self::write_slice_extents(&mut buf, new_hdr, &extents);
-                self.write_extent_block(ino, gen, lba, &mut buf)?;
+                self.stage_extent_block(path, ino, gen, lba, buf)?;
                 return Ok(ExtentInsertResult {
                     first_block: extents[0].block,
                     split: None,
@@ -170,14 +171,14 @@ impl Mount {
                 generation: 0,
             };
             Self::write_slice_extents(&mut right_buf, right_hdr, &right);
-            if let Err(e) = self.write_extent_block(ino, gen, right_lba, &mut right_buf) {
+            if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
                 let _ = self.free_block(right_lba);
                 return Err(e);
             }
             let mut left_hdr = hdr;
             left_hdr.entries = left.len() as u16;
             Self::write_slice_extents(&mut buf, left_hdr, &left);
-            if let Err(e) = self.write_extent_block(ino, gen, lba, &mut buf) {
+            if let Err(e) = self.stage_extent_block(path, ino, gen, lba, buf) {
                 let _ = self.free_block(right_lba);
                 return Err(e);
             }
@@ -199,7 +200,7 @@ impl Mount {
             depth - 1,
             logical,
             new_extent,
-            hint_group,
+            hint_group, path,
         )?;
 
         let mut idxs = Self::slice_indices(&buf, &hdr)?;
@@ -214,7 +215,7 @@ impl Mount {
             let mut new_hdr = hdr;
             new_hdr.entries = idxs.len() as u16;
             Self::write_slice_indices(&mut buf, new_hdr, &idxs);
-            if let Err(e) = self.write_extent_block(ino, gen, lba, &mut buf) {
+            if let Err(e) = self.stage_extent_block(path, ino, gen, lba, buf) {
                 self.free_allocated_blocks(&child.allocated_meta_blocks);
                 return Err(e);
             }
@@ -244,7 +245,7 @@ impl Mount {
             generation: 0,
         };
         Self::write_slice_indices(&mut right_buf, right_hdr, &right_idxs);
-        if let Err(e) = self.write_extent_block(ino, gen, right_lba, &mut right_buf) {
+        if let Err(e) = self.stage_extent_block(path, ino, gen, right_lba, right_buf) {
             let _ = self.free_block(right_lba);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
@@ -252,7 +253,7 @@ impl Mount {
         let mut left_hdr = hdr;
         left_hdr.entries = left_idxs.len() as u16;
         Self::write_slice_indices(&mut buf, left_hdr, &left_idxs);
-        if let Err(e) = self.write_extent_block(ino, gen, lba, &mut buf) {
+        if let Err(e) = self.stage_extent_block(path, ino, gen, lba, buf) {
             let _ = self.free_block(right_lba);
             self.free_allocated_blocks(&child.allocated_meta_blocks);
             return Err(e);
@@ -355,10 +356,9 @@ impl Mount {
 
     pub(super) fn rollback_insert_charge(
         &self, ino: u32, prev_i_blocks: u32, charged_i_blocks: u32,
-        data_block: Option<u64>, meta_blocks: &[u64], err: MountError,
+        meta_blocks: &[u64], err: MountError,
     ) -> MountError {
         for &blk in meta_blocks.iter().rev() { let _ = self.free_block(blk); }
-        if let Some(blk) = data_block { let _ = self.free_block(blk); }
         self.rollback_i_blocks_delta(ino, charged_i_blocks, prev_i_blocks, err)
     }
 
@@ -366,7 +366,7 @@ impl Mount {
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
         i_block: &mut [u8; I_BLOCK_LEN], hdr: inode::ExtentHeader,
         new_size: u64, logical: u32, data: &[u8], unwritten: bool, defer_data: bool,
-        physical: Option<u64>,
+        data_block: &mut Option<u64>,
     ) -> Result<u32, MountError> {
         let bs = self.sb.block_size as usize;
         let gen = Self::inode_generation(ino_bytes);
@@ -386,10 +386,10 @@ impl Mount {
         // from the real post-insert count, never predicted from `len() + 1`.
         let data_charged = prev_i_blocks.saturating_add(spb);
         self.account_i_blocks_delta(ino, prev_i_blocks, data_charged)?;
-        let phys = match physical {
+        let phys = match *data_block {
             Some(phys) => phys,
             None => match self.alloc_block_flags(hint_group, self.data_reserve_flags(ino)) {
-                Ok(phys) => phys,
+                Ok(phys) => { *data_block = Some(phys); phys },
                 Err(e) => {
                     return Err(self.rollback_i_blocks_delta(ino, data_charged, prev_i_blocks, e));
                 }
@@ -404,33 +404,34 @@ impl Mount {
             // location; written before the batch commit → data=ordered).
             if !defer_data {
                 if let Err(e) = self.write_new_extent_block(ino_bytes, phys, data) {
-                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
                 }
             }
             Self::extent_for(logical, phys)
         };
         if let Err(e) = Self::insert_extent_record(&mut extents, new_extent) {
-            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+            return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
 
         let mut leaf_lba = None;
+        let mut path = Vec::new();
         let mut extra_meta_sectors = 0;
         if extents.len() <= 4 {
             Self::write_inline_extents(i_block, hdr, &extents);
         } else {
             let leaf_max = crate::csum::extent_block_max(&self.sb, bs);
             if extents.len() > leaf_max as usize {
-                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], MountError::ExtentTreeFull));
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], MountError::ExtentTreeFull));
             }
             extra_meta_sectors = spb;
             let charged_i_blocks = data_charged.saturating_add(spb);
             if let Err(e) = self.account_i_blocks_delta(ino, data_charged, charged_i_blocks) {
-                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, Some(phys), &[], e));
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
             let lba = match self.alloc_block_nofail(hint_group) {
                 Ok(lba) => lba,
                 Err(e) => {
-                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, Some(phys), &[], e));
+                    return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, &[], e));
                 }
             };
             leaf_lba = Some(lba);
@@ -443,8 +444,8 @@ impl Mount {
                 generation: 0,
             };
             Self::write_slice_extents(&mut leaf_buf, leaf_hdr, &extents);
-            if let Err(e) = self.write_extent_block(ino, gen, lba, &mut leaf_buf) {
-                return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, Some(phys), &[lba], e));
+            if let Err(e) = self.stage_extent_block(&mut path, ino, gen, lba, leaf_buf) {
+                return Err(self.rollback_insert_charge(ino, prev_i_blocks, charged_i_blocks, &[lba], e));
             }
             for b in i_block.iter_mut() { *b = 0; }
             let root_hdr = inode::ExtentHeader {
@@ -463,11 +464,11 @@ impl Mount {
             };
             inode::write_extent_idx(i_block, 0, &idx0);
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.saturating_add(extra_meta_sectors)) {
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.saturating_add(extra_meta_sectors), path, None) {
             if let Some(lba) = leaf_lba { let _ = self.free_block(lba); }
-            let _ = self.free_block(phys);
             return Err(e);
         }
+        *data_block = None;
         Ok(logical)
     }
 

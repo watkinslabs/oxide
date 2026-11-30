@@ -69,11 +69,35 @@ pub(crate) fn read_inline_data(
 pub(crate) fn write_inline_data(
     mount: &Mount, ino: u32, inode: &Inode, off: u64, data: &[u8],
 ) -> Result<bool, MountError> {
+    write_inline_data_claimed(mount, ino, inode, off, data, None)
+}
+
+pub(crate) fn fits(mount: &Mount, ino: u32, end: u64) -> Result<bool, MountError> {
+    if end <= I_BLOCK_LEN as u64 { return Ok(true); }
+    let isize = mount.sb.inode_size as usize;
+    if end > isize as u64 { return Ok(false); }
+    let (mut raw, _) = mount.read_inode_bytes(ino)?;
+    let extra = ibody_extra_isize(&raw, isize);
+    if extra == 0 { return Ok(false); }
+    let hdr = crate::csum::EXT4_GOOD_OLD_INODE_SIZE + extra;
+    let mut entries = crate::xattr::decode_ibody(&raw, hdr, isize);
+    entries.retain(|(name, _)| name != "system.data");
+    entries.push((String::from("system.data"), alloc::vec![0; end as usize - I_BLOCK_LEN]));
+    Ok(crate::xattr::encode_ibody(&mut raw, hdr, isize, &entries).is_ok())
+}
+
+pub(crate) fn write_inline_data_claimed(
+    mount: &Mount, ino: u32, inode: &Inode, off: u64, data: &[u8], conversion: Option<&crate::extent_rw::delalloc::Conversion>,
+) -> Result<bool, MountError> {
     if inode.i_flags & EXT4_INLINE_DATA_FL == 0 { return Ok(false); }
     let off = usize::try_from(off).map_err(|_| MountError::BlockIo)?;
     let end = off.checked_add(data.len()).ok_or(MountError::BlockIo)?;
     let size = usize::try_from(inode.size).unwrap_or(usize::MAX);
     let new_size = size.max(end);
+    if new_size > mount.sb.inode_size as usize {
+        if inode.is_dir() { return Err(MountError::NotExtents); }
+        return mount.convert_inline_data_claimed(ino, inode, off as u64, data, conversion).map(|()| true);
+    }
     let mut body = alloc::vec![0u8; new_size];
     if size != 0 {
         let old = read_inline_data(mount, inode, 0, size)?;
@@ -90,7 +114,7 @@ pub(crate) fn write_inline_data(
     let extra = ibody_extra_isize(&raw, isize);
     if extra == 0 && new_size > I_BLOCK_LEN {
         if inode.is_dir() { return Err(MountError::NotExtents); }
-        return mount.convert_inline_data(ino, inode, off as u64, data)
+        return mount.convert_inline_data_claimed(ino, inode, off as u64, data, conversion)
             .map(|()| true);
     }
     if extra != 0 {
@@ -102,7 +126,7 @@ pub(crate) fn write_inline_data(
         }
         if crate::xattr::encode_ibody(&mut raw, hdr, isize, &entries).is_err() {
             if inode.is_dir() { return Err(MountError::NotExtents); }
-            return mount.convert_inline_data(ino, inode, off as u64, data).map(|()| true);
+            return mount.convert_inline_data_claimed(ino, inode, off as u64, data, conversion).map(|()| true);
         }
     }
     mount.write_inode_bytes(ino, &raw)?;

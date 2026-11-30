@@ -8,20 +8,7 @@ use super::state::RootfsState;
 
 pub use mountfs::Ext4Mount;
 
-/// ext4 dirent `file_type` byte for an inode's `S_IFMT`. Used by the atomic
-/// exchange/whiteout dirent rewrites so a swapped char/block/fifo/sock
-/// entry keeps its correct `d_type`, not a blanket `DT_REG`. # C: O(1)
-pub(crate) fn dirent_dt(i: &crate::Inode) -> u8 {
-    match i.mode & crate::inode::S_IFMT {
-        crate::inode::S_IFDIR  => crate::dir::DT_DIR,
-        crate::inode::S_IFLNK  => crate::dir::DT_LNK,
-        crate::inode::S_IFCHR  => crate::dir::DT_CHR,
-        crate::inode::S_IFBLK  => crate::dir::DT_BLK,
-        crate::inode::S_IFIFO  => crate::dir::DT_FIFO,
-        crate::inode::S_IFSOCK => crate::dir::DT_SOCK,
-        _                      => crate::dir::DT_REG,
-    }
-}
+pub(crate) use crate::dir::dirent_dt;
 
 /// Linux ext4 `PROJINHERIT` boundary check: hardlink/rename into a project
 /// inheriting directory requires the moved inode's project id to match the
@@ -37,7 +24,7 @@ pub(crate) fn project_inherit_allows_child(
     if parent.i_projid == child.i_projid { Ok(()) } else { Err(vfs::VfsError::Exdev) }
 }
 
-fn namei_error_from_mount(e: crate::MountError) -> vfs::VfsError {
+pub(crate) fn namei_error_from_mount(e: crate::MountError) -> vfs::VfsError {
     match e {
         crate::MountError::JournalAborted => vfs::VfsError::Erofs,
         crate::MountError::NotFound | crate::MountError::Dir(crate::dir::DirError::NotFound) => vfs::VfsError::Enoent,
@@ -55,6 +42,12 @@ fn namei_error_from_mount(e: crate::MountError) -> vfs::VfsError {
             vfs::VfsError::Eio
         }
     }
+}
+
+struct OrphanWriter(alloc::sync::Arc<vfs::SuperBlock>);
+
+impl Drop for OrphanWriter {
+    fn drop(&mut self) { self.0.sb_end_intwrite(); }
 }
 
 impl RootfsState {
@@ -273,8 +266,16 @@ impl RootfsState {
     /// Free orphan inode (nlink==0).
     /// # C: O(N_extents) block-free + 1 inode-free
     pub fn free_orphan_inode(&self, ino: u32) -> Result<(), vfs::VfsError> {
+        let _writer = if self.mount.current_handle() { None } else if let Some(sb) = self.i_sb() {
+            if !sb.sb_start_intwrite() {
+                return Err(if sb.sb_rdonly() { vfs::VfsError::Erofs } else { vfs::VfsError::Ebusy });
+            }
+            Some(OrphanWriter(sb))
+        } else { None };
         let raw = self.mount.read_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
         if raw.links_count != 0 { return Ok(()); }
+        let store = self.frame_stores.lock().get(&(ino, raw.generation)).and_then(alloc::sync::Weak::upgrade);
+        if let Some(store) = store { store.discard_for_eviction()?; }
         self.mount.free_orphan_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
         let quota = super::quota::release_existing_inode_retry(self, ino, &raw);
         quota
@@ -328,19 +329,11 @@ impl RootfsState {
     }
 
     /// # C: O(N parent entries)
-    pub fn rmdir_at(&self, path: &[u8]) -> Result<(), vfs::VfsError> {
-        let target = self.mount.lookup_path(path).map_err(|_| vfs::VfsError::Enoent)?;
-        let inode = self.mount.read_inode(target).map_err(|_| vfs::VfsError::Eio)?;
-        if !inode.is_dir() { return Err(vfs::VfsError::Enotdir); }
-        let (pino, name) = self.parent_inode(path).ok_or(vfs::VfsError::Enoent)?;
-        super::quota::release_existing_inode_usage(self, &inode)?;
-        let name = name.to_vec();
-        if let Err(e) = self.mount.run_journaled_deferred(|m| m.rmdir(pino, &name)) {
-            let _ = super::quota::rollback_existing_inode_release(self, &inode);
-            return Err(namei_error_from_mount(e));
-        }
-        super::quota::drop_existing_inode_dquots(self, target);
-        Ok(())
+    pub fn rmdir_at(self: &Arc<Self>, path: &[u8]) -> Result<(), vfs::VfsError> {
+        let (parent_path, name) = split_parent_and_name(path).ok_or(vfs::VfsError::Enoent)?;
+        let pino = self.mount.lookup_path(parent_path).map_err(namei_error_from_mount)?;
+        let parent = self.wrap_any_ino(pino).ok_or(vfs::VfsError::Eio)?;
+        parent.rmdir(&vfs::path_from_bytes(name))
     }
 
     /// Hardlink `target_path` → `link_path`.
@@ -380,13 +373,15 @@ impl RootfsState {
     fn rename_sides_at<'a>(self: &'a Arc<Self>, from: &[u8], to: &[u8])
         -> Result<(super::inode::RenameSides<'a>, alloc::vec::Vec<u8>, alloc::vec::Vec<u8>), vfs::VfsError>
     {
-        let target = self.mount.lookup_path(from).map_err(|_| vfs::VfsError::Enoent)?;
-        let (from_p, from_name) = self.parent_inode(from).ok_or(vfs::VfsError::Enoent)?;
-        let from_name = from_name.to_vec();
-        let (to_p, to_name) = self.parent_inode(to).ok_or(vfs::VfsError::Enoent)?;
-        let to_name = to_name.to_vec();
-        let dest_victim = self.mount.lookup_path(to).ok();
-        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim }, from_name, to_name))
+        let (parent_path, from_name) = split_parent_and_name(from).ok_or(vfs::VfsError::Enoent)?;
+        let from_p = self.mount.lookup_path(parent_path).map_err(namei_error_from_mount)?;
+        let (parent_path, to_name) = split_parent_and_name(to).ok_or(vfs::VfsError::Enoent)?;
+        let to_p = self.mount.lookup_path(parent_path).map_err(namei_error_from_mount)?;
+        let parent = self.mount.read_inode(from_p).map_err(namei_error_from_mount)?;
+        let target = self.mount.lookup_in_dir(&parent, from_name).map_err(namei_error_from_mount)?;
+        let dest_parent = self.mount.read_inode(to_p).map_err(namei_error_from_mount)?;
+        let dest_victim = super::inode::optional_victim(self.mount.lookup_in_dir(&dest_parent, to_name))?;
+        Ok((super::inode::RenameSides { st: self, from_p, to_p, target, dest_victim }, from_name.to_vec(), to_name.to_vec()))
     }
 
     /// Plain path-based rename. Shares `ext4_rename2`'s body with the
@@ -395,7 +390,7 @@ impl RootfsState {
     /// the two callers. # C: O(N parent entries) + 1 journaled tx
     pub fn rename_at(self: &Arc<Self>, from: &[u8], to: &[u8]) -> Result<(), vfs::VfsError> {
         let (s, from_name, to_name) = self.rename_sides_at(from, to)?;
-        super::inode::rename_sides(&s, &from_name, &to_name, 0)
+        super::inode::rename_sides(&s, &from_name, &to_name, 0).map(|_| ())
     }
 
     /// `RENAME_EXCHANGE` (Linux `ext4_cross_rename`): swap the two existing
@@ -407,7 +402,7 @@ impl RootfsState {
     pub fn exchange_at(self: &Arc<Self>, a: &[u8], b: &[u8]) -> Result<(), vfs::VfsError> {
         let (s, aname, bname) = self.rename_sides_at(a, b)?;
         if s.dest_victim.is_none() { return Err(vfs::VfsError::Enoent); }
-        super::inode::rename_sides(&s, &aname, &bname, vfs::namei::RENAME_EXCHANGE)
+        super::inode::rename_sides(&s, &aname, &bname, vfs::namei::RENAME_EXCHANGE).map(|_| ())
     }
 
     /// `RENAME_WHITEOUT` (the overlayfs lower-layer-delete primitive): rename
@@ -416,7 +411,7 @@ impl RootfsState {
     /// journaled transaction. # C: O(N parent entries) + 1 journaled tx
     pub fn whiteout_at(self: &Arc<Self>, from: &[u8], to: &[u8]) -> Result<(), vfs::VfsError> {
         let (s, from_name, to_name) = self.rename_sides_at(from, to)?;
-        super::inode::rename_sides(&s, &from_name, &to_name, vfs::namei::RENAME_WHITEOUT)
+        super::inode::rename_sides(&s, &from_name, &to_name, vfs::namei::RENAME_WHITEOUT).map(|_| ())
     }
 }
 

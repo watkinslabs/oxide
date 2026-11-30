@@ -218,15 +218,28 @@ impl Mount {
     pub(crate) fn resolve_pblock_run(&self, inode: &Inode, file_blk: u32)
         -> Result<(u64, u32), MountError>
     {
+        self.lookup_block_run(inode, file_blk, false)
+    }
+
+    pub(crate) fn lookup_block_run(&self, inode: &Inode, file_blk: u32, include_unwritten: bool)
+        -> Result<(u64, u32), MountError>
+    {
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
             return self.resolve_indirect_pblock(inode, file_blk).map(|p| (p, 1));
         }
         let i_block = &inode.i_block;
         let hdr = inode::parse_extent_header(i_block)?;
-        if hdr.depth == 0 { return self.leaf_pblock_run_inline(i_block, &hdr, file_blk); }
+        if hdr.depth == 0 { return self.leaf_pblock_run_inline(i_block, &hdr, file_blk, include_unwritten); }
+        let (_, buf, leaf) = self.external_leaf(inode, hdr, file_blk)?;
+        self.leaf_pblock_run_slice(&buf, &leaf, file_blk, include_unwritten)
+    }
+
+    pub(crate) fn external_leaf(&self, inode: &Inode, hdr: inode::ExtentHeader, file_blk: u32)
+        -> Result<(u64, alloc::sync::Arc<Vec<u8>>, inode::ExtentHeader), MountError>
+    {
         if hdr.depth > inode::EXT4_MAX_EXTENT_DEPTH { return Err(MountError::CorruptExtentTree); }
         let mut expected_depth = hdr.depth;
-        let mut child_lba = self.find_child_for(i_block, &hdr, file_blk)?;
+        let mut child_lba = self.find_child_for(&inode.i_block, &hdr, file_blk)?;
         loop {
             let buf = self.read_metadata_block_shared(child_lba)?;
             if inode.ino != 0
@@ -240,17 +253,17 @@ impl Mount {
                 return Err(MountError::CorruptExtentTree);
             }
             expected_depth = chdr.depth;
-            if chdr.depth == 0 { return self.leaf_pblock_run_slice(&buf, &chdr, file_blk); }
+            if chdr.depth == 0 { return Ok((child_lba, buf, chdr)); }
             child_lba = self.find_child_for_slice(&buf, &chdr, file_blk)?;
         }
     }
 
     fn leaf_pblock_run_inline(&self, i_block: &[u8; inode::I_BLOCK_LEN],
-                              hdr: &inode::ExtentHeader, file_blk: u32) -> Result<(u64, u32), MountError> {
+                              hdr: &inode::ExtentHeader, file_blk: u32, include_unwritten: bool) -> Result<(u64, u32), MountError> {
         for i in 0..hdr.entries {
             let e = inode::parse_inline_extent(i_block, hdr, i).ok_or(MountError::BlockIo)?;
-            if file_blk >= e.block && file_blk < e.block + e.real_len() {
-                if e.is_unwritten() { return Err(MountError::NotFound); }
+            if file_blk >= e.block && file_blk - e.block < e.real_len() {
+                if e.is_unwritten() && !include_unwritten { return Err(MountError::NotFound); }
                 let off = file_blk - e.block;
                 let phys = e.start_lba() + off as u64;
                 let run = e.real_len() - off;
@@ -261,13 +274,13 @@ impl Mount {
         Err(MountError::NotFound)
     }
 
-    fn leaf_pblock_run_slice(&self, buf: &[u8], hdr: &inode::ExtentHeader, file_blk: u32)
+    fn leaf_pblock_run_slice(&self, buf: &[u8], hdr: &inode::ExtentHeader, file_blk: u32, include_unwritten: bool)
         -> Result<(u64, u32), MountError>
     {
         for i in 0..hdr.entries {
             let e = inode::parse_inline_extent_slice(buf, hdr, i).ok_or(MountError::BlockIo)?;
-            if file_blk >= e.block && file_blk < e.block + e.real_len() {
-                if e.is_unwritten() { return Err(MountError::NotFound); }
+            if file_blk >= e.block && file_blk - e.block < e.real_len() {
+                if e.is_unwritten() && !include_unwritten { return Err(MountError::NotFound); }
                 let off = file_blk - e.block;
                 let phys = e.start_lba() + off as u64;
                 let run = e.real_len() - off;
@@ -336,7 +349,7 @@ impl Mount {
                           hdr: &inode::ExtentHeader, file_blk: u32) -> Result<u64, MountError> {
         for i in 0..hdr.entries {
             let e = inode::parse_inline_extent(i_block, hdr, i).ok_or(MountError::BlockIo)?;
-            if file_blk >= e.block && file_blk < e.block + e.real_len() {
+            if file_blk >= e.block && file_blk - e.block < e.real_len() {
                 if e.is_unwritten() { return Err(MountError::NotFound); }
                 let phys = e.start_lba() + (file_blk - e.block) as u64;
                 self.check_inode_blocks(phys, 1)?;
@@ -352,7 +365,7 @@ impl Mount {
     {
         for i in 0..hdr.entries {
             let e = inode::parse_inline_extent_slice(buf, hdr, i).ok_or(MountError::BlockIo)?;
-            if file_blk >= e.block && file_blk < e.block + e.real_len() {
+            if file_blk >= e.block && file_blk - e.block < e.real_len() {
                 if e.is_unwritten() { return Err(MountError::NotFound); }
                 let phys = e.start_lba() + (file_blk - e.block) as u64;
                 self.check_inode_blocks(phys, 1)?;

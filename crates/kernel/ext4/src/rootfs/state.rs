@@ -44,9 +44,7 @@ pub struct RootfsState {
     /// Zero for a mount whose device is not a registered disk: nothing is
     /// accumulating its writes, so there is no baseline to take.
     pub wr_start: u64,
-    /// FIFREEZE state (Linux `sb->s_writers.frozen`). Set by
-    /// `Ext4SuperOps::freeze_fs`, cleared by `thaw_fs`. PER MOUNT.
-    pub frozen: core::sync::atomic::AtomicBool,
+
 }
 
 impl RootfsState {
@@ -63,7 +61,6 @@ impl RootfsState {
             orphans: sync::Spinlock::new(Vec::new()),
             cache_hits:   core::sync::atomic::AtomicU64::new(0),
             cache_misses: core::sync::atomic::AtomicU64::new(0),
-            frozen:       core::sync::atomic::AtomicBool::new(false),
         });
         // Every mount announces itself: the reports it publishes are per
         // mount, and this is the one point every open path funnels through.
@@ -141,6 +138,7 @@ impl RootfsState {
     pub fn set_sb(self: &Arc<Self>, sb: Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         self.mount.set_vfs_superblock(sb.clone());
         let live = sb.upgrade().ok_or(vfs::VfsError::Enodev)?;
+        live.set_fs_info(self.clone());
         // Linux publishes the on-disk timestamp window at mount time,
         // BEFORE the fs is usable, so `timestamp_truncate`
         // clamps utimes/current_time to what ext4 can actually store: whole

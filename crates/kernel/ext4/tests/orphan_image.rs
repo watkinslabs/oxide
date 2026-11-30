@@ -242,3 +242,57 @@ fn malformed_orphan_heads_preserve_reserved_inodes_and_their_allocation_bits() {
         assert!(m.error_record().count > 0, "orphan {ino} was not reported");
     }
 }
+
+
+#[test]
+fn orphan_file_recovery_marker_tracks_writable_and_frozen_lifetimes() {
+    use ext4::superblock::{RO_COMPAT_ORPHAN_PRESENT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
+    let disk = build_orphan_file_disk();
+    let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+    let sb = common::realize_sb(fs.clone(), None, 7, "freeze-orphans".into());
+    let present = || disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT != 0;
+    assert!(present());
+    let m = &fs.state().mount;
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    sb.freeze_super().unwrap();
+    assert!(present(), "a frozen snapshot still contains an orphan");
+    let mut req = BlockRequest::new_read(0, disk.capacity_blocks() as u32, SECTOR);
+    disk.submit_sync(&mut req).unwrap();
+    let copy = common::crash::CrashDisk::new(&req.buffer, SECTOR);
+    let ty = vfs::fs::FsType::new("ext4", ext4::EXT4_SUPER_MAGIC.into(), vfs::fs::FsFlags::FS_REQUIRES_DEV,
+        Box::new(|_, _, _, _, _, _| unreachable!()));
+    let ro = ext4::rootfs::Ext4Mount::get_tree_bdev(ty, copy.clone(), vfs::new_encode_dev(vfs::mkdev(244, 91)).into(),
+        "/dev/snapshot".into(), "", vfs::superblock::SB_RDONLY).unwrap();
+    assert_eq!(disk_word(&*copy, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
+    assert!(ro.deactivate_super());
+    sb.thaw_super().unwrap();
+    m.free_orphan_inode(ino).unwrap();
+    sb.sync_filesystem().unwrap();
+    assert!(present(), "a writable mount may add another orphan");
+    sb.freeze_super().unwrap();
+    assert!(!present(), "checkpointed empty orphan file in the snapshot");
+    sb.thaw_super().unwrap();
+    assert!(present());
+    sb.generic_shutdown_super();
+    assert!(!present());
+}
+
+#[test]
+fn final_orphan_cleanup_obeys_internal_freeze_admission() {
+    use vfs::fs::FileSystem;
+    common::boot_hosted_pmm();
+    let fs = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
+    let sb = common::realize_sb(fs.clone(), fs.root(), 0, "orphan-admission".into());
+    let file = fs.state().create_anonymous_at(b"/", 0o600).unwrap();
+    let ino = file.ino() as u32;
+    file.write(0, &[0x32]).unwrap();
+    sb.freeze_super().unwrap();
+    assert_eq!(fs.state().free_orphan_inode(ino), Err(vfs::VfsError::Ebusy));
+    assert_eq!(fs.state().mount.read_inode(ino).unwrap().links_count, 0);
+    assert_eq!(sb.sb_writers(), 0);
+    sb.thaw_super().unwrap();
+    fs.state().mount.run_journaled(|_| {
+        fs.state().free_orphan_inode(ino).map_err(ext4::MountError::Quota)
+    }).unwrap();
+    assert_eq!(sb.sb_writers(), 0);
+}

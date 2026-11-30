@@ -56,6 +56,8 @@ fn clean_and_physical_readonly_mount_sync_and_close_issue_no_writes() {
         let disk = Medium::new(physical, 0, 0);
         let before = disk.disk.snapshot();
         let sb = disk.mount(minor, SB_RDONLY, "").unwrap();
+        sb.freeze_super().unwrap();
+        sb.thaw_super().unwrap();
         sb.sync_filesystem().unwrap();
         ext4::commit_timer::tick(123456789);
         if physical {

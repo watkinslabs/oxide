@@ -1,7 +1,7 @@
 //! Mount-time journal configuration, replay and durable tail retirement.
 
 use super::{ExtentLogReader, map_journal_superblock_error};
-use crate::jbd2::{JournalSuperblock, JournalLogReader, ReplayError, ReplayStats, replay};
+use crate::jbd2::{JournalSuperblock, JournalLogReader, ReplayError, ReplayStats};
 use crate::jbd2::checksum::ChecksumMode;
 use crate::mount::{Mount, MountError};
 use crate::superblock::INCOMPAT_RECOVER;
@@ -61,15 +61,33 @@ impl Mount {
             Ok(s) => s,
             Err(e) => return Err(map_journal_superblock_error(e)),
         };
-        let stats = replay(&log, &*self.dev, &jsb).map_err(|error| match error {
+        let err = |error| match error {
             ReplayError::BadChecksum => MountError::BadChecksum,
             ReplayError::BlockIo | ReplayError::Corrupt => MountError::BlockIo,
-        })?;
+        };
+        let end = crate::jbd2::replay::scan(&log, &jsb).map_err(err)?;
+        let fast = if jsb.needs_recovery() {
+            super::fast_commit::scan(&log, &jsb, end.0, self.sb.inode_size)?
+        } else { Default::default() };
+        let stats = crate::jbd2::replay::replay_scanned(&log, &*self.dev, &jsb, end).map_err(err)?;
         if stats.txns_replayed > 0 {
             // Replay bypasses Mount's normal metadata publication path. Drop
             // buffered metadata and allocator summaries before subsequent lookups.
             self.invalidate_all_metadata_cache();
             self.refresh_cached_meta();
+        }
+        if fast.present() {
+            let mut checkpointed = false;
+            self.txn_acquire();
+            let result = self.run_journaled_inner(|m| fast.apply(m, &log, &jsb), |m, blocks| {
+                let seq = m.publish_metadata(blocks, Some(end))?;
+                m.checkpoint_pending()?;
+                checkpointed = true;
+                Ok(seq)
+            });
+            self.txn_release();
+            result?;
+            if checkpointed { return Ok(Some(stats)); }
         }
         if jsb.needs_recovery() {
             // Skip the first uncommitted sequence when restarting this log.
@@ -88,6 +106,10 @@ impl Mount {
         if sb_bytes.len() < 0x20 { return Err(MountError::BlockIo); }
         sb_bytes[0x18..0x1C].copy_from_slice(&next_seq.to_be_bytes());
         sb_bytes[0x1C..0x20].copy_from_slice(&0u32.to_be_bytes());
+        if jsb.block_type == 4 {
+            let incompat = jsb.feature_incompat & !crate::jbd2::superblock::JBD2_INCOMPAT_FAST_COMMIT;
+            sb_bytes[0x28..0x2c].copy_from_slice(&incompat.to_be_bytes());
+        }
         if !jsb.stamp_checksum(&mut sb_bytes) { return Err(MountError::BadChecksum); }
         #[cfg(not(feature = "debug-fsync-latency"))]
         let _ = blocks;

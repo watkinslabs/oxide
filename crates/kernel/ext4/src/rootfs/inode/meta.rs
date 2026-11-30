@@ -163,7 +163,7 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
         owner.submit_before_invalidation().map_err(|_| VfsError::Eio)?;
         Some(owner)
     } else { None };
-    let _invalidate = regular.filter(|_| change_mode).map(|d| unsafe { d.frames.invalidate_lock.write() });
+    let _invalidate = regular.filter(|_| change_mode || fa.fsx_projid != inode.projid()).map(|d| unsafe { d.frames.invalidate_lock.write() });
     if change_mode {
         if let Some(data) = regular {
             inode.file_rmap().unmap_truncate_range(0, u64::MAX);
@@ -230,6 +230,8 @@ fn ext4_fileattr_setproject(
     if st.mount.sb.inode_size as usize <= crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
         return Err(VfsError::Eopnotsupp);
     }
+    // SAFETY: class activation reads the old project and its reservations together.
+    let _activation = unsafe { st.mount.quota_activation.read() };
     let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     if raw.i_projid == projid { return Ok(()); }
     super::super::quota::transfer_project_inode(st, inode, &raw, projid)?;
@@ -265,6 +267,14 @@ pub(crate) fn ext4_setattr(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<
     if ia.valid & vfs::ATTR_SIZE != 0 {
         return ext4_setattr_size(inode, idmap, ia);
     }
+    let _owner_guard = if ia.valid & (vfs::ATTR_UID | vfs::ATTR_GID) != 0 {
+        // SAFETY: ownership changes exclude new reservations and writeback through persistence.
+        inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() })
+    } else { None };
+    let _activation = _owner_guard.as_ref().and_then(|_| inode.private::<Ext4FileData>()).map(|d| {
+        // SAFETY: this ownership change holds the mapping lock before quota activation.
+        unsafe { d.st.mount.quota_activation.read() }
+    });
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -308,6 +318,8 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         return Ok(());
     };
     let _admission = inode.private::<Ext4FileData>().map(Ext4FileData::exclude_dio);
+    // SAFETY: size and ownership changes exclude writers through quota transfer and truncation.
+    let _invalidate = inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() });
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -320,7 +332,9 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let new_gid = if ia.valid & vfs::ATTR_GID != 0 { idmap.map_in_gid(ia.gid) } else { old_gid };
     let owner_changed = new_uid != old_uid || new_gid != old_gid;
     if owner_changed {
-        let usage = vfs::DquotUsage { space: raw_before.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
+        // SAFETY: the mapping lock serializes writes until truncate consumes the new ids.
+        let _activation = unsafe { st.mount.quota_activation.read() };
+        let usage = vfs::DquotUsage { space: raw_before.i_blocks.saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 };
         vfs::dquot_transfer_inode(inode, usage, vfs::DquotTransferIds {
             uid: Some(new_uid),
             gid: Some(new_gid),
@@ -350,7 +364,7 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     }
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
     // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
-    let _invalidate = inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() });
+
     st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
         .map_err(super::regular::vfs_error_from_mount)?;
     if let Some(d) = inode.private::<Ext4FileData>() {
@@ -406,7 +420,7 @@ fn rollback_setattr_inode(
     old_ctime: Timespec64,
 ) -> KResult<()> {
     if inode.uid().unwrap_or(0) != old_uid || inode.gid().unwrap_or(0) != old_gid {
-        let usage = vfs::DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: 0, inodes: 1 };
+        let usage = vfs::DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 };
         match vfs::dquot_transfer_inode(inode, usage, vfs::DquotTransferIds {
             uid: Some(old_uid),
             gid: Some(old_gid),
@@ -432,7 +446,7 @@ fn refresh_cached_usage_from_raw(
 ) -> KResult<()> {
     let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     inode.set_blocks(raw.i_blocks as u64);
-    super::data::publish_size(inode, raw.size);
+    super::data::publish_size_max(inode, raw.size);
     Ok(())
 }
 

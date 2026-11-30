@@ -483,3 +483,6 @@ fn partial_descriptor_and_data_body_without_commit_is_not_replayed() {
 
 #[path = "journal_image/recovery.rs"]
 mod recovery;
+
+#[path = "journal_image/fast_commit.rs"]
+mod fast_commit;

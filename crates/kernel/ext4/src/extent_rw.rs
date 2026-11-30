@@ -21,6 +21,7 @@
 
 mod append;
 mod collect;
+pub(crate) mod delalloc;
 mod convert;
 mod inode_io;
 pub(crate) mod meta;
@@ -29,6 +30,8 @@ mod nlink;
 mod punch;
 mod records;
 mod shift;
+mod replay;
+pub(crate) use replay::LoggedExtent;
 mod zero;
 mod truncate;
 mod write;

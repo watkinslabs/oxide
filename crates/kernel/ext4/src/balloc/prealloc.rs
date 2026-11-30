@@ -183,21 +183,6 @@ impl Mount {
         true
     }
 
-    /// Undo a durable claim made from an inode PA after extent publication
-    /// fails. Remove the claim before freeing the bitmap bit, because the
-    /// bitmap owner masks still-reserved PA blocks.
-    pub(crate) fn rollback_inode_prealloc_claim(&self, ino: u32, logical: u32, phys: u64)
-        -> Result<(), MountError>
-    {
-        let _ = self.consume_inode_prealloc(ino, logical);
-        if let Err(error) = self.free_block(phys) {
-            self.add_inode_prealloc(ino, logical, vec![phys]);
-            return Err(error);
-        }
-        self.add_inode_prealloc(ino, logical, vec![phys]);
-        Ok(())
-    }
-
     /// Keep an unconsumed tail for this inode's next sequential write. # C: O(1)
     pub(crate) fn add_inode_prealloc(&self, ino: u32, logical_start: u32, blocks: Vec<u64>) {
         if blocks.is_empty() { return; }
@@ -279,20 +264,6 @@ impl Mount {
             return true;
         }
         false
-    }
-
-    /// Undo a durable claim made from a locality PA, preserving the PA as a
-    /// reusable one-block reservation after the bitmap bit is freed.
-    pub(crate) fn rollback_group_prealloc_claim(&self, cpu: usize, group: u32, phys: u64)
-        -> Result<(), MountError>
-    {
-        let _ = self.consume_group_prealloc_on_cpu(cpu, group, phys);
-        if let Err(error) = self.free_block(phys) {
-            self.add_group_prealloc_on_cpu(cpu, group, 1, vec![phys]);
-            return Err(error);
-        }
-        self.add_group_prealloc_on_cpu(cpu, group, 1, vec![phys]);
-        Ok(())
     }
 
     /// Keep a locality tail on the CPU-local list selected by the allocation
@@ -527,62 +498,15 @@ impl Mount {
     /// process as an I/O error on a filesystem with gigabytes free.
     /// # C: O(block_size)
     pub(crate) fn claim_prealloc_block(&self, phys: u64) -> Result<bool, MountError> {
-        self.run_journaled(|m| {
-            let (group, bit) = m.locate_block(phys)?;
-            let group_lock = m.group_lock(group);
-            // SAFETY: PA claims run in process context and hold no spinlock
-            // while acquiring this sleepable allocation-group owner.
-            let _group_guard = unsafe { group_lock.lock() };
-            // SAFETY: process context, with no spinlock held; retain the GDT
-            // owner while taking the canonical descriptor image.
-            let _gdt_guard = unsafe { m.gdt_lock.lock() };
-            let mut gdt_bytes = m.read_gdt_bytes()?;
-            let gd_orig = {
-                gdt::parse_descriptor(&gdt_bytes, group, &m.sb)?
-            };
-            let off = gd_orig.block_bitmap * m.sb.block_size as u64;
-            // The block-bitmap cache is the masked in-memory buddy view. PA
-            // ownership is not on disk, so reversing that mask is not an
-            // authoritative disk image once another allocator operation has
-            // changed the bitmap. Read the shadow/cache-backed metadata view
-            // directly, as Linux keeps the on-disk bitmap separate from its
-            // PA-generated buddy state.
-            let mut disk = m.read_meta_byte_range(off, m.sb.block_size as usize)?;
-            if !crate::csum::verify_block_bitmap_csum_at(
-                &m.sb, &gdt_bytes, group, &disk)
-            {
-                crate::mount::first_csum_failure(b"block-bitmap-claim", group as u64, off);
-                return Err(MountError::BadChecksum);
-            }
-            let idx = bit as usize;
-            let mask = 1u8 << (idx & 7);
-            if disk[idx >> 3] & mask != 0 {
-                // Stale reservation: the bitmap already owns this block. Report
-                // it so the caller allocates normally instead of failing.
-                #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-                crate::balloc::log_alloc_no_space(b"prealloc-block-already-used",
-                    1, u64::from(bit), group as u64);
-                return Ok(false);
-            }
-            disk[idx >> 3] |= mask;
-            let mut cache = disk.clone();
-            m.mask_group_prealloc(group, &mut cache);
-            let mut gd = gd_orig;
-            gd.free_blocks_count = gd.free_blocks_count.saturating_sub(1);
-            gdt::write_descriptor_counters(&mut gdt_bytes, group, &m.sb, &gd)?;
-            crate::csum::set_block_bitmap_csum(&m.sb, &mut gdt_bytes, group, &disk);
-            gdt::on_block_allocated(&mut gdt_bytes, group, &m.sb);
-            crate::csum::stamp_group_desc_csum(&m.sb, &mut gdt_bytes, group);
-            m.metadata_write(off, &disk)?;
-            m.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-            m.persist_sb_free_blocks_meta(-1)?;
-            m.flush_pending_tx()?;
-            // Keep the unmasked disk image in the metadata cache. `cache` is
-            // only the locality-preallocation view used for allocator scans.
-            m.publish_group_bitmap(group, off, disk);
-            Ok(true)
-        })
+        self.claim_prealloc_block_with_flags(phys, super::reserve::ReserveFlags::DATA)
     }
+
+    pub(crate) fn claim_prealloc_block_with_flags(&self, phys: u64, flags: super::reserve::ReserveFlags)
+        -> Result<bool, MountError> {
+        let _claim = self.claim_physical(1, flags)?;
+        self.run_journaled(|m| m.set_assigned_blocks(phys, 1, true)).map(|new| new != 0)
+    }
+
 }
 
 #[cfg(test)]

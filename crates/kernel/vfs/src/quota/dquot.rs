@@ -187,6 +187,29 @@ impl Dquot {
         let result = release_dqblk(&mut st.dqblk, delta);
         ChargeResult { result, warn }
     }
+    pub(super) fn adjust_space(&self, used: i64, reserved: i64, ctx: ChargeCtx) -> ChargeResult {
+        let _acct = lock_accounting();
+        let mut st = self.st.lock();
+        let mut record = st.dqblk;
+        let invalid = ChargeResult { result: Err(VfsError::Einval), warn: QuotaWarnType::NoWarn };
+        let Some(next_used) = record.dqb_curspace.checked_add_signed(used) else { return invalid };
+        let Some(next_reserved) = record.dqb_rsvspace.checked_add_signed(reserved) else { return invalid };
+        let Some(net) = used.checked_add(reserved) else { return invalid };
+        let warn = if net > 0 {
+            let outcome = charge::add_space(record, net as u64, 0, DQUOT_SPACE_WARN, ctx);
+            if outcome.result.is_err() { return ChargeResult { result: outcome.result, warn: outcome.warn }; }
+            record = outcome.dqblk;
+            outcome.warn
+        } else {
+            charge::bdq_free_warn(record, net.unsigned_abs(), ctx.enforced && net < 0)
+        };
+        record.dqb_curspace = next_used;
+        record.dqb_rsvspace = next_reserved;
+        if net < 0 { clear_grace_under_soft(&mut record); }
+        st.dqblk = record;
+        ChargeResult { result: Ok(()), warn }
+    }
+
     /// `dquot_claim_space_nodirty`: reserved space becomes used space. # C: O(1)
     pub fn claim_reserved(&self, number: u64) {
         let _acct = lock_accounting();

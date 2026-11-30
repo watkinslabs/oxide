@@ -12,19 +12,21 @@ use alloc::vec::Vec;
 
 mod checkpoint;
 mod recovery;
+mod log;
+pub use log::ExtentLogReader;
+mod fast_commit;
 pub(crate) use checkpoint::PendingCheckpoint;
 
 use crate::jbd2::{
     JournalSuperblock,
     JournalSuperblockError,
-    JournalLogReader, ReplayError,
+    JournalLogReader,
     StagedBlock, LogCursor, TransactionError,
     transaction_block_count_for,
 };
 use crate::jbd2::checksum::ChecksumMode;
 
-use crate::inode::Inode;
-use crate::mount::{Mount, MountError, read_byte_range_pub};
+use crate::mount::{Mount, MountError};
 
 /// Name which of the two space refusals fired and the numbers behind it.
 /// Neither is reachable on a journal with room, so each one that appears is a
@@ -75,7 +77,7 @@ impl Mount {
     /// # C: O(N staged) journal I/O; checkpoint I/O is owner-dependent
     pub(crate) fn commit_metadata_deferred(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
         self.check_journal_writable()?;
-        let result = self.publish_metadata(staged);
+        let result = self.publish_metadata(staged, None);
         if matches!(result, Err(MountError::BlockIo)) && self.has_data_journal() {
             self.journal_aborted.store(true, core::sync::atomic::Ordering::Release);
         }
@@ -89,7 +91,7 @@ impl Mount {
         Ok(())
     }
 
-    fn publish_metadata(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
+    fn publish_metadata(&self, staged: Vec<StagedBlock>, recovered: Option<(u32, u32)>) -> Result<u32, MountError> {
         if staged.is_empty() { return Ok(0); }
         #[cfg(feature = "debug-fsync-latency")]
         let staged_blocks = staged.len() as u64;
@@ -108,10 +110,13 @@ impl Mount {
             Ok(s) => s,
             Err(e) => return Err(map_journal_superblock_error(e)),
         };
+        if !jsb.needs_recovery() && self.sb.feature_compat & crate::superblock::COMPAT_FAST_COMMIT != 0 {
+            jsb.enable_fast_log(&mut sb_bytes).map_err(map_journal_superblock_error)?;
+        }
         let bs = jsb.block_size as usize;
         let bit64 = jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_64BIT != 0;
         let behaviour = self.opts().behaviour;
-        let checksum_mode = if behaviour.journal_async_commit || behaviour.journal_checksum == Some(true) {
+        let checksum_mode = if recovered.is_some() { jsb.checksum_mode() } else if behaviour.journal_async_commit || behaviour.journal_checksum == Some(true) {
             if self.sb.has_metadata_csum() { ChecksumMode::V3 } else { ChecksumMode::V1 }
         } else {
             behaviour.journal_checksum.map(|enabled| {
@@ -138,10 +143,24 @@ impl Mount {
             .map_err(|_| MountError::NoSpace)?;
         let (mut cursor, first_pending) = {
             let state = self.state.lock();
-            (state.journal_cursor.unwrap_or_else(|| LogCursor::new(jsb.start, jsb.first, jsb.maxlen, jsb.sequence)),
+            (state.journal_cursor.unwrap_or_else(|| LogCursor::new(jsb.start, jsb.first, jsb.full_log_end(), jsb.sequence)),
              state.pending_checkpoints.is_empty())
         };
         let transaction_blocks = transaction_blocks as u32;
+        if let Some((tid, tail)) = recovered {
+            // Leave the old recovery anchor readable through every write of the
+            // replacement transaction. Switch to its descriptor only once the
+            // complete physical redo is durable.
+            if transaction_blocks >= cursor.usable() { return Err(MountError::NoSpace); }
+            let mut anchor = sb_bytes.clone();
+            anchor[0x18..0x1c].copy_from_slice(&tid.to_be_bytes());
+            anchor[0x1c..0x20].copy_from_slice(&tail.to_be_bytes());
+            if !jsb.stamp_checksum(&mut anchor) { return Err(MountError::BadChecksum); }
+            log.write_journal_block_durable(0, &anchor)?;
+            log.write_journal_block_durable(tail, &alloc::vec![0; bs])?;
+            cursor = LogCursor::new(tail, jsb.first, jsb.full_log_end(), tid);
+            cursor.reserve(1);
+        }
         if transaction_blocks > cursor.usable() {
             // A single transaction larger than the journal can never be made
             // to fit. This is the permanent ENOSPC case; checkpointing cannot
@@ -432,60 +451,7 @@ pub(crate) fn map_journal_superblock_error(error: JournalSuperblockError) -> Mou
         }
         JournalSuperblockError::Short
         | JournalSuperblockError::BadMagic
+        | JournalSuperblockError::BadGeometry
         | JournalSuperblockError::BadType => MountError::BlockIo,
-    }
-}
-
-/// Maps journal-block index → physical fs LBA via the journal
-/// inode's extent tree. Holds the parsed extents in a Vec for
-/// O(N_extents) lookup per read.
-pub struct ExtentLogReader<'m> {
-    mount: &'m Mount,
-    /// (logical_block, physical_lba, len) triples, sorted by
-    /// logical_block.
-    extents: Vec<(u32, u64, u32)>,
-}
-
-impl<'m> ExtentLogReader<'m> {
-    fn build(mount: &'m Mount, jinode: &Inode) -> Result<Self, MountError> {
-        let mut ext = mount.collect_inode_phys_extents(jinode)?
-            .into_iter().map(|run| (run.logical, run.phys, run.len)).collect::<Vec<_>>();
-        ext.sort_unstable_by_key(|&(lb, _, _)| lb);
-        Ok(Self { mount, extents: ext })
-    }
-
-    fn map(&self, jblk: u32) -> Option<u64> {
-        for &(lb, lba, len) in &self.extents {
-            if jblk >= lb && jblk < lb + len {
-                return Some(lba + (jblk - lb) as u64);
-            }
-        }
-        None
-    }
-
-    fn write_journal_block(&self, jblk: u32, data: &[u8]) -> Result<(), MountError> {
-        let lba = self.map(jblk).ok_or(MountError::NotFound)?;
-        let bs = self.mount.sb.block_size as u64;
-        // Journal traffic carries the mount's `journal_ioprio=`: it is the only
-        // way the option reaches the queue that orders these writes against
-        // everything else the device has in flight.
-        self.mount.write_journal_byte_range(lba * bs, data)
-    }
-
-    fn write_journal_block_durable(&self, jblk: u32, data: &[u8]) -> Result<(), MountError> {
-        let lba = self.map(jblk).ok_or(MountError::NotFound)?;
-        let bs = self.mount.sb.block_size as u64;
-        crate::mount::write_durable_block(
-            &*self.mount.dev, lba * bs, data, self.mount.journal_request_ioprio(),
-        )
-    }
-}
-
-impl<'m> JournalLogReader for ExtentLogReader<'m> {
-    fn read_journal_block(&self, jblk: u32) -> Result<Vec<u8>, ReplayError> {
-        let lba = self.map(jblk).ok_or(ReplayError::BlockIo)?;
-        let bs = self.mount.sb.block_size as u64;
-        read_byte_range_pub(&*self.mount.dev, lba * bs, self.mount.sb.block_size as usize)
-            .map_err(|_| ReplayError::BlockIo)
     }
 }

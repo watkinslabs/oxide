@@ -188,23 +188,7 @@ impl Mount {
                 None => m.init_inode(parent_ino, new_ino,
                     S_IFDIR | (mode_perm & 0x0FFF), 2, uid, gid)?,
             };
-            let usable = crate::csum::dir_usable_len(&m.sb, bs);
-            let mut blk = alloc::vec![0u8; bs];
-            blk[0..4].copy_from_slice(&new_ino.to_le_bytes());
-            blk[4..6].copy_from_slice(&12u16.to_le_bytes());
-            blk[6] = 1;
-            blk[7] = dir::DT_DIR;
-            blk[8] = b'.';
-            blk[12..16].copy_from_slice(&parent_ino.to_le_bytes());
-            blk[16..18].copy_from_slice(&((usable - 12) as u16).to_le_bytes());
-            blk[18] = 2;
-            blk[19] = dir::DT_DIR;
-            blk[20] = b'.';
-            blk[21] = b'.';
-            // `init_inode` returns the live inode that ext4_new_inode would
-            // hand to ext4_mkdir. Reuse its generation instead of rereading
-            // the inode-table slot we just initialized.
-            crate::csum::stamp_dirent_tail(&m.sb, new_ino, node.generation, &mut blk);
+            let blk = m.new_directory_block(&node, parent_ino);
             m.append_block_with_inode(new_ino, &blk, &mut node)?;
             m.set_inode_size(new_ino, bs as u64)?;
             node.size = bs as u64;
@@ -422,5 +406,46 @@ impl Mount {
             None => self.dir_link_in_transaction(parent_ino, name, new_ino, dirent_dt)?,
         }
         Ok(new_ino)
+    }
+}
+
+impl Mount {
+    fn new_directory_block(&self, node: &inode::Inode, parent_ino: u32) -> alloc::vec::Vec<u8> {
+        let bs = self.sb.block_size as usize;
+        let usable = crate::csum::dir_usable_len(&self.sb, bs);
+        let mut blk = alloc::vec![0u8; bs];
+        blk[0..4].copy_from_slice(&node.ino.to_le_bytes());
+        blk[4..6].copy_from_slice(&12u16.to_le_bytes());
+        blk[6] = 1;
+        blk[7] = dir::DT_DIR;
+        blk[8] = b'.';
+        blk[12..16].copy_from_slice(&parent_ino.to_le_bytes());
+        blk[16..18].copy_from_slice(&((usable - 12) as u16).to_le_bytes());
+        blk[18] = 2;
+        blk[19] = dir::DT_DIR;
+        blk[20] = b'.';
+        blk[21] = b'.';
+        crate::csum::stamp_dirent_tail(&self.sb, node.ino, node.generation, &mut blk);
+        blk
+    }
+
+    pub(crate) fn restore_directory_dot_entries(&self, node: &mut inode::Inode, parent: u32) -> Result<(), MountError> {
+        if node.i_flags & inode::EXT4_INLINE_DATA_FL != 0 { return Ok(()); }
+        let data = self.new_directory_block(node, parent);
+        match self.resolve_pblock(node, 0) {
+            Ok(phys) => {
+                // A directory block might have reached its target before the
+                // crash. Preserve the existing children in a materialized block.
+                let old = self.read_metadata_block(phys)?;
+                if old.get(8) == Some(&b'.') && old[0..4] == node.ino.to_le_bytes() { return Ok(()); }
+                self.metadata_write(phys * u64::from(self.sb.block_size), &data)
+            }
+            Err(MountError::NotFound) => {
+                self.set_inode_size(node.ino, 0)?;
+                self.append_block_with_inode(node.ino, &data, node)?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 }

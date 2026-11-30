@@ -7,6 +7,12 @@ use core::sync::atomic::Ordering;
 use super::{Mount, MountError};
 
 impl Mount {
+    pub(crate) fn immediate_data_allocation(&self) -> bool {
+        let options = self.behaviour();
+        !options.delalloc || options.data.journals_data()
+    }
+
+
     pub(crate) fn has_data_journal(&self) -> bool {
         !self.behaviour().noload && self.sb.journal_inum != 0 && self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0
     }
@@ -29,7 +35,7 @@ impl Mount {
 
     pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
         #[cfg(not(target_os = "oxide-kernel"))]
-        if self.faults.next_data_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
+        if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) { return Err(MountError::BlockIo); }
         // `data=journal`: file data goes through the journal WITH the metadata
         // that references it, which is the whole difference the mode buys — a
         // crash can then never expose a block whose extent committed but whose

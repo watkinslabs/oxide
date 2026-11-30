@@ -369,3 +369,6 @@ fn concurrent_batch_additions_preserve_both_orphans() {
     assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
     m.commit_batch().unwrap();
 }
+
+#[path = "unlink_while_open_image/directory.rs"]
+mod directory;

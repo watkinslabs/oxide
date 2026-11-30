@@ -18,7 +18,7 @@ pub(crate) struct HostedFaults {
     pub(crate) inode_reads: AtomicU32,
     pub(crate) next_extent_write: AtomicBool,
     pub(crate) extent_write_after: AtomicU32,
-    pub(crate) next_data_write:  AtomicBool,
+    pub(crate) data_write_after: AtomicU32,
     pub(crate) next_quota_info_write: AtomicBool,
     pub(crate) quota_info_write_after: AtomicU32,
     pub(crate) next_quota_record_write: AtomicBool,
@@ -46,7 +46,7 @@ impl HostedFaults {
             inode_reads: AtomicU32::new(0),
             next_extent_write: AtomicBool::new(false),
             extent_write_after: AtomicU32::new(0),
-            next_data_write: AtomicBool::new(false),
+            data_write_after: AtomicU32::new(0),
             next_quota_info_write: AtomicBool::new(false),
             quota_info_write_after: AtomicU32::new(0),
             next_quota_record_write: AtomicBool::new(false),
@@ -168,7 +168,11 @@ impl Mount {
 
     /// Hosted-test hook: fail the next direct byte-range data write. # C: O(1)
     pub fn fail_next_data_write_for_tests(&self) {
-        self.faults.next_data_write.store(true, Ordering::Release);
+        self.fail_data_write_after_for_tests(0);
+    }
+
+    pub fn fail_data_write_after_for_tests(&self, successes: u32) {
+        self.faults.data_write_after.store(successes + 1, Ordering::Release);
     }
 
     /// Hosted-test hook: fail the next quota-file info write. # C: O(1)

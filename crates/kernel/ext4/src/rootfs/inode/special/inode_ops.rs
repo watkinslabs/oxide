@@ -116,21 +116,15 @@ impl Ext4StatInodeOps {
         let i = mount.read_inode(target).map_err(|_| VfsError::Eio)?;
         if !i.is_dir() { return Err(VfsError::Enotdir); }
         if !crate::rootfs::inode::rename::ext4_empty_dir(mount, &i) { return Err(VfsError::Enotempty); }
-        crate::rootfs::quota::release_existing_inode_usage(&d.st, &i)?;
-        if let Err(e) = mount.run_journaled_deferred(|m| m.rmdir(d.ino, name.as_bytes())) {
-            let _ = crate::rootfs::quota::rollback_existing_inode_release(&d.st, &i);
-            return Err(crate::rootfs::inode::regular::vfs_error_from_mount(e));
-        }
-        crate::rootfs::quota::drop_existing_inode_dquots(&d.st, target);
-        if let Some(sb) = d.st.i_sb() {
-            if let Some(victim) = sb.ilookup(ext4_wrap_ino(target)) { victim.set_nlink(0); }
+        let out = mount.run_journaled_deferred(|m| m.rmdir(d.ino, name.as_bytes()))
+            .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+        if let Some(victim) = d.st.i_sb().and_then(|sb| sb.ilookup(ext4_wrap_ino(out.ino))) {
+            victim.set_size(0);
+            if let Some(data) = victim.private::<Ext4StatData>() { data.invalidate_raw(); }
         }
         inode.drop_nlink();
-        // Unlinking a child does not change this directory's lookup geometry:
-        // i_size, i_flags, and the inode generation remain valid. Keep the
-        // Linux-shaped in-core directory image; the changed dir block is read
-        // from the metadata cache/shadow on the next lookup.
-        Ok(())
+        d.invalidate_raw();
+        d.st.after_unlink(out)
     }
 
     fn unlink_impl(&self, inode: &Inode, name: &str, victim: Option<&InodeRef>) -> KResult<()> {

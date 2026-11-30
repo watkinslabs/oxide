@@ -15,6 +15,7 @@ use crate::gdt;
 pub mod scan;
 pub mod reserve;
 pub(crate) mod prealloc;
+mod assigned;
 mod free;
 use reserve::ReserveFlags;
 use crate::mount::{Mount, MountError};
@@ -24,6 +25,12 @@ use core::sync::atomic::Ordering;
 
 extern crate alloc;
 use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub(crate) enum FreeCount {
+    Blocks(i64),
+    Inodes(i32),
+}
 
 /// Name which allocator refusal fired and the arithmetic behind it.
 ///
@@ -146,16 +153,10 @@ impl Mount {
             }
         }
         let optimize = self.optimize_scan();
-        let may_dip = reserve::may_dip_into_reserve(&self.behaviour(), &self.alloc_cred(), flags);
+        let _claim = self.claim_physical(count, flags)?;
         self.run_journaled(|m| {
             let groups = m.sb.group_count();
             if groups == 0 { return Err(MountError::NoSpace); }
-            let free = m.state_free_blocks();
-            if !reserve::has_free_blocks(free, u64::from(count), m.sb.r_blocks_count, may_dip) {
-                #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-                log_alloc_no_space(b"run-reserve-gate", u64::from(count), free, m.sb.r_blocks_count);
-                return Err(MountError::NoSpace);
-            }
             let mut retries = 0u8;
             loop {
                 let freest = if optimize { m.freest_group(groups) } else { None };
@@ -214,11 +215,7 @@ impl Mount {
                     }
                 }
                 retries += 1;
-                if !reserve::has_free_blocks(
-                    m.state_free_blocks(), u64::from(count),
-                    m.sb.r_blocks_count, may_dip) {
-                    return Err(MountError::NoSpace);
-                }
+
             }
         })
     }
@@ -283,23 +280,13 @@ impl Mount {
         // Who is asking, and what claim their allocation has on the reserve.
         // Read before the journal scope: the credentials belong to the caller,
         // not to whichever context happens to drain the transaction.
-        let may_dip = reserve::may_dip_into_reserve(&self.behaviour(), &self.alloc_cred(), flags);
+        let _claim = self.claim_physical(1, flags)?;
         self.run_journaled(|m| {
             let groups = m.sb.group_count();
             if groups == 0 { return Err(MountError::NoSpace); }
             // The reserve gate, before any group is scanned: a caller with no
             // claim on the reserved blocks is out of space while they are all
             // that is left, exactly as if the bitmaps were full.
-            let free = m.state_free_blocks();
-            const ONE_BLOCK: u64 = 1;
-            if !reserve::has_free_blocks(free, ONE_BLOCK, m.sb.r_blocks_count, may_dip) {
-                #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-                log_alloc_no_space(b"single-reserve-gate", ONE_BLOCK, free, m.sb.r_blocks_count);
-                return Err(MountError::NoSpace);
-            }
-            // `mb_optimize_scan=`: where the walk STARTS. It still visits every
-            // group, so the answer never changes — only how many full groups
-            // are read before it is reached.
             let freest = if optimize { m.freest_group(groups) } else { None };
             let preferred = if optimize {
                 m.group_for_request(groups, 1, hint, !flags.use_reserved)
@@ -458,9 +445,7 @@ impl Mount {
         crate::csum::set_block_bitmap_csum(&self.sb, &mut gdt_bytes, group, &disk_bitmap);
         gdt::on_block_allocated(&mut gdt_bytes, group, &self.sb);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        self.metadata_write(bbm_byte_off, &disk_bitmap)?;
-        self.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-        self.persist_sb_free_blocks_meta(-1)?;
+        self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap, FreeCount::Blocks(-1), None)?;
         // Force commit so the next alloc_block within the same
         // outer scope reads the updated bitmap from disk.
         self.flush_pending_tx()?;
@@ -581,9 +566,7 @@ impl Mount {
         crate::csum::set_block_bitmap_csum(&self.sb, &mut gdt_bytes, group, &disk_bitmap);
         gdt::on_block_allocated(&mut gdt_bytes, group, &self.sb);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        self.metadata_write(bbm_byte_off, &disk_bitmap)?;
-        self.persist_gdt_slot_bytes_meta(group, &gdt_bytes)?;
-        self.persist_sb_free_blocks_meta(-i64::from(count))?;
+        self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap, FreeCount::Blocks(-i64::from(count)), None)?;
         self.flush_pending_tx()?;
         // Cache the authoritative on-disk image; the preallocation-masked
         // `bitmap` is only the allocator's visible scan view.
@@ -616,33 +599,74 @@ impl Mount {
     /// metadata image. Callers must hold the relevant group/GDT ownership.
     /// # C: O(block_size)
     pub(crate) fn persist_gdt_slot_bytes_meta(&self, group: u32, gdt: &[u8]) -> Result<(), MountError> {
-        let dsize = gdt::desc_size_for(&self.sb) as usize;
-        let slot_byte = (group as usize) * dsize;
-        let bs = self.sb.block_size as usize;
-        let blk_idx = slot_byte / bs;
-        let byte_off = crate::mount::gdt_block_byte_offset_for(&self.sb, blk_idx as u32);
-        let lo = blk_idx * bs;
-        let hi = core::cmp::min(lo + bs, gdt.len());
-        self.metadata_write(byte_off, &gdt[lo..hi])
+        let (off, slice) = self.gdt_slot(group, gdt);
+        self.metadata_write(off, slice)
     }
 
-    /// Apply a free-block counter delta to the authoritative superblock
-    /// buffer and journal it through `metadata_write`.
-    /// `metadata_write`.
-    /// # C: O(SB read + 1 block write)
-    pub(crate) fn persist_sb_free_blocks_meta(&self, delta: i64) -> Result<(), MountError> {
-        let mut sb_buf = self.read_meta_byte_range(
-            crate::superblock::SUPERBLOCK_OFFSET,
-            crate::superblock::SUPERBLOCK_LEN,
-        )?;
-        let lo = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].try_into().unwrap()) as u64;
-        let hi = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].try_into().unwrap()) as u64;
-        let old = lo | (hi << 32);
-        let next = if delta >= 0 { old.saturating_add(delta as u64) } else { old.saturating_sub(delta.unsigned_abs()) };
-        sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].copy_from_slice(&(next as u32).to_le_bytes());
-        sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].copy_from_slice(&((next >> 32) as u32).to_le_bytes());
-        crate::csum::stamp_superblock_csum(&self.sb, &mut sb_buf);
-        self.metadata_write(crate::superblock::SUPERBLOCK_OFFSET, &sb_buf)
+    fn gdt_slot<'a>(&self, group: u32, gdt: &'a [u8]) -> (u64, &'a [u8]) {
+        let bs = self.sb.block_size as usize;
+        let index = group as usize * gdt::desc_size_for(&self.sb) as usize / bs;
+        let off = crate::mount::gdt_block_byte_offset_for(&self.sb, index as u32);
+        (off, &gdt[index * bs..((index + 1) * bs).min(gdt.len())])
+    }
+
+    /// Acquire and prepare the bitmap, descriptor and free counter before any
+    /// of the three becomes visible. Caller owns the group and descriptor locks.
+    pub(crate) fn publish_allocation(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
+        bitmap: &[u8], delta: FreeCount, inode: Option<(u64, &[u8])>) -> Result<(), MountError>
+    {
+        use crate::jbd2::StagedBlock;
+        let bs = u64::from(self.sb.block_size);
+        let (gd_off, gd) = self.gdt_slot(group, gdt);
+        let sb_off = crate::superblock::SUPERBLOCK_OFFSET;
+        let extra = inode.unwrap_or((0, &[]));
+        let len = if inode.is_some() { 4 } else { 3 };
+        let mut lbas = [bitmap_offset / bs, gd_off / bs, sb_off / bs, extra.0 / bs];
+        let lbas = &mut lbas[..len];
+        lbas.sort_unstable();
+        if lbas.windows(2).any(|w| w[0] == w[1]) { return Err(MountError::BadBlock); }
+        let _guards = self.metadata_write_guards_for_lbas(lbas);
+        let mut staged = Vec::with_capacity(len);
+        let updates = [(bitmap_offset, bitmap), (gd_off, gd), (sb_off, &[][..]), extra];
+        for &(off, data) in &updates[..len] {
+            #[cfg(not(target_os = "oxide-kernel"))]
+            if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
+            let lba = off / bs;
+            let inner = (off % bs) as usize;
+            let mut image = if data.len() == bs as usize && inner == 0 {
+                data.to_vec()
+            } else {
+                let mut image = self.read_metadata_block(lba)?;
+                image[inner..inner + data.len()].copy_from_slice(data);
+                image
+            };
+            if off == sb_off {
+                self.adjust_free_count(&mut image[inner..inner + crate::superblock::SUPERBLOCK_LEN], delta)?;
+            }
+            staged.push(StagedBlock { target_lba: lba, data: image });
+        }
+        self.publish_prepared_metadata(staged)
+    }
+
+    fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {
+        match delta {
+            FreeCount::Blocks(delta) => {
+                let lo = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].try_into().unwrap());
+                let hi = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].try_into().unwrap());
+                let old = u64::from(lo) | (u64::from(hi) << 32);
+                let next = old.checked_add_signed(delta).filter(|n| *n <= self.sb.blocks_count()).ok_or(MountError::BadBlock)?;
+                sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].copy_from_slice(&(next as u32).to_le_bytes());
+                sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].copy_from_slice(&((next >> 32) as u32).to_le_bytes());
+            }
+            FreeCount::Inodes(delta) => {
+                let off = crate::superblock::SB_OFF_FREE_INODES;
+                let old = u32::from_le_bytes(sb_buf[off..off+4].try_into().unwrap());
+                let next = old.checked_add_signed(delta).filter(|n| *n <= self.sb.inodes_count).ok_or(MountError::BadBlock)?;
+                sb_buf[off..off+4].copy_from_slice(&next.to_le_bytes());
+            }
+        }
+        crate::csum::stamp_superblock_csum(&self.sb, sb_buf);
+        Ok(())
     }
 }
 

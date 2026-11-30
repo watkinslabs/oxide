@@ -33,7 +33,7 @@ fn count_clean_pages() -> usize {
         let pages = store.pages.lock();
         let dirty = store.dirty.lock();
         let writeback = store.writeback.lock();
-        pages.iter().filter(|(idx, page)| !dirty.contains(idx) && !writeback.contains_key(idx) && pmm::setup::frame_mapcount(page.pa) == 0).count()
+        pages.iter().filter(|(idx, page)| !dirty.contains_key(idx) && !writeback.contains_key(idx) && pmm::setup::frame_mapcount(page.pa) == 0).count()
     }).sum();
     ALL_STORES.lock().retain(|store| store.strong_count() > 0);
     count
@@ -192,4 +192,45 @@ fn writeback_dirty_inner(only: Option<&crate::Mount>)
     }
     DIRTY_STORES.lock().retain(|w| w.strong_count() > 0);
     (failed, mounts)
+}
+
+impl Ext4FrameStore {
+    pub(super) fn mark_dirty(&self, idx: u64, mask: u8) {
+        #[cfg(feature = "debug-fillverify")]
+        self.sums.lock().remove(&idx); // DIAG: page may legitimately change now
+        let first = {
+            let mut dirty = self.dirty.lock();
+            let bits = dirty.entry(idx).or_insert(0);
+            let first = *bits == 0;
+            *bits |= mask;
+            first
+        };
+        if first { vfs::memory_accounting::account_file_cache_dirty(1); }
+        if !self.registered.swap(true, core::sync::atomic::Ordering::AcqRel) {
+            if let Some(arc) = self.me.lock().upgrade() { register(&arc); }
+        }
+        // Pin for as long as there is anything to write. Dropped again by
+        // `unpin_if_clean` once the flusher, a sync, or eviction has emptied
+        // the dirty set.
+        let mut pin = self.pin.lock();
+        if pin.is_none() { *pin = self.me.lock().upgrade(); }
+        if let Some(store) = pin.as_ref() { self.st.mount.enroll_ordered(store); }
+    }
+
+    /// Release the dirty pin once nothing is outstanding.
+    ///
+    /// The caller must hold its own reference to this store: dropping the pin
+    /// can be the release that frees it, and it must not be the one taken while
+    /// a method is running on `&self`. Every caller reached this store by
+    /// upgrading out of a registry, so it does.
+    /// # C: O(1)
+    pub(crate) fn unpin_if_clean(&self) {
+        let released = {
+            let mut pin = self.pin.lock();
+            if !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty() { return; }
+            pin.take()
+        };
+        drop(released);
+    }
+
 }

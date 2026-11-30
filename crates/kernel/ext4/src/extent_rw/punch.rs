@@ -125,83 +125,61 @@ impl Mount {
         Ok(())
     }
 
-    /// Rebuild the inode's extent tree from a sorted extent list: inline (depth
-    /// 0) for ≤4 extents, else depth-1 leaves under an inline root (≤4 leaves).
-    /// Recomputes `i_blocks` and persists the inode. A list too large for a
-    /// depth-1 tree (very fragmented, >4·leaf_max extents) is `ExtentTreeFull`.
+    /// Publish a balanced extent tree and its sector count together. The old
+    /// tree remains reachable until the new root has been staged successfully.
     pub(super) fn write_extent_tree(&self, ino: u32, ibytes: &mut Vec<u8>, extents: &[Extent]) -> Result<(u32, u32), MountError> {
+        let mut allocated = Vec::new();
+        let result = (|| {
+            let root = self.rebuild_root(ino, Self::inode_generation(ibytes), extents, &mut allocated)?;
+            let sectors = self.count_all_sectors(&root)?.saturating_add(super::external_xattr_sectors(&self.sb, ibytes));
+            let old = u32::from_le_bytes(ibytes[0x1c..0x20].try_into().unwrap());
+            self.account_i_blocks_delta(ino, old, sectors)?;
+            ibytes[0x1c..0x20].copy_from_slice(&sectors.to_le_bytes());
+            ibytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&root);
+            self.write_inode_bytes_data(ino, ibytes).map_err(|e| self.rollback_i_blocks_delta(ino, sectors, old, e))?;
+            Ok((old,sectors))
+        })();
+        if result.is_err() { self.free_allocated_blocks(&allocated); }
+        result
+    }
+
+    fn rebuild_root(&self, ino: u32, generation: u32, extents: &[Extent], allocated: &mut Vec<u64>)
+        -> Result<[u8; I_BLOCK_LEN], MountError> {
+        let mut root = [0; I_BLOCK_LEN];
+        let mut header = inode::ExtentHeader { magic: inode::EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
+        if extents.len() <= usize::from(header.max) {
+            Self::write_inline_extents(&mut root, header, extents);
+            return Ok(root);
+        }
         let bs = self.sb.block_size as usize;
-        let gen = Self::inode_generation(ibytes);
-        let mut i_block = [0u8; I_BLOCK_LEN];
-
-        if extents.len() <= 4 {
-            let hdr = inode::ExtentHeader {
-                magic: inode::EXT4_EXT_MAGIC, entries: extents.len() as u16, max: 4, depth: 0, generation: 0,
-            };
-            inode::write_extent_header(&mut i_block, &hdr);
-            for (i, e) in extents.iter().enumerate() { inode::write_inline_extent(&mut i_block, i as u16, e); }
-        } else {
-            let leaf_max = crate::csum::extent_block_max(&self.sb, bs) as usize;
-            let nleaves = extents.len().div_ceil(leaf_max);
-            if nleaves > 4 { return Err(MountError::ExtentTreeFull); }
-            let hint = self.extent_hint_group(extents, extents[0].block);
-            let mut root_hdr_written = false;
-            let root_hdr = inode::ExtentHeader {
-                magic: inode::EXT4_EXT_MAGIC, entries: nleaves as u16, max: 4, depth: 1, generation: 0,
-            };
-            let new_meta = match self.alloc_blocks_flags(hint, nleaves as u32, ReserveFlags::METADATA_NOFAIL) {
-                Ok(meta) if meta.len() == nleaves => meta,
-                Ok(meta) => {
-                    self.free_allocated_blocks(&meta);
-                    return Err(MountError::NoSpace);
-                }
-                Err(e) => return Err(e),
-            };
-            for (li, (chunk, &leaf_lba)) in extents.chunks(leaf_max).zip(new_meta.iter()).enumerate() {
-                let mut leaf_buf = alloc::vec![0u8; bs];
-                let lhdr = inode::ExtentHeader {
-                    magic: inode::EXT4_EXT_MAGIC, entries: chunk.len() as u16,
-                    max: crate::csum::extent_block_max(&self.sb, bs), depth: 0, generation: 0,
-                };
-                Self::write_slice_extents(&mut leaf_buf, lhdr, chunk);
-                if let Err(e) = self.write_extent_block(ino, gen, leaf_lba, &mut leaf_buf) {
-                    self.free_allocated_blocks(&new_meta);
-                    return Err(e);
-                }
-                if !root_hdr_written { inode::write_extent_header(&mut i_block, &root_hdr); root_hdr_written = true; }
-                inode::write_extent_idx(&mut i_block, li as u16, &Self::idx_for_lba(chunk[0].block, leaf_lba));
-            }
-            let sectors = match self.count_all_sectors(&i_block) {
-                Ok(sectors) => sectors.saturating_add(super::external_xattr_sectors(&self.sb, ibytes)),
-                Err(e) => {
-                    self.free_allocated_blocks(&new_meta);
-                    return Err(e);
-                }
-            };
-            let old_sectors = u32::from_le_bytes([ibytes[0x1C], ibytes[0x1D], ibytes[0x1E], ibytes[0x1F]]);
-            if let Err(e) = self.account_i_blocks_delta(ino, old_sectors, sectors) {
-                self.free_allocated_blocks(&new_meta);
-                return Err(e);
-            }
-            ibytes[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());
-            ibytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
-            if let Err(e) = self.write_inode_bytes_data(ino, ibytes) {
-                self.free_allocated_blocks(&new_meta);
-                return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
-            }
-            return Ok((old_sectors, sectors));
+        let capacity = crate::csum::extent_block_max(&self.sb, bs);
+        let hint = self.extent_hint_group(extents, extents[0].block);
+        let mut indexes = Vec::new();
+        let mut write = |logical, bytes: &mut Vec<u8>| -> Result<inode::ExtentIdx, MountError> {
+            let block = self.alloc_block_flags(hint, ReserveFlags::METADATA_NOFAIL)?;
+            allocated.push(block);
+            self.write_extent_block(ino, generation, block, bytes)?;
+            Ok(Self::idx_for_lba(logical,block))
+        };
+        let mut buf = alloc::vec![0; bs];
+        header.max = capacity;
+        for chunk in extents.chunks(usize::from(capacity)) {
+            Self::write_slice_extents(&mut buf, header, chunk);
+            indexes.push(write(chunk[0].block, &mut buf)?);
         }
-
-        // Recompute i_blocks (512-byte sectors) from the rebuilt tree.
-        let sectors = self.count_all_sectors(&i_block)?
-            .saturating_add(super::external_xattr_sectors(&self.sb, ibytes));
-        let old_sectors = u32::from_le_bytes([ibytes[0x1C], ibytes[0x1D], ibytes[0x1E], ibytes[0x1F]]);
-        self.account_i_blocks_delta(ino, old_sectors, sectors)?;
-        ibytes[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());
-        ibytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
-            if let Err(e) = self.write_inode_bytes_data(ino, ibytes) {
-            return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
+        header.depth = 1;
+        while indexes.len() > 4 {
+            if header.depth >= inode::EXT4_MAX_EXTENT_DEPTH { return Err(MountError::ExtentTreeFull); }
+            let mut next = Vec::with_capacity(indexes.len().div_ceil(usize::from(capacity)));
+            for chunk in indexes.chunks(usize::from(capacity)) {
+                    Self::write_slice_indices(&mut buf, header, chunk);
+                next.push(write(chunk[0].block, &mut buf)?);
+            }
+            indexes = next;
+            header.depth += 1;
         }
-        Ok((old_sectors, sectors))
+        header.max = 4;
+        Self::write_inline_indices(&mut root, header, &indexes);
+        Ok(root)
     }
 }

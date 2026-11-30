@@ -64,8 +64,8 @@ impl RootfsState {
     /// meantime (`linkat` on an O_TMPFILE, `orphan_del` already ran).
     /// # C: O(N_extents) block frees + 1 inode free
     pub fn evict_orphan(&self, ino: u32) -> Result<(), vfs::VfsError> {
-        let r = self.free_orphan_inode(ino);
+        self.free_orphan_inode(ino)?;
         self.orphan_remove(ino);
-        r
+        Ok(())
     }
 }

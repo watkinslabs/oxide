@@ -56,7 +56,19 @@ impl Ext4FrameStore {
         let first = size.div_ceil(PG as u64);
         let rmap = inode.file_rmap();
         rmap.unmap_truncate_range(first, u64::MAX);
-        self.invalidate_range(size, u64::MAX);
+        self.invalidate_range_checked(size, u64::MAX)?;
+        if size % PG as u64 != 0 {
+            let page = size / PG as u64;
+            let keep = self.dirty_mask(page * PG as u64, size);
+            let mut dirty = self.dirty.lock();
+            if let Some(bits) = dirty.get_mut(&page) {
+                *bits &= keep;
+                if *bits == 0 {
+                    dirty.remove(&page);
+                    vfs::memory_accounting::account_file_cache_discard_dirty(1);
+                }
+            }
+        }
         rmap.unmap_truncate_range(first, u64::MAX);
         if !size.is_multiple_of(PG as u64) {
             self.zero_cached_range(size, first.saturating_mul(PG as u64))?;
@@ -70,9 +82,16 @@ impl Ext4FrameStore {
     /// page-aligned `start` to include that page. Returns frames dropped.
     /// # C: O(pages in range)
     pub(crate) fn invalidate_range(&self, start: u64, end: u64) -> usize {
+        self.invalidate_range_checked(start, end).unwrap_or(0)
+    }
+
+    pub(super) fn invalidate_range_checked(&self, start: u64, end: u64) -> vfs::KResult<usize> {
+        let bs = u64::from(self.st.mount.sb.block_size);
+        let range = start.div_ceil(bs)..if end == u64::MAX { end } else { end / bs };
+        self.delayed.discard(&self.st.mount, self.ino, range).map_err(|e| super::super::fserror::report(&self.st, e))?;
         let lo = start.div_ceil(PG as u64);                 // first fully covered page
         let hi = if end == u64::MAX { u64::MAX } else { end / PG as u64 }; // exclusive
-        if lo >= hi { return 0; }
+        if lo >= hi { return Ok(0); }
         // Pick and unpublish each victim under ONE pages lock. Apart from
         // avoiding a double-free race with a second invalidate, this makes the
         // resident-cache counter follow exactly the entries actually removed.
@@ -91,7 +110,7 @@ impl Ext4FrameStore {
             cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, PG as u64);
         }
         let mut d = self.dirty.lock();
-        let dirty_ids: Vec<u64> = d.range(lo..hi).copied().collect();
+        let dirty_ids: Vec<u64> = d.range(lo..hi).map(|(&idx, _)| idx).collect();
         for idx in &dirty_ids { d.remove(idx); }
         drop(d);
         if !dirty_ids.is_empty() { vfs::memory_accounting::account_file_cache_discard_dirty(dirty_ids.len() as u64); }
@@ -100,7 +119,7 @@ impl Ext4FrameStore {
         self.shadows.lock().retain(|&i, _| i < lo || i >= hi);
         #[cfg(feature = "debug-fillverify")]
         self.sums.lock().retain(|&i, _| i < lo || i >= hi);
-        n
+        Ok(n)
     }
 
     /// Best-effort eviction over the INCLUSIVE page-index range
@@ -133,7 +152,7 @@ impl Ext4FrameStore {
             // memory" call as slow as the read it collides with.
             if !pmm::setup::try_lock_page(pa) { continue; }
             let mapped = pmm::setup::frame_mapcount(pa) != 0;
-            let dirty = self.dirty.lock().contains(&idx);
+            let dirty = self.dirty.lock().contains_key(&idx);
             let under_writeback = self.writeback.lock().contains_key(&idx);
             let mut taken = None;
             if evictable(mapped, dirty, under_writeback) {

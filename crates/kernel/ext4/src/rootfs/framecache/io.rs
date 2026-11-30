@@ -28,7 +28,7 @@ impl Ext4FrameStore {
             // DIAG (debug-fillverify): a clean page must still match its fill-time
             // checksum; a mismatch = something wrote the cached frame since fill.
             #[cfg(feature = "debug-fillverify")]
-            if !self.dirty.lock().contains(&idx) {
+            if !self.dirty.lock().contains_key(&idx) {
                 if let Some(&want) = self.sums.lock().get(&idx) {
                     let got = debug::page_sum(base);
                     if got != want {
@@ -66,18 +66,21 @@ impl Ext4FrameStore {
     pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool)
         -> KResult<usize>
     {
+        let disk = if immediate || src.is_empty() { None } else {
+            Some(self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?)
+        };
         let mut done = 0usize;
         while done < src.len() {
             let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
             let offset = (cur % PG as u64) as usize;
             let mut chunk = (PG - offset).min(src.len() - done);
-            if immediate {
+            {
                 // Each allocated block can carry a successful prefix even if
                 // the following block would cross the filesystem reserve.
                 let bs = self.st.mount.sb.block_size as usize;
                 chunk = chunk.min(bs - (cur % bs as u64) as usize);
             }
-            match self.write_buffered_chunk(inode, cur, &src[done..done + chunk], immediate) {
+            match self.write_buffered_chunk(inode, cur, &src[done..done + chunk], immediate, disk.as_ref()) {
                 Ok(()) => done += chunk,
                 Err(_) if done != 0 => break,
                 Err(err) => return Err(err),
@@ -86,20 +89,20 @@ impl Ext4FrameStore {
         Ok(done)
     }
 
-    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool)
+    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool, disk: Option<&crate::Inode>)
         -> KResult<()>
     {
         let end = off.checked_add(src.len() as u64).ok_or(VfsError::Einval)?;
         let idx = off / PG as u64;
         let offset = (off % PG as u64) as usize;
         if immediate {
-            self.st.mount.prepare_nodelalloc(self.ino, off, src.len())
-                .map_err(|e| super::super::fserror::report(&self.st, e))?;
+            self.prepare_immediate(off, src.len())?;
         }
         let pa = self.lock_cache_page(idx)?;
         let result = (|| {
             let base = pmm::setup::frame_ptr(pa).ok_or(VfsError::Eio)?;
-            self.mark_dirty(idx);
+            if let Some(raw) = disk { self.reserve_delayed_range(raw, off, end)?; }
+            self.mark_dirty(idx, self.dirty_mask(off, end));
             // SAFETY: the page lock pins this frame, and the caller split the
             // source at the page boundary. The source and frame do not alias.
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(offset), src.len()); }
@@ -109,4 +112,74 @@ impl Ext4FrameStore {
         self.unlock_cache_page(pa);
         result
     }
+}
+
+impl Ext4FrameStore {
+    fn prepare_immediate(&self, off: u64, len: usize) -> KResult<()> {
+        let m = &self.st.mount;
+        let transfer = crate::extent_rw::delalloc::Conversion::new(m, self);
+        let result = m.run_journaled(|m| {
+            m.prepare_nodelalloc(self.ino, off, len, &transfer)?;
+            transfer.finish_quota()
+        });
+        result.map_err(|e| super::super::fserror::report(&self.st, e))
+    }
+
+    pub(super) fn dirty_mask(&self, off: u64, end: u64) -> u8 {
+        let granule = u64::from(self.st.mount.sb.block_size).min(PG as u64);
+        let first = (off % PG as u64) / granule;
+        let last = ((end - 1) % PG as u64) / granule;
+        ((1u8 << (last - first + 1)) - 1) << first
+    }
+
+    pub(super) fn reserve_delayed_range(&self, raw: &crate::Inode, off: u64, end: u64) -> KResult<()> {
+        let m = &self.st.mount;
+        let bs = u64::from(m.sb.block_size);
+        let inline = raw.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0;
+        if inline && crate::mount::inline::fits(m, self.ino, end.max(self.size.load(Ordering::Acquire)))
+            .map_err(|e| super::super::fserror::report(&self.st, e))? { return Ok(()); }
+        let mut holes = [0; PG / 1024 + 1];
+        let mut count = usize::from(inline && off / bs != 0 && (raw.size != 0 || self.dirty.lock().contains_key(&0)));
+        for block in off / bs..end.div_ceil(bs) {
+            if self.delayed.contains(block) { continue; }
+            let logical = u32::try_from(block).map_err(|_| VfsError::Efbig)?;
+            if !inline {
+                match m.lookup_block_run(raw, logical, true) {
+                    Ok(_) => continue,
+                    Err(crate::MountError::NotFound) => {}
+                    Err(e) => return Err(super::super::fserror::report(&self.st, e)),
+                }
+            }
+            holes[count] = block;
+            count += 1;
+        }
+        self.delayed.reserve(m, raw, &holes[..count], m.data_reserve_flags(self.ino))
+            .map_err(|e| super::super::fserror::report(&self.st, e))
+    }
+}
+
+impl Ext4FrameStore {
+    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64, immediate: bool) -> KResult<()> {
+        let idx = off / PG as u64;
+        let pa = self.lock_cache_page(idx)?;
+        // Bind before dirtying: writeback can run before the fault installs its PTE.
+        // SAFETY: the pinned and locked ext4 cache frame belongs to this inode and page index.
+        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &inode.file_rmap(), idx as u64); }
+        let start = idx * PG as u64;
+        let end = self.size.load(Ordering::Acquire).min(start + PG as u64);
+        if end <= start { self.unlock_cache_page(pa); return Err(VfsError::Eio); }
+        let result = (|| {
+            if immediate {
+                self.prepare_immediate(start, (end - start) as usize)?;
+            } else {
+                let raw = self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?;
+                self.reserve_delayed_range(&raw, start, end)?;
+            }
+            self.mark_dirty(idx, self.dirty_mask(start, end));
+            Ok(())
+        })();
+        self.unlock_cache_page(pa);
+        result
+    }
+
 }
