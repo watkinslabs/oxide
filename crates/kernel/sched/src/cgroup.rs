@@ -33,12 +33,10 @@ fn scheduler_group(cgid: u64) -> alloc::sync::Arc<crate::task_group::TaskGroup> 
 
 pub(crate) fn sync_task_group(task: &Task) {
     let group = scheduler_group(cgroup::cgroup_of(task.tid as u64));
-    task.sched.store_group_id(group.id());
+    drop(task.sched.replace_group(crate::task_group::GroupHold::acquire(group.id())));
 }
 
 fn release_group(cgid: u64) {
-    if crate::task_group::lookup(cgid).is_none() { return; }
-    crate::live::runqueue::offline_group(cgid);
     let _ = crate::task_group::unregister(cgid);
 }
 
@@ -76,8 +74,8 @@ pub(crate) fn commit_untracked_nt_task(task: &Task) {
     } else { (tgid, true) };
     let result = commit_new_task(None, task.tid as u64, parent, thread);
     debug_assert!(result.is_ok());
-    sync_task_group(task);
 }
+
 
 fn lookup_init_pid(pid: u32) -> Option<alloc::sync::Arc<crate::Task>> {
     let namespace = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
@@ -221,11 +219,25 @@ where F: FnOnce() {
         // resolved the task first must revalidate here before canonical state
         // can be committed; otherwise it can recreate membership after exit.
         if exiting(task) { return Ok(cgid); }
-        if thread {
-            cgroup::migrate_thread(cgid, task.tid as u64)
+        let src = if thread {
+            cgroup::migrate_thread(cgid, task.tid as u64)?
         } else {
-            cgroup::migrate_process(cgid, task.tgid.load(CgOrd::Acquire) as u64)
+            cgroup::migrate_process(cgid, task.tgid.load(CgOrd::Acquire) as u64)?
+        };
+        #[cfg(test)]
+        {
+            crate::tests::interleave::point("cgroup:canonical-move");
+            crate::tests::interleave::point("cgroup:install-group");
         }
+        let group = scheduler_group(cgid);
+        for tid in cgroup::direct_tids(cgid)? {
+            if let Some(member) = crate::registry::lookup(tid as u32) {
+                if thread && member.tid != task.tid { continue; }
+                if !thread && member.tgid.load(CgOrd::Acquire) != task.tgid.load(CgOrd::Acquire) { continue; }
+                crate::live::runqueue::set_task_group(&member, group.id());
+            }
+        }
+        Ok(src)
     })
 }
 
@@ -244,18 +256,7 @@ pub fn migrate_hook(vpid: u64, cgid: u64, thread: bool) -> vfs::KResult<u64> {
     }.ok_or(vfs::VfsError::Esrch)?;
     // Exiting tasks are skipped successfully. Canonical membership and the
     // lifecycle writer are the only state consulted by this transaction.
-    let result = migrate_resolved_with(&task, cgid, thread, || {});
-    if result.is_ok() {
-        let group = scheduler_group(cgid);
-        // Process migration moves every thread. Consume only direct members;
-        // descendants retain their own scheduler group.
-        for tid in cgroup::direct_tids(cgid).unwrap_or_default() {
-            if let Some(member) = lookup_init_pid(tid as u32) {
-                crate::live::runqueue::set_task_group(&member, group.id());
-            }
-        }
-    }
-    result
+    migrate_resolved_with(&task, cgid, thread, || {})
 }
 
 /// Publish exit before removing canonical cgroup membership, excluding a

@@ -386,3 +386,16 @@ Task work has one per-task callback queue and notification owner. Landlock cross
 | Exit | Publish exiting state, discharge transaction callbacks, cancel and drain I/O including late admitted completions, then close task-work admission before MM teardown. |
 | Fork | Child starts with no inherited callback nodes or pending notification reasons. |
 | Dead target | Reject new admission after final close; never execute a live-task callback on an unrelated worker while pretending to preserve task identity. |
+
+## 21
+
+| Scheduler group boundary | Ownership and ordering |
+|---|---|
+| Namespace | Directory unlink removes new-attachment visibility; existing tasks may still run in the group. |
+| Task | One typed group slot owns one logical scheduler use through final TaskFree; reading its identity requires one atomic load. |
+| Observation | Descriptor allocation references do not own runtime entities and never trigger physical offlining. |
+| Ancestry | Each registered child retains one parent use until its final per-CPU entity is removed. |
+| Migration | The membership writer covers canonical membership and task/runqueue assignment; release the displaced use after TaskPi/runqueue exclusion. |
+| Retirement | An unlinked group retires only after owning uses reach zero; release registry exclusion before taking per-CPU runqueue locks. |
+| Atomic TaskFree | Transfer the existing logical use to the existing RCU drainer; callbacks execute after drainer queue guards are released. |
+| CPU publication | Reconcile the private hierarchy under registry exclusion through global runqueue publication; mutate the exclusively owned runqueue without acquiring its spinlock. |

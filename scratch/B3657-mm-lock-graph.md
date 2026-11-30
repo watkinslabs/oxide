@@ -115,3 +115,11 @@ Open: full graph and all external blocking dependencies; exact lockdep mechanism
 ## 7
 
 Lock instrumentation finding: `crates/shared/sync/src/lockdep.rs` explicitly implements IRQ usage checking only, not Linux-style lock dependency graph or deadlock-cycle detection. `MmapRwsem` releases its internal spin gate before returning the long-lived read/write guard; those guards do not call lockdep acquisition/release. Therefore existing lockdep cannot be assumed to detect the M/P or M/A cycles above. Use one shared dependency graph keyed by lock class, with held-lock records attached to each task. Model sleepable lock lifetime, spinlocks, IRQ context, read/write modes, nested instances and task migration; specify recursion, instrumentation failure and debug-only overhead before implementation. Do not infer that static rank declarations alone provide runtime graph detection.
+
+## Scheduler group retirement (B3664)
+
+- Namespace unlink and membership/scheduler assignment share the cgroup membership writer; no cgroup-tree lock crosses scheduler callbacks.
+- Task binding owns a logical group use through TaskFree. Metadata Arc observers never offline groups. A child owns ancestry through child entity retirement.
+- Migration: membership writer → group-use acquisition → TaskPi → rq; displaced use releases after TaskPi/rq guards. Final retirement releases GROUPS before acquiring each rq.
+- Cold CPU: GROUPS → exclusive private-rq reconciliation → GLOBALS publication; exclusive `get_mut` takes no rq lock. Ordinary group updates drop GROUPS before taking rq.
+- Atomic final TaskFree transfers its existing use to RCU; detached callback batches run after RCU state/incoming guards. No second retirement queue or polling registry.

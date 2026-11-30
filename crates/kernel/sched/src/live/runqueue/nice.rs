@@ -37,16 +37,18 @@ pub fn set_nice(task: &Arc<Task>, nice: i8) {
 /// Move one task to an already-online scheduler group under TaskPi→runqueue.
 pub fn set_task_group(task: &Arc<Task>, group_id: u64) {
     if task.sched.group_id() == group_id { return; }
-    match super::super::rq_locate::task_rq_lock_with(
+    let incoming = crate::task_group::GroupHold::acquire(group_id);
+    let outgoing = match super::super::rq_locate::task_rq_lock_with(
         &|cpu| unsafe { super::global_for(cpu) }, task)
     {
         super::super::rq_locate::StableTaskGuard::Owned(lock) => {
             let _change = super::super::rq_locate::SchedChange::from_lock(
                 lock, task, super::super::schedule::change_clock_now());
-            task.sched.store_group_id(group_id);
+            task.sched.replace_group(incoming)
         }
         super::super::rq_locate::StableTaskGuard::OffRq(_pi) => {
-            task.sched.store_group_id(group_id);
+            task.sched.replace_group(incoming)
         }
-    }
+    };
+    drop(outgoing);
 }
