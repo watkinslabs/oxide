@@ -39,6 +39,12 @@ impl Mount {
             }
         }
         let buf = self.read_meta_byte_range(byte_off, self.sb.inode_size as usize)?;
+        self.decode_inode_slot(ino, byte_off, &buf)
+    }
+
+    /// Decode an already-read canonical slot with checksum and inode identity.
+    /// # C: O(inode_size)
+    pub(crate) fn decode_inode_slot(&self, ino: u32, byte_off: u64, buf: &[u8]) -> Result<Inode, MountError> {
         // metadata_csum verify on read (Linux ext4_inode_csum_verify → EFSBADCRC):
         // refuse a slot whose stored i_checksum does not match a recompute rather
         // than silently trusting corrupt bytes. No-op without metadata_csum.

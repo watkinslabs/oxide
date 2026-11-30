@@ -56,3 +56,21 @@ fn lease_retains_original_pa_identity_when_inode_index_gains_another_entry() {
     assert!(!old.consume(second));
     assert!(fresh.consume(second));
 }
+
+#[test]
+fn append_stale_locality_claim_retires_exact_busy_entry() {
+    let m = mount();
+    let ino = m.create_file(2, b"stale-append", 0o644, 0, 0).unwrap();
+    let data = vec![0x71; m.sb.block_size as usize];
+    m.write_at(ino, 0, &data).unwrap();
+    let goal = m.extent_map(ino).unwrap()[0].1;
+    let (cpu, group, blocks) = m.peek_group_prealloc_owner(1, goal).unwrap();
+    let stale = blocks[0];
+    m.restore_group_prealloc_on_cpu(cpu, group, blocks);
+    assert!(m.claim_prealloc_block(stale).unwrap(), "simulate a bitmap owner invalidating the advisory slot");
+    m.append_block(ino, &data).unwrap();
+    let state = m.state.lock();
+    assert!(state.group_prealloc.values().flatten().all(|pa| !pa.blocks.contains(&stale)),
+        "stale selection cannot leave a busy claim without a producer");
+    assert!(state.group_prealloc.values().flatten().all(|pa| pa.reserved == 0));
+}

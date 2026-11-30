@@ -77,16 +77,6 @@ impl Mount {
         self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal_phys, best_effort, None)
     }
 
-    /// Allocate one append block and reserve its normalized tail without
-    /// publishing unused bitmap bits. # C: one existing allocator scan
-    pub(crate) fn alloc_append_with_prealloc(&self, ino: u32, hint: u32, count: u32, logical: u32,
-        flags: ReserveFlags) -> Result<u64, MountError>
-    {
-        let stream = (logical > 16).then_some(ino);
-        self.alloc_blocks_goal_reserved(stream, hint, count, flags, None, true, Some(prealloc::PreallocRequest { owner: prealloc::PreallocOwner::Inode(ino), logical, offset: 0, requested: 1 }))
-            .and_then(|blocks| blocks.first().copied().ok_or(MountError::NoSpace))
-    }
-
     /// Publish only requested blocks while reserving a normalized buddy range.
     /// # C: one existing allocator scan
     pub(crate) fn alloc_data_with_prealloc(&self, ino: Option<u32>, hint: u32, count: u32,
