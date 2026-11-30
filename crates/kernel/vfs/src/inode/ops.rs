@@ -115,30 +115,31 @@ impl Inode {
         -> Result<Vec<u8>, crate::xattr::XattrError> { self.i_op.getxattr_with_ctx(self, name, ctx) }
     /// `i_op->setxattr`. Writing either ACL attribute drops what is cached for
     /// it (`forget_cached_acl`), so the next permission check re-reads what was
-    /// just stored instead of deciding from the ACL this call replaced.
+    /// stored instead of deciding from the ACL this call replaced. A backend
+    /// error can follow publication, so it also invalidates the cached answer.
     /// # C: O(log N)
     pub fn setxattr(&self, name: &str, value: Vec<u8>, create: bool, replace: bool) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.setxattr(self, name, value, create, replace);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     pub fn setxattr_with_ctx(&self, name: &str, value: Vec<u8>, create: bool, replace: bool,
                              ctx: &CreateCtx) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.setxattr_with_ctx(self, name, value, create, replace, ctx);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     /// `i_op->removexattr`. Drops the cached ACL for the same reason as
     /// [`Self::setxattr`]. # C: O(log N)
     pub fn removexattr(&self, name: &str) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.removexattr(self, name);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     pub fn removexattr_with_ctx(&self, name: &str, ctx: &CreateCtx)
         -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.removexattr_with_ctx(self, name, ctx);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     /// Invalidate the cached ACL an attribute name selects, if it selects one.
@@ -157,7 +158,13 @@ impl Inode {
     /// `i_op->fileattr_set`. # C: O(1)
     pub fn fileattr_set(&self, fa: &FileAttr) -> KResult<()> { self.i_op.fileattr_set(self, fa) }
     /// `i_op->permission`. # C: O(ngroups)
-    pub fn permission(&self, mask: u32, cred: &namei::Cred) -> KResult<()> { self.i_op.permission(self, mask, cred) }
+    pub fn permission(&self, mask: u32, cred: &namei::Cred) -> KResult<()> {
+        self.permission_idmapped(&crate::IDENTITY, mask, cred)
+    }
+    /// Dispatch through the actual mounted id domain. # C: backend-dependent
+    pub fn permission_idmapped(&self, idmap: &Idmap, mask: u32, cred: &namei::Cred) -> KResult<()> {
+        self.i_op.permission(idmap, self, mask, cred)
+    }
     /// `i_op->getattr` with the statx request mask and query flags. # C: O(1)
     pub fn getattr_mask(&self, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
         self.i_op.getattr(self, idmap, self.i_sb().as_deref(), request_mask, query_flags)

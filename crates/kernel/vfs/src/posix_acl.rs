@@ -259,19 +259,28 @@ pub fn permission<G>(entries: &[AclEntry], caller_uid: u32, i_uid: u32, i_gid: u
                      want: u16, in_group: G) -> Result<(), Errno>
     where G: Fn(u32) -> bool
 {
+    permission_idmapped(&crate::IDENTITY, entries, caller_uid, i_uid, i_gid, want, in_group)
+}
+
+/// Evaluate raw filesystem ACL IDs through the actual mount map without
+/// rebuilding the cached ACL or supplementary group list. # C: O(entries)
+pub fn permission_idmapped<G>(idmap: &crate::Idmap, entries: &[AclEntry], caller_uid: u32,
+    i_uid: u32, i_gid: u32, want: u16, in_group: G) -> Result<(), Errno>
+    where G: Fn(u32) -> bool
+{
     let want = want & ACL_PERM_MASK;
     let mut found = false;
     for (i, e) in entries.iter().enumerate() {
         match e.tag {
             // The owner is normally decided by the mode bits before the ACL is
             // consulted at all; this arm answers the callers that do not.
-            ACL_USER_OBJ  => if caller_uid == i_uid { return granted(e.perm, want); },
-            ACL_USER      => if caller_uid == e.id { return masked(entries, i, e.perm, want); },
-            ACL_GROUP_OBJ => if in_group(i_gid) {
+            ACL_USER_OBJ  => if caller_uid == idmap.map_out_uid(i_uid) { return granted(e.perm, want); },
+            ACL_USER      => if caller_uid == idmap.map_out_uid(e.id) { return masked(entries, i, e.perm, want); },
+            ACL_GROUP_OBJ => if idmap.map_out_gid(i_gid) != u32::MAX && in_group(idmap.map_out_gid(i_gid)) {
                 found = true;
                 if e.perm & want == want { return masked(entries, i, e.perm, want); }
             },
-            ACL_GROUP     => if in_group(e.id) {
+            ACL_GROUP     => if idmap.map_out_gid(e.id) != u32::MAX && in_group(idmap.map_out_gid(e.id)) {
                 found = true;
                 if e.perm & want == want { return masked(entries, i, e.perm, want); }
             },
@@ -333,3 +342,45 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/posix_acl_permission.rs"]
 mod permission_tests;
+
+/// Prepared ACL policy; storage and live-mode publication belong to the backend.
+pub struct AclUpdate { pub acl: Option<Vec<AclEntry>>, pub mode: Option<u16> }
+
+/// Fold an access ACL and apply mapped caller group policy without any I/O.
+/// # C: O(entries + supplementary groups)
+pub fn prepare_set(inode: &crate::Inode, ty: AclType, acl: Option<Vec<AclEntry>>,
+    ctx: &crate::CreateCtx<'_>) -> crate::KResult<AclUpdate>
+{
+    let mut acl = acl;
+    let mut mode = None;
+    if ty == AclType::Access {
+        if let Some(entries) = acl.as_ref() {
+            let mut updated = inode.i_mode() as u16;
+            let keep = equiv_mode(entries, &mut updated).map_err(|_| crate::VfsError::Einval)?;
+            let group = ctx.idmap.map_out_gid(inode.gid().unwrap_or(0));
+            if !ctx.cred.in_group(group) && !ctx.cred.cap_fsetid { updated &= !0o2000; }
+            mode = Some(updated & 0o7777);
+            if !keep { acl = None; }
+        }
+    }
+    Ok(AclUpdate { acl, mode })
+}
+
+/// Explicit ACL owner for memory-backed inode implementations. The xattr
+/// accounting owner admits storage before infallible live permission changes.
+/// # C: O(entries + stored attributes)
+pub fn simple_set_acl(inode: &crate::Inode, ty: AclType, acl: Option<Vec<AclEntry>>,
+    ctx: &crate::CreateCtx<'_>) -> crate::KResult<()> {
+    let update = prepare_set(inode, ty, acl, ctx)?;
+    let result = if let Some(entries) = update.acl {
+        inode.setxattr(ty.xattr_name(), to_xattr(&entries), false, false)
+    } else { inode.removexattr(ty.xattr_name()) };
+    match result {
+        Ok(()) | Err(crate::XattrError::NotFound) => {}
+        Err(crate::XattrError::Fs(error)) => return Err(error),
+        Err(crate::XattrError::NotSup) => return Err(crate::VfsError::Eopnotsupp),
+        Err(crate::XattrError::Exists) => return Err(crate::VfsError::Eexist),
+    }
+    if let Some(mode) = update.mode { inode.set_perm(mode)?; }
+    Ok(())
+}

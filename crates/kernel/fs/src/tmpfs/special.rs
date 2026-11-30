@@ -1,9 +1,17 @@
 use alloc::sync::{Arc, Weak};
 
-use vfs::{FileOps, FileType, Inode, InodeBuilder, KResult, PollSubscribers, VfsError, default_inode_ops, mk_mode};
+use vfs::{FileOps, FileType, Inode, InodeBuilder, KResult, PollSubscribers, VfsError, mk_mode};
 use vfs::superblock::SuperBlock;
 
 use super::inode::{fsid_of, iget_or_build};
+
+struct TmpfsSpecialInodeOps;
+impl vfs::InodeOps for TmpfsSpecialInodeOps {
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<alloc::vec::Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> KResult<()> {
+        vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)
+    }
+}
 
 struct TmpfsErrFileOps;
 impl FileOps for TmpfsErrFileOps {
@@ -18,7 +26,7 @@ pub(super) fn make_tmpfs_sock_inode(perm: u16, uid: u32, gid: u32, sb: Weak<Supe
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {
         let mut b = InodeBuilder::new(ino, mk_mode(FileType::Socket, perm),
-            default_inode_ops(), Arc::new(TmpfsErrFileOps))
+            Arc::new(TmpfsSpecialInodeOps), Arc::new(TmpfsErrFileOps))
             .owner(uid, gid)
             .btime(super::birth_time())
             .xattrs_with_accounting(vfs::SimpleXattrs::new(), acct.clone())
@@ -36,7 +44,7 @@ pub(super) fn make_tmpfs_special_inode(ft: FileType, perm: u16, rdev: u32, uid: 
     let sb2 = sb.clone();
     iget_or_build(&sb, ino, move || {
         let mut b = InodeBuilder::new(ino, mk_mode(ft, perm),
-            default_inode_ops(), Arc::new(TmpfsErrFileOps))
+            Arc::new(TmpfsSpecialInodeOps), Arc::new(TmpfsErrFileOps))
             .owner(uid, gid)
             .btime(super::birth_time())
             .rdev(rdev)

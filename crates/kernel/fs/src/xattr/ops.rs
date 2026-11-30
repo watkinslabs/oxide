@@ -35,15 +35,15 @@ pub fn xattr_errno(e: XattrError) -> i64 {
 /// `vfs_setxattr` (with `do_setxattr`'s POSIX-ACL detour). Flag/name/size
 /// validation already happened at import time, matching `setxattr_copy`, which
 /// Linux runs BEFORE path resolution. # C: O(N_xattr) + backend I/O
-pub fn vfs_setxattr(inode: &InodeRef, name: &str, value: Vec<u8>, flags: u32, c: &XattrCred)
+pub fn vfs_setxattr(idmap: &vfs::Idmap, inode: &InodeRef, name: &str, value: Vec<u8>, flags: u32, c: &XattrCred)
     -> Result<(), i64>
 {
     if acl::is_acl_name(name) {
-        super::policy::lsm_set_gate(inode, name, &value)?;
-        return acl::set_acl(inode, name, value, c);
+        return acl::set_acl(idmap, inode, name, value, c);
     }
     cap_set_gate(name, &value, c)?;
-    xattr_permission(inode, name, vfs::MAY_WRITE, c)?;
+    let _writer = inode.inode_lock();
+    xattr_permission(idmap, inode, name, vfs::MAY_WRITE, c)?;
     // The label write is priced where the VALUE is known: which label the
     // object is moving to decides two of the three permissions it costs.
     super::policy::lsm_set_gate(inode, name, &value)?;
@@ -68,14 +68,14 @@ pub(super) fn notify_xattr(inode: &InodeRef) { crate::inotify::fire_attrib(inode
 /// computed rather than written — every device node, pipe and socket, and every
 /// file on a mount that cannot store attributes at all.
 /// # C: O(N_xattr)
-pub fn vfs_getxattr(inode: &InodeRef, name: &str, c: &XattrCred) -> Result<Vec<u8>, i64> {
+pub fn vfs_getxattr(idmap: &vfs::Idmap, inode: &InodeRef, name: &str, c: &XattrCred) -> Result<Vec<u8>, i64> {
     // POSIX ACLs bypass `xattr_permission` entirely (`do_get_acl`).
     if acl::is_acl_name(name) {
         if inode.i_sb().is_some_and(|sb| !sb.is_posixacl()) { return Err(err(Errno::Eopnotsupp)); }
         super::policy::lsm_read_gate(inode, name, vfs::MAY_READ)?;
-        return inode.getxattr(name).map_err(xattr_errno);
+        return acl::get_acl(idmap, inode, name);
     }
-    xattr_permission(inode, name, vfs::MAY_READ, c)?;
+    xattr_permission(idmap, inode, name, vfs::MAY_READ, c)?;
     if let Some(suffix) = name.strip_prefix(SECURITY_PREFIX) {
         match crate::selinux::inode_getsecurity(inode, suffix) {
             Err(rv) if lsm_declined(rv) => {}
@@ -108,12 +108,12 @@ pub fn vfs_listxattr(inode: &InodeRef, c: &XattrCred) -> Result<Vec<u8>, i64> {
 
 /// `vfs_removexattr` (with `removexattr`'s POSIX-ACL detour). Removing an
 /// absent attribute is `ENODATA`. # C: O(N_xattr) + backend I/O
-pub fn vfs_removexattr(inode: &InodeRef, name: &str, c: &XattrCred) -> Result<(), i64> {
+pub fn vfs_removexattr(idmap: &vfs::Idmap, inode: &InodeRef, name: &str, c: &XattrCred) -> Result<(), i64> {
     if acl::is_acl_name(name) {
-        super::policy::lsm_remove_gate(inode, name)?;
-        return acl::remove_acl(inode, name, c);
+        return acl::remove_acl(idmap, inode, name, c);
     }
-    xattr_permission(inode, name, vfs::MAY_WRITE, c)?;
+    let _writer = inode.inode_lock();
+    xattr_permission(idmap, inode, name, vfs::MAY_WRITE, c)?;
     cap_remove_gate(name, c)?;
     super::policy::lsm_remove_gate(inode, name)?;
     resolve_name(name)?;

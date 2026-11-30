@@ -125,6 +125,11 @@ impl Ops {
 }
 
 impl InodeOps for Ops {
+    fn set_acl(&self, inode: &vfs::Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> vfs::KResult<()> {
+        vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)
+    }
+
     fn verity_digest(&self, inode: &Inode) -> KResult<Option<(u8, Vec<u8>)>> {
         Ok(node_of(inode).verity.lock().clone())
     }
@@ -381,7 +386,7 @@ pub fn stack(config: crate::config::Config, upper: Option<InodeHold>, lowers: &[
         root.lower.push(OvlPath { layer: layer.clone(), inode: l.clone() });
         lower.push(layer);
     }
-    let workdir = upper.as_ref().map(|u| mkpath(u, "..work"));
+    let workdir = upper.as_ref().map(|u| crate::layers::LayerRoot::Private(mkpath(u, "..work")));
     let stack = Arc::new(LayerStack {
         config, creator_cred: vfs::Cred::root(), upper: upper_layer, lower, workdir, indexdir: None,
         xino: crate::xino::Mode::Off, namelen: crate::limits::NAME_MAX,

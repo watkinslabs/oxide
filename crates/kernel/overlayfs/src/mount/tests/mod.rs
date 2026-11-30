@@ -82,3 +82,6 @@ mod credentials;
 mod mount_validation;
 #[path = "tests/options.rs"]
 mod options;
+
+#[path = "tests/mapped_layers.rs"]
+mod mapped_layers;

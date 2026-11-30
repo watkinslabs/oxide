@@ -44,16 +44,16 @@ pub fn import_set(name_ptr: u64, value_ptr: u64, size: usize, flags: u32) -> Res
 }
 
 /// `setxattr` work: policy + storage for an already-imported context. # C: O(N_xattr)
-pub fn set_on(inode: &InodeRef, ctx: SetCtx) -> i64 {
+pub fn set_on(idmap: &vfs::Idmap, inode: &InodeRef, ctx: SetCtx) -> i64 {
     let c = current_xattr_cred();
-    match vfs_setxattr(inode, &ctx.name, ctx.value, ctx.flags, &c) { Ok(()) => 0, Err(rv) => rv }
+    match vfs_setxattr(idmap, inode, &ctx.name, ctx.value, ctx.flags, &c) { Ok(()) => 0, Err(rv) => rv }
 }
 
 /// `getxattr` work: `size == 0` PROBES the length without copying; a short
 /// buffer is `ERANGE`. # C: O(N_xattr)
-pub fn get_on(inode: &InodeRef, name: &str, buf_ptr: u64, size: usize) -> i64 {
+pub fn get_on(idmap: &vfs::Idmap, inode: &InodeRef, name: &str, buf_ptr: u64, size: usize) -> i64 {
     let c = current_xattr_cred();
-    let val = match vfs_getxattr(inode, name, &c) { Ok(v) => v, Err(rv) => return rv };
+    let val = match vfs_getxattr(idmap, inode, name, &c) { Ok(v) => v, Err(rv) => return rv };
     copy_out(buf_ptr, size, &val, XATTR_SIZE_MAX)
 }
 
@@ -66,9 +66,9 @@ pub fn list_on(inode: &InodeRef, buf_ptr: u64, size: usize) -> i64 {
 }
 
 /// `removexattr` work. # C: O(N_xattr)
-pub fn remove_on(inode: &InodeRef, name: &str) -> i64 {
+pub fn remove_on(idmap: &vfs::Idmap, inode: &InodeRef, name: &str) -> i64 {
     let c = current_xattr_cred();
-    match vfs_removexattr(inode, name, &c) { Ok(()) => 0, Err(rv) => rv }
+    match vfs_removexattr(idmap, inode, name, &c) { Ok(()) => 0, Err(rv) => rv }
 }
 
 /// Shared `do_getxattr`/`listxattr` tail: probe, fit-check against the capped

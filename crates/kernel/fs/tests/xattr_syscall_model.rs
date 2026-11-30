@@ -48,18 +48,18 @@ fn l_variants_target_the_symlink_itself_not_what_it_points_at() {
 
     // `security.*` is the namespace that is legal on a symlink (user.* is not,
     // per xattr_permission), and it is exactly what systemd labels links with.
-    assert_eq!(vfs_setxattr(&link, "security.selinux", b"link_t".to_vec(), 0, &c), Ok(()));
-    assert_eq!(vfs_setxattr(&file, "security.selinux", b"file_t".to_vec(), 0, &c), Ok(()));
+    assert_eq!(vfs_setxattr(&vfs::IDENTITY, &link, "security.selinux", b"link_t".to_vec(), 0, &c), Ok(()));
+    assert_eq!(vfs_setxattr(&vfs::IDENTITY, &file, "security.selinux", b"file_t".to_vec(), 0, &c), Ok(()));
     // Each store belongs to its own inode: no bleed in either direction.
-    assert_eq!(vfs_getxattr(&link, "security.selinux", &c), Ok(b"link_t".to_vec()));
-    assert_eq!(vfs_getxattr(&followed, "security.selinux", &c), Ok(b"file_t".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &link, "security.selinux", &c), Ok(b"link_t".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &followed, "security.selinux", &c), Ok(b"file_t".to_vec()));
     // Removing through the symlink leaves the target's attribute intact.
-    assert_eq!(vfs_removexattr(&link, "security.selinux", &c), Ok(()));
-    assert_eq!(vfs_getxattr(&link, "security.selinux", &c), Err(ENODATA));
-    assert_eq!(vfs_getxattr(&file, "security.selinux", &c), Ok(b"file_t".to_vec()));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &link, "security.selinux", &c), Ok(()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &link, "security.selinux", &c), Err(ENODATA));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &file, "security.selinux", &c), Ok(b"file_t".to_vec()));
     // A user.* write to the symlink is EPERM, and the read hides it as ENODATA.
-    assert_eq!(vfs_setxattr(&link, "user.x", b"v".to_vec(), 0, &c), Err(-1));
-    assert_eq!(vfs_getxattr(&link, "user.x", &c), Err(ENODATA));
+    assert_eq!(vfs_setxattr(&vfs::IDENTITY, &link, "user.x", b"v".to_vec(), 0, &c), Err(-1));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &link, "user.x", &c), Err(ENODATA));
 }
 
 #[test]
@@ -68,15 +68,46 @@ fn tmpfs_xattrs_are_per_inode_and_survive_re_resolution() {
     let c = root_cred();
     {
         let file = resolve(&root, "/file", true);
-        assert_eq!(vfs_setxattr(&file, "user.comment", b"kept".to_vec(), 0, &c), Ok(()));
-        assert_eq!(vfs_setxattr(&file, "trusted.t", b"priv".to_vec(), 0, &c), Ok(()));
+        assert_eq!(vfs_setxattr(&vfs::IDENTITY, &file, "user.comment", b"kept".to_vec(), 0, &c), Ok(()));
+        assert_eq!(vfs_setxattr(&vfs::IDENTITY, &file, "trusted.t", b"priv".to_vec(), 0, &c), Ok(()));
     }
     // Re-resolve from scratch (the "open/close" boundary a caller sees).
     let again = resolve(&root, "/file", true);
-    assert_eq!(vfs_getxattr(&again, "user.comment", &c), Ok(b"kept".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &again, "user.comment", &c), Ok(b"kept".to_vec()));
     assert_eq!(vfs_listxattr(&again, &c), Ok(b"trusted.t\0user.comment\0".to_vec()));
     // The root directory has its own, empty store.
     let dir = resolve(&root, "/", true);
     assert_eq!(vfs_listxattr(&dir, &c), Ok(alloc::vec::Vec::new()));
-    assert_eq!(vfs_getxattr(&dir, "user.comment", &c), Err(ENODATA));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &dir, "user.comment", &c), Err(ENODATA));
+}
+
+#[test]
+fn xattr_and_acl_mutations_wait_for_the_existing_inode_writer() {
+    use std::{sync::mpsc, time::Duration};
+    for operation in 0..4 {
+        let root = tree();
+        let file = resolve(&root, "/file", true);
+        file.setxattr("user.lock", b"old".to_vec(), false, false).unwrap();
+        let writer = file.inode_lock();
+        let target = file.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = match operation {
+                0 => vfs_setxattr(&vfs::IDENTITY, &target, "user.lock", b"new".to_vec(), 0, &root_cred()),
+                1 => vfs_removexattr(&vfs::IDENTITY, &target, "user.lock", &root_cred()),
+                2 => vfs_setxattr(&vfs::IDENTITY, &target, "system.posix_acl_access", vec![2, 0, 0, 0], 0, &root_cred()),
+                _ => vfs_removexattr(&vfs::IDENTITY, &target, "system.posix_acl_access", &root_cred()),
+            };
+            done_tx.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let before_release = done_rx.recv_timeout(Duration::from_millis(40));
+        drop(writer);
+        worker.join().unwrap();
+        assert!(matches!(before_release, Err(mpsc::RecvTimeoutError::Timeout)),
+            "mutation {operation} bypassed the shared inode writer");
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+    }
 }

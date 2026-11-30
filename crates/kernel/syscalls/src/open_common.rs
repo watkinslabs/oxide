@@ -110,8 +110,8 @@ pub(crate) fn enforce_open_perm(
     if mount.is_none() { return None; }
     let intent = crate::open_flags::open_intent(flags, created);
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::namei::may_open_at(
-        inode, want_read && !created, want_write && !created, intent, &cred)
+    if let Err(e) = vfs::namei::may_open_idmapped(
+        &path.idmap(), inode, want_read && !created, want_write && !created, intent, &cred)
     {
         return Some(-(e as i64));
     }

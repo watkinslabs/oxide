@@ -16,17 +16,46 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use sync::{Inode as InodeClass, Spinlock};
-use vfs::InodeHold;
+use vfs::{InodeHold, InodeRef};
 use vfs::inode_ops::CreateCtx;
 
 use crate::config::Config;
 use crate::redirect::Redirect;
 use crate::xino;
 
+/// A mounted layer retains its original attachment across namespace detach.
+/// Private constructors describe filesystems that have never had a mount map.
+#[derive(Clone)]
+pub enum LayerRoot { Mounted(vfs::VfsPath), Private(InodeHold) }
+impl LayerRoot {
+    /// Retain the layer inode through the existing lifetime owner. # C: O(1)
+    pub fn inode_hold(&self) -> InodeHold { InodeHold::acquire(self) }
+    /// Snapshot mapping from the retained attachment. # C: O(1)
+    pub fn idmap(&self) -> Arc<vfs::Idmap> {
+        match self { Self::Mounted(path) => path.idmap(), Self::Private(_) => Arc::new(vfs::Idmap::identity()) }
+    }
+    /// Derive a child while retaining the same attachment. # C: O(name bytes)
+    pub fn child(&self, name: &str, inode: InodeHold) -> Self {
+        match self {
+            Self::Private(_) => Self::Private(inode),
+            Self::Mounted(path) => {
+                let dentry = vfs::Dentry::new(Some(path.dentry().clone()), name.into(), inode.as_ref().clone());
+                Self::Mounted(path.with_dentry(dentry, inode.as_ref().clone(), Some(name.into())))
+            }
+        }
+    }
+}
+impl core::ops::Deref for LayerRoot {
+    type Target = InodeRef;
+    fn deref(&self) -> &InodeRef {
+        match self { Self::Mounted(path) => path.inode(), Self::Private(inode) => inode }
+    }
+}
+
 /// One layer of the stack.
 pub struct Layer {
     /// Root directory of the layer.
-    pub root: InodeHold,
+    pub root: LayerRoot,
     /// Position in the stack: zero is the writable layer, one and up are the
     /// lower layers in the order the mount named them.
     pub idx: usize,
@@ -45,6 +74,10 @@ pub struct Layer {
 impl Layer {
     /// Build a layer descriptor. # C: O(1)
     pub fn new(root: InodeHold, idx: usize, fsid: u32, data_only: bool) -> Arc<Layer> {
+        Self::from_root(LayerRoot::Private(root), idx, fsid, data_only)
+    }
+    /// Build a layer from its authoritative root owner. # C: O(1)
+    pub fn from_root(root: LayerRoot, idx: usize, fsid: u32, data_only: bool) -> Arc<Layer> {
         Arc::new(Layer { root, idx, fsid, data_only, has_xwhiteouts: AtomicBool::new(false) })
     }
     /// Is this the writable layer? # C: O(1)
@@ -75,10 +108,10 @@ pub struct LayerStack {
     pub lower: Vec<Arc<Layer>>,
     /// Scratch directory for objects mid-construction, on the writable
     /// layer's filesystem. Absent means the mount cannot write.
-    pub workdir: Option<InodeHold>,
+    pub workdir: Option<LayerRoot>,
     /// Directory recording which upper object each lower inode became, so
     /// hardlinks survive copy-up.
-    pub indexdir: Option<InodeHold>,
+    pub indexdir: Option<LayerRoot>,
     /// How inode numbers are reported.
     pub xino: xino::Mode,
     /// Longest name any layer accepts.
@@ -124,7 +157,8 @@ impl LayerStack {
     pub fn with_access_ctx<T>(&self, f: impl FnOnce(&CreateCtx<'_>) -> T) -> T {
         let cred = if self.config.override_creds { self.creator_cred.clone() }
             else { sched::cred::current_vfs_cred() };
-        let ctx = CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: 0 };
+        let map = self.upper.as_ref().map(|layer| layer.root.idmap());
+        let ctx = CreateCtx { idmap: map.as_deref().unwrap_or(&vfs::IDENTITY), cred: &cred, umask: 0 };
         f(&ctx)
     }
 }

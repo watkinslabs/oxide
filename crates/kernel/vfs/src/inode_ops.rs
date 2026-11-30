@@ -312,13 +312,13 @@ pub trait InodeOps: Send + Sync {
 
     /// `i_op->permission` — DAC check for `mask` (`MAY_*`). Default the immutable
     /// write-deny then `generic_permission`. # C: O(ngroups)
-    fn permission(&self, inode: &Inode, mask: u32, cred: &Cred) -> KResult<()> {
+    fn permission(&self, idmap: &Idmap, inode: &Inode, mask: u32, cred: &Cred) -> KResult<()> {
         // Linux `inode_permission`: no writer to an immutable file, not even
         // CAP_DAC_OVERRIDE — checked before the DAC class check.
         if mask & crate::namei::MAY_WRITE != 0 && inode.i_flags() & S_IMMUTABLE != 0 {
             return Err(VfsError::Eperm);
         }
-        crate::namei::generic_permission(inode, mask, cred)
+        crate::generic_permission_idmapped(idmap, inode, mask, cred)
     }
 
     /// `f_op->fallocate` — apply `mode` (a `FALLOC_FL_*` combination already
@@ -374,6 +374,13 @@ pub trait InodeOps: Send + Sync {
     /// Read an xattr under an internal operation credential.
     fn getxattr_with_ctx(&self, inode: &Inode, name: &str, _ctx: &CreateCtx)
         -> Result<Vec<u8>, XattrError> { self.getxattr(inode, name) }
+
+    /// Persist an ACL and its associated mode through the filesystem owner.
+    /// Backends opt in explicitly; generic xattr support does not imply ACL support.
+    fn set_acl(&self, _inode: &Inode, _ty: crate::posix_acl::AclType,
+        _acl: Option<Vec<crate::posix_acl::AclEntry>>, _ctx: &CreateCtx<'_>) -> KResult<()> {
+        Err(VfsError::Eopnotsupp)
+    }
 
     /// `i_op->get_inode_acl` — the POSIX ACL of `ty` as entries, or `None` when
     /// this object carries none.

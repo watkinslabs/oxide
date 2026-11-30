@@ -189,7 +189,12 @@ must use grouped paths from day one.
    dependencies. Its running transaction owns dirty metadata; nested handles
    retain admission depth without operation-local whole-block undo. Buffer
    writers prepare canonical ranges and compose same-block edits before one
-   publication. Allocation/free owns bitmap and descriptor counters, including
+   publication. Each metadata entry owns one immutable current image; running
+   transactions retain block membership, committed transactions retain frozen
+   checkpoint versions and pin current entries until durable checkpoint retirement.
+   Clean reclamation and prefetch never replace transaction-pinned images.
+   Failed publication retains running ownership behind the abort gate.
+   Allocation/free owns bitmap and descriptor counters, including
    directory counts. The freeing transaction retains physical intervals until
    commit; allocator scans mask those intervals without copying the interval
    table. Its commit owner drains discard before reopening allocation admission.

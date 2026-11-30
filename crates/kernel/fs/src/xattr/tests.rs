@@ -15,8 +15,16 @@ use super::policy::*;
 
 fn e(x: Errno) -> i64 { -(x.as_i32() as i64) }
 
+struct AclMemoryOps;
+impl vfs::InodeOps for AclMemoryOps {
+    fn set_acl(&self, inode: &vfs::Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> vfs::KResult<()> {
+        vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)
+    }
+}
+
 fn inode_of(ft: FileType, perm: u16, uid: u32, store: bool) -> InodeRef {
-    let b = vfs::InodeBuilder::new(1, vfs::mk_mode(ft, perm), vfs::default_inode_ops(),
+    let b = vfs::InodeBuilder::new(1, vfs::mk_mode(ft, perm), alloc::sync::Arc::new(AclMemoryOps),
                                    vfs::default_file_ops()).owner(uid, uid);
     if store { b.xattrs(vfs::SimpleXattrs::new()).build() } else { b.build() }
 }
@@ -35,7 +43,7 @@ fn cred_of(uid: u32, sys_admin: bool, setfcap: bool) -> XattrCred {
 fn root() -> XattrCred { XattrCred::root() }
 
 fn set(i: &InodeRef, n: &str, v: &[u8], f: u32, c: &XattrCred) -> Result<(), i64> {
-    vfs_setxattr(i, n, v.to_vec(), f, c)
+    vfs_setxattr(&vfs::IDENTITY, i, n, v.to_vec(), f, c)
 }
 
 // --- `setxattr_copy`: flags, name and value limits ------------------------
@@ -61,7 +69,7 @@ fn create_and_replace_flags_follow_simple_xattr_set() {
     // Both flags together is NOT EINVAL in Linux: the store answers first.
     assert_eq!(set(&i, "user.a", b"3", XATTR_CREATE | XATTR_REPLACE, &c), Err(e(Errno::Eexist)));
     assert_eq!(set(&i, "user.b", b"3", XATTR_CREATE | XATTR_REPLACE, &c), Err(e(Errno::Enodata)));
-    assert_eq!(vfs_getxattr(&i, "user.a", &c), Ok(b"2".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.a", &c), Ok(b"2".to_vec()));
 }
 
 #[test]
@@ -97,8 +105,8 @@ fn unknown_namespace_is_eopnotsupp_and_bare_prefix_is_einval() {
     let c = root();
     assert_eq!(set(&i, "system.foo", b"v", 0, &c), Err(e(Errno::Eopnotsupp)));
     // A READ of an unsupported namespace is EOPNOTSUPP, NOT ENODATA.
-    assert_eq!(vfs_getxattr(&i, "btrfs.x", &c), Err(e(Errno::Eopnotsupp)));
-    assert_eq!(vfs_removexattr(&i, "btrfs.x", &c), Err(e(Errno::Eopnotsupp)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "btrfs.x", &c), Err(e(Errno::Eopnotsupp)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "btrfs.x", &c), Err(e(Errno::Eopnotsupp)));
 }
 
 // --- `xattr_permission` ---------------------------------------------------
@@ -111,9 +119,9 @@ fn trusted_namespace_needs_cap_sys_admin_and_hides_on_read() {
 
     let user = cred_of(0, false, false); // owner, but no CAP_SYS_ADMIN
     assert_eq!(set(&i, "trusted.t", b"w", 0, &user), Err(e(Errno::Eperm)));
-    assert_eq!(vfs_removexattr(&i, "trusted.t", &user), Err(e(Errno::Eperm)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "trusted.t", &user), Err(e(Errno::Eperm)));
     // A denied READ reports ENODATA (xattr_permission_error), not EPERM.
-    assert_eq!(vfs_getxattr(&i, "trusted.t", &user), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "trusted.t", &user), Err(e(Errno::Enodata)));
     // ... and the name is invisible in listxattr (simple_xattr_list).
     assert_eq!(vfs_listxattr(&i, &user), Ok(Vec::new()));
     assert_eq!(vfs_listxattr(&i, &admin), Ok(b"trusted.t\0".to_vec()));
@@ -131,7 +139,7 @@ fn user_namespace_file_type_rules_match_xattr_permission() {
         let i = inode_of(ft, 0o644, 0, true);
         assert_eq!(set(&i, "user.a", b"v", 0, &c), Err(e(Errno::Eperm)), "user.* on {:?}", ft);
         // The read side hides existence instead of reporting EPERM.
-        assert_eq!(vfs_getxattr(&i, "user.a", &c), Err(e(Errno::Enodata)), "read on {:?}", ft);
+        assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.a", &c), Err(e(Errno::Enodata)), "read on {:?}", ft);
         // security.* stays reachable on those inodes (systemd labels symlinks).
         assert_eq!(set(&i, "security.selinux", b"l", 0, &XattrCred::root()), Ok(()));
     }
@@ -149,7 +157,7 @@ fn user_namespace_takes_dac_not_ownership() {
     assert_eq!(set(&ro, "user.a", b"v", 0, &other), Err(e(Errno::Eacces)));
     // A read needs MAY_READ.
     let unreadable = inode_of(FileType::Regular, 0o600, 0, true);
-    assert_eq!(vfs_getxattr(&unreadable, "user.a", &other), Err(e(Errno::Eacces)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &unreadable, "user.a", &other), Err(e(Errno::Eacces)));
 }
 
 #[test]
@@ -163,7 +171,7 @@ fn sticky_directory_restricts_user_xattr_writes_to_the_owner() {
     assert_eq!(set(&sticky, "user.a", b"v", 0, &other), Err(e(Errno::Eperm)));
     assert_eq!(set(&sticky, "user.a", b"v", 0, &cred_of(0, false, false)), Ok(()));
     // Reads are unaffected by the sticky rule.
-    assert_eq!(vfs_getxattr(&sticky, "user.a", &other), Ok(b"v".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &sticky, "user.a", &other), Ok(b"v".to_vec()));
 }
 
 #[test]
@@ -174,9 +182,9 @@ fn immutable_and_append_only_inodes_reject_every_xattr_write() {
         i.set_i_flags(flag);
         assert_eq!(set(&i, "user.a", b"w", 0, &root()), Err(e(Errno::Eperm)));
         assert_eq!(set(&i, "security.x", b"w", 0, &root()), Err(e(Errno::Eperm)));
-        assert_eq!(vfs_removexattr(&i, "user.a", &root()), Err(e(Errno::Eperm)));
+        assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "user.a", &root()), Err(e(Errno::Eperm)));
         // Reads stay allowed.
-        assert_eq!(vfs_getxattr(&i, "user.a", &root()), Ok(b"v".to_vec()));
+        assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.a", &root()), Ok(b"v".to_vec()));
     }
 }
 
@@ -187,10 +195,10 @@ fn security_namespace_needs_cap_sys_admin_except_file_caps() {
     let i = file();
     let plain = cred_of(0, false, false);
     assert_eq!(set(&i, "security.selinux", b"v", 0, &plain), Err(e(Errno::Eperm)));
-    assert_eq!(vfs_removexattr(&i, "security.selinux", &plain), Err(e(Errno::Eperm)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "security.selinux", &plain), Err(e(Errno::Eperm)));
     assert_eq!(set(&i, "security.selinux", b"v", 0, &cred_of(0, true, false)), Ok(()));
     // Reading security.* needs no capability at all (xattr_permission returns 0).
-    assert_eq!(vfs_getxattr(&i, "security.selinux", &plain), Ok(b"v".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "security.selinux", &plain), Ok(b"v".to_vec()));
 }
 
 #[test]
@@ -209,8 +217,8 @@ fn file_capability_blob_is_validated_then_gated_on_cap_setfcap() {
     assert_eq!(set(&i, "security.capability", &v2, 0, &cred_of(0, false, true)), Ok(()));
     assert_eq!(set(&i, "security.capability", &v3, 0, &cred_of(0, false, true)), Ok(()));
     // Removal is CAP_SETFCAP too, not CAP_SYS_ADMIN.
-    assert_eq!(vfs_removexattr(&i, "security.capability", &no_caps), Err(e(Errno::Eperm)));
-    assert_eq!(vfs_removexattr(&i, "security.capability", &cred_of(0, false, true)), Ok(()));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "security.capability", &no_caps), Err(e(Errno::Eperm)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "security.capability", &cred_of(0, false, true)), Ok(()));
 }
 
 // --- get/list buffer semantics --------------------------------------------
@@ -260,14 +268,14 @@ fn listxattr_payload_is_nul_separated_and_nul_terminated() {
 fn empty_value_is_legal_and_distinct_from_absent() {
     let i = file();
     let c = root();
-    assert_eq!(vfs_getxattr(&i, "user.e", &c), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.e", &c), Err(e(Errno::Enodata)));
     assert_eq!(set(&i, "user.e", b"", 0, &c), Ok(()));
-    assert_eq!(vfs_getxattr(&i, "user.e", &c), Ok(Vec::new()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.e", &c), Ok(Vec::new()));
     assert_eq!(vfs_listxattr(&i, &c), Ok(b"user.e\0".to_vec()));
     // Removal takes it back to ENODATA; a second removal is ENODATA too.
-    assert_eq!(vfs_removexattr(&i, "user.e", &c), Ok(()));
-    assert_eq!(vfs_getxattr(&i, "user.e", &c), Err(e(Errno::Enodata)));
-    assert_eq!(vfs_removexattr(&i, "user.e", &c), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "user.e", &c), Ok(()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.e", &c), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "user.e", &c), Err(e(Errno::Enodata)));
 }
 
 #[test]
@@ -276,8 +284,8 @@ fn filesystem_without_a_store_reports_eopnotsupp_but_lists_empty() {
     let i = inode_of(FileType::Regular, 0o644, 0, false);
     let c = root();
     assert_eq!(set(&i, "user.a", b"v", 0, &c), Err(e(Errno::Eopnotsupp)));
-    assert_eq!(vfs_getxattr(&i, "user.a", &c), Err(e(Errno::Eopnotsupp)));
-    assert_eq!(vfs_removexattr(&i, "user.a", &c), Err(e(Errno::Eopnotsupp)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "user.a", &c), Err(e(Errno::Eopnotsupp)));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &i, "user.a", &c), Err(e(Errno::Eopnotsupp)));
     // ... but `vfs_listxattr` has no i_op hook to call and answers 0 (empty).
     assert_eq!(vfs_listxattr(&i, &c), Ok(Vec::new()));
 }
@@ -327,13 +335,13 @@ fn access_acl_rewrites_the_mode_and_a_mode_equivalent_acl_is_not_stored() {
     let trivial = acl_blob(&[(T_USER_OBJ, 6, 0), (T_GROUP_OBJ, 4, 0), (T_OTHER, 4, 0)]);
     assert_eq!(set(&i, "system.posix_acl_access", &trivial, 0, &c), Ok(()));
     assert_eq!(i.perm().unwrap(), 0o644);
-    assert_eq!(vfs_getxattr(&i, "system.posix_acl_access", &c), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "system.posix_acl_access", &c), Err(e(Errno::Enodata)));
     // A named user makes it non-trivial → stored, and the MASK becomes the group bits.
     let rich = acl_blob(&[(T_USER_OBJ, 7, 0), (T_USER, 4, 1000), (T_GROUP_OBJ, 4, 0),
                           (T_MASK, 5, 0), (T_OTHER, 4, 0)]);
     assert_eq!(set(&i, "system.posix_acl_access", &rich, 0, &c), Ok(()));
     assert_eq!(i.perm().unwrap(), 0o754);
-    assert_eq!(vfs_getxattr(&i, "system.posix_acl_access", &c), Ok(rich));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &i, "system.posix_acl_access", &c), Ok(rich));
 }
 
 #[test]
@@ -348,14 +356,14 @@ fn default_acl_is_directory_only_and_ownership_gated() {
     // On a directory it is stored verbatim (no mode rewrite for the default ACL).
     let d = inode_of(FileType::Directory, 0o755, 0, true);
     assert_eq!(set(&d, "system.posix_acl_default", &trivial, 0, &c), Ok(()));
-    assert_eq!(vfs_getxattr(&d, "system.posix_acl_default", &c), Ok(trivial.clone()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &d, "system.posix_acl_default", &c), Ok(trivial.clone()));
     // Only the owner (or CAP_FOWNER) may set an ACL, whatever the mode says.
     let world = inode_of(FileType::Directory, 0o777, 0, true);
     assert_eq!(set(&world, "system.posix_acl_default", &trivial, 0, &cred_of(1000, false, false)),
                Err(e(Errno::Eperm)));
     // Removal drops it and tolerates "already absent".
-    assert_eq!(vfs_removexattr(&d, "system.posix_acl_default", &c), Ok(()));
-    assert_eq!(vfs_removexattr(&d, "system.posix_acl_default", &c), Ok(()));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &d, "system.posix_acl_default", &c), Ok(()));
+    assert_eq!(vfs_removexattr(&vfs::IDENTITY, &d, "system.posix_acl_default", &c), Ok(()));
     assert!(acl::is_acl_name("system.posix_acl_access"));
 }
 
@@ -369,9 +377,44 @@ fn xattrs_are_per_inode_and_outlive_the_setting_handle() {
     assert_eq!(set(&i, "user.k", b"v", 0, &c), Ok(()));
     let alias = i.clone();
     drop(i);
-    assert_eq!(vfs_getxattr(&alias, "user.k", &c), Ok(b"v".to_vec()));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &alias, "user.k", &c), Ok(b"v".to_vec()));
     // A DIFFERENT inode has its own store.
     let other = file();
-    assert_eq!(vfs_getxattr(&other, "user.k", &c), Err(e(Errno::Enodata)));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &other, "user.k", &c), Err(e(Errno::Enodata)));
     assert_eq!(vfs_listxattr(&other, &c), Ok(Vec::new()));
+}
+
+#[test]
+fn mounted_acl_roundtrip_keeps_cached_ids_in_filesystem_domain() {
+    let inode = inode_of(FileType::Regular, 0o600, 7, true);
+    let map = vfs::Idmap::uniform(0, 1000, 100);
+    let owner = cred_of(1007, false, false);
+    let name = NAME_ACL_ACCESS;
+    let visible = acl_blob(&[(T_USER_OBJ, 6, 0), (T_USER, 4, 1042),
+        (T_GROUP_OBJ, 0, 0), (T_MASK, 4, 0), (T_OTHER, 0, 0)]);
+    assert_eq!(vfs_setxattr(&map, &inode, name, visible.clone(), 0, &owner), Ok(()));
+    let cached = inode.get_inode_acl(vfs::posix_acl::AclType::Access).unwrap().unwrap();
+    assert_eq!(cached[1].id, 42);
+    assert_eq!(vfs_getxattr(&map, &inode, name, &owner), Ok(visible));
+    assert!(vfs::inode_permission_idmapped(&map, &inode, vfs::MAY_READ,
+        &cred_of(1042, false, false).cred).is_ok());
+    assert!(vfs::inode_permission(&inode, vfs::MAY_READ,
+        &cred_of(1042, false, false).cred).is_err());
+    assert_eq!(vfs_removexattr(&map, &inode, name, &cred_of(7, false, false)), Err(e(Errno::Eperm)));
+    assert_eq!(vfs_removexattr(&map, &inode, name, &owner), Ok(()));
+}
+
+#[test]
+fn zero_size_acl_value_removes_cached_acl_without_changing_mode() {
+    let inode = inode_of(FileType::Regular, 0o600, 7, true);
+    let owner = cred_of(7, false, false);
+    let value = acl_blob(&[(T_USER_OBJ, 6, 0), (T_USER, 4, 42),
+        (T_GROUP_OBJ, 0, 0), (T_MASK, 4, 0), (T_OTHER, 0, 0)]);
+    assert_eq!(set(&inode, NAME_ACL_ACCESS, &value, 0, &owner), Ok(()));
+    assert!(inode.get_inode_acl(vfs::posix_acl::AclType::Access).unwrap().is_some());
+    assert_eq!(set(&inode, NAME_ACL_ACCESS, &[], 0, &cred_of(8, false, false)), Err(e(Errno::Eperm)));
+    assert_eq!(set(&inode, NAME_ACL_ACCESS, &[], 0, &owner), Ok(()));
+    assert!(inode.get_inode_acl(vfs::posix_acl::AclType::Access).unwrap().is_none());
+    assert_eq!(inode.perm(), Some(0o640));
+    assert_eq!(vfs_getxattr(&vfs::IDENTITY, &inode, NAME_ACL_ACCESS, &owner), Err(e(Errno::Enodata)));
 }

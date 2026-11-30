@@ -117,6 +117,11 @@ impl FileOps for TmpfsDirFileOps {
 /// `i_op` for a tmpfs directory (lookup + namespace mutators). # C: O(log N)
 struct TmpfsDirOps;
 impl InodeOps for TmpfsDirOps {
+    fn set_acl(&self, inode: &vfs::Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<alloc::vec::Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> vfs::KResult<()> {
+        vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)
+    }
+
     /// `shmem_fileattr_get` — the `chattr` word for this inode. # C: O(1)
     fn fileattr_get(&self, inode: &Inode) -> KResult<vfs::FileAttr> {
         super::fileattr::tmpfs_fileattr_get(inode)

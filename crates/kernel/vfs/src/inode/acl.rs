@@ -28,7 +28,6 @@ use sync::{Inode as InodeClass, Spinlock};
 
 use crate::posix_acl::{AclEntry, AclType};
 use crate::types::{KResult, VfsError};
-use crate::xattr::XattrError;
 
 use super::model::Inode;
 
@@ -141,6 +140,15 @@ impl Default for AclCache {
 }
 
 impl Inode {
+    /// The backend owns ACL/mode publication. Failed writes may have completed
+    /// storage work, so invalidate the decoded cache on either outcome.
+    /// # C: O(backend ACL publication + cache invalidation)
+    pub fn set_posix_acl(&self, ty: AclType, acl: Option<Vec<AclEntry>>, ctx: &crate::CreateCtx<'_>) -> KResult<()> {
+        let result = self.i_op.set_acl(self, ty, acl, ctx);
+        self.forget_cached_acl(ty);
+        result
+    }
+
     /// Return the access-ACL cache state without taking its lock. `None` means
     /// not fetched, `Some(false)` means cached absent, and `Some(true)` means
     /// cached present but not safely clonable in this RCU read-side path.
@@ -207,25 +215,9 @@ impl Inode {
     /// attribute write
     pub fn store_posix_acl_chmod(&self, mode: u16) -> KResult<()> {
         let Some(entries) = self.posix_acl_chmod(mode)? else { return Ok(()); };
-        let mut folded = mode;
-        let keep = crate::posix_acl::equiv_mode(&entries, &mut folded)
-            .map_err(|_| VfsError::Eio)?;
-        let stored = if keep {
-            self.setxattr(AclType::Access.xattr_name(), crate::posix_acl::to_xattr(&entries),
-                          false, false)
-        } else {
-            self.removexattr(AclType::Access.xattr_name())
-        };
-        match stored {
-            Ok(()) => {}
-            Err(XattrError::NotFound) if !keep => {}
-            Err(XattrError::NotFound) => return Err(VfsError::Enoent),
-            Err(XattrError::Exists) => return Err(VfsError::Eexist),
-            Err(XattrError::NotSup) => return Err(VfsError::Eopnotsupp),
-            Err(XattrError::Fs(e)) => return Err(e),
-        }
-        let cached = if keep { Some(Arc::from(entries.into_boxed_slice())) } else { None };
-        self.set_cached_acl(AclType::Access, cached);
-        Ok(())
+        // Authorization and SGID policy already ran in setattr. This internal
+        // completion must preserve that prepared mode rather than authorize a
+        // second chmod or recursively call setattr.
+        self.set_posix_acl(AclType::Access, Some(entries), &crate::CreateCtx::root())
     }
 }

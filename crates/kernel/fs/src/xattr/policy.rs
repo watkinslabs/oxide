@@ -64,8 +64,8 @@ impl XattrCred {
     pub fn root() -> Self { Self { cred: vfs::Cred::root(), sys_admin: true, setfcap: true } }
 
     /// True if the caller owns the inode or holds CAP_FOWNER. # C: O(1)
-    pub fn owns(&self, inode: &InodeRef) -> bool {
-        self.cred.cap_fowner || self.cred.uid == inode.uid().unwrap_or(0)
+    pub fn owns(&self, inode: &InodeRef, idmap: &vfs::Idmap) -> bool {
+        vfs::inode::inode_owner_or_capable(idmap, inode.as_ref(), &self.cred)
     }
 }
 
@@ -131,7 +131,7 @@ pub fn lsm_list_gate(inode: &InodeRef) -> Result<(), i64> {
 /// restricted by file type (and by ownership on a STICKY directory) and then
 /// takes the ordinary DAC check; every other namespace takes plain DAC and is
 /// rejected later by [`resolve_name`]. # C: O(ngroups)
-pub fn xattr_permission(inode: &InodeRef, name: &str, mask: u32, c: &XattrCred) -> Result<(), i64> {
+pub fn xattr_permission(idmap: &vfs::Idmap, inode: &InodeRef, name: &str, mask: u32, c: &XattrCred) -> Result<(), i64> {
     if mask & vfs::MAY_WRITE != 0 { may_write_xattr(inode)?; }
     if mask & vfs::MAY_WRITE == 0 { lsm_read_gate(inode, name, mask)?; }
     if name.starts_with(SECURITY_PREFIX) { return Ok(()); }
@@ -146,14 +146,14 @@ pub fn xattr_permission(inode: &InodeRef, name: &str, mask: u32, c: &XattrCred) 
             FileType::Regular | FileType::Socket => {}
             FileType::Directory => {
                 let sticky = inode.perm().unwrap_or(0) & vfs::types::S_ISVTX != 0;
-                if sticky && mask & vfs::MAY_WRITE != 0 && !c.owns(inode) {
+                if sticky && mask & vfs::MAY_WRITE != 0 && !c.owns(inode, idmap) {
                     return Err(err(Errno::Eperm));
                 }
             }
             _ => return Err(permission_error(mask)),
         }
     }
-    vfs::inode_permission(inode, mask, &c.cred).map_err(|e| -(e as i64))
+    vfs::inode_permission_idmapped(idmap, inode, mask, &c.cred).map_err(|e| -(e as i64))
 }
 
 /// `xattr_resolve_name` — is there a handler for this name's namespace? A bare

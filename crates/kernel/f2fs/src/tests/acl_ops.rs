@@ -170,7 +170,7 @@ fn setting_an_access_acl_through_the_syscall_layer_rewrites_the_mode() {
 
     // u::rw- g::r-- o::r-- — the mode bits say all of it.
     let equivalent = to_xattr(&[e(ACL_USER_OBJ, R | W), e(ACL_GROUP_OBJ, R), e(ACL_OTHER, R)]);
-    assert_eq!(fs::xattr::vfs_setxattr(&file, "system.posix_acl_access", equivalent, 0, &c), Ok(()));
+    assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &file, "system.posix_acl_access", equivalent, 0, &c), Ok(()));
     assert_eq!(file.i_mode() & 0o777, 0o644, "the ACL rewrote the mode");
     assert_eq!(file.getxattr("system.posix_acl_access"), Err(vfs::xattr::XattrError::NotFound),
                "a mode-equivalent ACL is not stored");
@@ -179,12 +179,12 @@ fn setting_an_access_acl_through_the_syscall_layer_rewrites_the_mode() {
     // still follows the base entries, and now the record is stored too.
     let named = to_xattr(&[e(ACL_USER_OBJ, R | W), AclEntry { tag: ACL_USER, perm: R, id: 1000 },
                            e(ACL_GROUP_OBJ, R), e(ACL_MASK, R), e(ACL_OTHER, 0)]);
-    assert_eq!(fs::xattr::vfs_setxattr(&file, "system.posix_acl_access", named.clone(), 0, &c),
+    assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &file, "system.posix_acl_access", named.clone(), 0, &c),
                Ok(()));
     assert_eq!(file.i_mode() & 0o777, 0o640, "the mask supplies the group bits");
     assert_eq!(file.getxattr("system.posix_acl_access").unwrap(), named);
     // Removal takes the record away and leaves the mode where the ACL put it.
-    assert_eq!(fs::xattr::vfs_removexattr(&file, "system.posix_acl_access", &c), Ok(()));
+    assert_eq!(fs::xattr::vfs_removexattr(&vfs::IDENTITY, &file, "system.posix_acl_access", &c), Ok(()));
     assert_eq!(file.getxattr("system.posix_acl_access"), Err(vfs::xattr::XattrError::NotFound));
     assert_eq!(file.i_mode() & 0o777, 0o640);
 }
@@ -197,13 +197,13 @@ fn a_default_acl_on_a_regular_file_is_refused_through_the_syscall_layer() {
     let root = fs.root_inode().unwrap();
     let c = fs::xattr::XattrCred::root();
     let file = root.create_child("f", 0o644, &CreateCtx::root()).unwrap();
-    assert_eq!(fs::xattr::vfs_setxattr(&file, "system.posix_acl_default",
+    assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &file, "system.posix_acl_default",
                                        plain_default_blob(), 0, &c),
                Err(-(syscall::errno::Errno::Eacces as i64)));
     let dir = root.mkdir("d", 0o755, &CreateCtx::root()).unwrap();
-    assert_eq!(fs::xattr::vfs_setxattr(&dir, "system.posix_acl_default",
+    assert_eq!(fs::xattr::vfs_setxattr(&vfs::IDENTITY, &dir, "system.posix_acl_default",
                                        plain_default_blob(), 0, &c), Ok(()));
-    assert_eq!(fs::xattr::vfs_getxattr(&dir, "system.posix_acl_default", &c),
+    assert_eq!(fs::xattr::vfs_getxattr(&vfs::IDENTITY, &dir, "system.posix_acl_default", &c),
                Ok(plain_default_blob()));
 }
 
@@ -214,4 +214,35 @@ fn a_directory_with_no_default_acl_leaves_the_umask_to_decide() {
     let ctx = CreateCtx { idmap: &vfs::IDENTITY, cred: &vfs::Cred::root(), umask: 0o027 };
     let file = root.create_child("f", 0o666, &ctx).unwrap();
     assert_eq!(file.i_mode() & 0o777, 0o640);
+}
+
+#[test]
+fn mapped_setattr_keeps_stored_and_live_owners_in_one_filesystem_domain() {
+    let fs = mounted_with("acl");
+    let root = fs.root_inode().unwrap();
+    let file = root.create_child("mapped-owner", 0o600, &CreateCtx::root()).unwrap();
+    let map = vfs::Idmap::uniform(1000, 0, 100);
+    let ino = file.ino() as u32;
+    for (valid, uid, gid, expected) in [
+        (vfs::ATTR_UID, 7, 0, (1007, 0)),
+        (vfs::ATTR_GID, 0, 8, (1007, 1008)),
+        (vfs::ATTR_UID | vfs::ATTR_GID, 9, 10, (1009, 1010)),
+    ] {
+        file.setattr(&map, &vfs::Iattr { valid, uid, gid, ..Default::default() }).unwrap();
+        let raw = fs.volume_now().read_inode(ino).unwrap();
+        assert_eq!((raw.uid, raw.gid), expected);
+        assert_eq!((file.uid().unwrap(), file.gid().unwrap()), expected);
+    }
+    // Identity admission precedes a combined size change. An invalid owner
+    // cannot truncate first and then report failure with partially changed state.
+    file.setattr(&map, &vfs::Iattr { valid: vfs::ATTR_SIZE, size: 4096, ..Default::default() }).unwrap();
+    let before = fs.volume_now().read_inode(ino).unwrap();
+    for invalid in [vfs::ATTR_UID, vfs::ATTR_GID] {
+        assert_eq!(file.setattr(&map, &vfs::Iattr {
+            valid: invalid | vfs::ATTR_SIZE, uid: 500, gid: 500, size: 0, ..Default::default()
+        }), Err(vfs::VfsError::Eoverflow));
+        let raw = fs.volume_now().read_inode(ino).unwrap();
+        assert_eq!((raw.uid, raw.gid, raw.size), (before.uid, before.gid, before.size));
+        assert_eq!((file.uid().unwrap(), file.gid().unwrap(), file.size()), (before.uid, before.gid, before.size));
+    }
 }

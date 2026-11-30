@@ -154,6 +154,7 @@ defaulted one wins silently. `userxattr` forces `redirect_dir=nofollow` and
 - Inode cache: weak allocation index, class `Superblock`; a memory snapshot alone owns no logical inode reference.
 - Per-inode `i_lock`: class `Inode` spinlock coordinating counted acquisition with the final decrement and dying-state publication. Non-final release uses the atomic fast path. Cached acquisition snapshots without nesting the cache lock, then checks identity in `Inode` → `Superblock` order. Filesystem I/O and destruction run after unlocking both.
 - Per-inode `i_rwsem`: sleeping read/write exclusion for filesystem operations, distinct from the reference/state spinlock.
+- Xattr set/remove, including access/default ACL mutations, hold the target inode's exclusive `i_rwsem` across policy and backend publication. Syscall mount-write admission precedes this lock; filesystem xattr hooks enter with it held and do not reacquire it.
 - Mount table: RCU + spinlock, class `MountTable`.
 - FD table: per-process spinlock, class `FdTable`.
 - Spinlock order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock`.
