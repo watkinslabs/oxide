@@ -9,6 +9,7 @@
 // `transfer` owns Linux-shaped `__dquot_transfer` movement across dquot slots.
 
 mod auth;
+mod activation;
 mod charge;
 mod control;
 mod dquot;
@@ -46,3 +47,5 @@ pub use reservation::{prepare_reserved_space_release, PreparedReservedRelease};
 mod tests;
 #[cfg(test)]
 mod wake_gate_race;
+
+pub use activation::{QuotaActivation, quota_on_prepared};

@@ -4,14 +4,16 @@ use crate::inode::flags::{EXT4_IMMUTABLE_FL, EXT4_NOATIME_FL};
 
 const EXT4_QUOTA_FLAGS:  u32 = EXT4_IMMUTABLE_FL | EXT4_NOATIME_FL;
 
-/// Set Linux visible-quota-file protection flags after quota-on. # C: O(1)
-pub(super) fn mark_visible_quota_file(st: &RootfsState, inode: &vfs::Inode, ino: u32) -> vfs::KResult<u32> {
+/// Capture and set visible-quota-file protection before class publication. # C: O(1)
+pub(super) fn mark_visible_quota_file(st: &RootfsState, inode: &vfs::Inode, ino: u32,
+    capture: impl FnOnce(u32)) -> vfs::KResult<()> {
     let raw = st.mount.read_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
     let orig = raw.i_flags & EXT4_QUOTA_FLAGS;
+    capture(orig);
     st.mount.persist_inode_flags_only(ino, raw.i_flags | EXT4_QUOTA_FLAGS).map_err(|_| vfs::VfsError::Eio)?;
     inode.set_i_flags(inode.i_flags() | vfs::S_IMMUTABLE | vfs::S_NOATIME);
     vfs::inode::inode_inc_iversion(inode);
-    Ok(orig)
+    Ok(())
 }
 
 /// Clear Linux visible-quota-file protection flags on quota-off. Hidden quota

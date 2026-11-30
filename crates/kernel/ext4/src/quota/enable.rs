@@ -6,11 +6,10 @@ use crate::rootfs::RootfsState;
 use crate::inode::Inode;
 
 use super::backend::{
-    Ext4QuotaOps, QT_TREEOFF, detect_format, ops_as_ext4, quota_ino, read_file_info, read_info,
+    Ext4QuotaOps, detect_format, ops_as_ext4, quota_ino, read_file_info, read_info,
     read_quota_inode,
 };
 use super::cleanup::mark_visible_quota_file;
-use super::scan::collect_tree;
 
 /// Enable ext4 quota from a hidden inode or a Linux quotactl path. # C: O(quota-file)
 pub fn quota_on_ext4(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32, path: Option<&vfs::VfsPath>) -> vfs::KResult<()> {
@@ -18,19 +17,8 @@ pub fn quota_on_ext4(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::Quo
         Some(p) => quota_path_ino(sb, p)?,
         None => quota_ino(&st.mount, kind)?,
     };
-    quota_on_inode(st, sb, kind, fmt, ino, path.is_none(), false)?;
-    if let Some(p) = path {
-        let ops = sb.s_dquot.operations(kind).ok_or(vfs::VfsError::Einval)?;
-        let ext4 = ops_as_ext4(ops.as_ref()).ok_or(vfs::VfsError::Einval)?;
-        match mark_visible_quota_file(st, p.inode(), ino) {
-            Ok(flags) => ext4.remember_visible_orig_flags(kind, flags),
-            Err(e) => {
-                if let Err(rb) = rollback_quota_on(sb, kind, ext4) { return Err(rb); }
-                return Err(e);
-            }
-        }
-    }
-    Ok(())
+    let visible = path.map(|p| p.inode().as_ref());
+    quota_on_inode(st, sb, kind, fmt, ino, path.is_none(), false, visible)
 }
 
 /// Enable a journalled (visible) quota file named by the mount options.
@@ -41,17 +29,8 @@ pub fn quota_on_ext4(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::Quo
 /// because at mount time the filesystem is not yet attached anywhere.
 /// # C: O(quota-file)
 pub fn quota_on_journalled(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32, ino: u32, allow_readonly: bool) -> vfs::KResult<()> {
-    quota_on_inode(st, sb, kind, fmt, ino, false, allow_readonly)?;
-    let ops = sb.s_dquot.operations(kind).ok_or(vfs::VfsError::Einval)?;
-    let ext4 = ops_as_ext4(ops.as_ref()).ok_or(vfs::VfsError::Einval)?;
     let inode = st.wrap_any_ino(ino).ok_or(vfs::VfsError::Eio)?;
-    match mark_visible_quota_file(st, &inode, ino) {
-        Ok(flags) => { ext4.remember_visible_orig_flags(kind, flags); Ok(()) }
-        Err(e) => {
-            if let Err(rb) = rollback_quota_on(sb, kind, ext4) { return Err(rb); }
-            Err(e)
-        }
-    }
+    quota_on_inode(st, sb, kind, fmt, ino, false, allow_readonly, Some(&inode))
 }
 
 /// Enable ext4 hidden quota inode for one quota class. # C: O(quota-file)
@@ -63,7 +42,7 @@ pub fn quota_on_hidden(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::Q
 /// cleared on the live superblock. # C: O(quota-file)
 pub fn quota_on_hidden_remount(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32) -> vfs::KResult<()> {
     let ino = quota_ino(&st.mount, kind)?;
-    quota_on_inode(st, sb, kind, fmt, ino, true, true)
+    quota_on_inode(st, sb, kind, fmt, ino, true, true, None)
 }
 
 fn quota_path_ino(sb: &vfs::SuperBlock, path: &vfs::VfsPath) -> vfs::KResult<u32> {
@@ -73,16 +52,14 @@ fn quota_path_ino(sb: &vfs::SuperBlock, path: &vfs::VfsPath) -> vfs::KResult<u32
     Ok(path.inode().ino() as u32)
 }
 
-fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32, ino: u32, hidden: bool, allow_readonly: bool) -> vfs::KResult<()> {
+fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32, ino: u32, hidden: bool, allow_readonly: bool, visible: Option<&vfs::Inode>) -> vfs::KResult<()> {
     let inode = read_quota_inode(&st.mount, ino)?;
     quota_raw_inode_preflight(sb, &inode, kind, allow_readonly)?;
     let fmt = if hidden && fmt == 0 { detect_format(&st.mount, &inode, kind)? } else { fmt };
     if fmt != vfs::QFMT_VFS_V0 && fmt != vfs::QFMT_VFS_V1 { return Err(vfs::VfsError::Einval); }
-    let qi = read_info(&st.mount, &inode, kind, fmt)?;
+    read_info(&st.mount, &inode, kind, fmt)?;
     let mut info = read_file_info(&st.mount, &inode)?;
     if hidden { info.dqi_flags |= vfs::DQF_SYS_FILE; }
-    let mut loaded = Vec::new();
-    collect_tree(&st.mount, &inode, &qi, kind, QT_TREEOFF, 0, 0, &mut loaded)?;
     let ops = match sb.s_dquot.any_operations() {
         Some(existing) => existing,
         None => Arc::new(Ext4QuotaOps::new(st.clone())),
@@ -92,24 +69,13 @@ fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaT
     // blocks cannot be added, converted, transferred or discarded while this
     // class is seeded from the quota file and the live mappings.
     let _activation = unsafe { st.mount.quota_activation.write() };
-    vfs::quota_on(sb, kind, fmt, ops.clone())?;
+    vfs::quota::quota_on_prepared(sb, kind, fmt, ops.clone(), info, |activation| {
+    // Previous suspended dquots were retired before this callback. Their
+    // advisory offsets cannot identify freshly allocated cache objects.
+    ext4.forget_file(kind);
     ext4.set_file(kind, ino, fmt, hidden);
-    sb.s_dquot.load_info(kind, info);
-    for (qid, off, dqblk) in loaded {
-        ext4.remember_offset(qid, off);
-        let dq = match sb.s_dquot.dqget(qid) {
-            Ok(dq) => dq,
-            Err(e) => {
-                if let Err(rb) = rollback_quota_on(sb, kind, ext4) { return Err(rb); }
-                return Err(e);
-            }
-        };
-        dq.set_dqblk(dqblk);
-        sb.s_dquot.dqput(dq);
-    }
     let stores: Vec<_> = st.frame_stores.lock().iter().filter_map(|(&(number,_), store)|
         store.upgrade().map(|store| (number,store))).collect();
-    let hydrate = (|| {
         for (number, store) in stores {
             let reserved = store.delayed.reserved_bytes(&st.mount);
             if reserved == 0 || number == ino { continue; }
@@ -119,29 +85,17 @@ fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaT
                 vfs::QuotaType::Group => raw.gid,
                 vfs::QuotaType::Project => raw.i_projid,
             };
-            let dq = sb.s_dquot.dqget(vfs::Kqid { kind, id })?;
+            let dq = activation.acquire(id)?;
             let result = dq.charge_unchecked(vfs::DquotUsage { space: 0, reserved_space: reserved, inodes: 0 });
             sb.s_dquot.dqput(dq);
             result?;
         }
-        Ok(())
-    })();
-    if let Err(e) = hydrate { rollback_quota_on(sb,kind,ext4)?; return Err(e); }
-    Ok(())
-}
-
-fn rollback_quota_on(sb: &vfs::SuperBlock, kind: vfs::QuotaType, ext4: &Ext4QuotaOps) -> vfs::KResult<()> {
-    let mut first = Ok(());
-    for dq in sb.s_dquot.dquots().by_kind(kind) {
-        if let Err(e) = sb.s_dquot.drop_inactive_dquot(dq) {
-            if first.is_ok() { first = Err(e); }
-        }
+    if let Some(inode) = visible {
+        mark_visible_quota_file(st, inode, ino,
+            |flags| ext4.remember_visible_orig_flags(kind, flags))?;
     }
-    sb.s_dquot.disable(kind);
-    sb.s_dquot.clear_info(kind);
-    sb.s_dquot.clear_operations(kind);
-    ext4.forget_file(kind);
-    first
+    Ok(())
+    })
 }
 
 fn quota_inode_preflight(sb: &vfs::SuperBlock, inode: &vfs::Inode, kind: Option<vfs::QuotaType>) -> vfs::KResult<()> {

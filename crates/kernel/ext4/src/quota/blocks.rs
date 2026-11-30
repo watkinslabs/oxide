@@ -53,6 +53,13 @@ pub(super) fn read_qblk(m: &Mount, inode: &Inode, blk: u32) -> vfs::KResult<Vec<
 
 pub(super) fn write_qblk(m: &Mount, ino: u32, inode: &Inode, blk: u32, buf: &[u8]) -> vfs::KResult<()> {
     if buf.len() != QBLK_SIZE { return Err(vfs::VfsError::Einval); }
+    prepare_qblk_write(m)?;
+    write_file_bytes(m, ino, inode, (blk as u64) << QBLK_BITS, buf)
+}
+
+/// Admit one logical qtree write before preparing its metadata ranges.
+/// # C: O(1)
+pub(super) fn prepare_qblk_write(m: &Mount) -> vfs::KResult<()> {
     #[cfg(not(target_os = "oxide-kernel"))]
     if m.faults.next_quota_qblk_write.swap(false, core::sync::atomic::Ordering::AcqRel) { return Err(vfs::VfsError::Eio); }
     #[cfg(not(target_os = "oxide-kernel"))]
@@ -70,7 +77,35 @@ pub(super) fn write_qblk(m: &Mount, ino: u32, inode: &Inode, blk: u32, buf: &[u8
             );
         }
     }
-    write_file_bytes(m, ino, inode, (blk as u64) << QBLK_BITS, buf)
+    Ok(())
+}
+
+/// Publish prepared qtree fragments through the canonical filesystem-block
+/// owner. Multiple qblocks sharing one filesystem block compose as subranges.
+/// Each logical write has already passed prepare_qblk_write.
+/// # C: O(touched qblocks + filesystem-block ranges)
+pub(super) fn publish_qblk_writes(m: &Mount, inode: &Inode,
+    writes: &alloc::collections::BTreeMap<u32, Vec<u8>>) -> vfs::KResult<()> {
+    let bs = u64::from(m.sb.block_size);
+    let mut ranges = Vec::new();
+    let mut fragments = Vec::new();
+    for (&block, bytes) in writes {
+        let mut done = 0;
+        let offset = u64::from(block) << QBLK_BITS;
+        while done < bytes.len() {
+            let position = offset + done as u64;
+            let logical = u32::try_from(position / bs).map_err(|_| vfs::VfsError::Efbig)?;
+            let physical = m.resolve_pblock(inode, logical).map_err(map_mount)?;
+            let within = position % bs;
+            let count = (bytes.len() - done).min((bs - within) as usize);
+            ranges.push((physical * bs + within, count));
+            fragments.push(&bytes[done..done + count]);
+            done += count;
+        }
+    }
+    m.metadata_modify_ranges(&ranges, |index, bytes| {
+        bytes.copy_from_slice(fragments[index]); Ok(())
+    }).map_err(map_mount)
 }
 
 /// Write `data` at byte offset `off` of the quota file at `ino`.

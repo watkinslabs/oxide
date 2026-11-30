@@ -78,14 +78,13 @@ fn batched_create_commits_once() {
 
     // Batched on the main disk.
     let (_, _, w0, _, _) = stats.snapshot();
-    m.run_journaled(|mm| {
-        for i in 0..N {
-            let mut name = alloc::vec![b'f'];
-            name.extend_from_slice(alloc::format!("{i:03}").as_bytes());
-            mm.create_file(root, &name, 0o644, 0, 0)?;
-        }
-        Ok(())
-    }).expect("batched creates");
+    m.begin_batch();
+    for i in 0..N {
+        let mut name = alloc::vec![b'f'];
+        name.extend_from_slice(alloc::format!("{i:03}").as_bytes());
+        m.create_file(root, &name, 0o644, 0, 0).expect("batched create");
+    }
+    m.commit_batch().expect("batched creates");
     let (_, _, w1, _, _) = stats.snapshot();
     let batched = w1 - w0;
     eprintln!("N={N}: per-op={per_op_total} write-ops, batched={batched} write-ops");
@@ -95,7 +94,7 @@ fn batched_create_commits_once() {
     // Integrity: all batched files visible after remount.
     drop(m);
     // (StatsDev holds the disk; a remount would need the same Arc — covered by
-    //  the create_file_inside_scope_atomically test in journal_image. Here we
+    //  the create_file_public_entry_is_atomic test in journal_image. Here we
     //  only assert the commit-count reduction.)
     let _ = per_op_total;
 }

@@ -78,8 +78,20 @@ impl QuotaInfo {
     pub fn enable(&self, kind: QuotaType, fmt: u32) {
         self.info[kind.slot()].fmt.store(fmt, Ordering::Release);
         self.closing.fetch_and(!kind_bit(kind), Ordering::AcqRel);
-        self.enabled.fetch_or(kind_bit(kind), Ordering::AcqRel);
         self.limits.fetch_or(kind_bit(kind), Ordering::AcqRel);
+        self.enabled.fetch_or(kind_bit(kind), Ordering::Release);
+    }
+    /// Prepare hidden class metadata under its existing superblock lifecycle owner.
+    /// # C: O(1)
+    pub(super) fn prepare_class(&self, kind: QuotaType, fmt: u32,
+        ops: Arc<dyn DquotOperations>, info: MemDqinfo) {
+        self.set_operations(kind, ops);
+        self.info[kind.slot()].fmt.store(fmt, Ordering::Release);
+        self.load_info(kind, info);
+    }
+    /// Retain failed hidden cleanup for the existing quota-off retry owner. # C: O(1)
+    pub(super) fn close_unpublished(&self, kind: QuotaType) {
+        self.closing.fetch_or(kind_bit(kind), Ordering::AcqRel);
     }
     /// Disable one quota class on this superblock. # C: O(1)
     pub fn disable(&self, kind: QuotaType) {
@@ -200,9 +212,14 @@ impl QuotaInfo {
     }
     /// Linux `dqget`: lookup/create canonical dquot, then acquire it. # C: O(log N)+FS
     pub fn dqget(&self, qid: Kqid) -> KResult<DquotRef> {
-        if !self.is_enabled(qid.kind) { return Err(VfsError::Esrch); }
+        self.dqget_allowed(qid, || self.is_enabled(qid.kind))
+    }
+    /// Shared cache/pin/backend acquisition for active readers and unpublished activation.
+    /// # C: O(log N)+FS
+    pub(super) fn dqget_allowed(&self, qid: Kqid, allowed: impl Fn() -> bool) -> KResult<DquotRef> {
+        if !allowed() { return Err(VfsError::Esrch); }
         let ops = self.operations(qid.kind);
-        let dq = self.dquots.acquire_with(qid, || self.is_enabled(qid.kind), |id| match &ops {
+        let dq = self.dquots.acquire_with(qid, allowed, |id| match &ops {
             Some(o) => o.alloc_dquot(id), None => super::dquot::Dquot::new(id),
         })?;
         let acquired = (|| {

@@ -235,6 +235,10 @@ must use grouped paths from day one.
    Unwritten-state conversion, hole removal and mapping shifts
    share the existing affected-path extent editor and prepared publication owner;
    full-map reconstruction is reserved for replay.
+   Conversion split failure
+   retires unpublished metadata before an allocation-free leaf plan, including
+   metadata quota denial. Zeroing precedes initialized flags; failed fallback
+   preserves the original split error. Untouched branches keep their owners.
    Running forget/revoke membership uses disjoint sets; the revoke set length
    owns capacity demand, rewrite cancellation removes either kind, and checkpoint
    retirement visits their union. No parallel mutable count is introduced.
@@ -245,12 +249,22 @@ must use grouped paths from day one.
    sleeping-lock wait owner. Filesystem journal admission precedes dquot IO,
    which precedes shared quota-file IO and short offset/tree metadata locks.
    Acquisition owns record provisioning; established accounting updates do not
-   grow qtrees. Prefix insertion cleanup remains a separately tracked repair.
- Conversion split failure
-   retires unpublished metadata before an allocation-free leaf plan, including
-   metadata quota denial. Zeroing precedes initialized flags; failed fallback
-   preserves the original split error. Untouched branches keep their owners.
-   Its running transaction owns dirty metadata; nested handles
+   grow qtrees. Insertion owns only acquired quota blocks and touched after-images;
+   path, record-header and free-entry-neighbor fragments publish together through
+   the canonical filesystem-block range owner. Failed preparation returns acquired
+   blocks to the existing quota-file free list and persists current qinfo. Allocated
+   reusable file capacity remains owned; cleanup failure enters Cleanup/Abort.
+   Class activation inherits existing s_umount exclusion, or an unpublished
+   superblock. Hidden preparation uses the same pinned dquot cache and backend IO;
+   format, hooks, info, resident reservations and visible-file protections precede
+   final enabled-bit publication. Original protection flags are an optional owned
+   snapshot captured before mutation; None differs from original flags zero.
+   Suspended cache lifetimes retire before reservation hydration. Failed cleanup
+   with active users retains closing state and hooks for final-user/off cleanup.
+   Ordinary inode creation and whiteout retain the existing filesystem activation
+   read guard before journal admission through publication and cleanup. No second
+   transition mutex, quota-record seed table or full-file scan is introduced.
+   The running transaction owns dirty metadata; nested handles
    retain admission depth without operation-local whole-block undo. Buffer
    writers prepare canonical ranges and compose same-block edits before one
    publication. Each metadata entry owns one immutable current image; running

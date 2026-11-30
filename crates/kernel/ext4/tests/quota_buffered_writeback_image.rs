@@ -238,12 +238,21 @@ fn final_orphan_eviction_releases_delayed_quota_and_bitmap_claims() {
     let quota = || vfs::quota_getquota(&sb, qid).unwrap();
     let file = m.state().create_anonymous_at(b"/", 0o600).unwrap();
     let initial = quota();
-    let free = sb.statfs().unwrap().f_bfree;
+    let stat = sb.statfs().unwrap();
+    let free = stat.f_bfree;
     let ino = file.ino() as u32;
     file.write(0, &[0xc8]).unwrap();
     assert_eq!(quota().dqb_rsvspace, initial.dqb_rsvspace + u64::from(m.state().mount.sb.block_size));
     drop(file);
-    m.state().evict_orphan(ino).unwrap();
+    // The counted inode's final put owns eviction; do not delete it twice.
+    let mount = &m.state().mount;
+    let index = (ino - 1) % mount.sb.inodes_per_group;
+    let group = mount.group_desc((ino - 1) / mount.sb.inodes_per_group).unwrap();
+    let bitmap = mount.read_meta_byte_range(group.inode_bitmap * u64::from(mount.sb.block_size),
+        mount.sb.block_size as usize).unwrap();
+    assert_eq!(bitmap[index as usize / 8] & (1 << (index % 8)), 0);
+    assert_eq!(sb.statfs().unwrap().f_ffree, stat.f_ffree + 1);
+    assert_eq!(quota().dqb_curinodes + 1, initial.dqb_curinodes);
     assert_eq!(quota().dqb_rsvspace, initial.dqb_rsvspace);
     assert_eq!(sb.statfs().unwrap().f_bfree, free);
 }
