@@ -18,7 +18,7 @@ fn wall_now_ns() -> u64 { vfs::inode_times::realtime_now_ns() }
 /// makes a mode change observable to `make`, `rpm -V`, and every mtime/ctime
 /// consumer; without it a chmod left the inode's timestamps untouched.
 /// # C: O(ngroups)
-pub fn chmod_common(inode: &InodeRef, mnt_id: u64, mode: u16, cred: &Cred) -> KResult<()> {
+pub fn chmod_common(path: &vfs::VfsPath, mode: u16, cred: &Cred) -> KResult<()> {
     let now = wall_now_ns();
     let mut ia = Iattr {
         valid: ATTR_MODE | ATTR_CTIME,
@@ -26,7 +26,7 @@ pub fn chmod_common(inode: &InodeRef, mnt_id: u64, mode: u16, cred: &Cred) -> KR
         ctime: vfs::Timespec64::from_clock_ns(now),
         ..Default::default()
     };
-    vfs::notify_change_mnt(inode, mnt_id, &mut ia, cred, now)
+    vfs::notify_change_path(path, &mut ia, cred, now)
 }
 
 /// Build the `iattr` the chown work-fn issues. Split out of
@@ -63,11 +63,11 @@ pub fn chown_iattr(idmap: &vfs::Idmap, inode: &InodeRef, uid: Option<u32>, gid: 
 /// `uid`/`gid` are already-translated internal ids; `None` is the `-1`
 /// leave-alone sentinel. The shim reports `EINVAL` for an id the caller's user
 /// namespace does not map, so a `Some` here is always representable. # C: O(ngroups)
-pub fn chown_common(inode: &InodeRef, mnt_id: u64, uid: Option<u32>, gid: Option<u32>, cred: &Cred)
+pub fn chown_common(path: &vfs::VfsPath, uid: Option<u32>, gid: Option<u32>, cred: &Cred)
     -> KResult<()>
 {
-    let idmap = vfs::mount::idmap_for(mnt_id);
-    let mut ia = chown_iattr(&idmap, inode, uid, gid, cred);
+    let idmap = path.idmap();
+    let mut ia = chown_iattr(&idmap, path.inode(), uid, gid, cred);
     let now = wall_now_ns();
-    vfs::notify_change_mnt(inode, mnt_id, &mut ia, cred, now)
+    vfs::notify_change_path(path, &mut ia, cred, now)
 }

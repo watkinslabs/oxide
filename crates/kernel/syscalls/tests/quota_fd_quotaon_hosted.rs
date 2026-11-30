@@ -103,7 +103,7 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
         .sb(Arc::downgrade(&inode_sb))
         .build();
     let d = vfs::Dentry::new(None, "quota-fd-quotaon-hosted".into(), Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
+    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 fn hosted_current_task() -> Option<&'static sched::Task> {

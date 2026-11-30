@@ -20,24 +20,24 @@ pub fn sys_swapoff(args: &SyscallArgs) -> i64 {
         Ok(node) => node,
         Err(error) => return crate::namei_common::errno_from_vfs(error),
     };
-    if matches!(node.inode.file_type(), vfs::FileType::BlockDev | vfs::FileType::CharDev)
-        && !vfs::may_open_dev(node.mnt_id)
+    if matches!(node.inode().file_type(), vfs::FileType::BlockDev | vfs::FileType::CharDev)
+        && !node.mount_pin().is_some_and(|pin| vfs::may_open_dev_mount(pin.mount()))
     {
         return errno(Errno::Eacces);
     }
     if let Err(error) = vfs::inode_permission(
-        &node.inode,
+        node.inode(),
         vfs::MAY_READ | vfs::MAY_WRITE,
         &crate::pathresolve::current_cred(),
     ) {
         return crate::namei_common::errno_from_vfs(error);
     }
-    let name = match node.inode.file_type() {
-        vfs::FileType::BlockDev => match block::registry::by_dev(node.inode.rdev()) {
+    let name = match node.inode().file_type() {
+        vfs::FileType::BlockDev => match block::registry::by_dev(node.inode().rdev()) {
             Some(disk) => disk.name.clone(),
             None => return errno(Errno::Enodev),
         },
-        vfs::FileType::Regular => match ext4::rootfs::swapfile_name(&node.inode) {
+        vfs::FileType::Regular => match ext4::rootfs::swapfile_name(node.inode()) {
             Some(name) => name,
             None => return errno(Errno::Einval),
         },

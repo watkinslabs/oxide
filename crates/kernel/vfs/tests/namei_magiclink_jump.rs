@@ -50,9 +50,7 @@ impl InodeOps for MagicOps {
     }
     fn get_link(&self, inode: &Inode) -> KResult<LinkTarget> {
         let d = inode.private::<MagicData>().unwrap();
-        Ok(LinkTarget::Jump(VfsPath {
-            mnt_id: 0, dentry: d.dentry.clone(), inode: d.inode.clone(), last_component: None,
-        }))
+        Ok(LinkTarget::Jump(VfsPath::new(0, d.dentry.clone(), d.inode.clone(), None)?))
     }
 }
 /// A magic-link inode (FileType::Symlink) whose `get_link` jumps to

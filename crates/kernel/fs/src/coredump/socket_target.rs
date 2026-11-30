@@ -20,10 +20,9 @@ pub fn prepare(raw: &[u8], cx: &CoreContext) -> Option<Target> {
     let dest = pattern::socket_pattern(raw, cx)?;
     let ns = vfs::mntns::initial().id();
     let root = vfs::mount::root_path_for_ns(ns)?;
-    let found = vfs::path_lookup_at_root_cred(root.dentry.clone(), root.mnt_id,
-        root.dentry, root.mnt_id, &dest.path, vfs::LookupFlags::default(), vfs::Cred::root()).ok()?;
-    if found.inode.file_type() != vfs::FileType::Socket { return None }
-    let addr = net::UnixAddr::from_inode_bytes(dest.path.as_bytes().to_vec(), &found.inode);
+    let found = vfs::path_lookup_owned_cred(&root, &root, &dest.path, vfs::LookupFlags::default(), vfs::Cred::root()).ok()?;
+    if found.inode().file_type() != vfs::FileType::Socket { return None }
+    let addr = net::UnixAddr::from_inode_bytes(dest.path.as_bytes().to_vec(), found.inode());
     let sock = net::sock::connect_kernel_unix(addr).ok()?;
     if dest.protocol == SocketProtocol::Direct {
         return Some(Target::Kernel { sock,

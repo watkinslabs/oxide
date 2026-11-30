@@ -22,7 +22,7 @@ pub fn quota_on_ext4(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::Quo
     if let Some(p) = path {
         let ops = sb.s_dquot.operations(kind).ok_or(vfs::VfsError::Einval)?;
         let ext4 = ops_as_ext4(ops.as_ref()).ok_or(vfs::VfsError::Einval)?;
-        match mark_visible_quota_file(st, &p.inode, ino) {
+        match mark_visible_quota_file(st, p.inode(), ino) {
             Ok(flags) => ext4.remember_visible_orig_flags(kind, flags),
             Err(e) => {
                 if let Err(rb) = rollback_quota_on(sb, kind, ext4) { return Err(rb); }
@@ -67,10 +67,10 @@ pub fn quota_on_hidden_remount(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind
 }
 
 fn quota_path_ino(sb: &vfs::SuperBlock, path: &vfs::VfsPath) -> vfs::KResult<u32> {
-    let psb = path.inode.i_sb().ok_or(vfs::VfsError::Enodev)?;
+    let psb = path.inode().i_sb().ok_or(vfs::VfsError::Enodev)?;
     if psb.s_dev != sb.s_dev { return Err(vfs::VfsError::Exdev); }
-    quota_inode_preflight(sb, &path.inode, None)?;
-    Ok(path.inode.ino() as u32)
+    quota_inode_preflight(sb, path.inode(), None)?;
+    Ok(path.inode().ino() as u32)
 }
 
 fn quota_on_inode(st: &Arc<RootfsState>, sb: &vfs::SuperBlock, kind: vfs::QuotaType, fmt: u32, ino: u32, hidden: bool, allow_readonly: bool) -> vfs::KResult<()> {

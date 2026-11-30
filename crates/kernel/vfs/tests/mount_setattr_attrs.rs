@@ -14,7 +14,7 @@ use vfs::mount::{
     attach_sb_with_flags, mnt_setattr_by_id, mnt_setattr_tree_by_id, mount_attr_to_mnt,
     MNT_NODEV, MNT_NOSUID, MNT_RDONLY, MOUNT_ATTR_NOATIME, MOUNT_ATTR_RDONLY, MOUNT_ATTR__ATIME,
 };
-use vfs::superblock::{next_anon_dev, SuperBlock};
+use vfs::superblock::next_anon_dev;
 use vfs::{
     Dentry, File, FileOps, FileType, InodeBuilder, InodeRef, KResult, OpenFlags, VfsError,
     default_inode_ops, mk_mode,
@@ -65,17 +65,17 @@ fn dir_fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(DirFs { root_ino: ino }) }
 
 /// Build a realized SuperBlock over a writable backend (the `vfs_get_tree`
 /// outcome `attach_sb*` grafts).
-fn realized_sb(ino: u64) -> Arc<SuperBlock> {
+fn realized_sb(ino: u64) -> vfs::ActiveSuper {
     let f = fs(ino);
     let root = f.root();
-    common::realize_sb(f, root, next_anon_dev(), String::from("rwfs_attr"))
+    common::realize_active_sb(f, root, next_anon_dev(), String::from("rwfs_attr"))
 }
 
 /// A write-open `File` threaded with `mnt_id`, as the open syscall does.
 fn wfile(mnt_id: u64) -> vfs::FileRef {
     let ino = rw_file(0xF11E);
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
-    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root())
+    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 // D51: a fsmount(2) MOUNT_ATTR_RDONLY request, mapped by `mount_attr_to_mnt` and

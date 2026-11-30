@@ -54,7 +54,7 @@ fn parent_flags() -> LookupFlags { let mut f = LookupFlags::default(); f.parent 
 fn normal_leaf() {
     let root = build_root();
     let p = vfs::path_lookup_path(root.clone(), root, "/a/b/leaf", parent_flags()).expect("parent walk");
-    assert_eq!(p.inode.ino(), 20, "parent is /a/b");
+    assert_eq!(p.inode().ino(), 20, "parent is /a/b");
     assert_eq!(p.last_component.as_deref(), Some("leaf"), "leaf reported verbatim");
 }
 
@@ -66,7 +66,7 @@ fn trailing_dotdot_reported_as_leaf() {
     let p = vfs::path_lookup_path(root.clone(), root, "/a/b/..", parent_flags()).expect("parent walk ..");
     assert_eq!(p.last_component.as_deref(), Some(".."),
         "LOOKUP_PARENT reports a trailing `..` as the leaf (LAST_DOTDOT), not None");
-    assert_eq!(p.inode.ino(), 20, "parent stays /a/b — the `..` is NOT applied in parent mode");
+    assert_eq!(p.inode().ino(), 20, "parent stays /a/b — the `..` is NOT applied in parent mode");
 }
 
 // Trailing `.`: the splitter drops `.`, so the parent is the fully-resolved dir
@@ -77,7 +77,7 @@ fn trailing_dot_reported_as_leaf() {
     let p = vfs::path_lookup_path(root.clone(), root, "/a/b/.", parent_flags()).expect("parent walk .");
     assert_eq!(p.last_component.as_deref(), Some("."),
         "LOOKUP_PARENT reports a trailing `.` as the leaf (LAST_DOT)");
-    assert_eq!(p.inode.ino(), 20, "parent is the fully-resolved /a/b, not /a");
+    assert_eq!(p.inode().ino(), 20, "parent is the fully-resolved /a/b, not /a");
 }
 
 // `.` / `..` directly under the resolution root.
@@ -86,11 +86,11 @@ fn dot_dotdot_at_root() {
     let root = build_root();
     let pd = vfs::path_lookup_path(root.clone(), root.clone(), "/.", parent_flags()).expect("/. parent");
     assert_eq!(pd.last_component.as_deref(), Some("."), "/. → leaf `.`");
-    assert_eq!(pd.inode.ino(), 2, "/. parent is the root");
+    assert_eq!(pd.inode().ino(), 2, "/. parent is the root");
 
     let pdd = vfs::path_lookup_path(root.clone(), root, "/..", parent_flags()).expect("/.. parent");
     assert_eq!(pdd.last_component.as_deref(), Some(".."), "/.. → leaf `..`");
-    assert_eq!(pdd.inode.ino(), 2, "/.. parent clamps at the root");
+    assert_eq!(pdd.inode().ino(), 2, "/.. parent clamps at the root");
 }
 
 // Non-parent (full) resolution is UNCHANGED: `..` still walks up normally.

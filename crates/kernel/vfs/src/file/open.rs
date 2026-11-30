@@ -25,9 +25,16 @@ pub fn install_open_at(
     limit: usize,
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
 ) -> Result<i32, VfsError> {
+    let path = crate::VfsPath::new(mnt_id, dentry, inode, None)?;
+    install_open_path(fdt, &path, flags, cred, limit, fop_override)
+}
+
+/// Install an opened description using its retained path. # C: O(fd allocation + backend open)
+pub fn install_open_path(fdt: &crate::FdTable, path: &crate::VfsPath, flags: OpenFlags,
+    cred: FileCred, limit: usize, fop_override: Option<Arc<dyn crate::FileOps>>) -> crate::KResult<i32> {
     let fd = fdt.get_unused_fd_flags(flags, limit).map_err(|_| VfsError::Emfile)?;
     let result = (|| {
-        let file = open_file_at(inode, dentry, flags, mnt_id, cred, fop_override)?;
+        let file = open_file_path(path, flags, cred, fop_override)?;
         fdt.fd_install(fd, file);
         Ok(fd)
     })();
@@ -51,6 +58,15 @@ pub fn open_file_at(
     cred: FileCred,
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
 ) -> Result<super::FileRef, VfsError> {
+    let path = crate::VfsPath::new(mnt_id, dentry, inode, None)?;
+    open_file_path(&path, flags, cred, fop_override)
+}
+
+/// Apply canonical open policy to an already-owned path, including detached mounts. # C: O(backend open)
+pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
+    fop_override: Option<Arc<dyn crate::FileOps>>) -> crate::KResult<super::FileRef> {
+    let inode = path.inode();
+    let mnt_id = path.mnt_id();
     {
         if flags.contains(OpenFlags::O_DIRECTORY)
             && !flags.contains(OpenFlags::O_TMPFILE)
@@ -64,8 +80,8 @@ pub fn open_file_at(
         // mounted read-only.
         let needs_trunc = flags.contains(OpenFlags::O_TRUNC);
         let truncate = needs_trunc && matches!(inode.file_type(), crate::types::FileType::Regular);
-        if truncate && mnt_write_readonly(mnt_id) { return Err(VfsError::Erofs); }
-        let _write = if truncate { Some(crate::mount::mount_write_guard(mnt_id)?) } else { None };
+        if truncate && path.readonly() { return Err(VfsError::Erofs); }
+        let _write = if truncate { Some(path.write_guard()?) } else { None };
         let file_flags = flags - OpenFlags::O_CLOEXEC;
         // Write admission for the DESCRIPTION, in the fixed order: the inode
         // writer counter first (`ETXTBSY` against a running executable), then
@@ -83,14 +99,14 @@ pub fn open_file_at(
         let write_ref = wants_write_ref(file_flags, mnt_id, inode.file_type());
         if write_ref {
             inode.get_write_access()?;
-            if mnt_write_readonly(mnt_id) {
+            if path.readonly() {
                 inode.put_write_access();
                 return Err(VfsError::Erofs);
             }
         }
         let mut file = match fop_override {
-            Some(fop) => File::new_at_fop(inode, dentry, file_flags, mnt_id, cred, fop),
-            None      => File::new_at(inode, dentry, file_flags, mnt_id, cred),
+            Some(fop) => File::new_path_fop(path, file_flags, cred, fop),
+            None      => File::new_path(path, file_flags, cred),
         };
         if write_ref {
             // The description has not been published or passed to its open hook.
@@ -181,17 +197,6 @@ impl File {
     /// disagree and no extra field is needed to keep them in step. # C: O(1)
     pub fn holds_write_ref(&self) -> bool {
         write_ref_for(self.f_mode(), self.mnt_id(), self.inode().file_type())
-    }
-}
-
-/// True when a write through `mnt_id` must be refused `EROFS` because the mount
-/// or its backing superblock is read-only. An anonymous file (`mnt_id == 0`) has
-/// no mount to admit against and is never blocked here. # C: O(log N_mounts)
-fn mnt_write_readonly(mnt_id: u64) -> bool {
-    if mnt_id == 0 { return false; }
-    match crate::mount::mount_by_id(mnt_id) {
-        Some(m) => (m.flags() & crate::mount::MNT_RDONLY) != 0 || m.sb().is_readonly(),
-        None    => false,
     }
 }
 

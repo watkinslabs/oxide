@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use syscall::errno::Errno;
-use vfs::{InodeRef};
+use vfs::VfsPath;
 
 /// Wall-clock ns for the inode_times overlay (mtime/ctime stamping) — Linux
 /// `current_time` reads `ktime_get_coarse_real_ts64`, i.e.
@@ -45,24 +45,23 @@ pub(crate) fn validate_chmod_chown_flags(flags: u32) -> Result<(), i64> {
 // `set_perm`/`set_owner` yet — WP9 unifies this through `notify_change`).
 // ===========================================================================
 
-/// Resolve a dirfd-relative path to `(inode, mnt_id)` so the chmod/chown
+/// Resolve a dirfd-relative path to an owning path so the chmod/chown
 /// family can enforce EROFS on the owning mount. Preserves the path-walk errno
 /// (EACCES from `may_lookup`, ENOTDIR, ELOOP …). # C: O(N_path)
-pub(crate) fn resolve_path_mnt(dirfd: i32, path_ptr: u64, follow: bool) -> Result<(InodeRef, u64), i64> {
+pub(crate) fn resolve_path_mnt(dirfd: i32, path_ptr: u64, follow: bool) -> Result<VfsPath, i64> {
     let lf = vfs::LookupFlags {
         no_follow_final: !follow,
         follow,
         ..Default::default()
     };
-    let vp = crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)?;
-    Ok((vp.inode, vp.mnt_id))
+    crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)
 }
 
-/// Resolve a legacy (non-`*at`) xattr target to `(inode, mnt_id)`, preserving
+/// Resolve a legacy (non-`*at`) xattr target to an owning path, preserving
 /// mount identity for write-side EROFS checks. The `*xattrat` slots use
 /// `pathresolve::resolve_at_or_{dirfd,fd}` instead, which carry Linux's
 /// `getname_maybe_null` NULL-pathname rule. # C: O(N_path)
-pub(crate) fn resolve_xattr_at_mnt(dirfd: i32, path_ptr: u64, at_flags: u32) -> Result<(InodeRef, u64), i64> {
+pub(crate) fn resolve_xattr_at_mnt(dirfd: i32, path_ptr: u64, at_flags: u32) -> Result<VfsPath, i64> {
     if at_flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(-(Errno::Einval.as_i32() as i64));
     }
@@ -75,7 +74,7 @@ pub(crate) fn resolve_xattr_at_mnt(dirfd: i32, path_ptr: u64, at_flags: u32) -> 
         follow,
         ..Default::default()
     };
-    crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf).map(|p| (p.inode, p.mnt_id))
+    crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)
 }
 
 /// Resolve an open fd to its `Arc<File>` (carries `mnt_id` for EROFS). # C: O(1)
@@ -86,9 +85,9 @@ pub(crate) fn resolve_fd_file(fd: i32) -> Result<vfs::FileRef, i64> {
     fdt.get(fd).map_err(|_| -(Errno::Ebadf.as_i32() as i64))
 }
 
-/// Resolve a *at target to `(inode, mnt_id)` honouring AT_EMPTY_PATH. # C: O(N_path)
+/// Resolve a *at target to an owning path honouring AT_EMPTY_PATH. # C: O(N_path)
 pub(crate) fn resolve_at_target_mnt(dirfd: i32, path_ptr: u64, flags: u32, follow: bool)
-    -> Result<(InodeRef, u64), i64>
+    -> Result<VfsPath, i64>
 {
     validate_chmod_chown_flags(flags)?;
     // Centralized `*at` resolution: AT_EMPTY_PATH → LOOKUP_EMPTY (empty path
@@ -99,8 +98,7 @@ pub(crate) fn resolve_at_target_mnt(dirfd: i32, path_ptr: u64, flags: u32, follo
         follow,
         ..Default::default()
     };
-    let p = crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)?;
-    Ok((p.inode, p.mnt_id))
+    crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)
 }
 
 /// Linux `mnt_want_write` … `mnt_drop_write` bracket around a metadata write:
@@ -108,13 +106,11 @@ pub(crate) fn resolve_at_target_mnt(dirfd: i32, path_ptr: u64, flags: u32, follo
 /// of `f` so a concurrent remount-ro cannot land mid-operation (Linux
 /// `filename_setxattr` / `file_setxattr` / `filename_removexattr`). A `0`
 /// `mnt_id` (anon/pseudo inode) has no mount to hold. # C: O(log N) + C(f)
-pub(crate) fn with_mnt_write(mnt_id: u64, f: impl FnOnce() -> i64) -> i64 {
-    if mnt_id == 0 { return f(); }
-    let Some(m) = vfs::mount::mount_by_id(mnt_id) else { return f(); };
-    if let Err(e) = vfs::mount::mnt_want_write(&m) { return -(e as i64); }
-    let rv = f();
-    vfs::mount::mnt_drop_write(&m);
-    rv
+pub(crate) fn with_mnt_write(path: &VfsPath, f: impl FnOnce() -> i64) -> i64 {
+    match path.write_guard() {
+        Ok(_write) => f(),
+        Err(error) => -(error as i64),
+    }
 }
 
 /// Kernel `notify_change`: the single convergence point for
@@ -124,9 +120,9 @@ pub(crate) fn with_mnt_write(mnt_id: u64, f: impl FnOnce() -> i64) -> i64 {
 /// change through to disk). ATTR_SIZE truncate, owner `map_in_*`, and the
 /// suid/sgid-kill fold all live inside `setattr`; owner ids in `ia` are vfs
 /// ids. # C: O(N_path)
-pub(crate) fn notify_change(inode: &InodeRef, mnt_id: u64, mut ia: vfs::Iattr) -> i64 {
+pub(crate) fn notify_change(path: &VfsPath, mut ia: vfs::Iattr) -> i64 {
     let cred = crate::pathresolve::current_cred();
-    match vfs::notify_change_mnt(inode, mnt_id, &mut ia, &cred, now_ns()) {
+    match vfs::notify_change_path(path, &mut ia, &cred, now_ns()) {
         Ok(())  => 0,
         Err(e)  => {
             #[cfg(feature = "debug-fsync-latency")]
@@ -140,8 +136,8 @@ pub(crate) fn notify_change(inode: &InodeRef, mnt_id: u64, mut ia: vfs::Iattr) -
 /// is `fs::chattr::chmod_common`; the symlink EOPNOTSUPP, EROFS, immutable
 /// EPERM, owner-or-FOWNER and S_ISGID rules all live under `notify_change`.
 /// # C: O(N_path)
-pub(crate) fn do_chmod(inode: &InodeRef, mnt_id: u64, mode: u16) -> i64 {
-    match ::fs::chattr::chmod_common(inode, mnt_id, mode, &crate::pathresolve::current_cred()) {
+pub(crate) fn do_chmod(path: &VfsPath, mode: u16) -> i64 {
+    match ::fs::chattr::chmod_common(path, mode, &crate::pathresolve::current_cred()) {
         Ok(())  => 0,
         Err(e)  => -(e as i64),
     }
@@ -155,7 +151,7 @@ pub(crate) fn do_chmod(inode: &InodeRef, mnt_id: u64, mode: u16) -> i64 {
 /// `EINVAL`. An id the namespace does not map is `EINVAL` (Linux
 /// `setattr_vfsuid` refusing an `INVALID_UID`), reported before any mutation.
 /// # C: O(N_path)
-pub(crate) fn do_chown(inode: &InodeRef, mnt_id: u64, uid_arg: u32, gid_arg: u32) -> i64 {
+pub(crate) fn do_chown(path: &VfsPath, uid_arg: u32, gid_arg: u32) -> i64 {
     const LEAVE_ALONE: u32 = u32::MAX;
     let einval = -(Errno::Einval.as_i32() as i64);
     let uid = if uid_arg == LEAVE_ALONE { None } else {
@@ -164,7 +160,7 @@ pub(crate) fn do_chown(inode: &InodeRef, mnt_id: u64, uid_arg: u32, gid_arg: u32
     let gid = if gid_arg == LEAVE_ALONE { None } else {
         match sched::cred::make_kgid(gid_arg) { Some(k) => Some(k), None => return einval }
     };
-    match ::fs::chattr::chown_common(inode, mnt_id, uid, gid, &crate::pathresolve::current_cred()) {
+    match ::fs::chattr::chown_common(path, uid, gid, &crate::pathresolve::current_cred()) {
         Ok(())  => 0,
         Err(e)  => -(e as i64),
     }

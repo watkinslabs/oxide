@@ -176,7 +176,7 @@ fn namespace_reap_defers_teardown_until_its_open_file_closes() {
     common::register("/held", private_fs).unwrap();
     let m = common::mount_at_path_exact("/held").unwrap();
     let ino = m.sb().s_root().unwrap().inode().unwrap();
-    let file = vfs::File::new_at(ino, m.sb().s_root().unwrap(), vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root());
+    let file = vfs::File::new_at(ino, m.sb().s_root().unwrap(), vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root()).unwrap();
     set_namespace(&parent);
     drop(child);
     vfs::mount::drain_delayed_mounts();
@@ -204,7 +204,7 @@ fn closing_unmoved_mount_consumes_mount_hold_after_last_file_pin() {
     assert!(listed(), "attached mount owns a structural reference with no external pins");
     let open_root = || {
         let root = m.mnt_root().unwrap();
-        vfs::File::new_at(root.inode().unwrap(), root, vfs::OpenFlags::O_PATH, m.mnt_id, vfs::FileCred::root())
+        vfs::File::new_at(root.inode().unwrap(), root, vfs::OpenFlags::O_PATH, m.mnt_id, vfs::FileCred::root()).unwrap()
     };
     let creator = open_root();
     creator.set_need_unmount(m.mnt_id);

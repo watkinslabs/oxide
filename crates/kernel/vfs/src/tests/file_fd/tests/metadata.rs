@@ -1,24 +1,32 @@
 use super::*;
 
+fn mounted_root(root: &Arc<Dentry>) -> Arc<crate::mount::Mount> {
+    let sb = crate::ActiveSuper::from_legacy_mount(|| Ok(rwcap_sb(crate::superblock::next_anon_dev()))).unwrap();
+    sb.sb().set_s_root(root.clone());
+    crate::mount::create_anon_mount(sb, 0, 0, None).unwrap()
+}
+
 #[test]
 fn file_new_at_carries_mnt_id_in_f_path() {
     let i: InodeRef = MemFile::new(1);
     let d = Dentry::new_root(Arc::clone(&i));
-    let f = File::new_at(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDWR, 42, crate::FileCred::root());
-    assert_eq!(f.mnt_id(), 42);
+    let mount = mounted_root(&d);
+    let f = File::new_at(i.clone(), d.clone(), OpenFlags::O_RDWR, mount.mnt_id, crate::FileCred::root()).unwrap();
+    assert_eq!(f.mnt_id(), mount.mnt_id);
     let (mnt, dentry) = f.f_path();
-    assert_eq!(mnt, 42);
+    assert_eq!(mnt, mount.mnt_id);
     assert!(Arc::ptr_eq(dentry, &d));
     let anon = File::new(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDWR);
     assert_eq!(anon.mnt_id(), 0);
     assert!(anon.vfsmount().is_none());
+    crate::mount::dissolve_anon(&mount);
 }
 
 #[test]
 fn file_f_inode_matches_dentry_inode() {
     let i: InodeRef = MemFile::new(7);
     let d = Dentry::new_root(Arc::clone(&i));
-    let f = File::new_at(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDONLY, 1, crate::FileCred::root());
+    let f = File::new(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDONLY);
     assert_eq!(f.f_inode().ino(), 7);
     assert_eq!(f.f_inode().ino(), f.dentry().inode().unwrap().ino());
 }
@@ -29,12 +37,12 @@ fn file_f_mode_derivation() {
     let i: InodeRef = MemFile::new(1);
     let d = Dentry::new_root(Arc::clone(&i));
     let seek = Fmode::LSEEK | Fmode::PREAD | Fmode::PWRITE;
-    let ro = File::new_at(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDONLY, 0, crate::FileCred::root());
+    let ro = File::new(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDONLY);
     assert_eq!(ro.f_mode() - seek, Fmode::READ);
     assert!(ro.f_mode().contains(seek), "regular file is seekable");
-    let wo = File::new_at(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_WRONLY, 0, crate::FileCred::root());
+    let wo = File::new(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_WRONLY);
     assert_eq!(wo.f_mode() - seek, Fmode::WRITE);
-    let rw = File::new_at(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDWR, 0, crate::FileCred::root());
+    let rw = File::new(Arc::clone(&i), Arc::clone(&d), OpenFlags::O_RDWR);
     assert_eq!(rw.f_mode() - seek, Fmode::READ | Fmode::WRITE);
 }
 
@@ -70,7 +78,7 @@ fn file_f_cred_snapshot() {
     let cred = Cred { uid: 1000, gid: 1001, cap_dac_override: false, cap_dac_read_search: true,
         cap_fowner: false, cap_chown: false, cap_fsetid: false, groups: crate::GroupList::empty() };
     let user_namespace = namespace_identity::initial(namespace_identity::NamespaceKind::User);
-    let f = File::new_at(i, d, OpenFlags::O_RDONLY, 0,
+    let f = File::new_anonymous(i, d, OpenFlags::O_RDONLY,
         crate::FileCred::new(cred, user_namespace.clone(), 1u64 << TEST_CAP));
     assert_eq!(f.f_cred().uid, 1000);
     assert_eq!(f.f_cred().gid, 1001);
@@ -96,13 +104,15 @@ fn file_private_data_round_trip() {
 fn fdtable_dup_shares_file_and_mnt() {
     let i: InodeRef = MemFile::new(1);
     let d = Dentry::new_root(Arc::clone(&i));
-    let f = File::new_at(i, d, OpenFlags::O_RDWR, 7, crate::FileCred::root());
+    let mount = mounted_root(&d);
+    let f = File::new_at(i, d, OpenFlags::O_RDWR, mount.mnt_id, crate::FileCred::root()).unwrap();
     let t = FdTable::new();
     let a = t.alloc(f).unwrap();
     let b = t.dup(a).unwrap();
     assert_ne!(a, b);
     assert!(Arc::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
-    assert_eq!(t.get(b).unwrap().mnt_id(), 7);
+    assert_eq!(t.get(b).unwrap().mnt_id(), mount.mnt_id);
+    crate::mount::dissolve_anon(&mount);
 }
 
 #[test]
@@ -239,7 +249,7 @@ fn fdtable_close_flushes_snapshotted_file_ops() {
         default_inode_ops(), Arc::new(InodeOps)).build();
     let d = Dentry::new_root(Arc::clone(&i));
     let t = FdTable::new();
-    let fd = t.alloc(File::new_at_fop(i, d, OpenFlags::O_RDWR, 0, crate::FileCred::root(), Arc::new(FileOnlyOps))).unwrap();
+    let fd = t.alloc(File::new_at_fop(i, d, OpenFlags::O_RDWR, 0, crate::FileCred::root(), Arc::new(FileOnlyOps)).unwrap()).unwrap();
     t.close(fd).unwrap();
     assert_eq!(FILE_FLUSH.load(O::Relaxed), 1);
     assert_eq!(INODE_FLUSH.load(O::Relaxed), 0);

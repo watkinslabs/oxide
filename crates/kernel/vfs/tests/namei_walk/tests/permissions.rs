@@ -23,7 +23,7 @@ fn may_lookup_denies_non_exec_dir() {
     // Same user CAN search /open (0755).
     let ok = vfs::namei::path_lookup_cred(root.clone(), root.clone(), "/open/secret",
         LookupFlags::default(), user.clone());
-    assert_eq!(ok.map(|p| p.inode.ino()), Ok(0x91), "exec dir permits search");
+    assert_eq!(ok.map(|p| p.inode().ino()), Ok(0x91), "exec dir permits search");
 
     // Root (default cred, CAP_DAC_OVERRIDE) bypasses the missing exec bit.
     assert_eq!(look(&root, "/priv/secret", LookupFlags::default()).map(|(i, _)| i.ino()), Ok(0x91),
@@ -49,7 +49,7 @@ fn lookup_parent_returns_parent_and_leaf() {
     let mut f = LookupFlags::default();
     f.parent = true;
     let p = vfs::path_lookup_path(root.clone(), root, "/etc/newfile", f).expect("parent walk");
-    assert_eq!(p.inode.ino(), 10, "returned dentry is the parent dir /etc (ino 10)");
+    assert_eq!(p.inode().ino(), 10, "returned dentry is the parent dir /etc (ino 10)");
     assert_eq!(p.last_component.as_deref(), Some("newfile"), "leaf name carried out");
 }
 

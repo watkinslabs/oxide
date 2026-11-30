@@ -95,6 +95,6 @@ fn parent_requires_search_permission() {
 fn valid_parent_still_resolves() {
     let root = build();
     let p = vfs::path_lookup_path(root.clone(), root, "/dir/newfile", parent_flags()).expect("parent walk");
-    assert_eq!(p.inode.ino(), 10, "parent is /dir");
+    assert_eq!(p.inode().ino(), 10, "parent is /dir");
     assert_eq!(p.last_component.as_deref(), Some("newfile"), "leaf carried out");
 }

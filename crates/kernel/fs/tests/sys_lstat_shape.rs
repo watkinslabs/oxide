@@ -87,7 +87,7 @@ fn mk_path(kind: FileType, mode: u16, size: u64) -> VfsPath {
         .blocks(TEST_BLOCKS)
         .build();
     let dentry = Dentry::new_root(Arc::clone(&inode));
-    VfsPath { mnt_id: 0, dentry, inode, last_component: None }
+    VfsPath::new(0, dentry, inode, None).unwrap()
 }
 
 fn u32_at(buf: &[u8], off: usize) -> u32 {

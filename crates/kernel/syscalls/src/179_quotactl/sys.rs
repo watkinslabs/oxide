@@ -21,8 +21,8 @@ pub fn sys_quotactl(args: &SyscallArgs) -> i64 {
         Ok(p) => p,
         Err(e) => return crate::namei_common::errno_from_vfs(e),
     };
-    if path.inode.file_type() != vfs::FileType::BlockDev { return eno(Errno::Enotblk); }
-    let sb = match vfs::superblock::sb_by_dev(u64::from(vfs::new_decode_dev(path.inode.rdev()))) {
+    if path.inode().file_type() != vfs::FileType::BlockDev { return eno(Errno::Enotblk); }
+    let sb = match vfs::superblock::sb_by_dev(u64::from(vfs::new_decode_dev(path.inode().rdev()))) {
         Some(sb) => sb,
         None => return eno(Errno::Enodev),
     };

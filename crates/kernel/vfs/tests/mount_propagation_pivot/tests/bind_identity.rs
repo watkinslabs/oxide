@@ -28,11 +28,11 @@ fn bind_under_derives_rendered_path_from_parent_mount_identity() {
     let tgt = vfs::path_lookup_at_root_cred(
         root.clone(), source_root, root.clone(), source_root, "/proc/kallsyms",
         LookupFlags::default(), vfs::Cred::root()).expect("global kallsyms alias");
-    assert!(Arc::ptr_eq(&src.dentry, &tgt.dentry), "proc leaf dentry is shared across staged and global proc");
+    assert!(Arc::ptr_eq(src.dentry(), tgt.dentry()), "proc leaf dentry is shared across staged and global proc");
 
-    vfs::mount::register_bind_clone_under(src.mnt_id, tgt.dentry.clone(), src.mnt_id, src.dentry.clone())
+    vfs::mount::register_bind_clone_under(src.mnt_id(), tgt.dentry().clone(), src.mnt_id(), src.dentry().clone())
         .expect("bind under staged proc");
-    let b = vfs::mount::__lookup_mnt(src.mnt_id, &tgt.dentry).expect("bind under staged proc parent");
+    let b = vfs::mount::__lookup_mnt(src.mnt_id(), tgt.dentry()).expect("bind under staged proc parent");
     assert_eq!(b.mount_point_str(), "/run/systemd/mount-rootfs/proc/kallsyms",
         "bind-under must derive rendered path from parent mount identity, not caller's stale global string");
 }
@@ -65,14 +65,14 @@ fn bind_clone_shares_source_superblock_and_staged_identity() {
     let tgt = vfs::path_lookup_at_root_cred(
         root.clone(), source_root, root.clone(), source_root, "/proc/sys/kernel/domainname",
         LookupFlags::default(), vfs::Cred::root()).expect("global domainname alias");
-    assert!(Arc::ptr_eq(&src.dentry, &tgt.dentry), "proc leaf dentry is shared across staged and global proc");
-    let src_m = vfs::mount::mount_by_id(src.mnt_id).expect("source proc mount");
+    assert!(Arc::ptr_eq(src.dentry(), tgt.dentry()), "proc leaf dentry is shared across staged and global proc");
+    let src_m = vfs::mount::mount_by_id(src.mnt_id()).expect("source proc mount");
     assert_eq!(src_m.sb().s_type.name(), "procfs", "precondition: source is procfs");
 
-    vfs::mount::register_bind_clone_under(src.mnt_id, tgt.dentry.clone(), src.mnt_id, src.dentry.clone())
+    vfs::mount::register_bind_clone_under(src.mnt_id(), tgt.dentry().clone(), src.mnt_id(), src.dentry().clone())
         .expect("bind clone under staged proc");
-    let b = vfs::mount::__lookup_mnt(src.mnt_id, &tgt.dentry).expect("bind clone under staged proc parent");
-    assert_eq!(b.parent_id.load(Ordering::Acquire), src.mnt_id,
+    let b = vfs::mount::__lookup_mnt(src.mnt_id(), tgt.dentry()).expect("bind clone under staged proc parent");
+    assert_eq!(b.parent_id.load(Ordering::Acquire), src.mnt_id(),
         "bind clone parent must be the walked staged proc mount");
     assert_eq!(b.mount_point_str(), "/run/systemd/mount-rootfs/proc/sys/kernel/domainname",
         "mountinfo-visible path must be the staged prefix");
@@ -82,7 +82,7 @@ fn bind_clone_shares_source_superblock_and_staged_identity() {
         "Linux bind clone shares the source superblock; no synthetic bind SB");
     assert_eq!(b.sb().s_type.name(), "procfs",
         "bind mount fstype must be the source fstype, not a fake bind filesystem");
-    assert_eq!(b.mnt_root().and_then(|d| d.inode()).map(|i| i.ino()), Some(src.inode.ino()),
+    assert_eq!(b.mnt_root().and_then(|d| d.inode()).map(|i| i.ino()), Some(src.inode().ino()),
         "bind mnt_root must be the source leaf dentry");
     vfs::mount::remount_flags_by_id(b.mnt_id, vfs::mount::MS_RDONLY).expect("remount read-only");
     assert_ne!(b.flags.load(Ordering::Acquire) & vfs::mount::MNT_RDONLY, 0,

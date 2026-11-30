@@ -32,7 +32,7 @@ pub fn handle_siocgskns(namespace: network_namespace::NetworkNamespaceRef) -> i6
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
         Some(cred) => cred, None => return -(Errno::Esrch.as_i32() as i64),
     };
-    let file = vfs::File::new_at(ns_inode.inode().clone(), dentry, vfs::OpenFlags::empty(), 0, file_cred);
+    let file = vfs::File::new_anonymous(ns_inode.inode().clone(), dentry, vfs::OpenFlags::empty(), file_cred);
     // RLIMIT_NOFILE soft limit caps fd allocation (Linux `__alloc_fd`); over → EMFILE.
     let nofile = cur.rlimit(sched::rlimit::rlim::NOFILE).0 as usize;
     match super::netns_fd::install(&fdt, file, nofile) {

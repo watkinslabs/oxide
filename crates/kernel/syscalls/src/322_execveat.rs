@@ -60,7 +60,7 @@ fn exec_open_fd(dirfd: i32, argv: u64, envp: u64, flags: u32) -> i64 {
         Some(t) => t.clone(), None => return err(Errno::Ebadf),
     };
     let inode = if dirfd == AT_FDCWD {
-        match cur.fs_context_snapshot().cwd_vfs() { Some(p) => p.inode, None => return err(Errno::Ebadf) }
+        match cur.fs_context_snapshot().cwd_vfs() { Some(p) => p.inode().clone(), None => return err(Errno::Ebadf) }
     } else {
         match fdt.get(dirfd) { Ok(f) => f.inode().clone(), Err(_) => return err(Errno::Ebadf) }
     };
@@ -90,7 +90,7 @@ fn exec_pathname(dirfd: i32, pathp: u64, argv: u64, envp: u64, flags: u32) -> i6
         match crate::pathresolve::resolve_at_path(dirfd, &path, lf) {
             Ok(vp) => {
                 if nofollow || check {
-                    if let Err(e) = may_exec_file_type(vp.inode.file_type()) { return err(e); }
+                    if let Err(e) = may_exec_file_type(vp.inode().file_type()) { return err(e); }
                 }
                 // The full gate, mount included: Linux's `AT_EXECVE_CHECK`
                 // runs the same `may_open` a real exec would, so a `noexec`
@@ -122,7 +122,7 @@ fn exec_pathname(dirfd: i32, pathp: u64, argv: u64, envp: u64, flags: u32) -> i6
 /// renderable path.
 /// # C: O(path len)
 fn render_resolved(vp: &vfs::VfsPath, dirfd: i32, rel: &str) -> String {
-    let rendered = vfs::mount::render_path_for_mount(vp.mnt_id, &vp.dentry);
+    let rendered = vfs::mount::render_path_for_mount(vp.mnt_id(), vp.dentry());
     if rendered.starts_with('/') && rendered.len() > 1 { return rendered; }
     let cur = match sched::live::current() { Some(c) => c, None => return rendered };
     // SAFETY: running task; sole reader of fd_table slot per `13§5`.

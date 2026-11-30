@@ -294,7 +294,7 @@ pub(crate) fn apply_new_namespaces(task: &sched::Task,
                 vfs::VfsError::Enospc => Errno::Enospc,
                 _ => Errno::Eio,
             })?;
-        remap_task_fs_paths(task, &mount_map);
+        task.remap_fs_mount_ids(&mount_map).map_err(|_| Errno::Estale)?;
     }
 
     task.replace_namespace_set(snapshot).map_err(|_| Errno::Esrch)?;
@@ -315,10 +315,6 @@ pub(crate) fn apply_new_namespaces(task: &sched::Task,
 fn cgroup_key(task: &sched::Task) -> u64 {
     let tgid = task.tgid.load(core::sync::atomic::Ordering::Acquire);
     if tgid != 0 { tgid as u64 } else { task.tid as u64 }
-}
-
-fn remap_task_fs_paths(task: &sched::Task, mount_map: &[(u64, u64)]) {
-    task.remap_fs_mount_ids(mount_map);
 }
 
 #[cfg(test)]

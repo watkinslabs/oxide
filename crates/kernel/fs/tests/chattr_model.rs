@@ -69,13 +69,17 @@ fn install_clock() {
 /// The `ctime` a change made at [`FAKE_NOW_NS`] records. # C: O(1)
 fn stamped() -> vfs::Timespec64 { vfs::Timespec64::from_clock_ns(FAKE_NOW_NS) }
 
+fn path(inode: &vfs::InodeRef) -> vfs::VfsPath {
+    vfs::VfsPath::new(0, vfs::Dentry::new_root(inode.clone()), inode.clone(), None).unwrap()
+}
+
 // A chmod by the owner applies the permission bits and moves ctime off its
 // as-built value.
 #[test]
 fn chmod_applies_mode_and_stamps_ctime() {
     install_clock();
     let f = file(0o644, 1000, 1000);
-    assert_eq!(chmod_common(&f, 0, 0o600, &user(1000, 1000, &[])), Ok(()));
+    assert_eq!(chmod_common(&path(&f), 0o600, &user(1000, 1000, &[])), Ok(()));
     assert_eq!(f.perm(), Some(0o600));
     assert_eq!(f.ctime(), Some(stamped()), "a mode change stamps ctime");
 }
@@ -86,7 +90,7 @@ fn chmod_applies_mode_and_stamps_ctime() {
 fn chmod_cannot_retype_the_inode() {
     let f = file(0o644, 1000, 1000);
     // S_IFDIR in the argument must be ignored, not applied.
-    assert_eq!(chmod_common(&f, 0, 0o040_755 as u16, &user(1000, 1000, &[])), Ok(()));
+    assert_eq!(chmod_common(&path(&f), 0o040_755 as u16, &user(1000, 1000, &[])), Ok(()));
     assert_eq!(f.file_type(), FileType::Regular);
     assert_eq!(f.perm(), Some(0o755));
 }
@@ -95,15 +99,15 @@ fn chmod_cannot_retype_the_inode() {
 #[test]
 fn chmod_on_a_symlink_is_eopnotsupp() {
     let l = symlink(1000);
-    assert_eq!(chmod_common(&l, 0, 0o600, &user(1000, 1000, &[])), EOPNOTSUPP);
-    assert_eq!(chmod_common(&l, 0, 0o600, &chowner()), EOPNOTSUPP);
+    assert_eq!(chmod_common(&path(&l), 0o600, &user(1000, 1000, &[])), EOPNOTSUPP);
+    assert_eq!(chmod_common(&path(&l), 0o600, &chowner()), EOPNOTSUPP);
 }
 
 // A non-owner cannot chmod; the errno is EPERM (not EACCES).
 #[test]
 fn chmod_by_a_stranger_is_eperm() {
     let f = file(0o666, 1000, 1000);
-    assert_eq!(chmod_common(&f, 0, 0o600, &user(2000, 2000, &[])), EPERM);
+    assert_eq!(chmod_common(&path(&f), 0o600, &user(2000, 2000, &[])), EPERM);
     assert_eq!(f.perm(), Some(0o666), "a refused chmod changes nothing");
 }
 
@@ -113,7 +117,7 @@ fn chmod_by_a_stranger_is_eperm() {
 fn chown_minus_one_still_stamps_and_drops_privs() {
     install_clock();
     let f = file(0o4755, 1000, 1000);
-    assert_eq!(chown_common(&f, 0, None, None, &user(1000, 1000, &[])), Ok(()));
+    assert_eq!(chown_common(&path(&f), None, None, &user(1000, 1000, &[])), Ok(()));
     assert_eq!(f.perm(), Some(0o0755), "set-user-ID drops on any chown of a non-dir");
     assert_eq!(f.ctime(), Some(stamped()), "chown(-1,-1) is a ctime bump, not a no-op");
 }
@@ -122,7 +126,7 @@ fn chown_minus_one_still_stamps_and_drops_privs() {
 #[test]
 fn chown_drops_suid_and_group_exec_sgid() {
     let f = file(0o6755, 1000, 1000);
-    assert_eq!(chown_common(&f, 0, Some(2000), None, &chowner()), Ok(()));
+    assert_eq!(chown_common(&path(&f), Some(2000), None, &chowner()), Ok(()));
     assert_eq!(f.perm(), Some(0o0755));
     assert_eq!(f.uid(), Some(2000));
 }
@@ -135,14 +139,14 @@ fn chown_drops_suid_and_group_exec_sgid() {
 fn bare_sgid_survives_a_chown_from_inside_the_group() {
     let f = file(0o2644, 1000, 500);
     let member = user(1000, 500, &[]);
-    assert_eq!(chown_common(&f, 0, Some(1000), None, &member), Ok(()));
+    assert_eq!(chown_common(&path(&f), Some(1000), None, &member), Ok(()));
     assert_eq!(f.perm(), Some(0o2644), "in-group caller keeps the mandatory-lock mark");
 
     let g = file(0o2644, 1000, 500);
     // CAP_CHOWN but NOT CAP_FSETID and not in group 500.
     let mut outsider = user(0, 0, &[]);
     outsider.cap_chown = true;
-    assert_eq!(chown_common(&g, 0, Some(2000), None, &outsider), Ok(()));
+    assert_eq!(chown_common(&path(&g), Some(2000), None, &outsider), Ok(()));
     assert_eq!(g.perm(), Some(0o0644), "an outside caller drops the set-group-ID bit");
 }
 
@@ -151,7 +155,7 @@ fn bare_sgid_survives_a_chown_from_inside_the_group() {
 #[test]
 fn directory_keeps_setid_bits_on_chown() {
     let d = dir(0o6755, 1000, 1000);
-    assert_eq!(chown_common(&d, 0, Some(2000), Some(2000), &chowner()), Ok(()));
+    assert_eq!(chown_common(&path(&d), Some(2000), Some(2000), &chowner()), Ok(()));
     assert_eq!(d.perm(), Some(0o6755));
 }
 

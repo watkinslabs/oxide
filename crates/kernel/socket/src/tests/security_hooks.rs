@@ -209,8 +209,7 @@ fn a_pathname_send_reaches_the_landlock_resolve_hook() {
     let path = b"/landlock-send-path-2532";
     let (target, socket_inode) = pathname_target(path);
     vfs::d_add(&root, "landlock-send-path-2532", socket_inode);
-    let root_path = vfs::VfsPath { mnt_id: vfs::mount::MNT_ID_NONE, dentry: root,
-        inode: root_inode, last_component: None };
+    let root_path = vfs::VfsPath::new(vfs::mount::MNT_ID_NONE, root, root_inode, None).unwrap();
     task.set_fs_root(String::from("/"), root_path.clone());
     task.set_fs_cwd(String::from("/"), root_path);
     let ctx = SendContext::with_sandbox(&task, Some(domain));

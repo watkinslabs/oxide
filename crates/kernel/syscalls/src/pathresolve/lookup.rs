@@ -38,12 +38,7 @@ pub fn dup_fd_target(raw: &str) -> Option<(Option<u32>, i32)> {
 pub fn procfd_path(raw: &str) -> Option<vfs::VfsPath> {
     let (tid_opt, fd) = dup_fd_target(raw)?;
     let file = sched::proclink::proc_fd_file(tid_opt, fd)?;
-    Some(vfs::VfsPath {
-        mnt_id: file.mnt_id(),
-        dentry: file.dentry().clone(),
-        inode: file.inode().clone(),
-        last_component: None,
-    })
+    Some(vfs::VfsPath::from_file(&file))
 }
 
 fn raw_lookup_base() -> Result<(vfs::VfsPath, vfs::VfsPath, bool), vfs::VfsError> {
@@ -54,7 +49,7 @@ fn raw_lookup_base() -> Result<(vfs::VfsPath, vfs::VfsPath, bool), vfs::VfsError
     let start = match sched::live::current() {
         Some(cur) => {
             cur.fs_cwd_vfs()
-                .filter(|p| p.mnt_id != vfs::mount::MNT_ID_NONE)
+                .filter(|p| p.mnt_id() != vfs::mount::MNT_ID_NONE)
                 .unwrap_or_else(|| root.clone())
         }
         None => root.clone(),
@@ -68,12 +63,11 @@ pub fn resolve_path_raw(raw: &str, no_follow_final: bool) -> Result<vfs::VfsPath
     let raw = trim_mount_raw(raw)?;
     if let Some(p) = procfd_path(raw) { return Ok(p); }
     let (start, root, beneath) = raw_lookup_base()?;
-    let start_mnt = start.mnt_id;
-    let root_mnt = root.mnt_id;
+    let start_mnt = start.mnt_id();
+    let root_mnt = root.mnt_id();
     let mut flags = vfs::LookupFlags { no_follow_final, ..Default::default() };
     flags.beneath = flags.beneath || beneath;
-    vfs::path_lookup_at_root_cred(
-        start.dentry, start_mnt, root.dentry, root_mnt, raw, flags, current_cred())
+    vfs::path_lookup_owned_cred(&start, &root, raw, flags, current_cred())
         .map_err(|e| {
             if e == vfs::VfsError::Enotdir { trace_lookup_enotdir(raw, start_mnt, root_mnt); }
             e
@@ -85,18 +79,17 @@ pub fn resolve_path_raw(raw: &str, no_follow_final: bool) -> Result<vfs::VfsPath
 pub fn resolve_mount_target_raw(raw: &str) -> Result<(vfs::MountTarget, String), vfs::VfsError> {
     let raw = trim_mount_raw(raw)?;
     if let Some(p) = procfd_path(raw) {
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         let target = vfs::mount_target_from_resolved_path(p);
         return Ok((target, display));
     }
     let (start, root, _) = raw_lookup_base()?;
-    let start_mnt = start.mnt_id;
-    let root_mnt = root.mnt_id;
-    let res = vfs::mountpoint_lookup_at_root_cred(
-        start.dentry, start_mnt, root.dentry, root_mnt, raw, current_cred());
+    let start_mnt = start.mnt_id();
+    let root_mnt = root.mnt_id();
+    let res = vfs::mountpoint_lookup_owned_cred(&start, &root, raw, current_cred());
     match res {
         Ok(t) => {
-            let display = vfs::mount::render_path_for_mount(t.parent.mnt_id, &t.mountpoint);
+            let display = vfs::mount::render_path_for_mount(t.parent.mnt_id(), &t.mountpoint);
             Ok((t, display))
         }
         Err(vfs::VfsError::Enotdir) => {

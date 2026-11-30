@@ -43,7 +43,7 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
     let mode = (args.a2 as u32) & 0o7777;
     // D57: parent walk (ENOTDIR) → EEXIST → EROFS, matching Linux ordering
     // (see 083_mkdir for the rationale + the systemd cg_create constraint).
-    if !matches!(parent.inode.file_type(), vfs::FileType::Directory) {
+    if !matches!(parent.inode().file_type(), vfs::FileType::Directory) {
         #[cfg(feature = "debug-udevdb")]
         crate::namei_common::trace_udevdb_path(b"mkdirat", &p, -(Errno::Enotdir.as_i32() as i64));
         #[cfg(feature = "debug-mount")]
@@ -80,10 +80,10 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
     if let Err(rv) = crate::landlock::check_parent(&parent,
         ::landlock::uapi::ACCESS_FS_MAKE_DIR) { return rv; }
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::may_create(&parent.inode, &cred) {
+    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
         #[cfg(feature = "debug-eacces")]
         if e == vfs::VfsError::Eacces {
-            crate::namei_common::trace_create_eacces(b"mkdirat", &p, &parent.inode, &cred);
+            crate::namei_common::trace_create_eacces(b"mkdirat", &p, parent.inode(), &cred);
         }
         let rv = errno_from_vfs(e);
         #[cfg(feature = "debug-udevdb")]
@@ -96,7 +96,7 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: umask as u16 };
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend mkdir (Linux
     // `filename_create` → `->mkdir`); dropped before the dcache update below.
-    let r = { let _g = parent.inode.inode_lock(); parent.inode.mkdir_unchecked(&name, mode, &ctx) };
+    let r = { let _g = parent.inode().inode_lock(); parent.inode().mkdir_unchecked(&name, mode, &ctx) };
     match r {
         Ok(inode) => {
             #[cfg(feature = "debug-udevdb")]
@@ -104,8 +104,8 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
             #[cfg(feature = "debug-mount")]
             trace_runtime_dir("mkdirat", raw, Some(&p), 0);
             drop_child_cache(&parent, &name);
-            vfs::inode_created(&parent.inode, inode.inode(), &name);
-            vfs::fire_dirent_create(&parent.inode, &name, true);
+            vfs::inode_created(parent.inode(), inode.inode(), &name);
+            vfs::fire_dirent_create(parent.inode(), &name, true);
             0
         }
         Err(e) => {

@@ -121,7 +121,7 @@ fn chrooted_pivot_rerenders_both_subtrees() {
 fn chrooted_pivot_fires_chroot_refs_for_the_callers_root() {
     let _g = guard();
     static SEEN: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-    fn record(old: u64, new: u64) { SEEN.lock().unwrap_or_else(|e| e.into_inner()).push((old, new)); }
+    fn record(old: &vfs::VfsPath, new: &vfs::VfsPath) { SEEN.lock().unwrap_or_else(|e| e.into_inner()).push((old.mnt_id(), new.mnt_id())); }
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     vfs::mount::set_chroot_refs_hook(record);
 

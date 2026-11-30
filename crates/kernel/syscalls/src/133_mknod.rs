@@ -56,7 +56,7 @@ pub(crate) fn mknod_impl(dirfd: i32, raw: String, mode: u16, dev: u32) -> i64 {
     }
     if let Err(rv) = crate::landlock::check_parent(&parent, landlock_right(ntype)) { return rv; }
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::may_create(&parent.inode, &cred) {
+    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
         return errno_from_vfs(e);
     }
     // Linux `vfs_mknod`: CAP_MKNOD (device nodes only, and never the `0:0`
@@ -84,7 +84,7 @@ pub(crate) fn mknod_impl(dirfd: i32, raw: String, mode: u16, dev: u32) -> i64 {
     // above: a caller who may not create here must not be able to recall
     // someone else's delegation, and before the backend call, because the
     // holder's cached listing must be invalidated before it goes stale.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
+    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(parent.inode()) { return rv; }
     let umask = sched::live::current()
         .map(|c| c.umask()).unwrap_or(0) as u16;
     // Thread the mount idmap + caller cred + umask so the new node gets the
@@ -93,25 +93,25 @@ pub(crate) fn mknod_impl(dirfd: i32, raw: String, mode: u16, dev: u32) -> i64 {
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend create/mknod (Linux
     // `filename_create` → `->create`/`->mknod`); dropped before the dcache update.
     let perm = mode & !::fs::mknod::S_IFMT;
-    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+    let _write = match parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
     let r = {
-        let _g = parent.inode.inode_lock();
+        let _g = parent.inode().inode_lock();
         if ntype == NodeType::Reg {
             // POSIX-compat: mknod-with-regular-type = open(O_CREAT) equivalent.
-            parent.inode.create_child_unchecked(&name, perm as u32, &ctx).map(|_| ())
+            parent.inode().create_child_unchecked(&name, perm as u32, &ctx).map(|_| ())
         } else {
-            parent.inode.mknod_child_unchecked(&name, ntype.ifmt() | perm, ntype.node_dev(dev), &ctx)
+            parent.inode().mknod_child_unchecked(&name, ntype.ifmt() | perm, ntype.node_dev(dev), &ctx)
         }
     };
     match r {
         Ok(())  => {
             drop_child_cache(&parent, &name);
-            vfs::notify_inode_created(&parent.inode, &name);
+            vfs::notify_inode_created(parent.inode(), &name);
             // `mknod` never creates a directory (`S_IFDIR` is EPERM above), so
             // the create notification is always the non-directory form.
-            vfs::fire_dirent_create(&parent.inode, &name, false);
+            vfs::fire_dirent_create(parent.inode(), &name, false);
             0
         }
         Err(e)  => {

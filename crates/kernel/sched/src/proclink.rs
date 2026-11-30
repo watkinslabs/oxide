@@ -46,14 +46,14 @@ pub fn task_exe_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
 /// # C: O(1)
 pub fn task_cwd_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
     let p = task_cwd_vfs(tid_opt)?;
-    Ok(vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry).into_bytes())
+    Ok(vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry()).into_bytes())
 }
 
 /// Return `/proc/<pid>/root` readlink bytes from the target task's live path.
 /// # C: O(1)
 pub fn task_root_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
     let p = task_root_vfs(tid_opt)?;
-    Ok(vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry).into_bytes())
+    Ok(vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry()).into_bytes())
 }
 
 /// Return `/proc/<pid>/cwd` as the target task's live `struct path`.

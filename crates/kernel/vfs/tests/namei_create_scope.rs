@@ -82,7 +82,7 @@ fn scope(root: &Arc<Dentry>) -> Arc<Dentry> {
 fn parent_of(start: &Arc<Dentry>, root: &Arc<Dentry>, path: &str, flags: LookupFlags)
     -> vfs::KResult<u64>
 {
-    vfs::path_lookup_path(start.clone(), root.clone(), path, flags).map(|p| p.inode.ino())
+    vfs::path_lookup_path(start.clone(), root.clone(), path, flags).map(|p| p.inode().ino())
 }
 
 /// What shipped: every `RESOLVE_*` bit dropped.

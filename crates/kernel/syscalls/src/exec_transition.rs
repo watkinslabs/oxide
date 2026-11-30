@@ -97,19 +97,19 @@ pub(crate) fn decide(cur: &sched::Task, file: Option<&vfs::VfsPath>)
             // always a `bprm->file` for `would_dump` to test.
             None => (0u16, 0u32, 0u32, false, false, false, FileCaps::default()),
             Some(vp) => {
-                let idmap = vfs::mount::idmap_for(vp.mnt_id);
-                let mode = vp.inode.perm().unwrap_or(0);
-                let vfsuid = idmap.map_out_uid(vp.inode.uid().unwrap_or(0));
-                let vfsgid = idmap.map_out_gid(vp.inode.gid().unwrap_or(0));
-                let may_suid = vfs::mount::mount_by_id(vp.mnt_id)
+                let idmap = vp.idmap();
+                let mode = vp.inode().perm().unwrap_or(0);
+                let vfsuid = idmap.map_out_uid(vp.inode().uid().unwrap_or(0));
+                let vfsgid = idmap.map_out_gid(vp.inode().gid().unwrap_or(0));
+                let may_suid = vp.mount_pin().map(|pin| pin.mount())
                     .map(|m| m.may_suid()).unwrap_or(false);
                 let cred = crate::pathresolve::current_cred();
                 // Linux re-runs both tests on the final `bprm->file`:
                 // `bprm_fill_uid` needs MAY_EXEC under `inode_lock`, and
                 // `would_dump` needs MAY_READ to decide dumpability.
-                let may_exec = vfs::inode_permission(&vp.inode, vfs::MAY_EXEC, &cred).is_ok();
-                let unreadable = vfs::inode_permission(&vp.inode, vfs::MAY_READ, &cred).is_err();
-                (mode, vfsuid, vfsgid, may_suid, may_exec, unreadable, read_file_caps(&vp.inode))
+                let may_exec = vfs::inode_permission(vp.inode(), vfs::MAY_EXEC, &cred).is_ok();
+                let unreadable = vfs::inode_permission(vp.inode(), vfs::MAY_READ, &cred).is_err();
+                (mode, vfsuid, vfsgid, may_suid, may_exec, unreadable, read_file_caps(vp.inode()))
             }
         };
 
@@ -151,10 +151,10 @@ fn image_sid(file: Option<&vfs::VfsPath>) -> selinux::sidtab::Sid {
     const CONTEXT_MAX: usize = 256;
     let Some(vp) = file else { return sched::selinux_label::image_sid(None) };
     let name = selinux_runtime::label::XATTR_NAME_SELINUX;
-    let want = ::fs::xattr::query_len(&vp.inode, name);
+    let want = ::fs::xattr::query_len(vp.inode(), name);
     if want == 0 || want > CONTEXT_MAX { return sched::selinux_label::image_sid(None); }
     let mut buf = [0u8; CONTEXT_MAX];
-    if !::fs::xattr::query_into(&vp.inode, name, &mut buf[..want]) {
+    if !::fs::xattr::query_into(vp.inode(), name, &mut buf[..want]) {
         return sched::selinux_label::image_sid(None);
     }
     // A written context is stored as a C string; the terminator is not part of it.
@@ -175,7 +175,7 @@ pub(crate) fn selinux_decide(cur: &sched::Task, file: Option<&vfs::VfsPath>)
     // that suppresses a set-user-ID bit gates a labelled domain change.
     let nosuid = match file {
         None => false,
-        Some(vp) => !vfs::mount::mount_by_id(vp.mnt_id).map(|m| m.may_suid()).unwrap_or(false),
+        Some(vp) => !vp.mount_pin().map(|pin| pin.mount()).map(|m| m.may_suid()).unwrap_or(false),
     };
     sched::selinux_label::exec_plan(cur, image_sid(file), nosuid)
 }

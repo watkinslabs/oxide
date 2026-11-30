@@ -61,6 +61,7 @@ fn mount_obj(p: &str) -> Arc<vfs::mount::Mount> {
     common::mount_at_path_exact(p).expect("mount exists")
 }
 fn busy(m: &Arc<vfs::mount::Mount>) -> bool {
+    let _lookup = vfs::mount::MountPin::try_get(m).expect("umount lookup pin");
     vfs::mount::propagate_mount_busy(m, vfs::mount::UMOUNT_SYSCALL_REFCNT)
 }
 /// Register `p` as an automounter's disposable submount (Linux

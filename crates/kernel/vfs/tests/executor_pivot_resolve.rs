@@ -132,10 +132,10 @@ fn recursive_bind_root_onto(root: &Arc<Dentry>, stage_path: &str) -> Arc<Dentry>
         .expect("source root");
     let target_parent = vfs::mount::containing_mount_id(cur_ns().id(), &stage_d);
     // Top bind: Linux bind clone from the resolved source `struct path`.
-    vfs::mount::register_bind_clone_under(target_parent, stage_d.clone(), source.mnt_id, source.dentry.clone())
+    vfs::mount::register_bind_clone_under(target_parent, stage_d.clone(), source.mnt_id(), source.dentry().clone())
         .expect("top bind");
     // Recursively clone every submount (/usr,/lib64,/proc,/run) under staging.
-    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id), &source.dentry, &stage_d, Some(target_parent));
+    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id()), source.dentry(), &stage_d, Some(target_parent));
     stage_d
 }
 

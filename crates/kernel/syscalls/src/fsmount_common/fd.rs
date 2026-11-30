@@ -71,9 +71,7 @@ pub(crate) fn install_path_fd(path: vfs::VfsPath, cloexec: bool) -> i64 {
         Some(c) => c,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let file = File::new_at(
-        path.inode, path.dentry, OpenFlags::O_PATH, path.mnt_id, cred,
-    );
+    let file = File::new_path(&path, OpenFlags::O_PATH, cred);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => {
             if cloexec { let _ = fdt.set_cloexec(fd, true); }
@@ -121,7 +119,7 @@ pub(crate) fn install_mount_path_fd(path: vfs::VfsPath, mnt_id: u64, cloexec: bo
         Some(c) => c,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let file = File::new_at(path.inode, path.dentry, OpenFlags::O_PATH, path.mnt_id, cred);
+    let file = File::new_path(&path, OpenFlags::O_PATH, cred);
     file.set_need_unmount(mnt_id);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => { if cloexec { let _ = fdt.set_cloexec(fd, true); } fd as i64 }

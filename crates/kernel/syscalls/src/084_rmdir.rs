@@ -28,12 +28,12 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
     if parent_mount_readonly(&parent) {
         return -(syscall::errno::Errno::Erofs.as_i32() as i64);
     }
-    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+    let _write = match parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
     loop {
         let mut delegated = vfs::file::DelegatedInode::new();
-        let parent_lock = parent.inode.inode_lock();
+        let parent_lock = parent.inode().inode_lock();
         let victim = match lookup_child_dentry(&parent, &name) {
             Ok(Some(d)) => d,
             Ok(None) => return errno_from_vfs(vfs::VfsError::Enoent),
@@ -41,21 +41,21 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
         };
         let Some(inode) = victim.inode() else { return errno_from_vfs(vfs::VfsError::Enoent); };
         let cred = crate::pathresolve::current_cred();
-        if let Err(e) = vfs::namei::may_delete_dentry(&parent.inode, &victim, true, &cred) {
+        if let Err(e) = vfs::namei::may_delete_dentry(parent.inode(), &victim, true, &cred) {
             return errno_from_vfs(e);
         }
         if victim.is_mounted() { return errno_from_vfs(vfs::VfsError::Ebusy); }
-        if let Err(e) = vfs::file::try_break_deleg(&parent.inode, &mut delegated) {
+        if let Err(e) = vfs::file::try_break_deleg(parent.inode(), &mut delegated) {
             drop(parent_lock);
             if !delegated.is_delegated() { return errno_from_vfs(e); }
             if let Err(e) = vfs::file::break_deleg_wait(&mut delegated) { return errno_from_vfs(e); }
             continue;
         }
-        if let Err(e) = parent.inode.rmdir_with_victim(&name, &inode) { return errno_from_vfs(e); }
+        if let Err(e) = parent.inode().rmdir_with_victim(&name, &inode) { return errno_from_vfs(e); }
         vfs::d_invalidate(&victim);
         vfs::dcache::d_unlink(&victim);
         drop(parent_lock);
-        vfs::fire_dirent_delete(&parent.inode, &name, true);
+        vfs::fire_dirent_delete(parent.inode(), &name, true);
         return 0;
     }
 }

@@ -38,24 +38,24 @@ pub(crate) fn symlink_impl(dirfd: i32, target: Vec<u8>, link: String) -> i64 {
     // Thread the mount idmap + caller cred so the new symlink gets the right
     // owner (symlinks carry no umask). Linux `->symlink(struct mnt_idmap *, ...)`.
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::may_create(&parent.inode, &cred) {
+    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
         return errno_from_vfs(e);
     }
     // A new name changes the parent directory: recall any delegation on it
     // before the symlink appears, after every permission gate above.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
+    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(parent.inode()) { return rv; }
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: 0 };
     // D29: parent dir `i_rwsem` EXCLUSIVE across the backend symlink (Linux
     // `filename_create` → `->symlink`); dropped before the dcache update below.
-    let _write = match vfs::mount::mount_write_guard(parent.mnt_id) {
+    let _write = match parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
-    let r = { let _g = parent.inode.inode_lock(); parent.inode.symlink_child_unchecked(&name, &target, &ctx) };
+    let r = { let _g = parent.inode().inode_lock(); parent.inode().symlink_child_unchecked(&name, &target, &ctx) };
     match r {
         Ok(())  => {
             drop_child_cache(&parent, &name);
-            vfs::notify_inode_created(&parent.inode, &name);
-            vfs::fire_dirent_create(&parent.inode, &name, false);
+            vfs::notify_inode_created(parent.inode(), &name);
+            vfs::fire_dirent_create(parent.inode(), &name, false);
             0
         }
         Err(e)  => {

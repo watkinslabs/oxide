@@ -90,7 +90,7 @@ mod tests {
         let sock = Arc::new(crate::sock::InetSocket::new_unix());
         let inode = crate::sock::make_inet_socket_inode(sock.clone());
         let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
-        let file = vfs::File::new_at(inode, dentry, vfs::OpenFlags::O_RDWR, 0,
+        let file = vfs::File::new_anonymous(inode, dentry, vfs::OpenFlags::O_RDWR,
             vfs::FileCred::root().with_security(domain));
         assert!(crate::bind_file(&file, &sock));
         (sock, file)

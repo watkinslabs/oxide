@@ -99,7 +99,7 @@ fn root_prefix_for_task(cur: &sched::Task) -> Option<String> {
     let root_s = snapshot.root();
     if root_s == "/" { return None; }
     let rv = snapshot.root_vfs()?;
-    let prefix = vfs::mount::render_path_for_mount(rv.mnt_id, &rv.dentry);
+    let prefix = vfs::mount::render_path_for_mount(rv.mnt_id(), rv.dentry());
     if prefix == "/" { None } else { Some(prefix) }
 }
 

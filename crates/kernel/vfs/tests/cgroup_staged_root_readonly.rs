@@ -78,7 +78,7 @@ fn lookup(root: &Arc<Dentry>, root_mnt: u64, path: &str) -> vfs::VfsPath {
 }
 
 fn write_file_at(p: &vfs::VfsPath) -> vfs::FileRef {
-    File::new_at(p.inode.clone(), p.dentry.clone(), OpenFlags::O_WRONLY, p.mnt_id, vfs::FileCred::root())
+    File::new_path(p, OpenFlags::O_WRONLY, vfs::FileCred::root())
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn recursive_ro_staged_root_does_not_poison_live_cgroup_mount() {
         .expect("recursive MNT_RDONLY on staged root");
 
     let live = lookup(&root, root_mnt, "/sys/fs/cgroup/cgroup.subtree_control");
-    assert_eq!(live.mnt_id, orig_cg.mnt_id, "live cgroup file resolves through original mount");
+    assert_eq!(live.mnt_id(), orig_cg.mnt_id, "live cgroup file resolves through original mount");
     assert_eq!(orig_cg.flags() & MNT_RDONLY, 0, "live cgroup mount remains RW");
     assert!(!orig_cg.sb().is_readonly(), "live cgroup superblock remains RW");
     let subtree_write = b"+pids";
@@ -112,7 +112,7 @@ fn recursive_ro_staged_root_does_not_poison_live_cgroup_mount() {
         "live cgroup write is not EROFS-shaped");
 
     let staged = lookup(&root, root_mnt, "/run/systemd/mount-rootfs/sys/fs/cgroup/cgroup.subtree_control");
-    assert_eq!(staged.mnt_id, staged_cg.mnt_id, "staged cgroup file resolves through clone mount");
+    assert_eq!(staged.mnt_id(), staged_cg.mnt_id, "staged cgroup file resolves through clone mount");
     assert_ne!(staged_cg.flags() & MNT_RDONLY, 0, "staged cgroup clone is MNT_RDONLY");
     assert_eq!(write_file_at(&staged).write(subtree_write), Err(VfsError::Erofs),
         "staged cgroup write is EROFS-shaped through cloned RO mount");

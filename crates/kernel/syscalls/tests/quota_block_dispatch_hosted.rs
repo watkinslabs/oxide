@@ -151,7 +151,7 @@ fn resolved_inode_path(inode_sb: &Arc<vfs::SuperBlock>, ft: vfs::FileType, rdev:
         .rdev(rdev)
         .build();
     let d = vfs::Dentry::new(None, "quota-block-hosted".into(), Arc::clone(&ino));
-    vfs::VfsPath { mnt_id: 0, dentry: d, inode: ino, last_component: None }
+    vfs::VfsPath::new(0, d, ino, None).unwrap()
 }
 
 fn clear_paths() {

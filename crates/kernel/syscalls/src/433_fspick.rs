@@ -30,7 +30,7 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
         }) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    let mnt = match vfs::mount::mount_by_id(picked.mnt_id) {
+    let mnt = match picked.mount_pin().map(|pin| pin.mount()) {
         Some(m) => m, None => return -(Errno::Enoent.as_i32() as i64),
     };
     // Linux `fspick`: `if (target.mnt->mnt_root != target.dentry) -> EINVAL`.
@@ -38,7 +38,7 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
     // filesystem" is not a thing, and the old shim silently accepted it and
     // handed back a context bound to the whole superblock.
     match mnt.mnt_root() {
-        Some(root) if alloc::sync::Arc::ptr_eq(&root, &picked.dentry) => {}
+        Some(root) if alloc::sync::Arc::ptr_eq(&root, picked.dentry()) => {}
         _ => return -(Errno::Einval.as_i32() as i64),
     }
     // Bind a FOR_RECONFIGURE context to the picked mount's live SB + root dentry.

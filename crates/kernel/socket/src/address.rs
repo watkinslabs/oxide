@@ -34,14 +34,14 @@ fn resolve_unix(ctx: &SendContext<'_>, path: Vec<u8>) -> KResult<net::UnixAddr> 
     let snapshot = task.fs_context_snapshot();
     let root = snapshot.root_vfs().or_else(|| {
         let dentry = vfs::namei::root_dentry()?; let inode = dentry.inode()?;
-        Some(vfs::VfsPath { mnt_id: vfs::mount::MNT_ID_NONE, dentry, inode, last_component: None })
+        vfs::VfsPath::new(vfs::mount::MNT_ID_NONE, dentry, inode, None).ok()
     }).ok_or(Error::Enoent)?;
     let start = snapshot.cwd_vfs().unwrap_or_else(|| root.clone());
     let decoded = vfs::path_from_bytes(&path);
-    let found = vfs::path_lookup_at_root_cred(start.dentry, start.mnt_id, root.dentry, root.mnt_id,
+    let found = vfs::path_lookup_owned_cred(&start, &root,
         &decoded, vfs::LookupFlags::default(), cred(task)).map_err(Error::from)?;
-    if found.inode.file_type() != vfs::FileType::Socket { return Err(Error::Econnrefused); }
-    let addr = net::UnixAddr::from_inode_bytes(path, &found.inode);
+    if found.inode().file_type() != vfs::FileType::Socket { return Err(Error::Econnrefused); }
+    let addr = net::UnixAddr::from_inode_bytes(path, found.inode());
     // Resolving a pathname socket published outside this sandbox is a
     // filesystem right, checked once the object is known to be a socket so a
     // name that is not one keeps its own error.

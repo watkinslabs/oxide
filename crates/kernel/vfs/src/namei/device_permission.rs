@@ -17,7 +17,7 @@ fn may_open_dev_flags(mnt_flags: u64, sb_iflags: u64) -> bool {
 /// # C: O(log mounts)
 pub fn may_open_dev(mnt_id: u64) -> bool {
     let Some(mnt) = crate::mount::mount_by_id(mnt_id) else { return false };
-    may_open_dev_flags(mnt.flags(), mnt.sb().s_iflags())
+    may_open_dev_mount(&mnt)
 }
 
 /// Security policy over a device type, encoded dev_t, and MAY_* mask.
@@ -58,4 +58,9 @@ mod tests {
             crate::superblock::SB_I_NODEV,
         ));
     }
+}
+
+/// Apply the shared device-open policy to a retained mount. # C: O(1)
+pub fn may_open_dev_mount(mnt: &crate::mount::Mount) -> bool {
+    may_open_dev_flags(mnt.flags(), mnt.sb().s_iflags())
 }

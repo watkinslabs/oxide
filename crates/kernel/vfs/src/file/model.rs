@@ -23,7 +23,23 @@ impl File {
     /// through — exactly Linux's `anon_inode` files.
     /// # C: O(1)
     pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> FileRef {
-        Self::new_at(inode, dentry, flags, 0, FileCred::root())
+        Self::new_anonymous(inode, dentry, flags, FileCred::root())
+    }
+
+    /// Construct an anonymous description with explicit opener credentials. # C: O(1)
+    pub fn new_anonymous(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags, cred: FileCred) -> FileRef {
+        let f_op = inode.i_fop().clone();
+        Self::new_owned(inode, dentry, flags, None, cred, f_op)
+    }
+
+    /// Open through the already-owned path, including after namespace detach. # C: O(1)
+    pub fn new_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred) -> FileRef {
+        Self::new_path_fop(path, flags, cred, path.inode().i_fop().clone())
+    }
+
+    /// Bind an overriding operation table while retaining the original path. # C: O(1)
+    pub fn new_path_fop(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred, f_op)
     }
 
     /// Full `f_path`-carrying constructor (Linux `struct file` with
@@ -38,7 +54,7 @@ impl File {
         flags: OpenFlags,
         mnt_id: u64,
         cred: FileCred,
-    ) -> FileRef {
+    ) -> crate::KResult<FileRef> {
         // D2: default binding snapshots `inode->i_fop` into `file->f_op`.
         let f_op = inode.i_fop().clone();
         Self::new_at_fop(inode, dentry, flags, mnt_id, cred, f_op)
@@ -69,7 +85,15 @@ impl File {
         mnt_id: u64,
         cred: FileCred,
         f_op: Arc<dyn FileOps>,
-    ) -> FileRef {
+    ) -> crate::KResult<FileRef> {
+        let pin = if mnt_id == 0 { None } else {
+            Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
+        };
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op))
+    }
+
+    fn new_owned(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags,
+        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
         fire_open_hook(&inode, &dentry);
         let mut f_mode = fmode_from_flags(flags);
         // FMODE_LSEEK/PREAD/PWRITE (Linux `do_dentry_open`): a seekable backing
@@ -112,8 +136,7 @@ impl File {
             inode,
             f_op,
             dentry,
-            mnt_id,
-            mnt: crate::mount::MountPin::by_id(mnt_id),
+            mnt,
             f_mode,
             f_cred: cred,
             private_data: AtomicU64::new(0),
@@ -160,10 +183,10 @@ impl File {
     pub fn dentry(&self) -> &Arc<Dentry> { &self.dentry }
 
     /// `f_path` = (vfsmount id, dentry) per Linux `struct path`. # C: O(1)
-    pub fn f_path(&self) -> (u64, &Arc<Dentry>) { (self.mnt_id, &self.dentry) }
+    pub fn f_path(&self) -> (u64, &Arc<Dentry>) { (self.mnt_id(), &self.dentry) }
 
     /// The id of the vfsmount this file was opened through; 0 = anon. # C: O(1)
-    pub fn mnt_id(&self) -> u64 { self.mnt_id }
+    pub fn mnt_id(&self) -> u64 { self.mnt.as_ref().map_or(0, |pin| pin.mount().mnt_id) }
 
     /// Sandbox rights recorded at open. # C: O(1)
     pub fn landlock_access(&self) -> u64 { self.landlock_access.load(Ordering::Acquire) }
@@ -176,6 +199,9 @@ impl File {
     pub fn vfsmount(&self) -> Option<Arc<crate::mount::Mount>> {
         self.mnt.as_ref().map(|pin| pin.mount().clone())
     }
+
+    /// Borrow the original mount reference for an owning path snapshot. # C: O(1)
+    pub fn mount_pin(&self) -> Option<&crate::mount::MountPin> { self.mnt.as_ref() }
 
     /// Admit mutation through the original mount, including after detach. # C: O(1) or sleeps
     pub fn mount_write_guard(&self) -> crate::KResult<crate::mount::MountWriteGuard> {

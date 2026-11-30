@@ -208,6 +208,8 @@ pub fn pivot_root_from(new_root: &Arc<Dentry>, put_old: &Arc<Dentry>, root: Pivo
 fn relocate_root_mount(ns: u64, nr_m: &Arc<Mount>, root_m: &Arc<Mount>, po_m: &Arc<Mount>,
     po_d: &Arc<Dentry>) -> KResult<()>
 {
+    let old_path = crate::mount::MountPin::try_get(root_m).ok_or(VfsError::Estale)?.root_path()?;
+    let new_path = crate::mount::MountPin::try_get(nr_m).ok_or(VfsError::Estale)?.root_path()?;
     // `root_mnt` is not self-parented here, so it has both a parent and a
     // mountpoint — the slot `new_root` takes over.
     let root_parent = root_m.parent_id.load(Ordering::Acquire);
@@ -237,7 +239,7 @@ fn relocate_root_mount(ns: u64, nr_m: &Arc<Mount>, root_m: &Arc<Mount>, po_m: &A
     // slot. Two move records, one per relocated mount.
     notify::fsnotify_mnt_move(ns, root_m.mnt_id);
     notify::fsnotify_mnt_move(ns, nr_m.mnt_id);
-    mntns::chroot_fs_refs(root_m.mnt_id, nr_m.mnt_id);
+    mntns::chroot_fs_refs(&old_path, &new_path);
     Ok(())
 }
 
@@ -246,6 +248,8 @@ fn relocate_root_mount(ns: u64, nr_m: &Arc<Mount>, root_m: &Arc<Mount>, po_m: &A
 fn retree_whole_ns(ns: u64, nr_m: &Arc<Mount>, nr_subtree: &[u64], po_mnt: u64,
     po_d: &Arc<Dentry>, old_root_id: u64) -> KResult<()>
 {
+    let old_path = crate::mount::MountPin::by_id(old_root_id).ok_or(VfsError::Estale)?.root_path()?;
+    let new_path = crate::mount::MountPin::try_get(nr_m).ok_or(VfsError::Estale)?.root_path()?;
     let nr_id = nr_m.mnt_id;
     let nr_mp = nr_m.mountpoint();
     let mounts = mounts_in_ns(ns);
@@ -299,6 +303,6 @@ fn retree_whole_ns(ns: u64, nr_m: &Arc<Mount>, nr_subtree: &[u64], po_mnt: u64,
     commit_retree(ns, &new_paths, Some(nr_id), Some((old_root_id, po_mnt, po_d.clone())));
     notify::fsnotify_mnt_move(ns, old_root_id);
     notify::fsnotify_mnt_move(ns, nr_id);
-    mntns::chroot_fs_refs(old_root_id, nr_id);
+    mntns::chroot_fs_refs(&old_path, &new_path);
     Ok(())
 }

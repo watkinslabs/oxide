@@ -26,10 +26,10 @@ pub fn sys_rename(args: &SyscallArgs) -> i64 {
     rename_impl(AT_FDCWD, args.a0, AT_FDCWD, args.a1, 0)
 }
 
-fn same_mount(a: &vfs::VfsPath, b: &vfs::VfsPath) -> bool { a.mnt_id == b.mnt_id }
+fn same_mount(a: &vfs::VfsPath, b: &vfs::VfsPath) -> bool { a.mnt_id() == b.mnt_id() }
 
 fn same_parent(a: &vfs::VfsPath, b: &vfs::VfsPath) -> bool {
-    alloc::sync::Arc::ptr_eq(&a.dentry, &b.dentry)
+    alloc::sync::Arc::ptr_eq(a.dentry(), b.dentry())
 }
 
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
@@ -52,10 +52,10 @@ fn classify_trap(
     new_parent: &vfs::VfsPath, dst: Option<&alloc::sync::Arc<vfs::Dentry>>,
 ) -> Trap {
     if let Some(s) = src {
-        if new_parent.dentry.is_subdir_of(s) { return Trap::SourceIsAncestorOfTarget; }
+        if new_parent.dentry().is_subdir_of(s) { return Trap::SourceIsAncestorOfTarget; }
     }
     if let Some(d) = dst {
-        if old_parent.dentry.is_subdir_of(d) { return Trap::TargetIsAncestorOfSource; }
+        if old_parent.dentry().is_subdir_of(d) { return Trap::TargetIsAncestorOfSource; }
     }
     Trap::None
 }
@@ -137,7 +137,7 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
 
     // Resolve, authorize and publish the same source and destination. A
     // delegation wait releases these locks and retries with fresh bindings.
-    let write = match vfs::mount::mount_write_guard(old_parent.mnt_id) {
+    let write = match old_parent.write_guard() {
         Ok(g) => g, Err(e) => return errno_from_vfs(e),
     };
     let parents = match vfs::lock_rename(write.superblock(), old_parent, new_parent) {
@@ -183,7 +183,7 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
                                    new_target.as_ref(), flags & RENAME_EXCHANGE != 0) {
         return rv;
     }
-    if let Err(e) = vfs::namei::may_rename(&old_parent.inode, &old_victim, &new_parent.inode,
+    if let Err(e) = vfs::namei::may_rename(old_parent.inode(), &old_victim, new_parent.inode(),
         new_target.as_ref(), flags, same_parent(old_parent, new_parent),
         &crate::pathresolve::current_cred()) {
         return errno_from_vfs(e);
@@ -198,7 +198,7 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
     let plan = rename_policy::deleg_break_plan(
         same_parent(old_parent, new_parent), new_target.is_some(), old_is_dir, new_is_dir);
     let legs = [
-        (plan.0, Some(&old_parent.inode)), (plan.1, Some(&new_parent.inode)),
+        (plan.0, Some(old_parent.inode())), (plan.1, Some(new_parent.inode())),
         (plan.2, Some(&old_victim)),       (plan.3, new_target.as_ref()),
     ];
     for (wanted, inode) in legs {
@@ -207,7 +207,7 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
             if let Err(e) = vfs::file::try_break_deleg(i, delegation) { return errno_from_vfs(e); }
         }
     }
-    let r = old_parent.inode.rename_over(old_name, &new_parent.inode, new_name, flags, &vfs::CreateCtx::root(), new_target.as_ref());
+    let r = old_parent.inode().rename_over(old_name, new_parent.inode(), new_name, flags, &vfs::CreateCtx::root(), new_target.as_ref());
     match r {
         Ok(())  => {
             if flags & RENAME_EXCHANGE != 0 {
@@ -226,13 +226,13 @@ fn rename_attempt(s: &RenameSides, from_raw: &str, to_raw: &str, flags: u32,
                     if let Some(vi) = v.inode() { ::fs::inotify::fire_link_count(&vi); }
                     vfs::dcache::d_unlink(&v);
                 }
-                vfs::dcache::d_move(&d, &new_parent.dentry, new_name);
+                vfs::dcache::d_move(&d, new_parent.dentry(), new_name);
             } else {
                 drop_child_cache(old_parent, old_name);
                 drop_child_cache(new_parent, new_name);
             }
             drop(parents);
-            ::fs::inotify::fire_move(&old_parent.inode, &new_parent.inode, Some(&old_victim), old_name, new_name);
+            ::fs::inotify::fire_move(old_parent.inode(), new_parent.inode(), Some(&old_victim), old_name, new_name);
             0
         }
         Err(e)  => errno_from_vfs(e),
@@ -249,11 +249,11 @@ fn landlock_gate(
     exchange: bool,
 ) -> Result<(), i64> {
     let old = ::landlock::refer::Target {
-        dentry: vfs::file::open_dentry_at(&old_parent.dentry, old_name, old_victim),
+        dentry: vfs::file::open_dentry_at(old_parent.dentry(), old_name, old_victim),
         inode: old_victim.clone(),
     };
     let new = new_target.map(|i| ::landlock::refer::Target {
-        dentry: vfs::file::open_dentry_at(&new_parent.dentry, new_name, i),
+        dentry: vfs::file::open_dentry_at(new_parent.dentry(), new_name, i),
         inode: i.clone(),
     });
     crate::landlock::check_refer(old_parent, &old, new_parent, new.as_ref(), true, exchange)

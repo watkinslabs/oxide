@@ -43,8 +43,8 @@ fn rename_tree(parent: InodeRef, child: InodeRef) -> (Arc<vfs::SuperBlock>, vfs:
         vfs::superblock::next_anon_dev(), "rename-lock-test".into());
     let root = Dentry::new_root_in_sb(parent.clone(), &sb);
     let leaf = Dentry::new_child(&root, "child", Some(child.clone()));
-    (sb, vfs::VfsPath { mnt_id: 0, dentry: root, inode: parent, last_component: None },
-         vfs::VfsPath { mnt_id: 0, dentry: leaf, inode: child, last_component: None })
+    (sb, vfs::VfsPath::new(0, root, parent, None).unwrap(),
+         vfs::VfsPath::new(0, leaf, child, None).unwrap())
 }
 
 /// Run `f` on a worker thread; FAIL (not hang) if it does not finish within the
@@ -265,7 +265,7 @@ fn cross_rename_waiting_on_ancestor_leaves_child_available_for_rmdir() {
         Arc::new(Remove), default_file_ops()).build();
     let (sb, parent, child) = rename_tree(parent, dir(121));
     within_watchdog("rmdir versus descendant-first rename", move || {
-        let locked = parent.inode.inode_lock();
+        let locked = parent.inode().inode_lock();
         let (ready, started) = mpsc::channel();
         let (done, finished) = mpsc::channel();
         let old = child.clone();
@@ -277,7 +277,7 @@ fn cross_rename_waiting_on_ancestor_leaves_child_available_for_rmdir() {
         });
         started.recv().unwrap();
         assert!(matches!(finished.recv_timeout(Duration::from_millis(30)), Err(mpsc::RecvTimeoutError::Timeout)));
-        parent.inode.rmdir_with_victim("child", &child.inode).unwrap();
+        parent.inode().rmdir_with_victim("child", child.inode()).unwrap();
         drop(locked);
         finished.recv_timeout(WATCHDOG).unwrap();
         rename.join().unwrap();
@@ -286,7 +286,7 @@ fn cross_rename_waiting_on_ancestor_leaves_child_available_for_rmdir() {
 
 #[test]
 fn cross_rename_rejects_disconnected_directories() {
-    let (sb, a, mut b) = rename_tree(dir(122), dir(123));
-    b.dentry = Dentry::new_root_in_sb(b.inode.clone(), &sb);
+    let (sb, a, b) = rename_tree(dir(122), dir(123));
+    let b = b.with_dentry(Dentry::new_root_in_sb(b.inode().clone(), &sb), b.inode().clone(), None);
     assert!(matches!(lock_rename(Some(&sb), &a, &b), Err(vfs::VfsError::Exdev)));
 }

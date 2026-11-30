@@ -59,24 +59,24 @@ pub fn sys_statx(args: &SyscallArgs) -> i64 {
         Ok(p)  => p,
         Err(rv) => return rv,
     };
-    let mount_root = vfs::mount::root_dentry_for_mount_id(p.mnt_id)
-        .map(|root| alloc::sync::Arc::ptr_eq(&root, &p.dentry))
+    let mount_root = p.mount_pin().and_then(|pin| pin.mount().mnt_root())
+        .map(|root| alloc::sync::Arc::ptr_eq(&root, p.dentry()))
         .unwrap_or(false);
 
     // `vfs_getattr_mask` → `i_op->getattr` (default `generic_fillattr`), then
     // the VFS-level `noatime` / automount / DAX post-processing, then the
     // request-gated change cookie. `result_mask` reports exactly the fields the
     // backend could fill — never the requested set.
-    let idmap = vfs::mount::idmap_for(p.mnt_id);
+    let idmap = p.idmap();
     // `AT_STATX_SYNC_TYPE` reaches the backend: validating it and then dropping
     // it cost a full attribute round trip on every `AT_STATX_DONT_SYNC` stat.
-    let mut st = match vfs::getattr::vfs_getattr_mask(&p.dentry, &p.inode, &idmap, request_mask,
+    let mut st = match vfs::getattr::vfs_getattr_mask(p.dentry(), p.inode(), &idmap, request_mask,
                                                 flags & AT_STATX_SYNC_TYPE) { Ok(st) => st, Err(e) => return -(e as i64) };
     st.uid = stat_uid(st.uid);
     st.gid = stat_gid(st.gid);
     let rdevt = vfs::Devt::from_raw(st.rdev);
     let info = StatxPathInfo {
-        mnt_id: p.mnt_id,
+        mnt_id: p.mnt_id(),
         mount_root,
         dev_major: st.dev.major(),
         dev_minor: st.dev.minor(),

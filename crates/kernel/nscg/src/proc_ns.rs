@@ -137,7 +137,7 @@ impl InodeOps for NsLinkOps {
         let target = ns_node(d);
         let inode = Arc::clone(&target);
         let dentry = vfs::d_obtain_alias(target);
-        Ok(LinkTarget::Jump(VfsPath { mnt_id: 0, dentry, inode, last_component: None }))
+        Ok(LinkTarget::Jump(VfsPath::new(0, dentry, inode, None)?))
     }
 }
 
@@ -349,16 +349,12 @@ fn mntns_install(owner: &vfs::mntns::MntNamespaceRef, cur: &sched::Task) -> i64 
         return -(Errno::Esrch.as_i32() as i64);
     }
     // Resolve "/" in the namespace just installed.
-    let root = vfs::mntns::ns_root_id(ns_id)
-        .and_then(|mnt_id| vfs::mount::root_dentry_for_mount_id(mnt_id)
-            .and_then(|d| vfs::mount::root_for_mount_id(mnt_id).map(|ino| (mnt_id, d, ino))));
-    let Some((mnt_id, dentry, inode)) = root else {
+    let Some(path) = vfs::mount::root_path_for_ns(ns_id) else {
         // Revert to the old namespace rather than leave the caller in a
         // namespace whose root it cannot resolve (Linux's error arm).
         let _ = cur.replace_mount_namespace(old);
         return -(Errno::Einval.as_i32() as i64);
     };
-    let path = vfs::VfsPath { mnt_id, dentry, inode, last_component: None };
     cur.set_fs_root(alloc::string::String::from("/"), path.clone());
     cur.set_fs_cwd(alloc::string::String::from("/"), path);
     0

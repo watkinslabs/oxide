@@ -1,6 +1,5 @@
 #![cfg(any(target_os = "oxide-kernel", test))]
 
-use alloc::sync::Arc;
 use hal::USER_VA_END;
 use syscall::errno::Errno;
 
@@ -34,11 +33,11 @@ fn resolve_confined_once(dirfd: i32, raw: &str, flags: vfs::LookupFlags) -> Resu
     // `resolve_confined`) make dirfd itself the resolution root — Linux
     // `ND_ROOT_PRESET` validates it (ENOTDIR on a non-directory) even for an
     // absolute pathname, unlike the plain `*at` family below.
-    let (mid, base) = dirfd_base(dirfd, b"resolve_confined", raw, false)?;
-    vfs::path_lookup_at_cred(base.clone(), mid, base, raw, flags, current_cred())
+    let base = dirfd_base(dirfd, b"resolve_confined", raw, false)?;
+    vfs::path_lookup_owned_cred(&base, &base, raw, flags, current_cred())
         .map_err(|e| {
             if e == vfs::VfsError::Enotdir {
-                trace_enotdir(op, dirfd, raw, b"walk", None, mid, b"");
+                trace_enotdir(op, dirfd, raw, b"walk", None, base.mnt_id(), b"");
             }
             crate::namei_common::errno_from_vfs(e)
         })
@@ -56,19 +55,19 @@ fn resolve_confined_once(dirfd: i32, raw: &str, flags: vfs::LookupFlags) -> Resu
 /// `walk()` uses anyway. Pass `false` (see `resolve_confined`) when dirfd
 /// itself IS the resolution root and must stay validated regardless of the
 /// pathname's leading slash.
-fn dirfd_base(dirfd: i32, op: &'static [u8], raw: &str, ignore_if_absolute: bool) -> Result<(u64, Arc<vfs::Dentry>), i64> {
+fn dirfd_base(dirfd: i32, op: &'static [u8], raw: &str, ignore_if_absolute: bool) -> Result<vfs::VfsPath, i64> {
     let ebadf = -(Errno::Ebadf.as_i32() as i64);
     if ignore_if_absolute && raw.as_bytes().first() == Some(&b'/') {
         let root = resolution_root_vfs().ok_or(ebadf)?.0;
-        return Ok((root.mnt_id, root.dentry));
+        return Ok(root);
     }
     let cur = current_task().ok_or(ebadf)?;
     if dirfd == AT_FDCWD {
         if let Some(p) = cur.fs_cwd_vfs() {
-            if p.mnt_id != vfs::mount::MNT_ID_NONE { return Ok((p.mnt_id, p.dentry)); }
+            if p.mnt_id() != vfs::mount::MNT_ID_NONE { return Ok(p); }
         }
         let root = resolution_root_vfs().ok_or(ebadf)?.0;
-        return Ok((root.mnt_id, root.dentry));
+        return Ok(root);
     }
     // SAFETY: running task on this CPU; sole reader of its fd_table slot.
     // Linux's path_init takes the current task's files reference for the
@@ -80,7 +79,7 @@ fn dirfd_base(dirfd: i32, op: &'static [u8], raw: &str, ignore_if_absolute: bool
         trace_enotdir(op, dirfd, raw, b"dirfd-base", Some(f.inode().file_type()), f.mnt_id(), f.dentry().absolute_path().as_slice());
         return Err(-(Errno::Enotdir.as_i32() as i64));
     }
-    Ok((f.mnt_id(), f.dentry().clone()))
+    Ok(vfs::VfsPath::from_file(&f))
 }
 
 /// # C: O(components × dir-lookup) + O(symlinks)
@@ -107,20 +106,20 @@ fn resolve_at_path_cred_once(dirfd: i32, raw: &str, mut flags: vfs::LookupFlags,
     let mounted = if dirfd == AT_FDCWD && !absolute {
         current_task().and_then(sched::Task::mounted_root_and_cwd)
     } else { None };
-    let ((root_mid, root), (mid, base), beneath) = match mounted {
+    let (root, base, beneath) = match mounted {
         Some((root, cwd)) => (root, cwd, true),
         None => {
             let (root, beneath) = resolution_root_vfs().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-            let base = if absolute { (root.mnt_id, root.dentry.clone()) }
+            let base = if absolute { root.clone() }
                 else { dirfd_base(dirfd, b"resolve_at_path", raw, true)? };
-            ((root.mnt_id, root.dentry), base, beneath)
+            (root, base, beneath)
         }
     };
     flags.beneath = flags.beneath || beneath;
-    vfs::path_lookup_at_root_cred(base, mid, root, root_mid, raw, flags, cred)
+    vfs::path_lookup_owned_cred(&base, &root, raw, flags, cred)
         .map_err(|e| {
             if e == vfs::VfsError::Enotdir {
-                trace_enotdir(b"resolve_at_path", dirfd, raw, b"walk", None, mid, b"");
+                trace_enotdir(b"resolve_at_path", dirfd, raw, b"walk", None, base.mnt_id(), b"");
             }
             crate::namei_common::errno_from_vfs(e)
         })
@@ -177,7 +176,7 @@ pub(crate) fn at_path_empty(ptr: u64) -> Result<bool, i64> {
 /// unopened number (`fd_empty`). # C: O(1)
 pub(crate) fn resolve_fd_at(dirfd: i32) -> Result<vfs::VfsPath, i64> {
     let f = open_file_at(dirfd)?;
-    Ok(vfs::VfsPath { mnt_id: f.mnt_id(), dentry: f.dentry().clone(), inode: f.inode().clone(), last_component: None })
+    Ok(vfs::VfsPath::from_file(&f))
 }
 
 /// Pin the open file description while holding the fd-table lookup lock. # C: O(1)
@@ -197,7 +196,7 @@ fn resolve_empty_at(dirfd: i32) -> Result<vfs::VfsPath, i64> {
     if dirfd == AT_FDCWD {
         let cur = current_task().ok_or(ebadf)?;
         if let Some(p) = cur.fs_cwd_vfs() {
-            if p.mnt_id != vfs::mount::MNT_ID_NONE { return Ok(p); }
+            if p.mnt_id() != vfs::mount::MNT_ID_NONE { return Ok(p); }
         }
         return Ok(resolution_root_vfs().ok_or(ebadf)?.0);
     }
@@ -224,16 +223,14 @@ pub fn resolve_at_lookup_cred(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags
 /// so their NULL path remains EFAULT.
 /// # C: O(components × dir-lookup)
 pub fn resolve_at_lookup_maybe_null(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags) -> Result<vfs::VfsPath, i64> {
-    stat_at_target(dirfd, path_ptr, flags, |file| vfs::VfsPath {
-        mnt_id: file.mnt_id(), dentry: file.dentry().clone(), inode: file.inode().clone(), last_component: None,
-    }, |path| path)
+    stat_at_target(dirfd, path_ptr, flags, vfs::VfsPath::from_file, |path| path)
 }
 
 /// Consume the pinned target and its dentry without taking extra references on the fd path.
 pub fn with_stat_target_at<T>(dirfd: i32, path_ptr: u64, flags: vfs::LookupFlags,
-                             consume: impl Fn(&vfs::Dentry, &vfs::InodeRef, u64) -> T) -> Result<T, i64> {
-    stat_at_target(dirfd, path_ptr, flags, |file| consume(file.dentry(), file.inode(), file.mnt_id()),
-        |path| consume(&path.dentry, &path.inode, path.mnt_id))
+                             consume: impl Fn(&vfs::Dentry, &vfs::InodeRef, Option<&vfs::mount::MountPin>) -> T) -> Result<T, i64> {
+    stat_at_target(dirfd, path_ptr, flags, |file| consume(file.dentry(), file.inode(), file.mount_pin()),
+        |path| consume(path.dentry(), path.inode(), path.mount_pin()))
 }
 
 /// Fetch the filename once. An empty pathname on an fd uses the pinned file,

@@ -182,7 +182,7 @@ pub fn register(p: &str, fs: Arc<dyn FileSystem>) -> KResult<()> {
         return vfs::mount::register_typed(ty, Some(raw_dentry(p)), fs);
     }
     let target = mount_target(p);
-    vfs::mount::register_typed_at(ty, Some(target.mountpoint), fs, Some(target.parent.mnt_id))
+    vfs::mount::register_typed_at(ty, Some(target.mountpoint), fs, Some(target.parent.mnt_id()))
 }
 #[allow(dead_code)]
 pub fn register_bind(p: &str, fs: Arc<dyn FileSystem>, root: InodeRef) -> KResult<()> {
@@ -192,7 +192,7 @@ pub fn register_bind(p: &str, fs: Arc<dyn FileSystem>, root: InodeRef) -> KResul
         return vfs::mount::register_bind_typed(ty, Some(raw_dentry(p)), fs, root);
     }
     let target = mount_target(p);
-    vfs::mount::register_bind_typed_at(ty, Some(target.mountpoint), fs, root, Some(target.parent.mnt_id))
+    vfs::mount::register_bind_typed_at(ty, Some(target.mountpoint), fs, root, Some(target.parent.mnt_id()))
 }
 #[allow(dead_code)]
 pub fn unregister(p: &str) -> usize { vfs::mount::unregister(&dentry(p)) }
@@ -217,12 +217,12 @@ pub fn bind_submounts_rec(src: &str, tgt: &str) -> usize {
         .expect("recursive bind source resolves");
     let target = mount_target(tgt);
     let target_d = target.mountpoint.clone();
-    let target_parent = target.parent.mnt_id;
+    let target_parent = target.parent.mnt_id();
     if vfs::mount::mount_at_path_exact(&target_d).is_none() {
-        vfs::mount::register_bind_clone_under(target_parent, target_d.clone(), source.mnt_id, source.dentry.clone())
+        vfs::mount::register_bind_clone_under(target_parent, target_d.clone(), source.mnt_id(), source.dentry().clone())
             .expect("recursive bind top clone");
     }
-    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id), &source.dentry, &target_d, Some(target_parent))
+    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id()), source.dentry(), &target_d, Some(target_parent))
 }
 #[allow(dead_code)]
 pub fn set_propagation(p: &str, kind: Propagation) -> KResult<()> {
@@ -275,7 +275,7 @@ pub fn mount_at_path_exact(p: &str) -> Option<Arc<vfs::mount::Mount>> {
         return vfs::mount::mount_at_path_exact(&raw_dentry(p));
     }
     let target = mount_target(p);
-    vfs::mount::mount_at_path_exact_under(target.parent.mnt_id, &target.mountpoint)
+    vfs::mount::mount_at_path_exact_under(target.parent.mnt_id(), &target.mountpoint)
 }
 
 // Silence unused-import warnings in test binaries that pull in `common` but

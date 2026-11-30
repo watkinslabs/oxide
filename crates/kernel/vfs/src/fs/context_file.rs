@@ -38,8 +38,8 @@ pub fn new_fs_context_file(fc: FsContext, cred: FileCred, make_dentry: impl FnOn
     let inode = InodeHold::adopt(InodeBuilder::new(crate::get_next_ino().into(),
         mk_mode(FileType::Regular, 0o600), default_inode_ops(), default_file_ops()).build());
     let dentry = make_dentry(inode.inode().clone());
-    let file = File::new_at_fop(inode.inode().clone(), dentry.clone(), OpenFlags::O_RDWR,
-        0, cred, file_ops());
+    let path = crate::VfsPath::anonymous(dentry.clone(), inode.inode().clone());
+    let file = File::new_path_fop(&path, OpenFlags::O_RDWR, cred, file_ops());
     crate::dcache::dput(dentry);
     let slot = Box::new(ContextSlot { lock: VfsRwsem::new(), context: UnsafeCell::new(fc) });
     file.set_private_data(Box::into_raw(slot) as u64);

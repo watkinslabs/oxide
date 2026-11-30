@@ -117,7 +117,7 @@ pub(super) fn register_filesystems() {
             let root = vfs::namei::root_dentry().ok_or(syscall::errno::Errno::Enoent)?;
             let path = vfs::namei::path_lookup_path(root.clone(), root, p, vfs::LookupFlags::default())
                 .map_err(overlayfs::err::to_errno)?;
-            Ok(vfs::InodeHold::acquire(&path.inode))
+            Ok(vfs::InodeHold::acquire(path.inode()))
         };
         let fs = overlayfs::OverlayFs::open_with_cred(d, &resolve, in_initial_user_ns(), creator_cred)
             .map_err(overlayfs::err::to_vfs)?;

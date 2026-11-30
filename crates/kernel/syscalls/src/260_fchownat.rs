@@ -21,7 +21,7 @@ pub fn sys_fchownat(args: &SyscallArgs) -> i64 {
     let empty_path = crate::namei_common::read_user_path(args.a1).map(|p| p.is_empty()).unwrap_or(false);
     let flags = args.a4 as u32;
     let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
-    let (inode, mnt_id) = match resolve_at_target_mnt(args.a0 as i32, args.a1, flags, follow) {
+    let path = match resolve_at_target_mnt(args.a0 as i32, args.a1, flags, follow) {
         Ok(p) => p, Err(rv) => {
             #[cfg(feature = "debug-mount")]
             if empty_path { log_fchownat_empty(args.a0 as i32, rv); }
@@ -32,7 +32,7 @@ pub fn sys_fchownat(args: &SyscallArgs) -> i64 {
             return rv;
         }
     };
-    let rv = do_chown(&inode, mnt_id, args.a2 as u32, args.a3 as u32);
+    let rv = do_chown(&path, args.a2 as u32, args.a3 as u32);
     #[cfg(feature = "debug-mount")]
     if empty_path { log_fchownat_empty(args.a0 as i32, rv); }
     #[cfg(feature = "debug-mount")]

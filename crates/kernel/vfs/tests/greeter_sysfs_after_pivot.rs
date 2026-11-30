@@ -112,10 +112,10 @@ fn recursive_bind_root_onto(root: &Arc<Dentry>, stage_path: &str) -> Arc<Dentry>
     let source_mnt = vfs::mount::root_mount_id(ns.id()).expect("source root mount");
     let stage = vfs::path_lookup_at_root_cred(root.clone(), source_mnt, root.clone(), source_mnt,
         stage_path, LookupFlags::default(), vfs::Cred::root()).expect("stage dir");
-    vfs::mount::register_bind_clone_under(stage.mnt_id, stage.dentry.clone(), source_mnt, root.clone())
+    vfs::mount::register_bind_clone_under(stage.mnt_id(), stage.dentry().clone(), source_mnt, root.clone())
         .expect("top bind");
-    vfs::mount::bind_submounts_rec_at(Some(source_mnt), root, &stage.dentry, Some(stage.mnt_id));
-    stage.dentry
+    vfs::mount::bind_submounts_rec_at(Some(source_mnt), root, stage.dentry(), Some(stage.mnt_id()));
+    stage.dentry().clone()
 }
 
 /// After systemd relocates the sandbox root (MS_MOVE stage -> /), logind resolves

@@ -56,16 +56,16 @@ fn access_lookup_uses_selected_cred_for_intermediate_dirs() {
 
     let wrong_split_truth = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), effective.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &real));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &real));
     assert_eq!(wrong_split_truth, Ok(()));
 
     let linux_access = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), real.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &real));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &real));
     assert_eq!(linux_access, Err(VfsError::Eacces));
 
     let linux_faccessat2_eaccess = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), effective.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &effective));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &effective));
     assert_eq!(linux_faccessat2_eaccess, Ok(()));
 }

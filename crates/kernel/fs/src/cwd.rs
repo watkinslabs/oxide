@@ -32,23 +32,16 @@ pub fn getcwd_path() -> Result<String, i64> {
     let Some(cur) = sched::current() else {
         return Err(-(Errno::Einval.as_i32() as i64));
     };
-    let snapshot = cur.fs_context_snapshot();
+    let (root, pwd) = cur.fs_context().path_pair();
     // No pwd path installed yet (pre-`chdir` init context) — the pwd is the
     // filesystem root, which is what the context was constructed with.
-    let Some(pwd) = snapshot.cwd_vfs() else { return Ok(String::from("/")) };
-    if pwd.dentry.is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
-    let absolute = vfs::mount::render_path_for_mount(pwd.mnt_id, &pwd.dentry);
-    let root = snapshot.root_vfs()
-        .map(|r| vfs::mount::render_path_for_mount(r.mnt_id, &r.dentry));
-    // `project_path_under_root(_, None)` is the unconfined `/` root.
-    let confine = root.as_deref().filter(|r| *r != "/");
-    let rendered = match vfs::mount::project_path_under_root(&absolute, confine) {
-        Some(path) => path,
-        None => {
-            let mut out = String::from(UNREACHABLE_PREFIX);
-            out.push_str(&absolute);
-            out
-        }
+    let Some(pwd) = pwd else { return Ok(String::from("/")) };
+    if pwd.dentry().is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
+    let (suffix, reached) = vfs::mount::render_path_from_root(&pwd, root.as_ref());
+    let rendered = if reached { suffix } else {
+        let mut path = String::from(UNREACHABLE_PREFIX);
+        path.push_str(&suffix);
+        path
     };
     // Linux measures the NUL-terminated length against PATH_MAX.
     if rendered.len() + 1 > vfs::path::PATH_MAX {
@@ -63,16 +56,16 @@ pub fn getcwd_path() -> Result<String, i64> {
 /// is why `fchdir` is permission-checked at all — both run the same
 /// `MAY_EXEC | MAY_CHDIR` test. # C: O(depth)
 pub fn set_fs_pwd(path: VfsPath, cred: &vfs::Cred) -> i64 {
-    if !matches!(path.inode.file_type(), FileType::Directory) {
+    if !matches!(path.inode().file_type(), FileType::Directory) {
         return -(Errno::Enotdir.as_i32() as i64);
     }
     let Some(cur) = sched::current() else {
         return -(Errno::Einval.as_i32() as i64);
     };
-    if let Err(e) = vfs::inode_permission(&path.inode, vfs::MAY_EXEC, cred) {
+    if let Err(e) = vfs::inode_permission(path.inode(), vfs::MAY_EXEC, cred) {
         return -(e as i64);
     }
-    let rendered = vfs::mount::render_path_for_mount(path.mnt_id, &path.dentry);
+    let (rendered, _) = vfs::mount::render_path_from_root(&path, None);
     cur.set_fs_cwd(rendered, path);
     0
 }
@@ -95,17 +88,17 @@ pub fn set_fs_pwd(path: VfsPath, cred: &vfs::Cred) -> i64 {
 /// `CLONE_FS` sibling sees the new root and a `fork(2)` child gets a private
 /// copy of it. # C: O(depth)
 pub fn set_fs_root(path: VfsPath, cred: &vfs::Cred, permitted: impl FnOnce() -> bool) -> i64 {
-    if !matches!(path.inode.file_type(), FileType::Directory) {
+    if !matches!(path.inode().file_type(), FileType::Directory) {
         return -(Errno::Enotdir.as_i32() as i64);
     }
     let Some(cur) = sched::current() else {
         return -(Errno::Einval.as_i32() as i64);
     };
-    if let Err(e) = vfs::inode_permission(&path.inode, vfs::MAY_EXEC, cred) {
+    if let Err(e) = vfs::inode_permission(path.inode(), vfs::MAY_EXEC, cred) {
         return -(e as i64);
     }
     if !permitted() { return -(Errno::Eperm.as_i32() as i64); }
-    let rendered = vfs::mount::render_path_for_mount(path.mnt_id, &path.dentry);
+    let (rendered, _) = vfs::mount::render_path_from_root(&path, None);
     cur.set_fs_root(rendered, path);
     0
 }

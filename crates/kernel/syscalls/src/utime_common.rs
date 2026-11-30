@@ -9,7 +9,6 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 use vfs::Timespec64;
-use vfs::InodeRef;
 
 pub(crate) use crate::utimes_abi::AT_FDCWD;
 
@@ -71,7 +70,7 @@ pub(crate) fn now() -> Timespec64 {
 /// `notify_change` enforce EROFS.
 /// # C: O(N_path)
 pub(crate) fn resolve_target(dirfd: i32, path_ptr: u64, no_follow: bool, empty: bool)
-    -> Result<(InodeRef, u64), i64>
+    -> Result<vfs::VfsPath, i64>
 {
     // `do_utimes`: a NULL pathname selects the fd form
     // ONLY when `dfd` is a real descriptor. With AT_FDCWD it falls through to
@@ -88,7 +87,7 @@ pub(crate) fn resolve_target(dirfd: i32, path_ptr: u64, no_follow: bool, empty: 
         let f = match fdt.get(dirfd) {
             Ok(f) => f, Err(_) => return Err(-(Errno::Ebadf.as_i32() as i64)),
         };
-        return Ok((f.inode().clone(), f.mnt_id()));
+        return Ok(vfs::VfsPath::from_file(&f));
     }
     let lf = vfs::LookupFlags {
         no_follow_final: no_follow,
@@ -96,6 +95,5 @@ pub(crate) fn resolve_target(dirfd: i32, path_ptr: u64, no_follow: bool, empty: 
         empty,
         ..Default::default()
     };
-    let p = crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)?;
-    Ok((p.inode, p.mnt_id))
+    crate::pathresolve::resolve_at_lookup(dirfd, path_ptr, lf)
 }

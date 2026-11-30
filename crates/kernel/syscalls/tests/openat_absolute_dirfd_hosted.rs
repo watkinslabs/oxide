@@ -156,7 +156,7 @@ fn build_root() -> std::sync::Arc<Dentry> {
 }
 
 fn root_vfs_path(root_dentry: &std::sync::Arc<Dentry>) -> VfsPath {
-    VfsPath { mnt_id: 1, dentry: root_dentry.clone(), inode: root_dentry.inode().unwrap(), last_component: None }
+    VfsPath::new(0, root_dentry.clone(), root_dentry.inode().unwrap(), None).unwrap()
 }
 
 fn mk_file(_ino: u64, inode: InodeRef) -> vfs::FileRef {
@@ -178,7 +178,7 @@ fn absolute_path_ignores_non_directory_dirfd() {
 
     let p = at::resolve_at_path_cred(non_dir_fd, "/thing", LookupFlags::default(), vfs::Cred::root())
         .expect("absolute path resolves through the real root; dirfd is ignored");
-    assert_eq!(p.inode.ino(), 50);
+    assert_eq!(p.inode().ino(), 50);
     reset();
 }
 
@@ -194,7 +194,7 @@ fn absolute_path_ignores_invalid_dirfd() {
 
     let p = at::resolve_at_path_cred(99, "/thing", LookupFlags::default(), vfs::Cred::root())
         .expect("absolute path resolves without ever fetching dirfd 99");
-    assert_eq!(p.inode.ino(), 50);
+    assert_eq!(p.inode().ino(), 50);
     reset();
 }
 

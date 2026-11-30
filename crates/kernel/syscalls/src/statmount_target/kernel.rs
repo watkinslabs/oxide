@@ -52,8 +52,8 @@ pub(crate) fn may_admin_ns(ns: u64) -> bool {
 pub(crate) fn caller_fs_root() -> Option<(u64, Arc<vfs::dentry::Dentry>)> {
     let cur = sched::live::current()?;
     let p = cur.fs_context_snapshot().root_vfs()?;
-    if p.mnt_id == vfs::mount::MNT_ID_NONE { return None; }
-    Some((p.mnt_id, p.dentry))
+    if p.mnt_id() == vfs::mount::MNT_ID_NONE { return None; }
+    Some((p.mnt_id(), p.dentry().clone()))
 }
 
 /// The caller's user namespace — the frame `statmount`'s reported id mappings

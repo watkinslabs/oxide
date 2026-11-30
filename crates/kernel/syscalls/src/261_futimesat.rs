@@ -32,7 +32,7 @@ pub fn sys_futimesat(args: &SyscallArgs) -> i64 {
     };
     // `do_utimes(dfd, filename, tstimes, 0)`: flags are hard-zero, so the
     // lookup always follows a trailing symlink.
-    let (inode, mnt_id) = match resolve_target(dirfd, path_ptr, false, false) {
+    let path = match resolve_target(dirfd, path_ptr, false, false) {
         Ok(t) => t, Err(rv) => return rv,
     };
     let now = now();
@@ -40,5 +40,5 @@ pub fn sys_futimesat(args: &SyscallArgs) -> i64 {
         Some(t) => iattr_from_times(t, now),
         None => iattr_touch(now),
     };
-    crate::perms_common::notify_change(&inode, mnt_id, ia)
+    crate::perms_common::notify_change(&path, ia)
 }

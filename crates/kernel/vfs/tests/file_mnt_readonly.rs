@@ -67,7 +67,7 @@ fn mount_at(at: &str) -> Arc<Mount> {
 fn wfile(mnt_id: u64) -> vfs::FileRef {
     let ino: InodeRef = rw_file();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
-    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root())
+    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn device_write_through_mnt_readonly_succeeds() {
     m.flags.store(MNT_RDONLY, Ordering::Release);
     let ino = char_file();
     let d = Dentry::new(None, "dev".into(), Arc::clone(&ino));
-    let f = File::new_at(ino, d, OpenFlags::O_WRONLY, m.mnt_id, vfs::FileCred::root());
+    let f = File::new_at(ino, d, OpenFlags::O_WRONLY, m.mnt_id, vfs::FileCred::root()).unwrap();
     assert_eq!(f.write(b"device"), Ok(6), "device f_op remains writable on RO mount");
     assert_eq!(f.write_iter(&[b"x".as_slice()]), Ok(1));
 }

@@ -19,7 +19,7 @@ fn reg_inode(ino: u64) -> InodeRef {
 
 fn path(dentry: Arc<Dentry>) -> VfsPath {
     let inode = dentry.inode().expect("test dentry inode");
-    VfsPath { mnt_id: 1, dentry, inode, last_component: None }
+    VfsPath::new(0, dentry, inode, None).unwrap()
 }
 
 fn target(d: &Arc<Dentry>) -> Target {

@@ -253,8 +253,7 @@ pub(crate) fn resolve_shebang_chain(
 pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
     let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
         .ok_or(-(Errno::Eacces.as_i32() as i64))?;
-    let file = vfs::file::open_file_at(vp.inode.clone(), vp.dentry.clone(), vfs::OpenFlags::O_RDONLY,
-        vp.mnt_id, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
+    let file = vfs::file::open_file_path(&vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
     let path = file.dentry().dentry_path(None);
     Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
 }
@@ -266,7 +265,7 @@ pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vm
 /// # C: O(components) + O(size/PAGE)
 pub(crate) fn open_interp(path: &[u8]) -> Option<elf_load::InterpImage> {
     let (blob, vp) = crate::pathresolve::open_exec(path).ok()?;
-    let dev = vp.inode.fsid();
+    let dev = vp.inode().fsid();
     Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp).ok()?), dev })
 }
 

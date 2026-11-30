@@ -22,7 +22,7 @@ pub fn root_dentry() -> Option<Arc<vfs::Dentry>> {
         let g = ROOT_DENTRY.lock();
         if let Some(d) = g.as_ref() { return Some(d.clone()); }
     }
-    let d = vfs::mount::root_path_for_ns(vfs::mount::current_ns()).map(|p| p.dentry)?;
+    let d = vfs::mount::root_path_for_ns(vfs::mount::current_ns()).map(|p| p.dentry().clone())?;
     let mut g = ROOT_DENTRY.lock();
     Some(g.get_or_insert(d).clone())
 }
@@ -40,13 +40,13 @@ pub(super) fn resolution_root_vfs() -> Option<(vfs::VfsPath, bool)> {
         if let Some(p) = namespace_root() { return Some((p, false)); }
         let global = root_dentry()?;
         let inode = global.inode()?;
-        Some((vfs::VfsPath { mnt_id: vfs::mount::MNT_ID_NONE, dentry: global, inode, last_component: None }, false))
+        Some((vfs::VfsPath::new(vfs::mount::MNT_ID_NONE, global, inode, None).ok()?, false))
     };
     let Some(cur) = sched::live::current() else {
         return default_root();
     };
     if let Some(p) = cur.fs_root_vfs() {
-        if p.mnt_id == vfs::mount::MNT_ID_NONE {
+        if p.mnt_id() == vfs::mount::MNT_ID_NONE {
             if let Some(p) = namespace_root() { return Some((p, false)); }
         } else {
             return Some((p, true));

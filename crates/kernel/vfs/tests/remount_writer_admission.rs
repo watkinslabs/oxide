@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use vfs::{FileType, InodeBuilder, InodeRef, KResult, VfsError};
 use vfs::fs::FileSystem;
 use vfs::mount::*;
-use vfs::superblock::{next_anon_dev, SbStatFs, SuperBlock, SuperOps, SB_RDONLY};
+use vfs::superblock::{next_anon_dev, SbStatFs, SuperOps, SB_RDONLY};
 
 struct Backend {
     reached: Barrier,
@@ -52,10 +52,11 @@ fn paused_readonly_backend_closes_aliases_and_rollback_restores_admission() {
     let ops = Arc::new(Backend { reached: Barrier::new(2), resume: Barrier::new(2), fail: AtomicBool::new(true) });
     let fs: Arc<dyn FileSystem> = Arc::new(Fs(ops.clone()));
     common::register("/", fs.clone()).unwrap();
-    let sb: Arc<SuperBlock> = common::realize_sb(fs.clone(), fs.root(), next_anon_dev(), "remount-test".into());
-    attach_sb_with_flags(Some(common::dentry("/tree")), sb.clone(), 0).unwrap();
-    assert!(sb.grab_active());
-    attach_sb_with_flags(Some(common::dentry("/tree/alias")), sb.clone(), 0).unwrap();
+    let first = common::realize_active_sb(fs.clone(), fs.root(), next_anon_dev(), "remount-test".into());
+    let sb = first.sb().clone();
+    attach_sb_with_flags(Some(common::dentry("/tree")), first, 0).unwrap();
+    let alias = vfs::ActiveSuper::acquire(&sb).unwrap();
+    attach_sb_with_flags(Some(common::dentry("/tree/alias")), alias, 0).unwrap();
     let m = common::mount_at_path_exact("/tree").unwrap();
     let alias = common::mount_at_path_exact("/tree/alias").unwrap();
 

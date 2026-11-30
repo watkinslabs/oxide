@@ -21,6 +21,8 @@ Ordinary exec preserves `SIG_IGN` and resets caught handlers and action metadata
 signal honors these dispositions. A forced synchronous fault can explicitly
 restore its default action and unblock the signal before queueing it.
 
+Task filesystem contexts own coherent VFS root/pwd paths. Lookup snapshots retain those paths under the context lock without mount-registry acquisition. Replacement releases displaced paths after unlocking. Namespace remap acquires both destination paths before publication and commits both or neither. Pivot fixup receives pre-retained exact paths and performs no fallible identity reconstruction after topology commit.
+
 ## 2
 
 - Inputs: context switch (`14`), locks/per-CPU storage (`06`), timer/reschedule

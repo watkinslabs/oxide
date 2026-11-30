@@ -39,7 +39,7 @@ impl InodeFileBacking {
 pub(crate) fn anonymous_file(created: vfs::InodeHold) -> vfs::FileRef {
     let inode = created.inode();
     let dentry = vfs::dcache::d_alloc_pseudo("anon", inode.clone(), &crate::anon_dname::MEMFD_OPS);
-    vfs::File::new_at(inode.clone(), dentry, vfs::OpenFlags::O_RDWR, 0, sched::cred::current_vfs_file_cred())
+    vfs::File::new_anonymous(inode.clone(), dentry, vfs::OpenFlags::O_RDWR, sched::cred::current_vfs_file_cred())
 }
 
 const PAGE: usize = 4096;

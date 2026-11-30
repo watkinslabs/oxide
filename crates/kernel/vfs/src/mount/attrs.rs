@@ -146,6 +146,9 @@ pub fn mnt_drop_write(m: &Mount) {
 pub struct MountWriteGuard(Option<MountPin>);
 
 impl MountWriteGuard {
+    /// Original attachment retained throughout this write admission. # C: O(1)
+    pub fn mount_pin(&self) -> Option<&MountPin> { self.0.as_ref() }
+
     /// Filesystem pinned by this mutation's mount. # C: O(1)
     pub fn superblock(&self) -> Option<&SuperBlock> {
         self.0.as_ref().map(|pin| pin.mount().sb().as_ref())

@@ -153,11 +153,9 @@ pub fn umount_facts(mnt_id: u64, flags: u64, caller_root: Option<u64>, may_remou
         locked: m.is_locked(),
         has_parent: m.parent_id.load(core::sync::atomic::Ordering::Acquire) != m.mnt_id,
         has_children: m.has_child_mounts(),
-        // Linux counts the parent's reference plus this syscall's own, so an
-        // idle mount reads exactly 2. Oxide's `mnt_count` counts only the
-        // EXTRA pins beyond those two, so an idle mount reads 0 — shift it
-        // into Linux's space rather than rewriting the rung's constant.
-        ref_count: EXPIRE_REQUIRED_REFS.saturating_add(m.mnt_count().max(0) as u32),
+        // Tree ownership plus the syscall's retained lookup path are the
+        // two idle references. Additional owners make expiry busy.
+        ref_count: m.total_mnt_count().max(0) as u32,
         was_expiry_marked,
         may_remount_root,
     })
