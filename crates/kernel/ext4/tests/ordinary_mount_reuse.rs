@@ -1,6 +1,8 @@
 //! A second ordinary mount must not replay or close a live ext4 journal.
 extern crate alloc;
 mod common;
+#[path = "ordinary_mount_reuse/shutdown.rs"]
+mod shutdown;
 
 use common::crash::CrashDisk;
 use ext4::rootfs::Ext4Mount;
