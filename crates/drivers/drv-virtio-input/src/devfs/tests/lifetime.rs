@@ -206,3 +206,46 @@ fn in_flight_fanout_survives_client_close_and_excludes_later_open() {
     assert_ne!(first.poll() & POLL_IN, 0);
     assert!(unpublish_exact(&endpoint));
 }
+
+#[test]
+fn hardware_key_reaches_native_once_and_each_evdev_reader_once() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static PRESSES: AtomicUsize = AtomicUsize::new(0);
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    let _serial = super::serialize();
+    crate::devfs::init();
+    let mut model = input::VirtioInputDev::empty_platform_boxed(0xf004);
+    model.ev_bits[0] |= 1 << crate::EV_KEY;
+    model.key_bits.bits[KEY_STATE_BYTE] |= KEY_STATE_MASK;
+    let dev = input::install_and_publish_handle(model).unwrap();
+    let endpoint = crate::devfs::current_endpoint(dev.evdev_id).unwrap();
+    let readers = [open(endpoint.clone()), open(endpoint)];
+    input::set_native_key_hook(Some(|key, down, repeat| {
+        assert_eq!(key, KEY_CODE);
+        assert!(!repeat);
+        let count = if down { &PRESSES } else { &RELEASES };
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    }));
+    for state in [1, 0] {
+        assert!(dev.report(crate::EV_KEY, KEY_CODE, state));
+        assert!(dev.report(crate::EV_SYN, crate::SYN_REPORT, 0));
+    }
+    input::set_native_key_hook(None);
+    assert_eq!(PRESSES.load(Ordering::Relaxed), 1);
+    assert_eq!(RELEASES.load(Ordering::Relaxed), 1);
+    for reader in readers {
+        let mut data = [0; 4 * INPUT_EVENT_BYTES];
+        assert_eq!(reader.read(&mut data), Ok(data.len()));
+        assert_eq!(record(&data, 0), (crate::EV_KEY, KEY_CODE, 1));
+        assert_eq!(record(&data, 1), (crate::EV_SYN, crate::SYN_REPORT, 0));
+        assert_eq!(record(&data, 2), (crate::EV_KEY, KEY_CODE, 0));
+        assert_eq!(record(&data, 3), (crate::EV_SYN, crate::SYN_REPORT, 0));
+        assert_eq!(reader.read(&mut data), Err(vfs::VfsError::Eagain));
+        vfs::file::fput_close_sync(reader);
+    }
+    dev.disconnect();
+    assert!(dev.unpublish_evdev());
+    assert!(dev.remove().is_some());
+}
