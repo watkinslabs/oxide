@@ -187,17 +187,9 @@ impl File {
         crate::mount::mount_write_guard_pin(self.mnt.clone())
     }
 
-    /// True iff a write through this open file description must be refused
-    /// `EROFS` because its mount or backing superblock is read-only (Linux
-    /// `mnt_want_write` → `__mnt_want_write` + `sb_rdonly`). Reads the mount
-    /// the file was opened THROUGH (the captured `f_path.vfsmount`, recovered
-    /// by `mnt_id`) — O(1) by mount-id lookup — instead of re-deriving the
-    /// absolute pathname and re-walking it on every write, which could resolve
-    /// a DIFFERENT mount than the one the file was opened through if the tree
-    /// changed since open. An anon file (`mnt_id == 0`: pipe/socket/eventfd/…)
-    /// has no vfsmount and is never mount-RO-blocked; its backend governs
-    /// writability directly.
-    /// # C: O(log N)
+    /// Refuse writes when the retained mount or its superblock is read-only.
+    /// The original attachment remains authoritative after namespace detach.
+    /// Anonymous and special files leave admission to their backend. # C: O(1)
     pub(super) fn mnt_readonly(&self) -> bool {
         // Linux `mnt_want_write` protects filesystem data. Character and block
         // device writes are driver operations and remain valid on a read-only

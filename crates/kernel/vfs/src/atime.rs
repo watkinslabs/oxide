@@ -63,14 +63,27 @@ pub fn touch_atime_needed(c: &AtimeCtx, now: Timespec64) -> bool {
 /// lazytime exists for: a read-mostly workload otherwise pays a metadata write
 /// per file per relatime interval. # C: O(1) [+ one backend inode write]
 pub fn touch_atime(mnt_id: u64, inode: &InodeRef) {
+    let pin = crate::mount::MountPin::by_id(mnt_id);
+    if mnt_id != 0 && pin.is_none() { return; }
+    touch_atime_on(pin.as_ref().map(|p| p.mount().as_ref()), inode);
+}
+
+fn touch_atime_on(m: Option<&crate::mount::Mount>, inode: &InodeRef) {
     let raw = realtime_now_ns();
     if raw == 0 { return; }
     let now = current_time(inode, raw);
-    let c = atime_ctx(mnt_flags_for(mnt_id), inode);
+    let c = atime_ctx(m.map_or(0, |m| m.flags()), inode);
     if !touch_atime_needed(&c, now) { return; }
-    let sb = inode.i_sb();
+    let sb = m.map(|m| m.sb().clone()).or_else(|| inode.i_sb());
     if let Some(sb) = &sb { if !sb.sb_start_write_trylock() { return; } }
+    if let Some(m) = m {
+        if !crate::mount::mnt_try_get_write_access(m) {
+            if let Some(sb) = &sb { sb.sb_end_write(); }
+            return;
+        }
+    }
     let _ = crate::writeback::inode_update_time(inode, now, S_ATIME, raw);
+    if let Some(m) = m { crate::mount::mnt_put_write_access(m); }
     if let Some(sb) = sb { sb.sb_end_write(); }
 }
 
@@ -89,5 +102,6 @@ pub fn file_type_tracks_atime(ft: FileType) -> bool {
 pub fn file_accessed(file: &crate::File) {
     if file.flags().contains(OpenFlags::O_NOATIME) { return; }
     if !file_type_tracks_atime(file.inode().file_type()) { return; }
-    touch_atime(file.mnt_id(), file.inode());
+    let m = file.vfsmount();
+    if file.mnt_id() == 0 || m.is_some() { touch_atime_on(m.as_deref(), file.inode()); }
 }

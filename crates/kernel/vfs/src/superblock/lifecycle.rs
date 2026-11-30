@@ -74,7 +74,7 @@ impl SuperBlock {
     /// Admit optional background mutation without waiting for thaw. # C: O(1)
     pub fn sb_start_write_trylock(&self) -> bool {
         let _g = FREEZE_WAIT_LOCK.lock();
-        if self.is_readonly() || self.sb_freeze_level() >= SB_FREEZE_WRITE { return false; }
+        if self.is_readonly() || self.readonly_transition() || self.sb_freeze_level() >= SB_FREEZE_WRITE { return false; }
         self.s_writers_count[(SB_FREEZE_WRITE - 1) as usize].fetch_add(1, Ordering::AcqRel);
         true
     }
@@ -82,7 +82,7 @@ impl SuperBlock {
     fn start_writer(&self, level: u32) -> bool {
         loop {
             let _g = FREEZE_WAIT_LOCK.lock();
-            if self.is_readonly() { return false; }
+            if self.is_readonly() || (level != SB_FREEZE_FS && self.readonly_transition()) { return false; }
             if self.sb_freeze_level() < level {
                 self.s_writers_count[(level - 1) as usize].fetch_add(1, Ordering::AcqRel);
                 return true;

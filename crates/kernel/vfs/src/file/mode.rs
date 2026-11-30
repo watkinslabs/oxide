@@ -25,6 +25,8 @@ bitflags::bitflags! {
         const EXEC   = 0x0000_0020;
         /// FMODE_PATH — O_PATH descriptor (no read/write, fd-ref only).
         const PATH   = 0x0000_4000;
+        /// Mount write access held by this open description.
+        const WRITER = 0x0001_0000;
         /// FMODE_OPENED — `do_dentry_open` reached the point past `f_op->open`
         /// (the description is fully opened). Linux `(1 << 19)`.
         const OPENED  = 0x0008_0000;

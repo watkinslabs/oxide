@@ -59,6 +59,10 @@ pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, c
 mod new_namespace;
 pub use new_namespace::{create_new_namespace, NsMountSource};
 
+mod write_access;
+pub use write_access::{mnt_get_write_access, mnt_put_write_access};
+pub(crate) use write_access::mnt_try_get_write_access;
+
 mod propagation;
 pub use propagation::{change_type_by_id, join_peer_group, peer_group_of, propagate_mount, set_group,
     set_propagation, set_propagation_recursive};

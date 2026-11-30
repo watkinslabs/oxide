@@ -133,3 +133,53 @@ fn open_description_keeps_detached_mount_alive_until_final_close() {
     assert_eq!(m.mnt_count(), 0);
     assert_eq!(m.sb().s_active(), 0, "last close performs deferred teardown");
 }
+
+#[test]
+fn writable_open_blocks_readonly_remount_but_not_freeze() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD8);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/writer", fs(0x5)).unwrap();
+    let m = common::mount_at_path_exact("/writer").unwrap();
+    let ino = InodeBuilder::new(0xD80, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
+        .sb(Arc::downgrade(m.sb())).build();
+    let file = vfs::file::open_file_at(ino.clone(), vfs::Dentry::new_root(ino.clone()), vfs::OpenFlags::O_RDWR,
+        m.mnt_id, vfs::FileCred::root(), None).unwrap();
+    assert_eq!(m.writers(), 1);
+    assert_eq!(m.sb().sb_writers(), 0, "an idle descriptor does not block snapshots");
+    assert_eq!(m.sb().freeze_super(), Ok(()));
+    assert_eq!(m.sb().thaw_super(), Ok(()));
+    let duplicate = file.clone();
+    assert_eq!(vfs::mount::remount_flags_by_id(m.mnt_id, vfs::mount::MS_RDONLY), Err(vfs::VfsError::Ebusy));
+    drop(file);
+    assert_eq!(m.writers(), 1);
+    drop(duplicate);
+    assert_eq!(m.writers(), 0);
+    assert_eq!(ino.writecount(), 0);
+    assert_eq!(vfs::mount::remount_flags_by_id(m.mnt_id, vfs::mount::MS_RDONLY), Ok(()));
+}
+
+#[test]
+fn backend_release_keeps_mount_write_access_until_it_finishes() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD9);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/release", fs(0x6)).unwrap();
+    let m = common::mount_at_path_exact("/release").unwrap();
+    struct ReleaseOps { mount: Arc<vfs::mount::Mount> }
+    impl vfs::FileOps for ReleaseOps {
+        fn on_release_file(&self, file: &vfs::File) {
+            assert_eq!(self.mount.writers(), 1, "backend close still owns mount write access");
+            assert_eq!(file.inode().writecount(), 1);
+            assert_eq!(self.mount.sb().sb_writers(), 0);
+        }
+    }
+    let ops = Arc::new(ReleaseOps { mount: m.clone() });
+    let ino = InodeBuilder::new(0xD90, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), ops)
+        .sb(Arc::downgrade(m.sb())).build();
+    let file = vfs::file::open_file_at(ino.clone(), vfs::Dentry::new_root(ino.clone()), vfs::OpenFlags::O_RDWR,
+        m.mnt_id, vfs::FileCred::root(), None).unwrap();
+    drop(file);
+    assert_eq!(m.writers(), 0);
+    assert_eq!(ino.writecount(), 0);
+}

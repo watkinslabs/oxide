@@ -134,6 +134,7 @@ pub fn mnt_setattr_detached_tree(
     if tree.is_empty() { return Err(VfsError::Einval); }
     let _write = MOUNT_WRITE.lock();
 
+    let mut holds = Vec::new();
     for (index, node) in tree.iter().enumerate() {
         if !recursive && index != 0 { continue; }
         let new = recalc(&node.m, set, clr);
@@ -141,6 +142,10 @@ pub fn mnt_setattr_detached_tree(
         if let Some(req) = idmap.as_ref() {
             let already = !node.m.idmap().is_identity();
             can_idmap_mount(idmap_facts_for(node.m.sb(), req, already, true))?;
+        }
+        if idmap.is_some() || (new & MNT_RDONLY != 0 && node.m.flags() & MNT_RDONLY == 0) {
+            holds.try_reserve(1).map_err(|_| VfsError::Enomem)?;
+            holds.push(write_access::WriterHold::new(&node.m)?);
         }
     }
 
@@ -188,13 +193,14 @@ pub fn mnt_setattr_attached(
         alloc::vec![top]
     };
 
+    let mut holds = Vec::new();
     for mount in mounts.iter() {
         let old = mount.flags();
         let new = (old & !(clr & MNT_OPTION_MASK)) | (set & MNT_OPTION_MASK);
         if !can_change_locked_flags(mount, new) { return Err(VfsError::Eperm); }
-        if set & MNT_RDONLY != 0 && old & MNT_RDONLY == 0
-            && mount.mnt_writers.load(Ordering::Acquire) > 0 {
-            return Err(VfsError::Ebusy);
+        if new & MNT_RDONLY != 0 && old & MNT_RDONLY == 0 {
+            holds.try_reserve(1).map_err(|_| VfsError::Enomem)?;
+            holds.push(write_access::WriterHold::new(mount)?);
         }
     }
     for mount in mounts.iter() {

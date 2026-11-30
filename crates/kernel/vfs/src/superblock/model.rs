@@ -37,6 +37,8 @@ impl SuperBlock {
             s_time_gran: AtomicU32::new(1),
             s_time_min: AtomicI64::new(TIME64_MIN),
             s_time_max: AtomicI64::new(TIME64_MAX),
+            s_readonly_remount: core::sync::atomic::AtomicBool::new(false),
+            s_mounts: Spinlock::new(BTreeMap::new()),
             s_writers_frozen: AtomicU32::new(SB_UNFROZEN),
             s_writers_count: [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)],
             s_id,

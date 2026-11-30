@@ -139,6 +139,12 @@ impl SuperBlock {
     /// mode) need in order to reject a change the live filesystem cannot make
     /// — dropping it made every such option silently accepted-and-ignored. # C: O(dirty) on RW→RO, else O(1)
     pub fn reconfigure_super(&self, set: u64, clear: u64, data: &str) -> KResult<()> {
+        self.with_s_umount_write(|| self.reconfigure_locked(set, clear, data, || Ok(())))
+    }
+
+    pub(crate) fn reconfigure_locked(&self, set: u64, clear: u64, data: &str,
+        configure: impl FnOnce() -> KResult<()>) -> KResult<()> {
+        if self.is_frozen() { return Err(crate::VfsError::Ebusy); }
         let cur = self.s_flags();
         let proposed = (cur & !clear) | set;
         let going_ro = (proposed & SB_RDONLY) != 0 && (cur & SB_RDONLY) == 0;
@@ -146,7 +152,11 @@ impl SuperBlock {
         // accounting), so no in-kernel file keeps writing to a filesystem
         // userspace has been told is read-only.
         if going_ro { crate::sb_pin::kill_sb_pins(crate::sb_pin::sb_key_ref(self)); }
+        let _transition = if (cur ^ proposed) & SB_RDONLY != 0 {
+            Some(self.start_readonly_change(going_ro)?)
+        } else { None };
         if going_ro { self.sync_filesystem()?; }
+        configure()?;
         self.s_op.remount_fs(proposed, data)?;
         self.set_s_flags(set, clear);
         Ok(())
