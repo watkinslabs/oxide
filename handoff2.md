@@ -1,9 +1,9 @@
-# B3675 full journal admission — active
+# B3675 critical bitmap state unification — active
 
 First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
 
 - Goal active/incomplete: ext4/VFS Linux-shaped unified owners, no hacks. User asks continue work. Small merged cohorts, targeted checks only; root sole builder/integrator; no new worktrees/disks.
-- Main1d5b78754027 contains PR7737/source4692bc37c stripe coverage, PR7736/source8e24ef37c payload copy removal, PR7735/source d593e3cc3 one checkpoint journal view. Finished B3672/B3673/B3674 local/remote refs deleted. Fresh B3675 exact origin/main; KI1093 claim transferred via guarded CLI.
+- Main1d5b78754027 contains PR7737/source4692bc37c stripe coverage, PR7736/source8e24ef37c payload copy removal, PR7735/source d593e3cc3 one checkpoint journal view. Finished B3672/B3673/B3674 local/remote refs deleted. Fresh B3675-ext4-bitmap-state-owner exact origin/main; KI1093 claim transferred via guarded CLI. KI1104 claimed critical first: duplicated bitmap byte cache uses byte-offset/LBA mismatch, stale prefetch may double-allocate inside batch. Reproduce then unify canonical bytes, not key-fix workaround.
 - Four rows closed: KI1100 duplicate checkpoint journal setup; KI1101 checkpoint payload cloning before dedup; KI1102 owned request buffer copies; KI1103 unsupported normalized-write absolute stripe alignment assertion. No split state, persistent layout cache or second writer introduced.
 - Evidence: B3672 reader control baselineRED3reads/GREEN2, persistence/reopen;39 focusedPASS and both kernel checksPASS. B3673 cloning pointer control RED/GREEN;72 focusedPASS, both kernel checksPASS; stripe mismatch reproduced unchanged main. B3674 corrected integration25+actual goal unit1PASS; no production changes so no repeated kernel checks. No freshguest/fullsuite or matched latency claims. Logs /home/nd/ai/ext4-current/B367{2,3,4}-*.log.
 - B3673 source: checkpoint selection Vec<&StagedBlock> borrows pending latest images, shared coalescer copies selected bytes into device runs, write_journal_owned moves buffers through canonical alignment/priority builder; synchronous JournalBodyWriter returns req.buffer for capacity reuse; async requests retain owned run. Borrowed commit/header bytes still copied where ownership requires it.

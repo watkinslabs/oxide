@@ -4,7 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7737 merged stripe coverage reconciliation into main1d5b78754; PR7736 payload-copy removal and PR7735 checkpoint reader ownership are included. Finished B3672/B3673/B3674 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3675-ext4-journal-credit-admission from exact main; KI1093 claim transferred through guarded CLI. Full pre-mutation credits, extension/restart, completion reservations and lock-order caller migration remain incomplete. No persistent layout cache or alternative journal engine introduced.
+PR7737 merged stripe coverage reconciliation into main1d5b78754; PR7736 payload-copy removal and PR7735 checkpoint reader ownership are included. Finished B3672/B3673/B3674 local/remote refs are deleted. Active checkout kernel-B3657 on fresh B3675-ext4-bitmap-state-owner from exact main; KI1093 claim transferred through guarded CLI. KI1104 critical duplicated bitmap-byte owner takes precedence: prove warmed-cache double allocation, migrate bitmap consumers and prefetch to canonical metadata bytes, retain only derived allocator indexes, and remove competing byte store and whole-cache commit resets. Full pre-mutation credits, extension/restart, completion reservations and lock-order caller migration remain incomplete. No persistent layout cache or alternative journal engine introduced.
 
 ## B3674 stripe contract coverage
 
