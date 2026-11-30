@@ -10,7 +10,7 @@ PR7733 merged the prepared truncate cohort into main65b12868a; PR7732 metadata/V
 
 | Status | Branch | Owner boundary | Required contract / current evidence |
 |---|---|---|---|
-| IN-PROGRESS | B3671-ext4-journal-credit-admission | Handle identity | Immediate and batch bodies use the existing handle map; scoped nesting and last-context notification replace the implicit immediate-mode predicate. Four new focused controls pass; missing immediate registration produces RED. Ordinary outer handles stop before publication; sealed private mode/history/recovery publishers retain their distinct contracts. |
+| IN-PROGRESS | B3671-ext4-journal-credit-admission | Handle identity | Immediate and batch bodies use the existing handle map; scoped nesting and last-context notification replace the implicit immediate-mode predicate. Source47ad3753d: 67 focused checks and both kernel target checks pass; missing immediate registration produces RED, restored registration GREEN. Ordinary outer handles stop before publication; sealed private mode/history/recovery publishers retain their distinct contracts. |
 | DESIGN | B3671-ext4-journal-credit-admission | Journal geometry and credits | Derive immutable layout/format from the canonical parsed journal; existing cursor owns occupancy. Existing handle map owns unspent metadata/revoke budgets; running buffer/forget membership owns consumed counts. Compute exact descriptor/data/revoke/commit footprint, never a fixed block threshold. |
 | DESIGN | B3671-ext4-journal-credit-admission | Admission and progress | Blocking capacity admission precedes locks needed by writeback; nonblocking extension cannot replay closures. Reserved asynchronous completion capacity is distinct from active handle membership. No credit wait beneath page/mapping locks or DIO drain. |
 | DESIGN | B3671-ext4-journal-credit-admission | Bounded operation migration | Writeback batches admit before invalidation/dirty transfer; immediate write/mmap admit before page locks; DIO reserves conversion at submission; truncate/fallocate prepare admission before DIO/mapping exclusion. Ordered commit needs a progress-reserved path rather than competing for the capacity it must release. |
@@ -18,7 +18,7 @@ PR7733 merged the prepared truncate cohort into main65b12868a; PR7732 metadata/V
 
 Final namespace publication alone, before block retirement/quota/growth, bounds distinct metadata at unlink/rmdir4, hardlink4, existing-destination rename8, exchange8 and absent-destination rename6; whiteout adds one inode. These are publication bounds, not complete operation budgets. Final namespace revokes are zero; physical teardown has its own typed free/revoke demand. Quota qtree growth and EA replacement need actual geometry, not per-class constants.
 
-No credit engine is claimed complete by the handle unification. The existing commit-size check, fixed batch watermarks and allocation-capable callbacks beneath mapping locks remain outstanding until all producers and completion paths are migrated.
+Handle ownership unification is committed; it does not close KI1093 or complete a credit engine. The existing commit-size check, fixed batch watermarks and allocation-capable callbacks beneath mapping locks remain outstanding until all producers and completion paths are migrated.
 
 ## B3670 truncate preparation
 
