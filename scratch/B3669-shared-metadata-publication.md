@@ -1,5 +1,7 @@
 # Shared metadata publication
 
+Implementation evidence only. Current unified audit, repair order and qualification gates: `scratch/ext4.md`. Source work is stopped; this note is not the execution plan.
+
 | Status | Branch | Requirement | Evidence / remaining work |
 |---|---|---|---|
 | FOCUSED-PASS | B3669-shared-metadata-rollback | Completed nested writeback survives enclosing handle error KI-1004 | Original control failed0vs1024bytes; corrected batch/immediate contract passes, commits retained work, independent e2fsck0 and reopen payload check |

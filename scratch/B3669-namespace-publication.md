@@ -1,9 +1,11 @@
 # Namespace publication ownership
 
+Implementation evidence only. Current unified audit, repair order and qualification gates: `scratch/ext4.md`. Source work is stopped; this note is not the execution plan.
+
 | Status | Branch | Contract | Evidence / remaining work |
 |---|---|---|---|
 | IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Existing-entry replacement/removal uses one canonical prepared metadata publication | PreparedDirEdits retains locations and expected identities, not old authoritative byte images; metadata_modify_ranges loads guarded current bytes and composes same-leaf edits |
-| IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Existing-destination rename prepares destination replacement, source deletion and cross-directory dotdot together | Four namespace_publication_image controls await root run; later inode/orphan/timestamp publication remains separate |
+| IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Existing-destination rename prepares destination replacement, source deletion and cross-directory dotdot together | Names, inode fields, timestamps and conditional orphan enrollment now share the same prepared publication; namespace10 passed in B3669-owner-integration.log on the earlier cohort, not current full-branch qualification |
 | IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Exchange rewrites both existing names plus moved dotdot entries without delete/reinsert | Same-leaf composition control and fault after first prepared edit; mixed-directory parent EMLINK checked before mutation |
 | IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Rename inode counts/timestamps and orphan reachability share name publication | PreparedDirEdits plus optional PreparedDirInsert and deduplicated current inode ranges enter one canonical publication. Conditional orphan enrollment follows the victim count computed on the same current bytes; standalone/coupled nlink arithmetic remains one owner |
 | IMPLEMENTED-UNVERIFIED | B3669-shared-metadata-rollback | Mkdir parent-write failure cannot publish its child name without parent count | Final leaf insertion and parent inode nlink edit share metadata_modify_ranges; inline insertion composes both in one inode slot. Linear/htree growth retries carry the same parent-link admission; root qualification pending |
