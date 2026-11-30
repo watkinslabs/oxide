@@ -12,6 +12,7 @@ Single tree of files/dirs/inode-typed objects abstracting underlying FSes. Path 
 4. Mount stacking: ≤1 FS mounted on a directory per mount-ns at a time.
 5. Path resolution termination: with `RESOLVE_NO_SYMLINKS` honored OR symlink-depth ≤40, every resolution terminates O(component_count) inode lookups.
 6. No data races on inode metadata: mutations (size, mtime) via `i_lock`; cached attrs via seqlock for readers.
+7. Inode acquisition returns one typed counted hold: lookup, create, mkdir, tmpfile, root and iget adopt a birth/count or acquire from borrowed storage. Winning dentry publication consumes it; errors and race losers release it through iput outside publication locks. An Arc alone pins memory, not filesystem resources. Borrowed alias publication explicitly acquires a hold; no implicit backend-specific ownership convention.
 
 ## 2 Public ifc
 
