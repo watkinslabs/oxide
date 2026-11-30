@@ -36,6 +36,8 @@ B3661 production `9f5b70c54` resolves shutdown worker starvation and copied-sigh
 
 No host repairs were applied to these observations. Recorded orphan cleanup is distinct from data corruption: compare the read-only transition and retained references with Linux before changing it. External `B3661-final-*` logs, kernel hashes and `B3661-shutdown-superblocks.json` retain the inputs and outcomes. Native worker repair passed 95 selected checks; the newly exposed CLONE_CLEAR_SIGHAND metadata control failed before its separate repair and passed afterward. Linux x86 ran the same two user-signal observations; kernel-worker behavior was verified from the pinned reference and actual Oxide guest probes.
 
+B3662 shutdown lifecycle candidate: the read-only remount now uses a distinct mount transition from freeze/final unmount. A nonempty orphan file retains RECOVER and ORPHAN_PRESENT, reports the qualification failure, and still completes read-only admission. The new regression failed before the repair; it and the empty-orphan/read-write reentry control pass. The existing frozen-orphan snapshot control also passes (three selected cases; no suite rerun). Logs: external `B3662-readonly-{red,focused}.log`. This repairs the marker contract, not the remaining inode/mount lifetime defects KI-1022 through KI-1024; no new guest or offline-check result yet.
+
 ## Coverage inventory
 
 Registrations include parameterized and config-conditional tests. The count describes the upstream source inventory. A port needs its own result and a control capable of failing. Black-box guest tests and hosted ports have separate evidence.

@@ -5,7 +5,7 @@ use crate::superblock::{
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Transition { Mount, Freeze, Thaw, Unmount, RecoveryComplete }
+enum Transition { Mount, Freeze, Thaw, ReadOnly, Unmount, RecoveryComplete }
 
 impl Mount {
     /// Current mount writeback phase. # C: O(1)
@@ -31,7 +31,7 @@ impl Mount {
         let journaled = self.has_data_journal();
         let state = match transition {
             Transition::Mount if !journaled => current & !EXT4_VALID_FS,
-            Transition::Unmount => self.sb.mount_state | (current & EXT4_ERROR_FS),
+            Transition::ReadOnly | Transition::Unmount => self.sb.mount_state | (current & EXT4_ERROR_FS),
             _ => current,
         };
         sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&state.to_le_bytes());
@@ -40,7 +40,9 @@ impl Mount {
             set_feature(sb, SB_OFF_FEATURE_INCOMPAT, INCOMPAT_RECOVER, writable);
             if self.sb.feature_compat & COMPAT_ORPHAN_FILE != 0 {
                 let present = writable || !self.orphan_file_entries()?.is_empty();
-                if transition == Transition::RecoveryComplete && present { return Err(MountError::BadBlock); }
+                if matches!(transition, Transition::ReadOnly | Transition::RecoveryComplete) && present {
+                    return Err(MountError::BadBlock);
+                }
                 set_feature(sb, SB_OFF_FEATURE_RO_COMPAT, RO_COMPAT_ORPHAN_PRESENT, present);
             }
         }
@@ -74,6 +76,10 @@ impl Mount {
     pub(crate) fn freeze_disk(&self) -> Result<(), MountError> { self.write_state(Transition::Freeze) }
 
     pub(crate) fn thaw_disk(&self) -> Result<(), MountError> { self.write_state(Transition::Thaw) }
+
+    /// Qualify a read-only remount without retiring live orphan recovery.
+    /// Freeze snapshots and final unmount have separate lifetime contracts. # C: O(checkpoint + SB I/O)
+    pub(crate) fn mark_state_readonly(&self) -> Result<(), MountError> { self.write_state(Transition::ReadOnly) }
 
     /// Orphans may need disk writes even when the resulting mount is RO.
     /// Unknown RO-compatible layouts suppress orphan manipulation. # C: O(orphans)
