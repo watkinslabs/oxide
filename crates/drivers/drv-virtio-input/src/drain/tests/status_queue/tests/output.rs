@@ -30,7 +30,8 @@ fn canonical_output_batch_is_encoded_for_exact_status_queue() {
         ],
     };
 
-    assert_eq!(send_output_batch(device_key, &output), Ok(()));
+    let handle = input::device_handle(EVENT_QUEUE_SLOT as u32).expect("live input");
+    assert_eq!(send_output_batch(&handle, &output), Ok(()));
     assert_eq!(read_u16(&fixture.avail, RING_INDEX_OFF), QUEUE_SIZE);
     let first = unsafe {
         core::ptr::read_volatile(fixture.frames.0.as_ptr() as *const VirtioInputEvent)
@@ -82,7 +83,8 @@ fn full_status_queue_retains_and_retries_canonical_output() {
         ],
     };
 
-    assert_eq!(send_output_batch(device_key, &output), Ok(()));
+    let handle = input::device_handle(EVENT_QUEUE_SLOT as u32).expect("live input");
+    assert_eq!(send_output_batch(&handle, &output), Ok(()));
     {
         let contexts = CTXS.lock();
         let ctx = contexts[EVENT_QUEUE_SLOT].as_ref().expect("installed queue");
@@ -111,4 +113,36 @@ fn full_status_queue_retains_and_retries_canonical_output() {
     reset();
 }
 
+#[test]
+fn withdrawn_output_cannot_enter_queue_rebound_to_same_child_and_minor() {
+    let _devices = crate::registry::own_device_table();
+    let _guard = TEST_LOCK.lock();
+    reset();
+    const DEVICE_KEY_RAW: u32 = 0x4282_0000;
+    const QUEUE_SIZE: u16 = 1;
+    let key = key(DEVICE_KEY_RAW);
+    let mut first = Fixture::new();
+    CTXS.lock()[EVENT_QUEUE_SLOT] = Some(first.context(key, QUEUE_SIZE));
+    let old = input::device_handle(EVENT_QUEUE_SLOT as u32).expect("first input");
+    let output = input::OutputBatch { events: alloc::vec![input::OutputEvent {
+        ev_type: crate::EV_LED, code: TEST_LED_CODE, value: INITIAL_EVENT_VALUE as i32,
+    }] };
+    assert_eq!(send_output_batch(&old, &output), Ok(()));
+    assert_eq!(send_output_batch(&old, &output), Ok(()));
+    let (detached, _) = take_eventq(key).expect("first transport");
+    assert_eq!(detached.pending_output.len(), 1);
+    assert_eq!(send_output_batch(&old, &output), Err(StatusError::NoDevice));
+    assert_eq!(input::remove_device(key), Some(old.evdev_id));
 
+    let mut second = Fixture::new();
+    CTXS.lock()[EVENT_QUEUE_SLOT] = Some(second.context(key, QUEUE_SIZE));
+    let new = input::device_handle(old.evdev_id).expect("replacement input");
+    assert_ne!(old.input_id, new.input_id);
+    assert_eq!(send_output_batch(&old, &output), Err(StatusError::NoDevice));
+    assert_eq!(second.notify, 0);
+    assert_eq!(read_u16(&second.avail, RING_INDEX_OFF), 0);
+    assert_eq!(send_output_batch(&new, &output), Ok(()));
+    assert_eq!(read_u16(&second.avail, RING_INDEX_OFF), 1);
+    assert!(CTXS.lock()[EVENT_QUEUE_SLOT].as_ref().unwrap().pending_output.is_empty());
+    reset();
+}

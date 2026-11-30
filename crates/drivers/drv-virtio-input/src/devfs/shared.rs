@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use sync::{Spinlock, TaskList as NodesLockClass};
+use super::locking::EvdevLock;
 use vfs::{File, Ino, Inode};
 
 use crate::evdev_queue::{EvdevClientQueue, EventTimes, MAX_EVDEV};
@@ -28,21 +28,25 @@ pub(crate) struct EvdevData {
     pub endpoint: Arc<EvdevEndpoint>,
 }
 
+#[derive(Clone)]
 struct ClientSlot {
     id: u64,
     queue: Arc<EvdevClientQueue>,
 }
 
 struct EndpointState {
-    clients: Vec<ClientSlot>,
+    // An IRQ retains a single list reference for the entire packet. Writers
+    // copy on membership changes while a reader is visiting the old list.
+    clients: Option<Arc<Vec<ClientSlot>>>,
     grab: Option<u64>,
 }
 
 /// One Linux evdev object generation. Open files retain this exact object.
 pub(crate) struct EvdevEndpoint {
     identity: EvdevIdentity,
+    model: Option<input::DeviceHandle>,
     alive: AtomicBool,
-    state: Spinlock<EndpointState, NodesLockClass>,
+    state: EvdevLock<EndpointState>,
 }
 
 /// `file->private_data` for one evdev open file description.
@@ -55,19 +59,17 @@ pub(crate) struct EvdevOpen {
 static NEXT_ENDPOINT_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) static EVDEV_ENDPOINTS: Spinlock<[Option<Arc<EvdevEndpoint>>; MAX_EVDEV], NodesLockClass> =
-    Spinlock::new([const { None }; MAX_EVDEV]);
-
-/// `id -> drv::Device` for model-owned evdev publication.
-pub(crate) static EVDEV_DEVICES: Spinlock<[Option<Arc<drv::Device>>; MAX_EVDEV], NodesLockClass> =
-    Spinlock::new([const { None }; MAX_EVDEV]);
-
 impl EvdevEndpoint {
     /// # C: O(1)
-    pub(crate) fn new(
+    pub(crate) fn from_device(model: input::DeviceHandle) -> Arc<Self> {
+        Self::new(model.device_key, model.input_id, model.evdev_id, Some(model))
+    }
+
+    fn new(
         device_key: input::InputDeviceKey,
         input_id: u32,
         evdev_id: u32,
+        model: Option<input::DeviceHandle>,
     ) -> Arc<Self> {
         Arc::new(Self {
             identity: EvdevIdentity {
@@ -76,13 +78,17 @@ impl EvdevEndpoint {
                 evdev_id,
                 generation: NEXT_ENDPOINT_GENERATION.fetch_add(1, Ordering::Relaxed),
             },
+            model,
             alive: AtomicBool::new(true),
-            state: Spinlock::new(EndpointState { clients: Vec::new(), grab: None }),
+            state: EvdevLock::new(EndpointState { clients: Some(Arc::new(Vec::new())), grab: None }),
         })
     }
 
     /// # C: O(1)
     pub(crate) fn identity(&self) -> EvdevIdentity { self.identity }
+
+    /// # C: O(1)
+    pub(crate) fn device(&self) -> Option<&input::DeviceHandle> { self.model.as_ref() }
 
     /// # C: O(1)
     pub(crate) fn is_alive(&self) -> bool { self.alive.load(Ordering::Acquire) }
@@ -92,21 +98,19 @@ impl EvdevEndpoint {
         let queue = EvdevClientQueue::new();
         let id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
         let mut state = self.state.lock();
-        if !self.alive.load(Ordering::Acquire) { return None; }
-        state.clients.push(ClientSlot { id, queue: Arc::clone(&queue) });
+        Arc::make_mut(state.clients.as_mut()?).push(ClientSlot { id, queue: Arc::clone(&queue) });
         Some(EvdevOpen { endpoint: Arc::clone(self), client_id: id, queue })
     }
 
     /// # C: O(open clients × packet values)
     pub(crate) fn push_packet(&self, values: &[input::InputValue], times: EventTimes) {
-        let state = self.state.lock();
-        if !self.alive.load(Ordering::Acquire) { return; }
-        if let Some(owner) = state.grab {
-            if let Some(client) = state.clients.iter().find(|client| client.id == owner) {
-                client.queue.push_packet(values, times);
-            }
-        } else {
-            for client in state.clients.iter() {
+        let (clients, grab) = {
+            let state = self.state.lock();
+            let Some(clients) = state.clients.as_ref() else { return; };
+            (Arc::clone(clients), state.grab)
+        };
+        for client in clients.iter() {
+            if grab.is_none_or(|id| id == client.id) {
                 client.queue.push_packet(values, times);
             }
         }
@@ -114,32 +118,30 @@ impl EvdevEndpoint {
 
     /// # C: O(open clients)
     pub(crate) fn disconnect(&self) {
-        let queues = {
+        let clients = {
             let mut state = self.state.lock();
-            if !self.alive.load(Ordering::Acquire) { return; }
+            let Some(clients) = state.clients.take() else { return; };
             state.grab = None;
-            let queues = state.clients.drain(..).map(|client| client.queue).collect::<Vec<_>>();
-            for queue in queues.iter() { queue.disconnect(); }
             self.alive.store(false, Ordering::Release);
-            queues
+            clients
         };
-        drop(queues);
+        for client in clients.iter() { client.queue.disconnect(); }
     }
 
     fn detach(&self, id: u64) {
         let mut state = self.state.lock();
-        state.clients.retain(|client| client.id != id);
+        let Some(clients) = state.clients.as_mut() else { return; };
+        if let Some(index) = clients.iter().position(|client| client.id == id) {
+            Arc::make_mut(clients).remove(index);
+        }
         if state.grab == Some(id) { state.grab = None; }
     }
 
     fn try_grab(&self, id: u64) -> bool {
         let mut state = self.state.lock();
-        if !self.alive.load(Ordering::Acquire)
-            || !state.clients.iter().any(|client| client.id == id)
-            || state.grab.is_some()
-        {
-            return false;
-        }
+        if state.grab.is_some() { return false; }
+        let Some(clients) = state.clients.as_ref() else { return false; };
+        if !clients.iter().any(|client| client.id == id) { return false; }
         state.grab = Some(id);
         true
     }
@@ -153,6 +155,9 @@ impl EvdevEndpoint {
 }
 
 impl EvdevOpen {
+    /// Immutable metadata of the installation this description opened. # C: O(1)
+    pub(crate) fn model(&self) -> Option<&input::InputMetadata> { self.endpoint.model.as_deref() }
+
     /// # C: O(1)
     pub(crate) fn identity(&self) -> EvdevIdentity { self.endpoint.identity() }
 
@@ -212,49 +217,9 @@ impl EvdevOpen {
 
 impl Drop for EvdevOpen {
     fn drop(&mut self) {
+        self.queue.detach();
         self.endpoint.detach(self.client_id);
     }
-}
-
-/// Exact current endpoint for dispatch; old generations are never returned.
-/// # C: O(1)
-pub(crate) fn current_endpoint(id: u32) -> Option<Arc<EvdevEndpoint>> {
-    EVDEV_ENDPOINTS.lock().get(id as usize)?.clone()
-}
-
-/// Reserve the eventN slot for one endpoint generation.
-/// # C: O(1)
-pub(crate) fn publish_endpoint(endpoint: Arc<EvdevEndpoint>) -> bool {
-    let slot = endpoint.identity.evdev_id as usize;
-    if slot >= MAX_EVDEV { return false; }
-    let mut endpoints = EVDEV_ENDPOINTS.lock();
-    if endpoints[slot].is_some() { return false; }
-    endpoints[slot] = Some(endpoint);
-    true
-}
-
-/// Remove and kill only the current endpoint generation.
-/// # C: O(open clients)
-pub(crate) fn unpublish_endpoint(id: u32) -> Option<Arc<EvdevEndpoint>> {
-    let endpoint = EVDEV_ENDPOINTS.lock().get_mut(id as usize)?.take()?;
-    endpoint.disconnect();
-    Some(endpoint)
-}
-
-/// Roll back only the endpoint object supplied by the failed publisher.
-/// # C: O(open clients)
-pub(crate) fn unpublish_exact(endpoint: &Arc<EvdevEndpoint>) -> bool {
-    let slot = endpoint.identity.evdev_id as usize;
-    let removed = {
-        let mut endpoints = EVDEV_ENDPOINTS.lock();
-        let Some(current) = endpoints.get(slot).and_then(Option::as_ref) else {
-            return false;
-        };
-        if !Arc::ptr_eq(current, endpoint) { return false; }
-        endpoints[slot].take()
-    };
-    if let Some(removed) = removed { removed.disconnect(); }
-    true
 }
 
 pub(crate) fn evdev_endpoint(inode: &Inode) -> Option<&Arc<EvdevEndpoint>> {
@@ -279,7 +244,7 @@ pub(crate) fn node_evdev_id(rdev: u32) -> Option<u32> {
 /// description keeps the endpoint it attached to and stays dead.
 /// # C: O(1)
 pub(crate) fn open_endpoint(inode: &Inode) -> Option<Arc<EvdevEndpoint>> {
-    current_endpoint(node_evdev_id(inode.rdev())?)
+    super::current_endpoint(node_evdev_id(inode.rdev())?)
 }
 
 pub(crate) fn install_open(file: &File, opened: EvdevOpen) {
@@ -315,5 +280,6 @@ pub(crate) fn test_endpoint(id: u32, input_id: u32) -> Arc<EvdevEndpoint> {
         )),
         input_id,
         id,
+        None,
     )
 }

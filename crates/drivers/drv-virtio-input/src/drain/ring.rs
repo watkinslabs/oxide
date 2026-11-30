@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::queue::{QueueCtx, MAX_EVENT_BUFFERS};
@@ -7,19 +8,20 @@ const EVENT_BYTES: usize = core::mem::size_of::<VirtioInputEvent>();
 
 pub static DRAINED_EVENTS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn deliver_event(evdev_id: u32, evt: VirtioInputEvent) -> bool {
-    input::push_evdev_event(evdev_id, evt.ty, evt.code, evt.value as i32)
+pub(super) fn deliver_event(input: &input::DeviceHandle, evt: VirtioInputEvent) -> bool {
+    DRAINED_EVENTS.fetch_add(1, Ordering::Relaxed);
+    input.report(evt.ty, evt.code, evt.value as i32)
 }
 
-/// Retire a complete input batch and requeue its event buffers. The shared
-/// queue owns descriptor/ring bookkeeping; this layer retains only event-slot
-/// ownership, as Linux's virtio-input keeps the event buffer token.
-pub(super) fn drain_one(ctx: &mut QueueCtx, evdev_id: u32) {
+/// Copy a validated snapshot before recycling any DMA buffer. The caller
+/// supplies storage for the entire ring and reports after releasing CTXS.
+pub(super) fn retire(ctx: &mut QueueCtx, events: &mut Vec<VirtioInputEvent>) {
     if ctx.eventq_failed { return; }
     let Some(eventq) = ctx.eventq.as_mut() else {
         ctx.eventq_failed = true;
         return;
     };
+    if !eventq.has_used() { return; }
     let mut slots = [u16::MAX; MAX_EVENT_BUFFERS as usize];
     let mut seen = [false; MAX_EVENT_BUFFERS as usize];
     let mut completed = 0usize;
@@ -50,8 +52,7 @@ pub(super) fn drain_one(ctx: &mut QueueCtx, evdev_id: u32) {
         let evt_va = ctx.hhdm.wrapping_add(evt_pa) as *const VirtioInputEvent;
         // SAFETY: the completion's descriptor token names this input buffer slot.
         let evt = unsafe { core::ptr::read_volatile(evt_va) };
-        DRAINED_EVENTS.fetch_add(1, Ordering::Relaxed);
-        let _ = deliver_event(evdev_id, evt);
+        events.push(evt);
     }
     for slot in slots.iter().copied().take(completed) {
         let head = match eventq.submit_no_kick(&[virtio::SplitQueueSeg {

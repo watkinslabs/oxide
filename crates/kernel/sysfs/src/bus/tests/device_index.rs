@@ -129,6 +129,7 @@ fn sys_dev_char_indexes_virtual_char_class_devices() {
     let input_minor = input::EVENT_MINOR_BASE + evdev_id;
     let input = Arc::new(
         drv::Device::new("input", alloc::format!("event{evdev_id}"), 0, 0, 0)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
             .with_sysfs_relpath(alloc::format!("input{input_id}/event{evdev_id}"))
             .with_devnode(
                 "input",

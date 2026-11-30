@@ -4,6 +4,21 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
+B3688 owns the input deadlock observed during early userspace boot. B3687 retains the unfinished ext4 journal-credit work. The live input stack identified a sysfs projection interrupted on the same CPU while holding the input registry; virtio softirq tried to acquire that registry from the interrupt tail. Both stacks and the matching ELF are recorded under KI-1124.
+
+| Owner | Repaired path | Focused evidence |
+|---|---|---|
+| Topology and sysfs | One retained input installation per device. Driver-model lookup retains one match. Sysfs reads capabilities from its model owner. | Real VFS resolution and removal; same-minor replacement; IRQ injection while reading mutable input state. |
+| Input event order | Each device serializes state, ordered packet delivery, native enqueue and output admission under IRQ-save. Producers and timers retain the installation. | Stale hardware report, stale queued output, rejected output state, nested IRQ mask restoration, synthetic release. |
+| Virtio rings | Retire/recycle under transport exclusion; submit the copied batch after unlock. A concurrent drainer leaves pending work with the same queue. | Completion during delivery; replacement between two reports; corrupt completions. |
+| Evdev | One published endpoint per minor. Readers retain that endpoint and their own unread buffer. One immutable membership snapshot serves a packet. | Concurrent client close/open, grab at last close, filter/overflow, disconnect/rebind. |
+| Repeat and native delivery | Timer mutation saves IRQ state and expiry releases the queue before calling input. Native handlers enqueue to one ordered worker before returning to the producer. | Timer cancellation and release; keyboard and button release capacity under saturation. |
+| Generic asynchronous poll | KI-1126 tracks per-request wake attribution and synchronous completion under a source subscriber lock. | Independent code finding outside the captured boot stack. |
+
+Verified f3c82cdff input behavior on x86_64/KVM and aarch64/TCG with one vCPU and 4 GiB each. Both guests read event0's uevent, completed an input-subsystem change trigger and settle, reached active GDM, and delivered QEMU Right Ctrl press/release in order to two separately opened evdev readers. The x86 framebuffer rendered the GNOME desktop. ARM started Mutter/Wayland; its visible desktop was not confirmed. Both entered userspace shutdown when requested from the guest; the boot harness terminated QEMU before clean power-off. KI-0674/0675 retain the power-button investigation. Boot proof does not measure filesystem durability or syscall latency. Evidence: B3688-x86-physical-input.log, B3688-arm-boot.log and B3688-x86-display.png in the retained ext4-current evidence directory.
+
+The keyboard regression uses the production evdev hook, two independent file descriptions and a counting native consumer. Reintroducing the former packet callback delivered two native presses where one was expected. The repaired path delivered one press and one release to each consumer.
+
 PR7748 merged quota acquire/cache/IO ownership into main fc56fa579. Finished B3685 local/remote refs deleted. Active checkout kernel-B3657 on B3686-ext4-quota-prefix-cleanup from exact main. KI1093/1121 transferred; full credits and insertion-prefix cleanup remain open. No new worktree or guest disk copy.
 
 ## Completed work — retained evidence

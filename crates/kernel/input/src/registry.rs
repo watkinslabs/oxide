@@ -1,8 +1,10 @@
 use alloc::boxed::Box;
+use alloc::sync::Arc;
+use crate::live_device::{DeviceHandle, device_handle, device_handle_for_key, DEVICES};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use sync::{Spinlock, TaskList as DriverLockClass};
+use crate::locking::InputLock;
 
 use crate::absolute::MtState;
 use crate::packet::InputValue;
@@ -13,42 +15,19 @@ use crate::uapi::{
     INPUT_PROP_STORAGE_BYTES, INPUT_SERIAL_BYTES, KEY_RELEASED, KEY_REPEAT,
 };
 use crate::{
-    types::{VirtioInputAbsInfo, VirtioInputDevIds}, DEFAULT_REPEAT, MAX_INPUT_DEVICES,
+    types::VirtioInputDevIds, DEFAULT_REPEAT, MAX_INPUT_DEVICES,
     RepeatSettings,
 };
 
 const UNASSIGNED_ID: u32 = u32::MAX;
 
-pub type RegisterEvdevFn = fn(u32) -> bool;
-pub type UnregisterEvdevFn = fn(u32) -> bool;
+pub type RegisterEvdevFn = fn(&DeviceHandle) -> bool;
+pub type UnregisterEvdevFn = fn(&DeviceHandle) -> bool;
 pub type PushEvdevPacketFn = fn(u32, bool, &[InputValue]);
-pub type PushOutputFn = fn(virtio::VirtioChildDeviceKey, &OutputBatch);
+pub type PushOutputFn = fn(&DeviceHandle, &OutputBatch) -> bool;
 pub type NativeKeyHook = fn(u16, bool, bool) -> bool;
 pub type NativeRelHook = fn(u16, i32) -> bool;
 pub type NativeMouseHook = fn(u16, u16, i32) -> bool;
-
-/// Stable owner identity for one input device. Input devices are not all
-/// virtio children: platform controllers and transport devices share the same
-/// canonical input registry while keeping their driver-model provenance.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-pub enum InputDeviceKey {
-    Virtio(virtio::VirtioChildDeviceKey),
-    Platform(u32),
-}
-
-impl From<virtio::VirtioChildDeviceKey> for InputDeviceKey {
-    fn from(key: virtio::VirtioChildDeviceKey) -> Self { Self::Virtio(key) }
-}
-
-impl InputDeviceKey {
-    /// Construct an identity for a platform-owned input endpoint.
-    pub const fn platform(id: u32) -> Self { Self::Platform(id) }
-
-    /// Return the transport key only when this input endpoint is virtio-backed.
-    pub const fn virtio(self) -> Option<virtio::VirtioChildDeviceKey> {
-        match self { Self::Virtio(key) => Some(key), Self::Platform(_) => None }
-    }
-}
 
 #[derive(Copy, Clone)]
 pub struct EvdevHooks {
@@ -74,33 +53,11 @@ impl Default for CapBitmap {
     }
 }
 
+pub use crate::metadata::{InputDeviceKey, InputMetadata};
+
 #[derive(Clone)]
 pub struct VirtioInputDev {
-    pub device_key: InputDeviceKey,
-    pub input_id: u32,
-    pub evdev_id: u32,
-    pub is_pointer: bool,
-    pub name: [u8; INPUT_NAME_BYTES],
-    pub name_len: usize,
-    pub name_present: bool,
-    pub phys: [u8; INPUT_PHYS_BYTES],
-    pub phys_len: usize,
-    pub phys_present: bool,
-    pub serial: [u8; INPUT_SERIAL_BYTES],
-    pub serial_len: usize,
-    pub serial_present: bool,
-    pub ids: VirtioInputDevIds,
-    pub ev_bits: [u8; INPUT_EV_STORAGE_BYTES],
-    pub key_bits: CapBitmap,
-    pub rel_bits: CapBitmap,
-    pub abs_bits: CapBitmap,
-    pub msc_bits: CapBitmap,
-    pub led_bits: CapBitmap,
-    pub snd_bits: CapBitmap,
-    pub ff_bits: CapBitmap,
-    pub sw_bits: CapBitmap,
-    pub abs_info: [Option<VirtioInputAbsInfo>; ABS_CNT],
-    pub prop_bits: [u8; INPUT_PROP_STORAGE_BYTES],
+    pub(crate) metadata: Arc<InputMetadata>,
     pub repeat: RepeatSettings,
     pub(crate) inhibited: bool,
     pub(crate) key_state: CapBitmap,
@@ -117,6 +74,15 @@ pub struct VirtioInputDev {
     pub(crate) controller_dirty: bool,
     pub(crate) raw_events: alloc::collections::VecDeque<RawInputEvent>,
     pub(crate) raw_dropped: u64,
+}
+
+impl core::ops::Deref for VirtioInputDev {
+    type Target = InputMetadata;
+    fn deref(&self) -> &Self::Target { &self.metadata }
+}
+
+impl core::ops::DerefMut for VirtioInputDev {
+    fn deref_mut(&mut self) -> &mut Self::Target { Arc::make_mut(&mut self.metadata) }
 }
 
 impl VirtioInputDev {
@@ -150,6 +116,7 @@ impl VirtioInputDev {
     /// # C: O(KEY_CNT + ABS_CNT)
     fn empty_inline(device_key: InputDeviceKey) -> Self {
         Self {
+            metadata: Arc::new(InputMetadata {
             device_key,
             input_id: UNASSIGNED_ID,
             evdev_id: UNASSIGNED_ID,
@@ -175,6 +142,7 @@ impl VirtioInputDev {
             sw_bits: CapBitmap::default(),
             abs_info: [None; ABS_CNT],
             prop_bits: [0; INPUT_PROP_STORAGE_BYTES],
+            }),
             repeat: DEFAULT_REPEAT,
             inhibited: false,
             key_state: CapBitmap::default(),
@@ -196,16 +164,11 @@ impl VirtioInputDev {
 
 }
 
-/// Device records are kilobytes wide, so the registry owns them through a
-/// pointer and never stores them inline: a `Vec<VirtioInputDev>` would put a
-/// whole record in every caller's stack frame on the way in and out.
-pub(crate) static DEVICES: Spinlock<Vec<Box<VirtioInputDev>>, DriverLockClass> =
-    Spinlock::new(Vec::new());
-static EVDEV_HOOKS: Spinlock<EvdevHooks, DriverLockClass> = Spinlock::new(NO_EVDEV_HOOKS);
-static NATIVE_KEY_HOOK: Spinlock<Option<NativeKeyHook>, DriverLockClass> = Spinlock::new(None);
-static NATIVE_REL_HOOK: Spinlock<Option<NativeRelHook>, DriverLockClass> = Spinlock::new(None);
-static NATIVE_MOUSE_HOOK: Spinlock<Option<NativeMouseHook>, DriverLockClass> = Spinlock::new(None);
-pub(crate) static OUTPUT_HOOK: Spinlock<Option<PushOutputFn>, DriverLockClass> = Spinlock::new(None);
+static EVDEV_HOOKS: InputLock<EvdevHooks> = InputLock::new(NO_EVDEV_HOOKS);
+static NATIVE_KEY_HOOK: InputLock<Option<NativeKeyHook>> = InputLock::new(None);
+static NATIVE_REL_HOOK: InputLock<Option<NativeRelHook>> = InputLock::new(None);
+static NATIVE_MOUSE_HOOK: InputLock<Option<NativeMouseHook>> = InputLock::new(None);
+pub(crate) static OUTPUT_HOOK: InputLock<Option<PushOutputFn>> = InputLock::new(None);
 static NEXT_INPUT_ID: AtomicU32 = AtomicU32::new(0);
 
 /// # C: O(1)
@@ -213,34 +176,40 @@ pub fn set_evdev_hooks(hooks: EvdevHooks) {
     *EVDEV_HOOKS.lock() = hooks;
 }
 
-/// Install the optional NT foreground keyboard sink. # C: O(1)
+/// Install the optional NT foreground keyboard sink.
+/// # C: O(1)
 pub fn set_native_key_hook(hook: Option<NativeKeyHook>) {
     *NATIVE_KEY_HOOK.lock() = hook;
 }
 
-/// Install the optional NT relative-pointer sink. # C: O(1)
+/// Install the optional NT relative-pointer sink.
+/// # C: O(1)
 pub fn set_native_rel_hook(hook: Option<NativeRelHook>) {
     *NATIVE_REL_HOOK.lock() = hook;
 }
 
-/// Install the optional native pointer transition sink. # C: O(1)
+/// Install the optional native pointer transition sink.
+/// # C: O(1)
 pub fn set_native_mouse_hook(hook: Option<NativeMouseHook>) {
     *NATIVE_MOUSE_HOOK.lock() = hook;
 }
 
-/// Offer one accepted physical pointer transition to the native sink. # C: O(1)
+/// Offer one accepted physical pointer transition to the native sink.
+/// # C: O(1)
 pub fn dispatch_native_mouse_event(ev_type: u16, code: u16, value: i32) -> bool {
     let hook = *NATIVE_MOUSE_HOOK.lock();
     hook.is_some_and(|hook| hook(ev_type, code, value))
 }
 
-/// Offer one accepted relative input event to the native sink. # C: O(1)
+/// Offer one accepted relative input event to the native sink.
+/// # C: O(1)
 pub fn dispatch_native_rel_event(code: u16, value: i32) -> bool {
     let hook = *NATIVE_REL_HOOK.lock();
     hook.is_some_and(|hook| hook(code, value))
 }
 
-/// Offer one accepted physical key transition to the native sink. # C: O(1)
+/// Offer one accepted physical key transition to the native sink.
+/// # C: O(1)
 pub fn dispatch_native_key_event(key: u16, pressed: bool, repeat: bool) -> bool {
     let hook = *NATIVE_KEY_HOOK.lock();
     hook.is_some_and(|hook| hook(key, pressed, repeat))
@@ -255,18 +224,28 @@ pub fn set_output_hook(hook: PushOutputFn) {
 
 /// # C: O(register callback)
 pub fn publish_evdev(id: u32) -> bool {
+    device_handle(id).is_some_and(|handle| publish_handle(&handle))
+}
+
+/// # C: O(endpoint registration)
+pub(crate) fn publish_handle(handle: &DeviceHandle) -> bool {
     let register = EVDEV_HOOKS.lock().register;
     match register {
-        Some(register) => register(id),
+        Some(register) => register(handle),
         None => true,
     }
 }
 
 /// # C: O(unregister callback)
 pub fn unpublish_evdev(id: u32) -> bool {
+    device_handle(id).is_some_and(|dev| dev.unpublish_evdev())
+}
+
+/// # C: O(endpoint teardown)
+pub(crate) fn unpublish_handle(dev: &DeviceHandle) -> bool {
     let unregister = EVDEV_HOOKS.lock().unregister;
     match unregister {
-        Some(unregister) => unregister(id),
+        Some(unregister) => unregister(dev),
         None => true,
     }
 }
@@ -274,33 +253,35 @@ pub fn unpublish_evdev(id: u32) -> bool {
 /// Filter and dispatch one input event from canonical device state.
 /// # C: O(N_devices)
 pub fn push_evdev_event(id: u32, ev_type: u16, code: u16, value: i32) -> bool {
-    let (packet, native_key, native_rel, native_mouse) = {
-        let mut devs = DEVICES.lock();
-        let Some(dev) = devs.iter_mut().find(|dev| dev.evdev_id == id) else {
-            return false;
-        };
-        if !dev.connected { return false; }
-        let controller_event = dev.controller_event(ev_type, code);
-        let Some(accepted) = dev.accept_event(ev_type, code, value) else {
-            return false;
-        };
-        if controller_event { dev.controller_dirty = true; }
-        if ev_type == crate::EV_SYN && code == crate::SYN_REPORT && dev.controller_dirty {
-            let next = dev.controller_packet.wrapping_add(1);
-            dev.controller_packet = if next == 0 { 1 } else { next };
-            dev.controller_dirty = false;
-        }
-        let _ = dev.publish_raw(ev_type, code, accepted.value);
-        let native_key = (ev_type == crate::EV_KEY && code < crate::BTN_LEFT)
-            .then_some((code, accepted.value));
-        let native_rel = (ev_type == crate::EV_REL).then_some((code, accepted.value));
-        let native_mouse = ((ev_type == crate::EV_KEY && code >= crate::BTN_LEFT) || ev_type == crate::EV_REL)
-            .then_some((ev_type, code, accepted.value));
-        dev.stage_accepted(ev_type, code, accepted).map(|values| {
-            crate::repeat::accepted_packet(dev, &values);
-            (dev.is_pointer, values)
-        }).map_or((None, native_key, native_rel, native_mouse), |packet| (Some(packet), native_key, native_rel, native_mouse))
+    device_handle(id).is_some_and(|handle| handle.report(ev_type, code, value))
+}
+
+/// # C: O(packet + subscribed clients)
+pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32) -> bool {
+    let mut state = handle.state();
+    let dev = &mut **state;
+    if !dev.connected { return false; }
+    let controller_event = dev.controller_event(ev_type, code);
+    let Some(accepted) = dev.accept_event(ev_type, code, value) else {
+        return false;
     };
+    if controller_event { dev.controller_dirty = true; }
+    if ev_type == crate::EV_SYN && code == crate::SYN_REPORT && dev.controller_dirty {
+        let next = dev.controller_packet.wrapping_add(1);
+        dev.controller_packet = if next == 0 { 1 } else { next };
+        dev.controller_dirty = false;
+    }
+    let _ = dev.publish_raw(ev_type, code, accepted.value);
+    let native_key = (ev_type == crate::EV_KEY && code < crate::BTN_LEFT)
+        .then_some((code, accepted.value));
+    let native_rel = (ev_type == crate::EV_REL).then_some((code, accepted.value));
+    let native_mouse = ((ev_type == crate::EV_KEY && code >= crate::BTN_LEFT) || ev_type == crate::EV_REL)
+        .then_some((ev_type, code, accepted.value));
+    if let Some(values) = dev.stage_accepted(ev_type, code, accepted) {
+        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        crate::repeat::accepted_packet(handle, dev, &values);
+        dev.recycle_report(values);
+    }
     if let Some((key, state)) = native_key {
         let _ = dispatch_native_key_event(key, state != KEY_RELEASED, state == KEY_REPEAT);
     }
@@ -309,9 +290,6 @@ pub fn push_evdev_event(id: u32, ev_type: u16, code: u16, value: i32) -> bool {
     }
     if let Some((ev_type, code, value)) = native_mouse {
         let _ = dispatch_native_mouse_event(ev_type, code, value);
-    }
-    if let Some((is_pointer, values)) = packet {
-        dispatch_values(id, is_pointer, &values);
     }
     true
 }
@@ -329,16 +307,28 @@ pub(crate) fn dispatch_values(
 }
 
 /// # C: O(pending input state)
-pub(crate) fn release_state(dev: &mut VirtioInputDev, release_mt: bool) -> Option<Vec<InputValue>> {
+pub(crate) fn release_state(dev: &mut VirtioInputDev, release_mt: bool) -> Vec<u16> {
     if release_mt {
         dev.release_mt_to_pending();
     }
-    dev.release_keys_to_pending();
+    let keys = dev.release_keys_to_pending();
     crate::repeat::cancel(dev);
-    dev.flush_synthetic_report()
+    if let Some(values) = dev.flush_synthetic_report() {
+        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        dev.recycle_report(values);
+    }
+    keys
 }
 
-fn lowest_free_evdev_id(devs: &[Box<VirtioInputDev>]) -> Option<u32> {
+/// # C: O(released keys)
+pub(crate) fn notify_released_keys(keys: Vec<u16>) {
+    for key in keys {
+        if key < crate::BTN_LEFT { dispatch_native_key_event(key, false, false); }
+        else { dispatch_native_mouse_event(crate::EV_KEY, key, KEY_RELEASED); }
+    }
+}
+
+fn lowest_free_evdev_id(devs: &[DeviceHandle]) -> Option<u32> {
     for id in 0..MAX_INPUT_DEVICES as u32 {
         if devs.iter().all(|d| d.evdev_id != id) {
             return Some(id);
@@ -350,7 +340,15 @@ fn lowest_free_evdev_id(devs: &[Box<VirtioInputDev>]) -> Option<u32> {
 /// Atomically allocate Linux inputN/eventN identities and publish one model.
 /// inputN is monotonic and never recycled; eventN is a bounded evdev minor.
 /// # C: O(N_devices)
-pub fn install(mut dev: Box<VirtioInputDev>) -> Option<(u32, u32)> {
+pub fn install(dev: Box<VirtioInputDev>) -> Option<(u32, u32)> {
+    install_handle(dev).map(|dev| (dev.input_id, dev.evdev_id))
+}
+
+/// Publish an input device and retain its exact installation.
+/// # C: O(N_devices)
+pub fn install_handle(mut dev: Box<VirtioInputDev>) -> Option<DeviceHandle> {
+    crate::identity::normalize(&mut dev);
+    dev.reserve_packets();
     let mut devices = DEVICES.lock();
     if devices.iter().any(|present| present.device_key == dev.device_key) {
         return None;
@@ -361,19 +359,25 @@ pub fn install(mut dev: Box<VirtioInputDev>) -> Option<(u32, u32)> {
         .ok()?;
     dev.input_id = input_id;
     dev.evdev_id = evdev_id;
-    crate::identity::normalize(&mut dev);
-    devices.push(dev);
-    Some((input_id, evdev_id))
+    let handle = DeviceHandle::new(dev);
+    devices.push(handle.clone());
+    Some(handle)
 }
 
 /// Register one input model and its evdev endpoint as one unwindable action.
 /// A failed endpoint publication removes the just-installed model, leaving its
-/// evdev minor available for the next device. # C: O(N_devices + callback)
+/// evdev minor available for the next device.
+/// # C: O(N_devices + callback)
 pub fn install_and_publish(dev: Box<VirtioInputDev>) -> Option<(u32, u32)> {
-    let key = dev.device_key;
-    let ids = install(dev)?;
-    if publish_evdev(ids.1) { return Some(ids); }
-    let _ = remove_device(key);
+    install_and_publish_handle(dev).map(|dev| (dev.input_id, dev.evdev_id))
+}
+
+/// Publish both layers before returning a producer reference.
+/// # C: O(N_devices + callback)
+pub fn install_and_publish_handle(dev: Box<VirtioInputDev>) -> Option<DeviceHandle> {
+    let handle = install_handle(dev)?;
+    if publish_handle(&handle) { return Some(handle); }
+    handle.remove();
     None
 }
 
@@ -384,7 +388,7 @@ pub fn count() -> usize {
 
 /// # C: O(N_devices + cloned device state)
 pub fn devices_snapshot() -> Vec<Box<VirtioInputDev>> {
-    DEVICES.lock().clone()
+    crate::live_device::handles().into_iter().flatten().map(|handle| handle.state().clone()).collect()
 }
 
 /// Release tracked key/MT state through the still-attached handler and cancel
@@ -395,20 +399,21 @@ pub fn devices_snapshot() -> Vec<Box<VirtioInputDev>> {
 /// # C: O(N_devices + KEY_CNT + pending packet)
 pub fn disconnect_device(device_key: impl Into<InputDeviceKey>) -> Option<u32> {
     let device_key = device_key.into();
-    let (evdev_id, is_pointer, packet) = {
-        let mut devices = DEVICES.lock();
-        let dev = devices.iter_mut().find(|dev| dev.device_key == device_key)?;
-        dev.connected = false;
-        dev.controller_packet = 0;
-        dev.controller_dirty = false;
-        let packet = release_state(dev, false);
-        dev.raw_events.clear();
-        (dev.evdev_id, dev.is_pointer, packet)
-    };
-    if let Some(values) = packet {
-        dispatch_values(evdev_id, is_pointer, &values);
-    }
-    Some(evdev_id)
+    let handle = device_handle_for_key(device_key)?;
+    disconnect(&handle);
+    Some(handle.evdev_id)
+}
+
+/// # C: O(KEY_CNT + packet + clients)
+pub(crate) fn disconnect(handle: &DeviceHandle) {
+    let mut dev = handle.state();
+    if !dev.connected { return; }
+    dev.connected = false;
+    dev.controller_packet = 0;
+    dev.controller_dirty = false;
+    let released = release_state(&mut dev, false);
+    dev.raw_events.clear();
+    notify_released_keys(released);
 }
 
 /// Drop the canonical record. Callers that also own a driver-model node must
@@ -418,11 +423,17 @@ pub fn disconnect_device(device_key: impl Into<InputDeviceKey>) -> Option<u32> {
 /// # C: O(N_devices + KEY_CNT + pending packet)
 pub fn remove_device(device_key: impl Into<InputDeviceKey>) -> Option<u32> {
     let device_key = device_key.into();
-    let evdev_id = disconnect_device(device_key)?;
+    let handle = device_handle_for_key(device_key)?;
+    remove_handle(&handle)
+}
+
+/// # C: O(N_devices + disconnect)
+pub(crate) fn remove_handle(handle: &DeviceHandle) -> Option<u32> {
+    disconnect(handle);
     let mut devices = DEVICES.lock();
-    let idx = devices.iter().position(|dev| dev.device_key == device_key)?;
+    let idx = devices.iter().position(|dev| dev.input_id == handle.input_id)?;
     devices.remove(idx);
-    Some(evdev_id)
+    Some(handle.evdev_id)
 }
 
 /// # C: O(N_devices)
@@ -442,41 +453,27 @@ pub fn name_of(evdev_id: u32) -> Option<[u8; INPUT_NAME_BYTES]> {
 
 /// # C: O(N_devices + cloned device state)
 pub fn device(evdev_id: u32) -> Option<Box<VirtioInputDev>> {
-    DEVICES.lock().iter().find(|d| d.evdev_id == evdev_id).cloned()
+    Some(device_handle(evdev_id)?.state().clone())
 }
 
 /// Remove up to `limit` raw events from one still-live canonical input device.
 /// # C: O(limit)
 pub fn take_raw_input(evdev_id: u32, limit: usize) -> Option<Vec<RawInputEvent>> {
-    DEVICES.lock().iter_mut().find(|dev| dev.evdev_id == evdev_id).map(|dev| dev.take_raw(limit))
+    Some(device_handle(evdev_id)?.state().take_raw(limit))
 }
 
 /// Return the number of raw events discarded after one device queue filled.
 /// # C: O(N_devices)
 pub fn raw_input_dropped(evdev_id: u32) -> Option<u64> {
-    DEVICES.lock().iter().find(|dev| dev.evdev_id == evdev_id).map(|dev| dev.raw_dropped)
+    Some(device_handle(evdev_id)?.state().raw_dropped)
 }
-
-/// # C: O(1)
-pub(crate) fn matches_identity(
-    dev: &VirtioInputDev,
-    device_key: InputDeviceKey,
-    input_id: u32,
-    evdev_id: u32,
-) -> bool {
-    dev.device_key == device_key && dev.input_id == input_id && dev.evdev_id == evdev_id
-}
-
 
 /// # C: O(N_devices)
 #[doc(hidden)]
 pub fn clear_devices_for_tests() {
     {
-        let mut devices = DEVICES.lock();
-        for dev in devices.iter_mut() {
-            crate::repeat::cancel(dev);
-        }
-        devices.clear();
+        let devices = core::mem::take(&mut *DEVICES.lock());
+        for handle in devices { crate::repeat::cancel(&mut handle.state()); }
     }
     *EVDEV_HOOKS.lock() = NO_EVDEV_HOOKS;
     *OUTPUT_HOOK.lock() = None;

@@ -268,65 +268,8 @@ pub(crate) fn placement_context_for_current(hwnd: u64) -> Option<crate::nt_wine_
     })
 }
 
-// Never hold the GUI lock while consulting the independent transport owner.
-// GNOME-bound processes receive translated desktop events instead of stealing
-// the underlying physical events from Mutter's input path.
-fn desktop_owns_physical_input() -> bool {
-    let group = {
-        let entries = GUI.lock();
-        entries.iter().find(|entry| entry.foreground).and_then(|entry| entry.group.upgrade())
-    };
-    group.is_some_and(|group| crate::nt_compositor::monitors(&group).is_some())
-}
-
-/// Route one accepted physical key transition to the desktop foreground NT window. # C: O(N_nt_processes + N_windows)
-pub fn route_hardware_key(key: u16, pressed: bool, repeat: bool) -> bool {
-    if desktop_owns_physical_input() { return false; }
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let Some(entry) = entries.iter_mut().find(|entry| entry.foreground) else { return false; };
-    match entry.state.post_focused_key(key, pressed, repeat) {
-        Ok(()) => { entry.wait.wake_all(); true }
-        Err(ipc::win32_window::WindowError::QueueFull) => {
-            klog::kwarn!("nt input: foreground window queue full");
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// Route one accepted relative pointer transition to the desktop foreground
-/// window through its canonical message queue. # C: O(N_nt_processes + N_windows)
-pub fn route_hardware_rel(code: u16, value: i32) -> bool {
-    if desktop_owns_physical_input() { return false; }
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let Some(entry) = entries.iter_mut().find(|entry| entry.foreground) else { return false; };
-    match entry.state.post_focused_mouse(code, value) {
-        Ok(()) => { entry.wait.wake_all(); true }
-        Err(ipc::win32_window::WindowError::QueueFull) => {
-            klog::kwarn!("nt input: foreground window queue full");
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// Route one accepted physical pointer transition through the canonical GUI owner. # C: O(N_nt_processes + N_windows)
-pub fn route_hardware_mouse(ev_type: u16, code: u16, value: i32) -> bool {
-    if desktop_owns_physical_input() { return false; }
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let Some(entry) = entries.iter_mut().find(|entry| entry.foreground) else { return false; };
-    match entry.state.post_hardware_mouse(ev_type, code, value) {
-        Ok(()) => { entry.wait.wake_all(); true }
-        Err(ipc::win32_window::WindowError::QueueFull) => {
-            klog::kwarn!("nt input: foreground window queue full");
-            true
-        }
-        Err(_) => false,
-    }
-}
+#[path = "nt_window/native_input.rs"]
+mod native_input;
 
 // Module manifest: dispatch routes canonical GUI operations; menu owns menu adapters.
 #[path = "nt_window/dispatch.rs"]

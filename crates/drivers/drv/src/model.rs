@@ -22,6 +22,7 @@ use crate::KResult;
 mod lifecycle_state;
 mod hotplug;
 mod types;
+mod owner;
 mod wakeup;
 pub use lifecycle_state::{device_del, try_device_add, try_device_add_with_parent};
 pub use hotplug::{HotplugGuard, freeze_hotplug};
@@ -60,6 +61,7 @@ pub const PCI_DEFAULT_DMA_MASK: u64 = u32::MAX as u64;
 /// (None = unbound). Held as `Arc<Device>` so the registry, the bound
 /// driver, and the sysfs inode tree all share one instance.
 pub struct Device {
+    owner: Option<alloc::boxed::Box<dyn core::any::Any + Send + Sync>>,
     /// Bus kind: `"pci"` or `"virtio"`.
     pub bus:       &'static str,
     /// Bus address, e.g. `"0000:00:03.0"` (pci) or `"virtio2"`.
@@ -123,7 +125,7 @@ impl Device {
     /// Construct an unbound device with no `/dev` node. # C: O(1)
     pub fn new(bus: &'static str, addr: String, vendor_id: u16, device_id: u16, class: u32) -> Self {
         Self {
-            bus, addr, sysfs_relpath: None, parent_bus: None, parent_addr: None,
+            owner: None, bus, addr, sysfs_relpath: None, parent_bus: None, parent_addr: None,
             parent_chain: Spinlock::new(Vec::new()), lifecycle: lifecycle_state::Lifecycle::new(), recovery: Spinlock::new(()),
             vendor_id, device_id, class, pci: None,
             msi_allowed: core::sync::atomic::AtomicBool::new(true),
@@ -287,6 +289,12 @@ pub fn devices() -> Vec<Arc<Device>> { DEVICES.lock().clone() }
 
 /// Registered-device count. # C: O(1)
 pub fn device_count() -> usize { DEV_COUNT.load(Ordering::Acquire) }
+
+/// Retain a single registered object while holding the membership lock.
+/// # C: O(N_devices)
+pub fn device_by_addr(bus: &str, addr: &str) -> Option<Arc<Device>> {
+    DEVICES.lock().iter().find(|dev| dev.bus == bus && dev.addr == addr).cloned()
+}
 
 /// Current device with full model identity matching `candidate`, if any. # C: O(N_devices)
 pub fn find_matching_device_identity(candidate: &Device) -> Option<Arc<Device>> {

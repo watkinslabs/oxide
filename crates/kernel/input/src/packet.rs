@@ -23,6 +23,19 @@ impl InputValue {
 }
 
 impl VirtioInputDev {
+    /// Allocate event-path buffers before publication.
+    /// # C: O(packet capacity)
+    pub(crate) fn reserve_packets(&mut self) {
+        self.pending_values.reserve(MAX_PACKET_VALUES);
+        self.raw_events.reserve(crate::raw::RAW_INPUT_QUEUE_LIMIT);
+    }
+
+    /// # C: O(1)
+    pub(crate) fn recycle_report(&mut self, mut values: Vec<InputValue>) {
+        values.clear();
+        self.pending_values = values;
+    }
+
     fn stage_value(&mut self, ev_type: u16, code: u16, value: i32) {
         self.pending_values.push(InputValue::new(ev_type, code, value));
     }
@@ -54,12 +67,12 @@ impl VirtioInputDev {
     }
 
     /// # C: O(KEY_CNT)
-    pub(crate) fn release_keys_to_pending(&mut self) -> bool {
+    pub(crate) fn release_keys_to_pending(&mut self) -> Vec<u16> {
         let keys = self.take_pressed_keys();
         for code in keys.iter().copied() {
             self.stage_value(EV_KEY, code, 0);
         }
-        !keys.is_empty()
+        keys
     }
 
     /// # C: O(MT slots)

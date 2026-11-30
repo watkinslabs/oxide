@@ -4,10 +4,9 @@ use super::*;
 use crate::devfs::handle_evdev_ioctl;
 
 fn accept_test_output(
-    _device_key: input::VirtioChildDeviceKey,
+    _device: &input::DeviceHandle,
     _output: &input::OutputBatch,
-) {
-}
+) -> bool { true }
 
 #[test]
 fn evdev_clockid_ioctl_accepts_supported_clocks() {
@@ -240,7 +239,11 @@ fn evdev_grab_is_released_on_last_close() {
     let owner = test_file(EVDEV_ID);
     let other = test_file(EVDEV_ID);
     assert_eq!(handle_evdev_ioctl(&owner, crate::EVIOCGRAB, 1), Some(0));
-    drop(owner);
+    let duplicate = owner.clone();
+    vfs::file::fput_close_sync(owner);
+    assert_eq!(handle_evdev_ioctl(&other, crate::EVIOCGRAB, 1),
+        Some(-(syscall::errno::Errno::Ebusy.as_i32() as i64)));
+    vfs::file::fput_close_sync(duplicate);
     assert_eq!(handle_evdev_ioctl(&other, crate::EVIOCGRAB, 1), Some(0));
     assert_eq!(handle_evdev_ioctl(&other, crate::EVIOCGRAB, 0), Some(0));
 }

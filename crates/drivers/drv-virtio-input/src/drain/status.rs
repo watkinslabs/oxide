@@ -1,5 +1,4 @@
-use alloc::vec::Vec;
-use super::queue::{QueueCtx, CTXS};
+use super::queue::{lock_contexts, QueueCtx};
 use crate::VirtioInputEvent;
 
 const EVENT_BYTES: usize = core::mem::size_of::<VirtioInputEvent>();
@@ -144,6 +143,7 @@ fn submit_ready(ctx: &mut QueueCtx, event: VirtioInputEvent) -> Result<(), Statu
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn submit(
     ctx: &mut QueueCtx,
     event: VirtioInputEvent,
@@ -152,22 +152,12 @@ pub(super) fn submit(
     submit_ready(ctx, event)
 }
 
-fn submit_batch(
-    ctx: &mut QueueCtx,
-    events: &[VirtioInputEvent],
-) -> Result<(), StatusError> {
-    reap_used(ctx)?;
-    if events.len() > ctx.status.free_len as usize {
-        return Err(StatusError::QueueFull);
-    }
-    for event in events.iter().copied() {
-        submit_ready(ctx, event)?;
-    }
-    Ok(())
-}
-
 pub(super) fn flush_pending(ctx: &mut QueueCtx) -> Result<(), StatusError> {
     reap_used(ctx)?;
+    flush_ready(ctx)
+}
+
+fn flush_ready(ctx: &mut QueueCtx) -> Result<(), StatusError> {
     while ctx.status.free_len != 0 {
         let Some(event) = ctx.pending_output.pop_front() else {
             break;
@@ -180,55 +170,20 @@ pub(super) fn flush_pending(ctx: &mut QueueCtx) -> Result<(), StatusError> {
     Ok(())
 }
 
-/// Submit to the exact installed virtio child queue. This does not call into
-/// the input model, so callers need not tolerate a CTXS→input callback edge.
-/// # C: O(N_devices + qsize)
-pub fn send_status(
-    device_key: virtio::VirtioChildDeviceKey,
-    event: VirtioInputEvent,
-) -> Result<(), StatusError> {
-    let mut contexts = CTXS.lock_bh::<crate::drain::queue::InputBh>();
-    let ctx = contexts.iter_mut()
-        .flatten()
-        .find(|ctx| ctx.device_key == device_key)
-        .ok_or(StatusError::NoDevice)?;
-    submit(ctx, event)
-}
-
-/// Atomically reserve capacity, then submit one ordered output transaction to
-/// the exact installed virtio child queue.
-/// # C: O(N_devices + used + events)
-pub fn send_status_batch(
-    device_key: virtio::VirtioChildDeviceKey,
-    events: &[VirtioInputEvent],
-) -> Result<(), StatusError> {
-    let mut contexts = CTXS.lock_bh::<crate::drain::queue::InputBh>();
-    let ctx = contexts.iter_mut()
-        .flatten()
-        .find(|ctx| ctx.device_key == device_key)
-        .ok_or(StatusError::NoDevice)?;
-    submit_batch(ctx, events)
-}
-
-/// Convert a canonical post-lock output batch into one statusq transaction.
-/// # C: O(N_devices + used + events)
+/// Accept ordered output for this canonical device installation. Queue pressure
+/// retains remaining events in FIFO order for the next status completion.
+/// # C: O(used + pending + events)
 pub fn send_output_batch(
-    device_key: virtio::VirtioChildDeviceKey,
+    device: &input::DeviceHandle,
     output: &input::OutputBatch,
 ) -> Result<(), StatusError> {
-    let events = output.events.iter()
-        .map(|event| VirtioInputEvent {
-            ty: event.ev_type,
-            code: event.code,
-            value: event.value as u32,
-        })
-        .collect::<Vec<_>>();
-    let mut contexts = CTXS.lock_bh::<crate::drain::queue::InputBh>();
-    let ctx = contexts.iter_mut()
-        .flatten()
-        .find(|ctx| ctx.device_key == device_key)
+    let mut contexts = lock_contexts();
+    let ctx = contexts.get_mut(device.evdev_id as usize).and_then(Option::as_mut)
+        .filter(|ctx| ctx.input.input_id == device.input_id && ctx.input.device_key() == device.device_key())
         .ok_or(StatusError::NoDevice)?;
-    ctx.pending_output.extend(events);
-    let _ = flush_pending(ctx);
-    Ok(())
+    reap_used(ctx)?;
+    ctx.pending_output.extend(output.events.iter().map(|event| VirtioInputEvent {
+        ty: event.ev_type, code: event.code, value: event.value as u32,
+    }));
+    flush_ready(ctx)
 }

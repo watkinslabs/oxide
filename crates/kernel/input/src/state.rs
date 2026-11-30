@@ -211,6 +211,9 @@ impl VirtioInputDev {
         }
     }
 
+}
+
+impl crate::InputMetadata {
     /// Canonical capability bitmap with Linux event-type width.
     /// # C: O(1)
     pub fn capability_bits(&self, ev_type: u16) -> Option<&[u8]> {
@@ -257,9 +260,7 @@ pub fn with_state_bits_by_identity<R>(
     callback: impl FnOnce(&[u8]) -> R,
 ) -> Option<R> {
     let device_key = device_key.into();
-    let devices = crate::registry::DEVICES.lock();
-    let dev = devices.iter().find(|dev| {
-        dev.device_key == device_key && dev.input_id == input_id && dev.evdev_id == evdev_id
-    })?;
+    let handle = crate::live_device::exact(device_key, input_id, evdev_id)?;
+    let dev = handle.state();
     Some(callback(dev.state_bits(ev_type)?))
 }

@@ -3,7 +3,8 @@ use alloc::sync::Arc;
 use vfs::{Dentry, File, OpenFlags, POLL_ERR, POLL_HUP, POLL_IN};
 
 use crate::devfs::fileops::make_evdev_inode_for;
-use crate::devfs::shared::{evdev_open, publish_endpoint, test_endpoint, unpublish_exact};
+use crate::devfs::publication::{publish_endpoint, unpublish_exact};
+use crate::devfs::shared::{evdev_open, test_endpoint};
 use crate::evdev_queue::{EventTimes, INPUT_EVENT_BYTES};
 
 const EVENT_TYPE_OFF: usize = core::mem::size_of::<u64>() * 2;
@@ -152,4 +153,99 @@ fn reused_event_number_cannot_retarget_old_open_file() {
         (crate::EV_KEY, REPLACEMENT_KEY_CODE, KEY_VALUE),
     );
     assert!(unpublish_exact(&replacement));
+}
+
+#[test]
+fn in_flight_fanout_survives_client_close_and_excludes_later_open() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    struct Wake {
+        entered: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+    impl vfs::EpollNotify for Wake {
+        fn notify(&self) {
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv_timeout(Duration::from_secs(5))
+                .expect("membership changes must complete during the wake callback");
+        }
+    }
+
+    let _serial = super::serialize();
+    const EVDEV_ID: u32 = 5;
+    const INPUT_ID: u32 = 50;
+    let endpoint = test_endpoint(EVDEV_ID, INPUT_ID);
+    publish(&endpoint);
+    let first = open(Arc::clone(&endpoint));
+    let second = open(Arc::clone(&endpoint));
+    let closed_subs = second.poll_subscribers().unwrap();
+    let before = closed_subs.generation();
+    let (entered, entered_rx) = mpsc::channel();
+    let (resume_tx, resume) = mpsc::channel();
+    let subscriber: Arc<dyn vfs::EpollNotify> = Arc::new(Wake { entered, resume: Mutex::new(resume) });
+    let first_subs = first.poll_subscribers().unwrap();
+    first_subs.subscribe(0, Arc::downgrade(&subscriber));
+
+    let sender = Arc::clone(&endpoint);
+    let delivery = std::thread::spawn(move || {
+        sender.push_packet(&[
+            value(crate::EV_KEY, KEY_CODE, KEY_VALUE),
+            value(crate::EV_SYN, crate::SYN_REPORT, 0),
+        ], times());
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("first client woke");
+    vfs::file::fput_close_sync(second);
+    let later = open(Arc::clone(&endpoint));
+    resume_tx.send(()).unwrap();
+    delivery.join().unwrap();
+    first_subs.unsubscribe(0);
+
+    assert_eq!(closed_subs.generation(), before);
+    assert_eq!(later.poll() & POLL_IN, 0);
+    assert_ne!(first.poll() & POLL_IN, 0);
+    assert!(unpublish_exact(&endpoint));
+}
+
+#[test]
+fn hardware_key_reaches_native_once_and_each_evdev_reader_once() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static PRESSES: AtomicUsize = AtomicUsize::new(0);
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    let _serial = super::serialize();
+    crate::devfs::init();
+    let mut model = input::VirtioInputDev::empty_platform_boxed(0xf004);
+    model.ev_bits[0] |= 1 << crate::EV_KEY;
+    model.key_bits.bits[KEY_STATE_BYTE] |= KEY_STATE_MASK;
+    let dev = input::install_and_publish_handle(model).unwrap();
+    let endpoint = crate::devfs::current_endpoint(dev.evdev_id).unwrap();
+    let readers = [open(endpoint.clone()), open(endpoint)];
+    input::set_native_key_hook(Some(|key, down, repeat| {
+        assert_eq!(key, KEY_CODE);
+        assert!(!repeat);
+        let count = if down { &PRESSES } else { &RELEASES };
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    }));
+    for state in [1, 0] {
+        assert!(dev.report(crate::EV_KEY, KEY_CODE, state));
+        assert!(dev.report(crate::EV_SYN, crate::SYN_REPORT, 0));
+    }
+    input::set_native_key_hook(None);
+    assert_eq!(PRESSES.load(Ordering::Relaxed), 1);
+    assert_eq!(RELEASES.load(Ordering::Relaxed), 1);
+    for reader in readers {
+        let mut data = [0; 4 * INPUT_EVENT_BYTES];
+        assert_eq!(reader.read(&mut data), Ok(data.len()));
+        assert_eq!(record(&data, 0), (crate::EV_KEY, KEY_CODE, 1));
+        assert_eq!(record(&data, 1), (crate::EV_SYN, crate::SYN_REPORT, 0));
+        assert_eq!(record(&data, 2), (crate::EV_KEY, KEY_CODE, 0));
+        assert_eq!(record(&data, 3), (crate::EV_SYN, crate::SYN_REPORT, 0));
+        assert_eq!(reader.read(&mut data), Err(vfs::VfsError::Eagain));
+        vfs::file::fput_close_sync(reader);
+    }
+    dev.disconnect();
+    assert!(dev.unpublish_evdev());
+    assert!(dev.remove().is_some());
 }

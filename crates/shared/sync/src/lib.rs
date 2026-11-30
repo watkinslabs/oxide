@@ -27,6 +27,8 @@ pub mod spin_relax;
 pub use spin_relax::{relax, set_spin_relax_hook, SpinRelaxFn};
 mod rcu;
 mod rwlock;
+mod irq_spinlock;
+pub use irq_spinlock::IrqSpinlock;
 mod seqlock;
 /// Serialisation for the tests that install or read the process-global
 /// preempt gate; see `test_serial::gate`.
