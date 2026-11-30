@@ -278,13 +278,10 @@ impl Mount {
         f(self)
     }
 
-    /// Run a top-level create op with `creating` set (which defers the
-    /// size-triggered batch commit until AFTER the transaction gate is released:
-    /// the batch commit's `dev.flush` SLEEPS on the virtio completion, and
-    /// yielding I/O while the gate is held livelocks a spinning contender). The
-    /// gate is now taken inside `run_journaled` for EVERY mutator, so creates no
-    /// longer need a separate lock; the commit still drains the running_buffers atomically
-    /// under `state.lock`, so ordering is preserved.
+    /// Create entry uses the existing size-trigger suppression policy while
+    /// run_journaled_deferred owns actual handle admission. Completed metadata
+    /// stays transaction-owned across an operation error; creation retains
+    /// its resource cleanup contract. Successful return requests batch commit.
     /// # C: same as the inner op + amortized O(1) deferred commit
     pub(crate) fn create_op<R, F>(&self, f: F) -> Result<R, MountError>
     where F: FnOnce(&Self) -> Result<R, MountError>
