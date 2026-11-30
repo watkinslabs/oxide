@@ -112,19 +112,8 @@ impl IrqGate for ArmIrqGate {
     unsafe fn save_disable() -> u64 {
         #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
         {
-            let flags: u64;
-            // SAFETY: `mrs daif` reads the privilege-level interrupt
-            // mask register; `msr daifset, #2` sets the I bit, masking
-            // IRQs at EL1. ARM ARM B1.4 / D8.2.84 (DAIF).
-            unsafe {
-                core::arch::asm!(
-                    "mrs {f}, daif",
-                    "msr daifset, #2",
-                    f = out(reg) flags,
-                    options(nomem, preserves_flags),
-                );
-            }
-            flags
+            // SAFETY: the caller pairs the saved interrupt mask on this CPU.
+            unsafe { hal::local_irq::save_disable() }
         }
         #[cfg(not(all(target_arch = "aarch64", target_os = "oxide-kernel")))]
         { 0 }
@@ -161,16 +150,8 @@ impl IrqGate for ArmIrqGate {
     unsafe fn restore(flags: u64) {
         #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
         {
-            // SAFETY: `msr daif, x` sets the four interrupt-mask bits
-            // from the caller-provided saved value; only DAIF bits in
-            // the high byte are observable.
-            unsafe {
-                core::arch::asm!(
-                    "msr daif, {f}",
-                    f = in(reg) flags,
-                    options(nomem),
-                );
-            }
+            // SAFETY: the caller supplied the mask saved on this CPU.
+            unsafe { hal::local_irq::restore(flags); }
         }
         #[cfg(not(all(target_arch = "aarch64", target_os = "oxide-kernel")))]
         { let _ = flags; }

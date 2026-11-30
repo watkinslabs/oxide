@@ -12,6 +12,7 @@ Halt, reboot, poweroff. Cpu idle. Frequency scaling stub. Reversible sleep state
 2. Shutdown sequence quiesces every CPU before invoking firmware reset path.
 3. Power management acts through the firmware namespace where one exists (`33`): the terminal S5 action, and the ACPI power supplies of `32§13`. Platforms describing no AML fall back to halt + reset via UEFI Runtime Services or the platform reset register.
 4. Terminal transitions are irreversible by construction: nothing after the firmware write may assume the machine still executes. Reversible transitions belong to `32a`.
+5. Terminal CPU stop acknowledges through the canonical online mask; each target leaves online, active, capacity and callable sets once before parking. Only resumable CPU-down enrolls targets in the frozen set. No independent terminal acknowledgement registry.
 
 ## 3 Public ifc
 

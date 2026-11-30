@@ -13,19 +13,8 @@ impl IrqGate for X86IrqGate {
     unsafe fn save_disable() -> u64 {
         #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
         {
-            let flags: u64;
-            // SAFETY: pushfq + cli is the canonical save+disable
-            // sequence on x86_64 per Intel SDM Vol. 2 + AMD APM.
-            unsafe {
-                core::arch::asm!(
-                    "pushfq",
-                    "pop {f}",
-                    "cli",
-                    f = out(reg) flags,
-                    options(nomem, preserves_flags),
-                );
-            }
-            flags
+            // SAFETY: the caller pairs the saved interrupt mask on this CPU.
+            unsafe { hal::local_irq::save_disable() }
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
         { 0 }
@@ -63,16 +52,8 @@ impl IrqGate for X86IrqGate {
     unsafe fn restore(flags: u64) {
         #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
         {
-            // SAFETY: popfq writes IF + other RFLAGS bits from the
-            // saved word; legal on any privilege level for kernel.
-            unsafe {
-                core::arch::asm!(
-                    "push {f}",
-                    "popfq",
-                    f = in(reg) flags,
-                    options(nomem),
-                );
-            }
+            // SAFETY: the caller supplied the mask saved on this CPU.
+            unsafe { hal::local_irq::restore(flags); }
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
         { let _ = flags; }

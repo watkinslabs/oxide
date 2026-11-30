@@ -56,15 +56,20 @@ pub(super) fn load<const N: usize, S: Storage<N>, O: Observe>(
     }
 }
 
-pub(super) fn lock<const N: usize, S: Storage<N>, O: Observe>(storage: &S, observe: &O) {
+pub(super) fn lock<const N: usize, S: Storage<N>, O: Observe>(storage: &S, observe: &O) -> u64 {
+    // SAFETY: unlock restores this mask on the same CPU after releasing the latch.
+    let flags = unsafe { hal::local_irq::save_disable() };
     while !storage.writer_lock(false, true, Ordering::Acquire, Ordering::Relaxed) {
         observe.event(Event::WriterBusy);
         storage.relax();
     }
+    flags
 }
 
-pub(super) fn unlock<const N: usize, S: Storage<N>>(storage: &S, order: Ordering) {
+pub(super) fn unlock<const N: usize, S: Storage<N>>(storage: &S, order: Ordering, flags: u64) {
     storage.writer_store(false, write_order(order));
+    // SAFETY: the writer has released its latch before restoring the saved mask.
+    unsafe { hal::local_irq::restore(flags); }
 }
 
 pub(super) fn active<const N: usize, S: Storage<N>>(storage: &S) -> [u64; N] {
@@ -110,7 +115,7 @@ pub(super) fn replace_locked<const N: usize, S: Storage<N>, O: Observe>(
 pub(super) fn replace<const N: usize, S: Storage<N>, O: Observe>(
     storage: &S, words: [u64; N], order: Ordering, observe: &O,
 ) {
-    lock(storage, observe);
+    let flags = lock(storage, observe);
     replace_locked(storage, words, observe);
-    unlock(storage, order);
+    unlock(storage, order, flags);
 }

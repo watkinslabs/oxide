@@ -173,22 +173,22 @@ impl AtomicCpuMask {
     /// Publish one CPU as present in the set. # C: O(1)
     pub fn set(&self, cpu: usize, order: Ordering) -> bool {
         if cpu >= MAX_CPUS { return false; }
-        latch::lock(self, &latch::NoObserve);
+        let flags = latch::lock(self, &latch::NoObserve);
         let mut mask = CpuMask { words: latch::active(self) };
         let changed = mask.insert(cpu);
         if changed { latch::replace_locked(self, mask.words, &latch::NoObserve); }
-        latch::unlock(self, order);
+        latch::unlock(self, order, flags);
         changed
     }
 
     /// Remove one CPU from the published set. # C: O(1)
     pub fn clear_cpu(&self, cpu: usize, order: Ordering) -> bool {
         if cpu >= MAX_CPUS { return false; }
-        latch::lock(self, &latch::NoObserve);
+        let flags = latch::lock(self, &latch::NoObserve);
         let mut mask = CpuMask { words: latch::active(self) };
         let changed = mask.remove(cpu);
         if changed { latch::replace_locked(self, mask.words, &latch::NoObserve); }
-        latch::unlock(self, order);
+        latch::unlock(self, order, flags);
         changed
     }
 

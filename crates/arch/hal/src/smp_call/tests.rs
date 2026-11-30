@@ -34,14 +34,6 @@ fn kinds_have_distinct_wire_values() {
 }
 
 #[test]
-fn stopped_publication_keeps_the_highest_transport_cpu() {
-    let cpu = STOPPED_WORDS as u32 * u64::BITS - 1;
-    mark_stopped(cpu);
-    let words = stopped_words();
-    assert_ne!(words[STOPPED_WORDS - 1] & (1u64 << (u64::BITS - 1)), 0);
-}
-
-#[test]
 fn zero_is_never_a_kind_so_an_empty_slot_cannot_decode() {
     assert_eq!(CallKind::from_u32(0), None);
     assert_eq!(CallKind::from_u32(u32::MAX), None);
