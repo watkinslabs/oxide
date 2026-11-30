@@ -4,6 +4,8 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
+Live boot blocker KI1124 takes priority on B3688-input-irq-lock-owner in the retained main checkout. Exact guest stack proves sysfs input-device snapshot interrupted by input softirq reentering DEVICES; PS2 also enters from hard IRQ. Own input registry/hook lock discipline and output callback lifetime only. Enforce IRQ-save acquisition through one private input lock wrapper using existing arch gates; no second registry. Acceptance: hosted interrupt-injection regression with old-code RED, nested IRQ-state restoration and unlocked callback reentry; both kernel checks; final both-arch boot verification after source freezes. Preserve live VM evidence and B3687 journal WIP.
+
 PR7748 merged quota acquire/cache/IO ownership into main fc56fa579. Finished B3685 local/remote refs deleted. Active checkout kernel-B3657 on B3686-ext4-quota-prefix-cleanup from exact main. KI1093/1121 transferred; full credits and insertion-prefix cleanup remain open. No new worktree or guest disk copy.
 
 ## Completed work — retained evidence
