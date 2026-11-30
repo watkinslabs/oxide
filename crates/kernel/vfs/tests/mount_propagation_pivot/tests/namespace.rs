@@ -46,7 +46,7 @@ fn open_tree_clone_of_shared_mount_is_private() {
     let rootm = vfs::mount::mount_at_path_exact(&root).expect("root mount");
     assert_eq!(rootm.propagation.load(Ordering::Acquire), Propagation::Shared as u8, "precondition: / is shared");
     let clone = vfs::mount::clone_mount_tree(&rootm, true).unwrap();
-    let top = &clone[0].m;
+    let top = clone.root_mount();
     assert_ne!(top.propagation.load(Ordering::Acquire), Propagation::Shared as u8,
         "open_tree(OPEN_TREE_CLONE) of a SHARED mount must yield a PRIVATE clone");
 }

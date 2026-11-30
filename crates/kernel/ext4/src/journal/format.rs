@@ -34,6 +34,17 @@ impl JournalFormat {
             checksum, asynchronous: options.journal_async_commit })
     }
 
+    /// Exact mounted-format slots for metadata and revoke publication.
+    /// Empty running membership emits no transaction or commit record.
+    /// # C: O(1)
+    pub(crate) fn transaction_blocks(&self, metadata: usize, revokes: usize) -> Result<u32, MountError> {
+        if metadata == 0 && revokes == 0 { return Ok(0); }
+        let blocks = crate::jbd2::emit::transaction_block_count_with_revokes_for(
+            metadata, revokes, self.block_size as usize, self.bit64, self.checksum)
+            .map_err(|_| MountError::NoSpace)?;
+        u32::try_from(blocks).map_err(|_| MountError::NoSpace)
+    }
+
     /// Apply first-mount negotiation after recovery; never change log geometry.
     /// # C: O(1)
     pub(super) fn configure(&self, header: &mut JournalSuperblock, raw: &mut [u8]) -> Result<bool, MountError> {

@@ -97,16 +97,22 @@ pub fn anon_ns_root(m: &Mount) -> bool {
 /// A mount that has since been grafted is left alone — it is somebody's now.
 /// # C: O(log N)
 pub fn dissolve_anon(m: &Arc<Mount>) {
+    let mut detached = alloc::vec::Vec::new();
     let namespace = {
         let _writer = super::MOUNT_WRITE.lock();
-        if !anon_ns_root(m) || !super::detach::unlink_mount(m, m.namespace_id()) { return; }
-        mntns::ns_set_root(m.namespace_id(), 0);
-        let namespace = m.anon_ns.lock().take().expect("anonymous mount owns its namespace");
-        namespace.detach_mounts(1);
+        if !anon_ns_root(m) { return; }
+        let namespace = m.anon_ns.lock().as_ref().cloned().expect("anonymous namespace owner");
+        let mut nodes = super::subtree_ids(namespace.id(), m.mnt_id).into_iter()
+            .filter_map(super::mount_by_id).collect::<alloc::vec::Vec<_>>();
+        nodes.reverse();
+        for node in nodes { if super::detach::unlink_mount(&node, namespace.id()) { detached.push(node); } }
+        namespace.detach_mounts(detached.len() as u64);
+        mntns::ns_set_root(namespace.id(), 0);
+        m.anon_ns.lock().take();
         namespace
     };
     mntns::bump_gen(namespace.id());
-    super::detach::release_detached(m);
+    for mount in &detached { super::detach::release_detached(mount); }
     drop(namespace);
 }
 
@@ -122,31 +128,35 @@ pub fn dissolve_anon(m: &Arc<Mount>) {
 pub fn graft_anon_mount_at(m: &Arc<Mount>, mp: Arc<Dentry>, dest_base_mnt: u64) -> KResult<()> {
     let namespace = mntns::current_namespace();
     let ns = namespace.id();
-    let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let parent_id = if dest_base_mnt != 0 { dest_base_mnt } else { super::parent_by_dentry(ns, &mp) };
-    // Leave the anonymous namespace's index before joining the caller's: the
-    // arena is keyed by id and the per-namespace index by (ns, id), so a mount
-    // that is re-published without being unpublished would be in two namespaces
-    // at once — the split the single `mounts_publish` entry point exists to
-    // prevent.
+    let parent = super::mount_by_id(parent_id).ok_or(VfsError::Einval)?;
+    let source_root = m.mnt_root().ok_or(VfsError::Einval)?;
+    if source_root.inode().map(|inode| inode.file_type() == crate::FileType::Directory)
+        != mp.inode().map(|inode| inode.file_type() == crate::FileType::Directory) { return Err(VfsError::Einval); }
+    let mut nodes = alloc::vec::Vec::new();
     let previous = {
         let _writer = super::MOUNT_WRITE.lock();
-        if !anon_ns_root(m) { return Err(VfsError::Einval); }
-        let parent = super::mount_by_id(parent_id).ok_or(VfsError::Einval)?;
-        mounts_unpublish_anon(m.mnt_id);
-        mntns::ns_set_root(m.namespace_id(), 0);
-        m.rebind_namespace(&namespace);
+        if !anon_ns_root(m) || parent.namespace_id() != ns || parent.is_detached() { return Err(VfsError::Einval); }
+        let source_ns = m.namespace_id();
+        nodes.extend(super::subtree_ids(source_ns, m.mnt_id).into_iter().filter_map(super::mount_by_id));
+        if nodes.is_empty() { return Err(VfsError::Einval); }
+        // One admission for the entire tree, before source ownership changes.
+        let reservation = mntns::MountReservation::reserve(&namespace, nodes.len() as u64)?;
+        for node in &nodes { mounts_unpublish_anon(node.mnt_id); }
+        mntns::ns_set_root(source_ns, 0);
+        for node in &nodes { node.rebind_namespace(&namespace); }
         *m.mountpoint.lock() = Some(mp.clone());
-        *m.rendered_path.lock() = super::abs_string(&mp);
+        *m.rendered_path.lock() = super::render_under(parent_id, &mp);
         m.parent_id.store(parent_id, Ordering::Release);
         *m.mnt_mp.lock() = Some(super::get_mountpoint(&mp));
         *m.mnt_parent.lock() = Arc::downgrade(&parent);
         parent.mnt_mounts.lock().push(Arc::clone(m));
-        mounts_publish_anon(Arc::clone(m));
+        for node in &nodes { mounts_publish_anon(node.clone()); }
         super::hash_insert(parent_id, super::dptr(&mp), m.mnt_id);
+        super::rerender_subtree(ns, m.mnt_id);
         reservation.commit();
         let previous = m.anon_ns.lock().take().expect("anonymous mount owns its namespace");
-        previous.detach_mounts(1);
+        previous.detach_mounts(nodes.len() as u64);
         previous
     };
     drop(previous);

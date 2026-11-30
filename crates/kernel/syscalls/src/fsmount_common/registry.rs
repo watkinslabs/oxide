@@ -4,14 +4,11 @@ use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 
-use core::sync::atomic::AtomicU64;
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::FileType;
 
 #[path = "registry_register.rs"]
 mod register;
-
-pub(crate) static NEXT_FSCTX_INO: AtomicU64 = AtomicU64::new(0x4600_0000);
 
 /// # C: O(1)
 /// Resolve a `source=` pathname to the block device it names. Shared by

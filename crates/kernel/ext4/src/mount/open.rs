@@ -185,7 +185,6 @@ impl Mount {
             pending_frees: Default::default(),
             handles: alloc::collections::BTreeMap::new(),
             sealing_handles: false,
-            active_handles: 0,
             next_generation: 0,
             ordered: Default::default(),
             running_generation: 0,

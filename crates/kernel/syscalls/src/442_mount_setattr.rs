@@ -80,28 +80,6 @@ fn resolve_idmap(plan: crate::mount_idmap_policy::IdmapPlan, kflags: u32,
     }))
 }
 
-fn apply_mount_object(
-    object: &MountObjectInode,
-    set_mnt: u64,
-    clr_mnt: u64,
-    idmap: Option<vfs::mount::IdmapSet>,
-    prop: Option<vfs::mount::Propagation>,
-    recursive: bool,
-) -> i64 {
-    let tree = object.detached_tree.lock();
-    if let Some(tree) = tree.as_ref() {
-        return match vfs::mount::mnt_setattr_detached_tree(
-            tree, set_mnt, clr_mnt, idmap, prop, recursive,
-        ) {
-            Ok(()) => 0,
-            Err(error) => crate::namei_common::errno_from_vfs(error),
-        };
-    }
-    drop(tree);
-
-    neg(Errno::Einval)
-}
-
 /// `sys_mount_setattr(dirfd, path, flags, uattr, size)` — slot 442.
 /// # C: O(path + selected mounts + userns extents)
 pub fn sys_mount_setattr(args: &SyscallArgs) -> i64 {
@@ -169,11 +147,13 @@ pub fn mount_setattr_at(dirfd: i32, path: Option<&str>, path_ptr: u64, at_flags:
     let recursive = crate::mount_idmap_policy::recurse(kflags);
 
     if raw_path.is_empty() && at_flags & AT_EMPTY_PATH != 0 {
-        if let Some(inode) = fd_inode(dirfd) {
-            if let Some(object) = inode.private::<MountObjectInode>() {
-                return apply_mount_object(
-                    object, set_mnt, clr_mnt, idmap, prop, recursive,
-                );
+        if let Some(file) = fd_file(dirfd) {
+            if file.need_unmount() != 0 {
+                if let Some(mount) = file.vfsmount().filter(|mount| vfs::mount::anon_ns_root(mount)) {
+                    return match vfs::mount::mnt_setattr_anon_mount(&mount, set_mnt, clr_mnt, idmap, prop, recursive) {
+                        Ok(()) => 0, Err(error) => crate::namei_common::errno_from_vfs(error),
+                    };
+                }
             }
         }
     }

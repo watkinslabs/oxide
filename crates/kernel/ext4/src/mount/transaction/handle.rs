@@ -15,7 +15,6 @@ impl Mount {
         let context = crate::mount::core::ctx_id();
         let mut state = self.state.lock();
         pmm::kassert!(state.running_buffers.is_some(), "journal handle requires a running transaction");
-        if !state.handles.contains_key(&context) { state.active_handles += 1; }
         state.handles.entry(context).or_insert_with(|| JournalHandle { depth: 0 }).depth += 1;
         JournalHandleScope { mount: self, context, _same_context: PhantomData }
     }
@@ -32,8 +31,6 @@ impl Drop for JournalHandleScope<'_> {
             handle.depth -= 1;
             if handle.depth == 0 {
                 state.handles.remove(&self.context);
-                pmm::kassert!(state.active_handles != 0, "journal active handle count underflow");
-                state.active_handles -= 1;
                 true
             } else { false }
         };

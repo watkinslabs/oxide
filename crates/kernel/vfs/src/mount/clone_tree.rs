@@ -39,14 +39,30 @@ pub(super) enum CloneType { MakeShared, Slave, Private }
 /// it on drop.
 pub struct CloneNode { pub m: Arc<Mount>, pub rel: String, pub mp: Option<Arc<Dentry>> }
 
-/// Detached clone nodes plus the exact source namespace owner retained by fd.
-pub struct DetachedMountTree {
-    _source: mntns::MntNamespaceRef,
-    nodes: Vec<CloneNode>,
-}
-impl core::ops::Deref for DetachedMountTree {
-    type Target = [CloneNode];
-    fn deref(&self) -> &Self::Target { &self.nodes }
+/// Preparation owner transferred into the returned open description. The
+/// actual tree belongs to its anonymous namespace, not a second node registry.
+pub struct DetachedMountTree { root: Option<Arc<Mount>> }
+impl DetachedMountTree {
+    pub fn root_mount(&self) -> &Arc<Mount> { self.root.as_ref().expect("live detached tree") }
+    pub fn len(&self) -> usize { subtree_ids(self.root_mount().namespace_id(), self.root_mount().mnt_id).len() }
+    pub fn is_empty(&self) -> bool { self.root.is_none() }
+    pub fn iter(&self) -> alloc::vec::IntoIter<CloneNode> {
+        let root = self.root_mount();
+        subtree_ids(root.namespace_id(), root.mnt_id).into_iter().filter_map(|id| mount_by_id(id))
+            .map(|m| { let rel = if m.mnt_id == root.mnt_id { String::new() } else { m.mount_point_str() };
+                CloneNode { mp: m.mountpoint(), m, rel } }).collect::<Vec<_>>().into_iter()
+    }
+    /// Transfer dissolution responsibility to the final file-description put.
+    pub fn into_file(mut self, cred: crate::FileCred) -> KResult<crate::FileRef> {
+        let root = self.root_mount();
+        let dentry = root.mnt_root().ok_or(VfsError::Einval)?;
+        let inode = dentry.inode().ok_or(VfsError::Enoent)?;
+        let path = crate::VfsPath::new(root.mnt_id, dentry, inode, None)?;
+        let file = crate::File::new_path(&path, crate::OpenFlags::O_PATH, cred);
+        file.set_need_unmount(root.mnt_id);
+        self.root.take();
+        Ok(file)
+    }
 }
 
 /// Linux `clone_mnt`: build a NEW mount over `src`'s backend, copy its option

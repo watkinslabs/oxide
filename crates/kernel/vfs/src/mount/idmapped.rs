@@ -131,29 +131,37 @@ pub fn mnt_setattr_detached_tree(
     propagation: Option<Propagation>,
     recursive: bool,
 ) -> KResult<()> {
-    if tree.is_empty() { return Err(VfsError::Einval); }
+    mnt_setattr_anon_mount(tree.root_mount(), set, clr, idmap, propagation, recursive)
+}
+
+/// Attribute admission on the actual anonymous mount held by an open description.
+pub fn mnt_setattr_anon_mount(root: &Arc<Mount>, set: u64, clr: u64, idmap: Option<IdmapSet>,
+    propagation: Option<Propagation>, recursive: bool) -> KResult<()> {
     let _write = MOUNT_WRITE.lock();
+    if !anon_ns_root(root) { return Err(VfsError::Einval); }
+    let nodes = subtree_ids(root.namespace_id(), root.mnt_id).into_iter()
+        .filter_map(mount_by_id).collect::<Vec<_>>();
 
     let mut holds = Vec::new();
-    for (index, node) in tree.iter().enumerate() {
+    for (index, mount) in nodes.iter().enumerate() {
         if !recursive && index != 0 { continue; }
-        let new = recalc(&node.m, set, clr);
-        if !can_change_locked_flags(&node.m, new) { return Err(VfsError::Eperm); }
+        let new = recalc(mount, set, clr);
+        if !can_change_locked_flags(mount, new) { return Err(VfsError::Eperm); }
         if let Some(req) = idmap.as_ref() {
-            let already = !node.m.idmap().is_identity();
-            can_idmap_mount(idmap_facts_for(node.m.sb(), req, already, true))?;
+            let already = !mount.idmap().is_identity();
+            can_idmap_mount(idmap_facts_for(mount.sb(), req, already, true))?;
         }
-        if idmap.is_some() || (new & MNT_RDONLY != 0 && node.m.flags() & MNT_RDONLY == 0) {
+        if idmap.is_some() || (new & MNT_RDONLY != 0 && mount.flags() & MNT_RDONLY == 0) {
             holds.try_reserve(1).map_err(|_| VfsError::Enomem)?;
-            holds.push(write_access::WriterHold::new(&node.m)?);
+            holds.push(write_access::WriterHold::new(mount)?);
         }
     }
 
-    for (index, node) in tree.iter().enumerate() {
+    for (index, mount) in nodes.iter().enumerate() {
         if !recursive && index != 0 { continue; }
-        write_mnt_attrs(&node.m, set, clr);
-        if let Some(req) = idmap.as_ref() { node.m.install_idmap(req.map.clone()); }
-        if let Some(kind) = propagation { propagation::apply_propagation(&node.m, kind); }
+        write_mnt_attrs(mount, set, clr);
+        if let Some(req) = idmap.as_ref() { mount.install_idmap(req.map.clone()); }
+        if let Some(kind) = propagation { propagation::apply_propagation(mount, kind); }
     }
     Ok(())
 }

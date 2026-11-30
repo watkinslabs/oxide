@@ -261,11 +261,8 @@ pub struct MountState {
     /// Each context retains one nested handle; the running transaction owns
     /// all published metadata regardless of an individual operation result.
     pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
-    /// Number of contexts with at least one live handle user. Maintained with
-    /// `handles` under `state`; the running-update predicate stays O(1).
     /// Close new top-level handles while the commit owner drains admitted updates.
     pub(crate) sealing_handles: bool,
-    pub(crate) active_handles: usize,
     pub(crate) next_generation: u64,
     pub(crate) ordered: ordered::OrderedInodes,
     pub(crate) running_generation: u64,

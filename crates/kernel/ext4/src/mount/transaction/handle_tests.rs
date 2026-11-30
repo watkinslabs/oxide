@@ -12,8 +12,7 @@ fn mount(journal: bool) -> Mount {
 fn counts(mount: &Mount, depth: usize, active: usize) {
     let state = mount.state.lock();
     assert_eq!(state.handles.get(&ctx_id()).map_or(0, |handle| handle.depth), depth);
-    assert_eq!(state.active_handles, active);
-    assert_eq!(state.active_handles, state.handles.len());
+    assert_eq!(state.handles.len(), active);
     drop(state);
     assert_eq!(mount.current_handle(), depth != 0);
 }

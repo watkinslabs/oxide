@@ -93,7 +93,7 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         if let Err(e) = vfs::mount::may_clone_mount_tree(&mnt, vp.dentry(), recursive) {
             return crate::namei_common::errno_from_vfs(e);
         }
-        let tree = match vfs::mount::clone_mount_tree(&mnt, recursive) {
+        let tree = match vfs::mount::clone_mount_tree_at(&mnt, vp.dentry(), recursive) {
             Ok(tree) => tree, Err(e) => return crate::namei_common::errno_from_vfs(e),
         };
         if tree.is_empty() { return -(Errno::Einval.as_i32() as i64); }
@@ -107,8 +107,13 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         if crate::mount_perm::current_user_ns_differs_from_mount_ns_owner() {
             vfs::mount::lock_detached_tree(&tree);
         }
-        let mo = MountObjectInode::new_clone_tree(tree);
-        return install_fd(mo, "open_tree", cloexec);
+        let cred = match sched::live::current().and_then(crate::pathresolve::file_cred_for) {
+            Some(cred) => cred, None => return -(Errno::Ebadf.as_i32() as i64),
+        };
+        let file = match tree.into_file(cred) {
+            Ok(file) => file, Err(error) => return crate::namei_common::errno_from_vfs(error),
+        };
+        return install_file(file, cloexec);
     }
     // Non-clone: Linux `dentry_open(&path, O_PATH, current_cred())`. Preserve
     // the complete f_path so AT_EMPTY_PATH consumers operate on this mount.
