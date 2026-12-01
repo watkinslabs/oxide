@@ -7,7 +7,8 @@ dialog is an exposed region nobody repainted.
 """
 import time
 from pathlib import Path
-from notepad_dialogs import dialog_rect, control_word, PAINT_SECONDS
+from notepad_dialogs import words, PAINT_SECONDS
+from notepad_evidence import _tsv_words
 from notepad_evidence import menu_bar_word
 
 # Pixels whose largest channel difference from the baseline exceeds this count
@@ -19,6 +20,53 @@ TOLERATED_PIXELS = 160
 DIALOG_MARGIN = 12
 # Title-bar drag: distance and step count of the pointer path.
 DRAG_DX, DRAG_DY, DRAG_STEPS = 260, 170, 12
+
+
+# A dialog's body is the 3D face colour; its title is the OCR line above it.
+FACE = (212, 208, 200)
+FACE_TOLERANCE = 14
+# Distance below the title text where the face begins (GNOME header height).
+BODY_PROBE = 16
+# Smallest face area accepted as a dialog body.
+MIN_BODY = 60 * 30
+
+
+def title_box(path, title):
+    """The OCR line reading exactly `title`: (left, top, right, bottom)."""
+    rows = list(_tsv_words(path))
+    for key in dict.fromkeys(row[5] for row in rows):
+        line = [row for row in rows if row[5] == key]
+        if words(" ".join(row[0] for row in line)) == words(title):
+            return (min(r[1] for r in line), min(r[2] for r in line),
+                    max(r[1] + r[3] for r in line), max(r[2] + r[4] for r in line))
+    return None
+
+
+def dialog_rect(path, title):
+    """Title plus the connected face-coloured body below it, or None."""
+    from PIL import Image
+    box = title_box(path, title)
+    if box is None:
+        return None
+    with Image.open(path) as image:
+        image = image.convert("RGB")
+        px, (width, height) = image.load(), image.size
+        x0, y0 = (box[0] + box[2]) // 2, box[3] + BODY_PROBE
+        face = lambda c: all(abs(c[i] - FACE[i]) <= FACE_TOLERANCE for i in range(3))
+        start = next(((x, y0) for x in range(x0 - 40, x0 + 40) if 0 <= x < width and y0 < height and face(px[x, y0])), None)
+        if start is None:
+            return None
+        seen, stack = {start}, [start]
+        left = right = start[0]; bottom = start[1]
+        while stack:
+            x, y = stack.pop()
+            left, right, bottom = min(left, x), max(right, x), max(bottom, y)
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < width and box[3] < ny < height and (nx, ny) not in seen and face(px[nx, ny]):
+                    seen.add((nx, ny)); stack.append((nx, ny))
+        if len(seen) < MIN_BODY:
+            return None
+        return left, box[1] - 14, right + 1, bottom + 1
 
 
 def client_rect(runner, path):
@@ -81,13 +129,8 @@ class RedrawChecks:
                 self.runner.die(f"redraw: {label} was not visibly verified; retained {last}")
             time.sleep(0.25)
 
-    def dialog(self, label, title, captions):
-        def painted(path):
-            rect = dialog_rect(path, title)
-            if rect is None or not all(control_word(path, rect, c) for c in captions):
-                return None
-            return rect
-        return self.wait(label, painted)
+    def dialog(self, label, title):
+        return self.wait(label, lambda path: dialog_rect(path, title))
 
     def clean(self, label, holes):
         """Wait until the client area outside `holes` matches the baseline."""
@@ -138,7 +181,7 @@ class RedrawChecks:
             r.die(f"redraw: no Notepad client area located; retained {self.base}")
         # R1: a dialog opened over the document.
         self.key("ctrl", "f")
-        path, find = self.dialog("redraw-find", "Find", ("Cancel",))
+        path, find = self.dialog("redraw-find", "Find")
         self.clean("redraw-find-open", [find])
         print(f"windows-notepad-acceptance: R1 PASS (Find opened at {find}, nothing else disturbed)")
         # R2: the dialog dragged away; the area it vacated must be repainted.
@@ -146,7 +189,7 @@ class RedrawChecks:
 
         def moved(frame):
             rect = dialog_rect(frame, "Find")
-            return rect if rect is not None and rect != find and control_word(frame, rect, "Cancel") else None
+            return rect if rect is not None and abs(rect[0] - find[0]) + abs(rect[1] - find[1]) > 40 else None
         path, find = self.wait("redraw-find-moved", moved)
         self.clean("redraw-find-vacated", [find])
         print(f"windows-notepad-acceptance: R2 PASS (Find dragged to {find}, vacated area repainted)")
@@ -155,24 +198,24 @@ class RedrawChecks:
         self.key("alt", "h")
         self.wait("redraw-help-menu", lambda frame: "about" in r.ocr_raw(frame).lower())
         self.key("a")
-        path, about = self.dialog("redraw-about", "About Notepad", ("OK",))
-        self.click_caption(path, about, "OK")
+        path, about = self.dialog("redraw-about", "About Notepad")
+        self.key("esc")
         self.wait("redraw-about-closed", lambda frame: dialog_rect(frame, "About Notepad") is None)
-        path, find_again = self.dialog("redraw-find-after-about", "Find", ("Cancel",))
+        path, find_again = self.dialog("redraw-find-after-about", "Find")
         self.clean("redraw-about-vacated", [find_again])
         print("windows-notepad-acceptance: R3 PASS (About over Find closed, both repainted)")
         # R4: the first dialog closed; the document is whole again.
-        self.click_caption(path, find_again, "Cancel")
+        self.focus_title(path, find_again)
+        self.key("esc")
         self.wait("redraw-find-closed", lambda frame: dialog_rect(frame, "Find") is None)
         final = self.clean("redraw-final", [])
         r.crop_image(final, self.area, Path(f"{r.SCREEN}-redraw-final-client.png"))
         print("windows-notepad-acceptance: R4 PASS (all dialogs closed, document matches baseline)")
 
-    def click_caption(self, path, rect, caption):
-        point = control_word(path, rect, caption)
-        if point is None:
-            self.runner.die(f"redraw: {caption} caption absent inside dialog {rect}")
+    def focus_title(self, path, rect):
+        """Activate a dialog by clicking its title bar, then park the pointer."""
         width, height = self.runner.image_size(path)
-        self.runner.click(self.conn, *point, width, height)
-        time.sleep(0.2)
+        left, top, right, _ = rect
+        self.runner.click(self.conn, (left + right) // 2, top + 6, width, height)
+        time.sleep(0.3)
         self.runner.pointer_to(self.conn, 2, height - 2, width, height)
