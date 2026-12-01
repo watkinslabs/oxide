@@ -95,14 +95,13 @@ impl DelayedBlocks {
 pub(crate) struct Conversion<'a> {
     mount: &'a Mount,
     store: &'a crate::rootfs::framecache::Ext4FrameStore,
-    _activation: sched::rwsem::RwSemReadGuard<'a, ()>,
+    _activation: &'a sched::rwsem::RwSemReadGuard<'a, ()>,
     candidates: RefCell<Intervals>,
 }
 
 impl<'a> Conversion<'a> {
-    pub(crate) fn new(mount: &'a Mount, store: &'a crate::rootfs::framecache::Ext4FrameStore) -> Self {
-        // SAFETY: the exclusive inode mapping owner can wait for a quota file to be loaded.
-        let activation = unsafe { mount.quota_activation.read() };
+    pub(crate) fn new(mount: &'a Mount, store: &'a crate::rootfs::framecache::Ext4FrameStore,
+        activation: &'a sched::rwsem::RwSemReadGuard<'a, ()>) -> Self {
         if !store.delayed.ranges.lock().0.is_empty() && mount.active_data_quota(store.ino).is_some() {
             *store.delayed.quota_change.lock() = Some((crate::mount::ctx_id(), 0));
         }

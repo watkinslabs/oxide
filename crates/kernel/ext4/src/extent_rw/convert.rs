@@ -118,6 +118,49 @@ impl Mount {
         Ok(())
     }
 
+    /// Only an extent crossing a completed range boundary can require zeroing
+    /// outside the user's data on split failure. Count its pinned redo aliases
+    /// once even when two boundaries share an extent.
+    /// # C: O(pinned aliases in the conversion range)
+    pub(crate) fn conversion_aliases(&self, ino: u32, ranges: &[(u32, u32)]) -> Result<usize, MountError> {
+        if !self.has_data_journal() { return Ok(0); }
+        let raw = self.read_inode(ino)?;
+        let header = crate::inode::parse_extent_header(&raw.i_block)?;
+        let mut extents = alloc::collections::BTreeSet::new();
+        for &(first, len) in ranges {
+            if len == 0 { continue; }
+            let last = first.checked_add(len - 1).ok_or(MountError::BadBlock)?;
+            for boundary in [first, last] {
+                let leaf = self.leaf_extents_for_insert(&raw.i_block, &header, boundary)?;
+                if let Some(e) = leaf.iter().find(|e| e.is_unwritten() && boundary >= e.block &&
+                    boundary - e.block < e.real_len()) {
+                    if e.block < first || u64::from(e.block) + u64::from(e.real_len()) > u64::from(last) + 1 {
+                        extents.insert((e.start_lba(), u64::from(e.real_len())));
+                    }
+                }
+            }
+        }
+        let state = self.state.lock();
+        Ok(extents.into_iter().map(|(lba, len)| state.metadata_buffers.range(lba..lba + len)
+            .filter(|(block, _)| state.metadata_pinned(**block)).count()).sum())
+    }
+
+    /// End-I/O can run after another writer has split the in-memory extent
+    /// snapshot. Allow one maximum-depth path per completed logical block.
+    /// # C: O(mapped blocks × tree depth)
+    pub(crate) fn dio_completion_credits(&self, ino: u32, blocks: usize, detached: bool, aliases: usize)
+        -> Result<crate::JournalCredits, MountError> {
+        if !self.has_data_journal() || blocks == 0 { return Ok(crate::JournalCredits::ZERO); }
+        let mut plan = crate::mount::budgets::CreditPlan::new(self);
+        self.plan_mapping_growth(&mut plan, ino, blocks)?;
+        plan.add_unknown_metadata(aliases)?;
+        if blocks != 0 {
+            if detached { self.plan_possible_quota(&mut plan)?; }
+            else { self.plan_inode_quota(&mut plan, ino)?; }
+        }
+        plan.finish()
+    }
+
     /// Convert completed direct-I/O blocks from unwritten to initialized
     /// without zeroing them. The caller has already written every block in
     /// `ranges`; this is the metadata half of Linux's DIO `end_io` owner.
@@ -126,10 +169,25 @@ impl Mount {
         &self, ino: u32, ranges: &[(u32, u32)],
     ) -> Result<(), MountError> {
         if !ranges.iter().any(|&(_, blocks)| blocks != 0) { return Ok(()); }
-        self.run_journaled_deferred(|m| {
+        let convert = |m: &Self| {
             m.ordered_data_completed();
             m.set_extent_state(ino, ranges, false)
-        })
+        };
+        if self.current_handle() { return self.run_journaled_joined(convert); }
+        let blocks = ranges.iter().try_fold(0usize, |n, r| n.checked_add(r.1 as usize)).ok_or(MountError::BadBlock)?;
+        let aliases = self.conversion_aliases(ino, ranges)?;
+        self.run_journaled_deferred(self.dio_completion_credits(ino, blocks, false, aliases)?, convert)
+    }
+
+    /// While the request was on the device adjacent extents may have changed.
+    /// A split failure can use its zeroout fallback only within the alias
+    /// allowance reserved at submission. Conversion itself needs no new grant.
+    /// # C: O(converted runs and touched extent paths)
+    pub(crate) fn complete_dio_conversion(&self, ino: u32, ranges: &[(u32, u32)], aliases: usize)
+        -> Result<(), MountError> {
+        self.ordered_data_completed();
+        self.mutate_extent_range_if(ino, super::punch::Change::State { ranges, unwritten: false },
+            None, None, true, || self.conversion_aliases(ino, ranges).map(|needed| needed <= aliases)).map(|_| ())
     }
 
     pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool)

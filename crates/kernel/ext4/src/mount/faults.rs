@@ -293,3 +293,21 @@ mod tests {
         assert_eq!(actual, expected);
     }
 }
+
+impl Mount {
+    /// Observe the canonical seal, live handles and detached completion slots.
+    /// # C: O(1)
+    pub fn journal_activity_for_tests(&self) -> (bool, bool, u32) {
+        let state = self.state.lock();
+        (state.sealing_handles, !state.handles.is_empty(), state.handles.reservations())
+    }
+
+    /// Hold the actual quota activation writer for deterministic contention.
+    /// # C: O(writer wait + callback)
+    pub fn with_quota_activation_writer_for_tests(&self, run: impl FnOnce()) {
+        // SAFETY: hosted caller runs in process context, without a live handle.
+        let _activation = unsafe { self.quota_activation.write() };
+        run();
+    }
+
+}

@@ -6,9 +6,8 @@
 //! transfer hidden behind the polled interface.
 
 use alloc::sync::Arc;
-use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use block::{BlockOp, BlockRequest};
 use sync::{Spinlock, Inode as InodeLockClass};
@@ -24,9 +23,13 @@ use crate::extent_rw::PhysRun;
 pub(crate) struct DioState {
     data: Arc<Ext4FileData>,
     buf: Spinlock<Vec<u8>, InodeLockClass>,
-    error: Spinlock<Option<VfsError>, InodeLockClass>,
+    failed: AtomicBool,
+    reads: Vec<ReadPart>,
+    #[cfg(target_os = "oxide-kernel")]
+    work: Spinlock<Option<sched::live::workqueue::OneShotWork>, InodeLockClass>,
     done: Spinlock<Option<vfs::file_ops::DirectDone>, InodeLockClass>,
     token: Spinlock<Option<DioToken>, InodeLockClass>,
+    conversion: Spinlock<Option<ConversionReserve>, InodeLockClass>,
     remaining: AtomicU32,
     result_len: usize,
     write: bool,
@@ -36,8 +39,19 @@ pub(crate) struct DioState {
     invalidate_end: u64,
 }
 
-/// Plan only the DIO write shape that can complete without allocation or
-/// unwritten-extent conversion. This is deliberately ungated so the Linux
+// Each block callback owns exactly one slot. The process worker takes its
+// buffer only after the last callback publishes the completed aggregate.
+struct ReadPart {
+    at: usize,
+    buffer: Spinlock<Option<Vec<u8>>, InodeLockClass>,
+}
+
+struct ConversionReserve {
+    handle: crate::mount::JournalReservation,
+    aliases: usize,
+}
+
+/// Map an in-place DIO write and record unwritten runs needing conversion. This is deliberately ungated so the Linux
 /// admission boundary is tested without a device or a boot. # C: O(extents)
 struct WritePlan {
     requests: Vec<(usize, u64, usize)>,
@@ -87,18 +101,24 @@ fn dio_device_range(phys_fs_block: u64, within_fs_block: u64, bytes: u64,
 
 impl DioState {
     /// # C: O(1)
-    fn new(data: Arc<Ext4FileData>, io: DirectIo, token: DioToken, requests: u32,
+    fn new(data: Arc<Ext4FileData>, io: DirectIo, token: DioToken, plans: &[(usize, u64, usize)],
            result_len: usize, write: bool, invalidate_start: u64,
-           invalidate_end: u64, unwritten: Vec<(u32, u32)>) -> Arc<Self>
+           invalidate_end: u64, unwritten: Vec<(u32, u32)>, conversion: Option<ConversionReserve>) -> Arc<Self>
     {
         let sync_mode = io.sync_mode;
         Arc::new(Self {
             data,
             buf: Spinlock::new(io.buf),
-            error: Spinlock::new(None),
+            failed: AtomicBool::new(false),
+            reads: if write { Vec::new() } else {
+                plans.iter().map(|&(at, _, _)| ReadPart { at, buffer: Spinlock::new(None) }).collect()
+            },
+            #[cfg(target_os = "oxide-kernel")]
+            work: Spinlock::new(Some(sched::live::workqueue::OneShotWork::new(run_finish))),
             done: Spinlock::new(Some(io.done)),
             token: Spinlock::new(Some(token)),
-            remaining: AtomicU32::new(requests),
+            conversion: Spinlock::new(conversion),
+            remaining: AtomicU32::new(plans.len() as u32),
             result_len,
             write,
             sync_mode,
@@ -110,16 +130,11 @@ impl DioState {
 
     /// Store one block request's result, then retire the aggregate on the last
     /// completion. The first device error is the transfer's error. # C: O(1)
-    fn complete(self: &Arc<Self>, at: usize, req: BlockRequest, result: block::KResult<()>) {
-        if result.is_ok() {
-            if !self.write && at < self.result_len {
-                let mut buf = self.buf.lock();
-                let n = req.buffer.len().min(self.result_len - at);
-                buf[at..at + n].copy_from_slice(&req.buffer[..n]);
-            }
-        } else {
-            let mut error = self.error.lock();
-            if error.is_none() { *error = Some(VfsError::Eio); }
+    fn complete(self: &Arc<Self>, index: usize, req: BlockRequest, result: block::KResult<()>) {
+        if result.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        } else if !self.write {
+            *self.reads[index].buffer.lock() = Some(req.buffer);
         }
         if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 { self.finish(); }
     }
@@ -129,30 +144,60 @@ impl DioState {
     /// pages or do other sleepable work from a block completion callback.
     /// # C: O(pages in range) plus the completion callback
     fn finish_process(&self) {
-        let mut result = self.error.lock().take()
-            .map_or(Ok(self.result_len), Err);
+        let mut result = if self.failed.load(Ordering::Acquire) { Err(VfsError::Eio) } else { Ok(self.result_len) };
         // Linux converts unwritten extents in the DIO end_io owner, after the
         // device has written the blocks and before post-DIO cache invalidation.
         // The invalidate write lock keeps readers from observing the old
         // unwritten interpretation while this journal transaction publishes.
         if self.write {
-            // SAFETY: completion runs in process context here; no spinlock is
-            // held, and the semaphore is the canonical cache/extent gate.
-            let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
+            let mut reservation = self.conversion.lock().take();
+            // Detached capacity does not block a transaction seal. Activate it
+            // only while mapping exclusion is held; activation never seeks space.
+            // SAFETY: end-I/O holds no page or journal handle while taking mapping exclusion.
+            let mapping = unsafe { self.data.frames.invalidate_lock.write() };
+            // SAFETY: metadata conversion pins active quota classes while
+            // pricing and applying the extent edit under mapping exclusion.
+            let activation = reservation.as_ref().filter(|_| result.is_ok())
+                // SAFETY: the mapping owner pins quota activation before activating reserved capacity.
+                .map(|_| unsafe { self.data.st.mount.quota_activation.read() });
+            let mut active = None;
             if result.is_ok() && !self.unwritten.is_empty() {
-                if self.data.st.mount.convert_unwritten_range(self.data.ino, &self.unwritten).is_err() {
-                    result = Err(VfsError::Eio);
+                let start = reservation.as_mut().ok_or(crate::MountError::BadBlock)
+                    .and_then(|r| {
+                        let aliases = r.aliases;
+                        r.handle.activate().map(|h| (h, aliases))
+                    });
+                match start {
+                    Ok((handle, aliases)) => {
+                        let conversion = self.data.st.mount.complete_dio_conversion(self.data.ino, &self.unwritten, aliases);
+                        active = Some((handle, conversion));
+                    }
+                    Err(error) => result = Err(super::regular::fs_err(&self.data.st, error)),
                 }
             }
             let first = self.invalidate_start / hal::PAGE_SIZE_BYTES;
             let last = self.invalidate_end.saturating_add(hal::PAGE_SIZE_BYTES - 1)
                 / hal::PAGE_SIZE_BYTES;
             if first < last { self.data.frames.try_invalidate_pages(first, last - 1); }
+            drop(activation);
+            drop(mapping);
+            if let Some((handle, conversion)) = active {
+                if let Err(error) = handle.finish_deferred(conversion) {
+                    result = Err(super::regular::fs_err(&self.data.st, error));
+                }
+            }
         }
-        self.data.dio_queue.lock().retain(|q| !core::ptr::eq(&**q, self));
-        self.token.lock().take();
-        let buf = core::mem::take(&mut *self.buf.lock());
-        if let Some(done) = self.done.lock().take() {
+        let token = self.token.lock().take();
+        drop(token);
+        let mut buf = core::mem::take(&mut *self.buf.lock());
+        for part in &self.reads {
+            if let Some(bytes) = part.buffer.lock().take() {
+                let n = bytes.len().min(self.result_len.saturating_sub(part.at));
+                if n != 0 { buf[part.at..part.at+n].copy_from_slice(&bytes[..n]); }
+            }
+        }
+        let done = self.done.lock().take();
+        if let Some(done) = done {
             done(buf, result, self.sync_mode);
         }
     }
@@ -161,23 +206,22 @@ impl DioState {
     /// filesystem completion half to the kernel workqueue; hosted tests run it
     /// inline because they have no worker. # C: O(1)
     fn finish(self: &Arc<Self>) {
-        if !self.write { self.finish_process(); return; }
-        let raw = Box::into_raw(Box::new(FinishJob { state: self.clone() })) as usize;
         #[cfg(target_os = "oxide-kernel")]
-        if sched::live::workqueue::queue_work(run_finish, raw) { return; }
-        // SAFETY: queue_work returned false, so ownership remains here.
-        let job = unsafe { Box::from_raw(raw as *mut FinishJob) };
-        job.state.finish_process();
+        {
+            let work = self.work.lock().take().expect("one last DIO completion");
+            work.schedule(Arc::into_raw(self.clone()) as usize);
+        }
+        #[cfg(not(target_os = "oxide-kernel"))]
+        self.finish_process();
     }
 }
 
-struct FinishJob { state: Arc<DioState> }
-
 #[cfg(target_os = "oxide-kernel")]
-fn run_finish(raw: usize) {
-    // SAFETY: raw is owned by this one queued work item.
-    let job = unsafe { Box::from_raw(raw as *mut FinishJob) };
-    job.state.finish_process();
+fn run_finish(addr: usize) {
+    // SAFETY: the final block callback transferred one strong reference to its
+    // reserved worker. Only the worker consumes it, after FIFO removal.
+    let state = unsafe { Arc::from_raw(addr as *const DioState) };
+    state.finish_process();
 }
 
 /// Poll the filesystem's underlying block completion queue. The aggregate
@@ -196,11 +240,8 @@ pub(crate) fn can_poll(file: &File) -> bool {
         .is_some_and(|d| d.st.mount.dev.can_poll())
 }
 
-/// Submit one extent-mapped direct transfer as owned block requests. Writes
-/// are admitted only for initialized, in-place extent overwrites: allocation,
-/// unwritten conversion, inode extension, and journal-data ordering remain in
-/// the synchronous Linux-shaped owner until they have a process-context
-/// completion owner of their own.
+/// Submit one extent-mapped direct transfer as owned block requests. Aligned in-file writes may prepare
+/// unwritten extents and reserve their conversion before device submission.
 /// # C: O(extents) planning plus O(requests) submission
 pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     let Some(data) = file.inode().private_arc::<Ext4FileData>() else {
@@ -229,10 +270,10 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     };
     // SAFETY: direct preparation may flush dirty pages and replace the extent
     // root. Lookup must use the inode published after this writeback.
-    let mut invalidate = unsafe { data.frames.invalidate_lock.write() };
-    if data.frames.writeback_range_locked(io.off, end).is_err() {
-        return DirectSubmit::Failed(VfsError::Eio);
-    }
+    let mut invalidate = match data.frames.lock_clean_range(io.off, end) {
+        Ok(mapping) => mapping,
+        Err(()) => return DirectSubmit::Failed(VfsError::Eio),
+    };
     let size = file.inode().size();
     // Extending and partial-tail writes need ext4 allocation/size publication
     // and therefore stay on the synchronous owner, just as Linux's iomap
@@ -254,10 +295,12 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
         Err(_) => return DirectSubmit::Failed(VfsError::Eio),
     };
     let legacy = inode.i_flags & crate::inode::EXT4_EXTENTS_FL == 0;
-    let mut extents = match data.st.mount.collect_inode_phys_extents(&inode) {
+    let extents = match data.st.mount.collect_inode_phys_extents(&inode) {
         Ok(v) => v,
         Err(_) => return DirectSubmit::Failed(VfsError::Eio),
     };
+    let mut conversion = None;
+    let mut preparation = None;
     let (plans, unwritten) = if io.write {
         // A partial write into an unwritten filesystem block needs the
         // synchronous read/zero/modify path: converting the whole unwritten
@@ -272,61 +315,81 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
         }) {
             return DirectSubmit::Unsupported(io);
         }
-        let plan = dio_write_plan(&extents, io.off, request_end, bs);
-        let plan = match plan {
-            Some(plan) => plan,
-            None => {
-                // Linux's iomap write path maps an in-file hole as an
-                // unwritten extent before handing the data to the device.
-                // Keep that allocation in the process-context preparation
-                // owner; the completion owner below converts only bytes the
-                // device actually completed.
-                drop(invalidate);
-                drop(inode_lock.take());
-                let _mutation = match data.begin_swap_mutation(file.inode()) {
-                    Ok(m) => m,
-                    Err(e) => return DirectSubmit::Failed(e),
+        let initial = dio_write_plan(&extents, io.off, request_end, bs);
+        let plan = if initial.as_ref().is_some_and(|p| p.unwritten.is_empty()) {
+            initial.unwrap()
+        } else {
+            drop(invalidate);
+            drop(inode_lock.take());
+            if io.off % bs != 0 || request_end % bs != 0 { return DirectSubmit::Unsupported(io); }
+            let _mutation = match data.begin_swap_mutation(file.inode()) {
+                Ok(m) => m, Err(e) => return DirectSubmit::Failed(e),
+            };
+            data.wait_dio();
+            let _inode = file.inode().inode_lock();
+            if request_end > file.inode().size() { return DirectSubmit::Unsupported(io); }
+            let blocks = ((request_end - io.off) / bs) as usize;
+            let m = &data.st.mount;
+            loop {
+                invalidate = match data.frames.lock_clean_range(io.off, end) {
+                    Ok(mapping) => mapping, Err(()) => return DirectSubmit::Failed(VfsError::Eio),
                 };
-                data.wait_dio();
-                let _inode_lock = file.inode().inode_lock();
-                // SAFETY: preparation is process context, no spinlock is
-                // held, and this is the canonical extent/cache gate.
-                invalidate = unsafe { data.frames.invalidate_lock.write() };
-                if data.frames.writeback_range_locked(io.off, end).is_err() {
-                    return DirectSubmit::Failed(VfsError::Eio);
-                }
-                if legacy {
-                    // Legacy indirect inodes have no unwritten-extent bit.
-                    // Materialize in-file holes as zeroed initialized blocks
-                    // through the canonical indirect writer before handing
-                    // the mapping to the device, which is the safe Linux
-                    // ordering for a non-extent map.
-                    let zero = alloc::vec![0u8; bs as usize];
-                    let first = io.off / bs;
-                    let last = request_end.saturating_add(bs - 1) / bs;
-                    for logical in first..last {
-                        if data.st.mount.resolve_pblock(&inode, logical as u32).is_err()
-                            && data.st.mount.write_at(data.ino, logical * bs, &zero).is_err() {
-                            return DirectSubmit::Failed(VfsError::Eio);
-                        }
+                let Some(activation) = m.quota_activation.try_read() else {
+                    drop(invalidate);
+                    // SAFETY: wait without mapping, reservation, or active handle.
+                    drop(unsafe { m.quota_activation.read() });
+                    continue;
+                };
+                let prep = match m.write_credits(data.ino, io.off, result_len) {
+                    Ok(v) => v, Err(e) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, e)),
+                };
+                let aliases = if legacy { 0 } else {
+                    match m.conversion_aliases(data.ino, &[((io.off / bs) as u32, blocks as u32)]) {
+                        Ok(count) => count, Err(error) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, error)),
                     }
-                } else if data.st.mount.fallocate_inode(data.ino, io.off,
-                        request_end.saturating_sub(io.off), true).is_err() {
-                    return DirectSubmit::Failed(VfsError::Eio);
-                }
-                data.refresh_inode_usage(file.inode());
-                let refreshed = match data.st.mount.read_inode(data.ino) {
-                    Ok(i) => i,
-                    Err(_) => return DirectSubmit::Failed(VfsError::Eio),
                 };
-                extents = match data.st.mount.collect_inode_phys_extents(&refreshed) {
-                    Ok(v) => v,
-                    Err(_) => return DirectSubmit::Failed(VfsError::Eio),
+                let end_io = if legacy { crate::JournalCredits::ZERO } else {
+                    match m.dio_completion_credits(data.ino, blocks, true, aliases) {
+                        Ok(v) => v, Err(e) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, e)),
+                    }
                 };
-                match dio_write_plan(&extents, io.off, request_end, bs) {
-                    Some(plan) => plan,
-                    None => return DirectSubmit::Unsupported(io),
+                drop(invalidate);
+                match m.journal_request_pair_fits(prep, end_io) {
+                    Ok(true) => {},
+                    Ok(false) => return DirectSubmit::Unsupported(io),
+                    Err(error) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, error)),
                 }
+                let (handle, reservation) = match m.begin_journal_reserved(prep, end_io) {
+                    Ok(pair) => pair, Err(e) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, e)),
+                };
+                let Some(mapping) = data.frames.invalidate_lock.try_write() else { continue; };
+                invalidate = mapping;
+                if !data.frames.range_is_clean(io.off, end) { drop(invalidate); continue; }
+                let current = match m.write_credits(data.ino, io.off, result_len) {
+                    Ok(v) => v, Err(e) => return DirectSubmit::Failed(super::regular::fs_err(&data.st, e)),
+                };
+                if current.metadata > prep.metadata || current.revokes > prep.revokes { drop(invalidate); continue; }
+                let mapped = (|| {
+                    let transfer = crate::extent_rw::delalloc::Conversion::new(m, &data.frames, &activation);
+                    m.prepare_nodelalloc(data.ino, io.off, result_len, &transfer)?;
+                    transfer.finish_quota()?;
+                    data.refresh_inode_usage(file.inode());
+                    let extents = m.collect_inode_phys_extents(&m.read_inode(data.ino)?)?;
+                    dio_write_plan(&extents, io.off, request_end, bs).ok_or(crate::MountError::BadBlock)
+                })();
+                let mapped = match mapped {
+                    Ok(mapped) => mapped,
+                    Err(error) => {
+                        drop(invalidate);
+                        drop(activation);
+                        drop(reservation);
+                        let error = handle.finish_deferred::<()>(Err(error)).unwrap_err();
+                        return DirectSubmit::Failed(super::regular::fs_err(&data.st, error));
+                    }
+                };
+                if !mapped.unwritten.is_empty() { conversion = Some(ConversionReserve { handle: reservation, aliases }); }
+                preparation = Some(handle);
+                break mapped;
             }
         };
         (plan.requests, plan.unwritten)
@@ -356,29 +419,31 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     let token = data.begin_dio();
     drop(invalidate);
     drop(inode_lock);
+    if let Some(handle) = preparation {
+        if let Err(error) = handle.finish_deferred(Ok(())) {
+            return DirectSubmit::Failed(super::regular::fs_err(&data.st, error));
+        }
+    }
     drop(_admit);
     let write = io.write;
     let off = io.off;
     if write { file.file_update_time(); }
-    let state = DioState::new(data.clone(), io, token, plans.len() as u32,
-                              result_len, write, off, request_end, unwritten);
-    data.dio_queue.lock().push(state.clone());
+    let state = DioState::new(data.clone(), io, token, &plans,
+                              result_len, write, off, request_end, unwritten, conversion);
     if plans.is_empty() {
-        state.remaining.store(1, Ordering::Release);
         state.finish();
         return DirectSubmit::Queued;
     }
-    state.remaining.store(plans.len() as u32, Ordering::Release);
-    for (at, phys, bytes) in plans {
+    for (index, (at, phys, bytes)) in plans.into_iter().enumerate() {
         let within = (off + at as u64) % bs;
         let request_bytes = bytes as u64;
         let Some((start, n)) = dio_device_range(phys, within, request_bytes, bs, dev_bs)
             else {
-            state.complete(at, BlockRequest::default(), Err(block::BlockError::Einval));
+            state.complete(index, BlockRequest::default(), Err(block::BlockError::Einval));
             continue;
         };
         if n == 0 || n > u32::MAX as u64 {
-            state.complete(at, BlockRequest::default(), Err(block::BlockError::Einval));
+            state.complete(index, BlockRequest::default(), Err(block::BlockError::Einval));
             continue;
         }
         let write = state.write;
@@ -394,54 +459,11 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
         };
         let q = state.clone();
         data.st.mount.dev.submit(request, alloc::boxed::Box::new(move |req, result| {
-            q.complete(at, req, result);
+            q.complete(index, req, result);
         }));
     }
     DirectSubmit::Queued
 }
 
 #[cfg(test)]
-mod tests {
-    use alloc::vec;
-    use super::*;
-
-    fn run(logical: u32, phys: u64, len: u32, unwritten: bool) -> PhysRun {
-        PhysRun { logical, phys, len, unwritten }
-    }
-
-    #[test]
-    fn in_place_plan_covers_adjacent_initialized_runs() {
-        let extents = [run(0, 100, 2, false), run(2, 900, 2, false)];
-        let plan = dio_write_plan(&extents, 0, 4 * 4096, 4096).unwrap();
-        assert_eq!(plan.requests,
-            vec![(0, 100, 2 * 4096), (2 * 4096, 900, 2 * 4096)]);
-        assert!(plan.unwritten.is_empty());
-    }
-
-    #[test]
-    fn in_place_plan_refuses_a_logical_hole() {
-        let extents = [run(0, 100, 1, false), run(2, 102, 1, false)];
-        assert!(dio_write_plan(&extents, 0, 3 * 4096, 4096).is_none());
-    }
-
-    #[test]
-    fn in_place_plan_refuses_unwritten_storage() {
-        let extents = [run(0, 100, 2, true)];
-        let plan = dio_write_plan(&extents, 0, 4096, 4096).unwrap();
-        assert_eq!(plan.unwritten, vec![(0, 1)]);
-    }
-
-    #[test]
-    fn in_place_plan_accepts_an_empty_range_without_extents() {
-        let plan = dio_write_plan(&[], 4096, 4096, 4096).unwrap();
-        assert!(plan.requests.is_empty());
-        assert!(plan.unwritten.is_empty());
-    }
-
-    #[test]
-    fn device_range_preserves_sub_filesystem_block_offset() {
-        assert_eq!(dio_device_range(100, 512, 512, 4096, 512), Some((801, 1)));
-        assert_eq!(dio_device_range(100, 0, 4096, 4096, 512), Some((800, 8)));
-        assert_eq!(dio_device_range(100, 256, 512, 4096, 512), None);
-    }
-}
+mod tests;

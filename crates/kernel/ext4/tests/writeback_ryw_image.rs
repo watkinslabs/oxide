@@ -34,7 +34,7 @@ fn set_inode_size_is_visible_to_read_inode_within_one_txn() {
     let disk = build_disk();
     let m = ext4::Mount::open(disk).unwrap();
     let ino = m.lookup_path(b"/hello.txt").expect("hello.txt");
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| {
         mm.set_inode_size(ino, 123456)?;
         let sz = mm.read_inode(ino)?.size;
         assert_eq!(sz, 123456, "read_inode sees the size staged by set_inode_size in the same txn");
@@ -57,13 +57,13 @@ fn batched_multi_write_at_does_not_reextend_from_zero() {
     let bs = m.sb.block_size as u64;
     // Create a fresh file so we own its whole extent history.
     let root = m.lookup_path(b"/").expect("root");
-    let ino = m.run_journaled(|mm| mm.create_file(root, b"grow.bin", 0o644, 0, 0)).expect("create");
+    let ino = m.run_journaled(ext4::JournalCredits::new(8, 0), |mm| mm.create_file(root, b"grow.bin", 0o644, 0, 0)).expect("create");
 
     // Batched: write block 0, then a block far past EOF, in one txn.
     let far = 200u64; // 200 blocks past start
     let a = std::vec![0xA1u8; bs as usize];
     let b = std::vec![0xB2u8; bs as usize];
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(16, 1), |mm| {
         mm.write_at(ino, 0, &a)?;
         // After this, in-txn size should be (far+1)*bs; the NEXT write_at at a
         // lower offset must see it and NOT re-extend.

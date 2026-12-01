@@ -63,10 +63,10 @@ impl Ext4FrameStore {
     /// (fsync/msync/sync/inode-drop). Replaces the old per-write `write_at`
     /// write-through, which cost one synchronous block RMW + inode round-trip
     /// per write(2) (systemd-hwdb-update: ~11.6k writes ≈ 56s). # C: O(src.len)
-    pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool)
+    pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>)
         -> KResult<usize>
     {
-        let disk = if immediate || src.is_empty() { None } else {
+        let disk = if immediate.is_some() || src.is_empty() { None } else {
             Some(self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?)
         };
         let mut done = 0usize;
@@ -89,14 +89,14 @@ impl Ext4FrameStore {
         Ok(done)
     }
 
-    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: bool, disk: Option<&crate::Inode>)
+    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>, disk: Option<&crate::Inode>)
         -> KResult<()>
     {
         let end = off.checked_add(src.len() as u64).ok_or(VfsError::Einval)?;
         let idx = off / PG as u64;
         let offset = (off % PG as u64) as usize;
-        if immediate {
-            self.prepare_immediate(off, src.len())?;
+        if let Some(activation) = immediate {
+            self.prepare_immediate(off, src.len(), activation)?;
         }
         let pa = self.lock_cache_page(idx)?;
         let result = (|| {
@@ -115,10 +115,46 @@ impl Ext4FrameStore {
 }
 
 impl Ext4FrameStore {
-    fn prepare_immediate(&self, off: u64, len: usize) -> KResult<()> {
+    /// Acquire a priced handle before the mapping semaphore. A contended
+    /// semaphore never holds journal capacity while waiting for its owner.
+    /// # C: O(mapping estimates + admission waits)
+    pub(crate) fn lock_write_window(&self, off: u64, limit: usize)
+        -> Result<(usize, crate::mount::JournalScope<'_>, sched::rwsem::RwSemWriteGuard<'_, ()>, sched::rwsem::RwSemReadGuard<'_, ()>), crate::MountError> {
         let m = &self.st.mount;
-        let transfer = crate::extent_rw::delalloc::Conversion::new(m, self);
-        let result = m.run_journaled(|m| {
+        loop {
+            let (len, credits, activation) = {
+                // SAFETY: no journal handle or page lock is held while pricing.
+                let _mapping = unsafe { self.invalidate_lock.read() };
+                let Some(activation) = m.quota_activation.try_read() else {
+                    drop(_mapping);
+                    // SAFETY: no mapping or handle held while quota activation finishes.
+                    drop(unsafe { m.quota_activation.read() });
+                    continue;
+                };
+                let (len, credits) = m.write_credit_window(self.ino, off, limit)?;
+                (len, credits, activation)
+            };
+            let handle = m.begin_journal(credits)?;
+            if let Some(mapping) = self.invalidate_lock.try_write() {
+                let needed = m.write_credits(self.ino, off, len)?;
+                let extra = crate::JournalCredits::new(needed.metadata.saturating_sub(credits.metadata),
+                    needed.revokes.saturating_sub(credits.revokes));
+                if extra == crate::JournalCredits::ZERO || m.try_extend_journal(extra)? {
+                    return Ok((len, handle, mapping, activation));
+                }
+                continue;
+            }
+            drop(handle);
+            drop(activation);
+            // SAFETY: wait without a handle, then price the current mapping.
+            drop(unsafe { self.invalidate_lock.write() });
+        }
+    }
+
+    fn prepare_immediate(&self, off: u64, len: usize, activation: &sched::rwsem::RwSemReadGuard<'_, ()>) -> KResult<()> {
+        let m = &self.st.mount;
+        let transfer = crate::extent_rw::delalloc::Conversion::new(m, self, activation);
+        let result = m.run_journaled_joined(|m| {
             m.prepare_nodelalloc(self.ino, off, len, &transfer)?;
             transfer.finish_quota()
         });
@@ -159,7 +195,7 @@ impl Ext4FrameStore {
 }
 
 impl Ext4FrameStore {
-    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64, immediate: bool) -> KResult<()> {
+    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64, immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>) -> KResult<()> {
         let idx = off / PG as u64;
         let pa = self.lock_cache_page(idx)?;
         // Bind before dirtying: writeback can run before the fault installs its PTE.
@@ -169,8 +205,8 @@ impl Ext4FrameStore {
         let end = self.size.load(Ordering::Acquire).min(start + PG as u64);
         if end <= start { self.unlock_cache_page(pa); return Err(VfsError::Eio); }
         let result = (|| {
-            if immediate {
-                self.prepare_immediate(start, (end - start) as usize)?;
+            if let Some(activation) = immediate {
+                self.prepare_immediate(start, (end - start) as usize, activation)?;
             } else {
                 let raw = self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?;
                 self.reserve_delayed_range(&raw, start, end)?;

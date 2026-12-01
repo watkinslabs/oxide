@@ -158,11 +158,15 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     }
     // SAFETY: any previously admitted direct completions have retired. The gate keeps
     // new submissions out while we quiesce cache and mmap mutations for this inode.
-    let _invalidate = regular.filter(|_| change_mode || fa.fsx_projid != inode.projid()).map(|d| unsafe { d.frames.invalidate_lock.write() });
+    let _invalidate = match regular {
+        Some(d) if change_mode => Some(d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?),
+        // SAFETY: project-id transfer excludes mapping and quota changes.
+        Some(d) if fa.fsx_projid != inode.projid() => Some(unsafe { d.frames.invalidate_lock.write() }),
+        _ => None,
+    };
     if change_mode {
         if let Some(data) = regular {
             inode.file_rmap().unmap_truncate_range(0, u64::MAX);
-            data.frames.writeback_and_wait().map_err(|_| VfsError::Eio)?;
             data.frames.invalidate_range_checked(0, u64::MAX)?;
         }
         // File writeback may allocate; finish it before taking the publisher.
@@ -317,8 +321,7 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         return Ok(());
     };
     let _admission = inode.private::<Ext4FileData>().map(Ext4FileData::exclude_dio);
-    // SAFETY: size and ownership changes exclude writers through quota transfer and truncation.
-    let _invalidate = inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() });
+    let _invalidate = inode.private::<Ext4FileData>().map(|d| d.frames.lock_writeback_idle(0, u64::MAX));
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -364,14 +367,14 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
     // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
 
-    let mut warnings = if let Some(data) = inode.private::<Ext4FileData>() {
-        super::truncate::truncate_regular(inode, data, ia.size, Some(meta))?
+    let mut warnings = vfs::quota::DquotWarns::new();
+    let resized = if let Some(data) = inode.private::<Ext4FileData>() {
+        super::truncate::truncate_regular(inode, data, ia.size, Some(meta), &mut warnings)
     } else {
         st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
-            .map_err(super::regular::vfs_error_from_mount)?;
-        vfs::quota::DquotWarns::new()
+            .map(|_| ()).map_err(super::regular::vfs_error_from_mount)
     };
-    let result = (|| {
+    let result = resized.and_then(|_| {
         let mut rest = *ia;
         rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
         if rest.valid == 0 { return Ok(()); }
@@ -383,7 +386,7 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
             inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
         }
         Ok(())
-    })();
+    });
     drop(_invalidate);
     warnings.flush(new_uid);
     result

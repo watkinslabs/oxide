@@ -42,13 +42,12 @@ impl InodeOps for Ext4RegInodeOps {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
         let _admission = d.exclude_dio();
-        // SAFETY: truncate runs in process context and holds no spinlock; the
-        // invalidate semaphore may sleep while an mmap/cache reader drains.
-        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-        let mut warnings = super::super::truncate::truncate_regular(inode, d, len, None)?;
+        let _invalidate = d.frames.lock_writeback_idle(0, u64::MAX);
+        let mut warnings = vfs::quota::DquotWarns::new();
+        let result = super::super::truncate::truncate_regular(inode, d, len, None, &mut warnings);
         drop(_invalidate);
         warnings.flush(inode.uid().unwrap_or(0));
-        Ok(())
+        result
     }
 
     /// `ext4_fallocate` — mode dispatch lives in `fallocate.rs`; this slot adds

@@ -16,7 +16,7 @@ fn committed_root() -> (Mount, u64) {
     let (mut raw, off) = mount.read_inode_bytes(2).unwrap();
     raw[2..4].copy_from_slice(&313u16.to_le_bytes());
     mount.begin_batch();
-    mount.run_journaled(|m| m.write_inode_bytes(2, &raw)).unwrap();
+    mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.write_inode_bytes(2, &raw)).unwrap();
     mount.commit_batch_inner().unwrap();
     assert!(!mount.state.lock().pending_checkpoints.is_empty());
     assert_eq!(mount.read_inode(2).unwrap().uid, 313);
@@ -29,13 +29,13 @@ fn metadata_lifetime_failed_immediate_stop_never_marks_dirty_images_clean() {
     let mount = fresh_mount();
     let (mut raw, _) = mount.read_inode_bytes(2).unwrap();
     raw[2..4].copy_from_slice(&616u16.to_le_bytes());
-    assert_eq!(mount.run_journaled_inner(|m| m.write_inode_bytes(2, &raw),
+    assert_eq!(mount.run_journaled_inner(crate::JournalCredits::new(1, 0), |m| m.write_inode_bytes(2, &raw),
         |_, _| Err(crate::MountError::NoSpace)), Err(crate::MountError::NoSpace));
     assert!(mount.state.lock().pending_checkpoints.is_empty());
     mount.drop_metadata_cache_for_tests();
     assert_eq!(mount.read_inode(2).unwrap().uid, 616,
         "uncommitted images retain their transaction owner after failed stop");
-    assert_eq!(mount.run_journaled(|_| Ok(())), Err(crate::MountError::JournalAborted));
+    assert_eq!(mount.run_journaled(crate::JournalCredits::ZERO, |_| Ok(())), Err(crate::MountError::JournalAborted));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn metadata_lifetime_home_prefetch_cannot_replace_committed_bytes() {
 fn change_owner(mount: &Mount, uid: u16) {
     let (mut raw, _) = mount.read_inode_bytes(2).unwrap();
     raw[2..4].copy_from_slice(&uid.to_le_bytes());
-    mount.run_journaled(|m| m.write_inode_bytes(2, &raw)).unwrap();
+    mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.write_inode_bytes(2, &raw)).unwrap();
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn metadata_lifetime_cold_owner_and_waiter_retry_after_new_publication() {
         std::thread::yield_now();
     }
     let replacement = vec![0x61; mount.sb.block_size as usize];
-    mount.run_journaled(|m| m.metadata_write(lba * u64::from(m.sb.block_size), &replacement)).unwrap();
+    mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.metadata_write(lba * u64::from(m.sb.block_size), &replacement)).unwrap();
     *disk.release.lock().unwrap() = true;
     disk.wake.notify_all();
     let a = owner.join().unwrap();

@@ -19,7 +19,7 @@ fn completed_nested_writeback_survives_enclosing_handle_error() {
     let block = u64::from(m.sb.block_size);
     file.write(0, &[0x71]).unwrap();
     if batch { m.begin_batch(); }
-    let result: Result<(), _> = m.run_journaled(|_| {
+    let result: Result<(), _> = m.run_journaled(ext4::JournalCredits::new(8, 1), |_| {
         file.i_mapping().unwrap().writeback().unwrap();
         Err(ext4::MountError::BlockIo)
     });
@@ -53,13 +53,13 @@ fn enclosing_error_preserves_completed_neighbor_in_shared_inode_table() {
     let (mut a, _) = m.read_inode_bytes(first).unwrap();
     let (mut b, _) = m.read_inode_bytes(second).unwrap();
     m.begin_batch();
-    let result: Result<(), _> = m.run_journaled(|m| {
+    let result: Result<(), _> = m.run_journaled(ext4::JournalCredits::new(1, 0), |m| {
         a[2..4].copy_from_slice(&121u16.to_le_bytes());
         m.write_inode_bytes(first, &a).unwrap();
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 b[2..4].copy_from_slice(&122u16.to_le_bytes());
-                m.run_journaled(|m| m.write_inode_bytes(second, &b)).unwrap();
+                m.run_journaled(ext4::JournalCredits::new(1, 0), |m| m.write_inode_bytes(second, &b)).unwrap();
             }).join().unwrap();
         });
         a[2..4].copy_from_slice(&123u16.to_le_bytes());

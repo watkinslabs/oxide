@@ -12,42 +12,21 @@ struct LegacyRemoval {
 }
 
 impl Mount {
-    /// Remove full blocks while retaining partial edge mappings and i_size.
-    /// # C: O(present pointer tables intersecting the range + blocks freed)
-    pub(crate) fn punch_legacy_inode_inner(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
-        if len == 0 { return Ok(()); }
-        let bs = u64::from(self.sb.block_size);
-        let inode = self.read_inode(ino)?;
-        let Some(end) = super::super::punch::punch_end(inode.size, offset, len, bs)? else { return Ok(()); };
-        self.release_inode_prealloc(ino)?;
-        let first = offset.div_ceil(bs);
-        let last = end / bs;
-        let left_end = end.min(first.saturating_mul(bs));
-        self.zero_block_part(&inode, offset, left_end - offset)?;
-        let right_start = left_end.max(last * bs);
-        self.zero_block_part(&inode, right_start, end - right_start)?;
-        if first >= last { return Ok(()); }
-        self.remove_legacy_range(&inode, first..last, inode.size, None, true).map(|_| ())
-    }
-
-    /// Truncate and punch share pointer removal and physical/quota publication.
-    /// # C: O(present pointer tables intersecting the suffix + blocks freed)
-    pub(crate) fn truncate_legacy_inode_inner(&self, inode: &Inode, old_size: u64, new_len: u64,
-        meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<u64, MountError>
+    pub(in crate::extent_rw) fn legacy_window_credits(&self, ino: u32, range: Range<u64>)
+        -> Result<crate::JournalCredits, MountError>
     {
+        let (mut raw, offset) = self.read_inode_bytes(ino)?;
+        let removal = self.plan_legacy_removal(&mut raw, range)?;
         let bs = u64::from(self.sb.block_size);
-        if new_len > old_size {
-            if old_size % bs != 0 {
-                self.zero_block_part(inode, old_size, (new_len - old_size).min(bs - old_size % bs))?;
-            }
-            return self.set_inode_size_with_meta_count(inode.ino, new_len, meta);
-        }
-        if new_len % bs != 0 { self.zero_block_part(inode, new_len, bs - new_len % bs)?; }
-        self.release_inode_prealloc(inode.ino)?;
-        self.remove_legacy_range(inode, new_len.div_ceil(bs)..u64::MAX, new_len, meta, account_quota)
+        let mut extra: Vec<_> = removal.tables.iter().map(|(p, buf)| (*p * bs, buf.len())).collect();
+        extra.push((offset, self.sb.inode_size as usize));
+        let mut credits = crate::mount::budgets::CreditPlan::new(self);
+        self.plan_free_blocks(&mut credits, &removal.freed, &extra)?;
+        if !removal.freed.is_empty() { self.plan_inode_quota(&mut credits, ino)?; }
+        credits.finish()
     }
 
-    fn remove_legacy_range(&self, inode: &Inode, range: Range<u64>, size: u64,
+    pub(in crate::extent_rw) fn remove_legacy_range(&self, inode: &Inode, range: Range<u64>, size: u64,
         meta: Option<super::super::meta::InodeMetaUpdate>, account_quota: bool) -> Result<u64, MountError>
     {
         let ino = inode.ino;

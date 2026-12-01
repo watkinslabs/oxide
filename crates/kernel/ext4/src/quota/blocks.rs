@@ -15,8 +15,8 @@ use super::backend::{Qinfo, QBLK_BITS, QBLK_SIZE, V2_DQINFOOFF, map_mount};
 /// transaction and commit together, so a crash cannot expose a qtree that is
 /// half-linked against a file header that does not know about it.
 /// # C: cost of `f` + one journal commit
-pub(super) fn journaled<R>(m: &Mount, f: impl FnOnce() -> vfs::KResult<R>) -> vfs::KResult<R> {
-    m.run_journaled(|_| f().map_err(MountError::Quota)).map_err(map_mount)
+pub(super) fn journaled<R>(m: &Mount, credits: crate::JournalCredits, f: impl FnOnce() -> vfs::KResult<R>) -> vfs::KResult<R> {
+    m.run_journaled(credits, |_| f().map_err(MountError::Quota)).map_err(map_mount)
 }
 
 /// Shadow-aware quota-file block read: a read inside an open transaction must
@@ -142,7 +142,13 @@ fn stage_file_bytes(m: &Mount, inode: &Inode, off: u64, data: &[u8]) -> Result<(
 
 pub(super) fn write_file_bytes(m: &Mount, ino: u32, inode: &Inode, off: u64, data: &[u8]) -> vfs::KResult<()> {
     let end = off.checked_add(data.len() as u64).ok_or(vfs::VfsError::Efbig)?;
-    m.run_journaled(|m| write_file_bytes_inner(m, ino, inode, end, off, data)).map_err(map_mount)
+    m.run_journaled_planned(|m| {
+        let mut plan = crate::mount::budgets::CreditPlan::new(m);
+        let blocks = crate::mount::budgets::fs_blocks_for_bytes(m.sb.block_size, off, data.len())?;
+        if end > inode.size { m.plan_mapping_growth(&mut plan, ino, blocks)?; }
+        plan.add_unknown_metadata(blocks)?;
+        plan.finish()
+    }, |m| write_file_bytes_inner(m, ino, inode, end, off, data)).map_err(map_mount)
 }
 
 /// `dqi_bgrace`/`dqi_igrace` + the qtree free-list header of the quota file.

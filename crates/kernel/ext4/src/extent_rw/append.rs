@@ -10,7 +10,13 @@ impl Mount {
     /// Append one filesystem block to `ino` through the journaled extent path.
     /// # C: O(N_extents) + 1 alloc + 2 block I/Os
     pub fn append_block(&self, ino: u32, data: &[u8]) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.append_block_inner(ino, data, None))
+        if self.current_handle() { return self.run_journaled_joined(|m| m.append_block_inner(ino, data, None)); }
+        let mut plan = crate::mount::budgets::CreditPlan::new(self);
+        self.plan_mapping_growth(&mut plan, ino, 1)?;
+        self.plan_inode_quota(&mut plan, ino)?;
+        // Directory data is journal metadata even in ordered mode.
+        plan.add_unknown_metadata(1)?;
+        self.run_journaled(plan.finish()?, |m| m.append_block_inner(ino, data, None))
     }
 
     /// Append a block and publish the updated inode image already held by the
@@ -20,7 +26,7 @@ impl Mount {
     pub(crate) fn append_block_with_inode(
         &self, ino: u32, data: &[u8], live: &mut inode::Inode,
     ) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.append_block_inner(ino, data, Some(live)))
+        self.run_journaled_joined(|m| m.append_block_inner(ino, data, Some(live)))
     }
 
     pub(super) fn append_block_inner(

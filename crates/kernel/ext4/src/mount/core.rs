@@ -47,6 +47,8 @@ mod metadata;
 pub(crate) use metadata::RunningForgets;
 #[path = "transaction.rs"]
 mod transaction;
+pub use transaction::JournalCredits;
+pub(crate) use transaction::{JournalHandles, JournalScope, JournalReservation, budgets};
 
 fn gdt_byte_offset_for(sb: &Superblock) -> u64 {
     if sb.block_size == 1024 {

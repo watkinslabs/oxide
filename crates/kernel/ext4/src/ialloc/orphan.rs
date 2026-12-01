@@ -36,7 +36,7 @@ impl Mount {
         let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
         for logical in 0..blocks {
             let phys = self.resolve_pblock(&file, logical)?;
-            let data = self.read_file_block_meta(&file, logical)?;
+            let data = self.read_metadata_block_shared(phys)?;
             let cap = self.orphan_file_capacity(&file, phys, &data)?;
             for slot in 0..cap {
                 let off = slot * 4;
@@ -72,7 +72,7 @@ impl Mount {
         let mut out = Vec::new();
         for logical in 0..blocks {
             let phys = self.resolve_pblock(&file, logical)?;
-            let data = self.read_file_block_meta(&file, logical)?;
+            let data = self.read_metadata_block_shared(phys)?;
             let cap = self.orphan_file_capacity(&file, phys, &data)?;
             for slot in 0..cap {
                 let off = slot * 4;
@@ -166,7 +166,7 @@ impl Mount {
     /// Remove a persistent recovery record, including a chain inherited on a
     /// filesystem now mounted without a journal. # C: O(orphan inodes + slots)
     pub(crate) fn orphan_del_recovery(&self, ino: u32) -> Result<(), MountError> {
-        self.orphan_del_metadata_inner(ino, &[], |_, _| Ok(()))
+        self.orphan_del_metadata_inner(ino, false, &[], |_, _| Ok(()))
     }
 
     /// Join orphan removal and caller metadata publication. # C: O(orphan records + metadata ranges)
@@ -174,15 +174,24 @@ impl Mount {
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
         if !self.has_data_journal() { return self.metadata_modify_ranges(extra, modify); }
-        self.orphan_del_metadata_inner(ino, extra, modify)
+        self.orphan_del_metadata_inner(ino, false, extra, modify)
     }
 
-    fn orphan_del_metadata_inner(&self, ino: u32, extra: &[(u64, usize)],
+    /// A completed truncate can splice its linked restart record. An unlink
+    /// that wins the orphan owner retains the same record through eviction.
+    /// # C: O(orphan lookup + changed metadata I/O)
+    pub(crate) fn orphan_del_if_linked(&self, ino: u32) -> Result<(), MountError> {
+        if !self.has_data_journal() { return Ok(()); }
+        self.orphan_del_metadata_inner(ino, true, &[], |_, _| Ok(()))
+    }
+
+    fn orphan_del_metadata_inner(&self, ino: u32, only_if_linked: bool, extra: &[(u64, usize)],
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        self.run_journaled(|m| {
+        self.run_journaled_planned(|m| m.orphan_metadata_credits(&[ino], extra), |m| {
             // SAFETY: filesystem mutations run in sleepable process context.
             let _chain = unsafe { m.orphan_lock.lock() };
+            if only_if_linked && m.read_inode(ino)?.links_count == 0 { return Ok(()); }
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
                 && m.orphan_file_del(ino, extra, &mut modify)? { return Ok(()); }
             let head = m.read_sb_last_orphan()?;
@@ -268,7 +277,7 @@ impl Mount {
     // to offline repair and cannot cause their target inode to be modified.
     fn reject_orphan(&self, legacy_head: bool) -> Result<(), MountError> {
         use crate::superblock::{EXT4_ERROR_FS, SB_OFF_STATE};
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
             let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
             sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
@@ -301,10 +310,8 @@ impl Mount {
                 return Ok(false);
             }
             // Keep the restart record until every block past the durable EOF is freed.
-            self.run_journaled(|m| {
-                m.truncate_inode(ino, inode.size)?;
-                m.orphan_del_recovery(ino)
-            })?;
+            self.truncate_inode(ino, inode.size)?;
+            self.orphan_del_recovery(ino)?;
         }
         Ok(true)
     }
@@ -323,11 +330,21 @@ impl Mount {
         let (bytes, _) = self.read_inode_bytes(ino)?;
         if u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]) != 0 { return Ok(()); }
         self.release_inode_prealloc(ino)?;
-        self.run_journaled(|m| {
-            let (bytes, _off) = m.read_inode_bytes(ino)?;
-            if u16::from_le_bytes([bytes[0x1A], bytes[0x1B]]) != 0 { return Ok(()); }
-            let directory = (u16::from_le_bytes([bytes[0x00], bytes[0x01]]) & S_IFMT) == S_IFDIR;
-            m.truncate_inode_for_deletion(ino)?;
+        if self.read_inode(ino)?.links_count != 0 { return Ok(()); }
+        // Each completed truncate unit remains recoverable from this inode's
+        // orphan record until final bitmap/record publication.
+        self.truncate_inode_for_deletion(ino)?;
+        let directory = (u16::from_le_bytes([bytes[0], bytes[1]]) & S_IFMT) == S_IFDIR;
+        self.run_journaled_planned(|m| {
+            let mut plan = crate::mount::budgets::CreditPlan::new(m);
+            let (raw, _) = m.read_inode_bytes(ino)?;
+            m.plan_xattr_retirement(&mut plan, ino, &raw)?;
+            // Inode bitmap, descriptor, and predecessor/slot.
+            plan.add_unknown_metadata(3)?;
+            plan.add_superblock()?;
+            plan.finish()
+        }, |m| {
+            if m.read_inode(ino)?.links_count != 0 { return Ok(()); }
             m.free_external_xattr_for_deletion(ino)?;
             m.finish_orphan_deletion(ino, directory, recovering)
         })

@@ -74,7 +74,7 @@ impl Mount {
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
         let parent_ino = parent.ino;
-        self.create_op(|m| {
+        self.create_op(|mount| mount.create_credits(Some(parent_ino), 0, Some(acl)), |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
@@ -102,7 +102,7 @@ impl Mount {
     ) -> Result<(u32, inode::Inode), MountError> {
         // Parent namespace exclusion and per-group allocation ownership are
         // retained independently of the shared journal handle.
-        self.create_op(|m| {
+        self.create_op(|mount| mount.create_credits(Some(parent_ino), 0, acl), |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
@@ -196,7 +196,7 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_op(|m| {
+        self.create_op(|mount| mount.create_credits(Some(parent_ino), 1, acl), |m| {
             let bs = m.sb.block_size as usize;
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, true, |new| {
@@ -275,7 +275,7 @@ impl Mount {
         if target.is_empty() || target.len() > bs {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
-        self.create_op(|m| {
+        self.create_op(|mount| mount.create_credits(Some(parent_ino), usize::from(target.len() > I_BLOCK_LEN), None), |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
@@ -365,7 +365,7 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        self.create_op(|m| m.create_mknod_in_transaction_with_parent(
+        self.create_op(|mount| mount.create_credits(Some(parent.ino), 0, Some(acl)), |m| m.create_mknod_in_transaction_with_parent(
             Some(parent), parent.ino, name, mode, rdev, uid, gid, Some(acl), charge, cleanup))
     }
 
@@ -381,7 +381,7 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        self.create_op(|m| m.create_mknod_in_transaction_with_parent(None, parent_ino, name, mode, rdev, uid, gid, acl, charge, cleanup))
+        self.create_op(|mount| mount.create_credits(Some(parent_ino), 0, acl), |m| m.create_mknod_in_transaction_with_parent(None, parent_ino, name, mode, rdev, uid, gid, acl, charge, cleanup))
     }
 
 

@@ -58,6 +58,7 @@ impl Mount {
         let action = action_for(behaviour.errors);
         if disposition == ErrorDisposition::Abort || action != ErrorAction::KeepGoing {
             self.journal_aborted.store(true, Ordering::Release);
+            self.batch_wait.wake_all();
         }
         self.record_error(&error);
         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
@@ -104,12 +105,17 @@ impl Mount {
         if !self.error_record_dirty.swap(false, Ordering::AcqRel) { return Ok(()); }
         let record = self.error_record();
         let result = if self.journal_aborted.load(Ordering::Acquire) { self.persist_error_history_direct(record) }
-            else {
-                self.metadata_modify_ranges(&[(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)],
-                    |_, bytes| self.stamp_error_history(bytes, record))
-                    .and_then(|()| self.commit_batch_inner().map(|_| ()))
-                    .and_then(|()| self.checkpoint_pending())
-            };
+            else { (|| {
+                self.commit_batch_inner()?;
+                self.checkpoint_pending()?;
+                let handle = self.begin_sealed_journal(crate::JournalCredits::new(1, 0))?;
+                let stamped = self.metadata_modify_ranges(&[(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)],
+                    |_, bytes| self.stamp_error_history(bytes, record));
+                drop(handle);
+                stamped?;
+                self.commit_batch_inner()?;
+                self.checkpoint_pending()
+            })() };
         if result.is_err() { self.error_record_dirty.store(true, Ordering::Release); }
         result
     }

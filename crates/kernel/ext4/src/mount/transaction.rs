@@ -1,10 +1,21 @@
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+#[cfg(test)]
 use crate::jbd2::StagedBlock;
 use super::super::{Mount, MountError};
 
 #[path = "transaction/handle.rs"]
 mod handle;
+pub(crate) use handle::{JournalScope, JournalReservation};
+#[path = "transaction/admission.rs"]
+mod admission;
+#[path = "transaction/credits.rs"]
+mod credits;
+pub use credits::JournalCredits;
+#[path = "transaction/pool.rs"]
+mod pool;
+pub(crate) use pool::JournalHandles;
+#[path = "transaction/budgets.rs"]
+pub(crate) mod budgets;
 use super::ctx_id;
 use super::super::io::read_byte_range;
 use super::metadata::publish_metadata;
@@ -94,79 +105,22 @@ impl Mount {
         Ok(())
     }
 
-    /// Join the running metadata transaction. Nested callers share its dirty
-    /// buffers; an operation error does not restore already-published bytes.
-    /// Callers prepare mutations before publication and reclaim their own
-    /// unlinked resources on failure. Immediate mode seals the transaction at
-    /// the outer boundary, including completed work preceding a later error.
-    /// # C: O(N dirty blocks) commit; O(1) nested admission
-    pub fn run_journaled<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Reserve this operation's metadata homes and revokes before entering its body.
+    /// Nested operations share the outer grant. # C: admission + F + journal I/O
+    pub fn run_journaled<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
-        if self.batch_is_running() { return self.run_batch_handle(f); }
-        self.txn_acquire();
-        let r = self.check_journal_writable().and_then(|()| self.run_immediate(f));
-        self.txn_release();
-        r
+        let scope = self.begin_journal(credits)?;
+        scope.finish(f(self))
     }
 
-    /// Run a metadata transaction whose durable journal commit is returned to
-    /// the caller, while home-block checkpointing remains with the background
-    /// checkpoint owner. Create operations use this Linux-shaped boundary so
-    /// VFS inode locks do not cover unrelated home writeback. # C: O(N staged) journal I/O
-    pub(crate) fn run_journaled_deferred<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Commit immediate operations while leaving home writeback to checkpoint.
+    /// # C: admission + F + journal I/O
+    pub(crate) fn run_journaled_deferred<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
-        if self.batch_is_running() { return self.run_batch_handle(f); }
-        self.txn_acquire();
-        let r = self.check_journal_writable().and_then(|()| self.run_journaled_inner(f, |m, blocks| m.commit_metadata_deferred(blocks)));
-        self.txn_release();
-        r
-    }
-
-    fn batch_is_running(&self) -> bool {
-        let s = self.state.lock();
-        s.batch && s.running_buffers.is_some()
-    }
-
-    /// Run one handle in the running batch. Nested users retain the same
-    /// handle while the transaction gate is released for the operation body;
-    /// metadata-buffer ownership serializes each Linux buffer-head equivalent.
-    /// # C: O(1) admission/finalization + F
-    fn run_batch_handle<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
-    {
-        let me = ctx_id();
-        loop {
-            self.txn_acquire();
-            let admitted = {
-                let state = self.state.lock();
-                !state.sealing_handles || state.handles.contains_key(&me)
-            };
-            if admitted { break; }
-            self.txn_release();
-            // SAFETY: top-level admission waits with the transaction gate released.
-            unsafe { sched::live::wait_event_uninterruptible(&self.batch_wait,
-                || !self.state.lock().sealing_handles); }
-        }
-        if let Err(e) = self.check_journal_writable() { self.txn_release(); return Err(e); }
-        if !self.batch_is_running() {
-            let r = self.run_immediate(f);
-            self.txn_release();
-            return r;
-        }
-        let handle = self.journal_handle_start();
-        // Linux journal handles do not hold a superblock-wide mutex while
-        // unrelated inode work runs. The handle remains registered, while
-        // metadata_write() owns individual buffers through publication.
-        self.txn_release();
-        let r = f(self);
-        self.txn_acquire();
-        drop(handle);
-        let result = r;
-        self.txn_release();
-        if result.is_ok() { self.maybe_commit_batch()?; }
-        result
+        let scope = self.begin_journal(credits)?;
+        scope.finish_deferred(f(self))
     }
 
     pub(crate) fn current_handle(&self) -> bool {
@@ -226,90 +180,36 @@ impl Mount {
         }
     }
 
-    fn run_immediate<R>(&self, f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError> {
-        let outer = self.state.lock().running_buffers.is_none();
-        let result = self.run_journaled_inner(f, |m, blocks| m.commit_metadata_deferred(blocks));
-        if outer { self.checkpoint_pending()?; }
-        result
-    }
-
-    pub(crate) fn run_journaled_inner<R, F>(&self, f: F,
+    /// Inject a publisher fault into an isolated immediate-mode fixture.
+    #[cfg(test)]
+    pub(crate) fn run_journaled_inner<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>,
         publish: impl FnOnce(&Self, Vec<StagedBlock>) -> Result<u32, MountError>) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
     {
-        let (already_open, batch) = { let s = self.state.lock(); (s.running_buffers.is_some(), s.batch) };
-        if already_open {
-            let handle = self.journal_handle_start();
-            let result = f(self);
-            drop(handle);
-            if batch && result.is_ok() { self.maybe_commit_batch()?; }
-            result
-        } else {
-            self.state.lock().running_buffers = Some(alloc::collections::BTreeSet::new());
-            let handle = self.journal_handle_start();
-            let operation = f(self);
-            drop(handle);
-            let publication: Result<(), MountError> = (|| {
-                let staged = self.snapshot_running_metadata()?;
-                if !staged.is_empty() || !self.state.lock().running_forgets.is_empty() {
-                    publish(self, staged.clone())?;
-                    let mut state = self.state.lock();
-                    state.committed_generation = state.running_generation;
-                    state.running_generation = 0;
-                    drop(state);
-                    self.retire_committed_frees()?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = publication {
-                // Published current bytes have no clean-home guarantee after
-                // a failed stop. Retain their existing transaction ownership.
-                if !self.journal_aborted.load(Ordering::Acquire) {
-                    self.filesystem_error(error, crate::mount::ErrorPhase::Journal, crate::mount::ErrorDisposition::Abort);
-                }
-            } else { self.state.lock().finish_running_metadata(false); }
-            match (operation, publication) {
-                (Err(original), Err(MountError::JournalAborted)) => Err(original),
-                (_, Err(error)) => Err(error),
-                (operation, Ok(())) => operation,
-            }
-        }
+        let scope = self.begin_journal(credits)?;
+        let operation = f(self);
+        drop(scope);
+        self.commit_running_with(publish)?;
+        operation
     }
 
-    /// Retain the caller's current transaction handle without re-entering the
-    /// transaction gate or asking the batch owner to consider a commit. The
-    /// caller must already own the outer transaction; this is the Linux-shaped
-    /// equivalent of a helper receiving the caller's existing journal handle.
-    /// # C: O(1) handle retention + F
-    pub(crate) fn run_journaled_joined<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Retain the caller's existing grant. # C: O(log active) + F
+    pub(crate) fn run_journaled_joined<R>(&self,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
         pmm::kassert!(self.current_handle(), "joined metadata requires an active journal handle");
-        let _handle = self.journal_handle_start();
-        f(self)
+        let scope = self.begin_journal(JournalCredits::ZERO)?;
+        scope.finish(f(self))
     }
 
-    /// Outer create entry: invoke before acquiring any journal handle. Its
-    /// activation read ownership spans quota charge, publication and cleanup.
-    /// Create entry uses the existing size-trigger suppression policy while
-    /// run_journaled_deferred owns actual handle admission. Completed metadata
-    /// stays transaction-owned across an operation error; creation retains
-    /// its resource cleanup contract. Successful return requests batch commit.
-    /// # C: same as the inner op + amortized O(1) deferred commit
-    pub(crate) fn create_op<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Pin quota activation while determining and spending the creation grant.
+    /// # C: operation planning + F + journal I/O
+    pub(crate) fn create_op<R>(&self, plan: impl FnOnce(&Self) -> Result<JournalCredits, MountError>,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
-        // SAFETY: enter before journal admission; retain through publication and cleanup.
-        let _quota_activation = unsafe { self.quota_activation.read() };
-        let r = {
-            self.creating.store(true, ::core::sync::atomic::Ordering::Release);
-            let r = self.run_journaled_deferred(f);
-            self.creating.store(false, ::core::sync::atomic::Ordering::Release);
-            r
-        };
-        let v = r?;
-        self.maybe_commit_batch()?;
-        Ok(v)
+        // SAFETY: activation ownership precedes journal admission and inode allocation.
+        let _activation = unsafe { self.quota_activation.read() };
+        self.run_journaled_deferred(self.planned_credits(plan)?, f)
     }
 
     /// Replay bypasses live allocation publication; retire derived indexes

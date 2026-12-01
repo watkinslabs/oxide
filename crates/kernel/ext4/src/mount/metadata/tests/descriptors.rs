@@ -82,7 +82,7 @@ fn descriptor_readahead_bound_uses_same_running_image() {
     table[gdt::GD_OFF_ITABLE_UNUSED_LO..gdt::GD_OFF_ITABLE_UNUSED_LO + 2]
         .copy_from_slice(&11u16.to_le_bytes());
     m.begin_batch();
-    m.run_journaled(|m| m.metadata_write(m.gdt_byte_offset(), &table)).unwrap();
+    m.run_journaled(crate::JournalCredits::new(table.len().div_ceil(m.sb.block_size as usize), 0), |m| m.metadata_write(m.gdt_byte_offset(), &table)).unwrap();
     let (descriptor, unused) = m.group_desc_with_unused(0).unwrap();
     assert_eq!(unused, 11);
     assert_eq!(descriptor, gdt::parse_descriptor(&table, 0, &m.sb).unwrap());

@@ -6,6 +6,7 @@ mod lifecycle;
 mod ea_inode;
 mod placement;
 mod store;
+mod credits;
 mod provisional;
 mod replacement;
 pub(crate) use replacement::XattrUpdate;

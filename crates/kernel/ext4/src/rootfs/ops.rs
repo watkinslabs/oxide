@@ -299,7 +299,7 @@ impl RootfsState {
         let inode = self.mount.read_inode(target).map_err(|_| vfs::VfsError::Eio)?;
         if inode.is_dir() { return Err(vfs::VfsError::Eisdir); }
         let name = name.to_vec();
-        let out = self.mount.run_journaled_deferred(|m| m.unlink(pino, &name)).map_err(namei_error_from_mount)?;
+        let out = self.mount.run_journaled_deferred(self.mount.namespace_removal_credits(pino).map_err(namei_error_from_mount)?, |m| m.unlink(pino, &name)).map_err(namei_error_from_mount)?;
         self.after_unlink(out)
     }
 
@@ -350,7 +350,13 @@ impl RootfsState {
     ) -> Result<(), crate::MountError> {
         let sb = self.i_sb();
         let now = self.mount.current_time();
-        let result = self.mount.run_journaled_deferred(|m| {
+        let mut plan = crate::mount::budgets::CreditPlan::new(&self.mount);
+        self.mount.plan_dir_insert(&mut plan, parent)?;
+        plan.add_inode(ino)?;
+        // First hard link to a tmpfile can splice its orphan predecessor.
+        plan.add_unknown_metadata(1)?;
+        plan.add_superblock()?;
+        let result = self.mount.run_journaled_deferred(plan.finish()?, |m| {
             m.publish_namespace_link(parent, name, ino, ftype, now)
         });
         // Completed capacity growth is valid even if final insertion fails.

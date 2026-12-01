@@ -23,21 +23,34 @@ impl Drop for WritebackGuard {
     }
 }
 
-#[inline(never)]
-fn start_writeback(dirty: &mut BTreeMap<u64,u8>, writeback: &mut BTreeMap<u64, u32>, idxs: Vec<(u64,u8)>) -> Vec<(u64,u8)> {
-    for (idx, _) in &idxs {
-        dirty.remove(idx);
-        *writeback.entry(*idx).or_insert(0) += 1;
-    }
-    idxs
-}
-
 fn finish_writeback(writeback: &mut BTreeMap<u64, u32>, idxs: &[(u64,u8)]) {
     for (idx, _) in idxs {
         let Some(count) = writeback.get_mut(idx) else { continue };
         *count -= 1;
         if *count == 0 { writeback.remove(idx); }
     }
+}
+
+/// Select adjacent dirty filesystem blocks starting at the cursor, capped at
+/// the device clustering window. A sparse gap never inflates the credit plan.
+fn dirty_run(dirty: &BTreeMap<u64, u8>, cursor: u64, hi: u64, bs: u64) -> Option<(u64, usize)> {
+    let mut first = None;
+    let mut end = cursor;
+    for (&idx, &bits) in dirty.range(cursor / PG as u64..hi) {
+        let page = idx * PG as u64;
+        for bit in 0..PG as u64 / bs {
+            if bits & (1 << bit) == 0 { continue; }
+            let at = page + bit * bs;
+            if at < cursor { continue; }
+            if let Some(start) = first {
+                if at != end || end - start >= crate::extent_rw::DATA_WRITE_CLUSTER_BYTES as u64 {
+                    return Some((start, (end - start) as usize));
+                }
+            } else { first = Some(at); }
+            end = at + bs;
+        }
+    }
+    first.map(|start| (start, (end - start) as usize))
 }
 
 impl Ext4FrameStore {
@@ -65,68 +78,108 @@ impl Ext4FrameStore {
     /// (journaled), clamped to i_size. `fsync`/`msync`/inode-drop driver.
     /// # C: O(N_dirty)
     pub(crate) fn writeback(&self) -> Result<(), ()> {
-        // SAFETY: writeback may replace and free extent leaves; wait for all
-        // readers of the old inode root before starting a transaction.
-        let _invalidate = unsafe { self.invalidate_lock.write() };
-        self.writeback_locked()
+        self.writeback_range(0, u64::MAX)
     }
 
-    pub(crate) fn writeback_locked(&self) -> Result<(), ()> {
-        let Some(_active) = self.begin_writeback() else { return Ok(()); };
-        self.writeback_idxs(self.take_dirty_all())
-    }
-
-    /// Range-limited flush (`sync_file_range` / range `fsync`): flush only
-    /// dirty pages intersecting `[start, end)` (`end == u64::MAX` = to EOF).
-    /// Pages outside the window stay dirty. # C: O(N_dirty in range)
+    /// Flush dirty pages in this byte range. Claim only the granules covered
+    /// by an admitted window; later windows retain their original dirty tags.
+    /// # C: O(dirty blocks in range + mapping and journal I/O)
     pub(crate) fn writeback_range(&self, start: u64, end: u64) -> Result<(), ()> {
-        // SAFETY: callers enter without a mapping lock; extent mutation can sleep.
-        let _invalidate = unsafe { self.invalidate_lock.write() };
-        self.writeback_range_locked(start, end)
-    }
-
-    pub(crate) fn writeback_range_locked(&self, start: u64, end: u64) -> Result<(), ()> {
+        if start >= end { return Ok(()); }
         let Some(_active) = self.begin_writeback() else { return Ok(()); };
-        let lo = start / PG as u64;
-        let hi = if end == u64::MAX { u64::MAX } else { (end + PG as u64 - 1) / PG as u64 };
-        self.writeback_idxs(self.take_dirty_range(lo, hi))
+        let bs = u64::from(self.st.mount.sb.block_size).min(PG as u64);
+        let mut cursor = start / PG as u64 * PG as u64;
+        let hi = end.div_ceil(PG as u64);
+        while cursor / (PG as u64) < hi {
+            let run = {
+                let _mapping = self.lock_writeback_idle(cursor, end);
+                let dirty = self.dirty.lock();
+                dirty_run(&dirty, cursor, hi, bs)
+            };
+            let Some((offset, length)) = run else { break };
+            let (length, handle, mapping, activation) = self.lock_write_window(offset, length)
+                .map_err(|e| { crate::rootfs::fserror::report(&self.st, e); })?;
+            let after = offset + length as u64;
+            if self.writeback.lock().range(offset / PG as u64..after.div_ceil(PG as u64)).next().is_some() {
+                // A writer won the planning interval. Retire the unused grant
+                // before waiting for its publication or retrying its dirty tags.
+                continue;
+            }
+            cursor = after;
+            let pages = self.take_dirty_window(offset, cursor);
+            if !pages.is_empty() { self.writeback_idxs(pages, handle, mapping, activation)?; }
+        }
+        Ok(())
     }
 
-    /// With buffered dirtying excluded, drain all claimed writeback and retry
-    /// any dirtied or failed pages that another writer returned to the store.
-    pub(crate) fn writeback_and_wait(&self) -> Result<(), ()> {
+    /// Caller holds mapping exclusion while checking that no buffered IO can
+    /// race a direct mapping snapshot or a range change.
+    /// # C: O(log dirty pages + log in-flight pages)
+    pub(crate) fn range_is_clean(&self, start: u64, end: u64) -> bool {
+        if start >= end { return true; }
+        let range = start / PG as u64..end.div_ceil(PG as u64);
+        self.dirty.lock().range(range.clone()).next().is_none() &&
+            self.writeback.lock().range(range).next().is_none()
+    }
+
+    /// Return mapping exclusion only after all previously claimed pages in
+    /// range have completed journal publication and any required redirtying.
+    /// # C: O(log in-flight pages) per recheck
+    pub(crate) fn lock_writeback_idle(&self, start: u64, end: u64) -> sched::rwsem::RwSemWriteGuard<'_, ()> {
+        let range = start / PG as u64..end.div_ceil(PG as u64);
         loop {
-            self.writeback_locked()?;
-            // SAFETY: waiters hold no frame, transaction or page-table locks.
-            let _ = unsafe { sched::live::wait_event_uninterruptible(&self.writeback_wait,
-                || self.active_writebacks.load(Ordering::Acquire) == 0) };
-            if self.dirty.lock().is_empty() { return Ok(()); }
+            // SAFETY: no journal handle or page lock is held across this wait.
+            let mapping = unsafe { self.invalidate_lock.write() };
+            if start >= end || self.writeback.lock().range(range.clone()).next().is_none() { return mapping; }
+            drop(mapping);
+            // SAFETY: completion needs only the released mapping semaphore.
+            unsafe { sched::live::wait_event_uninterruptible(&self.writeback_wait,
+                || self.writeback.lock().range(range.clone()).next().is_none()); }
         }
     }
 
-    fn take_dirty_all(&self) -> Vec<(u64,u8)> {
-        let mut d = self.dirty.lock();
-        let mut writeback = self.writeback.lock();
-        let pages = d.iter().map(|(&i,&mask)| (i,mask)).collect();
-        let pages = start_writeback(&mut d, &mut writeback, pages);
-        if !pages.is_empty() { vfs::memory_accounting::account_file_cache_writeback_begin(pages.len() as u64); }
-        pages
+    /// An overlapping writer can win the unlock/relock interval after a
+    /// flush. Check its dirty pages again under exclusive cache ownership.
+    /// # C: O(dirty range writeback + lock rechecks)
+    pub(crate) fn lock_clean_range(&self, start: u64, end: u64)
+        -> Result<sched::rwsem::RwSemWriteGuard<'_, ()>, ()> {
+        loop {
+            let mapping = self.lock_writeback_idle(start, end);
+            if self.range_is_clean(start, end) { return Ok(mapping); }
+            drop(mapping);
+            self.writeback_range(start, end)?;
+        }
     }
 
-    fn take_dirty_range(&self, lo: u64, hi: u64) -> Vec<(u64,u8)> {
-        let mut d = self.dirty.lock();
-        let hit: Vec<(u64,u8)> = d.range(lo..hi).map(|(&i,&mask)| (i,mask)).collect();
+    fn take_dirty_window(&self, start: u64, end: u64) -> Vec<(u64, u8)> {
+        let mut dirty = self.dirty.lock();
         let mut writeback = self.writeback.lock();
-        let hit = start_writeback(&mut d, &mut writeback, hit);
-        if !hit.is_empty() { vfs::memory_accounting::account_file_cache_writeback_begin(hit.len() as u64); }
-        hit
+        let mut kept_dirty = 0;
+        let pages: Vec<_> = dirty.range_mut(start / PG as u64..end.div_ceil(PG as u64))
+            .filter_map(|(&idx, bits)| {
+                let offset = idx * PG as u64;
+                let mask = self.dirty_mask(start.max(offset), end.min(offset + PG as u64));
+                let claimed = *bits & mask;
+                if claimed == 0 { return None; }
+                *bits &= !claimed;
+                if *bits != 0 { kept_dirty += 1; }
+                *writeback.entry(idx).or_insert(0) += 1;
+                Some((idx, claimed))
+            }).collect();
+        for &(idx, _) in &pages {
+            if dirty.get(&idx) == Some(&0) { dirty.remove(&idx); }
+        }
+        vfs::memory_accounting::account_file_cache_writeback_begin(pages.len() as u64);
+        vfs::memory_accounting::account_file_cache_dirty(kept_dirty);
+        pages
     }
 
     /// Flush the given (already-cleared) dirty page indices to disk. Block I/O
     /// runs WITHOUT the `pages` lock held. Preparation failures return claimed
     /// pages to dirty ownership; failed submissions retain their retry granules.
     #[inline(never)]
-    fn writeback_idxs(&self, idxs: Vec<(u64,u8)>) -> Result<(), ()> {
+    fn writeback_idxs(&self, idxs: Vec<(u64,u8)>, handle: crate::mount::JournalScope<'_>,
+        mapping: sched::rwsem::RwSemWriteGuard<'_, ()>, activation: sched::rwsem::RwSemReadGuard<'_, ()>) -> Result<(), ()> {
         if idxs.is_empty() { return Ok(()); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_writeback();
@@ -177,7 +230,7 @@ impl Ext4FrameStore {
         // BIOs from adjacent dirty cache pages; our byte-oriented block API
         // uses this temporary cluster buffer for the same ownership and order.
         let mut submitted = 0;
-        let rv = self.st.mount.run_journaled_deferred(|m| {
+        let rv = self.st.mount.run_journaled_joined(|m| {
             let mut cursor = 0usize;
             while cursor < plan.len() {
                 if cursor != 0 && (cursor & 0x0f) == 0 {
@@ -243,7 +296,7 @@ impl Ext4FrameStore {
                     next += 1;
                 }
                 if !cluster.is_empty() {
-                    let conversion = crate::extent_rw::delalloc::Conversion::new(m, self);
+                    let conversion = crate::extent_rw::delalloc::Conversion::new(m, self, &activation);
                     if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster, &conversion) {
                         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                         crate::rootfs::fserror::log_eio(b"writeback", &_error);
@@ -265,6 +318,12 @@ impl Ext4FrameStore {
             }
             if failed && submitted == 0 { Err(crate::mount::MountError::BlockIo) } else { Ok(()) }
         });
+        drop(mapping);
+        drop(activation);
+        let rv = handle.finish_deferred(rv);
+        // SAFETY: journal completion has retired the handle; range drains
+        // still observe these pages in the writeback index until finish_pages.
+        let _mapping = unsafe { self.invalidate_lock.write() };
         let mut retry = BTreeMap::new();
         if failed || rv.is_err() {
             let first = if rv.is_ok() { submitted } else { 0 };
@@ -289,49 +348,53 @@ impl Ext4FrameStore {
             }
         }
         finish_writeback(&mut self.writeback.lock(), pages);
+        self.writeback_wait.wake_all();
         vfs::memory_accounting::account_file_cache_writeback_complete(pages.len() as u64, redirtied);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
-    use alloc::vec;
+    use alloc::sync::Arc;
+    use super::{Ext4FrameStore, PG};
 
-    use super::{finish_writeback, start_writeback};
-
-    #[test]
-    fn overlapping_writebacks_hold_state_until_the_last_completion() {
-        let mut dirty = BTreeMap::from([(7,1)]);
-        let mut writeback = BTreeMap::new();
-        let first = start_writeback(&mut dirty, &mut writeback, vec![(7,1)]);
-        dirty.insert(7,1);
-        let second = start_writeback(&mut dirty, &mut writeback, vec![(7,1)]);
-
-        finish_writeback(&mut writeback, &first);
-        assert_eq!(writeback.get(&7), Some(&1));
-        finish_writeback(&mut writeback, &second);
-        assert!(!writeback.contains_key(&7));
-    }
-
-    #[test]
-    fn completion_releases_clean_pin_but_preserves_retry_and_other_writeback() {
-        use alloc::sync::Arc;
+    fn store() -> Arc<Ext4FrameStore> {
         use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-        use super::Ext4FrameStore;
         let image = include_bytes!("../../../tests/mini-j.img");
         let dev = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
         dev.submit_sync(&mut BlockRequest { op: BlockOp::Write, start_block: 0,
             len_blocks: image.len() as u32 / 512, buffer: image.to_vec(), ..Default::default() }).unwrap();
         let state = crate::rootfs::RootfsState::new(Arc::new(crate::Mount::open(dev).unwrap()));
-        let store = Ext4FrameStore::new(state, 2, 0);
+        Ext4FrameStore::new(state, 2, 0)
+    }
+
+    #[test]
+    fn overlapping_writebacks_hold_state_until_the_last_completion() {
+        let store = store();
+        let off = 7 * PG as u64;
+        let block = u64::from(store.st.mount.sb.block_size);
+        store.mark_dirty(7, 0b11);
+        let first = store.take_dirty_window(off, off + block);
+        assert_eq!(store.dirty.lock().get(&7), Some(&0b10));
+        let second = store.take_dirty_window(off + block, off + 2 * block);
+        assert!(store.dirty.lock().is_empty());
+        store.finish_pages(&first, Default::default());
+        assert_eq!(store.writeback.lock().get(&7), Some(&1));
+        store.finish_pages(&second, Default::default());
+        assert!(store.writeback.lock().is_empty());
+        store.unpin_if_clean();
+    }
+
+    #[test]
+    fn completion_releases_clean_pin_but_preserves_retry_and_other_writeback() {
+        let store = store();
         let weak = Arc::downgrade(&store);
         store.mark_dirty(7, 1);
         let first = store.begin_writeback().unwrap();
-        let pages = store.take_dirty_all();
+        let pages = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
         let second = store.begin_writeback().unwrap();
         store.mark_dirty(7, 1);
-        let retry = store.take_dirty_all();
+        let retry = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
         store.finish_pages(&pages, Default::default());
         drop(first);
         assert!(store.pin.lock().is_some(), "other writeback retains resource ownership");
@@ -339,7 +402,7 @@ mod tests {
         drop(second);
         assert!(store.pin.lock().is_some(), "failed pages retain retry ownership");
         let last = store.begin_writeback().unwrap();
-        let pages = store.take_dirty_all();
+        let pages = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
         store.finish_pages(&pages, Default::default());
         drop(last);
         assert!(store.pin.lock().is_none(), "completion releases clean self-pin without journal dispatch");

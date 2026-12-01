@@ -312,7 +312,7 @@ fn final_orphan_cleanup_obeys_internal_freeze_admission() {
     assert_eq!(fs.state().mount.read_inode(ino).unwrap().links_count, 0);
     assert_eq!(sb.sb_writers(), 0);
     sb.thaw_super().unwrap();
-    fs.state().mount.run_journaled(|_| {
+    fs.state().mount.run_journaled(ext4::JournalCredits::new(16, 2), |_| {
         fs.state().free_orphan_inode(ino).map_err(ext4::MountError::Quota)
     }).unwrap();
     assert_eq!(sb.sb_writers(), 0);

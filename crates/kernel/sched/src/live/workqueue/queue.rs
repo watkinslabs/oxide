@@ -1,4 +1,5 @@
 //! One FIFO for pool-owned entries and caller-reserved work.
+use alloc::boxed::Box;
 use core::{cell::UnsafeCell, sync::atomic::{AtomicU8, Ordering}};
 use super::incoming::IncomingLink;
 use super::pool::{self, Work, WorkFn, WORK_CAPACITY};
@@ -8,11 +9,12 @@ const RUNNING: u8 = 2;
 
 /// A preallocated work item. Repeated submissions coalesce while pending;
 /// submission during execution schedules one subsequent invocation.
+#[repr(C)]
 pub struct StaticWork {
+    incoming: IncomingLink,
     func: WorkFn,
     arg: usize,
     state: AtomicU8,
-    pub(super) incoming: IncomingLink,
     next: UnsafeCell<Option<Link>>,
 }
 
@@ -25,7 +27,7 @@ unsafe impl Sync for StaticWork {}
 impl StaticWork {
     /// Reserve an item without allocating. # C: O(1)
     pub const fn new(func: WorkFn, arg: usize) -> Self {
-        Self { func, arg, state: AtomicU8::new(0), incoming: IncomingLink::new(), next: UnsafeCell::new(None) }
+        Self { func, arg, state: AtomicU8::new(0), incoming: IncomingLink::new(false), next: UnsafeCell::new(None) }
     }
 
     /// Schedule from any context, including while holding a driver spinlock.
@@ -34,12 +36,15 @@ impl StaticWork {
 
     /// Coalesce or publish for process-context placement. # C: O(1) uncontended, retries on CAS contention
     pub(super) fn schedule_on(&'static self, cpu: usize) {
-        if self.state.fetch_or(PENDING, Ordering::AcqRel) == 0 { super::incoming::push(self, cpu); }
+        if self.state.fetch_or(PENDING, Ordering::AcqRel) == 0 {
+            // SAFETY: the static link is live forever and only the idle winner publishes.
+            unsafe { super::incoming::push(core::ptr::from_ref(self).cast_mut().cast::<IncomingLink>(), cpu); }
+        }
     }
 
     /// Place this claimed node on an active worker pool. # C: O(CPUs) worst case
     pub(super) fn submit(&'static self, cpu: usize) {
-        let work = Work { func: self.func, arg: self.arg, reserved: Some(self) };
+        let work = Work { func: self.func, arg: self.arg, reserved: Some(Reservation::Static(self)) };
         assert!(pool::enqueue_placed(cpu, work), "reserved work requires an active worker pool");
     }
 
@@ -55,8 +60,66 @@ impl StaticWork {
     }
 }
 
+/// Storage reserved by a submitter before an asynchronous operation starts.
+/// Consuming the reservation gives its callback one FIFO entry even at capacity.
+pub struct OneShotWork(Box<OwnedEntry>);
+
+#[repr(C)]
+struct OwnedEntry {
+    incoming: IncomingLink,
+    func: WorkFn,
+    arg: usize,
+    next: Option<Link>,
+}
+
+impl OneShotWork {
+    /// Allocate in process context, before handing work to a device. # C: O(1)
+    pub fn new(func: WorkFn) -> Self {
+        Self(Box::new(OwnedEntry { incoming: IncomingLink::new(true), func, arg: 0, next: None }))
+    }
+
+    /// Transfer the reserved entry to the calling CPU's process-context workers.
+    /// # C: O(1) on an active CPU, O(CPUs) during hotplug
+    pub fn schedule(self, arg: usize) { self.schedule_on(pool::this_cpu(), arg); }
+
+    /// Publish the caller-owned link for placement on its preferred CPU. # C: O(CAS retries)
+    pub(super) fn schedule_on(mut self, cpu: usize, arg: usize) {
+        self.0.arg = arg;
+        let node = Box::into_raw(self.0).cast::<IncomingLink>();
+        // SAFETY: this consumes the unique Box. IncomingLink is its first field.
+        unsafe { super::incoming::push(node, cpu); }
+    }
+}
+
+/// # Safety
+/// The drainer owns this detached link until placement. Both work types are
+/// repr(C) with the permanent kind recorded in their first field.
+/// # C: O(CPUs) worst case
+pub(super) unsafe fn place_reserved(node: *mut IncomingLink, owned: bool, cpu: usize) {
+    if owned {
+        let addr = node as usize;
+        let work = Work { func: run_owned, arg: addr, reserved: Some(Reservation::Owned(addr)) };
+        assert!(pool::enqueue_placed(cpu, work), "reserved work requires an active worker pool");
+    } else {
+        // SAFETY: a static link can only have been published by schedule_on.
+        unsafe { (&*node.cast::<StaticWork>()).submit(cpu); }
+    }
+}
+
+fn run_owned(addr: usize) {
+    // SAFETY: scheduling transferred the Box to one FIFO. A worker unlinks
+    // the entry before invoking it, including after CPU evacuation.
+    let entry = unsafe { Box::from_raw(addr as *mut OwnedEntry) };
+    let (func, arg) = (entry.func, entry.arg);
+    drop(entry);
+    func(arg);
+}
+
 #[derive(Clone, Copy)]
-enum Link { Slot(usize), Reserved(&'static StaticWork) }
+pub(super) enum Reservation { Static(&'static StaticWork), Owned(usize) }
+
+#[derive(Clone, Copy)]
+enum Link { Slot(usize), Reserved(Reservation) }
 
 #[derive(Clone, Copy)]
 struct Slot { work: Option<Work>, next: Option<Link> }
@@ -94,7 +157,9 @@ impl Ring {
         match link {
             Link::Slot(index) => &mut self.slots[index].next,
             // SAFETY: the exclusive pool guard owns this linked node.
-            Link::Reserved(node) => unsafe { &mut *node.next.get() },
+            Link::Reserved(Reservation::Static(node)) => unsafe { &mut *node.next.get() },
+            // SAFETY: the FIFO owns the Box until pop transfers it to the worker.
+            Link::Reserved(Reservation::Owned(addr)) => unsafe { &mut (*(addr as *mut OwnedEntry)).next },
         }
     }
 
@@ -125,7 +190,12 @@ impl Ring {
         if self.head.is_none() { self.tail = None; }
         self.len -= 1;
         match link {
-            Link::Reserved(node) => Some(Work { func: node.func, arg: node.arg, reserved: Some(node) }),
+            Link::Reserved(Reservation::Static(node)) => Some(Work {
+                func: node.func, arg: node.arg, reserved: Some(Reservation::Static(node)),
+            }),
+            Link::Reserved(Reservation::Owned(addr)) => Some(Work {
+                func: run_owned, arg: addr, reserved: Some(Reservation::Owned(addr)),
+            }),
             Link::Slot(index) => {
                 self.free |= 1 << index;
                 self.slots[index].work.take()

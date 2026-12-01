@@ -3,9 +3,11 @@
 // tree; partial-block edges are zeroed in place (Linux `ext4_punch_hole`).
 // Only intersecting paths are prepared; mapping and bitmap retirement publish together.
 
+mod cursor;
 mod plan;
 mod publish;
 mod tree;
+mod window;
 pub(in crate::extent_rw) use plan::Change;
 
 use crate::inode::{self, I_BLOCK_LEN};
@@ -30,21 +32,21 @@ impl Mount {
     /// `[offset, offset+len)`, leaving holes that read as zeros. File size is
     /// unchanged. # C: O(N_extents) + O(freed blocks) I/O
     pub fn punch_hole_inode(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.punch_hole_inner(ino, offset, len))
+
+        self.punch_hole_progress(ino, offset, len, &mut super::ZeroedBytes::default())
     }
 
-    fn punch_hole_inner(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
+    /// # C: O(visited mapping windows + retirement I/O)
+    pub(crate) fn punch_hole_progress(&self, ino: u32, offset: u64, len: u64, done: &mut super::ZeroedBytes)
+        -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
         let bs = self.sb.block_size as u64;
         let mut inode = self.read_inode(ino)?;
         // Linux converts inline data before punch-hole. Falling through to
         // the legacy owner would interpret payload bytes as block pointers.
         if inode.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
-            self.convert_inline_data(ino, &inode, 0, &[])?;
+            self.convert_range_inline(&inode, None)?;
             inode = self.read_inode(ino)?;
-        }
-        if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.punch_legacy_inode_inner(ino, offset, len);
         }
         let Some(end) = punch_end(inode.size, offset, len, bs)? else { return Ok(()); };
 
@@ -59,11 +61,17 @@ impl Mount {
         let last_full_excl = end / bs;
         let left_end = core::cmp::min(end, first_full * bs);
         self.zero_block_part(&inode, offset, left_end - offset)?;
+        done.head = offset..left_end;
         let right_start = left_end.max(last_full_excl * bs);
         self.zero_block_part(&inode, right_start, end - right_start)?;
 
+        done.tail = right_start..end;
         if first_full < last_full_excl {
-            self.remove_extent_blocks(ino, first_full as u32, (last_full_excl - 1) as u32)?;
+            let mut retired_from = None;
+            let result = self.retire_extent_windows(ino, first_full..last_full_excl, None, None, true,
+                &mut None, &mut retired_from);
+            if let Some(first) = retired_from { done.blocks = first * bs..last_full_excl * bs; }
+            result?;
         }
         Ok(())
     }

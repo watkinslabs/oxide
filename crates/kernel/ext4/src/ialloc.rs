@@ -16,6 +16,7 @@ use crate::inode::{
 };
 use crate::mount::{Mount, MountError};
 
+mod credits;
 mod create;
 mod create_cleanup;
 mod anonymous;
@@ -117,7 +118,7 @@ impl Mount {
     /// the on-disk bitmap + counters mutated.
     /// # C: O(N_groups * block_size) worst-case
     pub fn alloc_inode(&self, hint: u32) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.alloc_inode_inner(hint, false))
+        self.run_journaled(self.inode_allocation_credits()?, |m| m.alloc_inode_inner(hint, false))
     }
 
     /// Allocate an inode while the caller owns the journal transaction. # C: O(N_groups * block_size)
@@ -264,7 +265,7 @@ impl Mount {
         if ino == 0 || ino > self.sb.inodes_count {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
-        self.run_journaled(|m| {
+        self.run_journaled(self.inode_free_credits(extra)?, |m| {
             let group = (ino - 1) / m.sb.inodes_per_group;
             let bit   = (ino - 1) % m.sb.inodes_per_group;
             let group_lock = m.group_lock(group);
@@ -310,7 +311,7 @@ impl Mount {
     /// crash before eviction is recovered by `orphan_cleanup` at next mount.
     /// # C: O(N parent entries) + 2 inode writes (+1 SB/inode write when orphaned)
     pub fn unlink(&self, parent_ino: u32, name: &[u8]) -> Result<UnlinkOutcome, MountError> {
-        self.run_journaled(|m| {
+        self.run_journaled(self.namespace_removal_credits(parent_ino)?, |m| {
             let now = m.current_time();
             let removed = m.unlink_in_transaction(parent_ino, name, now)?;
             Ok(removed)
@@ -329,7 +330,7 @@ impl Mount {
     /// the orphan until the last VFS reference is released.
     /// # C: O(parent entries + orphan lookup)
     pub fn rmdir(&self, parent: u32, name: &[u8]) -> Result<UnlinkOutcome, MountError> {
-        self.run_journaled(|m| {
+        self.run_journaled(self.namespace_removal_credits(parent)?, |m| {
             let now = m.current_time();
             let out = m.unlink_dir_in_transaction(parent, name, now)?;
             Ok(out)

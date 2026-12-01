@@ -50,7 +50,9 @@ impl Mount {
     pub(crate) fn free_blocks_with_metadata_modify(&self, blocks: &[u64], extra: &[(u64, usize)],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        self.run_journaled(|m| m.prepare_block_frees(blocks, extra, modify, || Some(true))).map(|_| ())
+        let mut plan = crate::mount::budgets::CreditPlan::new(self);
+        self.plan_free_blocks(&mut plan, blocks, extra)?;
+        self.run_journaled(plan.finish()?, |m| m.prepare_block_frees(blocks, extra, modify, || Some(true))).map(|_| ())
     }
 
     /// Decide the final shared-block release from fresh guarded owner bytes.
@@ -61,7 +63,9 @@ impl Mount {
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, should_free: impl Fn() -> Option<bool>)
         -> Result<bool, MountError>
     {
-        self.run_journaled(|m| m.prepare_block_frees(&[block], extra, modify, should_free))
+        let mut plan = crate::mount::budgets::CreditPlan::new(self);
+        self.plan_free_blocks(&mut plan, &[block], extra)?;
+        self.run_journaled(plan.finish()?, |m| m.prepare_block_frees(&[block], extra, modify, should_free))
     }
 
     fn prepare_block_frees(&self, blocks: &[u64], extra: &[(u64, usize)],
@@ -117,15 +121,12 @@ impl Mount {
         let mut ranges = extra.to_vec();
         ranges.extend(writes.iter().map(|(off, bytes)| (*off, bytes.len())));
         ranges.push((crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN));
-        let published = self.metadata_modify_ranges_if(&ranges, |index, slot| {
+        let published = self.metadata_modify_ranges_seeded_if(&ranges, &[], |index, slot| {
             if index < extra.len() { return modify(index, slot); }
             if should_free() != Some(true) { return Ok(()); }
             if let Some((_, bytes)) = writes.get(index - extra.len()) { slot.copy_from_slice(bytes); Ok(()) }
             else { self.adjust_free_count(slot, super::FreeCount::Blocks(blocks.len() as i64)) }
-        }, || should_free().is_some())?;
-        if published && should_free() == Some(true) {
-            self.record_freed_metadata(blocks);
-        }
+        }, || should_free().map(|free| if free { blocks } else { &[] }))?;
         if published && should_free() == Some(true) && self.optimize_scan() {
             for (group, _, bitmap) in bitmaps { self.update_group_summary(group, &bitmap); }
         }

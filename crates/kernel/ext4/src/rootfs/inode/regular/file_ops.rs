@@ -52,14 +52,14 @@ impl FileOps for Ext4RegFileOps {
         };
         // SAFETY: direct read runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
-        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
         let end = match off.checked_add(buf.len() as u64) {
             Some(end) => end,
             None => return Some(Err(VfsError::Einval)),
         };
-        if d.frames.writeback_range_locked(off, end).is_err() {
-            return Some(Err(VfsError::Eio));
-        }
+        let _invalidate = match d.frames.lock_clean_range(off, end) {
+            Ok(mapping) => mapping,
+            Err(()) => return Some(Err(VfsError::Eio)),
+        };
         let inode = match d.st.mount.read_inode(d.ino) {
             Ok(inode) => inode,
             Err(e) => return Some(Err(fs_err(&d.st, e))),
@@ -85,26 +85,43 @@ impl FileOps for Ext4RegFileOps {
         let _inode_lock = file.inode().inode_lock();
         // SAFETY: direct write runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
-        let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-        let end = match off.checked_add(buf.len() as u64) {
-            Some(end) => end,
-            None => return Some(Err(VfsError::Einval)),
+        if off.checked_add(buf.len() as u64).is_none() { return Some(Err(VfsError::Einval)); }
+        let dev_bs = d.st.mount.dev.block_size() as u64;
+        if dev_bs == 0 || off % dev_bs != 0 || buf.len() as u64 % dev_bs != 0 {
+            return Some(Err(VfsError::Einval));
+        }
+        let write = || -> KResult<usize> {
+            let mut done = 0;
+            while done < buf.len() {
+                let pos = off + done as u64;
+                let limit = (buf.len() - done).min(crate::extent_rw::DATA_WRITE_CLUSTER_BYTES);
+                let finish = pos + limit as u64;
+                let write_chunk = || -> KResult<usize> {
+                    let clean = d.frames.lock_clean_range(pos, finish).map_err(|_| VfsError::Eio)?;
+                    if d.st.mount.direct_overwrite(d.ino, pos, &buf[done..done + limit])
+                        .map_err(|e| fs_err(&d.st, e))? {
+                        invalidate_direct(&d, pos, finish);
+                        return Ok(limit);
+                    }
+                    drop(clean);
+                    let (length, handle, mapping, _activation) = d.frames.lock_write_window(pos, limit)
+                        .map_err(|e| fs_err(&d.st, e))?;
+                    if !d.frames.range_is_clean(pos, pos + length as u64) { return Ok(0); }
+                    let result = d.st.mount.direct_write(d.ino, pos, &buf[done..done + length]);
+                    if result.is_ok() { invalidate_direct(&d, pos, pos + length as u64); }
+                    drop(mapping);
+                    handle.finish(result).map_err(|e| fs_err(&d.st, e))
+                };
+                match write_chunk() {
+                    Ok(n) => done += n,
+                    Err(_) if done > 0 => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            if done > 0 { d.refresh_inode_usage(file.inode()); }
+            Ok(done)
         };
-        if d.frames.writeback_range_locked(off, end).is_err() {
-            return Some(Err(VfsError::Eio));
-        }
-        let result = d.st.mount.direct_write(d.ino, off, buf)
-            .map_err(|e| fs_err(&d.st, e));
-        if result.is_ok() {
-            let page_start = off & !(hal::PAGE_SIZE_BYTES - 1);
-            let page_end = end.saturating_add(hal::PAGE_SIZE_BYTES - 1)
-                & !(hal::PAGE_SIZE_BYTES - 1);
-            let first = page_start / hal::PAGE_SIZE_BYTES;
-            let last = page_end.saturating_sub(1) / hal::PAGE_SIZE_BYTES;
-            if first <= last { d.frames.try_invalidate_pages(first, last); }
-            d.refresh_inode_usage(file.inode());
-        }
-        Some(result)
+        Some(write())
     }
 
     /// Linux drops unused inode preallocation when the final writable file
@@ -199,16 +216,22 @@ impl FileOps for Ext4RegFileOps {
             let capacity = d.st.mount.delayed_window();
             let rest = &buf[written..];
             let (result, length) = if capacity == 0 {
-                // SAFETY: immediate allocation may republish the inode's extent root.
-                let _mapping = unsafe { d.frames.invalidate_lock.write() };
-                let result = d.frames.write_buffered(inode, pos, rest, true);
-                if let Ok(raw) = d.st.mount.read_inode(d.ino) { inode.set_blocks(raw.i_blocks); }
-                (result, rest.len())
+                let limit = rest.len().min(crate::extent_rw::DATA_WRITE_CLUSTER_BYTES);
+                match d.frames.lock_write_window(pos, limit) {
+                    Ok((length, handle, mapping, activation)) => {
+                        let result = d.frames.write_buffered(inode, pos, &rest[..length], Some(&activation));
+                        if let Ok(raw) = d.st.mount.read_inode(d.ino) { inode.set_blocks(raw.i_blocks); }
+                        drop(mapping);
+                        let published = handle.finish(Ok(())).map_err(|e| fs_err(&d.st, e));
+                        (result.and_then(|n| published.map(|_| n)), length)
+                    }
+                    Err(error) => (Err(fs_err(&d.st, error)), limit),
+                }
             } else {
                 let length = rest.len().min(capacity.saturating_sub(pos % u64::from(d.st.mount.sb.block_size)) as usize);
                 // SAFETY: delayed writes retain the extent root across page and quota admission.
                 let _mapping = unsafe { d.frames.invalidate_lock.read() };
-                (d.frames.write_buffered(inode, pos, &rest[..length], false), length)
+                (d.frames.write_buffered(inode, pos, &rest[..length], None), length)
             };
             match result {
                 Ok(n) => { written += n; if n < length { break; } }
@@ -223,6 +246,12 @@ impl FileOps for Ext4RegFileOps {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         d.frames.seek(offset, which)
     }
+}
+
+fn invalidate_direct(data: &Ext4FileData, start: u64, end: u64) {
+    let first = start / hal::PAGE_SIZE_BYTES;
+    let after = end.div_ceil(hal::PAGE_SIZE_BYTES);
+    if first < after { data.frames.try_invalidate_pages(first, after - 1); }
 }
 
 /// Linux falls back from DIO for layouts whose bytes need a transform or a

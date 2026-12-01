@@ -50,7 +50,7 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, Inode), MountError> {
-        self.create_op(|m| {
+        self.create_op(|mount| mount.create_credits(None, 0, acl), |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;

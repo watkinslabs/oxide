@@ -81,7 +81,7 @@ impl Mount {
     pub(crate) fn metadata_modify_ranges_if(&self, ranges: &[(u64, usize)],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> bool) -> Result<bool, MountError>
     {
-        self.metadata_modify_ranges_seeded_if(ranges, &[], modify, admit)
+        self.metadata_modify_ranges_seeded_if(ranges, &[], modify, || admit().then_some(&[]))
     }
 
     /// Full-block replacements already protected by their caller's group or
@@ -90,13 +90,14 @@ impl Mount {
     pub(crate) fn metadata_modify_ranges_seeded(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        self.metadata_modify_ranges_seeded_if(ranges, seeds, modify, || true).map(|_| ())
+        self.metadata_modify_ranges_seeded_if(ranges, seeds, modify, || Some(&[])).map(|_| ())
     }
 
-    fn metadata_modify_ranges_seeded_if(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
-        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> bool) -> Result<bool, MountError>
+    /// # C: O(ranges log ranges + distinct block I/O)
+    pub(crate) fn metadata_modify_ranges_seeded_if<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> Option<&'a [u64]>) -> Result<bool, MountError>
     {
-        if ranges.is_empty() { return Ok(admit()); }
+        if ranges.is_empty() { return Ok(admit().is_some()); }
         let bs = u64::from(self.sb.block_size);
         let mut lbas = Vec::with_capacity(ranges.len());
         for &(off, len) in ranges {
@@ -108,9 +109,20 @@ impl Mount {
         }
         lbas.sort_unstable();
         lbas.dedup();
-        let _guards = self.metadata_write_guards_for_lbas(&lbas);
+        let scope = if self.current_handle() { None }
+            else { Some(self.begin_journal(crate::JournalCredits::new(lbas.len(), 0))?) };
+        let result = self.prepare_metadata_ranges(ranges, seeds, &lbas, modify, admit);
+        match scope { Some(scope) => scope.finish(result), None => result }
+    }
+
+    fn prepare_metadata_ranges<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])], lbas: &[u64],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> Option<&'a [u64]>)
+        -> Result<bool, MountError>
+    {
+        let bs = u64::from(self.sb.block_size);
+        let _guards = self.metadata_write_guards_for_lbas(lbas);
         let mut staged = Vec::with_capacity(lbas.len());
-        for &lba in &lbas {
+        for &lba in lbas {
             let data = match seeds.iter().find(|(off, data)| *off / bs == lba && *off % bs == 0 && data.len() as u64 == bs) {
                 Some((_, data)) => data.to_vec(),
                 None => self.read_metadata_block(lba)?,
@@ -124,8 +136,8 @@ impl Mount {
             #[cfg(not(target_os = "oxide-kernel"))]
             if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
         }
-        if !admit() { return Ok(false); }
-        self.publish_prepared_metadata(staged)?;
+        let Some(freed) = admit() else { return Ok(false); };
+        self.publish_prepared_with_frees(staged, freed)?;
         Ok(true)
     }
 
@@ -144,6 +156,15 @@ impl Mount {
         let end = byte_off.checked_add(data.len() as u64).ok_or(MountError::BadBlock)?;
         let first = byte_off / bs;
         let count = end.div_ceil(bs) - first;
+        if !self.current_handle() {
+            return self.run_journaled(crate::JournalCredits::new(count as usize, 0), |mount|
+                mount.metadata_write_inner(byte_off, data, first, count));
+        }
+        self.metadata_write_inner(byte_off, data, first, count)
+    }
+
+    fn metadata_write_inner(&self, byte_off: u64, data: &[u8], first: u64, count: u64) -> Result<(), MountError> {
+        let bs = u64::from(self.sb.block_size);
         let _guards = self.metadata_write_guards(first, count);
         let mut staged = Vec::with_capacity(count as usize);
         let mut copied = 0;
@@ -167,24 +188,42 @@ impl Mount {
     /// All affected buffers are write-owned and fully prepared. A reader sees
     /// this mutation's complete set of metadata blocks at one publication.
     pub(crate) fn publish_prepared_metadata(&self, staged: Vec<StagedBlock>) -> Result<(), MountError> {
+        self.publish_prepared_with_frees(staged, &[])
+    }
+
+    fn publish_prepared_with_frees(&self, staged: Vec<StagedBlock>, freed: &[u64]) -> Result<(), MountError> {
         let bs = self.sb.block_size as usize;
         if staged.iter().any(|block| block.target_lba >= self.sb.blocks_count() || block.data.len() != bs) {
             return Err(MountError::BadBlock);
         }
+        let journal = self.has_data_journal();
+        let kind = if !journal || freed.is_empty() { None }
+            else if self.behaviour().data.journals_data() { Some(crate::mount::JournalForget::Forget) }
+            else { Some(crate::mount::JournalForget::Revoke) };
         let mut s = self.state.lock();
-        if s.running_buffers.is_some() {
-            s.ensure_running_generation();
-            s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
-            for block in staged {
-                s.running_forgets.cancel(block.target_lba);
-                s.running_buffers.as_mut().unwrap().insert(block.target_lba);
-                super::cache::publish_metadata(&mut s, block.target_lba, Arc::new(block.data));
-            }
-            return Ok(());
+        let dirty = s.running_buffers.as_ref().ok_or(MountError::BadBlock)?;
+        if journal {
+            // Producers prepare one image per distinct home before publication.
+            let fresh = staged.iter().filter(|block| !dirty.contains(&block.target_lba)).count();
+            let revokes = if kind == Some(crate::mount::JournalForget::Revoke) {
+                freed.iter().filter(|lba| s.needs_new_revoke(**lba)).count()
+            } else { 0 };
+            s.handles.consume(crate::mount::ctx_id(), crate::JournalCredits::new(fresh, revokes))?;
         }
-        drop(s);
-        self.commit_metadata(staged.clone())?;
-        self.publish_home_metadata(&staged);
+        s.ensure_running_generation();
+        s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
+        for block in staged {
+            s.running_forgets.cancel(block.target_lba);
+            s.running_buffers.as_mut().unwrap().insert(block.target_lba);
+            super::cache::publish_metadata(&mut s, block.target_lba, Arc::new(block.data));
+        }
+        let released = s.record_freed_metadata(freed, kind);
+        if journal && released != 0 {
+            // Removing running homes releases their slots back to the freeing
+            // handle. Checkpoint-only homes never belonged to this transaction.
+            s.handles.extend(crate::mount::ctx_id(), crate::JournalCredits::new(released, 0))
+                .expect("released running metadata was already admitted");
+        }
         Ok(())
     }
 }

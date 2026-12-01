@@ -109,8 +109,9 @@ impl Mount {
             }
         }
         let optimize = self.optimize_scan();
-        let _claim = self.claim_physical(requested, flags)?;
-        self.run_journaled(|m| {
+        let credits = self.allocation_credits(1)?;
+        self.run_journaled(credits, |m| {
+            let _claim = m.claim_physical(requested, flags)?;
             let groups = m.sb.group_count();
             if groups == 0 { return Err(MountError::NoSpace); }
             let mut retries = 0u8;

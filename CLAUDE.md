@@ -258,7 +258,11 @@ Any file carrying `#![cfg(target_os = "oxide-kernel")]` (and every module a gate
 
 ## Agent model selection (HARD RULE)
 
-**Investigative agents run on Sonnet** (`model: "sonnet"` on the Agent call — not the default); only genuinely hard work gets Opus.
+**Codex uses `gpt-6-luna` with low reasoning for research and routine agent work.** This includes reading source or specifications, searching, inventorying call sites, collecting logs, running named checks, and summarizing evidence. When delegating these tasks, explicitly set `model="gpt-6-luna"`, `reasoning_effort="low"`, and `fork_turns="none"`. Give the agent one distinct assignment, the necessary paths and a stopping condition. Use a direct local command when it answers the question in one step.
+
+Reserve higher-cost reasoning for a concrete implementation or correctness decision that the inexpensive pass could not resolve. Carry its written findings into that decision so the same investigation runs once.
+
+**Claude investigative agents run on Sonnet** (`model: "sonnet"` on the Agent call — not the default); only genuinely hard work gets Opus.
 
 | Sonnet | Opus |
 |---|---|

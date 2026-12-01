@@ -5,7 +5,7 @@ impl Mount {
     /// Bump or decrement the link count of an inode, saturating at zero.
     /// # C: O(1) I/O
     pub fn adjust_nlink(&self, ino: u32, delta: i32) -> Result<u16, MountError> {
-        self.run_journaled(|m| m.adjust_nlink_in_transaction(ino, delta))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.adjust_nlink_in_transaction(ino, delta))
     }
 
     /// Adjust a link count inside an already-open journal transaction. # C: O(1) I/O

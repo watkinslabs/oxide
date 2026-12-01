@@ -14,7 +14,7 @@ pub type WorkFn = fn(usize);
 pub(super) struct Work {
     pub(super) func: WorkFn,
     pub(super) arg: usize,
-    pub(super) reserved: Option<&'static StaticWork>,
+    pub(super) reserved: Option<Reservation>,
 }
 
 /// Per-CPU ring depth. Deep enough that a burst of deferrals from one ISR
@@ -22,7 +22,7 @@ pub(super) struct Work {
 pub const WORK_CAPACITY: usize = 64;
 pub(super) const MAX_WORKERS_PER_CPU: usize = WORK_CAPACITY;
 
-use super::{queue::Ring, StaticWork};
+use super::queue::{Reservation, Ring};
 
 const EMPTY: Spinlock<Ring, WorkClass> = Spinlock::new(Ring::new());
 pub(super) static QUEUE: [Spinlock<Ring, WorkClass>; MAX_CPUS] = [EMPTY; MAX_CPUS];
@@ -190,9 +190,9 @@ pub(super) unsafe fn drain(cpu: usize) {
         };
         let Some(w) = next else { return };
         MANAGER_WAIT[cpu].wake_one();
-        if let Some(node) = w.reserved { node.begin(); }
+        if let Some(Reservation::Static(node)) = w.reserved { node.begin(); }
         (w.func)(w.arg);
-        if let Some(node) = w.reserved { node.finish(cpu); }
+        if let Some(Reservation::Static(node)) = w.reserved { node.finish(cpu); }
         ACTIVE[cpu].fetch_sub(1, Ordering::AcqRel);
         DONE[cpu].fetch_add(1, Ordering::AcqRel);
     }

@@ -9,7 +9,7 @@ use crate::rootfs::RootfsState;
 use super::blocks::journaled;
 // Quota-file byte I/O lives in `blocks`; re-exported so the qtree modules keep
 // one import surface for the quota-file primitives.
-pub(super) use super::blocks::{read_file_bytes, read_qblk, write_file_bytes, write_qblk, write_qinfo};
+pub(super) use super::blocks::{read_file_bytes, read_qblk, write_qblk, write_qinfo};
 use super::cleanup::clear_visible_quota_file;
 use super::delete::delete_dquot;
 use super::format::entry_size;
@@ -92,7 +92,7 @@ impl Ext4QuotaOps {
         Ok(())
     }
 
-    fn file_ino(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
+    pub(super) fn file_ino(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
         let ino = self.files.lock()[kind.slot()];
         if ino != 0 { Ok(ino) } else { quota_ino(&self.st.mount, kind) }
     }
@@ -100,6 +100,15 @@ impl Ext4QuotaOps {
     fn file_fmt(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
         let fmt = self.formats.lock()[kind.slot()];
         if fmt != 0 { Ok(fmt) } else { Err(vfs::VfsError::Einval) }
+    }
+
+    fn record_lifetime_credits(&self, kind: vfs::QuotaType) -> vfs::KResult<crate::JournalCredits> {
+        let m = &self.st.mount;
+        m.planned_credits(|m| {
+            let mut plan = crate::mount::budgets::CreditPlan::new(m);
+            m.plan_record_lifetime(&mut plan, Some(self.file_ino(kind).map_err(MountError::Quota)?))?;
+            plan.finish()
+        }).map_err(map_mount)
     }
 
     fn rollback_inserted_dquot(&self, ino: u32, mut qi: Qinfo, info: vfs::MemDqinfo, qid: vfs::Kqid, off: u64) -> vfs::KResult<()> {
@@ -121,7 +130,8 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     fn as_any(&self) -> &dyn core::any::Any { self }
 
     fn acquire_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        let credits = self.record_lifetime_credits(dq.id().kind)?;
+        journaled(&self.st.mount, credits, || {
             // SAFETY: admitted process-context I/O; no spinlock is held.
             let _dq_io = unsafe { dq.lock_io() };
             // The file owner follows the dquot owner for all record lifetimes.
@@ -188,7 +198,7 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     }
 
     fn write_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        journaled(&self.st.mount, crate::JournalCredits::new(1, 0), || {
         // SAFETY: handle admission precedes both sleepable I/O owners.
         let _dq_io = unsafe { dq.lock_io() };
         let _io = unsafe { self.io.lock() };
@@ -204,7 +214,7 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     }
 
     fn write_info(&self, kind: vfs::QuotaType, info: vfs::MemDqinfo) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        journaled(&self.st.mount, crate::JournalCredits::new(1, 0), || {
         // SAFETY: process-context journal admission precedes the file owner.
         let _io = unsafe { self.io.lock() };
         let ino = self.file_ino(kind)?;
@@ -231,7 +241,8 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     }
 
     fn release_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        let credits = self.record_lifetime_credits(dq.id().kind)?;
+        journaled(&self.st.mount, credits, || {
         // SAFETY: handle admission precedes dquot then shared file I/O.
         let _dq_io = unsafe { dq.lock_io() };
         let _io = unsafe { self.io.lock() };
@@ -359,7 +370,7 @@ fn releasable_fake(dq: &vfs::Dquot) -> bool {
     dq.is_fake() && dqblk.dqb_curspace == 0 && dqblk.dqb_curinodes == 0
 }
 
-fn qtree_depth() -> usize { 4 }
+pub(super) fn qtree_depth() -> usize { 4 }
 pub(super) fn entries_per_blk(qi: &Qinfo) -> usize { (QBLK_SIZE - QT_DQDBHEADER) / qi.entry_size }
 pub(super) fn qindex(id: u32, depth: usize) -> usize {
     let mut div = qtree_depth() - depth - 1;

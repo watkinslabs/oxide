@@ -1,20 +1,21 @@
-//! Any-context publication of a claimed static node, before pool placement.
+//! Any-context publication of a reserved node, before pool placement.
 use core::{ptr, sync::atomic::{AtomicPtr, AtomicUsize, Ordering}};
 
-use super::queue::StaticWork;
+use super::queue::place_reserved;
 use softirq::Slot::WorkqueueHandoff;
 
-static HEAD: AtomicPtr<StaticWork> = AtomicPtr::new(ptr::null_mut());
+static HEAD: AtomicPtr<IncomingLink> = AtomicPtr::new(ptr::null_mut());
 
 pub(super) struct IncomingLink {
-    next: AtomicPtr<StaticWork>,
+    next: AtomicPtr<IncomingLink>,
     preferred_cpu: AtomicUsize,
+    owned: bool,
 }
 
 impl IncomingLink {
     /// Reserve incoming-list storage with the work item. # C: O(1)
-    pub(super) const fn new() -> Self {
-        Self { next: AtomicPtr::new(ptr::null_mut()), preferred_cpu: AtomicUsize::new(0) }
+    pub(super) const fn new(owned: bool) -> Self {
+        Self { next: AtomicPtr::new(ptr::null_mut()), preferred_cpu: AtomicUsize::new(0), owned }
     }
 }
 
@@ -25,14 +26,19 @@ pub(super) fn install() {
     if !HEAD.load(Ordering::Acquire).is_null() { softirq::raise_process(WorkqueueHandoff); }
 }
 
-/// The IDLE→PENDING winner owns this node until the head CAS publishes it.
+/// Publish one exclusively claimed link from any execution context.
+/// # Safety
+/// The link is a live first field of the matching reserved work type. Its
+/// owner transfers liveness through placement and does not publish it twice.
 /// # C: O(1) uncontended, retries on concurrent publications
-pub(super) fn push(work: &'static StaticWork, cpu: usize) {
-    work.incoming.preferred_cpu.store(cpu, Ordering::Relaxed);
-    let node = ptr::from_ref(work).cast_mut();
+pub(super) unsafe fn push(node: *mut IncomingLink, cpu: usize) {
+    node.expose_provenance();
+    // SAFETY: the producer owns the unpublished link.
+    unsafe { (*node).preferred_cpu.store(cpu, Ordering::Relaxed); }
     let mut head = HEAD.load(Ordering::Relaxed);
     loop {
-        work.incoming.next.store(head, Ordering::Relaxed);
+        // SAFETY: a failed CAS leaves the link exclusively with the producer.
+        unsafe { (*node).next.store(head, Ordering::Relaxed); }
         match HEAD.compare_exchange_weak(head, node, Ordering::Release, Ordering::Relaxed) {
             Ok(_) => break,
             Err(actual) => head = actual,
@@ -44,21 +50,23 @@ pub(super) fn push(work: &'static StaticWork, cpu: usize) {
 fn place() {
     let mut node = HEAD.swap(ptr::null_mut(), Ordering::Acquire);
     let mut ordered = ptr::null_mut();
-    // Restore publication order within this batch. Only this drainer owns its
-    // links: PENDING stays set until begin() in the eventual kworker.
+    // Reverse only the detached links. An address saved by a producer can
+    // outlive an earlier one-shot allocation at that address. Each publisher
+    // exposed its live node before the CAS, so recover its provenance here.
     while !node.is_null() {
-        // SAFETY: HEAD contains only static work addresses published by push.
-        let work = unsafe { &*node };
-        let next = work.incoming.next.swap(ordered, Ordering::Relaxed);
+        node = ptr::with_exposed_provenance_mut(node.addr());
+        // SAFETY: the detached batch retains every entry until placement.
+        let next = unsafe { (*node).next.swap(ordered, Ordering::Relaxed) };
         ordered = node;
         node = next;
     }
     while !ordered.is_null() {
-        // SAFETY: reversing the detached batch preserves its static addresses.
-        let work = unsafe { &*ordered };
-        ordered = work.incoming.next.swap(ptr::null_mut(), Ordering::Relaxed);
-        // Placement pins a currently active CPU. Staged nodes never pin the
-        // preferred CPU across hotplug, and no callback runs in this handoff.
-        work.submit(work.incoming.preferred_cpu.load(Ordering::Relaxed));
+        let node = ordered;
+        // SAFETY: this drainer owns the node until placement transfers it to
+        // an active pool. Read every field before the worker can release it.
+        unsafe {
+            ordered = (*node).next.swap(ptr::null_mut(), Ordering::Relaxed);
+            place_reserved(node, (*node).owned, (*node).preferred_cpu.load(Ordering::Relaxed));
+        }
     }
 }

@@ -62,7 +62,7 @@ fn run_journaled_collects_metadata_writes_into_one_txn() {
     let bs = m.sb.block_size as usize;
     let payload_a = std::vec![0xAA; bs];
     let payload_b = std::vec![0xBB; bs];
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(2, 0), |mm| {
         mm.metadata_write(120 * (bs as u64), &payload_a)?;
         mm.metadata_write(121 * (bs as u64), &payload_b)?;
         Ok(())
@@ -86,7 +86,7 @@ fn shadow_buffer_lets_subsequent_reads_see_staged_bytes() {
     let m = ext4::Mount::open(disk).unwrap();
     let bs = m.sb.block_size as usize;
     let lba = 130u64;
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| {
         // Stage block: first half = 0xCC.
         let mut buf = std::vec![0u8; bs];
         for b in &mut buf[..bs/2] { *b = 0xCC; }

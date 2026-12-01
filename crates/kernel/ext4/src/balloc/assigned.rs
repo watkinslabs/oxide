@@ -52,10 +52,8 @@ impl Mount {
                 gdt::on_block_allocated(&mut descriptors, group, &self.sb);
                 crate::csum::stamp_group_desc_csum(&self.sb, &mut descriptors, group);
                 let delta = if assigned { -i64::from(used) } else { i64::from(used) };
-                self.publish_allocation(group, &descriptors, off, &disk, super::FreeCount::Blocks(delta), None)?;
-                if !assigned {
-                    self.record_freed_metadata(&changed_bits);
-                }
+                self.publish_allocation_change(group, &descriptors, off, &disk, super::FreeCount::Blocks(delta),
+                    &[], |_, _| Ok(()), if assigned { &[] } else { &changed_bits })?;
                 for block in changed_bits { changed_bit(block); }
                 if indexed { self.update_group_summary(group, &disk); }
                 changed += used;

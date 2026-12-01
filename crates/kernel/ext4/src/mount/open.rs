@@ -184,7 +184,7 @@ impl Mount {
             ea_inode_cache: alloc::collections::BTreeMap::new(),
             batch: false,
             pending_frees: Default::default(),
-            handles: alloc::collections::BTreeMap::new(),
+            handles: super::super::JournalHandles::new(),
             sealing_handles: false,
             next_generation: 0,
             running_generation: 0,
@@ -209,7 +209,6 @@ impl Mount {
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),
-                       creating: ::core::sync::atomic::AtomicBool::new(false),
                        opts: sync::Spinlock::new(crate::mount_opts::Ext4SbOpts {
                            behaviour, ..Default::default() }),
                        #[cfg(not(target_os = "oxide-kernel"))]
@@ -244,7 +243,7 @@ impl Mount {
             }
             m.system_zones.sort_unstable_by_key(|zone| zone.0);
         }
-        ctx.resolve_data_mode(m.has_data_journal(), revoke_available)
+        ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
             .map_err(|_| MountError::UnsupportedFeature)?;
         m.opts.lock().behaviour = ctx.behaviour;
         m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(

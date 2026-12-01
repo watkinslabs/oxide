@@ -23,7 +23,7 @@ impl Mount {
         let isize = self.sb.inode_size as usize;
         if isize <= EXT4_GOOD_OLD_INODE_SIZE { return Err(MountError::NoSpace); }
         let bs = self.sb.block_size as usize;
-        self.run_journaled(|m| {
+        self.run_journaled_planned(|m| m.xattr_credits(ino, entries), |m| {
             let mut provisional = super::provisional::Provisional::new(m);
             let result = (|| {
             let (mut bytes, _off) = m.read_inode_bytes(ino)?;
