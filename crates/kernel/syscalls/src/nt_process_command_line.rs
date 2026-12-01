@@ -1,6 +1,5 @@
 //! Hosted-testable ABI policy for `ProcessCommandLineInformation`.
 
-pub(crate) const CLASS: u32 = 60;
 pub(crate) const HEADER_BYTES: usize = 16;
 pub(crate) const TERMINATOR_BYTES: usize = 2;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;

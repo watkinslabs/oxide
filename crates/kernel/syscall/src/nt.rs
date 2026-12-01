@@ -475,8 +475,6 @@ pub enum NtHeapCall {
     Reallocate { heap: u64, flags: u64, base: u64, size: u64 },
     Size { heap: u64, flags: u64, base: u64 },
 }
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct NtSystemCall { pub class: u32, pub info: UserPtr<u8>, pub length: u32, pub return_length: Option<UserPtr<u32>> }
 #[repr(C)]
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -532,8 +530,6 @@ pub enum NtGdiCall {
 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtLoaderCall { ResolveDelayLoadedApi { args: [u64; 6] }, ExecuteWithCatalog { request: UserPtr<crate::nt_exec::NtExecRequest> } }
-/// True when the process/thread identity adapter owns the query class. # C: O(1)
-pub const fn thread_query_is_basic_class(class: u32) -> bool { class == 0 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtObjectCall {
@@ -558,14 +554,12 @@ pub enum NtObjectCall {
     UnmapViewOfSection { process: u64, base: u64 },
     UnmapViewOfSectionEx { process: u64, base: u64, flags: u32 },
     QuerySection { section: u32, class: u32, info: UserPtr<u8>, length: u32, return_length: Option<UserPtr<u64>> },
-    QueryProcess { process: u64, class: u32, info: UserPtr<u8>, length: u32, return_length: Option<UserPtr<u32>> },
     OpenProcess { handle: UserPtr<u32>, desired_access: u32, attributes: Option<UserPtr<u8>>, client_id: UserPtr<u8> },
     OpenThread { handle: UserPtr<u32>, desired_access: u32, attributes: Option<UserPtr<u8>>, client_id: UserPtr<u8> },
     CreateThreadEx { handle: UserPtr<u32>, process: u64, start: u64, parameter: u64, stack_size: u64, flags: u32 },
     TerminateThread { thread: u64, status: u64 },
     ResumeThread { thread: u64, count: Option<UserPtr<u32>> },
     SuspendThread { thread: u64, count: Option<UserPtr<u32>> },
-    QueryThread { thread: u64, class: u32, info: UserPtr<u8>, length: u32, return_length: Option<UserPtr<u32>> },
     DuplicateObject { request: UserPtr<NtDuplicateObjectRequest> },
     DuplicateToken { token: u32, access: u32, attributes: u64, effective_only: u32, token_type: u32, handle: UserPtr<u32> },
     CreateTimer { handle: UserPtr<u32>, desired_access: u32, attributes: u64, timer_type: u32 },
@@ -1446,15 +1440,6 @@ pub fn decode_thread(call: NtCall) -> Result<NtThreadCall, Errno> {
         _ => Err(Errno::Enosys),
     }
 }
-pub fn decode_system(call: NtCall) -> Result<NtSystemCall, Errno> {
-    if call.service != NtService::QuerySystemInformation { return Err(Errno::Enosys); }
-    Ok(NtSystemCall { class: call.args.a0 as u32, info: UserPtr::new(call.args.a1)?, length: call.args.a2 as u32, return_length: optional_ptr(call.args.a3)? })
-}
-pub struct NtSystemInformationExCall { pub class: u32, pub query: u64, pub query_len: u32, pub info: UserPtr<u8>, pub length: u32, pub return_length: Option<UserPtr<u32>> }
-pub fn decode_system_information_ex(call: NtCall) -> Result<NtSystemInformationExCall, Errno> {
-    if call.service != NtService::NtQuerySystemInformationEx { return Err(Errno::Enosys); }
-    Ok(NtSystemInformationExCall { class: call.args.a0 as u32, query: call.args.a1, query_len: call.args.a2 as u32, info: UserPtr::new(call.args.a3)?, length: call.args.a4 as u32, return_length: optional_ptr(call.args.a5)? })
-}
 pub fn decode_heap(call: NtCall) -> Result<NtHeapCall, Errno> {
     match call.service {
         NtService::AllocateHeap => Ok(NtHeapCall::Allocate { heap: call.args.a0, flags: call.args.a1, size: call.args.a2 }),
@@ -1643,10 +1628,6 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
             section: a.a0 as u32, class: a.a1 as u32, info: UserPtr::new(a.a2)?,
             length: a.a3 as u32, return_length: optional_ptr(a.a4)?,
         }),
-        NtService::QueryInformationProcess => Ok(NtObjectCall::QueryProcess {
-            process: a.a0, class: a.a1 as u32, info: UserPtr::new(a.a2)?, length: a.a3 as u32,
-            return_length: optional_ptr(a.a4)?,
-        }),
         NtService::CreateThreadEx => Ok(NtObjectCall::CreateThreadEx {
             handle: UserPtr::new(a.a0)?, process: a.a1, start: a.a2, parameter: a.a3,
             stack_size: a.a4, flags: a.a5 as u32,
@@ -1654,10 +1635,6 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
         NtService::TerminateThread => Ok(NtObjectCall::TerminateThread { thread: a.a0, status: a.a1 }),
         NtService::NtResumeThread => Ok(NtObjectCall::ResumeThread { thread: a.a0, count: optional_ptr(a.a1)? }),
         NtService::NtSuspendThread => Ok(NtObjectCall::SuspendThread { thread: a.a0, count: optional_ptr(a.a1)? }),
-        NtService::QueryInformationThread => Ok(NtObjectCall::QueryThread {
-            thread: a.a0, class: a.a1 as u32, info: UserPtr::new(a.a2)?, length: a.a3 as u32,
-            return_length: optional_ptr(a.a4)?,
-        }),
         NtService::DuplicateObject => Ok(NtObjectCall::DuplicateObject { request: UserPtr::new(a.a0)? }),
         NtService::NtDuplicateToken => Ok(NtObjectCall::DuplicateToken { token: a.a0 as u32, access: a.a1 as u32, attributes: a.a2, effective_only: a.a3 as u32, token_type: a.a4 as u32, handle: UserPtr::new(a.a5)? }),
         NtService::CreateTimer => Ok(NtObjectCall::CreateTimer { handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2, timer_type: a.a3 as u32 }),

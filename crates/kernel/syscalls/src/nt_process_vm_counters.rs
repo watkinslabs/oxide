@@ -1,7 +1,5 @@
 //! ProcessVmCounters ABI encoding shared by the native process adapter.
 
-pub(crate) const CLASS: u32 = 3;
-pub(crate) const BYTES: usize = 88;
 pub(crate) const EX_BYTES: usize = 96;
 
 /// Encode the x86-64/ARM64 `VM_COUNTERS_EX` shape from the owning mm facts.
@@ -23,27 +21,13 @@ pub(crate) fn encode(accounting: &vmm::VmAccountingSnapshot) -> [u8; EX_BYTES] {
     out
 }
 
-pub(crate) const fn required_length(length: usize) -> usize {
-    if length == BYTES { BYTES } else { EX_BYTES }
-}
-
-pub(crate) const fn valid_length(length: usize) -> bool {
-    length == BYTES || length == EX_BYTES
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn abi_sizes_and_length_rules_match_native_shape() {
-        assert_eq!(BYTES, 88);
-        assert_eq!(EX_BYTES, 96);
-        assert!(!valid_length(87));
-        assert!(valid_length(BYTES));
-        assert!(valid_length(EX_BYTES));
-        assert!(!valid_length(97));
-        assert_eq!(required_length(89), EX_BYTES);
+    fn abi_sizes_match_the_class_table_forms() {
+        assert_eq!(EX_BYTES, crate::nt_info::process_query::VM_COUNTERS_EX_BYTES as usize);
     }
 
     #[test]

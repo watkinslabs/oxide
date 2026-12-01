@@ -27,13 +27,17 @@ impl WriteError {
             Self::Undo { cause, old_size, allocated, reserved, unused_from } =>
                 (cause, old_size, allocated, reserved, unused_from),
         };
-        let result = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated);
+        let mut cleanup_error = mount.rollback_allocated_logical_blocks(ino, old_size, &allocated).err();
         restore_group_reservations(mount, &reserved);
+        let mut unpublished = Vec::new();
         for (run, used) in reserved.iter().zip(unused_from) {
-            if run.from_inode_pa || run.from_group_pa { continue; }
-            for &block in run.blocks.iter().skip(used) { let _ = mount.free_unpublished_blocks(&[block]); }
+            if run.from_inode_pa || run.from_group_pa || run.implied_cluster { continue; }
+            unpublished.extend_from_slice(&run.blocks[used..]);
         }
-        result.err().unwrap_or(cause)
+        if let Err(error) = mount.free_unpublished_blocks(&unpublished) {
+            cleanup_error.get_or_insert(error);
+        }
+        cleanup_error.unwrap_or(cause)
     }
 }
 

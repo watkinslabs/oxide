@@ -1,12 +1,6 @@
 //! Hosted-testable encoding for the native process image-information query.
 
 pub(crate) const BYTES: usize = 64;
-const STATUS_SUCCESS: u64 = 0;
-const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
-
-pub(crate) const fn length_status(length: usize) -> u64 {
-    if length == BYTES { STATUS_SUCCESS } else { STATUS_INFO_LENGTH_MISMATCH }
-}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Facts {
@@ -89,9 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn query_requires_the_exact_native_structure_size() {
-        assert_eq!(length_status(BYTES), STATUS_SUCCESS);
-        assert_eq!(length_status(BYTES - 1), STATUS_INFO_LENGTH_MISMATCH);
-        assert_eq!(length_status(BYTES + 1), STATUS_INFO_LENGTH_MISMATCH);
+    fn record_size_is_the_class_table_size() {
+        assert_eq!(BYTES, crate::nt_info::process_query::IMAGE_INFORMATION_BYTES as usize);
     }
 }

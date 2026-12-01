@@ -133,6 +133,8 @@ fn a_large_write_succeeds_when_the_free_space_is_only_fragmented() {
             assert!(got.iter().take(BS as usize).all(|&b| b == 0x5A),
                 "block {blk} did not read back as written");
         }
+        assert_eq!(m.read_sb_last_orphan().expect("orphan head"), 0,
+            "a journal-less filesystem must not publish an orphan chain");
     }
     let (ok, log) = fsck(&path);
     let _ = std::fs::remove_file(&path);
