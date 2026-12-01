@@ -135,11 +135,11 @@ impl Mount {
         let reserved = reserve_hole_runs(self, first_lb, last_lb, neighbors, ino, old_size, false, conversion)?;
         let mut reserved_at = vec![0usize; reserved.len()];
         for lb in first_lb..=last_lb {
-            let physical = take_reserved(&reserved, &mut reserved_at, lb)
-                .map(|(block, _, _, _, _)| block);
-            let result = physical.ok_or(MountError::BadBlock).and_then(|block| {
-                self.map_unwritten_block_inner_with_inode_bytes(ino, &mut inode_bytes, inode_byte_off,
-                    lb, size, Some(block)).map(|_| ())
+            let physical = take_reserved(&reserved, &mut reserved_at, lb);
+            let result = physical.ok_or(MountError::BadBlock).and_then(
+                |(block, _, _, _, _, charge, cleanup)| {
+                self.map_unwritten_block_inner_with_charge(ino, &mut inode_bytes, inode_byte_off,
+                    lb, size, Some(block), charge, cleanup).map(|_| ())
             });
             if let Err(error) = result {
                 let rollback = self.rollback_allocated_logical_blocks(ino, old_size, &allocated);

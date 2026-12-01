@@ -83,6 +83,7 @@ impl Mount {
         if inode.is_dir() {
             self.insert_logical_block_with_inode_bytes(
                 ino, &mut bytes, inode_byte_off, 0, &block, new_size, false, false, None,
+                self.sb.sectors_per_cluster(), true,
             )?;
         } else {
             self.write_inode_bytes(ino, &bytes)?;
@@ -111,7 +112,7 @@ impl Mount {
                     .map(|c| c.alloc_data(ino, logical, 0)).transpose()?;
                 self.insert_logical_block_with_inode_bytes(
                     ino, &mut bytes, inode_byte_off, logical, &data_block,
-                    new_size, false, false, physical,
+                    new_size, false, false, physical, self.sb.sectors_per_cluster(), true,
                 )?;
             }
         }

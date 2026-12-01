@@ -10,10 +10,13 @@ use super::collect::PhysRun;
 mod mapped;
 mod implied;
 mod preallocate;
+#[cfg(test)]
+mod charge_tests;
 
 pub(super) struct ReservedRun {
     logical_start: u32,
     blocks: Vec<u64>,
+    charge_blocks: Vec<u32>,
     from_inode_pa: bool,
     from_group_pa: bool,
     implied_cluster: bool,
@@ -22,8 +25,17 @@ pub(super) struct ReservedRun {
     inode_lease: Option<crate::balloc::prealloc::InodePaLease>,
 
 }
-
 const GROUP_PREALLOC_MAX_REQUEST: u32 = 16;
+
+fn allocation_charges(cluster_ratio: u32, blocks: &[u64]) -> Vec<u32> {
+    let mut previous = None;
+    blocks.iter().map(|&block| {
+        let cluster = block / u64::from(cluster_ratio);
+        let charge = if previous == Some(cluster) { 0 } else { cluster_ratio };
+        previous = Some(cluster);
+        charge
+    }).collect()
+}
 
 /// Reserve each contiguous logical hole in one Linux-shaped mballoc request.
 /// An existing extent terminates a request; physical contiguity must never be
@@ -51,7 +63,9 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         let count = (cursor - start) as u32;
         if let Some(blocks) = implied::implied_cluster_blocks(&m.sb, extents, start as u32, count) {
             let used = blocks.len() as u32;
+            let charge_blocks = alloc::vec![0; blocks.len()];
             runs.push(ReservedRun { logical_start: start as u32, blocks,
+                charge_blocks,
                 from_inode_pa: false, from_group_pa: false, implied_cluster: true,
                 group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
             cursor = start + u64::from(used);
@@ -61,8 +75,9 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             if let Some(lease) = m.peek_inode_prealloc(ino, start as u32, count) {
                 if !lease.blocks().is_empty() {
                     let blocks = lease.blocks().to_vec();
+                    let charge_blocks = allocation_charges(m.sb.cluster_ratio, &blocks);
                     let used = blocks.len() as u32;
-                    runs.push(ReservedRun { logical_start: start as u32, blocks,
+                    runs.push(ReservedRun { logical_start: start as u32, blocks, charge_blocks,
                         from_inode_pa: true, from_group_pa: false,
                         implied_cluster: false, group_cpu: None,
                         group_reservation: Vec::new(), inode_lease: Some(lease) });
@@ -89,7 +104,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         if group_prealloc {
             if let Some((group_cpu, _pa_group, blocks, group_reservation)) = m.peek_group_prealloc_owner(
                 count, goal_phys.unwrap_or_else(|| crate::balloc::group_first_block(&m.sb, hint))) {
-                runs.push(ReservedRun { logical_start: start as u32, blocks,
+                let charge_blocks = allocation_charges(m.sb.cluster_ratio, &blocks);
+                runs.push(ReservedRun { logical_start: start as u32, blocks, charge_blocks,
                     from_inode_pa: false, from_group_pa: true,
                     implied_cluster: false, group_cpu: Some(group_cpu), group_reservation,
                     inode_lease: None });
@@ -187,8 +203,10 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 }
                 if let Some(c) = conversion { c.planned(start as u32, requested as u32); }
                 let request_end = prefix_len + requested;
+                let selected = blocks[prefix_len..request_end].to_vec();
+                let charge_blocks = allocation_charges(m.sb.cluster_ratio, &selected);
                 runs.push(ReservedRun { logical_start: start as u32,
-                    blocks: blocks[prefix_len..request_end].to_vec(), from_inode_pa: false,
+                    blocks: selected, charge_blocks, from_inode_pa: false,
                     from_group_pa: false, implied_cluster: false,
                     group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
                 // A short grant leaves the rest of this hole unmapped; come
@@ -212,15 +230,17 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
 }
 
 fn take_reserved(runs: &[ReservedRun], offsets: &mut [usize], lb: u32)
-    -> Option<(u64, bool, bool, bool, Option<usize>)> {
+    -> Option<(u64, bool, bool, bool, Option<usize>, u32, bool)> {
     for (idx, run) in runs.iter().enumerate() {
         if lb < run.logical_start { break; }
         let at = (lb - run.logical_start) as usize;
         if at < run.blocks.len() {
             if offsets[idx] != at { return None; }
             offsets[idx] += 1;
+            let cleanup_cluster = !run.from_inode_pa && !run.from_group_pa
+                && !run.implied_cluster && run.charge_blocks[at] != 0;
             return Some((run.blocks[at], run.from_inode_pa, run.from_group_pa,
-                run.implied_cluster, run.group_cpu));
+                run.implied_cluster, run.group_cpu, run.charge_blocks[at], cleanup_cluster));
         }
     }
     None
@@ -401,6 +421,7 @@ impl Mount {
         self.run_journaled_joined(|m| {
             let (mut inode_bytes, inode_byte_off) = m.read_inode_bytes(ino)?;
             let mut allocated = Vec::new();
+            let mut charged_clusters = alloc::collections::BTreeSet::new();
             let result = (|| {
                 for logical in first..=last {
                     // This working image carries each published extent edit. Its
@@ -415,8 +436,11 @@ impl Mount {
                         Err(e) => return Err(e),
                     }
                     let physical = if transfer.credit(logical, 1) == 0 { None } else { Some(transfer.alloc_data(ino, logical, 0)?) };
-                    m.map_unwritten_block_inner_with_inode_bytes(
-                        ino, &mut inode_bytes, inode_byte_off, logical, inode.size, physical)?;
+                    let cluster = m.sb.block_to_cluster(u64::from(logical));
+                    let charge = if charged_clusters.insert(cluster) { m.sb.cluster_ratio } else { 0 };
+                    m.map_unwritten_block_inner_with_charge(
+                        ino, &mut inode_bytes, inode_byte_off, logical, inode.size, physical,
+                        charge, charge != 0)?;
                     allocated.push(logical);
                 }
                 Ok(())

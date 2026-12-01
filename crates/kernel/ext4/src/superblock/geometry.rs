@@ -100,4 +100,9 @@ impl Superblock {
     pub fn sectors_per_block(&self) -> u32 {
         self.block_size / crate::layout::I_BLOCKS_SECTOR_BYTES
     }
+
+    /// `i_blocks` sectors charged by one allocation cluster. # C: O(1)
+    pub fn sectors_per_cluster(&self) -> u64 {
+        u64::from(self.cluster_ratio) * u64::from(self.sectors_per_block())
+    }
 }

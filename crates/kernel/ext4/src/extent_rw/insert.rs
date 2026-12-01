@@ -367,7 +367,8 @@ impl Mount {
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
         i_block: &mut [u8; I_BLOCK_LEN], hdr: inode::ExtentHeader,
         new_size: u64, logical: u32, data: &[u8], unwritten: bool, defer_data: bool,
-        data_block: &mut Option<u64>, prepared: Vec<crate::jbd2::StagedBlock>,
+        data_block: &mut Option<u64>, data_sectors: u64,
+        prepared: Vec<crate::jbd2::StagedBlock>,
     ) -> Result<u32, MountError> {
         let bs = self.sb.block_size as usize;
         let gen = Self::inode_generation(ino_bytes);
@@ -387,7 +388,7 @@ impl Mount {
         // physically contiguous with an existing extent merges into it and
         // leaves the entry count unchanged, so the promotion is decided below
         // from the real post-insert count, never predicted from `len() + 1`.
-        let data_charged = prev_i_blocks.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+        let data_charged = prev_i_blocks.checked_add(data_sectors).ok_or(MountError::BadBlock)?;
         self.account_i_blocks_delta64(ino, prev_i_blocks, data_charged)?;
         let phys = match *data_block {
             Some(phys) => phys,

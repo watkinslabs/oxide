@@ -36,6 +36,6 @@ impl Mount {
             self.data_reserve_flags(ino))?;
         prepared.push(StagedBlock { target_lba: physical, data: data.to_vec() });
         self.insert_logical_block_with_metadata(ino, &mut raw, offset, logical, &[],
-            new_size, false, true, Some(physical), prepared)
+            new_size, false, true, Some(physical), self.sb.sectors_per_cluster(), true, prepared)
     }
 }

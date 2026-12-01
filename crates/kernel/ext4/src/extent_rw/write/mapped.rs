@@ -180,8 +180,12 @@ impl Mount {
                     let vis = core::cmp::max(inode.size, blk_end_byte);
                     let (mut ib, ioff) = self.read_inode_bytes(ino)?;
                     let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
+                    let charge_blocks = physical.map_or(self.sb.cluster_ratio,
+                        |(_, _, _, _, _, charge, _)| charge);
+                    let cleanup_cluster = physical.is_none_or(
+                        |(_, _, _, _, _, _, cleanup)| cleanup);
                     let mut pa_phys = physical.and_then(
-                        |(block, from_inode_pa, from_group_pa, _, group_cpu)|
+                        |(block, from_inode_pa, from_group_pa, _, group_cpu, _, _)|
                         (from_inode_pa || from_group_pa)
                             .then_some((block, from_inode_pa, from_group_pa, group_cpu)));
                     if let Some((block, _, _, _)) = pa_phys {
@@ -209,9 +213,10 @@ impl Mount {
                             }
                         }
                     }
-                    self.alloc_written_block_defer_with_physical(
+                    self.alloc_written_block_defer_with_charge(
                         ino, &mut ib, ioff, lb, vis,
-                        physical.map(|(block, _, _, _, _)| block))?;
+                        physical.map(|(block, _, _, _, _, _, _)| block), charge_blocks,
+                        cleanup_cluster)?;
                     // Retire advisory ownership only after the extent owns the
                     // physical block. Failed insertion frees its unpublished
                     // bitmap claim; the retained reservation then aborts intact.

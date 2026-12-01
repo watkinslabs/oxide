@@ -57,7 +57,7 @@ impl Mount {
         }
         let result = self.insert_logical_block_with_inode_bytes(
             ino, &mut ino_bytes, ino_byte_off, new_logical, data, new_size,
-            false, false, None);
+            false, false, None, self.sb.sectors_per_cluster(), true);
         if result.is_ok() { self.publish_appended_inode(&mut live, ino, &ino_bytes)?; }
         result
     }
@@ -81,8 +81,19 @@ impl Mount {
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
         logical: u32, new_size: u64, physical: Option<u64>,
     ) -> Result<u32, MountError> {
+        self.map_unwritten_block_inner_with_charge(
+            ino, ino_bytes, ino_byte_off, logical, new_size, physical,
+            self.sb.cluster_ratio, true)
+    }
+
+    pub(super) fn map_unwritten_block_inner_with_charge(
+        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
+        logical: u32, new_size: u64, physical: Option<u64>, charge_blocks: u32,
+        cleanup_cluster: bool,
+    ) -> Result<u32, MountError> {
         self.insert_logical_block_with_inode_bytes(
-            ino, ino_bytes, ino_byte_off, logical, &[], new_size, true, false, physical)
+            ino, ino_bytes, ino_byte_off, logical, &[], new_size, true, false, physical,
+            u64::from(charge_blocks) * u64::from(self.sb.sectors_per_block()), cleanup_cluster)
     }
 
     /// Allocate + map `logical` as a WRITTEN extent WITHOUT writing `data` now:
@@ -95,7 +106,19 @@ impl Mount {
         &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
         logical: u32, new_size: u64, physical: Option<u64>,
     ) -> Result<u32, MountError> {
-        self.insert_logical_block_with_inode_bytes(ino, ino_bytes, ino_byte_off, logical, &[], new_size, false, true, physical)
+        self.alloc_written_block_defer_with_charge(
+            ino, ino_bytes, ino_byte_off, logical, new_size, physical,
+            self.sb.cluster_ratio, true)
+    }
+
+    pub(super) fn alloc_written_block_defer_with_charge(
+        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
+        logical: u32, new_size: u64, physical: Option<u64>, charge_blocks: u32,
+        cleanup_cluster: bool,
+    ) -> Result<u32, MountError> {
+        self.insert_logical_block_with_inode_bytes(ino, ino_bytes, ino_byte_off, logical, &[],
+            new_size, false, true, physical,
+            u64::from(charge_blocks) * u64::from(self.sb.sectors_per_block()), cleanup_cluster)
     }
 
     /// Directory entries belong to the transaction which publishes their extent.
@@ -130,24 +153,30 @@ impl Mount {
         unwritten: bool,
         defer_data: bool,
         physical: Option<u64>,
+        data_sectors: u64,
+        cleanup_cluster: bool,
     ) -> Result<u32, MountError> {
         self.insert_logical_block_with_metadata(ino, ino_bytes, ino_byte_off, logical, data, new_size,
-            unwritten, defer_data, physical, Vec::new())
+            unwritten, defer_data, physical, data_sectors, cleanup_cluster, Vec::new())
     }
 
     pub(super) fn insert_logical_block_with_metadata(
         &self, ino: u32, ino_bytes: &mut Vec<u8>, ino_byte_off: u64, logical: u32,
         data: &[u8], new_size: u64, unwritten: bool, defer_data: bool, physical: Option<u64>,
+        data_sectors: u64,
+        cleanup_cluster: bool,
         prepared: Vec<crate::jbd2::StagedBlock>,
     ) -> Result<u32, MountError> {
         let mut data_block = physical;
         let result = self.insert_owned_block(ino, ino_bytes, ino_byte_off, logical, data, new_size,
-            unwritten, defer_data, &mut data_block, prepared);
+            unwritten, defer_data, &mut data_block, data_sectors, prepared);
         // Until the extent root publishes, this call owns the primary block,
         // including one supplied from a preallocation or mballoc run.
-        if let Some(unlinked) = data_block {
-            if let Err(cleanup) = self.free_unpublished_blocks(&[unlinked]) {
-                return Err(result.err().unwrap_or(cleanup));
+        if cleanup_cluster {
+            if let Some(unlinked) = data_block {
+                if let Err(cleanup) = self.free_unpublished_blocks(&[unlinked]) {
+                    return Err(result.err().unwrap_or(cleanup));
+                }
             }
         }
         result
@@ -163,7 +192,8 @@ impl Mount {
         new_size: u64,
         unwritten: bool,
         defer_data: bool,
-        data_block: &mut Option<u64>, prepared: Vec<crate::jbd2::StagedBlock>,
+        data_block: &mut Option<u64>, data_sectors: u64,
+        prepared: Vec<crate::jbd2::StagedBlock>,
     ) -> Result<u32, MountError> {
         let mut i_block: [u8; I_BLOCK_LEN] = {
             let mut b = [0u8; I_BLOCK_LEN];
@@ -173,7 +203,8 @@ impl Mount {
         let hdr = inode::parse_extent_header(&i_block)?;
         if hdr.depth > EXT4_MAX_EXTENT_DEPTH { return Err(MountError::DepthUnsupported); }
         if hdr.depth == 0 {
-            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr, new_size, logical, data, unwritten, defer_data, data_block, prepared);
+            return self.insert_inline_sorted(ino, ino_bytes, ino_byte_off, &mut i_block, hdr,
+                new_size, logical, data, unwritten, defer_data, data_block, data_sectors, prepared);
         }
 
         let gen = Self::inode_generation(ino_bytes);
@@ -188,17 +219,18 @@ impl Mount {
             Some(inode::parse_extent_idx(&i_block, &hdr, 0).ok_or(MountError::NotFound)?.leaf_lba())
         } else { None };
         let hint_group = Self::extent_hint_group(self, &leaf_extents, logical);
-        let spb = self.sb.sectors_per_block();
+        let spb = u64::from(self.sb.sectors_per_block());
         // Linux charges each allocation as it happens, never a prediction:
         // block allocation charges quota BEFORE handing out the block, and
         // that same charge call is what updates i_blocks — so i_blocks and
-        // the quota charge are one act, per block actually allocated. Charge
-        // the DATA block here; the extent-tree
+        // quota are one act. The allocation owner supplies a block-sized
+        // charge on ordinary ext4, a full cluster charge on BIGALLOC, and zero
+        // for an implied mapping. The extent-tree
         // metadata blocks are charged below, once the merge-aware insert says
         // how many of them the tree really needs (`ext4_ext_new_meta_block`
         // charges its own via the same path).
         let prev_i_blocks = inode::i_blocks(ino_bytes, &self.sb)?;
-        let data_charged = prev_i_blocks.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+        let data_charged = prev_i_blocks.checked_add(data_sectors).ok_or(MountError::BadBlock)?;
         if let Err(e) = self.account_i_blocks_delta64(ino, prev_i_blocks, data_charged) {
             return Err(e);
         }
@@ -238,10 +270,12 @@ impl Mount {
         // block, so both the sector count and the quota charge stay constant.
         if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4 && prepared.is_empty()) {
             Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
-            if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, prev_i_blocks) {
+            let collapsed = data_charged.checked_sub(spb).ok_or(MountError::BadBlock)?;
+            if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, collapsed) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
-            let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block, new_size, prev_i_blocks, Vec::new(), Some(leaf));
+            let result = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, &i_block,
+                new_size, collapsed, Vec::new(), Some(leaf));
             if let Err(e) = result {
                 return Err(e);
             }

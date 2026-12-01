@@ -195,6 +195,14 @@ the block-split PA boundary without adding a second allocation map. Writable
 BIGALLOC admission is still closed for the remaining `i_blocks`/quota,
 extent-metadata and journal-credit migrations and independent media proof.
 
+Data extent insertion now carries the allocator's cluster charge and cleanup
+ownership with the physical result. The first mapped block in a newly claimed
+cluster charges the complete cluster to `i_blocks`/quota; later blocks and
+implied mappings charge zero. Only the first fresh owner may free that cluster
+on publication failure, so a failed later insertion cannot clear a bitmap bit
+under an earlier mapping. Extent-tree metadata charging remains separate and
+still needs cluster-unit migration before writable admission.
+
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
 | PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |
