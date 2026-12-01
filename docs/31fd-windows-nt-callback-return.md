@@ -12,7 +12,8 @@ FROZEN 2026-12-01. Dep: 01,02,06,14,20,21,31b,31d,52,53,54. Synchronous kernel�
 | Waiting frame | Stays on its kernel stack, untouched, until the matching return; resumes as an ordinary function return |
 | Nesting | User code in a callback may make any syscall, including one that issues a further callback; returns pop strictly LIFO |
 | Ownership | One per-task callback chain in `sched::nt_callback`; no other module saves, rewrites or restores a user frame to run user code |
-| Callback ids | The runtime's user32 `KernelCallbackTable` index space (`PEB+0x58` on 64-bit); the kernel issues only ids that table defines, with that table's argument layout |
+| Entry kinds | `Dispatcher { id }`: window-manager callbacks, `id` in the runtime's user32 `KernelCallbackTable` index space (`PEB+0x58` on 64-bit), that table's argument layout; `Routine { entry, args[4], return_leg }`: one user function called with the platform C ABI, for work the reference runs in user mode inside the same process (delay-load failure hooks, the native GDI and thread helpers) |
+| Return path | Every entry kind ends in `NtCallbackReturn`; no other completion syscall, op or class exists |
 
 ## 2 Kernel stacks
 
@@ -26,7 +27,7 @@ FROZEN 2026-12-01. Dep: 01,02,06,14,20,21,31b,31d,52,53,54. Synchronous kernel�
 
 ## 3 User entry (per arch)
 
-User stack pointer `usp` is derived from the interrupted user frame's SP; layout is written by the kernel, then the thread enters `KiUserCallbackDispatcher` (ntdll export) through the normal return-to-user path, exit-work loop included (`54§1`).
+User stack pointer `usp` is derived from the interrupted user frame's SP; layout is written by the kernel, then the thread enters user mode through the normal return-to-user path, exit-work loop included (`54§1`). `Dispatcher` entries use the layout below and enter `KiUserCallbackDispatcher` (ntdll export).
 
 | Field | x86-64 offset | aarch64 offset |
 |---|---|---|
@@ -45,6 +46,8 @@ User stack pointer `usp` is derived from the interrupted user frame's SP; layout
 | SP | `usp` | `usp` |
 | Callee-saved GPRs | rbx, r12–r15 zero; rbp = interrupted rbp | x19–x28 zero; x29 = interrupted x29 |
 | TEB register | gs base unchanged | x18 = TEB |
+
+`Routine` entries: payload of `len` bytes copied to `p = (sp − 128 − len) & !15` (128 B below the interrupted SP is never written); x86-64 — `usp = p − 40`, `[usp]` = `return_leg`, `[usp+8, usp+40)` zero shadow space, `rcx, rdx, r8, r9` = `args`; aarch64 — `usp = p`, `x30` = `return_leg`, `x0..x3` = `args`, x18 as in the waiting frame. `return_leg` issues `NtCallbackReturn(&result, 8, 0)` with the routine's return value: the runtime's PE leg for PE routines, the helper's own leg for native helpers. Callee-saved GPRs are zero on entry, as for `Dispatcher`.
 
 Kernel-side state carried by the level and restored on return: x86 MXCSR and x87 control word; aarch64 FPCR/FPSR; TEB `ExceptionList` (TEB+0). User registers of the waiting syscall are never copied: its frame is not reused.
 
@@ -68,9 +71,9 @@ Kernel-side state carried by the level and restored on return: x86 MXCSR and x87
 
 | Check | Oracle |
 |---|---|
-| Layout | Hosted test on the ungated layout fn: offsets/`usp` of §3 for len ∈ {0,1,8,0x58,4096}, alignment `usp % 16 == 0`, args copied at the documented offset, both arches |
+| Layout | Hosted test on the ungated layout fns: `Dispatcher` offsets/`usp` of §3 for len ∈ {0,1,8,0x58,4096} and `Routine` `usp`/return slot/shadow space, alignment per §3, args copied at the documented offset, both arches |
 | Depth | Hosted: level 64 admitted, 65 → `STATUS_STACK_OVERFLOW`; allocation failure → `STATUS_STACK_OVERFLOW`, chain unchanged |
 | Return | Hosted: empty chain → `STATUS_NO_CALLBACK_ACTIVE`; LIFO pop restores the previous `entry_top` |
 | Entry top | Hosted: switch publication reads `entry_top`, not the base stack (positive control: base-stack read fails the test) |
 | Guest | Notepad acceptance runs ≥3 nested callback levels (create → WM_NCCREATE → DefWindowProc → send) on x86-64; `make smoke` both arches |
-| Coverage | Zero `STATUS_PENDING` continuation control flow and zero completion kinds remain in window/GDI/hook callback producers (grep gate) |
+| Coverage | Zero `STATUS_PENDING` continuation control flow and zero completion kinds remain in window/GDI/hook/thread/loader callback producers; no completion op other than `NtCallbackReturn` (grep gate) |
