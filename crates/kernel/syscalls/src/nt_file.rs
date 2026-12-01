@@ -670,7 +670,7 @@ fn parent_resolves(path: &str) -> bool {
 
 /// The status for a failed lookup, distinguishing the missing name from the
 /// missing path a search must keep walking past. # C: O(path length)
-fn lookup_failure_status(path: &str, rv: i64) -> u64 {
+pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
     if rv.unsigned_abs() as i32 == Errno::Enoent.as_i32() {
         return crate::nt_file_status::missing_status(parent_resolves(path));
     }

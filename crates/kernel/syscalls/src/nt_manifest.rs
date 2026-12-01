@@ -84,6 +84,8 @@ mod nt_oem;
 mod nt_exec;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_scatter;
 #[cfg(target_os = "oxide-kernel")]

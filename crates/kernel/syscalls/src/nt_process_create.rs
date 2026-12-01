@@ -15,7 +15,6 @@ mod desktop;
 const SUCCESS: u64 = 0;
 const INVALID_PARAMETER: u64 = 0xc000_000d;
 const NO_MEMORY: u64 = 0xc000_0017;
-const NOT_FOUND: u64 = 0xc000_000f;
 const CREATE_SUSPENDED: u32 = 1;
 const PS_CREATE_SUCCESS: u64 = 6;
 const PARAM_CURRENT_DIRECTORY_OFF: u64 = 0x38;
@@ -87,7 +86,8 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         current_directory: current_directory.as_str(), current_directory_handle,
         console_handle, standard_handles,
     };
-    let Ok((blob, vp)) = crate::execve_common::open_exec_image(image.as_bytes()) else { return NOT_FOUND; };
+    let (blob, vp) = match crate::nt_process_image::open_for_read(&image) { Ok(v) => v, Err(status) => return status };
+    let vp = Some(vp);
     let tid = sched::live::next_tid();
     let Ok(prepared) = crate::pe_exec::prepare_pe_process(&cur, image_path.as_bytes(), &blob,
         Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), catalog.as_deref(), tid, tid, false, bootstrap.as_deref()) else { return INVALID_PARAMETER; };
