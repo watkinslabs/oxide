@@ -13,7 +13,6 @@ fn mount() -> crate::Mount {
 fn pressure_cannot_reclaim_selected_inode_pa_before_lease_release() {
     let m = mount();
     let physical = m.alloc_block(0).unwrap();
-    m.free_block(physical).unwrap();
     m.add_inode_prealloc(12, 100, vec![physical]);
     let lease = m.peek_inode_prealloc(12, 100, 1).unwrap();
     assert_eq!(lease.blocks(), &[physical]);
@@ -29,13 +28,13 @@ fn pressure_cannot_reclaim_selected_inode_pa_before_lease_release() {
 fn closing_inode_pa_keeps_selected_mask_and_rejects_new_lease() {
     let m = mount();
     let physical = m.alloc_block(0).unwrap();
-    m.free_block(physical).unwrap();
     m.add_inode_prealloc(12, 100, vec![physical]);
     let lease = m.peek_inode_prealloc(12, 100, 1).unwrap();
     m.release_inode_prealloc(12).unwrap();
     assert!(m.peek_inode_prealloc(12, 100, 1).is_none());
     assert_ne!(m.alloc_block(0).unwrap(), physical);
     drop(lease);
+    m.release_inode_prealloc(12).unwrap();
     assert_eq!(m.alloc_block(0).unwrap(), physical);
 }
 
@@ -44,8 +43,6 @@ fn lease_retains_original_pa_identity_when_inode_index_gains_another_entry() {
     let m = mount();
     let first = m.alloc_block(0).unwrap();
     let second = m.alloc_block(0).unwrap();
-    m.free_block(first).unwrap();
-    m.free_block(second).unwrap();
     m.add_inode_prealloc(12, 100, vec![first]);
     let old = m.peek_inode_prealloc(12, 100, 1).unwrap();
     m.release_inode_prealloc(12).unwrap();

@@ -4,17 +4,17 @@ use super::{FreeCount, group_first_block, init_block_bitmap_for_group};
 use super::runs::{find_contiguous_run, find_goal_run, find_longest_run};
 
 impl Mount {
-    /// A normalized grant reserves its unused tail in the allocator view while
-    /// publishing only the requested prefix in the disk bitmap.
+    /// A normalized grant publishes its complete allocation once. The PA owns
+    /// unused allocated blocks until an extent consumes or reclaim frees them.
     /// # C: O(blocks in group + grant)
     pub(super) fn try_alloc_run_in_group_reserved(
         &self, group: u32, count: u32, goal_phys: Option<u64>, logical_start: Option<u32>,
         best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool,
     ) -> Result<Option<Vec<u64>>, MountError>
     {
-        // Cluster-backed preallocation needs a distinct owner: its bitmap bit
-        // is already allocated, unlike the current free-bitmap PA contract.
-        // Keep admission closed until that owner is installed.
+        // The durable PA owner is unified below, but a BIGALLOC PA still needs
+        // cluster-edge consumption/reclaim rather than block-vector splitting.
+        // Keep that unsafe shape unreachable until the cluster owner lands.
         if self.sb.has_bigalloc() && pa.is_some() { return Err(MountError::UnsupportedFeature); }
         let logical_offset = logical_start.map_or(0, |logical|
             self.sb.block_cluster_offset(u64::from(logical)));
@@ -85,8 +85,8 @@ impl Mount {
             )),
             _ => None,
         };
-        let bitmap_used = if self.sb.has_bigalloc() { allocated_clusters } else { used };
-        let bitmap_start = if self.sb.has_bigalloc() { start } else { start + offset };
+        let bitmap_used = allocated_clusters;
+        let bitmap_start = start;
         for bit in bitmap_start..bitmap_start + bitmap_used {
             disk_bitmap[bit as usize >> 3] |= 1u8 << (bit & 7);
         }
@@ -97,14 +97,24 @@ impl Mount {
         crate::csum::set_block_bitmap_csum(&self.sb, &mut gdt_bytes, group, &disk_bitmap);
         gdt::on_block_allocated(&mut gdt_bytes, group, &self.sb);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        let allocated_blocks = bitmap_used.checked_mul(self.sb.cluster_ratio)
-            .ok_or(MountError::BadBlock)?;
+        let allocated_start = first_phys.checked_add(
+            u64::from(bitmap_start) * u64::from(self.sb.cluster_ratio)).ok_or(MountError::BadBlock)?;
+        let allocated_end = allocated_start.checked_add(
+            u64::from(bitmap_used) * u64::from(self.sb.cluster_ratio)).ok_or(MountError::BadBlock)?
+            .min(first_phys + u64::from(self.blocks_in_group(group)));
+        let allocated_blocks = u32::try_from(allocated_end - allocated_start)
+            .map_err(|_| MountError::BadBlock)?;
         self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
             FreeCount::Blocks(-i64::from(allocated_blocks)), None)?;
+        let grant_start = first_phys
+            .checked_add(u64::from(start) * u64::from(self.sb.cluster_ratio))
+            .and_then(|block| block.checked_add(u64::from(logical_offset)))
+            .ok_or(MountError::BadBlock)?;
+        let mut trimmed = Vec::new();
         if let Some(request) = pa {
             use super::prealloc::{PreallocOwner, InodePrealloc, GroupPrealloc};
-            let prefix: Vec<_> = (0..offset).map(|n| first_phys + u64::from(start + n)).collect();
-            let tail: Vec<_> = (offset + used..count).map(|n| first_phys + u64::from(start + n)).collect();
+            let prefix: Vec<_> = (0..offset).map(|n| grant_start + u64::from(n)).collect();
+            let tail: Vec<_> = (offset + used..count).map(|n| grant_start + u64::from(n)).collect();
             let mut state = self.state.lock();
             match request.owner {
                 PreallocOwner::Inode(ino) => {
@@ -117,17 +127,22 @@ impl Mount {
                         let order = super::prealloc::group_prealloc_order(request.requested);
                         let entries = state.group_prealloc.entry((cpu, group, order)).or_default();
                         entries.push(GroupPrealloc { blocks: tail, reserved: 0 });
-                        super::prealloc::trim_group_preallocations(entries);
+                        trimmed.extend(super::prealloc::trim_group_preallocations(entries)
+                            .into_iter().map(|pa| ((cpu, group, order), pa)));
                     }
                 }
             }
         }
         self.flush_pending_tx()?;
         if indexed { self.update_group_summary(group, &disk_bitmap); }
-        let grant_start = first_phys
-            .checked_add(u64::from(start) * u64::from(self.sb.cluster_ratio))
-            .and_then(|block| block.checked_add(u64::from(logical_offset)))
-            .ok_or(MountError::BadBlock)?;
-        Ok(Some((0..count).map(|n| grant_start + u64::from(n)).collect()))
+        let granted = (0..count).map(|n| grant_start + u64::from(n)).collect();
+        drop(_gdt_guard);
+        drop(_group_guard);
+        if !trimmed.is_empty() {
+            // Trimming is opportunistic. A failed release keeps the PA
+            // indexed, so the successful primary allocation remains valid.
+            let _ = self.free_removed_group_prealloc(trimmed);
+        }
+        Ok(Some(granted))
     }
 }

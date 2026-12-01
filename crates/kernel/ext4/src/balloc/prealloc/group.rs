@@ -29,17 +29,18 @@ pub(crate) fn group_prealloc_order(blocks: u32) -> u8 {
 /// back to five, retaining the largest free reservations. This hysteresis is
 /// deliberate: trimming on every insertion would make the list churn, while
 /// retaining eight after overflow would change Linux's reclaim pressure. # C: O(N log N)
-pub(crate) fn trim_group_preallocations(entries: &mut Vec<GroupPrealloc>) {
-    if entries.len() <= GROUP_PREALLOC_LIST_LIMIT { return; }
+pub(crate) fn trim_group_preallocations(entries: &mut Vec<GroupPrealloc>) -> Vec<GroupPrealloc> {
+    if entries.len() <= GROUP_PREALLOC_LIST_LIMIT { return Vec::new(); }
     let mut busy = Vec::new();
     let mut free = Vec::new();
     for pa in entries.drain(..) {
         if pa.reserved != 0 { busy.push(pa); } else { free.push(pa); }
     }
     free.sort_unstable_by(|left, right| right.blocks.len().cmp(&left.blocks.len()));
-    free.truncate(5usize.saturating_sub(busy.len()));
+    let removed = free.split_off(5usize.saturating_sub(busy.len()).min(free.len()));
     entries.extend(busy);
     entries.extend(free);
+    removed
 }
 
 pub(super) fn reinsert_group_preallocs(
@@ -53,7 +54,8 @@ pub(super) fn reinsert_group_preallocs(
         let new_order = group_prealloc_order(available);
         let entries = map.entry((cpu, group, new_order)).or_default();
         entries.push(pa);
-        trim_group_preallocations(entries);
+        // Reindexing transfers existing ownership; it must never discard an
+        // allocated PA. Fresh insertion owns bounded-list reclaim.
     }
 }
 
@@ -194,8 +196,13 @@ impl Mount {
         let order = group_prealloc_order(request);
         let entries = s.group_prealloc.entry((cpu, group, order)).or_default();
         entries.push(GroupPrealloc { blocks, reserved: 0 });
-        trim_group_preallocations(entries);
+        let removed = trim_group_preallocations(entries);
         drop(s);
+        if !removed.is_empty() {
+            let key = (cpu, group, order);
+            let _ = self.free_removed_group_prealloc(
+                removed.into_iter().map(|pa| (key, pa)).collect());
+        }
         self.invalidate_group_summaries([group]);
     }
 

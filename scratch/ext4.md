@@ -183,6 +183,15 @@ out to every intersected cluster, reports the complete physical ownership to
 recovery, and release clears only clusters wholly covered by its range. Group
 descriptor deltas remain clusters while superblock deltas remain blocks.
 
+The inherited free-bitmap PA contract has now been removed for ordinary ext4:
+fresh normalized grants publish the complete allocation once, inode/locality
+PAs index already-allocated space, claims only verify and transfer that owner,
+and trim/discard explicitly free unused PAs outside the state spinlock. Failed
+reclaim restores the exact PA identity. BIGALLOC PA admission remains closed at
+the narrower cluster-edge boundary: the remaining block-vector representation
+can split one allocated cluster between mapped and unused blocks, so reclaim
+must become cluster-owned before that path is safe.
+
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
 | PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |

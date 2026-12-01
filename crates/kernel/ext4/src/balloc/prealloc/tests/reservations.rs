@@ -23,14 +23,16 @@ fn locality_pa_list_grows_to_eight_then_trims_to_five_largest() {
     let mut entries = (1..=8).map(|blocks| GroupPrealloc {
         blocks: vec![0; blocks], reserved: 0,
     }).collect();
-    trim_group_preallocations(&mut entries);
+    let removed = trim_group_preallocations(&mut entries);
     assert_eq!(entries.len(), 8);
+    assert!(removed.is_empty());
 
     let mut entries = (1..=9).map(|blocks| GroupPrealloc {
         blocks: vec![0; blocks], reserved: 0,
     }).collect();
-    trim_group_preallocations(&mut entries);
+    let removed = trim_group_preallocations(&mut entries);
     assert_eq!(entries.len(), 5);
+    assert_eq!(removed.len(), 4);
     assert!(!entries.iter().any(|pa| pa.blocks.len() <= 4));
     assert!(entries.iter().any(|pa| pa.blocks.len() == 9));
 }

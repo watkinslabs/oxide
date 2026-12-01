@@ -245,7 +245,7 @@ fn insert_written(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::
 
 fn insert_on_handle(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::MountError> {
     let m = &f.mount;
-    assert!(m.claim_prealloc_block(physical)?);
+    assert_eq!(m.set_assigned_blocks(physical, 1, true)?, 1);
     let (mut inode_bytes, offset) = m.read_inode_bytes(f.ino)?;
     let size = m.read_inode(f.ino)?.size;
     m.alloc_written_block_defer_with_physical(f.ino, &mut inode_bytes, offset, logical, size, Some(physical))
@@ -288,7 +288,7 @@ fn failed_inode_publication_never_leaves_a_freed_data_block_in_a_reachable_leaf(
     f.mount.run_journaled(crate::JournalCredits::ZERO, |m| {
         let (mut raw, offset) = m.read_inode_bytes(f.ino)?;
         let size = m.read_inode(f.ino)?.size;
-        assert!(m.claim_prealloc_block(120)?);
+        assert_eq!(m.set_assigned_blocks(120, 1, true)?, 1);
         m.fail_next_inode_write_for_tests();
         assert_eq!(m.alloc_written_block_defer_with_physical(f.ino, &mut raw, offset,
             12, size, Some(120)), Err(crate::MountError::BlockIo));
