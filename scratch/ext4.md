@@ -167,6 +167,10 @@ semantic divergence, not a second mode to preserve. C1601 keeps clustered PA
 admission closed while migrating the PA claim/discard lifecycle to Linux's
 allocated-cluster ownership; the ordinary allocator now carries the logical
 cluster offset and converts bitmap/counter changes in cluster units.
+Extent hole allocation now also derives Linux's implied physical-cluster
+mapping from a left or right neighbouring extent, bounded by the cluster edge
+and the next mapped block. Because the bitmap already owns that cluster, this
+path performs no second allocation or counter change.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|

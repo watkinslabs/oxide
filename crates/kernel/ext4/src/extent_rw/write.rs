@@ -8,6 +8,7 @@ use crate::mount::{Mount, MountError};
 use super::collect::PhysRun;
 
 mod mapped;
+mod implied;
 mod preallocate;
 
 pub(super) struct ReservedRun {
@@ -15,6 +16,7 @@ pub(super) struct ReservedRun {
     blocks: Vec<u64>,
     from_inode_pa: bool,
     from_group_pa: bool,
+    implied_cluster: bool,
     group_cpu: Option<usize>,
     inode_lease: Option<crate::balloc::prealloc::InodePaLease>,
 
@@ -46,6 +48,14 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         let start = cursor;
         while cursor <= end && !is_mapped(cursor as u32) { cursor += 1; }
         let count = (cursor - start) as u32;
+        if let Some(blocks) = implied::implied_cluster_blocks(&m.sb, extents, start as u32, count) {
+            let used = blocks.len() as u32;
+            runs.push(ReservedRun { logical_start: start as u32, blocks,
+                from_inode_pa: false, from_group_pa: false, implied_cluster: true,
+                group_cpu: None, inode_lease: None });
+            cursor = start + u64::from(used);
+            continue;
+        }
         if preallocate {
             if let Some(lease) = m.peek_inode_prealloc(ino, start as u32, count) {
                 if !lease.blocks().is_empty() {
@@ -53,7 +63,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     let used = blocks.len() as u32;
                     runs.push(ReservedRun { logical_start: start as u32, blocks,
                         from_inode_pa: true, from_group_pa: false,
-                        group_cpu: None, inode_lease: Some(lease) });
+                        implied_cluster: false, group_cpu: None, inode_lease: Some(lease) });
                     cursor = start + u64::from(used);
                     continue;
                 }
@@ -79,7 +89,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 count, goal_phys.unwrap_or_else(|| crate::balloc::group_first_block(&m.sb, hint))) {
                 runs.push(ReservedRun { logical_start: start as u32, blocks,
                     from_inode_pa: false, from_group_pa: true,
-                    group_cpu: Some(group_cpu), inode_lease: None });
+                    implied_cluster: false, group_cpu: Some(group_cpu), inode_lease: None });
                 cursor = start + u64::from(count);
                 continue;
             }
@@ -176,14 +186,15 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 let request_end = prefix_len + requested;
                 runs.push(ReservedRun { logical_start: start as u32,
                     blocks: blocks[prefix_len..request_end].to_vec(), from_inode_pa: false,
-                    from_group_pa: false, group_cpu: None, inode_lease: None });
+                    from_group_pa: false, implied_cluster: false,
+                    group_cpu: None, inode_lease: None });
                 // A short grant leaves the rest of this hole unmapped; come
                 // back for it rather than reporting the whole write failed.
                 if (requested as u32) < count { cursor = start + requested as u64; }
             }
             Err(e) => {
                 for run in &runs {
-                    if !run.from_inode_pa && !run.from_group_pa {
+                    if !run.from_inode_pa && !run.from_group_pa && !run.implied_cluster {
                         for &block in &run.blocks {
                             let _ = m.free_block(block);
                         }
@@ -198,14 +209,15 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
 }
 
 fn take_reserved(runs: &[ReservedRun], offsets: &mut [usize], lb: u32)
-    -> Option<(u64, bool, bool, Option<usize>)> {
+    -> Option<(u64, bool, bool, bool, Option<usize>)> {
     for (idx, run) in runs.iter().enumerate() {
         if lb < run.logical_start { break; }
         let at = (lb - run.logical_start) as usize;
         if at < run.blocks.len() {
             if offsets[idx] != at { return None; }
             offsets[idx] += 1;
-            return Some((run.blocks[at], run.from_inode_pa, run.from_group_pa, run.group_cpu));
+            return Some((run.blocks[at], run.from_inode_pa, run.from_group_pa,
+                run.implied_cluster, run.group_cpu));
         }
     }
     None
