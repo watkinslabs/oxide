@@ -60,7 +60,7 @@ fn open_file(inode: &InodeRef) -> (vfs::FileRef, Arc<Dentry>) {
 /// Every physical block an inode's extent tree currently owns.
 /// Buffered writes sit in the per-inode frame cache until writeback; force
 /// them out so the extent tree and the free-block counters are on disk.
-fn sync(sb: &Arc<SuperBlock>) { sb.sync_fs(true).expect("sync_fs"); }
+fn sync(sb: &Arc<SuperBlock>) { sb.sync_filesystem().expect("sync_filesystem"); }
 
 fn phys_blocks(m: &ext4::rootfs::Ext4Mount, ino: u32) -> Vec<u64> {
     let mut out = Vec::new();
@@ -207,7 +207,7 @@ fn last_close_frees_the_inode_and_leaves_the_image_fsck_clean() {
 
         // Close: `File::drop` -> `dput` -> `SuperBlock::iput` -> `drop_inode`
         // -> `ext4_evict_inode`, which is what actually frees.
-        drop(file);
+        vfs::file::fput_close_sync(file);
         drop(dentry);
         drop(inode);
 
@@ -216,7 +216,7 @@ fn last_close_frees_the_inode_and_leaves_the_image_fsck_clean() {
         assert_eq!(m.state().mount.read_sb_last_orphan().expect("orphan head"), 0, "orphan list drained");
         assert_eq!(m.state().mount.read_inode(raw_ino).expect("raw").links_count, 0);
     }
-    // Mount dropped -> `put_super` reaps any residue and marks the fs clean.
+    // Final VFS deactivation -> `put_super` reaps residue and marks the fs clean.
     assert_fsck_clean(&disk, cap, "after unlink-while-open + last close");
 }
 
@@ -258,7 +258,7 @@ fn final_eviction_discards_dirty_mmap_pages_before_reusing_storage() {
         unsafe { core::ptr::copy_nonoverlapping(poison.as_ptr(), base, poison.len()); }
 
         root.unlink_child("dconf.tmp").expect("unlink victim");
-        drop(file);
+        vfs::file::fput_close_sync(file);
         drop(dentry);
         drop(inode);
 
@@ -320,7 +320,7 @@ fn nojournal_unlink_preserves_open_fd_until_eviction_without_persistent_record()
         let mut bytes = [0; 5];
         assert_eq!(fd.pread(&mut bytes, 0).unwrap(), 5);
         assert_eq!(&bytes, b"alive");
-        drop(fd);
+        vfs::file::fput_close_sync(fd);
         drop(dentry);
         drop(inode);
         assert_eq!(m.state().mount.state_free_inodes(), free);

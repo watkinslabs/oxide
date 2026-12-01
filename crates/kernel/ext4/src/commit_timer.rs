@@ -65,7 +65,11 @@ struct ItableProgress {
 /// committed nothing and the only commits were the ones an operation performed
 /// on its own stack.
 /// # C: O(N_mounts) + O(dirty) per due mount
-pub fn flush_pass() { tick(timekeeper::monotonic_ns()); }
+pub fn flush_pass() {
+    let now_ns = timekeeper::monotonic_ns();
+    let _ = vfs::writeback::background_writeback_pass(now_ns);
+    tick(now_ns);
+}
 
 /// Register a mount with the periodic committer, and make sure the flusher
 /// knows to visit it. Idempotent on both halves: a mount already registered is

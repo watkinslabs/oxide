@@ -18,4 +18,4 @@ pub use policy::{dirtytime_expired, forces_lazytime, harvest_dirty, is_eager_tim
     mark_dirty_transition, needs_write_inode, time_dirty_flag, DirtyTransition,
     DIRTYTIME_EXPIRE_SECS, NSEC_PER_SEC};
 pub use dirty::{inode_update_time, mark_inode_dirty, mark_inode_dirty_on, sync_lazytime_on};
-pub use flush::dirtytime_expire_pass;
+pub use flush::{background_writeback_pass, dirtytime_expire_pass};

@@ -140,7 +140,7 @@ fn failed_orphan_cleanup_skips_final_clean_stamp_and_recovery_retries() {
 
 
 #[test]
-fn final_reservation_writeback_io_error_preserves_dirty_stamp() {
+fn final_reservation_writeback_io_error_is_latched_without_a_second_owner() {
     common::boot_hosted_pmm();
     let disk = Disk::new(JOURNALED);
     let fs = Ext4Mount::open(disk.clone()).unwrap();
@@ -149,14 +149,12 @@ fn final_reservation_writeback_io_error_preserves_dirty_stamp() {
     file.write(0, &[0x6d; 512]).unwrap();
     assert!(file.i_mapping().unwrap().reserved_bytes() > 0,
         "the fixture must reach reservation-consuming final writeback");
+    drop(file);
     disk.fail_reserved_payload.store(true, Ordering::Release);
     sb.generic_shutdown_super();
-    // Generic shutdown first syncs, then the final filesystem owner retries
-    // its dirty state. The fault must survive both phases; a repaired retry
-    // is allowed to complete clean shutdown.
-    assert!(disk.failed_reserved_writes.load(Ordering::Acquire) >= 2,
-        "both initial sync and final shutdown must reach the persistent payload I/O fault");
-    assert!(disk.recover());
+    assert_eq!(disk.failed_reserved_writes.load(Ordering::Acquire), 1,
+        "generic VFS writeback is the only final data owner");
+    assert!(!disk.recover(), "default data_err=ignore permits a structurally clean unmount");
     assert!(sb.s_wb_err.check(0));
     assert!(ext4::Mount::open(CrashDisk::new(&disk.inner.snapshot(), 512)).is_ok());
 }

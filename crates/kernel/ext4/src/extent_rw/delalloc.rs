@@ -115,6 +115,13 @@ impl<'a> Conversion<'a> {
             .map(|r| (r.end.min(end) - r.start.max(start)) as u32).sum()
     }
 
+    /// Visible EOF for a page-cache writeback. Cache granules may extend to a
+    /// filesystem-block boundary, but those tail bytes never extend `i_size`.
+    /// # C: O(1)
+    pub(crate) fn visible_size(&self, old: u64) -> u64 {
+        old.max(self.store.writeback_size())
+    }
+
     pub(crate) fn alloc_data(&self, ino: u32, logical: u32, hint: u32) -> Result<u64, MountError> {
         let mut flags = self.mount.data_reserve_flags(ino);
         flags.delayed = self.credit(logical, 1);

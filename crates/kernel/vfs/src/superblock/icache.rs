@@ -318,20 +318,33 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
             .unwrap_or_default()
     }
 
-    /// `evict_inodes` (run from `generic_shutdown_super`):
-    /// sweep the per-SB inode cache evicting every inode with no remaining
-    /// reference. In this `Weak`-keyed icache a referenceless inode is one whose
-    /// `Weak::upgrade` already fails (Linux `i_count == 0`); its slot — and any
-    /// dead alias `Weak`s — are dropped. Returns the count of BUSY inodes:
-    /// slots whose inode still upgrades, i.e. a live reference outlived the
-    /// unmount (Linux's "VFS: Busy inodes after unmount" WARN). A clean unmount
-    /// returns `0`. Busy slots are retained, not force-freed: their owners drop
-    /// them on their own ref release. # C: O(N_ino)
+    /// `evict_inodes` (run from `generic_shutdown_super`): evict every inode
+    /// whose LOGICAL `i_count` is zero. Allocation references retained by
+    /// writeback or another internal owner do not make an inode busy. Marking
+    /// `I_FREEING` under `i_lock` closes acquisition before filesystem eviction.
+    /// Returns the number of genuinely counted inodes which outlived unmount.
+    /// # C: O(N_ino + filesystem eviction)
     pub fn evict_inodes(&self) -> u32 {
+        let entries: Vec<(Ino, InodeRef)> = {
+            let mut cache = self.icache.lock();
+            cache.retain(|_, e| e.inode.strong_count() != 0);
+            cache.iter().filter_map(|(&ino, e)| e.inode.upgrade().map(|inode| (ino, inode))).collect()
+        };
         let mut busy = 0u32;
-        self.icache.lock().retain(|_, e| {
-            if e.inode.upgrade().is_some() { busy += 1; true } else { false }
-        });
+        for (ino, inode) in entries {
+            let state = inode.i_lock.lock();
+            if inode.i_count() != 0 { busy += 1; continue; }
+            if inode.i_state() & (I_NEW | I_FREEING | I_WILL_FREE) != 0 { continue; }
+            inode.set_state(I_FREEING, 0);
+            drop(state);
+            self.s_op.evict_inode(&inode);
+            crate::file::fire_inode_evict_hook(&inode);
+            self.wb_forget(&inode);
+            let mut cache = self.icache.lock();
+            if cache.get(&ino).is_some_and(|entry| entry.inode.as_ptr() == Arc::as_ptr(&inode)) {
+                cache.remove(&ino);
+            }
+        }
         busy
     }
 

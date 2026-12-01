@@ -83,7 +83,6 @@ pub mod surfaces;
 pub mod sysfs;
 pub mod rootfs;
 /// D8: flush every dirty ext4 frame store (the `msync(2)` durability path).
-pub use rootfs::flush_all_dirty;
 pub use rootfs::commit_rootfs_journal;
 pub use journal::JournalLog;
 pub mod jbd2;

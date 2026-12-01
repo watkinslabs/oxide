@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 
 use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
+use vfs::fs::{FsFlags, FsType};
 
 const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
@@ -29,6 +30,13 @@ fn shared_disk() -> Arc<dyn BlockDevice> {
     disk
 }
 
+fn mount(disk: Arc<dyn BlockDevice>) -> Arc<vfs::SuperBlock> {
+    let ty = FsType::new("ext4", ext4::EXT4_SUPER_MAGIC.into(), FsFlags::FS_REQUIRES_DEV,
+        Box::new(|_, _, _, _, _, _| unreachable!()));
+    ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk,
+        vfs::new_encode_dev(vfs::mkdev(244, 117)).into(), "/dev/test".into(), "", 0).unwrap()
+}
+
 /// Read state, mount count and incompatible features directly from the medium.
 fn read_sb(disk: &Arc<dyn BlockDevice>) -> (u16, u16, u32) {
     let mut req = BlockRequest {
@@ -51,14 +59,14 @@ fn mount_marks_dirty_unmount_marks_clean() {
     assert_eq!(state0 & EXT4_VALID_FS, EXT4_VALID_FS, "image starts cleanly unmounted");
 
     assert_eq!(inc0 & ext4::superblock::INCOMPAT_RECOVER, 0);
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("mount");
+    let sb = mount(disk.clone());
     let (state1, mnt1, inc1) = read_sb(&disk);
     assert_eq!(state1, state0, "journalled mounts preserve on-disk validity");
     assert_ne!(inc1 & ext4::superblock::INCOMPAT_RECOVER, 0);
     assert_eq!(mnt1, mnt0.wrapping_add(1), "mount count bumped");
 
 
-    drop(m);
+    assert!(sb.deactivate_super());
     let (state2, mnt2, inc2) = read_sb(&disk);
     assert_eq!(state2 & EXT4_VALID_FS, EXT4_VALID_FS, "clean unmount restores VALID_FS");
     assert_eq!(inc2 & ext4::superblock::INCOMPAT_RECOVER, 0);

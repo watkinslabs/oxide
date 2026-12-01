@@ -21,13 +21,6 @@ impl Ext4SuperOps {
     pub(crate) fn state(&self) -> &Arc<RootfsState> { &self.st }
 }
 
-impl Drop for Ext4SuperOps {
-    fn drop(&mut self) {
-        // Direct mount owners may release the final handle without a VFS umount.
-        self.st.shutdown();
-    }
-}
-
 impl vfs::SuperOps for Ext4SuperOps {
     fn put_super(&self) { self.st.shutdown(); }
 
@@ -108,17 +101,17 @@ impl vfs::SuperOps for Ext4SuperOps {
         self.st.wrap_any_ino(raw_ino)
     }
 
-    /// Linux `ext4_evict_inode`: an inode reaching here with no links is the
-    /// unlinked-but-was-open (or never-named O_TMPFILE) case — truncate its
-    /// data blocks, release its quota charge, and free the inode slot NOW that
-    /// the last reference is gone. A still-linked inode is only cleared.
-    /// # C: O(N_extents) when it frees, else O(1)
+    /// Final ext4 inode eviction. Every regular inode loses its page cache;
+    /// only the unlinked case also truncates blocks and frees the inode slot.
+    /// # C: O(cached pages + N_extents when unlinked)
     fn evict_inode(&self, inode: &vfs::Inode) {
         crate::rootfs::inode::crypt::forget(inode);
         if inode.nlink() == 0 {
             if let Some((st, ino)) = crate::rootfs::ext4_state_of(inode) {
                 if let Err(err) = st.evict_orphan(ino) { inode.mapping_set_error(err as i32); }
             }
+        } else if let Some(data) = inode.private::<crate::rootfs::inode::Ext4FileData>() {
+            if let Err(err) = data.frames.discard_for_eviction() { inode.mapping_set_error(err as i32); }
         }
         inode.set_state(vfs::inode::I_FREEING | vfs::inode::I_CLEAR, vfs::inode::I_DIRTY);
     }
@@ -128,8 +121,6 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// # C: O(dirty pages + staged metadata)
     fn sync_fs(&self, wait: bool) -> vfs::KResult<()> {
         if self.st.mount.writeback_state() == crate::mount::WritebackState::ReadOnly { return Ok(()); }
-        crate::rootfs::framecache::writeback_dirty(Some(&*self.st.mount))
-            .map_err(|_| vfs::VfsError::Eio)?;
         self.st.mount.commit_batch_for(None, wait).map(|_| ())
             .map_err(|_| vfs::VfsError::Eio)
     }
@@ -394,13 +385,14 @@ impl RootfsState {
 
     fn finish_shutdown(&self) -> vfs::KResult<()> {
         use vfs::VfsError::Eio;
-        crate::rootfs::framecache::writeback_dirty(Some(&self.mount)).map_err(|_| Eio)?;
-        if let Some(sb) = self.i_sb() { vfs::quota::quota_shutdown(&sb)?; }
-        self.mount.commit_batch().map_err(|_| Eio)?;
-        let orphans = self.orphans.lock().clone();
-        for ino in orphans { self.evict_orphan(ino)?; }
+        // VFS `generic_shutdown_super` has already synchronized data, shut
+        // quotas down, and evicted every reclaimable inode. Repeating those
+        // owners here runs after their lifetime and can hide a busy orphan.
+        if !self.orphans.lock().is_empty() { return Err(Eio); }
         self.mount.release_all_inode_prealloc().map_err(|_| Eio)?;
         self.mount.release_all_group_prealloc().map_err(|_| Eio)?;
+        // `write_state(Unmount)` commits/checkpoints the metadata left by
+        // eviction and preallocation release before publishing the clean bit.
         self.mount.mark_state_clean().map_err(|_| Eio)
     }
 }

@@ -10,12 +10,13 @@
 //! dirty + terminal states.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use vfs::inode::{InodeBuilder, I_CLEAR, I_DIRTY_DATASYNC, I_DIRTY_PAGES, I_DIRTY_SYNC, I_WILL_FREE};
 use vfs::superblock::{FileSystemType, SbStatFs, SuperBlock, SuperOps};
 use vfs::{
-    default_file_ops, default_inode_ops, mk_mode, FileType, InodeRef, KResult, VfsError, I_DIRTY,
-    I_FREEING, I_NEW,
+    default_file_ops, default_inode_ops, mk_mode, AddressSpaceOps, FileType, InodeRef, KResult,
+    VfsError, I_DIRTY, I_FREEING, I_NEW,
 };
 
 struct TType;
@@ -33,6 +34,20 @@ fn sb() -> Arc<SuperBlock> {
 }
 fn file(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).build()
+}
+
+struct DirtyMapping { dirty: AtomicBool, writes: AtomicUsize }
+
+impl AddressSpaceOps for DirtyMapping {
+    fn shared_frame(&self, _off: u64) -> KResult<Option<vfs::SharedFrame>> { Ok(None) }
+    fn read_at(&self, _off: u64, _dst: &mut [u8]) -> KResult<usize> { Ok(0) }
+    fn size(&self) -> u64 { 0 }
+    fn writeback(&self) -> Result<(), ()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.dirty.store(false, Ordering::Release);
+        Ok(())
+    }
+    fn has_dirty_pages(&self) -> bool { self.dirty.load(Ordering::Acquire) }
 }
 
 /// Linux `i_state` numeric reps: the new bits sit at exactly the
@@ -106,4 +121,26 @@ fn clear_inode_is_terminal_state() {
     assert_ne!(st & I_FREEING, 0, "I_FREEING set");
     assert_ne!(st & I_CLEAR, 0, "I_CLEAR set");
     assert_eq!(st & I_DIRTY, 0, "dirty bits cleared on terminal state");
+}
+
+/// Page dirt is owned by the generic dirty-inode list: it retains the
+/// canonical inode after the caller drops its reference, invokes that inode's
+/// address-space writeback, then releases the pin only after the mapping is
+/// clean. A filesystem-private dirty registry would make this pass without
+/// exercising the VFS owner and is therefore not part of the fixture.
+#[test]
+fn dirty_pages_are_written_and_unpinned_by_the_vfs_owner() {
+    let sb = sb();
+    let mapping = Arc::new(DirtyMapping { dirty: AtomicBool::new(true), writes: AtomicUsize::new(0) });
+    let inode = InodeBuilder::new(15, mk_mode(FileType::Regular, 0o644),
+        default_inode_ops(), default_file_ops()).mapping(mapping.clone()).build();
+    let weak = Arc::downgrade(&inode);
+    let held = sb.iget(15, || vfs::InodeHold::adopt(inode));
+    sb.mark_inode_dirty(15, I_DIRTY_PAGES);
+    drop(held);
+    assert!(weak.upgrade().is_some(), "dirty-inode list retains the canonical inode");
+    sb.wb_writeback_pass(true, 1).expect("mapping writeback");
+    assert_eq!(mapping.writes.load(Ordering::SeqCst), 1);
+    assert_eq!(sb.i_state(15) & I_DIRTY_PAGES, 0);
+    assert!(weak.upgrade().is_none(), "clean inode loses the writeback pin");
 }
