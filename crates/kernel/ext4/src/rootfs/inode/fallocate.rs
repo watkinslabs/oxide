@@ -38,6 +38,7 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
     let _mutation = d.begin_swap_mutation(inode)?;
     let operation = mode & FALLOC_FL_MODE_MASK;
+    if encrypted_shift_unsupported(inode.i_flags(), operation) { return Err(VfsError::Eopnotsupp); }
     let _admission = d.exclude_dio();
     let keep_size = mode & FALLOC_FL_KEEP_SIZE != 0;
     match operation {
@@ -63,31 +64,52 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         // (the VFS ladder already required KEEP_SIZE for this mode).
         FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE | FALLOC_FL_WRITE_ZEROES => {
             let punch = mode & FALLOC_FL_PUNCH_HOLE != 0;
+            let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
+            let crypt = if write_zeroes { crate::rootfs::inode::crypt::require_key(inode)? }
+                else { None };
             if !punch { grow_check(inode, d, keep_size, off, len)?; }
             let end = off.checked_add(len).ok_or(VfsError::Einval)?;
             // A dirty delayed extension can be the only owner of the live EOF
             // passed to punch. Settle that EOF before reading the disk inode.
-            let _invalidate = d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?;
+            let mut invalidate = d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?;
             let mut done = crate::extent_rw::ZeroedBytes::default();
             let result = if punch {
-                d.st.mount.punch_hole_progress(d.ino, off, len, &mut done)
+                let raw = d.st.mount.read_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;
+                if let Some(edge_end) = crate::extent_rw::punch_end(raw.size, off, len,
+                    u64::from(d.st.mount.sb.block_size)).map_err(|e| fs_err(&d.st, e))? {
+                    d.frames.zero_mapped_range(off, edge_end)?;
+                    drop(invalidate);
+                    d.frames.writeback_range(off, edge_end).map_err(|_| VfsError::Eio)?;
+                    invalidate = d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?;
+                }
+                d.st.mount.punch_hole_progress(d.ino, off, len, false, &mut done)
             } else {
                 d.st.mount.zero_range_progress(d.ino, off, len, keep_size,
-                    mode & FALLOC_FL_WRITE_ZEROES != 0, &mut done)
+                    write_zeroes, false, crypt.as_deref(), &mut done)
             };
             d.refresh_inode_usage(inode);
-            if let Err(error) = result {
-                for r in [done.head, done.blocks, done.tail] {
+            let operation_error = if let Err(error) = result {
+                for r in [done.head.clone(), done.blocks.clone(), done.tail.clone()] {
                     if !r.is_empty() { d.frames.zero_cached_range(r.start, r.end)?; }
                 }
-                return Err(fs_err(&d.st, error));
+                Some(fs_err(&d.st, error))
+            } else {
+                None
+            };
+            if operation_error.is_none() && !punch {
+                for r in [done.head.clone(), done.tail.clone()] {
+                    d.frames.zero_mapped_range(r.start, r.end)?;
+                }
             }
-            d.frames.zero_cached_range(off, end)?;
-            if punch {
+            if operation_error.is_none() { d.frames.zero_cached_range(off, end)?; }
+            if operation_error.is_none() && punch {
                 let first = off.div_ceil(hal::PAGE_SIZE_BYTES);
                 let after = end / hal::PAGE_SIZE_BYTES;
                 if first < after { d.frames.try_invalidate_pages(first, after - 1); }
             }
+            drop(invalidate);
+            d.frames.writeback_range(off, end).map_err(|_| VfsError::Eio)?;
+            if let Some(error) = operation_error { return Err(error); }
             return Ok(());
         }
         // Remove the range and pull the tail down; `i_size` shrinks by `len`.
@@ -115,6 +137,13 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     }
 }
 
+/// Logical-block-number-derived IVs make extent shifting invalid without
+/// decrypting and re-encrypting every moved data unit. # C: O(1)
+fn encrypted_shift_unsupported(flags: u32, operation: u32) -> bool {
+    flags & vfs::inode::S_ENCRYPTED != 0
+        && matches!(operation, FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE)
+}
+
 /// `inode_newsize_ok` exactly where `ext4_do_fallocate`/`ext4_zero_range` place
 /// it: only when the request will actually move the file's end. A KEEP_SIZE
 /// request never grows the file, so `RLIMIT_FSIZE` does not bind — the opposite
@@ -125,4 +154,19 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
     let end = off.checked_add(len).ok_or(VfsError::Einval)?;
     if end <= d.size_hint.load(Ordering::Acquire) { return Ok(()); }
     vfs::inode_newsize_ok(inode, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encrypted_shift_unsupported;
+    use vfs::uapi::{FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_ZERO_RANGE};
+
+    #[test]
+    fn encrypted_files_reject_logical_block_shifts_only() {
+        let encrypted = vfs::inode::S_ENCRYPTED;
+        assert!(encrypted_shift_unsupported(encrypted, FALLOC_FL_COLLAPSE_RANGE));
+        assert!(encrypted_shift_unsupported(encrypted, FALLOC_FL_INSERT_RANGE));
+        assert!(!encrypted_shift_unsupported(encrypted, FALLOC_FL_ZERO_RANGE));
+        assert!(!encrypted_shift_unsupported(0, FALLOC_FL_COLLAPSE_RANGE));
+    }
 }

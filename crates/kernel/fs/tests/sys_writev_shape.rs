@@ -47,8 +47,6 @@ mod userbuf {
 }
 
 mod socket {
-    use alloc::sync::Arc;
-
     #[derive(Clone, Copy)]
     #[repr(i64)]
     pub enum Error { Eio = vfs::VfsError::Eio as i64 }

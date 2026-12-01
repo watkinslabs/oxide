@@ -35,11 +35,16 @@ pub(crate) fn build_stat_inode(
     // `vfs::make_fifo_inode` and the tmpfs one; without it `fs::pipe`'s
     // `inode.poll_subscribers()` is `None` at every notify site and a
     // poll/epoll waiter on the FIFO subscribes to nothing.
-    let mut b = InodeBuilder::new(ext4_wrap_ino(ino), mk_mode(ft, perm),
-                      Arc::new(Ext4StatInodeOps), Arc::new(Ext4StatFileOps));
+    let mut inode_flags = crate::rootfs::inode::state_flags::from_raw(raw_flags, false);
     if ft == FileType::Directory
         && raw_flags & crate::inode::flags::EXT4_CASEFOLD_FL != 0
-    { b = b.i_flags(vfs::inode::S_CASEFOLD); }
+    { inode_flags |= vfs::inode::S_CASEFOLD; }
+    if raw_flags & crate::inode::flags::EXT4_ENCRYPT_FL != 0 {
+        inode_flags |= vfs::inode::S_ENCRYPTED;
+    }
+    let mut b = InodeBuilder::new(ext4_wrap_ino(ino), mk_mode(ft, perm),
+                      Arc::new(Ext4StatInodeOps), Arc::new(Ext4StatFileOps))
+        .i_flags(inode_flags);
     if vfs::special_inode_needs_poll_subs(ft) { b = b.poll_subs(vfs::PollSubscribers::new()); }
     // Linux publishes a valid fast symlink body as inode->i_link. Keep the
     // immutable inline bytes on the VFS inode, but only after the ext4 layout

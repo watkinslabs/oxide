@@ -80,9 +80,7 @@ mod recv_user {
 }
 
 mod recvmsg {
-    use alloc::sync::Arc;
     use core::sync::atomic::Ordering;
-    use vfs::File;
 
     pub struct Target;
 

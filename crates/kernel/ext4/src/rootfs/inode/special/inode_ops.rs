@@ -13,8 +13,16 @@ use crate::rootfs::inode::ids::ext4_wrap_ino;
 pub(crate) struct Ext4StatInodeOps;
 
 impl Ext4StatInodeOps {
-    fn data(inode: &Inode) -> KResult<&Ext4StatData> {
+    pub(super) fn data(inode: &Inode) -> KResult<&Ext4StatData> {
         inode.private::<Ext4StatData>().ok_or(VfsError::Eio)
+    }
+
+    pub(super) fn name_exists(d: &Ext4StatData, name: &[u8]) -> KResult<bool> {
+        match d.st.lookup_child_ino_bytes_result(d.ino, name) {
+            Ok(_) => Ok(true),
+            Err(crate::MountError::NotFound) => Ok(false),
+            Err(error) => Err(crate::rootfs::inode::regular::vfs_error_from_mount(error)),
+        }
     }
 
     /// The VFS delete path has already resolved the victim under the parent's
@@ -30,9 +38,12 @@ impl Ext4StatInodeOps {
                    check_existing: bool) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
-        if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
+        let disk_name = crate::rootfs::inode::crypt::create_name(inode, name.as_bytes())?;
+        if check_existing && Self::name_exists(d, &disk_name)? { return Err(VfsError::Eexist); }
         let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o7777, vfs::types::S_IFREG);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
+        let crypt = crate::rootfs::inode::crypt::prepare_new(inode, FileType::Regular)?;
+        let metadata = crate::ialloc::CreateMetadata::new(Some(&acl), crypt.as_ref().map(|v| v.context()));
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
@@ -44,10 +55,10 @@ impl Ext4StatInodeOps {
         // the ordinary mount entry point instead.
         let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
-            Some(parent) => d.st.mount.create_file_inode_with_acl_parent(
-                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
-            None => d.st.mount.create_file_inode_with_acl(
-                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
+            Some(parent) => d.st.mount.create_file_inode_with_metadata_parent(
+                parent, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
+            None => d.st.mount.create_file_inode_with_metadata(
+                d.ino, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
         };
         let (ino, node) = match created {
             Ok(v) => v,
@@ -57,7 +68,11 @@ impl Ext4StatInodeOps {
         };
         d.st.forget_created_ino(ino);
         d.refresh_namespace_size(inode);
-        Ok(d.st.wrap_created_file(ino, &node))
+        let child = d.st.wrap_created_file(ino, &node);
+        if let Some(crypt) = crypt {
+            crate::rootfs::inode::crypt::publish_new(child.inode(), crypt.finish(ino))?;
+        }
+        Ok(child)
     }
 
     fn mkdir_impl(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx,
@@ -71,9 +86,12 @@ impl Ext4StatInodeOps {
                 return Err(VfsError::Emlink);
             }
         }
-        if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
+        let disk_name = crate::rootfs::inode::crypt::create_name(inode, name.as_bytes())?;
+        if check_existing && Self::name_exists(d, &disk_name)? { return Err(VfsError::Eexist); }
         let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o1777, vfs::types::S_IFDIR);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Dir)?;
+        let crypt = crate::rootfs::inode::crypt::prepare_new(inode, FileType::Directory)?;
+        let metadata = crate::ialloc::CreateMetadata::new(Some(&acl), crypt.as_ref().map(|v| v.context()));
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
@@ -81,10 +99,10 @@ impl Ext4StatInodeOps {
             .map_err(crate::MountError::Quota);
         let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
-            Some(parent) => d.st.mount.create_dir_inode_with_acl_parent(
-                parent, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
-            None => d.st.mount.create_dir_inode_with_acl(
-                d.ino, name.as_bytes(), acl.mode & 0o7777, uid, gid, &acl, charge, cleanup),
+            Some(parent) => d.st.mount.create_dir_inode_with_metadata_parent(
+                parent, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
+            None => d.st.mount.create_dir_inode_with_metadata(
+                d.ino, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
         };
         let (ino, node) = match created {
             Ok(v) => v,
@@ -105,20 +123,27 @@ impl Ext4StatInodeOps {
         }
         d.refresh_namespace_size(inode);
         d.st.forget_created_ino(ino);
-        Ok(d.st.wrap_created_any(ino, &node))
+        let child = d.st.wrap_created_any(ino, &node);
+        if let Some(crypt) = crypt {
+            crate::rootfs::inode::crypt::publish_new(child.inode(), crypt.finish(ino))?;
+        }
+        Ok(child)
     }
 
     fn rmdir_impl(&self, inode: &Inode, name: &str, victim: Option<&InodeRef>) -> KResult<()> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let mount = &d.st.mount;
-        let target = victim.and_then(|v| Self::victim_ino(d, v))
-            .or_else(|| d.st.lookup_child_ino(d.ino, name))
-            .ok_or(VfsError::Enoent)?;
+        let search = crate::rootfs::inode::crypt::search_name(inode, name.as_bytes())?;
+        let parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
+        let (found, _, disk_name) = mount.resolve_in_dir_search(&parent, &search, 0)
+            .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+        let target = victim.and_then(|v| Self::victim_ino(d, v)).unwrap_or(found);
+        if target != found { return Err(VfsError::Enoent); }
         let i = mount.read_inode(target).map_err(|_| VfsError::Eio)?;
         if !i.is_dir() { return Err(VfsError::Enotdir); }
         if !crate::rootfs::inode::rename::ext4_empty_dir(mount, &i) { return Err(VfsError::Enotempty); }
-        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.rmdir(d.ino, name.as_bytes()))
+        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.rmdir(d.ino, &disk_name))
             .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         if let Some(victim) = d.st.i_sb().and_then(|sb| sb.ilookup(ext4_wrap_ino(out.ino))) {
             victim.set_size(0);
@@ -133,9 +158,12 @@ impl Ext4StatInodeOps {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let mount = &d.st.mount;
-        let target = victim.and_then(|v| Self::victim_ino(d, v))
-            .or_else(|| d.st.lookup_child_ino(d.ino, name))
-            .ok_or(VfsError::Enoent)?;
+        let search = crate::rootfs::inode::crypt::search_name(inode, name.as_bytes())?;
+        let parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
+        let (found, _, disk_name) = mount.resolve_in_dir_search(&parent, &search, 0)
+            .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+        let target = victim.and_then(|v| Self::victim_ino(d, v)).unwrap_or(found);
+        if target != found { return Err(VfsError::Enoent); }
         if let Some(victim) = victim {
             // `vfs_unlink` already resolved this inode and ran the type gate;
             // Linux ext4 does not reread it merely to rediscover S_ISDIR.
@@ -144,7 +172,7 @@ impl Ext4StatInodeOps {
             // Direct name-only callers have no resolved victim to trust.
             return Err(VfsError::Eisdir);
         }
-        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.unlink(d.ino, name.as_bytes()))
+        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.unlink(d.ino, &disk_name))
             .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         d.st.after_unlink(out)?;
         // Removing a name changes contents, not the directory inode fields
@@ -159,6 +187,7 @@ impl InodeOps for Ext4StatInodeOps {
     fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
+        let search = crate::rootfs::inode::crypt::search_name(inode, name.as_bytes())?;
         let raw = d.raw.lock().clone();
         // The snapshot belongs to the mounted inode identity. Standalone
         // path-helper users can run before VFS publishes a superblock, when
@@ -172,13 +201,13 @@ impl InodeOps for Ext4StatInodeOps {
         let _dir_lookup_cost = vfs::resolve_cost::ext4_dir_lookup();
         let child = if cached {
             let start = d.dir_start_lookup.load(core::sync::atomic::Ordering::Relaxed);
-            let found = d.st.mount.lookup_in_dir_hint(&raw, name.as_bytes(), start);
+            let found = d.st.mount.lookup_in_dir_search(&raw, &search, start);
             if let Ok((_, block)) = found {
                 d.dir_start_lookup.store(block, core::sync::atomic::Ordering::Relaxed);
             }
             found.map(|(ino, _)| ino)
         } else {
-            let (fresh, child) = d.st.lookup_child_ino_with_inode(d.ino, name)
+            let (fresh, child) = d.st.lookup_child_search_with_inode(d.ino, &search)
                 .map_err(|e| if matches!(e, crate::MountError::NotFound) {
                     VfsError::Enoent
                 } else { crate::rootfs::inode::regular::vfs_error_from_mount(e) })?;
@@ -254,28 +283,7 @@ impl InodeOps for Ext4StatInodeOps {
     }
 
     fn readlink(&self, inode: &Inode) -> KResult<Vec<u8>> {
-        let d = Self::data(inode)?;
-        if !matches!(d.ft, FileType::Symlink) { return Err(VfsError::Einval); }
-        let mount = &d.st.mount;
-        let cached = d.raw_valid.load(core::sync::atomic::Ordering::Acquire);
-        let i = if cached {
-            d.raw.lock().clone()
-        } else {
-            Arc::new(mount.read_inode(d.ino).map_err(|_| VfsError::Eio)?)
-        };
-        if let Some(b) = i.fast_symlink_target() { return Ok(b.to_vec()); }
-        if let Some(target) = d.link_target.lock().as_ref().cloned() { return Ok(target); }
-        let target = if i.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0 {
-            crate::mount::inline::read_inline_data(
-                mount, &i, 0, d.size as usize,
-            ).map_err(|_| VfsError::Eio)?
-        } else {
-            let blk = mount.read_file_block(&i, 0).map_err(|_| VfsError::Eio)?;
-            let n = (d.size as usize).min(blk.len());
-            blk[..n].to_vec()
-        };
-        *d.link_target.lock() = Some(target.clone());
-        Ok(target)
+        super::symlink::read(inode)
     }
 
     fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
@@ -307,13 +315,15 @@ impl InodeOps for Ext4StatInodeOps {
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o7777, vfs::types::S_IFREG);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
+        let crypt = crate::rootfs::inode::crypt::prepare_new(inode, FileType::Regular)?;
+        let metadata = crate::ialloc::CreateMetadata::new(Some(&acl), crypt.as_ref().map(|v| v.context()));
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
         let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
-        let (ino, node) = match d.st.mount.create_anonymous_inode_with_acl(
-            d.ino, acl.mode & 0o7777, uid, gid, &acl, charge, cleanup) {
+        let (ino, node) = match d.st.mount.create_anonymous_inode_with_metadata(
+            d.ino, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup) {
             Ok(v) => v,
             Err(e) => {
                 return Err(crate::rootfs::inode::regular::fs_err(&d.st, e));
@@ -321,7 +331,11 @@ impl InodeOps for Ext4StatInodeOps {
         };
         d.st.orphan_insert(ino);
         d.st.forget_created_ino(ino);
-        Ok(d.st.wrap_created_file(ino, &node))
+        let child = d.st.wrap_created_file(ino, &node);
+        if let Some(crypt) = crypt {
+            crate::rootfs::inode::crypt::publish_new(child.inode(), crypt.finish(ino))?;
+        }
+        Ok(child)
     }
 
     fn unlink(&self, inode: &Inode, name: &str) -> KResult<()> {
@@ -339,19 +353,17 @@ impl InodeOps for Ext4StatInodeOps {
         let ino = ext4_file_ino(target).ok_or(VfsError::Exdev)?;
         let src = d.st.mount.read_inode(ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         if src.is_dir() { return Err(VfsError::Eperm); }
+        if !crate::rootfs::inode::crypt::permitted(inode, target)? { return Err(VfsError::Exdev); }
         // `ext4_link`'s own ceiling — ext4 publishes no `s_max_links`, so the
         // generic `vfs_link` ceiling never fires and this is the only one.
         if crate::rootfs::inode::links::link_max_reached(src.links_count) { return Err(VfsError::Emlink); }
-        match d.st.lookup_child_ino_result(d.ino, name) {
-            Ok(_) => return Err(VfsError::Eexist),
-            Err(crate::MountError::NotFound) => {}
-            Err(e) => return Err(crate::rootfs::inode::regular::vfs_error_from_mount(e)),
-        }
+        let disk_name = crate::rootfs::inode::crypt::create_name(inode, name.as_bytes())?;
+        if Self::name_exists(d, &disk_name)? { return Err(VfsError::Eexist); }
         crate::rootfs::ops::project_inherit_allows_child(&d.st.mount, d.ino, ino)?;
         // Hardlinking a chardev/blockdev/FIFO/socket must plant ITS type, not
         // a blanket DT_REG that is then wrong on disk forever.
         let ftype = crate::rootfs::ops::dirent_dt(&src);
-        d.st.add_hard_link(d.ino, name.as_bytes(), ino, ftype, Some(target))
+        d.st.add_hard_link(d.ino, &disk_name, ino, ftype, Some(target))
             .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         d.invalidate_raw();
         // `ext4_append()` may have grown this directory. Publish the live
@@ -362,11 +374,11 @@ impl InodeOps for Ext4StatInodeOps {
     }
 
     fn symlink(&self, inode: &Inode, name: &str, target: &[u8], ctx: &vfs::CreateCtx) -> KResult<()> {
-        self.symlink_impl(inode, name, target, ctx, true)
+        super::symlink::create(inode, name, target, ctx, true)
     }
 
     fn symlink_unchecked(&self, inode: &Inode, name: &str, target: &[u8], ctx: &vfs::CreateCtx) -> KResult<()> {
-        self.symlink_impl(inode, name, target, ctx, false)
+        super::symlink::create(inode, name, target, ctx, false)
     }
 
     fn mknod(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, ctx: &vfs::CreateCtx) -> KResult<()> {
@@ -385,41 +397,15 @@ impl InodeOps for Ext4StatInodeOps {
 }
 
 impl Ext4StatInodeOps {
-    fn symlink_impl(&self, inode: &Inode, name: &str, target: &[u8], ctx: &vfs::CreateCtx,
-                    check_existing: bool) -> KResult<()> {
-        let d = Self::data(inode)?;
-        if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
-        if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
-        let (uid, gid, _) = d.st.mount.new_inode_owner(ctx, inode, 0o777, 0o777, vfs::types::S_IFLNK);
-        let parent_projid = inode.projid();
-        let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
-            .map_err(crate::MountError::Quota);
-        let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
-            .map_err(crate::MountError::Quota);
-        let parent_raw = d.mutation_parent(inode);
-        let created = match parent_raw.as_ref() {
-            Some(parent) => d.st.mount.create_symlink_with_parent(
-                parent, name.as_bytes(), target, uid, gid, charge, cleanup),
-            None => d.st.mount.create_symlink_with_cleanup(d.ino, name.as_bytes(), target, uid, gid, charge, cleanup),
-        };
-        let ino = match created {
-            Ok(ino) => ino,
-            Err(e) => {
-                return Err(crate::rootfs::inode::regular::vfs_error_from_mount(e));
-            }
-        };
-        d.st.forget_created_ino(ino);
-        d.refresh_namespace_size(inode);
-        Ok(())
-    }
-
     fn mknod_impl(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, ctx: &vfs::CreateCtx,
                   check_existing: bool) -> KResult<()> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
-        if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
+        let disk_name = crate::rootfs::inode::crypt::create_name(inode, name.as_bytes())?;
+        if check_existing && Self::name_exists(d, &disk_name)? { return Err(VfsError::Eexist); }
         let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode, mode, mode);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
+        let metadata = crate::ialloc::CreateMetadata::new(Some(&acl), None);
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
@@ -427,10 +413,10 @@ impl Ext4StatInodeOps {
             .map_err(crate::MountError::Quota);
         let parent_raw = d.mutation_parent(inode);
         let created = match parent_raw.as_ref() {
-            Some(parent) => d.st.mount.create_mknod_with_acl_parent(
-                parent, name.as_bytes(), acl.mode, rdev, uid, gid, &acl, charge, cleanup),
-            None => d.st.mount.create_mknod_with_acl(
-                d.ino, name.as_bytes(), acl.mode, rdev, uid, gid, &acl, charge, cleanup),
+            Some(parent) => d.st.mount.create_mknod_with_metadata_parent(
+                parent, &disk_name, acl.mode, rdev, uid, gid, &metadata, charge, cleanup),
+            None => d.st.mount.create_mknod_with_metadata(
+                d.ino, &disk_name, acl.mode, rdev, uid, gid, &metadata, charge, cleanup),
         };
         let ino = match created {
             Ok(ino) => ino,

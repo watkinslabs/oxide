@@ -70,6 +70,22 @@ fn parse_owner_merges_low_and_high_words() {
 }
 
 #[test]
+fn legacy_owner_codec_ignores_high_words_and_overflows_wide_writes() {
+    let sb = fake_sb_inode_size(256);
+    let mut buf = make_inode_buf(256, S_IFREG | 0o644, 0, 1, [0u8; I_BLOCK_LEN]);
+    stamp_owner(&mut buf, 0x0001_2345, 0x0002_BEEF, true);
+    assert_eq!(u16::from_le_bytes(buf[0x02..0x04].try_into().unwrap()), vfs::idmap::OVERFLOW_UID as u16);
+    assert_eq!(u16::from_le_bytes(buf[0x18..0x1A].try_into().unwrap()), vfs::idmap::OVERFLOW_GID as u16);
+    assert_eq!(&buf[0x78..0x7C], &[0, 0, 0, 0]);
+
+    buf[0x78..0x7A].copy_from_slice(&0x1234u16.to_le_bytes());
+    buf[0x7A..0x7C].copy_from_slice(&0x5678u16.to_le_bytes());
+    let ino = Inode::parse_nouid32(&buf, &sb, true).expect("parse legacy owner");
+    assert_eq!(ino.uid, vfs::idmap::OVERFLOW_UID);
+    assert_eq!(ino.gid, vfs::idmap::OVERFLOW_GID);
+}
+
+#[test]
 fn parse_project_id_when_inode_is_large_enough() {
     let sb = fake_sb_inode_size(256);
     let mut buf = make_inode_buf(256, S_IFREG | 0o644, 0, 1, [0u8; I_BLOCK_LEN]);

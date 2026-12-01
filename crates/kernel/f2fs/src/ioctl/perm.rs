@@ -184,12 +184,6 @@ pub fn admit(r: &Req, c: &Ctx, v: &VolFacts, f: &FileFacts) -> Result<(), Errno>
             want_write(c)
         }
 
-        Req::SetEncryptionPolicy(_) | Req::GetEncryptionPolicy
-        | Req::GetEncryptionPolicyEx { .. } | Req::GetEncryptionNonce
-        | Req::AddEncryptionKey { .. } | Req::RemoveEncryptionKey { .. }
-        | Req::GetEncryptionKeyStatus { .. } => encrypt_enabled(v),
-        Req::GetEncryptionPwsalt => { encrypt_enabled(v)?; want_write(c) }
-
         Req::Gc { .. } => {
             if !c.cap_sys_admin { return Err(Errno::Eperm); }
             if !v.writable { return Err(Errno::Erofs); }
@@ -401,10 +395,6 @@ fn want_write(c: &Ctx) -> Result<(), Errno> {
 }
 
 /// # C: O(1)
-fn encrypt_enabled(v: &VolFacts) -> Result<(), Errno> {
-    if crate::features::has_encrypt(v.features) { Ok(()) } else { Err(Errno::Eopnotsupp) }
-}
-
 /// # C: O(1)
 fn verity_enabled(v: &VolFacts) -> Result<(), Errno> {
     if crate::features::has_verity(v.features) { Ok(()) } else { Err(Errno::Eopnotsupp) }

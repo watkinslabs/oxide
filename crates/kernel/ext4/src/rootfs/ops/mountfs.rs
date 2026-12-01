@@ -67,7 +67,9 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// the exact `!inode->i_nlink` predicate and is what turns the last close
     /// of an unlinked file into an eviction.
     /// # C: O(1)
-    fn drop_inode(&self, inode: &vfs::Inode) -> bool { inode.nlink() == 0 }
+    fn drop_inode(&self, inode: &vfs::Inode) -> bool {
+        inode.nlink() == 0 || fscrypt_vfs::drop_inode(inode)
+    }
 
     /// `s_export_op->fh_to_dentry` (Linux `ext4_fh_to_dentry` →
     /// `ext4_nfs_get_inode`): re-read the inode named by an
@@ -112,6 +114,7 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// the last reference is gone. A still-linked inode is only cleared.
     /// # C: O(N_extents) when it frees, else O(1)
     fn evict_inode(&self, inode: &vfs::Inode) {
+        crate::rootfs::inode::crypt::forget(inode);
         if inode.nlink() == 0 {
             if let Some((st, ino)) = crate::rootfs::ext4_state_of(inode) {
                 if let Err(err) = st.evict_orphan(ino) { inode.mapping_set_error(err as i32); }
@@ -153,8 +156,8 @@ impl vfs::SuperOps for Ext4SuperOps {
         let quota_loaded = (0..vfs::MAXQUOTAS)
             .any(|slot| sb.s_dquot.is_enabled(vfs::QuotaType::from_slot(slot)));
         let mut ctx = crate::mount_opts::parse_data(data, previous.behaviour)?;
-        ctx.admit_remount(previous.behaviour)?;
-        crate::mount_opts::configure_parsed(&mut ctx, &self.st.quota_features(), &mut next, quota_loaded)?;
+        ctx.admit_remount(&previous)?;
+        crate::mount_opts::configure_parsed(&mut ctx, &self.st.fs_features(), &mut next, quota_loaded)?;
         if next.behaviour.noload != previous.behaviour.noload { return Err(vfs::VfsError::Einval); }
         // SAFETY: remount runs in sleepable process context after the VFS sync.
         let mut mode = unsafe { mount.background_active.lock() };
@@ -277,9 +280,10 @@ impl Ext4Mount {
     /// rather than half-mounting. An unknown non-quota option never fails the
     /// mount.
     ///
-    /// Parsing first is not tidiness: the open replays the journal, and
-    /// `noload`/`norecovery` is the option that says not to. It is parsed
-    /// ONCE — the same context the open consumed is the one applied afterwards.
+    /// The first validation resolves the selected superblock. Its on-disk
+    /// defaults then seed the final parse, so unnamed policies survive while
+    /// explicit options override them before journal replay. That final
+    /// context is the one applied after open.
     /// # C: O(N_groups + len(data))
     pub fn open_with_data(
         dev: Arc<dyn block::BlockDevice>,
@@ -294,8 +298,12 @@ impl Ext4Mount {
     pub fn open_with_type(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>, data: &str,
         ext3_readonly: Option<bool>) -> vfs::KResult<Arc<Self>>
     {
-        let ctx = crate::mount_opts::parse_data(data, Default::default())?;
-        Self::open_parsed(dev, dev_t, ctx, ext3_readonly, ext3_readonly.unwrap_or(false))
+        let requested = crate::mount_opts::parse_data(data, Default::default())?;
+        let defaults = crate::Mount::mount_defaults(
+            &*dev, ext3_readonly, requested.superblock_offset(),
+        ).map_err(|_| vfs::VfsError::Einval)?;
+        let ctx = crate::mount_opts::parse_data(data, defaults)?;
+        Self::open_parsed(dev, dev_t, ctx, ext3_readonly.unwrap_or(false))
     }
 
     /// Validate this request's options before sharing an existing tree; apply
@@ -303,28 +311,27 @@ impl Ext4Mount {
     /// # C: O(options + superblocks) plus filesystem I/O on first mount
     pub fn get_tree_bdev(ty: Arc<dyn vfs::FileSystemType>, dev: Arc<dyn block::BlockDevice>,
         dev_t: u64, source: String, data: &str, sb_flags: u64) -> vfs::KResult<Arc<vfs::SuperBlock>> {
-        let ctx = crate::mount_opts::parse_data(data, Default::default())?;
+        let requested = crate::mount_opts::parse_data(data, Default::default())?;
         let ext3_readonly = (ty.name() == "ext3").then_some(sb_flags & SB_RDONLY != 0);
         let key = vfs::new_decode_dev(dev_t as u32);
         vfs::fs::get_tree_bdev(ty, key.into(), source, sb_flags, || {
-            Ok((Self::open_parsed(dev, Some(dev_t), ctx, ext3_readonly, sb_flags & SB_RDONLY != 0)?, None))
+            let defaults = crate::Mount::mount_defaults(
+                &*dev, ext3_readonly, requested.superblock_offset(),
+            ).map_err(|_| vfs::VfsError::Einval)?;
+            let ctx = crate::mount_opts::parse_data(data, defaults)?;
+            Ok((Self::open_parsed(dev, Some(dev_t), ctx, sb_flags & SB_RDONLY != 0)?, None))
         })
     }
 
     fn open_parsed(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>,
-        mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, ext3_readonly: Option<bool>, read_only: bool) -> vfs::KResult<Arc<Self>> {
-        let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
-            .map_err(|_| vfs::VfsError::Einval)?;
-        if !ctx.grpid_specified { ctx.behaviour.grpid = defaults.grpid; }
-        if !ctx.errors_specified { ctx.behaviour.errors = defaults.errors; }
+        mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, read_only: bool) -> vfs::KResult<Arc<Self>> {
         let mount = crate::Mount::open_with_options(dev, false, &mut ctx, read_only)
             .map_err(|err| match err {
                 crate::MountError::ReadOnly => vfs::VfsError::Erofs,
                 crate::MountError::BlockIo => vfs::VfsError::Eio,
                 _ => vfs::VfsError::Einval,
             })?;
-        let st = RootfsState::new(Arc::new(mount));
-        st.apply_parsed_mount_opts(&mut ctx)?;
+        let st = RootfsState::new_configured(Arc::new(mount), &mut ctx)?;
         Self::finish_open(st, dev_t).map_err(|_| vfs::VfsError::Eio)
     }
 

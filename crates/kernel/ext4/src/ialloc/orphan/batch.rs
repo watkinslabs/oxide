@@ -57,7 +57,7 @@ impl Mount {
             }
             let chain_head = Cell::new(head);
             let has_chain = destinations.iter().any(|(_, target)| matches!(target, Destination::Chain(_)));
-            if has_chain { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
+            if has_chain { ranges.push((m.superblock_offset(), SUPERBLOCK_LEN)); }
             let mut apply = |index: usize, bytes: &mut [u8]| {
                 if index < extra.len() { return modify(index, bytes); }
                 let index = index - extra.len();

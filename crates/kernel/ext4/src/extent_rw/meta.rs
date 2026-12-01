@@ -2,7 +2,7 @@ use vfs::Timespec64;
 
 use crate::inode::InodeError;
 use crate::mount::{Mount, MountError};
-use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_ENCRYPT_PW_SALT, SB_OFF_VOLUME_NAME, SUPERBLOCK_LEN};
 use crate::timestamp::{I_ATIME, I_ATIME_EXTRA, I_CTIME, I_CTIME_EXTRA, I_MTIME, I_MTIME_EXTRA,
                        set_crtime, set_xtime};
 
@@ -12,10 +12,6 @@ use crate::timestamp::{I_ATIME, I_ATIME_EXTRA, I_CTIME, I_CTIME_EXTRA, I_MTIME, 
 // timestamp field offsets + their `(base, extra)` codec are owned by
 // `crate::timestamp`.
 const OFF_MODE:        usize = 0x00;
-const OFF_UID_LO:      usize = 0x02;
-const OFF_GID_LO:      usize = 0x18;
-const OFF_UID_HI:      usize = 0x78; // osd2 `l_i_uid_high`
-const OFF_GID_HI:      usize = 0x7A; // osd2 `l_i_gid_high`
 const OFF_FLAGS:        usize = 0x20; // i_flags (chattr flag word)
 const OFF_GENERATION:   usize = 0x64; // i_generation
 const OFF_PROJID:       usize = 0x9C; // i_projid, present in >=160-byte inode
@@ -31,6 +27,33 @@ pub(crate) struct InodeMetaUpdate {
 }
 
 impl Mount {
+    /// Read the persisted fscrypt password salt, if initialized. # C: O(SB read)
+    pub(crate) fn encryption_pwsalt(&self) -> Result<Option<[u8; 16]>, MountError> {
+        let sb = self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN)?;
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&sb[SB_OFF_ENCRYPT_PW_SALT..SB_OFF_ENCRYPT_PW_SALT + 16]);
+        Ok((salt != [0u8; 16]).then_some(salt))
+    }
+
+    /// Persist the first fscrypt password salt and return the durable winner. # C: O(SB rw)
+    pub(crate) fn initialize_encryption_pwsalt(&self, fresh: [u8; 16])
+        -> Result<[u8; 16], MountError> {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
+            let slot = &mut sb[SB_OFF_ENCRYPT_PW_SALT..SB_OFF_ENCRYPT_PW_SALT + fresh.len()];
+            if slot.iter().any(|byte| *byte != 0) {
+                let mut held = [0u8; 16];
+                held.copy_from_slice(slot);
+                return Ok(held);
+            }
+            slot.copy_from_slice(&fresh);
+            crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
+            m.metadata_write(offset, &sb)?;
+            Ok(fresh)
+        })
+    }
+
     /// Namespace mutation time at the precision this filesystem can store. # C: O(1)
     pub(crate) fn current_time(&self) -> Timespec64 {
         let now = Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
@@ -42,10 +65,11 @@ impl Mount {
     /// copies exactly `EXT4_LABEL_MAX` zero-padded bytes. # C: O(SB rw)
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {
         self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
-            let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
             sb[SB_OFF_VOLUME_NAME..SB_OFF_VOLUME_NAME + EXT4_LABEL_MAX].copy_from_slice(label);
             crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
-            m.metadata_write(SUPERBLOCK_OFFSET, &sb)
+            m.metadata_write(offset, &sb)
         })
     }
 
@@ -162,10 +186,7 @@ pub(crate) fn stamp_new_inode_times(b: &mut [u8], isize: usize, now: Timespec64)
 impl Mount {
     pub(crate) fn stamp_inode_meta_fields(&self, b: &mut [u8], meta: InodeMetaUpdate) {
         b[OFF_MODE..OFF_MODE + 2].copy_from_slice(&meta.mode.to_le_bytes());
-        b[OFF_UID_LO..OFF_UID_LO + 2].copy_from_slice(&((meta.uid & 0xFFFF) as u16).to_le_bytes());
-        b[OFF_UID_HI..OFF_UID_HI + 2].copy_from_slice(&((meta.uid >> 16) as u16).to_le_bytes());
-        b[OFF_GID_LO..OFF_GID_LO + 2].copy_from_slice(&((meta.gid & 0xFFFF) as u16).to_le_bytes());
-        b[OFF_GID_HI..OFF_GID_HI + 2].copy_from_slice(&((meta.gid >> 16) as u16).to_le_bytes());
+        crate::inode::stamp_owner(b, meta.uid, meta.gid, self.behaviour().no_uid32);
         let isize = self.sb.inode_size as usize;
         set_xtime(b, isize, I_ATIME, I_ATIME_EXTRA, meta.atime);
         set_xtime(b, isize, I_CTIME, I_CTIME_EXTRA, meta.ctime);

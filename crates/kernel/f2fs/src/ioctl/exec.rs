@@ -16,10 +16,9 @@ use alloc::vec::Vec;
 use sectors::SectorSource;
 use syscall::errno::Errno;
 
-use crate::crypto::KeyId;
 use crate::volume::Volume;
 
-use super::arg::{self, KeySpec};
+use super::arg;
 use super::perm::{Ctx, DstFd};
 use super::reply::Reply;
 use super::req::Req;
@@ -223,77 +222,6 @@ pub fn exec<S: SectorSource>(v: &mut Volume<S>, ino: u32, c: &Ctx, r: &Req)
             Outcome::Reply(Reply::done())
         }
 
-        Req::GetEncryptionPwsalt => {
-            let salt = v.encryption_pwsalt(fresh_salt(v, ino))?;
-            Outcome::Reply(Reply::payload(salt.to_vec()))
-        }
-        Req::GetEncryptionNonce => {
-            let inode = v.read_inode(ino)?;
-            let ctx = v.crypt_context(&inode, ino)?.ok_or(Errno::Enodata)?;
-            Outcome::Reply(Reply::payload(ctx.nonce.to_vec()))
-        }
-        Req::AddEncryptionKey { key, raw } => {
-            if key.flags & ADD_KEY_FLAG_HW_WRAPPED != 0 { return Err(Errno::Eopnotsupp); }
-            // A key named from elsewhere needs a provisioning keyring, which
-            // this build does not have, so no identifier it could name is
-            // present.
-            if key.key_id != 0 { return Err(Errno::Enokey); }
-            let id = match key.spec {
-                KeySpec::Descriptor(d) => v.add_encryption_key_by_descriptor(d, raw)?,
-                KeySpec::Identifier(_) => v.add_encryption_key(raw)?,
-            };
-            // The identifier is DERIVED from the key, so the one the caller
-            // supplied is replaced by the one the key actually has — that is
-            // the whole point of the newer naming scheme.
-            let mut out = alloc::vec![0u8; ADD_KEY_ARG_SIZE as usize];
-            arg::put_key_spec(&mut out, ADD_KEY_SPECIFIER, &spec_of(&id))?;
-            arg::put_u32(&mut out, ADD_KEY_RAW_SIZE, key.raw_size)?;
-            Outcome::Reply(Reply::payload(out))
-        }
-        Req::RemoveEncryptionKey { spec, .. } => {
-            let id = id_of(spec);
-            if !v.remove_encryption_key(&id) { return Err(Errno::Enokey); }
-            let mut out = alloc::vec![0u8; REMOVE_KEY_ARG_SIZE as usize];
-            arg::put_key_spec(&mut out, REMOVE_KEY_SPECIFIER, spec)?;
-            // Nothing holds a key open here, so no removal is ever partial
-            // and no status flag is raised.
-            Outcome::Reply(Reply::payload(out))
-        }
-        Req::GetEncryptionKeyStatus { spec } => {
-            let present = v.holds_encryption_key(&id_of(spec));
-            let mut out = alloc::vec![0u8; KEY_STATUS_ARG_SIZE as usize];
-            arg::put_key_spec(&mut out, KEY_STATUS_SPECIFIER, spec)?;
-            arg::put_u32(&mut out, KEY_STATUS_STATUS,
-                         if present { KEY_STATUS_PRESENT } else { KEY_STATUS_ABSENT })?;
-            if present {
-                // Keys are held per mount rather than per user here, so the
-                // single holder is whoever is asking.
-                arg::put_u32(&mut out, KEY_STATUS_FLAGS, KEY_STATUS_FLAG_ADDED_BY_SELF)?;
-                arg::put_u32(&mut out, KEY_STATUS_USER_COUNT, 1)?;
-            }
-            Outcome::Reply(Reply::payload(out))
-        }
-        Req::SetEncryptionPolicy(bytes) => {
-            v.set_encryption_policy(ino, bytes)?;
-            Outcome::Reply(Reply::done())
-        }
-        Req::GetEncryptionPolicy => {
-            let inode = v.read_inode(ino)?;
-            let ctx = v.crypt_context(&inode, ino)?.ok_or(Errno::Enodata)?;
-            let out = super::policy::encode_v1(&ctx.policy).ok_or(Errno::Einval)?;
-            Outcome::Reply(Reply::payload(out))
-        }
-        Req::GetEncryptionPolicyEx { capacity } => {
-            let inode = v.read_inode(ino)?;
-            let ctx = v.crypt_context(&inode, ino)?.ok_or(Errno::Enodata)?;
-            let body = super::policy::encode_wire(&ctx.policy);
-            if body.len() as u64 > *capacity { return Err(Errno::Eoverflow); }
-            let mut out = alloc::vec![0u8; POLICY_EX_ARG_SIZE as usize];
-            arg::put_u64(&mut out, POLICY_EX_SIZE_FIELD, body.len() as u64)?;
-            out[POLICY_EX_POLICY..POLICY_EX_POLICY + body.len()].copy_from_slice(&body);
-            Outcome::Reply(Reply::payload(out))
-        }
-
         Req::EnableVerity { head, salt, sig } => {
             let log_bs = head.block_size.trailing_zeros() as u8;
             let alg = u8::try_from(head.hash_algorithm).map_err(|_| Errno::Einval)?;
@@ -324,38 +252,6 @@ pub fn exec<S: SectorSource>(v: &mut Volume<S>, ino: u32, c: &Ctx, r: &Req)
         Req::GetFlags | Req::SetFlags(_) | Req::FsGetXattr | Req::FsSetXattr(_) =>
             return Err(Errno::Enotty),
     })
-}
-
-/// The name a policy refers to a key by, for a key a command named.
-/// # C: O(1)
-fn id_of(k: &KeySpec) -> KeyId {
-    match k {
-        KeySpec::Descriptor(d) => KeyId::Descriptor(*d),
-        KeySpec::Identifier(i) => KeyId::Identifier(*i),
-    }
-}
-
-/// The wire form of a key name. # C: O(1)
-fn spec_of(k: &KeyId) -> KeySpec {
-    match k {
-        KeyId::Descriptor(d) => KeySpec::Descriptor(*d),
-        KeyId::Identifier(i) => KeySpec::Identifier(*i),
-    }
-}
-
-/// A salt for a volume that has none yet.
-///
-/// Derived from what the volume already carries rather than drawn from a
-/// generator, because this crate has no medium-independent source and a
-/// constant salt would make every volume's derived keys the same.
-/// # C: O(1)
-fn fresh_salt<S: SectorSource>(v: &Volume<S>, ino: u32) -> [u8; 16] {
-    let mut s = [0u8; 16];
-    let uuid = &v.super_block().uuid;
-    for (i, b) in s.iter_mut().enumerate() {
-        *b = uuid.get(i).copied().unwrap_or(0) ^ (ino.rotate_left(i as u32 * 3) as u8);
-    }
-    s
 }
 
 #[cfg(test)]

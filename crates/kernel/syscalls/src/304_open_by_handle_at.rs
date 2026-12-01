@@ -22,7 +22,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
-use vfs::{File, OpenFlags};
+use vfs::OpenFlags;
 
 use crate::handle_policy::{DecodeCtx, FILEID_IS_CONNECTABLE, FILEID_IS_DIR, HANDLE_HDR,
     MayDecodeFh, decode::O_DIRECTORY, handle_header_check, may_decode_fh, strip_user_flags};
@@ -213,8 +213,10 @@ pub fn sys_open_by_handle_at(args: &SyscallArgs) -> i64 {
     let file_cred = match crate::pathresolve::file_cred_for(cur) {
         Some(cred) => cred, None => return err(Errno::Esrch),
     };
-    let file = File::new_path(&path, oflags, file_cred);
-    if let Err(e) = file.open_hook() { return -(e as i64); }
+    let file = match vfs::file::open_file_path(&path, oflags, file_cred, None) {
+        Ok(file) => file,
+        Err(e) => return -(e as i64),
+    };
     match fdt_alloc(cur, file, flags) { Ok(fd) => fd, Err(rv) => rv }
 }
 

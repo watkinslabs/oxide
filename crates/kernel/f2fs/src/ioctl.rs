@@ -14,7 +14,6 @@
 //! - `spec`:   which commands exist, which stage owns each, and how far the
 //!             argument travels in which direction.
 //! - `arg`:    reading and writing the fixed argument structures.
-//! - `policy`: the encryption policy in the form the ioctl carries it.
 //! - `req`:    one decoded request per command.
 //! - `perm`:   who may issue each command, and in what order refusals happen.
 //! - `facts`:  the volume and file facts the ladder reads.
@@ -28,7 +27,6 @@
 pub mod uapi;
 pub mod spec;
 pub mod arg;
-pub mod policy;
 pub mod req;
 pub mod perm;
 pub mod facts;

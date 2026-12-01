@@ -297,6 +297,9 @@ dependencies = [
  "block",
  "cgroup",
  "crc",
+ "crng",
+ "fscrypt",
+ "fscrypt-vfs",
  "hal",
  "hal-aarch64",
  "hal-x86_64",
@@ -336,6 +339,33 @@ checksum = "7894823fa221401399e2598f8b63f81ac77ff5c63248b7656779bff1632d7d3d"
 dependencies = [
  "hashbrown",
  "ttf-parser",
+]
+
+[[package]]
+name = "fscrypt"
+version = "0.1.0"
+dependencies = [
+ "adiantum",
+ "aes",
+ "block",
+ "blockcipher",
+ "crng",
+ "crypt",
+ "sched",
+ "siphash",
+ "sm4",
+ "sync",
+ "syscall",
+]
+
+[[package]]
+name = "fscrypt-vfs"
+version = "0.1.0"
+dependencies = [
+ "crng",
+ "fscrypt",
+ "syscall",
+ "vfs",
 ]
 
 [[package]]

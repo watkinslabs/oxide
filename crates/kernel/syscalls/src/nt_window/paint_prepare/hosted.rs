@@ -20,6 +20,19 @@ static GUI:Lock<Vec<Entry>>=Lock(Mutex::new(Vec::new()));
 static GDI:Mutex<Option<GdiManager>>=Mutex::new(None);
 static SERIAL:Mutex<()>=Mutex::new(());
 pub(crate) fn milestone(){ENV.with(|e|e.borrow_mut().milestones+=1);}
+pub(crate) mod paint_trace { pub(crate) fn take(_: u32) -> bool { false } }
+pub(crate) mod scroll {
+    pub(crate) mod control_paint {
+        /// # C: O(1)
+        pub(crate) fn finish_for_current(_: super::super::paint_prepare::Prepared, _: Result<bool, ()>) -> u64 {
+            panic!("control paint belongs to the scrollbar fixture")
+        }
+    }
+    pub(crate) mod control_refresh {
+        /// # C: O(1)
+        pub(crate) fn discard(_: u32) { panic!("control refresh belongs to the scrollbar fixture") }
+    }
+}
 const STATUS_PENDING:u64=0x103;
 #[path="hosted_send.rs"]mod send;
 pub fn copy_to_user(_:u64,bytes:&[u8])->Result<(),()>{

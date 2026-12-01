@@ -139,6 +139,7 @@ impl<S: SectorSource> Volume<S> {
         // prepares the new inode's encryption at the same point, before its
         // inode exists.
         let dir_crypt = self.crypt_require_key(&parent, dir)?;
+        let dummy_policy = self.opts.dummy_policy.map(|dummy| dummy.policy());
         let ft = mode::file_type(spec.mode);
         let is_dir = ft == vfs::FileType::Directory;
         // The inode record itself, from the cache the reference keeps them in,
@@ -199,7 +200,7 @@ impl<S: SectorSource> Volume<S> {
         } else if !compressed
             // Inline bytes have no data-unit address for fscrypt to derive an
             // IV from. Linux excludes an encrypted regular file here too.
-            && dir_crypt.is_none()
+            && dir_crypt.is_none() && dummy_policy.is_none()
             && self.opts.inline_data
             && matches!(ft, vfs::FileType::Regular | vfs::FileType::Symlink)
         {
@@ -229,7 +230,8 @@ impl<S: SectorSource> Volume<S> {
             let facts = self.crypt_inode_facts(&child);
             let fs = self.crypt_fs_facts(&child);
             if let Some(ctx) = crate::crypto::inherit::context_for_new(
-                dir_crypt.as_deref(), &facts, &fs, self.fresh_nonce(ino),
+                dir_crypt.as_deref(), dummy_policy.as_ref(), &facts, &fs,
+                self.fresh_nonce(ino),
             ).map_err(|e| e.errno())? {
                 self.crypt_store_new_context(ino, &ctx)?;
             }

@@ -99,7 +99,7 @@ pub mod acl;
 pub mod mode;
 pub mod compress;
 pub mod casefold;
-pub mod crypto;
+pub use fscrypt as crypto;
 pub mod quota;
 pub mod verity;
 pub mod opts;
@@ -142,3 +142,7 @@ pub use volume::{DirEntry, Volume};
 #[cfg(test)]
 #[path = "tests/image.rs"]
 pub(crate) mod test_image;
+
+#[cfg(test)]
+#[path = "tests/crypto.rs"]
+mod crypto_tests;

@@ -36,7 +36,14 @@ fn dir_info(ino: u32) -> crate::crypto::Info {
     let facts = crate::crypto::InodeFacts {
         is_dir: true, is_reg: false, is_symlink: false, casefolded: false,
     };
-    let fs = crate::crypto::FsFacts { max_file_bytes: 1 << 42, blkbits: BLKSIZE_BITS as u8 };
+    let fs = crate::crypto::FsFacts {
+        max_file_bytes: 1 << 42,
+        blkbits: BLKSIZE_BITS as u8,
+        max_name_len: crate::uapi::NAME_LEN,
+        stable_inodes: true,
+        inodes_32bit: true,
+        subblock_data_units: true,
+    };
     crate::crypto::Info::setup(
         &Context { policy: policy(), nonce: nonce() },
         &facts, &fs, &MasterKey::new(&master_bytes()).unwrap(), &[0u8; 16], ino).unwrap()
@@ -145,7 +152,14 @@ fn folding_encrypted_root(names: &[&[u8]]) -> Builder {
     let facts = crate::crypto::InodeFacts {
         is_dir: true, is_reg: false, is_symlink: false, casefolded: true,
     };
-    let fs = crate::crypto::FsFacts { max_file_bytes: 1 << 42, blkbits: BLKSIZE_BITS as u8 };
+    let fs = crate::crypto::FsFacts {
+        max_file_bytes: 1 << 42,
+        blkbits: BLKSIZE_BITS as u8,
+        max_name_len: crate::uapi::NAME_LEN,
+        stable_inodes: true,
+        inodes_32bit: true,
+        subblock_data_units: true,
+    };
     let info = crate::crypto::Info::setup(
         &Context { policy: policy(), nonce: nonce() },
         &facts, &fs, &MasterKey::new(&master_bytes()).unwrap(), &[0u8; 16], ROOT_INO).unwrap();
@@ -252,7 +266,14 @@ fn folding_encrypted_block_root(names: &[&[u8]]) -> Builder {
     let facts = crate::crypto::InodeFacts {
         is_dir: true, is_reg: false, is_symlink: false, casefolded: true,
     };
-    let fs = crate::crypto::FsFacts { max_file_bytes: 1 << 42, blkbits: BLKSIZE_BITS as u8 };
+    let fs = crate::crypto::FsFacts {
+        max_file_bytes: 1 << 42,
+        blkbits: BLKSIZE_BITS as u8,
+        max_name_len: crate::uapi::NAME_LEN,
+        stable_inodes: true,
+        inodes_32bit: true,
+        subblock_data_units: true,
+    };
     let info = crate::crypto::Info::setup(
         &Context { policy: policy(), nonce: nonce() },
         &facts, &fs, &MasterKey::new(&master_bytes()).unwrap(), &[0u8; 16], ROOT_INO).unwrap();

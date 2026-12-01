@@ -283,6 +283,54 @@ impl Mount {
         self.lookup_in_dir_hint(dir_inode, name, 0).map(|(ino, _)| ino)
     }
 
+    /// Lookup a common-fscrypt search record without inventing a second name
+    /// representation. Exact records retain the ordinary indexed fast path;
+    /// abbreviated no-key records compare through their stored digest.
+    /// # C: O(index depth + collisions) or O(N_entries)
+    pub(crate) fn lookup_in_dir_search(&self, dir_inode: &Inode, search: &fscrypt::name::Search,
+        start: u32) -> Result<(u32, u32), MountError> {
+        self.resolve_in_dir_search(dir_inode, search, start).map(|(ino, block, _)| (ino, block))
+    }
+
+    /// Resolve the exact stored name selected by a common-fscrypt search.
+    /// Removal consumes this value rather than reinterpreting a no-key name.
+    /// # C: O(index depth + collisions) or O(N_entries)
+    pub(crate) fn resolve_in_dir_search(&self, dir_inode: &Inode, search: &fscrypt::name::Search,
+        start: u32) -> Result<(u32, u32, Vec<u8>), MountError> {
+        if let Some(name) = search.disk_name() {
+            return self.lookup_in_dir_hint(dir_inode, name, start)
+                .map(|(ino, block)| (ino, block, Vec::from(name)));
+        }
+        if !dir_inode.is_dir() { return Err(MountError::NotDir); }
+        if dir_inode.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0 {
+            let entries = super::inline::read_inline_dir_entries(self, dir_inode)?;
+            return entries.into_iter().find(|(_, _, name, _)| search.matches(name))
+                .map(|(ino, _, name, _)| (ino, 0, name)).ok_or(MountError::NotFound);
+        }
+        if dir_inode.i_flags & EXT4_INDEX_FL != 0 {
+            if let Some((ino, name)) = self.htree_lookup_search(dir_inode, search)? {
+                return Ok((ino, 0, name));
+            }
+        }
+        let bs = u64::from(self.sb.block_size);
+        let nblocks = dir_inode.size.div_ceil(bs) as u32;
+        let start = if nblocks == 0 { 0 } else { start % nblocks };
+        for step in 0..nblocks {
+            let fb = (start + step) % nblocks;
+            let blk = self.read_file_block_meta_shared(dir_inode, fb)?;
+            if let Some(entry) = dir::lookup_matching(&blk, |entry| search.matches(entry))? {
+                return Ok((entry.inode, fb, Vec::from(entry.name)));
+            }
+        }
+        Err(MountError::NotFound)
+    }
+
+    /// Hash one stored directory name using this directory's format policy.
+    /// # C: O(name)
+    pub(crate) fn dir_name_hash(&self, dir_inode: &Inode, name: &[u8]) -> Result<u32, MountError> {
+        crate::htree::stored_name_hash(self, dir_inode, name)
+    }
+
     /// Lookup with the Linux per-directory starting-block hint. The returned
     /// block is meaningful for a linear directory and is fed back into the
     /// in-core inode owner after a successful match. # C: O(N_entries)

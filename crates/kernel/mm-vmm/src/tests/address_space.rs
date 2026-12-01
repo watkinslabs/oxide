@@ -76,6 +76,66 @@ fn fork_subsequent_changes_dont_alias() {
 }
 
 #[test]
+fn vm_file_survives_split_fork_and_parent_unmap() {
+    struct OpenDescription;
+
+    let mm = AddressSpace::new(0).unwrap();
+    let start = uva(0x4100_0000);
+    let owner = Arc::new(OpenDescription);
+    let weak = Arc::downgrade(&owner);
+    let vm_file: VmaFileRef = owner.clone();
+    mm.mmap_with_may_at_file(
+        MmapPlacement::FixedNoReplace(start), 3 * PAGE, r_w(), r_w(),
+        VmaFlags::SHARED,
+        VmaBacking::PhysRange { base_pa: 0x1000_0000, cache: PhysCacheMode::Device },
+        Some(vm_file),
+    ).unwrap();
+    drop(owner);
+
+    mm.mprotect(uva(start.as_u64() + PAGE as u64), PAGE, VmaProt::READ).unwrap();
+    assert_eq!(mm.vma_count(), 3, "mprotect split retains three VMA owners");
+    let child = mm.fork(0).unwrap();
+    mm.munmap(start, 3 * PAGE).unwrap();
+    assert!(weak.upgrade().is_some(), "forked VMA retains vm_file after parent unmap");
+    drop(mm);
+    assert!(weak.upgrade().is_some());
+    drop(child);
+    assert!(weak.upgrade().is_none(), "last VMA retirement releases vm_file");
+}
+
+#[test]
+fn vm_file_identity_participates_in_vma_merge() {
+    struct OpenDescription;
+
+    let mm = AddressSpace::new(0).unwrap();
+    let start = uva(0x4200_0000);
+    let backing = fake_backing();
+    let first: VmaFileRef = Arc::new(OpenDescription);
+    let second: VmaFileRef = Arc::new(OpenDescription);
+    let second_tail = second.clone();
+    mm.mmap_with_may_at_file(
+        MmapPlacement::FixedNoReplace(start), PAGE, VmaProt::READ, VmaProt::READ,
+        VmaFlags::PRIVATE,
+        VmaBacking::File { backing: backing.clone(), off: 0 }, Some(first),
+    ).unwrap();
+    mm.mmap_with_may_at_file(
+        MmapPlacement::FixedNoReplace(uva(start.as_u64() + PAGE as u64)), PAGE,
+        VmaProt::READ, VmaProt::READ, VmaFlags::PRIVATE,
+        VmaBacking::File { backing: backing.clone(), off: PAGE as u64 }, Some(second),
+    ).unwrap();
+
+    assert_eq!(mm.vma_count(), 2,
+        "contiguous mappings from different open descriptions must not merge");
+    mm.mmap_with_may_at_file(
+        MmapPlacement::FixedNoReplace(uva(start.as_u64() + 2 * PAGE as u64)), PAGE,
+        VmaProt::READ, VmaProt::READ, VmaFlags::PRIVATE,
+        VmaBacking::File { backing, off: 2 * PAGE as u64 }, Some(second_tail),
+    ).unwrap();
+    assert_eq!(mm.vma_count(), 2,
+        "contiguous mappings from the same open description may merge");
+}
+
+#[test]
 fn kernel_bytes_never_merges() {
     // Two abutting KernelBytes VMAs with sub-slices of the same blob
     // must NOT merge — each PT_LOAD is treated as a distinct

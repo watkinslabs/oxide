@@ -4,10 +4,7 @@ use net::uapi::{MSG_CMSG_CLOEXEC, MSG_CTRUNC};
 // `deliver` (the only fd-passing consumer) is kernel-gated.
 #[cfg(target_os = "oxide-kernel")]
 use alloc::sync::Arc;
-#[cfg(target_os = "oxide-kernel")]
-
-
-use crate::msg_layout::{MsgLayout, cmsg};
+use crate::msg_layout::{cmsg, MsgLayout};
 use crate::recv_user::RecvUser;
 
 const SOL_SOCKET: i32 = 1;

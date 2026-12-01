@@ -32,6 +32,9 @@ pub struct RootfsState {
     /// by a later incarnation of the same on-disk slot.
     pub(crate) frame_stores: sync::Spinlock<
         BTreeMap<(u32, u32), Weak<super::framecache::Ext4FrameStore>>, sync::Inode>,
+    /// Construction handoff consumed by `set_sb`. Runtime key access goes
+    /// only through the VFS superblock's `s_master_keys` slot.
+    master_keys_handoff: sync::Spinlock<Option<Arc<fscrypt::Keyring>>, sync::Inode>,
     /// O_TMPFILE orphan inodes pending cleanup. `create_anonymous`
     /// inserts; `link_inode` removes; the close-path frees only if the
     /// closed inode is in this set. PER MOUNT.
@@ -53,11 +56,16 @@ impl RootfsState {
     pub fn new(mount: Arc<Mount>) -> Arc<Self> {
         mount.install_self(&mount);
         let wr_start = crate::sysfs::disk::sectors_written(&mount);
+        let master_keys = fscrypt::Keyring::new();
+        if let Some(dummy) = mount.opts().dummy_policy {
+            master_keys.insert_system(dummy.policy().key, fscrypt::mount::dummy_master_key());
+        }
         let st = Arc::new(Self {
             mount,
             wr_start,
             sb: sync::Spinlock::new(Weak::new()),
             frame_stores: sync::Spinlock::new(BTreeMap::new()),
+            master_keys_handoff: sync::Spinlock::new(Some(master_keys)),
             orphans: sync::Spinlock::new(Vec::new()),
             cache_hits:   core::sync::atomic::AtomicU64::new(0),
             cache_misses: core::sync::atomic::AtomicU64::new(0),
@@ -68,11 +76,28 @@ impl RootfsState {
         st
     }
 
-    /// On-disk quota feature bits of this mount. # C: O(1)
-    pub fn quota_features(&self) -> crate::mount_opts::FsQuotaFeatures {
-        crate::mount_opts::FsQuotaFeatures {
+    /// Finalize first-mount options before constructing state derived from
+    /// them, including the common dummy keyring. # C: O(MAXQUOTAS)
+    pub fn new_configured(mount: Arc<Mount>, ctx: &mut crate::mount_opts::Ext4MountOpts)
+        -> vfs::KResult<Arc<Self>>
+    {
+        let feat = crate::mount_opts::Ext4Features {
+            quota: mount.sb.has_quota(),
+            project: mount.sb.has_project(),
+            encrypt: mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0,
+        };
+        let mut next = alloc::boxed::Box::new(mount.opts());
+        crate::mount_opts::configure_parsed(ctx, &feat, &mut next, false)?;
+        mount.set_opts(*next);
+        Ok(Self::new(mount))
+    }
+
+    /// On-disk feature bits used by mount-option admission. # C: O(1)
+    pub fn fs_features(&self) -> crate::mount_opts::Ext4Features {
+        crate::mount_opts::Ext4Features {
             quota: self.mount.sb.has_quota(),
             project: self.mount.sb.has_project(),
+            encrypt: self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0,
         }
     }
 
@@ -111,10 +136,10 @@ impl RootfsState {
     /// path, the deepest chain the stack-depth gate measures.
     #[inline(never)]
     pub fn configure_mount_opts(&self, data: &str, quota_loaded: bool) -> vfs::KResult<()> {
-        let feat = self.quota_features();
+        let feat = self.fs_features();
         let mut next = alloc::boxed::Box::new(self.opts());
         let mut ctx = crate::mount_opts::parse_data(data, next.behaviour)?;
-        ctx.admit_remount(next.behaviour)?;
+        ctx.admit_remount(&next)?;
         crate::mount_opts::configure_parsed(&mut ctx, &feat, &mut next, quota_loaded)?;
         self.mount.set_opts(*next);
         Ok(())
@@ -124,23 +149,14 @@ impl RootfsState {
     /// filesystem's features. The parse ran before the open so `noload` could
     /// be honoured; this is the half that needed the open to have happened.
     /// # C: O(MAXQUOTAS)
-    pub fn apply_parsed_mount_opts(&self, ctx: &mut crate::mount_opts::Ext4MountOpts)
-        -> vfs::KResult<()>
-    {
-        let feat = self.quota_features();
-        let mut next = alloc::boxed::Box::new(self.opts());
-        // Nothing has loaded quota yet on a fresh open, so this is the
-        // first-mount half of the option contract, not the remount half.
-        crate::mount_opts::configure_parsed(ctx, &feat, &mut next, false)?;
-        self.mount.set_opts(*next);
-        Ok(())
-    }
-
     /// Back-stamp the owning VFS `SuperBlock` (`FileSystem::set_sb`). # C: O(1)
     pub fn set_sb(self: &Arc<Self>, sb: Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         self.mount.set_vfs_superblock(sb.clone());
         let live = sb.upgrade().ok_or(vfs::VfsError::Enodev)?;
+        let keys = self.master_keys_handoff.lock().take().ok_or(vfs::VfsError::Eio)?;
+        fscrypt_vfs::install_keyring(&live, keys)?;
         live.set_fs_info(self.clone());
+        live.set_fscrypt_operations(Arc::new(super::inode::crypt::Ext4CryptOps))?;
         // Linux publishes the on-disk timestamp window at mount time,
         // BEFORE the fs is usable, so `timestamp_truncate`
         // clamps utimes/current_time to what ext4 can actually store: whole
@@ -240,16 +256,38 @@ impl RootfsState {
 
     /// Resolve one child without discarding backend lookup errors. # C: O(N_entries)
     pub fn lookup_child_ino_result(&self, dir_ino: u32, name: &str) -> Result<u32, crate::MountError> {
+        self.lookup_child_ino_bytes_result(dir_ino, name.as_bytes())
+    }
+
+    /// Resolve one stored child name without text conversion. # C: O(N_entries)
+    pub(crate) fn lookup_child_ino_bytes_result(&self, dir_ino: u32, name: &[u8])
+        -> Result<u32, crate::MountError> {
         let dir = self.mount.read_inode(dir_ino)?;
-        self.mount.lookup_in_dir(&dir, name.as_bytes())
+        self.mount.lookup_in_dir(&dir, name)
     }
 
     /// Resolve a child and return the authoritative parent image used. # C: O(1) I/O + O(N_entries)
     pub fn lookup_child_ino_with_inode(&self, dir_ino: u32, name: &str)
         -> Result<(crate::inode::Inode, u32), crate::MountError>
     {
+        self.lookup_child_ino_bytes_with_inode(dir_ino, name.as_bytes())
+    }
+
+    /// Resolve one stored child name and retain its authoritative parent image.
+    /// # C: O(1) I/O + O(N_entries)
+    pub(crate) fn lookup_child_ino_bytes_with_inode(&self, dir_ino: u32, name: &[u8])
+        -> Result<(crate::inode::Inode, u32), crate::MountError> {
         let dir = self.mount.read_inode(dir_ino)?;
-        let child = self.mount.lookup_in_dir(&dir, name.as_bytes())?;
+        let child = self.mount.lookup_in_dir(&dir, name)?;
+        Ok((dir, child))
+    }
+
+    /// Resolve one prepared fscrypt search and retain its parent image.
+    /// # C: O(1) I/O + directory lookup
+    pub(crate) fn lookup_child_search_with_inode(&self, dir_ino: u32,
+        search: &fscrypt::name::Search) -> Result<(crate::inode::Inode, u32), crate::MountError> {
+        let dir = self.mount.read_inode(dir_ino)?;
+        let child = self.mount.lookup_in_dir_search(&dir, search, 0)?.0;
         Ok((dir, child))
     }
 

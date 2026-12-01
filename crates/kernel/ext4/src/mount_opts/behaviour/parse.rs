@@ -25,6 +25,8 @@ pub const OPT_DELALLOC: &str = "delalloc";
 pub const OPT_NODELALLOC: &str = "nodelalloc";
 pub const OPT_BLOCK_VALIDITY: &str = "block_validity";
 pub const OPT_NOBLOCK_VALIDITY: &str = "noblock_validity";
+pub const OPT_NOUID32: &str = "nouid32";
+pub const OPT_DEBUG: &str = "debug";
 pub const OPT_NOLOAD: &str = "noload";
 pub const OPT_NORECOVERY: &str = "norecovery";
 pub const OPT_WARN_ON_ERROR: &str = "warn_on_error";
@@ -44,10 +46,10 @@ pub const OPT_USER_XATTR: &str = "user_xattr";
 pub const OPT_AUTO_DA_ALLOC: &str = "auto_da_alloc";
 pub const OPT_NOAUTO_DA_ALLOC: &str = "noauto_da_alloc";
 pub const OPT_INODE_READAHEAD_BLKS: &str = "inode_readahead_blks";
+pub const OPT_DEBUG_WANT_EXTRA_ISIZE: &str = "debug_want_extra_isize";
 pub const OPT_DIOREAD_NOLOCK: &str = "dioread_nolock";
 pub const OPT_DIOREAD_LOCK: &str = "dioread_lock";
 pub const OPT_NODIOREAD_NOLOCK: &str = "nodioread_nolock";
-pub const OPT_PREFETCH_BLOCK_BITMAPS: &str = "prefetch_block_bitmaps";
 pub const OPT_NO_PREFETCH_BLOCK_BITMAPS: &str = "no_prefetch_block_bitmaps";
 pub const OPT_NOMBCACHE: &str = "nombcache";
 pub const OPT_NO_MBCACHE: &str = "no_mbcache";
@@ -101,6 +103,8 @@ impl Ext4Behaviour {
             "nogrpid" | "sysvgroups" => { flag(val)?; self.grpid = false; }
             "bsddf" => { flag(val)?; self.minix_df = false; }
             "minixdf" => { flag(val)?; self.minix_df = true; }
+            OPT_NOUID32 => { flag(val)?; self.no_uid32 = true; }
+            OPT_DEBUG => { flag(val)?; self.debug = true; }
             OPT_BLOCK_VALIDITY => { flag(val)?; self.block_validity = true; }
             OPT_NOBLOCK_VALIDITY => { flag(val)?; self.block_validity = false; }
             // Two spellings of one answer: do not replay the journal.
@@ -125,11 +129,18 @@ impl Ext4Behaviour {
                 }
                 self.inode_readahead_blks = n;
             }
+            OPT_DEBUG_WANT_EXTRA_ISIZE => {
+                let n = number(value(val)?)?;
+                // Linux requires room for a field of at least four bytes and
+                // keeps the inode tail naturally two-byte aligned. The inode
+                // size supplies the upper bound during mount admission.
+                if n < 4 || n & 1 != 0 { return Err(VfsError::Einval); }
+                self.want_extra_isize = n;
+            }
             OPT_DIOREAD_NOLOCK => { flag(val)?; self.dio_read_nolock = true; }
             OPT_DIOREAD_LOCK | OPT_NODIOREAD_NOLOCK => {
                 flag(val)?; self.dio_read_nolock = false;
             }
-            OPT_PREFETCH_BLOCK_BITMAPS => { flag(val)?; self.prefetch_block_bitmaps = true; }
             OPT_NO_PREFETCH_BLOCK_BITMAPS => { flag(val)?; self.prefetch_block_bitmaps = false; }
             OPT_NOMBCACHE | OPT_NO_MBCACHE => { flag(val)?; self.mbcache = false; }
             OPT_STRIPE => self.stripe = number(value(val)?)?,

@@ -4,7 +4,7 @@ mod batch;
 use alloc::vec::Vec;
 use crate::inode::{Inode, I_OFF_DTIME, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
 use crate::mount::{Mount, MountError};
-use crate::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+use crate::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_LEN};
 
 const ORPHAN_FILE_MAGIC: u32 = 0x0B10_CA04;
 
@@ -218,7 +218,7 @@ impl Mount {
             let off = self.inode_byte_offset(ino)?;
             ranges.push((off, self.sb.inode_size as usize));
         }
-        if head.is_some() { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
+        if head.is_some() { ranges.push((self.superblock_offset(), SUPERBLOCK_LEN)); }
         let published = self.metadata_modify_ranges_if(&ranges, |index, bytes| {
             if index < extra.len() { return modify(index, bytes); }
             if !enroll() { return Ok(()); }
@@ -241,7 +241,7 @@ impl Mount {
 
     /// Read the persistent orphan-list head. # C: O(1) metadata read
     pub fn read_sb_last_orphan(&self) -> Result<u32, MountError> {
-        let buf = self.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+        let buf = self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN)?;
         Ok(u32::from_le_bytes([
             buf[SB_OFF_LAST_ORPHAN], buf[SB_OFF_LAST_ORPHAN + 1],
             buf[SB_OFF_LAST_ORPHAN + 2], buf[SB_OFF_LAST_ORPHAN + 3],
@@ -278,12 +278,13 @@ impl Mount {
     fn reject_orphan(&self, legacy_head: bool) -> Result<(), MountError> {
         use crate::superblock::{EXT4_ERROR_FS, SB_OFF_STATE};
         self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
-            let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
             let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
             sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
             if legacy_head { sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4].fill(0); }
             crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
-            m.metadata_write(SUPERBLOCK_OFFSET, &sb)
+            m.metadata_write(offset, &sb)
         })?;
         crate::rootfs::fserror::report_mount(self, MountError::BadBlock);
         Ok(())
@@ -303,6 +304,8 @@ impl Mount {
             let (raw, _) = self.read_inode_bytes(ino)?;
             if !inode.is_reg() || inode.links_count != 0 || Self::ea_inode_refcount(&raw) != 0 { return Ok(false); }
         }
+        #[cfg(feature = "debug-mount")]
+        self.debug_orphan_recovery(&inode);
         if inode.links_count == 0 {
             self.free_orphan_inode_inner(ino, true)?;
         } else {
@@ -378,7 +381,7 @@ impl Mount {
             let off = self.inode_byte_offset(previous)?;
             ranges.push((off, self.sb.inode_size as usize));
         }
-        if head.is_some() { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
+        if head.is_some() { ranges.push((self.superblock_offset(), SUPERBLOCK_LEN)); }
         if let Some((_, phys, _)) = &file {
             ranges.push((*phys * u64::from(self.sb.block_size), self.sb.block_size as usize));
         }

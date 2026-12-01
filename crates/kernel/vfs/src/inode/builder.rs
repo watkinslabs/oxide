@@ -141,6 +141,7 @@ impl InodeBuilder {
             i_op: self.i_op,
             i_fop: self.i_fop,
             i_private: self.private,
+            i_crypt_info: Spinlock::new(None),
             poll_subs: self.poll_subs,
             seal_carrier: self.seal_carrier,
             owner_persist: self.owner_persist,

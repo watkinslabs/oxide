@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use vfs::{File, FileType, KResult, LookupFlags, OpenFlags, VfsError, VfsPath};
+use vfs::{FileType, KResult, LookupFlags, OpenFlags, VfsError, VfsPath};
 use vfs::namei::root_dentry;
 
 /// Linux `kernel_read_file_from_path()` accepts dictionary files through its
@@ -47,10 +47,8 @@ pub(super) fn read_dictionary(path: &str) -> KResult<Vec<u8>> {
     vfs::inode_permission(resolved.inode(), vfs::MAY_READ, &cred)?;
     let length = usize::try_from(resolved.inode().size()).map_err(|_| VfsError::Einval)?;
     if length > MAX_DICTIONARY_BYTES { return Err(VfsError::Einval); }
-    let file = File::new_path(&resolved, OpenFlags::O_RDONLY,
-        sched::cred::current_vfs_file_cred(),
-    );
-    file.open_hook()?;
+    let file = vfs::file::open_file_path(&resolved, OpenFlags::O_RDONLY,
+        sched::cred::current_vfs_file_cred(), None)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(length).map_err(|_| VfsError::Enomem)?;
     while bytes.len() < length {

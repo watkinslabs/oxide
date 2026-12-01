@@ -48,13 +48,7 @@ impl Mount {
         }
     }
 
-    /// Transfer an indexed in-core PA cluster to the durable bitmap. This is
-    /// Linux's `ext4_mb_mark_diskspace_used()` boundary.
-    /// # C: O(block_size)
-    pub(crate) fn claim_prealloc_block(&self, phys: u64) -> Result<bool, MountError> {
-        self.claim_prealloc_block_with_flags(phys, crate::balloc::reserve::ReserveFlags::DATA)
-    }
-
+    /// Transfer an indexed in-core PA cluster to the durable bitmap. # C: O(block_size)
     pub(crate) fn claim_prealloc_block_with_flags(&self, phys: u64, flags: crate::balloc::reserve::ReserveFlags)
         -> Result<bool, MountError> {
         let claim = |m: &Mount| m.claim_prealloc_block_inner(phys, flags);

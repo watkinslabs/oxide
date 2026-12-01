@@ -18,20 +18,24 @@ use super::{support, FscryptError};
 
 /// The context a new child of `parent` is created with.
 ///
-/// `None` when the parent is not encrypted: an unencrypted directory's
-/// children are unencrypted, and nothing is inherited.
+/// When the parent is unencrypted, `dummy` is the mount's optional testing
+/// policy.  This is Linux's `fscrypt_policy_to_inherit()` order: a real parent
+/// policy always wins; otherwise `test_dummy_encryption` supplies the policy.
 ///
 /// The nonce must be fresh randomness. Reusing one across files gives them the
 /// same per-file key, which is the whole thing the nonce prevents.
 /// # C: O(1)
 pub fn context_for_new(
     parent: Option<&Info>,
+    dummy: Option<&Policy>,
     child: &InodeFacts,
     fs: &FsFacts,
     nonce: [u8; FILE_NONCE_SIZE],
 ) -> Result<Option<Context>, FscryptError> {
-    let Some(dir) = parent else { return Ok(None) };
-    let policy = *dir.policy();
+    let policy = match parent {
+        Some(dir) => *dir.policy(),
+        None => match dummy { Some(policy) => *policy, None => return Ok(None) },
+    };
     // The parent's policy has to be usable for what the CHILD is: a policy
     // that is fine on a plain directory can be refused on a case-folding one,
     // and refusing at creation is what keeps the tree consistent.

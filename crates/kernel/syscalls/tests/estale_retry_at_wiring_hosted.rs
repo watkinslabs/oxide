@@ -82,12 +82,12 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 struct FlakyDir { stale_for: u32, calls: AtomicU32, target: Mutex<Option<InodeRef>> }
 
 impl InodeOps for FlakyDir {
-    fn lookup(&self, inode: &vfs::inode::Inode, name: &str) -> vfs::KResult<InodeRef> {
+    fn lookup(&self, inode: &vfs::inode::Inode, name: &str) -> vfs::KResult<vfs::InodeHold> {
         let d = inode.private::<FlakyDir>().unwrap();
         let n = d.calls.fetch_add(1, Ordering::SeqCst);
         if name != "thing" { return Err(VfsError::Enoent); }
         if n < d.stale_for { return Err(namei_common::STALE_MARKER); }
-        Ok(d.target.lock().unwrap().clone().unwrap())
+        Ok(vfs::InodeHold::acquire(&d.target.lock().unwrap().as_ref().unwrap()))
     }
 }
 

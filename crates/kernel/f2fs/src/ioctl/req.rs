@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use syscall::errno::Errno;
 
-use super::arg::{self, AddKey, FsxAttr, KeySpec, ReadMetadata, VerityEnableHead};
+use super::arg::{self, FsxAttr, ReadMetadata, VerityEnableHead};
 use super::uapi::*;
 
 /// What the caller asked for, decoded.
@@ -28,14 +28,6 @@ pub enum Req {
     VolatileWrite,
     Shutdown(u32),
     Fitrim { start: u64, len: u64, minlen: u64 },
-    SetEncryptionPolicy(Vec<u8>),
-    GetEncryptionPolicy,
-    GetEncryptionPolicyEx { capacity: u64 },
-    GetEncryptionPwsalt,
-    GetEncryptionNonce,
-    AddEncryptionKey { key: AddKey, raw: Vec<u8> },
-    RemoveEncryptionKey { spec: KeySpec, all_users: bool },
-    GetEncryptionKeyStatus { spec: KeySpec },
     Gc { sync: bool },
     GcRange { sync: bool, start: u64, len: u64 },
     WriteCheckpoint,
@@ -86,7 +78,7 @@ pub struct Extra {
 /// arguments interleave a capability test with their shape tests, and the
 /// order between them is observable.
 /// # C: O(payload bytes)
-pub fn decode(cmd: u32, p: &[u8], x: &Extra, cap_sys_admin: bool) -> Result<Req, Errno> {
+pub fn decode(cmd: u32, p: &[u8], x: &Extra, _cap_sys_admin: bool) -> Result<Req, Errno> {
     Ok(match cmd {
         START_ATOMIC_WRITE => Req::StartAtomicWrite { replace: false },
         START_ATOMIC_REPLACE => Req::StartAtomicWrite { replace: true },
@@ -99,28 +91,6 @@ pub fn decode(cmd: u32, p: &[u8], x: &Extra, cap_sys_admin: bool) -> Result<Req,
             len: arg::u64_at(p, 8)?,
             minlen: arg::u64_at(p, 16)?,
         },
-        SET_ENCRYPTION_POLICY => Req::SetEncryptionPolicy(p.to_vec()),
-        GET_ENCRYPTION_POLICY => Req::GetEncryptionPolicy,
-        GET_ENCRYPTION_POLICY_EX =>
-            Req::GetEncryptionPolicyEx { capacity: arg::u64_at(p, POLICY_EX_SIZE_FIELD)? },
-        GET_ENCRYPTION_PWSALT => Req::GetEncryptionPwsalt,
-        GET_ENCRYPTION_NONCE => Req::GetEncryptionNonce,
-        ADD_ENCRYPTION_KEY => {
-            let key = arg::add_key(p, cap_sys_admin)?;
-            // The copy layer fetched exactly `raw_size` bytes; a shorter one
-            // means it could not, which is the caller's fault, not a shape
-            // error in the argument.
-            if x.first.len() != key.raw_size as usize { return Err(Errno::Efault); }
-            Req::AddEncryptionKey { key, raw: x.first.clone() }
-        }
-        REMOVE_ENCRYPTION_KEY => Req::RemoveEncryptionKey {
-            spec: arg::remove_key(p, cap_sys_admin)?, all_users: false,
-        },
-        REMOVE_ENCRYPTION_KEY_ALL_USERS => Req::RemoveEncryptionKey {
-            spec: arg::remove_key(p, cap_sys_admin)?, all_users: true,
-        },
-        GET_ENCRYPTION_KEY_STATUS =>
-            Req::GetEncryptionKeyStatus { spec: arg::key_status(p)? },
         GARBAGE_COLLECT => Req::Gc { sync: arg::u32_at(p, 0)? != 0 },
         GARBAGE_COLLECT_RANGE => Req::GcRange {
             sync: arg::u32_at(p, 0)? != 0,

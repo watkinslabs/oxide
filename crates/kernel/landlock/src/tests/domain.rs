@@ -15,7 +15,7 @@ fn dir_inode(ino: u64) -> vfs::InodeRef {
 }
 
 fn child(parent: &Arc<Dentry>, name: &str, ino: u64) -> Arc<Dentry> {
-    vfs::d_add(parent, name, dir_inode(ino))
+    vfs::d_add(parent, name, vfs::InodeHold::adopt(dir_inode(ino)))
 }
 
 fn path(dentry: Arc<Dentry>) -> VfsPath {

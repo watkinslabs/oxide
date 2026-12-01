@@ -84,17 +84,13 @@ impl<S: SectorSource> Volume<S> {
     }
     /// A nonce for a newly encrypted inode.
     ///
-    /// Derived from the volume's own identity and the inode number rather
-    /// than from a generator this crate does not have, so two inodes on one
-    /// volume never share one and two volumes never produce the same pair.
+    /// Linux requires fresh randomness, not a merely unique deterministic
+    /// value: revealing one nonce must not reveal another.
     /// # C: O(1)
     pub(crate) fn fresh_nonce(&self, ino: u32) -> [u8; crypto::uapi::FILE_NONCE_SIZE] {
+        let _ = ino;
         let mut n = [0u8; crypto::uapi::FILE_NONCE_SIZE];
-        for (i, b) in n.iter_mut().enumerate() {
-            *b = self.sb.uuid.get(i).copied().unwrap_or(0)
-                ^ (ino.rotate_left(i as u32 * 5) as u8)
-                ^ (self.cp.version as u8);
-        }
+        crng::fill(&mut n);
         n
     }
 
@@ -114,12 +110,8 @@ impl<S: SectorSource> Volume<S> {
             name: crypto::uapi::XATTR_NAME.to_vec(),
             value: bytes[..used].to_vec(),
         });
-        self.store_xattrs(ino, &attrs)?;
-        self.stamp_inode(ino, |b| {
-            let at = crate::uapi::I_FLAGS;
-            let held = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-            crate::volume::dnode::put32(b, at, held | crate::flags::F2FS_ENCRYPT_FL);
-        })
+        self.store_xattrs_with_update(ino, &attrs, None,
+            Some(inode.flags | crate::flags::F2FS_ENCRYPT_FL), None)
     }
 
     /// The context an encrypted inode stores, or `None` if it is not
@@ -132,32 +124,116 @@ impl<S: SectorSource> Volume<S> {
     pub(crate) fn crypt_context(&self, inode: &Inode, ino: u32)
         -> Result<Option<Context>, Errno> {
         if !inode.encrypted() { return Ok(None); }
-        let area = self.xattr_area(inode, ino)?;
-        let raw: Vec<u8> =
-            crate::xattr::get(&area, XATTR_INDEX_ENCRYPTION, crypto::uapi::XATTR_NAME)
-                .map_err(|_| Errno::Eio)?
-                .ok_or(Errno::Enodata)?;
+        let raw = self.crypt_context_raw(inode, ino)?.ok_or(Errno::Enodata)?;
         crypto::policy::parse(&raw).map(Some).map_err(|e| e.errno())
     }
 
-    /// Read the medium and build this inode's key, caching it.
-    ///
-    /// `Ok(None)` covers BOTH an unencrypted inode and an encrypted one whose
-    /// key is absent; the callers below separate the two by the inode's own
-    /// flag, so this one place never has to decide which of them a given caller
-    /// can proceed without.
-    /// # C: O(region bytes) once per inode
+    /// Raw stored context for common ioctl error ordering. # C: O(region bytes)
+    pub(crate) fn crypt_context_raw(&self, inode: &Inode, ino: u32)
+        -> Result<Option<Vec<u8>>, Errno> {
+        let area = self.xattr_area(inode, ino)?;
+        crate::xattr::get(&area, XATTR_INDEX_ENCRYPTION, crypto::uapi::XATTR_NAME)
+            .map_err(|_| Errno::Eio)
+    }
+
+    /// Persist a context and the encrypted flag through one inode update. # C: O(region bytes)
+    pub(crate) fn crypt_set_context(&mut self, ino: u32, raw: &[u8], now: (u64, u32))
+        -> Result<(), Errno> {
+        self.writable_or_err()?;
+        self.dquot_initialize(ino)?;
+        let inode = self.read_inode(ino)?;
+        if ino == self.root_ino() && crate::features::has_lost_found(self.sb.feature) {
+            return Err(Errno::Eperm);
+        }
+        let area = self.xattr_area(&inode, ino)?;
+        let mut attrs = crate::xattr::list(&area).map_err(|_| Errno::Eio)?;
+        if attrs.iter().any(|attr| attr.index == XATTR_INDEX_ENCRYPTION
+            && attr.name == crypto::uapi::XATTR_NAME)
+        { return Err(Errno::Eexist); }
+        attrs.push(crate::xattr::Attr { index: XATTR_INDEX_ENCRYPTION,
+            name: crypto::uapi::XATTR_NAME.to_vec(), value: raw.to_vec() });
+        self.store_xattrs_with_update(ino, &attrs, None,
+            Some(inode.flags | crate::flags::F2FS_ENCRYPT_FL), Some(now))?;
+        self.crypt_forget(ino);
+        Ok(())
+    }
+
+    /// Resolve the canonical VFS inode that owns `i_crypt_info`. # C: O(log inodes)
+    fn crypt_owner(&self, ino: u32) -> Result<Arc<dyn crypto::InfoOwner>, Errno> {
+        let sb = self.crypt_superblock()?;
+        let inode = match sb.ilookup(u64::from(ino)) {
+            Some(inode) => inode,
+            #[cfg(test)]
+            None => {
+                let stored = self.read_inode(ino)?;
+                let ft = crate::mode::file_type(stored.mode);
+                let flags = if stored.encrypted() { vfs::inode::S_ENCRYPTED } else { 0 };
+                let held = sb.iget(u64::from(ino), || vfs::InodeHold::adopt(vfs::InodeBuilder::new(
+                    u64::from(ino), vfs::mk_mode(ft, crate::mode::perm(stored.mode)),
+                    vfs::default_inode_ops(), vfs::default_file_ops(),
+                ).sb(Arc::downgrade(&sb)).i_flags(flags).build()));
+                let inode = held.inode().clone();
+                self.crypt_test_inodes.borrow_mut().insert(ino, held);
+                inode
+            }
+            #[cfg(not(test))]
+            None => return Err(Errno::Eio),
+        };
+        Ok(fscrypt_vfs::inode_owner(&inode))
+    }
+
+    /// Resolve the sole superblock that owns all mounted fscrypt state. # C: O(1)
+    fn crypt_superblock(&self) -> Result<Arc<vfs::superblock::SuperBlock>, Errno> {
+        let sb = match self.vfs_sb.upgrade() {
+            Some(sb) => sb,
+            #[cfg(test)]
+            None => self.crypt_test_superblock(),
+            #[cfg(not(test))]
+            None => return Err(Errno::Eio),
+        };
+        Ok(sb)
+    }
+
+    /// Resolve the sole keyring stored in `s_master_keys`. # C: O(1)
+    pub(crate) fn crypt_keyring(&self) -> Result<Arc<crypto::Keyring>, Errno> {
+        let sb = self.crypt_superblock()?;
+        fscrypt_vfs::keyring(&sb).ok_or(Errno::Eio)
+    }
+
+    /// Build the real VFS ownership graph for raw-volume crypto tests. # C: O(1)
+    #[cfg(test)]
+    fn crypt_test_superblock(&self) -> Arc<vfs::superblock::SuperBlock> {
+        if let Some(sb) = self.crypt_test_sb.borrow().as_ref() { return sb.clone(); }
+        let ty: Arc<dyn vfs::FileSystemType> = vfs::fs::FsType::new(
+            "f2fs-crypto-test", crate::uapi::F2FS_SUPER_MAGIC,
+            vfs::fs::FsFlags::FS_REQUIRES_DEV,
+            alloc::boxed::Box::new(|_, _, _, _, _, _| unreachable!("test volume already mounted")),
+        );
+        let ops = Arc::new(vfs::superblock::SimpleSuperOps {
+            magic: crate::uapi::F2FS_SUPER_MAGIC,
+            block_size: crate::uapi::BLKSIZE as u32,
+            options: alloc::string::String::new(),
+        });
+        let sb = vfs::superblock::SuperBlock::new(ty, ops, crate::uapi::F2FS_SUPER_MAGIC,
+            0xF2F5_C7A0, crate::uapi::BLKSIZE as u32,
+            alloc::string::String::from("f2fs-crypto-test"), Arc::new(()));
+        let keys = self.master_keys_handoff.as_ref().expect("test mount keyring handoff").clone();
+        fscrypt_vfs::install_keyring(&sb, keys).expect("one test keyring owner");
+        *self.crypt_test_sb.borrow_mut() = Some(sb.clone());
+        sb
+    }
+
+    /// Read the medium and build this inode's key in its canonical slot.
+    /// `Ok(None)` covers plaintext and absent-key inodes. # C: O(region bytes) once per inode
     #[inline(never)]
     fn crypt_resolve(&self, inode: &Inode, ino: u32) -> Result<Option<Arc<Info>>, Errno> {
         let Some(ctx) = self.crypt_context(inode, ino)? else { return Ok(None) };
-        let Some(mk) = self.fscrypt_keys.get(&ctx.policy.key) else { return Ok(None) };
+        let owner = self.crypt_owner(ino)?;
         let facts = self.crypt_inode_facts(inode);
         let fs = self.crypt_fs_facts(inode);
-        let info = Info::setup_inline(&ctx, &facts, &fs, mk, &self.sb.uuid, ino,
-                                      &self.inline_crypto()).map_err(|e| e.errno())?;
-        let held = Arc::new(info);
-        self.crypt_cache.borrow_mut().insert(ino, held.clone());
-        Ok(Some(held))
+        self.crypt_keyring()?.setup(&ctx.policy.key, &owner, |mk|
+            Info::setup_inline(&ctx, &facts, &fs, mk, &self.sb.uuid, ino,
+                               &self.inline_crypto())).map_err(|e| e.errno())
     }
 
     /// Establish this inode's key if it is not established already, WITHOUT
@@ -170,7 +246,7 @@ impl<S: SectorSource> Volume<S> {
     /// # C: O(1) once resolved, O(region bytes) on the first touch
     pub(crate) fn crypt_setup_info(&self, inode: &Inode, ino: u32)
         -> Result<Option<Arc<Info>>, Errno> {
-        if let Some(held) = self.crypt_cache.borrow().get(&ino).cloned() { return Ok(Some(held)); }
+        if let Some(held) = self.crypt_owner(ino)?.get() { return Ok(Some(held)); }
         self.crypt_resolve(inode, ino)
     }
 
@@ -212,22 +288,24 @@ impl<S: SectorSource> Volume<S> {
     pub(crate) fn crypt_info_held(&self, inode: &Inode, ino: u32)
         -> Result<Option<Arc<Info>>, Errno> {
         if !inode.encrypted() { return Ok(None); }
-        self.crypt_cache.borrow().get(&ino).cloned().ok_or(Errno::Enokey).map(Some)
+        self.crypt_owner(ino)?.get().ok_or(Errno::Enokey).map(Some)
     }
 
     /// Whether a record is in hand for `ino`, for a test asking whether an
     /// operation's entry point resolved one. # C: O(log resolved inodes)
     #[cfg(test)]
     pub(crate) fn crypt_is_held(&self, ino: u32) -> bool {
-        self.crypt_cache.borrow().contains_key(&ino)
+        self.crypt_owner(ino).ok().and_then(|owner| owner.get()).is_some()
     }
 
     /// Drop what is held for one inode, because the file behind the number has
     /// changed: it was freed, or it has just been given a policy.
     /// # C: O(log resolved inodes)
-    pub(crate) fn crypt_forget(&self, ino: u32) { self.crypt_cache.borrow_mut().remove(&ino); }
-
-    /// Drop everything, because the key table changed underneath it.
-    /// # C: O(resolved inodes)
-    pub(crate) fn crypt_forget_all(&self) { self.crypt_cache.borrow_mut().clear(); }
+    pub(crate) fn crypt_forget(&self, ino: u32) {
+        if let (Ok(owner), Ok(keys)) = (self.crypt_owner(ino), self.crypt_keyring()) {
+            keys.forget(&owner);
+        }
+        #[cfg(test)]
+        self.crypt_test_inodes.borrow_mut().remove(&ino);
+    }
 }

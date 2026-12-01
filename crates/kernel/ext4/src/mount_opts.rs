@@ -28,9 +28,10 @@ pub use flags::{EXT4_MOUNT_GRPQUOTA, EXT4_MOUNT_PRJQUOTA, EXT4_MOUNT_QUOTA,
                 EXT4_MOUNT_QUOTA_MASK, EXT4_MOUNT_USRQUOTA, jqfmt_from_name, jqfmt_name,
                 limit_bit};
 pub use behaviour::{DataErrorPolicy, DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour};
-pub use ctx::{Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
-pub use consistency::check_quota_consistency;
-pub use apply::apply_quota_options;
+pub use ctx::{Ext4MountOpts, Ext4Features, Ext4SbOpts};
+pub(crate) use ctx::JournalTarget;
+pub use consistency::{check_encryption_consistency, check_quota_consistency};
+pub use apply::{apply_encryption_options, apply_quota_options};
 pub use recovery::{JournalRecovery, recovery_action};
 
 /// Parse and intra-string-validate one mount-data string, on top of the
@@ -55,12 +56,14 @@ pub fn parse_data(data: &str, behaviour: Ext4Behaviour)
 /// # C: O(MAXQUOTAS)
 pub fn configure_parsed(
     ctx: &mut Ext4MountOpts,
-    feat: &FsQuotaFeatures,
+    feat: &Ext4Features,
     sb: &mut Ext4SbOpts,
     quota_loaded: bool,
 ) -> vfs::KResult<()> {
     check_quota_consistency(ctx, feat, sb, quota_loaded)?;
+    check_encryption_consistency(ctx, feat, sb)?;
     apply_quota_options(ctx, feat, sb);
+    apply_encryption_options(ctx, sb);
     Ok(())
 }
 
@@ -77,7 +80,7 @@ pub fn configure_parsed(
 #[inline(never)]
 pub fn configure(
     data: &str,
-    feat: &FsQuotaFeatures,
+    feat: &Ext4Features,
     sb: &mut Ext4SbOpts,
     quota_loaded: bool,
 ) -> vfs::KResult<()> {

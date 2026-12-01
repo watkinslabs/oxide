@@ -8,7 +8,6 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 use fs::pipe::{make_pipe_inode, pipe_data, queued};

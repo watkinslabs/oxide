@@ -215,6 +215,7 @@ pub fn build_user_stack_in(
     for (words, (key, value)) in vector[aux_base..].chunks_exact_mut(2).zip(auxv) {
         words.copy_from_slice(&[key, value]);
     }
+    vector[aux_base + 2 * AUXV_PAIRS..].copy_from_slice(&[AT_NULL, 0]);
     let len = core::mem::size_of_val(vector.as_slice());
     let sp = cursor.checked_sub(len as u64)? & !0xf;
     if sp != plan.sp { return None; }

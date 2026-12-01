@@ -49,11 +49,6 @@ impl Mount {
         vfs::quota::prepare_reserved_space_release(sb, ids, bytes).map(Some).map_err(MountError::Quota)
     }
 
-    /// Charge/release quota for an exact on-disk i_blocks delta. # C: O(MAXQUOTAS log N)+FS
-    pub(crate) fn account_i_blocks_delta(&self, ino: u32, old_sectors: u32, new_sectors: u32) -> Result<(), MountError> {
-        self.account_i_blocks_delta64(ino, u64::from(old_sectors), u64::from(new_sectors))
-    }
-
     /// Account normalized sector counts without truncating high inode fields.
     /// # C: O(MAXQUOTAS log N)+FS
     pub(crate) fn account_i_blocks_delta64(&self, ino: u32, old_sectors: u64, new_sectors: u64) -> Result<(), MountError> {
@@ -77,12 +72,6 @@ impl Mount {
         } else {
             vfs::dquot_release_usage(&sb, raw.uid, raw.gid, raw.i_projid, usage).map_err(MountError::Quota)
         }
-    }
-
-    pub(crate) fn rollback_i_blocks_delta(
-        &self, ino: u32, charged_sectors: u32, old_sectors: u32, original: MountError,
-    ) -> MountError {
-        self.rollback_i_blocks_delta64(ino, u64::from(charged_sectors), u64::from(old_sectors), original)
     }
 
     /// Restore the same canonical quota owner after failed preparation.

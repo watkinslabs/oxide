@@ -86,7 +86,7 @@ fn an_open_missing_a_required_right_is_refused() {
 #[test]
 fn a_denied_required_right_reports_permission_denied() {
     let root = Dentry::new_root(dir_inode(1));
-    let sub  = vfs::d_add(&root, "sub", dir_inode(2));
+    let sub  = vfs::d_add(&root, "sub", vfs::InodeHold::adopt(dir_inode(2)));
     let rs = Ruleset::new(&RulesetAttr {
         handled_fs: ACCESS_FS_READ_FILE, ..Default::default() });
     rs.add_fs(sub.inode().unwrap(), true, ACCESS_FS_READ_FILE, 0).unwrap();

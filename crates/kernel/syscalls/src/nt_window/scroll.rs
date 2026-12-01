@@ -25,6 +25,7 @@ pub(crate) use raw::{GetScrollInfoParams, SetScrollInfoArgs};
 
 #[path = "scroll/actions.rs"]
 mod actions;
+#[cfg(target_os = "oxide-kernel")]
 pub use actions::{ScrollActionSink, consume_actions};
 
 #[cfg(test)]

@@ -14,7 +14,11 @@ firmware = { path = "../firmware" }
 pmm = { path = "../mm-pmm" }
 sync = { path = "../../shared/sync" }
 klog = { path = "../../shared/klog" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
 hal-x86_64 = { path = "../../arch/hal-x86_64" }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
 hal-aarch64 = { path = "../../arch/hal-aarch64" }
 
 [features]

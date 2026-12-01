@@ -99,6 +99,24 @@ fn dio_device_range(phys_fs_block: u64, within_fs_block: u64, bytes: u64,
     Some((start, bytes / dev_bs))
 }
 
+/// Split mapped requests before a narrow fscrypt DUN can wrap. # C: O(requests + splits)
+fn limit_crypto_plans(plans: Vec<(usize, u64, usize)>, off: u64, bs: u64,
+    crypt: Option<&fscrypt::Info>) -> Vec<(usize, u64, usize)> {
+    let Some(info) = crypt else { return plans };
+    let mut limited = Vec::new();
+    for (at, phys, bytes) in plans {
+        let mut done = 0u64;
+        let total = bytes as u64 / bs;
+        while done < total {
+            let logical = (off + at as u64) / bs + done;
+            let count = info.limit_io_blocks(logical, total - done).max(1);
+            limited.push((at + (done * bs) as usize, phys + done, (count * bs) as usize));
+            done += count;
+        }
+    }
+    limited
+}
+
 impl DioState {
     /// # C: O(1)
     fn new(data: Arc<Ext4FileData>, io: DirectIo, token: DioToken, plans: &[(usize, u64, usize)],
@@ -257,10 +275,17 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     if !can_poll(file) || !file.f_op().can_odirect(file.inode()) {
         return DirectSubmit::Unsupported(io);
     }
+    let crypt = match crate::rootfs::inode::crypt::require_key(file.inode()) {
+        Ok(info) => info,
+        Err(error) => return DirectSubmit::Failed(error),
+    };
     let bs = data.st.mount.sb.block_size as u64;
     let dev_bs = data.st.mount.dev.block_size() as u64;
     if bs == 0 || dev_bs == 0 || bs % dev_bs != 0
         || io.off % dev_bs != 0 || (io.len() as u64) % dev_bs != 0 {
+        return DirectSubmit::Failed(VfsError::Einval);
+    }
+    if crypt.is_some() && (io.off % bs != 0 || io.len() as u64 % bs != 0) {
         return DirectSubmit::Failed(VfsError::Einval);
     }
     let end = match io.off.checked_add(io.len() as u64) {
@@ -429,6 +454,7 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
         }
     }
     drop(_admit);
+    let plans = limit_crypto_plans(plans, io.off, bs, crypt.as_deref());
     let write = io.write;
     let off = io.off;
     if write { file.file_update_time(); }
@@ -451,7 +477,7 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
             continue;
         }
         let write = state.write;
-        let request = BlockRequest {
+        let mut request = BlockRequest {
             op: if write { BlockOp::Write } else { BlockOp::Read },
             start_block: start,
             len_blocks: n as u32,
@@ -461,8 +487,12 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
             polled: true,
             ..BlockRequest::default()
         };
+        if let Some(info) = crypt.as_deref() {
+            let first_unit = (off + at as u64) / info.data_unit_size() as u64;
+            request = request.with_crypt(info.crypt_ctx(first_unit).expect("inline DIO has context"));
+        }
         let q = state.clone();
-        data.st.mount.dev.submit(request, alloc::boxed::Box::new(move |req, result| {
+        block::crypto::submit(&*data.st.mount.dev, request, alloc::boxed::Box::new(move |req, result| {
             q.complete(index, req, result);
         }));
     }

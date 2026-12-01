@@ -71,8 +71,7 @@ impl Mount {
     }
 
     fn checkpoint_staged(&self, pending: &[PendingCheckpoint], last_seq: u32) -> Result<(), MountError> {
-        let jinode = self.read_inode(self.sb.journal_inum)?;
-        let log = super::ExtentLogReader::build(self, &jinode)?;
+        let log = super::JournalLog::build(self)?;
         let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let jsb = super::JournalSuperblock::parse(&sb_bytes)
             .map_err(super::map_journal_superblock_error)?;
@@ -95,7 +94,7 @@ impl Mount {
         // The transaction gate retains this journal view through home writes
         // and tail retirement; rebuilding its inode mapping here is redundant.
         self.mark_journal_clean_seq(&log, &jsb, last_seq.wrapping_add(1),
-            || pending.iter().map(|transaction| transaction.staged.len()).sum())
+            || pending.iter().map(|transaction| transaction.staged.len() as u64).sum())
     }
 }
 

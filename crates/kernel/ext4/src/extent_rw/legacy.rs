@@ -26,7 +26,7 @@ impl Mount {
             let current = self.read_inode(ino)?;
             match self.resolve_pblock(&current, logical as u32) {
                 Ok(_) => {}
-                Err(MountError::NotFound) => self.write_legacy_at_inner(ino, logical * bs, &zero, None, conversion)?,
+                Err(MountError::NotFound) => self.write_legacy_at_inner(ino, logical * bs, &zero, None, conversion, None)?,
                 Err(error) => return Err(error),
             }
         }
@@ -43,14 +43,16 @@ impl Mount {
     /// The branch builder covers direct, single-, double-, and triple-indirect
     /// paths. # C: O(touched blocks × indirect depth)
     pub(super) fn write_legacy_at_inner(
-        &self, ino: u32, off: u64, data: &[u8], meta: Option<super::meta::InodeMetaUpdate>, conversion: Option<&super::delalloc::Conversion>,
+        &self, ino: u32, off: u64, data: &[u8], meta: Option<super::meta::InodeMetaUpdate>,
+        conversion: Option<&super::delalloc::Conversion>, crypt: Option<&fscrypt::Info>,
     ) -> Result<(), MountError> {
-        self.write_legacy_at_inner_prepared(ino, off, data, meta, conversion, Vec::new(), 0)
+        self.write_legacy_at_inner_prepared(ino, off, data, meta, conversion, crypt, Vec::new(), 0)
     }
 
     pub(super) fn write_legacy_at_inner_prepared(
         &self, ino: u32, off: u64, data: &[u8], meta: Option<super::meta::InodeMetaUpdate>,
-        conversion: Option<&super::delalloc::Conversion>, mut prepared: Vec<crate::jbd2::StagedBlock>, add_flags: u32,
+        conversion: Option<&super::delalloc::Conversion>, crypt: Option<&fscrypt::Info>,
+        mut prepared: Vec<crate::jbd2::StagedBlock>, add_flags: u32,
     ) -> Result<(), MountError> {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
@@ -85,10 +87,11 @@ impl Mount {
                     Err(error) => return Err(error),
                 };
                 let mut block = if fresh || len == bs_us { vec![0; bs_us] }
-                    else { self.read_file_block(&inode, logical)? };
+                    else { self.read_file_block_crypt(&inode, logical, crypt)? };
                 block[in_off..end_off].copy_from_slice(&data[written..written + len]);
                 if inode.is_dir() { tables.insert(physical, block); }
-                else { self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), physical * bs, &block)?; }
+                else { self.write_plain_data_range(self.inode_data_mode(inode.mode, inode.i_flags),
+                    physical * bs, logical64 * bs, &block, crypt)?; }
                 written += len;
             }
             let new_size = inode.size.max(end);

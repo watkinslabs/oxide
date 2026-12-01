@@ -212,8 +212,8 @@ fn published(ino: u64, owner: Option<Arc<Domain>>)
     -> (crate::UnixAddr, VfsPath, Arc<Dentry>, vfs::FileRef)
 {
     let root = Dentry::new_root(dir_inode(ino));
-    let run  = vfs::d_add(&root, "run", dir_inode(ino + 1));
-    let node = vfs::d_add(&run, "sock", sock_inode(ino + 2));
+    let run  = vfs::d_add(&root, "run", vfs::InodeHold::adopt(dir_inode(ino + 1)));
+    let node = vfs::d_add(&run, "sock", vfs::InodeHold::adopt(sock_inode(ino + 2)));
     let inode = node.inode().expect("socket inode");
     let addr = crate::UnixAddr::from_inode_bytes(alloc::vec![b'/', b's'], &inode);
     let listener = crate::sock::UNIX_REGISTRY.bind_addr(addr.clone()).expect("free address");
@@ -256,7 +256,7 @@ fn an_address_nobody_has_bound_is_not_a_denial() {
     // The operation fails on its own terms; reporting a sandbox denial for a
     // name with no server would leak which names are in use.
     let root = Dentry::new_root(dir_inode(1040));
-    let node = vfs::d_add(&root, "sock", sock_inode(1041));
+    let node = vfs::d_add(&root, "sock", vfs::InodeHold::adopt(sock_inode(1041)));
     let addr = crate::UnixAddr::from_inode_bytes(alloc::vec![b'/', b's'],
                                                  &node.inode().unwrap());
     assert!(pathname_unix_owner(&addr).is_none());
@@ -278,7 +278,7 @@ fn an_abstract_address_never_reaches_the_hierarchy_check() {
 #[test]
 fn a_datagram_queue_publisher_is_found_like_a_listener() {
     let root = Dentry::new_root(dir_inode(1060));
-    let node = vfs::d_add(&root, "sock", sock_inode(1061));
+    let node = vfs::d_add(&root, "sock", vfs::InodeHold::adopt(sock_inode(1061)));
     let addr = crate::UnixAddr::from_inode_bytes(alloc::vec![b'/', b's'],
                                                  &node.inode().unwrap());
     let queue = crate::UnixDgramQueue::new();

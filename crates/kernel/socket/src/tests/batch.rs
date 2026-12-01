@@ -2,7 +2,6 @@
 // the completed prefix an interrupted or faulting entry leaves behind, and the
 // order fd validation and the Linux entry cap are applied in.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 

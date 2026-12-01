@@ -74,8 +74,8 @@ impl Ext4FrameStore {
         Some(WritebackGuard { store: self.self_arc() })
     }
 
-    /// Flush dirty frames (whole file) to disk via `Mount::write_at`
-    /// (journaled), clamped to i_size. `fsync`/`msync`/inode-drop driver.
+    /// Flush dirty filesystem-block granules via `Mount::write_at` (journaled).
+    /// EOF-tail zeroing intentionally writes the complete tagged granule.
     /// # C: O(N_dirty)
     pub(crate) fn writeback(&self) -> Result<(), ()> {
         self.writeback_range(0, u64::MAX)
@@ -185,21 +185,13 @@ impl Ext4FrameStore {
         let _src = crate::WriteSource::data_writeback();
         #[cfg(feature = "debug-fsync-latency")]
         let writeback_started_ns = crate::fsync_latency::now_ns();
-        // Clamp to the authoritative in-memory size (a buffered write grows this
-        // before the on-disk i_size), but never below the on-disk size — so a
-        // store that predates any buffered write still flushes its full extent.
-        let disk = match self.st.mount.read_inode(self.ino) {
-            Ok(inode) => inode.size,
-            Err(error) => {
-                // The dirty tags have already moved into writeback ownership.
-                // An unknown disk size cannot complete those pages: return all
-                // original granules to the same retry owner before retiring I/O.
+        let crypt = match crate::rootfs::inode::crypt::regular_info(&self.st, self.ino) {
+            Ok(info) => info,
+            Err(_) => {
                 self.finish_pages(&idxs, idxs.iter().copied().collect());
-                crate::rootfs::fserror::report(&self.st, error);
                 return Err(());
             }
         };
-        let size = self.size.load(Ordering::Acquire).max(disk);
         // Plan under the lock: (idx, page_start, len). No I/O here.
         let mut plan: Vec<(u64, u64, usize)> = Vec::new();
         {
@@ -207,16 +199,14 @@ impl Ext4FrameStore {
             for (idx, mask) in &idxs {
                 if g.contains_key(idx) {
                     let page_start = *idx * PG as u64;
-                    if page_start >= size { continue; }
-                    let len = ((size - page_start) as usize).min(PG);
                     let granule = (self.st.mount.sb.block_size as usize).min(PG);
                     let mut sub = 0;
-                    while sub < len {
+                    while sub < PG {
                         if mask & (1 << (sub / granule)) == 0 { sub += granule; continue; }
                         let start = sub;
                         sub += granule;
-                        while sub < len && mask & (1 << (sub / granule)) != 0 { sub += granule; }
-                        plan.push((*idx, page_start + start as u64, sub.min(len) - start));
+                        while sub < PG && mask & (1 << (sub / granule)) != 0 { sub += granule; }
+                        plan.push((*idx, page_start + start as u64, sub - start));
                     }
                 }
             }
@@ -297,7 +287,8 @@ impl Ext4FrameStore {
                 }
                 if !cluster.is_empty() {
                     let conversion = crate::extent_rw::delalloc::Conversion::new(m, self, &activation);
-                    if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster, &conversion) {
+                    if let Err(_error) = m.write_at_joined(self.ino, page_start, &cluster,
+                        &conversion, crypt.as_deref()) {
                         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                         crate::rootfs::fserror::log_eio(b"writeback", &_error);
                         #[cfg(feature = "debug-fillverify")]

@@ -71,6 +71,9 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
     // `phys_range` instead of a page-cache FileBacking. Anonymous → None/None.
     let mut backing: Option<alloc::sync::Arc<dyn vmm::FileBacking>> = None;
     let mut phys_range: Option<(u64, vmm::PhysCacheMode)> = None;
+    // Linux `vm_file`: every fd-backed mapping retains the original open
+    // description independently of how its pages are supplied.
+    let mut vm_file: Option<vmm::VmaFileRef> = None;
     let mut seal_write_reservation: Option<vmm::WritableMapReservation> = None;
     // MAP_SHARED|MAP_ANON: Linux `shmem_zero_setup` — back the mapping with a
     // fresh ANONYMOUS tmpfs (shmem) inode so its frames are owned by one
@@ -135,6 +138,7 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
         let file = match fdt.get(fd as i32) {
             Ok(f) => f, Err(_) => return -(Errno::Ebadf.as_i32() as i64),
         };
+        vm_file = Some(file.clone());
         if let Err(e) = ::fs::inotify::check_mmap_perm(&file.inode(), offset, args.a1) {
             return -(e.as_i32() as i64);
         }
@@ -202,8 +206,8 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                 Ok(None) => return -(Errno::Enodev.as_i32() as i64),
                 Err(error) => return crate::namei_common::errno_from_vfs(error),
             };
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3,
-                                                fd as i64, offset, Some(backing), None, None, None, may_prot, file_vma_flags) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3,
+                                                fd as i64, offset, vm_file.clone(), Some(backing), None, None, None, may_prot, file_vma_flags) {
                 Ok(va) => va as i64,
                 Err(error) => error,
             };
@@ -219,7 +223,7 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
             }
             let drm_backing: alloc::sync::Arc<dyn vmm::FileBacking> =
                 alloc::sync::Arc::new(DrmDumbBacking { pin });
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3, fd as i64, 0, Some(drm_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3, fd as i64, 0, vm_file.clone(), Some(drm_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
                 Ok(va)  => va as i64,
                 Err(rv) => rv,
             };
@@ -236,7 +240,7 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
         if let Some(backing) = crate::io_uring::mmap_backing(inode, offset) {
             if args.a1 > backing.len() { return -(Errno::Einval.as_i32() as i64); }
             let pages = match backing { crate::io_uring::MmapBacking::Pages { pages, .. } => pages };
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3, fd as i64, 0, None, None, None, Some(pages), may_prot, vmm::VmaFlags::empty()) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3, fd as i64, 0, vm_file.clone(), None, None, None, Some(pages), may_prot, vmm::VmaFlags::empty()) {
                 Ok(va)  => va as i64,
                 Err(rv) => rv,
             };
@@ -246,16 +250,16 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
         // page, released on unmap) — never a phys range, which counts none.
         if let Some(result) = crate::perf_mmap::backing(&file, offset, args.a1, prot, flags) {
             let perf_backing = match result { Ok(value) => value, Err(error) => return error };
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3,
-                                                fd as i64, offset, Some(perf_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3,
+                                                fd as i64, offset, vm_file.clone(), Some(perf_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
                 Ok(va) => va as i64,
                 Err(error) => error,
             };
         }
         if let Some(result) = crate::packet_mmap::backing(&file, offset, args.a1, flags) {
             let packet_backing = match result { Ok(value) => value, Err(error) => return error };
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3,
-                                                fd as i64, 0, Some(packet_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3,
+                                                fd as i64, 0, vm_file.clone(), Some(packet_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
                 Ok(va) => va as i64,
                 Err(error) => error,
             };
@@ -269,8 +273,8 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
         // mapping operation at all.
         if let Some(result) = crate::tcp_zerocopy::mmap_backing(&file, prot, args.a1) {
             let zc_backing = match result { Ok(value) => value, Err(error) => return error };
-            return match pmm::user_as::glue_mmap(args.a0, args.a1, prot, args.a3,
-                                                fd as i64, 0, Some(zc_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3,
+                                                fd as i64, 0, vm_file.clone(), Some(zc_backing), None, None, None, may_prot, vmm::VmaFlags::empty()) {
                 Ok(va) => va as i64,
                 Err(error) => error,
             };
@@ -350,8 +354,8 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
             return -(Errno::Eacces.as_i32() as i64);
         }
     }
-    let result = pmm::user_as::glue_mmap(
-        args.a0, len, prot, eff_flags, fd as i64, offset, backing, phys_range,
+    let result = pmm::user_as::glue_mmap_with_file(
+        args.a0, len, prot, eff_flags, fd as i64, offset, vm_file, backing, phys_range,
         None, None, may_prot, file_vma_flags,
     );
     drop(seal_write_reservation);

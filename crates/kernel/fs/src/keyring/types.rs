@@ -35,6 +35,9 @@ pub enum PayloadRule {
     /// the blob may propose the key's description. A flat quota, because the
     /// stored material is the parsed key rather than the blob's length.
     Asymmetric,
+    /// An fscrypt provisioning payload: key-specifier type, add-key flags,
+    /// then a size-checked raw or hardware-wrapped master key.
+    FscryptProvisioning,
 }
 
 /// Upper payload bound for the user-defined types.
@@ -109,6 +112,11 @@ static TYPES: &[KeyType] = &[
     // asked to build.
     KeyType { name: REQKEY_AUTH_TYPE, readable: true, updatable: false, is_keyring: false,
               vet_colon: false, restrictable: false, payload_rule: PayloadRule::Empty, describes_itself: false, net_domain: false },
+    // One claim to an fscrypt identifier key. The key contains no secret and
+    // exists only so the canonical generic-key quota owns the charge.
+    KeyType { name: ".fscrypt", readable: false, updatable: false, is_keyring: false,
+              vet_colon: false, restrictable: false, payload_rule: PayloadRule::Empty,
+              describes_itself: false, net_domain: false },
     // An asymmetric key holds parsed public-key material. It has no `read`
     // method — the point of the type is that operations happen inside the
     // kernel and the key material never comes back out — and no `update`: a
@@ -129,6 +137,10 @@ static TYPES: &[KeyType] = &[
     KeyType { name: "psk", readable: true, updatable: true, is_keyring: false,
               vet_colon: false, restrictable: false, payload_rule: PayloadRule::UserDefined,
               describes_itself: false, net_domain: true },
+    KeyType { name: fscrypt::uapi::PROVISIONING_KEY_TYPE, readable: false, updatable: false,
+              is_keyring: false, vet_colon: false, restrictable: false,
+              payload_rule: PayloadRule::FscryptProvisioning, describes_itself: false,
+              net_domain: false },
 ];
 
 /// The authorisation-token type, for the paths that mint one directly.
@@ -146,6 +158,11 @@ pub fn lookup(name: &str) -> Option<&'static KeyType> {
 /// # C: O(types)
 pub fn keyring_type() -> &'static KeyType {
     lookup("keyring").expect("the keyring type is registered unconditionally")
+}
+
+/// Kernel-internal type that owns one fscrypt user-claim quota charge. # C: O(types)
+pub fn fscrypt_user_type() -> &'static KeyType {
+    lookup(".fscrypt").expect("the fscrypt claim type is registered unconditionally")
 }
 
 /// `logon_vet_description`: require a QUALIFIED description — one containing a
@@ -183,6 +200,12 @@ pub fn vet_payload(t: &KeyType, len: u64, have_ptr: bool) -> Result<(), Errno> {
         // it, because a length test cannot tell a certificate from noise.
         PayloadRule::Asymmetric =>
             if len == 0 || len > BIG_PAYLOAD_MAX || !have_ptr { Err(Errno::Einval) } else { Ok(()) },
+        PayloadRule::FscryptProvisioning => {
+            if !have_ptr || len < fscrypt::uapi::PROVISIONING_PAYLOAD_HEAD as u64 {
+                return Err(Errno::Einval);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -207,6 +230,28 @@ pub fn preparse_blob(t: &KeyType, payload: &[u8]) -> Result<PreparsedPayload, Er
                 description: key.description, asymmetric_ids: key.ids, asymmetric_name_id: key.name_id,
             })
         }
+        PayloadRule::FscryptProvisioning => {
+            let head = fscrypt::uapi::PROVISIONING_PAYLOAD_HEAD;
+            if payload.len() < head { return Err(Errno::Einval); }
+            let kind = u32::from_le_bytes(payload[0..4].try_into().map_err(|_| Errno::Einval)?);
+            let flags = u32::from_le_bytes(payload[4..8].try_into().map_err(|_| Errno::Einval)?);
+            if kind != fscrypt::uapi::KEY_SPEC_TYPE_DESCRIPTOR
+                && kind != fscrypt::uapi::KEY_SPEC_TYPE_IDENTIFIER
+            { return Err(Errno::Einval); }
+            if flags & !fscrypt::uapi::ADD_KEY_FLAG_HW_WRAPPED != 0 {
+                return Err(Errno::Einval);
+            }
+            let key_len = payload.len() - head;
+            let max = if flags & fscrypt::uapi::ADD_KEY_FLAG_HW_WRAPPED != 0 {
+                fscrypt::uapi::MAX_HW_WRAPPED_KEY_SIZE
+            } else { fscrypt::uapi::MAX_RAW_KEY_SIZE };
+            if key_len < fscrypt::uapi::MIN_KEY_SIZE || key_len > max {
+                return Err(Errno::Einval);
+            }
+            Ok(PreparsedPayload {
+                description: None, asymmetric_ids: Vec::new(), asymmetric_name_id: None,
+            })
+        }
         _ => Ok(PreparsedPayload {
             description: None, asymmetric_ids: Vec::new(), asymmetric_name_id: None,
         }),
@@ -224,6 +269,7 @@ pub fn payload_quota(t: &KeyType, len: u64) -> u64 {
         PayloadRule::UserDefined => len,
         PayloadRule::Big => BIG_QUOTA,
         PayloadRule::Asymmetric => ASYMMETRIC_QUOTA,
+        PayloadRule::FscryptProvisioning => len,
     }
 }
 

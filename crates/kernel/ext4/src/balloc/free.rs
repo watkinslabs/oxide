@@ -116,12 +116,12 @@ impl Mount {
         }
         let mut writes: Vec<(u64, &[u8])> = bitmaps.iter().map(|(_, off, bitmap)| (*off, bitmap.as_slice())).collect();
         for index in descriptor_blocks {
-            writes.push((crate::mount::gdt_block_byte_offset_for(&self.sb, index as u32),
+            writes.push((self.gdt_block_byte_offset(index as u32),
                 &descriptors[index * bs..((index + 1) * bs).min(descriptors.len())]));
         }
         let mut ranges = extra.to_vec();
         ranges.extend(writes.iter().map(|(off, bytes)| (*off, bytes.len())));
-        ranges.push((crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN));
+        ranges.push((self.superblock_offset(), crate::superblock::SUPERBLOCK_LEN));
         let mut freed_blocks = Vec::new();
         for (&group, clusters) in &by_group {
             let first = super::group_first_block(&self.sb, group);

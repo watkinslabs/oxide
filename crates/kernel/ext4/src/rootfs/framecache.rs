@@ -35,7 +35,7 @@ mod verify;
 mod read;
 mod release;
 mod writeback;
-pub use dirty::{flush_all_dirty, flush_dirty, flush_dirty_nowait, flush_pass, writeback_dirty, writeback_inode};
+pub use dirty::{flush_all_dirty, flush_pass, writeback_dirty, writeback_inode};
 #[cfg(test)]
 mod tests;
 
@@ -317,7 +317,9 @@ impl Ext4FrameStore {
         let n_blks = window.saturating_mul(bpp) as u32;
         #[cfg(feature = "debug-faultcost")]
         let __fill_read_t0 = pmm::faultcost::stamp();
-        let mut buf = self.st.mount.read_file_range(dinode, first_blk, n_blks).map_err(|_e| {
+        let crypt = crate::rootfs::inode::crypt::regular_info(&self.st, self.ino)?;
+        let mut buf = self.st.mount.read_file_range_crypt(dinode, first_blk, n_blks,
+            crypt.as_deref()).map_err(|_e| {
             // DIAG (debug-fillverify): the fill failure collapses to EIO here, so
             // the class that produced it is only recoverable at this one point.
             #[cfg(feature = "debug-fillverify")]

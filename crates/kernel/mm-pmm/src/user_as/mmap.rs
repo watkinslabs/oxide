@@ -46,6 +46,30 @@ pub fn glue_mmap(
     // never-swapped, never-dumped pages).
     file_vma_flags: VmaFlags,
 ) -> Result<u64, i64> {
+    glue_mmap_with_file(addr, len, prot, flags, fd, file_off, None, backing,
+        phys_range, kframe, kpages, may_prot, file_vma_flags)
+}
+
+/// Canonical fd-backed mmap entry. `vm_file` is Linux's VMA-level open-file
+/// owner and remains present regardless of whether pages come from a file
+/// fault backend, kernel page array, or PFN range.
+/// # C: VMA placement plus fixed-range unmap when replacing and up to one fault per page when populating.
+#[allow(clippy::too_many_arguments)]
+pub fn glue_mmap_with_file(
+    addr: u64,
+    len: u64,
+    prot: u64,
+    flags: u64,
+    fd: i64,
+    file_off: u64,
+    vm_file: Option<vmm::VmaFileRef>,
+    backing: Option<alloc::sync::Arc<dyn vmm::FileBacking>>,
+    phys_range: Option<(u64, vmm::PhysCacheMode)>,
+    kframe: Option<u64>,
+    kpages: Option<alloc::sync::Arc<[u64]>>,
+    may_prot: VmaProt,
+    file_vma_flags: VmaFlags,
+) -> Result<u64, i64> {
     use syscall::errno::Errno;
     use crate::mmap_flags::{
         mmap_address_hint, should_populate, validate_glue_admission, MAP_FIXED,
@@ -151,24 +175,24 @@ pub fn glue_mmap(
         // SAFETY: caller is the syscall dispatcher; preempt-off; running task on this CPU is the sole writer of mm slot.
         if let Some(mm) = unsafe { cur.mm_ref() } {
             match mdwe_admission {
-                Some(admission) => mm.mmap_with_may_at_admitted(
+                Some(admission) => mm.mmap_with_may_at_admitted_file(
                     placement, len_aligned, requested_prot, may_prot,
-                    vma_flags, vma_backing.clone(), admission,
+                    vma_flags, vma_backing.clone(), vm_file.clone(), admission,
                 ),
-                None => mm.mmap_with_may_at(
+                None => mm.mmap_with_may_at_file(
                     placement, len_aligned, requested_prot, may_prot,
-                    vma_flags, vma_backing.clone(),
+                    vma_flags, vma_backing.clone(), vm_file.clone(),
                 ),
             }
         } else {
             match with(|as_| match mdwe_admission {
-                Some(admission) => as_.mmap_with_may_at_admitted(
+                Some(admission) => as_.mmap_with_may_at_admitted_file(
                     placement, len_aligned, requested_prot, may_prot,
-                    vma_flags, vma_backing.clone(), admission,
+                    vma_flags, vma_backing.clone(), vm_file.clone(), admission,
                 ),
-                None => as_.mmap_with_may_at(
+                None => as_.mmap_with_may_at_file(
                     placement, len_aligned, requested_prot, may_prot,
-                    vma_flags, vma_backing.clone(),
+                    vma_flags, vma_backing.clone(), vm_file.clone(),
                 ),
             }) {
                 Some(r) => r,
@@ -177,13 +201,13 @@ pub fn glue_mmap(
         }
     } else {
         match with(|as_| match mdwe_admission {
-            Some(admission) => as_.mmap_with_may_at_admitted(
+            Some(admission) => as_.mmap_with_may_at_admitted_file(
                 placement, len_aligned, requested_prot, may_prot,
-                vma_flags, VmaBacking::Anonymous, admission,
+                vma_flags, VmaBacking::Anonymous, vm_file.clone(), admission,
             ),
-            None => as_.mmap_with_may_at(
+            None => as_.mmap_with_may_at_file(
                 placement, len_aligned, requested_prot, may_prot,
-                vma_flags, VmaBacking::Anonymous,
+                vma_flags, VmaBacking::Anonymous, vm_file.clone(),
             ),
         }) {
             Some(r) => r,

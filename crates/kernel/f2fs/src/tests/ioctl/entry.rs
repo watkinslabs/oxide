@@ -6,7 +6,6 @@
 //! wired to the wrong neighbour passes every unit test and fails here.
 
 use alloc::vec;
-use alloc::vec::Vec;
 use sectors::MemImage;
 use syscall::errno::Errno;
 
@@ -147,98 +146,6 @@ fn writing_a_checkpoint_advances_the_volumes_version() {
     send(&mut v, ino, WRITE_CHECKPOINT, &[]).unwrap();
     assert!(v.checkpoint().version > before,
             "version {} did not advance", v.checkpoint().version);
-}
-
-// ---- keys through the whole path -----------------------------------------
-
-fn add_key_payload(kind: u32, raw_size: u32) -> Vec<u8> {
-    let mut b = vec![0u8; ADD_KEY_ARG_SIZE as usize];
-    b[ADD_KEY_SPECIFIER + SPEC_TYPE..ADD_KEY_SPECIFIER + SPEC_TYPE + 4]
-        .copy_from_slice(&kind.to_le_bytes());
-    b[ADD_KEY_RAW_SIZE..ADD_KEY_RAW_SIZE + 4].copy_from_slice(&raw_size.to_le_bytes());
-    b
-}
-
-fn encrypting_volume() -> (Volume<MemImage>, u32) {
-    let mut b = test_image::with_root();
-    b.feature |= crate::flags::FEATURE_ENCRYPT;
-    let mut v = b.mount_rw().unwrap();
-    let ino = v.create(ROOT_INO, b"f",
-                       &NewInode { mode: S_IFREG | 0o644, uid: 0, gid: 0, rdev: 0, now: NOW },
-                       None).unwrap();
-    (v, ino)
-}
-
-/// The key-management machinery was reachable from nothing before this
-/// surface existed. This is the test that says it is reachable now.
-#[test]
-fn a_key_added_through_the_command_is_held_by_the_volume() {
-    let (mut v, ino) = encrypting_volume();
-    let p = add_key_payload(KEY_SPEC_TYPE_IDENTIFIER, 32);
-    let x = Extra { first: vec![0x5a; 32], second: Vec::new() };
-    let a = handle(&mut v, ino, ADD_ENCRYPTION_KEY, &p, &x, &root()).unwrap();
-    // The name comes back DERIVED from the key, not as the caller sent it.
-    let out = payload_of(&a);
-    let mut id = [0u8; 16];
-    id.copy_from_slice(&out[ADD_KEY_SPECIFIER + SPEC_UNION..ADD_KEY_SPECIFIER + SPEC_UNION + 16]);
-    assert_ne!(id, [0u8; 16], "the derived name must not be the zeroes sent in");
-    assert!(v.holds_encryption_key(&crate::crypto::KeyId::Identifier(id)));
-}
-
-#[test]
-fn asking_after_a_key_reports_present_only_once_it_is_added() {
-    let (mut v, ino) = encrypting_volume();
-    let id = v.add_encryption_key(&[0x77; 32]).unwrap();
-    let crate::crypto::KeyId::Identifier(bytes) = id else { panic!("derived name") };
-
-    let mut p = vec![0u8; KEY_STATUS_ARG_SIZE as usize];
-    p[KEY_STATUS_SPECIFIER + SPEC_TYPE..KEY_STATUS_SPECIFIER + SPEC_TYPE + 4]
-        .copy_from_slice(&KEY_SPEC_TYPE_IDENTIFIER.to_le_bytes());
-    p[KEY_STATUS_SPECIFIER + SPEC_UNION..KEY_STATUS_SPECIFIER + SPEC_UNION + 16]
-        .copy_from_slice(&bytes);
-    let a = send(&mut v, ino, GET_ENCRYPTION_KEY_STATUS, &p).unwrap();
-    let out = payload_of(&a);
-    assert_eq!(&out[KEY_STATUS_STATUS..KEY_STATUS_STATUS + 4],
-               KEY_STATUS_PRESENT.to_le_bytes());
-
-    // A name nothing was added under reports absent, which is the control.
-    let mut q = p.clone();
-    q[KEY_STATUS_SPECIFIER + SPEC_UNION] ^= 0xff;
-    let a = send(&mut v, ino, GET_ENCRYPTION_KEY_STATUS, &q).unwrap();
-    let out = payload_of(&a);
-    assert_eq!(&out[KEY_STATUS_STATUS..KEY_STATUS_STATUS + 4],
-               KEY_STATUS_ABSENT.to_le_bytes());
-}
-
-#[test]
-fn removing_a_key_that_was_never_added_reports_no_such_key() {
-    let (mut v, ino) = encrypting_volume();
-    let mut p = vec![0u8; REMOVE_KEY_ARG_SIZE as usize];
-    p[REMOVE_KEY_SPECIFIER + SPEC_TYPE..REMOVE_KEY_SPECIFIER + SPEC_TYPE + 4]
-        .copy_from_slice(&KEY_SPEC_TYPE_IDENTIFIER.to_le_bytes());
-    assert_eq!(send(&mut v, ino, REMOVE_ENCRYPTION_KEY, &p).map(|_| ()), Err(Errno::Enokey));
-}
-
-#[test]
-fn a_volume_without_the_encryption_feature_answers_no_key_command() {
-    let (mut v, ino) = one_file();
-    let p = add_key_payload(KEY_SPEC_TYPE_IDENTIFIER, 32);
-    let x = Extra { first: vec![0x5a; 32], second: Vec::new() };
-    assert_eq!(handle(&mut v, ino, ADD_ENCRYPTION_KEY, &p, &x, &root()).map(|_| ()),
-               Err(Errno::Eopnotsupp));
-}
-
-// ---- the label and the salt through the whole path -----------------------
-
-#[test]
-fn the_password_salt_command_answers_sixteen_stable_bytes() {
-    let (mut v, ino) = encrypting_volume();
-    let a = send(&mut v, ino, GET_ENCRYPTION_PWSALT, &[]).unwrap();
-    let first = payload_of(&a).to_vec();
-    assert_eq!(first.len(), PWSALT_SIZE as usize);
-    assert!(first.iter().any(|b| *b != 0), "a generated salt must not be zeroes");
-    let a = send(&mut v, ino, GET_ENCRYPTION_PWSALT, &[]).unwrap();
-    assert_eq!(payload_of(&a), &first[..]);
 }
 
 // ---- what is admitted and not yet built ----------------------------------

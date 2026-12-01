@@ -34,6 +34,15 @@ impl Mount {
     }
 
     pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
+        self.write_plain_data_range(mode, byte_off, 0, data, None)
+    }
+
+    /// Submit plaintext file contents at their physical and logical positions.
+    /// Software fscrypt transforms a private bounce buffer; inline fscrypt
+    /// attaches the one block-layer context derived from the logical position.
+    /// # C: O(data.len()) software crypto or one block request
+    pub(crate) fn write_plain_data_range(&self, mode: crate::DataMode, byte_off: u64,
+        logical_off: u64, data: &[u8], crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         if data.is_empty() { return Ok(()); }
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
@@ -44,11 +53,38 @@ impl Mount {
         // crash can then never expose a block whose extent committed but whose
         // contents never reached the disk. The other two modes write the data
         // straight to its target and differ only in when.
-        if mode.journals_data() { return self.metadata_write(byte_off, data); }
+        if mode.journals_data() {
+            if crypt.is_some() { return Err(MountError::BlockIo); }
+            return self.metadata_write(byte_off, data);
+        }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_direct();
-        write_byte_range(&*self.dev, byte_off, data)
-            .map_err(|error| self.data_write_error(error))?;
+        if let Some(info) = crypt {
+            if info.uses_inline_crypto() {
+                let bs = u64::from(self.dev.block_size());
+                if bs == 0 || byte_off % bs != 0 || data.len() as u64 % bs != 0 {
+                    return Err(self.data_write_error(MountError::BlockIo));
+                }
+                let blocks = u32::try_from(data.len() as u64 / bs)
+                    .map_err(|_| self.data_write_error(MountError::BlockIo))?;
+                let first_unit = logical_off / info.data_unit_size() as u64;
+                let ctx = info.crypt_ctx(first_unit)
+                    .ok_or_else(|| self.data_write_error(MountError::BlockIo))?;
+                let mut req = BlockRequest::new_write(byte_off / bs, blocks, data.to_vec())
+                    .with_crypt(ctx);
+                block::crypto::submit_sync(&*self.dev, &mut req)
+                    .map_err(|_| self.data_write_error(MountError::BlockIo))?;
+            } else {
+                let mut cipher = data.to_vec();
+                let first_unit = logical_off / info.data_unit_size() as u64;
+                info.crypt_contents(first_unit, &mut cipher, true).map_err(MountError::Fscrypt)?;
+                write_byte_range(&*self.dev, byte_off, &cipher)
+                    .map_err(|error| self.data_write_error(error))?;
+            }
+        } else {
+            write_byte_range(&*self.dev, byte_off, data)
+                .map_err(|error| self.data_write_error(error))?;
+        }
         // Quota files and directories use the metadata path for their blocks,
         // but a normal write may still target one of those blocks. Keep the
         // two cache views coherent by making the next metadata read reload it.
@@ -73,26 +109,26 @@ impl Mount {
     /// commits to be scheduled ahead of (or behind) ordinary file I/O gets that
     /// only if the priority rides on the REQUEST the queue chooses between.
     /// # C: O(data.len() / sector_size) I/O
-    pub(crate) fn write_journal_byte_range(&self, byte_off: u64, data: &[u8])
+    pub(crate) fn write_journal_byte_range(&self, dev: &dyn BlockDevice, byte_off: u64, data: &[u8])
         -> Result<(), MountError>
     {
-        self.write_journal_owned(byte_off, data.to_vec())
+        self.write_prioritized_owned(dev, byte_off, data.to_vec())
     }
 
-    /// Transfer one complete request buffer to the journal device owner.
+    /// Transfer one complete priority-tagged request to its selected device.
     /// # C: one device write; no payload copy
-    pub(crate) fn write_journal_owned(&self, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
-        let mut req = self.journal_write_request(byte_off, data)?;
-        self.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
+    pub(crate) fn write_prioritized_owned(&self, dev: &dyn BlockDevice, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
+        let mut req = self.journal_write_request(dev, byte_off, data)?;
+        dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
     }
 
     /// Build one aligned journal write without submitting it. JBD2's async
     /// commit path uses this to post body and commit requests independently.
     /// # C: O(1); transfers payload allocation without copying
-    pub(crate) fn journal_write_request(&self, byte_off: u64, data: Vec<u8>)
+    pub(crate) fn journal_write_request(&self, dev: &dyn BlockDevice, byte_off: u64, data: Vec<u8>)
         -> Result<BlockRequest, MountError>
     {
-        let bs = self.dev.block_size() as u64;
+        let bs = dev.block_size() as u64;
         if bs == 0 || byte_off % bs != 0 || data.is_empty()
             || data.len() as u64 % bs != 0 {
             return Err(MountError::BlockIo);
@@ -240,6 +276,39 @@ mod tests {
         max_active: AtomicU32,
     }
 
+    struct CryptTraceDisk {
+        inner: Arc<block::MemDisk<sync::TaskList>>,
+        seen: Mutex<Vec<block::crypto::Dun>>,
+    }
+
+    impl BlockDevice for CryptTraceDisk {
+        fn block_size(&self) -> u32 { self.inner.block_size() }
+        fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+        fn submit(&self, request: BlockRequest, completion: block::BlockCompletion) {
+            self.inner.submit(request, completion)
+        }
+        fn submit_sync(&self, req: &mut BlockRequest) -> KResult<()> {
+            if let Some(ctx) = req.crypt.as_ref() { self.seen.lock().unwrap().push(ctx.dun()); }
+            self.inner.submit_sync(req)
+        }
+        fn flush(&self) -> KResult<()> { self.inner.flush() }
+    }
+
+    fn inline_info(blkbits: u8) -> fscrypt::Info {
+        use fscrypt::policy::{Context, FsFacts, InodeFacts, KeyId, Policy};
+        use fscrypt::uapi::{FLAGS_PAD_4, MODE_AES_256_CTS, MODE_AES_256_XTS, POLICY_V2};
+        let master = fscrypt::MasterKey::new(&[0x41; 64]).unwrap();
+        let policy = Policy { version: POLICY_V2, contents_mode: MODE_AES_256_XTS,
+            filenames_mode: MODE_AES_256_CTS, flags: FLAGS_PAD_4,
+            log2_data_unit_size: 0, key: KeyId::Identifier(master.identifier()) };
+        let context = Context { policy, nonce: [0x23; fscrypt::uapi::FILE_NONCE_SIZE] };
+        let fs = FsFacts { max_file_bytes: 1 << 42, blkbits, max_name_len: 255,
+            stable_inodes: true, inodes_32bit: true, subblock_data_units: true };
+        let inode = InodeFacts { is_dir: false, is_reg: true, is_symlink: false, casefolded: false };
+        fscrypt::Info::setup_inline(&context, &inode, &fs, &master, &[0x51; 16], 17,
+            &fscrypt::inline::Inline { enabled: true, profile: None }).unwrap()
+    }
+
     impl BlockDevice for ConcurrentReadDisk {
         fn block_size(&self) -> u32 { 512 }
         fn capacity_blocks(&self) -> u64 { 4 }
@@ -302,6 +371,23 @@ mod tests {
                    Err(crate::MountError::BlockIo));
         assert_eq!(write_durable_block(&*disk, 0, &[0; 511], sched::ioprio::DEFAULT),
                    Err(crate::MountError::BlockIo));
+    }
+
+    #[test]
+    fn plaintext_data_submission_carries_logical_inline_context() {
+        const IMAGE: &[u8] = include_bytes!("../../tests/mini.img");
+        let inner = block::MemDisk::<sync::TaskList>::new(512, IMAGE.len() as u64 / 512);
+        let mut seed = BlockRequest::new_write(0, inner.capacity_blocks() as u32, IMAGE.to_vec());
+        inner.submit_sync(&mut seed).unwrap();
+        let disk = Arc::new(CryptTraceDisk { inner, seen: Mutex::new(Vec::new()) });
+        let mount = crate::Mount::open(disk.clone()).unwrap();
+        let info = inline_info(mount.sb.block_size.trailing_zeros() as u8);
+        let logical = 2 * u64::from(mount.sb.block_size);
+        mount.write_plain_data_range(crate::DataMode::Writeback,
+            4 * u64::from(mount.sb.block_size), logical,
+            &vec![0x7a; mount.sb.block_size as usize], Some(&info)).unwrap();
+        assert_eq!(disk.seen.lock().unwrap().as_slice(),
+            &[info.crypt_ctx(logical / info.data_unit_size() as u64).unwrap().dun()]);
     }
 
     #[test]

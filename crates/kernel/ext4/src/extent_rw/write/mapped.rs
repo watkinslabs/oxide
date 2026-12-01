@@ -45,7 +45,7 @@ impl Mount {
         -> Result<(), MountError>
     {
         *inode = match raw {
-            Some(bytes) => inode::Inode::parse(bytes, &self.sb)?,
+            Some(bytes) => self.parse_inode(bytes)?,
             None => self.read_inode(ino)?,
         };
         Ok(())
@@ -54,7 +54,8 @@ impl Mount {
     // Keep the extent allocation plan off inline-conversion and legacy-write stacks.
     #[inline(never)]
     pub(super) fn write_extent_data(&self, ino: u32, inode: &mut inode::Inode, off: u64,
-        data: &[u8], conversion: Option<&crate::extent_rw::delalloc::Conversion>) -> Result<(), WriteError>
+        data: &[u8], conversion: Option<&crate::extent_rw::delalloc::Conversion>,
+        crypt: Option<&fscrypt::Info>) -> Result<(), WriteError>
     {
         let bs = self.sb.block_size as u64;
         let bs_us = bs as usize;
@@ -104,7 +105,7 @@ impl Mount {
         }
         let last_lb = last_lb64 as u32;
         // (phys_block, assembled block bytes) in logical order.
-        let mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
+        let mut pending: alloc::vec::Vec<(u64, u32, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
         let mut allocated = alloc::vec::Vec::new();
         // `inode` is the live snapshot read at the top of this operation.  It
         // is still the authoritative extent tree here; no metadata mutation
@@ -164,7 +165,7 @@ impl Mount {
                 let mut blk = if full_block {
                     alloc::vec![0u8; bs_us]
                 } else if mapped_phys.is_some() {
-                    self.read_file_block(inode, lb)?
+                    self.read_file_block_crypt(inode, lb, crypt)?
                 } else {
                     alloc::vec![0u8; bs_us]
                 };
@@ -233,10 +234,10 @@ impl Mount {
                     self.refresh_write_inode(ino, inode, Some(&ib))?;
                     self.resolve_pblock(inode, lb)?
                 };
-                pending.push((phys, blk));
+                pending.push((phys, lb, blk));
                 written += copy_len;
             }
-            self.flush_pending_data_writes(inode, pending)?;
+            self.flush_pending_data_writes(inode, pending, crypt)?;
             self.set_inode_size(ino, new_size)
         })();
         if let Err(cause) = write {

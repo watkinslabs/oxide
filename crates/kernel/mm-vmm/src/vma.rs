@@ -253,6 +253,18 @@ pub enum VmaBacking {
     Special,
 }
 
+/// Type-erased owner of the open file description that established a VMA.
+///
+/// This is Linux `vm_area_struct::vm_file`, deliberately independent of the
+/// page-backing strategy: a device VMA may fault through a file object, map a
+/// refcounted kernel page array, or remap an unrefcounted PFN range, but all
+/// three retain the same open description until the last VMA fragment retires.
+/// The marker lives in VMM so VMM does not depend on VFS; VFS's `FileHandle`
+/// satisfies it through the blanket implementation.
+pub trait VmaFile: Send + Sync {}
+impl<T: Send + Sync> VmaFile for T {}
+pub type VmaFileRef = Arc<dyn VmaFile>;
+
 impl core::fmt::Debug for VmaBacking {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -314,6 +326,9 @@ pub struct Vma {
     pub pkey: u8,
     pub flags: VmaFlags,
     pub backing: VmaBacking,
+    /// Linux `vm_file`: open-description lifetime and merge identity,
+    /// orthogonal to the pages selected by `backing`.
+    pub vm_file: Option<VmaFileRef>,
     pub rss: AtomicU64,
     /// Family page index at start, stable across split, fork and relocation.
     pub(crate) anon_pgoff: u64,
@@ -351,6 +366,7 @@ impl core::fmt::Debug for Vma {
             .field("pkey", &self.pkey)
             .field("flags", &self.flags)
             .field("backing", &self.backing)
+            .field("vm_file", &self.vm_file.is_some())
             .field("rss", &self.rss.load(Ordering::Relaxed))
             .field("anon_vma_id", &self.anon_vma.as_ref().map(|a| a.id))
             .field("anon_pages", &self.anon_pages.load(Ordering::Relaxed))
@@ -400,6 +416,7 @@ impl Vma {
         let anon_pgoff = match &backing { VmaBacking::File { off, .. } => *off, _ => start.as_u64() } / hal::PAGE_SIZE_BYTES;
         Self {
             anon_pgoff, start, end, prot, may_prot, pkey: 0, flags, backing,
+            vm_file: None,
             rss: AtomicU64::new(0),
             anon_vma,
             anon_pages: AtomicBool::new(false),
@@ -467,6 +484,11 @@ impl Vma {
         }
         if self.pkey != next.pkey { return false; }
         if self.flags != next.flags { return false; }
+        match (&self.vm_file, &next.vm_file) {
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            (None, None) => {}
+            _ => return false,
+        }
         if self.anon_name != next.anon_name { return false; }
         // Different userfaultfd registrations never coalesce (Linux
         // `is_mergeable_vma` compares `vm_userfaultfd_ctx`). The flag

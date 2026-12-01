@@ -136,14 +136,6 @@ impl Mount {
         })
     }
 
-    /// Drop one physical entry reference through the canonical orphan owner.
-    /// # C: O(extent tree) for the last reference
-    pub(crate) fn put_ea_inode(&self, ino: u32) -> Result<(), MountError> {
-        let last = self.detach_ea_inode_reference(ino, &[], |_, _| Ok(()))?;
-        if last { self.reclaim_detached_ea_inode(ino)?; }
-        Ok(())
-    }
-
     fn decrement_ea_reference(&self, ino: u32, bytes: &mut [u8]) -> Result<bool, MountError> {
         let refs = Self::ea_inode_refcount(bytes);
         if refs == 0 { return Err(MountError::BadBlock); }

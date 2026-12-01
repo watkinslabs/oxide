@@ -1,6 +1,6 @@
 use super::*;
 #[path = "recovery.rs"]
-mod recovery;
+pub(super) mod recovery;
 
 pub(super) use recovery::{check_media, snapshot};
 

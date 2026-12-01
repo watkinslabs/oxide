@@ -36,4 +36,18 @@ fn actual_set_parent_publishes_changed_canonical_parent_only(){
     assert_eq!(SENT.with(|s|s.borrow().len()),1);
     assert_eq!(fixture::set_parent_for_current(child.raw() as u64,parent.raw() as u64),Ok(0));
     assert_eq!(SENT.with(|s|s.borrow().last().copied()),Some((child.raw() as u64,Some(parent))));
+    let _ = access::with_state(|state| state.get(child).is_some()).unwrap();
+    let _ = fixture::ancestor_for_current(child.raw() as u64, ipc::win32_window::GA_PARENT);
+    let _ = fixture::child_from_point_for_current(parent.raw() as u64, 0, 0, 0);
+    let _ = fixture::window_from_point_for_current(0, 0);
+    let _ = fixture::find_window_for_current(0, 0, None, None);
+    let _ = fixture::hwnd_list_for_current(ipc::win32_window::HwndListFilter {
+        window: None, children: false, thread: 0,
+    });
+    let mut text = Vec::new();
+    let _ = fixture::internal_window_text_for_current(child.raw() as u64, &mut text);
+    let _ = fixture::window_from_dc_for_current(0);
+    let _ = fixture::owned_popups_for_current(child.raw() as u64, true);
+    let _ = fixture::iconic_children_for_current(parent.raw() as u64);
+    let _ = fixture::property_list_for_current(child.raw() as u64);
 }

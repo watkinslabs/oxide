@@ -16,53 +16,49 @@ impl File {
 
 impl Drop for File {
     fn drop(&mut self) {
-        self.release_epoll_links();
-        // Drop any lease / dnotify registration (Linux `__fput` → `locks_remove_file`
-        // / `dnotify_flush`). Weaks self-expire, but prune eagerly + fix the counters.
-        if self.lease.load(Ordering::Acquire) != F_UNLCK { lease_unregister(self); }
-        if self.dnotify_mask.load(Ordering::Acquire) != 0 { dnotify_unregister(self); }
-        // Drop the fasync registration weak (Linux `__fput` -> `f_op->fasync(.,
-        // 0)` for an `O_ASYNC` file). Weaks self-expire, but prune eagerly.
-        if (self.flags.load(Ordering::Acquire) & O_ASYNC) != 0 {
-            fasync_unregister(self);
-        }
-        // Linux `__fput` → `locks_remove_file`: the last
-        // reference to an open file description releases BOTH its BSD flock
-        // and its OFD byte-range records (`locks_remove_posix(filp, filp)`).
-        // Linux `locks_delete_lock_ctx` → `locks_wake_up_blocks`: every task
-        // parked in `flock(2)`/`fcntl(F_SETLKW)` on this inode must then be
-        // woken, or it sleeps forever waiting for a holder that no longer
-        // exists. The legacy hook below remains temporarily for callers not
-        // migrated to `inode->i_flctx` yet.
-        let flctx = self.inode.file_lock_context();
-        if flctx.release_file(self.identity()) {
-            let key = flctx.wait_key();
-            super::file_lock_wake(key);
-        }
-        if self.flock_op.load(Ordering::Acquire) != 0 {
-            let h = flock_release_hook();
-            if h != 0 {
-                // SAFETY: h was installed by `set_drop_hook` with a real fn(usize, &InodeRef) pointer.
-                let f: fn(usize, &InodeRef) = unsafe { core::mem::transmute(h) };
-                f(self.identity(), &self.inode);
+        let opened = self.f_mode.contains(super::Fmode::OPENED);
+        // Linux `__fput` jumps directly to structural reference cleanup when
+        // FMODE_OPENED is clear.  Keep the whole successful-open teardown
+        // chain behind that one authority; do not recreate backend-specific
+        // "did open succeed?" state in each callback owner.
+        if opened {
+            self.release_epoll_links();
+            // Drop any lease / dnotify registration (Linux `__fput` →
+            // `locks_remove_file` / `dnotify_flush`).
+            if self.lease.load(Ordering::Acquire) != F_UNLCK { lease_unregister(self); }
+            if self.dnotify_mask.load(Ordering::Acquire) != 0 { dnotify_unregister(self); }
+            if (self.flags.load(Ordering::Acquire) & O_ASYNC) != 0 {
+                fasync_unregister(self);
             }
-        }
-        // Close-hook chain: inotify IN_CLOSE_*, pipe writer/reader
-        // tracking, etc. Every installed slot fires.
-        let was_writable = {
+            // The last reference releases both BSD flock and OFD records and
+            // wakes every waiter blocked behind the vanished description.
+            let flctx = self.inode.file_lock_context();
+            if flctx.release_file(self.identity()) {
+                let key = flctx.wait_key();
+                super::file_lock_wake(key);
+            }
+            if self.flock_op.load(Ordering::Acquire) != 0 {
+                let h = flock_release_hook();
+                if h != 0 {
+                    // SAFETY: installed by `set_drop_hook` with this exact signature.
+                    let f: fn(usize, &InodeRef) = unsafe { core::mem::transmute(h) };
+                    f(self.identity(), &self.inode);
+                }
+            }
+            // Close-hook chain: inotify IN_CLOSE_*, pipe writer/reader
+            // tracking, etc. Every installed slot fires.
             let bits = self.flags.load(Ordering::Acquire);
-            let f = OpenFlags::from_bits_retain(bits);
-            f.contains(OpenFlags::O_WRONLY) || f.contains(OpenFlags::O_RDWR)
-        };
-        let close = close_hooks();
-        for slot in close.iter() {
-            if let Some(f) = slot { f(&self.inode, was_writable, &self.dentry); }
+            let flags = OpenFlags::from_bits_retain(bits);
+            let was_writable = flags.contains(OpenFlags::O_WRONLY)
+                || flags.contains(OpenFlags::O_RDWR);
+            let close = close_hooks();
+            for slot in close.iter() {
+                if let Some(f) = slot { f(&self.inode, was_writable, &self.dentry); }
+            }
+            // Last-close release. Dup'd fds share this description, so this
+            // runs once, after the last reference, with no VFS lock held.
+            self.f_op.on_release_file(self);
         }
-        // Last-close release per Linux `file_operations->release`: a
-        // File == one open file description; dup'd fds share this Arc,
-        // so Drop fires on the LAST close (incl. process exit). No lock
-        // is held here. The backend may sleep. pty MASTER uses this to hang up the slave.
-        self.f_op.on_release_file(self);
         // Release the inode write reference this description took at open
         // (Linux `__fput` → `put_file_access`). Held for the WHOLE lifetime of
         // the description, so a running executable stays `ETXTBSY`-protected

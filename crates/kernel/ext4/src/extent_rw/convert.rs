@@ -22,6 +22,15 @@ use crate::mount::{Mount, MountError};
 pub(crate) const MAX_ZEROOUT_KB: u32 = 32;
 
 impl Mount {
+    /// Convert inline storage before an encryption context is attached. # C: O(inline bytes)
+    pub(crate) fn convert_inline_for_encryption(&self, ino: u32,
+        inode: &crate::inode::Inode) -> Result<(), MountError> {
+        if inode.i_flags & crate::inode::EXT4_INLINE_DATA_FL == 0 { return Ok(()); }
+        let request = usize::try_from(inode.size.max(1)).map_err(|_| MountError::BadBlock)?;
+        let (_, credits) = self.write_credit_window(ino, 0, request)?;
+        self.run_journaled(credits, |m| m.convert_inline_data(ino, inode, 0, &[]))
+    }
+
     /// Convert inline data to an extent file and apply the
     /// pending write. The caller is already inside the journal transaction
     /// opened by `write_at`; allocation and inode publication stay in the
@@ -166,6 +175,7 @@ impl Mount {
     /// without zeroing them. The caller has already written every block in
     /// `ranges`; this is the metadata half of Linux's DIO `end_io` owner.
     /// # C: O(extents + range boundaries) + O(1) journal transaction
+    #[cfg(test)]
     pub(crate) fn convert_unwritten_range(
         &self, ino: u32, ranges: &[(u32, u32)],
     ) -> Result<(), MountError> {

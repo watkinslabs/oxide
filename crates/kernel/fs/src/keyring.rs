@@ -42,6 +42,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::boxed::Box;
+use core::fmt::Write;
 
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
@@ -242,6 +244,69 @@ fn cur_ctx() -> Ctx {
         }
         None => Ctx::with_caps(TaskIds::default(), now_ns, true, true),
     }
+}
+
+/// Stateless bridge from the common fscrypt owner into this canonical store.
+pub struct FscryptProvisioningKeys;
+pub static FSCRYPT_PROVISIONING_KEYS: FscryptProvisioningKeys = FscryptProvisioningKeys;
+pub struct FscryptClaimQuota;
+pub static FSCRYPT_CLAIM_QUOTA: FscryptClaimQuota = FscryptClaimQuota;
+
+struct FscryptClaimToken { serial: i32 }
+impl fscrypt::ClaimToken for FscryptClaimToken {}
+impl Drop for FscryptClaimToken {
+    fn drop(&mut self) { store::STORE.lock().destroy(self.serial); }
+}
+
+impl fscrypt::ClaimQuota for FscryptClaimQuota {
+    fn charge(&self, identifier: &[u8; fscrypt::uapi::KEY_IDENTIFIER_SIZE], fsuid: u32)
+        -> Result<Box<dyn fscrypt::ClaimToken>, i32> {
+        let ctx = cur_ctx();
+        fscrypt_claim_for(&ctx, identifier, fsuid)
+    }
+}
+
+fn fscrypt_claim_for(ctx: &Ctx, identifier: &[u8; fscrypt::uapi::KEY_IDENTIFIER_SIZE], fsuid: u32)
+    -> Result<Box<dyn fscrypt::ClaimToken>, i32> {
+        if ctx.t.fsuid != fsuid { return Err(Errno::Eacces.as_i32()); }
+        let mut desc = String::with_capacity(identifier.len() * 2 + 16);
+        for byte in identifier { let _ = write!(&mut desc, "{byte:02x}"); }
+        let _ = write!(&mut desc, ".uid.{fsuid}");
+        let ty = types::fscrypt_user_type();
+        let ns = store::KeyNs::of(&ctx.t, ty);
+        let serial = store::STORE.lock().mint_with_perm(ty, &desc, Vec::new(), fsuid,
+            ctx.t.fsgid, KEY_POS_SEARCH | KEY_USR_VIEW, fscrypt::uapi::MAX_RAW_KEY_SIZE as u64,
+            store::Quota::InQuota, ns).map_err(|error| error.as_i32())?;
+        Ok(Box::new(FscryptClaimToken { serial }))
+}
+
+impl fscrypt::ProvisioningKeys for FscryptProvisioningKeys {
+    fn read(&self, serial: u32, expected_type: u32, expected_flags: u32)
+        -> Result<Vec<u8>, i32> {
+        provisioning_key_for(&cur_ctx(), serial, expected_type, expected_flags)
+    }
+}
+
+fn provisioning_key_for(ctx: &Ctx, serial: u32, expected_type: u32, expected_flags: u32)
+    -> Result<Vec<u8>, i32> {
+        let serial = serial as i32;
+        let g = store::STORE.lock();
+        perm::check_perm(&g, serial, &ctx.t, KEY_NEED_SEARCH, perm::Lookup::Full, ctx.now_ns)
+            .map_err(|rv| (-rv) as i32)?;
+        let key = g.keys.get(&serial).ok_or(Errno::Enokey.as_i32())?;
+        if key.key_type.name != fscrypt::uapi::PROVISIONING_KEY_TYPE {
+            return Err(Errno::Ekeyrejected.as_i32());
+        }
+        let head = fscrypt::uapi::PROVISIONING_PAYLOAD_HEAD;
+        if key.payload.len() < head { return Err(Errno::Ekeyrejected.as_i32()); }
+        let kind = u32::from_le_bytes(key.payload[0..4].try_into()
+            .map_err(|_| Errno::Ekeyrejected.as_i32())?);
+        let flags = u32::from_le_bytes(key.payload[4..8].try_into()
+            .map_err(|_| Errno::Ekeyrejected.as_i32())?);
+        if kind != expected_type || flags != expected_flags {
+            return Err(Errno::Ekeyrejected.as_i32());
+        }
+        Ok(key.payload[head..].to_vec())
 }
 
 /// `cred->user_ns`'s uid map, for the `kuid_has_mapping` test a named-keyring
