@@ -1,0 +1,101 @@
+//! `NtSetInformationProcess` executor: length, value, handle, then the
+//! owning subsystem applies the value.
+
+extern crate alloc;
+
+use core::sync::atomic::Ordering;
+use sched::Task;
+
+use super::contract::{decide, Class, Target};
+use super::exec_common::{caller, process, read, system_affinity, threads_of};
+use super::handle::CURRENT_PROCESS;
+use super::process_set::{self as table, Record};
+use super::status::{INVALID_PARAMETER, NO_MEMORY, PRIVILEGE_NOT_HELD, SUCCESS};
+
+/// Run one `NtSetInformationProcess` call. # C: O(threads)
+pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
+    let cur = match caller() { Ok(cur) => cur, Err(status) => return status };
+    let (contract, record) = match table::class(class) {
+        None => return table::DEFAULT_STATUS,
+        Some(Class::Refused(status) | Class::Unsupported(status)) => return status,
+        Some(Class::Decided(contract, record)) => (contract, record),
+    };
+    let decision = decide(contract, length, info == 0, handle == CURRENT_PROCESS, |_| Ok(()));
+    if decision.status != SUCCESS { return decision.status; }
+    let bytes = match decision.transfer { Some(bytes) => match read(info, bytes as usize) { Ok(bytes) => bytes, Err(status) => return status }, None => alloc::vec::Vec::new() };
+    let word = |at: usize| bytes.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let quad = |at: usize| bytes.get(at..at + 8).map_or(0, |b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+    // Values the caller's side refuses before naming the process.
+    if record == Record::AffinityMask {
+        if let Err(status) = table::affinity(quad(0), system_affinity()) { return status; }
+    }
+    if record == Record::StackAllocation { return stack_allocation(info, length); }
+    let target = match contract.target {
+        Target::Handle(access) => match process(cur, handle, access) { Ok(target) => target, Err(status) => return status },
+        _ => match cur.thread_group.leader_task().or_else(|| sched::registry::lookup(cur.tid)) { Some(task) => task, None => return INVALID_PARAMETER },
+    };
+    let permit = cur.has_cap(sched::cap::SYS_NICE);
+    let request = match record {
+        Record::HardErrorMode => { cur.thread_group.nt_hard_error_mode.store(word(0), Ordering::Release); return SUCCESS; }
+        Record::PowerThrottling => return SUCCESS,
+        Record::AffinityMask => return set_affinity(&target, quad(0)),
+        Record::PriorityClass => {
+            let Some(class) = table::priority_class(bytes[1]) else { return INVALID_PARAMETER; };
+            sched::NtProcessSchedRequest::PriorityClass { class: sched_class(class), foreground: Some(bytes[0] != 0), may_increase: permit }
+        }
+        Record::BasePriority => sched::NtProcessSchedRequest::BasePriority { priority: word(0).min(u8::MAX as u32) as u8, may_increase: permit },
+        Record::PriorityBoost => sched::NtProcessSchedRequest::PriorityBoost { disabled: word(0) != 0 },
+        Record::StackAllocation => return INVALID_PARAMETER,
+    };
+    sched_status(sched::apply_nt_process(&target.thread_group, request))
+}
+
+/// Process affinity is every thread's affinity. # C: O(threads)
+fn set_affinity(target: &Task, mask: u64) -> u64 {
+    let want = cpu::CpuMask::from_words(&[mask]);
+    for task in threads_of(target) {
+        if task.set_user_affinity(want).is_err() { return INVALID_PARAMETER; }
+    }
+    SUCCESS
+}
+
+/// Reserve a thread stack and return its base through the record.
+/// # C: O(1) plus the reservation
+fn stack_allocation(info: u64, length: u32) -> u64 {
+    const PAGE_READWRITE: u32 = 0x04;
+    let offset = match table::stack_allocation_offset(length) { Ok(offset) => offset as u64, Err(status) => return status };
+    let Some(record) = info.checked_add(offset) else { return INVALID_PARAMETER; };
+    let Ok(reserve) = uaccess::get_user_u64(record) else { return super::status::ACCESS_VIOLATION; };
+    let Ok(cur) = caller() else { return INVALID_PARAMETER; };
+    let Some(mm) = cur.clone_mm() else { return INVALID_PARAMETER; };
+    let Ok((base, size)) = elf_load::nt_memory::normalize_allocation_range(None, reserve, true) else { return INVALID_PARAMETER; };
+    let Ok(protection) = elf_load::nt_memory::windows_protection(PAGE_READWRITE) else { return INVALID_PARAMETER; };
+    let allocation = match elf_load::nt_memory::allocate_with_write_watch(&mm, base, size, protection, false, false) {
+        Ok(allocation) => allocation,
+        Err(elf_load::nt_memory::NtStatus::NoMemory) => return NO_MEMORY,
+        Err(_) => return INVALID_PARAMETER,
+    };
+    if uaccess::put_user_u64(record + 16, allocation.base.as_u64()).is_err() {
+        let _ = elf_load::nt_memory::free(&mm, allocation);
+        return super::status::ACCESS_VIOLATION;
+    }
+    SUCCESS
+}
+
+fn sched_class(class: table::sched_class::Class) -> sched::NtPriorityClass {
+    use table::sched_class::Class;
+    match class {
+        Class::Idle => sched::NtPriorityClass::Idle, Class::BelowNormal => sched::NtPriorityClass::BelowNormal,
+        Class::Normal => sched::NtPriorityClass::Normal, Class::AboveNormal => sched::NtPriorityClass::AboveNormal,
+        Class::High => sched::NtPriorityClass::High, Class::Realtime => sched::NtPriorityClass::Realtime,
+    }
+}
+
+/// Scheduler refusal to NTSTATUS. # C: O(1)
+pub fn sched_status(result: Result<(), sched::NtSchedError>) -> u64 {
+    match result {
+        Ok(()) => SUCCESS,
+        Err(sched::NtSchedError::InvalidPriority) => INVALID_PARAMETER,
+        Err(sched::NtSchedError::PrivilegeNotHeld) => PRIVILEGE_NOT_HELD,
+    }
+}

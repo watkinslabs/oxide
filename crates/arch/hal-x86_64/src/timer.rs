@@ -21,6 +21,10 @@ pub fn set_tsc_khz(freq: u32) {
     TSC_KHZ.store(freq, Ordering::Relaxed);
 }
 
+/// Calibrated TSC frequency in kHz; zero before calibration.
+/// # C: O(1)
+pub fn tsc_khz() -> u32 { TSC_KHZ.load(Ordering::Relaxed) }
+
 /// Read TSC. Pure rdtsc — boot-time CR4.TSC handling lands when the
 /// kernel starts allowing user CPL=3 reads (see `20§12`).
 fn rdtsc() -> u64 {

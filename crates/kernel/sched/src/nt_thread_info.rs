@@ -51,6 +51,10 @@ impl Default for State {
 }
 
 impl Task {
+    /// NT priority state of this task, as the scheduler last published it.
+    /// # C: O(1)
+    pub fn nt_sched_snapshot(&self) -> crate::nt::NtSchedSnapshot { self.sched.nt_snapshot() }
+
     /// Update NT name and its lossy Linux diagnostic projection atomically by owner.
     /// # C: O(description units)
     pub fn set_nt_description(&self, description: &[u16]) {
