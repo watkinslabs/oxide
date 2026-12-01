@@ -275,7 +275,8 @@ impl RootfsState {
         let store = self.frame_stores.lock().get(&(ino, raw.generation)).and_then(alloc::sync::Weak::upgrade);
         if let Some(store) = store { store.discard_for_eviction()?; }
         self.mount.free_orphan_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
-        super::quota::release_existing_inode_retry(self, ino, &raw)
+        super::quota::drop_existing_inode_dquots(self, ino);
+        Ok(())
     }
 
     /// Link an existing inode under `link_path` (linkat AT_EMPTY_PATH).

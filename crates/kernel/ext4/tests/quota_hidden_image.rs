@@ -102,6 +102,46 @@ fn hidden_project_quota_does_not_auto_activate_at_ro_mount() {
 }
 
 #[test]
+fn readonly_orphan_cleanup_updates_hidden_project_quota_then_turns_it_off() {
+    common::boot_hosted_pmm();
+    let source = seeded_quota_disk();
+    let (m, sb) = mount_result(source.clone()).expect("rw mount with hidden quota");
+    let kind = vfs::QuotaType::Project;
+    let qid = Kqid::project(0);
+    let baseline = vfs::quota_getquota(&sb, qid).expect("quota before orphan");
+    let root = m.state().lookup_inode_any(b"/").expect("lookup root");
+    let orphan = root.tmpfile(0o600, &vfs::CreateCtx::root()).expect("tmpfile");
+    let ino = orphan.ino() as u32;
+    orphan.write(0, &[0x51]).expect("write orphan data");
+    orphan.i_mapping().unwrap().writeback().expect("write back orphan data");
+    vfs::quota_sync(&sb, kind).expect("persist charged quota");
+    sb.sync_fs(true).expect("persist orphan restart record");
+    let charged = vfs::quota_getquota(&sb, qid).expect("charged quota");
+    assert_eq!(charged.dqb_curinodes, baseline.dqb_curinodes + 1);
+    assert!(charged.dqb_curspace > baseline.dqb_curspace);
+    assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), ino);
+
+    let crash = common::project_quota::disk_from(common::project_quota::snapshot(&source));
+    drop(orphan);
+    assert!(sb.deactivate_super());
+    drop(m);
+
+    let (ro_mount, ro_sb) = mount_readonly_result(crash.clone())
+        .expect("read-only mount completes orphan cleanup");
+    assert!(ro_sb.is_readonly());
+    assert_eq!(ro_mount.state().mount.read_sb_last_orphan().unwrap(), 0);
+    assert!(!ro_sb.s_dquot.is_enabled(kind),
+        "quota activated only for cleanup must be turned off before publication");
+    assert!(ro_sb.deactivate_super());
+    drop(ro_mount);
+
+    let (_rw_mount, rw_sb) = mount_result(crash).expect("reopen cleaned media");
+    let cleaned = vfs::quota_getquota(&rw_sb, qid).expect("quota after cleanup");
+    assert_eq!(cleaned.dqb_curinodes, baseline.dqb_curinodes);
+    assert_eq!(cleaned.dqb_curspace, baseline.dqb_curspace);
+}
+
+#[test]
 fn hidden_project_quota_auto_activates_at_ro_to_rw_remount() {
     common::boot_hosted_pmm();
     let (_m, sb) = mount_readonly_result(seeded_quota_disk()).expect("ro mount with hidden quota");

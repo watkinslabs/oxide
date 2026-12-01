@@ -265,7 +265,7 @@ impl Mount {
 
     /// Reclaim every inode left on the orphan list by an interrupted update.
     /// # C: O(N_orphans × N_extents)
-    pub(crate) fn orphan_cleanup(&self) -> Result<(), MountError> {
+    pub(crate) fn orphan_cleanup(&self, entries: Option<&[u32]>) -> Result<(), MountError> {
         let mut remaining = self.sb.inodes_count;
         let mut configured = false;
         loop {
@@ -278,12 +278,18 @@ impl Mount {
             }
             remaining -= 1;
         }
-        if self.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
-            let entries = self.orphan_file_entries()?;
-            if !entries.is_empty() && !configured { self.configure_journal_format()?; }
-            for ino in entries {
-                if !self.recover_orphan(ino)? { self.reject_orphan(false)?; }
+        let loaded;
+        let entries = match entries {
+            Some(entries) => entries,
+            None if self.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 => {
+                loaded = self.orphan_file_entries()?;
+                &loaded
             }
+            None => &[],
+        };
+        if !entries.is_empty() && !configured { self.configure_journal_format()?; }
+        for &ino in entries {
+            if !self.recover_orphan(ino)? { self.reject_orphan(false)?; }
         }
         Ok(())
     }
@@ -375,6 +381,7 @@ impl Mount {
         // clock must publish a nonzero deletion timestamp when the inode bit
         // is cleared. Linux normally gets that invariant from wall time.
         let deleted_dtime = (self.current_time().sec as u32).max(1);
+        let quota_owner = self.read_inode(ino)?;
         // SAFETY: final inode deletion owns no spinlock and may wait for the chain.
         let _chain = unsafe { self.orphan_lock.lock() };
         let record = self.has_data_journal() || recovering;
@@ -429,6 +436,7 @@ impl Mount {
             }
             Ok(())
         })?;
+        self.release_inode_quota(ino, &quota_owner)?;
         self.mark_inode_dirty(ino, false);
         if let Some((previous, _)) = link { self.mark_inode_dirty(previous, false); }
         Ok(())

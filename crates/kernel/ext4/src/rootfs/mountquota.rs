@@ -17,10 +17,52 @@ use alloc::sync::Arc;
 
 use crate::mount_opts::Ext4SbOpts;
 use crate::superblock::EXT4_ROOT_INO;
+use crate::{MountError, mount::OrphanRecoveryScope};
 use super::RootfsState;
 
 const QUOTA_KINDS: [vfs::QuotaType; vfs::MAXQUOTAS] =
     [vfs::QuotaType::User, vfs::QuotaType::Group, vfs::QuotaType::Project];
+
+pub(super) struct OrphanQuotaScope<'a> {
+    st: &'a Arc<RootfsState>,
+    sb: &'a Arc<vfs::SuperBlock>,
+    enabled: [bool; vfs::MAXQUOTAS],
+}
+
+impl<'a> OrphanQuotaScope<'a> {
+    pub(super) fn new(st: &'a Arc<RootfsState>, sb: &'a Arc<vfs::SuperBlock>) -> Self {
+        Self { st, sb, enabled: [false; vfs::MAXQUOTAS] }
+    }
+}
+
+impl OrphanRecoveryScope for OrphanQuotaScope<'_> {
+    fn begin(&mut self) {
+        let before = QUOTA_KINDS.map(|kind| self.sb.s_dquot.is_enabled(kind));
+        let opts = self.st.opts();
+        if self.st.mount.sb.has_quota() {
+            let _ = enable_hidden_quotas(self.st, self.sb, &opts, true);
+        }
+        enable_journalled_quotas(self.st, self.sb, &opts, true);
+        for kind in QUOTA_KINDS {
+            let slot = kind.slot();
+            self.enabled[slot] = !before[slot] && self.sb.s_dquot.is_enabled(kind);
+            if self.enabled[slot] {
+                let _ = vfs::quota_disable_limits(self.sb, kind);
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), MountError> {
+        let mut first = None;
+        for kind in QUOTA_KINDS {
+            if !self.enabled[kind.slot()] { continue; }
+            if let Err(error) = vfs::quota_off(self.sb, kind) {
+                if first.is_none() { first = Some(error); }
+            }
+        }
+        first.map_or(Ok(()), |error| Err(MountError::Quota(error)))
+    }
+}
 
 /// Enable every quota class this mount asks for.
 /// `allow_readonly` marks the RO→RW remount window, where the superblock

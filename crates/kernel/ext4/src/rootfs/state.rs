@@ -171,8 +171,13 @@ impl RootfsState {
             }
             *self.sb.lock() = sb.clone();
             self.enable_mount_quotas(&live, false)?;
-            self.mount.finish_orphan_recovery(live.sb_rdonly())
-                .map_err(|_| vfs::VfsError::Eio)?;
+            if live.sb_rdonly() {
+                let mut quotas = super::mountquota::OrphanQuotaScope::new(self, &live);
+                self.mount.finish_orphan_recovery_scoped(true, &mut quotas)
+                    .map_err(|_| vfs::VfsError::Eio)?;
+            } else {
+                self.mount.finish_orphan_recovery(false).map_err(|_| vfs::VfsError::Eio)?;
+            }
             if !live.sb_rdonly() { self.mount.begin_batch(); }
             Ok(())
         })();
