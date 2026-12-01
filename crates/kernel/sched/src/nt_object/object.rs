@@ -303,9 +303,11 @@ impl NtObject {
     }
 
     /// Timer-aware readiness probe. `now_ns == 0` is reserved for callers
-    /// that only inspect non-timer objects. # C: O(1)
+    /// that only inspect non-timer objects. A process or thread object is
+    /// signaled, without being consumed, once its task terminates. # C: O(1)
     pub fn is_signaled_at(&self, tid: u64, now_ns: u64) -> bool {
         self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.is_signaled_at(now_ns)), |m| m.is_signaled_for(tid)), |s| s.is_signaled()), |e| e.is_signaled())
+            || self.task.as_ref().is_some_and(|task| task.nt_termination.is_complete())
     }
 
     /// Consume one wait signal from this object. # C: O(1)
@@ -321,6 +323,7 @@ impl NtObject {
     /// Consume readiness, including a timer due at `now_ns`. # C: O(1)
     pub fn try_wait_at(&self, tid: u64, now_ns: u64) -> bool {
         self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at(now_ns)), |m| m.try_acquire(tid)), |s| s.try_wait()), |e| e.try_wait())
+            || self.task.as_ref().is_some_and(|task| task.nt_termination.is_complete())
     }
 
     /// Return the canonical VFS open description carried by a file object. # C: O(1)
