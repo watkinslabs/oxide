@@ -4,12 +4,25 @@
 extern crate alloc;
 mod common;
 use alloc::sync::Arc;
+use std::sync::Mutex;
 
 use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
 
 const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
+
+struct ReadSpy { inner: Arc<dyn BlockDevice>, reads: Mutex<Vec<(u64, u32)>> }
+
+impl BlockDevice for ReadSpy {
+    fn block_size(&self) -> u32 { self.inner.block_size() }
+    fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+    fn submit_sync(&self, req: &mut BlockRequest) -> block::KResult<()> {
+        if req.op == BlockOp::Read { self.reads.lock().unwrap().push((req.start_block, req.len_blocks)); }
+        self.inner.submit_sync(req)
+    }
+    fn flush(&self) -> block::KResult<()> { self.inner.flush() }
+}
 
 fn build_disk() -> Arc<dyn BlockDevice> {
     let cap = (IMAGE.len() as u64) / (SECTOR as u64);
@@ -149,6 +162,25 @@ fn orphan_file_feature_uses_slots_instead_of_legacy_superblock_chain() {
     }
     let m2 = ext4::Mount::open(disk).unwrap();
     assert_eq!(m2.state_free_inodes(), pre_inodes, "mount recovery reclaims orphan-file slot");
+}
+
+#[test]
+fn oversized_orphan_file_is_rejected_before_its_data_blocks_are_scanned() {
+    const MAX_BYTES_1K: u64 = 2 * 1024 * 1024;
+    let disk = Arc::new(ReadSpy { inner: build_orphan_file_disk(), reads: Mutex::new(Vec::new()) });
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    assert_eq!(m.sb.block_size, 1024);
+    let owner = m.sb.orphan_file_inum;
+    let first = m.extent_map(owner).unwrap().first().expect("orphan-file extent").1;
+    let first_sector = first * u64::from(m.sb.sectors_per_block());
+    m.set_inode_size(owner, MAX_BYTES_1K + 1).unwrap();
+    drop(m);
+    disk.reads.lock().unwrap().clear();
+
+    assert!(matches!(ext4::Mount::open(disk.clone()), Err(ext4::MountError::BadBlock)));
+    assert!(!disk.reads.lock().unwrap().iter().any(|&(start, len)| {
+        start <= first_sector && first_sector < start + u64::from(len)
+    }), "admission must reject the corrupt size before reading orphan-file data");
 }
 
 fn disk_word(disk: &dyn BlockDevice, byte: u64) -> u32 {
