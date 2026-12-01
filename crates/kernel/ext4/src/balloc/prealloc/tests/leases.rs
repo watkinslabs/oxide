@@ -59,6 +59,23 @@ fn lease_retains_original_pa_identity_when_inode_index_gains_another_entry() {
 }
 
 #[test]
+fn normalization_stops_at_live_inode_pa_neighbors() {
+    let m = mount();
+    m.add_inode_prealloc(12, 80, vec![40, 41, 42, 43]);
+    m.add_inode_prealloc(12, 120, vec![60, 61, 62, 63]);
+    assert_eq!(m.adjust_inode_prealloc_range(12, 100, 64, 128), (84, 120));
+}
+
+#[test]
+fn closed_inode_pa_does_not_bound_new_normalization() {
+    let m = mount();
+    m.add_inode_prealloc(12, 80, vec![40, 41, 42, 43]);
+    let _lease = m.peek_inode_prealloc(12, 80, 1).unwrap();
+    m.release_inode_prealloc(12).unwrap();
+    assert_eq!(m.adjust_inode_prealloc_range(12, 100, 64, 128), (64, 128));
+}
+
+#[test]
 fn append_stale_locality_claim_retires_exact_busy_entry() {
     let m = mount();
     let ino = m.create_file(2, b"stale-append", 0o644, 0, 0).unwrap();

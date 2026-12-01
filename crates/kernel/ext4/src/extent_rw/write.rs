@@ -10,6 +10,10 @@ use super::collect::PhysRun;
 mod mapped;
 mod implied;
 mod preallocate;
+
+#[cfg(test)]
+#[path = "write/tests.rs"]
+mod tests;
 #[cfg(test)]
 mod charge_tests;
 
@@ -117,6 +121,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             let (normalized_start, normalized_end) = super::prealloc::normalized_range(
                 m.sb.block_size as u64, current_size, start as u32, count,
                 m.sb.blocks_per_group);
+            let (normalized_start, normalized_end) = m.adjust_inode_prealloc_range(
+                ino, start as u32, normalized_start, normalized_end);
             let normalized_clear = count > GROUP_PREALLOC_MAX_REQUEST
                 && normalized_start <= start
                 && normalized_end >= start + u64::from(count)

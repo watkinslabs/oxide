@@ -1,4 +1,4 @@
-//! Inode PA tails stay free on disk and reserved until their actual grant.
+//! PA tails stay free on disk and reserved until their actual grant.
 extern crate alloc;
 mod common;
 
@@ -42,14 +42,14 @@ fn same_transaction_append_consumes_free_disk_pa_without_tail_freeing() {
         let raw = m.read_inode(ino).unwrap();
         assert_eq!(raw.i_blocks * 512, 5 * bs as u64);
         assert_eq!(m.state_free_blocks(), free - 5, "unused PA tails are not disk allocations");
-        assert!(m.inode_prealloc_free_blocks() > 0);
+        assert!(m.prealloc_free_blocks() > 0);
         let first = m.extent_map(ino).unwrap()[0].1;
         assert_eq!(m.free_block(first), Err(ext4::MountError::BlockIo), "append must not free its normalized tail");
         m.commit_batch().unwrap();
         assert_eq!(disk.discards.load(Ordering::SeqCst), 0);
         check_media(&disk.inner.snapshot(), label);
         m.truncate_inode(ino, raw.size).unwrap();
-        assert_eq!(m.inode_prealloc_free_blocks(), 0);
+        assert!(m.prealloc_free_blocks() > 0, "the shared locality PA outlives one inode");
         m.commit_batch().unwrap();
         check_media(&disk.inner.snapshot(), label);
         for logical in 0..5 { assert_eq!(m.read_file_block(&raw, logical).unwrap()[0], (logical + 1) as u8); }
@@ -57,7 +57,7 @@ fn same_transaction_append_consumes_free_disk_pa_without_tail_freeing() {
 }
 
 #[test]
-fn another_allocator_cannot_claim_a_free_disk_inode_pa_tail() {
+fn another_allocator_cannot_claim_a_free_disk_pa_tail() {
     common::boot_hosted_pmm();
     let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);
     let m = ext4::Mount::open(disk.clone()).unwrap();
@@ -66,7 +66,7 @@ fn another_allocator_cannot_claim_a_free_disk_inode_pa_tail() {
     m.begin_batch();
     m.append_block(ino, &vec![0x35; bs]).unwrap();
     let first = m.extent_map(ino).unwrap()[0].1;
-    let tail = u64::from(m.inode_prealloc_free_blocks());
+    let tail = u64::from(m.prealloc_free_blocks());
     assert!(tail > 0);
     let other = m.alloc_block(0).unwrap();
     assert!(other < first + 1 || other > first + tail);
