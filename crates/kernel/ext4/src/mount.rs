@@ -12,6 +12,7 @@
 // - io: raw byte-range block-device helpers shared by sibling modules.
 // - lifecycle: superblock state/mount-count/time writeback (mount = dirty,
 //   unmount = clean), the Linux ext4_setup_super / ext4_put_super half.
+// - mmp: the per-superblock multiple-mount protection owner and disk record.
 // - quota: VFS quota backref and exact i_blocks delta charging.
 // - validity: Linux system-block ownership and block-validity checks.
 // - debug: diagnostics selected by the filesystem's `debug` mount policy.
@@ -52,6 +53,7 @@ mod io;
 mod indirect;
 pub(crate) mod inline;
 mod lifecycle;
+mod mmp;
 mod ownership;
 mod quota;
 mod validity;
@@ -108,6 +110,18 @@ pub enum MountError {
     /// inline_data, encrypt, …). Refused at `Mount::open` (Linux
     /// `EXT4_FEATURE_*_SUPP` check). Surfaces as EINVAL.
     UnsupportedFeature,
+    /// Another writer or filesystem checker owns the MMP record.
+    MultipleMount,
+    /// MMP admission was interrupted before ownership was established.
+    MountInterrupted,
+    /// The MMP record magic is malformed.
+    MmpBadMagic,
+    /// The MMP record checksum is malformed.
+    MmpBadChecksum,
+    /// The MMP block lies outside filesystem data blocks.
+    MmpInvalidBlock,
+    /// A required per-superblock worker could not be created.
+    NoMemory,
     /// VFS quota layer rejected or failed accounting.
     Quota(vfs::VfsError),
 }
@@ -334,6 +348,8 @@ pub struct Mount {
     pub(crate) gdt_lock: sched::live::Mutex<()>,
     /// Serializes background filesystem I/O with the last superblock shutdown.
     pub(crate) background_active: sched::live::Mutex<WritebackState>,
+    /// Sole in-memory owner of this superblock's MMP claim and updater state.
+    pub(crate) mmp: alloc::sync::Arc<mmp::MmpOwner>,
     /// Serializes the orphan chain and slot allocation across concurrent journal handles.
     pub(crate) orphan_lock: sched::live::Mutex<()>,
     pub(crate) quota_sb: Spinlock<Weak<vfs::SuperBlock>, SuperblockLockClass>,
@@ -374,7 +390,7 @@ pub struct Mount {
     /// batch over — which is how a `rename` came to be the kernel's deepest
     /// call path.
     /// Journal publication failed. Further updates on this mounted journal are refused.
-    pub(crate) journal_aborted: ::core::sync::atomic::AtomicBool,
+    pub(crate) journal_aborted: Arc<::core::sync::atomic::AtomicBool>,
     /// Pending persistence hint; err remains the sole error-history owner.
     pub(crate) error_record_dirty: AtomicBool,
     pub(crate) batch_full: ::core::sync::atomic::AtomicBool,

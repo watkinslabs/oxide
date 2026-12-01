@@ -245,9 +245,13 @@ impl Mount {
             crate::superblock::SB_OFF_WTIME, crate::superblock::SB_OFF_MKFS_TIME]
             .into_iter().map(|off| u32::from_le_bytes(sb_bytes[off..off + 4].try_into().unwrap()))
             .max().unwrap_or(0);
+        let journal_aborted = alloc::sync::Arc::new(::core::sync::atomic::AtomicBool::new(false));
+        let mmp = super::super::mmp::MmpOwner::new(
+            dev.clone(), &sb, journal_aborted.clone());
         let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, wall_time_floor, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        orphan_lock: sched::live::Mutex::new(()),
                        background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
+                       mmp,
                        #[cfg(not(target_os = "oxide-kernel"))]
                        faults: super::super::faults::HostedFaults::new(),
                        txn_owner: ::core::sync::atomic::AtomicU64::new(0),
@@ -256,7 +260,7 @@ impl Mount {
                        commit_owner: ::core::sync::atomic::AtomicU64::new(0),
                        quota_activation: sched::rwsem::RwSem::new(()),
                        claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
-                       journal_aborted: ::core::sync::atomic::AtomicBool::new(false),
+                       journal_aborted,
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),
@@ -264,6 +268,13 @@ impl Mount {
                            behaviour, ..Default::default() }),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        test_cred: sync::Spinlock::new(None) };
+        if !read_only {
+            if let Err(error) = m.start_mmp() {
+                let _ = m.stop_mmp(false);
+                return Err(error);
+            }
+        }
+        let opened = (|| -> Result<(), MountError> {
         let mut revoke_available = false;
         let mut journal_header = external_header;
         if m.sb.journal_inum != 0 {
@@ -322,6 +333,16 @@ impl Mount {
         if behaviour.prefetch_block_bitmaps { m.prefetch_block_bitmaps()?; }
         if !read_only && !behaviour.noload { m.configure_journal_format()?; }
         if cleanup_orphans { m.finish_orphan_recovery(read_only)?; }
+        Ok(())
+        })();
+        if let Err(error) = opened {
+            let _ = m.stop_mmp(true);
+            return Err(error);
+        }
+        if let Err(error) = m.mmp_status() {
+            let _ = m.stop_mmp(false);
+            return Err(error);
+        }
         Ok(m)
     }
 }

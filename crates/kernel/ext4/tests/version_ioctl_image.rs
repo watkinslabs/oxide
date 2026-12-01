@@ -17,10 +17,11 @@ const MINI: &[u8] = include_bytes!("mini.img");
 const SECTOR: u32 = 512;
 const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
 const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
+const EXT4_INCOMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x60;
 const EXT4_LABEL_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x78;
 const EXT4_LABEL_MAX: usize = 16;
 const RO_COMPAT_METADATA_CSUM: u32 = ext4::superblock::RO_COMPAT_METADATA_CSUM;
-const RO_COMPAT_METADATA_CSUM_SEED: u32 = ext4::superblock::RO_COMPAT_METADATA_CSUM_SEED;
+const INCOMPAT_CSUM_SEED: u32 = ext4::superblock::INCOMPAT_CSUM_SEED;
 
 fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
     let cap = (image.len() as u64) / (SECTOR as u64);
@@ -44,8 +45,13 @@ fn no_metadata_csum_disk() -> Arc<dyn BlockDevice> {
     let mut ro = u32::from_le_bytes(
         image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].try_into().unwrap(),
     );
-    ro &= !(RO_COMPAT_METADATA_CSUM | RO_COMPAT_METADATA_CSUM_SEED);
+    ro &= !RO_COMPAT_METADATA_CSUM;
     image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].copy_from_slice(&ro.to_le_bytes());
+    let mut incompat = u32::from_le_bytes(
+        image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].try_into().unwrap(),
+    );
+    incompat &= !INCOMPAT_CSUM_SEED;
+    image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].copy_from_slice(&incompat.to_le_bytes());
     shared_disk_from(image)
 }
 
@@ -136,7 +142,10 @@ fn setversion_persists_generation_and_updates_ctime() {
     assert!(inode.ctime().unwrap_or(vfs::Timespec64::ZERO) >= before_ctime);
     assert!(vfs::inode::inode_query_iversion(&inode) > before_version);
 
-    drop(file); drop(inode); drop(sb); drop(m);
+    drop(file);
+    drop(inode);
+    drop(m);
+    assert!(sb.deactivate_super(), "final VFS deactivation persists generation");
     let (m2, _sb2) = mount(disk);
     let ino2 = m2.state().mount.lookup_path(b"/version-set.txt").expect("lookup after remount");
     assert_eq!(m2.state().mount.read_inode(ino2).unwrap().generation, 0x1234_5678);
@@ -187,7 +196,9 @@ fn setfslabel_persists_zero_padded_label_across_remount() {
         Ok(FileIoctlReply::Label(*b"GNOME\0\0\0\0\0\0\0\0\0\0\0\0")),
     );
 
-    drop(file); drop(sb); drop(m);
+    drop(file);
+    drop(m);
+    assert!(sb.deactivate_super(), "final VFS deactivation persists label");
     let (m2, _sb2) = mount(disk);
     assert_eq!(m2.state().mount.sb.volume_name, label);
     let inode2 = m2.state().lookup_inode_any(b"/").expect("root after remount");

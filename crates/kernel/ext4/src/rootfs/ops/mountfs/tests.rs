@@ -49,6 +49,15 @@ fn image_dev(image: Vec<u8>) -> Arc<CountingDev> {
 
 fn fresh_dev() -> Arc<CountingDev> { image_dev(Vec::from(IMAGE)) }
 
+#[test]
+fn mmp_open_errors_are_precise_without_remapping_other_mount_failures() {
+    assert_eq!(open_error(crate::MountError::MmpBadMagic), vfs::VfsError::Euclean);
+    assert_eq!(open_error(crate::MountError::MmpBadChecksum), vfs::VfsError::Ebadmsg);
+    assert_eq!(open_error(crate::MountError::MmpInvalidBlock), vfs::VfsError::Einval);
+    assert_eq!(open_error(crate::MountError::MultipleMount), vfs::VfsError::Ebusy);
+    assert_eq!(open_error(crate::MountError::NotFound), vfs::VfsError::Einval);
+}
+
 /// Dropping the filesystem constructor is not unmount. The VFS superblock's
 /// final active-reference path is the only owner allowed to call `put_super`.
 #[test]
