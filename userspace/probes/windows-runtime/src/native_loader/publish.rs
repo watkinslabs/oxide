@@ -22,7 +22,10 @@ pub struct Loaded { pub module: u64, pub funcs: u64 }
 
 /// Bounds and entries of one exported table inside its loaded object.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Table { pub base: u64, pub end: u64, pub entries: Vec<u64> }
+/// The exported call table in place: the kernel checks that it lies inside the
+/// module and reads entries from that address on every call, so the
+/// registration names the module's own array, never a copy.
+pub(super) struct Table { pub base: u64, pub end: u64, pub entries: &'static [u64] }
 
 /// Open `path` (`RTLD_NOW`), select the table the query asks for, publish it
 /// through `register`, or run the init entry of a library exporting none.
@@ -49,7 +52,7 @@ fn publish(handle: *mut c_void, name: &[u8], flags: u32,
     let funcs = lookup(handle, symbol);
     if funcs != 0 {
         let table = table_at(funcs).ok_or(abi::STATUS_ENTRYPOINT_NOT_FOUND)?;
-        register(name, table.base, table.end, &table.entries)?;
+        register(name, table.base, table.end, table.entries)?;
         return Ok(Loaded { module, funcs });
     }
     let init = lookup(handle, abi::INIT_SYMBOL);
@@ -113,8 +116,10 @@ pub(super) fn table_at(address: u64) -> Option<Table> {
     let (base, end) = object_bounds(address)?;
     let table_end = address.checked_add(size as u64)?;
     if address < base || table_end > end { return None; }
-    // SAFETY: the exported array lies inside the live object's bounds.
-    let entries = unsafe { std::slice::from_raw_parts(address as *const u64, count) }.to_vec();
+    // SAFETY: the exported array lies inside the live object's bounds, and the
+    // object stays mapped until its by-name handle is closed, which retires
+    // the registration first.
+    let entries: &'static [u64] = unsafe { std::slice::from_raw_parts(address as *const u64, count) };
     Some(Table { base, end, entries })
 }
 

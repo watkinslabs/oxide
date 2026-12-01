@@ -24,9 +24,12 @@ fn real_unix_library_publishes_its_table_through_the_process_loader() {
     let Some(dir) = unix_dir() else { return };
     let mut seen = None;
     let loaded = load(&cpath(&dir, "ws2_32.so"), b"ws2_32.so", 0, |name, base, end, entries| {
-        seen = Some((name.to_vec(), base, end, entries.to_vec())); Ok(())
+        seen = Some((name.to_vec(), base, end, entries.to_vec(), entries.as_ptr() as u64)); Ok(())
     }).unwrap();
-    let (name, base, end, entries) = seen.expect("table registered");
+    let (name, base, end, entries, registered_at) = seen.expect("table registered");
+    // The kernel checks the registered table lies inside the module and reads
+    // entries from that address on every call: it must be the export itself.
+    assert_eq!(registered_at, loaded.funcs, "registration names the module's own table, not a copy");
     assert_eq!(name, b"ws2_32.so");
     assert_ne!(loaded.module, 0);
     assert!(base <= loaded.funcs && loaded.funcs < end);
