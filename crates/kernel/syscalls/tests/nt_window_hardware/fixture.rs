@@ -57,6 +57,20 @@ mod nt_window {
             Ok(value)
         }
     }
+    #[path = "activation.rs"]
+    mod activation_owner;
+    /// The activation owner's mouse activation against the fixture's one
+    /// process: the record edit, then the foreground rule.
+    pub mod activation {
+        use super::*;
+        pub fn activate_for_current(root: WindowId, mouse: bool) -> bool {
+            let mut entries = GUI.lock();
+            if entries[0].state.activate(root, true, mouse).is_err() { return false; }
+            let holds = entries[0].state.active_window().is_some();
+            super::activation_owner::foreground(entries.iter_mut().map(|entry| &mut entry.foreground), 0, holds);
+            true
+        }
+    }
     #[path = "hardware"]
     pub mod hardware {
         #[path = "trace_off.rs"]

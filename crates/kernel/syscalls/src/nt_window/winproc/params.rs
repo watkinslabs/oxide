@@ -44,6 +44,19 @@ pub(crate) fn resolve_procs(params: &mut Params, proc: Proc, fixup: bool) {
     (params.proc_a, params.proc_w) = (a, w);
 }
 
+/// The header `NtUserCallWindowProc` fills for a procedure word the caller
+/// holds: no header for a null procedure; both flavours resolved, with the
+/// destination flavour fixed up from the table entry; the DPI context of the
+/// window named, zero for none. # C: O(1)
+pub(crate) fn call_window_proc_header(func: u64, hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool,
+    proc: Proc, dpi_context: u32) -> Option<Params> {
+    if func == 0 { return None; }
+    let mut params = Params { func, hwnd, msg, wparam, lparam, ansi, ansi_dst: ansi,
+        mapping: CharMapping::CallWindowProc as u32, dpi_context, ..Params::default() };
+    resolve_procs(&mut params, proc, true);
+    Some(params)
+}
+
 /// The 64-bit header image. # C: O(1)
 pub(crate) fn encode(params: &Params) -> [u8; WIN_PROC_BYTES] {
     let mut bytes = [0u8; WIN_PROC_BYTES];

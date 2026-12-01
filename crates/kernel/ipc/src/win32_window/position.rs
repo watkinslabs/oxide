@@ -43,14 +43,25 @@ impl WindowManager {
         if record.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
         let mut cursor=owner;
         for _ in 0..=self.windows.len(){
-            let Some(next)=cursor else{break;};if next==id{return Err(WindowError::InvalidParent);}
+            let Some(next)=cursor else{break;};
             let r=self.get(next).ok_or(WindowError::NoSuchWindow)?;
             if r.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
             cursor=r.owner;
         }
-        if cursor.is_some(){return Err(WindowError::InvalidParent);}
-        self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1.owner=owner;
-        Ok(())
+        self.set_window_owner(id,owner).map(|_|()).map_err(|error|if error==WindowError::InvalidParameter{WindowError::InvalidParent}else{error})
+    }
+    /// The owner link itself: refused when `id` is in the new owner's own
+    /// owner chain. Answers the previous owner. # C: O(windows²)
+    pub fn set_window_owner(&mut self,id:WindowId,owner:Option<WindowId>)->Result<Option<WindowId>,WindowError> {
+        self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        let mut cursor=owner;
+        for _ in 0..=self.windows.len(){
+            let Some(next)=cursor else{break;};if next==id{return Err(WindowError::InvalidParameter);}
+            cursor=self.get(next).ok_or(WindowError::NoSuchWindow)?.owner;
+        }
+        if cursor.is_some(){return Err(WindowError::InvalidParameter);}
+        let entry=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
+        Ok(core::mem::replace(&mut entry.owner,owner))
     }
     /// Enumerate canonical siblings bottom-to-top; no secondary order registry. # C: O(windows)
     /// `None` names the desktop's top-level windows; message-only windows are
@@ -92,7 +103,7 @@ impl WindowManager {
             if sibling.parent!=record.parent {return Err(WindowError::InvalidParent);}
         }
         let resized=(old.right as i64-old.left as i64,old.bottom as i64-old.top as i64)!=(width as i64,height as i64);
-        let visible=p.visible.unwrap_or(record.visible);
+        let visible=p.visible.unwrap_or(record.is_visible());
         let child=record.style&(WS_CHILD|WS_POPUP)==WS_CHILD;
         let activate=p.flags&(NOACTIVATE|HIDEWINDOW)==0&&record.style&WS_MINIMIZE==0;
         // A move carries the client rectangle with it: the nonclient insets do
@@ -107,7 +118,7 @@ impl WindowManager {
         // The client changed only if it did not follow the window's own move.
         let followed=match carried { Some(c)=>c, None=>offset_rect(old,delta).ok_or(WindowError::InvalidParent)? };
         let repaint=p.flags&NOREDRAW==0&&visible&&width>0&&height>0&&client.right>client.left&&client.bottom>client.top
-            &&(resized||client!=followed||p.flags&FRAMECHANGED!=0||!record.visible||p.flags&NOCOPYBITS!=0);
+            &&(resized||client!=followed||p.flags&FRAMECHANGED!=0||!record.is_visible()||p.flags&NOCOPYBITS!=0);
         let damage=if repaint{Some(self.position_damage(id,p,valid)?)}else{None};
         if repaint&&!self.dirty.iter().any(|(window,_)|*window==id){self.dirty.try_reserve(1).map_err(|_|WindowError::NoMemory)?;}
         // WM_PAINT is synthesized from the dirty set and takes no queue slot:
@@ -127,7 +138,6 @@ impl WindowManager {
         if let Some(order)=p.order {self.position_reorder(id,record.parent,order)?;}
         self.set_rect(id,p.rect)?;
         let target=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
-        target.visible=visible;
         if visible {target.style|=WS_VISIBLE;}else{target.style&=!WS_VISIBLE;}
         if let Some(client)=p.client {target.client_rect=Some(client);}
         if let Some(damage)=damage{
@@ -251,7 +261,7 @@ impl WindowManager {
     /// commit, size, position, stack and activation kept. Answers the
     /// previous visibility. # C: as `apply_position`
     pub(crate) fn show(&mut self,tid:u64,id:WindowId,visible:bool)->Result<bool,WindowError> {
-        let previous=self.get(id).ok_or(WindowError::NoSuchWindow)?.visible;
+        let previous=self.get(id).ok_or(WindowError::NoSuchWindow)?.is_visible();
         let rect=self.rect(id).ok_or(WindowError::NoSuchWindow)?;
         let flags=0x0001|0x0002|0x0004|NOACTIVATE|if visible{0x0040}else{HIDEWINDOW};
         self.apply_position(tid,WindowPosition{window:id,rect,client:None,order:None,visible:Some(visible),flags})?;

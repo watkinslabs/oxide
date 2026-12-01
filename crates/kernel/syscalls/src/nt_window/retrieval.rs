@@ -1,16 +1,12 @@
-//! Retrieval-time servicing of sent work and queued position work (`31fd`).
+//! Retrieval-time servicing of sent work (`31fd`).
 use super::*;
 use crate::nt_retrieval_policy as policy;
 
-/// Run every send queued for this thread, then any queued position work,
-/// before the retrieval looks at its queue. Each runs to completion here.
-/// # C: O(N_sends + N_positions) plus the procedures; # Sleeps: yes
-pub(super) fn pump() {
-    loop {
-        if send::pump_current() { continue; }
-        if position::pump_position_current().is_none() { return; }
-    }
-}
+/// Run every send queued for this thread (another thread's position and the
+/// display's geometry among them) before the retrieval looks at its queue.
+/// Each runs to completion here.
+/// # C: O(N_sends) plus the procedures; # Sleeps: yes
+pub(super) fn pump() { while send::pump_current() {} }
 
 pub(crate) fn retrieve_raw(call: NtCall) -> u64 {
     let status = dispatch::dispatch(call).unwrap_or(STATUS_INVALID_PARAMETER);

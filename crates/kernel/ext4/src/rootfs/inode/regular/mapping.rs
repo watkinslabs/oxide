@@ -60,6 +60,8 @@ impl AddressSpaceOps for Ext4FileMapping {
 
     fn writeback(&self) -> Result<(), ()> { self.data.frames.writeback() }
 
+    fn has_dirty_pages(&self) -> bool { self.data.frames.has_dirty_pages() }
+
     fn writeback_range(&self, start: u64, end: u64) -> Result<(), ()> {
         self.data.frames.writeback_range(start, end)
     }

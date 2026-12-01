@@ -52,15 +52,13 @@ fn unchanged_file_sync_fences_completed_physical_overwrite_without_new_metadata(
 }
 
 #[test]
-fn two_pass_nojournal_sync_has_one_durability_owner() {
+fn generic_nojournal_sync_has_one_durability_owner() {
     let dev = CountingDev::new(NOJOURNAL);
     let (fs, sb) = mount(dev.clone());
     let file = create(&fs, b"/single-sync-owner");
     file.write(&[0x59; 512]).unwrap();
     dev.reset();
-    sb.sync_fs(false).unwrap();
-    assert_eq!(dev.counts().1, 0, "the nonwaiting direct-data pass starts writes without a barrier");
-    sb.sync_fs(true).unwrap();
+    sb.sync_filesystem().unwrap();
     assert_eq!(dev.counts().1, 1, "one canonical commit completion owns the waiting durability fence");
     let reopened = ext4::Mount::open(dev.crash_copy()).unwrap();
     let inode = reopened.lookup_path(b"/single-sync-owner").unwrap();

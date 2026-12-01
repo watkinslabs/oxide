@@ -48,13 +48,16 @@ fn build() -> (Arc<SuperBlock>, Arc<TeardownOps>) {
 #[test]
 fn evict_inodes_reclaims_dead_counts_busy() {
     let (sb, _ops) = build();
-    // Two cached inodes; keep `held` alive, drop the other's only Arc.
+    // Two cached inodes; keep one logical hold. Retain only an allocation Arc
+    // to the other, exactly as an internal writeback owner does.
     let held = sb.iget(11, || vfs::InodeHold::adopt(make_ramfile(11)));
-    drop(sb.iget(12, || vfs::InodeHold::adopt(make_ramfile(12))));
-    // ino 12's only strong ref is gone → its Weak slot is reclaimable; ino 11
-    // still upgrades → counted busy and retained.
+    let idle = sb.iget(12, || vfs::InodeHold::adopt(make_ramfile(12)));
+    let allocation = idle.inode().clone();
+    drop(idle);
+    assert_eq!(allocation.i_count(), 0, "internal Arc is not a logical hold");
     assert_eq!(sb.evict_inodes(), 1, "one busy inode (the held ino 11)");
-    assert!(sb.ilookup(12).is_none(), "dead inode slot reclaimed by evict");
+    assert!(sb.ilookup(12).is_none(), "zero-count inode evicted despite internal Arc");
+    assert!(allocation.is_freeing(), "filesystem eviction ran before cache removal");
     assert!(sb.ilookup(11).is_some(), "busy inode kept across evict");
     // Release the busy ref, evict again → clean.
     drop(held);

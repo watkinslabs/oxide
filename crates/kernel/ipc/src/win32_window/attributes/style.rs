@@ -9,7 +9,6 @@ impl WindowManager {
         let entry = self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?;
         let old = entry.1.record.style;
         entry.1.record.style = (old & !clear) | set;
-        entry.1.record.visible = entry.1.record.style & WS_VISIBLE != 0;
         Ok(old)
     }
 
@@ -42,10 +41,43 @@ impl WindowManager {
         Ok(EnableOutcome { previously_disabled, changed, clear_focus })
     }
 
+    /// SetWindowLong(GWL_STYLE / GWL_EXSTYLE) commit of an already-fixed
+    /// value (`style_long_value` / `ex_style_long_value`), answering the
+    /// previous one. A new style refits WS_EX_WINDOWEDGE. # C: O(N_windows)
+    pub fn commit_style_long(&mut self, id: WindowId, ex: bool, value: u32) -> Result<u32, WindowError> {
+        let record = &mut self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?.1.record;
+        if ex { let old = record.ex_style; record.ex_style = value; return Ok(old); }
+        let old = record.style;
+        record.style = value;
+        record.ex_style = fix_ex_style(value, record.ex_style);
+        Ok(old)
+    }
+
     /// Whether a window accepts input. # C: O(N_windows)
     pub fn is_enabled(&self, id: WindowId) -> bool {
         self.get(id).is_some_and(|record| record.style & WS_DISABLED == 0)
     }
+}
+
+/// WS_EX_WINDOWEDGE follows the frame: on for a modal-dialog frame, or a
+/// dialog/thick frame without a static edge; off otherwise. # C: O(1)
+pub const fn fix_ex_style(style: u32, ex_style: u32) -> u32 {
+    if ex_style & WS_EX_DLGMODALFRAME != 0 || (ex_style & WS_EX_STATICEDGE == 0 && style & (WS_DLGFRAME | WS_THICKFRAME) != 0) {
+        ex_style | WS_EX_WINDOWEDGE
+    } else { ex_style & !WS_EX_WINDOWEDGE }
+}
+
+/// GWL_STYLE value stored after WM_STYLECHANGING: a top-level window keeps
+/// WS_CLIPSIBLINGS and a minimized one keeps WS_MINIMIZE. # C: O(1)
+pub const fn style_long_value(requested: u32, current: u32, top_level: bool) -> u32 {
+    let value = if top_level { requested | WS_CLIPSIBLINGS } else { requested };
+    value | (current & WS_MINIMIZE)
+}
+
+/// GWL_EXSTYLE value stored after WM_STYLECHANGING: WS_EX_TOPMOST changes only
+/// through the z-order, and the window edge follows the frame. # C: O(1)
+pub const fn ex_style_long_value(requested: u32, current_ex: u32, style: u32) -> u32 {
+    fix_ex_style(style, (requested & !WS_EX_TOPMOST) | (current_ex & WS_EX_TOPMOST))
 }
 
 /// Low style bits AlterWindowStyle may reach beyond the three named ones.

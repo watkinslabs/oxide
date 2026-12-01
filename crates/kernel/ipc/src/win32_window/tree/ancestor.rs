@@ -69,7 +69,7 @@ impl WindowManager {
                 if self.ancestor(id, GA_ROOT) != Some(id) { return None; }
                 self.siblings_top_first(None).into_iter().rev().find(|candidate| {
                     self.window_relative(*candidate, GW_OWNER) == Some(id)
-                        && self.get(*candidate).is_some_and(|record| record.visible && record.style & WS_DISABLED == 0)
+                        && self.get(*candidate).is_some_and(|record| record.is_visible() && record.style & WS_DISABLED == 0)
                 })
             }
             _ => None,

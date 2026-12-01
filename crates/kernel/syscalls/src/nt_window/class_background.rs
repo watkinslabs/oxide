@@ -46,38 +46,39 @@ pub(crate) fn set_dpi_context_for_current(ctx: u32, system_dpi: u32) -> Result<(
 /// Retain the caller's 16-bit thunk-lock callback. # C: O(processes)
 pub(crate) fn set_thunk_lock_for_current(callback: u64) { with_entry(|entry| entry.thunk_lock = callback); }
 
-/// The awareness context in force for the calling thread: its own override if
-/// it set one, otherwise the process context marked as the process's.
-/// # C: O(processes + threads)
-pub(crate) fn thread_dpi_context_for_current() -> u32 {
-    let Some(cur) = sched::live::current() else { return crate::nt_wine_window::dpi_context::UNAWARE; };
-    let tid = cur.tid as u64;
-    with_entry(|entry| {
-        match entry.thread_dpi.iter().find(|(thread, _)| *thread == tid).map(|(_, ctx)| *ctx).filter(|ctx| *ctx != 0) {
-            Some(ctx) => ctx,
-            None => crate::nt_wine_window::dpi_context::get(entry.dpi_context, crate::nt_wine_window::dpi_context::CURRENT_PROCESS)
-                | crate::nt_wine_window::dpi_context::FLAG_PROCESS,
-        }
-    }).unwrap_or(crate::nt_wine_window::dpi_context::UNAWARE)
+/// The calling thread's client-info DPI word (user32 reads and writes it
+/// directly; it is the one owner of the thread override). # C: O(1)
+fn thread_dpi_slot(task: &sched::Task) -> Option<u64> {
+    let teb = task.nt_teb();
+    if teb == 0 { return None; }
+    teb.checked_add(super::winproc::uapi::TEB_CLIENT_INFO)?.checked_add(crate::nt_wine_window::dpi_context::THREAD_INFO_DPI_CONTEXT)
 }
 
-/// Install the calling thread's awareness context, answering the one it
-/// replaced. An invalid context changes nothing and answers zero; a context
-/// carrying the process flag clears the thread override rather than storing
-/// one, so the thread falls back to the process context.
+/// The awareness context the calling thread runs under, as a new top-level
+/// window takes it. # C: O(processes); # Sleeps: usercopy
+fn thread_dpi_context_for_current() -> u32 {
+    use crate::nt_wine_window::dpi_context::{thread_context, UNAWARE};
+    let Some(cur) = sched::live::current().filter(|task| task.is_nt_personality()) else { return UNAWARE; };
+    let thread = thread_dpi_slot(&cur).and_then(|slot| uaccess::get_user_u32(slot).ok()).unwrap_or(0);
+    thread_context(thread, with_entry(|entry| entry.dpi_context).unwrap_or(0))
+}
+
+/// The context a top-level window the calling thread creates is given.
 /// # C: O(processes + threads)
+pub(crate) fn creation_dpi_context_for_current() -> u32 {
+    crate::nt_wine_window::dpi_context::creation_context(thread_dpi_context_for_current())
+}
+
+/// Install the calling thread's awareness context in its client-info word,
+/// answering the one it replaced; an invalid context sets
+/// ERROR_INVALID_PARAMETER and answers zero. # C: O(processes); # Sleeps: usercopy
 pub(crate) fn set_thread_dpi_context_for_current(ctx: u32) -> u32 {
-    let system_dpi = drm::primary_system_dpi();
-    if !crate::nt_wine_window::dpi_context::is_valid(ctx, system_dpi) { return 0; }
-    let previous = thread_dpi_context_for_current();
-    let Some(cur) = sched::live::current() else { return 0; };
-    let tid = cur.tid as u64;
-    let stored = if ctx & crate::nt_wine_window::dpi_context::FLAG_PROCESS != 0 { 0 } else { ctx };
-    with_entry(|entry| {
-        match entry.thread_dpi.iter_mut().find(|(thread, _)| *thread == tid) {
-            Some(slot) => slot.1 = stored,
-            None => if entry.thread_dpi.try_reserve(1).is_ok() { entry.thread_dpi.push((tid, stored)); },
-        }
-    });
-    previous
+    let Some(cur) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
+    let Some(slot) = thread_dpi_slot(&cur) else { return 0; };
+    let Ok(thread) = uaccess::get_user_u32(slot) else { return 0; };
+    let process = with_entry(|entry| entry.dpi_context).unwrap_or(0);
+    match crate::nt_wine_window::dpi_context::set_thread(thread, process, ctx, drm::primary_system_dpi()) {
+        Ok((word, previous)) => if uaccess::put_user_u32(slot, word).is_ok() { previous } else { 0 },
+        Err(error) => { crate::nt_rtl::set_last_win32_error(u64::from(error)); 0 }
+    }
 }

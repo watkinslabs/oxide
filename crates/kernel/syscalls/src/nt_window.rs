@@ -13,7 +13,7 @@ use syscall::nt::{self, NtCall, NtWindowCall, NtWindowMessage};
 pub(crate) mod owner;
 #[path = "nt_window/class_background.rs"]
 mod class_background;
-pub(crate) use class_background::{register_class_desc_for_current, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, thread_dpi_context_for_current, set_thread_dpi_context_for_current};
+pub(crate) use class_background::{register_class_desc_for_current, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
 #[path = "nt_window/client_procs.rs"]
 mod client_procs;
 pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtin_registration_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
@@ -50,10 +50,18 @@ mod default_paint;
 use owner::new_entry;
 #[path = "nt_window/control.rs"]
 mod control;
+// The one activation owner: active window and foreground process.
+#[path = "nt_window/activation.rs"]
+pub(crate) mod activation;
+// SetWindowLong's style and parent-slot owner transaction.
+#[path = "nt_window/style_long.rs"]
+mod style_long;
 pub(crate) mod control_color;
 pub(crate) mod paint;
 // Window-procedure calls through the synchronous callback (`31fd`).
 pub(crate) mod winproc;
+// Window-manager internal messages, each handed to the owner of its work.
+pub(crate) mod internal_message;
 pub(crate) mod paintlease;
 pub(crate) mod property;
 pub(crate) mod redraw;
@@ -129,7 +137,7 @@ const STATUS_ALERTED: u64 = 0x0000_0101;
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
-    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
+    positions: Vec<position::InFlight>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
     /// Client procedure array user32 published, and whether the builtin
     /// classes it names have already been registered for this process.
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
@@ -171,7 +179,7 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win
     last_click: Option<ipc::win32_window::hardware::ClickRecord>,
     /// The 16-bit thunk-lock callback the client registered, and the
     /// per-thread DPI awareness contexts overriding the process one.
-    thunk_lock: u64, thread_dpi: Vec<(u64, u32)> }
+    thunk_lock: u64 }
 static GUI: Spinlock<Vec<GuiEntry>, GuiLockClass> = Spinlock::new(Vec::new());
 #[cfg(target_os = "oxide-kernel")]
 static USER_ATOMS: Spinlock<ipc::win32_window::UserAtomTable, GuiLockClass> = Spinlock::new(ipc::win32_window::UserAtomTable::new());
@@ -232,7 +240,7 @@ pub fn window_rect_for_current(hwnd: u32) -> Option<(ipc::win32_window::WindowRe
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let state = &entries[index].state;
     let record = state.get(window)?;
-    Some((state.rect(window)?, record.visible))
+    Some((state.rect(window)?, record.is_visible()))
 }
 
 /// Placement reads only the canonical record and rectangle. # C: O(processes + windows)
@@ -430,10 +438,11 @@ pub(crate) fn window_class_name_for_current(hwnd: u64) -> Option<Vec<u16>> {
     entries[index].state.class_name(window).map(|name| name.to_vec())
 }
 
-/// Resolve canonical class metadata for Wine's class-information query.
+/// Resolve canonical class metadata for Wine's class-information query, the
+/// procedure in the caller's flavour.
 /// # C: O(N_process_gui_states + N_classes)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn class_info_for_current(name: &[u16], instance: u64) -> Option<(u16, u64, Vec<u16>, u32)> {
+pub(crate) fn class_info_for_current(name: &[u16], instance: u64, ansi: bool) -> Option<(u16, u64, Vec<u16>, u32)> {
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
     let group = Arc::clone(&cur.thread_group);
@@ -441,13 +450,13 @@ pub(crate) fn class_info_for_current(name: &[u16], instance: u64) -> Option<(u16
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let (atom, wndproc, class_name) = entries[index].state.class_info_from(name, instance)?;
-    Some((atom, wndproc, class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
 }
 
 /// Resolve canonical class metadata for an integer-resource class atom.
 /// # C: O(N_process_gui_states + N_classes)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn class_info_by_atom_for_current(atom: u16) -> Option<(u16, u64, Vec<u16>, u32)> {
+pub(crate) fn class_info_by_atom_for_current(atom: u16, ansi: bool) -> Option<(u16, u64, Vec<u16>, u32)> {
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
     let group = Arc::clone(&cur.thread_group);
@@ -455,7 +464,7 @@ pub(crate) fn class_info_by_atom_for_current(atom: u16) -> Option<(u16, u64, Vec
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let (atom, wndproc, class_name) = entries[index].state.class_info_by_atom(atom)?;
-    Some((atom, wndproc, class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
 }
 
 /// Replace text while keeping the mutation inside the canonical window owner.

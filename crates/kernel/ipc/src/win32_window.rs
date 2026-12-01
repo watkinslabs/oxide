@@ -26,7 +26,7 @@ mod control;
 pub use control::{is_effective_child, menu_of};
 #[path = "win32_window/extra.rs"]
 mod extra;
-pub use extra::{GWLP_HINSTANCE, GWLP_ID};
+pub use extra::{GWLP_HINSTANCE, GWLP_HWNDPARENT, GWLP_ID, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE};
 #[path = "win32_window/property.rs"]
 mod property;
 #[path = "win32_window/scroll.rs"]
@@ -90,7 +90,7 @@ pub use defer::{DeferBatches, DeferError, DeferredPosition, SWP_FRAMECHANGED, SW
     SWP_NOZORDER, SWP_SHOWWINDOW};
 #[path = "win32_window/attributes.rs"]
 mod attributes;
-pub use attributes::{title_bar_state, EnableOutcome, LayeredAttributes, WindowAttributes,
+pub use attributes::{ex_style_long_value, fix_ex_style, style_long_value, title_bar_state, EnableOutcome, LayeredAttributes, WindowAttributes,
     LWA_ALPHA, LWA_COLORKEY, STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_UNAVAILABLE,
     TITLE_BAR_ELEMENTS, ULW_ALPHA, ULW_COLORKEY, ULW_EX_NORESIZE, ULW_OPAQUE, WDA_NONE};
 #[path = "win32_window/clipboard.rs"]
@@ -98,6 +98,8 @@ mod clipboard;
 pub use clipboard::{ClipboardError, ClipboardManager, ClipboardNotify, ClipFormat,
     CF_BITMAP, CF_DIB, CF_DIBV5, CF_ENHMETAFILE, CF_LOCALE, CF_MAX, CF_METAFILEPICT,
     CF_OEMTEXT, CF_PALETTE, CF_TEXT, CF_UNICODETEXT};
+#[path = "win32_window/window_dpi.rs"]
+mod window_dpi;
 #[path = "win32_window/winproc.rs"]
 pub mod winproc;
 pub use winproc::{MAX_WINPROCS, NB_BUILTIN_PROCS, WINPROC_PROC16, WinProcSlot, WinProcs, make_winproc};
@@ -289,7 +291,7 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
 mod message_queue;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub owner: Option<WindowId>, pub wndproc: u64, pub unicode: bool, pub class_atom: Option<u16>, pub visible: bool,
+pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub owner: Option<WindowId>, pub wndproc: u64, pub unicode: bool, pub class_atom: Option<u16>,
     /// The window's system menu bar, whose single popup item is what the
     /// window-menu query reports.
     pub sys_menu: Option<u32>,
@@ -321,7 +323,15 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// Normal rectangle, minimized and maximized points and restore-to-maximized.
     pub placement: WindowPlacement,
     /// Hidden by its owner's ShowOwnedPopups(FALSE); the next ShowOwnedPopups(TRUE) re-shows it.
-    pub needs_show_owned_popup: bool }
+    pub needs_show_owned_popup: bool,
+    /// DPI awareness context fixed at creation: a top-level window takes the
+    /// creating thread's, a child its parent's. Zero only before creation set it.
+    pub dpi_context: u32 }
+
+impl WindowRecord {
+    /// Visibility is the WS_VISIBLE style bit and nothing else. # C: O(1)
+    pub const fn is_visible(&self) -> bool { self.style & WS_VISIBLE != 0 }
+}
 
 
 const USER_ATOM_BASE: u16 = 0xc000;

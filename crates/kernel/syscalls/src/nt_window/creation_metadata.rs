@@ -12,17 +12,20 @@ pub(crate) fn window_call_context_current(hwnd: u64) -> Option<(ipc::win32_windo
     Some((record, record.owner_tid == current.tid as u64))
 }
 
-/// Record the creation styles, instance and owner. A window is created
+/// Record the creation styles, DPI awareness context, encoding, instance and owner. A window is created
 /// hidden: WS_VISIBLE stays out of the record until the creation show sets it.
-/// # C: O(processes + windows); # Sleeps: no
-pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64) -> Result<(), ()> {
+/// # C: O(processes + windows); # Sleeps: usercopy (thread DPI word)
+pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
     let style = style & !ipc::win32_window::styles::WS_VISIBLE;
+    let dpi_context = super::creation_dpi_context_for_current();
     let current = sched::live::current().ok_or(())?;
     let window = valid_window(hwnd).ok_or(())?;
     let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(())?) };
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
     entry.state.set_window_styles(window, style, ex_style).map_err(|_| ())?;
+    entry.state.set_creation_dpi_context(window, dpi_context).map_err(|_| ())?;
+    entry.state.set_creation_encoding(window, ansi).map_err(|_| ())?;
     entry.state.set_window_long(window, ipc::win32_window::GWLP_HINSTANCE, 8, instance).map_err(|_| ())?;
     if owner.is_some() { entry.state.set_popup_owner(window, owner).map_err(|_| ())?; }
     Ok(())

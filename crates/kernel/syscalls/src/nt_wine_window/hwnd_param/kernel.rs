@@ -42,7 +42,7 @@ fn dispatch(hwnd: u64, request: Request) -> u64 {
         Request::ExposeWindowSurface { params } => geometry::expose_surface(hwnd, params),
         Request::SetRawWindowPos { params } => geometry::set_raw_window_pos(hwnd, params),
         Request::ClassLong { offset, width, ansi } => class_raw::get(class_raw::ClassLong { hwnd, offset, width, ansi }),
-        Request::GetWindowLong { offset, width, .. } => long_raw::get(hwnd, offset, width),
+        Request::GetWindowLong { offset, width, ansi } => long_raw::get(hwnd, offset, width, ansi),
         Request::GetWindowWord { offset } => state::window_word(hwnd, offset),
         Request::GetWindowInfo { info } => state::window_info(hwnd, info),
         Request::GetScrollInfo { params } => state::scroll_info(hwnd, params),

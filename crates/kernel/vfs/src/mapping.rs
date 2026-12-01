@@ -226,6 +226,12 @@ pub trait AddressSpaceOps: Send + Sync {
     /// No-op for shmem (pages ARE the store). # C: O(N_dirty)
     fn writeback(&self) -> Result<(), ()> { Ok(()) }
 
+    /// Whether dirty cache pages remain after a writeback attempt. The VFS
+    /// writeback owner rechecks this after clearing `I_DIRTY_PAGES`, closing
+    /// the race with a page dirtied while the mapping was being flushed.
+    /// # C: O(1)
+    fn has_dirty_pages(&self) -> bool { false }
+
     /// Flush dirty cache pages overlapping the byte range `[start, end)` to the
     /// backing store (Linux `filemap_write_and_wait_range`, the engine behind a
     /// range `fsync`/`fdatasync` and `sync_file_range`). `end == u64::MAX` means

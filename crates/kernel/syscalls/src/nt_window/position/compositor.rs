@@ -1,22 +1,27 @@
-//! Incoming display geometry enters the existing owner-thread position queue.
-use alloc::vec::Vec;
+//! Incoming display geometry: the display queues WM_WINE_DISPLAY_CONFIGURE
+//! for the window's thread through the send owner; that thread plans it
+//! (`plan`) against the geometry current when it runs and applies it as
+//! display-origin (`live::apply_display_for_current`).
 use ipc::win32_window::{WindowId,WindowManager,WindowRect};
-use super::work::{self,RemotePosition};
+use super::super::send;
+use super::super::internal_message::{windowpos_bytes,WM_WINE_DISPLAY_CONFIGURE};
 const NOSIZE:u32=0x0001;
 const NOMOVE:u32=0x0002;
 const NOZORDER:u32=0x0004;
 const NOACTIVATE:u32=0x0010;
 
 /// Queue callbacks without changing canonical geometry in the display worker.
-/// Windows without a procedure retain the immediate geometry path. # C: O(windows + queued requests)
-pub(crate) fn queue_compositor(state:&mut WindowManager,positions:&mut Vec<RemotePosition>,id:WindowId,next:WindowRect)->bool {
+/// Windows without a procedure retain the immediate geometry path.
+/// Caller holds the GUI lock. # C: O(windows + queued sends)
+pub(crate) fn queue_compositor(state:&mut WindowManager,sent:&mut send::Queue,id:WindowId,next:WindowRect)->bool {
     let Some(record)=state.get(id)else{return false;};
     if record.wndproc==0{return state.configure_compositor_window(id,next).is_ok();}
+    let owner=record.owner_tid;
     let Ok(next)=state.compositor_parent_space(id,next)else{return false;};
     let Some(width)=next.right.checked_sub(next.left).filter(|v|*v>=0)else{return false;};
     let Some(height)=next.bottom.checked_sub(next.top).filter(|v|*v>=0)else{return false;};
     let args=[id.raw() as u64,0,next.left as u32 as u64,next.top as u32 as u64,width as u64,height as u64,(NOZORDER|NOACTIVATE) as u64];
-    work::admit_compositor(positions,record.owner_tid,args)
+    sent.admit_display(owner,args[0],WM_WINE_DISPLAY_CONFIGURE,windowpos_bytes(&args))
 }
 
 /// Compare at consumption, after preceding queued positions have committed. # C: O(1)

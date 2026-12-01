@@ -9,8 +9,7 @@ use ipc::win32_window::{WindowId, WindowPlacement, WindowRect};
 use ipc::win32_window::styles::{GW_OWNER, WS_VISIBLE};
 
 const WM_GETMINMAXINFO: u32 = 0x0024;
-/// Internal message the owning thread runs a cross-thread show with.
-pub(crate) const WM_WINE_SHOWWINDOW: u32 = 0x8000_0002;
+use super::super::internal_message::WM_WINE_SHOWWINDOW;
 const STARTF_USESHOWWINDOW: u32 = 1;
 const PEB_PARAMETERS: u64 = 0x20;
 const PARAMETERS_FLAGS: u64 = 0xa4;
@@ -141,12 +140,8 @@ impl ShowHost for Live {
     fn win_event(&mut self, event: u32, hwnd: u64) { crate::nt_wine_window::hook_raw::kernel::notify_window_event(event, hwnd); }
     fn active(&mut self) -> Option<u64> { with_entry(|e| e.state.active_window()).flatten().map(|w| w.raw() as u64) }
     fn activate_other(&mut self, hwnd: u64) {
-        let Some(next) = with_entry(|e| {
-            let next = e.state.activation_successor(id(hwnd)?)?;
-            e.state.compositor_focus(next, true).ok()?;
-            e.foreground = e.state.active_window().is_some();
-            Some(next)
-        }).flatten() else { return; };
+        let Some(next) = with_entry(|e| e.state.activation_successor(id(hwnd)?)).flatten() else { return; };
+        if !super::super::activation::activate_for_current(next, false) { return; }
         let _ = bridge::publish_position_current(next.raw() as u64, None, true);
     }
     fn take_need_size(&mut self, hwnd: u64) -> bool { with_window(hwnd, |s, w| Some(s.take_need_size(w))).unwrap_or(false) }
@@ -225,10 +220,14 @@ pub(crate) fn show_async_for_current(hwnd: u64, cmd: u32) -> u64 {
 /// # C: as `policy::window_min_maximize`; # Sleeps: yes
 pub(crate) fn create_min_max_for_current(hwnd: u64) { policy::create_min_max(&mut Live, hwnd); }
 
-/// The internal work a cross-thread show queued, run on the owning thread.
-/// # C: as `show_for_current`
-pub(crate) fn run_internal(hwnd: u64, message: u32, wparam: u64) -> Option<u64> {
-    (message == WM_WINE_SHOWWINDOW).then(|| show_for_current(hwnd, wparam as u32))
+/// Set and clear style bits of a window, answering the previous style; a
+/// change of WS_VISIBLE republishes the window's state to the display.
+/// # C: O(processes + windows)
+pub(crate) fn set_style_bits_for_current(hwnd: u64, set: u32, clear: u32) -> u32 {
+    let old = Live.set_style_bits(hwnd, set, clear);
+    let new = (old & !clear) | set;
+    if (old ^ new) & WS_VISIBLE != 0 { let _ = bridge::publish_visibility_current(hwnd); }
+    old
 }
 
 /// GetMinMaxInfo: the default, WM_GETMINMAXINFO to the window's procedure,

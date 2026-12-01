@@ -68,15 +68,19 @@ static WAKES:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(
 static EVENT_CALLS:Mutex<Vec<(u64,Vec<u8>)>>=Mutex::new(Vec::new());
 static CALLS:Mutex<Vec<(u64,u64,u64,u64,u64)>>=Mutex::new(Vec::new());
 static KINDS:Mutex<Vec<winproc::CallKind>>=Mutex::new(Vec::new());
+/// Records the receiving procedure was handed in place of an lParam value.
+static RECORDS:Mutex<Vec<Vec<u8>>>=Mutex::new(Vec::new());
+/// The lParam a procedure handed a kernel record sees.
+const KERNEL_RECORD:u64=0xffff_c000_0000_0000;
 mod winproc {
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode}
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum CharMapping{SendMessage,RecvMessage}
-    #[allow(dead_code)]pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}
+    pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct CallKind{pub message:MessageType,pub same_thread:bool,pub mapping:CharMapping,pub ansi_dst:bool}
     /// The window procedure runs on the calling thread with no GUI lock held.
     pub fn call_window_proc(hwnd:u64,msg:u32,wparam:u64,lparam:LParam<'_>,how:CallKind)->u64{
         crate::GUI_DEPTH.with(|depth|assert_eq!(depth.get(),0));
-        let LParam::Value(lparam)=lparam else{panic!("sends carry a value lParam")};
+        let lparam=match lparam{LParam::Value(lparam)=>lparam,LParam::Kernel(record)=>{crate::RECORDS.lock().unwrap().push(record.to_vec());crate::KERNEL_RECORD}};
         let tid=crate::live::current().unwrap().tid;
         crate::CALLS.lock().unwrap().push((tid,hwnd,msg as u64,wparam,lparam));crate::KINDS.lock().unwrap().push(how);
         let body=crate::PROC.with(|p|p.borrow_mut().take());
@@ -101,39 +105,13 @@ use nt_window::GUI;
 mod paint_callbacks {
     pub fn reap_retired_current(){super::GUI_DEPTH.with(|d|assert_eq!(d.get(),0));}
 }
-mod show_window {
-    /// The cross-thread show message the owning thread runs itself.
-    pub const WM_WINE_SHOWWINDOW:u32=0x8000_0002;
-    /// Internal work run: (thread, hwnd, wparam).
-    pub static RUNS:std::sync::Mutex<Vec<(u64,u64,u64)>>=std::sync::Mutex::new(Vec::new());
-    pub fn run_internal(hwnd:u64,message:u32,wparam:u64)->Option<u64>{
-        if message!=WM_WINE_SHOWWINDOW{return None;}
-        crate::GUI_DEPTH.with(|d|assert_eq!(d.get(),0,"GUI held across a show"));
-        RUNS.lock().unwrap().push((crate::live::current().unwrap().tid,hwnd,wparam));Some(1)
-    }
-}
-mod position {
-    use std::{cell::Cell,sync::atomic::{AtomicUsize,Ordering}};
-    thread_local!{static READY:Cell<bool>=const{Cell::new(false)};}
-    /// Queued position work run, on any thread.
-    pub static RUNS:AtomicUsize=AtomicUsize::new(0);
-    /// Instrumented position queue: work queued for the calling thread runs to
-    /// completion here, with no GUI lock held, and answers its BOOL (`31fd`).
-    pub fn pump_position_current()->Option<u64>{
-        if !READY.with(|r|r.replace(false)){return None;}
-        crate::GUI_DEPTH.with(|d|assert_eq!(d.get(),0,"GUI held across position work"));
-        RUNS.fetch_add(1,Ordering::SeqCst);Some(1)
-    }
-    pub fn has_remote_for_current()->bool{READY.with(|r|r.get())}
-    pub fn ready(){READY.with(|r|r.set(true));}
-}
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
     let group=Arc::new(thread_group::ThreadGroup);
     *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),wait:Arc::new(live::WaitList),
         state:win32_window::Manager(vec![(win32_window::WindowId::from_raw(7).unwrap(),win32_window::Record{owner_tid:2,wndproc:0x1234}),
             (win32_window::WindowId::from_raw(8).unwrap(),win32_window::Record{owner_tid:1,wndproc:0x1234})],vec![1,2])}];
-    CALLS.lock().unwrap().clear();KINDS.lock().unwrap().clear();EVENT_CALLS.lock().unwrap().clear();WAKES.store(0,std::sync::atomic::Ordering::SeqCst);group
+    CALLS.lock().unwrap().clear();KINDS.lock().unwrap().clear();RECORDS.lock().unwrap().clear();EVENT_CALLS.lock().unwrap().clear();WAKES.store(0,std::sync::atomic::Ordering::SeqCst);group
 }
 fn current(group:&Arc<thread_group::ThreadGroup>,tid:u64){
     CURRENT.with(|c|c.set(Some(Box::leak(Box::new(Task{tid,thread_group:group.clone()})))));
@@ -196,20 +174,23 @@ fn actual_send_cycle_services_incoming_send_inside_the_wait(){
     assert_eq!(*KINDS.lock().unwrap(),vec![RECEIVED,RECEIVED]);
 }
 #[test]
-fn shared_wait_returns_position_boolean_without_reinterpreting_it(){
+fn a_completed_reply_is_answered_by_the_wait_as_is(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let reply=Arc::new(send::Reply::new());reply.complete(1);assert_eq!(send::wait_reply(reply),1);
 }
 #[test]
-fn a_cross_thread_show_is_queued_without_waiting_and_runs_on_the_owner_not_the_procedure(){
-    let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);show_window::RUNS.lock().unwrap().clear();
-    assert!(send::notify_current(7,show_window::WM_WINE_SHOWWINDOW,5,0),"queued; the sender does not wait");
-    assert!(show_window::RUNS.lock().unwrap().is_empty());
+fn a_cross_thread_internal_message_is_queued_without_waiting_and_runs_on_the_owner_through_the_call_owner(){
+    // The pump keeps no internal-message table of its own: the message reaches
+    // the one procedure-call path, whose internal dispatch hands it to its owner.
+    const WM_WINE_SHOWWINDOW:u32=0x8000_0002;
+    let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);
+    assert!(send::notify_current(7,WM_WINE_SHOWWINDOW,5,0),"queued; the sender does not wait");
+    assert!(CALLS.lock().unwrap().is_empty());
     current(&group,2);
     assert!(send::pump_current());
-    assert_eq!(*show_window::RUNS.lock().unwrap(),vec![(2,7,5)]);
-    assert!(CALLS.lock().unwrap().is_empty(),"internal work never reaches the window procedure");
-    assert!(!send::notify_current(0,show_window::WM_WINE_SHOWWINDOW,5,0));
+    assert_eq!(*CALLS.lock().unwrap(),vec![(2,7,WM_WINE_SHOWWINDOW as u64,5,0)]);
+    assert_eq!(*KINDS.lock().unwrap(),vec![RECEIVED]);
+    assert!(!send::notify_current(0,WM_WINE_SHOWWINDOW,5,0));
 }
 #[path="outcome_hosted.rs"]mod outcome_hosted;
 

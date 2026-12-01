@@ -159,11 +159,6 @@ mod show_window {
     // No cross-thread show is queued in this fixture.
     pub fn run_internal(_:u64,_:u32,_:u64)->Option<u64>{None}
 }
-mod position {
-    // No position work is queued in this fixture; the send wait finds none.
-    pub fn pump_position_current()->Option<u64>{None}
-    pub fn has_remote_for_current()->bool{false}
-}
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
     *GDI.lock().unwrap()=win32_gdi::GdiManager::new();

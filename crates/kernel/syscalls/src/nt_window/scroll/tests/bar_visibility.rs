@@ -12,7 +12,7 @@ fn control(visible:bool)->(Arc<thread_group::ThreadGroup>,u64){
 fn enable(hwnd:u64,flags:u32)->Option<u64>{bar_live::route(bar_raw::ENABLE_SCROLL_BAR,[hwnd,SB_CTL as u64,flags as u64,0])}
 fn state(hwnd:u64)->(bool,bool,u32){
     let entries=nt_window::GUI.lock();let state=&entries[0].state;let id=WindowId::from_raw(hwnd as u32).unwrap();
-    (state.get(id).unwrap().visible,state.is_enabled(id),state.owned_scroll_state(id,SB_CTL).unwrap().flags)
+    (state.get(id).unwrap().is_visible(),state.is_enabled(id),state.owned_scroll_state(id,SB_CTL).unwrap().flags)
 }
 #[test]
 fn control_redraw_draws_before_returning_api_result(){

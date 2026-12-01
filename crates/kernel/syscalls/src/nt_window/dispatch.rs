@@ -51,6 +51,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
             }
         }
+        // A new top-level window takes the creating thread's DPI awareness,
+        // read before the lock its owner takes.
+        let creation_dpi = matches!(operation, NtWindowCall::Create { .. }).then(super::creation_dpi_context_for_current);
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
@@ -68,7 +71,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     // parented to it is a window with no parent here.
                     let parent = if parent == 0 || ipc::win32_window::handle_space::is_server_handle(parent as u32) { None }
                         else { match ipc::win32_window::WindowId::from_raw(parent as u32) { Some(parent) => Some(parent), None => return Some(STATUS_INVALID_HANDLE) } };
-                    let result = match state.create(cur.tid as u64, parent, wndproc) { Ok(window) => window.raw() as u64, Err(_) => STATUS_INVALID_PARAMETER };
+                    let result = match state.create(cur.tid as u64, parent, wndproc) {
+                        Ok(window) => { let _ = state.set_creation_dpi_context(window, creation_dpi.unwrap_or(0)); window.raw() as u64 }
+                        Err(_) => STATUS_INVALID_PARAMETER };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
                     (Some(result), None, None)
                 }
@@ -126,14 +131,17 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                         let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
                         Some(window)
                     };
+                    // SetFocus activates the window's top first, through the activation owner.
+                    if let Some(window) = window.filter(|window| state.get(*window).is_some_and(|record| record.owner_tid == cur.tid as u64)) {
+                        if !super::activation::activate_focus_top(state, window).unwrap_or(false) { return Some(0); }
+                    }
                     let result = match state.set_focus(cur.tid as u64, window) {
                         Ok(previous) => previous.map_or(0, |value| value.raw() as u64),
                         Err(ipc::win32_window::WindowError::WrongThread) => STATUS_INVALID_PARAMETER,
                         Err(_) => STATUS_INVALID_HANDLE,
                     };
-                    if result != STATUS_INVALID_HANDLE && result != STATUS_INVALID_PARAMETER {
-                        for (entry_index, entry) in entries.iter_mut().enumerate() { entry.foreground = entry_index == index && window.is_some(); }
-                    }
+                    let holds = entries[index].state.active_window().is_some();
+                    super::activation::foreground(entries.iter_mut().map(|entry| &mut entry.foreground), index, holds);
                     (Some(result), None, None)
                 }
                 NtWindowCall::InjectKey { key, pressed, repeat } => {
@@ -269,8 +277,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             entries.retain(|entry| entry.group.upgrade().is_some());
             entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
                 .is_some_and(|entry| {
-                    entry.remote_positions.iter().any(|work| work.targets(cur.tid as u64))
-                        || entry.sent.has_for_tid(cur.tid as u64)
+                    entry.sent.has_for_tid(cur.tid as u64)
                         || entry.state.has_message_since(cur.tid as u64, filter, Some(scanned))
                         || entry.state.quit_pending(cur.tid as u64)
                 })
@@ -291,7 +298,7 @@ fn trace_idle(state: &ipc::win32_window::WindowManager, tid: u64) {
     for window in dirty {
         klog::write_raw(b" hwnd="); klog::write_hex_u64(window.raw() as u64);
         klog::write_raw(b"/owner="); klog::write_hex_u64(state.get(window).map(|record| record.owner_tid).unwrap_or(0));
-        klog::write_raw(b"/visible="); klog::write_hex_u64(state.get(window).is_some_and(|record| record.visible) as u64);
+        klog::write_raw(b"/visible="); klog::write_hex_u64(state.get(window).is_some_and(|record| record.is_visible()) as u64);
     }
     klog::write_raw(b"\n");
 }

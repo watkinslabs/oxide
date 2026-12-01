@@ -7,7 +7,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::inode::InodeRef;
+use crate::inode::{InodeRef, I_DIRTY_PAGES};
 use crate::superblock::SuperBlock;
 use crate::types::VfsError;
 use crate::KResult;
@@ -57,8 +57,16 @@ impl SuperBlock {
         if forces_lazytime(sync_all, inode.dirtied_time_when(), now_ns, DIRTYTIME_EXPIRE_SECS) {
             sync_lazytime_on(Some(self), inode, now_ns);
         }
+        if inode.i_state() & I_DIRTY_PAGES != 0 {
+            if inode.i_mapping().is_some_and(|mapping| mapping.writeback().is_err()) {
+                return Err(crate::VfsError::Eio);
+            }
+        }
         let dirty = harvest_dirty(inode.i_state());
         inode.set_state(0, dirty);
+        if inode.i_mapping().is_some_and(|mapping| mapping.has_dirty_pages()) {
+            inode.set_state(I_DIRTY_PAGES, 0);
+        }
         let r = if needs_write_inode(dirty) { self.s_op.write_inode(inode, sync_all) } else { Ok(()) };
         self.wb_reconcile_inode(inode);
         r
@@ -116,6 +124,22 @@ pub fn dirtytime_expire_pass(now_ns: u64) -> usize {
         if seen.contains(&key) { continue; }
         seen.push(key);
         let _ = sb.wb_flush_expired_dirtytime(now_ns);
+    }
+    seen.len()
+}
+
+/// One background data+metadata writeback pass over every mounted superblock.
+/// Mount aliases share a superblock and are visited once. Filesystem timer
+/// callbacks may schedule this owner, but never maintain their own dirty-inode
+/// registry. # C: O(N_mounts + N_dirty)
+pub fn background_writeback_pass(now_ns: u64) -> usize {
+    let mut seen: Vec<*const ()> = Vec::new();
+    for m in crate::mount::all_mounts().iter() {
+        let sb = m.sb();
+        let key = alloc::sync::Arc::as_ptr(sb) as *const ();
+        if seen.contains(&key) { continue; }
+        seen.push(key);
+        let _ = sb.wb_writeback_pass(false, now_ns);
     }
     seen.len()
 }

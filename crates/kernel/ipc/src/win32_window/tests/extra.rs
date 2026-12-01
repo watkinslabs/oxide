@@ -1,4 +1,5 @@
 use super::*;
+use super::super::{NB_BUILTIN_PROCS, WinProcSlot};
 
 #[test]
 fn extra_class_encoding_is_copied_to_each_canonical_window() {
@@ -9,11 +10,18 @@ fn extra_class_encoding_is_copied_to_each_canonical_window() {
     let w = manager.create_class_atom(7, None, wide).unwrap();
     assert!(!manager.get(a).unwrap().unicode);
     assert!(manager.get(w).unwrap().unicode);
-    assert_eq!(manager.set_window_long_with_encoding(a, -4, 8, 0x3000, true), Ok(0x1000));
+    // A Unicode caller is handed the handle of a procedure with no Unicode flavour.
+    let ansi_proc = manager.get(a).unwrap().wndproc;
+    assert_eq!(manager.winproc_slot(ansi_proc), WinProcSlot::Index(NB_BUILTIN_PROCS));
+    assert_eq!(manager.set_window_long_with_encoding(a, -4, 8, 0x3000, true), Ok(ansi_proc));
     assert!(manager.get(a).unwrap().unicode);
-    assert_eq!(manager.set_window_long_with_encoding(a, -4, 4, 1 << 32, false), Ok(0x3000));
-    assert!(manager.get(a).unwrap().unicode);
-    assert_eq!(manager.get(a).unwrap().wndproc, 0x3000);
+    let wide_proc = manager.get(a).unwrap().wndproc;
+    assert_eq!(manager.get_window_long_ptr(a, -4), Ok(0x3000));
+    // A width-truncated null procedure restores the class procedure, in the
+    // setting caller's flavour.
+    assert_eq!(manager.set_window_long_with_encoding(a, -4, 4, 1 << 32, false), Ok(wide_proc));
+    assert!(!manager.get(a).unwrap().unicode);
+    assert_eq!(manager.get(a).unwrap().wndproc, ansi_proc);
 }
 
 #[test]
@@ -77,10 +85,11 @@ fn extra_actual_owner_edit_state_and_procedure_dispatch_identity() {
     assert_eq!(manager.get_window_long_ptr(window, 0), Ok(0x7f65_1234_5678));
     assert_eq!(manager.get_window_long(window, 0, 4), Ok(0x1234_5678));
     assert_eq!(manager.set_window_long_ptr(window, GWLP_WNDPROC, 0x2000), Ok(0x1000));
-    assert_eq!(manager.get(window).unwrap().wndproc, 0x2000);
+    assert_eq!(manager.get_window_long_ptr(window, GWLP_WNDPROC), Ok(0x2000));
+    // A null procedure, written whole or truncated to null, restores the class's.
     assert_eq!(manager.set_window_long_ptr(window, GWLP_WNDPROC, 0), Ok(0x2000));
-    assert_eq!(manager.set_window_long(window, GWLP_WNDPROC, 4, 0x1234_0000_0000), Ok(0x2000));
-    assert_eq!(manager.get(window).unwrap().wndproc, 0x2000);
+    assert_eq!(manager.set_window_long(window, GWLP_WNDPROC, 4, 0x1234_0000_0000), Ok(0x1000));
+    assert_eq!(manager.get_window_long_ptr(window, GWLP_WNDPROC), Ok(0x1000));
     manager.destroy(window).unwrap();
     assert_eq!(manager.get_window_long_ptr(window, 0), Err(LongPtrError::InvalidWindow));
 }

@@ -17,7 +17,7 @@ fn setup(wndproc:u64)->Request {
     ENV.with(|e|*e.borrow_mut()=env::Env{task:Some(env::Task{tid:1,thread_group:group.clone()}),..Default::default()});
     let mut state=WindowManager::new();let id=state.create(1,None,wndproc).unwrap();
     env::nt_gdi::reset(&group);
-    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,positions:Vec::new(),remote_positions:Vec::new(),foreground:false,wait:Arc::new(Wait)}];
+    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,positions:Vec::new(),sent:send::Queue::new(),foreground:false,wait:Arc::new(Wait)}];
     Request{hwnd:id.raw() as u64,rect:WindowRect{left:0,top:0,right:100,bottom:50},order:None,visible:None,flags:FRAME_FLAGS}
 }
 /// Install the application's procedure for the rest of the test.
@@ -54,17 +54,25 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     assert_eq!(apply(request),1,"the BOOL does not depend on the procedures' answers");
     assert_eq!(messages(),[0x83,0x47]);assert!(idle());
 }
-#[test]fn a_window_destroyed_by_its_procedure_ends_the_transaction_and_exit_drops_queued_work(){
+#[test]fn a_window_destroyed_by_its_procedure_ends_the_transaction(){
     let _serial=SERIAL.lock().unwrap();let mut request=setup(5);request.flags=SCROLL_FRAME_FLAGS;
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();
     respond(move|_,_,_|{GUI.lock()[0].state.destroy(id).unwrap();0});
     assert_eq!(apply(request),0);assert_eq!(messages(),[0x46]);assert!(idle());
-    let request=setup(5);let group=crate::live::current().unwrap().thread_group;
+}
+#[test]fn another_threads_window_takes_its_position_as_wm_wine_setwindowpos_through_the_send_owner(){
+    use crate::nt_window::internal_message::{windowpos_args,WM_WINE_SETWINDOWPOS};
+    let _serial=SERIAL.lock().unwrap();let request=setup(5);send::SENT.with(|s|s.borrow_mut().clear());
+    assert_eq!(position::route_for_current(&[request.hwnd,0,0,0,20,30,0]),None,"the owner runs its own position");
     ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);
-    assert_eq!(position::queue_position_for_current(&[request.hwnd,0,0,0,20,30,0x4000]),Some(1));
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=1);
-    position::cancel_position_thread(&group,1);
-    assert_eq!(position::pump_position_current(),None);assert!(messages().is_empty());
+    let (sync,async_)=([request.hwnd,0,1,-2i32 as u32 as u64,20,30,0x14],[request.hwnd,0,0,0,20,30,0x4000]);
+    assert_eq!(position::route_for_current(&sync),Some(1));
+    assert_eq!(position::route_for_current(&async_),Some(1));
+    assert_eq!(position::route_for_current(&[0x7777,0,0,0,1,1,0]),Some(0),"an unknown window answers FALSE");
+    send::SENT.with(|s|{let s=s.borrow();assert_eq!(s.len(),2);
+        assert_eq!((s[0].0,s[0].1,windowpos_args(&s[0].2),s[0].3),(request.hwnd,WM_WINE_SETWINDOWPOS,sync,true));
+        assert_eq!((s[1].1,windowpos_args(&s[1].2),s[1].3),(WM_WINE_SETWINDOWPOS,async_,false),"SWP_ASYNCWINDOWPOS waits for nothing");});
+    assert!(messages().is_empty(),"the sender runs no procedure");
 }
 #[test]fn publication_failure_answers_false_before_changed(){
     let _serial=SERIAL.lock().unwrap();let request=setup(5);

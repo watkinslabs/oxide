@@ -35,18 +35,18 @@ fn styles_are_canonical_persist_past_presentation_ack_and_die_with_hwnd() {
 }
 
 #[test]
-fn requested_visibility_is_not_committed_until_show_and_hide_synchronizes_style() {
+fn visibility_is_the_style_bit_that_show_and_hide_commit() {
     let mut state = WindowManager::new();
     let id = state.create(1, None, 0).unwrap();
-    state.set_window_styles(id, WS_VISIBLE | 0x4000_0000, 0x200).unwrap();
-    assert!(!state.get(id).unwrap().visible);
+    state.set_window_styles(id, 0x4000_0000, 0x200).unwrap();
+    assert!(!state.get(id).unwrap().is_visible());
     state.set_presentation_ready(id, true).unwrap();
-    assert!(!state.get(id).unwrap().visible);
+    assert!(!state.get(id).unwrap().is_visible());
     state.show(1, id, true).unwrap();
-    assert!(state.get(id).unwrap().visible);
+    assert!(state.get(id).unwrap().is_visible());
     assert_eq!(state.window_styles(id), Some((WS_VISIBLE | 0x4000_0000, 0x200)));
     state.show(1, id, false).unwrap();
-    assert!(!state.get(id).unwrap().visible);
+    assert!(!state.get(id).unwrap().is_visible());
     assert_eq!(state.window_styles(id), Some((0x4000_0000, 0x200)));
     state.set_window_styles(id, WS_VISIBLE, 0).unwrap();
     state.show(1, id, false).unwrap();
@@ -62,11 +62,25 @@ fn full_posted_queue_does_not_block_canonical_paint_readiness_on_show() {
     let message = WinMessage { hwnd: Some(id), message: WM_CLOSE, wparam: 0, lparam: 0 };
     while state.post_to_window(id, message).is_ok() {}
     assert_eq!(state.show(1, id, true), Ok(false));
-    assert!(state.get(id).unwrap().visible);
+    assert!(state.get(id).unwrap().is_visible());
     assert_eq!(state.window_styles(id), Some((WS_VISIBLE | 0x4000_0000, 0x200)));
     assert_eq!(state.post_to_window(id, message), Err(WindowError::QueueFull));
     let filter = MessageFilter { hwnd: Some(id), first: WM_PAINT, last: WM_PAINT };
     assert_eq!(state.peek_for_thread(1, filter, true).unwrap().message, WM_PAINT);
     state.begin_paint(id).unwrap();
     assert!(state.peek_for_thread(1, filter, true).is_none());
+}
+
+#[test]
+fn set_visible_is_the_style_bit_and_nothing_else() {
+    // Visibility has one representation: the bare visibility edit is a
+    // WS_VISIBLE edit, and every reader sees it through the style.
+    let mut state = WindowManager::new();
+    let id = state.create(1, None, 0).unwrap();
+    state.set_window_styles(id, 0x4000_0000, 0).unwrap();
+    state.set_visible(id, true).unwrap();
+    assert_eq!(state.window_styles(id), Some((WS_VISIBLE | 0x4000_0000, 0)));
+    assert!(state.get(id).unwrap().is_visible());
+    state.set_style_bits(id, 0, WS_VISIBLE).unwrap();
+    assert!(!state.get(id).unwrap().is_visible());
 }

@@ -1,5 +1,5 @@
 use super::*;
-fn message(hwnd:u64)->Message{Message{hwnd,message:0x30,wparam:u64::MAX,lparam:0x1234}}
+fn message(hwnd:u64)->Message{Message{hwnd,message:0x30,wparam:u64::MAX,lparam:0x1234,record:None}}
 #[test]
 fn every_lresult_bit_pattern_is_a_completed_value(){
     for value in [0,1,2,0x103,u64::MAX,1<<63]{let r=Reply::new();assert_eq!(r.result(),None);r.complete(value);assert_eq!(r.result(),Some(value));r.cancel();r.complete(!value);assert_eq!(r.result(),Some(value));}
@@ -89,4 +89,13 @@ fn a_cancelled_send_is_not_a_replied_one(){
     let mut q=Queue::new();let (_,reply)=q.admit(1,2,message(7)).unwrap();
     q.start(2,None).unwrap();reply.cancel();
     assert_eq!(q.received_send(2),Some(ipc::win32_window::ReceivedSend{inter_thread:true,replied:false}));
+}
+#[test]
+fn display_work_owns_its_record_is_not_a_received_send_and_dies_with_its_window(){
+    let mut q=Queue::new();let mut record=[0u8;RECORD_BYTES];record[0]=7;record[39]=0xee;
+    assert!(q.admit_display(2,7,0x8000_1000,record));assert!(q.admit_display(2,8,0x8000_1000,record));
+    assert!(q.has_for_tid(2));
+    let w=q.start(2,None).unwrap();assert_eq!(w.message.record,Some(record));assert_eq!(w.message.hwnd,7);
+    assert_eq!(q.received_send(2),None,"no thread sent it");
+    q.cancel_window(8);let _=q.finish(2,w.token,Some(1));assert!(!q.has_for_tid(2),"the destroyed window's display work is dropped");
 }

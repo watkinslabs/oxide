@@ -16,7 +16,7 @@ impl WindowManager {
             let Some(id) = ancestor else { break; };
             if depth == self.windows.len() { return Err(WindowError::InvalidParent); }
             let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
-            if !record.visible { return Ok(()); } ancestor = record.parent;
+            if !record.is_visible() { return Ok(()); } ancestor = record.parent;
         }
         let input = if flags & (RDW_INVALIDATE | RDW_VALIDATE) == 0 { None }
             else if record.ex_style & WS_EX_LAYOUTRTL != 0 {
@@ -35,7 +35,7 @@ impl WindowManager {
             let coverage = match input { Some(region) => region.clipped(client)?, None => PaintRegion::from_rect(client)? };
             let child_flags = if flags & RDW_INVALIDATE != 0 { flags | RDW_FRAME | RDW_ERASE } else { flags };
             for (child, record) in &self.windows {
-                if record.parent != Some(id) || !record.visible { continue; }
+                if record.parent != Some(id) || !record.is_visible() { continue; }
                 let frame = self.rect(*child).ok_or(WindowError::NoSuchWindow)?;
                 let origin = record.client_rect.unwrap_or(frame);
                 let clipped = map(id, *child, &coverage)?.clipped(frame)?;
