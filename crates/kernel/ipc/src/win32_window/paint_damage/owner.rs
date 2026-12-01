@@ -26,10 +26,17 @@ impl WindowManager {
         }
         Err(WindowError::InvalidParent)
     }
-    /// Union client damage into canonical update state. # C: O(windows + region operations)
+    /// InvalidateRect without erase. # C: as `invalidate_rect`
     pub fn invalidate(&mut self, id: WindowId, rect: Option<WindowRect>) -> Result<(), WindowError> {
+        self.invalidate_rect(id, rect, false)
+    }
+    /// InvalidateRect: a redraw request of INVALIDATE, plus ERASE when asked,
+    /// descending into children by the default rules. # C: as `redraw_tree`
+    pub fn invalidate_rect(&mut self, id: WindowId, rect: Option<WindowRect>, erase: bool) -> Result<(), WindowError> {
+        self.get(id).ok_or(WindowError::NoSuchWindow)?;
         let input = rect.map(PaintRegion::from_rect).transpose()?;
-        self.redraw_damage(id, input.as_ref(), RDW_INVALIDATE, false)
+        let flags = RDW_INVALIDATE | if erase { RDW_ERASE } else { 0 };
+        self.redraw_tree(id, input.as_ref(), flags, |_, _, region| region.try_copy())
     }
     /// Apply one window's already-mapped redraw request; traversal owns descendants.
     /// # C: O(windows + region operations)

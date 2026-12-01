@@ -28,6 +28,8 @@ pub struct Screen { pub root: Window, pub default_colormap: u32, pub white_pixel
 #[repr(C)] pub struct GetWindowAttributesReply { pub response_type: u8, pub backing_store: u8, pub sequence: u16, pub length: u32, pub visual: Visualid, pub class: u16, pub bit_gravity: u8, pub win_gravity: u8, pub backing_planes: u32, pub backing_pixel: u32, pub save_under: u8, pub map_is_installed: u8, pub map_state: u8, pub override_redirect: u8, pub colormap: u32, pub all_event_masks: u32, pub your_event_mask: u32, pub do_not_propagate_mask: u16, pub pad0: [u8; 2] }
 #[repr(C)] pub struct QueryTreeReply { pub response_type: u8, pub pad0: u8, pub sequence: u16, pub length: u32, pub root: Window, pub parent: Window, pub children_len: u16, pub pad1: [u8; 14] }
 #[repr(C)] pub struct TranslateCoordinatesCookie { pub sequence: c_uint }
+#[repr(C)] pub struct GetGeometryCookie { pub sequence: c_uint }
+#[repr(C)] pub struct GetGeometryReply { pub response_type: u8, pub depth: u8, pub sequence: u16, pub length: u32, pub root: Window, pub x: i16, pub y: i16, pub width: u16, pub height: u16, pub border_width: u16, pub pad0: [u8; 2] }
 #[repr(C)] pub struct TranslateCoordinatesReply { pub response_type: u8, pub same_screen: u8, pub sequence: u16, pub length: u32, pub child: Window, pub dst_x: i16, pub dst_y: i16 }
 #[repr(C)] pub struct GenericError { pub response_type: u8, pub error_code: u8, pub sequence: u16, pub resource_id: u32, pub minor_code: u16, pub major_code: u8, pub pad0: u8, pub pad: [u8; 20] }
 
@@ -44,7 +46,7 @@ pub const EVENT_KEY_PRESS: u32 = 1; pub const EVENT_KEY_RELEASE: u32 = 1 << 1; p
 /// not a focus change, and a grab's focus event describes the grab, not the
 /// window that owns the keyboard afterwards.
 pub const NOTIFY_POINTER: u8 = 5; pub const NOTIFY_GRAB: u8 = 1; pub const NOTIFY_UNGRAB: u8 = 2;
-pub const BAD_MATCH: u8 = 8; pub const CONFIGURE_REQUEST: u8 = 23;
+pub const DESTROY_NOTIFY: u8 = 17; pub const UNMAP_NOTIFY: u8 = 18; pub const MAP_NOTIFY: u8 = 19; pub const REPARENT_NOTIFY: u8 = 21;
 pub const CONFIGURE_X: u16 = 1; pub const CONFIGURE_Y: u16 = 2; pub const CONFIGURE_WIDTH: u16 = 4; pub const CONFIGURE_HEIGHT: u16 = 8; pub const CONFIGURE_SIBLING: u16 = 32; pub const CONFIGURE_STACK_MODE: u16 = 64; pub const STACK_ABOVE: u32 = 0; pub const STACK_BELOW: u32 = 1; pub const SUBSTRUCTURE_NOTIFY: u32 = 1 << 19; pub const SUBSTRUCTURE_REDIRECT: u32 = 1 << 20;
 
 #[link(name = ":libxcb.so.1")]
@@ -105,6 +107,8 @@ extern "C" {
     pub fn xcb_get_image_reply(c: *mut Connection, cookie: GetImageCookie, error: *mut *mut c_void) -> *mut GetImageReply;
     pub fn xcb_get_image_data(reply: *const GetImageReply) -> *mut u8;
     pub fn xcb_get_image_data_length(reply: *const GetImageReply) -> c_int;
+    pub fn xcb_get_geometry(c: *mut Connection, drawable: Window) -> GetGeometryCookie;
+    pub fn xcb_get_geometry_reply(c: *mut Connection, cookie: GetGeometryCookie, error: *mut *mut c_void) -> *mut GetGeometryReply;
     pub fn xcb_translate_coordinates(c: *mut Connection, src_window: Window, dst_window: Window, src_x: i16, src_y: i16) -> TranslateCoordinatesCookie;
     pub fn xcb_translate_coordinates_reply(c: *mut Connection, cookie: TranslateCoordinatesCookie, error: *mut *mut c_void) -> *mut TranslateCoordinatesReply;
     pub fn xcb_reparent_window(c: *mut Connection, window: Window, parent: Window, x: i16, y: i16) -> VoidCookie;
