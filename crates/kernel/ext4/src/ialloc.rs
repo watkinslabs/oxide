@@ -93,17 +93,6 @@ impl UnlinkOutcome {
     pub fn orphaned(&self) -> bool { self.links == 0 }
 }
 
-/// Stamp owner ids into a fresh on-disk inode buffer: low u16 into `i_uid`
-/// @0x02 / `i_gid` @0x18, high u16 into osd2 `l_i_uid_high` @0x78 /
-/// `l_i_gid_high` @0x7A (matching `Inode::parse`). `bytes` must be a full
-/// inode (≥128 B; 0x7A..0x7C is in range for every inode size). # C: O(1)
-fn stamp_owner(bytes: &mut [u8], uid: u32, gid: u32) {
-    bytes[0x02..0x04].copy_from_slice(&((uid & 0xFFFF) as u16).to_le_bytes());
-    bytes[0x18..0x1A].copy_from_slice(&((gid & 0xFFFF) as u16).to_le_bytes());
-    bytes[0x78..0x7A].copy_from_slice(&((uid >> 16) as u16).to_le_bytes());
-    bytes[0x7A..0x7C].copy_from_slice(&((gid >> 16) as u16).to_le_bytes());
-}
-
 impl Mount {
     /// Allocate one previously-free inode. Searches groups from
     /// `hint` forward. Returns the 1-indexed inode number with
@@ -387,7 +376,7 @@ impl Mount {
         }
         self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?;
         self.write_inode_bytes(ino, &bytes)?;
-        let mut node = Inode::parse(&bytes, &self.sb)?;
+        let mut node = self.parse_inode(&bytes)?;
         node.ino = ino; // stamp so dir/extent-block verify can key the inode seed
         Ok((node, bytes))
     }
@@ -397,7 +386,7 @@ impl Mount {
         let mut bytes = vec![0u8; self.sb.inode_size as usize];
         bytes[0x00..0x02].copy_from_slice(&mode.to_le_bytes());
         bytes[0x1A..0x1C].copy_from_slice(&nlink.to_le_bytes());
-        stamp_owner(&mut bytes, uid, gid);
+        crate::inode::stamp_owner(&mut bytes, uid, gid, self.behaviour().no_uid32);
         // Linux seeds this from the filesystem's min/want-extra-isize fields
         // and permits `debug_want_extra_isize=` to override it for future
         // inodes. Mount admission already bounded it to this inode geometry.

@@ -3,6 +3,12 @@ use crate::{gdt, inode::Inode, Mount, MountError};
 use crate::inode::InodeError;
 
 impl Mount {
+    /// Decode an inode using the owner-width policy selected for this mount.
+    /// # C: O(inode_size)
+    pub(crate) fn parse_inode(&self, buf: &[u8]) -> Result<Inode, crate::inode::InodeError> {
+        Inode::parse_nouid32(buf, &self.sb, self.behaviour().no_uid32)
+    }
+
     /// Read inode `ino` (1-indexed) from disk.
     /// # C: O(1) I/O + O(1) parse
     #[inline(never)]
@@ -52,7 +58,7 @@ impl Mount {
             crate::mount::first_csum_failure(b"inode", ino as u64, byte_off);
             return Err(MountError::BadChecksum);
         }
-        let mut node = match Inode::parse(&buf, &self.sb) {
+        let mut node = match self.parse_inode(&buf) {
             Ok(node) => node,
             Err(error) => {
                 #[cfg(feature = "debug-fillverify")]

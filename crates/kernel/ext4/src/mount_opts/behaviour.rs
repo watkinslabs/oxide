@@ -20,6 +20,7 @@ pub use parse::{OPT_BARRIER, OPT_BLOCK_VALIDITY, OPT_COMMIT, OPT_DATA, OPT_DAX, 
                 OPT_NOJOURNAL_CHECKSUM, OPT_MAX_DIR_SIZE_KB,
                 OPT_MB_OPTIMIZE_SCAN, OPT_NOBARRIER,
                 OPT_NOBLOCK_VALIDITY, OPT_NODELALLOC, OPT_NODISCARD, OPT_NOINIT_ITABLE,
+                OPT_NOUID32,
                 OPT_NOLOAD, OPT_NORECOVERY, OPT_NOWARN_ON_ERROR, OPT_RESGID, OPT_RESUID,
                 OPT_STRIPE, OPT_WARN_ON_ERROR, OPT_INODE_READAHEAD_BLKS,
                 OPT_DEBUG_WANT_EXTRA_ISIZE,
@@ -212,6 +213,8 @@ pub struct Ext4Behaviour {
     pub delalloc: bool,
     /// Include metadata blocks in the total returned by statfs.
     pub minix_df: bool,
+    /// `nouid32` — use the ext2-era 16-bit inode owner encoding.
+    pub no_uid32: bool,
     /// New inodes take the raw group of their parent directory.
     pub grpid: bool,
     /// `block_validity`/`noblock_validity` — whether block ranges are checked
@@ -278,6 +281,7 @@ impl Default for Ext4Behaviour {
             discard: false,
             delalloc: true,
             minix_df: false,
+            no_uid32: false,
             grpid: false,
             block_validity: true,
             noload: false,

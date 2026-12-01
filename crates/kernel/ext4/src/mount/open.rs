@@ -71,6 +71,7 @@ impl Mount {
         } else { 0 };
         Ok(crate::mount_opts::Ext4Behaviour {
             grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
+            no_uid32: sb.default_mount_opts & crate::superblock::DEFM_UID16 != 0,
             want_extra_isize,
             ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
         })

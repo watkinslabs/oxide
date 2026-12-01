@@ -45,7 +45,7 @@ impl Mount {
         -> Result<(), MountError>
     {
         *inode = match raw {
-            Some(bytes) => inode::Inode::parse(bytes, &self.sb)?,
+            Some(bytes) => self.parse_inode(bytes)?,
             None => self.read_inode(ino)?,
         };
         Ok(())

@@ -12,10 +12,6 @@ use crate::timestamp::{I_ATIME, I_ATIME_EXTRA, I_CTIME, I_CTIME_EXTRA, I_MTIME, 
 // timestamp field offsets + their `(base, extra)` codec are owned by
 // `crate::timestamp`.
 const OFF_MODE:        usize = 0x00;
-const OFF_UID_LO:      usize = 0x02;
-const OFF_GID_LO:      usize = 0x18;
-const OFF_UID_HI:      usize = 0x78; // osd2 `l_i_uid_high`
-const OFF_GID_HI:      usize = 0x7A; // osd2 `l_i_gid_high`
 const OFF_FLAGS:        usize = 0x20; // i_flags (chattr flag word)
 const OFF_GENERATION:   usize = 0x64; // i_generation
 const OFF_PROJID:       usize = 0x9C; // i_projid, present in >=160-byte inode
@@ -163,10 +159,7 @@ pub(crate) fn stamp_new_inode_times(b: &mut [u8], isize: usize, now: Timespec64)
 impl Mount {
     pub(crate) fn stamp_inode_meta_fields(&self, b: &mut [u8], meta: InodeMetaUpdate) {
         b[OFF_MODE..OFF_MODE + 2].copy_from_slice(&meta.mode.to_le_bytes());
-        b[OFF_UID_LO..OFF_UID_LO + 2].copy_from_slice(&((meta.uid & 0xFFFF) as u16).to_le_bytes());
-        b[OFF_UID_HI..OFF_UID_HI + 2].copy_from_slice(&((meta.uid >> 16) as u16).to_le_bytes());
-        b[OFF_GID_LO..OFF_GID_LO + 2].copy_from_slice(&((meta.gid & 0xFFFF) as u16).to_le_bytes());
-        b[OFF_GID_HI..OFF_GID_HI + 2].copy_from_slice(&((meta.gid >> 16) as u16).to_le_bytes());
+        crate::inode::stamp_owner(b, meta.uid, meta.gid, self.behaviour().no_uid32);
         let isize = self.sb.inode_size as usize;
         set_xtime(b, isize, I_ATIME, I_ATIME_EXTRA, meta.atime);
         set_xtime(b, isize, I_CTIME, I_CTIME_EXTRA, meta.ctime);

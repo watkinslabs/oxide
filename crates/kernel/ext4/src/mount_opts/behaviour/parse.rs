@@ -25,6 +25,7 @@ pub const OPT_DELALLOC: &str = "delalloc";
 pub const OPT_NODELALLOC: &str = "nodelalloc";
 pub const OPT_BLOCK_VALIDITY: &str = "block_validity";
 pub const OPT_NOBLOCK_VALIDITY: &str = "noblock_validity";
+pub const OPT_NOUID32: &str = "nouid32";
 pub const OPT_NOLOAD: &str = "noload";
 pub const OPT_NORECOVERY: &str = "norecovery";
 pub const OPT_WARN_ON_ERROR: &str = "warn_on_error";
@@ -101,6 +102,7 @@ impl Ext4Behaviour {
             "nogrpid" | "sysvgroups" => { flag(val)?; self.grpid = false; }
             "bsddf" => { flag(val)?; self.minix_df = false; }
             "minixdf" => { flag(val)?; self.minix_df = true; }
+            OPT_NOUID32 => { flag(val)?; self.no_uid32 = true; }
             OPT_BLOCK_VALIDITY => { flag(val)?; self.block_validity = true; }
             OPT_NOBLOCK_VALIDITY => { flag(val)?; self.block_validity = false; }
             // Two spellings of one answer: do not replay the journal.

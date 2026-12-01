@@ -259,6 +259,8 @@ pub const SB_OFF_STATE:          usize = 0x3A;
 pub const SB_OFF_ERRORS:         usize = 0x3C;
 pub const SB_OFF_DEFAULT_MOUNT_OPTS: usize = 0x100;
 pub const DEFM_BSDGROUPS: u32 = 0x0002;
+/// On-disk default selecting the live `nouid32` mount policy.
+pub const DEFM_UID16: u32 = 0x0010;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
 pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;

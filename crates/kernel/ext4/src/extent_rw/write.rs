@@ -433,7 +433,7 @@ impl Mount {
                     // This working image carries each published extent edit. Its
                     // inode checksum is stamped on the journalled copy; the
                     // external extent nodes still verify against the real ino.
-                    let mut inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
+                    let mut inode = m.parse_inode(&inode_bytes)?;
                     inode.ino = ino;
                     let logical = logical as u32;
                     match m.lookup_block_run(&inode, logical, true) {
