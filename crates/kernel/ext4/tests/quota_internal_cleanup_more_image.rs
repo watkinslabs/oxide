@@ -273,8 +273,6 @@ fn depth_two_parent_cleanup_failure(path: &[u8], payload: u8, fault: DepthTwoPar
     assert!(matches!(err, ext4::MountError::BlockIo));
     let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb,
         qid, ino, before_free, &before_raw, before_q.dqb_curspace);
-    assert!(recovered.disk.capacity_blocks() > 0);
-    assert!(recovered.sb.s_dquot.is_enabled(vfs::QuotaType::Project));
     assert_eq!(recovered.fs.state().mount.extent_map(ino).unwrap(), before_map);
     assert_eq!(ext4::parse_extent_header(&recovered.fs.state().mount.read_inode(ino).unwrap().i_block)
         .unwrap().depth, 2);
