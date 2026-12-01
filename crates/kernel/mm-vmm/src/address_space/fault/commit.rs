@@ -9,10 +9,15 @@ pub(super) fn vma_matches(live: &Vma, expected: &Vma) -> bool {
         (None, None) => true,
         _ => false,
     };
+    let same_file = match (&live.vm_file, &expected.vm_file) {
+        (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
     live.start == expected.start && live.end == expected.end
         && live.prot == expected.prot && live.may_prot == expected.may_prot && live.pkey == expected.pkey
         && crate::uffd::uffd_ptr_eq(&live.uffd, &expected.uffd)
-        && live.flags == expected.flags && live.backing == expected.backing && same_anon
+        && live.flags == expected.flags && live.backing == expected.backing && same_anon && same_file
 }
 
 impl AddressSpace {
