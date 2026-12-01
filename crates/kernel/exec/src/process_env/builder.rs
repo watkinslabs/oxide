@@ -292,6 +292,11 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
     put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, INITIAL_PROCESSOR_COUNT);
     put_u64(&mut block, PEB_OFF + 0x68, base + API_SET_OFF as u64);
+    // Debug-channel options from the process's own WINEDEBUG, two pages above
+    // the PEB where the runtime looks them up for every channel it resolves.
+    let debug = input.environment.iter().find(|(name, _)| *name == "WINEDEBUG").map(|(_, value)| *value);
+    let app = input.image_path.rsplit(['/', '\\']).next().unwrap_or(input.image_path);
+    super::debug_options::parse(debug, app).write(&mut block[PEB_OFF + PEB_DEBUG_OPTIONS_OFF..PEB_OFF + PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES]);
     // Normalized parameters own one page; strings and environment have
     // separate extents. EnvironmentSize includes its terminating WCHAR.
     put_u32(&mut block, PARAM_OFF, PARAM_SIZE);
