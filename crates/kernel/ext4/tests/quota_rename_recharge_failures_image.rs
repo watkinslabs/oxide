@@ -3,74 +3,38 @@ mod common;
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::{CreateCtx, Kqid, SuperBlock, VfsError};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
-fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
-}
-
-fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("Ext4Mount::open");
+fn mount_result(disk: Arc<dyn BlockDevice>)
+    -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>, Arc<dyn BlockDevice>)>
+{
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("Ext4Mount::open");
     let fs: Arc<dyn FileSystem> = m.clone();
     let root = fs.root();
     let sb = common::realize_sb_result(fs, root, 0xE471_F1A6, String::from("ext4"))?;
-    Ok((m, sb))
+    Ok((m, sb, disk))
+}
+
+fn assert_quota_fault_still_armed(sb: &SuperBlock, qid: Kqid) {
+    let before = vfs::quota_getquota(sb, qid).expect("quota before fault probe");
+    assert_eq!(vfs::quota_setquota(sb, qid, before), Err(VfsError::Eio),
+        "failed namespace mutation must not dirty quota");
+    assert_eq!(vfs::quota_getquota(sb, qid).expect("quota after fault probe"), before);
+}
+
+fn check_media(sb: &SuperBlock, disk: &Arc<dyn BlockDevice>, label: &str) {
+    vfs::quota_sync(sb, vfs::QuotaType::Project).expect("sync namespace failure quota");
+    sb.sync_fs(true).expect("checkpoint namespace failure image");
+    common::project_quota::check_image(&common::project_quota::snapshot(disk), label);
 }
 
 #[test]
-fn rename_overwrite_inode_write_failure_retries_destination_quota_recharge() {
+fn rename_overwrite_inode_write_failure_never_releases_destination_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let src = m.state().create_at(b"/rename-recharge-src.txt", 0o644).expect("create source");
     let dst = m.state().create_at(b"/rename-recharge-dst.txt", 0o644).expect("create dest");
@@ -83,7 +47,7 @@ fn rename_overwrite_inode_write_failure_retries_destination_quota_recharge() {
     drop(src);
     drop(dst);
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = m.state().rename_at(b"/rename-recharge-src.txt", b"/rename-recharge-dst.txt")
         .expect_err("injected rename inode write failure");
@@ -100,12 +64,14 @@ fn rename_overwrite_inode_write_failure_retries_destination_quota_recharge() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "path-rename-write-failure");
 }
 
 #[test]
-fn vfs_rename_overwrite_inode_write_failure_retries_destination_quota_recharge() {
+fn vfs_rename_overwrite_inode_write_failure_never_releases_destination_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let src = root.create_child("iop-rename-recharge-src.txt", 0o644, &CreateCtx::root()).expect("create source");
@@ -117,7 +83,7 @@ fn vfs_rename_overwrite_inode_write_failure_retries_destination_quota_recharge()
     let before_free_inodes = m.state().mount.state_free_inodes();
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = root.rename_child("iop-rename-recharge-src.txt", &root, "iop-rename-recharge-dst.txt", 0, &CreateCtx::root())
         .expect_err("injected rename inode write failure");
@@ -137,12 +103,14 @@ fn vfs_rename_overwrite_inode_write_failure_retries_destination_quota_recharge()
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "vfs-rename-write-failure");
 }
 
 #[test]
-fn final_unlink_inode_write_failure_retries_quota_recharge() {
+fn final_unlink_inode_write_failure_never_releases_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let file = m.state().create_at(b"/unlink-recharge.txt", 0o644).expect("create file");
     let ino = file.ino() as u32;
@@ -151,7 +119,7 @@ fn final_unlink_inode_write_failure_retries_quota_recharge() {
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
     drop(file);
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = m.state().unlink_at(b"/unlink-recharge.txt").expect_err("injected unlink inode write failure");
 
@@ -163,12 +131,14 @@ fn final_unlink_inode_write_failure_retries_quota_recharge() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "path-unlink-write-failure");
 }
 
 #[test]
-fn final_rmdir_inode_write_failure_retries_quota_recharge() {
+fn final_rmdir_inode_write_failure_never_releases_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     m.state().mkdir_at(b"/rmdir-recharge", 0o755).expect("mkdir");
     let ino = m.state().lookup_path(b"/rmdir-recharge").expect("lookup dir");
@@ -176,7 +146,7 @@ fn final_rmdir_inode_write_failure_retries_quota_recharge() {
     let before_free_inodes = m.state().mount.state_free_inodes();
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = m.state().rmdir_at(b"/rmdir-recharge").expect_err("injected rmdir inode write failure");
 
@@ -188,12 +158,14 @@ fn final_rmdir_inode_write_failure_retries_quota_recharge() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "path-rmdir-write-failure");
 }
 
 #[test]
-fn vfs_final_unlink_inode_write_failure_retries_quota_recharge() {
+fn vfs_final_unlink_inode_write_failure_never_releases_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let file = root.create_child("iop-unlink-recharge.txt", 0o644, &CreateCtx::root()).expect("create file");
@@ -202,7 +174,7 @@ fn vfs_final_unlink_inode_write_failure_retries_quota_recharge() {
     let before_free_inodes = m.state().mount.state_free_inodes();
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = root.unlink_child("iop-unlink-recharge.txt").expect_err("injected vfs unlink inode write failure");
 
@@ -214,12 +186,14 @@ fn vfs_final_unlink_inode_write_failure_retries_quota_recharge() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "vfs-unlink-write-failure");
 }
 
 #[test]
-fn vfs_final_rmdir_inode_write_failure_retries_quota_recharge() {
+fn vfs_final_rmdir_inode_write_failure_never_releases_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let dir = root.mkdir("iop-rmdir-recharge", 0o755, &CreateCtx::root()).expect("mkdir");
@@ -228,7 +202,7 @@ fn vfs_final_rmdir_inode_write_failure_retries_quota_recharge() {
     let before_free_inodes = m.state().mount.state_free_inodes();
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
 
-    m.state().mount.fail_quota_mark_dirty_after_for_tests(1);
+    m.state().mount.fail_next_quota_mark_dirty_for_tests();
     m.state().mount.fail_next_inode_write_for_tests();
     let err = root.rmdir("iop-rmdir-recharge").expect_err("injected vfs rmdir inode write failure");
 
@@ -240,4 +214,6 @@ fn vfs_final_rmdir_inode_write_failure_retries_quota_recharge() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    assert_quota_fault_still_armed(&sb, qid);
+    check_media(&sb, &disk, "vfs-rmdir-write-failure");
 }
