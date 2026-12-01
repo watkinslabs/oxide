@@ -214,15 +214,31 @@ impl Mount {
     /// caller that writes only part of it cannot expose the stale media bytes
     /// underneath — the guarantee the unwritten flag was carrying.
     ///
-    /// No-op when `file_blk` maps to a written extent or a hole. MUST run
-    /// inside a `run_journaled` scope (`write_at` does). Unaliased initialization
-    /// precedes replayable mapping publication; old redo aliases retain zero
-    /// replacement through the canonical journal buffer owner.
-    /// # C: O(1) metadata + O(converted blocks) zero I/O
+    /// No-op when `file_blk` maps to a written extent or a hole. Buffered
+    /// writeback joins its existing handle; DAX iomap-style preparation opens
+    /// the conversion handle here, matching the reference's allocation owner
+    /// instead of exposing a handle precondition to the DAX caller. Unaliased
+    /// initialization precedes replayable mapping publication; old redo aliases
+    /// retain zero replacement through the canonical journal buffer owner.
+    /// # C: O(extent aliases + converted blocks) metadata and zero I/O
     /// Check the already-loaded extent snapshot before touching the inode
     /// table again. Returns whether conversion changed the extent tree; the
     /// caller can refresh its snapshot only in that case. # C: O(1) when written/hole
     pub(crate) fn convert_unwritten_at_cached(
+        &self, ino: u32, file_blk: u32, inode: &crate::inode::Inode,
+    ) -> Result<bool, MountError> {
+        if self.current_handle() {
+            return self.convert_unwritten_at_cached_inner(ino, file_blk, inode);
+        }
+        let range = [(file_blk, 1)];
+        let aliases = self.conversion_aliases(ino, &range)?;
+        let credits = self.dio_completion_credits(ino, 1, false, aliases)?;
+        self.run_journaled(credits, |mount| {
+            mount.convert_unwritten_at_cached_inner(ino, file_blk, inode)
+        })
+    }
+
+    fn convert_unwritten_at_cached_inner(
         &self, ino: u32, file_blk: u32, inode: &crate::inode::Inode,
     ) -> Result<bool, MountError> {
         // Legacy indirect mappings have no extent records to convert.  Their

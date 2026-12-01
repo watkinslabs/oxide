@@ -377,8 +377,8 @@ fstests,ext4,ext4/026,,paired,pass,pass,unchanged upstream script,auto quick att
 fstests,ext4,ext4/027,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_scratch _require_xfs_io_command,
 fstests,ext4,ext4/028,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_populate_commands _require_scratch _require_scratch_ext4_feature_enabled _require_xfs_io_command,
 fstests,ext4,ext4/029,,applicability unassessed,not run,not run,,auto quick fsmap,_exclude_fs _require_logdev _require_scratch _require_xfs_io_command,
-fstests,ext4,ext4/030,,applicability unassessed,not run,not run,,auto quick dax,_exclude_fs _require_command _require_scratch_dax_mountopt _require_test_program,
-fstests,ext4,ext4/031,,applicability unassessed,not run,not run,,auto quick dax,_exclude_fs _require_scratch_dax_mountopt _require_scratch_ext4_feature _require_test_program,
+fstests,ext4,ext4/030,,partial runtime prerequisite and journal-owner coverage; exact workload unrun,not run,not run,dax_style_cached_conversion_opens_its_own_handle; F1650 real x86 SMP2 dax=inode and dax=always,auto quick dax,_exclude_fs _require_command _require_scratch_dax_mountopt _require_test_program,F1650 does not claim fstests pass
+fstests,ext4,ext4/031,,partial runtime prerequisite coverage; inline corruption workload unrun,not run,not run,F1650 real x86 SMP2 dax=inode and dax=always,auto quick dax,_exclude_fs _require_scratch_dax_mountopt _require_scratch_ext4_feature _require_test_program,F1650 does not claim fstests pass
 fstests,ext4,ext4/032,,applicability unassessed,not run,not run,,auto quick ioctl resize,_exclude_fs _require_command _require_loop _require_scratch _require_scratch_ext4_feature,
 fstests,ext4,ext4/033,,applicability unassessed,not run,not run,,auto ioctl resize,_exclude_fs _require_dmhugedisk _require_dumpe2fs _require_scratch_nocheck _require_test_program,
 fstests,ext4,ext4/034,,applicability unassessed,not run,not run,,auto quick quota fiemap prealloc,_exclude_fs _require_nobody _require_quota _require_scratch _require_xfs_io_command,
@@ -394,7 +394,7 @@ fstests,ext4,ext4/043,,paired,pass,pass,unchanged upstream script,auto quick,_ex
 fstests,ext4,ext4/044,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_metadata_journaling _require_scratch _require_test_program,
 fstests,ext4,ext4/045,,applicability unassessed,not run,not run,,auto dir,_exclude_fs _require_dumpe2fs _require_scratch _require_scratch_ext4_feature _require_test_program,
 fstests,ext4,ext4/046,,applicability unassessed,not run,not run,,auto prealloc quick,_exclude_fs _require_check_dmesg _require_scratch _require_scratch_size _require_xfs_io_command,
-fstests,ext4,ext4/047,,applicability unassessed,not run,not run,,auto quick dax,_exclude_fs _require_dax_iflag _require_scratch_dax_mountopt _require_scratch_ext4_feature,
+fstests,ext4,ext4/047,,partial runtime prerequisite coverage; inline DAX-flag workload unrun,not run,not run,F1650 real x86 SMP2 dax=inode and dax=always,auto quick dax,_exclude_fs _require_dax_iflag _require_scratch_dax_mountopt _require_scratch_ext4_feature,F1650 does not claim fstests pass
 fstests,ext4,ext4/048,,applicability unassessed,not run,not run,,auto quick dir,_exclude_fs _require_command _require_od_endian_flag _require_scratch,
 fstests,ext4,ext4/049,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch,
 fstests,ext4,ext4/050,,applicability unassessed,not run,not run,,auto ioctl quick,_exclude_fs _require_command _require_metadata_journaling _require_scratch _require_test_program,
