@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 667** — 648 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 668** — 649 `OPEN`, 19 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1121,3 +1121,4 @@ representation, including every subauthority.
 | KI-1128 | OPEN | INFRA | med | The x86 debug feature gate builds the ARM HAL as a dependency and fails its warning gate. | make feature-gate on B3688 stops at 20 dead-code errors in hal-aarch64 el0_access while checking x86. The ARM HAL and unconditional existing modules dependency are identical to origin/main. Input and timer architecture dependencies are target conditional. Both normal guest kernels built and booted. See B3688-feature-gate.log. | tooling |
 | KI-1129 | OPEN | INFRA | med | Hosted per-crate gate is red on current main because ext4 carries ten pre-existing unused/dead-code warnings, and the gate repeats the same dependency failure for every downstream crate instead of stopping after the root cause. | F1624 pre-push on c922edb16-based branch: warnings-gate -D warnings rejects framecache unused re-exports, ErrorPhase variants, quota helpers, claim_prealloc_block, append/convert/inode I/O/ialloc/xattr helpers, and flush_dirty_nowait. Production x86_64 and aarch64 kernel checks pass. The branch does not modify any warned symbol; the run was interrupted after the identical ext4 failure repeated across downstream crates. | tools |
 | KI-1130 | OPEN | DEFECT | high | ARM root-mount path emitted a non-reproducible scheduling-while-atomic warning. | F1647 normal-feature ARM SMP=2 boot on retained post-crash media emitted preempt_count=2 expected=1, in_interrupt=0 during root mount, then mounted successfully. A same-tree debug-preempt SMP=2 boot after recovery reached userspace without any warning, so no held-lock acquisition site was observed and no lock owner is yet proven. Logs: /tmp/F1647-arm-clean-poweroff-zEVVVx.log and target/boot-logs/aarch64-20261201-055245.log. | sched |
+| KI-1131 | OPEN | INFRA | med | feature-gate is red on main because x86 debug-all builds hal-aarch64 helpers as dead code under -D warnings | Measured on B3709, whose diff touches no arch crate: feature-gate-x86 stops in hal-aarch64/src/el0_access.rs and user_cache.rs with 20 dead-code errors. The same symbols appeared as ordinary warnings during the clean x86 target check; both x86_64 and aarch64 kernel target checks complete successfully. | unowned |
