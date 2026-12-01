@@ -28,7 +28,6 @@ const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
 const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
-const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// `FILE_CREATE`: the named-pipe disposition that must not reuse an instance.
@@ -303,7 +302,7 @@ fn native_create_named_pipe(call: NtCall) -> u64 {
     };
     if !pipe.reserve_instance() { return STATUS_INSTANCE_NOT_AVAILABLE; }
     let handle_object = table.new_named_pipe_endpoint(pipe, sched::nt_object::NtPipeSide::Server);
-    let Some(handle) = table.insert(handle_object, request.access | SYNCHRONIZE_ACCESS) else { return STATUS_INVALID_PARAMETER; };
+    let Some(handle) = table.insert(handle_object, crate::nt_file_policy::granted_access(request.access)) else { return STATUS_INVALID_PARAMETER; };
     if uaccess::put_user_u64(request.handle_out, u64::from(handle.raw())).is_err() {
         let _ = table.close(handle);
         return STATUS_INVALID_PARAMETER;
@@ -776,7 +775,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     }
     let info = sched::nt_object::NtFileInfo::from_file(file.as_ref(), options);
     let object = table.new_file_with_share_and_delete_and_info(file, share, delete_state, info);
-    let Some(handle) = table.insert(object, desired | SYNCHRONIZE_ACCESS) else {
+    let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {
         return STATUS_INVALID_PARAMETER;
     };
     if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
@@ -795,7 +794,7 @@ fn open_named_pipe(cur: &sched::Task, output: u64, desired: u32, sharing: u32,
     if !pipe.connect() { return STATUS_PIPE_BUSY; }
     let table = cur.thread_group.nt_handles();
     let client = table.new_named_pipe_endpoint(pipe, sched::nt_object::NtPipeSide::Client);
-    let Some(handle) = table.insert(client, desired | SYNCHRONIZE_ACCESS) else { return STATUS_INVALID_PARAMETER; };
+    let Some(handle) = table.insert(client, crate::nt_file_policy::granted_access(desired)) else { return STATUS_INVALID_PARAMETER; };
     if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
