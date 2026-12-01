@@ -135,6 +135,53 @@ use super::harness::*;
         assert_eq!(unsafe { swap_entry_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }, Some(swap));
     }
 
+    /// A shmem page leaving memory leaves its mappers an EMPTY leaf (they
+    /// refault through the object's index), never the slot itself; only the
+    /// userfaultfd write-protect barrier survives, as the bare marker.
+    #[test]
+    fn migration_marker_commits_to_empty_leaf_keeping_only_uffd_wp() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pages_cell = core::cell::RefCell::new(reset());
+        let mut alloc = || -> Option<u64> {
+            let page = alloc::boxed::Box::new(AlignedTable([TEST_EMPTY_PTE; ENTRIES_PER_TABLE]));
+            let pa = page.0.as_ptr() as u64;
+            pages_cell.borrow_mut().push(page);
+            Some(pa)
+        };
+        const VA: u64 = 0x0000_0000_2244_6000;
+        const PA: u64 = 0x0000_0000_dead_e000;
+        let marker = MigrationEntry::new(0x55321).unwrap();
+        let root = (&raw const FAKE_ROOT).cast::<u8>() as u64;
+        for wp in [false, true] {
+            // SAFETY: hosted synthetic tree; alloc owns every table page.
+            let _ = unsafe { map_device_4k::<HostWalker, _>(VA, PA, TEST_HHDM_OFFSET, &mut alloc) };
+            // SAFETY: test owns this root and serializes all leaf mutation.
+            assert!(unsafe { write_leaf_4k_at_root::<HostWalker>(root, VA, HostWalker::pack_4k_leaf(PA, crate::PageFlags::USER), TEST_HHDM_OFFSET) }.is_some());
+            // SAFETY: same owned root.
+            assert!(unsafe { replace_present_4k_with_migration_if_pa_at_root::<HostWalker>(root, VA, PA, marker, TEST_HHDM_OFFSET) });
+            if wp {
+                // SAFETY: same owned root; arm the barrier on the in-transit leaf.
+                let raw = unsafe { read_leaf_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }.unwrap();
+                // SAFETY: same owned root.
+                unsafe { write_leaf_4k_at_root::<HostWalker>(root, VA, HostWalker::nonpresent_set_uffd_wp(raw), TEST_HHDM_OFFSET) };
+            }
+            // SAFETY: same owned root; a stale token must not commit.
+            assert!(!unsafe { replace_migration_4k_with_none_at_root::<HostWalker>(root, VA, MigrationEntry::new(marker.token() + 1).unwrap(), TEST_HHDM_OFFSET) });
+            // SAFETY: same owned root.
+            assert!(unsafe { replace_migration_4k_with_none_at_root::<HostWalker>(root, VA, marker, TEST_HHDM_OFFSET) });
+            // SAFETY: same owned root; read-only decoders.
+            let raw = unsafe { read_leaf_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }.unwrap();
+            // SAFETY: same owned root; read-only decoder.
+            assert_eq!(unsafe { swap_entry_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }, None, "no slot in a user leaf");
+            // SAFETY: same owned root; read-only decoder.
+            assert_eq!(unsafe { migration_entry_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }, None);
+            // SAFETY: same owned root; read-only translation.
+            assert_eq!(unsafe { translate_4k_at_root::<HostWalker>(root, VA, TEST_HHDM_OFFSET) }, None);
+            if wp { assert!(HostWalker::is_uffd_wp_marker(raw), "barrier survives as the bare marker"); }
+            else { assert_eq!(raw, 0, "unprotected leaf is empty"); }
+        }
+    }
+
     #[test]
     fn install_swap_leaf_is_empty_only_and_roundtrips() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
