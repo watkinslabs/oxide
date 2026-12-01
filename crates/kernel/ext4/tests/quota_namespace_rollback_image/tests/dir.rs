@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn path_rmdir_retries_quota_release_during_immediate_eviction() {
+fn path_rmdir_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let (m, sb, disk) = mount_result(quota_disk()).unwrap();
     let id = Kqid::project(0);
     let old = vfs::quota_getquota(&sb, id).unwrap();
     let free = m.state().mount.state_free_inodes();
@@ -15,12 +15,13 @@ fn path_rmdir_retries_quota_release_during_immediate_eviction() {
     assert_eq!(m.state().mount.state_free_inodes(), free);
     let quota = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((quota.dqb_curinodes, quota.dqb_curspace), (old.dqb_curinodes, old.dqb_curspace));
+    check_media(&sb, &disk, "path-rmdir-release-retry");
 }
 
 #[test]
 fn vfs_final_rmdir_inode_write_failure_preserves_namespace_and_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let dir = root.mkdir("iop-rmdir-rollback-quota", 0o755, &CreateCtx::root()).expect("mkdir");
@@ -49,12 +50,13 @@ fn vfs_final_rmdir_inode_write_failure_preserves_namespace_and_project_quota() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-rmdir-rollback");
 }
 
 #[test]
-fn vfs_rmdir_keeps_quota_until_eviction_then_retries_a_failed_release() {
+fn vfs_rmdir_keeps_quota_until_eviction_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let (m, sb, disk) = mount_result(quota_disk()).unwrap();
     let id = Kqid::project(0);
     let root = sb.s_root_inode().unwrap();
     let old = vfs::quota_getquota(&sb, id).unwrap();
@@ -72,4 +74,5 @@ fn vfs_rmdir_keeps_quota_until_eviction_then_retries_a_failed_release() {
     assert_eq!(m.state().mount.state_free_inodes(), free + 1);
     let closed = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((closed.dqb_curinodes, closed.dqb_curspace), (old.dqb_curinodes, old.dqb_curspace));
+    check_media(&sb, &disk, "vfs-rmdir-release-retry");
 }

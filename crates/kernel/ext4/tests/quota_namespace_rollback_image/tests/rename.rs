@@ -4,9 +4,9 @@ use super::*;
 /// decrements its link count and defers quota release until eviction.
 
 #[test]
-fn rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
+fn rename_overwrite_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let src = m.state().create_at(b"/rename-quota-src.txt", 0o644).expect("create source");
     let dst = m.state().create_at(b"/rename-quota-dst.txt", 0o644).expect("create dest");
@@ -35,14 +35,15 @@ fn rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
     assert_eq!(m.state().mount.state_free_inodes(), before_free_inodes + 1,
         "the victim's inode slot came back at eviction");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace - victim_space);
+    check_media(&sb, &disk, "path-rename-release-retry");
 }
 
 #[test]
 fn rename_replacement_keeps_directory_quota_until_final_iput() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let (m, sb, disk) = mount_result(quota_disk()).unwrap();
     let id = Kqid::project(0);
     let root = sb.s_root_inode().unwrap();
     let source = root.mkdir("source", 0o755, &CreateCtx::root()).unwrap();
@@ -59,6 +60,7 @@ fn rename_replacement_keeps_directory_quota_until_final_iput() {
     drop(dest);
     let final_quota = vfs::quota_getquota(&sb, id).unwrap();
     assert_eq!((final_quota.dqb_curinodes, final_quota.dqb_curspace), (initial.dqb_curinodes, initial.dqb_curspace));
+    check_media(&sb, &disk, "directory-rename-held");
 }
 
 /// `i_op->rename` over a REGULAR-file victim that the test still HOLDS. Same
@@ -67,11 +69,11 @@ fn rename_replacement_keeps_directory_quota_until_final_iput() {
 /// — plus the deferral: with `dst` alive the victim's blocks and charge outlive
 /// the rename, and the armed `mark_dirty` failure only reaches
 /// inode-free at the eviction the last `iput` triggers,
-/// where `release_existing_inode_retry` absorbs it.
+/// without undoing the committed release.
 #[test]
-fn vfs_rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
+fn vfs_rename_overwrite_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let src = root.create_child("iop-rename-quota-src.txt", 0o644, &CreateCtx::root()).expect("create source");
@@ -107,7 +109,8 @@ fn vfs_rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
     assert_eq!(m.state().mount.state_free_inodes(), before_free_inodes + 1,
         "eviction gave the victim's inode slot back");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after eviction");
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace - victim_space);
     drop(src);
+    check_media(&sb, &disk, "vfs-rename-release-retry");
 }
