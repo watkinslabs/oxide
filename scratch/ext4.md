@@ -4,7 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-C1598 fixes KI-0022 at 2a629342d. Cached root/home admission rejects media without an ext4 journal or with a recorded filesystem error before QEMU opens it. The legacy ARM artifact was migrated offline to the builder's current journalled policy. Diagnostic x86 home exposed seven active `fontconfig` names: final-name lookup occurred before the VFS parent `i_rwsem`, and ext4 lacked a duplicate-name defense at the guarded directory-byte mutation. VFS now serializes final lookup/create, non-exclusive O_CREAT converges on the winning inode, and ext4 rejects duplicate canonical/casefold names. Concurrent mkdir/O_CREAT, low-level duplicate, casefold, and both target checks pass. Final smoke reached userspace on x86 in 11s and ARM in 23s. Known KI-0675 forced both stops; all four disposable root/home images then replayed their journals without structural repair and passed read-only e2fsck.
+C1599 reconciles and closes stale critical KI-0017 against verified main `47673f886`. Its 2026-08-31 journal/EIO premise predates the journalled-image, allocation-recovery, checkpoint, credit-admission, and namespace repairs. C1598 final smoke reached userspace on x86 in 11s and ARM in 23s, with all four forced-stop root/home images clean after journal replay. C1599's separate x86 confirmation reached the marker in 11s on a `has_journal` root; root and home again required no structural repair and passed read-only e2fsck. No new source patch was warranted.
 
 | Owner | Repaired path | Focused evidence |
 |---|---|---|
