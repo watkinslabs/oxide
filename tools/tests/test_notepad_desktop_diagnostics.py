@@ -119,3 +119,11 @@ def test_measure_trace_reaches_actual_desktop_launch_independently_of_readback()
         assert b'OXIDE_GDI_TRACE=1 /usr/local/bin/windows-notepad-smoke' in command
         assert (b'OXIDE_COMPOSITOR_READBACK=1' in command) == (readback == '1')
         assert command.index(b'--setgid "$gid"') < command.index(b'OXIDE_GDI_TRACE=1')
+
+
+def test_winedebug_is_forwarded_to_the_guest_launch():
+    spec = importlib.util.spec_from_file_location('notepad_winedebug_acceptance', TOOLS / 'windows-notepad-acceptance.py')
+    acceptance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acceptance)
+    command = acceptance.desktop_launch_command(wine_debug="+file,warn+heap")
+    assert b"env WINEDEBUG=+file,warn+heap /usr/local/bin/windows-notepad-smoke" in command

@@ -184,6 +184,10 @@ pub const WM_NCCREATE: u32 = 0x0081;
 pub const WM_NCDESTROY: u32 = 0x0082;
 pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_NCACTIVATE: u32 = 0x0086;
+pub const WM_NOTIFYFORMAT: u32 = 0x0055;
+/// WM_NOTIFYFORMAT answers: notifications in ANSI or in Unicode.
+pub const NFR_ANSI: i64 = 1;
+pub const NFR_UNICODE: i64 = 2;
 pub const WM_PAINT: u32 = 0x000f;
 pub const WM_QUIT: u32 = 0x0012;
 pub const WM_SETFOCUS: u32 = 0x0007;
@@ -456,6 +460,11 @@ pub fn default_window_proc(message: u32) -> DefaultWindowResult {
         _ => DefaultWindowResult::Return(0),
     }
 }
+
+/// Default WM_NOTIFYFORMAT: the window's own character set, whatever the
+/// query, so a control sends its notifications in the form its parent reads.
+/// # C: O(1)
+pub const fn default_notify_format(unicode: bool) -> i64 { if unicode { NFR_UNICODE } else { NFR_ANSI } }
 
 /// Apply default handling that depends on canonical window geometry. # C: O(1)
 pub fn default_window_proc_for_rect(message: u32, rect: WindowRect, lparam: i64) -> DefaultWindowResult {

@@ -279,3 +279,10 @@ use alloc::vec;
         assert_eq!(manager.focused(), None);
         assert_eq!(manager.post_key(9, 0x41, true, false), Err(WindowError::NoFocus));
     }
+
+#[test]
+fn default_notify_format_answers_the_window_character_set() {
+    assert_eq!(default_notify_format(true), NFR_UNICODE);
+    assert_eq!(default_notify_format(false), NFR_ANSI);
+    assert_eq!((NFR_ANSI, NFR_UNICODE, WM_NOTIFYFORMAT), (1, 2, 0x55));
+}
