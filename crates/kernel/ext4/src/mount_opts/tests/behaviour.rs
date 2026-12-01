@@ -17,6 +17,8 @@ fn the_defaults_are_the_ones_a_root_filesystem_expects() {
     let d = b("").unwrap();
     assert_eq!(d.errors, ErrorsPolicy::RemountRo);
     assert_eq!(d.data, DataMode::Ordered);
+    assert_eq!(d.data_error, DataErrorPolicy::Ignore);
+    assert!(!d.force_abort);
     assert_eq!(d.commit_secs, DEFAULT_COMMIT_SECS);
     assert_eq!(d.journal_ioprio, DEFAULT_JOURNAL_IOPRIO);
     assert_eq!(d.max_dir_size_bytes(), None);
@@ -27,6 +29,17 @@ fn the_defaults_are_the_ones_a_root_filesystem_expects() {
     assert!(!d.noload);
     assert!(!d.warn_on_error);
     assert_eq!(d.inode_readahead_blks, DEFAULT_INODE_READAHEAD_BLKS);
+}
+
+#[test]
+fn data_write_error_and_forced_abort_are_distinct_linux_policies() {
+    assert_eq!(b("data_err=abort").unwrap().data_error, DataErrorPolicy::Abort);
+    assert_eq!(b("data_err=abort,data_err=ignore").unwrap().data_error,
+               DataErrorPolicy::Ignore);
+    assert!(b("abort").unwrap().force_abort);
+    assert!(refused("data_err=continue"));
+    assert!(refused("data_err"));
+    assert!(refused("abort=1"));
 }
 
 #[test]

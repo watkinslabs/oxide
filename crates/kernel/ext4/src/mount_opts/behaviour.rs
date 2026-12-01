@@ -60,6 +60,10 @@ const DATA_WRITEBACK: &str = "writeback";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DaxMode { Inode, Always, Never }
 
+/// File-data write I/O error policy selected by `data_err=`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataErrorPolicy { Ignore, Abort }
+
 impl DaxMode {
     /// Linux mount spelling to policy.
     /// # C: O(1)
@@ -171,6 +175,11 @@ pub struct Ext4Behaviour {
     pub errors: ErrorsPolicy,
     /// `data=` — data/metadata journal ordering.
     pub data: DataMode,
+    /// `data_err=` — whether a failed file-data write aborts JBD2. This is
+    /// deliberately separate from `errors=`, which owns metadata corruption.
+    pub data_error: DataErrorPolicy,
+    /// `abort` — a forced journal shutdown applied at the end of remount.
+    pub force_abort: bool,
     /// `commit=` — journal commit interval, in seconds.
     pub commit_secs: u32,
     /// `journal_ioprio=` — I/O priority level of journal writeback.
@@ -248,6 +257,8 @@ impl Default for Ext4Behaviour {
         Self {
             errors: ErrorsPolicy::RemountRo,
             data: DataMode::Ordered,
+            data_error: DataErrorPolicy::Ignore,
+            force_abort: false,
             commit_secs: DEFAULT_COMMIT_SECS,
             journal_ioprio: DEFAULT_JOURNAL_IOPRIO,
             max_dir_size_kb: NO_DIR_SIZE_LIMIT,

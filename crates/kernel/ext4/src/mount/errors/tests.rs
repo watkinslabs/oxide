@@ -4,7 +4,7 @@ use block::{BlockDevice, BlockRequest, MemDisk};
 
 fn mount(policy: ErrorsPolicy) -> (Arc<MemDisk<sync::TaskList>>, Mount) {
     let image = include_bytes!("../../../tests/mini.img");
-    let disk = MemDisk::new(512, image.len() as u64 / 512);
+    let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
     disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
     let mut behaviour = crate::mount_opts::Ext4Behaviour::default();
     behaviour.errors = policy;
@@ -21,6 +21,27 @@ fn recoverable_preparation_and_data_failures_leave_publication_open() {
     assert!(m.check_journal_writable().is_ok());
     assert_eq!(m.error_record().count, 0);
     m.alloc_block(0).unwrap();
+}
+
+#[test]
+fn only_abort_policy_turns_a_file_data_error_into_journal_shutdown() {
+    let (_, ignore) = mount(ErrorsPolicy::RemountRo);
+    ignore.data_write_error(MountError::BlockIo);
+    assert!(ignore.check_journal_writable().is_ok());
+
+    let image = include_bytes!("../../../tests/mini-j.img");
+    let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+    disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
+    let behaviour = crate::mount_opts::Ext4Behaviour {
+        data_error: crate::mount_opts::DataErrorPolicy::Abort, ..Default::default()
+    };
+    let abort = Mount::open_with_behaviour(disk, false, behaviour, false).unwrap();
+    abort.fail_next_data_write_for_tests();
+    assert_eq!(abort.write_data_byte_range(crate::DataMode::Ordered, 0, &[0; 512]),
+               Err(MountError::BlockIo));
+    assert_eq!(abort.check_journal_writable(), Err(MountError::JournalAborted));
+    assert_eq!(abort.error_record().count, 0,
+               "JBD2 shutdown is not a fabricated metadata-corruption event");
 }
 
 #[test]

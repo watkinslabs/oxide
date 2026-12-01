@@ -191,7 +191,7 @@ fn group_inheritance_flags_take_no_value_and_last_alias_wins() {
 fn known_unowned_ext4_options_are_refused_instead_of_collected() {
     for token in [
         "oldalloc", "orlov", "bh", "min_batch_time=1",
-        "journal_dev=1", "journal_path=/dev/sda", "data_err=abort", "abort",
+        "journal_dev=1", "journal_path=/dev/sda",
         "i_version", "mblk_io_submit", "test_dummy_encryption", "inlinecrypt",
         "check=none", "reservation", "journal=1",
     ] {

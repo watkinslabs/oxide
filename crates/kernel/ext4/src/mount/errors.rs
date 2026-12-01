@@ -48,6 +48,30 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
 }
 
 impl Mount {
+    /// Publish the one journal-aborted state and wake every admission waiter.
+    /// All abort causes converge here; no caller owns a shadow shutdown bit.
+    /// # C: O(1) + waiters
+    fn abort_journal(&self) {
+        self.journal_aborted.store(true, Ordering::Release);
+        self.batch_wait.wake_all();
+    }
+
+    /// Linux's `data_err=` is consulted only at file-data write completion.
+    /// It does not turn ordinary read errors or metadata errors into aborts.
+    /// # C: O(1)
+    pub(crate) fn data_write_error(&self, error: MountError) -> MountError {
+        if self.has_data_journal() && error == MountError::BlockIo
+            && self.behaviour().data_error == crate::mount_opts::DataErrorPolicy::Abort {
+            self.abort_journal();
+        }
+        error
+    }
+
+    /// Apply the explicit `abort` remount action after every other requested
+    /// transition has succeeded, matching ext4's last-step shutdown ordering.
+    /// # C: O(1)
+    pub(crate) fn force_journal_abort(&self) { self.abort_journal(); }
+
     /// Decide at the failing owner before its journal handle stops. No I/O,
     /// worker wait, state-spinlock or err-spinlock may span this call. A valid
     /// recovery anchor may retain a recoverable cleanup error; a lost owner
@@ -58,8 +82,7 @@ impl Mount {
         let behaviour = self.behaviour();
         let action = action_for(behaviour.errors);
         if disposition == ErrorDisposition::Abort || action != ErrorAction::KeepGoing {
-            self.journal_aborted.store(true, Ordering::Release);
-            self.batch_wait.wake_all();
+            self.abort_journal();
         }
         self.record_error(&error);
         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
