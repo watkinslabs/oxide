@@ -25,16 +25,18 @@ fn dirty_client_offset_preserves_all_other_pixels_and_ignores_backing_clips() {
 }
 
 #[test]
-fn resize_preserves_overlap_and_supports_source_before_destination() {
+fn paint_merge_keeps_the_surface_extent_and_lands_only_where_the_surface_reaches() {
+    // A paint begun against a larger layout than the current surface (the
+    // window shrank in between) never resizes the surface back.
     let mut g = GdiManager::new(); let paint = g.create_dc(9, 10).unwrap();
     g.fill_rect(paint, DAMAGE, 0xabcdef).unwrap();
     let dc = g.acquire_window_dc(7, 6, 7).unwrap();
     g.fill_rect(dc, Rect { left: 0, top: 0, right: 6, bottom: 7 }, 0x123456).unwrap();
     assert_eq!(g.retain_paint(7, paint, DAMAGE, LAYOUT), Ok(dc));
-    assert_eq!(g.surface(dc).map(|(w,h,_)| (w,h)), Some((9,10)));
+    assert_eq!(g.surface(dc).map(|(w,h,_)| (w,h)), Some((6,7)));
     assert_eq!(g.pixels(dc).unwrap()[0], 0x123456);
-    assert_eq!(g.pixels(dc).unwrap()[4 * 9 + 3], 0xabcdef);
-    assert_eq!(g.pixels(dc).unwrap()[9 * 9 + 8], 0);
+    let inside = (DAMAGE.top + LAYOUT.client.top) as usize * 6 + (DAMAGE.left + LAYOUT.client.left) as usize;
+    assert_eq!(g.pixels(dc).unwrap()[inside], 0xabcdef);
 }
 
 #[test]
