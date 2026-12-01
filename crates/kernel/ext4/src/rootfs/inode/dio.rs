@@ -144,7 +144,11 @@ impl DioState {
     /// pages or do other sleepable work from a block completion callback.
     /// # C: O(pages in range) plus the completion callback
     fn finish_process(&self) {
-        let mut result = if self.failed.load(Ordering::Acquire) { Err(VfsError::Eio) } else { Ok(self.result_len) };
+        let failed = self.failed.load(Ordering::Acquire);
+        if failed && self.write {
+            self.data.st.mount.data_write_error(crate::MountError::BlockIo);
+        }
+        let mut result = if failed { Err(VfsError::Eio) } else { Ok(self.result_len) };
         // Linux converts unwritten extents in the DIO end_io owner, after the
         // device has written the blocks and before post-DIO cache invalidation.
         // The invalidate write lock keeps readers from observing the old

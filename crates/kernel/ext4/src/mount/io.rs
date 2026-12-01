@@ -36,7 +36,9 @@ impl Mount {
     pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
         if data.is_empty() { return Ok(()); }
         #[cfg(not(target_os = "oxide-kernel"))]
-        if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) { return Err(MountError::BlockIo); }
+        if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(self.data_write_error(MountError::BlockIo));
+        }
         // `data=journal`: file data goes through the journal WITH the metadata
         // that references it, which is the whole difference the mode buys — a
         // crash can then never expose a block whose extent committed but whose
@@ -45,7 +47,8 @@ impl Mount {
         if mode.journals_data() { return self.metadata_write(byte_off, data); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_direct();
-        write_byte_range(&*self.dev, byte_off, data)?;
+        write_byte_range(&*self.dev, byte_off, data)
+            .map_err(|error| self.data_write_error(error))?;
         // Quota files and directories use the metadata path for their blocks,
         // but a normal write may still target one of those blocks. Keep the
         // two cache views coherent by making the next metadata read reload it.

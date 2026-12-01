@@ -134,7 +134,7 @@ fn unsupported_ext4_option(key: &str) -> bool {
     matches!(key,
         "sb" | "nouid32" | "debug" | "oldalloc" | "orlov" | "bh" | "nobh" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
-        "data_err" | "abort" | "i_version" | "debug_want_extra_isize" |
+        "i_version" | "debug_want_extra_isize" |
         "mblk_io_submit" | "nomblk_io_submit" | "test_dummy_encryption" |
         "inlinecrypt" | "check" | "nocheck" | "reservation" | "noreservation" |
         "journal")

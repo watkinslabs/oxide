@@ -190,6 +190,9 @@ impl vfs::SuperOps for Ext4SuperOps {
         };
         if let Err(err) = update() { mount.set_opts(previous); return Err(err); }
         *mode = next_mode;
+        // Linux handles this last: option and mode changes must either finish
+        // normally or roll back before the deliberate shutdown becomes live.
+        if mount.behaviour().force_abort { mount.force_journal_abort(); }
         Ok(())
     }
 
