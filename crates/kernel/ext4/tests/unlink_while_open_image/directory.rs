@@ -41,7 +41,7 @@ fn check_directory_lifetime(replace: bool) {
         assert_ne!(mount.extent_map(other.ino() as u32).unwrap()[0].1, old_map[0].1);
 
         let before_close = (mount.state_free_inodes(), mount.state_free_blocks());
-        drop(fd);
+        vfs::file::fput_close_sync(fd);
         assert_eq!(mount.state_free_inodes(), before_close.0 + 1);
         assert_eq!(mount.state_free_blocks(), before_close.1 + 1);
         assert_eq!(mount.read_sb_last_orphan().unwrap(), 0);

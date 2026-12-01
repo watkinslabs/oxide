@@ -250,6 +250,7 @@ fn real_rootfs_vfs_path_journald_workload() {
     }
     // Overwrite an EXISTING small regular file via the framecache write path
     // (write_file is a single-block overwrite helper; pick a file that exists).
+    let mut dirty_file = None;
     for cand in [&b"/etc/hostname"[..], b"/etc/machine-id", b"/etc/os-release"] {
         if let Some(orig) = st.read_file(cand) {
             if orig.is_empty() { continue; }
@@ -257,18 +258,23 @@ fn real_rootfs_vfs_path_journald_workload() {
             // overwrite helper), then confirm the framecache read sees it.
             let mut data = orig.clone();
             data[0] ^= 0xFF;
-            match st.write_file(cand, &data) {
-                Some(()) => {
+            let inode = st.lookup_inode_any(cand).expect("existing regular inode");
+            match inode.write(0, &data) {
+                Ok(n) if n == data.len() => {
                     let back = st.read_file(cand).expect("read-back after write");
                     assert_eq!(back[0], data[0], "framecache write visible to read");
+                    dirty_file = Some(inode);
                     eprintln!("OK: framecache write+read coherent on an existing file");
                 }
-                None => panic!("REPRO (VFS): write_file returned None on an existing regular file"),
+                result => panic!("REPRO (VFS): inode write returned {result:?}"),
             }
             break;
         }
     }
-    let _ = ext4::rootfs::flush_all_dirty();
+    if let Some(inode) = dirty_file {
+        inode.i_mapping().expect("regular mapping").writeback().expect("writeback");
+        st.mount.commit_batch().expect("commit writeback");
+    }
     eprintln!("OK: VFS-path journald workload clean");
 }
 

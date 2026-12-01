@@ -35,7 +35,7 @@ mod verify;
 mod read;
 mod release;
 mod writeback;
-pub use dirty::{flush_all_dirty, flush_pass, writeback_dirty, writeback_inode};
+pub(crate) use dirty::writeback_inode;
 #[cfg(test)]
 mod tests;
 
@@ -123,20 +123,8 @@ pub(crate) struct Ext4FrameStore {
     /// while an earlier flush is still copying it, so this is a count rather
     /// than a boolean. It is the authoritative `cachestat` writeback state.
     writeback: Spinlock<BTreeMap<u64, u32>, TaskListClass>,
-    /// Self-`Weak` so `mark_dirty` can register this store in the global
-    /// dirty list (for `msync`, which has no fd). Set once in `new`.
+    /// Self-`Weak` for in-flight readahead/writeback guards. Set once in `new`.
     me: Spinlock<Weak<Ext4FrameStore>, TaskListClass>,
-    /// One-shot: registered in the global dirty list (on first dirty).
-    registered: AtomicBool,
-    /// A strong reference to itself, held for exactly as long as this store has
-    /// dirty pages. The cycle is deliberate: the reference tracks the same
-    /// thing the reference implementation's writeback list does, which owns a
-    /// dirty inode until its pages are written. While it is held the store
-    /// cannot reach a zero count, so its final drop is guaranteed to be clean
-    /// — and `Drop` therefore does not have to write anything, which is what
-    /// used to put a journal commit, a block allocation and an extent-tree
-    /// rewrite onto whichever unrelated stack released the last reference.
-    pin: Spinlock<Option<Arc<Ext4FrameStore>>, TaskListClass>,
     /// Final inode eviction has started.  Linux sets AS_EXITING and waits for
     /// inode writeback before `truncate_inode_pages_final`; once published,
     /// no new writeback may reach this inode's blocks.
@@ -181,8 +169,6 @@ impl Ext4FrameStore {
             delayed: crate::extent_rw::delalloc::DelayedBlocks::new(),
             writeback: Spinlock::new(BTreeMap::new()),
             me: Spinlock::new(Weak::new()),
-            registered: AtomicBool::new(false),
-            pin: Spinlock::new(None),
             evicting: AtomicBool::new(false),
             active_writebacks: AtomicU32::new(0),
             writeback_wait: WaitList::new(),
@@ -193,7 +179,7 @@ impl Ext4FrameStore {
             sums: Spinlock::new(BTreeMap::new()),
         });
         *s.me.lock() = Arc::downgrade(&s);
-        dirty::register_store(&s);
+        dirty::register_reclaim_store(&s);
         s
     }
 

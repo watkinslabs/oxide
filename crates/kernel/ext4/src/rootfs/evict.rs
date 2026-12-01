@@ -7,7 +7,7 @@
 //
 // One implementation of the free (`RootfsState::evict_orphan`), several
 // triggers — exactly as Linux: `iput_final` (fd/dentry drop),
-// `evict_inodes` at umount (`Ext4Mount::drop`), and `orphan_cleanup` at mount
+// `evict_inodes` at VFS `generic_shutdown_super`, and `orphan_cleanup` at mount
 // after a crash.
 
 use alloc::sync::Arc;

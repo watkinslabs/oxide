@@ -11,12 +11,19 @@ const SECTOR: u32 = 512;
 /// A device that counts its durability barriers and forwards everything
 /// else. The flush COUNT is the whole point: `wait` is not observable from
 /// the return value, only from how much I/O the pass spends.
-struct CountingDev { inner: Arc<MemDisk<TaskList>>, flushes: AtomicUsize }
+struct CountingDev {
+    inner: Arc<MemDisk<TaskList>>,
+    flushes: AtomicUsize,
+    writes: AtomicUsize,
+}
 
 impl BlockDevice for CountingDev {
     fn block_size(&self) -> u32 { self.inner.block_size() }
     fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
     fn submit_sync(&self, req: &mut BlockRequest) -> block::types::KResult<()> {
+        if !matches!(req.op, BlockOp::Read | BlockOp::Flush) {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+        }
         self.inner.submit_sync(req)
     }
     fn flush(&self) -> block::types::KResult<()> {
@@ -33,10 +40,45 @@ fn image_dev(image: Vec<u8>) -> Arc<CountingDev> {
         buffer: image, ..Default::default()
     };
     inner.submit_sync(&mut req).unwrap();
-    Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
+    Arc::new(CountingDev {
+        inner,
+        flushes: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+    })
 }
 
 fn fresh_dev() -> Arc<CountingDev> { image_dev(Vec::from(IMAGE)) }
+
+/// Dropping the filesystem constructor is not unmount. The VFS superblock's
+/// final active-reference path is the only owner allowed to call `put_super`.
+#[test]
+fn dropping_an_unpublished_filesystem_does_not_run_superblock_shutdown() {
+    let dev = fresh_dev();
+    let mount = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    dev.writes.store(0, Ordering::SeqCst);
+
+    drop(mount);
+
+    assert_eq!(dev.writes.load(Ordering::SeqCst), 0,
+        "dropping a constructor must not perform filesystem teardown I/O");
+}
+
+/// The low-level mount object likewise owns no fallback commit. A caller that
+/// bypasses the VFS must request durability explicitly instead of obtaining a
+/// second, error-discarding finalizer from Rust object destruction.
+#[test]
+fn dropping_a_low_level_mount_does_not_commit_a_running_transaction() {
+    let dev = fresh_dev();
+    let mount = crate::Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    mount.begin_batch();
+    mount.create_file(2, b"unpublished", 0o600, 0, 0).unwrap();
+    dev.writes.store(0, Ordering::SeqCst);
+
+    drop(mount);
+
+    assert_eq!(dev.writes.load(Ordering::SeqCst), 0,
+        "dropping a low-level mount must not commit behind its caller");
+}
 
 fn dev_with_superblock_copy(block: usize) -> Arc<CountingDev> {
     const BLOCK: usize = 1024;

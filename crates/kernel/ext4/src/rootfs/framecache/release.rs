@@ -21,9 +21,6 @@ impl Ext4FrameStore {
         // sampled its old mapping before final eviction.
         let _mapping = unsafe { self.invalidate_lock.write() };
         self.invalidate_range_checked(0, u64::MAX)?;
-        // An unlinked inode's pages are discarded, not written, so the dirty
-        // pin has nothing left to wait for and must not keep the store alive.
-        self.unpin_if_clean();
         Ok(())
     }
 }
@@ -31,13 +28,9 @@ impl Ext4FrameStore {
 impl Drop for Ext4FrameStore {
     /// Flush then release every inode-owned resident frame. # C: O(N_pages)
     fn drop(&mut self) {
-        // A final drop is guaranteed clean and writes nothing. A store holds a
-        // strong reference to itself for exactly as long as it has dirty pages,
-        // so reaching a zero count means the flusher, a sync or eviction has
-        // already emptied the dirty set. Writing here instead meant a journal
-        // commit ran on whichever stack released the last reference — a kernel
-        // helper's ELF read, for instance — and carried the block layer down
-        // with it.
+        // A final drop is guaranteed clean and writes nothing. VFS pins the
+        // owning inode on its dirty-inode list until mapping writeback clears
+        // `I_DIRTY_PAGES`; the store has no private lifetime owner.
         debug_assert!(self.evicting.load(Ordering::Acquire) || self.dirty.lock().is_empty(),
             "a dirty frame store must be pinned, so it cannot reach its final drop");
         let g = self.pages.lock();
