@@ -3,83 +3,18 @@ mod common;
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::superblock::SB_RDONLY;
 use vfs::{SuperBlock, VfsError};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_USR_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_USR_QUOTA_INUM;
-const EXT4_GRP_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_GRP_QUOTA_INUM;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const USR_QUOTA_INO: u32 = 3;
-const GRP_QUOTA_INO: u32 = 4;
-const HELLO_INO: u32 = 12;
-const USR_MAGIC: u32 = 0xd9c0_1f11;
-const GRP_MAGIC: u32 = 0xd9c0_1927;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn patch_or_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    let cur = u32::from_le_bytes([buffer[in_block], buffer[in_block + 1], buffer[in_block + 2], buffer[in_block + 3]]);
-    buffer[in_block..in_block + 4].copy_from_slice(&(cur | value).to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_quota_file(magic: u32) -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&magic.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
 fn valid_user_group_invalid_project_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.init_inode(2, USR_QUOTA_INO, ext4::inode::S_IFREG | 0o600, 1, 0, 0).expect("init user quota inode");
-    m.state().mount.init_inode(2, GRP_QUOTA_INO, ext4::inode::S_IFREG | 0o600, 1, 0, 0).expect("init group quota inode");
-    m.state().mount.write_at(USR_QUOTA_INO, 0, &empty_quota_file(USR_MAGIC)).expect("seed user quota");
-    m.state().mount.write_at(GRP_QUOTA_INO, 0, &empty_quota_file(GRP_MAGIC)).expect("seed group quota");
-    drop(m);
-    patch_or_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_USR_QUOTA_INUM_OFF, USR_QUOTA_INO);
-    patch_u32(&disk, EXT4_GRP_QUOTA_INUM_OFF, GRP_QUOTA_INO);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
+    let disk = common::project_quota::all_hidden_disk();
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("open formatted quota image");
+    let ino = m.state().mount.sb.prj_quota_inum;
+    m.state().mount.truncate_inode(ino, 0).expect("truncate project quota file");
+    m.state().mount.write_at(ino, 0, &[0]).expect("corrupt only project quota header");
     disk
 }
 
