@@ -35,6 +35,25 @@ fn chmod_forwards_the_acl_rewrite_to_the_copied_up_inode() {
 }
 
 #[test]
+fn setattr_enters_the_upper_vfs_gate() {
+    let (l, up, lo) = image();
+    mkfile(&lo, "immutable", b"image");
+    let fs = OverlayFs::open(OPTS, &l.resolve(), true).unwrap();
+    let over = fs.root_inode().lookup("immutable").unwrap();
+    over.setattr(&vfs::IDENTITY,
+                 &Iattr { valid: ATTR_MODE, mode: 0o600, ..Iattr::default() })
+        .expect("initial copy-up");
+    let upper = find_path(&up, "immutable").expect("copied-up inode");
+    upper.set_i_flags(upper.i_flags() | vfs::S_IMMUTABLE);
+
+    assert_eq!(over.setattr(&vfs::IDENTITY,
+                           &Iattr { valid: ATTR_MODE, mode: 0o644, ..Iattr::default() }),
+               Err(VfsError::Eperm),
+               "the upper VFS gate must reject immutable attribute changes");
+    assert_eq!(upper.perm(), Some(0o600));
+}
+
+#[test]
 fn override_creds_uses_the_mount_owner_for_the_real_layer_check() {
     let (l, _up, lo) = image();
     let lower = mkfile(&lo, "private", b"image");
