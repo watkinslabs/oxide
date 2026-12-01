@@ -122,7 +122,7 @@ fn a_moved_frame_carries_its_client_rectangle_so_the_control_still_takes_damage(
     let (mut state, frame, edit) = created_notepad();
     drain(&mut state);
     let request = crate::win32_window::WindowPosition { window: frame, rect: FRAME, client: None,
-        order: None, visible: None, flags: 0, notify_geometry: false };
+        order: None, visible: None, flags: 0 };
     state.apply_position(TID, request).unwrap();
     // The client rectangle moves with the window it belongs to, so the two
     // still name one space and the control's own client coordinates survive

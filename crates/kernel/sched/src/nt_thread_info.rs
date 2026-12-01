@@ -3,7 +3,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
 
 use crate::Task;
@@ -12,12 +12,17 @@ use crate::Task;
 pub struct State {
     description: Spinlock<Vec<u16>, TaskListClass>,
     debugger_hidden: AtomicBool,
+    /// Window-procedure and hook callbacks this thread is nested in; only
+    /// the thread itself changes them.
+    winproc_depth: AtomicU32,
+    hook_depth: AtomicU32,
 }
 
 impl State {
     /// Create the default native thread state. # C: O(1)
     pub fn new() -> Self {
-        Self { description: Spinlock::new(Vec::new()), debugger_hidden: AtomicBool::new(false) }
+        Self { description: Spinlock::new(Vec::new()), debugger_hidden: AtomicBool::new(false),
+            winproc_depth: AtomicU32::new(0), hook_depth: AtomicU32::new(0) }
     }
 
     /// Snapshot the canonical UTF-16 thread description. # C: O(description units)
@@ -33,6 +38,12 @@ impl State {
 
     /// Read the NT debugger-hidden state. # C: O(1)
     pub fn debugger_hidden(&self) -> bool { self.debugger_hidden.load(Ordering::Acquire) }
+
+    /// Nested window-procedure callback counter. # C: O(1)
+    pub fn winproc_depth(&self) -> &AtomicU32 { &self.winproc_depth }
+
+    /// Nested hook callback counter. # C: O(1)
+    pub fn hook_depth(&self) -> &AtomicU32 { &self.hook_depth }
 }
 
 impl Default for State {

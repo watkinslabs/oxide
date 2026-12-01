@@ -26,15 +26,10 @@ fn show_window(hwnd: u64, visible: bool) {
         args: SyscallArgs { a0: hwnd, a1: if visible { SW_SHOW } else { SW_HIDE }, a2: 0, a3: 0, a4: 0, a5: 0 } });
 }
 
-fn production() -> sink::ScrollSink { sink::production(send_message, resume_frame) }
+fn production() -> sink::ScrollSink { sink::production(send_message) }
 
 fn send_message(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> Option<u64> {
     Some(send::send_for_current(hwnd, message, wparam, lparam))
-}
-
-fn resume_frame(token: u64, outcome: crate::nt_window::position::Outcome) -> u64 {
-    let mut sink = production();
-    sink::resume_frame(token, outcome, &mut sink)
 }
 
 fn styled(hwnd: u64, bar: i32) -> Option<bool> {
@@ -60,7 +55,7 @@ fn show(hwnd: u64, bar: i32, visible: bool) -> u64 {
         let moved = if wanted { sink.show_scrollbar(hwnd, target) } else { sink.hide_scrollbar(hwnd, target) };
         changed |= moved;
     }
-    if changed { let _ = sink.frame_changed(hwnd, bar, 0); }
+    if changed { let _ = sink.frame_changed(hwnd, bar); }
     1
 }
 

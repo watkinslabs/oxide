@@ -6,7 +6,13 @@ const NOACTIVATE:u32=0x0010;
 const FRAMECHANGED:u32=0x0020;
 const HIDEWINDOW:u32=0x0080;
 const NOCOPYBITS:u32=0x0100;
-use super::styles::{WS_CHILD, WS_POPUP, WS_MINIMIZE, WS_EX_TOPMOST};
+use super::styles::{WS_CHILD, WS_POPUP, WS_MINIMIZE, WS_MAXIMIZE, WS_EX_TOPMOST};
+const NOCLIENTSIZE:u32=0x0800;
+const NOCLIENTMOVE:u32=0x1000;
+const STATECHANGED:u32=0x8000;
+const SIZE_RESTORED:u64=0;
+const SIZE_MINIMIZED:u64=1;
+const SIZE_MAXIMIZED:u64=2;
 const WM_CHILDACTIVATE:u32=0x0022;
 
 /// Whether `r` is in the sibling set named by `parent` and `message`. # C: O(1)
@@ -24,7 +30,6 @@ pub enum PositionOrder { Top,Bottom,Topmost,NotTopmost,After(WindowId) }
 pub struct WindowPosition {
     pub window:WindowId,pub rect:WindowRect,pub client:Option<WindowRect>,
     pub order:Option<PositionOrder>,pub visible:Option<bool>,pub flags:u32,
-    pub notify_geometry:bool,
 }
 
 impl WindowManager {
@@ -86,7 +91,6 @@ impl WindowManager {
             let sibling=self.get(after).ok_or(WindowError::NoSuchWindow)?;
             if sibling.parent!=record.parent {return Err(WindowError::InvalidParent);}
         }
-        let moved=(old.left,old.top)!=(p.rect.left,p.rect.top);
         let resized=(old.right as i64-old.left as i64,old.bottom as i64-old.top as i64)!=(width as i64,height as i64);
         let visible=p.visible.unwrap_or(record.visible);
         let child=record.style&(WS_CHILD|WS_POPUP)==WS_CHILD;
@@ -107,8 +111,7 @@ impl WindowManager {
         let damage=if repaint{Some(self.position_damage(id,p,valid)?)}else{None};
         if repaint&&!self.dirty.iter().any(|(window,_)|*window==id){self.dirty.try_reserve(1).map_err(|_|WindowError::NoMemory)?;}
         let paint_message=damage.as_ref().is_some_and(|d|d.pending())&&!self.dirty.iter().any(|(window,_)|*window==id);
-        let messages=usize::from(p.notify_geometry&&moved)+usize::from(p.notify_geometry&&resized)
-            +usize::from(activate&&child)+usize::from(paint_message);
+        let messages=usize::from(activate&&child)+usize::from(paint_message);
         self.check_message_capacity(id,messages)?;
         // Activation can notify both old/new thread queues and their top-level windows.
         // Admission covers that complete bounded batch before any position mutation.
@@ -126,8 +129,6 @@ impl WindowManager {
         target.visible=visible;
         if visible {target.style|=WS_VISIBLE;}else{target.style&=!WS_VISIBLE;}
         if let Some(client)=p.client {target.client_rect=Some(client);}
-        if p.notify_geometry&&moved {self.post_to_window(id,WinMessage {hwnd:Some(id),message:WM_MOVE,wparam:0,lparam:mouse_lparam(p.rect.left,p.rect.top)})?;}
-        if p.notify_geometry&&resized {self.post_to_window(id,WinMessage {hwnd:Some(id),message:WM_SIZE,wparam:0,lparam:mouse_lparam(width,height)})?;}
         if let Some(damage)=damage{
             let before=self.paint_obligations(id);
             if let Some(index)=self.dirty.iter().position(|(window,_)|*window==id){
@@ -199,18 +200,46 @@ impl WindowManager {
 #[path="tests/position.rs"]
 mod tests;
 
+/// The `WM_SIZE`/`WM_MOVE` pair one window is told its client geometry with:
+/// the client rectangle in its parent's coordinates and the `SIZE_*` kind.
+/// Sent, never posted: by window creation, by the first show of a window
+/// still owed its size, and by the default `WM_WINDOWPOSCHANGED`.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SizeMessages { pub size_wparam:u64, pub size_lparam:i64, pub move_lparam:i64 }
+
+impl SizeMessages {
+    /// Which of the pair a committed position's `SWP_*` flags call for:
+    /// (`WM_MOVE`, `WM_SIZE`). # C: O(1)
+    pub const fn for_flags(flags:u32)->(bool,bool) {
+        (flags&NOCLIENTMOVE==0, flags&NOCLIENTSIZE==0||flags&STATECHANGED!=0)
+    }
+}
+
 impl WindowManager {
-    /// Deliver the geometry a window is created with, as creation itself does.
-    /// A window learns its size from WM_SIZE; one that is given its extent
-    /// silently never finds out, and a control it lays out from that size stays
-    /// at zero and draws nothing.
+    /// Client geometry one window reports through `WM_SIZE`/`WM_MOVE`. A
+    /// minimized window reports `SIZE_MINIMIZED` with no extent. # C: O(N_windows)
+    pub fn size_messages(&self, id: WindowId) -> Option<SizeMessages> {
+        let record = self.get(id)?;
+        let client = self.client_rect_raw(id)?;
+        let move_lparam = mouse_lparam(client.left, client.top);
+        if record.style & WS_MINIMIZE != 0 { return Some(SizeMessages { size_wparam: SIZE_MINIMIZED, size_lparam: 0, move_lparam }); }
+        let size_wparam = if record.style & WS_MAXIMIZE != 0 { SIZE_MAXIMIZED } else { SIZE_RESTORED };
+        let size_lparam = mouse_lparam(client.right.saturating_sub(client.left), client.bottom.saturating_sub(client.top));
+        Some(SizeMessages { size_wparam, size_lparam, move_lparam })
+    }
+    /// Mark a new window as owed its size until its first show: an overlapped
+    /// window (neither child nor popup) learns its size there, every other
+    /// window from creation itself. Answers whether the mark was set.
     /// # C: O(N_windows)
-    pub fn notify_created_geometry(&mut self, id: WindowId) -> Result<(), WindowError> {
-        let Some(client) = self.client_rect(id) else { return Ok(()); };
-        let width = client.right.saturating_sub(client.left);
-        let height = client.bottom.saturating_sub(client.top);
-        if width <= 0 || height <= 0 { return Ok(()); }
-        self.post_to_window(id, WinMessage { hwnd: Some(id), message: WM_SIZE, wparam: 0,
-            lparam: mouse_lparam(width, height) })
+    pub fn mark_need_size(&mut self, id: WindowId) -> bool {
+        let Some((_, target)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return false; };
+        target.need_size = target.style & (WS_CHILD | WS_POPUP) == 0;
+        target.need_size
+    }
+    /// Take the owed-size mark; true exactly once after `mark_need_size` set it.
+    /// # C: O(N_windows)
+    pub fn take_need_size(&mut self, id: WindowId) -> bool {
+        let Some((_, target)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return false; };
+        core::mem::replace(&mut target.need_size, false)
     }
 }

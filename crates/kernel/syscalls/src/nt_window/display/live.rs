@@ -29,7 +29,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         PHYSICAL_TO_LOGICAL_POINT => Some(convert_point(arg(0), arg(1), false)),
         ENUM_DISPLAY_DEVICES => Some(enum_devices(arg(0), arg(1) as u32, arg(2))),
         ENUM_DISPLAY_SETTINGS => Some(enum_settings(arg(1) as u32, arg(2))),
-        ENUM_DISPLAY_MONITORS => Some(enum_monitors(arg(1), arg(2), arg(3))),
+        ENUM_DISPLAY_MONITORS => Some(enum_monitors(arg(0), arg(1), arg(2), arg(3))),
         CHANGE_DISPLAY_SETTINGS => Some(change_settings(arg(1), arg(3) as u32)),
         GET_DISPLAY_CONFIG_BUFFER_SIZES => Some(config_buffer_sizes(arg(1), arg(2))),
         QUERY_DISPLAY_CONFIG => Some(query_config(arg(1), arg(3))),
@@ -136,9 +136,13 @@ fn enum_settings(index: u32, output: u64) -> u64 {
     1
 }
 
-/// Call the caller's enumeration procedure once, for the single monitor.
-/// # C: O(1); # Sleeps: yes
-fn enum_monitors(rect: u64, proc: u64, lparam: u64) -> u64 {
+/// The monitor-enumeration callback record: proc, monitor, hdc, RECT, lparam.
+const ENUM_MONITOR_PARAMS: usize = 48;
+
+/// Call the caller's enumeration procedure for each monitor that meets the
+/// limit, through the client's monitor-enumeration callback; the first FALSE
+/// (or a failed call) stops the walk and is the answer. # C: O(monitors); # Sleeps: yes
+fn enum_monitors(hdc: u64, rect: u64, proc: u64, lparam: u64) -> u64 {
     if proc == 0 { return 0; }
     let (width, height) = screen_size();
     let monitor = WindowRect { left: 0, top: 0, right: width, bottom: height };
@@ -146,12 +150,19 @@ fn enum_monitors(rect: u64, proc: u64, lparam: u64) -> u64 {
         if limit.left.max(monitor.left) >= limit.right.min(monitor.right)
             || limit.top.max(monitor.top) >= limit.bottom.min(monitor.bottom) { return 1; }
     }
-    let mut record = [0u8; 16];
+    // proc, monitor, hdc, the monitor's rectangle, lparam.
+    let mut params = [0u8; ENUM_MONITOR_PARAMS];
+    params[0..8].copy_from_slice(&proc.to_le_bytes());
+    params[8..16].copy_from_slice(&PRIMARY_MONITOR.to_le_bytes());
+    params[16..24].copy_from_slice(&hdc.to_le_bytes());
     for (index, value) in [monitor.left, monitor.top, monitor.right, monitor.bottom].into_iter().enumerate() {
-        record[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        params[24 + index * 4..28 + index * 4].copy_from_slice(&value.to_le_bytes());
     }
-    crate::nt_rtl::begin_callback_with_record(PRIMARY_MONITOR, 0, &record, lparam, proc);
-    1
+    params[40..48].copy_from_slice(&lparam.to_le_bytes());
+    use crate::nt_user_callback::sync::{self, Entry};
+    let Ok(reply) = sync::call(Entry::Dispatcher { id: crate::nt_user_callback::NT_USER_CALL_ENUM_DISPLAY_MONITOR }, &params) else { return 0; };
+    if reply.status != 0 || reply.ret_len != 4 { return 0; }
+    sync::read_reply(&reply, 4).map_or(0, |bytes| u64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != 0))
 }
 
 /// Primary-monitor resolution from the canonical monitor snapshot. # C: O(monitors)

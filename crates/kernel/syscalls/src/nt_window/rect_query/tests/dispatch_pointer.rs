@@ -16,7 +16,7 @@ fn child_click_survives_default_hit_test_and_retrieval_after_ancestor_moves() {
     for window in [panel, button] { state.set_style_bits(window, WS_CHILD | WS_VISIBLE, 0).unwrap(); }
     state.apply_position(7, WindowPosition { window: dialog, rect: rect(284, 224, 740, 534),
         client: Some(rect(290, 244, 734, 528)), order: None, visible: None,
-        flags: SWP_NOACTIVATE, notify_geometry: false }).unwrap();
+        flags: SWP_NOACTIVATE }).unwrap();
     state.set_rect(panel, rect(10, 20, 430, 280)).unwrap();
     state.set_rect(button, rect(306, 206, 436, 234)).unwrap();
     for origin in [(284, 224), (-400, -300), (500, 350)] {

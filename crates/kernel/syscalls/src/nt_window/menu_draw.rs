@@ -36,7 +36,7 @@ pub(crate) fn fill(dc: u64, rect: MenuRect, color: SystemColor) {
 /// the same cell metrics the layout was built from. `Some` is the redirect
 /// status the syscall this pass runs under must return, so the backend enters
 /// its callback with the payload the launch placed. # C: O(text units)
-fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align: MenuTextAlign) -> Option<u64> {
+fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align: MenuTextAlign) -> Option<()> {
     let units = &drawn.units[..];
     if units.is_empty() { return None; }
     let state = crate::nt_gdi::text_snapshot_for_current(dc).ok()?;
@@ -53,10 +53,7 @@ fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align:
     let saved = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::Foreground, foreground).ok();
     let saved_mode = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::BackgroundMode, TRANSPARENT).ok();
     let request = crate::nt_menu_text::request(dc, rect, units, align, &cells, foreground, &state, metrics.height);
-    // The run does not rasterize inside this call: it enters the font backend
-    // after the syscall returns, so it goes through the thread's ordered
-    // queue, which also holds this paint's present until it lands.
-    let status = crate::nt_text_order::submit_for_current(request, units);
+    let drawn = crate::nt_native_gdi::begin_kernel_text(request, units);
     bar_trace! {
         klog::write_raw(b"[WINDOWS-MENU-BAR] run dc="); klog::write_hex_u64(dc);
         klog::write_raw(b" units="); klog::write_hex_u64(units.len() as u64);
@@ -65,12 +62,14 @@ fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align:
         klog::write_raw(b" height="); klog::write_hex_u64(request.height as i64 as u64);
         klog::write_raw(b" fg="); klog::write_hex_u64(u64::from(foreground));
         klog::write_raw(b" sized="); klog::write_hex_u64(request.kernel_payload_bytes().unwrap_or(0) as u64);
-        klog::write_raw(b" launched="); klog::write_hex_u64(status.map_or(u64::MAX, |value| value));
+        klog::write_raw(b" drawn="); klog::write_hex_u64(drawn.map_or(u64::MAX, |value| value));
         klog::write_raw(b"\n");
     }
+    // Only the trace reads the backend's answer; the run itself is done.
+    let _ = drawn;
     if let Some(value) = saved { let _ = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::Foreground, value); }
     if let Some(value) = saved_mode { let _ = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::BackgroundMode, value); }
-    status
+    Some(())
 }
 
 /// One run of one item's label: the item name, or the accelerator half behind
@@ -88,14 +87,11 @@ fn item_text(menu: MenuId, position: u32, half: MenuTextHalf) -> Option<DisplayT
 }
 
 /// Draw one plan, with every rectangle shifted by `origin` into the device
-/// context's coordinates. `Some` is the redirect status of the one run that
-/// entered the font backend from this pass; the runs behind it wait in the
-/// thread's ordered queue. # C: O(N_ops * pixels)
-pub(crate) fn run(dc: u64, menu: MenuId, ops: &[MenuDrawOp], origin: (i32, i32)) -> Option<u64> {
+/// context's coordinates. # C: O(N_ops * pixels)
+pub(crate) fn run(dc: u64, menu: MenuId, ops: &[MenuDrawOp], origin: (i32, i32)) {
     let previous = select_menu_face(dc);
-    let launched = draw(dc, menu, ops, origin);
+    draw(dc, menu, ops, origin);
     if let Some(previous) = previous { let _ = crate::nt_gdi::select_font_current(dc, previous); }
-    launched
 }
 
 /// Select the profile's menu font into `dc` for the whole plan, the way the
@@ -108,8 +104,7 @@ fn select_menu_face(dc: u64) -> Option<u64> {
 }
 
 /// Walk the plan with the menu face already selected. # C: O(N_ops * pixels)
-fn draw(dc: u64, menu: MenuId, ops: &[MenuDrawOp], origin: (i32, i32)) -> Option<u64> {
-    let mut launched = None;
+fn draw(dc: u64, menu: MenuId, ops: &[MenuDrawOp], origin: (i32, i32)) {
     for op in ops {
         match op {
             MenuDrawOp::Fill { rect, color } => fill(dc, shifted(*rect, origin), *color),
@@ -121,10 +116,8 @@ fn draw(dc: u64, menu: MenuId, ops: &[MenuDrawOp], origin: (i32, i32)) -> Option
             }
             MenuDrawOp::Text { rect, position, half, color, align, .. } => {
                 let Some(drawn) = item_text(menu, *position, *half) else { continue; };
-                let status = text(dc, shifted(*rect, origin), &drawn, *color, *align);
-                if launched.is_none() { launched = status; }
+                let _ = text(dc, shifted(*rect, origin), &drawn, *color, *align);
             }
         }
     }
-    launched
 }

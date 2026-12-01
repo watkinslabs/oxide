@@ -10,7 +10,6 @@ pub use query::*;
 pub const INFO_CLASS: u64 = 1007;
 pub const VERSION: u32 = 1;
 pub const REGISTER: u64 = 0;
-pub const COMPLETE: u64 = 1;
 pub const ALPHA_UPLOAD: u64 = 2;
 pub const TRANSPARENT: u32 = 1;
 pub const BACKGROUND_OPAQUE: u32 = 2;

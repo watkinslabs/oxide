@@ -134,6 +134,8 @@ impl WindowManager {
     pub fn alloc_winproc(&mut self, func: u64, ansi: bool) -> u64 { self.winprocs.alloc(func, ansi) }
     /// # C: O(1)
     pub fn dialog_proc(&self, proc: u64, ansi: bool) -> u64 { self.winprocs.dialog_proc(proc, ansi) }
+    /// What one procedure word names in this process's table. # C: O(1)
+    pub fn winproc_slot(&self, proc: u64) -> WinProcSlot { self.winprocs.slot(proc) }
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ const RDW_ALLCHILDREN: u32 = 0x0080;
 const RDW_ERASENOW: u32 = 0x0200;
 const SW_HIDE: u64 = 0;
 const SW_SHOWNORMAL: u64 = 1;
+/// `WINDOWPOS.flags` on the 64-bit ABI.
+const WINDOWPOS_FLAGS: u64 = 32;
 
 fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
@@ -48,9 +50,8 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::NonclientPaint => {
             // The frame goes on before the menu bar, whose band is inside it.
             let _ = nonclient_frame::nc_paint_for_current(hwnd);
-            // A launched run rewrote this thread's frame: the redirect status
-            // is what this nonclient message answers.
-            menu_raw::bar::nc_paint_for_current(hwnd).unwrap_or(0)
+            let _ = menu_raw::bar::nc_paint_for_current(hwnd);
+            0
         }
         DefaultAction::NonclientCalcSize => {
             // The frame's band comes off first, then the menu bar's.
@@ -73,7 +74,30 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::SetRedraw(on) => { set_redraw(window, hwnd, on); 0 }
         DefaultAction::SyncPaint => { let _ = redraw::for_current(hwnd, 0, 0, RDW_ERASENOW | RDW_ERASE | RDW_ALLCHILDREN); 0 }
         DefaultAction::Show { command, popups } => { show(hwnd, command as u64, popups); 0 }
+        DefaultAction::WindowPosChanged(sizes) => {
+            if let Some(flags) = (lparam as u64).checked_add(WINDOWPOS_FLAGS).and_then(|at| uaccess::get_user_u32(at).ok()) {
+                send_geometry(hwnd, sizes, flags);
+            }
+            0
+        }
     }
+}
+
+/// The default WM_WINDOWPOSCHANGED of a committed position with `flags`, for
+/// a window that has no procedure to call the default procedure itself.
+/// # C: O(N_windows) plus the sends; # Sleeps: yes
+pub(crate) fn window_pos_changed_for_current(hwnd: u64, flags: u32) {
+    let Some(window) = valid_window(hwnd) else { return; };
+    let Some(Some(sizes)) = with_entry(|entry| entry.state.size_messages(window)) else { return; };
+    send_geometry(hwnd, sizes, flags);
+}
+
+/// WM_MOVE, then WM_SIZE, each only if the position's flags call for it.
+/// # Sleeps: yes
+fn send_geometry(hwnd: u64, sizes: ipc::win32_window::SizeMessages, flags: u32) {
+    let (moved, sized) = ipc::win32_window::SizeMessages::for_flags(flags);
+    if moved { let _ = send::send_for_current(hwnd, ipc::win32_window::WM_MOVE, 0, sizes.move_lparam as u64); }
+    if sized { let _ = send::send_for_current(hwnd, ipc::win32_window::WM_SIZE, sizes.size_wparam, sizes.size_lparam as u64); }
 }
 
 /// Leave menu mode and release this window's capture. # C: O(N_windows)

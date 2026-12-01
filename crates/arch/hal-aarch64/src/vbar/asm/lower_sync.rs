@@ -199,6 +199,9 @@ core::arch::global_asm!(
     "    mov  x0, sp",
     "    bl   oxide_arm_software_step_handler",
     "    str  x0,       [sp, #0xc8]",
+    // Also the return leg of a synchronous NT user callback entering EL0
+    // from a frame on its own level stack (`31fd§3`): sp = frame.
+    ".globl oxide_sync_exit_to_user",
     "oxide_sync_exit_to_user:",
     "    mov  x19, xzr",
     "oxide_sysreg_exit_to_user:",

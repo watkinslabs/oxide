@@ -18,12 +18,6 @@ pub const SNAP_BY_ORDINAL: u64 = 0x8000_0000_0000_0000;
 /// Largest import-table index this service will index. A thunk further from
 /// the table than this is a malformed descriptor, not a large import table.
 pub const MAX_THUNK_INDEX: u64 = 0x1_0000;
-/// Bytes reserved below the caller's stack pointer for the failure-hook frame:
-/// return slot, four home slots, `DELAYLOAD_INFO`, and trailing alignment.
-pub const HOOK_FRAME_BYTES: u64 = 0xa0;
-/// `DELAYLOAD_INFO` offset inside the reserved hook frame, past the return
-/// address and the callee's four home slots.
-pub const HOOK_INFO_OFFSET: u64 = 0x28;
 
 const INFO_SIZE_OFFSET: usize = 0x00;
 const INFO_DESCRIPTOR_OFFSET: usize = 0x08;
@@ -71,9 +65,6 @@ pub enum FailureTarget {
     None,
 }
 
-/// Reserved user-stack storage for one failure-hook call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HookFrame { pub rsp: u64, pub info: u64 }
 
 /// # C: O(1)
 pub fn parse_descriptor(bytes: &[u8; DELAY_DESCRIPTOR_BYTES]) -> DelayDescriptor {
@@ -157,18 +148,6 @@ pub fn failure_target(dllhook: u64, syshook: u64, info: u64, dll_name: u64, sele
     if syshook == 0 { return FailureTarget::None; }
     let api = match selector { ImportSelector::Ordinal(ordinal) => ordinal as u64, ImportSelector::Name { .. } => name_address };
     FailureTarget::SystemHook { entry: syshook, dll_name, api }
-}
-
-/// Reserve the failure hook's user-stack frame below the interrupted stack
-/// pointer. The `DELAYLOAD_INFO` sits above the callee's home area so the
-/// hook's own frame, which grows downward from `rsp`, cannot overwrite it.
-/// # C: O(1)
-pub fn hook_frame(interrupted_rsp: u64) -> Option<HookFrame> {
-    let rsp = interrupted_rsp.checked_sub(HOOK_FRAME_BYTES)?;
-    if rsp == 0 || rsp & 0xf != 8 { return None; }
-    let info = rsp.checked_add(HOOK_INFO_OFFSET)?;
-    let end = info.checked_add(DELAYLOAD_INFO_BYTES as u64)?;
-    (end <= rsp.checked_add(HOOK_FRAME_BYTES)?).then_some(HookFrame { rsp, info })
 }
 
 #[cfg(test)]

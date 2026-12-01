@@ -110,21 +110,6 @@ fn no_hook_resolves_to_no_call_rather_than_a_status_valued_address() {
     assert_eq!(failure_target(0, 0, 0xf000, 0xa000, ImportSelector::Ordinal(1), 0), FailureTarget::None);
 }
 
-#[test]
-fn the_hook_frame_keeps_the_delayload_info_above_the_callee_home_area() {
-    let frame = hook_frame(0x7fff_0008).unwrap();
-    assert_eq!(frame.rsp & 0xf, 8);
-    assert_eq!(frame.rsp, 0x7fff_0008 - HOOK_FRAME_BYTES);
-    assert!(frame.info >= frame.rsp + 0x28);
-    assert!(frame.info + DELAYLOAD_INFO_BYTES as u64 <= frame.rsp + HOOK_FRAME_BYTES);
-}
-
-#[test]
-fn the_hook_frame_rejects_a_misaligned_or_underflowing_stack() {
-    assert_eq!(hook_frame(0x7fff_0000), None);
-    assert_eq!(hook_frame(0x10), None);
-    assert_eq!(hook_frame(0), None);
-}
 
 #[test]
 fn a_thunk_before_its_descriptor_table_indexes_the_name_table_by_the_same_signed_distance() {

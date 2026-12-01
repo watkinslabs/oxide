@@ -53,6 +53,10 @@ pub enum DefaultAction {
     /// WM_SYSCOMMAND minimize/maximize/restore: ShowWindow with this command,
     /// owned popups following.
     Show { command: u32, popups: Option<bool> },
+    /// WM_WINDOWPOSCHANGED: send `WM_MOVE` and `WM_SIZE` with the client
+    /// geometry, as the committed position's flags call for
+    /// (`SizeMessages::for_flags`).
+    WindowPosChanged(super::SizeMessages),
 }
 
 impl WindowManager {
@@ -113,6 +117,7 @@ impl WindowManager {
             WM_CANCELMODE => CancelMode,
             WM_SETREDRAW => SetRedraw(wparam != 0),
             WM_SYNCPAINT => SyncPaint,
+            WM_WINDOWPOSCHANGED => WindowPosChanged(self.size_messages(id)?),
             _ => return None,
         })
     }

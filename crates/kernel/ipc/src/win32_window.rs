@@ -16,7 +16,7 @@ use keyboard::{KeyboardState, QueuedMessage};
 mod focus;
 #[path = "win32_window/position.rs"]
 mod position;
-pub use position::{PositionOrder, WindowPosition};
+pub use position::{PositionOrder, SizeMessages, WindowPosition};
 #[path = "win32_window/thread_exit.rs"]
 mod thread_exit;
 #[path = "win32_window/class.rs"]
@@ -311,7 +311,10 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// message-only windows.
     pub message_only: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
-    pub nc_active: bool }
+    pub nc_active: bool,
+    /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
+    /// window, taken by the first show.
+    pub need_size: bool }
 
 
 const USER_ATOM_BASE: u16 = 0xc000;

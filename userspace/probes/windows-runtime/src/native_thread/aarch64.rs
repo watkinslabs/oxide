@@ -9,12 +9,13 @@ pub(super) unsafe extern "C" fn factory() -> u64 {
     core::arch::naked_asm!("stp x18, x30, [sp, #-16]!", "bl {factory}",
         "ldp x18, x30, [sp], #16", "ret", factory = sym factory_impl);
 }
+/// The factory's return leg: hands its result to the waiting kernel call
+/// through `NtCallbackReturn(&result, 8, 0)`.
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn factory_return() -> ! {
-    core::arch::naked_asm!("mov x1, x0", "mov x0, {op}", "mov x2, {class}",
+    core::arch::naked_asm!("str x0, [sp, #-16]!", "mov x0, sp", "mov x1, #8", "mov x2, xzr",
         "mov x8, {nr_low}", "movk x8, {nr_high}, lsl #48", "svc #0", "brk #0",
-        op = const abi::COMPLETE, class = const abi::INFO_CLASS,
-        nr_low = const (NtService::QueryVirtualMemory.entry() & 0xffff), nr_high = const 0x4e54);
+        nr_low = const (NtService::CallbackReturn.entry() & 0xffff), nr_high = const 0x4e54);
 }
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn pe_return() -> ! {

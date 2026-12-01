@@ -6,10 +6,6 @@ use super::*;
 /// not a window service and lets the main NT dispatcher continue its ladder.
 /// # C: O(N_process_gui_states + N_windows + N_wakeups)
 pub fn dispatch(call: NtCall) -> Option<u64> {
-    dispatch_mode(call, false)
-}
-
-pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
     let operation = nt::decode_window(call).ok()?;
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
@@ -18,6 +14,8 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
         return Some(def_window_proc::for_current(hwnd, message, wparam, lparam));
     }
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
+    // Destruction sends its messages with no GUI lock held (`destroy.rs`).
+    if let NtWindowCall::Destroy { hwnd } = operation { return Some(destroy::destroy_for_current(hwnd)); }
     if crate::nt_compositor::monitors_current().is_none() {
         native_input::install();
     }
@@ -27,7 +25,7 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
         if matches!(operation, NtWindowCall::Peek { .. } | NtWindowCall::Get { .. }) {
             crate::nt_gdi::flush_pending_for_current(false);
             let _ = caret::blink::expire_for_current(timekeeper::monotonic_ns());
-            if let Some(result) = retrieval::pump(call, raw) { return Some(result); }
+            retrieval::pump();
             let acknowledged = match operation {
                 NtWindowCall::Peek { hwnd, first, last, remove, .. } => retrieval_status::acknowledge(hwnd, first, last, remove),
                 NtWindowCall::Get { hwnd, first, last, .. } => retrieval_status::acknowledge(hwnd, first, last, 0),
@@ -37,8 +35,7 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
             // Activation, the cursor and the double click are decided here,
             // on the way out of the queue and inside the window procedure,
             // not by whatever posted the raw input.
-            match hardware::process_for_current(call, raw, operation) {
-                hardware::Stage::Pending(status) => return Some(status),
+            match hardware::process_for_current(operation) {
                 hardware::Stage::Again | hardware::Stage::Next(_) => continue,
                 hardware::Stage::Ready => {}
                 hardware::Stage::Drained(mark) => scanned = mark,
@@ -49,16 +46,14 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
                 }
             }
         }
-        let (result, wake, sleep, cleanup, atoms, paint_dcs) = {
+        let mut owed_size = None;
+        let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
             let wait = Arc::clone(&entries[index].wait);
             let state = &mut entries[index].state;
-            let mut cleanup = Vec::new();
-            let mut atoms = Vec::new();
-            let mut paint_dcs = Vec::new();
             state.expire_timers(timekeeper::monotonic_ns());
-            let outcome = match operation {
+            match operation {
                 // Answered before the lock by the one default window procedure.
                 NtWindowCall::DefaultProc { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Create { parent, wndproc } => {
@@ -73,31 +68,8 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
                     (Some(result), None, None)
                 }
-                NtWindowCall::Destroy { hwnd } => {
-                    if hwnd > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
-                    let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
-                    if let Some(record) = state.get(window) {
-                        if record.wndproc != 0 {
-                            let reserved = match state.begin_destroy(cur.tid as u64, window) {
-                                Ok(value) => value,
-                                Err(ipc::win32_window::WindowError::WrongThread) => return Some(STATUS_ACCESS_DENIED),
-                                Err(_) => return Some(STATUS_INVALID_HANDLE),
-                            };
-                            if !reserved { return Some(STATUS_SUCCESS); }
-                            let callback = crate::nt_rtl::begin_wndproc_callback_with_completion(hwnd, WM_DESTROY, 0, 0, record.wndproc, sched::nt_callback::Completion { kind: CALLBACK_DESTROY, argument: callback_argument(hwnd, 0) });
-                            if callback == STATUS_PENDING { return Some(callback); }
-                            state.cancel_destroy(window);
-                            if callback != STATUS_NOT_SUPPORTED { return Some(STATUS_INVALID_HANDLE); }
-                        }
-                    }
-                    let windows = state.destruction_order(window).unwrap_or_default();
-                    paint_dcs.extend(windows.iter().filter_map(|window| state.paint_session(*window).ok().map(|session| session.dc).filter(|dc| *dc != 0)));
-                    let result = match state.destroy_with_property_atoms(window) {
-                        Ok((_, released)) => { atoms.extend(released); cleanup.extend(windows.into_iter().rev().map(|window| window.raw())); STATUS_SUCCESS },
-                        Err(_) => STATUS_INVALID_HANDLE,
-                    };
-                    (Some(result), None, None)
-                }
+                // Answered before the lock by the one destruction owner.
+                NtWindowCall::Destroy { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Post { hwnd, message, wparam, lparam } => {
                     if hwnd > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
                     let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
@@ -273,6 +245,9 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
                     klog::write_raw(b" pending-paint=");
                     klog::write_hex_u64(matches!(state.next_pending_paint(window, None, ipc::win32_window::PaintChildren::All), Ok(Some(_))) as u64);
                     klog::write_raw(b"\n");
+                    // A window still owed its size learns it from the show
+                    // that changes its visibility, after that show.
+                    if shown.as_ref().is_ok_and(|previous| *previous != visible) && state.take_need_size(window) { owed_size = Some(hwnd); }
                     (Some(match shown {
                         Ok(previous) => {
                             if let Some(wparam) = crate::nt_window_policy::visibility_transition_message(previous, visible) {
@@ -301,30 +276,16 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     (Some(match state.end_paint(window) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
                 }
-            };
-            for hwnd in &cleanup { if let Some(window) = ipc::win32_window::WindowId::from_raw(*hwnd) { entries[index].redraw.cancel_window(window); } }
-            for hwnd in &cleanup { entries[index].scroll_pending.cancel_root(*hwnd as u64); }
-            for hwnd in &cleanup { entries[index].paint_callbacks.cancel_window(*hwnd as u64); }
-            paint_dcs.retain(|dc| !entries[index].paint_callbacks.holds_dc(*dc));
-            (outcome.0, outcome.1, outcome.2, cleanup, atoms, paint_dcs)
+            }
         };
-        { let mut owner = USER_ATOMS.lock(); for atom in atoms { owner.release_property_atom(atom); } }
-        for dc in paint_dcs { let _ = crate::nt_gdi::delete_paint_dc_current(dc); }
-        for hwnd in cleanup {
-            paint_cleanup::window_for_current(hwnd as u64);
-            send::cancel_window(&group, hwnd as u64);
-            position::cancel_position_window(&group, hwnd as u64);
-            let _ = bridge::publish_destroy_current(hwnd as u64);
-            crate::nt_gdi::destroy_window_dc_for_current(hwnd);
-        }
         if let (NtWindowCall::Create { parent, .. }, Some(&hwnd)) = (&operation, result.as_ref()) {
-            if hwnd != STATUS_INVALID_PARAMETER && hwnd != STATUS_INVALID_HANDLE && hwnd != STATUS_PENDING {
-                return Some(create::begin_create_lifecycle_for_current(hwnd, CreateStructArgs::empty(*parent), CreateReturnConvention::NativeStatus));
+            if hwnd != STATUS_INVALID_PARAMETER && hwnd != STATUS_INVALID_HANDLE {
+                return Some(create::create_window_for_current(hwnd, CreateStructArgs::empty(*parent), CreateReturnConvention::NativeStatus));
             }
         }
         if let Some(wait) = wake { wait.wake_all(); }
-        if result.is_some_and(|status| status <= 1) {
-            let published = match operation {
+        let published = if result.is_some_and(|status| status <= 1) {
+            match operation {
                 // A show is not only a visibility change: the reference
                 // finishes it by placing the window at the top of its band and
                 // activating it, and `result` is the visibility it replaced.
@@ -332,9 +293,10 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
                 NtWindowCall::SetText { hwnd, .. } => bridge::publish_title_current(hwnd),
                 NtWindowCall::SetRect { hwnd, .. } | NtWindowCall::SetRectValues { hwnd, .. } => bridge::publish_geometry_current(hwnd),
                 _ => Ok(()),
-            };
-            if published.is_err() { return Some(STATUS_INVALID_PARAMETER); }
-        }
+            }
+        } else { Ok(()) };
+        if let Some(hwnd) = owed_size { create::send_size_messages(hwnd); }
+        if published.is_err() { return Some(STATUS_INVALID_PARAMETER); }
         if matches!(operation, NtWindowCall::Peek { .. }) && result == Some(STATUS_NO_MORE_ENTRIES) {
             crate::nt_gdi::flush_pending_for_current(true);
         }

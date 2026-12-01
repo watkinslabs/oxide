@@ -118,12 +118,15 @@ fn unhook_by_proc(id: i32, proc_address: u64) -> u64 {
 }
 
 /// Continue the chain the current call is walking. The client publishes which
-/// hook it is in, so the walk resumes past it. # C: O(hook owner work)
+/// hook it is in, so the walk resumes past it; the next procedure runs through
+/// the hook callback with the caller's lParam as is. # C: O(hook owner work) plus the callback
 fn call_next(handle: u64, code: i32, wparam: u64, lparam: u64) -> u64 {
     let Some(caller) = caller() else { return 0; };
     let Ok(handle) = u32::try_from(handle) else { return 0; };
-    let Some(next) = owner::hook_next(handle, caller) else { return 0; };
-    owner::hook_call(next, code, wparam, lparam)
+    let Some((next, prev_unicode)) = owner::hook_next(handle, caller) else { return 0; };
+    let call = owner::winproc::hook::HookCall { proc: next.proc_address, handle: next.handle as u64, id: next.id, code,
+        wparam, lparam, prev_unicode, next_unicode: next.unicode, module: &next.module };
+    owner::winproc::call_hook(&call, &[], &[])
 }
 
 /// Announce one accessibility event. A chain with no hook for it is skipped

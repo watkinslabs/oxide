@@ -32,6 +32,8 @@ pub mod ldt;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub mod linux_retpoline;
 mod mmu;
+// Synchronous NT user-callback stack switch (`31fd`).
+mod nt_callback;
 mod machine;
 mod pat;
 pub mod mmu_ops;
@@ -50,6 +52,9 @@ mod uaccess;
 pub mod vmm;
 
 pub use context::{ContextX86_64, ForkRegs};
+pub use nt_callback::publish_entry_stack;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub use nt_callback::{nt_callback_enter, nt_callback_resume};
 pub use cpu::{acpi_mwait, get_user_fs_base, get_user_gs_base, halt, mmio_barrier, safe_halt, set_user_fs_base, set_user_gs_base, writeback_invalidate_cache, X86CpuOps};
 pub use cpuid_fault::{cpuid_fault_kind, cpuid_fault_supported, cpuid_faulting_enabled, set_cpuid_faulting,
     CPUID_FAULT_AMD, CPUID_FAULT_INTEL, CPUID_FAULT_NONE};

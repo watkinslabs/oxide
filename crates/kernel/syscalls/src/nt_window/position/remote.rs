@@ -4,7 +4,7 @@ use super::super::GUI;
 use ipc::win32_window::WindowId;
 use super::work;
 const ASYNCWINDOWPOS:u32=0x4000;
-/// Retrieval readiness before saving a continuation; acquires GUI itself. # C: O(processes + requests)
+/// Queued position work waits for this thread; acquires GUI itself. # C: O(processes + requests)
 pub(crate) fn has_remote_for_current()->bool {
     let Some(cur)=sched::live::current()else{return false;};
     let entries=GUI.lock();
@@ -26,22 +26,19 @@ pub(crate) fn queue_position_for_current(args:&[u64;7])->Option<u64> {
     };
     wait.wake_all();Some(reply.map_or(1,wait_reply))
 }
-/// Run before Get/PeekMessage filtering. Caller preserves retrieval continuation before entry.
-/// Some(PENDING) installed a callback; other Some values mean consume internal work and retry retrieval.
-/// # C: O(processes + queued requests + windows); # Sleeps: yes
-pub(crate) fn pump_position_current()->Option<u64> {
-    pump(None)
-}
-/// Preserve the shared reply while a position callback interrupts a GUI wait. # C: O(requests + windows)
-pub(crate) fn pump_for_reply(reply:Arc<work::Reply>)->Option<u64>{pump(Some(reply))}
+/// Run the calling thread's next queued position to completion, before
+/// Get/PeekMessage filtering. `Some` is the BOOL the work answered; `None`
+/// means nothing was queued for this thread.
+/// # C: O(processes + queued requests + windows) plus the procedures; # Sleeps: yes
+pub(crate) fn pump_position_current()->Option<u64> {pump()}
 enum Prepared {
     Complete(u64),
     Position{request:crate::nt_wine_window::position::Request,reply:Option<Arc<work::Reply>>,compositor:bool},
 }
-fn pump(resume_send:Option<Arc<work::Reply>>)->Option<u64> {
+fn pump()->Option<u64> {
     let (request,reply,compositor)=match prepare_current()?{Prepared::Complete(result)=>return Some(result),Prepared::Position{request,reply,compositor}=>(request,reply,compositor)};
-    let result=super::live::start_queued(request,compositor,reply.clone(),resume_send);
-    if result!=super::super::STATUS_PENDING{finish_reply(reply.as_ref(),result);}
+    let result=super::live::start_queued(request,compositor);
+    finish_reply(reply.as_ref(),result);
     Some(result)
 }
 // Raw arguments and planning temporaries end before the callback chain begins.
@@ -55,7 +52,7 @@ fn prepare_current()->Option<Prepared> {
     finish_reply(reply.as_ref(),result);Some(Prepared::Complete(result))
 }
 
-pub(super) fn finish_reply(reply:Option<&Arc<work::Reply>>,result:u64){
+fn finish_reply(reply:Option<&Arc<work::Reply>>,result:u64){
     let Some(reply)=reply else{return;};reply.complete(result);
     let Some(cur)=sched::live::current()else{return;};
     let wait={let entries=GUI.lock();entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).map(|e|Arc::clone(&e.wait))};
@@ -66,12 +63,12 @@ pub(super) fn finish_reply(reply:Option<&Arc<work::Reply>>,result:u64){
 pub(super) fn wait_reply(reply:Arc<work::Reply>)->u64 {
     super::super::send::wait_reply(reply)
 }
-/// Invoke after canonical HWND revocation, outside GUI lock. # C: O(processes + pending)
+/// Invoke after canonical HWND revocation, outside GUI lock: queued work for
+/// the thread answers FALSE to its waiting sender. # C: O(processes + pending)
 pub(crate) fn cancel_position_thread(group:&Arc<sched::thread_group::ThreadGroup>,tid:u64) {
     let mut entries=GUI.lock();
     if let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(group))){
-        for p in &e.pending_positions {if p.tid==tid {if let Some(reply)=&p.reply{reply.complete(0);}}}
-        e.pending_positions.retain(|p|p.tid!=tid);work::cancel_thread(&mut e.remote_positions,tid);
+        work::cancel_thread(&mut e.remote_positions,tid);
         let wait=Arc::clone(&e.wait);drop(entries);wait.wake_all();
     }
 }
@@ -79,7 +76,6 @@ pub(crate) fn cancel_position_thread(group:&Arc<sched::thread_group::ThreadGroup
 pub(crate) fn cancel_position_window(group:&Arc<sched::thread_group::ThreadGroup>,hwnd:u64) {
     let mut entries=GUI.lock();
     if let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(group))){
-        for p in &mut e.pending_positions {if p.request.hwnd==hwnd {p.cancelled=true;if let Some(reply)=&p.reply{reply.complete(0);}}}
         work::cancel_window(&mut e.remote_positions,hwnd);
         let wait=Arc::clone(&e.wait);drop(entries);wait.wake_all();
     }

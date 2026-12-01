@@ -1,6 +1,5 @@
 use super::*;
 
-pub const MEASURE_COPY: u64 = 3;
 pub const MEASURE_METRICS: u32 = 1;
 pub const MEASURE_EXTENT: u32 = 2;
 pub const TEXTMETRIC_BYTES: usize = 60;

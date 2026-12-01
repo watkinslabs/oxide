@@ -1,24 +1,23 @@
-//! Canonical hook registry and suspended notification walks under one owner lock.
+//! Canonical hook registry and in-progress notification walks under one owner lock.
 use alloc::vec::Vec;
 use ipc::win32_hook::{ChainLease, Hook, HookRegistry, HookThread, WH_WINEVENT};
 use super::hook_event::Notification;
-use crate::nt_window::send::Continuation;
 
 pub(super) struct State { pub registry: HookRegistry, next: u64, events: Vec<Pending> }
-struct Pending { token: u64, caller: HookThread, event: Notification, after: Option<u32>, lease: ChainLease, resume: Option<Continuation> }
-pub(super) enum Step { Call(Hook, Notification), Done(Option<Continuation>) }
+struct Pending { token: u64, caller: HookThread, event: Notification, after: Option<u32>, lease: ChainLease }
+pub(super) enum Step { Call(Hook, Notification), Done }
 
 impl State {
     /// # C: O(1)
     pub const fn new() -> Self { Self { registry: HookRegistry::new(), next: 1, events: Vec::new() } }
 
     /// Retain the canonical chain before any client callback. # C: O(N_threads + allocation)
-    pub fn begin(&mut self, caller: HookThread, event: Notification, resume: Option<Continuation>) -> Option<u64> {
+    pub fn begin(&mut self, caller: HookThread, event: Notification) -> Option<u64> {
         let next = self.next.checked_add(1)?;
         self.events.try_reserve(1).ok()?;
         let lease = self.registry.hold_chain(WH_WINEVENT, caller).ok()?;
         let token = self.next; self.next = next;
-        self.events.push(Pending { token, caller, event, after: None, lease, resume });
+        self.events.push(Pending { token, caller, event, after: None, lease });
         Some(token)
     }
 
@@ -33,7 +32,7 @@ impl State {
         }
         let pending = self.events.remove(index);
         self.registry.release_chain(pending.lease);
-        Some(Step::Done(pending.resume))
+        Some(Step::Done)
     }
 
     /// Release walks before removing the exiting thread's hook tables. # C: O(N_notifications * N_hooks)

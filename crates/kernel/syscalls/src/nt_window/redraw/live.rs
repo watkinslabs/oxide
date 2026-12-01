@@ -1,6 +1,6 @@
 use super::*;
 use alloc::sync::Arc;
-use super::super::{GUI, STATUS_PENDING, send};
+use super::super::{GUI, send};
 const WM_PAINT: u32 = 0x000f;
 
 /// A redraw that damages nothing is indistinguishable, from the outside, from
@@ -41,24 +41,16 @@ pub(crate) fn for_current(hwnd: u64, rect: u64, region: u64, flags: u32) -> u64 
         if flags & ipc::win32_window::RDW_UPDATENOW == 0 { entry.redraw.set_erase(cur.tid as u64, token); }
         token
     };
-    resume(token, Ok(0))
+    walk(token)
 }
 
-/// Send completion runs on the original sender thread; its LRESULT is not redraw's BOOL.
-/// # C: O(windows traversal + callbacks); # Sleeps: yes
-pub(crate) fn resume(token: u64, result: Result<u64, ()>) -> u64 {
+/// Erase or paint each pending window in scan order; each procedure call
+/// completes before the scan advances. Its LRESULT is not redraw's BOOL.
+/// # C: O(windows traversal) plus the procedures; # Sleeps: yes
+fn walk(token: u64) -> u64 {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
-    {
-        let mut entries = GUI.lock();
-        if entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .is_some_and(|entry| entry.redraw.defer_if_driving(cur.tid as u64, token, result)) { return STATUS_PENDING; }
-    }
-    if result.is_err() {
-        finish(cur.tid as u64, token);
-        return 0;
-    }
     loop {
-        let next = {
+        let (window, erase) = {
             let mut entries = GUI.lock();
             let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
             let Some(scan) = entry.redraw.scan(cur.tid as u64, token) else { return 0; };
@@ -73,24 +65,9 @@ pub(crate) fn resume(token: u64, result: Result<u64, ()>) -> u64 {
                 Err(_) => { entry.redraw.finish(cur.tid as u64, token); return 0; }
             }
         };
-        if next.1 {
-            {
-                let mut entries = GUI.lock();
-                if let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) { entry.redraw.drive_erase(cur.tid as u64, token); }
-            }
-            let result = super::erase::begin_for_current(next.0.raw(), token);
-            let completed = {
-                let mut entries = GUI.lock();
-                entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-                    .and_then(|entry| entry.redraw.end_drive(cur.tid as u64, token))
-            };
-            match completed { Some(Ok(_)) => continue, Some(Err(())) => { finish(cur.tid as u64, token); return 0; }, None => return result }
-        }
-        match send::send_resumable_current(next.0.raw() as u64, WM_PAINT, 0, 0, send::Continuation { token, resume }) {
-            send::SendOutcome::Pending => return STATUS_PENDING,
-            send::SendOutcome::Complete(_) => continue,
-            send::SendOutcome::Failed => { finish(cur.tid as u64, token); return 0; }
-        }
+        let done = if erase { super::erase::begin_for_current(window.raw()) != 0 }
+            else { send::send_current(window.raw() as u64, WM_PAINT, 0, 0).is_ok() };
+        if !done { finish(cur.tid as u64, token); return 0; }
     }
 }
 

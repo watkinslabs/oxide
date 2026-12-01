@@ -238,7 +238,8 @@ impl Task {
             },
             registered_rings: Spinlock::new(None),
             io_uring_work: Spinlock::new(None),
-            nt_callback_stack: Spinlock::new(crate::nt_callback::Stack::new()),
+            nt_user_callbacks: Spinlock::new(crate::nt_callback::chain::Chain::new()),
+            entry_top: AtomicPtr::new(core::ptr::null_mut()),
             nt_apc_queue: crate::nt_apc::Queue::new(),
             nt_activation_stack: Spinlock::new(crate::nt_activation::Stack::new()),
             nt_thread_info: crate::nt_thread_info::State::new(),
@@ -327,6 +328,7 @@ impl Task {
         *self.stack.lock() = Some(stack);
         crate::kstack::note_owner(top, self.tid);
         self.kernel_stack.store(top, Ordering::Release);
+        self.entry_top.store(top, Ordering::Release);
         true
     }
 
@@ -347,6 +349,11 @@ impl Task {
     pub fn release_kernel_stack(&self) {
         let released = self.stack.lock().take();
         if released.is_some() { self.kernel_stack.store(core::ptr::null_mut(), Ordering::Release); }
+        // A thread that exited inside callbacks leaves their stacks behind;
+        // their waiting frames never resume (`31fd§5`).
+        let levels = self.nt_user_callbacks.lock().clear();
+        self.entry_top.store(core::ptr::null_mut(), Ordering::Release);
+        drop(levels);
         drop(released);
     }
 

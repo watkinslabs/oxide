@@ -1,9 +1,15 @@
 use super::*;
-use crate::environment::{self as env,ENV,SERIAL};
-use position::{Continuation,Outcome,position_apply_resumable_for_current as apply,complete_position_callback as complete};
+use std::rc::Rc;
+use crate::environment::{self as env,ENV,SERIAL,Call,winproc::KERNEL_LPARAM};
+use position::position_apply_for_current as apply;
 use crate::nt_wine_window::position::Request;
 use ipc::win32_window::{WindowId,WindowRect};
 const FRAME_FLAGS:u32=0x0437;
+const SCROLL_FRAME_FLAGS:u32=0x0037;
+/// SWP_NOZORDER|SWP_NOACTIVATE: moves and sizes, sending every message.
+const MOVE_SIZE_FLAGS:u32=0x0014;
+const NOCLIENTSIZE:u32=0x0800;
+const NOCLIENTMOVE:u32=0x1000;
 #[path="resize.rs"]mod resize;
 #[path="compositor.rs"]mod compositor;
 fn setup(wndproc:u64)->Request {
@@ -11,71 +17,79 @@ fn setup(wndproc:u64)->Request {
     ENV.with(|e|*e.borrow_mut()=env::Env{task:Some(env::Task{tid:1,thread_group:group.clone()}),..Default::default()});
     let mut state=WindowManager::new();let id=state.create(1,None,wndproc).unwrap();
     env::nt_gdi::reset(&group);
-    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,pending_positions:Vec::new(),remote_positions:Vec::new(),next_create:1,foreground:false,wait:Arc::new(Wait)}];
+    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,positions:Vec::new(),remote_positions:Vec::new(),foreground:false,wait:Arc::new(Wait)}];
     Request{hwnd:id.raw() as u64,rect:WindowRect{left:0,top:0,right:100,bottom:50},order:None,visible:None,flags:FRAME_FLAGS}
 }
-fn caller(token:u64)->Option<Continuation>{Some(Continuation{token,resume:env::resume})}
-fn cb(index:usize)->crate::nt_callback::Completion{ENV.with(|e|e.borrow().callbacks[index].completion)}
-fn count()->usize{ENV.with(|e|e.borrow().resumes.len())}
-#[test]fn immediate_and_admission_failures_never_invoke_caller(){
+/// Install the application's procedure for the rest of the test.
+fn respond(procedure:impl Fn(usize,&Call,&mut [u8])->u64+'static){ENV.with(|e|e.borrow_mut().procedure=Some(Rc::new(procedure)));}
+fn messages()->Vec<u32>{ENV.with(|e|e.borrow().calls.iter().map(|c|c.message).collect())}
+fn put_rect(bytes:&mut [u8],offset:usize,rect:WindowRect){
+    for(i,n)in [rect.left,rect.top,rect.right,rect.bottom].into_iter().enumerate(){bytes[offset+i*4..offset+i*4+4].copy_from_slice(&n.to_le_bytes());}
+}
+fn idle()->bool{GUI.lock()[0].positions.is_empty()}
+#[test]fn a_window_with_no_procedure_takes_the_default_changed_and_failures_call_nothing(){
     let _serial=SERIAL.lock().unwrap();let request=setup(0);
-    assert_eq!(apply(request,caller(90)),Outcome::Complete(true));assert_eq!(count(),0);
-    let mut invalid=request;invalid.hwnd=u64::MAX;assert_eq!(apply(invalid,caller(91)),Outcome::Failed);
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);assert_eq!(apply(request,caller(92)),Outcome::Failed);assert_eq!(count(),0);
-    let request=setup(5);ENV.with(|e|e.borrow_mut().fail_install=true);
-    assert_eq!(apply(request,caller(93)),Outcome::Failed);assert!(GUI.lock()[0].pending_positions.is_empty());assert_eq!(count(),0);
+    assert_eq!(apply(request),1);assert!(messages().is_empty());
+    ENV.with(|e|{let e=e.borrow();assert_eq!(e.defaults.len(),1);let (hwnd,flags)=e.defaults[0];
+        assert_eq!(hwnd,request.hwnd);assert_eq!(flags&(NOCLIENTMOVE|NOCLIENTSIZE),NOCLIENTMOVE,"resized, not moved");});
+    let mut invalid=request;invalid.hwnd=u64::MAX;assert_eq!(apply(invalid),0);
+    assert_eq!(apply(invalid),0);assert_eq!(apply(request),1);
+    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);assert_eq!(apply(request),0);
+    assert!(messages().is_empty());assert!(idle());
 }
-#[test]fn real_nccalc_commit_changed_chain_resumes_after_publication_once(){
-    let _serial=SERIAL.lock().unwrap();let request=setup(5);assert_eq!(apply(request,caller(99)),Outcome::Pending);
-    ENV.with(|e|assert_eq!(e.borrow().callbacks[0].message,0x83));assert_eq!(count(),0);
-    assert_eq!(complete(cb(0),u64::MAX),STATUS_PENDING);assert_eq!(count(),0);
-    let id=WindowId::from_raw(request.hwnd as u32).unwrap();assert_eq!(GUI.lock()[0].state.rect(id),Some(request.rect));
-    ENV.with(|e|assert_eq!(e.borrow().callbacks[1].message,0x47));
-    assert_eq!(complete(cb(1),STATUS_PENDING),99);assert_eq!(complete(cb(1),0),0);
-    ENV.with(|e|assert_eq!(e.borrow().resumes,vec![(99,Outcome::Complete(true),1,1)]));
+#[test]fn nccalc_commit_then_changed_sees_the_committed_and_published_geometry(){
+    let _serial=SERIAL.lock().unwrap();let request=setup(5);let id=WindowId::from_raw(request.hwnd as u32).unwrap();
+    respond(move|index,call,_|{
+        if index==1 {
+            assert_eq!(GUI.lock()[0].state.rect(id),Some(request.rect),"WM_WINDOWPOSCHANGED follows the commit");
+            assert_eq!(ENV.with(|e|e.borrow().publications),1,"and the publication");
+        }
+        if call.message==0x83 {
+            assert_eq!(call.wparam,1);
+            assert_eq!(u64::from_le_bytes(call.bytes[48..56].try_into().unwrap()),KERNEL_LPARAM+56,"lppos names the record's WINDOWPOS");
+            assert_eq!(u64::from_le_bytes(call.bytes[56..64].try_into().unwrap()),request.hwnd);
+        }
+        u64::MAX
+    });
+    assert_eq!(apply(request),1,"the BOOL does not depend on the procedures' answers");
+    assert_eq!(messages(),[0x83,0x47]);assert!(idle());
 }
-#[test]fn cancellation_waits_for_original_thread_and_exit_drops_continuation(){
-    let _serial=SERIAL.lock().unwrap();let request=setup(5);assert_eq!(apply(request,caller(70)),Outcome::Pending);
-    let group=crate::live::current().unwrap().thread_group;
-    position::cancel_position_window(&group,request.hwnd);assert_eq!(count(),0);
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);assert_eq!(complete(cb(0),0),0);assert_eq!(count(),0);
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=1);assert_eq!(complete(cb(0),0),70);
-    ENV.with(|e|assert_eq!(e.borrow().resumes[0].1,Outcome::Failed));
-    assert_eq!(apply(request,caller(71)),Outcome::Pending);position::cancel_position_thread(&group,1);
-    assert_eq!(complete(cb(1),0),0);assert_eq!(count(),1);assert!(GUI.lock()[0].pending_positions.is_empty());
+#[test]fn a_window_destroyed_by_its_procedure_ends_the_transaction_and_exit_drops_queued_work(){
+    let _serial=SERIAL.lock().unwrap();let mut request=setup(5);request.flags=SCROLL_FRAME_FLAGS;
+    let id=WindowId::from_raw(request.hwnd as u32).unwrap();
+    respond(move|_,_,_|{GUI.lock()[0].state.destroy(id).unwrap();0});
+    assert_eq!(apply(request),0);assert_eq!(messages(),[0x46]);assert!(idle());
+    let request=setup(5);let group=crate::live::current().unwrap().thread_group;
+    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);
+    assert_eq!(position::queue_position_for_current(&[request.hwnd,0,0,0,20,30,0x4000]),Some(1));
+    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=1);
+    position::cancel_position_thread(&group,1);
+    assert_eq!(position::pump_position_current(),None);assert!(messages().is_empty());
 }
-#[test]fn chained_install_copy_and_publication_failure_resume_failed(){
-    let _serial=SERIAL.lock().unwrap();
-    for failure in 0..3 {
-        let request=setup(5);assert_eq!(apply(request,caller(80)),Outcome::Pending);
-        ENV.with(|e|{let mut e=e.borrow_mut();e.fail_install=failure==0;e.fail_copy=failure==1;e.fail_publish=failure==2;});
-        assert_eq!(complete(cb(0),0),80);assert_eq!(complete(cb(0),0),0);
-        ENV.with(|e|assert_eq!(e.borrow().resumes[0].1,Outcome::Failed));assert_eq!(count(),1);
-    }
-}
-#[test]fn nested_position_callbacks_keep_distinct_original_caller_tokens(){
+#[test]fn publication_failure_answers_false_before_changed(){
     let _serial=SERIAL.lock().unwrap();let request=setup(5);
-    assert_eq!(apply(request,caller(10)),Outcome::Pending);let outer=cb(0);
-    assert_eq!(apply(request,caller(20)),Outcome::Pending);assert_eq!(complete(cb(1),0),STATUS_PENDING);
-    assert_eq!(complete(cb(2),0),20);assert_eq!(complete(outer,0),STATUS_PENDING);assert_eq!(complete(cb(3),0),10);
-    ENV.with(|e|assert_eq!(e.borrow().resumes.iter().map(|r|r.0).collect::<Vec<_>>(),vec![20,10]));
+    ENV.with(|e|e.borrow_mut().fail_publish=true);
+    assert_eq!(apply(request),0);assert_eq!(apply(request),0);
+    assert_eq!(messages(),[0x83,0x83]);assert!(idle());
 }
-#[test]fn scroll_frame_flags_run_changing_nccalc_changed_before_full_width_caller_return(){
+#[test]fn a_nested_position_completes_inside_the_outer_procedure_call(){
+    let _serial=SERIAL.lock().unwrap();let mut request=setup(5);request.flags=MOVE_SIZE_FLAGS;
+    let mut nested=request;nested.rect.right=150;
+    respond(move|index,_,_|{if index==0 {assert_eq!(apply(nested),1);}0});
+    assert_eq!(apply(request),1);
+    assert_eq!(messages(),[0x46,0x46,0x83,0x47,0x83,0x47]);
+    assert_eq!(GUI.lock()[0].state.rect(WindowId::from_raw(request.hwnd as u32).unwrap()),Some(request.rect),"the outer position commits last");
+    assert!(idle());
+}
+#[test]fn scroll_frame_flags_run_changing_nccalc_changed_and_adopt_the_answered_client(){
     let _serial=SERIAL.lock().unwrap();
-    for result in [0,STATUS_PENDING,u64::MAX] {
-        let mut request=setup(5);request.flags=0x0037;
+    for result in [0,0x103,u64::MAX] {
+        let mut request=setup(5);request.flags=SCROLL_FRAME_FLAGS;
         let id=WindowId::from_raw(request.hwnd as u32).unwrap();
-        GUI.lock()[0].state.apply_position(1,ipc::win32_window::WindowPosition{window:id,rect:request.rect,client:None,order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
-        assert_eq!(apply(request,caller(result)),Outcome::Pending);
-        ENV.with(|e|assert_eq!(e.borrow().callbacks[0].message,0x46));
-        assert_eq!(complete(cb(0),u64::MAX),STATUS_PENDING);assert_eq!(count(),0);
-        ENV.with(|e|{let mut e=e.borrow_mut();let payload=&mut e.callbacks[1];assert_eq!(payload.message,0x83);
-            for (i,n) in [2i32,3,90,40].into_iter().enumerate(){payload.bytes[i*4..i*4+4].copy_from_slice(&n.to_le_bytes());}
-        });
-        assert_eq!(complete(cb(1),0),STATUS_PENDING);assert_eq!(count(),0);
+        GUI.lock()[0].state.apply_position(1,ipc::win32_window::WindowPosition{window:id,rect:request.rect,client:None,order:None,visible:None,flags:0x10}).unwrap();
+        respond(move|_,call,record|{if call.message==0x83 {put_rect(record,0,WindowRect{left:2,top:3,right:90,bottom:40});0}else{result}});
+        assert_eq!(apply(request),1);
+        assert_eq!(messages(),[0x46,0x83,0x47]);
         assert_eq!(GUI.lock()[0].state.get(id).unwrap().client_rect,Some(WindowRect{left:2,top:3,right:90,bottom:40}));
-        ENV.with(|e|assert_eq!(e.borrow().callbacks[2].message,0x47));
-        assert_eq!(complete(cb(2),u64::MAX),result);assert_eq!(count(),1);
-        ENV.with(|e|assert_eq!(e.borrow().resumes[0],(result,Outcome::Complete(true),1,1)));
     }
 }

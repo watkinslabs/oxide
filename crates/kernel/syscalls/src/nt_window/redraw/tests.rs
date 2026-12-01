@@ -36,11 +36,13 @@ fn redraw_flags_admit_erase_and_region_mutation_without_dropping_child_mode() {
 }
 
 #[test]
-fn immediate_erase_completion_is_driven_iteratively_not_recursive() {
-    let mut q=Queue::new();let id=WindowId::from_raw(1).unwrap();let token=q.admit(7,id,PaintChildren::All).unwrap();
-    assert!(!q.defer_if_driving(7,token,Ok(0)));q.drive_erase(7,token);
-    assert!(!q.defer_if_driving(8,token,Ok(0)));assert!(q.defer_if_driving(7,token,Ok(0)));
-    assert_eq!(q.end_drive(7,token),Some(Ok(0)));assert_eq!(q.end_drive(7,token),None);
+fn scan_position_is_per_thread_and_destroying_the_root_ends_the_walk() {
+    let mut q=Queue::new();let id=WindowId::from_raw(1).unwrap();let child=WindowId::from_raw(2).unwrap();
+    let token=q.admit(7,id,PaintChildren::All).unwrap();
+    assert!(!q.scan(7,token).unwrap().erase);q.set_erase(8,token);assert!(!q.scan(7,token).unwrap().erase);
+    q.set_erase(7,token);assert!(q.scan(7,token).unwrap().erase);
+    assert!(!q.advance(8,token,child));assert!(q.advance(7,token,child));assert_eq!(q.scan(7,token).unwrap().after,Some(child));
+    q.cancel_window(id);assert!(q.scan(7,token).is_none());assert!(!q.advance(7,token,child));assert!(!q.finish(7,token));
 }
 
 #[test]

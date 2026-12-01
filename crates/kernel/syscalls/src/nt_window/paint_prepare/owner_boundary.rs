@@ -28,7 +28,7 @@ fn rect(n:i32)->WindowRect{WindowRect{left:n,top:n,right:n+2,bottom:n+2}}
 }
 fn setup()->(State,Prepared,WindowId){
     let mut windows=WindowManager::new();let id=windows.create(7,None,0).unwrap();
-    windows.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+    windows.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:None,flags:0x10}).unwrap();
     windows.invalidate(id,Some(rect(0))).unwrap();windows.begin_paint(id).unwrap();
     let mut gdi=GdiManager::new();let dc=gdi.create_dc(10,10).unwrap();windows.bind_paint_dc(id,dc).unwrap();
     (State{windows,gdi,copy_fault:false,copies:Vec::new()},Prepared{hwnd:id.raw(),dc,destination:4096,nc_region:1,tid:7,kernel:false},id)

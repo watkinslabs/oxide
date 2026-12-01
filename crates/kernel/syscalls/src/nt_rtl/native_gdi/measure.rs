@@ -10,26 +10,25 @@ pub(crate) fn begin_measure(mut request: abi::MeasureRequest) -> u64 {
     copy.resize(bytes, 0);
     if request.count != 0 && uaccess::copy_from_user(&mut copy[head..], request.text).is_err() {
         super::measure_trace::refused(request.dc, request.kind, b"text"); return 0; }
-    super::context::launch_checked(&mut copy, |payload, copy| {
+    let caller = request;
+    let output = super::context::launch_checked(&mut copy, |payload, copy| {
         request.text = payload + head as u64;
         // SAFETY: repr(C) measurement header is entirely initialized integer fields without padding.
         copy[..head].copy_from_slice(unsafe { core::slice::from_raw_parts((&request as *const abi::MeasureRequest).cast(), head) });
-    }).unwrap_or_else(|| { super::measure_trace::refused(request.dc, request.kind, b"redirect");0 })
+    });
+    match output {
+        None => { super::measure_trace::refused(request.dc, request.kind, b"backend"); 0 }
+        Some(0) => { super::measure_trace::refused(request.dc, request.kind, b"measure"); 0 }
+        Some(at) => u64::from(finish(&caller, at) == 0),
+    }
 }
 
-pub(super) fn copy_result(task: &sched::Task, request: u64, output: u64) -> u64 {
-    let mut stack = task.nt_callback_stack.lock();
-    let Some(frame) = stack.pop() else { return abi::INVALID; };
-    let active = frame.completion.kind == abi::TOKEN;
-    let _ = stack.push(frame);
-    drop(stack);
-    if !active { return abi::INVALID; }
-    let mut request_bytes = [0u8; core::mem::size_of::<abi::MeasureRequest>()];
+/// Validate the backend's answer for the caller's own request and copy it to
+/// the caller's buffers. 0 on success. # C: O(count)
+fn finish(request: &abi::MeasureRequest, output: u64) -> u64 {
+    let request = *request;
     let mut output_bytes = [0u8; core::mem::size_of::<abi::MeasureOutput>()];
-    if uaccess::copy_from_user(&mut request_bytes, request).is_err()
-        || uaccess::copy_from_user(&mut output_bytes, output).is_err() { return abi::INVALID; }
-    // SAFETY: complete initialized byte copies cover repr(C) integer-only records; unaligned reads allowed.
-    let request = unsafe { request_bytes.as_ptr().cast::<abi::MeasureRequest>().read_unaligned() };
+    if uaccess::copy_from_user(&mut output_bytes, output).is_err() { return abi::INVALID; }
     // SAFETY: complete initialized bytes cover the integer-only output record; no references escape.
     let output = unsafe { output_bytes.as_ptr().cast::<abi::MeasureOutput>().read_unaligned() };
     if !request.valid() || output.reserved != 0 || output.count != request.count || output.fit > request.count

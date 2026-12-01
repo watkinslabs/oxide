@@ -66,7 +66,7 @@ fn destruction_rearms_remaining_paint_and_clears_last_unreported_paint(){
 fn position_damage_arrival_is_changed_but_expansion_of_existing_region_is_not(){
     let mut state=WindowManager::new();let id=window(&mut state,7);
     for size in [20,30]{
-        state.apply_position(7,WindowPosition{window:id,rect:rect(0,0,size,size),client:None,order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+        state.apply_position(7,WindowPosition{window:id,rect:rect(0,0,size,size),client:None,order:None,visible:None,flags:0x10}).unwrap();
         assert_eq!(status(&mut state,7),if size==20{0x00200020}else{0x00200000});
     }
 }

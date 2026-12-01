@@ -4,9 +4,10 @@ use ipc::win32_window::{PaintRegion, WindowId};
 use ipc::win32_gdi::{PaintBacking, Rect};
 use crate::nt_window::{GUI, paint_callbacks};
 
-/// Prepare auxiliary painting without reserving/consuming a BeginPaint session.
-/// # C: O(windows + regions + client pixels); # Sleeps: yes, outside GUI/GDI
-pub(crate) fn begin_for_current(hwnd: u32, redraw_token: u64) -> u64 {
+/// Prepare auxiliary painting without reserving/consuming a BeginPaint session,
+/// then erase through the paint callbacks: 1 when the erase completed, else 0.
+/// # C: O(windows + regions + client pixels) plus the procedures; # Sleeps: yes, outside GUI/GDI
+pub(crate) fn begin_for_current(hwnd: u32) -> u64 {
     let snapshot = (|| {
         let cur = sched::live::current().filter(|c| c.is_nt_personality())?;
         let id = WindowId::from_raw(hwnd)?;
@@ -23,8 +24,8 @@ pub(crate) fn begin_for_current(hwnd: u32, redraw_token: u64) -> u64 {
         let nc = if damage.nonclient { entry.state.paint_region_to_screen(id, &damage.region).ok()? } else { PaintRegion::default() };
         Some((cur.tid as u64, bounds, client, layout, damage, clipped, nc))
     })();
-    let Some((tid, bounds, client, layout, damage, clipped, nc)) = snapshot else { return super::super::resume(redraw_token, Err(())); };
-    let mut prepared = ErasePrepared { hwnd, dc: 0, nc_region: 0, client_region: 0, tid, redraw_token, layout };
+    let Some((tid, bounds, client, layout, damage, clipped, nc)) = snapshot else { return 0; };
+    let mut prepared = ErasePrepared { hwnd, dc: 0, nc_region: 0, client_region: 0, tid, layout };
     let result = (|| {
         if !nc.is_empty() { prepared.nc_region = crate::nt_gdi::create_region_for_current(nc).ok()?; }
         if !clipped.is_empty() && damage.erase {
@@ -38,13 +39,13 @@ pub(crate) fn begin_for_current(hwnd: u32, redraw_token: u64) -> u64 {
         entry.state.take_erase_damage_if(id, &damage).ok()?;
         Some(())
     })();
-    if result.is_none() { discard_for_current(prepared); return super::super::resume(redraw_token, Err(())); }
+    if result.is_none() { discard_for_current(prepared); return 0; }
     paint_callbacks::for_current(paint_callbacks::Resources { hwnd: hwnd as u64, dc: prepared.dc as u64,
         nc_region: prepared.nc_region as u64, erase: damage.erase, delayed: damage.delayed_erase, empty_clip: clipped.is_empty() },
         paint_callbacks::Completion::Erase(prepared))
 }
 
-/// Retain actual erased pixels, merge only delayed erase, release owned resources, then resume scan.
+/// Retain actual erased pixels, merge only delayed erase, release owned resources: 1 on success, else 0.
 /// # C: O(regions + pixels + windows); # Sleeps: yes, outside GUI/GDI
 pub(crate) fn finish_for_current(prepared: ErasePrepared, result: Result<bool, ()>) -> u64 {
     let Some(cur) = sched::live::current().filter(|c| c.tid as u64 == prepared.tid) else { return 0; };
@@ -58,7 +59,7 @@ pub(crate) fn finish_for_current(prepared: ErasePrepared, result: Result<bool, (
         entry.state.get(id).ok_or(())?; entry.state.finish_erase_damage(id, needed); Ok(0)
     });
     discard_for_current(prepared);
-    super::super::resume(prepared.redraw_token, result)
+    result.map_or(0, |_| 1)
 }
 /// Same-process teardown releases owned resources, including foreign-thread HWND destruction.
 /// Caller holds the payload's process context; never resumes a retiring thread. # C: O(GDI objects)

@@ -14,7 +14,9 @@ pub(super) fn publish(hwnd: u64) -> Result<(), ()> {
 pub(super) fn destroy_dc(hwnd: u32) {
     assert!(nt_window::GUI.unlocked());
     assert!(PUBLISHED.lock().unwrap().is_some(), "unexpected destruction");
-    assert!(nt_gdi::GDI.lock()[0].state.destroy_window_dc(hwnd).is_ok());
+    // As production: a window that never took a DC has none to destroy, and
+    // destruction releases every window of the subtree.
+    let _ = nt_gdi::GDI.lock()[0].state.destroy_window_dc(hwnd);
 }
 
 #[test]

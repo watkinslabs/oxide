@@ -48,6 +48,8 @@ pub(crate) mod nt_window_display_contract;
 pub(crate) mod nt_window_devmode_contract;
 #[path = "nt_window/send/work.rs"]
 pub(crate) mod nt_window_send_contract;
+#[path = "nt_window/winproc.rs"]
+pub(crate) mod nt_window_winproc_contract;
 #[path = "nt_wine_window/bitmap_raw.rs"]
 pub(crate) mod nt_wine_bitmap_contract;
 #[path = "nt_wine_window/device_caps.rs"]
@@ -130,8 +132,6 @@ pub(crate) mod key_message;
 pub(crate) mod nt_window_bridge_contract;
 #[path = "nt_gdi/output.rs"]
 pub(crate) mod nt_gdi_output_contract;
-#[path = "nt_rtl/wndproc_payload.rs"]
-pub(crate) mod nt_wndproc_payload_contract;
 #[path = "nt_window/scroll.rs"]
 pub(crate) mod nt_scroll_contract;
 #[path = "028_madvise.rs"]

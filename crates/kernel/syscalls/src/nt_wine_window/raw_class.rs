@@ -136,7 +136,7 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         args: SyscallArgs { a0: hwnd, a1: rect.left as u64, a2: rect.top as u64,
             a3: rect.right as u64, a4: rect.bottom as u64, a5: 0 } }).unwrap_or(STATUS_INVALID_PARAMETER);
     if status == STATUS_SUCCESS {
-        crate::nt_window::begin_create_lifecycle_for_current(hwnd, crate::nt_window::CreateStructArgs {
+        crate::nt_window::create_window_for_current(hwnd, crate::nt_window::CreateStructArgs {
             lp_create_params: create_params, instance: if instance != 0 { instance } else { class_instance },
             menu, parent, cy: coordinates.height, cx: coordinates.width, y: coordinates.y, x: coordinates.x,
             style: style as i32, name: title_buffer, class: class_pointer, ex_style: args.a0 as u32,

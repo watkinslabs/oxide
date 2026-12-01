@@ -14,14 +14,6 @@ pub(super) fn for_current(hwnd:u64,wparam:u64,lparam:i64)->u64 {
         if record.style & ipc::win32_window::styles::WS_CHILD != 0 {entry.state.relative_parent(window)}else{None}
     };
     let Some(parent)=parent else{return fallback;};
-    match send::send_resumable_current(parent.raw() as u64,WM_MOUSEACTIVATE,wparam,lparam as u64,
-        send::Continuation{token:fallback,resume}) {
-        send::SendOutcome::Complete(value)=>resume(fallback,Ok(value)),
-        send::SendOutcome::Failed=>fallback,
-        send::SendOutcome::Pending=>STATUS_PENDING,
-    }
-}
-
-fn resume(fallback:u64,result:Result<u64,()>)->u64 {
-    result.ok().filter(|value|*value!=0).unwrap_or(fallback)
+    send::send_current(parent.raw() as u64,WM_MOUSEACTIVATE,wparam,lparam as u64)
+        .ok().filter(|value|*value!=0).unwrap_or(fallback)
 }

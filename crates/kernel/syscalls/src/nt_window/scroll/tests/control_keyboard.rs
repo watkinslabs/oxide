@@ -45,11 +45,13 @@ fn unknown_key_still_balances_caret_without_truncating_wparam_into_a_known_key()
 }
 
 #[test]
-fn suspended_parent_scroll_returns_zero_only_when_send_completes(){
-    let _serial=TEST_LOCK.lock().unwrap();let(_,hwnd)=control(true);SEND_PENDING.with(|pending|pending.set(true));
-    assert_eq!(control_proc::for_current(hwnd,WM_KEYDOWN,0x28,0),Some(nt_window::STATUS_PENDING));
-    let caller=SEND_CONT.with(|pending|pending.borrow_mut().take().unwrap());
-    for result in [Ok(0),Ok(0x103),Ok(u64::MAX),Err(())]{assert_eq!((caller.resume)(caller.token,result),0);}
+fn parent_scroll_answer_is_discarded_and_caret_balances(){
+    let _serial=TEST_LOCK.lock().unwrap();let(parent,hwnd)=control(true);
+    for (answer,lparam) in [(0,0),(0x103,0x40000001),(u64::MAX,0x40000001)]{
+        SEND_RESULT.with(|result|result.set(answer));
+        assert_eq!(control_proc::for_current(hwnd,WM_KEYDOWN,0x28,lparam),Some(0));
+    }
+    SEND_CALLS.with(|calls|assert_eq!(*calls.borrow(),vec![(parent,0x115,1,hwnd);3]));
     CARET_CALLS.with(|calls|assert_eq!(*calls.borrow(),vec![(hwnd,false)]));
     assert_eq!(control_proc::for_current(hwnd,WM_KEYUP,0x28,0),Some(0));
 }

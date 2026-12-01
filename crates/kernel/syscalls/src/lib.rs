@@ -27,9 +27,6 @@ pub mod netlink_getsockopt_policy;
 pub mod mmsg_batch;
 // The one owner of "which message ABI does this call speak" plus both shapes.
 pub mod msg_layout;
-// One thread's kernel-owned text runs and the paint ends they gate: the
-// ordering decision is hosted-testable, the Task binding is not.
-mod nt_text_order;
 // Where one menu item's glyphs start and what record the run carries.
 mod nt_menu_text;
 pub mod nt_dispatch;

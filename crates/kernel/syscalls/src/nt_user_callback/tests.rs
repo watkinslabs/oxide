@@ -1,26 +1,18 @@
 use super::*;
 
-#[test]
-fn the_init_builtin_classes_ordinal_matches_the_client_table_order() {
-    assert_eq!(NT_USER_INIT_BUILTIN_CLASSES, 13);
-    assert_eq!(NT_USER_CALL_COUNT, 256);
-}
+/// The client table's order, from its first entry: the ids are positions in it.
+const TABLE: &[&str] = &["CallDispatchCallback", "CallEnumDisplayMonitor", "CallSendAsyncCallback", "CallWinEventHook",
+    "CallWinProc", "CallWindowsHook", "CopyImage", "DrawNonClientButton", "DrawScrollBar", "DrawText",
+    "FreeCachedClipboardData", "ImmProcessKey", "ImmTranslateMessage", "InitBuiltinClasses"];
+
+fn id(name: &str) -> u32 { TABLE.iter().position(|entry| *entry == name).unwrap() as u32 }
 
 #[test]
-fn the_table_is_reached_through_the_teb_then_the_peb() {
-    assert_eq!(peb_pointer(0x1000), Some(0x1060));
-    assert_eq!(peb_pointer(0), None);
-    assert_eq!(peb_pointer(u64::MAX), None);
-    assert_eq!(table_pointer(0x2000), Some(0x2058));
-    assert_eq!(table_pointer(0), None);
-    assert_eq!(table_pointer(u64::MAX), None);
-}
-
-#[test]
-fn an_entry_is_one_pointer_per_ordinal_and_an_unpublished_table_has_none() {
-    assert_eq!(entry_pointer(0x3000, 0), Some(0x3000));
-    assert_eq!(entry_pointer(0x3000, NT_USER_INIT_BUILTIN_CLASSES), Some(0x3000 + 13 * 8));
-    assert_eq!(entry_pointer(0, NT_USER_INIT_BUILTIN_CLASSES), None);
-    assert_eq!(entry_pointer(0x3000, NT_USER_CALL_COUNT), None);
-    assert_eq!(entry_pointer(u64::MAX, 1), None);
+fn every_issued_id_is_its_position_in_the_client_table() {
+    assert_eq!(NT_USER_CALL_ENUM_DISPLAY_MONITOR, id("CallEnumDisplayMonitor"));
+    assert_eq!(NT_USER_CALL_WIN_EVENT_HOOK, id("CallWinEventHook"));
+    assert_eq!(NT_USER_CALL_WIN_PROC, id("CallWinProc"));
+    assert_eq!(NT_USER_CALL_WINDOWS_HOOK, id("CallWindowsHook"));
+    assert_eq!(NT_USER_DRAW_SCROLL_BAR, id("DrawScrollBar"));
+    assert_eq!(NT_USER_INIT_BUILTIN_CLASSES, id("InitBuiltinClasses"));
 }

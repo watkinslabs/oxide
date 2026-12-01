@@ -1,5 +1,5 @@
 use super::*;
-use super::super::{GUI, send, STATUS_PENDING};
+use super::super::{GUI, send};
 use alloc::sync::Arc;
 
 /// Called after canonical region/HDC preparation, outside GUI/GDI locks.
@@ -19,13 +19,15 @@ pub(crate) fn for_current(resources: Resources, completion: Completion) -> u64 {
         }
         entry.paint_callbacks.admit(cur.tid as u64, resources, completion)
     })();
-    match token { Some(token) => resume(token, Ok(0)), None => finish(completion, Err(())) }
+    match token { Some(token) => run(token), None => finish(completion, Err(())) }
 }
 
-/// Resume retained state; owner completion handles exact-HDC validation and cleanup.
-/// # C: O(processes + callbacks); # Sleeps: yes
-pub(crate) fn resume(token: u64, mut result: Result<u64, ()>) -> u64 {
+/// Send each step's message in order, then hand the completion its outcome;
+/// owner completion handles exact-HDC validation and cleanup.
+/// # C: O(processes + callbacks) plus the procedures; # Sleeps: yes
+fn run(token: u64) -> u64 {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
+    let mut result = Ok(0);
     loop {
         let step = {
             let mut entries = GUI.lock();
@@ -41,11 +43,7 @@ pub(crate) fn resume(token: u64, mut result: Result<u64, ()>) -> u64 {
             Some(Ok(Step::Failed(completion))) => return finish(completion, Err(())),
             Some(Ok(Step::Finish(completion, erase))) => return finish(completion, Ok(erase)),
             Some(Ok(Step::Send { hwnd, message, wparam })) => {
-                result = match send::send_resumable_current(hwnd, message, wparam, 0, send::Continuation { token, resume }) {
-                    send::SendOutcome::Pending => return STATUS_PENDING,
-                    send::SendOutcome::Complete(value) => Ok(value),
-                    send::SendOutcome::Failed => Err(()),
-                };
+                result = send::send_current(hwnd, message, wparam, 0);
             }
         }
     }
