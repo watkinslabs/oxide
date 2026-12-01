@@ -8,7 +8,6 @@ static HOOKS: Spinlock<super::hook_state::State, GuiLockClass> =
     Spinlock::new(super::hook_state::State::new());
 
 /// Completion routes back to the announcing thread's saved notification.
-pub(crate) const CALLBACK_WIN_EVENT: u64 = 0x82;
 
 /// Process one thread belongs to, for the same-process module rule.
 /// # C: O(N_tasks)
@@ -54,40 +53,20 @@ pub(crate) fn hook_call(hook: Hook, code: i32, wparam: u64, lparam: u64) -> u64 
 
 /// Announce one accessibility event into the WinEvent chain. The procedure
 /// takes its hook handle, the event, the window, the two identifiers, the
-/// announcing thread and the time it happened. # C: O(N_hooks)
+/// announcing thread and the time it happened. The chain is leased for the
+/// whole walk, so a hook removed by a procedure is skipped, not freed under
+/// it. # C: O(N_hooks) plus the callbacks; # Sleeps: yes
 pub(crate) fn hook_notify_win_event(event: u32, hwnd: u64, object_id: i32, child_id: i32, caller: HookThread) -> u64 {
     let notification = super::hook_event::Notification { event, hwnd, object_id, child_id,
         thread: caller.thread as u32, time: 0 };
-    let Some(token) = HOOKS.lock().begin(caller, notification, None) else { return 0; };
-    resume_event(token, caller.thread)
-}
-
-fn resume_event(token: u64, thread: u64) -> u64 {
+    let Some(token) = HOOKS.lock().begin(caller, notification) else { return 0; };
     loop {
-        let step = HOOKS.lock().step(token, thread);
-        match step {
-            Some(super::hook_state::Step::Call(hook, mut notification)) => {
-                notification.time = timekeeper::monotonic_ns().saturating_div(1_000_000) as u32;
-                if hook.flags & ipc::win32_hook::WINEVENT_INCONTEXT == 0 {
-                    let _ = super::super::send::post_event(hook, notification);
-                    continue;
-                }
-                let completion = sched::nt_callback::Completion { kind: CALLBACK_WIN_EVENT, argument: token };
-                let status = super::hook_event::begin(&hook, notification, completion);
-                if status == STATUS_PENDING { return status; }
-            }
-            Some(super::hook_state::Step::Done(resume)) => return resume.map_or(0, |resume| (resume.resume)(resume.token, Ok(0))),
-            None => return 0,
-        }
+        let step = HOOKS.lock().step(token, caller.thread);
+        let Some(super::hook_state::Step::Call(hook, mut notification)) = step else { return 0; };
+        notification.time = timekeeper::monotonic_ns().saturating_div(1_000_000) as u32;
+        if hook.flags & ipc::win32_hook::WINEVENT_INCONTEXT == 0 { let _ = super::super::send::post_event(hook, notification); }
+        else { let _ = super::hook_event::call(&hook, notification); }
     }
-}
-
-/// Resume after the client callback; its result does not stop event delivery.
-/// # C: O(N_threads + N_hooks + N_notifications); # Sleeps: usercopy
-#[cfg(any(test, target_arch = "x86_64"))]
-pub(crate) fn hook_complete_event(completion: sched::nt_callback::Completion, _: u64) -> u64 {
-    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
-    resume_event(completion.argument, task.tid as u64)
 }
 
 /// Drop every hook an exiting thread installed or targeted. # C: O(N_threads + N_hooks)
@@ -95,6 +74,6 @@ pub(crate) fn hook_forget_thread(thread: u64) { HOOKS.lock().forget_thread(threa
 
 /// Deliver one copied queued event; registration removal does not revoke queued data.
 /// # C: O(module path); # Sleeps: usercopy
-pub(crate) fn hook_deliver_queued(hook: &Hook, notification: super::HookNotification, completion: sched::nt_callback::Completion) -> u64 {
-    super::hook_event::begin(hook, notification, completion)
+pub(crate) fn hook_deliver_queued(hook: &Hook, notification: super::HookNotification) -> u64 {
+    super::hook_event::call(hook, notification)
 }

@@ -138,7 +138,6 @@ pub(crate) const CALLBACK_DESTROY: u64 = 1;
 pub(crate) const CALLBACK_NCDESTROY: u64 = 2;
 pub(crate) const CALLBACK_CREATE_NCCREATE: u64 = 3;
 pub(crate) const CALLBACK_CREATE: u64 = 4;
-pub(crate) const CALLBACK_INIT_BUILTIN_CLASSES: u64 = 6;
 pub(crate) const CALLBACK_CREATE_NCCALCSIZE: u64 = 7;
 
 fn callback_argument(root: u64, index: usize) -> u64 { (root << 32) | index as u64 }

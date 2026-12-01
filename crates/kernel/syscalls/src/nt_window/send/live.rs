@@ -82,7 +82,7 @@ fn install_event(work:&Work)->u64{
     let Some(event)=&work.event else{return 0;};let message=work.message;
     let notification=super::super::HookNotification{event:message.message,hwnd:message.hwnd,
         object_id:message.wparam as u32 as i32,child_id:message.lparam as u32 as i32,thread:event.thread,time:event.time};
-    super::super::hook_deliver_queued(&event.hook,notification,sched::nt_callback::Completion{kind:CALLBACK_SEND,argument:work.token})
+    super::super::hook_deliver_queued(&event.hook,notification)
 }
 fn finish(token:u64,result:Option<u64>)->Option<(Resume,Arc<Reply>)>{
     let cur=sched::live::current()?;
