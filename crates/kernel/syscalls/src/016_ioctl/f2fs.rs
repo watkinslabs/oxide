@@ -91,18 +91,6 @@ fn fetch_indirect(i: Indirect, arg: u64, payload: &mut alloc::vec::Vec<u8>, extr
     use ioctl::uapi::*;
     match i {
         Indirect::None | Indirect::VerityMeasure | Indirect::VerityReadMetadata => Ok(()),
-        Indirect::AddKeyRaw => {
-            let raw = le32(payload, ADD_KEY_RAW_SIZE) as usize;
-            // The key rides past the fixed part, whose own field says how much
-            // of it there is; a bound is applied here because that field is
-            // the caller's and the allocation is ours.
-            if raw > MAX_RAW_KEY { return Err(-(Errno::Einval.as_i32() as i64)); }
-            if raw == 0 { return Ok(()); }
-            let at = arg.wrapping_add(ADD_KEY_RAW as u64);
-            validate_user_buf_readable(at, raw as u64, 1)?;
-            extra.first = vec![0u8; raw];
-            user::get_into(at, &mut extra.first)
-        }
         Indirect::VerityEnable => {
             let salt = le32(payload, VE_SALT_SIZE) as usize;
             let sig = le32(payload, VE_SIG_SIZE) as usize;
@@ -119,17 +107,6 @@ fn fetch_indirect(i: Indirect, arg: u64, payload: &mut alloc::vec::Vec<u8>, extr
                 user::get_into(at, &mut extra.second)?;
             }
             Ok(())
-        }
-        Indirect::PolicyIn => {
-            // The version byte decides the length. The fixed part is the
-            // SHORTER version, so it is always readable; reading the longer one
-            // unconditionally would refuse every caller still sending the
-            // short form.
-            if payload.first().copied() != Some(f2fs::crypto::uapi::POLICY_V2) { return Ok(()); }
-            let want = POLICY_V2_SIZE as usize;
-            validate_user_buf_readable(arg, want as u64, 1)?;
-            payload.resize(want, 0);
-            user::get_into(arg, payload)
         }
         Indirect::LabelString => {
             // A string, not a buffer: only as far as the terminator has to be

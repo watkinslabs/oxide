@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use vfs::fs::FileSystem;
 use vfs::inode::Inode;
-use vfs::{FileType, InodeRef, KResult, VfsError};
+use vfs::{FileType, InodeRef, KResult};
 
 mod common;
 

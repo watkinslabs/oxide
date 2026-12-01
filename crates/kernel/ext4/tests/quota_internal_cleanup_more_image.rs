@@ -8,20 +8,9 @@ mod tree;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::{Kqid, SuperBlock};
-
-const SECTOR: u32 = 512;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let blocks = image.len() as u64 / u64::from(SECTOR);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
-    disk.submit_sync(&mut BlockRequest { op: BlockOp::Write, start_block: 0,
-        len_blocks: blocks as u32, buffer: image, ..Default::default() }).unwrap();
-    disk
-}
 
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
     common::project_quota::disk()
@@ -79,7 +68,7 @@ fn external_leaf_first_metadata_failure_cleanup_free_failure_preserves_quota_and
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1, false);
     sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");
@@ -111,7 +100,7 @@ fn depth_two_child_metadata_cleanup_failure(successful_writes: u32, path: &[u8],
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2, false);
     sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");
@@ -166,7 +155,7 @@ fn root_split_cleanup_failure(path: &[u8], payload: u8, fault: RootSplitFault) {
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_root_and_rightmost_leaf(&disk, &m, ino);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1, true);
     sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");
@@ -251,7 +240,7 @@ fn depth_two_parent_cleanup_failure(path: &[u8], payload: u8, fault: DepthTwoPar
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_parent_and_rightmost_leaf(&disk, &m, ino);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2, true);
     sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");

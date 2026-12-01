@@ -17,7 +17,8 @@ impl Mount {
     /// `O_DIRECT`; requests must satisfy the device alignment contract, while
     /// the block mapper handles sub-filesystem-block offsets like Linux iomap.
     /// # C: O(extents in range) + O(device requests)
-    pub(crate) fn direct_read(&self, inode: &inode::Inode, off: u64, dst: &mut [u8])
+    pub(crate) fn direct_read(&self, inode: &inode::Inode, off: u64, dst: &mut [u8],
+        crypt: Option<&fscrypt::Info>)
         -> Result<usize, MountError>
     {
         if dst.is_empty() { return Ok(0); }
@@ -26,13 +27,16 @@ impl Mount {
         if bs == 0 || dev_bs == 0 || off % dev_bs != 0 || (dst.len() as u64) % dev_bs != 0 {
             return Err(MountError::Inode(InodeError::BadLen));
         }
+        if crypt.is_some() && (off % bs != 0 || dst.len() as u64 % bs != 0) {
+            return Err(MountError::Inode(InodeError::BadLen));
+        }
         let size = inode.size;
         if off >= size { return Ok(0); }
         let count = core::cmp::min(dst.len() as u64, size - off) as usize;
         let start_in_block = off % bs;
         let blocks = (start_in_block + count as u64).saturating_add(bs - 1) / bs;
         if blocks > u32::MAX as u64 { return Err(MountError::Inode(InodeError::BadLen)); }
-        let data = self.read_file_range(inode, (off / bs) as u32, blocks as u32)?;
+        let data = self.read_file_range_crypt(inode, (off / bs) as u32, blocks as u32, crypt)?;
         let start = start_in_block as usize;
         dst[..count].copy_from_slice(&data[start..start + count]);
         Ok(count)
@@ -42,7 +46,8 @@ impl Mount {
     /// Allocation and size publication remain journal-owned by `write_at`; no
     /// page-cache frame is used for the data transfer.
     /// # C: O(extents + allocation) + O(device requests)
-    pub(crate) fn direct_write(&self, ino: u32, off: u64, src: &[u8])
+    pub(crate) fn direct_write(&self, ino: u32, off: u64, src: &[u8],
+        crypt: Option<&fscrypt::Info>)
         -> Result<usize, MountError>
     {
         if src.is_empty() { return Ok(0); }
@@ -50,12 +55,17 @@ impl Mount {
         if dev_bs == 0 || off % dev_bs != 0 || (src.len() as u64) % dev_bs != 0 {
             return Err(MountError::Inode(InodeError::BadLen));
         }
-        if !self.direct_overwrite(ino, off, src)? { self.write_at(ino, off, src)?; }
+        let fs_bs = u64::from(self.sb.block_size);
+        if crypt.is_some() && (off % fs_bs != 0 || src.len() as u64 % fs_bs != 0) {
+            return Err(MountError::Inode(InodeError::BadLen));
+        }
+        if !self.direct_overwrite(ino, off, src, crypt)? { self.write_at_crypt(ino, off, src, crypt)?; }
         Ok(src.len())
     }
 
     /// # C: O(mapped runs + data I/O)
-    pub(crate) fn direct_overwrite(&self, ino: u32, off: u64, src: &[u8])
+    pub(crate) fn direct_overwrite(&self, ino: u32, off: u64, src: &[u8],
+        crypt: Option<&fscrypt::Info>)
         -> Result<bool, MountError> {
         let end = off.checked_add(src.len() as u64)
             .ok_or(MountError::Inode(InodeError::BadLen))?;
@@ -74,9 +84,20 @@ impl Mount {
         if let Some(plan) = direct_overwrite_plan(&runs, off, end, inode.size, fs_bs)
         {
             for (source, physical, length) in plan {
-                let byte_off = physical.checked_mul(fs_bs)
-                    .ok_or(MountError::Inode(InodeError::BadLen))?;
-                self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), byte_off, &src[source .. source + length])?;
+                let mut done = 0usize;
+                while done < length {
+                    let logical = (off + source as u64 + done as u64) / fs_bs;
+                    let blocks = (length - done) as u64 / fs_bs;
+                    let count = crypt.map_or(blocks, |info| info.limit_io_blocks(logical, blocks));
+                    let bytes = usize::try_from(count * fs_bs)
+                        .map_err(|_| MountError::Inode(InodeError::BadLen))?;
+                    let byte_off = physical.checked_mul(fs_bs).and_then(|v| v.checked_add(done as u64))
+                        .ok_or(MountError::Inode(InodeError::BadLen))?;
+                    self.write_plain_data_range(self.inode_data_mode(inode.mode, inode.i_flags),
+                        byte_off, off + source as u64 + done as u64,
+                        &src[source + done .. source + done + bytes], crypt)?;
+                    done += bytes;
+                }
             }
             return Ok(true);
         }
@@ -139,6 +160,22 @@ mod tests {
         disk
     }
 
+    fn inline_info(block_size: u32) -> fscrypt::Info {
+        use fscrypt::policy::{Context, FsFacts, InodeFacts, KeyId, Policy};
+        use fscrypt::uapi::{FLAGS_PAD_4, MODE_AES_256_CTS, MODE_AES_256_XTS, POLICY_V2};
+        let master = fscrypt::MasterKey::new(&[0x31; 64]).unwrap();
+        let context = Context { policy: Policy { version: POLICY_V2,
+            contents_mode: MODE_AES_256_XTS, filenames_mode: MODE_AES_256_CTS,
+            flags: FLAGS_PAD_4, log2_data_unit_size: 0,
+            key: KeyId::Identifier(master.identifier()) }, nonce: [0x47; 16] };
+        let fs = FsFacts { max_file_bytes: 1 << 42, blkbits: block_size.trailing_zeros() as u8,
+            max_name_len: 255, stable_inodes: true, inodes_32bit: true,
+            subblock_data_units: true };
+        let inode = InodeFacts { is_dir: false, is_reg: true, is_symlink: false, casefolded: false };
+        fscrypt::Info::setup_inline(&context, &inode, &fs, &master, &[0x59; 16], 17,
+            &fscrypt::inline::Inline { enabled: true, profile: None }).unwrap()
+    }
+
     #[test]
     fn direct_read_uses_extent_data_and_rejects_unaligned_requests() {
         let m = Mount::open(disk()).unwrap();
@@ -146,11 +183,25 @@ mod tests {
         let inode = m.read_inode(ino).unwrap();
         let bs = m.sb.block_size as usize;
         let mut got = vec![0; bs];
-        let n = m.direct_read(&inode, 0, &mut got).unwrap();
+        let n = m.direct_read(&inode, 0, &mut got, None).unwrap();
         assert_eq!(n, inode.size as usize);
         assert_eq!(&got[..n], &m.read_file_block(&inode, 0).unwrap()[..n]);
-        assert_eq!(m.direct_read(&inode, 1, &mut got),
+        assert_eq!(m.direct_read(&inode, 1, &mut got, None),
             Err(MountError::Inode(InodeError::BadLen)));
+    }
+
+    #[test]
+    fn inline_direct_write_and_read_share_logical_crypto_context() {
+        let m = Mount::open(disk()).unwrap();
+        let ino = m.lookup_path(b"/hello.txt").unwrap();
+        let info = inline_info(m.sb.block_size);
+        let plain = vec![0x6d; m.sb.block_size as usize];
+        assert_eq!(m.direct_write(ino, 0, &plain, Some(&info)).unwrap(), plain.len());
+        let inode = m.read_inode(ino).unwrap();
+        assert_ne!(m.read_file_block(&inode, 0).unwrap(), plain);
+        let mut got = vec![0; plain.len()];
+        assert_eq!(m.direct_read(&inode, 0, &mut got, Some(&info)).unwrap(), plain.len());
+        assert_eq!(got, plain);
     }
 
     #[test]
@@ -165,10 +216,10 @@ mod tests {
         legacy.i_block[..4].copy_from_slice(&(extent.start_lba() as u32).to_le_bytes());
         legacy.size = m.sb.block_size as u64;
         let mut got = vec![0; m.sb.block_size as usize];
-        assert_eq!(m.direct_read(&legacy, 0, &mut got).unwrap(), got.len());
+        assert_eq!(m.direct_read(&legacy, 0, &mut got, None).unwrap(), got.len());
         assert_eq!(got, m.read_file_block(&legacy, 0).unwrap());
         let mut partial = vec![0; 512];
-        assert_eq!(m.direct_read(&legacy, 512, &mut partial).unwrap(), partial.len());
+        assert_eq!(m.direct_read(&legacy, 512, &mut partial, None).unwrap(), partial.len());
         assert_eq!(partial, got[512..1024].to_vec());
     }
 
@@ -185,9 +236,9 @@ mod tests {
             .start_lba().to_le_bytes()[..4]);
         m.write_inode_bytes_data(ino, &raw).unwrap();
         let data = vec![0xC3u8; 1024];
-        assert_eq!(m.direct_write(ino, 0, &data).unwrap(), data.len());
+        assert_eq!(m.direct_write(ino, 0, &data, None).unwrap(), data.len());
         let mut got = vec![0u8; 1024];
-        assert_eq!(m.direct_read(&m.read_inode(ino).unwrap(), 0, &mut got).unwrap(), got.len());
+        assert_eq!(m.direct_read(&m.read_inode(ino).unwrap(), 0, &mut got, None).unwrap(), got.len());
         assert_eq!(got, data);
     }
 
@@ -202,14 +253,14 @@ mod tests {
             ino = m.lookup_path(b"/hello.txt").unwrap();
             bs = m.sb.block_size as usize;
         let data = vec![0xD3; bs];
-        assert_eq!(m.direct_write(ino, 0, &data).unwrap(), bs);
+        assert_eq!(m.direct_write(ino, 0, &data, None).unwrap(), bs);
         let partial = vec![0xAA; 512];
-        assert_eq!(m.direct_write(ino, 512, &partial).unwrap(), partial.len());
+        assert_eq!(m.direct_write(ino, 512, &partial, None).unwrap(), partial.len());
         let mut final_data = data;
         final_data[512..1024].copy_from_slice(&partial);
         expected = final_data;
         assert_eq!(m.read_file_block(&m.read_inode(ino).unwrap(), 0).unwrap(), expected);
-            assert_eq!(m.direct_write(ino, 1, &[0xAA; 1]),
+            assert_eq!(m.direct_write(ino, 1, &[0xAA; 1], None),
                 Err(MountError::Inode(InodeError::BadLen)));
         }
         let m = Mount::open(disk).unwrap();
@@ -225,13 +276,13 @@ mod tests {
         m.fallocate_inode(ino, (2 * bs) as u64, bs as u64, false).unwrap();
         let inode = m.read_inode(ino).unwrap();
         let mut got = vec![0xFF; bs];
-        assert_eq!(m.direct_read(&inode, (2 * bs) as u64, &mut got).unwrap(), bs);
+        assert_eq!(m.direct_read(&inode, (2 * bs) as u64, &mut got, None).unwrap(), bs);
         assert_eq!(got, vec![0; bs], "unwritten extents must read as zero");
         let data = vec![0x5A; bs];
-        assert_eq!(m.direct_write(ino, (2 * bs) as u64, &data).unwrap(), bs);
+        assert_eq!(m.direct_write(ino, (2 * bs) as u64, &data, None).unwrap(), bs);
         let inode = m.read_inode(ino).unwrap();
         let mut got = vec![0; bs];
-        assert_eq!(m.direct_read(&inode, (2 * bs) as u64, &mut got).unwrap(), bs);
+        assert_eq!(m.direct_read(&inode, (2 * bs) as u64, &mut got, None).unwrap(), bs);
         assert_eq!(got, data, "a direct write converts the unwritten range");
     }
 

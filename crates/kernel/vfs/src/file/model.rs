@@ -29,7 +29,7 @@ impl File {
     /// Construct an anonymous description with explicit opener credentials. # C: O(1)
     pub fn new_anonymous(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags, cred: FileCred) -> FileRef {
         let f_op = inode.i_fop().clone();
-        Self::new_owned(inode, dentry, flags, None, cred, f_op)
+        Self::new_owned(inode, dentry, flags, None, cred, f_op, true)
     }
 
     /// Open through the already-owned path, including after namespace detach. # C: O(1)
@@ -39,7 +39,17 @@ impl File {
 
     /// Bind an overriding operation table while retaining the original path. # C: O(1)
     pub fn new_path_fop(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
-        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred, f_op)
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred, f_op, true)
+    }
+
+    /// Allocate the pathname-open description before `f_op->open` has
+    /// succeeded.  Only the canonical open path may construct this state.
+    /// Linux's `alloc_empty_file` has the same boundary: `FMODE_OPENED` stays
+    /// clear until `do_dentry_open` crosses the backend-open transition.
+    pub(super) fn new_unopened_path_fop(path: &crate::VfsPath, flags: OpenFlags,
+        cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags,
+            path.mount_pin().cloned(), cred, f_op, false)
     }
 
     /// Full `f_path`-carrying constructor (Linux `struct file` with
@@ -89,13 +99,22 @@ impl File {
         let pin = if mnt_id == 0 { None } else {
             Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
         };
-        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op))
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op, true))
     }
 
     fn new_owned(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags,
-        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
-        fire_open_hook(&inode, &dentry);
+        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: Arc<dyn FileOps>,
+        opened: bool) -> FileRef {
         let mut f_mode = fmode_from_flags(flags);
+        if opened { f_mode |= Fmode::OPENED; }
+        // Linux's O_PATH branch installs `empty_fops`: the description is
+        // opened for fsnotify/close purposes, but no inode backend was opened
+        // and therefore no inode backend release may run.
+        let f_op = if f_mode.contains(Fmode::PATH) {
+            crate::default_file_ops()
+        } else {
+            f_op
+        };
         // FMODE_LSEEK/PREAD/PWRITE (Linux `do_dentry_open`): a seekable backing
         // (anything but a streaming pipe/socket/fifo) carries a real cursor +
         // positional I/O → all three bits; an O_PATH (`empty_fops`) / streaming
@@ -131,7 +150,7 @@ impl File {
         if super::open::read_ref_for(f_mode) { inode.i_readcount_inc(); }
         let inode_wb_err = inode.wb_err().sample();
         let sb_wb_err = inode.i_sb().map_or(0, |sb| sb.s_wb_err.sample());
-        FileHandle::new(Self {
+        let file = FileHandle::new(Self {
             retirement: super::cleanup::new_link(),
             inode,
             f_op,
@@ -170,7 +189,9 @@ impl File {
             rw_hint: AtomicU64::new(0),
             epoll_links: Spinlock::new(alloc::vec::Vec::new()),
             landlock_access: AtomicU64::new(u64::MAX),
-        })
+        });
+        if opened { fire_open_hook(file.inode(), file.dentry()); }
+        file
     }
 
     /// `f_inode` cache (Linux `file->f_inode`). # C: O(1)

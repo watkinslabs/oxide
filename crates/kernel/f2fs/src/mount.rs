@@ -26,6 +26,7 @@
 //! - `prepare`: what a create decides before the volume writes it — owner ids,
 //!              the mode clamp, default-ACL inheritance, and the ACL rewrite a
 //!              `chmod` owes.
+//! - `crypt`: storage callbacks behind the common VFS fscrypt owner.
 
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
@@ -56,6 +57,7 @@ pub mod wp;
 pub mod zdiscard;
 pub mod data;
 pub mod mapping;
+mod crypt;
 
 /// The one name this filesystem is registered under.
 pub const F2FS_NAME: &str = "f2fs";
@@ -473,6 +475,13 @@ impl vfs::fs::FileSystem for F2fs {
     /// Not decoration: without it a removal cannot reach the cached inode whose
     /// link count has to reach zero for the eviction to ever run. See the field.
     fn set_sb(&self, sb: Weak<vfs::superblock::SuperBlock>) -> vfs::KResult<()> {
+        if let Some(live) = sb.upgrade() {
+            let mut volume = self.volume.lock();
+            let keys = volume.master_keys_handoff.take().ok_or(vfs::VfsError::Eio)?;
+            fscrypt_vfs::install_keyring(&live, keys)?;
+            volume.vfs_sb = sb.clone();
+            live.set_fscrypt_operations(Arc::new(crypt::F2fsCryptOps::new(self.me.clone())))?;
+        }
         *self.sb.lock() = sb;
         Ok(())
     }

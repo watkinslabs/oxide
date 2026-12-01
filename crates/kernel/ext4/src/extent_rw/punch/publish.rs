@@ -30,7 +30,7 @@ impl TreeEdit<'_> {
             }
             self.prepare()?;
             if !self.zeroes.is_empty() {
-                let inode = inode::Inode::parse(raw, &self.mount.sb)?;
+                let inode = self.mount.parse_inode(raw)?;
                 for zero in &self.zeroes { zero.apply(self.mount, &inode)?; }
             }
             let offset = self.mount.inode_byte_offset(self.ino)?;
@@ -109,7 +109,7 @@ impl Mount {
         root.copy_from_slice(&raw[0x28..0x28 + I_BLOCK_LEN]);
         let mut edit = TreeEdit::new(self, ino, Self::inode_generation(raw));
         if let Some(error) = split_error {
-            let eof = inode::Inode::parse(raw, &self.sb)?.size.div_ceil(u64::from(self.sb.block_size));
+            let eof = self.parse_inode(raw)?.size.div_ceil(u64::from(self.sb.block_size));
             edit.conversion_fallback = Some((error, eof));
         }
         let prepared = edit.plan(&root, change, old);

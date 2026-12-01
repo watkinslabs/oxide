@@ -1,0 +1,17 @@
+[package]
+name = "fscrypt-vfs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fscrypt = { path = "../fscrypt" }
+vfs = { path = "../vfs" }
+crng = { path = "../crng" }
+syscall = { path = "../syscall" }
+
+[lints]
+workspace = true

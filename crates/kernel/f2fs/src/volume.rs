@@ -165,19 +165,17 @@ pub struct Volume<S: SectorSource> {
     /// folds at all. Loaded once at mount: every lookup needs it, and it is
     /// the same table for the life of the mount.
     pub(crate) casefold: Option<crate::casefold::Casefold>,
-    /// Master keys this mount has been given, by the name a policy refers to
-    /// one by. Never on the medium: an inode whose key is absent stays
-    /// listable and removable, and only its contents and names are withheld.
-    pub(crate) fscrypt_keys: BTreeMap<crate::crypto::KeyId, crate::crypto::MasterKey>,
-    /// The key each encrypted inode's contents and names are worked under, as
-    /// the operation that entered the file resolved it. The reference keeps
-    /// exactly this beside the inode and its en/decryption reads it with a raw
-    /// dereference; resolving it at the point of use instead put an attribute
-    /// read, a node read and a page lock that can block underneath every
-    /// partial block write. Interior mutability because a READ is one of the
-    /// entry points that fills it and a read takes `&self` — the same reason
-    /// `verity_cache` below has it.
-    pub(crate) crypt_cache: core::cell::RefCell<BTreeMap<u32, alloc::sync::Arc<crate::crypto::Info>>>,
+    /// Construction handoff consumed when VFS installs `s_master_keys`.
+    /// Runtime key access has no filesystem-private path.
+    pub(crate) master_keys_handoff: Option<alloc::sync::Arc<crate::crypto::Keyring>>,
+    /// Owning VFS superblock. Its inode cache supplies the canonical
+    /// `i_crypt_info` slot for every mounted operation.
+    pub(crate) vfs_sb: alloc::sync::Weak<vfs::superblock::SuperBlock>,
+    /// Raw-volume tests realize the same VFS ownership graph production uses.
+    #[cfg(test)]
+    pub(crate) crypt_test_sb: core::cell::RefCell<Option<alloc::sync::Arc<vfs::superblock::SuperBlock>>>,
+    #[cfg(test)]
+    pub(crate) crypt_test_inodes: core::cell::RefCell<BTreeMap<u32, vfs::InodeHold>>,
     pub(crate) opts: Options,
     pub(crate) access: Access,
     pub(crate) writable: bool,

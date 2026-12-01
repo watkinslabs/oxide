@@ -46,17 +46,6 @@ pub enum Indirect {
     /// A NUL-terminated string of at most [`FSLABEL_MAX`] bytes, which the
     /// layer imports without requiring the whole buffer to be readable.
     LabelString,
-    /// An encryption policy, whose length its own first byte decides. The
-    /// fixed part is the shorter of the two versions, so it is always
-    /// readable; a second version raised the length, and reading the longer
-    /// one unconditionally would refuse every caller still sending the
-    /// shorter.
-    PolicyIn,
-    /// The raw key sits past the fixed part, whose `raw_size` field says how
-    /// many bytes follow. The command number encodes only the fixed part, so
-    /// a layer that copied by the encoded size alone would add a key with no
-    /// bytes in it.
-    AddKeyRaw,
 }
 
 /// How one command's argument travels.
@@ -109,8 +98,6 @@ pub fn spec(cmd: u32) -> Option<Spec> {
         // Structures the kernel supplies.
         GET_COMPRESS_OPTION => out(COMP_OPTION_SIZE),
         FS_IOC_FSGETXATTR => out(FSXATTR_SIZE),
-        GET_ENCRYPTION_PWSALT => out(PWSALT_SIZE),
-        GET_ENCRYPTION_NONCE => out(FILE_NONCE_SIZE),
 
         // The move's argument travels IN only. Its number encodes both
         // directions and the handler never writes a byte back, so a layer that
@@ -122,18 +109,6 @@ pub fn spec(cmd: u32) -> Option<Spec> {
         // Structures that travel both ways.
         DEFRAGMENT => inout(DEFRAGMENT_SIZE),
         FITRIM => inout(FSTRIM_RANGE_SIZE),
-
-        // Encryption. The two oldest carry inverted direction bits; the real
-        // direction is what is written here.
-        SET_ENCRYPTION_POLICY =>
-            Spec::new(Payload::In(POLICY_V1_SIZE), Indirect::PolicyIn),
-        GET_ENCRYPTION_POLICY => out(POLICY_V1_SIZE),
-        GET_ENCRYPTION_POLICY_EX => inout(POLICY_EX_ARG_SIZE),
-        ADD_ENCRYPTION_KEY =>
-            Spec::new(Payload::InOut(ADD_KEY_ARG_SIZE), Indirect::AddKeyRaw),
-        REMOVE_ENCRYPTION_KEY | REMOVE_ENCRYPTION_KEY_ALL_USERS =>
-            inout(REMOVE_KEY_ARG_SIZE),
-        GET_ENCRYPTION_KEY_STATUS => inout(KEY_STATUS_ARG_SIZE),
 
         // Verity, each naming further buffers of its own.
         ENABLE_VERITY => Spec::new(Payload::In(VERITY_ENABLE_ARG_SIZE), Indirect::VerityEnable),
@@ -254,10 +229,7 @@ pub const ALL: &[u32] = &[
     START_ATOMIC_REPLACE, GET_DEV_ALIAS_FILE, IO_PRIO, SHUTDOWN,
     FS_IOC_GETVERSION, FS_IOC_SETVERSION, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS,
     FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_IOC_GETFSLABEL, FS_IOC_SETFSLABEL,
-    FITRIM, SET_ENCRYPTION_POLICY, GET_ENCRYPTION_PWSALT, GET_ENCRYPTION_POLICY,
-    GET_ENCRYPTION_POLICY_EX, ADD_ENCRYPTION_KEY, REMOVE_ENCRYPTION_KEY,
-    REMOVE_ENCRYPTION_KEY_ALL_USERS, GET_ENCRYPTION_KEY_STATUS,
-    GET_ENCRYPTION_NONCE, ENABLE_VERITY, MEASURE_VERITY, READ_VERITY_METADATA,
+    FITRIM, ENABLE_VERITY, MEASURE_VERITY, READ_VERITY_METADATA,
 ];
 
 #[cfg(test)]

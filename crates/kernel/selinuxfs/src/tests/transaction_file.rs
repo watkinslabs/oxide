@@ -11,7 +11,6 @@
 // `Failed to transition into init label ''`.
 
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec;
 
 use vfs::{Dentry, File, OpenFlags};

@@ -169,14 +169,14 @@ pub(super) fn server_call(args: u64) -> u64 {
     if matches!(request, ServerRequest::Select) { return server_select(args); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let table = cur.thread_group.nt_handles();
-    if matches!(request, ServerRequest::CreateMapping) { return server_create_mapping(args, request_size, &table); }
-    if matches!(request, ServerRequest::OpenMapping) { return server_open_mapping(args, request_size, &table); }
-    if matches!(request, ServerRequest::GetMappingInfo) { return server_get_mapping_info(args, &table); }
-    if matches!(request, ServerRequest::MapView) { return server_reply(args, server_map_view(args, &table)); }
-    if matches!(request, ServerRequest::GetImageMapAddress) { return server_get_image_map_address(args, &table); }
-    if matches!(request, ServerRequest::MapImageView) { return server_map_image_view(args, &table); }
-    if matches!(request, ServerRequest::GetImageViewInfo) { return server_get_image_view_info(args, &table); }
-    if matches!(request, ServerRequest::UnmapView) { return server_reply(args, server_unmap_view(args)); }
+    if matches!(request, ServerRequest::CreateMapping) { return mapping::server_create_mapping(args, request_size, &table); }
+    if matches!(request, ServerRequest::OpenMapping) { return mapping::server_open_mapping(args, request_size, &table); }
+    if matches!(request, ServerRequest::GetMappingInfo) { return mapping::server_get_mapping_info(args, &table); }
+    if matches!(request, ServerRequest::MapView) { return server_reply(args, mapping::server_map_view(args, &table)); }
+    if matches!(request, ServerRequest::GetImageMapAddress) { return mapping::server_get_image_map_address(args, &table); }
+    if matches!(request, ServerRequest::MapImageView) { return mapping::server_map_image_view(args, &table); }
+    if matches!(request, ServerRequest::GetImageViewInfo) { return mapping::server_get_image_view_info(args, &table); }
+    if matches!(request, ServerRequest::UnmapView) { return server_reply(args, mapping::server_unmap_view(args)); }
     let status = match request {
         ServerRequest::CloseHandle => {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };

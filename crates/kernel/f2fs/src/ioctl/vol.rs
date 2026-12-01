@@ -91,29 +91,6 @@ impl<S: SectorSource> Volume<S> {
         b
     }
 
-    /// The password salt the superblock carries, generating one on first ask.
-    ///
-    /// The salt is written through before it is reported, because a caller
-    /// that derived a key from a salt the volume then forgot would be unable
-    /// to open its own files after a remount.
-    /// # C: O(1 block) per copy on first ask
-    pub fn encryption_pwsalt(&mut self, fresh: [u8; 16]) -> Result<[u8; 16], Errno> {
-        let held = crate::sbwrite::edit::pw_salt(&self.sb_raw);
-        if held.iter().any(|b| *b != 0) { return Ok(held); }
-        self.writable_or_err()?;
-        if !crate::sbwrite::edit::set_pw_salt(&mut self.sb_raw, &fresh) { return Err(Errno::Einval); }
-        let ro = !self.writable;
-        if let Err(e) = crate::sbwrite::commit_super(&self.source, &mut self.sb_raw, false, ro,
-                                                     &mut self.sbi) {
-            // A salt that is not on the medium must not exist: a caller would
-            // derive a key from it and lose every file after a remount.
-            let _ = crate::sbwrite::edit::set_pw_salt(&mut self.sb_raw, &[0u8; 16]);
-            return Err(e);
-        }
-        self.adopt_super()?;
-        Ok(fresh)
-    }
-
     /// The blocks `ino`'s compressed clusters saved. # C: O(1 block)
     pub fn compress_blocks(&self, ino: u32) -> Result<u64, Errno> {
         Ok(self.read_inode(ino)?.compr_blocks)
@@ -229,84 +206,6 @@ impl<S: SectorSource> Volume<S> {
         self.stamp_inode(ino, |b| {
             crate::volume::dnode::put32(b, crate::uapi::I_GENERATION, generation);
         })
-    }
-
-    /// Does this mount hold the key a policy names? # C: O(log keys)
-    pub fn holds_encryption_key(&self, id: &crate::crypto::KeyId) -> bool {
-        self.fscrypt_keys.contains_key(id)
-    }
-
-    /// Give an empty directory the policy every file created under it will
-    /// inherit.
-    ///
-    /// Only an empty directory: the policy decides how names and contents are
-    /// written, so applying one to a directory that already holds entries
-    /// would leave the existing ones written under no policy and unreadable
-    /// once the key is added.
-    /// # C: O(1 directory read + attribute write)
-    pub fn set_encryption_policy(&mut self, ino: u32, wire: &[u8]) -> Result<(), Errno> {
-        self.writable_or_err()?;
-        // The policy is stored as an attribute, which may take a block.
-        self.dquot_initialize(ino)?;
-        let inode = self.read_inode(ino)?;
-        let want = super::policy::parse_wire(wire).map_err(|e| e.errno())?;
-        // THE EXISTING POLICY FIRST, before anything about what the inode is.
-        // The reference's order, and it is observable: an inode that already
-        // carries a context is answered about that context, so a non-directory
-        // that somehow has one reports `EEXIST` rather than `ENOTDIR`. Deciding
-        // `ENOTDIR` first would answer a question the caller did not ask.
-        //
-        // Re-applying the SAME policy is how a tool makes sure of one it may
-        // already have set, and must not be an error; a DIFFERENT one is a
-        // second answer to how the directory's children are written. A context
-        // that is THERE but unrecognised is also `EEXIST`: it is a policy this
-        // build cannot compare, which is not a policy it may overwrite.
-        match self.crypt_context(&inode, ino) {
-            Ok(Some(held)) => return if crate::crypto::policy::equal(&held.policy, &want) {
-                Ok(())
-            } else {
-                Err(Errno::Eexist)
-            },
-            // Nothing stored yet. `ENODATA` is the same answer: it is an inode
-            // whose flag says encrypted and which carries no context at all,
-            // which the reference reads as "no policy" and gives one.
-            Ok(None) | Err(Errno::Enodata) => {}
-            Err(Errno::Einval) | Err(Errno::Enopkg) => return Err(Errno::Eexist),
-            Err(e) => return Err(e),
-        }
-        let facts = self.crypt_inode_facts(&inode);
-        if !facts.is_dir { return Err(Errno::Enotdir); }
-        if !self.dir_is_empty(&inode, ino)? { return Err(Errno::Enotempty); }
-        // Last, where the reference puts it: a caller that named a bad policy,
-        // a file, a directory with a different policy or a non-empty one hears
-        // about that first, and only a request that would otherwise have been
-        // honoured is refused for what the volume promises a repair tool.
-        if ino == self.root_ino()
-            && !crate::crypto::support::root_may_be_encrypted(self.sb.feature) {
-            return Err(Errno::Eperm);
-        }
-        let nonce = self.fresh_nonce(ino);
-        let ctx = crate::crypto::policy::Context { policy: want, nonce };
-        let (bytes, used) = crate::crypto::policy::serialize(&ctx);
-        // The context is reached by INDEX rather than by a name a caller
-        // could pass, so it is placed through the attribute list directly.
-        let area = self.xattr_area(&inode, ino)?;
-        let mut attrs = crate::xattr::list(&area).map_err(|_| Errno::Eio)?;
-        attrs.push(crate::xattr::Attr {
-            index: crate::uapi::XATTR_INDEX_ENCRYPTION,
-            name: crate::crypto::uapi::XATTR_NAME.to_vec(),
-            value: bytes[..used].to_vec(),
-        });
-        self.store_xattrs(ino, &attrs)?;
-        self.stamp_inode(ino, |b| {
-            let at = crate::uapi::I_FLAGS;
-            let held = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-            crate::volume::dnode::put32(b, at, held | crate::flags::F2FS_ENCRYPT_FL);
-        })?;
-        // The directory has a context now, so anything resolved for it before
-        // this — under no policy — no longer describes it.
-        self.crypt_forget(ino);
-        Ok(())
     }
 
     /// One kind of a verity file's metadata, from `offset`, at most `length`

@@ -32,6 +32,7 @@ impl Mount {
         self.write_inode_bytes_kind(ino, bytes, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn write_inode_bytes_data(&self, ino: u32, bytes: &[u8]) -> Result<(), MountError> {
         self.write_inode_bytes_kind(ino, bytes, true)
     }
@@ -77,6 +78,7 @@ impl Mount {
     /// extent root has no tail — it rides the inode csum — so this
     /// is only for allocated leaf/interior blocks.
     /// # C: O(bs) csum + 1 block I/O
+    #[cfg(test)]
     pub(crate) fn write_extent_block(&self, ino: u32, gen: u32, lba: u64, buf: &mut Vec<u8>)
         -> Result<(), MountError>
     {

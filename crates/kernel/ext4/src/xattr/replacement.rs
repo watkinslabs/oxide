@@ -3,11 +3,14 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::cell::{Cell, RefCell};
 use crate::{Mount, MountError};
 use super::lifecycle::NewXattrBlock;
-use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN};
+use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_LEN};
 
 #[derive(Clone, Copy)]
 pub(crate) struct XattrUpdate {
     pub(crate) mode: Option<u16>,
+    /// Replacement on-disk `i_flags`.  fscrypt uses this to publish its
+    /// private context and `EXT4_ENCRYPT_FL` under the same journal handle.
+    pub(crate) flags: Option<u32>,
     pub(crate) ctime: vfs::Timespec64,
 }
 
@@ -40,13 +43,13 @@ impl Mount {
             // Inspect current bytes without copying a superblock or adding a
             // mutable feature cache. The guarded publisher below composes a
             // first advertisement with the parent and any orphan/free updates.
-            let feature_byte = SUPERBLOCK_OFFSET + SB_OFF_FEATURE_COMPAT as u64;
+            let feature_byte = self.superblock_offset() + SB_OFF_FEATURE_COMPAT as u64;
             let bs = u64::from(self.sb.block_size);
             let current = self.read_metadata_block_shared(feature_byte / bs)?;
             let off = (feature_byte % bs) as usize;
             let advertise = u32::from_le_bytes(current[off..off + 4].try_into().unwrap()) & COMPAT_EXT_ATTR == 0;
             let feature_index = ranges.len();
-            if advertise { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
+            if advertise { ranges.push((self.superblock_offset(), SUPERBLOCK_LEN)); }
             self.account_i_blocks_delta64(ino, old, new)?;
             let result = self.with_prepared_orphan_add_many(&candidates, &ranges, |index, bytes| {
                 if !waiting.borrow().is_empty() { return Ok(()); }
@@ -91,6 +94,9 @@ impl Mount {
                         if let Some(mode) = update.mode {
                             let kind = u16::from_le_bytes(bytes[..2].try_into().unwrap()) & crate::inode::S_IFMT;
                             bytes[..2].copy_from_slice(&(kind | (mode & 0o7777)).to_le_bytes());
+                        }
+                        if let Some(flags) = update.flags {
+                            bytes[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
                         }
                         crate::timestamp::set_xtime(bytes, self.sb.inode_size as usize, 0x0c, 0x84, update.ctime);
                         crate::csum::stamp_inode_csum(&self.sb, ino, bytes);

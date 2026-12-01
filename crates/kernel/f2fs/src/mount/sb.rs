@@ -19,6 +19,10 @@ pub struct F2fsSuperOps {
 impl SuperOps for F2fsSuperOps {
     fn power_freeze_capable(&self) -> bool { true }
 
+    fn drop_inode(&self, inode: &vfs::Inode) -> bool {
+        inode.nlink() == 0 || fscrypt_vfs::drop_inode(inode)
+    }
+
     /// The counts come from the mount's live accounting, seeded by the
     /// checkpoint. Two counts are reported because a volume can exhaust
     /// either blocks or node slots.
@@ -163,6 +167,8 @@ impl SuperOps for F2fsSuperOps {
     /// which is the recoverable direction: the list is in the checkpoint, so
     /// the next mount frees what this one could not.
     fn evict_inode(&self, inode: &vfs::Inode) {
+        fscrypt_vfs::forget_inode(inode);
+        self.fs.volume.lock().crypt_forget(inode.ino() as u32);
         // Asked for EVERY inode leaving the cache, not only one the volume
         // believes is held: the volume keeps no second record of who has the
         // file open, because this call arriving IS the record that nobody does.

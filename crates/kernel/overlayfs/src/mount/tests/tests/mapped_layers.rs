@@ -30,9 +30,12 @@ fn mounted_layer_paths_retain_maps_through_acl_copyup_and_detached_lookup() {
     let (lower_mount, lower_path) = mounted(&lo, vfs::Idmap::uniform(2000, 0, 100));
     let work_dentry = vfs::Dentry::new(Some(upper_path.dentry().clone()), "workbase".into(), work.as_ref().clone());
     let work_path = upper_path.with_dentry(work_dentry, work.as_ref().clone(), None);
-    let resolve = |name: &str| match name {
-        "/lower" => Ok(lower_path.clone()), "/upper" => Ok(upper_path.clone()),
-        "/work" => Ok(work_path.clone()), _ => Err(Errno::Enoent),
+    let resolved_lower = lower_path.clone();
+    let resolved_upper = upper_path.clone();
+    let resolved_work = work_path.clone();
+    let resolve = move |name: &str| match name {
+        "/lower" => Ok(resolved_lower.clone()), "/upper" => Ok(resolved_upper.clone()),
+        "/work" => Ok(resolved_work.clone()), _ => Err(Errno::Enoent),
     };
     let fs = OverlayFs::open_with_paths(OPTS, &resolve, true, &Cred::root()).unwrap();
     // Retained production paths continue owning the original attachments;

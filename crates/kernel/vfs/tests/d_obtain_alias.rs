@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::sync::Barrier;
 
 use vfs::dcache::d_obtain_alias;
 use vfs::dentry::D_DISCONNECTED;
@@ -99,6 +100,30 @@ fn obtain_alias_idempotent_on_anon() {
     let a2 = d_obtain_alias(vfs::InodeHold::acquire(&inode));
     assert!(Arc::ptr_eq(&a1, &a2), "second call reuses the anon alias");
     assert_eq!(sb.i_aliases(40).len(), 1, "still a single alias");
+}
+
+#[test]
+fn concurrent_obtain_alias_publishes_one_winner() {
+    const THREADS: usize = 32;
+    let sb = mount_ramfs(4);
+    let inode = sb.iget(41, || vfs::InodeHold::adopt(ramdir(&sb, 41)));
+    let start = Arc::new(Barrier::new(THREADS + 1));
+    let mut workers = Vec::new();
+    for _ in 0..THREADS {
+        let inode = inode.clone();
+        let start = start.clone();
+        workers.push(std::thread::spawn(move || {
+            start.wait();
+            d_obtain_alias(vfs::InodeHold::acquire(&inode))
+        }));
+    }
+    start.wait();
+    let aliases: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+
+    assert!(aliases.iter().all(|alias| Arc::ptr_eq(alias, &aliases[0])));
+    let published = sb.i_aliases(41);
+    assert_eq!(published.len(), 1);
+    assert!(Arc::ptr_eq(&published[0], &aliases[0]));
 }
 
 // An sb-less inode still yields a valid anon dentry (alias just unrecorded).

@@ -1,6 +1,43 @@
 use super::*;
 
 impl Ext4FrameStore {
+    /// Zero initialized mappings through the canonical plaintext page cache.
+    /// Holes and unwritten extents already read as zero and stay uninstantiated.
+    /// Caller holds mapping exclusion exclusively. # C: O(mapped blocks)
+    pub(crate) fn zero_mapped_range(&self, start: u64, end: u64) -> KResult<()> {
+        if start >= end { return Ok(()); }
+        let raw = self.st.mount.read_inode(self.ino)
+            .map_err(|e| super::super::fserror::report(&self.st, e))?;
+        let bs = u64::from(self.st.mount.sb.block_size);
+        let mut pos = start;
+        while pos < end {
+            let block = pos / bs;
+            let block_end = end.min((block + 1).saturating_mul(bs));
+            let logical = u32::try_from(block).map_err(|_| VfsError::Efbig)?;
+            match self.st.mount.resolve_pblock_run(&raw, logical) {
+                Ok(_) => {}
+                Err(crate::MountError::NotFound) => { pos = block_end; continue; }
+                Err(e) => return Err(super::super::fserror::report(&self.st, e)),
+            }
+            let idx = pos / PG as u64;
+            let offset = (pos % PG as u64) as usize;
+            let count = (block_end - pos) as usize;
+            let pa = self.lock_cache_page(idx)?;
+            let result: KResult<()> = (|| {
+                let base = pmm::setup::frame_ptr(pa).ok_or(VfsError::Eio)?;
+                self.mark_dirty(idx, self.dirty_mask(pos, block_end));
+                // SAFETY: the canonical cache page is pinned and page-locked;
+                // this block-bounded range stays within its containing page.
+                unsafe { core::ptr::write_bytes(base.add(offset), 0, count); }
+                Ok(())
+            })();
+            self.unlock_cache_page(pa);
+            result?;
+            pos = block_end;
+        }
+        Ok(())
+    }
+
     /// Read-side fill (read(2) / mmap read-fault): copy bytes from the frame
     /// store starting at file offset `off` into `dst`. Short read past i_size;
     /// holes read as zero. Byte-identical to `RootfsState::read_cached`.

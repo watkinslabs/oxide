@@ -58,6 +58,14 @@ pub struct FsFacts {
     pub max_file_bytes: u64,
     /// log2 of the block size.
     pub blkbits: u8,
+    /// Largest directory-entry name the filesystem format can store.
+    pub max_name_len: usize,
+    /// Whether inode numbers remain stable for the lifetime of the volume.
+    pub stable_inodes: bool,
+    /// Whether every inode number fits in 32 bits.
+    pub inodes_32bit: bool,
+    /// Whether policies may select data units smaller than a filesystem block.
+    pub subblock_data_units: bool,
 }
 
 /// What the inode is, for the checks that depend on it.

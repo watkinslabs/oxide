@@ -188,16 +188,66 @@ fn group_inheritance_flags_take_no_value_and_last_alias_wins() {
 }
 
 #[test]
-fn known_unowned_ext4_options_are_refused_instead_of_collected() {
-    for token in [
-        "oldalloc", "orlov", "bh", "min_batch_time=1",
-        "journal_dev=1", "journal_path=/dev/sda",
-        "i_version", "mblk_io_submit", "test_dummy_encryption", "inlinecrypt",
-        "check=none", "reservation", "journal=1",
-    ] {
+fn linux_removed_options_are_accepted_as_compatibility_noops() {
+    let o = Ext4MountOpts::parse(
+        "oldalloc,orlov,bh,nobh,i_version,mblk_io_submit,nomblk_io_submit,prefetch_block_bitmaps,\
+         check=none,nocheck,reservation,noreservation,journal=1",
+    ).expect("Linux Opt_removed names must not break an old fstab");
+    assert!(o.other.is_empty(), "removed ext4 names are known, not generic VFS options");
+    assert_eq!(o.behaviour, crate::mount_opts::Ext4Behaviour::default());
+
+    for malformed in ["oldalloc=1", "check", "journal", "journal=not-a-number"] {
+        assert_eq!(Ext4MountOpts::parse(malformed).err(), Some(VfsError::Einval), "{malformed}");
+    }
+}
+
+#[test]
+fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
+    for token in ["min_batch_time=1"] {
         assert_eq!(Ext4MountOpts::parse(token).err(), Some(VfsError::Einval), "{token}");
     }
     assert_eq!(Ext4MountOpts::parse("rw,relatime").unwrap().other, ["rw", "relatime"]);
+}
+
+#[test]
+fn fscrypt_options_use_the_shared_linux_grammar() {
+    let v2 = Ext4MountOpts::parse("test_dummy_encryption,inlinecrypt").unwrap();
+    assert_eq!(v2.dummy_policy.unwrap().version(), fscrypt::mount::PolicyVersion::V2);
+    assert!(v2.inlinecrypt);
+    let v1 = Ext4MountOpts::parse("test_dummy_encryption=v1").unwrap();
+    assert_eq!(v1.dummy_policy.unwrap().version(), fscrypt::mount::PolicyVersion::V1);
+    assert_eq!(Ext4MountOpts::parse("test_dummy_encryption=v3").err(), Some(VfsError::Einval));
+    assert_eq!(Ext4MountOpts::parse("inlinecrypt=yes").err(), Some(VfsError::Einval));
+    assert_eq!(
+        Ext4MountOpts::parse("test_dummy_encryption=v1,test_dummy_encryption=v2").err(),
+        Some(VfsError::Einval),
+    );
+}
+
+#[test]
+fn alternate_superblock_is_construction_state_in_linux_1k_units() {
+    let o = Ext4MountOpts::parse("sb=32768").expect("backup superblock selector");
+    assert_eq!(o.superblock_1k, Some(32768));
+    assert_eq!(o.superblock_offset(), 32768 * 1024);
+    assert_eq!(Ext4MountOpts::default().superblock_offset(), 1024);
+    for bad in ["sb", "sb=", "sb=-1", "sb=4294967296"] {
+        assert_eq!(Ext4MountOpts::parse(bad).err(), Some(VfsError::Einval), "{bad}");
+    }
+}
+
+#[test]
+fn external_journal_selectors_are_construction_state_and_last_one_wins() {
+    use crate::mount_opts::JournalTarget;
+    let dev = Ext4MountOpts::parse("journal_dev=2049").unwrap();
+    assert_eq!(dev.journal_target, Some(JournalTarget::Dev(2049)));
+    let path = Ext4MountOpts::parse("journal_dev=1,journal_path=/dev/journal0").unwrap();
+    assert_eq!(path.journal_target, Some(JournalTarget::Path("/dev/journal0".into())));
+    let dev = Ext4MountOpts::parse("journal_path=PARTLABEL=journal,journal_dev=7").unwrap();
+    assert_eq!(dev.journal_target, Some(JournalTarget::Dev(7)));
+    for bad in ["journal_dev", "journal_dev=", "journal_dev=0", "journal_dev=-1",
+                "journal_path", "journal_path="] {
+        assert_eq!(Ext4MountOpts::parse(bad).err(), Some(VfsError::Einval), "{bad}");
+    }
 }
 
 #[test]

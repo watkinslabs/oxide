@@ -54,6 +54,87 @@ pub const MAX_HW_WRAPPED_KEY_SIZE: usize = block::crypto::MAX_HW_WRAPPED_KEY_SIZ
 /// is what keys every derivation such a key makes.
 pub const SW_SECRET_SIZE: usize = block::crypto::SW_SECRET_SIZE;
 
+// ------------------------------------------------------------- ioctl ABI
+
+const IOC_NRBITS: u32 = 8;
+const IOC_TYPEBITS: u32 = 8;
+const IOC_SIZEBITS: u32 = 14;
+const IOC_NRSHIFT: u32 = 0;
+const IOC_TYPESHIFT: u32 = IOC_NRSHIFT + IOC_NRBITS;
+const IOC_SIZESHIFT: u32 = IOC_TYPESHIFT + IOC_TYPEBITS;
+const IOC_DIRSHIFT: u32 = IOC_SIZESHIFT + IOC_SIZEBITS;
+const IOC_WRITE: u32 = 1;
+const IOC_READ: u32 = 2;
+const FS_IOC_MAGIC: u32 = b'f' as u32;
+
+const fn ioc(dir: u32, nr: u32, size: u32) -> u32 {
+    (dir << IOC_DIRSHIFT) | (FS_IOC_MAGIC << IOC_TYPESHIFT)
+        | (nr << IOC_NRSHIFT) | (size << IOC_SIZESHIFT)
+}
+const fn ior(nr: u32, size: u32) -> u32 { ioc(IOC_READ, nr, size) }
+const fn iow(nr: u32, size: u32) -> u32 { ioc(IOC_WRITE, nr, size) }
+const fn iowr(nr: u32, size: u32) -> u32 { ioc(IOC_READ | IOC_WRITE, nr, size) }
+
+pub const POLICY_V1_SIZE: u32 = 12;
+pub const POLICY_V2_SIZE: u32 = 24;
+pub const PWSALT_SIZE: u32 = 16;
+pub const FILE_NONCE_WIRE_SIZE: u32 = FILE_NONCE_SIZE as u32;
+pub const POLICY_EX_STUB_SIZE: u32 = 9;
+pub const POLICY_EX_ARG_SIZE: u32 = 32;
+pub const KEY_SPECIFIER_SIZE: u32 = 40;
+pub const ADD_KEY_ARG_SIZE: u32 = 80;
+pub const REMOVE_KEY_ARG_SIZE: u32 = 64;
+pub const KEY_STATUS_ARG_SIZE: u32 = 128;
+
+pub const SET_ENCRYPTION_POLICY: u32 = ior(19, POLICY_V1_SIZE);
+pub const GET_ENCRYPTION_PWSALT: u32 = iow(20, PWSALT_SIZE);
+pub const GET_ENCRYPTION_POLICY: u32 = iow(21, POLICY_V1_SIZE);
+pub const GET_ENCRYPTION_POLICY_EX: u32 = iowr(22, POLICY_EX_STUB_SIZE);
+pub const ADD_ENCRYPTION_KEY: u32 = iowr(23, ADD_KEY_ARG_SIZE);
+pub const REMOVE_ENCRYPTION_KEY: u32 = iowr(24, REMOVE_KEY_ARG_SIZE);
+pub const REMOVE_ENCRYPTION_KEY_ALL_USERS: u32 = iowr(25, REMOVE_KEY_ARG_SIZE);
+pub const GET_ENCRYPTION_KEY_STATUS: u32 = iowr(26, KEY_STATUS_ARG_SIZE);
+pub const GET_ENCRYPTION_NONCE: u32 = ior(27, FILE_NONCE_WIRE_SIZE);
+
+pub const ADD_KEY_SPECIFIER: usize = 0;
+pub const ADD_KEY_RAW_SIZE: usize = 40;
+pub const ADD_KEY_KEY_ID: usize = 44;
+pub const ADD_KEY_FLAGS: usize = 48;
+pub const ADD_KEY_RESERVED: usize = 52;
+pub const ADD_KEY_RESERVED_WORDS: usize = 7;
+pub const ADD_KEY_RAW: usize = 80;
+pub const MAX_RAW_KEY: usize = MAX_RAW_KEY_SIZE;
+pub const ADD_KEY_FLAG_HW_WRAPPED: u32 = 0x0000_0001;
+pub const REMOVE_KEY_SPECIFIER: usize = 0;
+pub const REMOVE_KEY_REMOVAL_STATUS: usize = 40;
+pub const REMOVE_KEY_RESERVED: usize = 44;
+pub const REMOVE_KEY_RESERVED_WORDS: usize = 5;
+pub const KEY_STATUS_SPECIFIER: usize = 0;
+pub const KEY_STATUS_RESERVED: usize = 40;
+pub const KEY_STATUS_RESERVED_WORDS: usize = 6;
+pub const KEY_STATUS_STATUS: usize = 64;
+pub const KEY_STATUS_FLAGS: usize = 68;
+pub const KEY_STATUS_USER_COUNT: usize = 72;
+pub const KEY_STATUS_OUT_RESERVED: usize = 76;
+pub const KEY_STATUS_OUT_RESERVED_WORDS: usize = 13;
+pub const POLICY_EX_SIZE_FIELD: usize = 0;
+pub const POLICY_EX_POLICY: usize = 8;
+pub const SPEC_TYPE: usize = 0;
+pub const SPEC_RESERVED: usize = 4;
+pub const SPEC_UNION: usize = 8;
+pub const KEY_SPEC_TYPE_DESCRIPTOR: u32 = 1;
+pub const KEY_SPEC_TYPE_IDENTIFIER: u32 = 2;
+pub const KEY_REMOVAL_STATUS_FLAG_FILES_BUSY: u32 = 0x01;
+pub const KEY_REMOVAL_STATUS_FLAG_OTHER_USERS: u32 = 0x02;
+pub const KEY_STATUS_ABSENT: u32 = 1;
+pub const KEY_STATUS_PRESENT: u32 = 2;
+pub const KEY_STATUS_INCOMPLETELY_REMOVED: u32 = 3;
+pub const KEY_STATUS_FLAG_ADDED_BY_SELF: u32 = 0x01;
+/// Keyring type whose payload supplies an fscrypt master key by serial.
+pub const PROVISIONING_KEY_TYPE: &str = "fscrypt-provisioning";
+/// Type and flags words preceding key bytes in a provisioning payload.
+pub const PROVISIONING_PAYLOAD_HEAD: usize = 8;
+
 // ------------------------------------------------------------ context layout
 
 /// v1 context: version, two modes, flags, the 8-byte descriptor, the nonce.
@@ -120,18 +201,12 @@ pub const NOKEY_NAME_MAX_ENCODED: usize = (NOKEY_NAME_MAX * 4).div_ceil(3);
 
 const _: () = assert!(NOKEY_NAME_MAX == 189);
 const _: () = assert!(NOKEY_NAME_MAX_ENCODED == 252);
-const _: () = assert!(NOKEY_NAME_MAX_ENCODED <= crate::uapi::NAME_LEN);
+/// Largest filename supported by the fscrypt userspace encoding.
+pub const NAME_MAX: usize = 255;
+const _: () = assert!(NOKEY_NAME_MAX_ENCODED <= NAME_MAX);
 
 /// Widest IV any mode uses.
 pub const MAX_IV_SIZE: usize = 32;
 
-// --------------------------------------------------------- volume-level facts
-
-/// This format's inode numbers fit in 32 bits and are never renumbered, which
-/// is what the two inode-in-the-IV policies require of a volume.
-pub const HAS_32BIT_INODES: bool = true;
-pub const HAS_STABLE_INODES: bool = true;
-/// A data unit may be smaller than a block on this format.
-pub const SUPPORTS_SUBBLOCK_DATA_UNITS: bool = true;
 /// Smallest log2 data-unit size a policy may name.
 pub const MIN_LOG2_DATA_UNIT_SIZE: u8 = 9;

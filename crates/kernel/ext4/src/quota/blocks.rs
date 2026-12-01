@@ -59,18 +59,18 @@ pub(super) fn write_qblk(m: &Mount, ino: u32, inode: &Inode, blk: u32, buf: &[u8
 
 /// Admit one logical qtree write before preparing its metadata ranges.
 /// # C: O(1)
-pub(super) fn prepare_qblk_write(m: &Mount) -> vfs::KResult<()> {
+pub(super) fn prepare_qblk_write(_m: &Mount) -> vfs::KResult<()> {
     #[cfg(not(target_os = "oxide-kernel"))]
-    if m.faults.next_quota_qblk_write.swap(false, core::sync::atomic::Ordering::AcqRel) { return Err(vfs::VfsError::Eio); }
+    if _m.faults.next_quota_qblk_write.swap(false, core::sync::atomic::Ordering::AcqRel) { return Err(vfs::VfsError::Eio); }
     #[cfg(not(target_os = "oxide-kernel"))]
     {
-        let n = m.faults.quota_qblk_write_after.load(core::sync::atomic::Ordering::Acquire);
+        let n = _m.faults.quota_qblk_write_after.load(core::sync::atomic::Ordering::Acquire);
         if n != 0 {
             if n == 1 {
-                m.faults.quota_qblk_write_after.store(0, core::sync::atomic::Ordering::Release);
+                _m.faults.quota_qblk_write_after.store(0, core::sync::atomic::Ordering::Release);
                 return Err(vfs::VfsError::Eio);
             }
-            let _ = m.faults.quota_qblk_write_after.compare_exchange(
+            let _ = _m.faults.quota_qblk_write_after.compare_exchange(
                 n, n - 1,
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Acquire,

@@ -14,7 +14,7 @@ pub(super) fn publish(hwnd: u64) -> Result<(), ()> {
 pub(super) fn destroy_dc(hwnd: u32) {
     assert!(nt_window::GUI.unlocked());
     assert!(PUBLISHED.lock().unwrap().is_some(), "unexpected destruction");
-    nt_gdi::GDI.lock()[0].state.destroy_window_dc(hwnd);
+    assert!(nt_gdi::GDI.lock()[0].state.destroy_window_dc(hwnd).is_ok());
 }
 
 #[test]

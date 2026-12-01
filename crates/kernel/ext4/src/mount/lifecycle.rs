@@ -1,7 +1,7 @@
 use crate::mount::{Mount, MountError};
 use crate::superblock::{
     COMPAT_DIR_INDEX, COMPAT_ORPHAN_FILE, RO_COMPAT_ORPHAN_PRESENT, SB_OFF_FEATURE_RO_COMPAT, SB_OFF_FLAGS, SIGNED_HASH, UNSIGNED_HASH, EXT4_ERROR_FS, EXT4_VALID_FS, INCOMPAT_RECOVER, SB_OFF_FEATURE_INCOMPAT, SB_OFF_MNT_COUNT,
-    SB_OFF_MTIME, SB_OFF_STATE, SB_OFF_WTIME, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET,
+    SB_OFF_MTIME, SB_OFF_STATE, SB_OFF_WTIME, SUPERBLOCK_LEN,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -24,8 +24,9 @@ impl Mount {
         self.commit_batch_inner()?;
         self.checkpoint_pending()?;
         let bs = u64::from(self.sb.block_size);
-        let lba = SUPERBLOCK_OFFSET / bs;
-        let off = (SUPERBLOCK_OFFSET % bs) as usize;
+        let superblock_offset = self.superblock_offset();
+        let lba = superblock_offset / bs;
+        let off = (superblock_offset % bs) as usize;
         let mut block = self.read_metadata_block(lba)?;
         let sb = &mut block[off..off + SUPERBLOCK_LEN];
         let current = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
@@ -105,11 +106,14 @@ impl Mount {
     pub(crate) fn admit_writable_remount(&self, ext3: bool) -> vfs::KResult<()> {
         use vfs::VfsError::{Einval, Eio, Erofs};
         if self.dev.is_read_only() { return Err(Erofs); }
-        let bytes = self.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN).map_err(|_| Eio)?;
+        let bytes = self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN).map_err(|_| Eio)?;
         let sb = crate::superblock::Superblock::parse(&bytes).map_err(|_| Eio)?;
         if !crate::csum::verify_superblock_csum(&sb, &bytes) { return Err(Eio); }
         if sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0 { return Err(Erofs); }
-        if ext3 { Self::mount_defaults(&*self.dev, Some(false)).map_err(|_| Erofs)?; }
+        if ext3 {
+            Self::mount_defaults(&*self.dev, Some(false), self.superblock_offset())
+                .map_err(|_| Erofs)?;
+        }
         if (self.behaviour().noload && sb.feature_incompat & INCOMPAT_RECOVER != 0)
             || self.read_sb_last_orphan().map_err(|_| Eio)? != 0
             || (sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0

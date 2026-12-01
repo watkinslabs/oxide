@@ -1,33 +1,24 @@
 use super::*;
+use block::{BlockOp, BlockRequest};
 
 const MAX_TREE_GROWTH_STEPS: usize = 256;
+const SECTOR: u32 = 512;
 
 /// Grow real sparse extents until the rightmost leaf is full at the required
 /// depth. No on-disk header capacities or mappings are modified out of band.
 pub(super) fn fill_rightmost_leaf(
     disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32, depth: u16,
+    ancestor_full: bool,
 ) -> u64 {
-    fill_until(disk, m, ino, depth,
-        |root, _, leaf| root.depth == depth && leaf.entries == leaf.max)
-}
-
-/// Grow the valid depth-one tree to the state immediately before root growth:
-/// both the root index and its rightmost leaf have no free entry.
-pub(super) fn fill_root_and_rightmost_leaf(
-    disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32,
-) -> u64 {
-    fill_until(disk, m, ino, 1, |root, _, leaf|
-        root.depth == 1 && root.entries == root.max && leaf.entries == leaf.max)
-}
-
-/// Grow the valid depth-two tree until its rightmost index and leaf are full.
-pub(super) fn fill_parent_and_rightmost_leaf(
-    disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32,
-) -> u64 {
-    fill_until(disk, m, ino, 2, |root, parent, leaf|
-        root.depth == 2
-            && parent.is_some_and(|parent| parent.entries == parent.max)
-            && leaf.entries == leaf.max)
+    fill_until(disk, m, ino, depth, |root, parent, leaf| {
+        if root.depth != depth || leaf.entries != leaf.max { return false; }
+        if !ancestor_full { return true; }
+        match depth {
+            1 => root.entries == root.max,
+            2 => parent.is_some_and(|parent| parent.entries == parent.max),
+            _ => false,
+        }
+    })
 }
 
 fn fill_until(

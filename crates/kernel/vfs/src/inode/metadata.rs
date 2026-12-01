@@ -276,6 +276,26 @@ impl Inode {
     pub fn private_arc<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         self.i_private.clone().downcast::<T>().ok()
     }
+
+    /// Typed snapshot of `i_crypt_info`. Common fscrypt owns the concrete
+    /// object; filesystems only invoke its adapters. # C: O(1)
+    pub fn crypt_info_as<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.i_crypt_info.lock().as_ref()?.clone().downcast::<T>().ok()
+    }
+
+    /// Publish `i_crypt_info` once and return the canonical winner. A type
+    /// mismatch means a non-fscrypt owner occupied the reserved slot. # C: O(1)
+    pub fn install_crypt_info<T: Any + Send + Sync>(&self, info: Arc<T>) -> Option<Arc<T>> {
+        let mut slot = self.i_crypt_info.lock();
+        if let Some(current) = slot.as_ref() { return current.clone().downcast::<T>().ok(); }
+        *slot = Some(info.clone());
+        Some(info)
+    }
+
+    /// Clear the fscrypt-owned inode information during key removal or
+    /// eviction. The context remains on disk and may be resolved again. # C: O(1)
+    /// Clear resolved encryption state during final inode eviction. # C: O(1)
+    pub fn clear_crypt_info(&self) { *self.i_crypt_info.lock() = None; }
     /// Per-inode epoll subscribers. # C: O(1)
     pub fn poll_subscribers(&self) -> Option<&PollSubscribers> { self.poll_subs.as_deref() }
     /// Clone the `Arc` backing the per-inode epoll subscriber set — a backend

@@ -7,6 +7,7 @@ use alloc::string::{String, ToString};
 use vfs::{KResult, VfsError};
 
 use super::ctx::Ext4MountOpts;
+use super::ctx::JournalTarget;
 use super::flags::*;
 
 /// Quota classes that have a journalled-quota-file mount option.
@@ -37,17 +38,44 @@ impl Ext4MountOpts {
                 Some(i) => (&tok[..i], Some(&tok[i + OPT_ASSIGN.len_utf8()..])),
                 None => (tok, None),
             };
+            if key == "sb" {
+                let raw = val.ok_or(VfsError::Einval)?;
+                self::parse_superblock_1k(raw).map(|block| o.superblock_1k = Some(block))?;
+                continue;
+            }
+            if key == "journal_dev" {
+                let dev = val.ok_or(VfsError::Einval)?.parse::<u32>()
+                    .map_err(|_| VfsError::Einval)?;
+                if dev == 0 { return Err(VfsError::Einval); }
+                o.journal_target = Some(JournalTarget::Dev(dev));
+                continue;
+            }
+            if key == "journal_path" {
+                let path = val.ok_or(VfsError::Einval)?;
+                if path.is_empty() { return Err(VfsError::Einval); }
+                o.journal_target = Some(JournalTarget::Path(path.into()));
+                continue;
+            }
+            if key == "test_dummy_encryption" {
+                o.dummy_policy = Some(fscrypt::mount::parse_dummy(o.dummy_policy, val)
+                    .map_err(|_| VfsError::Einval)?);
+                continue;
+            }
+            if key == "inlinecrypt" {
+                if val.is_some() { return Err(VfsError::Einval); }
+                o.inlinecrypt = true;
+                continue;
+            }
             if o.parse_one(key, val)? { continue; }
             // A behavioural option is acted on, not collected: a key that
             // reaches `other` is a key nothing in this filesystem reads.
             if o.behaviour.parse_one(key, val)? {
-                if matches!(key, "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups") { o.grpid_specified = true; }
-                if key == "errors" { o.errors_specified = true; }
                 if key == "data" { o.data_specified = true; }
                 if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
                 continue;
             }
-            if unsupported_ext4_option(key) { return Err(VfsError::Einval); }
+            if parse_removed_ext4_option(key, val)? { continue; }
+            if unavailable_ext4_option(key) { return Err(VfsError::Einval); }
             o.other.push(tok.to_string());
         }
         Ok(o)
@@ -127,15 +155,47 @@ impl Ext4MountOpts {
     }
 }
 
-/// Known ext4 options whose Linux behavior has no owner in this tree. Generic
-/// VFS tokens (`rw`, `relatime`, …) remain in `other`; these are refused so a
-/// caller cannot mistake admission for an applied filesystem policy.
-fn unsupported_ext4_option(key: &str) -> bool {
+/// Linux's `Opt_removed` compatibility surface. These names intentionally
+/// change no state: current Linux accepts them, warns, and continues so old
+/// fstab entries do not make a filesystem unmountable. Keep the value-shape
+/// checks here as well because the legacy `mount(2)` data-string path does not
+/// pass through the fs-parameter table first. # C: O(len(value))
+fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
+    let removed = match key {
+        "oldalloc" | "orlov" | "bh" | "nobh" | "i_version" |
+        "mblk_io_submit" | "nomblk_io_submit" | "prefetch_block_bitmaps" | "nocheck" |
+        "reservation" | "noreservation" => {
+            if val.is_some() { return Err(VfsError::Einval); }
+            true
+        }
+        "check" => {
+            if val.is_none() { return Err(VfsError::Einval); }
+            true
+        }
+        "journal" => {
+            let _ = val.ok_or(VfsError::Einval)?.parse::<u32>().map_err(|_| VfsError::Einval)?;
+            true
+        }
+        _ => false,
+    };
+    #[cfg(all(target_os = "oxide-kernel", feature = "debug-mount"))]
+    if removed {
+        klog::write_raw(b"ext4: ignoring removed mount option ");
+        klog::write_raw(key.as_bytes());
+        klog::write_raw(b"\n");
+    }
+    Ok(removed)
+}
+
+/// Known live ext4 options whose Linux behavior has no owner in this tree.
+/// Generic VFS tokens (`rw`, `relatime`, …) remain in `other`; these are
+/// refused so a caller cannot mistake admission for applied policy.
+fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "sb" | "nouid32" | "debug" | "oldalloc" | "orlov" | "bh" | "nobh" |
-        "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
-        "i_version" | "debug_want_extra_isize" |
-        "mblk_io_submit" | "nomblk_io_submit" | "test_dummy_encryption" |
-        "inlinecrypt" | "check" | "nocheck" | "reservation" | "noreservation" |
-        "journal")
+        "min_batch_time" | "max_batch_time")
+}
+
+/// Legacy mount data is text even though fsconfig presents `sb=` as u32.
+fn parse_superblock_1k(value: &str) -> KResult<u32> {
+    value.parse::<u32>().map_err(|_| VfsError::Einval)
 }

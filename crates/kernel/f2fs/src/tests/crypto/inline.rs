@@ -154,7 +154,7 @@ fn each_derivation_rule_asks_for_the_width_it_actually_uses() {
 
 #[test]
 fn a_bigger_volume_asks_for_a_wider_number() {
-    let big = crate::crypto::policy::FsFacts { max_file_bytes: u64::MAX, blkbits: 12 };
+    let big = crate::crypto::policy::FsFacts { max_file_bytes: u64::MAX, ..fs() };
     // 64 bits of offset less 12 of unit leaves 52, which needs seven bytes.
     assert_eq!(inline::dun_bytes(&default_v2(), &big, 12), 7);
 }

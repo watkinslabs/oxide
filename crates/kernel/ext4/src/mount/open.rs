@@ -31,17 +31,19 @@ impl Mount {
     pub(crate) fn behaviour_from_device(dev: &dyn block::BlockDevice)
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
-        Self::mount_defaults(dev, None)
+        Self::mount_defaults(dev, None, SUPERBLOCK_OFFSET)
     }
 
     /// The ext3 mount type accepts journaled legacy feature sets. Validate
     /// these before any journal recovery or mount-time writes. # C: O(1) I/O
-    pub(crate) fn mount_defaults(dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>)
+    pub(crate) fn mount_defaults(
+        dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>, superblock_offset: u64,
+    )
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
         use crate::superblock::{COMPAT_HAS_JOURNAL, INCOMPAT_FILETYPE, INCOMPAT_META_BG,
             INCOMPAT_RECOVER, RO_COMPAT_BTREE_DIR, RO_COMPAT_LARGE_FILE, RO_COMPAT_SPARSE_SUPER};
-        let sb_bytes = read_byte_range(dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+        let sb_bytes = read_byte_range(dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
         if let Some(readonly) = ext3_readonly {
             let incompat = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG;
@@ -59,8 +61,18 @@ impl Mount {
             && sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE == 0 {
             return Err(MountError::UnsupportedFeature);
         }
+        let want_extra_isize = if sb.inode_size > crate::csum::EXT4_GOOD_OLD_INODE_SIZE as u16 {
+            let mut wanted = crate::mount_opts::behaviour::DEFAULT_WANT_EXTRA_ISIZE;
+            if sb.feature_ro_compat & crate::superblock::RO_COMPAT_EXTRA_ISIZE != 0 {
+                wanted = wanted.max(u32::from(sb.min_extra_isize))
+                    .max(u32::from(sb.want_extra_isize));
+            }
+            wanted
+        } else { 0 };
         Ok(crate::mount_opts::Ext4Behaviour {
             grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
+            no_uid32: sb.default_mount_opts & crate::superblock::DEFM_UID16 != 0,
+            want_extra_isize,
             ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
         })
     }
@@ -93,7 +105,8 @@ impl Mount {
         ctx: &mut crate::Ext4MountOpts, read_only: bool,
     ) -> Result<Self, MountError> {
         let behaviour = ctx.behaviour;
-        let sb_bytes = read_byte_range(&*dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+        let superblock_offset = ctx.superblock_offset();
+        let sb_bytes = read_byte_range(&*dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
         let read_only = read_only || sb.feature_ro_compat & crate::superblock::RO_COMPAT_READONLY != 0;
         if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
@@ -102,6 +115,11 @@ impl Mount {
                 || sb.block_size as u64 != hal::PAGE_SIZE_BYTES
                 || mappable_dax_region(&*dev).is_none())
         { return Err(MountError::UnsupportedFeature); }
+        let max_extra_isize = u32::from(sb.inode_size)
+            .saturating_sub(crate::csum::EXT4_GOOD_OLD_INODE_SIZE as u32);
+        if behaviour.want_extra_isize > max_extra_isize {
+            return Err(MountError::UnsupportedFeature);
+        }
         // Feature gating (Linux EXT4_FEATURE_{INCOMPAT,RO_COMPAT}_SUPP): refuse a
         // fs whose INCOMPAT bits we don't implement (layout would be misread) or
         // whose RO_COMPAT bits we can't safely write (no RO-mount path yet).
@@ -131,12 +149,17 @@ impl Mount {
         // s_checksum does not match (Linux ext4_superblock_csum_verify → EFSBADCRC).
         // No-op without metadata_csum.
         if !crate::csum::verify_superblock_csum(&sb, &sb_bytes) {
-            super::super::first_csum_failure(b"superblock", SUPERBLOCK_OFFSET, 0);
+            super::super::first_csum_failure(b"superblock", superblock_offset, 0);
             return Err(MountError::BadChecksum);
+        }
+        let external_journal = if behaviour.noload { None }
+            else { resolve_external_journal(&sb, ctx, read_only)? };
+        if sb.journal_inum != 0 && external_journal.is_some() {
+            return Err(MountError::UnsupportedFeature);
         }
         let groups = sb.group_count() as usize;
         let dsize = gdt::desc_size_for(&sb) as usize;
-        let gdt_byte_offset = gdt_byte_offset_for(&sb);
+        let gdt_byte_offset = gdt_byte_offset_for(&sb, superblock_offset);
         let gdt_len = groups * dsize;
         let gdt_buf = if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
             read_byte_range(&*dev, gdt_byte_offset, gdt_len)?
@@ -145,7 +168,7 @@ impl Mount {
             let blocks = (gdt_len as u64).div_ceil(bs);
             let mut packed = alloc::vec![0u8; gdt_len];
             for block in 0..blocks {
-                let off = gdt_block_byte_offset_for(&sb, block as u32);
+                let off = gdt_block_byte_offset_for(&sb, superblock_offset, block as u32);
                 let bytes = read_byte_range(&*dev, off, bs as usize)?;
                 let lo = (block * bs) as usize;
                 let hi = core::cmp::min(lo + bs as usize, gdt_len);
@@ -162,13 +185,15 @@ impl Mount {
                 if off + dsize > gdt_buf.len()
                     || !crate::csum::verify_group_desc_csum(&sb, n as u32, &gdt_buf[off..off + dsize]) {
                     let desc_block = (off / sb.block_size as usize) as u32;
-                    let desc_off = gdt_block_byte_offset_for(&sb, desc_block);
+                    let desc_off = gdt_block_byte_offset_for(&sb, superblock_offset, desc_block);
                     super::super::first_csum_failure(b"group-desc", n as u64, desc_off);
                     return Err(MountError::BadChecksum);
                 }
             }
         }
-        let system_zones = super::super::validity::build_system_zones(&sb, &gdt_buf);
+        let system_zones = super::super::validity::build_system_zones(
+            &sb, superblock_offset, &gdt_buf,
+        );
         let state = MountState {
             gdt_len,
             running_buffers: None,
@@ -203,7 +228,20 @@ impl Mount {
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
         let overhead_blocks = sb.group_metadata_overhead();
-        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+        let (journal_backing, external_header, persist_journal_dev) = match external_journal {
+            Some((claim, start, len, header, persist)) =>
+                (super::super::JournalBacking::External { claim, start, len }, header, persist),
+            None if !behaviour.noload && sb.journal_inum != 0 =>
+                (super::super::JournalBacking::Internal, None, None),
+            None => (super::super::JournalBacking::None, None, None),
+        };
+        let has_journal_feature = sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0;
+        if (!has_journal_feature && !matches!(journal_backing, super::super::JournalBacking::None))
+            || (has_journal_feature && !behaviour.noload
+                && matches!(journal_backing, super::super::JournalBacking::None)) {
+            return Err(MountError::UnsupportedFeature);
+        }
+        let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        orphan_lock: sched::live::Mutex::new(()),
                        background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]
@@ -223,7 +261,7 @@ impl Mount {
                        #[cfg(not(target_os = "oxide-kernel"))]
                        test_cred: sync::Spinlock::new(None) };
         let mut revoke_available = false;
-        let mut journal_header = None;
+        let mut journal_header = external_header;
         if m.sb.journal_inum != 0 {
             // The advertised journal is a required metadata owner. Ignoring a
             // failed read/map here would omit its blocks from system_zones and
@@ -257,12 +295,22 @@ impl Mount {
         m.opts.lock().behaviour = ctx.behaviour;
         m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(
             &header, &bytes, ctx.behaviour, &m.sb)).transpose()?;
+        if let Some(dev_t) = persist_journal_dev {
+            persist_external_journal_dev(&mut m, dev_t)?;
+        }
+        #[cfg(feature = "debug-mount")]
+        m.debug_mount_state();
         let needs_recovery = m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
         match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
             Err(_) => return Err(MountError::UnsupportedFeature),
             Ok(crate::mount_opts::JournalRecovery::Replay) if needs_recovery => {
                 if m.dev.is_read_only() { return Err(MountError::ReadOnly); }
-                if m.sb.journal_inum == 0 { return Err(MountError::UnsupportedFeature); }
+                if m.journal_backing.device(&m.dev).is_some_and(|dev| dev.is_read_only()) {
+                    return Err(MountError::ReadOnly);
+                }
+                if matches!(m.journal_backing, super::super::JournalBacking::None) {
+                    return Err(MountError::UnsupportedFeature);
+                }
                 m.recover_journal()?;
             }
             Ok(_) => {}
@@ -272,6 +320,65 @@ impl Mount {
         if cleanup_orphans { m.finish_orphan_recovery(read_only)?; }
         Ok(m)
     }
+}
+
+/// Resolve and validate an external journal before the mount takes ownership.
+/// The returned claim is the sole lifetime token retained by `Mount`.
+fn resolve_external_journal(
+    sb: &Superblock, ctx: &crate::Ext4MountOpts, read_only: bool,
+) -> Result<Option<(block::registry::DeviceClaim, u64, u64,
+                    Option<(crate::jbd2::JournalSuperblock, Vec<u8>)>, Option<u32>)>, MountError> {
+    use crate::mount_opts::JournalTarget;
+    use crate::superblock::{INCOMPAT_JOURNAL_DEV, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+
+    let claim = match &ctx.journal_target {
+        Some(JournalTarget::Dev(dev)) => block::registry::claim_target_dev(*dev),
+        Some(JournalTarget::Path(path)) => block::registry::claim_target_spec(path.as_bytes()),
+        None if sb.journal_dev != 0 => block::registry::claim_target_dev(sb.journal_dev),
+        None => return Ok(None),
+    }.ok_or(MountError::NotFound)?;
+    let dev = claim.device();
+    let persist = (ctx.journal_target.is_some() && !read_only && claim.dev_t() != sb.journal_dev)
+        .then_some(claim.dev_t());
+    if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
+    if sb.block_size < dev.block_size() { return Err(MountError::UnsupportedFeature); }
+
+    let raw = read_byte_range(&*dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+    let journal_sb = Superblock::parse(&raw)?;
+    if journal_sb.feature_incompat & INCOMPAT_JOURNAL_DEV == 0
+        || journal_sb.uuid != sb.journal_uuid {
+        return Err(MountError::UnsupportedFeature);
+    }
+    if !crate::csum::verify_superblock_csum(&journal_sb, &raw) {
+        return Err(MountError::BadChecksum);
+    }
+    let start = SUPERBLOCK_OFFSET / u64::from(sb.block_size) + 1;
+    let len = journal_sb.blocks_count();
+    let end = start.checked_add(len).and_then(|blocks| blocks.checked_mul(u64::from(sb.block_size)))
+        .ok_or(MountError::BlockIo)?;
+    let capacity = dev.capacity_blocks().checked_mul(u64::from(dev.block_size()))
+        .ok_or(MountError::BlockIo)?;
+    if len == 0 || end > capacity { return Err(MountError::BlockIo); }
+    let bytes = read_byte_range(&*dev, start * u64::from(sb.block_size), sb.block_size as usize)?;
+    let header = crate::jbd2::JournalSuperblock::parse(&bytes)
+        .map_err(crate::journal::map_journal_superblock_error)?;
+    header.validate_backing(sb.block_size, len)
+        .map_err(crate::journal::map_journal_superblock_error)?;
+    let off = crate::jbd2::superblock::NR_USERS_OFFSET;
+    let nr_users = u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
+    if nr_users != 1 { return Err(MountError::UnsupportedFeature); }
+    Ok(Some((claim, start, len, Some((header, bytes)), persist)))
+}
+
+/// Persist a successful explicit external-journal override in the selected
+/// filesystem superblock, matching ext4's post-load `s_journal_dev` update.
+fn persist_external_journal_dev(mount: &mut Mount, dev_t: u32) -> Result<(), MountError> {
+    use crate::superblock::{SB_OFF_JOURNAL_DEV, SUPERBLOCK_LEN};
+    let mut bytes = read_byte_range(&*mount.dev, mount.superblock_offset(), SUPERBLOCK_LEN)?;
+    bytes[SB_OFF_JOURNAL_DEV..SB_OFF_JOURNAL_DEV + 4].copy_from_slice(&dev_t.to_le_bytes());
+    mount.sb.journal_dev = dev_t;
+    crate::csum::stamp_superblock_csum(&mount.sb, &mut bytes);
+    super::super::io_write_byte_range(&*mount.dev, mount.superblock_offset(), &bytes)
 }
 
 fn mappable_dax_region(dev: &dyn block::BlockDevice) -> Option<block::DaxRegion> {

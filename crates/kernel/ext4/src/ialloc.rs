@@ -18,10 +18,13 @@ use crate::mount::{Mount, MountError};
 
 mod credits;
 mod create;
+mod create_metadata;
 mod create_cleanup;
 mod anonymous;
 mod orphan;
 mod project;
+
+pub(crate) use create_metadata::CreateMetadata;
 
 /// On-disk inode byte offset of `i_generation` — the inode's INCARNATION
 /// number, bumped every time the number is reallocated to a new object. It is
@@ -93,17 +96,6 @@ impl UnlinkOutcome {
     pub fn orphaned(&self) -> bool { self.links == 0 }
 }
 
-/// Stamp owner ids into a fresh on-disk inode buffer: low u16 into `i_uid`
-/// @0x02 / `i_gid` @0x18, high u16 into osd2 `l_i_uid_high` @0x78 /
-/// `l_i_gid_high` @0x7A (matching `Inode::parse`). `bytes` must be a full
-/// inode (≥128 B; 0x7A..0x7C is in range for every inode size). # C: O(1)
-fn stamp_owner(bytes: &mut [u8], uid: u32, gid: u32) {
-    bytes[0x02..0x04].copy_from_slice(&((uid & 0xFFFF) as u16).to_le_bytes());
-    bytes[0x18..0x1A].copy_from_slice(&((gid & 0xFFFF) as u16).to_le_bytes());
-    bytes[0x78..0x7A].copy_from_slice(&((uid >> 16) as u16).to_le_bytes());
-    bytes[0x7A..0x7C].copy_from_slice(&((gid >> 16) as u16).to_le_bytes());
-}
-
 impl Mount {
     /// Allocate one previously-free inode. Searches groups from
     /// `hint` forward. Returns the 1-indexed inode number with
@@ -111,11 +103,6 @@ impl Mount {
     /// # C: O(N_groups * block_size) worst-case
     pub fn alloc_inode(&self, hint: u32) -> Result<u32, MountError> {
         self.run_journaled(self.inode_allocation_credits()?, |m| m.alloc_inode_inner(hint, false))
-    }
-
-    /// Allocate an inode while the caller owns the journal transaction. # C: O(N_groups * block_size)
-    pub(crate) fn alloc_inode_in_transaction(&self, hint: u32) -> Result<u32, MountError> {
-        self.alloc_inode_typed_in_transaction(hint, false)
     }
 
     /// Allocate one typed inode, publishing directory accounting with its bitmap.
@@ -387,7 +374,7 @@ impl Mount {
         }
         self.inherit_inode_flags_project_from(parent, mode, &mut bytes)?;
         self.write_inode_bytes(ino, &bytes)?;
-        let mut node = Inode::parse(&bytes, &self.sb)?;
+        let mut node = self.parse_inode(&bytes)?;
         node.ino = ino; // stamp so dir/extent-block verify can key the inode seed
         Ok((node, bytes))
     }
@@ -397,13 +384,13 @@ impl Mount {
         let mut bytes = vec![0u8; self.sb.inode_size as usize];
         bytes[0x00..0x02].copy_from_slice(&mode.to_le_bytes());
         bytes[0x1A..0x1C].copy_from_slice(&nlink.to_le_bytes());
-        stamp_owner(&mut bytes, uid, gid);
-        // i_extra_isize: required when inode_size > 128 (the fs advertises
-        // EXTRA_ISIZE). 32 is the universal value for 256-byte inodes and
-        // is what mke2fs writes; it also makes i_checksum_hi covered.
+        crate::inode::stamp_owner(&mut bytes, uid, gid, self.behaviour().no_uid32);
+        // Linux seeds this from the filesystem's min/want-extra-isize fields
+        // and permits `debug_want_extra_isize=` to override it for future
+        // inodes. Mount admission already bounded it to this inode geometry.
         if self.sb.inode_size as usize > crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
             let offset = crate::layout::I_EXTRA_ISIZE;
-            let extra = crate::timestamp::EXT4_INODE_EXTRA_ISIZE_DEFAULT as u16;
+            let extra = self.behaviour().want_extra_isize as u16;
             bytes[offset..offset + 2].copy_from_slice(&extra.to_le_bytes());
         }
         stamp_new_inode_generation(&mut bytes);

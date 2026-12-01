@@ -29,8 +29,10 @@ pub fn d_obtain_alias(inode: crate::InodeHold) -> Arc<Dentry> {
     let anon = Dentry::new_anon(inode.inode().clone());
     let sb = inode.i_sb();
     anon.adopt_initial_hold(inode);
-    if let (Some(sb), Some(inode)) = (sb, anon.inode()) { sb.i_add_alias(&inode, &anon); }
-    anon
+    match (sb, anon.inode()) {
+        (Some(sb), Some(inode)) => sb.i_obtain_alias(&inode, anon),
+        _ => anon,
+    }
 }
 
 /// Directory alias merge (Linux `d_splice_alias`): splice `inode` into the

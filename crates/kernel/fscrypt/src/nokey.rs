@@ -52,7 +52,7 @@ pub struct NoKeyName {
 /// its key still has a `.` and a `..`.
 /// # C: O(len(disk_name))
 pub fn present(hash: u32, minor_hash: u32, disk_name: &[u8]) -> Result<Vec<u8>, FscryptError> {
-    if crate::hash::is_dot_or_dotdot(disk_name) { return Ok(Vec::from(disk_name)); }
+    if crate::is_dot_or_dotdot(disk_name) { return Ok(Vec::from(disk_name)); }
     // Every ciphertext name is padded to at least the minimum message length,
     // so a shorter one did not come from this construction.
     if disk_name.len() < FNAME_MIN_MSG_LEN { return Err(FscryptError::CorruptName); }

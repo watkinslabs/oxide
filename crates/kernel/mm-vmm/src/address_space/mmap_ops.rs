@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use hal::UserVirtAddr;
 
 use crate::hole::hole_clear;
-use crate::vma::{FileBackingError, FileMmapSetup, Vma, VmaBacking, VmaFlags, VmaProt};
+use crate::vma::{FileBackingError, FileMmapSetup, Vma, VmaBacking, VmaFileRef, VmaFlags, VmaProt};
 use crate::{Error, KResult, MdweAdmission, MmapError, MmapPlacement};
 use crate::tree::VmaTree;
 
@@ -120,8 +120,25 @@ impl AddressSpace {
         flags: VmaFlags,
         backing: VmaBacking,
     ) -> Result<UserVirtAddr, MmapError> {
+        self.mmap_with_may_at_file(placement, len, prot, may_prot, flags, backing, None)
+    }
+
+    /// Place one VMA and retain the open description that established it.
+    /// `vm_file` is independent of the selected page-backing strategy.
+    /// # C: O(log N) for a free hint, O(N) for hole search, O((K + 1) log N) VMA tree work when replacing K of N mappings, plus backing callbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mmap_with_may_at_file(
+        &self,
+        placement: MmapPlacement,
+        len: usize,
+        prot: VmaProt,
+        may_prot: VmaProt,
+        flags: VmaFlags,
+        backing: VmaBacking,
+        vm_file: Option<VmaFileRef>,
+    ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
-            placement, len, prot, may_prot, flags, backing, MdweMode::Check,
+            placement, len, prot, may_prot, flags, backing, vm_file, MdweMode::Check,
         )
     }
 
@@ -137,8 +154,27 @@ impl AddressSpace {
         backing: VmaBacking,
         admission: MdweAdmission,
     ) -> Result<UserVirtAddr, MmapError> {
+        self.mmap_with_may_at_admitted_file(
+            placement, len, prot, may_prot, flags, backing, None, admission,
+        )
+    }
+
+    /// MDWE-admitted counterpart of [`Self::mmap_with_may_at_file`].
+    /// # C: Same placement and backing costs as `mmap_with_may_at_file`, with O(1) admission validation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mmap_with_may_at_admitted_file(
+        &self,
+        placement: MmapPlacement,
+        len: usize,
+        prot: VmaProt,
+        may_prot: VmaProt,
+        flags: VmaFlags,
+        backing: VmaBacking,
+        vm_file: Option<VmaFileRef>,
+        admission: MdweAdmission,
+    ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
-            placement, len, prot, may_prot, flags, backing,
+            placement, len, prot, may_prot, flags, backing, vm_file,
             MdweMode::Admitted(admission),
         )
     }
@@ -164,7 +200,8 @@ impl AddressSpace {
             (false, hint) => MmapPlacement::Advisory(hint),
         };
         self.mmap_with_may_at_inner_locked(
-            tree, retired, placement, len, prot, may_prot, flags, backing, MdweMode::Preserve, Some(source),
+            tree, retired, placement, len, prot, may_prot, flags, backing, None,
+            MdweMode::Preserve, Some(source),
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
             MmapError::Exists => Error::Inval,
@@ -180,6 +217,7 @@ impl AddressSpace {
         may_prot: VmaProt,
         flags: VmaFlags,
         backing: VmaBacking,
+        vm_file: Option<VmaFileRef>,
         mdwe: MdweMode,
     ) -> Result<UserVirtAddr, MmapError> {
         // Both the incoming backing (including rejection) and displaced mappings
@@ -187,7 +225,7 @@ impl AddressSpace {
         let mut retired = Vec::new();
         let mut tree = self.vmas.write();
         self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
-            flags, &backing, mdwe, None)
+            flags, &backing, vm_file.as_ref(), mdwe, None)
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
@@ -204,6 +242,7 @@ impl AddressSpace {
         may_prot: VmaProt,
         flags: VmaFlags,
         backing: &VmaBacking,
+        vm_file: Option<&VmaFileRef>,
         mdwe: MdweMode,
         source: Option<(&Vma, UserVirtAddr)>,
     ) -> Result<UserVirtAddr, MmapError> {
@@ -325,7 +364,9 @@ impl AddressSpace {
             relocated.flags = flags.difference(VmaFlags::UFFD_MASK);
             relocated
         } else {
-            Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone())
+            let mut vma = Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone());
+            vma.vm_file = vm_file.map(alloc::sync::Arc::clone);
+            vma
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
         self.accounting.add_vma(&added);

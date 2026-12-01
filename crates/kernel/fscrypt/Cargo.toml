@@ -1,0 +1,24 @@
+[package]
+name = "fscrypt"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+syscall = { path = "../syscall" }
+block = { path = "../block" }
+crypt = { path = "../../shared/crypt" }
+aes = { path = "../../shared/aes" }
+blockcipher = { path = "../../shared/blockcipher" }
+sm4 = { path = "../../shared/sm4" }
+adiantum = { path = "../../shared/adiantum" }
+siphash = { path = "../../shared/siphash" }
+sync = { path = "../../shared/sync" }
+crng = { path = "../crng" }
+sched = { path = "../sched" }
+
+[lints]
+workspace = true

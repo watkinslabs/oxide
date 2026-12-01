@@ -153,7 +153,7 @@ fn check_zoned(o: &mut Options, spec: &mut Spec) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The well-known test key, which may be asked for and may not be changed.
+/// The shared per-boot test key, which may be asked for and may not be changed.
 ///
 /// It is not a policy a running mount can adopt: inodes created before it
 /// would be unencrypted and inodes created after it would not be, with nothing

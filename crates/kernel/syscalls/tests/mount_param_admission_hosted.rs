@@ -23,7 +23,7 @@ use syscall::errno::Errno;
 use vfs::fs::{FileSystem, FsFlags, FsParamSpec, FsParamType, FsType};
 use syscalls::mount_dispatch::{dispatch_mount, MountCaps};
 use vfs::inode::Inode;
-use vfs::{Dentry, FileType, InodeBuilder, InodeOps, InodeRef, KResult};
+use vfs::{Dentry, FileType, InodeBuilder, InodeHold, InodeOps, InodeRef, KResult};
 
 #[path = "../../vfs/tests/common/mod.rs"]
 mod common;
@@ -68,7 +68,7 @@ fn new_ns() {
 
 struct RootDirOps;
 impl InodeOps for RootDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(plain_dir(0xC680_0100)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeHold> { Ok(InodeHold::adopt(plain_dir(0xC680_0100))) }
 }
 fn plain_dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755), Arc::new(RootDirOps), vfs::default_file_ops()).build()
@@ -76,7 +76,7 @@ fn plain_dir(ino: u64) -> InodeRef {
 struct RootFs { tag: &'static str }
 impl FileSystem for RootFs {
     fn name(&self) -> &str { self.tag }
-    fn root(&self) -> Option<InodeRef> { Some(plain_dir(1)) }
+    fn root(&self) -> Option<InodeHold> { Some(InodeHold::adopt(plain_dir(1))) }
 }
 
 fn mount_tree(tag: &'static str) -> Arc<Dentry> {
@@ -89,9 +89,9 @@ const LEAF_INO: u64 = 0xB169_6001;
 struct LeafFs { name: &'static str }
 impl FileSystem for LeafFs {
     fn name(&self) -> &str { self.name }
-    fn root(&self) -> Option<InodeRef> {
-        Some(InodeBuilder::new(LEAF_INO, vfs::mk_mode(FileType::Directory, 0o755),
-            vfs::default_inode_ops(), vfs::default_file_ops()).build())
+    fn root(&self) -> Option<InodeHold> {
+        Some(InodeHold::adopt(InodeBuilder::new(LEAF_INO, vfs::mk_mode(FileType::Directory, 0o755),
+            vfs::default_inode_ops(), vfs::default_file_ops()).build()))
     }
 }
 

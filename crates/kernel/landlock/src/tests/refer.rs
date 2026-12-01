@@ -37,9 +37,9 @@ fn dom(rules: &[(&Arc<Dentry>, AccessMask)], handled: AccessMask) -> Arc<Domain>
 /// `/a/f` and `/b`, with `f` a regular file.
 fn tree() -> (Arc<Dentry>, Arc<Dentry>, Arc<Dentry>, Arc<Dentry>) {
     let root = Dentry::new_root(dir_inode(1));
-    let a = vfs::d_add(&root, "a", dir_inode(2));
-    let b = vfs::d_add(&root, "b", dir_inode(3));
-    let f = vfs::d_add(&a, "f", reg_inode(4));
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::adopt(dir_inode(2)));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::adopt(dir_inode(3)));
+    let f = vfs::d_add(&a, "f", vfs::InodeHold::adopt(reg_inode(4)));
     (root, a, b, f)
 }
 
@@ -113,9 +113,9 @@ fn the_creation_right_asked_for_follows_the_moved_object_type() {
     // Moving a directory asks for the directory-creation right, not the
     // regular-file one; granting the wrong one must not authorise the move.
     let root = Dentry::new_root(dir_inode(1));
-    let a = vfs::d_add(&root, "a", dir_inode(2));
-    let b = vfs::d_add(&root, "b", dir_inode(3));
-    let sub = vfs::d_add(&a, "sub", dir_inode(4));
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::adopt(dir_inode(2)));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::adopt(dir_inode(3)));
+    let sub = vfs::d_add(&a, "sub", vfs::InodeHold::adopt(dir_inode(4)));
     let all_dir = ACCESS_FS_REFER | ACCESS_FS_MAKE_DIR | ACCESS_FS_REMOVE_DIR;
     let handled = all_dir | ACCESS_FS_MAKE_REG;
     let d = dom(&[(&a, all_dir), (&b, ACCESS_FS_REFER | ACCESS_FS_MAKE_REG)], handled);
@@ -128,7 +128,7 @@ fn the_creation_right_asked_for_follows_the_moved_object_type() {
 #[test]
 fn an_exchange_is_admitted_in_both_directions() {
     let (_root, a, b, f) = tree();
-    let g = vfs::d_add(&b, "g", reg_inode(5));
+    let g = vfs::d_add(&b, "g", vfs::InodeHold::adopt(reg_inode(5)));
     let d = dom(&[(&a, ALL), (&b, ALL)], ALL);
     assert_eq!(check(&d, &path(a.clone()), &target(&f), &path(b.clone()),
                      Some(&target(&g)), true, true), Ok(()));
@@ -169,10 +169,10 @@ fn disconnected_source_and_saved_mount_root_rights_are_combined() {
     // creation and REFER are granted only on the saved mount-root ancestry.
     // The operation is valid only when the real refer path evaluates both.
     let old_root = Dentry::new_root(dir_inode(10));
-    let old_dir = vfs::d_add(&old_root, "outside", dir_inode(11));
-    let file = vfs::d_add(&old_dir, "f", reg_inode(12));
+    let old_dir = vfs::d_add(&old_root, "outside", vfs::InodeHold::adopt(dir_inode(11)));
+    let file = vfs::d_add(&old_dir, "f", vfs::InodeHold::adopt(reg_inode(12)));
     let mount_root = Dentry::new_root(dir_inode(20));
-    let new_dir = vfs::d_add(&mount_root, "inside", dir_inode(21));
+    let new_dir = vfs::d_add(&mount_root, "inside", vfs::InodeHold::adopt(dir_inode(21)));
 
     let mount_rights = ACCESS_FS_REFER | ACCESS_FS_MAKE_REG;
     let d = dom(&[(&old_root, ACCESS_FS_REMOVE_FILE), (&mount_root, mount_rights)], ALL);

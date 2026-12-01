@@ -8,6 +8,7 @@ pub(crate) fn snapshot(disk: &Arc<dyn BlockDevice>) -> Vec<u8> {
 pub(crate) struct Recovered {
     pub(crate) fs: Arc<ext4::rootfs::Ext4Mount>,
     pub(crate) sb: Arc<SuperBlock>,
+    pub(crate) disk: Arc<dyn BlockDevice>,
 }
 
 /// Compare the independently replayed physical image with the checkpointed
@@ -80,7 +81,7 @@ fn assert_recovered_with(
     }
     recovered_sb.sync_fs(true).expect("checkpoint independently recovered image");
     check_media(&snapshot(&recovered_disk), ino);
-    Recovered { fs: recovered, sb: recovered_sb }
+    Recovered { fs: recovered, sb: recovered_sb, disk: recovered_disk }
 }
 
 pub(crate) fn check_media(bytes: &[u8], ino: u32) {

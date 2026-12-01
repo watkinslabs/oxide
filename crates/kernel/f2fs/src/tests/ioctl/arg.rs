@@ -10,6 +10,13 @@ use alloc::vec::Vec;
 use syscall::errno::Errno;
 
 use crate::ioctl::arg::*;
+use fscrypt::ioctl::arg::{add_key, key_spec, key_status, put_key_spec, remove_key, KeySpec};
+use fscrypt::uapi::{ADD_KEY_ARG_SIZE, ADD_KEY_FLAG_HW_WRAPPED, ADD_KEY_FLAGS,
+    ADD_KEY_KEY_ID, ADD_KEY_RAW_SIZE, ADD_KEY_RESERVED, ADD_KEY_SPECIFIER, KEY_SPECIFIER_SIZE,
+    KEY_SPEC_TYPE_DESCRIPTOR, KEY_SPEC_TYPE_IDENTIFIER, KEY_STATUS_ARG_SIZE,
+    KEY_STATUS_PRESENT, KEY_STATUS_RESERVED, KEY_STATUS_SPECIFIER, KEY_STATUS_STATUS,
+    KEY_STATUS_USER_COUNT, MAX_RAW_KEY, REMOVE_KEY_ARG_SIZE, REMOVE_KEY_SPECIFIER,
+    SPEC_RESERVED, SPEC_TYPE, SPEC_UNION};
 
 fn zeroed(n: u32) -> Vec<u8> { vec![0u8; n as usize] }
 

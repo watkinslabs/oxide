@@ -6,6 +6,17 @@ use crate::inode::{InodeRef, I_CLEAR, I_DIRTY_ALL, I_DIRTY_TIME, I_FREEING, I_NE
 use crate::types::Ino;
 use super::{IcacheEntry, SuperBlock};
 
+fn alias_entry<'a>(
+    cache: &'a mut alloc::collections::BTreeMap<Ino, IcacheEntry>,
+    inode: &InodeRef,
+) -> &'a mut IcacheEntry {
+    let entry = cache.entry(inode.ino()).or_insert_with(|| IcacheEntry {
+        inode: Arc::downgrade(inode), aliases: Vec::new(),
+    });
+    if entry.inode.upgrade().is_none() { entry.inode = Arc::downgrade(inode); }
+    entry
+}
+
 impl SuperBlock {
     /// `ilookup` — hit the inode cache. `None` if absent, reclaimed, or dying.
     /// # C: O(log N_ino)
@@ -261,14 +272,30 @@ pub fn ilookup(&self, ino: Ino) -> Option<InodeRef> {
     /// Idempotent: an already-listed live alias is not duplicated; dead alias
     /// `Weak`s are pruned on touch. # C: O(N_aliases)
     pub fn i_add_alias(&self, inode: &InodeRef, d: &Arc<Dentry>) {
-        let ino = inode.ino();
         let mut c = self.icache.lock();
-        let e = c.entry(ino).or_insert_with(|| IcacheEntry {
-            inode: Arc::downgrade(inode), aliases: Vec::new(),
-        });
-        if e.inode.upgrade().is_none() { e.inode = Arc::downgrade(inode); }
+        let e = alias_entry(&mut c, inode);
         e.aliases.retain(|w| match w.upgrade() { Some(a) => !Arc::ptr_eq(&a, d), None => false });
         e.aliases.push(Arc::downgrade(d));
+    }
+
+    /// Atomically recheck and publish `d_obtain_alias`'s candidate under the
+    /// inode alias-list authority. Linux performs this second lookup and the
+    /// `hlist_add_head` while holding `inode->i_lock`; using the existing
+    /// icache lock for both prevents concurrent handle decodes from publishing
+    /// two disconnected aliases for one inode. The losing candidate is never
+    /// inserted and its transferred inode hold is released when it drops.
+    /// # C: O(N_aliases)
+    pub fn i_obtain_alias(&self, inode: &InodeRef, candidate: Arc<Dentry>) -> Arc<Dentry> {
+        let mut cache = self.icache.lock();
+        let entry = alias_entry(&mut cache, inode);
+        entry.aliases.retain(|alias| alias.strong_count() != 0);
+        if let Some(existing) = entry.aliases.iter().filter_map(Weak::upgrade)
+            .find(|alias| alias.references_inode(inode))
+        {
+            return existing;
+        }
+        entry.aliases.push(Arc::downgrade(&candidate));
+        candidate
     }
 
     /// Drop `d` from `ino`'s alias list (Linux `d_drop`/dentry teardown). If

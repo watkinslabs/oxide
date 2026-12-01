@@ -20,6 +20,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::sync::Arc;
+use std::sync::Once;
 
 use fs::xattr::{vfs_getxattr, XattrCred};
 use selinux::status::{BootConfig, Enforcing};
@@ -38,6 +39,8 @@ const TEST_DEV: u64 = 0x7402;
 const TEST_BLOCKSIZE: u32 = 4096;
 
 const NAME: &str = "security.selinux";
+
+static SECURITY_INIT: Once = Once::new();
 
 fn e(x: Errno) -> i64 { -(x.as_i32() as i64) }
 
@@ -63,6 +66,14 @@ impl vfs::SuperOps for NoSuperOps {
 /// `getattr` decide the result instead, hiding the thing under test.
 /// Returns false when the policy is not on this machine.
 fn policy_loaded() -> bool {
+    SECURITY_INIT.call_once(|| {
+        // SAFETY: this hosted test process performs the same one-time LSM
+        // framework initialization as the kernel boot path before providers
+        // register. Without it SELinux's ordered hook position does not exist,
+        // so `fs::selinux::install` correctly refuses to add a provider and
+        // the fixture tests an empty dispatcher instead of the real stack.
+        unsafe { security::init().expect("initialize the hosted LSM framework") };
+    });
     let image = match std::fs::read(DISTRO_POLICY) {
         Ok(b) => b,
         Err(_) => { std::println!("skipping: {DISTRO_POLICY} is not present"); return false }

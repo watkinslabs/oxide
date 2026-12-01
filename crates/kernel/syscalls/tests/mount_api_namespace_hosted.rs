@@ -60,8 +60,8 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TestFs { name: &'static str, ino: u64 }
 struct TestDirOps;
 impl vfs::InodeOps for TestDirOps {
-    fn lookup(&self, _inode: &vfs::inode::Inode, _n: &str) -> vfs::KResult<vfs::InodeRef> {
-        Ok(test_dir(0xB810_D100))
+    fn lookup(&self, _inode: &vfs::inode::Inode, _n: &str) -> vfs::KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(test_dir(0xB810_D100)))
     }
 }
 fn test_dir(ino: u64) -> vfs::InodeRef {
@@ -70,8 +70,8 @@ fn test_dir(ino: u64) -> vfs::InodeRef {
 }
 impl vfs::fs::FileSystem for TestFs {
     fn name(&self) -> &str { self.name }
-    fn root(&self) -> Option<vfs::InodeRef> {
-        Some(test_dir(self.ino))
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(test_dir(self.ino)))
     }
 }
 

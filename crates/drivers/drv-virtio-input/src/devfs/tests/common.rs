@@ -1,5 +1,3 @@
-use alloc::sync::Arc;
-
 use vfs::{Dentry, File, OpenFlags};
 
 use crate::devfs::make_evdev_inode;

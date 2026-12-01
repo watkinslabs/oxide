@@ -1,3 +1,6 @@
+#![no_std]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
 //! File-name and file-contents encryption.
 //!
 //! An encrypted file's bytes and an encrypted directory's names are never
@@ -47,8 +50,19 @@
 //! - `symlink`:  an encrypted link's stored target.
 //! - `inherit`:  what a new file takes, and what an existing one may be.
 //! - `inline`:   choosing the block layer to encrypt file contents instead.
+//! - `mount`:    shared dummy-policy parsing and its per-boot test key.
+//! - `keyring`:  the one master-key registry owned by a mounted superblock.
+//! - `ioctl`:    filesystem-independent userspace policy records.
+
+extern crate alloc;
 
 use syscall::errno::Errno;
+
+/// Names that have namespace meaning and therefore are never encrypted.
+/// # C: O(1)
+pub(crate) fn is_dot_or_dotdot(name: &[u8]) -> bool {
+    name == b"." || name == b".."
+}
 
 pub mod uapi;
 pub mod mode;
@@ -65,11 +79,18 @@ pub mod name;
 pub mod symlink;
 pub mod inherit;
 pub mod inline;
+pub mod mount;
+pub mod ioctl;
+mod keyring;
+mod provisioning;
 
-pub use inode::Info;
+pub use inode::{Info, PreparedInfo};
 pub use key::MasterKey;
 pub use name::{present, setup, Search};
 pub use policy::{Context, FsFacts, InodeFacts, KeyId, Policy};
+pub use keyring::{ClaimQuota, ClaimToken, InfoOwner, Keyring, KeyStatus, KeyStatusInfo, PendingInfo,
+                  Removal, ResolvedInfo};
+pub use provisioning::ProvisioningKeys;
 
 /// Why an encrypted file could not be used.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -165,7 +186,3 @@ impl FscryptError {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/crypto.rs"]
-mod tests;

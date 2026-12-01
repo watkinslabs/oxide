@@ -37,12 +37,14 @@ impl Mount {
     pub fn zero_range_inode(&self, ino: u32, offset: u64, len: u64, keep_size: bool, write_zeroes: bool)
         -> Result<(), MountError>
     {
-        self.zero_range_progress(ino, offset, len, keep_size, write_zeroes, &mut ZeroedBytes::default())
+        self.zero_range_progress(ino, offset, len, keep_size, write_zeroes, true, None,
+            &mut ZeroedBytes::default())
     }
 
     /// # C: O(affected filesystem blocks + journal I/O)
     pub(crate) fn zero_range_progress(&self, ino: u32, offset: u64, len: u64, keep_size: bool,
-        write_zeroes: bool, done: &mut ZeroedBytes) -> Result<(), MountError>
+        write_zeroes: bool, backing_edges: bool, crypt: Option<&fscrypt::Info>,
+        done: &mut ZeroedBytes) -> Result<(), MountError>
     {
         if len == 0 { return Ok(()); }
         let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
@@ -52,10 +54,10 @@ impl Mount {
         let mut first = offset.div_ceil(bs);
         let after = end / bs;
         let left_end = end.min(first * bs);
-        self.zero_block_part(&raw, offset, left_end - offset)?;
+        if backing_edges { self.zero_block_part(&raw, offset, left_end - offset)?; }
         done.head = offset..left_end;
         let right = left_end.max(after * bs);
-        self.zero_block_part(&raw, right, end - right)?;
+        if backing_edges { self.zero_block_part(&raw, right, end - right)?; }
         done.tail = right..end;
         done.blocks = first * bs..first * bs;
         while first < after {
@@ -97,10 +99,12 @@ impl Mount {
             };
             let result = (|| {
                 if write_zeroes {
-                    let zeros = alloc::vec![0; bs as usize];
                     let mode = self.inode_data_mode(raw.mode, raw.i_flags);
                     for index in 0..count {
-                        self.write_data_byte_range(mode, (physical + u64::from(index)) * bs, &zeros)?;
+                        let zeros = alloc::vec![0; bs as usize];
+                        let logical = (first + u64::from(index)) * bs;
+                        self.write_plain_data_range(mode, (physical + u64::from(index)) * bs,
+                            logical, &zeros, crypt)?;
                         if !entry.is_unwritten() { done.blocks.end += bs; }
                     }
                 }

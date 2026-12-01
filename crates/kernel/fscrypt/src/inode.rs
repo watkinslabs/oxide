@@ -15,6 +15,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use block::crypto::{Ctx, Dun};
 
@@ -56,12 +57,36 @@ pub struct Info {
     du_bits: u8,
     ino: u32,
     hashed_ino: u32,
+    ino_hash_key: Option<siphash::Key>,
     dirhash_key: Option<siphash::Key>,
+    max_name_len: usize,
+    master_present: Option<Arc<AtomicBool>>,
 }
 
 /// The volume identity a per-mode key is derived against, so one master key
 /// used on two volumes does not produce one key.
 pub type Uuid = [u8; 16];
+
+/// Encryption information whose allocation and key derivation completed
+/// before filesystem transaction admission; only the allocated inode number
+/// remains to be folded into its IV identity.
+pub struct PreparedInfo { info: Info }
+
+impl PreparedInfo {
+    /// Finalize inode-number-dependent IV state without allocation. # C: O(1)
+    pub fn finish(mut self, ino: u32) -> Info {
+        self.info.ino = ino;
+        if let Some(key) = self.info.ino_hash_key.as_ref() {
+            self.info.hashed_ino = siphash::siphash_1u64(u64::from(ino), key) as u32;
+        }
+        self.info
+    }
+
+    /// # C: O(1)
+    pub(crate) fn bind_master(&mut self, present: Arc<AtomicBool>) {
+        self.info.master_present = Some(present);
+    }
+}
 
 impl Info {
     /// Set up `ctx`'s encryption for an inode, given the master key it names.
@@ -99,6 +124,30 @@ impl Info {
         ino: u32,
         avail: &Inline<'_>,
     ) -> Result<Self, FscryptError> {
+        Self::prepare_inline(ctx, inode, fs, mk, uuid, avail).map(|prepared| prepared.finish(ino))
+    }
+
+    /// Allocate and derive every inode encryption resource before a filesystem
+    /// transaction begins. # C: O(1)
+    pub fn prepare(
+        ctx: &Context,
+        inode: &InodeFacts,
+        fs: &FsFacts,
+        mk: &MasterKey,
+        uuid: &Uuid,
+    ) -> Result<PreparedInfo, FscryptError> {
+        Self::prepare_inline(ctx, inode, fs, mk, uuid, &Inline::OFF)
+    }
+
+    /// Prepared form with inline-crypto selection. # C: O(1)
+    pub fn prepare_inline(
+        ctx: &Context,
+        inode: &InodeFacts,
+        fs: &FsFacts,
+        mk: &MasterKey,
+        uuid: &Uuid,
+        avail: &Inline<'_>,
+    ) -> Result<PreparedInfo, FscryptError> {
         support::check(&ctx.policy, inode, fs)?;
         let p = ctx.policy;
         let mode = p.mode_for(inode)?;
@@ -128,7 +177,9 @@ impl Info {
         // only be encrypted by hardware, and no hardware here will.
         if hw && inode.is_reg && chosen.is_none() { return Err(FscryptError::HwWrappedNoInline); }
 
-        let mut hashed_ino = 0u32;
+        let ino_hash_key = if p.flags & FLAG_IV_INO_LBLK_32 != 0 {
+            Some(mk.siphash_key(HKDF_INODE_HASH_KEY, &[])?)
+        } else { None };
         let cipher = match chosen {
             // The blob goes to the block layer exactly as it is: it is not key
             // material, so there is nothing to derive from and nothing to
@@ -137,20 +188,16 @@ impl Info {
                 // The hashed inode number is a subkey of the derivation, which
                 // for a wrapped key is keyed by the controller's secret — so
                 // it is available even though the contents key is not.
-                if p.flags & FLAG_IV_INO_LBLK_32 != 0 {
-                    let k = mk.siphash_key(HKDF_INODE_HASH_KEY, &[])?;
-                    hashed_ino = siphash::siphash_1u64(u64::from(ino), &k) as u32;
-                }
                 let cfg = inline::config(&p, fs, du_bits, bm, true);
                 Impl::Inline(inline::make_key(mk.raw(), bm, &cfg, avail)?)
             }
             Some(bm) => {
-                let raw = Self::derive(&p, &ctx.nonce, mode, mk, uuid, ino, &mut hashed_ino)?;
+                let raw = Self::derive(&p, &ctx.nonce, mode, mk, uuid)?;
                 let cfg = inline::config(&p, fs, du_bits, bm, false);
                 Impl::Inline(inline::make_key(&raw, bm, &cfg, avail)?)
             }
             None => {
-                let raw = Self::derive(&p, &ctx.nonce, mode, mk, uuid, ino, &mut hashed_ino)?;
+                let raw = Self::derive(&p, &ctx.nonce, mode, mk, uuid)?;
                 Impl::Software(Cipher::prepare(mode, &raw)?)
             }
         };
@@ -162,10 +209,11 @@ impl Info {
         } else {
             None
         };
-        Ok(Self {
+        Ok(PreparedInfo { info: Self {
             policy: p, nonce: ctx.nonce, mode, cipher,
-            du_bits, ino, hashed_ino, dirhash_key,
-        })
+            du_bits, ino: 0, hashed_ino: 0, ino_hash_key, dirhash_key,
+            max_name_len: fs.max_name_len, master_present: None,
+        } })
     }
 
     /// Whether the block layer encrypts this inode's contents. # C: O(1)
@@ -221,8 +269,6 @@ impl Info {
         mode: Mode,
         mk: &MasterKey,
         uuid: &Uuid,
-        ino: u32,
-        hashed_ino: &mut u32,
     ) -> Result<Vec<u8>, FscryptError> {
         if p.version == POLICY_V1 {
             // The older version's direct key IS the master key; there is no
@@ -240,11 +286,6 @@ impl Info {
             mk.expand(HKDF_IV_INO_LBLK_64_KEY, &[&mode_num, uuid], &mut out)?;
         } else if p.flags & FLAG_IV_INO_LBLK_32 != 0 {
             mk.expand(HKDF_IV_INO_LBLK_32_KEY, &[&mode_num, uuid], &mut out)?;
-            // The inode number is hashed rather than used directly, so that
-            // adding it to the index cannot make two files' IVs collide in a
-            // predictable way.
-            let k = mk.siphash_key(HKDF_INODE_HASH_KEY, &[])?;
-            *hashed_ino = siphash::siphash_1u64(u64::from(ino), &k) as u32;
         } else {
             mk.expand(HKDF_PER_FILE_ENC_KEY, &[nonce], &mut out)?;
         }
@@ -253,6 +294,16 @@ impl Info {
 
     /// The policy this inode is encrypted under. # C: O(1)
     pub fn policy(&self) -> &Policy { &self.policy }
+
+    /// Whether the canonical master-key owner has begun removal. # C: O(1)
+    pub fn master_key_removed(&self) -> bool {
+        self.master_present.as_ref().is_some_and(|present| !present.load(Ordering::Acquire))
+    }
+
+    /// # C: O(1)
+    pub(crate) fn bind_master(&mut self, present: Arc<AtomicBool>) {
+        self.master_present = Some(present);
+    }
 
     /// The mode this inode's own key belongs to — the contents mode for a
     /// regular file, the filenames mode for a directory or a link. # C: O(1)
@@ -318,7 +369,7 @@ impl Info {
     /// The stored length a name of `orig_len` bytes takes in this directory.
     /// # C: O(1)
     pub fn encrypted_name_size(&self, orig_len: usize) -> Option<usize> {
-        fname::encrypted_size(orig_len, self.policy.padding(), crate::uapi::NAME_LEN)
+        fname::encrypted_size(orig_len, self.policy.padding(), self.max_name_len)
     }
 
     /// The ciphertext a directory entry stores for `name`.
@@ -326,8 +377,17 @@ impl Info {
     /// The two names that are never encrypted pass through unchanged.
     /// # C: O(len(name))
     pub fn encrypt_name(&self, name: &[u8]) -> Result<Vec<u8>, FscryptError> {
-        if crate::hash::is_dot_or_dotdot(name) { return Ok(Vec::from(name)); }
-        let olen = self.encrypted_name_size(name.len()).ok_or(FscryptError::NameTooLong)?;
+        self.encrypt_name_with_limit(name, self.max_name_len)
+    }
+
+    /// Encrypt a name-like record under a caller-supplied format ceiling.
+    /// Symlink targets use the filesystem block ceiling rather than the
+    /// directory-entry ceiling. # C: O(len(name))
+    pub fn encrypt_name_with_limit(&self, name: &[u8], max_len: usize)
+        -> Result<Vec<u8>, FscryptError> {
+        if crate::is_dot_or_dotdot(name) { return Ok(Vec::from(name)); }
+        let olen = fname::encrypted_size(name.len(), self.policy.padding(), max_len)
+            .ok_or(FscryptError::NameTooLong)?;
         // A name that pads past the cap cannot be stored: the padding is not
         // optional, so there is no shorter form of it.
         if olen < name.len() { return Err(FscryptError::NameTooLong); }
@@ -341,7 +401,7 @@ impl Info {
 
     /// The plaintext of a stored entry name. # C: O(len(disk))
     pub fn decrypt_name(&self, disk: &[u8]) -> Result<Vec<u8>, FscryptError> {
-        if crate::hash::is_dot_or_dotdot(disk) { return Ok(Vec::from(disk)); }
+        if crate::is_dot_or_dotdot(disk) { return Ok(Vec::from(disk)); }
         if disk.len() < FNAME_MIN_MSG_LEN { return Err(FscryptError::CorruptName); }
         let mut buf = Vec::from(disk);
         self.software()?.decrypt(&self.unit_iv(0), &mut buf)?;

@@ -13,9 +13,9 @@ fn mount(policy: ErrorsPolicy) -> (Arc<MemDisk<sync::TaskList>>, Mount) {
 }
 
 #[test]
-fn recoverable_preparation_and_data_failures_leave_publication_open() {
+fn recoverable_failures_leave_publication_open() {
     let (_, m) = mount(ErrorsPolicy::RemountRo);
-    for phase in [ErrorPhase::Preparation, ErrorPhase::Data] {
+    for phase in [ErrorPhase::Metadata, ErrorPhase::Cleanup] {
         assert_eq!(m.filesystem_error(MountError::BlockIo, phase, ErrorDisposition::Recoverable), MountError::BlockIo);
     }
     assert!(m.check_journal_writable().is_ok());

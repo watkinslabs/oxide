@@ -50,18 +50,19 @@ mod transaction;
 pub use transaction::JournalCredits;
 pub(crate) use transaction::{JournalHandles, JournalScope, JournalReservation, budgets};
 
-fn gdt_byte_offset_for(sb: &Superblock) -> u64 {
-    if sb.block_size == 1024 {
-        (sb.block_size as u64) * 2
-    } else {
-        sb.block_size as u64
-    }
+fn gdt_byte_offset_for(sb: &Superblock, superblock_offset: u64) -> u64 {
+    (superblock_offset / u64::from(sb.block_size) + 1) * u64::from(sb.block_size)
 }
 
-pub(crate) fn gdt_block_byte_offset_for(sb: &Superblock, desc_block: u32) -> u64 {
+pub(crate) fn gdt_block_byte_offset_for(
+    sb: &Superblock, superblock_offset: u64, desc_block: u32,
+) -> u64 {
     if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0
         || desc_block < sb.first_meta_bg
-    { return gdt_byte_offset_for(sb) + u64::from(desc_block) * u64::from(sb.block_size); }
+    {
+        return gdt_byte_offset_for(sb, superblock_offset)
+            + u64::from(desc_block) * u64::from(sb.block_size);
+    }
     let desc_per_block = u64::from(sb.block_size) / u64::from(sb.desc_size);
     if desc_per_block == 0 { return u64::MAX; }
     let group = u64::from(desc_block) * desc_per_block;
@@ -70,4 +71,14 @@ pub(crate) fn gdt_block_byte_offset_for(sb: &Superblock, desc_block: u32) -> u64
     let mut has_super = u32::try_from(group).is_ok_and(|g| sb.group_has_super(g));
     if sb.block_size == 1024 && desc_block == 0 && sb.first_data_block == 0 { has_super = true; }
     first.saturating_add(if has_super { 1 } else { 0 }) * u64::from(sb.block_size)
+}
+
+impl super::Mount {
+    /// Selected superblock copy, in bytes from the start of the device. # C: O(1)
+    pub(crate) fn superblock_offset(&self) -> u64 { self.superblock_offset }
+
+    /// # C: O(log(group + 2)) for sparse-super placement, O(1) for contiguous descriptors.
+    pub(crate) fn gdt_block_byte_offset(&self, desc_block: u32) -> u64 {
+        gdt_block_byte_offset_for(&self.sb, self.superblock_offset, desc_block)
+    }
 }

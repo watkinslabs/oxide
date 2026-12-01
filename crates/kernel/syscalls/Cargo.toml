@@ -25,6 +25,8 @@ overlayfs = { path = "../overlayfs" }
 exfatfs = { path = "../exfatfs" }
 ntfs3   = { path = "../ntfs3" }
 f2fs    = { path = "../f2fs" }
+fscrypt = { path = "../fscrypt" }
+fscrypt-vfs = { path = "../fscrypt-vfs" }
 squashfs = { path = "../squashfs" }
 drv-loop = { path = "../../drivers/drv-loop" }
 boot-info = { path = "../../shared/boot-info" }

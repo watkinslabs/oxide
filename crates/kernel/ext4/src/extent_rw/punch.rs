@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 /// A request reaching EOF removes the containing allocation block, while
 /// KEEP_SIZE preserves the byte EOF. Requests wholly past EOF do no work.
 /// # C: O(1)
-pub(in crate::extent_rw) fn punch_end(size: u64, offset: u64, len: u64, block_size: u64)
+pub(crate) fn punch_end(size: u64, offset: u64, len: u64, block_size: u64)
     -> Result<Option<u64>, MountError>
 {
     if len == 0 || offset >= size { return Ok(None); }
@@ -33,12 +33,12 @@ impl Mount {
     /// `[offset, offset+len)`, leaving holes that read as zeros. File size is
     /// unchanged. # C: O(N_extents) + O(freed blocks) I/O
     pub fn punch_hole_inode(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
-
-        self.punch_hole_progress(ino, offset, len, &mut super::ZeroedBytes::default())
+        self.punch_hole_progress(ino, offset, len, true, &mut super::ZeroedBytes::default())
     }
 
     /// # C: O(visited mapping windows + retirement I/O)
-    pub(crate) fn punch_hole_progress(&self, ino: u32, offset: u64, len: u64, done: &mut super::ZeroedBytes)
+    pub(crate) fn punch_hole_progress(&self, ino: u32, offset: u64, len: u64,
+        backing_edges: bool, done: &mut super::ZeroedBytes)
         -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
         let bs = self.sb.block_size as u64;
@@ -61,10 +61,10 @@ impl Mount {
         let first_full = offset.div_ceil(bs);
         let last_full_excl = end / bs;
         let left_end = core::cmp::min(end, first_full * bs);
-        self.zero_block_part(&inode, offset, left_end - offset)?;
+        if backing_edges { self.zero_block_part(&inode, offset, left_end - offset)?; }
         done.head = offset..left_end;
         let right_start = left_end.max(last_full_excl * bs);
-        self.zero_block_part(&inode, right_start, end - right_start)?;
+        if backing_edges { self.zero_block_part(&inode, right_start, end - right_start)?; }
 
         done.tail = right_start..end;
         if first_full < last_full_excl {

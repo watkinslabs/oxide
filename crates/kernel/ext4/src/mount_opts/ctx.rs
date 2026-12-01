@@ -9,12 +9,20 @@ use vfs::MAXQUOTAS;
 use super::behaviour::Ext4Behaviour;
 use super::flags::{EXT4_MOUNT_QUOTA_MASK, limit_bit};
 
-/// On-disk quota-relevant feature bits of the filesystem being mounted.
-/// `quota` = kernel-owned hidden quota inodes; `project` = project id field.
+/// Construction-only external journal selector. It is consumed once by mount
+/// admission and never copied into the live behavioural option state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum JournalTarget {
+    Dev(u32),
+    Path(String),
+}
+
+/// On-disk feature bits consulted by mount-option admission.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FsQuotaFeatures {
+pub struct Ext4Features {
     pub quota: bool,
     pub project: bool,
+    pub encrypt: bool,
 }
 
 /// Quota-family options parsed out of one mount/remount data string.
@@ -25,6 +33,9 @@ pub struct FsQuotaFeatures {
 /// what distinguishes "quota unmentioned" from "quota explicitly turned off".
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ext4MountOpts {
+    /// `sb=` location in 1-KiB units. `None` selects Linux's default block 1.
+    /// This is construction state, not mutable filesystem behavior.
+    pub(crate) superblock_1k: Option<u32>,
     pub vals: u32,
     pub mask: u32,
     /// Journalled quota file names, indexed by quota-class slot.
@@ -44,14 +55,23 @@ pub struct Ext4MountOpts {
     /// what the filesystem already has, so a remount that names one option
     /// does not reset the others.
     pub behaviour: Ext4Behaviour,
-    /// The request overrides the error policy stored in the on-disk superblock.
-    pub(crate) errors_specified: bool,
-    pub(crate) grpid_specified: bool,
     pub(crate) data_specified: bool,
     pub(crate) delalloc_specified: bool,
+    pub(crate) journal_target: Option<JournalTarget>,
+    /// Shared fscrypt dummy policy requested by this mount operation.
+    pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
+    /// Route encrypted file contents through blk-crypto when supported.
+    pub inlinecrypt: bool,
+    /// This context belongs to a remount, where Linux only permits an
+    /// identical dummy policy to be restated.
+    pub(crate) reconfigure: bool,
 }
 
 impl Ext4MountOpts {
+    /// Selected superblock byte offset. # C: O(1)
+    pub(crate) fn superblock_offset(&self) -> u64 {
+        u64::from(self.superblock_1k.unwrap_or(1)) * 1024
+    }
     /// Set quota mount-opt bits (option-table SET). # C: O(1)
     pub fn set_opt(&mut self, bits: u32) { self.mask |= bits; self.vals |= bits; }
     /// Clear quota mount-opt bits (option-table CLEAR). # C: O(1)
@@ -89,6 +109,10 @@ pub struct Ext4SbOpts {
     /// consumer reads them from the mounted filesystem's option state, so a
     /// remount cannot leave two copies disagreeing.
     pub behaviour: Ext4Behaviour,
+    /// Canonical mount-wide dummy policy; inode contexts merely inherit it.
+    pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
+    /// Canonical choice of contents-encryption implementation.
+    pub inlinecrypt: bool,
 }
 
 impl Ext4SbOpts {

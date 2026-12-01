@@ -137,6 +137,9 @@ pub struct Inode {
     pub(super) i_op:           Arc<dyn InodeOps>,
     pub(super) i_fop:          Arc<dyn FileOps>,
     pub(super) i_private:      Arc<dyn Any + Send + Sync>,
+    /// `i_crypt_info` — the canonical inode's one fscrypt-owned information
+    /// slot. The filesystem supplies context I/O but cannot keep another cache.
+    pub(super) i_crypt_info:   Spinlock<Option<Arc<dyn Any + Send + Sync>>, InodeClass>,
     pub(super) poll_subs:      Option<Arc<PollSubscribers>>,
     pub(super) seal_carrier:   Option<Arc<dyn SealCarrier>>,
     pub(super) owner_persist:  Option<Arc<dyn OwnerPersist>>,
@@ -216,6 +219,8 @@ impl Inode {
             i_op: Arc::clone(&self.i_op),
             i_fop: Arc::clone(&self.i_fop),
             i_private: Arc::clone(&self.i_private),
+            // A superblock clone is a distinct inode and resolves its own key.
+            i_crypt_info: Spinlock::new(None),
             poll_subs: self.poll_subs.as_ref().map(|_| Arc::new(PollSubscribers::new())),
             seal_carrier: self.seal_carrier.clone(),
             owner_persist: self.owner_persist.clone(),

@@ -1,5 +1,4 @@
 pub(crate) const AT_NULL: u64 = 0;
-pub(crate) const AT_IGNORE: u64 = 1;
 pub(crate) const AT_PHDR: u64 = 3;
 pub(crate) const AT_PHENT: u64 = 4;
 pub(crate) const AT_PHNUM: u64 = 5;

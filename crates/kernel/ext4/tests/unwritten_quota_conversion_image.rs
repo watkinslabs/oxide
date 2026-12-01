@@ -1,11 +1,10 @@
 extern crate alloc;
 mod common;
-#[path = "quota_cleanup_failures_image/abort.rs"]
-mod abort;
+#[path = "quota_cleanup_failures_image/recovery.rs"]
+mod recovery;
 
 use std::sync::Arc;
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-const SECTOR: u32 = 512;
+use block::{BlockDevice, BlockRequest, MemDisk};
 use sync::TaskList;
 use vfs::{fs::FileSystem, Kqid, SuperBlock};
 
@@ -54,8 +53,8 @@ fn metadata_quota_denial_uses_allocation_free_conversion_and_survives_reopen() {
     assert_eq!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace, usage.dqb_curspace);
     assert_eq!(ext4::parse_extent_header(&after.i_block).unwrap().depth, 0);
     sb.sync_fs(true).unwrap();
-    let bytes = abort::snapshot(&disk);
-    abort::check_media(&bytes, ino);
+    let bytes = recovery::snapshot(&disk);
+    recovery::check_media(&bytes, ino);
     let (reopened, reopened_sb) = mount_result(shared_disk_from(bytes)).unwrap();
     assert_eq!(reopened.state().mount.extent_map(ino).unwrap(), mount.extent_map(ino).unwrap());
     assert_eq!(reopened.state().mount.read_inode(ino).unwrap().i_blocks, before.i_blocks);

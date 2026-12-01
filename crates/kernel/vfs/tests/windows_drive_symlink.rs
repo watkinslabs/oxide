@@ -36,6 +36,18 @@ fn system32_symlink_resolves_a_dll_with_default_and_windows_flags() {
 }
 
 #[test]
+fn mixed_case_windows_path_resolves_on_a_case_sensitive_filesystem() {
+    let root = staged_root();
+    let found = path_lookup_path(
+        root.clone(),
+        root,
+        "/WINDOWS/C/WINDOWS/SYSTEM32/IMM32.DLL",
+        windows_flags(),
+    ).unwrap_or_else(|e| panic!("mixed-case Windows lookup failed: {e:?}"));
+    assert_eq!(found.inode().file_type(), FileType::Regular);
+}
+
+#[test]
 fn the_z_drive_symlink_reaches_the_root_tree() {
     let root = staged_root();
     let found = path_lookup_path(root.clone(), root, "/windows/z/usr/local/lib/oxide/windows/x86_64-windows/imm32.dll", windows_flags()).unwrap();

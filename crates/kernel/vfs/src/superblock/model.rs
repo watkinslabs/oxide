@@ -47,6 +47,8 @@ impl SuperBlock {
             s_umount: crate::rwsem::VfsRwsem::<sync::Superblock>::new(),
             s_vfs_rename_mutex: crate::rwsem::VfsRwsem::new(),
             s_fs_info: Spinlock::new(s_fs_info),
+            s_cop: Spinlock::new(None),
+            s_master_keys: Spinlock::new(None),
             s_security: Spinlock::new(Arc::new(())),
             icache: Spinlock::new(BTreeMap::new()),
             s_wb: Spinlock::new(BTreeMap::new()),
@@ -127,6 +129,20 @@ impl SuperBlock {
     /// `inode.private::<T>()`. # C: O(1)
     pub fn fs_info_as<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         self.s_fs_info.lock().clone().downcast::<T>().ok()
+    }
+
+    /// Typed snapshot of `s_master_keys`. Common fscrypt owns the concrete
+    /// keyring and filesystems cannot keep a parallel registry. # C: O(1)
+    pub fn master_keys_as<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.s_master_keys.lock().as_ref()?.clone().downcast::<T>().ok()
+    }
+
+    /// Install `s_master_keys` once and return the canonical winner. # C: O(1)
+    pub fn install_master_keys<T: Any + Send + Sync>(&self, keys: Arc<T>) -> Option<Arc<T>> {
+        let mut slot = self.s_master_keys.lock();
+        if let Some(current) = slot.as_ref() { return current.clone().downcast::<T>().ok(); }
+        *slot = Some(keys.clone());
+        Some(keys)
     }
 
     /// Install the concrete LSM blob for this superblock.
