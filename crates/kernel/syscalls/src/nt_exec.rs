@@ -28,16 +28,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let Some(environment_len) = read_u32(base.checked_add(56).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(modules_ptr) = read_u64(base.checked_add(64).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(module_count) = read_u32(base.checked_add(72).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-    let Some(unixlibs_ptr) = read_u64(base.checked_add(80).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-    let Some(unixlib_count) = read_u32(base.checked_add(88).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Some(unixlib_dirs_ptr) = read_u64(base.checked_add(80).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Some(unixlib_dirs_len) = read_u32(base.checked_add(88).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(bootstrap_ptr) = read_u64(base.checked_add(96).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(bootstrap_len) = read_u64(base.checked_add(104).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(registry_socket) = read_u32(base.checked_add(112).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     if image_len == 0 || image_len > MAX_IMAGE_BYTES || path_len == 0 || path_len > 32 * 1024
         || command_len == 0 || command_len > 32 * 1024 || command_ptr == 0
         || environment_len == 0 || environment_len > 1024 * 1024 || environment_ptr == 0
-        || module_count > MAX_MODULES || unixlib_count > MAX_MODULES
-        || (module_count != 0 && modules_ptr == 0) || (unixlib_count != 0 && unixlibs_ptr == 0)
+        || module_count > MAX_MODULES || unixlib_dirs_len as usize > elf::unixlib_search::MAX_UNIXLIB_DIRS_BYTES
+        || (module_count != 0 && modules_ptr == 0) || (unixlib_dirs_len != 0 && unixlib_dirs_ptr == 0)
         || bootstrap_len > MAX_IMAGE_BYTES || (bootstrap_len != 0 && bootstrap_ptr == 0) { return Some(STATUS_INVALID_PARAMETER); }
     let Some(image) = copy_bytes(image_ptr, image_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(path_bytes) = copy_bytes(path_ptr, path_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
@@ -77,25 +77,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let Some(blob) = copy_bytes(blob_ptr, blob_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
         if catalog.add(&name, &blob).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     }
-    let mut unixlibs = elf::UnixlibCatalog::new();
-    for index in 0..unixlib_count as u64 {
-        let Some(record) = unixlibs_ptr.checked_add(index.checked_mul(48).unwrap_or(u64::MAX)) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(name_ptr) = read_u64(record) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(name_len) = read_u32(record.checked_add(8).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(path_ptr) = read_u64(record.checked_add(16).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(path_len) = read_u32(record.checked_add(24).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(image_ptr) = read_u64(record.checked_add(32).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(image_len) = read_u64(record.checked_add(40).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
-        if name_len == 0 || name_len > 512 || path_len == 0 || path_len > 32 * 1024 || image_len == 0 || image_len > MAX_IMAGE_BYTES { return Some(STATUS_INVALID_PARAMETER); }
-        let Some(name) = copy_bytes(name_ptr, name_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(path) = copy_bytes(path_ptr, path_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
-        let Some(image) = copy_bytes(image_ptr, image_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
-        if unixlibs.add(&name, &path, &image).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-    }
+    // Only the search order crosses the handoff; each library is read through
+    // the VFS when a module asks for it.
+    let unixlib_search = if unixlib_dirs_len == 0 { None } else {
+        let Some(bytes) = copy_bytes(unixlib_dirs_ptr, unixlib_dirs_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
+        match elf::UnixlibSearch::decode(&bytes) { Ok(search) => Some(search), Err(_) => return Some(STATUS_INVALID_PARAMETER) }
+    };
     match crate::pe_exec::try_commit_with_catalog_and_environment_and_bootstrap(cur, path.as_bytes(), &image, &catalog, &command_line, &environment, bootstrap.as_deref()) {
         Ok(()) => {
             cur.thread_group.set_nt_module_catalog(alloc::sync::Arc::new(catalog));
-            cur.thread_group.set_nt_unixlib_catalog(alloc::sync::Arc::new(unixlibs));
+            cur.thread_group.set_nt_unixlib_search(unixlib_search.map(alloc::sync::Arc::new));
             cur.thread_group.set_nt_bootstrap(bootstrap.as_deref());
             cur.thread_group.set_nt_registry_endpoint(registry_endpoint);
             attach_interactive_desktop(cur);

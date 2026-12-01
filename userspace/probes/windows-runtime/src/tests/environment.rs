@@ -54,7 +54,7 @@ fn host_name_with_an_explicit_host_twin_is_dropped() {
 #[test]
 fn dynamic_layer_publishes_the_account_name_and_system_root() {
     let mut env = Environment::from_host(host(&[("systemroot", "D:\\old")]));
-    env.add_dynamic("alice");
+    env.add_dynamic("alice", &LoaderPaths::default());
     assert_eq!(env.get("WINEUSERNAME"), Some("alice"));
     assert_eq!(env.get("SystemDrive"), Some("C:"));
     assert_eq!(env.get("SYSTEMROOT"), Some("C:\\windows"));
@@ -72,7 +72,7 @@ fn account_name_strips_path_components_and_has_a_fallback_order() {
 #[test]
 fn registry_layer_expands_against_earlier_entries_and_appends_path() {
     let mut env = Environment::default();
-    env.add_dynamic("alice");
+    env.add_dynamic("alice", &LoaderPaths::default());
     let mut registry = Fake::default()
         .with(Root::LocalMachine, MACHINE_ENV, &[
             ("PATH", ValueType::ExpandString, "%SystemRoot%\\system32;%SystemRoot%"),
@@ -97,7 +97,7 @@ fn registry_layer_expands_against_earlier_entries_and_appends_path() {
 #[test]
 fn registry_layer_derives_profile_program_files_and_computer_name() {
     let mut env = Environment::default();
-    env.add_dynamic("alice");
+    env.add_dynamic("alice", &LoaderPaths::default());
     let mut registry = Fake::default()
         .with(Root::LocalMachine, PROFILE_LIST, &[("ProgramData", ValueType::ExpandString, "%SystemDrive%\\ProgramData"), ("Public", ValueType::String, "C:\\users\\Public")])
         .with(Root::LocalMachine, CURRENT_VERSION, &[
@@ -135,4 +135,46 @@ fn launch_variables_override_host_and_reject_malformed_names() {
     assert_eq!(env.get("WINEPREFIX"), Some("/games/pfx"));
     assert!(env.get("WINEUSERNAME").is_some_and(|name| !name.is_empty()));
     assert!(matches!(LaunchEnvironment::new([("A=B".to_owned(), "v".to_owned())]).build(None), Err(BuildError::InvalidEnvironment)));
+}
+
+#[test]
+fn dynamic_layer_publishes_loader_directories_as_drive_names() {
+    let base = std::env::temp_dir().join(format!("oxide-loader-paths-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let unix = base.join("root");
+    for dir in ["usr/share/oxide/windows/nls", "home/alice/.local/share/oxide/windows-prefix", "windows"] { std::fs::create_dir_all(unix.join(dir)).unwrap(); }
+    std::os::unix::fs::symlink(&unix, unix.join("windows/z")).unwrap();
+    let mut paths = LoaderPaths::for_launch(&unix.join("home/alice/.local/share/oxide/windows-prefix"), &unix.join("usr/share/oxide/windows/nls/locale.nls"));
+    paths.dos_root = unix.join("windows");
+    paths.home_dir = Some(unix.join("home/alice"));
+    let mut env = Environment::from_host(host(&[("WINEDATADIR", "stale")]));
+    env.add_dynamic("alice", &paths);
+    assert_eq!(env.get("WINEDATADIR"), Some(r"\??\Z:\usr\share\oxide\windows"));
+    assert_eq!(env.get("WINEHOMEDIR"), Some(r"\??\Z:\home\alice"));
+    assert_eq!(env.get("WINECONFIGDIR"), Some(r"\??\Z:\home\alice\.local\share\oxide\windows-prefix"));
+    // A directory no drive reaches is withdrawn, never left stale or invented.
+    paths.data_dir = Some(base.clone());
+    env.add_dynamic("alice", &paths);
+    assert_eq!(env.get("WINEDATADIR"), None);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn launch_environment_reads_the_registry_the_setup_wrote() {
+    // Before setup the database holds only roots: no profile variables.
+    let mut empty = Fake::default();
+    let mut before = Environment::default();
+    before.add_registry(&mut empty);
+    assert_eq!(before.get("USERPROFILE"), None);
+    // After setup the volatile environment it wrote is the launch's source.
+    let mut written = Fake::default().with(Root::CurrentUser, "Volatile Environment", &[
+        ("USERPROFILE", ValueType::String, r"C:\users\alice"), ("APPDATA", ValueType::String, r"C:\users\alice\AppData\Roaming"),
+        ("LOCALAPPDATA", ValueType::String, r"C:\users\alice\AppData\Local"), ("HOMEDRIVE", ValueType::String, "C:"),
+        ("HOMEPATH", ValueType::String, r"\users\alice"), ("USERNAME", ValueType::String, "alice"),
+    ]);
+    let mut after = Environment::default();
+    after.add_registry(&mut written);
+    assert_eq!(after.get("USERPROFILE"), Some(r"C:\users\alice"));
+    assert_eq!(after.get("HOMEPATH"), Some(r"\users\alice"));
+    assert_eq!(after.get("LOCALAPPDATA"), Some(r"C:\users\alice\AppData\Local"));
 }

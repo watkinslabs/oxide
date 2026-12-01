@@ -171,12 +171,11 @@ pub(crate) fn resolve_wait_objects(handles: u64, count: u32)
     let table = cur.thread_group.nt_handles();
     objects.try_reserve(count as usize).map_err(|_| ())?;
     for index in 0..count as usize {
-        let address = handles.checked_add((index * core::mem::size_of::<u32>()) as u64).ok_or(())?;
-        let raw = uaccess::get_user_u32(address).map_err(|_| ())?;
+        let address = crate::nt_wait_handles::slot_address(handles, index as u32).ok_or(())?;
+        let raw = uaccess::get_user_u64(address).map_err(|_| ())? as u32;
         let native = sched::nt_object::NtHandle::from_raw(raw);
         let object = table.get(native, SYNCHRONIZE_ACCESS).ok_or(())?;
-        if !matches!(object.kind(), sched::nt_object::NtObjectType::Event | sched::nt_object::NtObjectType::Semaphore
-            | sched::nt_object::NtObjectType::Mutant | sched::nt_object::NtObjectType::Timer) { return Err(()); }
+        if !crate::nt_wait_handles::multi_waitable(object.kind()) { return Err(()); }
         objects.push(object);
     }
     Ok(objects)
@@ -370,6 +369,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     }
     if let Some(result) = crate::nt_native_thread::dispatch(call) { return result; }
     if let Some(result) = crate::nt_native_gdi::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_native_loader::dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::NtTestAlert {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -1195,15 +1195,20 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let mut waitables = alloc::vec::Vec::with_capacity(count as usize);
                 let mut pulse_epochs = alloc::vec::Vec::with_capacity(count as usize);
                 for index in 0..count as usize {
-                    let Some(address) = handles.as_u64().checked_add((index * core::mem::size_of::<u32>()) as u64) else { return STATUS_INVALID_PARAMETER; };
-                    let raw = match uaccess::get_user_u32(address) { Ok(raw) => raw, Err(_) => return STATUS_INVALID_PARAMETER };
+                    let Some(address) = crate::nt_wait_handles::slot_address(handles.as_u64(), index as u32) else { return STATUS_INVALID_PARAMETER; };
+                    let raw = match uaccess::get_user_u64(address) { Ok(raw) => raw as u32, Err(_) => return STATUS_INVALID_PARAMETER };
                     let native = sched::nt_object::NtHandle::from_raw(raw);
                     let Some(object) = table.get(native, SYNCHRONIZE_ACCESS) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                    if !matches!(object.kind(), sched::nt_object::NtObjectType::Event | sched::nt_object::NtObjectType::Semaphore | sched::nt_object::NtObjectType::Mutant | sched::nt_object::NtObjectType::Timer) { return STATUS_INVALID_HANDLE; }
+                    if !crate::nt_wait_handles::multi_waitable(object.kind()) { return STATUS_INVALID_HANDLE; }
                     pulse_epochs.push(object.event().map(|event| event.pulse_epoch()));
                     waitables.push(object);
                 }
                 let deadline = match wait_deadline(timeout) { Ok(deadline) => deadline, Err(status) => return status };
+                // A terminating task in another process cannot wake this
+                // process's list; each named process/thread registers it.
+                let wait_list = table.waiter_list();
+                let _watches: alloc::vec::Vec<_> = waitables.iter()
+                    .filter_map(|object| sched::nt_termination::watch_object(object, &wait_list)).collect();
                 // SAFETY: wait table and object Arcs remain alive for the complete wait.
                 let mut pulse_index = None;
                 let mut all_ready = || {

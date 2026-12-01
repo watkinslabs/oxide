@@ -10,21 +10,24 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-mod native_loader;
+pub mod native_loader;
 pub mod native_thread;
 pub mod native_gdi;
-pub use native_loader::{attach_native_thread, load_and_register_unixlib, register_unixlib, resolve_unixlib_entry, NativeLoaderError, UnixlibEntry, STATUS_ENTRYPOINT_NOT_FOUND};
+pub use native_loader::{attach_native_thread, NativeLoaderError};
 
 use pe::catalog::ModuleCatalog;
-use syscall::nt_exec::{NtExecModule, NtExecRequest, NtExecUnixlib};
+use syscall::nt_exec::{NtExecModule, NtExecRequest};
 use syscall::UserPtr;
 
 pub mod user_paths;
+pub mod nt_names;
+pub mod profile;
+pub mod bootstrap;
 mod preflight;
 mod dxvk;
 mod steam;
 pub mod environment;
-pub use environment::{Environment, LaunchEnvironment};
+pub use environment::{Environment, LaunchEnvironment, LoaderPaths};
 pub use preflight::{BootArtifactReport, NotepadGuiReadiness, NotepadRuntimeHandoff, PreflightError};
 pub use dxvk::DxvkRuntimeAdmission;
 pub use steam::{ProtonCompatibilityHandoff, SteamLaunchRecord};
@@ -45,7 +48,6 @@ pub enum BuildError {
     InvalidAddress,
     InvalidEnvironment,
     AmbiguousModule { name: Vec<u8>, first: PathBuf, second: PathBuf },
-    MissingUnixlib { name: Vec<u8> },
     UnsupportedArchitecture,
     InvalidLaunchConfiguration { field: &'static str },
 }
@@ -64,7 +66,6 @@ impl From<io::Error> for BuildError {
 }
 
 struct ModuleBuffer { name: Box<[u8]>, image: Box<[u8]> }
-struct UnixlibBuffer { name: Box<[u8]>, path: Box<[u8]>, image: Box<[u8]> }
 
 /// Windows architecture admitted by the native NT personality.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -271,9 +272,9 @@ pub struct RuntimeRequest {
     modules: Vec<ModuleBuffer>,
     #[allow(dead_code)]
     records: Box<[NtExecModule]>,
-    unixlibs: Vec<UnixlibBuffer>,
+    unixlib_search: Option<elf::UnixlibSearch>,
     #[allow(dead_code)]
-    unixlib_records: Box<[NtExecUnixlib]>,
+    unixlib_dirs: Box<[u8]>,
     /// The registry connection this launch admitted. It is retained because
     /// the request carries its descriptor: dropping the stream would close
     /// the descriptor the kernel is asked to adopt.
@@ -316,7 +317,7 @@ impl RuntimeRequest {
         // The launch's own registry session supplies the registry layer before
         // the kernel adopts it: one session per launch.
         let mut client = windows_registry::Client::from_stream(registry);
-        let environment = LaunchEnvironment::new(environment).build(Some(&mut client))?;
+        let environment = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls)).build(Some(&mut client))?;
         let registry = client.into_stream();
         Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_catalog, Some(unixlib), &[], &[], environment)
             .and_then(RuntimeRequest::attach_bootstrap)
@@ -424,7 +425,7 @@ impl RuntimeRequest {
         }
         let image = image.into_boxed_slice();
         validate_import_closure(&image, &modules)?;
-        let unixlibs = unixlib_dir.map(stage_unixlibs).transpose()?.unwrap_or_default();
+        let unixlib_search = unixlib_dir.map(unixlib_search).transpose()?;
         let image_path = windows_path.to_vec().into_boxed_slice();
         let command_line = command_line.to_vec().into_boxed_slice();
         let environment = environment.block()?;
@@ -440,26 +441,18 @@ impl RuntimeRequest {
             records.push(NtExecModule { name: user_ptr(image_path.as_ptr())?, name_len: 0, _padding: 0, image: user_ptr(image.as_ptr())?, image_len: 0 });
         }
         let records = records.into_boxed_slice();
-        let mut unixlib_records = Vec::with_capacity(unixlibs.len());
-        for unixlib in &unixlibs {
-            unixlib_records.push(NtExecUnixlib {
-                name: user_ptr(unixlib.name.as_ptr())?, name_len: unixlib.name.len() as u32,
-                path: user_ptr(unixlib.path.as_ptr())?, path_len: unixlib.path.len() as u32,
-                image: user_ptr(unixlib.image.as_ptr())?, image_len: unixlib.image.len() as u64,
-            });
-        }
-        let unixlib_records = unixlib_records.into_boxed_slice();
+        let unixlib_dirs = unixlib_search.as_ref().map(elf::UnixlibSearch::encode).unwrap_or_default().into_boxed_slice();
         let request = NtExecRequest {
             image: user_ptr(image.as_ptr())?, image_len: image.len() as u64,
             image_path: user_ptr(image_path.as_ptr())?, image_path_len: image_path.len() as u32, _path_padding: 0,
             command_line: user_ptr(command_line.as_ptr())?, command_line_len: command_line.len() as u32, _command_padding: 0,
             environment: user_ptr(environment.as_ptr())?, environment_len: environment.len() as u32, _environment_padding: 0,
             modules: user_ptr(records.as_ptr())?, module_count: modules.len() as u32, _modules_padding: 0,
-            unixlibs: user_ptr(unixlib_records.as_ptr())?, unixlib_count: unixlibs.len() as u32, _unixlibs_padding: 0,
+            unixlib_dirs: user_ptr(unixlib_dirs.as_ptr())?, unixlib_dirs_len: unixlib_dirs.len() as u32, _unixlib_dirs_padding: 0,
             bootstrap: user_ptr(bootstrap.as_ptr())?, bootstrap_len: 0,
             registry_socket: syscall::nt_exec::NO_REGISTRY_ENDPOINT, _registry_padding: 0,
         };
-        Ok(Self { image, image_path, command_line, environment, bootstrap, modules, records, unixlibs, unixlib_records, registry: None, request })
+        Ok(Self { image, image_path, command_line, environment, bootstrap, modules, records, unixlib_search, unixlib_dirs, registry: None, request })
     }
 
     fn attach_bootstrap(mut self) -> Result<Self, BuildError> {
@@ -500,8 +493,8 @@ impl RuntimeRequest {
     /// Number of runtime-supplied DLL records. # C: O(1)
     pub fn module_count(&self) -> usize { self.modules.len() }
 
-    /// Number of runtime-supplied native Unixlib records. # C: O(1)
-    pub fn unixlib_count(&self) -> usize { self.unixlibs.len() }
+    /// Wine Unix module search order recorded for the kernel loader. # C: O(1)
+    pub fn unixlib_search(&self) -> Option<&elf::UnixlibSearch> { self.unixlib_search.as_ref() }
 
     /// Submit the request. On a normal Linux kernel this returns `-1` with
     /// `ENOSYS`; only an Oxide NT-capable kernel consumes the selector.
@@ -592,69 +585,23 @@ fn stage_module_paths_from_admitted_dirs(dll_dirs: &[&Path], component_paths: &[
     Ok(available)
 }
 
-fn stage_unixlibs(unixlib_dir: &Path) -> Result<Vec<UnixlibBuffer>, BuildError> {
-    let mut paths = fs::read_dir(unixlib_dir).map_err(BuildError::Io)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("so")))
-        .collect::<Vec<_>>();
-    paths.sort_by(|left, right| left.file_name().map(OsStr::as_bytes).cmp(&right.file_name().map(OsStr::as_bytes)));
-    let roots = paths.iter().filter(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("win32u.so"))).cloned().collect::<Vec<_>>();
-    if !roots.is_empty() { paths = roots; }
-    let mut result = Vec::with_capacity(paths.len());
-    let mut seen = HashSet::new();
-    for path in paths {
-        admit_unixlib_path(&path, &mut seen, &mut result)?;
-    }
-    let mut search_dirs = vec![unixlib_dir.to_path_buf(), PathBuf::from("/lib64"), PathBuf::from("/usr/lib64"),
-        PathBuf::from("/lib"), PathBuf::from("/usr/lib"), PathBuf::from("/lib/x86_64-linux-gnu"),
-        PathBuf::from("/usr/lib/x86_64-linux-gnu")];
-    search_dirs.retain(|path| path.is_dir());
-    let mut index = 0;
-    while index < result.len() {
-        let (interp, needed) = {
-            let image = &result[index].image;
-            let Ok(object) = elf::parse_shared_object(image, elf::EM_X86_64) else { index += 1; continue };
-            let needed = elf::needed_names(image, &object).map_err(|_| BuildError::InvalidLaunchConfiguration { field: "unixlib metadata" })?;
-            (object.parsed.interp.map(|value| value.to_vec()), needed)
-        };
-        if let Some(interp) = interp.as_deref() {
-            let interp_path = PathBuf::from(std::ffi::OsStr::from_bytes(interp));
-            let path = if interp_path.is_absolute() && interp_path.is_file() {
-                Some(interp_path)
-            } else {
-                search_dirs.iter().map(|dir| dir.join(std::ffi::OsStr::from_bytes(interp))).find(|path| path.is_file())
-            };
-            let Some(path) = path else {
-                return Err(BuildError::MissingUnixlib { name: interp.to_vec() });
-            };
-            admit_unixlib_path(&path, &mut seen, &mut result)?;
-        }
-        for name in needed {
-            if result.iter().any(|known| known.name.as_ref() == name.as_slice()) { continue; }
-            let Some(path) = search_dirs.iter().map(|dir| dir.join(std::ffi::OsStr::from_bytes(&name))).find(|path| path.is_file()) else {
-                return Err(BuildError::MissingUnixlib { name });
-            };
-            admit_unixlib_path(&path, &mut seen, &mut result)?;
-        }
-        index += 1;
-    }
-    if result.is_empty() { return Err(BuildError::InvalidLaunchConfiguration { field: "unixlib catalog" }); }
-    Ok(result)
-}
+/// Library directories searched for a Unix module's `DT_NEEDED` names after
+/// the runtime's own Unix directory, which `LD_LIBRARY_PATH` also names.
+#[cfg(target_arch = "x86_64")]
+const SYSTEM_LIBRARY_DIRS: [&str; 6] = ["/lib64", "/usr/lib64", "/lib", "/usr/lib", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"];
+#[cfg(not(target_arch = "x86_64"))]
+const SYSTEM_LIBRARY_DIRS: [&str; 6] = ["/lib64", "/usr/lib64", "/lib", "/usr/lib", "/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu"];
 
-fn admit_unixlib_path(path: &Path, seen: &mut HashSet<Vec<u8>>, result: &mut Vec<UnixlibBuffer>) -> Result<(), BuildError> {
-    let name = path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
-    let key = name.to_ascii_lowercase();
-    if seen.contains(&key) { return Ok(()); }
-    if path.as_os_str().as_bytes().is_empty() || path.as_os_str().as_bytes().contains(&0) || !path.is_absolute() {
+/// Record where the kernel resolves Unix libraries on demand: the module
+/// directory, then the library search order. No library bytes are staged.
+fn unixlib_search(unixlib_dir: &Path) -> Result<elf::UnixlibSearch, BuildError> {
+    if !unixlib_dir.is_absolute() || !unixlib_dir.is_dir() {
         return Err(BuildError::InvalidLaunchConfiguration { field: "unixlib path" });
     }
-    let image = fs::read(path).map_err(BuildError::Io)?;
-    validate_size(image.len() as u64)?;
-    seen.insert(key);
-    result.push(UnixlibBuffer { name: name.to_vec().into_boxed_slice(), path: path.as_os_str().as_bytes().to_vec().into_boxed_slice(), image: image.into_boxed_slice() });
-    if result.len() > syscall::nt_exec::MAX_EXEC_MODULES { return Err(BuildError::CatalogTooLarge); }
-    Ok(())
+    let module = unixlib_dir.as_os_str().as_bytes();
+    let mut dirs: Vec<&[u8]> = vec![module];
+    dirs.extend(SYSTEM_LIBRARY_DIRS.iter().filter(|dir| Path::new(dir).is_dir()).map(|dir| dir.as_bytes()));
+    elf::UnixlibSearch::new(module, &dirs).map_err(|_| BuildError::InvalidLaunchConfiguration { field: "unixlib path" })
 }
 
 /// Use the shared PE API-set schema for graph identity, matching the kernel
@@ -703,6 +650,15 @@ mod tests {
 
     /// Serve one real registry session on `socket` until the client closes it.
     fn serve_one_registry_session(socket: &Path, database: PathBuf) -> std::thread::JoinHandle<()> {
+        // The served database holds what the prefix setup wrote; a new one
+        // holds only the predefined roots.
+        {
+            let mut store = windows_registry::RegistryStore::open(&database).unwrap();
+            let key = store.registry_mut().create_key(windows_registry::Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").unwrap();
+            let data = "Windows_NT\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            store.registry_mut().set_value(&key, "OS", windows_registry::Value { kind: windows_registry::ValueType::String, data }).unwrap();
+            store.flush().unwrap();
+        }
         let listener = UnixListener::bind(socket).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -896,17 +852,23 @@ mod tests {
     }
 
     #[test]
-    fn installed_64_bit_notepad_can_admit_the_native_unixlib_catalog() {
+    fn installed_64_bit_notepad_records_the_unix_search_order_not_library_bytes() {
         let Some(root) = wine_root() else { return };
         let Some(unixlib_root) = ["/usr/lib64/wine/x86_64-unix", "/usr/lib/wine/x86_64-unix"]
             .iter().map(Path::new).find(|path| path.join("win32u.so").is_file()) else { return };
         let request = RuntimeRequest::from_paths_with_environment_and_unixlib(
             &root.join("notepad.exe"), b"C:\\notepad.exe", b"C:\\notepad.exe", root,
             unixlib_root, std::iter::empty::<(String, String)>()).unwrap();
-        assert!(request.unixlib_count() > 0);
-        assert_eq!(request.abi().unixlib_count as usize, request.unixlib_count());
-        assert!(request.unixlibs.iter().any(|unixlib| unixlib.name.eq_ignore_ascii_case(b"win32u.so")));
-        assert!(request.unixlibs.iter().any(|unixlib| unixlib.name.starts_with(b"ld-linux")), "native closure must carry its PT_INTERP owner");
+        let search = request.unixlib_search().expect("a Unix directory records a search order");
+        assert_eq!(search.module_dir(), unixlib_root.as_os_str().as_bytes());
+        assert_eq!(search.library_dirs().first().map(Vec::as_slice), Some(unixlib_root.as_os_str().as_bytes()));
+        assert!(search.library_dirs().iter().any(|dir| dir.as_slice() == b"/lib64" || dir.as_slice() == b"/usr/lib"));
+        // Every module's library, not only win32u, resolves from this order.
+        assert!(Path::new(std::ffi::OsStr::from_bytes(&search.module_path(b"ws2_32.so").unwrap())).is_file());
+        let encoded = search.encode();
+        assert_eq!(request.abi().unixlib_dirs_len as usize, encoded.len());
+        assert!(encoded.len() < 4096, "the handoff carries directories, not images");
+        assert_eq!(elf::UnixlibSearch::decode(&encoded).as_ref(), Ok(search));
     }
 
     #[test]

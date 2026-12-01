@@ -15,6 +15,9 @@ pub(super) const EXPECTED: &str = include_str!("../../../../wine-version");
 pub(super) const WINDOWS_DIR: &str = "/usr/local/lib/oxide/windows/x86_64-windows";
 pub(super) const UNIXLIB_DIR: &str = "/usr/local/lib/oxide/windows/x86_64-unix";
 pub(super) const VERSION_STAMP: &str = "/usr/local/lib/oxide/windows/wine-version";
+/// Prefix setup input: the runtime data directory (parent of `nls/`) holds
+/// the install script `wineboot.exe` reads through `WINEDATADIR` (`31ab§3`).
+pub(super) const SETUP_INF: &str = "/usr/local/share/oxide/windows/wine.inf";
 /// Modules of the Notepad closure whose version resource names the Wine
 /// release. A module built by a different Wine cannot answer with this one.
 const VERSIONED: [&str; 6] = ["user32.dll", "gdi32.dll", "kernel32.dll", "comctl32.dll", "shell32.dll", "advapi32.dll"];
@@ -37,6 +40,10 @@ pub(super) fn verify(image: &Path) -> Result<Catalog, u8> {
     }
     let profile=std::env::var("OXIDE_WINE_PROFILE").unwrap_or_else(|_|"release".into());
     super::payload::verify_profile(image,&version,&profile)?;
+    if read_image_bytes(image, SETUP_INF).is_none() {
+        eprintln!("xtask rootfs: the image carries no prefix setup script ({SETUP_INF} absent) — rebuild oxide-wine with wine.inf packaged");
+        return Err(2);
+    }
     let build_id=read_image_file(image,&format!("{}/wine-build-id",WINDOWS_DIR.trim_end_matches("/x86_64-windows"))).ok_or(2u8)?.trim().to_string();
     let modules = entries(image, WINDOWS_DIR, ".dll", ".exe")?;
     let unixlibs = entries(image, UNIXLIB_DIR, ".so", ".so")?;

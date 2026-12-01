@@ -1,0 +1,101 @@
+use super::*;
+
+const IMAGE: PsAttribute = PsAttribute { attribute: PS_ATTRIBUTE_IMAGE_NAME, size: 76, value: 0x1000, return_length: 0 };
+const CLIENT: PsAttribute = PsAttribute { attribute: PS_ATTRIBUTE_CLIENT_ID, size: 16, value: 0x2000, return_length: 0 };
+const INFO: PsAttribute = PsAttribute { attribute: PS_ATTRIBUTE_IMAGE_INFO, size: 64, value: 0x3000, return_length: 0 };
+
+fn machine(value: u16) -> PsAttribute {
+    PsAttribute { attribute: PS_ATTRIBUTE_MACHINE_TYPE, size: 2, value: value as u64, return_length: 0 }
+}
+
+#[test]
+fn attribute_numbers_match_the_published_enumeration() {
+    assert_eq!(PS_ATTRIBUTE_PARENT_PROCESS, 0x0006_0000);
+    assert_eq!(PS_ATTRIBUTE_DEBUG_PORT, 0x0006_0001);
+    assert_eq!(PS_ATTRIBUTE_TOKEN, 0x0006_0002);
+    assert_eq!(PS_ATTRIBUTE_CLIENT_ID, 0x0001_0003);
+    assert_eq!(PS_ATTRIBUTE_TEB_ADDRESS, 0x0001_0004);
+    assert_eq!(PS_ATTRIBUTE_IMAGE_NAME, 0x0002_0005);
+    assert_eq!(PS_ATTRIBUTE_IMAGE_INFO, 0x0000_0006);
+    assert_eq!(PS_ATTRIBUTE_HANDLE_LIST, 0x0002_000b);
+    assert_eq!(PS_ATTRIBUTE_JOB_LIST, 0x0002_0013);
+    assert_eq!(PS_ATTRIBUTE_MACHINE_TYPE, 0x0006_001c);
+}
+
+#[test]
+fn wineboot_native_child_request_is_admitted() {
+    // CreateProcessW with PROC_THREAD_ATTRIBUTE_MACHINE_TYPE = native and
+    // inherit = TRUE: image name, client id, image info, machine.
+    let attrs = admit(&[IMAGE, CLIENT, INFO, machine(NATIVE_MACHINE)], true).unwrap();
+    assert_eq!(attrs.machine, NATIVE_MACHINE);
+    assert_eq!(attrs.image_name, Some(IMAGE));
+    assert_eq!(attrs.client_id, Some(CLIENT));
+    assert_eq!(attrs.image_info, Some(INFO));
+    assert_eq!(attrs.handle_list, None);
+}
+
+#[test]
+fn absent_machine_takes_the_native_image() {
+    assert_eq!(admit(&[IMAGE, CLIENT, INFO], false).unwrap().machine, 0);
+    assert_eq!(admit_machine(0, NATIVE_MACHINE), Ok(NATIVE_MACHINE));
+}
+
+#[test]
+fn a_machine_without_an_emulation_layer_is_not_supported() {
+    const I386: u16 = 0x014c;
+    let foreign = if NATIVE_MACHINE == 0x8664 { 0xaa64 } else { 0x8664 };
+    assert_eq!(admit(&[IMAGE, machine(I386)], false), Err(STATUS_NOT_SUPPORTED));
+    assert_eq!(admit_machine(foreign, NATIVE_MACHINE), Err(STATUS_NOT_SUPPORTED));
+    assert_eq!(admit_machine(0xaa64, 0xaa64), Ok(0xaa64));
+    assert_eq!(admit_machine(0x8664, 0x8664), Ok(0x8664));
+}
+
+#[test]
+fn image_name_is_required_and_well_formed() {
+    assert_eq!(admit(&[CLIENT], false), Err(STATUS_INVALID_PARAMETER));
+    let odd = PsAttribute { size: 7, ..IMAGE };
+    assert_eq!(admit(&[odd], false), Err(STATUS_INVALID_PARAMETER));
+    let null = PsAttribute { value: 0, ..IMAGE };
+    assert_eq!(admit(&[null], false), Err(STATUS_INVALID_PARAMETER));
+}
+
+#[test]
+fn handle_list_is_consumed_only_under_inheritance() {
+    let list = PsAttribute { attribute: PS_ATTRIBUTE_HANDLE_LIST, size: 16, value: 0x4000, return_length: 0 };
+    assert_eq!(select(&[IMAGE, list], false).handle_list, None);
+    assert_eq!(select(&[IMAGE, list], true).handle_list, Some(list));
+}
+
+#[test]
+fn unknown_and_output_only_records_do_not_refuse_creation() {
+    let teb = PsAttribute { attribute: PS_ATTRIBUTE_TEB_ADDRESS, size: 8, value: 0x5000, return_length: 0 };
+    let unknown = PsAttribute { attribute: 30 | PS_ATTRIBUTE_INPUT, size: 4, value: 1, return_length: 0 };
+    assert!(admit(&[IMAGE, teb, unknown], false).is_ok());
+}
+
+#[test]
+fn record_count_truncates_and_bounds() {
+    assert_eq!(record_count(7), None);
+    assert_eq!(record_count(8), Some(0));
+    assert_eq!(record_count(8 + 4 * 32), Some(4));
+    assert_eq!(record_count(8 + 4 * 32 + 16), Some(4));
+    assert_eq!(record_count(8 + 65 * 32), None);
+}
+
+#[test]
+fn output_records_are_clipped_to_the_caller_slot() {
+    assert_eq!(output_bytes(8, CLIENT_ID_BYTES), 8);
+    assert_eq!(output_bytes(32, CLIENT_ID_BYTES), CLIENT_ID_BYTES);
+}
+
+#[test]
+fn image_name_translates_through_the_nt_path_owner() {
+    let units: alloc::vec::Vec<u16> = r"\??\C:\windows\system32\services.exe".encode_utf16().collect();
+    let (vfs, dos) = image_paths(&units).unwrap();
+    assert_eq!(vfs, "/windows/c/windows/system32/services.exe");
+    assert_eq!(dos, r"C:\windows\system32\services.exe");
+    let host: alloc::vec::Vec<u16> = r"\??\Z:\usr\bin\x.exe".encode_utf16().collect();
+    assert_eq!(image_paths(&host).unwrap().0, "/windows/z/usr/bin/x.exe");
+    let relative: alloc::vec::Vec<u16> = "services.exe".encode_utf16().collect();
+    assert_eq!(image_paths(&relative), None);
+}

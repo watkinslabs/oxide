@@ -153,38 +153,19 @@ fn with_peb_lock(transaction: impl FnOnce(&sched::Task) -> u64) -> u64 {
     status
 }
 
-/// Load one Wine builtin ELF object through the address-space-owned Unixlib
-/// source and dependency owner. The fixed ABI contributes only the validated
-/// NT name and output location; it cannot select arbitrary host paths.
-/// # C: O(native dependency closure)
+/// Wine's `load_so_dll` request: the named module, with a trailing `.so`
+/// removed from its NT name, loads through the process DLL loader from the
+/// canonical PE catalog (`31fw§1`). # C: O(dependency closure)
 #[cfg(target_arch = "x86_64")]
 pub(super) fn load_unixlib(name_descriptor: u64, module_output: u64) -> u64 {
-    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !cur.is_nt_personality() || name_descriptor == 0 || module_output == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(wanted) = read_wide_name(name_descriptor) else { return STATUS_INVALID_PARAMETER; };
-    let Some(name) = narrow_name(&wanted) else { return STATUS_INVALID_PARAMETER; };
-    let name = narrow_base_name(&name);
-    let mut object_name = name.clone();
-    if !object_name.ends_with(b".so") { object_name.extend_from_slice(b".so"); }
-    if name.is_empty() || name.iter().any(|byte| *byte == b'/' || *byte == b'\\' || *byte == 0) { return STATUS_INVALID_PARAMETER; }
-    // SAFETY: the current task owns this address-space reference for the
-    // duration of the loader transaction and the cloned Arc keeps it alive.
-    // The launcher admits the complete native source catalog before the NT
-    // personality begins. Do not reopen the host filesystem here: that would
-    // split admission from consumption and let a later path replacement alter
-    // the image being loaded.
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
-    let Some(as_) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-    let mapped = match elf_load::unixlib::load_named(&catalog, &object_name, &as_) {
-        Ok(value) => value, Err(elf_load::LoadError::Enomem) => return 0xc000_0017,
-        Err(elf_load::LoadError::Enoexec) => return STATUS_DLL_NOT_FOUND,
-        Err(elf_load::LoadError::Einval) => return STATUS_INVALID_PARAMETER };
-    match uaccess::put_user_u64(module_output, mapped.image.base) {
-        Ok(()) => STATUS_SUCCESS,
-        Err(_) => STATUS_INVALID_PARAMETER,
+    if name_descriptor == 0 || module_output == 0 { return STATUS_INVALID_PARAMETER; }
+    let Some(mut wanted) = read_wide_name(name_descriptor) else { return STATUS_INVALID_PARAMETER; };
+    let units = wanted.len() / 2;
+    if units > 3 && narrow_name(&wanted[(units - 3) * 2..]).is_some_and(|tail| tail.eq_ignore_ascii_case(b".so")) {
+        wanted.truncate((units - 3) * 2);
     }
+    with_peb_lock(|cur| load_wide_locked(cur, &wanted, module_output))
 }
-
 
 /// Bounded trace naming which loader step refused a dynamic load: a delay
 /// import that fails is otherwise indistinguishable from a missing file.

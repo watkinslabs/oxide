@@ -263,6 +263,17 @@ fn process_and_thread_objects_retain_canonical_scheduler_tasks() {
 }
 
 #[test]
+fn process_and_thread_objects_signal_without_consumption_once_their_task_terminates() {
+    let task = alloc::sync::Arc::new(Task::new(43, "nt-child", SchedClass::Normal { weight: 1024 }));
+    let process = NtObject::new_process(43, alloc::sync::Arc::clone(&task));
+    let thread = NtObject::new_thread(43, alloc::sync::Arc::clone(&task));
+    assert!(!process.is_signaled_at(1, 1) && !thread.is_signaled_at(1, 1) && !process.try_wait_at(1, 1));
+    assert!(task.nt_termination.complete());
+    assert!(process.is_signaled_at(1, 1) && thread.is_signaled_at(1, 1));
+    assert!(process.try_wait_at(1, 1) && process.try_wait_at(1, 1) && thread.try_wait_at(1, 1));
+}
+
+#[test]
 fn close_invalidates_old_generation_before_reuse() {
     let table = NtHandleTable::new();
     let first = table.insert(table.new_object(NtObjectType::File), READ).unwrap();

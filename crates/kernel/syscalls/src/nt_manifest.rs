@@ -9,6 +9,9 @@ pub(crate) mod nt_native_thread;
 #[cfg(target_os = "oxide-kernel")]
 #[path = "nt_rtl/native_gdi/mod.rs"]
 pub(crate) mod nt_native_gdi;
+#[cfg(target_os = "oxide-kernel")]
+#[path = "nt_rtl/native_loader/mod.rs"]
+pub(crate) mod nt_native_loader;
 mod nt_directory_abi;
 pub(crate) mod nt_callback_fp_layout;
 pub(crate) mod nt_callback_frame;
@@ -29,6 +32,7 @@ pub(crate) mod nt_token_pseudo;
 pub(crate) mod nt_file_status;
 pub(crate) mod nt_file_args;
 pub(crate) mod nt_file_sig;
+pub(crate) mod nt_dir_query;
 pub(crate) mod nt_file_trace;
 pub(crate) mod nt_object_name;
 mod nt_file_async_policy;
@@ -52,6 +56,9 @@ pub(crate) mod nt_desktop_names;
 // AArch64 NtCreateUserProcess yet); kept hosted-testable on every host arch.
 #[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) mod nt_process_membership;
+// PS_ATTRIBUTE_LIST decoding and creation admission; same caller and gating.
+#[cfg(any(test, target_arch = "x86_64"))]
+pub(crate) mod nt_process_create_attrs;
 pub(crate) mod nt_process_naming;
 pub(crate) mod nt_ulong;
 // Argument positions, ULONG widths and refusals of the virtual-memory and
@@ -78,6 +85,8 @@ mod nt_oem;
 mod nt_exec;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_scatter;
 #[cfg(target_os = "oxide-kernel")]

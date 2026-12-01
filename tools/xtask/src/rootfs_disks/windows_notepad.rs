@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
 mod catalog;
 mod payload;
+mod profile;
 pub(crate) use payload::verify_cached_windows;
 
 use catalog::{UNIXLIB_DIR, WINDOWS_DIR};
@@ -46,7 +47,8 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let launcher = probe_cargo("x86_64", "windows-runtime")?;
     let compositor = probe_cargo("x86_64", "windows-compositor")?;
     let registryd = probe_cargo_bin("x86_64", "windows-registry", "registryd")?;
-    verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd])?;
+    let profile_creator = probe_cargo_bin("x86_64", "windows-runtime", "windows-profile")?;
+    verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd, &profile_creator])?;
     let wrapper = write_wrapper()?;
     let config = write_config(&wine.profile)?;
     let desktop = write_desktop_entry()?;
@@ -54,6 +56,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let registry_db = write_registry_seed()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
     for dir in ["/usr/share/applications", "/etc/xdg", "/etc/oxide", "/var/lib/oxide", PREFIX_DIR, DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", format!("{selected_root}/dxvk").as_str(), format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
+    profile::stage(root_img, &profile_creator)?;
     stage_file(root_img, &launcher, "/usr/local/bin/windows-runtime", "launcher", "0100755")?;
     stage_file(root_img, &compositor, "/usr/local/bin/windows-compositor", "GNOME Windows bridge", "0100755")?;
     stage_file(root_img, &registryd, "/usr/local/bin/registryd", "registryd", "0100755")?;

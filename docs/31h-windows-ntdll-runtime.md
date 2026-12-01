@@ -72,10 +72,9 @@ The Notepad rootfs harness must stage and prove the declared real Wine
 It also proves the Wine PE/Unixlib pair is available by checking the x86-64
 Unixlib directory and the `ntdll.so`/`win32u.so` sidecars, then emits
 `[WINDOWS-PE-UNIXLIB] ... state=present`. This is an availability diagnostic,
-not a readiness claim: the remaining runtime step is to map the selected ELF
-Unixlib, publish its callable Unix-function table, and dispatch its calls from
-the PE-side `__wine_unix_call_dispatcher` before user32 can create and present a
-window. `[WINDOWS-PE-START]` proves only that the initial PE user frame was
+not a readiness claim. A module's Unix library is opened on demand by the
+process dynamic loader and its table published per `31y§2`; calls dispatch
+from the PE-side `__wine_unix_call_dispatcher`. `[WINDOWS-PE-START]` proves only that the initial PE user frame was
 installed.
 
 The staging and preflight fail before the PE handoff when the fixture is

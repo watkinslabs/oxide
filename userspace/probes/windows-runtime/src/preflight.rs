@@ -70,13 +70,15 @@ pub(super) fn inspect(image_path: &Path, windows_path: &[u8], dll_dir: &Path, un
     if abi.image_len == 0 || abi.image_len > MAX_IMAGE_BYTES { failures.push(format!("launcher ABI image length {} is outside 1..={MAX_IMAGE_BYTES}", abi.image_len)); }
     if abi.image_path_len == 0 || abi.command_line_len == 0 || abi.environment_len == 0 { failures.push("launcher ABI contains an empty path, command line, or environment record".into()); }
     if abi.module_count as usize != request.module_count() { failures.push(format!("launcher ABI module count {} differs from owned catalog {}", abi.module_count, request.module_count())); }
-    if abi.unixlib_count as usize != request.unixlib_count() { failures.push(format!("launcher ABI Unixlib count {} differs from owned catalog {}", abi.unixlib_count, request.unixlib_count())); }
     if !request.modules.iter().any(|module| module.name.eq_ignore_ascii_case(b"ntdll.dll")) { failures.push("the catalog carries no runtime module: the kernel cannot hand the process over to its loader".to_string()); }
     else { checks.push("native ntdll ownership: excluded from launcher catalog".into()); }
     if request.records.iter().any(|record| record.name.as_u64() == 0 || record.image.as_u64() == 0 || record.image_len == 0) { failures.push("launcher ABI contains a null or empty module record".into()); }
     else { checks.push(format!("launcher ABI records: {} validated", request.records.len())); }
-    if request.unixlib_records.iter().any(|record| record.name.as_u64() == 0 || record.path.as_u64() == 0 || record.image.as_u64() == 0 || record.image_len == 0) { failures.push("launcher ABI contains a null or empty Unixlib record".into()); }
-    else { checks.push(format!("launcher ABI Unixlib records: {} validated", request.unixlib_records.len())); }
+    match request.unixlib_search() {
+        Some(search) if abi.unixlib_dirs.as_u64() != 0 && abi.unixlib_dirs_len as usize == search.encode().len() =>
+            checks.push(format!("launcher ABI Unixlib search order: module directory + {} library directories", search.library_dirs().len())),
+        _ => failures.push("launcher ABI carries no Unixlib search order".into()),
+    }
     if !failures.is_empty() { return Err(PreflightError { failures: failures.into_boxed_slice() }); }
     checks.push(format!("PE32+ Notepad dependency closure: {} modules", request.module_count()));
     checks.push("registry endpoint: connected; database: readable and writable".into());
@@ -99,26 +101,31 @@ fn validate_artifacts(image_path: &Path, dll_dir: &Path, unixlib_dir: &Path, nls
 }
 
 fn validate_request(request: &RuntimeRequest, dll_dir: &Path, unixlib_dir: &Path, failures: &mut Vec<String>) -> Option<NotepadGuiReadiness> {
-    let image = match pe::parse(&request.image) {
-        Ok(image) => image,
-        Err(error) => { failures.push(format!("PE32+ startup image rejected: {error:?}")); return None; }
-    };
-    if image.entry_rva == 0 || !image.sections.iter().any(|section| section.characteristics.contains(pe::SectionFlags::MEM_EXECUTE)
-        && image.entry_rva >= section.virtual_address
-        && image.entry_rva < section.virtual_address.saturating_add(section.virtual_size.max(section.raw_size))) {
-        failures.push("PE32+ startup entry is not inside an executable section".into());
-    }
-    let imports = image.imports().ok();
-    for required in [b"user32.dll".as_slice(), b"gdi32.dll".as_slice()] {
-        if !imports.as_ref().is_some_and(|items| items.iter().any(|item| item.name.eq_ignore_ascii_case(required))) { failures.push(format!("Notepad PE does not import required GUI module {}", String::from_utf8_lossy(required))); }
-        if !request.modules.iter().any(|module| module.name.eq_ignore_ascii_case(required)) { failures.push(format!("GUI module {} is absent from the same PE launch catalog", String::from_utf8_lossy(required))); }
-    }
+    let image_failures = image_admission(&request.image);
+    let entry_rva = pe::parse(&request.image).map(|image| image.entry_rva).ok();
+    if !image_failures.is_empty() { failures.extend(image_failures); return None; }
+    let entry_rva = entry_rva?;
     let resource = |path: &Path| fs::metadata(path).ok().filter(|metadata| metadata.is_file() && metadata.len() > 0).map(|metadata| metadata.len());
     let user32_bytes = resource(&dll_dir.join("user32.dll"));
     let gdi32_bytes = resource(&dll_dir.join("gdi32.dll"));
     let win32u_bytes = resource(&unixlib_dir.join("win32u.so"));
     if user32_bytes.is_none() || gdi32_bytes.is_none() || win32u_bytes.is_none() { return None; }
-    Some(NotepadGuiReadiness { image_entry_rva: image.entry_rva, user32_bytes: user32_bytes.unwrap(), gdi32_bytes: gdi32_bytes.unwrap(), win32u_bytes: win32u_bytes.unwrap() })
+    Some(NotepadGuiReadiness { image_entry_rva: entry_rva, user32_bytes: user32_bytes.unwrap(), gdi32_bytes: gdi32_bytes.unwrap(), win32u_bytes: win32u_bytes.unwrap() })
+}
+
+/// What every startup image must be for the loader to run it: a PE32+ whose
+/// entry lies in an executable section. Which modules it imports is the
+/// image's own business — a console program such as the prefix setup imports
+/// no GUI module, and the loader resolves whatever it does import.
+pub(crate) fn image_admission(raw: &[u8]) -> Vec<String> {
+    let image = match pe::parse(raw) {
+        Ok(image) => image,
+        Err(error) => return vec![format!("PE32+ startup image rejected: {error:?}")],
+    };
+    let entry_in_code = image.entry_rva != 0 && image.sections.iter().any(|section| section.characteristics.contains(pe::SectionFlags::MEM_EXECUTE)
+        && image.entry_rva >= section.virtual_address
+        && image.entry_rva < section.virtual_address.saturating_add(section.virtual_size.max(section.raw_size)));
+    if entry_in_code { Vec::new() } else { vec!["PE32+ startup entry is not inside an executable section".into()] }
 }
 
 fn require_regular_nonempty(label: &str, path: &Path, failures: &mut Vec<String>) {
@@ -189,3 +196,7 @@ mod tests {
         assert!(error.failures.iter().any(|failure| failure.contains("InvalidUtf8Path"))); server.join().unwrap(); fs::remove_dir_all(base).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "tests/preflight.rs"]
+mod admission_tests;
