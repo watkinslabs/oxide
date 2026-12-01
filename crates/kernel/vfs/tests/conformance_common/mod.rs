@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vfs::inode::Inode;
-use vfs::{CreateCtx, Dentry, FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError,
+use vfs::{CreateCtx, Dentry, DirContext, FileOps, FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError,
     default_file_ops, mk_mode};
 
 static NEXT_INO: AtomicU64 = AtomicU64::new(0x9000);
@@ -42,6 +42,19 @@ struct DirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 /// decisions mirror the `simple_*`-style in-memory fs backend contract,
 /// same class as tmpfs.
 pub struct WDirOps;
+
+struct WDirFileOps;
+
+impl FileOps for WDirFileOps {
+    fn iterate(&self, inode: &Inode, ctx: &mut DirContext) -> KResult<()> {
+        let entries: Vec<(String, InodeRef)> = inode.private::<DirData>().unwrap()
+            .kids.lock().unwrap().iter().map(|(name, child)| (name.clone(), child.clone())).collect();
+        for (index, (name, child)) in entries.into_iter().enumerate().skip(ctx.pos as usize) {
+            if !ctx.emit(&name, child.ino(), child.file_type(), index as u64 + 1) { break; }
+        }
+        Ok(())
+    }
+}
 
 impl InodeOps for WDirOps {
     fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
@@ -133,7 +146,7 @@ impl InodeOps for WDirOps {
 pub fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
     let mut m = BTreeMap::new();
     for (n, i) in kids { m.insert(n.to_string(), i.clone()); }
-    InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(WDirOps), default_file_ops())
+    InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(WDirOps), Arc::new(WDirFileOps))
         .private(Arc::new(DirData { kids: Mutex::new(m) })).build()
 }
 
