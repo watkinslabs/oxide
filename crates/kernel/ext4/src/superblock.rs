@@ -17,6 +17,8 @@ pub const SUPERBLOCK_LEN: usize = 1024;
 /// `s_feature_incompat` bits per `ext4.h`.
 pub const INCOMPAT_FILETYPE: u32 = 0x0002;
 pub const INCOMPAT_RECOVER:  u32 = 0x0004;
+/// Filesystem image is an external journal device, not a mountable data fs.
+pub const INCOMPAT_JOURNAL_DEV: u32 = 0x0008;
 pub const INCOMPAT_META_BG:   u32 = 0x0010;
 pub const INCOMPAT_LARGEDIR:  u32 = 0x4000;
 pub const INCOMPAT_EXTENTS:  u32 = 0x0040;
@@ -98,6 +100,9 @@ pub enum SuperblockError {
 
 /// `s_uuid` byte offset in the superblock.
 pub const SB_OFF_UUID:           usize = 0x68;
+pub const SB_OFF_JOURNAL_UUID:   usize = 0xD0;
+pub const SB_OFF_JOURNAL_INUM:   usize = 0xE0;
+pub const SB_OFF_JOURNAL_DEV:    usize = 0xE4;
 /// `s_volume_name` byte offset in the superblock; fixed 16-byte ext4 label.
 pub const SB_OFF_VOLUME_NAME:    usize = 0x78;
 /// `EXT4_LABEL_MAX`: on-disk label bytes, not necessarily NUL-terminated.
@@ -178,6 +183,10 @@ pub struct Superblock {
     pub free_inodes_count: u32,
     /// Inode of journal file (`s_journal_inum`). 0 ⇒ no journal.
     pub journal_inum: u32,
+    /// UUID expected on an external journal superblock.
+    pub journal_uuid: [u8; 16],
+    /// Encoded block device number of the external journal, or zero.
+    pub journal_dev: u32,
     /// 16-byte filesystem UUID (`s_uuid`). Used as the seed for
     /// metadata_csum computation when METADATA_CSUM_SEED is off.
     pub uuid: [u8; 16],
@@ -216,6 +225,7 @@ pub struct Superblock {
 /// Field offsets we mutate when persisting counter updates back to
 /// the on-disk superblock. Exposed for `mount`'s writeback path.
 pub const SB_OFF_FREE_BLOCKS_LO: usize = 0x0C;
+pub const SB_OFF_BLOCKS_LO:      usize = 0x04;
 pub const SB_OFF_FREE_INODES:    usize = 0x10;
 /// `s_r_blocks_count_lo` (__le32 @0x08) — blocks reserved for the super-user.
 /// `statfs` subtracts these from `f_bfree` to get `f_bavail`.
@@ -347,7 +357,7 @@ impl Superblock {
         }
         Ok(Superblock {
             inodes_count:      rd_u32(buf, 0x00),
-            blocks_count_lo:   rd_u32(buf, 0x04),
+            blocks_count_lo:   rd_u32(buf, SB_OFF_BLOCKS_LO),
             blocks_count_hi:   if is_64bit { rd_u32(buf, SB_OFF_BLOCKS_HI) } else { 0 },
             r_blocks_count:    (rd_u32(buf, SB_OFF_R_BLOCKS_LO) as u64)
                 | if is_64bit { (rd_u32(buf, SB_OFF_R_BLOCKS_HI) as u64) << 32 } else { 0 },
@@ -374,7 +384,13 @@ impl Superblock {
             first_data_block:  rd_u32(buf, 0x14),
             free_blocks_count: free_blocks_lo | (free_blocks_hi << 32),
             free_inodes_count: rd_u32(buf, SB_OFF_FREE_INODES),
-            journal_inum:      rd_u32(buf, 0xE0),
+            journal_inum:      rd_u32(buf, SB_OFF_JOURNAL_INUM),
+            journal_uuid:      {
+                let mut u = [0u8; 16];
+                u.copy_from_slice(&buf[SB_OFF_JOURNAL_UUID..SB_OFF_JOURNAL_UUID + 16]);
+                u
+            },
+            journal_dev:       rd_u32(buf, SB_OFF_JOURNAL_DEV),
             uuid:              {
                 let mut u = [0u8; 16];
                 u.copy_from_slice(&buf[SB_OFF_UUID..SB_OFF_UUID + 16]);

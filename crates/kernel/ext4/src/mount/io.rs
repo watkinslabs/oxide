@@ -73,26 +73,26 @@ impl Mount {
     /// commits to be scheduled ahead of (or behind) ordinary file I/O gets that
     /// only if the priority rides on the REQUEST the queue chooses between.
     /// # C: O(data.len() / sector_size) I/O
-    pub(crate) fn write_journal_byte_range(&self, byte_off: u64, data: &[u8])
+    pub(crate) fn write_journal_byte_range(&self, dev: &dyn BlockDevice, byte_off: u64, data: &[u8])
         -> Result<(), MountError>
     {
-        self.write_journal_owned(byte_off, data.to_vec())
+        self.write_prioritized_owned(dev, byte_off, data.to_vec())
     }
 
-    /// Transfer one complete request buffer to the journal device owner.
+    /// Transfer one complete priority-tagged request to its selected device.
     /// # C: one device write; no payload copy
-    pub(crate) fn write_journal_owned(&self, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
-        let mut req = self.journal_write_request(byte_off, data)?;
-        self.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
+    pub(crate) fn write_prioritized_owned(&self, dev: &dyn BlockDevice, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
+        let mut req = self.journal_write_request(dev, byte_off, data)?;
+        dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
     }
 
     /// Build one aligned journal write without submitting it. JBD2's async
     /// commit path uses this to post body and commit requests independently.
     /// # C: O(1); transfers payload allocation without copying
-    pub(crate) fn journal_write_request(&self, byte_off: u64, data: Vec<u8>)
+    pub(crate) fn journal_write_request(&self, dev: &dyn BlockDevice, byte_off: u64, data: Vec<u8>)
         -> Result<BlockRequest, MountError>
     {
-        let bs = self.dev.block_size() as u64;
+        let bs = dev.block_size() as u64;
         if bs == 0 || byte_off % bs != 0 || data.is_empty()
             || data.len() as u64 % bs != 0 {
             return Err(MountError::BlockIo);

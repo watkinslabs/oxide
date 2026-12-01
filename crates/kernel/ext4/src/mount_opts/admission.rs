@@ -20,6 +20,7 @@ impl Ext4MountOpts {
     /// cannot change journaling policy underneath existing mappings.
     /// # C: O(1)
     pub(crate) fn admit_remount(&mut self, current: Ext4Behaviour) -> vfs::KResult<()> {
+        if self.journal_target.is_some() { return Err(vfs::VfsError::Einval); }
         if self.data_specified && self.behaviour.data != current.data { return Err(vfs::VfsError::Einval); }
         self.behaviour.data = current.data;
         self.behaviour.journal_checksum = current.journal_checksum;
@@ -79,5 +80,7 @@ mod tests {
         assert_eq!(ctx.behaviour.data, DataMode::Journal);
         assert!(request("data=ordered").admit_remount(Ext4Behaviour { data: DataMode::Journal, ..Default::default() }).is_err());
         assert!(request("dioread_nolock").admit_remount(Ext4Behaviour { data: DataMode::Journal, ..Default::default() }).is_err());
+        assert!(request("journal_dev=1").admit_remount(Default::default()).is_err());
+        assert!(request("journal_path=/dev/journal0").admit_remount(Default::default()).is_err());
     }
 }

@@ -71,8 +71,7 @@ impl Mount {
     }
 
     fn checkpoint_staged(&self, pending: &[PendingCheckpoint], last_seq: u32) -> Result<(), MountError> {
-        let jinode = self.read_inode(self.sb.journal_inum)?;
-        let log = super::ExtentLogReader::build(self, &jinode)?;
+        let log = super::JournalLog::build(self)?;
         let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let jsb = super::JournalSuperblock::parse(&sb_bytes)
             .map_err(super::map_journal_superblock_error)?;

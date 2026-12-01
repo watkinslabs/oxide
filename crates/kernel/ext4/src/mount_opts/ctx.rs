@@ -9,6 +9,14 @@ use vfs::MAXQUOTAS;
 use super::behaviour::Ext4Behaviour;
 use super::flags::{EXT4_MOUNT_QUOTA_MASK, limit_bit};
 
+/// Construction-only external journal selector. It is consumed once by mount
+/// admission and never copied into the live behavioural option state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum JournalTarget {
+    Dev(u32),
+    Path(String),
+}
+
 /// On-disk quota-relevant feature bits of the filesystem being mounted.
 /// `quota` = kernel-owned hidden quota inodes; `project` = project id field.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -49,6 +57,7 @@ pub struct Ext4MountOpts {
     pub behaviour: Ext4Behaviour,
     pub(crate) data_specified: bool,
     pub(crate) delalloc_specified: bool,
+    pub(crate) journal_target: Option<JournalTarget>,
 }
 
 impl Ext4MountOpts {

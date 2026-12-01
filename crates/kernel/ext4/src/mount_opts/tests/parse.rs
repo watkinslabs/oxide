@@ -204,7 +204,7 @@ fn linux_removed_options_are_accepted_as_compatibility_noops() {
 #[test]
 fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
     for token in [
-        "min_batch_time=1", "journal_dev=1", "journal_path=/dev/sda",
+        "min_batch_time=1",
         "test_dummy_encryption", "inlinecrypt",
     ] {
         assert_eq!(Ext4MountOpts::parse(token).err(), Some(VfsError::Einval), "{token}");
@@ -219,6 +219,21 @@ fn alternate_superblock_is_construction_state_in_linux_1k_units() {
     assert_eq!(o.superblock_offset(), 32768 * 1024);
     assert_eq!(Ext4MountOpts::default().superblock_offset(), 1024);
     for bad in ["sb", "sb=", "sb=-1", "sb=4294967296"] {
+        assert_eq!(Ext4MountOpts::parse(bad).err(), Some(VfsError::Einval), "{bad}");
+    }
+}
+
+#[test]
+fn external_journal_selectors_are_construction_state_and_last_one_wins() {
+    use crate::mount_opts::JournalTarget;
+    let dev = Ext4MountOpts::parse("journal_dev=2049").unwrap();
+    assert_eq!(dev.journal_target, Some(JournalTarget::Dev(2049)));
+    let path = Ext4MountOpts::parse("journal_dev=1,journal_path=/dev/journal0").unwrap();
+    assert_eq!(path.journal_target, Some(JournalTarget::Path("/dev/journal0".into())));
+    let dev = Ext4MountOpts::parse("journal_path=PARTLABEL=journal,journal_dev=7").unwrap();
+    assert_eq!(dev.journal_target, Some(JournalTarget::Dev(7)));
+    for bad in ["journal_dev", "journal_dev=", "journal_dev=0", "journal_dev=-1",
+                "journal_path", "journal_path="] {
         assert_eq!(Ext4MountOpts::parse(bad).err(), Some(VfsError::Einval), "{bad}");
     }
 }

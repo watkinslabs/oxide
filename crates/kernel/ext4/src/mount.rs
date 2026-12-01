@@ -55,6 +55,8 @@ mod lifecycle;
 mod ownership;
 mod quota;
 mod validity;
+#[cfg(test)]
+mod external_journal_tests;
 
 pub(crate) use io::{read_byte_range_pub, write_durable_block};
 pub(crate) use io::write_byte_range as io_write_byte_range;
@@ -274,9 +276,29 @@ pub struct MountState {
 
 pub type MountStateGuard<'a> = Guard<'a, MountState, SuperblockLockClass>;
 
+/// One canonical journal-storage owner for this mount. Internal journals map
+/// through the filesystem inode; external journals retain the registry claim
+/// that prevents their disk or partition from disappearing under JBD2.
+pub(crate) enum JournalBacking {
+    None,
+    Internal,
+    External { claim: block::registry::DeviceClaim, start: u64, len: u64 },
+}
+
+impl JournalBacking {
+    pub(crate) fn device(&self, fs: &Arc<dyn BlockDevice>) -> Option<Arc<dyn BlockDevice>> {
+        match self {
+            Self::None => None,
+            Self::Internal => Some(fs.clone()),
+            Self::External { claim, .. } => Some(claim.device()),
+        }
+    }
+}
+
 /// Mounted ext4 filesystem.
 pub struct Mount {
     pub(crate) dev: Arc<dyn BlockDevice>,
+    pub(crate) journal_backing: JournalBacking,
     /// The mounted superblock copy selected by `sb=`, in device bytes.
     superblock_offset: u64,
     /// Weak self-reference used only to hand deferred metadata work a

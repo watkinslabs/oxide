@@ -27,8 +27,7 @@ fn checkpoint_retains_one_journal_view_through_home_write_and_retirement() {
     disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
     let counted = Arc::new(Reads { disk: disk.clone(), sector: AtomicU64::new(u64::MAX), reads: AtomicU64::new(0) });
     let mount = Mount::open(counted.clone()).unwrap();
-    let inode = mount.read_inode(mount.sb.journal_inum).unwrap();
-    let log = super::super::ExtentLogReader::build(&mount, &inode).unwrap();
+    let log = super::super::JournalLog::build(&mount).unwrap();
     let bs = mount.sb.block_size as usize;
     counted.sector.store(log.map(0).unwrap() * bs as u64 / 512, Ordering::Relaxed);
     let target = 120;
@@ -50,8 +49,7 @@ fn checkpoint_retains_one_journal_view_through_home_write_and_retirement() {
     assert_eq!(home.buffer, payload);
     drop(mount);
     let reopened = Mount::open(disk).unwrap();
-    let inode = reopened.read_inode(reopened.sb.journal_inum).unwrap();
-    let log = super::super::ExtentLogReader::build(&reopened, &inode).unwrap();
+    let log = super::super::JournalLog::build(&reopened).unwrap();
     let bytes = log.read_journal_block(0).unwrap();
     assert!(!super::super::JournalSuperblock::parse(&bytes).unwrap().needs_recovery());
 }
@@ -64,12 +62,12 @@ fn journal_request_moves_payload_and_retains_alignment_and_priority_owner() {
     let mount = Mount::open(disk).unwrap();
     let bytes = alloc::vec![0xb3; 1024];
     let original = bytes.as_ptr();
-    let request = mount.journal_write_request(2048, bytes).unwrap();
+    let request = mount.journal_write_request(&*mount.dev, 2048, bytes).unwrap();
     assert_eq!(request.buffer.as_ptr(), original);
     assert_eq!(request.start_block, 4);
     assert_eq!(request.len_blocks, 2);
     assert_eq!(request.ioprio, mount.journal_request_ioprio());
-    assert!(matches!(mount.journal_write_request(1, alloc::vec![0; 512]), Err(MountError::BlockIo)));
-    assert!(matches!(mount.journal_write_request(0, alloc::vec![0; 513]), Err(MountError::BlockIo)));
-    assert!(matches!(mount.journal_write_request(0, Vec::new()), Err(MountError::BlockIo)));
+    assert!(matches!(mount.journal_write_request(&*mount.dev, 1, alloc::vec![0; 512]), Err(MountError::BlockIo)));
+    assert!(matches!(mount.journal_write_request(&*mount.dev, 0, alloc::vec![0; 513]), Err(MountError::BlockIo)));
+    assert!(matches!(mount.journal_write_request(&*mount.dev, 0, Vec::new()), Err(MountError::BlockIo)));
 }
