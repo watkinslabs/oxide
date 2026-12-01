@@ -265,7 +265,7 @@ impl Mount {
     /// Attach external storage with its normalized allocation charge. # C: O(1)
     fn attach_external_block(&self, bytes: &mut [u8], block_nr: u64) -> Result<(), MountError> {
         if block_nr >= 1 << 48 { return Err(MountError::BadBlock); }
-        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_add(u64::from(self.sb.sectors_per_block()))
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_add(self.sb.sectors_per_cluster())
             .ok_or(MountError::BadBlock)?;
         crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
         bytes[0x68..0x6c].copy_from_slice(&(block_nr as u32).to_le_bytes());
@@ -276,7 +276,7 @@ impl Mount {
     /// Detach external storage without truncating existing sector high bits.
     /// The publication owner retires the physical reference. # C: O(1)
     fn detach_external_block(&self, bytes: &mut [u8]) -> Result<(), MountError> {
-        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_sub(u64::from(self.sb.sectors_per_block()))
+        let sectors = crate::inode::i_blocks(bytes, &self.sb)?.checked_sub(self.sb.sectors_per_cluster())
             .ok_or(MountError::BadBlock)?;
         crate::inode::set_i_blocks(bytes, &self.sb, sectors)?;
         bytes[0x68..0x6c].fill(0);

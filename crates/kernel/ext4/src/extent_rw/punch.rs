@@ -4,6 +4,7 @@
 // Only intersecting paths are prepared; mapping and bitmap retirement publish together.
 
 mod cursor;
+mod clusters;
 mod plan;
 mod publish;
 mod tree;
@@ -88,7 +89,8 @@ impl Mount {
     pub(super) fn collect_extent_meta(&self, ino: u32, generation: u32, i_block: &[u8; I_BLOCK_LEN],
         hdr: &inode::ExtentHeader, out: &mut Vec<u64>) -> Result<(), MountError>
     {
-        self.extent_storage_blocks(ino, generation, i_block, *hdr, &mut |block| out.push(block)).map(|_| ())
+        self.extent_storage_blocks(ino, generation, i_block, *hdr,
+            &mut |block| out.push(block), &mut |_| {}).map(|_| ())
     }
 
     /// Complete geometry is needed during replay inode reconstruction, not
@@ -96,24 +98,34 @@ impl Mount {
     /// # C: O(extent tree nodes + records)
     pub(super) fn extent_tree_sectors(&self, ino: u32, generation: u32, root: &[u8; I_BLOCK_LEN]) -> Result<u64, MountError> {
         let hdr = inode::parse_extent_header(root)?;
-        self.extent_storage_blocks(ino, generation, root, hdr, &mut |_| {})?
-            .checked_mul(u64::from(self.sb.sectors_per_block())).ok_or(MountError::BadBlock)
+        let mut extents = Vec::new();
+        let mut metadata = 0u64;
+        self.extent_storage_blocks(ino, generation, root, hdr,
+            &mut |_| metadata += 1, &mut |extent| extents.push(extent))?;
+        let data = clusters::extent_cluster_count(&self.sb, &extents)?;
+        data.checked_add(metadata).and_then(|clusters|
+            clusters.checked_mul(self.sb.sectors_per_cluster())).ok_or(MountError::BadBlock)
     }
 
     fn extent_storage_blocks(&self, ino: u32, generation: u32, bytes: &[u8],
-        hdr: inode::ExtentHeader, metadata: &mut impl FnMut(u64)) -> Result<u64, MountError>
+        hdr: inode::ExtentHeader, metadata: &mut impl FnMut(u64),
+        data: &mut impl FnMut(inode::Extent)) -> Result<u64, MountError>
     {
         if hdr.depth > inode::EXT4_MAX_EXTENT_DEPTH { return Err(MountError::CorruptExtentTree); }
         if hdr.depth == 0 {
-            return tree::validate_extent_records(self, (0..hdr.entries).map(|index|
-                inode::parse_inline_extent_slice(bytes, &hdr, index).ok_or(MountError::CorruptExtentTree)));
+            let extents = (0..hdr.entries).map(|index|
+                inode::parse_inline_extent_slice(bytes, &hdr, index).ok_or(MountError::CorruptExtentTree))
+                .collect::<Result<Vec<_>, _>>()?;
+            let blocks = tree::validate_extent_records(self, extents.iter().copied().map(Ok))?;
+            for extent in extents { data(extent); }
+            return Ok(blocks);
         }
         let mut blocks = 0u64;
         for index in 0..hdr.entries {
             let child = inode::parse_extent_idx_slice(bytes, &hdr, index).ok_or(MountError::CorruptExtentTree)?.leaf_lba();
             let bytes = tree::read_extent_node(self, ino, generation, child, hdr.depth - 1)?;
             let header = inode::parse_extent_header_slice(&bytes)?;
-            let count = self.extent_storage_blocks(ino, generation, &bytes, header, metadata)?;
+            let count = self.extent_storage_blocks(ino, generation, &bytes, header, metadata, data)?;
             blocks = blocks.checked_add(1).and_then(|blocks| blocks.checked_add(count)).ok_or(MountError::BadBlock)?;
             metadata(child);
         }

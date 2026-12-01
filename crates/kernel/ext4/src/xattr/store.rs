@@ -76,8 +76,9 @@ impl Mount {
                     provisional.value(ea_ino);
                     let hash = m.ea_value_hash(value);
                     ea.push((name.clone(), ea_ino, hash));
-                    new_ea_sectors = new_ea_sectors.saturating_add(
-                        (value.len().div_ceil(bs) as u32).saturating_mul(m.sb.sectors_per_block()));
+                    let value_sectors = m.sb.cluster_sectors_for_bytes(value.len() as u64)
+                        .and_then(|sectors| u32::try_from(sectors).ok()).ok_or(MountError::BadBlock)?;
+                    new_ea_sectors = new_ea_sectors.checked_add(value_sectors).ok_or(MountError::BadBlock)?;
                 }
             }
             let mut blk = external::encode_block_with_ea(entries, &ea, bs)
@@ -109,7 +110,7 @@ impl Mount {
                 Ok::<u32, MountError>(sum.checked_add(m.ea_inode_sectors(*ea_ino)?).ok_or(MountError::BadBlock)?))?;
             let new_sectors = original_sectors.checked_sub(u64::from(old_ea_sectors))
                 .and_then(|value| value.checked_add(u64::from(new_ea_sectors)))
-                .and_then(|value| value.checked_add(if old_facl == 0 { u64::from(m.sb.sectors_per_block()) } else { 0 }))
+                .and_then(|value| value.checked_add(if old_facl == 0 { m.sb.sectors_per_cluster() } else { 0 }))
                 .ok_or(MountError::BadBlock)?;
             crate::inode::set_i_blocks(&mut bytes, &m.sb, new_sectors)?;
             let storage = if rewrite { Some(super::lifecycle::NewXattrBlock::Write(block_nr, blk.as_slice())) }

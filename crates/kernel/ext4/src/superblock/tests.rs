@@ -11,7 +11,9 @@
         b[0x00..0x04].copy_from_slice(&inodes_count.to_le_bytes());
         b[0x04..0x08].copy_from_slice(&blocks_count.to_le_bytes());
         b[0x18..0x1C].copy_from_slice(&log_block_size.to_le_bytes());
+        b[0x1C..0x20].copy_from_slice(&log_block_size.to_le_bytes());
         b[0x20..0x24].copy_from_slice(&bpg.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&bpg.to_le_bytes());
         b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());
         b[0x38..0x3A].copy_from_slice(&magic.to_le_bytes());
         b[0x60..0x64].copy_from_slice(&incompat.to_le_bytes());
@@ -40,8 +42,9 @@
     }
 
     #[test]
-    fn indexed_directories_are_a_supported_writable_layout() {
+    fn indexed_directories_and_bigalloc_are_supported_writable_layouts() {
         assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BTREE_DIR, 0);
+        assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BIGALLOC, 0);
     }
 
     #[test]
@@ -108,6 +111,64 @@
         let b = make_sb(0, 8200, 2, 8192, 0, EXT4_SUPER_MAGIC, 0, 128);
         let sb = Superblock::parse(&b).expect("parse");
         assert_eq!(sb.group_count(), 2);
+    }
+
+    #[test]
+    fn parses_linux_bigalloc_cluster_geometry() {
+        let mut b = make_sb(1024, 65536, 2, 32768, 1024,
+            EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256);
+        b[0x1C..0x20].copy_from_slice(&5u32.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&4096u32.to_le_bytes());
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_BIGALLOC.to_le_bytes());
+        let sb = Superblock::parse(&b).expect("bigalloc geometry");
+        assert!(sb.has_bigalloc());
+        assert_eq!(sb.cluster_size, 32768);
+        assert_eq!(sb.cluster_ratio, 8);
+        assert_eq!(sb.clusters_per_group, 4096);
+        assert_eq!(sb.block_to_cluster(17), 2);
+        assert_eq!(sb.cluster_to_block(2), 16);
+        assert_eq!(sb.block_cluster_offset(17), 1);
+        assert_eq!(sb.cluster_start_block(17), 16);
+        assert_eq!(sb.blocks_to_clusters_ceil(17), 3);
+        assert_eq!(sb.request_clusters(1, 8), Some(2));
+        assert_eq!(sb.blocks_in_cluster_grant(1, 2), Some(15));
+        assert_eq!(sb.request_clusters(8, 1), None);
+        assert_eq!(sb.sectors_per_cluster(), 64);
+        assert_eq!(sb.cluster_sectors_for_bytes(1), Some(64));
+        assert_eq!(sb.cluster_sectors_for_bytes(32768), Some(64));
+        assert_eq!(sb.cluster_sectors_for_bytes(32769), Some(128));
+    }
+
+    #[test]
+    fn rejects_non_bigalloc_cluster_ratio() {
+        let mut b = make_sb(1024, 65536, 2, 32768, 1024,
+            EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256);
+        b[0x1C..0x20].copy_from_slice(&5u32.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&4096u32.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadClusterGeometry));
+    }
+
+    #[test]
+    fn bigalloc_identity_ratio_still_uses_cluster_semantics() {
+        let mut b = make_sb(1024, 8192, 2, 8192, 1024,
+            EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256);
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_BIGALLOC.to_le_bytes());
+        let sb = Superblock::parse(&b).expect("identity bigalloc geometry");
+        assert!(sb.has_bigalloc());
+        assert_eq!(sb.cluster_ratio, 1);
+    }
+
+    #[test]
+    fn rejects_inconsistent_bigalloc_group_geometry() {
+        let mut b = make_sb(1024, 65536, 2, 32768, 1024,
+            EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256);
+        b[0x1C..0x20].copy_from_slice(&5u32.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&4095u32.to_le_bytes());
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_BIGALLOC.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadClusterGeometry));
     }
 
     #[test]

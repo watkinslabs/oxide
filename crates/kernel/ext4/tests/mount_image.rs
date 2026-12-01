@@ -344,10 +344,9 @@ fn generated_inline_directory_mounts_and_mutates() {
 
 #[test]
 fn open_refuses_unsupported_ro_compat_feature() {
-    // Set RO_COMPAT_BIGALLOC (0x0200) — a cluster-bitmap layout we'd misread as
-    // per-block. No RO-mount path, so refuse rather than risk write corruption.
+    // Set RO_COMPAT_VERITY (0x8000), which has no verified-data owner here.
     let mut img = IMAGE.to_vec();
-    img[1024 + 0x64 + 1] |= 0x02; // s_feature_ro_compat |= 0x0200
+    img[1024 + 0x64 + 1] |= 0x80;
     let cap = (img.len() as u64) / (BLOCK_SIZE as u64);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(BLOCK_SIZE, cap);
     let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: img, ..Default::default() };

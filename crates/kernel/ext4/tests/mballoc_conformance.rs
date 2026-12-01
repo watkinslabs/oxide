@@ -39,7 +39,7 @@ fn free_by_group(m: &Mount, image: &[u8]) -> Vec<Vec<u64>> {
             let bit = (block - first) as usize;
             image[byte + bit / 8] & (1 << (bit % 8)) == 0
         }).collect();
-        assert_eq!(free.len(), desc.free_blocks_count as usize, "group {group} bitmap/count");
+        assert_eq!(free.len(), desc.free_clusters_count as usize, "group {group} bitmap/count");
         free
     }).collect()
 }

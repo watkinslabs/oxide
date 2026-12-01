@@ -1,6 +1,6 @@
-//! Module manifest. Inode and group preallocation retain unconsumed blocks.
+//! Module manifest. Inode and group preallocation own in-core reserved blocks.
 //! Locality identifies the allocating CPU. Claim, discard and reclaim own
-//! bitmap admission, release and pressure-driven recovery of unused space.
+//! bitmap admission, release and pressure-driven reuse of unconsumed space.
 
 mod claim;
 mod discard;
@@ -11,7 +11,7 @@ mod locality;
 mod reclaim;
 
 pub(crate) use group::{GroupPrealloc, group_prealloc_order, trim_group_preallocations};
-pub(crate) use grant::{PreallocOwner, PreallocRequest};
+pub(crate) use grant::{PreallocOwner, PreallocRequest, unclaimed_cluster_blocks};
 pub(crate) use inode::{InodePrealloc, InodePaLease};
 pub(crate) use locality::{locality_cpu, locality_cpu_count};
 

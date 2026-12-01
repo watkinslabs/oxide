@@ -4,6 +4,7 @@ use crate::superblock::SUPERBLOCK_LEN;
 fn fake_sb_inode_size(isize: u16) -> Superblock {
     let mut b = [0u8; SUPERBLOCK_LEN];
     b[0x18..0x1C].copy_from_slice(&2u32.to_le_bytes());
+    b[0x1C..0x20].copy_from_slice(&2u32.to_le_bytes());
     b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes());
     b[0x58..0x5A].copy_from_slice(&isize.to_le_bytes());
     Superblock::parse(&b).expect("sb")

@@ -233,15 +233,14 @@ pub struct MountState {
     pub(crate) group_avg_fragment_order: alloc::collections::BTreeMap<u32, u8>,
     /// Linux's average-fragment xarrays, represented by order-indexed sets.
     pub(crate) group_avg_fragment_index: alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
-    /// Reusable locality-group data preallocation tails. The blocks remain
-    /// free on disk and are masked from every in-memory bitmap scan.
+    /// Reusable locality-group data preallocation tails. Their allocation bits
+    /// are durable; this index owns transfer to an extent or explicit reclaim.
     pub(crate) group_prealloc: alloc::collections::BTreeMap<(usize, u32, u8), Vec<crate::balloc::prealloc::GroupPrealloc>>,
     /// Last successful stream-allocation group, keyed by the Linux-style
     /// inode hash slot. The allocator uses this as the next stream goal.
     pub(crate) stream_last_groups: alloc::collections::BTreeMap<u32, u32>,
-    /// Per-inode preallocation identities reserve disk-free tails. The bitmap
-    /// owns consumed allocations; retained leases own in-flight selection and
-    /// the same indexed PA remains masked until its lease can retire.
+    /// Per-inode preallocation identities own allocated tails. Retained leases
+    /// stabilize an in-flight selection until ownership transfers to an extent.
     pub(crate) inode_prealloc: alloc::collections::BTreeMap<u32, Vec<Arc<crate::balloc::prealloc::InodePrealloc>>>,
     /// Xattr cache entries own share-candidate lifetimes, never block bytes.
     pub(crate) xattr_block_cache: alloc::collections::BTreeMap<u32, Vec<Arc<crate::xattr::cache::CacheEntry>>>,

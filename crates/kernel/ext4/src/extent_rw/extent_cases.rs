@@ -59,7 +59,7 @@ impl Image {
         let bs = u64::from(mount.sb.block_size);
         if size_blocks != 0 { mount.truncate_inode(ino, size_blocks * bs).unwrap(); }
         let extents: Vec<_> = runs.iter().map(|&(lblk, phys, len, unwritten)| {
-            for block in phys..phys + u64::from(len) { assert!(mount.claim_prealloc_block(block).unwrap()); }
+            assert_eq!(mount.set_assigned_blocks(phys, len, true).unwrap(), len);
             mount.write_data_byte_range(crate::DataMode::Writeback, phys * bs,
                 &vec![b'X'; (u64::from(len) * bs) as usize]).unwrap();
             extent_run(lblk, phys, len, unwritten)

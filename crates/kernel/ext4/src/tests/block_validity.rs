@@ -43,6 +43,7 @@ fn test_sb_block_valid_bounds() {
         bytes[0x150..0x154].copy_from_slice(&((total >> 32) as u32).to_le_bytes());
         bytes[0x14..0x18].copy_from_slice(&u32::to_le_bytes(first));
         bytes[0x18..0x1c].copy_from_slice(&u32::to_le_bytes(if first == 0 { 2 } else { 0 }));
+        bytes[0x1c..0x20].copy_from_slice(&u32::to_le_bytes(if first == 0 { 2 } else { 0 }));
         let features = u32::from_le_bytes(bytes[0x60..0x64].try_into().unwrap());
         let features = if wide { features | INCOMPAT_64BIT } else { features & !INCOMPAT_64BIT };
         bytes[0x60..0x64].copy_from_slice(&features.to_le_bytes());
