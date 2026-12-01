@@ -99,6 +99,78 @@ impl Mount {
         Self::open_with_options(dev, cleanup_orphans, &mut ctx, read_only)
     }
 
+    // Keep the failure boundary in the caller's frame. A non-inlined closure
+    // here adds its frame to the already deep root-mount chain.
+    #[inline(always)]
+    fn initialize_after_mmp(
+        &mut self, ctx: &mut crate::Ext4MountOpts,
+        external_header: Option<(crate::jbd2::JournalSuperblock, Vec<u8>)>,
+        persist_journal_dev: Option<u32>, behaviour: crate::mount_opts::Ext4Behaviour,
+        read_only: bool, cleanup_orphans: bool,
+    ) -> Result<(), MountError> {
+        let mut revoke_available = false;
+        let mut journal_header = external_header;
+        if self.sb.journal_inum != 0 {
+            // The advertised journal is a required metadata owner. Ignoring a
+            // failed read/map here would omit its blocks from system_zones and
+            // allow the allocator to hand journal storage to ordinary data.
+            let journal = self.read_inode(self.sb.journal_inum)?;
+            let runs = self.collect_inode_phys_extents(&journal)?;
+            if self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0 {
+                let bs = u64::from(self.sb.block_size);
+                let inode_blocks = journal.size / bs;
+                let journal_blocks = if behaviour.noload { inode_blocks } else {
+                    let first = runs.iter().find(|run| run.logical == 0)
+                        .ok_or(MountError::BadBlock)?;
+                    let bytes = read_byte_range(&*self.dev, first.phys * bs, bs as usize)?;
+                    let jsb = crate::jbd2::superblock::JournalSuperblock::parse(&bytes)
+                        .map_err(crate::journal::map_journal_superblock_error)?;
+                    jsb.validate_backing(self.sb.block_size, inode_blocks)
+                        .map_err(crate::journal::map_journal_superblock_error)?;
+                    revoke_available = jsb.block_type == 4;
+                    let blocks = u64::from(jsb.maxlen);
+                    journal_header = Some((jsb, bytes));
+                    blocks
+                };
+                self.overhead_blocks += journal_blocks;
+            }
+            for run in runs {
+                self.system_zones.push((run.phys, run.phys.saturating_add(u64::from(run.len))));
+            }
+            self.system_zones.sort_unstable_by_key(|zone| zone.0);
+        }
+        ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
+            .map_err(|_| MountError::UnsupportedFeature)?;
+        self.opts.lock().behaviour = ctx.behaviour;
+        self.journal_format = journal_header.map(|(header, bytes)| {
+            crate::journal::JournalFormat::resolve(&header, &bytes, ctx.behaviour, &self.sb)
+        }).transpose()?;
+        if let Some(dev_t) = persist_journal_dev {
+            persist_external_journal_dev(self, dev_t)?;
+        }
+        #[cfg(feature = "debug-mount")]
+        self.debug_mount_state();
+        let needs_recovery = self.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
+        match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
+            Err(_) => return Err(MountError::UnsupportedFeature),
+            Ok(crate::mount_opts::JournalRecovery::Replay) if needs_recovery => {
+                if self.dev.is_read_only() { return Err(MountError::ReadOnly); }
+                if self.journal_backing.device(&self.dev).is_some_and(|dev| dev.is_read_only()) {
+                    return Err(MountError::ReadOnly);
+                }
+                if matches!(self.journal_backing, super::super::JournalBacking::None) {
+                    return Err(MountError::UnsupportedFeature);
+                }
+                self.recover_journal()?;
+            }
+            Ok(_) => {}
+        }
+        if behaviour.prefetch_block_bitmaps { self.prefetch_block_bitmaps()?; }
+        if !read_only && !behaviour.noload { self.configure_journal_format()?; }
+        if cleanup_orphans { self.finish_orphan_recovery(read_only)?; }
+        Ok(())
+    }
+
     /// Admit options and initialize the canonical mount owners. # C: O(groups + recovery records)
     pub(crate) fn open_with_options(
         dev: alloc::sync::Arc<dyn block::BlockDevice>, cleanup_orphans: bool,
@@ -274,67 +346,8 @@ impl Mount {
                 return Err(error);
             }
         }
-        let opened = (|| -> Result<(), MountError> {
-        let mut revoke_available = false;
-        let mut journal_header = external_header;
-        if m.sb.journal_inum != 0 {
-            // The advertised journal is a required metadata owner. Ignoring a
-            // failed read/map here would omit its blocks from system_zones and
-            // allow the allocator to hand journal storage to ordinary data.
-            // Linux rejects the mount when the journal inode cannot be loaded.
-            let journal = m.read_inode(m.sb.journal_inum)?;
-            let runs = m.collect_inode_phys_extents(&journal)?;
-            if m.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0 {
-                let bs = u64::from(m.sb.block_size);
-                let inode_blocks = journal.size / bs;
-                let journal_blocks = if behaviour.noload { inode_blocks } else {
-                    let first = runs.iter().find(|run| run.logical == 0).ok_or(MountError::BadBlock)?;
-                    let bytes = read_byte_range(&*m.dev, first.phys * bs, bs as usize)?;
-                    let jsb = crate::jbd2::superblock::JournalSuperblock::parse(&bytes)
-                        .map_err(crate::journal::map_journal_superblock_error)?;
-                    jsb.validate_backing(m.sb.block_size, inode_blocks).map_err(crate::journal::map_journal_superblock_error)?;
-                    revoke_available = jsb.block_type == 4;
-                    let blocks = u64::from(jsb.maxlen);
-                    journal_header = Some((jsb, bytes));
-                    blocks
-                };
-                m.overhead_blocks += journal_blocks;
-            }
-            for run in runs {
-                m.system_zones.push((run.phys, run.phys.saturating_add(u64::from(run.len))));
-            }
-            m.system_zones.sort_unstable_by_key(|zone| zone.0);
-        }
-        ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
-            .map_err(|_| MountError::UnsupportedFeature)?;
-        m.opts.lock().behaviour = ctx.behaviour;
-        m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(
-            &header, &bytes, ctx.behaviour, &m.sb)).transpose()?;
-        if let Some(dev_t) = persist_journal_dev {
-            persist_external_journal_dev(&mut m, dev_t)?;
-        }
-        #[cfg(feature = "debug-mount")]
-        m.debug_mount_state();
-        let needs_recovery = m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
-        match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
-            Err(_) => return Err(MountError::UnsupportedFeature),
-            Ok(crate::mount_opts::JournalRecovery::Replay) if needs_recovery => {
-                if m.dev.is_read_only() { return Err(MountError::ReadOnly); }
-                if m.journal_backing.device(&m.dev).is_some_and(|dev| dev.is_read_only()) {
-                    return Err(MountError::ReadOnly);
-                }
-                if matches!(m.journal_backing, super::super::JournalBacking::None) {
-                    return Err(MountError::UnsupportedFeature);
-                }
-                m.recover_journal()?;
-            }
-            Ok(_) => {}
-        }
-        if behaviour.prefetch_block_bitmaps { m.prefetch_block_bitmaps()?; }
-        if !read_only && !behaviour.noload { m.configure_journal_format()?; }
-        if cleanup_orphans { m.finish_orphan_recovery(read_only)?; }
-        Ok(())
-        })();
+        let opened = m.initialize_after_mmp(
+            ctx, external_header, persist_journal_dev, behaviour, read_only, cleanup_orphans);
         if let Err(error) = opened {
             let _ = m.stop_mmp(true);
             return Err(error);
