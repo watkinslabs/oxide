@@ -26,6 +26,7 @@ pub(crate) fn project_inherit_allows_child(
 pub(crate) fn namei_error_from_mount(e: crate::MountError) -> vfs::VfsError {
     match e {
         crate::MountError::JournalAborted => vfs::VfsError::Erofs,
+        crate::MountError::Dir(crate::dir::DirError::Exists) => vfs::VfsError::Eexist,
         crate::MountError::NotFound | crate::MountError::Dir(crate::dir::DirError::NotFound) => vfs::VfsError::Enoent,
         crate::MountError::NotDir => vfs::VfsError::Enotdir,
         crate::MountError::NoSpace | crate::MountError::DirFull

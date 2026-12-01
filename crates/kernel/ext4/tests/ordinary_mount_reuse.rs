@@ -91,3 +91,59 @@ fn boot_then_userspace_mount_reuses_root_inode_device_and_journal() {
     assert_eq!(disk_state(&disk), initial);
     assert!(boot.deactivate_super());
 }
+
+#[test]
+fn concurrent_same_name_mkdirs_have_one_winner() {
+    common::boot_hosted_pmm();
+    let disk = CrashDisk::new(include_bytes!("mini-j.img"), 512);
+    let dev = u64::from(vfs::new_encode_dev(vfs::mkdev(241, 74)));
+    let sb = Ext4Mount::get_tree_bdev(fs_type("ext4"), disk, dev, "same-name".into(), "", 0).unwrap();
+    let root = sb.s_root_inode().unwrap();
+    let file = vfs::File::new(root.clone(), vfs::Dentry::new_root(root), vfs::OpenFlags::O_RDONLY);
+    let barrier = Barrier::new(8);
+    let results = std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let file = file.clone();
+            let barrier = &barrier;
+            tasks.push(scope.spawn(move || {
+                let path = vfs::VfsPath::from_file(&file);
+                barrier.wait();
+                vfs::vfs_mkdir_at(&path, "fontconfig", 0o700, &vfs::CreateCtx::root()).map(|_| ())
+            }));
+        }
+        tasks.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(results.iter().filter(|result| matches!(result, Err(VfsError::Eexist))).count(), 7);
+    assert!(sb.deactivate_super());
+}
+
+#[test]
+fn concurrent_same_name_open_create_has_one_creator() {
+    common::boot_hosted_pmm();
+    let disk = CrashDisk::new(include_bytes!("mini-j.img"), 512);
+    let dev = u64::from(vfs::new_encode_dev(vfs::mkdev(241, 75)));
+    let sb = Ext4Mount::get_tree_bdev(fs_type("ext4"), disk, dev, "open-race".into(), "", 0).unwrap();
+    let root = sb.s_root_inode().unwrap();
+    let file = vfs::File::new(root.clone(), vfs::Dentry::new_root(root), vfs::OpenFlags::O_RDONLY);
+    let barrier = Barrier::new(8);
+    let results = std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let file = file.clone();
+            let barrier = &barrier;
+            tasks.push(scope.spawn(move || {
+                let path = vfs::VfsPath::from_file(&file);
+                barrier.wait();
+                vfs::vfs_open_create_at(
+                    &path, "shared", 0o600, &vfs::CreateCtx::root(), false,
+                ).map(|(inode, _, created)| (Arc::as_ptr(&inode) as usize, created))
+            }));
+        }
+        tasks.into_iter().map(|task| task.join().unwrap().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|(_, created)| *created).count(), 1);
+    assert!(results.iter().all(|(inode, _)| *inode == results[0].0));
+    assert!(sb.deactivate_super());
+}

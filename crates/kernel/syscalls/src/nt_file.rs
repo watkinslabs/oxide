@@ -730,8 +730,12 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &crate::pathresolve::current_cred(), umask: cur.umask() as u16 };
             let mode = crate::nt_file_policy::creation_mode(file_attributes,
                 options & FILE_DIRECTORY_FILE != 0);
-            match vfs::vfs_create_at(&parent, &name, mode, &ctx) {
-                Ok((inode, dentry)) => (parent.with_dentry(dentry, inode, None), true),
+            match vfs::vfs_open_create_at(
+                &parent, &name, mode, &ctx, disposition.rejects_existing(),
+            ) {
+                Ok((inode, dentry, was_created)) => {
+                    (parent.with_dentry(dentry, inode, None), was_created)
+                }
                 Err(error) => return crate::nt_file_policy::status_from_errno(-(error as i64)),
             }
         }

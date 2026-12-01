@@ -4,9 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-B3687 implements journal credit admission and restart in the existing kernel-B3657 checkout. Its integration base includes main 624c6f3bb. The table below records the filesystem checks for this cohort.
-
-B3688 owns the input deadlock observed during early userspace boot. B3687 owns the completed KI-1093 journal-credit repair. The live input stack identified a sysfs projection interrupted on the same CPU while holding the input registry; virtio softirq tried to acquire that registry from the interrupt tail. Both stacks and the matching ELF are recorded under KI-1124.
+C1598 owns KI-0022. Cached root/home admission rejects media without an ext4 journal or with a recorded filesystem error before QEMU opens it. The legacy ARM GNOME artifact was migrated offline to the builder's current journalled policy and passed read-only e2fsck. Diagnostic x86 and ARM boots reached userspace in 11s and 24s; known power-button defect KI-0675 forced abrupt stops. Journal recovery left both roots and ARM home clean, but x86 home contained seven active `fontconfig` names. The root cause was a final-name lookup before, rather than under, the VFS parent `i_rwsem`, plus no ext4 duplicate-name defense at the guarded directory-byte mutation. VFS now serializes final lookup/create and ext4 rejects duplicate canonical/casefold names. Concurrent mkdir and O_CREAT controls, the low-level duplicate control, casefold, formatting, and both target checks pass. KI-0022 remains open until one final boot/media inspection.
 
 | Owner | Repaired path | Focused evidence |
 |---|---|---|

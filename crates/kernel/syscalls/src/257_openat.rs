@@ -283,9 +283,11 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         // under, and the cache publication are ONE operation, shared with every
         // other in-kernel creator (`vfs::vfs_create_at`). Open-coding them here
         // is what let a second creator publish an object without its name.
-        let r = vfs::vfs_create_at(&parent, &name, final_mode, &ctx);
+        let r = vfs::vfs_open_create_at(
+            &parent, &name, final_mode, &ctx, (flags & O_EXCL) != 0,
+        );
         match r {
-            Ok((i, d)) => (parent.with_dentry(d, i, None), true, crate::open_display::from_string(create_path)),
+            Ok((i, d, was_created)) => (parent.with_dentry(d, i, None), was_created, crate::open_display::from_string(create_path)),
             Err(e) => {
                 #[cfg(feature = "debug-eacces")]
                 if e == vfs::VfsError::Eacces {

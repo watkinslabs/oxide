@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 use crate::dentry::Dentry;
 use crate::inode::InodeRef;
 use crate::inode_ops::CreateCtx;
-use crate::types::KResult;
+use crate::types::{KResult, VfsError};
 
 use super::may_create::may_create;
 use super::types::VfsPath;
@@ -29,22 +29,70 @@ use super::types::VfsPath;
 pub fn vfs_create_at(dir: &VfsPath, name: &str, mode: u32, ctx: &CreateCtx<'_>)
     -> KResult<(InodeRef, Arc<Dentry>)>
 {
-    let _write = dir.write_guard()?;
-    may_create(&dir.inode(), ctx.cred)?;
-    // A new name changes the directory, so a delegation holder's cached listing
-    // must be recalled before the object appears. After the permission gate: a
-    // caller who may not create here must not be able to recall someone else's
-    // delegation. One place, so every in-kernel creator does it.
-    crate::file::break_deleg(&dir.inode())?;
-    // The parent's `i_rwsem` is held EXCLUSIVE across the backend create, so a
-    // second creator of the same name sees the first one's entry.
+    let (inode, dentry, _) = vfs_open_create_at(dir, name, mode, ctx, true)?;
+    Ok((inode, dentry))
+}
+
+fn require_negative(dir: &InodeRef, name: &str) -> KResult<()> {
+    match dir.lookup(name) {
+        Err(VfsError::Enoent) => Ok(()),
+        Ok(_) => Err(VfsError::Eexist),
+        Err(error) => Err(error),
+    }
+}
+
+/// Open-or-create a regular file with the final lookup serialized by the parent lock.
+/// # C: O(N directory entries) + backend create
+pub fn vfs_open_create_at(
+    dir: &VfsPath,
+    name: &str,
+    mode: u32,
+    ctx: &CreateCtx<'_>,
+    exclusive: bool,
+) -> KResult<(InodeRef, Arc<Dentry>, bool)> {
+    // Preserve Linux O_CREAT on an existing file on a read-only mount: defer
+    // the writer result until the locked lookup proves creation is necessary.
+    let write = dir.write_guard();
     let _dir_lock = dir.inode().inode_lock();
     dir.inode().check_live_dir()?;
+    match dir.inode().lookup(name) {
+        Ok(existing) => {
+            if exclusive { return Err(VfsError::Eexist); }
+            let dentry = crate::file::publish_open_dentry(&dir.dentry(), name, existing);
+            let inode = dentry.inode().ok_or(VfsError::Enoent)?;
+            return Ok((inode, dentry, false));
+        }
+        Err(VfsError::Enoent) => {}
+        Err(error) => return Err(error),
+    }
+    let _write = write?;
+    may_create(&dir.inode(), ctx.cred)?;
+    crate::file::break_deleg(&dir.inode())?;
     let inode = dir.inode().create_child_unchecked(name, mode, ctx)?;
     crate::namei::inode_created(&dir.inode(), &inode, name);
     let dentry = crate::file::publish_open_dentry(&dir.dentry(), name, inode);
-    let inode = dentry.inode().ok_or(crate::VfsError::Enoent)?;
+    let inode = dentry.inode().ok_or(VfsError::Enoent)?;
     drop(_dir_lock);
     crate::file::fire_dirent_create(&dir.inode(), name, false);
+    Ok((inode, dentry, true))
+}
+
+/// Create a directory after the final lookup under the parent's exclusive lock. # C: O(1) + backend mkdir
+pub fn vfs_mkdir_at(dir: &VfsPath, name: &str, mode: u32, ctx: &CreateCtx<'_>)
+    -> KResult<(InodeRef, Arc<Dentry>)>
+{
+    let write = dir.write_guard();
+    let _dir_lock = dir.inode().inode_lock();
+    dir.inode().check_live_dir()?;
+    require_negative(&dir.inode(), name)?;
+    let _write = write?;
+    may_create(&dir.inode(), ctx.cred)?;
+    crate::file::break_deleg(&dir.inode())?;
+    let inode = dir.inode().mkdir_unchecked(name, mode, ctx)?;
+    crate::namei::inode_created(&dir.inode(), &inode, name);
+    let dentry = crate::file::publish_open_dentry(&dir.dentry(), name, inode);
+    let inode = dentry.inode().ok_or(VfsError::Enoent)?;
+    drop(_dir_lock);
+    crate::file::fire_dirent_create(&dir.inode(), name, true);
     Ok((inode, dentry))
 }

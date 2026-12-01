@@ -144,6 +144,11 @@ impl Mount {
         if !self.strict_name_valid(&dir_node, name) {
             return Err(MountError::Dir(dir::DirError::BadNameLen));
         }
+        match self.lookup_in_dir(dir_node, name) {
+            Ok(_) => return Err(MountError::Dir(dir::DirError::Exists)),
+            Err(MountError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
         let dir_ino = dir_node.ino;
         let flags = dir_node.i_flags;
         let gen = dir_node.generation;

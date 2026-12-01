@@ -13,6 +13,13 @@ use super::record::{entry_actual_len, DirError};
 pub fn insert(buf: &mut [u8], inode: u32, file_type: u8, name: &[u8])
     -> Result<(), DirError>
 {
+    insert_matching(buf, inode, file_type, name, |entry| entry == name)
+}
+
+/// Insert after rejecting any active entry accepted by `matches`. # C: O(N entries)
+pub(crate) fn insert_matching<F>(buf: &mut [u8], inode: u32, file_type: u8, name: &[u8], mut matches: F)
+    -> Result<(), DirError>
+where F: FnMut(&[u8]) -> bool {
     if name.is_empty() || name.len() > 255 { return Err(DirError::BadNameLen); }
     let need = entry_actual_len(name.len() as u8);
     let mut off = 0usize;
@@ -22,6 +29,10 @@ pub fn insert(buf: &mut [u8], inode: u32, file_type: u8, name: &[u8])
         let name_len = buf[off+6];
         if rec_len < 8 || (rec_len & 3) != 0 || off + rec_len > buf.len() {
             return Err(DirError::BadRecLen);
+        }
+        if usize::from(name_len) > rec_len - 8 { return Err(DirError::BadNameLen); }
+        if inode_e != 0 && matches(&buf[off + 8..off + 8 + usize::from(name_len)]) {
+            return Err(DirError::Exists);
         }
         // Slack = portion of this entry's rec_len beyond what its
         // name actually needs (or the whole rec_len if deleted).

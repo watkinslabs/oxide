@@ -248,18 +248,19 @@ pub(crate) fn replace_inline_dir_entry(mount: &Mount, inode: &Inode, raw: &mut [
 
 /// Prepare insertion against a current inline inode slot, without publishing
 /// intermediate growth. # C: O(inline bytes + ibody xattrs)
-pub(crate) fn insert_inline_dir_entry(_mount: &Mount, _inode: &Inode, raw: &mut [u8],
+pub(crate) fn insert_inline_dir_entry(mount: &Mount, inode: &Inode, raw: &mut [u8],
     child: u32, file_type: u8, name: &[u8]) -> Result<(), MountError>
 {
     let mut body = decode_inline_body(raw, inline_body_size(raw)?)?;
     let prefix = body.len().min(I_BLOCK_LEN);
-    match dir::insert(&mut body[INLINE_DOTDOT_BYTES..prefix], child, file_type, name) {
+    let matches = |found: &[u8]| mount.names_equal(inode, found, name);
+    match dir::insert_matching(&mut body[INLINE_DOTDOT_BYTES..prefix], child, file_type, name, matches) {
         Ok(()) => return encode_inline_body(raw, &body),
         Err(dir::DirError::Full) => {}
         Err(e) => return Err(MountError::Dir(e)),
     }
     if body.len() > I_BLOCK_LEN {
-        match dir::insert(&mut body[I_BLOCK_LEN..], child, file_type, name) {
+        match dir::insert_matching(&mut body[I_BLOCK_LEN..], child, file_type, name, matches) {
             Ok(()) => return encode_inline_body(raw, &body),
             Err(dir::DirError::Full) => {}
             Err(e) => return Err(MountError::Dir(e)),
@@ -283,7 +284,7 @@ pub(crate) fn insert_inline_dir_entry(_mount: &Mount, _inode: &Inode, raw: &mut 
         let old = u16::from_le_bytes(body[last + 4..last + 6].try_into().unwrap()) as usize;
         body[last + 4..last + 6].copy_from_slice(&((old + grow) as u16).to_le_bytes());
     }
-    dir::insert(&mut body[I_BLOCK_LEN..], child, file_type, name).map_err(MountError::Dir)?;
+    dir::insert_matching(&mut body[I_BLOCK_LEN..], child, file_type, name, matches).map_err(MountError::Dir)?;
     encode_inline_body(raw, &body)
 }
 

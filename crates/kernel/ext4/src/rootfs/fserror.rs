@@ -58,6 +58,7 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::Dir(DirError::Overrun) => b"directory-overrun",
         MountError::Dir(DirError::BadNameLen) => b"directory-bad-name-len",
         MountError::Dir(DirError::Full) => b"directory-full",
+        MountError::Dir(DirError::Exists) => b"directory-exists",
         MountError::Dir(DirError::NotFound) => b"directory-not-found",
         MountError::NotFound => b"not-found",
         MountError::NotDir => b"not-directory",
