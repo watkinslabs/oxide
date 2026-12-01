@@ -116,13 +116,16 @@ pub fn sys_shmdt(args: &syscall::SyscallArgs) -> i64 {
     let plan = match plan_detach(&desc, addr, |s| seg_span(&segs[s]).map(|l| l as u64)) {
         Some(p) => p, None => return err(Errno::Einval),
     };
-    // Each unmapped VMA runs `shm_vma_close` from the VMA tree, so the count
-    // drops once per fragment exactly as Linux's `remove_vma` does — shmdt
-    // itself does no accounting.
+    // Each victim goes through the same full unmap as munmap(2): VMA removal,
+    // page-table zap and TLB flush. Removing only the VMA left the detached
+    // segment's translations live, so the next attachment at that address
+    // wrote into the old segment's frames. Each unmapped VMA runs
+    // `shm_vma_close` from the VMA tree, so the count drops once per fragment
+    // exactly as Linux's `remove_vma` does — shmdt itself does no accounting.
     for i in plan.victims {
         let v = &vmas[i];
         let len = (v.end.as_u64() - v.start.as_u64()) as usize;
-        if let Some(u) = UserVirtAddr::new(v.start.as_u64()) { let _ = mm.munmap(u, len); }
+        if let Some(u) = UserVirtAddr::new(v.start.as_u64()) { super::unmap::unmap(&mm, u, len); }
     }
     0
 }

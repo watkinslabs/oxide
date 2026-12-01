@@ -158,6 +158,16 @@ check sysvdtbase \
     'sysv_shm|detach_interior_einval' 'sysv_shm|detach_unaligned_einval' \
     'sysv_shm|detach_foreign_mapping_einval'
 check sysvnofork  'sysv_shm|nattch_tracks_fork'
+check shmsplit \
+    'shm_share|sysv_write_after_attach' 'shm_share|sysv_attach_after_write' \
+    'shm_share|sysv_suballoc_slot' 'shm_share|sysv_rmid_resize' \
+    'shm_share|memfd_scm_grow_truncate'
+check shmnowrite \
+    'shm_share|sysv_write_after_attach' 'shm_share|sysv_attach_after_write' \
+    'shm_share|sysv_suballoc_slot' 'shm_share|sysv_fork_mprotect' \
+    'shm_share|memfd_scm_grow_truncate' 'shm_share|anon_shared_pageout' \
+    'shm_share|anon_shared_dontneed'
+check shmstale   'shm_share|sysv_rmid_resize'
 
 [ "$rc" -eq 0 ] && echo "wait-diff-selftest: PASS - every probe case is falsifiable"
 exit "$rc"

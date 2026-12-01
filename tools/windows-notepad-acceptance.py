@@ -20,6 +20,7 @@ from uart_reader import UartReader
 from notepad_fault_drain import drain as drain_fault
 import notepad_cadence
 from notepad_dialogs import DialogChecks
+from notepad_redraw import RedrawChecks
 from notepad_desktop_diagnostics import DesktopDiagnostics
 from screenshot_evidence import screenshot_completed, record_screenshot
 from notepad_evidence import token_in_notepad_window, locate_notepad_window, image_size, crop_image, menu_bar_word
@@ -568,6 +569,9 @@ def run_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
         die(f"token not painted inside the Notepad window {rect} within {TOKEN_SECONDS}s; retained {after_path}")
     print("windows-notepad-acceptance: A1/A2/A3 PASS (PE, window, present, token)")
     report_cadence(reader)
+    # Redraw first: it needs no shell folder, so a later dialog failure cannot
+    # hide it.
+    RedrawChecks(sys.modules[__name__], qmp_sock, deadline, guest).run()
     DialogChecks(sys.modules[__name__], qmp_sock, deadline, guest).run()
     drive_menu(qmp_sock)
     keys(qmp_sock, "alt", "f4")

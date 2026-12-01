@@ -181,7 +181,7 @@ impl WindowManager {
         if record.is_visible() {
             let old = self.visible_snapshot(id).ok();
             if let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) { record.style &= !WS_VISIBLE; }
-            if let Some(old) = old { let _ = self.expose_window(id, &old, false); }
+            if let Some(old) = old { let _ = self.expose_removed(id, &old); }
         }
         let children: Vec<WindowId> = self.windows.iter().filter_map(|(window, record)| (record.parent == Some(id)).then_some(*window)).collect();
         for child in children { let _ = self.destroy(child); }

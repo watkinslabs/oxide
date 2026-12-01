@@ -90,10 +90,13 @@ fn scroll_window(hwnd: u64, dx: i32, dy: i32, rect: u64, clip: u64, update_rgn: 
         if crate::nt_gdi::replace_region_for_current(update_rgn, copy).is_err() { return ipc::win32_gdi::CLIP_ERROR as u64; }
     }
     write_rect(update_rect, bounds);
-    if wants_update(update_rgn, update_rect, flags) && !is_empty(bounds) {
-        invalidate(hwnd, &region, redraw_flags(flags));
-    }
+    // Children move first, without redraw; the final redraw then descends
+    // into every child when they scrolled with the content.
     if flags & SW_SCROLLCHILDREN != 0 { move_children(hwnd, dx, dy); }
+    if wants_update(update_rgn, update_rect, flags) && !is_empty(bounds) {
+        let children = if flags & SW_SCROLLCHILDREN != 0 { ipc::win32_window::RDW_ALLCHILDREN } else { 0 };
+        invalidate(hwnd, &region, redraw_flags(flags) | children);
+    }
     complexity as u64
 }
 
@@ -106,7 +109,7 @@ fn invalidate(hwnd: u64, region: &PaintRegion, flags: u32) {
     {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
-        if entry.state.redraw_damage(window, Some(&copy), flags, false).is_err() { return; }
+        if entry.state.redraw_tree(window, Some(&copy), flags, |_, _, region| region.try_copy()).is_err() { return; }
     }
     let _ = redraw::for_current(hwnd, 0, 0, flags & !ipc::win32_window::RDW_INVALIDATE);
 }
@@ -128,10 +131,11 @@ fn move_children(hwnd: u64, dx: i32, dy: i32) {
         let moved = offset(rect, dx, dy);
         let _ = crate::nt_window::position::position_apply_for_current(crate::nt_wine_window::position::Request {
             hwnd: child.raw() as u64, rect: moved, order: None, visible: None,
-            flags: SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE });
+            flags: SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOREDRAW });
     }
 }
 
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOREDRAW: u32 = 0x0008;
 const SWP_NOACTIVATE: u32 = 0x0010;

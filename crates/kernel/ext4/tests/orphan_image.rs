@@ -4,12 +4,25 @@
 extern crate alloc;
 mod common;
 use alloc::sync::Arc;
+use std::sync::Mutex;
 
 use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
 
 const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
+
+struct ReadSpy { inner: Arc<dyn BlockDevice>, reads: Mutex<Vec<(u64, u32)>> }
+
+impl BlockDevice for ReadSpy {
+    fn block_size(&self) -> u32 { self.inner.block_size() }
+    fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+    fn submit_sync(&self, req: &mut BlockRequest) -> block::KResult<()> {
+        if req.op == BlockOp::Read { self.reads.lock().unwrap().push((req.start_block, req.len_blocks)); }
+        self.inner.submit_sync(req)
+    }
+    fn flush(&self) -> block::KResult<()> { self.inner.flush() }
+}
 
 fn build_disk() -> Arc<dyn BlockDevice> {
     let cap = (IMAGE.len() as u64) / (SECTOR as u64);
@@ -151,6 +164,25 @@ fn orphan_file_feature_uses_slots_instead_of_legacy_superblock_chain() {
     assert_eq!(m2.state_free_inodes(), pre_inodes, "mount recovery reclaims orphan-file slot");
 }
 
+#[test]
+fn oversized_orphan_file_is_rejected_before_its_data_blocks_are_scanned() {
+    const MAX_BYTES_1K: u64 = 2 * 1024 * 1024;
+    let disk = Arc::new(ReadSpy { inner: build_orphan_file_disk(), reads: Mutex::new(Vec::new()) });
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    assert_eq!(m.sb.block_size, 1024);
+    let owner = m.sb.orphan_file_inum;
+    let first = m.extent_map(owner).unwrap().first().expect("orphan-file extent").1;
+    let first_sector = first * u64::from(m.sb.sectors_per_block());
+    m.set_inode_size(owner, MAX_BYTES_1K + 1).unwrap();
+    drop(m);
+    disk.reads.lock().unwrap().clear();
+
+    assert!(matches!(ext4::Mount::open(disk.clone()), Err(ext4::MountError::BadBlock)));
+    assert!(!disk.reads.lock().unwrap().iter().any(|&(start, len)| {
+        start <= first_sector && first_sector < start + u64::from(len)
+    }), "admission must reject the corrupt size before reading orphan-file data");
+}
+
 fn disk_word(disk: &dyn BlockDevice, byte: u64) -> u32 {
     let sector = u64::from(SECTOR);
     let mut req = BlockRequest::new_read(byte / sector, 1, SECTOR);
@@ -236,6 +268,112 @@ fn set_orphan_head(m: &ext4::Mount, ino: u32) {
     sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4].copy_from_slice(&ino.to_le_bytes());
     ext4::csum::stamp_superblock_csum(&m.sb, &mut sb);
     m.metadata_write(SUPERBLOCK_OFFSET, &sb).unwrap();
+}
+
+fn set_filesystem_error(m: &ext4::Mount) {
+    use ext4::superblock::{EXT4_ERROR_FS, SB_OFF_STATE, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+    let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN).unwrap();
+    let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
+    sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
+    ext4::csum::stamp_superblock_csum(&m.sb, &mut sb);
+    m.metadata_write(SUPERBLOCK_OFFSET, &sb).unwrap();
+}
+
+fn set_orphan_file_recovery_error(m: &ext4::Mount) {
+    use ext4::superblock::{
+        EXT4_ERROR_FS, INCOMPAT_RECOVER, RO_COMPAT_ORPHAN_PRESENT, SB_OFF_FEATURE_INCOMPAT,
+        SB_OFF_FEATURE_RO_COMPAT, SB_OFF_STATE, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET,
+    };
+    let mut sb = m
+        .read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)
+        .unwrap();
+    let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
+    sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
+    let incompat = u32::from_le_bytes(
+        sb[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4]
+            .try_into()
+            .unwrap(),
+    );
+    sb[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4]
+        .copy_from_slice(&(incompat | INCOMPAT_RECOVER).to_le_bytes());
+    let ro_compat = u32::from_le_bytes(
+        sb[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .try_into()
+            .unwrap(),
+    );
+    sb[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+        .copy_from_slice(&(ro_compat | RO_COMPAT_ORPHAN_PRESENT).to_le_bytes());
+    ext4::csum::stamp_superblock_csum(&m.sb, &mut sb);
+    m.metadata_write(SUPERBLOCK_OFFSET, &sb).unwrap();
+}
+
+#[test]
+fn error_marked_writable_mount_clears_only_the_legacy_orphan_head() {
+    let disk = build_disk();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let free_inodes = m.state_free_inodes();
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    m.append_block(ino, &std::vec![0x5a; m.sb.block_size as usize]).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+    set_filesystem_error(&m);
+    drop(m);
+
+    let reopened = ext4::Mount::open(disk).unwrap();
+    assert_eq!(reopened.read_sb_last_orphan().unwrap(), 0);
+    assert_eq!(reopened.state_free_inodes(), free_inodes - 1,
+        "an error-marked filesystem must not reclaim the orphan inode");
+    assert_eq!(reopened.read_inode(ino).unwrap().links_count, 0);
+    assert!(!reopened.extent_map(ino).unwrap().is_empty());
+}
+
+#[test]
+fn error_marked_readonly_mount_retains_the_legacy_orphan_head() {
+    use ext4::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_OFFSET};
+    let disk = build_disk();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    set_filesystem_error(&m);
+    drop(m);
+
+    common::boot_hosted_pmm();
+    let ty = vfs::fs::FsType::new("ext4", ext4::EXT4_SUPER_MAGIC.into(),
+        vfs::fs::FsFlags::FS_REQUIRES_DEV, Box::new(|_, _, _, _, _, _| unreachable!()));
+    let sb = ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk.clone(),
+        vfs::new_encode_dev(vfs::mkdev(244, 92)).into(), "/dev/error-ro".into(), "",
+        vfs::superblock::SB_RDONLY).unwrap();
+    assert_eq!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_LAST_ORPHAN as u64), ino);
+    assert!(sb.deactivate_super());
+}
+
+#[test]
+fn error_marked_readonly_mount_retains_the_orphan_file_slot() {
+    let disk = build_orphan_file_disk();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    m.append_block(ino, &std::vec![0x6b; m.sb.block_size as usize])
+        .unwrap();
+    let record = persisted_orphan_file_record(&m, &*disk, ino);
+    set_orphan_file_recovery_error(&m);
+    drop(m);
+
+    common::boot_hosted_pmm();
+    let ty = vfs::fs::FsType::new(
+        "ext4",
+        ext4::EXT4_SUPER_MAGIC.into(),
+        vfs::fs::FsFlags::FS_REQUIRES_DEV,
+        Box::new(|_, _, _, _, _, _| unreachable!()),
+    );
+    let sb = ext4::rootfs::Ext4Mount::get_tree_bdev(
+        ty,
+        disk.clone(),
+        vfs::new_encode_dev(vfs::mkdev(244, 93)).into(),
+        "/dev/error-orphan-file-ro".into(),
+        "",
+        vfs::superblock::SB_RDONLY,
+    )
+    .unwrap();
+    assert_eq!(disk_word(&*disk, record), ino);
+    assert!(sb.deactivate_super());
 }
 
 #[test]

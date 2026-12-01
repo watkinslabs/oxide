@@ -5,6 +5,7 @@ impl Backend {
         let window=self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?;
         window.requested_visible=true;
         if window.width==0||window.height==0{return Ok(());}
+        super::trace::request(hwnd,window.xid,"map",format_args!(""));
         let error=unsafe{ffi::xcb_request_check(self.conn,ffi::xcb_map_window_checked(self.conn,window.xid))};
         if !error.is_null(){unsafe{libc::free(error as *mut _);}return Err(BackendError::X11);}
         // Rendering into an unmapped window does not retain its server pixels.
