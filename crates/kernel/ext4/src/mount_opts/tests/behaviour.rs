@@ -73,7 +73,7 @@ fn direct_io_read_modes_select_the_linux_locking_policy() {
 
 #[test]
 fn bitmap_prefetch_and_mbcache_are_stateful() {
-    assert!(!b("").unwrap().prefetch_block_bitmaps);
+    assert!(b("").unwrap().prefetch_block_bitmaps);
     assert!(b("prefetch_block_bitmaps").unwrap().prefetch_block_bitmaps);
     assert!(!b("prefetch_block_bitmaps,no_prefetch_block_bitmaps").unwrap()
         .prefetch_block_bitmaps);

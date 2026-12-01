@@ -24,7 +24,7 @@ pub use parse::{OPT_BARRIER, OPT_BLOCK_VALIDITY, OPT_COMMIT, OPT_DATA, OPT_DAX, 
                 OPT_STRIPE, OPT_WARN_ON_ERROR, OPT_INODE_READAHEAD_BLKS,
                 OPT_DEBUG_WANT_EXTRA_ISIZE,
                 OPT_DIOREAD_NOLOCK, OPT_DIOREAD_LOCK, OPT_NODIOREAD_NOLOCK,
-                OPT_PREFETCH_BLOCK_BITMAPS, OPT_NO_PREFETCH_BLOCK_BITMAPS,
+                OPT_NO_PREFETCH_BLOCK_BITMAPS,
                 OPT_NOMBCACHE, OPT_NO_MBCACHE};
 
 /// What the filesystem does when it finds its own on-disk state wrong.
@@ -246,8 +246,9 @@ pub struct Ext4Behaviour {
     /// `dioread_nolock` selects ext4's lockless direct-read protocol. Linux
     /// disables its effective use for `data=journal` mounts.
     pub dio_read_nolock: bool,
-    /// `prefetch_block_bitmaps` — load and validate all allocation bitmaps
-    /// during mount instead of on the first allocation in each group.
+    /// Load and validate allocation bitmaps during mount. Current Linux does
+    /// this by default; `no_prefetch_block_bitmaps` opts out. The positive
+    /// legacy spelling is an `Opt_removed` compatibility no-op.
     pub prefetch_block_bitmaps: bool,
     /// `mbcache`/`nombcache` — whether identical external xattr blocks may
     /// share one on-disk block, matching Linux's ext4 mbcache owner.
@@ -289,7 +290,7 @@ impl Default for Ext4Behaviour {
             inode_readahead_blks: DEFAULT_INODE_READAHEAD_BLKS,
             want_extra_isize: DEFAULT_WANT_EXTRA_ISIZE,
             dio_read_nolock: false,
-            prefetch_block_bitmaps: false,
+            prefetch_block_bitmaps: true,
             mbcache: true,
             dax: DaxMode::Inode,
         }
