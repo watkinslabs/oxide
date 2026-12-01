@@ -146,7 +146,7 @@ mod nt_window{
     mod release{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/release.rs"));}
     mod paint_callbacks{pub fn cancel_window_current(_:u64){}}
     fn clipboard_forget_window(_:WindowId){}
-    mod control_color{pub fn for_current(_:u32,_:u64)->Option<u64>{None}}
+    mod control_color{pub fn for_current(_:u64,_:u32,_:u64)->Option<u64>{None}}
     mod erase_background{pub mod kernel{pub fn for_current(_:u32,_:u64,_:u64)->Option<u64>{None}}}
     mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}}
     mod default_paint{pub fn for_current(_:u64)->u64{0}}

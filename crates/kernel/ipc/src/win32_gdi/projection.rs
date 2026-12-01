@@ -37,7 +37,7 @@ impl GdiManager {
 
     /// Owned identity snapshot; no borrowed object escapes publication setup. # C: O(objects)
     pub fn live_handles(&self) -> Vec<u32> {
-        (0..20).filter_map(|index| self.stock_object(index).map(|object| object.handle))
+        (0..=super::DEFAULT_BITMAP).filter_map(|index| self.stock_object(index).map(|object| object.handle))
             .chain(self.dcs.iter().map(|(id, _)| *id)).chain(self.fonts.iter().map(|(id, _)| *id))
             .chain(self.brushes.iter().map(|(id, _)| *id)).chain(self.regions.iter().map(|(id, _)| *id))
             .chain(self.pens.iter().map(|(id, _)| *id)).chain(self.bitmaps.iter().map(|(id, _)| *id))

@@ -41,13 +41,13 @@ fn brush_and_pen_stock_descriptions_preserve_null_and_dc_color_semantics() {
 #[test]
 fn unsupported_types_and_forged_stock_identities_are_not_objects() {
     let owner = GdiManager::new();
-    for index in [9, 20, 21, 22, 23, 24, u32::MAX] { assert!(stock_object(index).is_none()); }
+    for index in [9, 21, 22, 23, 24, u32::MAX] { assert!(stock_object(index).is_none()); }
     for handle in [0, 45, TYPE_FONT | 45, STOCK_BIT | super::super::TYPE_DC | 45,
         DEFAULT_DC_FONT_HANDLE | 0x0100_0000, STOCK_BIT | TYPE_FONT | 64] {
         assert!(stock_by_handle(handle).is_none());
         assert!(owner.stock_font(handle).is_none());
     }
-    for index in 0..20 {
+    for index in 0..=DEFAULT_BITMAP {
         if let Some(object) = stock_object(index) { assert_eq!(stock_by_handle(object.handle), Some(object)); }
     }
 }
@@ -100,4 +100,17 @@ fn selecting_nonfont_stock_never_changes_the_default_font() {
         assert_eq!(owner.select_font(dc, object.handle), Err(super::super::GdiError::NoSuchObject));
         assert_eq!(owner.text_state(dc).unwrap(), before);
     }
+}
+
+#[test]
+fn default_bitmap_is_the_stock_slot_after_the_last_public_index_and_is_projected() {
+    let object = stock_object(DEFAULT_BITMAP).unwrap();
+    assert_eq!((DEFAULT_BITMAP, object.handle, DEFAULT_BITMAP_HANDLE), (20, 0x0089_0034, 0x0089_0034));
+    assert_eq!(object.description, StockDescription::Bitmap);
+    assert_eq!(stock_by_handle(DEFAULT_BITMAP_HANDLE), Some(object));
+    let mut owner = GdiManager::new();
+    assert!(owner.contains_object(DEFAULT_BITMAP_HANDLE));
+    assert_eq!(owner.live_handles().iter().filter(|handle| **handle == DEFAULT_BITMAP_HANDLE).count(), 1);
+    assert_eq!(owner.delete_object(DEFAULT_BITMAP_HANDLE), Ok(()));
+    assert!(owner.contains_object(DEFAULT_BITMAP_HANDLE));
 }

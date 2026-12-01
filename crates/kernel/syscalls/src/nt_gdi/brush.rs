@@ -78,10 +78,42 @@ pub(crate) fn pat_blt_for_current(dc: u64, x: i32, y: i32, width: i32, height: i
         }
         None => None,
     };
-    with_owner(|state| match colors {
-        Some(colors) => state.pat_blt_shared_colors(dc, x, y, width, height, rop, colors),
-        None => state.pat_blt(dc, x, y, width, height, rop),
+    with_owner(|state| {
+        fill_trace(state, dc, x, y, width, height, rop, colors.map(|colors| colors.brush));
+        match colors {
+            Some(colors) => state.pat_blt_shared_colors(dc, x, y, width, height, rop, colors),
+            None => state.pat_blt(dc, x, y, width, height, rop),
+        }
     })
+}
+
+/// Pattern copies a boot may report. Only a fill that resolves to black or to
+/// no solid colour is reported, so ordinary face and window fills stay silent.
+const FILL_TRACE_BUDGET: u32 = 32;
+const PATCOPY: u32 = 0x00f0_0021;
+/// Reported colour of a selected brush that is not solid, and of one that does not resolve.
+const NOT_SOLID: u32 = 0xffff_fffe;
+const UNRESOLVED: u32 = 0xffff_ffff;
+
+/// One line per suspicious brush fill: the DC, the selected brush handle and
+/// what it resolves to. A black control background is either a black brush
+/// here or a fill that never reached this call. # C: O(DCs + brushes)
+fn fill_trace(state: &GdiManager, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32, dc_brush: Option<u32>) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use ipc::win32_gdi::BrushStyle;
+    static TRACED: AtomicU32 = AtomicU32::new(0);
+    if rop != PATCOPY { return; }
+    let handle = state.selected_object(dc, ipc::win32_gdi::TYPE_BRUSH).unwrap_or(0);
+    let style = state.brush_style(handle, dc_brush.unwrap_or(0));
+    let color = match style { Ok(BrushStyle::Solid(color)) => color, Ok(_) => NOT_SOLID, Err(_) => UNRESOLVED };
+    if color != 0 && color != NOT_SOLID && color != UNRESOLVED { return; }
+    if TRACED.fetch_add(1, Ordering::Relaxed) >= FILL_TRACE_BUDGET { return; }
+    klog::write_raw(b"[WINDOWS-PATCOPY] dc="); klog::write_hex_u64(u64::from(dc));
+    klog::write_raw(b" brush="); klog::write_hex_u64(u64::from(handle));
+    klog::write_raw(b" color="); klog::write_hex_u64(u64::from(color));
+    klog::write_raw(b" rect="); klog::write_hex_u64(x as u32 as u64); klog::write_raw(b",");
+    klog::write_hex_u64(y as u32 as u64); klog::write_raw(b","); klog::write_hex_u64(width as u32 as u64);
+    klog::write_raw(b","); klog::write_hex_u64(height as u32 as u64); klog::write_raw(b"\n");
 }
 
 /// Set DC_BRUSH color, returning the previous COLORREF. # C: O(processes + DCs)
