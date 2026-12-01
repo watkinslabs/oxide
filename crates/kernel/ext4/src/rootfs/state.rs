@@ -55,6 +55,7 @@ impl RootfsState {
     /// # C: O(1)
     pub fn new(mount: Arc<Mount>) -> Arc<Self> {
         mount.install_self(&mount);
+        mount.mmp.install_mount(&mount);
         let wr_start = crate::sysfs::disk::sectors_written(&mount);
         let master_keys = fscrypt::Keyring::new();
         if let Some(dummy) = mount.opts().dummy_policy {
@@ -78,7 +79,7 @@ impl RootfsState {
 
     /// Finalize first-mount options before constructing state derived from
     /// them, including the common dummy keyring. # C: O(MAXQUOTAS)
-    pub fn new_configured(mount: Arc<Mount>, ctx: &mut crate::mount_opts::Ext4MountOpts)
+    pub fn new_configured(mount: &Arc<Mount>, ctx: &mut crate::mount_opts::Ext4MountOpts)
         -> vfs::KResult<Arc<Self>>
     {
         let feat = crate::mount_opts::Ext4Features {
@@ -89,7 +90,7 @@ impl RootfsState {
         let mut next = alloc::boxed::Box::new(mount.opts());
         crate::mount_opts::configure_parsed(ctx, &feat, &mut next, false)?;
         mount.set_opts(*next);
-        Ok(Self::new(mount))
+        Ok(Self::new(mount.clone()))
     }
 
     /// On-disk feature bits used by mount-option admission. # C: O(1)
@@ -152,41 +153,38 @@ impl RootfsState {
     /// Back-stamp the owning VFS `SuperBlock` (`FileSystem::set_sb`). # C: O(1)
     pub fn set_sb(self: &Arc<Self>, sb: Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         self.mount.set_vfs_superblock(sb.clone());
-        let live = sb.upgrade().ok_or(vfs::VfsError::Enodev)?;
-        let keys = self.master_keys_handoff.lock().take().ok_or(vfs::VfsError::Eio)?;
-        fscrypt_vfs::install_keyring(&live, keys)?;
-        live.set_fs_info(self.clone());
-        live.set_fscrypt_operations(Arc::new(super::inode::crypt::Ext4CryptOps))?;
-        // Linux publishes the on-disk timestamp window at mount time,
-        // BEFORE the fs is usable, so `timestamp_truncate`
-        // clamps utimes/current_time to what ext4 can actually store: whole
-        // seconds capped at 2038 without `i_atime_extra`, else nanoseconds out
-        // to year 2446. `s_time_min` is `S32_MIN` either way — 1901-12-13, so
-        // a restored pre-1970 archive timestamp is NOT clamped to the epoch.
-        let (gran, min, max) =
-            crate::timestamp::time_range_for_inode_size(self.mount.sb.inode_size as usize);
-        live.set_time_gran(gran);
-        live.set_time_range(min, max);
-        if self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_CASEFOLD != 0 {
-            let strict = self.mount.sb.encoding_flags & 1 != 0;
-            vfs::dentry::casefold::sb_enable_casefold(&live, "utf8", strict)
-                .map_err(|_| vfs::VfsError::Einval)?;
-        }
-        *self.sb.lock() = sb;
-        let setup = self.enable_mount_quotas(&live, false).and_then(|_| {
-            self.mount.finish_orphan_recovery(live.sb_rdonly()).map_err(|_| vfs::VfsError::Eio)
-        });
+        let setup = (|| -> vfs::KResult<()> {
+            let live = sb.upgrade().ok_or(vfs::VfsError::Enodev)?;
+            let keys = self.master_keys_handoff.lock().take().ok_or(vfs::VfsError::Eio)?;
+            fscrypt_vfs::install_keyring(&live, keys)?;
+            live.set_fs_info(self.clone());
+            live.set_fscrypt_operations(Arc::new(super::inode::crypt::Ext4CryptOps))?;
+            // Publish ext4's on-disk timestamp range before inode use.
+            let (gran, min, max) =
+                crate::timestamp::time_range_for_inode_size(self.mount.sb.inode_size as usize);
+            live.set_time_gran(gran);
+            live.set_time_range(min, max);
+            if self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_CASEFOLD != 0 {
+                let strict = self.mount.sb.encoding_flags & 1 != 0;
+                vfs::dentry::casefold::sb_enable_casefold(&live, "utf8", strict)
+                    .map_err(|_| vfs::VfsError::Einval)?;
+            }
+            *self.sb.lock() = sb.clone();
+            self.enable_mount_quotas(&live, false)?;
+            self.mount.finish_orphan_recovery(live.sb_rdonly())
+                .map_err(|_| vfs::VfsError::Eio)?;
+            if !live.sb_rdonly() { self.mount.begin_batch(); }
+            Ok(())
+        })();
         if let Err(err) = setup {
-            // Failed recovery must retain evidence on disk for the next mount.
             crate::commit_timer::unregister(&self.mount);
+            let clean = !self.mount.journal_aborted.load(Ordering::Acquire);
+            let _ = self.mount.stop_mmp(clean);
             if let Some(dev) = crate::sysfs::mount_dir(self) { crate::surfaces::run_withdraw(&dev); }
             self.mount.set_vfs_superblock(Weak::new());
             *self.sb.lock() = Weak::new();
             return Err(err);
         }
-        // Recovery has finished. Ordinary mutations join the running
-        // transaction until writeback, journal pressure or an explicit sync.
-        if !live.sb_rdonly() { self.mount.begin_batch(); }
         Ok(())
     }
 

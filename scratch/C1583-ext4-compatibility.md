@@ -6,7 +6,7 @@ Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem
 
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 11 adapted, 15 partial | 0 in the mapped hosted cases | 310 unmapped; allocator conformance now exercises one-block and eight-block allocation units at all three mapped block sizes |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 19 direct, 12 adapted, 15 partial | 0 in the mapped hosted cases | 304 unmapped; allocator and MMP controls use independently authored native fixtures |
 | ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
@@ -75,7 +75,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Open | C1583 | ioctl | 6 | Unmapped. |
 | Focused pass | F1623 | mballoc | 32 | Independently authored allocation/free cases pass at 1, 4 and 64 KiB blocks with one-block and eight-block allocation units; four-group wraparound, exhaustion, disjoint release, reopen, counters and e2fsck agree. |
 | Open | C1583 | migrate | 11 | Unmapped. |
-| Open | C1583 | mmp | 6 | Unmapped. |
+| Focused pass | B3729 | mmp | 6 | Five direct and one adapted case cover checksum scope and errno, direct I/O failures, block bounds, clean/checker/active sequences, claim/release, failed publication, takeover, interrupted waits and the per-superblock updater owner. |
 | Open | C1583 | move_extent | 6 | Unmapped. |
 | Open | C1583 | namei | 15 | Unmapped. |
 | Open | C1583 | orphan | 22 | Unmapped. |
@@ -112,7 +112,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. The authoritative CSV records 14 direct mappings, 11 adapted mappings, 15 partial mappings and 310 unmapped registrations. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. The authoritative CSV records 19 direct mappings, 12 adapted mappings, 15 partial mappings and 304 unmapped registrations. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -177,7 +177,7 @@ Linux and B3641 both kept the calling process in a renamed directory. Before B36
 | Persistent root, reboot and shutdown | Both persistent guest images reach visible GNOME/Nautilus. Shutdown worker starvation KI-1015 was reproduced and repaired: ignored worker dispositions and canonical procfs identity now prevent the pending-SIGTERM idle loop. Both kernels power off; orphan and backend teardown qualification remains in KI-1020. Live queue counts and saved PID1 stack are retained in external B3661 evidence. | Validate actual completed poweroff and independent root/home checks after repair. Earlier read-only checks skipped journal replay and cannot establish post-recovery corruption. Historical repeated-boot issues KI-0005/KI-0017/KI-0022/KI-0023 still need qualification. |
 | Cross-architecture kernel | Current release kernels and service probes pass on both architectures; both rendered GNOME and Nautilus. ARM BSP clockevent initialization and idle final-check repair are merged. B3659 directory probe passes22/22 and B3660 native-open probe14/14 on each architecture. | Worker starvation KI-1015 is fixed; secondary stop acknowledgement KI-1021 remains open. ARM has no paired fstests result. No syscall-performance parity or complete desktop qualification follows from these probes. |
 
-The pinned inventory has 48 unmapped lifecycle KUnit registrations across orphan (22), superblock (12), fast commit (8) and multiple-mount protection (6). Three additional fast-commit registrations have partial native recovery evidence. The generic log (79), shutdown (37) and freeze (8) groups are all unrun. These tags overlap and their prerequisites still need classification. Guest results and native KUnit mappings are tracked separately.
+The pinned inventory has 42 unmapped lifecycle KUnit registrations across orphan (22), superblock (12) and fast commit (8). All six multiple-mount-protection registrations now have native evidence. Three additional fast-commit registrations have partial native recovery evidence. The generic log (79), shutdown (37) and freeze (8) groups are all unrun. These tags overlap and their prerequisites still need classification. Guest results and native KUnit mappings are tracked separately.
 
 KI-0934 tracks the upstream comparison. KI-0033 tracks lookup performance. Use the case CSV to schedule one owner per previously unrun case with its prerequisites recorded before assigning a second workload.
 

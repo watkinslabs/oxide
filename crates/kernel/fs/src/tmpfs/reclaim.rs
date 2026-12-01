@@ -317,22 +317,14 @@ fn evict_mapped(data: &TmpfsFileData, idx: u64, pa: u64, cgid: u64) -> bool {
     let bytes = unsafe { core::slice::from_raw_parts(base, hal::PAGE_SIZE_BYTES as usize) }.to_vec();
     if !cgroup::try_charge_swap(cgid, hal::PAGE_SIZE_BYTES) { rollback_frozen_page(data, idx, pa, cgid, token, frozen); let _ = pmm::setup::putback_isolated_lru(isolated); let _ = pmm::setup::unlock_page(pa); return false; }
     let entry = match store_page(&bytes, cgid) { Some(e) => e, None => { cgroup::uncharge_swap(cgid, hal::PAGE_SIZE_BYTES); rollback_frozen_page(data, idx, pa, cgid, token, frozen); let _ = pmm::setup::putback_isolated_lru(isolated); let _ = pmm::setup::unlock_page(pa); return false; } };
-    // `store_page` creates the inode-index reference.  Reserve one further
-    // reference for every frozen PTE before changing a single marker: retain
-    // failure must leave the whole page recoverable through rollback.
-    let mut retained = 0usize;
-    for _ in &frozen {
-        if pmm::swap::retain_page(entry).is_err() {
-            for _ in 0..retained { let _ = pmm::swap::free_page(entry); }
-            let _ = pmm::swap::free_page(entry);
-            rollback_frozen_page(data, idx, pa, cgid, token, frozen);
-            let _ = pmm::setup::putback_isolated_lru(isolated);
-            let _ = pmm::setup::unlock_page(pa);
-            return false;
-        }
-        retained += 1;
-    }
-    if retained == 0 {
+    // `store_page` creates the inode-index reference, and that is the ONLY
+    // reference the slot gets. A shmem page is a file page: Linux's unmap of
+    // one clears each mapper's leaf and leaves the slot in the object's index,
+    // so every mapper refaults through `shared_frame` and all of them land on
+    // the ONE frame swap-in publishes. A slot planted in a user PTE would be
+    // resolved per address space — and the anonymous swap-in path rightly
+    // refuses a file VMA, so that leaf could never be faulted back at all.
+    if frozen.is_empty() {
         let _ = pmm::swap::free_page(entry);
         rollback_frozen_page(data, idx, pa, cgid, token, frozen);
         let _ = pmm::setup::putback_isolated_lru(isolated);
@@ -347,25 +339,23 @@ fn evict_mapped(data: &TmpfsFileData, idx: u64, pa: u64, cgid: u64) -> bool {
         // lock is held across the replacement; HHDM covers every table page
         // the walker reads.
         #[cfg(target_arch = "x86_64")]
-        let changed = unsafe { hal::pt_walker::replace_migration_4k_with_swap_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, token, entry, hhdm_offset()) };
+        let changed = unsafe { hal::pt_walker::replace_migration_4k_with_none_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, token, hhdm_offset()) };
         // SAFETY: same held page-table lock and Arc-held mm as the x86_64 arm
         // above; only the walker type differs.
         #[cfg(target_arch = "aarch64")]
-        let changed = unsafe { hal::pt_walker::replace_migration_4k_with_swap_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, token, entry, hhdm_offset()) };
+        let changed = unsafe { hal::pt_walker::replace_migration_4k_with_none_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, token, hhdm_offset()) };
         drop(_pt);
         if changed {
             flush_mapping(&pte.mm, pte.va);
-            pte.mm.account_present_to_swap_at(hal::UserVirtAddr::new(pte.va).unwrap());
+            pte.mm.account_pte_remove_at(hal::UserVirtAddr::new(pte.va).unwrap());
             if let Some(source) = vmm::migration_drop_marker_mapping(token) {
                 // SAFETY: this exact marker consumed one resident PTE ref;
                 // the inode object ref remains until index publication.
                 unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(source); }
             }
-        } else {
-            // A concurrent munmap/teardown owns its physical PTE release.
-            // Drop only the slot ref reserved for this now-absent marker.
-            let _ = pmm::swap::free_page(entry);
         }
+        // Otherwise a concurrent munmap/teardown cleared the marker and owns
+        // its physical PTE release; this transaction reserved nothing for it.
     }
     let published = {
         let mut pages = data.pages.lock();

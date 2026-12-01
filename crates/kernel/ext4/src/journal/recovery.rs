@@ -29,6 +29,7 @@ impl Mount {
     /// log. Returns replay stats.
     /// # C: O(journal_size / fs_block) I/O
     pub fn recover_journal(&self) -> Result<Option<ReplayStats>, MountError> {
+        self.check_journal_writable()?;
         if (self.sb.feature_incompat & INCOMPAT_RECOVER) == 0 { return Ok(None); }
         if matches!(self.journal_backing, crate::mount::JournalBacking::None) { return Ok(None); }
         let log = JournalLog::build(self)?;
@@ -45,7 +46,9 @@ impl Mount {
         let fast = if jsb.needs_recovery() {
             super::fast_commit::scan(&log, &jsb, end.0, self.sb.inode_size)?
         } else { Default::default() };
+        self.check_journal_writable()?;
         let stats = crate::jbd2::replay::replay_scanned(&log, &*self.dev, &jsb, end).map_err(err)?;
+        self.check_journal_writable()?;
         if stats.txns_replayed > 0 {
             self.restore_error_history_after_replay()?;
             // Replay bypasses Mount's normal metadata publication path. Drop
@@ -54,6 +57,7 @@ impl Mount {
             self.invalidate_allocator_summaries();
         }
         if fast.present() {
+            self.check_journal_writable()?;
             let mut checkpointed = false;
             // Mount is private throughout replay. An incomplete application
             // must leave the existing recovery anchor for the next mount.
@@ -69,6 +73,7 @@ impl Mount {
             if checkpointed { return Ok(Some(stats)); }
         }
         if jsb.needs_recovery() {
+            self.check_journal_writable()?;
             // Skip the first uncommitted sequence when restarting this log.
             let end = jsb.sequence.wrapping_add(stats.txns_replayed);
             self.mark_journal_clean_seq(&log, &jsb, end.wrapping_add(1), || u64::from(stats.blocks_applied))?;

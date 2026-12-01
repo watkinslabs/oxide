@@ -1,10 +1,12 @@
 //! Crash-durable orphan-list operations and final orphan eviction.
 mod batch;
+mod geometry;
 
 use alloc::vec::Vec;
 use crate::inode::{Inode, I_OFF_DTIME, EXT4_EXTENTS_FL, I_BLOCK_LEN, S_IFDIR, S_IFMT};
 use crate::mount::{Mount, MountError};
 use crate::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_LEN};
+use geometry::{orphan_file_blocks, orphan_file_slots};
 
 const ORPHAN_FILE_MAGIC: u32 = 0x0B10_CA04;
 
@@ -18,7 +20,7 @@ impl Mount {
     fn orphan_file_capacity(&self, inode: &Inode, phys: u64, data: &[u8])
         -> Result<usize, MountError>
     {
-        if data.len() < 8 { return Err(MountError::BadBlock); }
+        if data.len() != self.sb.block_size as usize { return Err(MountError::BadBlock); }
         let tail = data.len() - 8;
         if u32::from_le_bytes([data[tail], data[tail+1], data[tail+2], data[tail+3]])
             != ORPHAN_FILE_MAGIC { return Err(MountError::BadBlock); }
@@ -27,13 +29,13 @@ impl Mount {
             let got = u32::from_le_bytes([data[tail+4], data[tail+5], data[tail+6], data[tail+7]]);
             if got != want { return Err(MountError::BadChecksum); }
         }
-        Ok(tail / 4)
+        orphan_file_slots(self.sb.block_size)
     }
 
     /// Find the persistent orphan-file slot while the caller owns orphan_lock.
     fn orphan_file_location(&self, ino: u32) -> Result<Option<(Inode, u64, usize)>, MountError> {
         let file = self.orphan_file_inode()?;
-        let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
+        let blocks = orphan_file_blocks(file.size, self.sb.block_size)?;
         for logical in 0..blocks {
             let phys = self.resolve_pblock(&file, logical)?;
             let data = self.read_metadata_block_shared(phys)?;
@@ -68,7 +70,7 @@ impl Mount {
     /// # C: O(orphan-file blocks * slots)
     pub(crate) fn orphan_file_entries(&self) -> Result<Vec<u32>, MountError> {
         let file = self.orphan_file_inode()?;
-        let blocks = file.size.div_ceil(self.sb.block_size as u64) as u32;
+        let blocks = orphan_file_blocks(file.size, self.sb.block_size)?;
         let mut out = Vec::new();
         for logical in 0..blocks {
             let phys = self.resolve_pblock(&file, logical)?;
@@ -248,9 +250,22 @@ impl Mount {
         ]))
     }
 
+    pub(crate) fn clear_legacy_orphan_head(&self) -> Result<(), MountError> {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
+            if sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4] == [0; 4] {
+                return Ok(());
+            }
+            sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4].fill(0);
+            crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
+            m.metadata_write(offset, &sb)
+        })
+    }
+
     /// Reclaim every inode left on the orphan list by an interrupted update.
     /// # C: O(N_orphans × N_extents)
-    pub fn orphan_cleanup(&self) -> Result<(), MountError> {
+    pub(crate) fn orphan_cleanup(&self) -> Result<(), MountError> {
         let mut remaining = self.sb.inodes_count;
         let mut configured = false;
         loop {

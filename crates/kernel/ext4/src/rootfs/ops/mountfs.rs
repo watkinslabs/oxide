@@ -4,6 +4,20 @@ use vfs::superblock::SB_RDONLY;
 
 use super::RootfsState;
 
+fn open_error(error: crate::MountError) -> vfs::VfsError {
+    match error {
+        crate::MountError::ReadOnly => vfs::VfsError::Erofs,
+        crate::MountError::BlockIo => vfs::VfsError::Eio,
+        crate::MountError::MultipleMount => vfs::VfsError::Ebusy,
+        crate::MountError::MountInterrupted => vfs::VfsError::Etimedout,
+        crate::MountError::MmpBadMagic => vfs::VfsError::Euclean,
+        crate::MountError::MmpBadChecksum => vfs::VfsError::Ebadmsg,
+        crate::MountError::MmpInvalidBlock => vfs::VfsError::Einval,
+        crate::MountError::NoMemory => vfs::VfsError::Enomem,
+        _ => vfs::VfsError::Einval,
+    }
+}
+
 /// `super_operations` for an ext4 mount (Linux `ext4_statfs`): live on-disk
 /// block/inode accounting read from the per-mount `RootfsState`. Installed as
 /// the SB's `s_op` by `FileSystem::super_ops`, replacing the generic
@@ -156,7 +170,6 @@ impl vfs::SuperOps for Ext4SuperOps {
         let next_mode = if sb_flags & SB_RDONLY != 0 { ReadOnly } else { Writable };
         if *mode == ReadOnly && next_mode == Writable {
             mount.admit_writable_remount(sb.s_type.name() == "ext3")?;
-            if mount.has_data_journal() { mount.configure_journal_format().map_err(|_| vfs::VfsError::Eio)?; }
         }
         // The VFS read-only transition already drained writers and synced
         // data under the old policy before invoking this metadata phase.
@@ -174,9 +187,23 @@ impl vfs::SuperOps for Ext4SuperOps {
                     }
                 }
             } else {
-                self.st.enable_mount_quotas(&sb, true)?;
                 if *mode == ReadOnly {
                     mount.mark_state_dirty().and_then(|_| mount.commit_batch()).map_err(|_| vfs::VfsError::Eio)?;
+                    mount.start_mmp().map_err(crate::mount::errors::vfs_errno)?;
+                    if mount.has_data_journal() {
+                        if let Err(error) = mount.configure_journal_format() {
+                            let _ = mount.stop_mmp(true);
+                            return Err(crate::mount::errors::vfs_errno(error));
+                        }
+                    }
+                }
+                if let Err(error) = self.st.enable_mount_quotas(&sb, true) {
+                    if *mode == ReadOnly {
+                        let _ = mount.stop_mmp(true);
+                    }
+                    return Err(error);
+                }
+                if *mode == ReadOnly {
                     mount.begin_batch();
                 }
             }
@@ -184,6 +211,11 @@ impl vfs::SuperOps for Ext4SuperOps {
         };
         if let Err(err) = update() { mount.set_opts(previous); return Err(err); }
         *mode = next_mode;
+        if next_mode == ReadOnly {
+            if let Err(error) = mount.stop_mmp(true) {
+                crate::rootfs::fserror::report_mount(mount, error);
+            }
+        }
         // Linux handles this last: option and mode changes must either finish
         // normally or roll back before the deliberate shutdown becomes live.
         if mount.behaviour().force_abort { mount.force_journal_abort(); }
@@ -252,7 +284,10 @@ impl Ext4Mount {
     fn finish_open(st: Arc<RootfsState>, dev_t: Option<u64>) -> block::types::KResult<Arc<Self>> {
         // Publish recovery state before this writable mount admits filesystem operations.
         if st.mount.writeback_state() == crate::mount::WritebackState::Writable {
-            st.mount.mark_state_dirty().map_err(|_| block::types::BlockError::Eio)?;
+            if st.mount.mark_state_dirty().is_err() {
+                let _ = st.mount.stop_mmp(true);
+                return Err(block::types::BlockError::Eio);
+            }
         }
         let fs = Arc::new(Self { ops: Arc::new(Ext4SuperOps::new(st)), dev_t });
         // `commit=` is a promise about a filesystem nobody is syncing, so the
@@ -317,12 +352,15 @@ impl Ext4Mount {
     fn open_parsed(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>,
         mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, read_only: bool) -> vfs::KResult<Arc<Self>> {
         let mount = crate::Mount::open_with_options(dev, false, &mut ctx, read_only)
-            .map_err(|err| match err {
-                crate::MountError::ReadOnly => vfs::VfsError::Erofs,
-                crate::MountError::BlockIo => vfs::VfsError::Eio,
-                _ => vfs::VfsError::Einval,
-            })?;
-        let st = RootfsState::new_configured(Arc::new(mount), &mut ctx)?;
+            .map_err(open_error)?;
+        let mount = Arc::new(mount);
+        let st = match RootfsState::new_configured(&mount, &mut ctx) {
+            Ok(st) => st,
+            Err(error) => {
+                let _ = mount.stop_mmp(true);
+                return Err(error);
+            }
+        };
         Self::finish_open(st, dev_t).map_err(|_| vfs::VfsError::Eio)
     }
 
@@ -385,15 +423,18 @@ impl RootfsState {
 
     fn finish_shutdown(&self) -> vfs::KResult<()> {
         use vfs::VfsError::Eio;
-        // VFS `generic_shutdown_super` has already synchronized data, shut
-        // quotas down, and evicted every reclaimable inode. Repeating those
-        // owners here runs after their lifetime and can hide a busy orphan.
-        if !self.orphans.lock().is_empty() { return Err(Eio); }
-        self.mount.release_all_inode_prealloc().map_err(|_| Eio)?;
-        self.mount.release_all_group_prealloc().map_err(|_| Eio)?;
-        // `write_state(Unmount)` commits/checkpoints the metadata left by
-        // eviction and preallocation release before publishing the clean bit.
-        self.mount.mark_state_clean().map_err(|_| Eio)
+        let state = (|| -> vfs::KResult<()> {
+            // VFS `generic_shutdown_super` already synchronized data, quotas,
+            // and reclaimable inodes; this owner only finishes ext4 state.
+            if !self.orphans.lock().is_empty() { return Err(Eio); }
+            self.mount.release_all_inode_prealloc().map_err(|_| Eio)?;
+            self.mount.release_all_group_prealloc().map_err(|_| Eio)?;
+            self.mount.mark_state_clean().map_err(|_| Eio)
+        })();
+        let clean = state.is_ok()
+            && !self.mount.journal_aborted.load(core::sync::atomic::Ordering::Acquire);
+        let mmp = self.mount.stop_mmp(clean).map_err(|_| Eio);
+        state.and(mmp)
     }
 }
 
