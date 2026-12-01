@@ -39,17 +39,19 @@ fn facdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(FacOps), default_file_ops()).build()
 }
 
-/// Dev-backed rootfs (`dev_id() == Some` → SB shared via `sget`).
+/// Dev-backed rootfs (`BlockDevice` -> SB shared via `sget`).
 struct RootFs { dev: u64, root_ino: u64 }
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs_test" }
     fn magic(&self) -> u64 { 0xEF53 }
-    fn dev_id(&self) -> Option<u64> { Some(self.dev) }
+    fn superblock_mode(&self) -> vfs::fs::SuperblockMode {
+        vfs::fs::SuperblockMode::BlockDevice(self.dev)
+    }
     fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(facdir(self.root_ino))) }
     fn fs_flags(&self) -> FsFlags { FsFlags::FS_ALLOW_IDMAP }
 }
 
-/// Anon api-fs (`dev_id() == None` → fresh per-mount SB), e.g. procfs/sysfs.
+/// Anon api-fs (`Nodev` -> fresh per-mount SB), e.g. procfs.
 struct ApiFs { root_ino: u64 }
 impl FileSystem for ApiFs {
     fn name(&self) -> &str { "apifs_test" }

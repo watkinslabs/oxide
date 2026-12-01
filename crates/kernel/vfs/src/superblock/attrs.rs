@@ -192,7 +192,7 @@ impl SuperBlock {
     pub fn deactivate_super(&self) -> bool {
         if self.s_active.fetch_update(Ordering::AcqRel, Ordering::Acquire,
             |n| (n > 1).then(|| n - 1)).is_ok() { return false; }
-        super::registry::with_device_teardown(self.s_dev, || self.deactivate_last())
+        super::registry::with_super_teardown(self, || self.deactivate_last())
     }
 
     fn deactivate_last(&self) -> bool {

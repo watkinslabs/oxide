@@ -14,7 +14,8 @@ mod get_tree;
 mod registry;
 
 pub use api::{
-    active_superblock_from_filesystem, get_tree_bdev, superblock_from_filesystem, FileSystem, FsConstructor, FsCredentialedConstructor, FsType, KResult,
+    active_superblock_from_filesystem, get_tree_bdev, superblock_from_filesystem, FileSystem,
+    FsConstructor, FsCredentialedConstructor, FsType, KResult, SuperblockMode,
 };
 pub use flags::FsFlags;
 pub use fs_context::{

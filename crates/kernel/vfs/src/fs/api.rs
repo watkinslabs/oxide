@@ -4,7 +4,8 @@ use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 
-use crate::superblock::{FileSystemType, SimpleSuperOps, SuperBlock, SuperOps, next_anon_dev, sget_checked, SB_RDONLY};
+use crate::superblock::{discard_anon_dev, register_anon_super, sget_keyed_checked,
+    FileSystemType, SimpleSuperOps, SuperBlock, SuperOps, next_anon_dev, sget_checked, SB_RDONLY};
 use crate::types::VfsError;
 
 use super::flags::FsFlags;
@@ -14,6 +15,16 @@ use super::fs_context::{
 };
 
 pub type KResult<T> = core::result::Result<T, VfsError>;
+
+/// Linux get-tree selection policy. This is the one source of truth for
+/// whether a filesystem gets a fresh nodev superblock, shares one anonymous
+/// superblock per filesystem type, or is selected by a real backing device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuperblockMode {
+    Nodev,
+    Single,
+    BlockDevice(u64),
+}
 
 pub trait FileSystem: Send + Sync {
     fn name(&self) -> &str;
@@ -31,7 +42,7 @@ pub trait FileSystem: Send + Sync {
     /// caller's per-mount flags. # C: O(1)
     fn sb_flags(&self) -> u64 { 0 }
     fn requires_dev(&self) -> bool { self.fs_flags().contains(FsFlags::FS_REQUIRES_DEV) }
-    fn dev_id(&self) -> Option<u64> { None }
+    fn superblock_mode(&self) -> SuperblockMode { SuperblockMode::Nodev }
     fn rename_does_d_move(&self) -> bool { self.fs_flags().contains(FsFlags::FS_RENAME_DOES_D_MOVE) }
     fn proc_filesystems_line(&self) -> String {
         let mut s = String::new();
@@ -82,10 +93,30 @@ pub fn superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn F
 /// # C: filesystem dependent
 pub fn active_superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
     root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<crate::ActiveSuper> {
-    if let Some(dev) = fs.dev_id() {
-        return get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode))).map(crate::ActiveSuper::adopt);
+    match fs.superblock_mode() {
+        SuperblockMode::BlockDevice(dev) => {
+            get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode)))
+                .map(crate::ActiveSuper::adopt)
+        }
+        SuperblockMode::Single => {
+            let fs_name = s_type.name().to_string();
+            let (sb, _) = sget_keyed_checked(&fs_name, "", |_| Ok(()), || {
+                let dev = next_anon_dev();
+                match fill_filesystem_super(s_type, fs, root_inode, dev, s_id, sb_flags) {
+                    Ok(sb) => Ok(sb),
+                    Err(error) => { discard_anon_dev(dev); Err(error) }
+                }
+            })?;
+            Ok(crate::ActiveSuper::adopt(sb))
+        }
+        SuperblockMode::Nodev => {
+            let dev = next_anon_dev();
+            match fill_filesystem_super(s_type, fs, root_inode, dev, s_id, sb_flags) {
+                Ok(sb) => { register_anon_super(&sb); Ok(crate::ActiveSuper::adopt(sb)) }
+                Err(error) => { discard_anon_dev(dev); Err(error) }
+            }
+        }
     }
-    fill_filesystem_super(s_type, fs, root_inode, next_anon_dev(), s_id, sb_flags).map(crate::ActiveSuper::adopt)
 }
 
 /// Find the mounted filesystem before opening its on-disk journal or changing

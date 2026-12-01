@@ -349,7 +349,10 @@ impl vfs::fs::FileSystem for Ext4Mount {
     fn sb_flags(&self) -> u64 {
         if self.state().mount.behaviour().posix_acl { vfs::superblock::SB_POSIXACL } else { 0 }
     }
-    fn dev_id(&self) -> Option<u64> { self.dev_t.map(|dev| u64::from(vfs::new_decode_dev(dev as u32))) }
+    fn superblock_mode(&self) -> vfs::fs::SuperblockMode {
+        self.dev_t.map(|dev| vfs::fs::SuperblockMode::BlockDevice(u64::from(vfs::new_decode_dev(dev as u32))))
+            .unwrap_or(vfs::fs::SuperblockMode::Nodev)
+    }
     fn sysfs_name(&self) -> Option<String> {
         self.dev_t.and_then(|dt| block::registry::by_dev(dt as u32).map(|d| d.name.clone()))
     }

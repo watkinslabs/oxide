@@ -7,8 +7,8 @@
 //! shares, single collapses to one SB (fill_super runs once), keyed shares by
 //! key, and the user `sb_flags` slice is stamped on the freshly built SB.
 //!
-//! SERIAL: the shared-super registry is one global list. Each test uses UNIQUE
-//! fs-type names so disjoint registrants never interleave on the shared state.
+//! The canonical VFS superblock registry owns both sharing and iteration. Each
+//! test uses unique fs-type names so its selection key is independent.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -76,6 +76,8 @@ fn single_collapses_to_one_sb_and_fills_once() {
     assert!(Arc::ptr_eq(a.sb(), b.sb()), "single shares ONE sb across mounts of the fs_type");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "fill_super ran once (cache hit on 2nd)");
     assert!(a.s_active() >= 2, "shared reuse bumped s_active");
+    assert!(vfs::superblock::fs_supers().iter().any(|sb| Arc::ptr_eq(sb, a.sb())),
+        "the canonical superblock registry owns the shared instance");
 }
 
 #[test]
@@ -110,27 +112,20 @@ fn sb_flags_stamped_on_freshly_built_sb() {
 }
 
 #[test]
-fn keyed_competing_fill_and_exclusive_probe_balance_active_uses() {
-    let name = "competing-fill";
+fn keyed_failed_fill_retries_and_exclusive_probe_balances_active_uses() {
+    let name = "failed-fill";
     let ty = Arc::new(Ty { nm: name });
-    let mut outer = FsContext::for_mount(ty.clone(), 0);
-    let mut inner = FsContext::for_mount(ty, 0);
+    let mut first = FsContext::for_mount(ty.clone(), 0);
+    let mut retry = FsContext::for_mount(ty, 0);
     let calls = Arc::new(AtomicU32::new(0));
-    let mut first = None;
-    let mut loser = None;
-    let result = get_tree_keyed(&mut outer, "same", |fc| {
-        first = Some(get_tree_keyed(&mut inner, "same", filler(name, calls.clone()))?);
-        let own = filler(name, calls.clone())(fc)?;
-        loser = Some(own.clone());
-        Ok(own)
-    }).unwrap();
-    assert_eq!(loser.unwrap().s_active(), 0);
+    assert!(matches!(get_tree_keyed(&mut first, "same", |_| Err(VfsError::Eio)), Err(VfsError::Eio)));
+    let result = get_tree_keyed(&mut retry, "same", filler(name, calls.clone())).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "failed fill did not publish a second owner");
     let observer = result.sb().clone();
-    assert_eq!(observer.s_active(), 2);
-    inner.set_create_exclusive(true);
-    assert!(matches!(get_tree_keyed(&mut inner, "same", |_| unreachable!()), Err(VfsError::Ebusy)));
-    assert_eq!(observer.s_active(), 2);
+    assert_eq!(observer.s_active(), 1);
+    retry.set_create_exclusive(true);
+    assert!(matches!(get_tree_keyed(&mut retry, "same", |_| unreachable!()), Err(VfsError::Ebusy)));
+    assert_eq!(observer.s_active(), 1, "rejected exclusive probe took no active use");
     drop(result);
-    drop(first);
     assert_eq!(observer.s_active(), 0);
 }

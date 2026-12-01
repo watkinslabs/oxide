@@ -24,7 +24,7 @@ use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, InodeBuilder};
 
 const T_MAGIC: u64 = 0x7342_4653; // unique to this test
 
-/// Anonymous-dev backend: `dev_id() == None`, so every realize allocates a
+/// Anonymous-dev backend: `SuperblockMode::Nodev`, so every realize allocates a
 /// fresh superblock (Linux `mount_nodev`).
 struct NodevFs;
 impl FileSystem for NodevFs {
@@ -36,13 +36,15 @@ impl FileSystem for NodevFs {
     }
 }
 
-/// Device-backed backend: a fixed `dev_id()` routes the second realize through
+/// Device-backed backend: a fixed block-device mode routes the second realize through
 /// `sget()`'s HIT path (Linux `mount_bdev` → `sget` → existing `s_dev`).
 struct DevFs(u64);
 impl FileSystem for DevFs {
     fn name(&self) -> &str { "sbflagdev" }
     fn magic(&self) -> u64 { T_MAGIC }
-    fn dev_id(&self) -> Option<u64> { Some(self.0) }
+    fn superblock_mode(&self) -> vfs::fs::SuperblockMode {
+        vfs::fs::SuperblockMode::BlockDevice(self.0)
+    }
     fn root(&self) -> Option<vfs::InodeHold> {
         Some(vfs::InodeHold::adopt(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
             default_inode_ops(), default_file_ops()).build()))
