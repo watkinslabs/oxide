@@ -4,7 +4,7 @@ use ipc::win32_window::WindowId;
 use syscall::{nt::{NtCall, NtService}, SyscallArgs};
 use crate::nt_window::{GUI, paint_callbacks, paint_prepare};
 use super::proc_abi::*;
-const STATUS_PENDING: u64 = 0x103;
+use crate::nt_user_callback::sync::{self, Entry};
 const STATUS_INVALID_PARAMETER: u64 = 0xc000000d;
 fn native(service: NtService, args: SyscallArgs) -> u64 {
     if service != NtService::EndWindowPaint { return STATUS_INVALID_PARAMETER; }
@@ -45,33 +45,32 @@ fn hold(prepared: paint_prepare::Prepared) -> Option<u64> {
 }
 fn draw(hwnd: u64, dc: u64, prepared: Option<paint_prepare::Prepared>) -> u64 {
     let Some(bytes) = super::control_draw::record(hwnd, dc, true, true) else { if prepared.is_some() { present(hwnd, dc); } return 0; };
-    let completion = match prepared {
-        Some(prepared) => {
-            let Some(token) = hold(prepared) else { paint_prepare::discard_for_current(prepared); return 0; };
-            sched::nt_callback::Completion { kind: PAINT_COMPLETION, argument: token }
-        }
-        None => sched::nt_callback::Completion::NONE,
+    // A paint this procedure opened is leased across the client draw: the
+    // procedure may destroy the window, which revokes the lease.
+    let token = match prepared {
+        Some(prepared) => match hold(prepared) { Some(token) => Some(token), None => { paint_prepare::discard_for_current(prepared); return 0; } },
+        None => None,
     };
-    let status = crate::nt_rtl::begin_user_callback(DRAW_CALLBACK, crate::nt_user_callback::Input::Record(&bytes), completion);
-    if status == STATUS_PENDING { return status; }
-    klog::write_raw(b"[WINDOWS-SCROLL-PAINT-FAIL] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" status="); klog::write_hex_u64(status); klog::write_raw(b"\n");
-    if prepared.is_some() { complete_callback(completion, status); }
+    if let Err(status) = sync::call(Entry::Dispatcher { id: DRAW_CALLBACK }, &bytes) {
+        klog::write_raw(b"[WINDOWS-SCROLL-PAINT-FAIL] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" status="); klog::write_hex_u64(status); klog::write_raw(b"\n");
+    }
+    if let Some(token) = token { release(token); }
     0
 }
-/// The callback cannot outlive its HDC lease, including cancellation by foreign destruction.
-/// # C: O(processes + preparations + present); # Sleeps: yes
-pub(crate) fn complete_callback(completion: sched::nt_callback::Completion, _: u64) -> u64 {
-    let Some(cur) = sched::live::current() else { return 0; };
+
+/// End a leased paint: present it, or discard it when destruction revoked it
+/// during the draw. # C: O(processes + preparations + present); # Sleeps: yes
+fn release(token: u64) {
+    let Some(cur) = sched::live::current() else { return; };
     let held = {
         let mut entries = GUI.lock();
         entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .and_then(|entry| entry.paint_callbacks.release_held(cur.tid as u64, completion.argument))
+            .and_then(|entry| entry.paint_callbacks.release_held(cur.tid as u64, token))
     };
     if let Some((paint_callbacks::Completion::ControlPaint(prepared), cancelled)) = held {
         if cancelled { paint_prepare::discard_for_current(prepared); }
         else { present(prepared.hwnd as u64, prepared.dc as u64); }
     }
-    0
 }
 fn present(hwnd: u64, dc: u64) { let _ = crate::nt_wine_window::paint::end_paint_with_dc(hwnd, dc, gdi); }
