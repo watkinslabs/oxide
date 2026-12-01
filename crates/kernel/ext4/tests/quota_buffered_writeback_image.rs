@@ -4,58 +4,13 @@ mod common;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::{Kqid, MemDqblk, SuperBlock};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
 
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
+    common::project_quota::disk()
 }
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
@@ -66,18 +21,26 @@ fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::E
     Ok((m, sb))
 }
 
-fn quota_space_matches_i_blocks(m: &ext4::rootfs::Ext4Mount, sb: &SuperBlock, ino: u32, qid: Kqid) -> u64 {
+fn check_disk(sb: &SuperBlock, disk: &Arc<dyn BlockDevice>, label: &str) {
+    sb.sync_fs(true).expect("checkpoint writeback image");
+    common::project_quota::check_image(&common::project_quota::snapshot(disk), label);
+}
+
+fn quota_space_matches_i_blocks(m: &ext4::rootfs::Ext4Mount, sb: &SuperBlock,
+    ino: u32, qid: Kqid, baseline: u64) -> u64 {
     let raw = m.state().mount.read_inode(ino).expect("read raw inode");
     let q = vfs::quota_getquota(sb, qid).expect("quota record");
-    assert_eq!(q.dqb_curspace, raw.i_blocks as u64 * 512);
+    assert_eq!(q.dqb_curspace, baseline + raw.i_blocks as u64 * 512);
     q.dqb_curspace
 }
 
 #[test]
 fn buffered_writeback_charges_project_quota_on_success() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let baseline = vfs::quota_getquota(&sb, qid).expect("quota baseline").dqb_curspace;
     let inode = m.state().create_at(b"/buffered-writeback-success.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as usize;
@@ -88,13 +51,16 @@ fn buffered_writeback_charges_project_quota_on_success() {
 
     let raw = m.state().mount.read_inode(ino).expect("raw after writeback");
     assert_eq!(raw.size, bs as u64);
-    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid), raw.i_blocks as u64 * 512);
+    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid, baseline),
+        baseline + raw.i_blocks as u64 * 512);
+    check_disk(&sb, &disk, "buffered-writeback-success");
 }
 
 #[test]
 fn buffered_write_edquot_leaves_disk_and_quota_unchanged() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let inode = m.state().create_at(b"/buffered-writeback-edquot.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
@@ -118,12 +84,14 @@ fn buffered_write_edquot_leaves_disk_and_quota_unchanged() {
     assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
     assert_eq!(after_raw.size, before_raw.size);
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
+    check_disk(&sb, &disk, "buffered-write-edquot");
 }
 
 #[test]
 fn buffered_writeback_data_failure_rolls_project_quota_back_and_redirties() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let inode = m.state().create_at(b"/buffered-writeback-data-fail.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
@@ -144,13 +112,16 @@ fn buffered_writeback_data_failure_rolls_project_quota_back_and_redirties() {
 
     file.i_mapping().expect("mapping retry").writeback().expect("retry writeback");
     assert!(m.state().mount.state_free_blocks() < before_free);
-    assert!(quota_space_matches_i_blocks(&m, &sb, ino, qid) > before_q.dqb_curspace);
+    assert!(quota_space_matches_i_blocks(&m, &sb, ino, qid, before_q.dqb_curspace)
+        > before_q.dqb_curspace);
+    check_disk(&sb, &disk, "buffered-writeback-data-retry");
 }
 
 #[test]
 fn buffered_writeback_quota_rollback_dirty_failure_preserves_quota_for_retry() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let inode = m.state().create_at(b"/buffered-writeback-rollback-dirty.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
@@ -171,13 +142,16 @@ fn buffered_writeback_quota_rollback_dirty_failure_preserves_quota_for_retry() {
     assert_eq!(after_raw.size, before_raw.size);
     assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
     file.i_mapping().unwrap().writeback().expect("retry both data and quota writeback");
-    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid), before_q.dqb_curspace + bs as u64);
+    assert_eq!(quota_space_matches_i_blocks(&m, &sb, ino, qid, before_q.dqb_curspace),
+        before_q.dqb_curspace + bs as u64);
+    check_disk(&sb, &disk, "buffered-writeback-quota-retry");
 }
 
 #[test]
 fn delayed_block_quota_moves_between_reserved_and_used_on_writeback() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).unwrap();
     let qid = Kqid::project(0);
     let file = m.state().create_at(b"/reserved", 0o600).unwrap();
     let other = m.state().create_at(b"/competing", 0o600).unwrap();
@@ -208,12 +182,14 @@ fn delayed_block_quota_moves_between_reserved_and_used_on_writeback() {
     assert_eq!(other.write(0, &[5]), Ok(1));
     check(used + bs, reserved);
     assert_eq!(other.write(bs, &[6]), Err(vfs::VfsError::Edquot));
+    check_disk(&sb, &disk, "delayed-quota-reservation");
 }
 
 #[test]
 fn project_id_change_transfers_delayed_bytes_with_the_inode() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).unwrap();
     let file = m.state().create_at(b"/transfer-pending", 0o600).unwrap();
     let bs = u64::from(m.state().mount.sb.block_size);
     let quota = |id| vfs::quota_getquota(&sb, Kqid::project(id)).unwrap();
@@ -228,12 +204,14 @@ fn project_id_change_transfers_delayed_bytes_with_the_inode() {
     file.i_mapping().unwrap().writeback().unwrap();
     assert_eq!(quota(77).dqb_rsvspace, inherited.dqb_rsvspace);
     assert_eq!(quota(77).dqb_curspace, inherited.dqb_curspace + bs);
+    check_disk(&sb, &disk, "delayed-quota-project-transfer");
 }
 
 #[test]
 fn final_orphan_eviction_releases_delayed_quota_and_bitmap_claims() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).unwrap();
     let qid = Kqid::project(0);
     let quota = || vfs::quota_getquota(&sb, qid).unwrap();
     let file = m.state().create_anonymous_at(b"/", 0o600).unwrap();
@@ -255,31 +233,36 @@ fn final_orphan_eviction_releases_delayed_quota_and_bitmap_claims() {
     assert_eq!(quota().dqb_curinodes + 1, initial.dqb_curinodes);
     assert_eq!(quota().dqb_rsvspace, initial.dqb_rsvspace);
     assert_eq!(sb.statfs().unwrap().f_bfree, free);
+    check_disk(&sb, &disk, "delayed-quota-orphan-eviction");
 }
 
 #[test]
-fn enabling_project_quota_includes_blocks_dirtied_while_it_was_off() {
+fn disabling_project_limits_keeps_dirty_block_accounting() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).unwrap();
     let kind = vfs::QuotaType::Project;
-    vfs::quota_off(&sb, kind).unwrap();
-    let file = m.state().create_at(b"/before-quota-on", 0o600).unwrap();
+    vfs::quota_enable_limits(&sb, kind).unwrap();
+    vfs::quota_disable_limits(&sb, kind).unwrap();
+    let qid = Kqid::project(0);
+    let before = vfs::quota_getquota(&sb, qid).unwrap();
+    let file = m.state().create_at(b"/limits-off-writeback", 0o600).unwrap();
     let bs = u64::from(m.state().mount.sb.block_size);
     file.write(0, &[0x42]).unwrap();
-    sb.s_op.quota_on(&sb, kind, vfs::QFMT_VFS_V1, None).unwrap();
-    let qid = Kqid::project(0);
     let pending = vfs::quota_getquota(&sb, qid).unwrap();
-    assert_eq!(pending.dqb_rsvspace, bs);
+    assert_eq!(pending.dqb_rsvspace, before.dqb_rsvspace + bs);
     file.i_mapping().unwrap().writeback().unwrap();
     let settled = vfs::quota_getquota(&sb, qid).unwrap();
-    assert_eq!(settled.dqb_rsvspace, 0);
+    assert_eq!(settled.dqb_rsvspace, before.dqb_rsvspace);
     assert_eq!(settled.dqb_curspace, pending.dqb_curspace + bs);
+    check_disk(&sb, &disk, "limits-off-writeback");
 }
 
 #[test]
 fn partial_writeback_charges_only_submitted_ranges_until_retry() {
     common::boot_hosted_pmm();
-    let (fs, sb) = mount_result(seeded_quota_disk()).unwrap();
+    let disk = seeded_quota_disk();
+    let (fs, sb) = mount_result(disk.clone()).unwrap();
     let m = &fs.state().mount;
     let file = fs.state().create_at(b"/partial-quota", 0o600).unwrap();
     let quota = || {
@@ -300,4 +283,6 @@ fn partial_writeback_charges_only_submitted_ranges_until_retry() {
     let raw = m.read_inode(file.ino() as u32).unwrap();
     assert_eq!(m.read_file_block(&raw, 0).unwrap()[0], 0x77);
     assert_eq!(m.read_file_block(&raw, 2).unwrap()[0], 0x44);
+    m.commit_batch().expect("commit partial writeback batch");
+    check_disk(&sb, &disk, "partial-writeback-retry");
 }
