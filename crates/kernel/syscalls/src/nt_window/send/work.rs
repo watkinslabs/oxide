@@ -3,8 +3,14 @@ use alloc::{sync::Arc,vec::Vec};
 #[path="reply.rs"] mod reply;
 pub(crate) use reply::Reply;
 const LIMIT:usize=64;
+/// The largest record a send owns: a `WINDOWPOS`.
+pub(crate) const RECORD_BYTES:usize=40;
+/// Sender of work the display queued: no thread waits on its reply.
+const DISPLAY:u64=0;
+/// `record`, when present, is the lParam record the send owns; the receiver
+/// is handed a kernel record in place of `lparam`.
 #[derive(Clone,Copy)]
-pub(super) struct Message {pub hwnd:u64,pub message:u32,pub wparam:u64,pub lparam:u64}
+pub(super) struct Message {pub hwnd:u64,pub message:u32,pub wparam:u64,pub lparam:u64,pub record:Option<[u8;RECORD_BYTES]>}
 pub(super) struct Event {pub hook:ipc::win32_hook::Hook,pub thread:u32,pub time:u32,pub cancel_on_destroy:bool}
 #[derive(Clone)]
 pub(super) struct Work {pub token:u64,pub sender:u64,pub target:u64,pub message:Message,pub event:Option<Arc<Event>>,pub reply:Arc<Reply>,active:bool,cancelled:bool}
@@ -59,10 +65,15 @@ impl Queue {
         let (token,_)=self.admit(event.thread as u64,target,message)?;
         self.work.last_mut()?.event=Some(Arc::new(event));Some(token)
     }
+    /// Queue display-driver work for the window's thread; nothing waits on it.
+    /// Caller holds the GUI lock. # C: O(N_threads)
+    pub(crate) fn admit_display(&mut self,target:u64,hwnd:u64,message:u32,record:[u8;RECORD_BYTES])->bool{
+        self.admit(DISPLAY,target,Message{hwnd,message,wparam:0,lparam:0,record:Some(record)}).is_some()
+    }
     /// The send this thread is currently receiving, as the in-send-message
     /// thread-state class describes it. # C: O(sends)
     pub(crate) fn received_send(&self,tid:u64)->Option<ipc::win32_window::ReceivedSend>{
-        self.work.iter().find(|w|w.target==tid&&w.active&&w.event.is_none()).map(|w|ipc::win32_window::ReceivedSend{
+        self.work.iter().find(|w|w.target==tid&&w.active&&w.event.is_none()&&w.sender!=DISPLAY).map(|w|ipc::win32_window::ReceivedSend{
             inter_thread:w.sender!=w.target,replied:matches!(w.reply.outcome(),Some(Ok(_)))})
     }
     /// The reply of the message this thread is currently receiving. # C: O(sends)

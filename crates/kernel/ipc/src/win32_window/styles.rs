@@ -4,6 +4,7 @@ pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_MINIMIZE: u32 = 0x2000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub const WS_DISABLED: u32 = 0x0800_0000;
 pub const WS_MAXIMIZE: u32 = 0x0100_0000;
 pub const WS_BORDER: u32 = 0x0080_0000;

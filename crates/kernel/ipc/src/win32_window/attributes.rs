@@ -52,6 +52,7 @@ pub struct EnableOutcome {
 
 #[path = "attributes/style.rs"]
 mod style;
+pub use style::{ex_style_long_value, fix_ex_style, style_long_value};
 #[path = "attributes/extras.rs"]
 mod extras;
 #[path = "attributes/titlebar.rs"]

@@ -72,3 +72,12 @@ fn a_window_reports_its_context_dpi_unless_per_monitor() {
     assert_eq!(window_dpi(PER_MONITOR_AWARE, 144), 144);
     assert_eq!(window_dpi(0, 144), 0);
 }
+
+#[test]
+fn a_thread_set_answers_the_word_to_store_and_the_previous_context() {
+    assert_eq!(set_thread(0, 0x6011, 0x22, 96), Ok((0x22, 0x6011 | FLAG_PROCESS)));
+    assert_eq!(set_thread(0x22, 0x6011, UNAWARE | FLAG_PROCESS, 96), Ok((0, 0x22)));
+    assert_eq!(set_thread(0x22, 0, 0xc000_001c, 96), Err(ERROR_INVALID_PARAMETER));
+    // The override lives in the client-info word user32 reads directly.
+    assert_eq!(THREAD_INFO_DPI_CONTEXT, 12);
+}

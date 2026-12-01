@@ -23,7 +23,6 @@ pub(crate) fn cleanup_thread_at_exit(task: &sched::Task) {
     hook_forget_thread(task.tid as u64);
     // Revocation above prevents a concurrent sender from admitting new work for
     // the retiring owner between this cancellation and scheduler retirement.
-    position::cancel_position_thread(group, task.tid as u64);
     send::cancel_thread(group, task.tid as u64);
     release_windows(group, &removed, atoms, paint_dcs);
 }

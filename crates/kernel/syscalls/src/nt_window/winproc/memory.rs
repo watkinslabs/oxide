@@ -24,9 +24,8 @@ pub(crate) const MAX_STRING_BYTES: usize = 1 << 20;
 pub(crate) enum LParam<'a> {
     /// A plain value, or a pointer into the client's own memory.
     Value(u64),
-    /// A record the kernel built; packed from and the reply copied back into it.
-    /// Its producers are the create and position owners (`31fd`), not yet migrated.
-    #[allow(dead_code)]
+    /// A record the kernel built, or one a cross-thread send owns; packed from
+    /// and the reply copied back into it. An internal message reads it directly.
     Kernel(&'a mut [u8]),
 }
 

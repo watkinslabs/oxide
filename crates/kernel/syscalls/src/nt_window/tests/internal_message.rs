@@ -29,7 +29,7 @@ fn work_with_no_owner_behind_the_display_has_the_reference_answer() {
     assert_eq!(classify(WM_WINE_SETPIXELFORMAT, 1, 0), Internal::Answer(0));
     assert_eq!(classify(WM_WINE_CLIPCURSOR, 0, 0), Internal::Answer(1));
     assert_eq!(classify(WM_WINE_SETCURSOR, 0, 0), Internal::Answer(0));
-    assert_eq!(classify(WM_WINE_FIRST_DRIVER_MSG, 0, 0), Internal::Answer(0));
+    assert_eq!(classify(WM_WINE_FIRST_DRIVER_MSG + 1, 0, 0), Internal::Answer(0));
     assert_eq!(classify(WM_WINE_LAST_DRIVER_MSG - 1, 0, 0), Internal::Answer(0));
     assert_eq!(classify(0x8000_0fff, 0, 0), Internal::Answer(0), "unknown internal message");
 }
@@ -73,4 +73,13 @@ fn records_decode_in_the_64_bit_client_layout() {
     extra[..8].copy_from_slice(&0x55u64.to_le_bytes());
     extra[8..].copy_from_slice(&0x7000u64.to_le_bytes());
     assert_eq!(hook_extra(&extra), (0x55, 0x7000));
+}
+
+#[test]
+fn the_display_configure_is_the_first_driver_message_and_a_windowpos_round_trips() {
+    assert_eq!(classify(WM_WINE_DISPLAY_CONFIGURE, 0, 0), Internal::DisplayConfigure);
+    assert!(!desktop_refuses(Internal::DisplayConfigure));
+    let args = [0x1_0000_0042, 1, (-5i32) as u32 as u64, 7, 300, 200, 0x4014];
+    assert_eq!(windowpos_args(&windowpos_bytes(&args)), args);
+    assert_eq!(&windowpos_bytes(&args)[16..20], &(-5i32).to_le_bytes());
 }

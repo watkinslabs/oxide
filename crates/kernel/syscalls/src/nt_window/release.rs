@@ -24,7 +24,6 @@ pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, rem
         // cancellation only marks it, it does not free what a procedure holds.
         paint_callbacks::cancel_window_current(hwnd);
         send::cancel_window(group, hwnd);
-        position::cancel_position_window(group, hwnd);
         clipboard_forget_window(*window);
         let _ = bridge::publish_destroy_current(hwnd);
         crate::nt_gdi::destroy_window_dc_for_current(window.raw());

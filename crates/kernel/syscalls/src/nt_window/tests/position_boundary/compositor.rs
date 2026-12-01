@@ -6,15 +6,11 @@ fn preparation_preserves_noop_and_invalid_queued_request_outcomes(){
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();
     {
         let mut entries=GUI.lock();let e=&mut entries[0];e.state.set_rect(id,request.rect).unwrap();
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,request.rect));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,request.rect));
     }
-    assert_eq!(position::pump_position_current(),Some(1));
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);
-    let args=[request.hwnd,0x12345678,0,0,20,30,0x4000];
-    assert_eq!(position::queue_position_for_current(&args),Some(1));
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=1);
-    assert_eq!(position::pump_position_current(),Some(0));
-    assert_eq!(position::pump_position_current(),None);
+    assert_eq!(send::pump_current(),Some(1),"unchanged display geometry is TRUE untouched");
+    assert_eq!(position::apply_display_for_current([0x7777,0,0,0,20,30,0]),0,"a window gone before its configure runs answers FALSE");
+    assert_eq!(send::pump_current(),None);
     assert_eq!(GUI.lock()[0].state.rect(id),Some(request.rect));
     assert!(messages().is_empty());
 }
@@ -31,11 +27,11 @@ fn display_resize_runs_owner_procedure_and_adopts_size_dependent_client_without_
         e.state.set_rect(id,old).unwrap();
         e.state.set_client_rect(id,WindowRect{top:19,..old}).unwrap();
         e.state.set_visible(id,true).unwrap();
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,next));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,next));
         assert_eq!(e.state.rect(id),Some(old),"display worker must not apply geometry before the procedure runs");
     }
     ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);
-    assert_eq!(position::pump_position_current(),None,"only the HWND owner consumes its position work");
+    assert_eq!(send::pump_current(),None,"only the HWND owner consumes its display work");
     ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=1);
     respond(move|_,call,record|{
         if call.message==0x83 {put_rect(record,0,client);}
@@ -46,7 +42,7 @@ fn display_resize_runs_owner_procedure_and_adopts_size_dependent_client_without_
         }
         0
     });
-    assert_eq!(position::pump_position_current(),Some(1));
+    assert_eq!(send::pump_current(),Some(1));
     assert_eq!(messages(),[0x46,0x83,0x47]);
     assert!(idle());
 }
@@ -58,15 +54,15 @@ fn queued_return_to_original_size_is_not_dropped_before_preceding_resize_commits
     let resized=WindowRect{right:200,..old};
     {
         let mut entries=GUI.lock();let e=&mut entries[0];e.state.set_rect(id,old).unwrap();
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,resized));
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,old));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,resized));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,old));
     }
     for (calls,expected) in [(3,resized),(6,old)] {
-        assert_eq!(position::pump_position_current(),Some(1));
+        assert_eq!(send::pump_current(),Some(1));
         assert_eq!(messages().len(),calls);
         assert_eq!(GUI.lock()[0].state.rect(id),Some(expected));
     }
-    assert_eq!(position::pump_position_current(),None);
+    assert_eq!(send::pump_current(),None);
     ENV.with(|e|assert_eq!(e.borrow().publications,0));
 }
 
@@ -76,10 +72,10 @@ fn application_adjustment_of_display_resize_publishes_corrected_geometry(){
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();
     {
         let mut entries=GUI.lock();let e=&mut entries[0];e.state.set_rect(id,request.rect).unwrap();
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,WindowRect{right:200,..request.rect}));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,WindowRect{right:200,..request.rect}));
     }
     respond(|index,_,record|{if index==0 {record[24..28].copy_from_slice(&150i32.to_le_bytes());}0});
-    assert_eq!(position::pump_position_current(),Some(1));
+    assert_eq!(send::pump_current(),Some(1));
     assert_eq!(messages(),[0x46,0x83,0x47]);
     assert_eq!(GUI.lock()[0].state.rect(id),Some(WindowRect{right:150,..request.rect}));
     ENV.with(|e|assert_eq!(e.borrow().publications,1,"application-adjusted geometry must reach the compositor"));
@@ -91,11 +87,11 @@ fn nested_application_position_requires_display_correction_when_outer_commits(){
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();
     {
         let mut entries=GUI.lock();let e=&mut entries[0];e.state.set_rect(id,request.rect).unwrap();
-        assert!(position::queue_compositor(&mut e.state,&mut e.remote_positions,id,WindowRect{right:200,..request.rect}));
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,WindowRect{right:200,..request.rect}));
     }
     let mut nested=request;nested.rect.right=150;
     respond(move|index,_,_|{if index==0 {assert_eq!(position::position_apply_for_current(nested),1);}0});
-    assert_eq!(position::pump_position_current(),Some(1));
+    assert_eq!(send::pump_current(),Some(1));
     assert_eq!(messages(),[0x46,0x83,0x47,0x83,0x47],"the nested position runs inside the outer WM_WINDOWPOSCHANGING");
     assert_eq!(GUI.lock()[0].state.rect(id),Some(WindowRect{right:200,..request.rect}));
     ENV.with(|e|assert_eq!(e.borrow().publications,2,"outer commit must correct the geometry published by its nested position"));

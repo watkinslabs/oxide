@@ -218,7 +218,6 @@ pub(crate) fn call_window_proc(hwnd: u64, msg: u32, wparam: u64, lparam: LParam<
     // Window-manager internal messages have no procedure: each is handed to
     // the owner of the work it names, on this, the window's own thread.
     if msg & INTERNAL_MESSAGE != 0 {
-        let lparam = match lparam { LParam::Value(value) => value, LParam::Kernel(_) => 0 };
         return super::super::internal_message::handle(hwnd, msg, wparam, lparam);
     }
     let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
