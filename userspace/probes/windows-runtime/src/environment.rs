@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows_registry::{Client, Request, Response, Root, Value, ValueType};
 
 use crate::BuildError;
@@ -86,9 +86,15 @@ impl Environment {
         self.entries.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
 
-    /// Loader-owned variables: the account name and the system drive/root.
-    /// # C: O(entries)
-    pub fn add_dynamic(&mut self, user: &str) {
+    /// Loader-owned variables: the loader's own directories as NT names, the
+    /// account name and the system drive/root. A directory no drive reaches
+    /// is removed rather than published under an invented name.
+    /// # C: O(entries + directory depth × drives)
+    pub fn add_dynamic(&mut self, user: &str, paths: &LoaderPaths) {
+        for (name, path) in [("WINEDATADIR", paths.data_dir.as_deref()), ("WINEHOMEDIR", paths.home_dir.as_deref()), ("WINECONFIGDIR", paths.config_dir.as_deref())] {
+            let value = path.and_then(|path| crate::nt_names::unix_to_nt_name(&paths.dos_root, path));
+            self.set(name, value.as_deref());
+        }
         self.set("WINEUSERNAME", Some(user));
         self.set("SystemDrive", Some(SYSTEM_DRIVE));
         self.set("SystemRoot", Some(SYSTEM_ROOT));
@@ -171,13 +177,44 @@ impl Environment {
     pub fn entries(&self) -> &[(String, String)] { &self.entries }
 }
 
+/// Unix directories the loader publishes as `WINEDATADIR` (runtime data:
+/// `nls/`, `wine.inf`), `WINEHOMEDIR` and `WINECONFIGDIR` (the prefix).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoaderPaths {
+    pub dos_root: PathBuf,
+    pub data_dir: Option<PathBuf>,
+    pub home_dir: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
+}
+
+impl Default for LoaderPaths {
+    fn default() -> Self { Self { dos_root: PathBuf::from(crate::nt_names::DOS_ROOT), data_dir: None, home_dir: None, config_dir: None } }
+}
+
+impl LoaderPaths {
+    /// One launch's directories: the data directory holds the NLS catalog
+    /// (`<data>/nls/<file>`), the prefix is the configuration directory, and
+    /// the home directory is the account's `HOME`. # C: O(path bytes)
+    pub fn for_launch(prefix: &Path, nls_file: &Path) -> Self {
+        Self {
+            data_dir: nls_file.parent().and_then(Path::parent).map(Path::to_path_buf),
+            home_dir: std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute()),
+            config_dir: Some(prefix.to_path_buf()),
+            ..Self::default()
+        }
+    }
+}
+
 /// Variables one launch sets in the loader's own Unix environment.
 #[derive(Clone, Debug, Default)]
-pub struct LaunchEnvironment { vars: Vec<(String, String)> }
+pub struct LaunchEnvironment { vars: Vec<(String, String)>, paths: LoaderPaths }
 
 impl LaunchEnvironment {
     /// # C: O(vars)
-    pub fn new<I>(vars: I) -> Self where I: IntoIterator<Item = (String, String)> { Self { vars: vars.into_iter().collect() } }
+    pub fn new<I>(vars: I) -> Self where I: IntoIterator<Item = (String, String)> { Self { vars: vars.into_iter().collect(), paths: LoaderPaths::default() } }
+
+    /// Publish these loader directories in the dynamic layer. # C: O(1)
+    pub fn with_paths(mut self, paths: LoaderPaths) -> Self { self.paths = paths; self }
 
     /// Host environment with the launch variables applied, then the dynamic
     /// layer, then the registry layer read through `registry` when present.
@@ -190,7 +227,7 @@ impl LaunchEnvironment {
             host.push((name.into(), value.into()));
         }
         let mut env = Environment::from_host(host);
-        env.add_dynamic(&account_name(std::env::var("USER").ok().as_deref()));
+        env.add_dynamic(&account_name(std::env::var("USER").ok().as_deref()), &self.paths);
         if let Some(registry) = registry { env.add_registry(registry); }
         Ok(env)
     }

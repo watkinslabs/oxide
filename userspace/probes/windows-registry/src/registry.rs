@@ -12,32 +12,6 @@ impl Registry {
         Self { keys, handles, deleted: BTreeSet::new(), next_handle: 0x1000 }
     }
 
-    /// Construct a first-run registry with the prefix's default environment
-    /// and program-files state. `SystemRoot`/`SystemDrive` are loader-owned
-    /// dynamic variables and are not stored here. # C: O(startup key depth)
-    pub fn new_with_startup_state() -> Result<Self, Error> {
-        let mut registry = Self::new();
-        const MACHINE_ENV: &str = r"System\CurrentControlSet\Control\Session Manager\Environment";
-        const CURRENT_VERSION: &str = r"Software\Microsoft\Windows\CurrentVersion";
-        let machine_env = registry.create_key(Root::LocalMachine, MACHINE_ENV)?;
-        for (name, value) in [
-            ("ComSpec", reg_expand(r"%SystemRoot%\system32\cmd.exe")),
-            ("PATH", reg_expand(r"%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\system32\wbem;%SystemRoot%\system32\WindowsPowershell\v1.0")),
-            ("PATHEXT", reg_string(".com;.exe;.bat;.cmd;.vbs;.vbe;.js;.jse;.wsf;.wsh")),
-            ("TEMP", reg_expand(r"%SystemRoot%\temp")),
-            ("TMP", reg_expand(r"%SystemRoot%\temp")),
-            ("windir", reg_expand("%SystemRoot%")),
-            ("winsysdir", reg_string(r"C:\windows\system32")),
-            ("OS", reg_string("Windows_NT")),
-            ("PROCESSOR_ARCHITECTURE", reg_string(PROCESSOR_ARCHITECTURE)),
-        ] { registry.set_value(&machine_env, name, value)?; }
-        registry.create_key(Root::CurrentUser, "Environment")?;
-        registry.create_key(Root::CurrentUser, "Volatile Environment")?;
-        let current_version = registry.create_key(Root::LocalMachine, CURRENT_VERSION)?;
-        for (name, value) in PROGRAM_FILES { registry.set_value(&current_version, name, reg_string(value))?; }
-        Ok(registry)
-    }
-
     /// Open an existing key relative to a predefined root. # C: O(log N)
     pub fn open_key(&self, root: Root, subkey: &str) -> Result<String, Error> {
         let path = join_path(root.name(), subkey)?;
@@ -391,8 +365,6 @@ pub(super) fn classes_backing_path(root: &str, relative: &str) -> String {
 }
 
 pub(super) fn canonical(text: &str) -> String { text.to_ascii_uppercase() }
-pub(super) fn reg_expand(value: &str) -> Value { Value { kind: ValueType::ExpandString, data: value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() } }
-pub(super) fn reg_string(value: &str) -> Value { Value { kind: ValueType::String, data: value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() } }
 pub(super) fn is_root(path: &str) -> bool { matches!(path, "HKLM" | "HKCU" | "HKCR") }
 pub(super) fn persisted_root(path: &str) -> Option<Root> {
     let (root, suffix) = path.split_once('\\').map_or((path, ""), |(root, suffix)| (root, suffix));
@@ -411,22 +383,3 @@ pub(super) fn put_text(out: &mut Vec<u8>, text: &str) -> Result<(), Error> { put
 pub(super) fn get_u32(bytes: &[u8], at: &mut usize) -> Option<u32> { let end = at.checked_add(4)?; let value = u32::from_le_bytes(bytes.get(*at..end)?.try_into().ok()?); *at = end; Some(value) }
 pub(super) fn get_bytes<'a>(bytes: &'a [u8], at: &mut usize) -> Option<&'a [u8]> { let len = get_u32(bytes, at)? as usize; let end = at.checked_add(len)?; let value = bytes.get(*at..end)?; *at = end; Some(value) }
 
-/// Native processor architecture name a 64-bit prefix publishes.
-#[cfg(target_arch = "x86_64")]
-const PROCESSOR_ARCHITECTURE: &str = "AMD64";
-#[cfg(target_arch = "aarch64")]
-const PROCESSOR_ARCHITECTURE: &str = "ARM64";
-
-/// Program-files directories of a 64-bit prefix, with its 32-bit (and on
-/// ARM64, ARM32) views.
-#[cfg(target_arch = "x86_64")]
-const PROGRAM_FILES: &[(&str, &str)] = &[
-    ("ProgramFilesDir", r"C:\Program Files"), ("CommonFilesDir", r"C:\Program Files\Common Files"),
-    ("ProgramFilesDir (x86)", r"C:\Program Files (x86)"), ("CommonFilesDir (x86)", r"C:\Program Files (x86)\Common Files"),
-];
-#[cfg(target_arch = "aarch64")]
-const PROGRAM_FILES: &[(&str, &str)] = &[
-    ("ProgramFilesDir", r"C:\Program Files"), ("CommonFilesDir", r"C:\Program Files\Common Files"),
-    ("ProgramFilesDir (x86)", r"C:\Program Files (x86)"), ("CommonFilesDir (x86)", r"C:\Program Files (x86)\Common Files"),
-    ("ProgramFilesDir (Arm)", r"C:\Program Files (Arm)"), ("CommonFilesDir (Arm)", r"C:\Program Files (Arm)\Common Files"),
-];

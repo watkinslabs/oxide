@@ -20,11 +20,14 @@ use syscall::nt_exec::{NtExecModule, NtExecRequest, NtExecUnixlib};
 use syscall::UserPtr;
 
 pub mod user_paths;
+pub mod nt_names;
+pub mod profile;
+pub mod bootstrap;
 mod preflight;
 mod dxvk;
 mod steam;
 pub mod environment;
-pub use environment::{Environment, LaunchEnvironment};
+pub use environment::{Environment, LaunchEnvironment, LoaderPaths};
 pub use preflight::{BootArtifactReport, NotepadGuiReadiness, NotepadRuntimeHandoff, PreflightError};
 pub use dxvk::DxvkRuntimeAdmission;
 pub use steam::{ProtonCompatibilityHandoff, SteamLaunchRecord};
@@ -316,7 +319,7 @@ impl RuntimeRequest {
         // The launch's own registry session supplies the registry layer before
         // the kernel adopts it: one session per launch.
         let mut client = windows_registry::Client::from_stream(registry);
-        let environment = LaunchEnvironment::new(environment).build(Some(&mut client))?;
+        let environment = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls)).build(Some(&mut client))?;
         let registry = client.into_stream();
         Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_catalog, Some(unixlib), &[], &[], environment)
             .and_then(RuntimeRequest::attach_bootstrap)
@@ -703,6 +706,15 @@ mod tests {
 
     /// Serve one real registry session on `socket` until the client closes it.
     fn serve_one_registry_session(socket: &Path, database: PathBuf) -> std::thread::JoinHandle<()> {
+        // The served database holds what the prefix setup wrote; a new one
+        // holds only the predefined roots.
+        {
+            let mut store = windows_registry::RegistryStore::open(&database).unwrap();
+            let key = store.registry_mut().create_key(windows_registry::Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").unwrap();
+            let data = "Windows_NT\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            store.registry_mut().set_value(&key, "OS", windows_registry::Value { kind: windows_registry::ValueType::String, data }).unwrap();
+            store.flush().unwrap();
+        }
         let listener = UnixListener::bind(socket).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

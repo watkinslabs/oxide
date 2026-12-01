@@ -26,7 +26,10 @@ impl RegistryStore {
         let registry = match fs::symlink_metadata(path) {
             Ok(_) => Registry::load(path)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                let registry = Registry::new_with_startup_state()?;
+                // A new database holds only the predefined roots. Its contents
+                // are written by the prefix setup the launcher runs (`31ab`),
+                // never by a hand-kept subset of that setup here.
+                let registry = Registry::new();
                 registry.save(path)?;
                 registry
             }
