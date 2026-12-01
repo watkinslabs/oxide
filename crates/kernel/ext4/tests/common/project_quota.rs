@@ -15,7 +15,11 @@ pub fn image() -> Vec<u8> {
 /// Fresh writable block-device view of the independently formatted image.
 /// Each test gets its own bytes; only the immutable formatter result is cached.
 pub fn disk() -> Arc<dyn BlockDevice> {
-    let image = image();
+    disk_from(image())
+}
+
+/// Fresh writable view of caller-supplied physical media.
+pub fn disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
     let blocks = image.len() as u64 / u64::from(SECTOR);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
     disk.submit_sync(&mut BlockRequest {
@@ -23,6 +27,31 @@ pub fn disk() -> Arc<dyn BlockDevice> {
         buffer: image, ..Default::default()
     }).expect("seed independently formatted quota disk");
     disk
+}
+
+/// Byte-for-byte snapshot of a hosted block device.
+pub fn snapshot(disk: &Arc<dyn BlockDevice>) -> Vec<u8> {
+    let blocks = disk.capacity_blocks();
+    let mut request = BlockRequest {
+        op: BlockOp::Read, start_block: 0, len_blocks: u32::try_from(blocks).unwrap(),
+        buffer: vec![0; blocks as usize * SECTOR as usize], ..Default::default()
+    };
+    disk.submit_sync(&mut request).expect("snapshot physical quota media");
+    request.buffer
+}
+
+/// Require an independent checker to accept a physical-image snapshot.
+pub fn check_image(bytes: &[u8], label: &str) {
+    static NEXT_CHECK: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "oxide-project-quota-check-{}-{label}-{id}.img", std::process::id()));
+    std::fs::write(&path, bytes).expect("write owned quota check image");
+    let output = std::process::Command::new("e2fsck").args(["-f", "-n"])
+        .arg(&path).output().expect("check quota image");
+    std::fs::remove_file(&path).expect("remove owned quota check image");
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr));
 }
 
 /// Bounded fresh fixture; ordinary quota cases retain their shared cached input.
