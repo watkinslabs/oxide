@@ -48,9 +48,8 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::NonclientPaint => {
             // The frame goes on before the menu bar, whose band is inside it.
             let _ = nonclient_frame::nc_paint_for_current(hwnd);
-            // A launched run rewrote this thread's frame: the redirect status
-            // is what this nonclient message answers.
-            menu_raw::bar::nc_paint_for_current(hwnd).unwrap_or(0)
+            let _ = menu_raw::bar::nc_paint_for_current(hwnd);
+            0
         }
         DefaultAction::NonclientCalcSize => {
             // The frame's band comes off first, then the menu bar's.

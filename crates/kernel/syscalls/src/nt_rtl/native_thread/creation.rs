@@ -34,8 +34,5 @@ pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_
         generation
     };
     let request = abi::FactoryRequest { creator: task.tid as u64, generation };
-    match super::context::factory(task, entry, return_entry, request) {
-        Ok(value) => value,
-        Err(status) => { task.nt_native_thread.lock().request = None; status }
-    }
+    super::context::factory(task, entry, return_entry, request)
 }

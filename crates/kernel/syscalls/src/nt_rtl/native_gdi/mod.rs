@@ -1,4 +1,4 @@
-//! Module manifest: service registers/completes callbacks; context copies and enters native text.
+//! Module manifest: service registers the backend; context enters it for text; measure/query/nonclient/menu_cells run and finish their queries.
 mod service;
 mod context;
 mod measure;
@@ -12,4 +12,4 @@ pub(crate) use context::{begin, begin_kernel_text};
 pub(crate) use measure::begin_measure;
 pub(crate) use measure_trace::refused as measure_refused;
 pub(crate) use query::begin_query;
-pub(crate) use menu_cells::{begin_menu_cells, note_asked};
+pub(crate) use menu_cells::begin_menu_cells;

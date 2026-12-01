@@ -44,12 +44,9 @@ pub(super) fn prepare_fonts() -> Result<(), String> {
 
 pub(super) unsafe fn callback(pointer: *const abi::TextRequest) -> u64 {
     if pointer.is_null() { return 0; }
-    // SAFETY: every callback starts with its fully copied fixed version/size prefix.
-    let size = unsafe { pointer.cast::<u32>().add(1).read_unaligned() } as usize;
-    let failure = if size == std::mem::size_of::<abi::QueryRequest>() {
-        // SAFETY: query-sized copied header contains the operation-specific failure domain.
-        unsafe { pointer.cast::<abi::QueryRequest>().read_unaligned() }.failure()
-    } else { 0 };
+    // Every answer is 0 on failure; the kernel maps it to the operation's own
+    // failure value.
+    let failure = 0;
     std::panic::catch_unwind(|| {
         // SAFETY: both callback variants begin with the same initialized version/size prefix.
         let size = unsafe { pointer.cast::<u32>().add(1).read_unaligned() };
@@ -59,7 +56,7 @@ pub(super) unsafe fn callback(pointer: *const abi::TextRequest) -> u64 {
         }
         if size as usize == std::mem::size_of::<abi::MeasureRequest>() {
             // SAFETY: kernel copied the complete measurement variant selected by its ABI size.
-            return u64::from(unsafe { super::measure::callback(pointer.cast()) });
+            return unsafe { super::measure::callback(pointer.cast()) };
         }
         if size as usize != std::mem::size_of::<abi::TextRequest>() { return failure; }
         // SAFETY: kernel callback copied the fixed header into this Task's user stack.

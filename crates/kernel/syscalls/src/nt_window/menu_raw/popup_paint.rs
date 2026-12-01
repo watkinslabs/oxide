@@ -7,9 +7,8 @@ use ipc::win32_window::WindowId;
 
 /// Draw the menu one popup window carries into the device context of the
 /// paint that is still open on it. A window of any other class draws nothing.
-/// `Some` is the redirect status of the run that entered the font backend.
 /// # C: O(N_items + pixels)
-pub(crate) fn paint_popup_menu_window(hwnd: u64, dc: u64) -> Option<u64> {
+pub(crate) fn paint_popup_menu_window(hwnd: u64, dc: u64) -> Option<()> {
     let window = u32::try_from(hwnd).ok().and_then(WindowId::from_raw)?;
     let menu = with_entry(|entry| {
         let name = entry.state.class_name(window)?;
@@ -19,5 +18,6 @@ pub(crate) fn paint_popup_menu_window(hwnd: u64, dc: u64) -> Option<u64> {
     }).flatten()?;
     let layout = layout_of(menu.raw())?;
     let plan = with_entry(|entry| entry.menus.popup_draw_plan(menu, &layout).ok()).flatten()?;
-    crate::nt_window::menu_draw::run(dc, menu, &plan, (0, 0))
+    crate::nt_window::menu_draw::run(dc, menu, &plan, (0, 0));
+    Some(())
 }

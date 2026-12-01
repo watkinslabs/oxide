@@ -45,35 +45,27 @@ pub(crate) fn height_for_current(hwnd: u64, width: i32) -> i32 {
     with_entry(|entry| entry.menus.bar_rect(menu, origin, &metrics).map(|bar| bar.bottom - bar.top).unwrap_or(0)).unwrap_or(0)
 }
 
-/// Draw one window's menu bar into `dc`, whose origin is `origin` in the
-/// window's own coordinates. Reports the height the bar drew and the redirect
-/// status of the run that entered the font backend. # C: O(N_items + pixels)
+/// Draw one window's bar into `dc` at `origin`; answers the bar's height.
+/// # C: O(N_items + pixels)
 #[inline(never)]
-pub(crate) fn draw_into(hwnd: u64, dc: u64, origin: MenuRect) -> (i32, Option<u64>) {
-    let Some((menu, _)) = bar_of(hwnd) else { return (0, None); };
+pub(crate) fn draw_into(hwnd: u64, dc: u64, origin: MenuRect) -> i32 {
+    let Some((menu, _)) = bar_of(hwnd) else { return 0; };
     // A face nothing has measured is laid out on its published average
-    // advance, which a proportional label overruns. Measuring it enters the
-    // font backend the same one-at-a-time way this pass's own runs do, ahead
-    // of them in the thread's queue, so the bar drawn after this one is laid
-    // out on the face's own advances.
-    let measuring = ipc::win32_gdi::menu_cells_wanted().and_then(|font| {
-        crate::nt_native_gdi::note_asked(hwnd);
-        crate::nt_text_order::submit_cells_for_current(font)
-    });
+    // advance, which a proportional label overruns: measure it first, so the
+    // plan below is laid out on the face's own advances.
+    if let Some(font) = ipc::win32_gdi::menu_cells_wanted() { let _ = crate::nt_native_gdi::begin_menu_cells(font); }
     let metrics = metrics();
-    let Some(plan) = with_entry(|entry| entry.menus.bar_draw_plan(menu, origin, &metrics).ok()).flatten() else { return (0, None); };
-    let Some(bar) = with_entry(|entry| entry.menus.bar_rect(menu, origin, &metrics).ok()).flatten() else { return (0, None); };
-    let launched = crate::nt_window::menu_draw::run(dc, menu, &plan, (0, 0));
-    (bar.bottom - bar.top, measuring.or(launched))
+    let Some(plan) = with_entry(|entry| entry.menus.bar_draw_plan(menu, origin, &metrics).ok()).flatten() else { return 0; };
+    let Some(bar) = with_entry(|entry| entry.menus.bar_rect(menu, origin, &metrics).ok()).flatten() else { return 0; };
+    crate::nt_window::menu_draw::run(dc, menu, &plan, (0, 0));
+    bar.bottom - bar.top
 }
 
 /// Paint the bar of one window into its own window-wide device context, the
-/// way the nonclient painter draws it after the frame and caption. `Some` is
-/// the redirect status the nonclient message must return, so the font backend
-/// enters its callback with the payload the launch placed.
+/// way the nonclient painter draws it after the frame and caption.
 /// # C: O(N_items + pixels)
 #[inline(never)]
-pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<u64> {
+pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<()> {
     let (_, rect) = bar_of(hwnd)?;
     let window = u32::try_from(hwnd).ok()?;
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -82,17 +74,12 @@ pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<u64> {
     let handle = u32::try_from(dc).ok()?;
     if handle == 0 { return None; }
     let origin = MenuRect { left: 0, top: 0, right: width, bottom: height };
-    let (_, launched) = draw_into(hwnd, dc, origin);
-    // Item text does not rasterize inside this pass: it enters the font
-    // backend after the syscall returns. Releasing the device context here
-    // would put the band on the screen before its labels reached it, and take
-    // the surface the pending upload names out from under it.
-    crate::nt_text_order::end_paint_for_current(hwnd, dc, release_band_dc);
-    launched
+    draw_into(hwnd, dc, origin);
+    release_band_dc(hwnd, dc);
+    Some(())
 }
 
-/// Release the window-wide device context the bar drew into, once every text
-/// run the same pass issued has rasterized into it. # C: O(pixels)
+/// Release the window-wide device context the bar drew into. # C: O(pixels)
 fn release_band_dc(hwnd: u64, dc: u64) {
     let (Ok(window), Ok(handle)) = (u32::try_from(hwnd), u32::try_from(dc)) else { return; };
     let _ = crate::nt_gdi::release_window_dc_for_current(window, handle);

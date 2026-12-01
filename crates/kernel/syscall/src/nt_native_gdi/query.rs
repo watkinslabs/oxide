@@ -1,6 +1,5 @@
 //! Selected native font query wire records and bounded copy policy.
 use super::{VERSION, MAX_HEIGHT, MAX_WIDTH, MAX_UNITS};
-pub const QUERY_COPY: u64 = 4;
 pub const QUERY_CHARSET: u32 = 1;
 pub const QUERY_DATA: u32 = 2;
 pub const QUERY_GLYPHS: u32 = 3;

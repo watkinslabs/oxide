@@ -1,4 +1,4 @@
-use sched::{Task, nt_callback::Completion, nt_native_thread::Phase};
+use sched::{Task, nt_native_thread::Phase};
 use syscall::nt_native_thread as abi;
 
 #[cfg(target_arch = "x86_64")]
@@ -11,51 +11,17 @@ fn registers() -> *mut Registers {
     #[cfg(target_arch = "aarch64")] { crate::arch_frame::current_svc_frame() }
 }
 
-pub(super) fn factory(task: &Task, entry: u64, ret: u64, request: abi::FactoryRequest) -> Result<u64, u64> {
-    let frame = registers();
-    if frame.is_null() { return Err(abi::INVALID); }
-    // SAFETY: active syscall frame is exclusively owned by this dispatch.
-    let frame = unsafe { &mut *frame };
-    #[cfg(target_arch = "x86_64")]
-    let (sp, link) = (frame.rsp, 0);
-    #[cfg(target_arch = "aarch64")]
-    let (sp, link) = (frame.sp_el0, frame.x30);
-    let payload = sp.checked_sub(32).ok_or(abi::INVALID)? & !15;
-    let call_sp = payload.checked_sub(40).ok_or(abi::INVALID)?;
-    for (offset, value) in [(0, request.creator), (8, request.generation)] {
-        uaccess::put_user_u64(payload + offset, value).map_err(|_| abi::INVALID)?;
-    }
-    #[cfg(target_arch = "x86_64")]
-    uaccess::put_user_u64(call_sp, ret).map_err(|_| abi::INVALID)?;
-    let saved = crate::nt_callback_frame::capture(frame, task, Completion { kind: abi::CALLBACK_KIND, argument: link });
-    if !task.nt_callback_stack.lock().push(saved) { return Err(abi::NO_MEMORY); }
-    #[cfg(target_arch = "x86_64")]
-    { frame.rip = entry; frame.rsp = call_sp; frame.rcx = payload; }
-    #[cfg(target_arch = "aarch64")]
-    { frame.elr_el1 = entry; frame.sp_el0 = call_sp & !15; frame.gp[0] = payload; frame.x30 = ret; }
-    #[cfg(target_arch = "x86_64")] { Ok(0) }
-    #[cfg(target_arch = "aarch64")] { Ok(payload) }
-}
-
-pub(super) fn complete(task: &Task, status: u64) -> u64 {
-    let frame = registers();
-    if frame.is_null() { return abi::INVALID; }
-    let mut callbacks = task.nt_callback_stack.lock();
-    // Native completion owns only its tagged top continuation.
-    let Some(saved) = callbacks.pop() else { return abi::INVALID; };
-    if saved.completion.kind != abi::CALLBACK_KIND {
-        let _ = callbacks.push(saved); return abi::INVALID;
-    }
-    drop(callbacks);
+/// Run the registered native factory for one creation request and answer
+/// with the status it returns (`31fd` `Routine` entry). # Sleeps: yes
+pub(super) fn factory(task: &Task, entry: u64, return_leg: u64, request: abi::FactoryRequest) -> u64 {
+    use crate::nt_user_callback::sync::{self, Entry, PAYLOAD};
+    let mut payload = [0u8; 16];
+    payload[..8].copy_from_slice(&request.creator.to_le_bytes());
+    payload[8..].copy_from_slice(&request.generation.to_le_bytes());
+    let status = sync::call(Entry::Routine { entry, args: [PAYLOAD, 0, 0, 0], return_leg }, &payload)
+        .ok().and_then(|reply| sync::read_reply(&reply, 8)).and_then(|bytes| bytes.try_into().ok())
+        .map_or(abi::INVALID, u64::from_le_bytes);
     task.nt_native_thread.lock().request = None;
-    // SAFETY: active syscall frame remains private until return-to-user.
-    unsafe {
-        crate::nt_callback_frame::restore(&mut *frame, task, &saved);
-        #[cfg(target_arch = "x86_64")]
-        { (*frame).rax = status; }
-        #[cfg(target_arch = "aarch64")]
-        { (*frame).x30 = saved.completion.argument; (*frame).retval = status; }
-    }
     status
 }
 

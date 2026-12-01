@@ -45,6 +45,17 @@ pub(crate) const PAYLOAD: u64 = u64::MAX;
 /// # C: O(payload) plus the callback; # Sleeps: yes
 /// # Ctx: NT syscall work fn, IRQs on, no lock held
 pub(crate) fn call(entry: Entry, payload: &[u8]) -> Result<Reply, u64> {
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(payload.len()).map_err(|_| STATUS_STACK_OVERFLOW)?;
+    owned.extend_from_slice(payload);
+    call_with(entry, &mut owned, |_, _| {})
+}
+
+/// As `call`, with `patch` run once the payload's user address is known and
+/// before it is copied, for payloads that point into themselves.
+/// # C: O(payload) plus the callback; # Sleeps: yes
+/// # Ctx: NT syscall work fn, IRQs on, no lock held
+pub(crate) fn call_with(entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64, &mut [u8])) -> Result<Reply, u64> {
     let task = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(STATUS_INVALID_PARAMETER)?;
     let waiting = crate::arch_frame::current_user_regs();
     if waiting.is_null() { return Err(STATUS_INVALID_PARAMETER); }
@@ -55,10 +66,14 @@ pub(crate) fn call(entry: Entry, payload: &[u8]) -> Result<Reply, u64> {
     let (image, pc, regs) = match entry {
         Entry::Dispatcher { id } => {
             let pc = dispatcher(&task).ok_or(STATUS_ENTRYPOINT_NOT_FOUND)?;
+            let at = sync_layout::dispatcher_data(ARCH, from.sp, payload.len()).ok_or(STATUS_STACK_OVERFLOW)?;
+            patch(at, payload);
             let image = sync_layout::dispatcher(ARCH, from, id, payload).ok_or(STATUS_STACK_OVERFLOW)?;
             (image, pc, [0; 4])
         }
         Entry::Routine { entry, args, return_leg } => {
+            let at = sync_layout::routine_data(from.sp, payload.len()).ok_or(STATUS_STACK_OVERFLOW)?;
+            patch(at, payload);
             let (image, at) = sync_layout::routine(ARCH, from.sp, return_leg, payload).ok_or(STATUS_STACK_OVERFLOW)?;
             (image, entry, args.map(|arg| if arg == PAYLOAD { at } else { arg }))
         }

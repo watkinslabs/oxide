@@ -65,3 +65,17 @@ fn an_image_that_would_wrap_is_refused() {
     assert_eq!(dispatcher(Arch::X86_64, Interrupted { sp: 0x40, ..FROM }, 0, &[]), None);
     assert_eq!(routine(Arch::Aarch64, 0x40, 0, &[]), None);
 }
+
+#[test]
+fn data_addresses_match_where_the_images_put_the_payload() {
+    for len in [0usize, 5, 0x58, 4096] {
+        let bytes = alloc::vec![0u8; len];
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let image = dispatcher(arch, FROM, 1, &bytes).unwrap();
+            let header = if arch == Arch::X86_64 { 0x58 } else { 0x30 };
+            assert_eq!(dispatcher_data(arch, SP, len), Some(image.usp + header), "{arch:?} len {len}");
+            let (_, p) = routine(arch, SP, 0, &bytes).unwrap();
+            assert_eq!(routine_data(SP, len), Some(p));
+        }
+    }
+}

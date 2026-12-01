@@ -9,7 +9,6 @@ use policy::{DelayDescriptor, FailureTarget, ImportSelector};
 /// The service answers with an address, never a status: the delay-load thunk
 /// jumps to whatever it returns.
 const NO_ADDRESS: u64 = 0;
-const STATUS_PENDING: u64 = 0x0000_0103;
 const STATUS_PROCEDURE_NOT_FOUND: u64 = 0xc000_007a;
 const STATUS_DLL_NOT_FOUND: u64 = 0xc000_0135;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -77,36 +76,22 @@ fn tables(base: u64, thunk: u64, parsed: &DelayDescriptor) -> Option<Tables> {
     Some(Tables { module_handle, dll_name, slot, name_slot })
 }
 
-/// Redirect the interrupted frame into the failure hook the caller supplied.
-/// The hook returns through ntdll's callback continuation, so its result
-/// becomes this service's answer exactly as a direct call would.
+/// Call the failure hook the caller supplied and answer with its result, as
+/// the loader's own call of the hook does (`31fd` `Routine` entry).
 fn begin_failure_hook(task: &sched::Task, dllhook: u64, syshook: u64, info: &[u8], dll_name: u64,
     selector: ImportSelector, name_address: u64) -> u64 {
-    let regs = crate::arch_frame::current_user_regs();
-    if regs.is_null() { return NO_ADDRESS; }
-    // SAFETY: current_user_regs is the live syscall entry frame this dispatch
-    // owns; redirecting it changes only this task's return-to-user path.
-    let frame = unsafe { &mut *regs };
-    let Some(reserved) = policy::hook_frame(frame.rsp) else { return NO_ADDRESS; };
-    let target = policy::failure_target(dllhook, syshook, reserved.info, dll_name, selector, name_address);
-    let (entry, first, second) = match target {
-        FailureTarget::DllHook { entry, info } => (entry, policy::DELAYLOAD_GPA_FAILURE, info),
-        FailureTarget::SystemHook { entry, dll_name, api } => (entry, dll_name, api),
+    use crate::nt_user_callback::sync::{self, Entry, PAYLOAD};
+    let target = policy::failure_target(dllhook, syshook, PAYLOAD, dll_name, selector, name_address);
+    let (entry, first, second, payload) = match target {
+        FailureTarget::DllHook { entry, info: at } => (entry, policy::DELAYLOAD_GPA_FAILURE, at, info),
+        FailureTarget::SystemHook { entry, dll_name, api } => (entry, dll_name, api, &[][..]),
         FailureTarget::None => return NO_ADDRESS,
     };
     if !uaccess::access_ok(entry, 1) { return NO_ADDRESS; }
-    let Some(continuation) = crate::nt_loader_proc::support_root(task)
+    let Some(return_leg) = crate::nt_loader_proc::support_root(task)
         .and_then(elf_load::pe_loader::nt_support::wndproc_continuation) else { return NO_ADDRESS; };
-    if matches!(target, FailureTarget::DllHook { .. }) && uaccess::copy_to_user(reserved.info, info).is_err() { return NO_ADDRESS; }
-    for slot in 0..4u64 { if uaccess::put_user_u64(reserved.rsp + 8 + slot * 8, 0).is_err() { return NO_ADDRESS; } }
-    if uaccess::put_user_u64(reserved.rsp, continuation).is_err() { return NO_ADDRESS; }
-    let saved = crate::nt_callback_frame::capture(frame, task, sched::nt_callback::Completion::NONE);
-    if !task.nt_callback_stack.lock().push(saved) { return NO_ADDRESS; }
-    frame.rip = entry;
-    frame.rsp = reserved.rsp;
-    frame.rcx = first;
-    frame.rdx = second;
-    STATUS_PENDING
+    let Ok(reply) = sync::call(Entry::Routine { entry, args: [first, second, 0, 0], return_leg }, payload) else { return NO_ADDRESS; };
+    sync::read_reply(&reply, 8).and_then(|bytes| bytes.try_into().ok()).map_or(NO_ADDRESS, u64::from_le_bytes)
 }
 
 /// Name the import that could not be bound. A delay-load failure ends in a

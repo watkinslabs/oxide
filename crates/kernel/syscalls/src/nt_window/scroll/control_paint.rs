@@ -70,7 +70,7 @@ pub(crate) fn complete_callback(completion: sched::nt_callback::Completion, _: u
     };
     if let Some((paint_callbacks::Completion::ControlPaint(prepared), cancelled)) = held {
         if cancelled { paint_prepare::discard_for_current(prepared); }
-        else { crate::nt_text_order::end_paint_for_current(prepared.hwnd as u64, prepared.dc as u64, present); }
+        else { present(prepared.hwnd as u64, prepared.dc as u64); }
     }
     0
 }

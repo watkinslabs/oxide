@@ -51,22 +51,30 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
     }
 }
 
+thread_local! {
+    /// The last answer and its data, kept alive until the next callback so the
+    /// waiting kernel call can read them after this callback returns.
+    static ANSWER: std::cell::RefCell<Option<(abi::QueryOutput, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run one query and answer with the address of the output record, or 0.
 pub(super) unsafe fn callback(pointer: *const abi::QueryRequest) -> u64 {
     // SAFETY: native entry selects the fully copied fixed-size query header by its ABI size.
     let request = unsafe { pointer.read_unaligned() };
-    let failure = request.failure();
-    if !request.valid() { return failure; }
-    let Some(font) = super::native::selected_font_with_width(request.height, request.width, request.weight, request.italic) else { return failure; };
-    let Some(bytes) = super::native::selected_bytes(request.weight, request.italic) else { return failure; };
+    if !request.valid() { return 0; }
+    let Some(font) = super::native::selected_font_with_width(request.height, request.width, request.weight, request.italic) else { return 0; };
+    let Some(bytes) = super::native::selected_bytes(request.weight, request.italic) else { return 0; };
     let input = if request.input == 0 || request.count == 0 { &[] } else {
         // SAFETY: kernel copied bounded WORD input onto this Task's aligned callback stack.
         unsafe { std::slice::from_raw_parts(request.input as *const u16, request.count as usize) }
     };
-    let Some((result, data)) = execute(&font, bytes, &request, input) else { return failure; };
+    let Some((result, data)) = execute(&font, bytes, &request, input) else { return 0; };
+    // The data keeps its heap buffer when it moves into the slot.
     let output = abi::QueryOutput { result, length: data.len() as u32, data: data.as_ptr() as u64, reserved: 0 };
-    if !request.accepts(&output) { return failure; }
-    // SAFETY: request, output and owned data remain live throughout synchronous bounded kernel copyout.
-    let status = unsafe { libc::syscall(syscall::nt::NtService::QueryVirtualMemory.entry() as libc::c_long,
-        abi::QUERY_COPY, &request as *const _, abi::INFO_CLASS, &output as *const _, 0u64, 0u64) };
-    if status == 0 { result as u64 } else { failure }
+    if !request.accepts(&output) { return 0; }
+    ANSWER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let answer = slot.insert((output, data));
+        &answer.0 as *const abi::QueryOutput as u64
+    })
 }
