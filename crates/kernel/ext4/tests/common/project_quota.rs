@@ -1,9 +1,28 @@
 //! Independently formatted, checker-validated hidden project-quota fixture.
 use std::sync::{OnceLock, atomic::{AtomicUsize, Ordering}};
 
+use std::sync::Arc;
+use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+use sync::TaskList;
+
+const SECTOR: u32 = 512;
+
 pub fn image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| image_with(1024, false)).clone()
+}
+
+/// Fresh writable block-device view of the independently formatted image.
+/// Each test gets its own bytes; only the immutable formatter result is cached.
+pub fn disk() -> Arc<dyn BlockDevice> {
+    let image = image();
+    let blocks = image.len() as u64 / u64::from(SECTOR);
+    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
+    disk.submit_sync(&mut BlockRequest {
+        op: BlockOp::Write, start_block: 0, len_blocks: blocks as u32,
+        buffer: image, ..Default::default()
+    }).expect("seed independently formatted quota disk");
+    disk
 }
 
 /// Bounded fresh fixture; ordinary quota cases retain their shared cached input.
