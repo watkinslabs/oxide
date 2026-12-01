@@ -52,6 +52,10 @@ use owner::new_entry;
 mod control;
 pub(crate) mod control_color;
 pub(crate) mod paint;
+// Window-procedure calls through the synchronous callback (`31fd`). Its
+// callers migrate onto it separately; the allow goes with the first caller.
+#[allow(dead_code, unused_imports)]
+pub(crate) mod winproc;
 pub(crate) mod paintlease;
 pub(crate) mod property;
 pub(crate) mod redraw;
