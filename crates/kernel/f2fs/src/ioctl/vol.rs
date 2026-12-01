@@ -281,8 +281,7 @@ impl<S: SectorSource> Volume<S> {
         // a file, a directory with a different policy or a non-empty one hears
         // about that first, and only a request that would otherwise have been
         // honoured is refused for what the volume promises a repair tool.
-        if ino == self.root_ino()
-            && !crate::crypto::support::root_may_be_encrypted(self.sb.feature) {
+        if ino == self.root_ino() && crate::features::has_lost_found(self.sb.feature) {
             return Err(Errno::Eperm);
         }
         let nonce = self.fresh_nonce(ino);

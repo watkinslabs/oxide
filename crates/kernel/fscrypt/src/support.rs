@@ -58,7 +58,7 @@ pub(super) fn max_file_dun_bits(fs: &FsFacts, du_bits: u8) -> u32 {
 /// beside them. # C: O(1)
 fn iv_ino_lblk_ok(p: &Policy, fs: &FsFacts) -> Result<(), FscryptError> {
     if p.contents_mode != MODE_AES_256_XTS { return Err(FscryptError::IvInoLblkMode); }
-    if !HAS_STABLE_INODES || !HAS_32BIT_INODES { return Err(FscryptError::IvInoLblkVolume); }
+    if !fs.stable_inodes || !fs.inodes_32bit { return Err(FscryptError::IvInoLblkVolume); }
     if max_file_dun_bits(fs, p.data_unit_bits(fs)) > 32 {
         return Err(FscryptError::IvInoLblkVolume);
     }
@@ -98,7 +98,7 @@ fn check_v2(p: &Policy, inode: &InodeFacts, fs: &FsFacts) -> Result<(), FscryptE
         + u32::from(p.flags & FLAG_IV_INO_LBLK_32 != 0);
     if picked > 1 { return Err(FscryptError::MutuallyExclusiveFlags(p.flags)); }
     if p.log2_data_unit_size != 0 {
-        if !SUPPORTS_SUBBLOCK_DATA_UNITS { return Err(FscryptError::DataUnitSize); }
+        if !fs.subblock_data_units { return Err(FscryptError::DataUnitSize); }
         if p.log2_data_unit_size > fs.blkbits
             || p.log2_data_unit_size < MIN_LOG2_DATA_UNIT_SIZE
         {
@@ -114,23 +114,6 @@ fn check_v2(p: &Policy, inode: &InodeFacts, fs: &FsFacts) -> Result<(), FscryptE
     if p.flags & (FLAG_IV_INO_LBLK_64 | FLAG_IV_INO_LBLK_32) != 0 { iv_ino_lblk_ok(p, fs)?; }
     p.mode_for(inode)?;
     Ok(())
-}
-
-/// Whether the volume's ROOT directory may be given a policy.
-///
-/// A volume advertising lost+found tells a repair tool that the directory it
-/// reparents recovered orphans into exists and is readable. A tool walking a
-/// broken volume holds no key, so a policy on the root would put the entire
-/// tree — including that directory — out of its reach, and the volume would
-/// still be advertising a repair path it no longer has.
-///
-/// The two cannot both stand and the bit wins: it is on the medium, where
-/// every later tool reads it, whereas the policy is a request that has not
-/// been honoured yet. Only the ROOT is refused; a policy anywhere below it
-/// leaves the reparenting target reachable.
-/// # C: O(1)
-pub fn root_may_be_encrypted(feature: u32) -> bool {
-    !crate::features::has_lost_found(feature)
 }
 
 /// Whether `p` may be used for `inode` on this volume. # C: O(1)

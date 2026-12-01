@@ -1095,6 +1095,7 @@ dependencies = [
  "crng",
  "crypt",
  "fs",
+ "fscrypt",
  "klog",
  "lzo1x",
  "pkey",
@@ -1250,6 +1251,20 @@ dependencies = [
  "user-namespace",
  "vfs",
  "vmm",
+]
+
+[[package]]
+name = "fscrypt"
+version = "0.1.0"
+dependencies = [
+ "adiantum",
+ "aes",
+ "block",
+ "blockcipher",
+ "crypt",
+ "siphash",
+ "sm4",
+ "syscall",
 ]
 
 [[package]]

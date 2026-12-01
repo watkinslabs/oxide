@@ -57,6 +57,7 @@ pub struct Info {
     ino: u32,
     hashed_ino: u32,
     dirhash_key: Option<siphash::Key>,
+    max_name_len: usize,
 }
 
 /// The volume identity a per-mode key is derived against, so one master key
@@ -164,7 +165,7 @@ impl Info {
         };
         Ok(Self {
             policy: p, nonce: ctx.nonce, mode, cipher,
-            du_bits, ino, hashed_ino, dirhash_key,
+            du_bits, ino, hashed_ino, dirhash_key, max_name_len: fs.max_name_len,
         })
     }
 
@@ -318,7 +319,7 @@ impl Info {
     /// The stored length a name of `orig_len` bytes takes in this directory.
     /// # C: O(1)
     pub fn encrypted_name_size(&self, orig_len: usize) -> Option<usize> {
-        fname::encrypted_size(orig_len, self.policy.padding(), crate::uapi::NAME_LEN)
+        fname::encrypted_size(orig_len, self.policy.padding(), self.max_name_len)
     }
 
     /// The ciphertext a directory entry stores for `name`.
@@ -326,7 +327,7 @@ impl Info {
     /// The two names that are never encrypted pass through unchanged.
     /// # C: O(len(name))
     pub fn encrypt_name(&self, name: &[u8]) -> Result<Vec<u8>, FscryptError> {
-        if crate::hash::is_dot_or_dotdot(name) { return Ok(Vec::from(name)); }
+        if crate::is_dot_or_dotdot(name) { return Ok(Vec::from(name)); }
         let olen = self.encrypted_name_size(name.len()).ok_or(FscryptError::NameTooLong)?;
         // A name that pads past the cap cannot be stored: the padding is not
         // optional, so there is no shorter form of it.
@@ -341,7 +342,7 @@ impl Info {
 
     /// The plaintext of a stored entry name. # C: O(len(disk))
     pub fn decrypt_name(&self, disk: &[u8]) -> Result<Vec<u8>, FscryptError> {
-        if crate::hash::is_dot_or_dotdot(disk) { return Ok(Vec::from(disk)); }
+        if crate::is_dot_or_dotdot(disk) { return Ok(Vec::from(disk)); }
         if disk.len() < FNAME_MIN_MSG_LEN { return Err(FscryptError::CorruptName); }
         let mut buf = Vec::from(disk);
         self.software()?.decrypt(&self.unit_iv(0), &mut buf)?;

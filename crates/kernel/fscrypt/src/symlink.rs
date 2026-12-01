@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use super::inode::Info;
 use super::uapi::*;
-use super::{fname, nokey, FscryptError};
+use super::{nokey, FscryptError};
 
 /// Bytes the stored length field takes.
 const LEN_FIELD: usize = 2;
@@ -26,7 +26,7 @@ const LEN_FIELD: usize = 2;
 /// # C: O(len(target))
 pub fn encode(info: &Info, target: &[u8]) -> Result<Vec<u8>, FscryptError> {
     if target.is_empty() { return Err(FscryptError::CorruptName); }
-    let olen = fname::encrypted_size(target.len(), info.policy().padding(), crate::uapi::NAME_LEN)
+    let olen = info.encrypted_name_size(target.len())
         .ok_or(FscryptError::NameTooLong)?;
     if olen < target.len() { return Err(FscryptError::NameTooLong); }
     let ct = info.encrypt_name(target)?;
