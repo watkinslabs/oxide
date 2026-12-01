@@ -13,7 +13,8 @@ pub(crate) fn hwnd_snapshot_for_current(hwnd: u64) -> Option<Snapshot> {
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
     let state = &entry.state;
     let record = state.get(id)?;
-    let mut ancestors_visible = true;
+    // The message-only top window is never visible, so nothing under it is.
+    let mut ancestors_visible = !record.message_only;
     let mut parent = record.parent;
     let mut depth = 0;
     while let Some(up) = parent {

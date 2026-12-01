@@ -26,12 +26,15 @@ impl DesktopRoot {
 pub struct NtDesktop {
     station: Arc<NtObject>,
     root: Spinlock<Option<DesktopRoot>, TaskListClass>,
+    /// The message-only top window HWND_MESSAGE names: one per desktop, the
+    /// same handle in every attached process, never visible.
+    message: Spinlock<Option<DesktopRoot>, TaskListClass>,
 }
 impl NtDesktop {
     /// Constructor is reached only through typed NT object creation. # C: O(1)
     pub(super) fn new(station: Arc<NtObject>) -> Result<Self, DesktopError> {
         if station.kind() != NtObjectType::WindowStation { return Err(DesktopError::WrongType); }
-        Ok(Self { station, root: Spinlock::new(None) })
+        Ok(Self { station, root: Spinlock::new(None), message: Spinlock::new(None) })
     }
     /// Retain the canonical station, not its process-local handle or numeric ID. # C: O(1)
     pub fn station(&self) -> Arc<NtObject> { Arc::clone(&self.station) }
@@ -45,6 +48,15 @@ impl NtDesktop {
         let mut root = self.root.lock();
         match root.as_ref() { Some(old) => Ok(old.hwnd.get()), None => { *root = Some(DesktopRoot { hwnd }); Ok(hwnd.get()) } }
     }
+    /// Establish this desktop's message-only top window, or report the one it
+    /// already has; a losing racer is answered with the winner's. # C: O(1)
+    pub fn publish_message_root(&self, hwnd: u32) -> Result<u32, DesktopError> {
+        let hwnd = NonZeroU32::new(hwnd).ok_or(DesktopError::InvalidWindow)?;
+        let mut message = self.message.lock();
+        match message.as_ref() { Some(old) => Ok(old.hwnd.get()), None => { *message = Some(DesktopRoot { hwnd }); Ok(hwnd.get()) } }
+    }
+    /// This desktop's message-only top window, once it has one. # C: O(1)
+    pub fn message_root(&self) -> Result<DesktopRoot, DesktopError> { let message = *self.message.lock(); message.ok_or(DesktopError::MissingRoot) }
     /// This desktop's window, once it has one. # C: O(1)
     pub fn root(&self) -> Result<DesktopRoot, DesktopError> { let root = *self.root.lock(); root.ok_or(DesktopError::MissingRoot) }
     /// Retire this desktop's window at desktop teardown. # C: O(1)
@@ -80,6 +92,13 @@ impl ThreadDesktop {
         let payload = self.object.as_ref().ok_or(DesktopError::NotAttached)?.desktop().ok_or(DesktopError::WrongType)?;
         if !Arc::ptr_eq(&payload.station, station) { return Err(DesktopError::WrongStation); }
         Ok(payload.root()?.hwnd())
+    }
+    /// The message-only top window of the desktop this thread is attached to.
+    /// # C: O(1)
+    pub fn resolve_message_root(&self, station: &Arc<NtObject>) -> Result<u32, DesktopError> {
+        let payload = self.object.as_ref().ok_or(DesktopError::NotAttached)?.desktop().ok_or(DesktopError::WrongType)?;
+        if !Arc::ptr_eq(&payload.station, station) { return Err(DesktopError::WrongStation); }
+        Ok(payload.message_root()?.hwnd())
     }
     /// Validate station identity before busy state; no mutation on rejection. # C: O(1)
     pub fn select(&mut self, station: &Arc<NtObject>, desktop: Arc<NtObject>, has_users: bool) -> Result<(), DesktopError> {

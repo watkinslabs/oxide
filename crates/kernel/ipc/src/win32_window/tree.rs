@@ -44,3 +44,6 @@ mod hit_tests;
 #[cfg(test)]
 #[path = "tree/tests/enumerate.rs"]
 mod enumerate_tests;
+#[cfg(test)]
+#[path = "tree/tests/message_only.rs"]
+mod message_only_tests;

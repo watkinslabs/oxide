@@ -19,8 +19,9 @@ mod bind;
 #[allow(unused_imports)] // KI-0705: orphaned desktop-bind surface
 pub(crate) use bind::bind_for_current;
 
-/// Server handles already named. Desktop windows are the only windows drawn
-/// from the server's block, so one counter names them all.
+/// Server handles already named. Desktop windows and message-only top windows
+/// are the only windows drawn from the server's block, so one counter names
+/// them all.
 static SERVER_HANDLES: AtomicU32 = AtomicU32::new(0);
 
 /// The desktop window of the calling thread's desktop, established on first
@@ -34,6 +35,21 @@ pub(crate) fn resolve_for_current() -> Option<u32> {
     if let Ok(hwnd) = membership.resolve_root(&station) { return Some(hwnd); }
     let desktop = membership.identity(&station).ok()?;
     establish_root(&desktop)
+}
+
+/// The message-only top window of the calling thread's desktop, established
+/// on first use from the same server block as the desktop window.
+/// # C: O(1); # Sleeps: no
+pub(crate) fn resolve_message_for_current() -> Option<u32> {
+    let current = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let station = { let station = current.thread_group.nt_window_station.lock().clone(); station? };
+    let membership = { let membership = current.nt_desktop.lock().clone(); membership };
+    if let Ok(hwnd) = membership.resolve_message_root(&station) { return Some(hwnd); }
+    let desktop = membership.identity(&station).ok()?;
+    let payload = desktop.desktop()?;
+    let hwnd = handle_space::desktop_handle(SERVER_HANDLES.fetch_add(1, Ordering::Relaxed));
+    if hwnd == 0 { return None; }
+    payload.publish_message_root(hwnd).ok()
 }
 
 /// Name this desktop's window if it has none. A caller that loses the race is

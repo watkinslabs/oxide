@@ -77,8 +77,13 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         let Ok(buffer) = uaccess::get_user_u64(address) else { return 0; };
         buffer
     };
-    let child = super::create_menu::is_effective_child(style as u32);
-    let child_parent = if child { parent } else { 0 };
+    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
+    let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
+    let (child_parent, owner) = match placement {
+        super::create_menu::CreateParent::Child(parent) => (parent, 0),
+        super::create_menu::CreateParent::TopLevel { owner } => (0, owner),
+        super::create_menu::CreateParent::MessageOnly => (0, 0),
+    };
     let hwnd = if args.a1 <= u16::MAX as u64 {
         crate::nt_window::create_class_window_by_atom_for_current(args.a1 as u16, child_parent)
     } else {
@@ -94,7 +99,8 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         wine_window_diag! { klog::write_raw(b"[WINDOWS-PE-WINE-WINDOW] reject-class class="); klog::write_hex_u64(args.a1); klog::write_raw(b" parent="); klog::write_hex_u64(parent); klog::write_raw(b" result="); klog::write_hex_u64(hwnd); klog::write_raw(b"\n"); }
         return hwnd;
     }
-    if crate::nt_window::set_creation_metadata_current(hwnd, style as u32, args.a0 as u32, if child { 0 } else { parent }, if instance != 0 { instance } else { class_instance }).is_err() {
+    if crate::nt_window::set_creation_metadata_current(hwnd, style as u32, args.a0 as u32, owner, if instance != 0 { instance } else { class_instance }).is_err()
+        || placement == super::create_menu::CreateParent::MessageOnly && crate::nt_window::set_message_only_current(hwnd).is_err() {
         // The only step on this path that destroyed the window and answered
         // NULL without saying so. An application whose main window is NULL
         // exits at once, so this was indistinguishable from a crash.

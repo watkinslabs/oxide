@@ -57,10 +57,10 @@ impl WindowManager {
         match relationship {
             GW_OWNER => record.owner,
             GW_CHILD => self.siblings_top_first(Some(id)).first().copied(),
-            GW_HWNDFIRST => self.siblings_top_first(record.parent).first().copied(),
-            GW_HWNDLAST => self.siblings_top_first(record.parent).last().copied(),
+            GW_HWNDFIRST => self.sibling_set_top_first(id).first().copied(),
+            GW_HWNDLAST => self.sibling_set_top_first(id).last().copied(),
             GW_HWNDNEXT | GW_HWNDPREV => {
-                let siblings = self.siblings_top_first(record.parent);
+                let siblings = self.sibling_set_top_first(id);
                 let index = siblings.iter().position(|sibling| *sibling == id)?;
                 let next = if relationship == GW_HWNDNEXT { index.checked_add(1)? } else { index.checked_sub(1)? };
                 siblings.get(next).copied()
@@ -79,6 +79,14 @@ impl WindowManager {
     /// Siblings of one parent from the top of the z-order down. # C: O(N_windows)
     pub fn siblings_top_first(&self, parent: Option<WindowId>) -> Vec<WindowId> {
         let mut siblings = self.position_siblings(parent);
+        siblings.reverse();
+        siblings
+    }
+
+    /// The sibling set `id` belongs to, from the top of the z-order down.
+    /// # C: O(N_windows)
+    pub fn sibling_set_top_first(&self, id: WindowId) -> Vec<WindowId> {
+        let mut siblings = self.sibling_set_of(id);
         siblings.reverse();
         siblings
     }

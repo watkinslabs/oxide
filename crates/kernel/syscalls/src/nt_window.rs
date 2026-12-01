@@ -75,7 +75,7 @@ mod creation_metadata;
 pub(crate) mod desktop;
 #[path = "nt_window/rect_query.rs"]
 pub(crate) mod rect_query;
-pub(crate) use creation_metadata::{set_creation_metadata_current, window_call_context_current};
+pub(crate) use creation_metadata::{set_creation_metadata_current, set_message_only_current, window_call_context_current};
 #[path = "nt_window/retrieval.rs"]
 mod retrieval;
 #[path = "nt_window/hardware.rs"]

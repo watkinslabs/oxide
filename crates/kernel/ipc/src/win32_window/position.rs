@@ -9,6 +9,9 @@ const NOCOPYBITS:u32=0x0100;
 use super::styles::{WS_CHILD, WS_POPUP, WS_MINIMIZE, WS_EX_TOPMOST};
 const WM_CHILDACTIVATE:u32=0x0022;
 
+/// Whether `r` is in the sibling set named by `parent` and `message`. # C: O(1)
+fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message) }
+
 /// Translate one rectangle, answering nothing on overflow. # C: O(1)
 fn offset_rect(r:WindowRect,delta:(i32,i32))->Option<WindowRect> {
     Some(WindowRect { left:r.left.checked_add(delta.0)?, top:r.top.checked_add(delta.1)?,
@@ -45,8 +48,20 @@ impl WindowManager {
         Ok(())
     }
     /// Enumerate canonical siblings bottom-to-top; no secondary order registry. # C: O(windows)
+    /// `None` names the desktop's top-level windows; message-only windows are
+    /// never among them.
     pub fn position_siblings(&self,parent:Option<WindowId>)->Vec<WindowId> {
-        self.windows.iter().filter_map(|(id,r)|(r.parent==parent).then_some(*id)).collect()
+        self.windows.iter().filter_map(|(id,r)|in_set(r,parent,false).then_some(*id)).collect()
+    }
+    /// The sibling set `id` belongs to, bottom-to-top, itself included. # C: O(windows)
+    pub fn sibling_set_of(&self,id:WindowId)->Vec<WindowId> {
+        let Some(record)=self.get(id) else {return Vec::new();};
+        let (parent,message)=(record.parent,record.message_only);
+        self.windows.iter().filter_map(|(id,r)|in_set(r,parent,message).then_some(*id)).collect()
+    }
+    /// Message-only windows, bottom-to-top. # C: O(windows)
+    pub fn message_windows(&self)->Vec<WindowId> {
+        self.windows.iter().filter_map(|(id,r)|in_set(r,None,true).then_some(*id)).collect()
     }
     /// Apply admitted state and notification changes under the canonical owner's exclusive lock.
     /// Callback-capable callers deliver WINDOWPOSCHANGED themselves after publication.
@@ -132,6 +147,7 @@ impl WindowManager {
         if order==PositionOrder::After(id) {return Ok(());}
         if order==PositionOrder::NotTopmost&&self.get(id).is_some_and(|r|r.ex_style&WS_EX_TOPMOST==0){return Ok(());}
         let index=self.windows.iter().position(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?;
+        let message=self.windows[index].1.message_only;
         let mut item=self.windows.remove(index);
         match order {
             PositionOrder::Topmost=>item.1.ex_style|=WS_EX_TOPMOST,
@@ -140,7 +156,7 @@ impl WindowManager {
                 if self.get(after).is_some_and(|r|r.ex_style&WS_EX_TOPMOST==0) {item.1.ex_style&=!WS_EX_TOPMOST;}
                 else {
                     let below=self.windows.iter().position(|(window,_)|*window==after)
-                        .and_then(|index|self.windows[..index].iter().rev().find(|(_,r)|r.parent==parent));
+                        .and_then(|index|self.windows[..index].iter().rev().find(|(_,r)|in_set(r,parent,message)));
                     if below.is_some_and(|(_,r)|r.ex_style&WS_EX_TOPMOST!=0){item.1.ex_style|=WS_EX_TOPMOST;}
                 }
             }
@@ -148,12 +164,12 @@ impl WindowManager {
         }
         let slot=match order {
             PositionOrder::After(after)=>self.windows.iter().position(|(window,_)|*window==after).unwrap_or(index.min(self.windows.len())),
-            PositionOrder::Bottom=>self.windows.iter().position(|(_,r)|r.parent==parent).unwrap_or(self.windows.len()),
+            PositionOrder::Bottom=>self.windows.iter().position(|(_,r)|in_set(r,parent,message)).unwrap_or(self.windows.len()),
             _=>{
                 let topmost=item.1.ex_style&WS_EX_TOPMOST!=0;
-                if !topmost {self.windows.iter().position(|(_,r)|r.parent==parent&&r.ex_style&WS_EX_TOPMOST!=0)
-                    .unwrap_or_else(||self.windows.iter().rposition(|(_,r)|r.parent==parent).map_or(self.windows.len(),|n|n+1))}
-                else {self.windows.iter().rposition(|(_,r)|r.parent==parent).map_or(self.windows.len(),|n|n+1)}
+                if !topmost {self.windows.iter().position(|(_,r)|in_set(r,parent,message)&&r.ex_style&WS_EX_TOPMOST!=0)
+                    .unwrap_or_else(||self.windows.iter().rposition(|(_,r)|in_set(r,parent,message)).map_or(self.windows.len(),|n|n+1))}
+                else {self.windows.iter().rposition(|(_,r)|in_set(r,parent,message)).map_or(self.windows.len(),|n|n+1)}
             }
         };
         self.windows.insert(slot,item);
