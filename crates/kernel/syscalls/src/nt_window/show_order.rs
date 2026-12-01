@@ -60,7 +60,7 @@ fn apply_for_current(id: WindowId, projection: ShowProjection) -> Option<Vec<(u6
     if !projection.raise { return Some(Vec::new()); }
     let mut stack = Vec::new();
     let mut previous = None;
-    for sibling in entry.state.position_siblings(record.parent).into_iter().rev() {
+    for sibling in entry.state.sibling_set_of(id).into_iter().rev() {
         let Some(r) = entry.state.get(sibling) else { continue; };
         if !r.presentation_ready { continue; }
         let insertion = previous.unwrap_or(if r.ex_style & WS_EX_TOPMOST != 0 { INSERT_TOPMOST } else { INSERT_TOP });

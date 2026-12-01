@@ -11,7 +11,14 @@ fn raw(window: Option<WindowId>) -> u64 { window.map_or(0, |window| window.raw()
 /// GetAncestor for the calling process. # C: O(N_processes + N_windows²)
 pub(crate) fn ancestor_for_current(hwnd: u64, kind: u32) -> u64 {
     let Some(window) = id(hwnd) else { return 0; };
-    raw(access::with_state(|state| state.ancestor(window, kind)).flatten())
+    // A window with no parent window is a child of the desktop window, or of
+    // the message-only top window when it was created under HWND_MESSAGE.
+    let Some((found, message_only)) = access::with_state(|state| (state.ancestor(window, kind), state.get(window).is_some_and(|r| r.message_only))) else { return 0; };
+    if found.is_none() && kind == ipc::win32_window::GA_PARENT {
+        let root = if message_only { crate::nt_window::desktop::resolve_message_for_current() } else { crate::nt_window::desktop::resolve_for_current() };
+        return root.map_or(0, u64::from);
+    }
+    raw(found)
 }
 
 /// ChildWindowFromPointEx. # C: O(N_processes + N_windows²)
@@ -30,6 +37,8 @@ pub(crate) fn window_from_point_for_current(x: i32, y: i32) -> (u64, i32) {
 /// FindWindowEx, resolving the class name to its atom first. A class name that
 /// names no registered class matches nothing. # C: O(N_processes + N_windows²)
 pub(crate) fn find_window_for_current(parent: u64, after: u64, class: Option<&[u16]>, title: Option<&[u16]>) -> u64 {
+    let message = parent == crate::nt_wine_window::HWND_MESSAGE
+        || parent != 0 && crate::nt_window::desktop::resolve_message_for_current().map(u64::from) == Some(parent);
     let parent = (parent != 0).then(|| id(parent)).flatten();
     let after = (after != 0).then(|| id(after)).flatten();
     raw(access::with_state(|state| {
@@ -37,7 +46,7 @@ pub(crate) fn find_window_for_current(parent: u64, after: u64, class: Option<&[u
             None => 0,
             Some(name) => match state.class_info(name) { Some((atom, _, _)) => atom, None => return None },
         };
-        state.find_child(parent, after, atom, title)
+        if message { state.find_message_window(after, atom, title) } else { state.find_child(parent, after, atom, title) }
     }).flatten())
 }
 

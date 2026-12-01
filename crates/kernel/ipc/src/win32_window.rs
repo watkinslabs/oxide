@@ -298,7 +298,11 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     pub dlg_info: u64,
     /// Whether the window is an MDI client, which is what makes the client
     /// info held in its extra area readable.
-    pub mdi_client: bool }
+    pub mdi_client: bool,
+    /// Created under HWND_MESSAGE: a child of the message-only top window,
+    /// never visible, never shown by the display, and a sibling only of other
+    /// message-only windows.
+    pub message_only: bool }
 
 
 const USER_ATOM_BASE: u16 = 0xc000;

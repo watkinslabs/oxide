@@ -16,7 +16,7 @@ const KEY_FLAGS: u32 = KEY_EXTENDED | KEY_PREVIOUS;
 const POINTER_FLAGS: u32 = 0x007f;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visible: bool, ready: bool }
+pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visible: bool, ready: bool, displayed: bool }
 
 fn window(hwnd: u64) -> Option<WindowId> { WindowId::from_raw(u32::try_from(hwnd).ok()?) }
 
@@ -72,7 +72,9 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         (b"parent", parent_rects.map_or(own, |(window, _)| window)),
         (b"parentclient", parent_rects.map_or(own, |(_, client)| client))]);
     Some(Snapshot { rect: wire_rect(rect)?,
-        parent: record.parent.or(record.owner).map_or(0, |id| id.raw() as u64), title, visible: record.visible, ready: record.presentation_ready })
+        parent: record.parent.or(record.owner).map_or(0, |id| id.raw() as u64), title, visible: record.visible, ready: record.presentation_ready,
+        // A message-only window has no place on the display.
+        displayed: !record.message_only })
 }
 
 fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>, ()> {
@@ -250,7 +252,7 @@ mod live {
     /// # C: O(windows + title) + bounded ACK wait; # Sleeps: yes
     pub(crate) fn publish_create_current(hwnd: u64, style: u32, exstyle: u32) -> Result<(), TransportError> {
         let (group, value) = current_snapshot(hwnd, style, exstyle)?;
-        if value.ready { return Ok(()); }
+        if value.ready || !value.displayed { return Ok(()); }
         publish(&group, Opcode::Create, hwnd, value.create_payload(style, exstyle).ok_or(TransportError::Invalid)?)?;
         let result = set_ready(&group, hwnd, true)
             .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title))

@@ -132,7 +132,7 @@ fn commit(mut p:PendingPosition)->u64 {
         let mut stack=alloc::vec::Vec::new();
         if p.request.order.is_some(){
             let mut previous=None;
-            for sibling in entry.state.position_siblings(record.parent).into_iter().rev(){
+            for sibling in entry.state.sibling_set_of(id).into_iter().rev(){
                 let Some(r)=entry.state.get(sibling)else{continue;};
                 if !r.presentation_ready{continue;}
                 let insertion=previous.unwrap_or(if r.ex_style&WS_EX_TOPMOST!=0 {u64::MAX}else{0});

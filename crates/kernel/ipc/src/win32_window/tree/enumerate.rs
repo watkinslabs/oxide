@@ -22,8 +22,8 @@ impl WindowManager {
             (None, _) => for id in self.siblings_top_first(None) { self.append_hwnd(&mut found, id, filter.thread); },
             (Some(window), true) => self.append_descendants(&mut found, window, filter.thread),
             (Some(window), false) => {
-                let Some(record) = self.get(window) else { return found };
-                let siblings = self.siblings_top_first(record.parent);
+                if self.get(window).is_none() { return found; }
+                let siblings = self.sibling_set_top_first(window);
                 let start = siblings.iter().position(|sibling| *sibling == window).unwrap_or(siblings.len());
                 for id in &siblings[start..] { self.append_hwnd(&mut found, *id, filter.thread); }
             }
@@ -50,13 +50,22 @@ impl WindowManager {
     /// text is empty. # C: O(N_windows² + N_title)
     pub fn find_child(&self, parent: Option<WindowId>, after: Option<WindowId>, class_atom: u16,
         title: Option<&[u16]>) -> Option<WindowId> {
-        let siblings = self.siblings_top_first(parent);
+        self.find_in(self.siblings_top_first(parent), after, class_atom, title)
+    }
+
+    /// FindWindowEx under HWND_MESSAGE: the same search over the message-only
+    /// windows. # C: O(N_windows² + N_title)
+    pub fn find_message_window(&self, after: Option<WindowId>, class_atom: u16, title: Option<&[u16]>) -> Option<WindowId> {
+        let mut siblings = self.message_windows();
+        siblings.reverse();
+        self.find_in(siblings, after, class_atom, title)
+    }
+
+    fn find_in(&self, siblings: Vec<WindowId>, after: Option<WindowId>, class_atom: u16, title: Option<&[u16]>) -> Option<WindowId> {
         let start = match after {
             None => 0,
-            Some(child) => {
-                if self.get(child)?.parent != parent { return None; }
-                siblings.iter().position(|sibling| *sibling == child)? + 1
-            }
+            // `after` must be one of these siblings, or nothing is found.
+            Some(child) => siblings.iter().position(|sibling| *sibling == child)? + 1,
         };
         siblings[start..].iter().copied().find(|id| {
             let Some(record) = self.get(*id) else { return false };

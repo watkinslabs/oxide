@@ -23,3 +23,13 @@ pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32
     if owner.is_some() { entry.state.set_popup_owner(window, owner).map_err(|_| ())?; }
     Ok(())
 }
+
+/// Mark a window created under HWND_MESSAGE before its create callbacks run,
+/// so it is never published to the display. # C: O(processes + windows)
+pub(crate) fn set_message_only_current(hwnd: u64) -> Result<(), ()> {
+    let current = sched::live::current().ok_or(())?;
+    let window = valid_window(hwnd).ok_or(())?;
+    let mut entries = GUI.lock();
+    let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
+    entry.state.set_message_only(window).map_err(|_| ())
+}

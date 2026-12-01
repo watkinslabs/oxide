@@ -22,6 +22,7 @@ pub(crate) mod window_raw;
 pub(crate) mod station_raw;
 mod geometry;
 mod create_menu;
+pub(crate) use create_menu::HWND_MESSAGE;
 mod hwnd_param;
 mod long_raw;
 mod class_raw;
