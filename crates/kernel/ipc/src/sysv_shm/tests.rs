@@ -307,3 +307,5 @@ fn shmat_overlap_requires_remap() {
     assert_eq!(plan.addr, Some(0x4000_0000));
     assert!(plan.fixed);
 }
+
+mod recreate;
