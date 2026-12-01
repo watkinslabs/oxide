@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use crate::cmds::run;
 
-const SOURCES: [&str; 22] = [
+const SOURCES: [&str; 23] = [
     "userspace/wait_diff/main.c",
     "userspace/wait_diff/common.c",
     "userspace/wait_diff/sleep.c",
@@ -24,6 +24,7 @@ const SOURCES: [&str; 22] = [
     "userspace/wait_diff/sysv_sem.c",
     "userspace/wait_diff/sysv_msg.c",
     "userspace/wait_diff/sysv_shm.c",
+    "userspace/wait_diff/shm_share.c",
     "userspace/wait_diff/openat2_resolve.c",
 ];
 

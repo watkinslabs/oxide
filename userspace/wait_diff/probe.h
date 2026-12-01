@@ -244,6 +244,7 @@ void probe_groupsig(void);
 void probe_sysv_sem(void);
 void probe_sysv_msg(void);
 void probe_sysv_shm(void);
+void probe_shm_share(void);
 void probe_openat2_resolve(void);
 
 #endif
