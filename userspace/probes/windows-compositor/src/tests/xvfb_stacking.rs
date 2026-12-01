@@ -27,8 +27,13 @@ fn preceding_sibling_projection_preserves_complete_top_to_bottom_order() {
     unsafe { ffi::xcb_disconnect(conn); }
 }
 
+/// Top-level order belongs to the window manager. A decorated window is
+/// reparented into its frame, so the client-named sibling is not its X sibling:
+/// a sibling request is refused by the server and, forwarded to the manager,
+/// names a window it does not stack. No request of either kind is sent; only a
+/// window becoming topmost asks to be raised.
 #[test]
-fn reparented_top_levels_send_original_sibling_request_to_window_manager() {
+fn top_level_sibling_insertion_sends_no_stacking_request() {
     let server = xvfb();
     let mut backend = Backend::connect(Some(&server.display)).unwrap();
     create(&mut backend, 0xb1, 0);
@@ -36,35 +41,45 @@ fn reparented_top_levels_send_original_sibling_request_to_window_manager() {
     let first = backend.xid_for(0xb1).unwrap();
     let second = backend.xid_for(0xb2).unwrap();
     let (conn, root) = unsafe { connect(&server.display) };
+    let mut frames = Vec::new();
     for xid in [first, second] {
         unsafe {
             let frame = ffi::xcb_generate_id(conn);
             ffi::xcb_create_window(conn, 0, frame, root, 0, 0, 80, 60, 0,
                 ffi::WINDOW_CLASS_INPUT_OUTPUT, 0, 0, ptr::null());
             ffi::xcb_reparent_window(conn, xid, frame, 0, 0);
+            frames.push(frame);
         }
     }
     unsafe {
         ffi::xcb_change_window_attributes(conn, root, ffi::CW_EVENT_MASK, &ffi::SUBSTRUCTURE_NOTIFY);
         child_order(conn, root); // Round trip orders reparenting and event selection before backend request.
     }
-    backend.position(0xb2, Some(0xb1), false).expect("top-level sibling request must reach window manager after reparenting");
-    unsafe { child_order(conn, root); }
-    let mut request = None;
+    let before = unsafe { child_order(conn, root) };
+    backend.position(0xb2, Some(0xb1), false).expect("a top-level sibling insertion is not a stacking failure");
+    backend.position(0xb1, Some(1), false).expect("a top-level bottom insertion is not a stacking failure");
+    assert_eq!(unsafe { child_order(conn, root) }, before);
+    let mut requests = 0;
     loop {
         let event = unsafe { ffi::xcb_poll_for_event(conn) };
         if event.is_null() { break; }
-        let bytes = unsafe { std::slice::from_raw_parts(event.cast::<u8>(), 32) };
-        if bytes[0] & 0x7f == CONFIGURE_REQUEST { request = Some(<[u8; 32]>::try_from(bytes).unwrap()); }
+        if unsafe { *event.cast::<u8>() } & 0x7f == CONFIGURE_REQUEST { requests += 1; }
         unsafe { libc::free(event.cast()); }
     }
-    let event = request.expect("successful submission must emit a configure request, not silently ignore stacking");
-    let word = |at: usize| u32::from_ne_bytes(event[at..at + 4].try_into().unwrap());
-    assert_eq!(event[0], CONFIGURE_REQUEST | 0x80);
-    assert_eq!(event[1], ffi::STACK_BELOW as u8);
-    assert_eq!((word(4), word(8), word(12)), (root, second, first));
-    assert_eq!(u16::from_ne_bytes(event[26..28].try_into().unwrap()), ffi::CONFIGURE_SIBLING | ffi::CONFIGURE_STACK_MODE);
+    assert_eq!(requests, 0, "top-level stacking must not be forwarded to the window manager with a sibling");
     unsafe { ffi::xcb_disconnect(conn); }
+}
+
+#[test]
+fn restack_projection_raises_only_toplevels_becoming_top() {
+    use crate::x11::position::{restack_for, Restack};
+    assert_eq!(restack_for(0, true), Restack::Raise);
+    assert_eq!(restack_for(u64::MAX, true), Restack::Raise);
+    assert_eq!(restack_for(u64::MAX - 1, true), Restack::Raise);
+    assert_eq!(restack_for(1, true), Restack::None);
+    assert_eq!(restack_for(0x10_0004, true), Restack::None);
+    assert_eq!(restack_for(1, false), Restack::Lower);
+    assert_eq!(restack_for(0x10_0004, false), Restack::Below(0x10_0004));
 }
 
 #[test]
@@ -78,6 +93,6 @@ fn server_destroyed_top_level_is_an_error_not_a_window_manager_request() {
         ffi::xcb_destroy_window(conn, backend.xid_for(0xb2).unwrap());
         child_order(conn, root);
     }
-    assert!(matches!(backend.position(0xb2, Some(0xb1), false), Err(crate::BackendError::X11)));
+    assert!(matches!(backend.position(0xb2, Some(0), false), Err(crate::BackendError::X11)));
     unsafe { ffi::xcb_disconnect(conn); }
 }

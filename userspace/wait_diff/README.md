@@ -87,6 +87,9 @@ green boot look like evidence.
 | `sysvdt1page` | `shmdt` -> one-page `munmap` (the historical shmdt bug) |
 | `sysvdtbase` | the shmdt-rejection cases get the real attach base |
 | `sysvnofork` | no forked second attach for the `shm_nattch` case |
+| `shmsplit` | the reader's view of the shared object is replaced by private memory |
+| `shmnowrite` | the writer never writes the shared object |
+| `shmstale` | the resize reader keeps reading the removed segment |
 
 `latency|*` is the only area whose records depend on how FAST the guest is
 rather than on what it decided, so its two buckets are conformance claims, not

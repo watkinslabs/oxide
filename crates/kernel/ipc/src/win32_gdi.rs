@@ -99,7 +99,7 @@ pub use font::{FontRecord, FontQuery, LOGFONTW_BYTES};
 #[cfg(test)]
 #[path = "win32_gdi/tests/font_lifetime.rs"]
 mod font_lifetime_tests;
-pub use stock::{stock_object, stock_by_handle, StockDescription, StockObject, StockFont, StockBrush, StockPen, StockStyle, DEFAULT_DC_FONT_HANDLE, DEFAULT_PALETTE, DEFAULT_PALETTE_HANDLE};
+pub use stock::{stock_object, stock_by_handle, StockDescription, StockObject, StockFont, StockBrush, StockPen, StockStyle, DEFAULT_DC_FONT_HANDLE, DEFAULT_PALETTE, DEFAULT_PALETTE_HANDLE, DEFAULT_BITMAP, DEFAULT_BITMAP_HANDLE};
 pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
 #[path = "win32_gdi/pen.rs"]
 mod pen;
