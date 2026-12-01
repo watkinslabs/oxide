@@ -59,7 +59,10 @@ impl Mount {
             && sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE == 0 {
             return Err(MountError::UnsupportedFeature);
         }
-        Ok(crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors))
+        Ok(crate::mount_opts::Ext4Behaviour {
+            grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
+            ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
+        })
     }
 
     /// Open the filesystem with its behavioural options ALREADY decided.

@@ -89,6 +89,8 @@ impl Ext4Behaviour {
             OPT_NODISCARD => { flag(val)?; self.discard = false; }
             OPT_DELALLOC => { flag(val)?; self.delalloc = true; }
             OPT_NODELALLOC => { flag(val)?; self.delalloc = false; }
+            "grpid" | "bsdgroups" => { flag(val)?; self.grpid = true; }
+            "nogrpid" | "sysvgroups" => { flag(val)?; self.grpid = false; }
             "bsddf" => { flag(val)?; self.minix_df = false; }
             "minixdf" => { flag(val)?; self.minix_df = true; }
             OPT_BLOCK_VALIDITY => { flag(val)?; self.block_validity = true; }
