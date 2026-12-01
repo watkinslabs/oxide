@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 685** — 662 `OPEN`, 23 `IN-PROGRESS`.
+**Live issue count: 687** — 664 `OPEN`, 23 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1139,3 +1139,5 @@ representation, including every subauthority.
 | KI-1133 | OPEN | DEFECT | high | Notepad main window loses its GNOME frame (title bar) after the menu/dialog steps of acceptance | accB3711-base: before-token screenshot framed "Untitled - Notepad" at y=109; after-token the main window sits at (63,115) with no frame. Mechanism not yet diagnosed; KI-0689 (management decided once) is a suspect. | B3711-notepad-child-window-display |
 | KI-1134 | OPEN | DEFECT | med | Striped garbage band (horizontal black/white lines) left on screen behind the Open dialog after menu/dialog steps | accB3711-base after-token screenshot region x122-900 y420-675. Unattributed: candidate is a top-level whose retained compositor surface was never filled or a destroyed window still mapped. | B3711-notepad-child-window-display |
 | KI-1135 | OPEN | DEFECT | low | Kernel sends compositor Destroy (and Caret) records for windows the compositor never created (message-only windows), producing refusals | accB3711-base: hwnd 0x10001c parent=HWND_MESSAGE reject-metadata at 48.158, Destroy refused InvalidCommand at 48.173; six Caret (op 8) refusals at 33.5-33.8 for 0x100002/0x200002. | B3711-notepad-child-window-display |
+| KI-1136 | OPEN | DEFECT | med | Pointer trails: several stale cursor images left drawn over Notepad during dialog steps | accB3711-fix screen-2549214-about.ppm: 5+ arrow cursor copies around (455-545,330-365) after menu/dialog interaction. Related KI-0821 (guest keeps last cursor shape). Not yet diagnosed. | B3711-notepad-child-window-display |
+| KI-1137 | OPEN | MISSING | high | File Open dialog renders empty Look-in combo, empty toolbar buttons and an empty file list | accB3711-fix screen-2549214-open-from-menu-dialog.png: list area blank grey, three toolbar buttons drawn as bare separators, Look-in combo empty. Also KI-1132 extent refusal on same dialog (frame 658x425 vs X 658x422 at 44.956). | B3711-notepad-child-window-display |
