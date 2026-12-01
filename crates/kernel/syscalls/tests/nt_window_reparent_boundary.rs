@@ -9,6 +9,13 @@ mod access{
     pub(crate) fn with_state<T>(f:impl FnOnce(&WindowManager)->T)->Option<T>{Some(STATE.with(|s|f(&s.borrow())))}
     pub(crate) fn with_state_mut<T>(f:impl FnOnce(&mut WindowManager)->T)->Option<T>{Some(STATE.with(|s|f(&mut s.borrow_mut())))}
 }
+// The desktop object's two roots and the HWND_MESSAGE pseudo-handle the
+// production parent query answers with.
+const DESKTOP_ROOT:u32=0x20;const MESSAGE_ROOT:u32=0x22;
+mod nt_window{pub(crate) mod desktop{
+    pub(crate) fn resolve_for_current()->Option<u32>{Some(super::super::DESKTOP_ROOT)}
+    pub(crate) fn resolve_message_for_current()->Option<u32>{Some(super::super::MESSAGE_ROOT)}}}
+mod nt_wine_window{pub(crate) const HWND_MESSAGE:u64=(-3i64) as u64;}
 mod bridge{
     use super::*;
     pub(crate) fn publish_reparent_current(hwnd:u64)->Result<(),()>{

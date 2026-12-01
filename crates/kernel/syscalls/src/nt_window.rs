@@ -274,6 +274,12 @@ mod native_input;
 // Module manifest: dispatch routes canonical GUI operations; menu owns menu adapters.
 #[path = "nt_window/dispatch.rs"]
 mod dispatch;
+// The one default window procedure: every default-procedure message enters here.
+#[cfg(target_os = "oxide-kernel")]
+#[path = "nt_window/def_window_proc.rs"]
+mod def_window_proc;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use def_window_proc::{for_current as def_window_proc_for_current, show_owned_popups};
 // A show projects a stack and an activation beside the visibility it changes.
 #[cfg(target_os = "oxide-kernel")]
 #[path = "nt_window/show_order.rs"]

@@ -48,6 +48,9 @@ mod dc_lease;
 pub use dc_lease::DcLeaseContext;
 #[path = "win32_window/redraw.rs"]
 mod redraw;
+#[path = "win32_window/def_proc.rs"]
+pub mod def_proc;
+pub use def_proc::{default_notify_format, DefaultAction};
 #[path = "win32_window/expose.rs"]
 mod expose;
 #[path = "win32_window/pump_profile.rs"]
@@ -184,6 +187,10 @@ pub const WM_NCCREATE: u32 = 0x0081;
 pub const WM_NCDESTROY: u32 = 0x0082;
 pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_NCACTIVATE: u32 = 0x0086;
+pub const WM_NOTIFYFORMAT: u32 = 0x0055;
+/// WM_NOTIFYFORMAT answers: notifications in ANSI or in Unicode.
+pub const NFR_ANSI: i64 = 1;
+pub const NFR_UNICODE: i64 = 2;
 pub const WM_PAINT: u32 = 0x000f;
 pub const WM_QUIT: u32 = 0x0012;
 pub const WM_SETFOCUS: u32 = 0x0007;
@@ -302,7 +309,9 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// Created under HWND_MESSAGE: a child of the message-only top window,
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
-    pub message_only: bool }
+    pub message_only: bool,
+    /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
+    pub nc_active: bool }
 
 
 const USER_ATOM_BASE: u16 = 0xc000;
@@ -429,43 +438,10 @@ fn same_name(left: &[u16], right: &[u16]) -> bool {
     })
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum DefaultWindowResult {
-    Return(i64),
-    RequestDestroy,
-    /// Default WM_PAINT handling begins and ends a paint that draws nothing:
-    /// the background is erased, the damage validated and the result
-    /// presented. Without it the damage survives and the message is offered
-    /// again immediately.
-    ValidatePaint,
-}
-
 /// Return whether DispatchMessage must enter a window procedure. WM_QUIT is
 /// consumed by the message loop and is never delivered to a window procedure.
 /// # C: O(1)
 pub const fn dispatches_to_window_proc(message: u32) -> bool { message != WM_QUIT }
-
-pub fn default_window_proc(message: u32) -> DefaultWindowResult {
-    match message {
-        WM_CLOSE => DefaultWindowResult::RequestDestroy,
-        WM_NCCREATE => DefaultWindowResult::Return(1),
-        WM_PAINT => DefaultWindowResult::ValidatePaint,
-
-        WM_NCHITTEST => DefaultWindowResult::Return(HTCLIENT as i64),
-        WM_NCACTIVATE => DefaultWindowResult::Return(1),
-        _ => DefaultWindowResult::Return(0),
-    }
-}
-
-/// Apply default handling that depends on canonical window geometry. # C: O(1)
-pub fn default_window_proc_for_rect(message: u32, rect: WindowRect, lparam: i64) -> DefaultWindowResult {
-    if message != WM_NCHITTEST { return default_window_proc(message); }
-    let point = lparam as u64;
-    let x = (point as u16 as i16) as i32;
-    let y = ((point >> 16) as u16 as i16) as i32;
-    let inside = x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
-    DefaultWindowResult::Return(if inside { HTCLIENT as i64 } else { HTNOWHERE as i64 })
-}
 
 #[cfg(test)]
 #[path = "win32_window/tests/state.rs"]

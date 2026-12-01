@@ -92,6 +92,10 @@ mod builtin_classes {
 }
 mod nt_window {
     use super::*;
+    // No message-only creation in these cases: the root is absent and
+    // marking a window message-only is never reached.
+    pub mod desktop { pub fn resolve_message_for_current() -> Option<u32> { None } }
+    pub fn set_message_only_current(_: u64) -> Result<(), ()> { panic!("message-only creation not covered by this fixture") }
     pub(crate) use create_lifecycle::CreateStructArgs;
     pub enum CreateReturnConvention { RawHandle }
     pub fn begin_create_lifecycle_for_current(hwnd: u64, params: CreateStructArgs, _: CreateReturnConvention) -> u64 {

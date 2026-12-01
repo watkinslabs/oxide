@@ -274,12 +274,17 @@ def type_token(conn):
     type_text(conn, TOKEN)
 
 
-def desktop_launch_command(readback=False, gdi_trace=False):
+def desktop_launch_command(readback=False, gdi_trace=False, wine_debug=""):
     settings = []
     if readback:
         settings.append(b'OXIDE_COMPOSITOR_READBACK=1')
     if gdi_trace:
         settings.append(b'OXIDE_GDI_TRACE=1')
+    if wine_debug:
+        # The value reaches a shell command line: only the WINEDEBUG grammar.
+        if not re.fullmatch(r"[A-Za-z0-9_.:+,-]+", wine_debug):
+            die("OXIDE_NOTEPAD_WINEDEBUG may contain only letters, digits and _ . : + , -")
+        settings.append(b'WINEDEBUG=' + wine_debug.encode())
     if not settings:
         return DESKTOP_LAUNCH
     return DESKTOP_LAUNCH.replace(b'/usr/local/bin/windows-notepad-smoke',
@@ -293,7 +298,8 @@ def launch_on_desktop(uart, reader, qmp_sock, deadline, guest=None):
     leave_overview(qmp_sock, deadline, "launch")
     screenshot(qmp_sock, "gnome-before-notepad")
     uart.sendall(desktop_launch_command(os.environ.get("OXIDE_NOTEPAD_READBACK", "0") == "1",
-                                       os.environ.get("OXIDE_NOTEPAD_GDI_TRACE", "0") == "1"))
+                                       os.environ.get("OXIDE_NOTEPAD_GDI_TRACE", "0") == "1",
+                                       os.environ.get("OXIDE_NOTEPAD_WINEDEBUG", "")))
 
 
 def ocr_raw(path):

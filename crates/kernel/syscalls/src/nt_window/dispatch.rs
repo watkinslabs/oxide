@@ -1,10 +1,6 @@
 use super::*;
-#[path="mouse_activate.rs"] mod mouse_activate;
-#[path="set_cursor.rs"] mod set_cursor;
 #[path="retrieval_status.rs"] mod retrieval_status;
 
-const WM_NCPAINT: u32 = 0x0085;
-const WM_NCCALCSIZE: u32 = 0x0083;
 
 /// Dispatch one GUI call against the current NT process. `None` means this is
 /// not a window service and lets the main NT dispatcher continue its ladder.
@@ -17,35 +13,9 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
     let operation = nt::decode_window(call).ok()?;
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
+    // Every default-procedure message has one owner.
     if let NtWindowCall::DefaultProc { hwnd, message, wparam, lparam } = operation {
-        if message == ipc::win32_window::WM_SETCURSOR { return Some(set_cursor::for_current(hwnd, wparam, lparam)); }
-        if message == ipc::win32_window::hardware::WM_MOUSEACTIVATE { return Some(mouse_activate::for_current(hwnd, wparam, lparam)); }
-        if let Some(result) = control_color::for_current(message, wparam) { return Some(result); }
-        if let Some(result) = erase_background::kernel::for_current(message, hwnd, wparam) { return Some(result); }
-        if message == ipc::win32_window::WM_PAINT { return Some(default_paint::for_current(hwnd)); }
-        // The menu bar owns its band of the nonclient area: its size, its
-        // pixels, and the two entries into menu tracking.
-        if message == WM_NCPAINT {
-            // The frame the window draws for itself goes on before the bar:
-            // the bar's band is inside it, and a bar drawn first is drawn
-            // over by the frame that surrounds it.
-            let _ = nonclient_frame::nc_paint_for_current(hwnd);
-            // A launched run rewrote this thread's frame: the font backend
-            // reads its payload out of the syscall return, so the redirect
-            // status is what this nonclient message answers.
-            if let Some(status) = menu_raw::bar::nc_paint_for_current(hwnd) { return Some(status); }
-        }
-        if message == WM_NCCALCSIZE {
-            // The frame's own band comes off first and the menu bar's band
-            // off what is left, which is the order the two are drawn in.
-            let framed = nonclient_frame::nc_calc_size_for_current(hwnd, lparam as u64).is_some();
-            if let Some(result) = menu_raw::bar::nc_calc_size_for_current(hwnd, lparam as u64) { return Some(result); }
-            if framed { return Some(0); }
-        }
-        if message == ipc::win32_window::WM_NCHITTEST {
-            if let Some(hit) = menu_raw::bar::hit_test_for_current(hwnd, lparam) { return Some(hit as i64 as u64); }
-        }
-        if let Some(result) = menu_raw::bar::default_proc_for_current(hwnd, message, wparam, lparam) { return Some(result); }
+        return Some(def_window_proc::for_current(hwnd, message, wparam, lparam));
     }
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
     if crate::nt_compositor::monitors_current().is_none() {
@@ -89,27 +59,8 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
             let mut paint_dcs = Vec::new();
             state.expire_timers(timekeeper::monotonic_ns());
             let outcome = match operation {
-                NtWindowCall::DefaultProc { hwnd, message, wparam: _, lparam } => {
-                    if hwnd > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
-                    let result = match rect_query::default_proc_state(state, hwnd as u32, message, lparam) {
-                        ipc::win32_window::DefaultWindowResult::Return(value) => value as u64,
-                        // WM_PAINT is answered before this lock by the real
-                        // BeginPaint/EndPaint sequence (default_paint).
-                        ipc::win32_window::DefaultWindowResult::ValidatePaint => STATUS_SUCCESS,
-                        ipc::win32_window::DefaultWindowResult::RequestDestroy => {
-                            if hwnd != 0 {
-                                let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
-                                let windows = state.destruction_order(window).unwrap_or_default();
-                                paint_dcs.extend(windows.iter().filter_map(|window| state.paint_session(*window).ok().map(|session| session.dc).filter(|dc| *dc != 0)));
-                                let Ok((_, released)) = state.destroy_with_property_atoms(window) else { return Some(STATUS_INVALID_HANDLE); };
-                                atoms.extend(released);
-                                cleanup.extend(windows.into_iter().rev().map(|window| window.raw()));
-                            }
-                            STATUS_SUCCESS
-                        }
-                    };
-                    (Some(result), None, None)
-                }
+                // Answered before the lock by the one default window procedure.
+                NtWindowCall::DefaultProc { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Create { parent, wndproc } => {
                     if parent > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
                     // A top-level window names the desktop window as its

@@ -26,6 +26,13 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn menu_of(raw: u64) -> Option<MenuId> { u32::try_from(raw).ok().and_then(MenuId::from_raw) }
 fn window_of(raw: u64) -> Option<WindowId> { u32::try_from(raw).ok().and_then(WindowId::from_raw) }
 
+/// WM_CANCELMODE's menu half: drop the keyboard menu latch and end any
+/// tracked menu. # C: O(N_windows); # Sleeps: yes
+pub(crate) fn cancel_mode() -> u64 {
+    let _ = with_entry(|entry| entry.key_menu = Default::default());
+    end_menu()
+}
+
 /// Cancel any menu this thread is tracking, telling the tracking window to
 /// leave its modal loop. # C: O(N_windows); # Sleeps: yes
 fn end_menu() -> u64 {

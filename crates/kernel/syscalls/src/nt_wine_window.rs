@@ -136,12 +136,6 @@ const WINE_ENABLE_MENU_ITEM: u64 = 0x13a7;
 const WINE_SET_MENU: u64 = 0x1569;
 const WINE_THUNKED_MENU_ITEM_INFO: u64 = 0x15d0;
 const WM_TIMER: u32 = 0x0113;
-const WM_SETTEXT: u64 = 0x000c;
-const WM_GETTEXT: u64 = 0x000d;
-const WM_GETTEXTLENGTH: u64 = 0x000e;
-const WM_NCCREATE: u64 = 0x0081;
-const WM_NCDESTROY: u64 = 0x0082;
-const WM_NCACTIVATE: u64 = 0x0086;
 // `struct win_proc_params` from Wine's ntuser.h.  The layout is stable for
 // the x86-64 client ABI used by the image: pointers are eight bytes, followed
 // by the 32-bit message/flag fields.

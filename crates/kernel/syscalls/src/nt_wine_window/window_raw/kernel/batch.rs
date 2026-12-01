@@ -49,17 +49,12 @@ fn end(handle: u64) -> u64 {
     win_bool(true)
 }
 
-/// Showing or hiding owned popups reaches each one through the canonical
-/// show path. # C: O(N_windows² )
+/// ShowOwnedPopups: the default procedure's owner shows or hides each one.
+/// # C: O(N_windows²)
 fn show_owned_popups(owner_window: u64, show: bool) -> u64 {
-    for popup in owner::owned_popups_for_current(owner_window, show) {
-        crate::nt_wine_window::placement::show(popup as u64, if show { SW_SHOWNORMAL } else { SW_HIDE });
-    }
+    crate::nt_window::show_owned_popups(owner_window, show);
     win_bool(true)
 }
-
-const SW_HIDE: u64 = 0;
-const SW_SHOWNORMAL: u64 = 1;
 
 /// The internal position query answers the placement's show command and fills
 /// the normal rectangle and minimized point the caller asked for.

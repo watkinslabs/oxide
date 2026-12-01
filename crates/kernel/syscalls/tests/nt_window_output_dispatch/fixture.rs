@@ -160,7 +160,8 @@ mod nt_window{
     mod paint_cleanup{pub fn window_for_current(_:u64){}}
     // The pump profile reports to the console, which this fixture has none of.
     mod pump_profile{pub fn note_retrieval(){}}
-    mod send{pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::{Continuation,SendOutcome,send_resumable_current};}
+    mod send{pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::{Continuation,SendOutcome,send_resumable_current};
+        pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     pub(crate) use crate::position_fixture as position;
     mod nonclient_frame {
         pub fn nc_paint_for_current(_:u64)->Option<u64>{panic!("nonclient paint not covered by this fixture")}
@@ -170,7 +171,8 @@ mod nt_window{
         pub fn nc_paint_for_current(_:u64)->Option<u64>{None}
         pub fn nc_calc_size_for_current(_:u64,_:u64)->Option<u64>{None}
         pub fn hit_test_for_current(_:u64,_:i64)->Option<i16>{None}
-        pub fn default_proc_for_current(_:u64,_:u32,_:u64,_:i64)->Option<u64>{None}}}
+        pub fn default_proc_for_current(_:u64,_:u32,_:u64,_:i64)->Option<u64>{None}}
+        pub fn cancel_mode_for_current()->u64{panic!("menus not covered by this fixture")}}
     pub(super) mod hardware{
         mod delivery {
             use crate::{sched, timekeeper};
@@ -185,6 +187,15 @@ mod nt_window{
     // Visibility publication for a show goes through the show projection.
     mod show_order{pub fn publish_for_current(_:u64,_:u64,_:bool)->Result<(),()>{Ok(())}}
     pub mod production{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/dispatch.rs"));}
+    // The one default window procedure, compiled from production; effects
+    // this fixture does not drive are seams that fail if reached.
+    type GuiEntry=Entry;
+    mod def_window_proc{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/def_window_proc.rs"));}
+    pub(crate) use production::dispatch;
+    mod redraw{pub fn for_current(_:u64,_:u64,_:u64,_:u32)->u64{panic!("redraw not covered by this fixture")}}
+    mod user_input{pub fn release_capture_for_current()->bool{panic!("capture not covered by this fixture")}}
+    fn window_text_length_for_current(_:u64)->Option<u64>{panic!("text not covered by this fixture")}
+    fn owned_popups_for_current(_:u64,_:bool)->Vec<u32>{panic!("owned popups not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
         let hwnd=entry.state.create(task.tid as u64,None,0).unwrap();
         entry.state.set_rect(hwnd,ipc::win32_window::WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();

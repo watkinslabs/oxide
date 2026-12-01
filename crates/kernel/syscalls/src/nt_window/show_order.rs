@@ -50,7 +50,7 @@ fn apply_for_current(id: WindowId, projection: ShowProjection) -> Option<Vec<(u6
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    let record = entry.state.get(id)?;
+    entry.state.get(id)?;
     let rect = entry.state.rect(id)?;
     let change = WindowPosition { window: id, rect, client: None,
         order: projection.raise.then_some(PositionOrder::Top), visible: None,

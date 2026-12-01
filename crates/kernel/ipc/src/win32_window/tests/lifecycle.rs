@@ -261,34 +261,36 @@ use super::tests::message;
         assert!(clipboard.open(22, None).is_ok());
     }
 
+fn one_window() -> (WindowManager, WindowId) {
+    let mut w = WindowManager::new();
+    let id = w.create(7, None, 0x1000).unwrap();
+    w.set_rect(id, WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
+    (w, id)
+}
+
 #[test]
 fn default_handling_admits_a_window_at_nccreate() {
     // Measured in the guest: an application called DefWindowProc for
     // WM_NCCREATE, received 0, returned it, and the create was torn down with
     // WM_NCDESTROY two milliseconds later. FALSE from this message is the
-    // documented way to abort creation, so the default must answer TRUE or no
-    // application can ever open a window.
-    assert_eq!(default_window_proc(WM_NCCREATE), DefaultWindowResult::Return(1));
+    // documented way to abort creation, so the default must answer TRUE for
+    // a creation that carries its create struct.
+    let (w, id) = one_window();
+    assert_eq!(w.default_action(id, WM_NCCREATE, 0, 0x1000), Some(DefaultAction::Return(1)));
+    assert_eq!(w.default_action(id, WM_NCCREATE, 0, 0), Some(DefaultAction::Return(0)));
 }
 
 #[test]
 fn default_handling_completes_a_window_at_ncdestroy() {
-    assert_eq!(default_window_proc(WM_NCDESTROY), DefaultWindowResult::Return(0));
-}
-
-#[test]
-fn nccreate_keeps_its_answer_when_geometry_is_known() {
-    // The geometry-aware entry only specialises hit testing; every other
-    // message must reach the same answer, including the one that admits the
-    // window. A window with a rect is exactly the case a real create hits.
-    let rect = WindowRect { left: 0, top: 0, right: 640, bottom: 480 };
-    assert_eq!(default_window_proc_for_rect(WM_NCCREATE, rect, 0), DefaultWindowResult::Return(1));
+    let (w, id) = one_window();
+    assert_eq!(w.default_action(id, WM_NCDESTROY, 0, 0), Some(DefaultAction::Return(0)));
 }
 
 #[test]
 fn an_unhandled_message_still_answers_zero() {
     // The admission above must not become a blanket TRUE.
-    assert_eq!(default_window_proc(0x7fff), DefaultWindowResult::Return(0));
+    let (w, id) = one_window();
+    assert_eq!(w.default_action(id, 0x7fff, 0, 0), None);
 }
 
 #[test]
@@ -298,14 +300,16 @@ fn default_handling_of_a_paint_validates_the_window() {
     // message was offered again immediately - tens of thousands of times.
     // Default paint handling has to consume the damage the way an empty
     // BeginPaint/EndPaint pair does.
-    assert_eq!(default_window_proc(WM_PAINT), DefaultWindowResult::ValidatePaint);
+    let (w, id) = one_window();
+    assert_eq!(w.default_action(id, WM_PAINT, 0, 0), Some(DefaultAction::Paint));
 }
 
 #[test]
 fn only_paint_asks_for_validation() {
     // Validation clears damage, so it must not leak to other messages.
+    let (w, id) = one_window();
     for message in [WM_NCCREATE, WM_NCDESTROY, WM_NCACTIVATE, 0x7fff] {
-        assert_ne!(default_window_proc(message), DefaultWindowResult::ValidatePaint,
+        assert_ne!(w.default_action(id, message, 0, 0), Some(DefaultAction::Paint),
             "message {message:#x} must not validate the window");
     }
 }
