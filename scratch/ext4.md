@@ -201,7 +201,14 @@ cluster charges the complete cluster to `i_blocks`/quota; later blocks and
 implied mappings charge zero. Only the first fresh owner may free that cluster
 on publication failure, so a failed later insertion cannot clear a bitmap bit
 under an earlier mapping. Extent-tree metadata charging remains separate and
-still needs cluster-unit migration before writable admission.
+is now cluster-owned too: each node is allocated independently, as Linux does
+through `ext4_new_meta_blocks`, and therefore cannot share a cluster with a
+separately retired sibling. Insert, range-edit, rollback, contraction and replay
+charge one cluster per metadata node while data-release accounting deduplicates
+physical clusters. Journal homes and extent-node writes remain block-based;
+BIGALLOC does not multiply those credits by the cluster ratio. Writable
+admission remains closed for legacy mapping, xattr/external-value accounting,
+remaining feature consumers and independent media proof.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|

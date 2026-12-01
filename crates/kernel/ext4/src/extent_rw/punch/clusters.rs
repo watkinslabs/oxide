@@ -2,7 +2,7 @@
 
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::ops::Range;
-use crate::{Superblock, MountError};
+use crate::{inode::Extent, Superblock, MountError};
 use crate::extent_rw::collect::PhysRun;
 
 /// Expand only wholly unreferenced candidate clusters into physical blocks.
@@ -38,6 +38,46 @@ pub(super) fn releasable_cluster_blocks(
         out.extend(cluster..end);
     }
     Ok(out)
+}
+
+/// Count distinct allocation clusters named by physical blocks. # C: O(N log N)
+pub(super) fn physical_cluster_count(sb: &Superblock, blocks: &[u64]) -> Result<u64, MountError> {
+    let mut clusters = BTreeSet::new();
+    for &block in blocks {
+        if block >= sb.blocks_count() { return Err(MountError::BadBlock); }
+        clusters.insert(sb.block_to_cluster(block));
+    }
+    Ok(clusters.len() as u64)
+}
+
+/// Count distinct physical allocation clusters covered by extent records.
+/// Ranges are merged after sorting, so implied mappings into an already-owned
+/// cluster are counted once without walking every data block. # C: O(N log N)
+pub(super) fn extent_cluster_count(sb: &Superblock, extents: &[Extent]) -> Result<u64, MountError> {
+    let mut ranges = Vec::with_capacity(extents.len());
+    for extent in extents {
+        let len = u64::from(extent.real_len());
+        if len == 0 { return Err(MountError::CorruptExtentTree); }
+        let start = extent.start_lba();
+        let last = start.checked_add(len - 1).ok_or(MountError::BadBlock)?;
+        if last >= sb.blocks_count() { return Err(MountError::BadBlock); }
+        ranges.push((sb.block_to_cluster(start), sb.block_to_cluster(last) + 1));
+    }
+    ranges.sort_unstable();
+    let mut total = 0u64;
+    let mut current: Option<(u64, u64)> = None;
+    for (start, end) in ranges {
+        match current {
+            Some((lo, hi)) if start <= hi => current = Some((lo, hi.max(end))),
+            Some((lo, hi)) => {
+                total = total.checked_add(hi - lo).ok_or(MountError::BadBlock)?;
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((lo, hi)) = current { total = total.checked_add(hi - lo).ok_or(MountError::BadBlock)?; }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -84,5 +124,20 @@ mod tests {
         let extents = [run(0, 80, 2), run(20, 86, 2)];
         assert!(releasable_cluster_blocks(&sb(), &extents, 0..2, &[80, 81])
             .unwrap().is_empty());
+    }
+
+    fn extent(logical: u32, phys: u64, len: u16) -> Extent {
+        Extent { block: logical, len, start_hi: (phys >> 32) as u16, start_lo: phys as u32 }
+    }
+
+    #[test]
+    fn extent_accounting_merges_shared_and_adjacent_clusters() {
+        let extents = [extent(0, 80, 2), extent(20, 86, 4), extent(40, 96, 8)];
+        assert_eq!(extent_cluster_count(&sb(), &extents).unwrap(), 3);
+    }
+
+    #[test]
+    fn physical_release_accounting_deduplicates_cluster_blocks() {
+        assert_eq!(physical_cluster_count(&sb(), &[80, 81, 87, 96]).unwrap(), 2);
     }
 }

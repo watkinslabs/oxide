@@ -219,7 +219,7 @@ impl Mount {
             Some(inode::parse_extent_idx(&i_block, &hdr, 0).ok_or(MountError::NotFound)?.leaf_lba())
         } else { None };
         let hint_group = Self::extent_hint_group(self, &leaf_extents, logical);
-        let spb = u64::from(self.sb.sectors_per_block());
+        let metadata_sectors = self.sb.sectors_per_cluster();
         // Linux charges each allocation as it happens, never a prediction:
         // block allocation charges quota BEFORE handing out the block, and
         // that same charge call is what updates i_blocks — so i_blocks and
@@ -266,11 +266,12 @@ impl Mount {
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }
         // A single external leaf whose merged records fit in the inode can be
-        // dropped in this transaction. One data block replaces one metadata
-        // block, so both the sector count and the quota charge stay constant.
+        // dropped in this transaction. Retire that node's allocation cluster;
+        // the data owner's independent charge may be one cluster or zero for
+        // an implied mapping.
         if let Some(leaf) = only_leaf.filter(|_| simulated_extents.len() <= 4 && prepared.is_empty()) {
             Self::write_inline_extents(&mut i_block, inode::ExtentHeader { max: 4, ..hdr }, &simulated_extents);
-            let collapsed = data_charged.checked_sub(spb).ok_or(MountError::BadBlock)?;
+            let collapsed = data_charged.checked_sub(metadata_sectors).ok_or(MountError::BadBlock)?;
             if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, collapsed) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
@@ -286,7 +287,7 @@ impl Mount {
             Ok(v) => v,
             Err(e) => return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e)),
         };
-        let charged_i_blocks = data_charged.checked_add(u64::from(extra_meta_sectors)).ok_or(MountError::BadBlock)?;
+        let charged_i_blocks = data_charged.checked_add(extra_meta_sectors).ok_or(MountError::BadBlock)?;
         if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, charged_i_blocks) {
             return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
         }

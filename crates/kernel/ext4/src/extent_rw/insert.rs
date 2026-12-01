@@ -1,6 +1,5 @@
 use crate::inode::{self, Extent, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
-use crate::balloc::reserve::ReserveFlags;
 use crate::jbd2::StagedBlock;
 use alloc::vec::Vec;
 
@@ -16,9 +15,9 @@ impl Mount {
         logical: u32,
         new_extent: Extent,
         hint_group: u32, path: &mut Vec<StagedBlock>,
-    ) -> Result<(u32, Vec<u64>), MountError> {
+    ) -> Result<(u64, Vec<u64>), MountError> {
         let bs = self.sb.block_size as usize;
-        let spb = self.sb.sectors_per_block();
+        let metadata_sectors = self.sb.sectors_per_cluster();
         let child_n = Self::inline_child_index_for_insert(i_block, &hdr, logical)?;
         let child_idx = inode::parse_extent_idx(i_block, &hdr, child_n).ok_or(MountError::NotFound)?;
         let mut child = self.insert_into_extent_node(ino, gen, child_idx.leaf_lba(), hdr.depth - 1, logical, new_extent, hint_group, path)?;
@@ -48,26 +47,28 @@ impl Mount {
             return Err(MountError::ExtentTreeFull);
         }
 
-        // Linux's extent split asks mballoc for the metadata run as one
-        // request.  Keep the pair atomic so a second node is not needlessly
-        // selected from another group after the first allocation succeeds.
-        let meta = match self.alloc_blocks_flags(hint_group, 2, ReserveFlags::METADATA_NOFAIL) {
-            Ok(meta) if meta.len() == 2 => meta,
-            Ok(meta) => {
-                #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-                crate::balloc::log_alloc_no_space(b"extent-split-meta", 2, meta.len() as u64, 0);
-                self.free_allocated_blocks(&meta);
-                self.free_allocated_blocks(&child.allocated_meta_blocks);
-                return Err(MountError::NoSpace);
-            }
+        // Linux calls ext4_new_meta_blocks once per extent node. On BIGALLOC
+        // each node consequently owns a distinct allocation cluster; placing
+        // two independently retired nodes in one cluster would make either
+        // free invalidate the other.
+        let left_lba = match self.alloc_block_nofail(hint_group) {
+            Ok(block) => block,
             Err(e) => {
                 self.free_allocated_blocks(&child.allocated_meta_blocks);
                 return Err(e);
             }
         };
-        let left_lba = meta[0];
-        let right_lba = meta[1];
-        extra_meta_sectors += spb * 2;
+        let right_lba = match self.alloc_block_nofail(hint_group) {
+            Ok(block) => block,
+            Err(e) => {
+                self.free_allocated_blocks(&[left_lba]);
+                self.free_allocated_blocks(&child.allocated_meta_blocks);
+                return Err(e);
+            }
+        };
+        extra_meta_sectors = extra_meta_sectors.checked_add(
+            metadata_sectors.checked_mul(2).ok_or(MountError::BadBlock)?)
+            .ok_or(MountError::BadBlock)?;
 
         let mut left_buf = alloc::vec![0u8; bs];
         let left_hdr = inode::ExtentHeader {
@@ -129,7 +130,7 @@ impl Mount {
         hint_group: u32, path: &mut Vec<StagedBlock>,
     ) -> Result<ExtentInsertResult, MountError> {
         let bs = self.sb.block_size as usize;
-        let spb = self.sb.sectors_per_block();
+        let metadata_sectors = self.sb.sectors_per_cluster();
         let mut buf = self.read_metadata_block(lba)?;
         let hdr = inode::parse_extent_header_slice(&buf)?;
         if hdr.depth != depth {
@@ -186,7 +187,7 @@ impl Mount {
             return Ok(ExtentInsertResult {
                 first_block: left[0].block,
                 split: Some(Self::idx_for_lba(right[0].block, right_lba)),
-                extra_meta_sectors: spb,
+                extra_meta_sectors: metadata_sectors,
                 allocated_meta_blocks: alloc::vec![right_lba],
             });
         }
@@ -235,7 +236,8 @@ impl Mount {
                 return Err(e);
             }
         };
-        extra_meta_sectors += spb;
+        extra_meta_sectors = extra_meta_sectors.checked_add(metadata_sectors)
+            .ok_or(MountError::BadBlock)?;
         let mut right_buf = alloc::vec![0u8; bs];
         let right_hdr = inode::ExtentHeader {
             magic: inode::EXT4_EXT_MAGIC,
@@ -306,8 +308,8 @@ impl Mount {
         hdr: &inode::ExtentHeader,
         logical: u32,
         inserted_leaf_entries: usize,
-    ) -> Result<u32, MountError> {
-        let spb = self.sb.sectors_per_block();
+    ) -> Result<u64, MountError> {
+        let metadata_sectors = self.sb.sectors_per_cluster();
         let mut ancestors: Vec<(u16, u16)> = Vec::new();
         ancestors.push((hdr.entries, hdr.max));
 
@@ -336,16 +338,18 @@ impl Mount {
             depth -= 1;
         }
 
-        let mut extra = spb;
+        let mut extra = metadata_sectors;
         for (level, (entries, max)) in ancestors.iter().rev().enumerate() {
             if (*entries as usize) < (*max as usize) {
                 return Ok(extra);
             }
             if level == ancestors.len() - 1 {
                 if hdr.depth >= EXT4_MAX_EXTENT_DEPTH { return Err(MountError::ExtentTreeFull); }
-                return Ok(extra + spb * 2);
+                return extra.checked_add(
+                    metadata_sectors.checked_mul(2).ok_or(MountError::BadBlock)?)
+                    .ok_or(MountError::BadBlock);
             }
-            extra += spb;
+            extra = extra.checked_add(metadata_sectors).ok_or(MountError::BadBlock)?;
         }
         Ok(extra)
     }
@@ -372,7 +376,7 @@ impl Mount {
     ) -> Result<u32, MountError> {
         let bs = self.sb.block_size as usize;
         let gen = Self::inode_generation(ino_bytes);
-        let spb = self.sb.sectors_per_block();
+        let metadata_sectors = self.sb.sectors_per_cluster();
         let mut extents = Self::inline_extents(i_block, &hdr)?;
         if Self::extent_vec_contains(&extents, logical) {
             // A coupled directory publication requires a genuinely new map;
@@ -428,8 +432,8 @@ impl Mount {
             if extents.len() > leaf_max as usize {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], MountError::ExtentTreeFull));
             }
-            extra_meta_sectors = spb;
-            let charged_i_blocks = data_charged.checked_add(u64::from(spb)).ok_or(MountError::BadBlock)?;
+            extra_meta_sectors = metadata_sectors;
+            let charged_i_blocks = data_charged.checked_add(metadata_sectors).ok_or(MountError::BadBlock)?;
             if let Err(e) = self.account_i_blocks_delta64(ino, data_charged, charged_i_blocks) {
                 return Err(self.rollback_insert_charge(ino, prev_i_blocks, data_charged, &[], e));
             }
@@ -469,7 +473,8 @@ impl Mount {
             };
             inode::write_extent_idx(i_block, 0, &idx0);
         }
-        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block, new_size, data_charged.checked_add(u64::from(extra_meta_sectors)).ok_or(MountError::BadBlock)?, path, None) {
+        if let Err(e) = self.persist_inode_after_append(ino, ino_bytes, ino_byte_off, i_block,
+            new_size, data_charged.checked_add(extra_meta_sectors).ok_or(MountError::BadBlock)?, path, None) {
             if let Some(lba) = leaf_lba { let _ = self.free_unpublished_blocks(&[lba]); }
             return Err(e);
         }

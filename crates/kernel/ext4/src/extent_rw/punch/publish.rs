@@ -8,10 +8,12 @@ impl TreeEdit<'_> {
         -> Result<([u8; I_BLOCK_LEN], u64), MountError>
     {
         let root = self.apply(root, change)?;
-        self.finish_data_frees(change)?;
-        let spb = u64::from(self.mount.sb.sectors_per_block());
-        let added = (self.fresh.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
-        let removed = (self.freed.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
+        let retired_metadata = self.freed.len() as u64;
+        let removed_data = self.finish_data_frees(change)?;
+        let cluster_sectors = self.mount.sb.sectors_per_cluster();
+        let added = (self.fresh.len() as u64).checked_mul(cluster_sectors).ok_or(MountError::BadBlock)?;
+        let removed = retired_metadata.checked_mul(cluster_sectors)
+            .and_then(|metadata| metadata.checked_add(removed_data)).ok_or(MountError::BadBlock)?;
         let sectors = old.checked_add(added).and_then(|sectors| sectors.checked_sub(removed)).ok_or(MountError::BadBlock)?;
         Ok((root, sectors))
     }
@@ -138,10 +140,10 @@ impl Mount {
         let prepared = (|| {
             self.collect_extent_meta(ino, Self::inode_generation(raw), &old, &h, &mut edit.freed)?;
             let root = edit.replace(extents)?;
-            let blocks = extents.iter().try_fold(edit.fresh.len() as u64,
-                |sum, entry| sum.checked_add(u64::from(entry.real_len())).ok_or(MountError::BadBlock))?;
+            let data_clusters = super::clusters::extent_cluster_count(&self.sb, extents)?;
+            let blocks = data_clusters.checked_add(edit.fresh.len() as u64).ok_or(MountError::BadBlock)?;
             let xattrs = u64::from(self.xattr_sectors(raw)?);
-            let sectors = blocks.checked_mul(u64::from(self.sb.sectors_per_block()))
+            let sectors = blocks.checked_mul(self.sb.sectors_per_cluster())
                 .and_then(|sectors| sectors.checked_add(xattrs))
                 .ok_or(MountError::BadBlock)?;
             Ok((root, sectors))

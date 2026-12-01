@@ -204,19 +204,24 @@ impl<'a> TreeEdit<'a> {
     /// Convert detached data blocks to the allocation clusters that have no
     /// retained mapping in this inode. Extent-tree metadata remains in
     /// `freed` and is handled by its own allocation owner. # C: O(extents + detached blocks)
-    pub(super) fn finish_data_frees(&mut self, change: Change<'_>) -> Result<(), MountError> {
-        if self.data_freed.is_empty() { return Ok(()); }
+    pub(super) fn finish_data_frees(&mut self, change: Change<'_>) -> Result<u64, MountError> {
+        if self.data_freed.is_empty() { return Ok(0); }
         if !self.mount.sb.has_bigalloc() {
+            let sectors = u64::try_from(self.data_freed.len()).ok()
+                .and_then(|blocks| blocks.checked_mul(u64::from(self.mount.sb.sectors_per_block())))
+                .ok_or(MountError::BadBlock)?;
             self.freed.append(&mut self.data_freed);
-            return Ok(());
+            return Ok(sectors);
         }
         let Change::Punch { first, end } = change else { return Err(MountError::BadBlock); };
         let inode = self.mount.read_inode(self.ino)?;
         let extents = self.mount.collect_inode_phys_extents(&inode)?;
         let detached = core::mem::take(&mut self.data_freed);
-        self.freed.extend(super::clusters::releasable_cluster_blocks(
-            &self.mount.sb, &extents, first..end, &detached)?);
-        Ok(())
+        let released = super::clusters::releasable_cluster_blocks(
+            &self.mount.sb, &extents, first..end, &detached)?;
+        let clusters = super::clusters::physical_cluster_count(&self.mount.sb, &released)?;
+        self.freed.extend(released);
+        clusters.checked_mul(self.mount.sb.sectors_per_cluster()).ok_or(MountError::BadBlock)
     }
 
     pub(super) fn abort(self) -> Result<(), MountError> {

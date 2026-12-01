@@ -54,7 +54,7 @@ pub const EXTENT_LEN_MAX: u16 = 0x8000;
 struct ExtentInsertResult {
     first_block: u32,
     split: Option<crate::inode::ExtentIdx>,
-    extra_meta_sectors: u32,
+    extra_meta_sectors: u64,
     allocated_meta_blocks: alloc::vec::Vec<u64>,
 }
 
