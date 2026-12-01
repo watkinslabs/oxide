@@ -48,7 +48,7 @@ fn compatible_features(disk: &Arc<dyn BlockDevice>) -> u32 {
     u32::from_le_bytes(request.buffer[offset..offset + 4].try_into().unwrap())
 }
 
-fn retry_recovered_xattr(recovery: abort::Recovered, ino: u32, value: &[u8],
+fn retry_recovered_xattr(recovery: abort::recovery::Recovered, ino: u32, value: &[u8],
     qid: Kqid, before_sectors: u64, before_quota: u64) {
     let inode = recovery.fs.state().wrap_file(ino).unwrap();
     inode.setxattr("user.big", value.to_vec(), false, false).expect("recovered mount accepts retry");

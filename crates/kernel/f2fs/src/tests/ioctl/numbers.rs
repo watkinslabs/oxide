@@ -54,31 +54,10 @@ fn the_generic_commands_this_filesystem_answers_carry_their_defined_numbers() {
 }
 
 #[test]
-fn the_encryption_commands_carry_their_defined_numbers() {
-    assert_eq!(SET_ENCRYPTION_POLICY, 0x800c_6613);
-    assert_eq!(GET_ENCRYPTION_PWSALT, 0x4010_6614);
-    assert_eq!(GET_ENCRYPTION_POLICY, 0x400c_6615);
-    assert_eq!(GET_ENCRYPTION_POLICY_EX, 0xc009_6616);
-    assert_eq!(ADD_ENCRYPTION_KEY, 0xc050_6617);
-    assert_eq!(REMOVE_ENCRYPTION_KEY, 0xc040_6618);
-    assert_eq!(REMOVE_ENCRYPTION_KEY_ALL_USERS, 0xc040_6619);
-    assert_eq!(GET_ENCRYPTION_KEY_STATUS, 0xc080_661a);
-    assert_eq!(GET_ENCRYPTION_NONCE, 0x8010_661b);
-}
-
-#[test]
 fn the_verity_commands_carry_their_defined_numbers() {
     assert_eq!(ENABLE_VERITY, 0x4080_6685);
     assert_eq!(MEASURE_VERITY, 0xc004_6686);
     assert_eq!(READ_VERITY_METADATA, 0xc028_6687);
-}
-
-/// The two oldest encryption commands have direction bits that contradict
-/// what they do. Nothing may read the payload direction off the number.
-#[test]
-fn the_oldest_encryption_commands_have_inverted_direction_bits() {
-    assert_eq!(ioc_dir(SET_ENCRYPTION_POLICY), IOC_READ);
-    assert_eq!(ioc_dir(GET_ENCRYPTION_POLICY), IOC_WRITE);
 }
 
 #[test]

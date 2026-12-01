@@ -376,10 +376,10 @@ pub(super) fn handle_tty_ioctl(
                 Some(cred) => cred,
                 None => return -(Errno::Esrch.as_i32() as i64),
             };
-            let file = match vfs::File::new_at(slave, dentry, flags - vfs::OpenFlags::O_CLOEXEC, peer_mnt_id, cred) {
+            let file = match vfs::file::open_file_at(slave, dentry,
+                flags - vfs::OpenFlags::O_CLOEXEC, peer_mnt_id, cred, None) {
                 Ok(file) => file, Err(error) => return -(error as i64),
             };
-            if let Err(error) = file.open_hook() { return -(error as i64); }
             match fdt.alloc_limit(file, cur.nofile_soft()) {
                 Ok(fd) => {
                     if flags.contains(vfs::OpenFlags::O_CLOEXEC) { let _ = fdt.set_cloexec(fd, true); }

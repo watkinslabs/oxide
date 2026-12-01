@@ -21,6 +21,7 @@ fn disk_mount(image: &[u8]) -> Mount {
 
 fn four_groups(groups: [(u64, u64, u64); 4]) -> Mount {
     let mut mount = disk_mount(IMAGE);
+    let superblock_offset = mount.superblock_offset();
     let sb = &mut mount.sb;
     sb.first_data_block = 1;
     sb.block_size = 1024;
@@ -40,7 +41,7 @@ fn four_groups(groups: [(u64, u64, u64); 4]) -> Mount {
             descriptor[32 + offset..36 + offset].copy_from_slice(&((block >> 32) as u32).to_le_bytes());
         }
     }
-    mount.system_zones = build_system_zones(sb, &descriptors);
+    mount.system_zones = build_system_zones(sb, superblock_offset, &descriptors);
     mount
 }
 

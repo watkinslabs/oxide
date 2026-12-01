@@ -135,8 +135,8 @@ fn install_current_with_fdt(fdt: Option<std::sync::Arc<FdTable>>) {
 struct DirData { kids: std::collections::BTreeMap<String, InodeRef> }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &vfs::inode::Inode, name: &str) -> vfs::KResult<InodeRef> {
-        inode.private::<DirData>().unwrap().kids.get(name).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &vfs::inode::Inode, name: &str) -> vfs::KResult<vfs::InodeHold> {
+        inode.private::<DirData>().unwrap().kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {

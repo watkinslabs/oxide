@@ -9,6 +9,17 @@ use super::sync_file::{fs_err, ext4_sync_file};
 pub(crate) struct Ext4RegFileOps;
 
 impl FileOps for Ext4RegFileOps {
+    /// Require the data key and enforce the parent/child policy boundary. # C: xattr I/O + key setup
+    fn on_open_file(&self, file: &vfs::File) -> KResult<()> {
+        crate::rootfs::inode::crypt::require_key(file.inode())?;
+        if let Some(parent) = file.dentry().parent().and_then(|d| d.inode()) {
+            if !crate::rootfs::inode::crypt::permitted(&parent, file.inode())? {
+                return Err(VfsError::Eperm);
+            }
+        }
+        Ok(())
+    }
+
     fn mmap_dax_frame(&self, inode: &Inode, off: u64) -> Option<u64> {
         crate::rootfs::inode::dax::mmap_frame(inode, off)
     }
@@ -25,6 +36,10 @@ impl FileOps for Ext4RegFileOps {
     /// share the synchronous mapping owner. Inline data and journal-data files
     /// remain excluded, matching Linux's `ext4_dio_alignment()` contract.
     fn can_odirect(&self, inode: &Inode) -> bool {
+        if inode.i_flags() & vfs::inode::S_ENCRYPTED != 0
+            && !inode.crypt_info_as::<fscrypt::Info>().is_some_and(|info| info.uses_inline_crypto()) {
+            return false;
+        }
         inode.private::<Ext4FileData>().is_some_and(|d| {
             let flags = d.raw_flags.load(Ordering::Acquire);
             dio_inode_supported(flags)
@@ -33,7 +48,11 @@ impl FileOps for Ext4RegFileOps {
     }
 
     fn direct_io_alignment(&self, file: &vfs::File) -> usize {
-        file.inode().private::<Ext4FileData>().map_or(0, |d| d.st.mount.dev.block_size() as usize)
+        file.inode().private::<Ext4FileData>().map_or(0, |d| {
+            if file.inode().i_flags() & vfs::inode::S_ENCRYPTED != 0 {
+                d.st.mount.sb.block_size as usize
+            } else { d.st.mount.dev.block_size() as usize }
+        })
     }
 
     /// Extent/device direct read, after draining overlapping buffered writes.
@@ -44,6 +63,10 @@ impl FileOps for Ext4RegFileOps {
         // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
+        let crypt = match crate::rootfs::inode::crypt::require_key(file.inode()) {
+            Ok(info) => info,
+            Err(error) => return Some(Err(error)),
+        };
         let _dio = d.begin_dio();
         let _inode_lock = if d.st.mount.behaviour().dio_read_nolock_enabled() {
             None
@@ -64,7 +87,7 @@ impl FileOps for Ext4RegFileOps {
             Ok(inode) => inode,
             Err(e) => return Some(Err(fs_err(&d.st, e))),
         };
-        Some(d.st.mount.direct_read(&inode, off, buf).map_err(|e| fs_err(&d.st, e)))
+        Some(d.st.mount.direct_read(&inode, off, buf, crypt.as_deref()).map_err(|e| fs_err(&d.st, e)))
     }
 
     /// Flush buffered data, write through ext4 allocation/device ownership,
@@ -76,6 +99,10 @@ impl FileOps for Ext4RegFileOps {
         // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
+        let crypt = match crate::rootfs::inode::crypt::require_key(file.inode()) {
+            Ok(info) => info,
+            Err(error) => return Some(Err(error)),
+        };
         let _mutation = match d.begin_swap_mutation(file.inode()) {
             Ok(m) => m,
             Err(e) => return Some(Err(e)),
@@ -98,7 +125,7 @@ impl FileOps for Ext4RegFileOps {
                 let finish = pos + limit as u64;
                 let write_chunk = || -> KResult<usize> {
                     let clean = d.frames.lock_clean_range(pos, finish).map_err(|_| VfsError::Eio)?;
-                    if d.st.mount.direct_overwrite(d.ino, pos, &buf[done..done + limit])
+                    if d.st.mount.direct_overwrite(d.ino, pos, &buf[done..done + limit], crypt.as_deref())
                         .map_err(|e| fs_err(&d.st, e))? {
                         invalidate_direct(&d, pos, finish);
                         return Ok(limit);
@@ -107,7 +134,7 @@ impl FileOps for Ext4RegFileOps {
                     let (length, handle, mapping, _activation) = d.frames.lock_write_window(pos, limit)
                         .map_err(|e| fs_err(&d.st, e))?;
                     if !d.frames.range_is_clean(pos, pos + length as u64) { return Ok(0); }
-                    let result = d.st.mount.direct_write(d.ino, pos, &buf[done..done + length]);
+                    let result = d.st.mount.direct_write(d.ino, pos, &buf[done..done + length], crypt.as_deref());
                     if result.is_ok() { invalidate_direct(&d, pos, pos + length as u64); }
                     drop(mapping);
                     handle.finish(result).map_err(|e| fs_err(&d.st, e))

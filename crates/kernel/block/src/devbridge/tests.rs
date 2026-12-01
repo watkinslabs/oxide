@@ -98,7 +98,7 @@ fn final_close_writes_back_the_device_cache() {
     let ops = vfs::lookup_blkdev(devt).unwrap();
     let sb = test_sb();
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     ops.open_file(devt, &file).unwrap();
     let d = registry::by_dev(devt.raw()).unwrap();
     ops.write(devt, 0, &[0xD4; 32]).unwrap();
@@ -156,7 +156,7 @@ fn f_op_iopoll_on_an_open_block_description_reaches_the_driver() {
     let devt = vfs::Devt(dev_t_of("vdp3", idx).unwrap());
     let sb = test_sb();
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     file.open_hook().expect("block description opens");
     let fop = file.inode().i_fop().clone();
     assert_eq!(fop.iopoll(&file), Some(1), "f_op->iopoll reaches the driver's poll");
@@ -285,7 +285,7 @@ fn f_op_submit_direct_on_an_open_block_description_reaches_the_driver() {
     let devt = vfs::Devt(dev_t_of("vdq5", idx).unwrap());
     let sb = test_sb();
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     file.open_hook().expect("block description opens");
     let (slot, done) = direct_probe();
     assert!(file.submit_direct(vfs::file_ops::DirectIo {
@@ -304,7 +304,7 @@ fn real_block_file_lifecycle_blocks_unregister_until_final_fput() {
     let devt = vfs::Devt(dev_t_of("vdt", idx).unwrap());
     let sb = test_sb();
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     file.open_hook().expect("block File ->open acquires generic opener");
     assert_eq!(opener_count("vdt"), Some(1));
     assert!(!registry::unregister("vdt"), "open file description blocks del_gendisk");
@@ -331,7 +331,7 @@ fn partition_file_lifecycle_blocks_parent_unregister() {
     let devt = vfs::Devt(registry::encode_dev(part.number_dev.major, part.number_dev.minor));
     let sb = test_sb();
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
-    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(node), OpenFlags::empty());
+    let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     file.open_hook().expect("partition file acquires parent opener");
     assert_eq!(opener_count(NAME), Some(1));
     assert!(registry::rescan_partitions(NAME).is_none(), "open partition blocks table replacement");

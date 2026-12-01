@@ -5,7 +5,7 @@ use crate::mount_opts::ErrorsPolicy;
 use crate::{Mount, MountError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ErrorPhase { Preparation, Data, Metadata, Journal, Checkpoint, Cleanup }
+pub(crate) enum ErrorPhase { Metadata, Journal, Checkpoint, Cleanup }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ErrorDisposition { Recoverable, Policy, Abort }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +41,7 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
         MountError::ReadOnly | MountError::JournalAborted => V::Erofs,
         MountError::NotDir => V::Enotdir,
         MountError::Inode(crate::InodeError::BadLen) | MountError::UnsupportedFeature => V::Einval,
+        MountError::Fscrypt(error) => V::from_posix_errno(error.errno().as_i32()),
         MountError::NotFound | MountError::DepthUnsupported | MountError::ExtentTreeFull | MountError::NotExtents => V::Eopnotsupp,
         MountError::Quota(error) => error,
         _ => V::Eio,
@@ -87,8 +88,7 @@ impl Mount {
         self.record_error(&error);
         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
         {
-            klog::write_raw(match phase { ErrorPhase::Preparation => b"[EXT4-ERROR preparation]",
-                ErrorPhase::Data => b"[EXT4-ERROR data]", ErrorPhase::Metadata => b"[EXT4-ERROR metadata]",
+            klog::write_raw(match phase { ErrorPhase::Metadata => b"[EXT4-ERROR metadata]",
                 ErrorPhase::Journal => b"[EXT4-ERROR journal]", ErrorPhase::Checkpoint => b"[EXT4-ERROR checkpoint]",
                 ErrorPhase::Cleanup => b"[EXT4-ERROR cleanup]" });
         }
@@ -133,7 +133,7 @@ impl Mount {
                 self.commit_batch_inner()?;
                 self.checkpoint_pending()?;
                 let handle = self.begin_sealed_journal(crate::JournalCredits::new(1, 0))?;
-                let stamped = self.metadata_modify_ranges(&[(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)],
+                let stamped = self.metadata_modify_ranges(&[(self.superblock_offset(), crate::superblock::SUPERBLOCK_LEN)],
                     |_, bytes| self.stamp_error_history(bytes, record));
                 drop(handle);
                 stamped?;
@@ -158,8 +158,9 @@ impl Mount {
     /// keep every recovery/state field other than the error bit intact.
     fn persist_error_history_direct(&self, record: ErrRecord) -> Result<(), MountError> {
         let bs = u64::from(self.sb.block_size);
-        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
-        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let superblock_offset = self.superblock_offset();
+        let lba = superblock_offset / bs;
+        let offset = (superblock_offset % bs) as usize;
         let _buffers = self.metadata_write_guards_for_lbas(&[lba]);
         let mut bytes = super::io::read_byte_range(&*self.dev, lba * bs, bs as usize)?;
         self.stamp_error_history(&mut bytes[offset..offset + crate::superblock::SUPERBLOCK_LEN], record)?;

@@ -9,7 +9,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use syscall::errno::Errno;
 
-use crate::ioctl::arg::KeySpec;
 use crate::ioctl::req::{decode, Extra, Req};
 use crate::ioctl::uapi::*;
 
@@ -116,41 +115,6 @@ fn a_synchronous_collection_is_told_apart_from_a_background_one() {
                Ok(Req::Gc { sync: true }));
 }
 
-/// The raw key travels past the size the command number encodes, so the copy
-/// layer fetches it separately. A count that does not match what the argument
-/// declared means the layer could not fetch it all.
-#[test]
-fn the_raw_key_arrives_beside_the_argument_and_must_match_its_declared_size() {
-    let mut b = vec![0u8; ADD_KEY_ARG_SIZE as usize];
-    put32(&mut b, ADD_KEY_SPECIFIER + SPEC_TYPE, KEY_SPEC_TYPE_IDENTIFIER);
-    put32(&mut b, ADD_KEY_RAW_SIZE, 32);
-    let x = Extra { first: vec![0xab; 32], second: Vec::new() };
-    match decode(ADD_ENCRYPTION_KEY, &b, &x, true).unwrap() {
-        Req::AddEncryptionKey { key, raw } => {
-            assert_eq!(key.raw_size, 32);
-            assert_eq!(raw.len(), 32);
-        }
-        other => panic!("wrong request: {other:?}"),
-    }
-    let short = Extra { first: vec![0xab; 16], second: Vec::new() };
-    assert!(matches!(decode(ADD_ENCRYPTION_KEY, &b, &short, true), Err(Errno::Efault)));
-}
-
-/// The two removal commands share one argument and differ only in reach.
-#[test]
-fn removing_for_one_user_and_for_all_users_share_one_argument() {
-    let mut b = vec![0u8; REMOVE_KEY_ARG_SIZE as usize];
-    put32(&mut b, REMOVE_KEY_SPECIFIER + SPEC_TYPE, KEY_SPEC_TYPE_IDENTIFIER);
-    let one = decode(REMOVE_ENCRYPTION_KEY, &b, &none(), true).unwrap();
-    let all = decode(REMOVE_ENCRYPTION_KEY_ALL_USERS, &b, &none(), true).unwrap();
-    assert_eq!(one, Req::RemoveEncryptionKey {
-        spec: KeySpec::Identifier([0u8; 16]), all_users: false,
-    });
-    assert_eq!(all, Req::RemoveEncryptionKey {
-        spec: KeySpec::Identifier([0u8; 16]), all_users: true,
-    });
-}
-
 /// The salt and the signature both arrive beside the argument, and both must
 /// match the lengths it declared.
 #[test]
@@ -220,9 +184,6 @@ fn the_argument_free_commands_decode_to_themselves() {
                         (RELEASE_COMPRESS_BLOCKS, Req::ReleaseCompressBlocks),
                         (RESERVE_COMPRESS_BLOCKS, Req::ReserveCompressBlocks),
                         (GET_COMPRESS_OPTION, Req::GetCompressOption),
-                        (GET_ENCRYPTION_POLICY, Req::GetEncryptionPolicy),
-                        (GET_ENCRYPTION_PWSALT, Req::GetEncryptionPwsalt),
-                        (GET_ENCRYPTION_NONCE, Req::GetEncryptionNonce),
                         (FS_IOC_GETFSLABEL, Req::GetFsLabel),
                         (FS_IOC_GETVERSION, Req::GetVersion)] {
         assert_eq!(decode(cmd, &[], &none(), true), Ok(want), "{cmd:#x}");

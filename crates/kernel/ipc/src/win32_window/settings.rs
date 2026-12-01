@@ -89,6 +89,20 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_repeat_and_desktop_pattern_round_trip() {
+        let mut settings = UserSettings::new();
+        assert!(settings.keyboard_auto_repeat());
+        assert!(settings.set_keyboard_auto_repeat(false));
+        assert!(!settings.keyboard_auto_repeat());
+        assert!(!settings.set_keyboard_auto_repeat(true));
+        assert!(settings.keyboard_auto_repeat());
+
+        assert!(settings.desk_pattern().is_empty());
+        settings.set_desk_pattern(&[65, 66, 67]);
+        assert_eq!(settings.desk_pattern(), &[65, 66, 67]);
+    }
+
+    #[test]
     fn caret_blink_setting_has_reference_default_and_round_trips_uint() {
         let mut settings = UserSettings::new();
         assert_eq!(settings.caret_blink_ms(), DEFAULT_CARET_BLINK_MS);

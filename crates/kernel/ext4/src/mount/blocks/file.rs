@@ -7,6 +7,12 @@ impl Mount {
     /// Read one logical file block, including sparse and inline data.
     /// # C: O(depth × entries + block size)
     pub fn read_file_block(&self, inode: &Inode, file_blk: u32) -> Result<Vec<u8>, MountError> {
+        self.read_file_block_crypt(inode, file_blk, None)
+    }
+
+    /// Read one logical file block as plaintext under its canonical fscrypt info. # C: O(depth + block size)
+    pub(crate) fn read_file_block_crypt(&self, inode: &Inode, file_blk: u32,
+        crypt: Option<&fscrypt::Info>) -> Result<Vec<u8>, MountError> {
         if inode.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
             let bs = self.sb.block_size as usize;
             let mut block = alloc::vec![0u8; bs];
@@ -22,7 +28,7 @@ impl Mount {
         if inode.is_dir() { return self.read_file_block_meta(inode, file_blk); }
         match self.resolve_pblock(inode, file_blk) {
             Ok(phys) => {
-                self.read_inode_data_blocks(inode, phys, 1)
+                self.read_plain_data_blocks(inode, phys, file_blk, 1, crypt)
             }
             // A hole (no extent) OR an UNWRITTEN (fallocate-preallocated) block
             // reads as zeros — Linux sparse/unwritten file-data semantics. This
@@ -47,6 +53,35 @@ impl Mount {
         Ok(data)
     }
 
+    /// Read mapped file contents as plaintext, selecting software or block-layer crypto once. # C: O(blocks)
+    fn read_plain_data_blocks(&self, inode: &Inode, phys: u64, logical: u32, blocks: u32,
+        crypt: Option<&fscrypt::Info>) -> Result<Vec<u8>, MountError> {
+        let Some(info) = crypt else { return self.read_inode_data_blocks(inode, phys, blocks) };
+        let bs = u64::from(self.sb.block_size);
+        if self.inode_data_mode(inode.mode, inode.i_flags).journals_data() {
+            return Err(MountError::BlockIo);
+        }
+        if info.uses_inline_crypto() {
+            let dev_bs = u64::from(self.dev.block_size());
+            let byte = phys.checked_mul(bs).ok_or(MountError::BlockIo)?;
+            let len = u64::from(blocks).checked_mul(bs).ok_or(MountError::BlockIo)?;
+            if dev_bs == 0 || byte % dev_bs != 0 || len % dev_bs != 0 {
+                return Err(MountError::BlockIo);
+            }
+            let count = u32::try_from(len / dev_bs).map_err(|_| MountError::BlockIo)?;
+            let first_unit = u64::from(logical) * bs / info.data_unit_size() as u64;
+            let ctx = info.crypt_ctx(first_unit).ok_or(MountError::BlockIo)?;
+            let mut req = block::BlockRequest::new_read(byte / dev_bs, count, self.dev.block_size())
+                .with_crypt(ctx);
+            block::crypto::submit_sync(&*self.dev, &mut req).map_err(|_| MountError::BlockIo)?;
+            return Ok(req.buffer);
+        }
+        let mut data = self.read_inode_data_blocks(inode, phys, blocks)?;
+        let first_unit = u64::from(logical) * bs / info.data_unit_size() as u64;
+        info.crypt_contents(first_unit, &mut data, false).map_err(MountError::Fscrypt)?;
+        Ok(data)
+    }
+
     /// Read up to `n_blks` file blocks starting at `first_blk`, coalescing each
     /// physically-contiguous mapping extent into ONE device read — the
     /// fault-readahead primitive. A run within one written extent is a single
@@ -55,6 +90,12 @@ impl Mount {
     /// `n_blks * block_size` bytes. # C: O(extents in range) device reads
     pub(crate) fn read_file_range(&self, inode: &Inode, first_blk: u32, n_blks: u32)
         -> Result<Vec<u8>, MountError>
+    { self.read_file_range_crypt(inode, first_blk, n_blks, None) }
+
+    /// Coalesced range read, decrypting only mapped runs and leaving holes zero.
+    /// # C: O(extents in range) device reads + O(mapped bytes)
+    pub(crate) fn read_file_range_crypt(&self, inode: &Inode, first_blk: u32, n_blks: u32,
+        crypt: Option<&fscrypt::Info>) -> Result<Vec<u8>, MountError>
     {
         let bs = self.sb.block_size as usize;
         if inode.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
@@ -80,14 +121,18 @@ impl Mount {
                 Ok((phys, run)) => {
                     #[cfg(feature = "debug-faultcost")]
                     { extent_ns = extent_ns.saturating_add(pmm::faultcost::stamp().saturating_sub(resolve_t0)); }
-                    let run = run.min(end - blk).max(1);
+                    let mut run = run.min(end - blk).max(1);
+                    if let Some(info) = crypt {
+                        run = u32::try_from(info.limit_io_blocks(u64::from(blk), u64::from(run)))
+                            .map_err(|_| MountError::BlockIo)?.max(1);
+                    }
                     // The two sources of BlockIo here answer to different
                     // subsystems — the extent tree and the device — and the
                     // caller collapses both into one label, so each says which
                     // it was.
                     #[cfg(feature = "debug-faultcost")]
                     let data_t0 = pmm::faultcost::stamp();
-                    let data = match self.read_inode_data_blocks(inode, phys, run)
+                    let data = match self.read_plain_data_blocks(inode, phys, blk, run, crypt)
                         .inspect_err(|_| crate::rootfs::framecache::fill_err(
                             b"run-read", inode.ino, blk as u64))
                     {

@@ -229,6 +229,12 @@ decl_lock_class! {
     // leaf. PROCESS CONTEXT ONLY: the softirq RX path must not take it, which
     // is why `net_secret` itself is lock-free atomics rather than living here.
     NetSecret    = 145,
+    // Per-boot fscrypt test key.  The lock is taken only while publishing or
+    // copying the fixed-size secret and may call the CSPRNG (207) on first
+    // use.  It is never held across allocation, filesystem I/O, or an inode
+    // lock, so the only nested tracked acquisition is the ascending CSPRNG
+    // leaf.
+    FscryptDummy = 146,
     // Loaded mandatory-access-control policy, SID table, decision cache and
     // enforcement state (`selinux::SecurityServer`). Ranked above every
     // subsystem lock a check can be taken under — inode, dentry, mount, fd

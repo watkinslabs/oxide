@@ -7,7 +7,7 @@ impl Mount {
     /// # C: O(N_extents) + N_blocks_freed I/O
     pub fn truncate_inode(&self, ino: u32, new_len: u64) -> Result<(), MountError> {
         let inode = self.read_inode(ino)?;
-        self.truncate_inode_inner(inode, inode.size, new_len, None, true, &mut None).map(|_| ())
+        self.truncate_inode_inner(inode, inode.size, new_len, None, true, true, &mut None).map(|_| ())
     }
 
     /// Buffered writes can extend i_size before writeback updates the disk inode.
@@ -15,7 +15,7 @@ impl Mount {
     pub(crate) fn truncate_file_inode(&self, ino: u32, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>)
         -> Result<u64, MountError>
     {
-        self.truncate_inode_inner(self.read_inode(ino)?, old_size, new_len, meta, true, &mut None)
+        self.truncate_inode_inner(self.read_inode(ino)?, old_size, new_len, meta, true, true, &mut None)
     }
 
     /// Final-deletion truncate releases physical-block quota at the same
@@ -27,11 +27,13 @@ impl Mount {
         if inode.i_blocks == 0 || inode.fast_symlink_target().is_some() || !(inode.is_reg() || inode.is_dir() || inode.is_link()) {
             return Ok(());
         }
-        self.truncate_inode_inner(inode, inode.size, 0, None, true, &mut None).map(|_| ())
+        self.truncate_inode_inner(inode, inode.size, 0, None, true, true, &mut None).map(|_| ())
     }
 
     /// # C: O(removed mapping windows + journal I/O)
-    pub(crate) fn truncate_inode_inner(&self, mut inode: inode::Inode, old_size: u64, new_len: u64, meta: Option<InodeMetaUpdate>, account_quota: bool, published: &mut Option<u64>)
+    pub(crate) fn truncate_inode_inner(&self, mut inode: inode::Inode, old_size: u64, new_len: u64,
+        meta: Option<InodeMetaUpdate>, account_quota: bool, backing_edges: bool,
+        published: &mut Option<u64>)
         -> Result<u64, MountError>
     {
         let bs = self.sb.block_size as u64;
@@ -44,12 +46,12 @@ impl Mount {
         }
         if new_len > old_size {
             // Growth exposes zeros without allocating the new EOF block.
-            if old_size % bs != 0 {
+            if backing_edges && old_size % bs != 0 {
                 self.zero_block_part(&inode, old_size, (new_len - old_size).min(bs - old_size % bs))?;
             }
             return self.set_inode_size_with_meta_count(ino, new_len, meta);
         }
-        if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 && new_len % bs != 0 {
+        if backing_edges && new_len % bs != 0 {
             self.zero_block_part(&inode, new_len, bs - new_len % bs)?;
         }
         // Even an unchanged EOF can have KEEP_SIZE extents beyond it.

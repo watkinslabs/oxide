@@ -26,7 +26,7 @@ use syscall::errno::Errno;
 use vfs::fs::{FileSystem, FsFlags, FsType};
 use syscalls::mount_dispatch::{dispatch_mount, mount_capable, MountCaps};
 use vfs::inode::Inode;
-use vfs::{Dentry, FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{Dentry, FileType, InodeBuilder, InodeHold, InodeOps, InodeRef, KResult, VfsError};
 
 #[path = "../../vfs/tests/common/mod.rs"]
 mod common;
@@ -64,7 +64,7 @@ fn new_ns() {
 
 struct RootDirOps;
 impl InodeOps for RootDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(plain_dir(0xC670_0100)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeHold> { Ok(InodeHold::adopt(plain_dir(0xC670_0100))) }
 }
 fn plain_dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755), std::sync::Arc::new(RootDirOps), vfs::default_file_ops()).build()
@@ -72,7 +72,7 @@ fn plain_dir(ino: u64) -> InodeRef {
 struct RootFs { tag: &'static str }
 impl FileSystem for RootFs {
     fn name(&self) -> &str { self.tag }
-    fn root(&self) -> Option<InodeRef> { Some(plain_dir(1)) }
+    fn root(&self) -> Option<InodeHold> { Some(InodeHold::adopt(plain_dir(1))) }
 }
 
 fn mount_tree(tag: &'static str) -> Arc<Dentry> {
@@ -90,8 +90,8 @@ const FAKE_ROOT_INO: u64 = 0xFEED_0001;
 const FAKE_CHILD_INO: u64 = 0xFEED_0002;
 struct FakeDevptsRootOps;
 impl InodeOps for FakeDevptsRootOps {
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
-        if n == "0" { Ok(fake_child()) } else { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeHold> {
+        if n == "0" { Ok(InodeHold::adopt(fake_child())) } else { Err(VfsError::Enoent) }
     }
 }
 fn fake_child() -> InodeRef {
@@ -103,7 +103,7 @@ fn fake_devpts_root() -> InodeRef {
 struct FakeDevptsFs;
 impl FileSystem for FakeDevptsFs {
     fn name(&self) -> &str { "devpts" }
-    fn root(&self) -> Option<InodeRef> { Some(fake_devpts_root()) }
+    fn root(&self) -> Option<InodeHold> { Some(InodeHold::adopt(fake_devpts_root())) }
 }
 fn register_fake_devpts() {
     let _ = vfs::fs::register_fs(FsType::new("devpts", 0, FsFlags::empty(), Box::new(|ty, _s, _t, _d, _, _: &[vfs::fs::FsParameter]| {

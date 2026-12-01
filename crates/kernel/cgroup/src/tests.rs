@@ -56,6 +56,30 @@ fn realize_tree_builds_target_independent_cgroup2_sb() {
 }
 
 #[test]
+fn cgroup2_single_superblock_has_vfs_owned_anonymous_device() {
+    use alloc::sync::Arc;
+    use vfs::fs::{active_superblock_from_filesystem, FsFlags, FsType};
+    const CGROUP2_MAGIC: u64 = 0x6367_7270;
+
+    let ty: Arc<dyn vfs::FileSystemType> = FsType::new(
+        "cgroup2-anon-device-test", CGROUP2_MAGIC, FsFlags::empty(),
+        alloc::boxed::Box::new(|_, _, _, _, _, _| unreachable!("direct realization")),
+    );
+    let (first_fs, first_root) = crate::realize_tree();
+    let first = active_superblock_from_filesystem(
+        ty.clone(), first_fs, Some(first_root), "cgroup2".to_string(), 0,
+    ).expect("first cgroup2 superblock");
+    let (second_fs, second_root) = crate::realize_tree();
+    let second = active_superblock_from_filesystem(
+        ty, second_fs, Some(second_root), "cgroup2".to_string(), 0,
+    ).expect("shared cgroup2 superblock");
+
+    assert!(Arc::ptr_eq(first.sb(), second.sb()), "one hierarchy owns one superblock");
+    assert_ne!(first.s_dev, CGROUP2_MAGIC, "s_dev is not cgroup2 statfs magic");
+    assert_eq!(vfs::kdev_major(first.s_dev as u32), 0, "cgroup2 owns one anonymous device");
+}
+
+#[test]
 fn root_mounts_with_all_controllers() {
     let mut t = Tree::new();
     assert!(t.mount_root());

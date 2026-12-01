@@ -20,7 +20,7 @@ impl Mount {
     fn gdt_slot<'a>(&self, group: u32, gdt: &'a [u8]) -> (u64, &'a [u8]) {
         let bs = self.sb.block_size as usize;
         let index = group as usize * gdt::desc_size_for(&self.sb) as usize / bs;
-        let off = crate::mount::gdt_block_byte_offset_for(&self.sb, index as u32);
+        let off = self.gdt_block_byte_offset(index as u32);
         (off, &gdt[index * bs..((index + 1) * bs).min(gdt.len())])
     }
 
@@ -53,7 +53,7 @@ impl Mount {
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64]) -> Result<(), MountError>
     {
         let (gd_off, gd) = self.gdt_slot(group, gdt);
-        let sb_off = crate::superblock::SUPERBLOCK_OFFSET;
+        let sb_off = self.superblock_offset();
         let bs = u64::from(self.sb.block_size);
         let mut owners = [bitmap_offset / bs, gd_off / bs, sb_off / bs];
         owners.sort_unstable();

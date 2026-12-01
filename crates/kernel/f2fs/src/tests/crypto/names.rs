@@ -102,6 +102,14 @@ fn a_name_too_long_to_pad_is_refused_and_a_short_ciphertext_is_corrupt() {
     assert_eq!(FscryptError::CorruptName.errno(), syscall::errno::Errno::Euclean);
 }
 
+#[test]
+fn the_filesystem_owns_the_directory_entry_name_limit() {
+    let small = crate::crypto::FsFacts { max_name_len: 31, ..fs() };
+    let d = Info::setup(&ctx(default_v2()), &dir(), &small, &master(), &uuid(), 9).unwrap();
+    assert_eq!(d.encrypt_name(&[b'x'; 32]), Err(FscryptError::NameTooLong));
+    assert_eq!(d.encrypt_name(&[b'x'; 31]).unwrap().len(), 31);
+}
+
 /// A directory that both folds case and encrypts cannot hash the bytes it
 /// stores — two spellings encrypt differently. It hashes the folded plaintext
 /// under a key derived from the master key.

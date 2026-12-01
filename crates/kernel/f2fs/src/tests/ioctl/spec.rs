@@ -45,7 +45,7 @@ fn the_version_label_and_trim_commands_belong_to_the_typed_stage() {
 
 #[test]
 fn this_filesystems_own_commands_reach_the_raw_handler() {
-    for cmd in [START_ATOMIC_WRITE, GARBAGE_COLLECT, SHUTDOWN, ADD_ENCRYPTION_KEY,
+    for cmd in [START_ATOMIC_WRITE, GARBAGE_COLLECT, SHUTDOWN,
                 ENABLE_VERITY, SEC_TRIM_FILE, GET_FEATURES] {
         assert_eq!(stage(cmd), Some(Stage::Raw), "{cmd:#x}");
         assert!(owns(cmd), "{cmd:#x}");
@@ -73,19 +73,6 @@ fn an_argument_free_command_moves_nothing() {
     }
 }
 
-/// The two oldest encryption commands have direction bits that contradict
-/// what they do, so the spec must not agree with the number.
-#[test]
-fn the_inverted_encryption_directions_are_stated_not_derived() {
-    assert_eq!(ioc_dir(SET_ENCRYPTION_POLICY), IOC_READ);
-    assert!(reads_payload(SET_ENCRYPTION_POLICY));
-    assert!(!writes_payload(SET_ENCRYPTION_POLICY));
-
-    assert_eq!(ioc_dir(GET_ENCRYPTION_POLICY), IOC_WRITE);
-    assert!(writes_payload(GET_ENCRYPTION_POLICY));
-    assert!(!reads_payload(GET_ENCRYPTION_POLICY));
-}
-
 /// Three commands name further buffers through pointers inside the payload,
 /// and one carries its key past the size the number encodes. A layer copying
 /// only the encoded span would add a key with no bytes and enable verity with
@@ -95,24 +82,7 @@ fn the_commands_that_name_further_buffers_say_so() {
     assert_eq!(spec(ENABLE_VERITY).unwrap().indirect, Indirect::VerityEnable);
     assert_eq!(spec(MEASURE_VERITY).unwrap().indirect, Indirect::VerityMeasure);
     assert_eq!(spec(READ_VERITY_METADATA).unwrap().indirect, Indirect::VerityReadMetadata);
-    assert_eq!(spec(ADD_ENCRYPTION_KEY).unwrap().indirect, Indirect::AddKeyRaw);
     assert_eq!(spec(FS_IOC_SETFSLABEL).unwrap().indirect, Indirect::LabelString);
-    assert_eq!(spec(SET_ENCRYPTION_POLICY).unwrap().indirect, Indirect::PolicyIn);
-}
-
-/// The add-key payload stops before the key itself.
-#[test]
-fn the_add_key_payload_stops_before_the_key() {
-    assert_eq!(payload_len(ADD_ENCRYPTION_KEY), ADD_KEY_ARG_SIZE);
-    assert_eq!(ADD_KEY_RAW as u32, ADD_KEY_ARG_SIZE);
-}
-
-/// The extended policy query's number encodes a stub size, not the structure
-/// it actually moves.
-#[test]
-fn the_extended_policy_query_moves_more_than_its_number_encodes() {
-    assert_eq!(ioc_size(GET_ENCRYPTION_POLICY_EX), POLICY_EX_STUB_SIZE);
-    assert_eq!(payload_len(GET_ENCRYPTION_POLICY_EX), POLICY_EX_ARG_SIZE);
 }
 
 /// The move's argument travels IN only.
@@ -152,8 +122,7 @@ fn the_indirect_replies_name_their_own_destination() {
     // than an address made of whatever follows it.
     assert_eq!(indirect_out(Indirect::VerityReadMetadata, 0x4000, &[0u8; 8]), None);
     // Every other command has no indirect reply, and must not be handed one.
-    for i in [Indirect::None, Indirect::VerityEnable, Indirect::AddKeyRaw,
-              Indirect::LabelString, Indirect::PolicyIn] {
+    for i in [Indirect::None, Indirect::VerityEnable, Indirect::LabelString] {
         assert_eq!(indirect_out(i, 0x4000, &[0u8; 64]), None, "{i:?}");
     }
 }

@@ -49,6 +49,7 @@ pub fn dput(d: Arc<Dentry>) {
 /// disconnects a subtree whose nodes may still be in use, and a stale
 /// `d_revalidate` miss re-walks without a refcount kill. # C: O(d_drop)
 pub(super) fn dentry_kill(d: &Arc<Dentry>) -> bool {
+    if d.is_mounted() { return false; }
     // The count check and dead transition must be one atomic operation: a
     // lookup may acquire d_count after a shrinker observes zero. Linux holds
     // d_lock across this recheck; the lockref CAS is the equivalent here.
@@ -60,6 +61,7 @@ pub(super) fn dentry_kill(d: &Arc<Dentry>) -> bool {
         if let Some(f) = d.d_op().and_then(|o| o.d_prune) { f(d); }
     }
     d_drop(d);
+    d.set_inode(None);
     true
 }
 

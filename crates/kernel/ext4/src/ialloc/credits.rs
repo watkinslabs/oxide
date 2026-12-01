@@ -55,24 +55,24 @@ impl Mount {
 
     /// # C: O(initial mapping and quota placement)
     pub(crate) fn plan_new_namespace_inode(&self, plan: &mut CreditPlan<'_>, child_blocks: usize,
-        acl: Option<&crate::acl::Inherited>) -> Result<(), MountError> {
+        metadata: &crate::ialloc::CreateMetadata) -> Result<(), MountError> {
         // Inode slot, inode bitmap, descriptor and (on failure) orphan
         // publication/removal. The same groups service rollback.
         plan.add_unknown_metadata(3 + usize::from(self.has_data_journal()) * 2)?;
         plan.add_superblock()?;
         self.plan_new_mapping_growth(plan, child_blocks)?;
         plan.add_unknown_metadata(child_blocks)?;
-        if let Some(acl) = acl { acl.plan_storage(self, plan)?; }
+        metadata.plan_storage(self, plan)?;
         if let Some(sb) = self.vfs_superblock() { self.plan_new_inode_quota(plan, &sb)?; }
         Ok(())
     }
 
     /// # C: O(directory path + quota and xattr placement)
     pub(crate) fn create_credits(&self, parent: Option<u32>, child_blocks: usize,
-        acl: Option<&crate::acl::Inherited>) -> Result<JournalCredits, MountError> {
+        metadata: &crate::ialloc::CreateMetadata) -> Result<JournalCredits, MountError> {
         let mut plan = CreditPlan::new(self);
         if let Some(parent) = parent { self.plan_dir_insert(&mut plan, parent)?; }
-        self.plan_new_namespace_inode(&mut plan, child_blocks, acl)?;
+        self.plan_new_namespace_inode(&mut plan, child_blocks, metadata)?;
         plan.finish()
     }
 

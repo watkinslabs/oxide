@@ -91,7 +91,8 @@ fn append_stale_locality_claim_retires_exact_busy_entry() {
         .expect("in-core locality PA is selectable");
     let stale = blocks[0];
     m.restore_group_prealloc_on_cpu(cpu, group, reservation);
-    assert!(m.claim_prealloc_block(stale).unwrap(), "simulate a bitmap owner invalidating the advisory slot");
+    assert!(m.claim_prealloc_block_with_flags(stale, crate::balloc::reserve::ReserveFlags::DATA).unwrap(),
+        "simulate a bitmap owner invalidating the advisory slot");
     m.append_block(ino, &data).unwrap();
     let state = m.state.lock();
     assert!(state.group_prealloc.values().flatten().all(|pa| !pa.blocks.contains(&stale)),

@@ -63,6 +63,7 @@ impl FileOps for Ext4StatFileOps {
         let d = inode.private::<Ext4StatData>().ok_or(VfsError::Eio)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         let mount = &d.st.mount;
+        let names = crate::rootfs::inode::crypt::presenter(inode)?;
         // Directory size can grow during namespace mutation; until the
         // mutation owner publishes that size into the cached image, re-read
         // it so readdir cannot omit a newly allocated directory block.
@@ -72,6 +73,9 @@ impl FileOps for Ext4StatFileOps {
                 .map_err(|_| VfsError::Eio)?;
             for (ino, file_type, name, cookie) in entries {
                 if cookie <= ctx.pos { continue; }
+                let hash = mount.dir_name_hash(&dir_inode, &name)
+                    .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+                let name = names.present(hash, &name)?;
                 let dt = crate::dir::dirent_dtype(
                     (mount.sb.feature_incompat & crate::superblock::INCOMPAT_FILETYPE) != 0,
                     file_type,
@@ -112,7 +116,10 @@ impl FileOps for Ext4StatFileOps {
                 let (e, next) = crate::dir::next_entry(&blk, off).map_err(|_| VfsError::Eio)?;
                 let cookie = base + next as u64;
                 if e.inode != 0 {
-                    let name = ext4_dirent_name(e.name);
+                    let hash = mount.dir_name_hash(&dir_inode, e.name)
+                        .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+                    let shown = names.present(hash, e.name)?;
+                    let name = ext4_dirent_name(&shown);
                     if !name.is_empty() {
                         let dt = crate::dir::dirent_dtype(has_filetype, e.file_type);
                         // `d_ino` must be the SAME number `stat` reports. Every

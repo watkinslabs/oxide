@@ -125,6 +125,14 @@ impl Ops {
 }
 
 impl InodeOps for Ops {
+    fn setattr(&self, inode: &Inode, idmap: &vfs::Idmap, ia: &vfs::Iattr) -> KResult<()> {
+        vfs::simple_setattr(inode, idmap, ia)?;
+        if ia.valid & vfs::ATTR_MODE != 0 {
+            inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
+        }
+        Ok(())
+    }
+
     fn set_acl(&self, inode: &vfs::Inode, ty: vfs::posix_acl::AclType,
         acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> vfs::KResult<()> {
         vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)

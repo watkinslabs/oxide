@@ -30,6 +30,9 @@ pub enum Search {
 }
 
 impl Search {
+    /// Whether this search came from a no-key userspace presentation. # C: O(1)
+    pub fn is_nokey(&self) -> bool { matches!(self, Search::NoKey(_)) }
+
     /// The bytes an entry must hold, when the whole name is known. # C: O(1)
     pub fn disk_name(&self) -> Option<&[u8]> {
         match self {
@@ -64,7 +67,7 @@ pub fn setup(dir: Option<&Info>, name: &[u8], may_be_nokey: bool)
     -> Result<Search, FscryptError> {
     match dir {
         // The two exempt names are stored as themselves in every directory.
-        _ if crate::hash::is_dot_or_dotdot(name) => Ok(Search::Exact(Vec::from(name))),
+        _ if crate::is_dot_or_dotdot(name) => Ok(Search::Exact(Vec::from(name))),
         Some(info) => Ok(Search::Exact(info.encrypt_name(name)?)),
         None if may_be_nokey => Ok(Search::NoKey(nokey::parse(name)?)),
         None => Err(FscryptError::NoKey),

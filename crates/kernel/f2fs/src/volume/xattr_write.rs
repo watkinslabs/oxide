@@ -80,7 +80,7 @@ impl<S: SectorSource> Volume<S> {
                 attrs.push(Attr { index, name: key.to_vec(), value: v.to_vec() })
             }
         }
-        self.store_xattrs_with_mode(ino, &attrs, prepared_mode)
+        self.store_xattrs_with_update(ino, &attrs, prepared_mode, None, None)
     }
 
     /// Lay an attribute list back down across the two halves.
@@ -90,10 +90,13 @@ impl<S: SectorSource> Volume<S> {
     /// to fit inline.
     /// # C: O(region bytes)
     pub(crate) fn store_xattrs(&mut self, ino: u32, attrs: &[Attr]) -> Result<(), Errno> {
-        self.store_xattrs_with_mode(ino, attrs, None)
+        self.store_xattrs_with_update(ino, attrs, None, None, None)
     }
 
-    fn store_xattrs_with_mode(&mut self, ino: u32, attrs: &[Attr], prepared_mode: Option<u16>) -> Result<(), Errno> {
+    /// Publish xattrs with the inode fields whose meaning they establish. # C: O(region bytes)
+    pub(crate) fn store_xattrs_with_update(&mut self, ino: u32, attrs: &[Attr],
+        prepared_mode: Option<u16>, prepared_flags: Option<u32>,
+        prepared_ctime: Option<(u64, u32)>) -> Result<(), Errno> {
         let inode = self.read_inode(ino)?;
         let encoded = encode(attrs);
         let reserve = inode.inline_xattr_addrs * 4;
@@ -122,6 +125,11 @@ impl<S: SectorSource> Volume<S> {
         put32(&mut block, I_XATTR_NID, if needs_block { nid } else { 0 });
         if let Some(mode) = prepared_mode {
             super::dnode::put16(&mut block, I_MODE, (inode.mode & crate::mode::S_IFMT) | (mode & crate::mode::PERM_MASK));
+        }
+        if let Some(flags) = prepared_flags { put32(&mut block, I_FLAGS, flags); }
+        if let Some((sec, nsec)) = prepared_ctime {
+            super::dnode::put64(&mut block, I_CTIME, sec);
+            put32(&mut block, I_CTIME_NSEC, nsec);
         }
         self.put_inode(ino, block)?;
         if needs_block {

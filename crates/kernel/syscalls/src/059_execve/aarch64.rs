@@ -101,7 +101,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     argv_vec: &[alloc::vec::Vec<u8>], envp_vec: &[alloc::vec::Vec<u8>]) -> i64
 {
     use core::sync::atomic::Ordering;
-    use hal::{MmuOps, UserVirtAddr};
+    use hal::UserVirtAddr;
     use vmm::{AddressSpace, VmaBacking, VmaProt};
     // Linux `bprm_creds_from_file` — computed on the FINAL image (the
     // interpreter for a `#!` chain, which is why a setuid script confers

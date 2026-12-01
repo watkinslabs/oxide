@@ -56,7 +56,7 @@ fn targeted_descriptor_matches_full_table_across_meta_bg_and_slot_layouts() {
                     .copy_from_slice(&(group as u16 + 7).to_le_bytes());
             }
             for (block, bytes) in packed.chunks(m.sb.block_size as usize).enumerate() {
-                let offset = gdt_block_byte_offset_for(&m.sb, block as u32);
+                let offset = m.gdt_block_byte_offset(block as u32);
                 m.dev.submit_sync(&mut BlockRequest::new_write(offset / 512,
                     (bytes.len() / 512) as u32, bytes.to_vec())).unwrap();
             }

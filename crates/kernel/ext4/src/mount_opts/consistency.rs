@@ -4,7 +4,7 @@
 
 use vfs::{KResult, MAXQUOTAS, VfsError};
 
-use super::ctx::{Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
+use super::ctx::{Ext4MountOpts, Ext4Features, Ext4SbOpts};
 use super::flags::{EXT4_MOUNT_GRPQUOTA, EXT4_MOUNT_PRJQUOTA, EXT4_MOUNT_QUOTA_MASK,
                    EXT4_MOUNT_USRQUOTA};
 
@@ -29,7 +29,7 @@ use super::flags::{EXT4_MOUNT_GRPQUOTA, EXT4_MOUNT_PRJQUOTA, EXT4_MOUNT_QUOTA_MA
 /// # C: O(MAXQUOTAS)
 pub fn check_quota_consistency(
     ctx: &mut Ext4MountOpts,
-    feat: &FsQuotaFeatures,
+    feat: &Ext4Features,
     sb: &Ext4SbOpts,
     quota_loaded: bool,
 ) -> KResult<()> {
@@ -72,6 +72,24 @@ pub fn check_quota_consistency(
     if usr_qf || grp_qf {
         if usrquota || grpquota { return Err(VfsError::Einval); }
         if !ctx.spec_jqfmt && sb.jquota_fmt == 0 { return Err(VfsError::Einval); }
+    }
+    Ok(())
+}
+
+/// Enforce the filesystem-specific half of Linux's shared fscrypt mount
+/// contract.  Parsing is shared; ext4 only checks the on-disk feature and the
+/// rule that a remount may restate, but never introduce or change, the dummy
+/// policy. # C: O(1)
+pub fn check_encryption_consistency(
+    ctx: &Ext4MountOpts,
+    feat: &Ext4Features,
+    sb: &Ext4SbOpts,
+) -> KResult<()> {
+    let Some(want) = ctx.dummy_policy else { return Ok(()) };
+    if !feat.encrypt { return Err(VfsError::Einval); }
+    if ctx.reconfigure && sb.dummy_policy != Some(want) { return Err(VfsError::Einval); }
+    if !ctx.reconfigure && sb.dummy_policy.is_some_and(|live| live != want) {
+        return Err(VfsError::Einval);
     }
     Ok(())
 }

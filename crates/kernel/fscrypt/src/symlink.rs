@@ -14,10 +14,20 @@ use alloc::vec::Vec;
 
 use super::inode::Info;
 use super::uapi::*;
-use super::{fname, nokey, FscryptError};
+use super::{nokey, FscryptError};
 
 /// Bytes the stored length field takes.
 const LEN_FIELD: usize = 2;
+
+/// Stored record length for a plaintext target under `policy`. # C: O(1)
+pub fn encoded_len(policy: &crate::Policy, target_len: usize, max_len: usize)
+    -> Result<usize, FscryptError> {
+    let cipher_max = max_len.checked_sub(LEN_FIELD + 1).ok_or(FscryptError::NameTooLong)?;
+    let cipher_len = super::fname::encrypted_size(target_len, policy.padding(), cipher_max)
+        .ok_or(FscryptError::NameTooLong)?;
+    cipher_len.checked_add(LEN_FIELD + 1).filter(|len| *len <= max_len)
+        .ok_or(FscryptError::NameTooLong)
+}
 
 /// The bytes stored for a link whose target is `target`.
 ///
@@ -25,11 +35,19 @@ const LEN_FIELD: usize = 2;
 /// size, matching what a reader expects to skip.
 /// # C: O(len(target))
 pub fn encode(info: &Info, target: &[u8]) -> Result<Vec<u8>, FscryptError> {
+    encode_with_limit(info, target, info.encrypted_name_size(target.len())
+        .ok_or(FscryptError::NameTooLong)? + LEN_FIELD + 1)
+}
+
+/// Stored symlink bytes under the filesystem's complete record ceiling.
+/// # C: O(len(target))
+pub fn encode_with_limit(info: &Info, target: &[u8], max_len: usize)
+    -> Result<Vec<u8>, FscryptError> {
     if target.is_empty() { return Err(FscryptError::CorruptName); }
-    let olen = fname::encrypted_size(target.len(), info.policy().padding(), crate::uapi::NAME_LEN)
-        .ok_or(FscryptError::NameTooLong)?;
-    if olen < target.len() { return Err(FscryptError::NameTooLong); }
-    let ct = info.encrypt_name(target)?;
+    let total = encoded_len(info.policy(), target.len(), max_len)?;
+    let olen = total - LEN_FIELD - 1;
+    let cipher_max = max_len - LEN_FIELD - 1;
+    let ct = info.encrypt_name_with_limit(target, cipher_max)?;
     if ct.len() != olen { return Err(FscryptError::BadLength(ct.len())); }
     let mut out = Vec::with_capacity(LEN_FIELD + olen + 1);
     out.extend_from_slice(&(olen as u16).to_le_bytes());

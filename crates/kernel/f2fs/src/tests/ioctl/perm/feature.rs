@@ -1,5 +1,5 @@
-//! The feature gates and the commands behind them: encryption,
-//! compression, and the multi-device movers.
+//! The feature gates and the commands behind them: compression, verity, and
+//! the multi-device movers.
 //!
 //! Each ordering test is its own positive control: it arranges a caller
 //! that fails TWO checks at once and requires the earlier one to be the
@@ -8,8 +8,7 @@
 
 use syscall::errno::Errno;
 
-use crate::flags::{FEATURE_COMPRESSION, FEATURE_ENCRYPT, FEATURE_VERITY};
-use crate::ioctl::arg::KeySpec;
+use crate::flags::{FEATURE_COMPRESSION, FEATURE_VERITY};
 use crate::ioctl::perm::{admit, Ctx, FileFacts, VolFacts};
 use crate::ioctl::req::Req;
 
@@ -26,7 +25,7 @@ fn root() -> Ctx {
 /// A healthy writable volume with every feature.
 fn vol() -> VolFacts {
     VolFacts {
-        features: FEATURE_ENCRYPT | FEATURE_VERITY | FEATURE_COMPRESSION,
+        features: FEATURE_VERITY | FEATURE_COMPRESSION,
         writable: true, cp_error: false, cp_disabled: false, checkpoint_ready: true,
         supports_discard: true, device_count: 1, large_section: false,
         compress_mode_user: true, compress_backend_ready: true,
@@ -40,30 +39,6 @@ fn reg() -> FileFacts {
 }
 
 // ---- the feature gates ----------------------------------------------------
-
-#[test]
-fn a_volume_without_encryption_answers_no_encryption_command() {
-    let mut v = vol();
-    v.features = 0;
-    let specifier = KeySpec::Identifier([0u8; 16]);
-    for r in [Req::GetEncryptionPolicy, Req::GetEncryptionNonce, Req::GetEncryptionPwsalt,
-              Req::GetEncryptionKeyStatus { spec: specifier },
-              Req::RemoveEncryptionKey { spec: specifier, all_users: false }] {
-        assert_eq!(admit(&r, &root(), &v, &reg()), Err(Errno::Eopnotsupp), "{r:?}");
-    }
-}
-
-/// The feature comes FIRST, ahead of the mount's write reference: a volume
-/// that never had encryption gives the same answer writable or not.
-#[test]
-fn the_missing_feature_is_reported_ahead_of_the_read_only_mount() {
-    let mut v = vol();
-    v.features = 0;
-    let c = Ctx { mnt_writable: false, ..root() };
-    assert_eq!(admit(&Req::GetEncryptionPwsalt, &c, &v, &reg()), Err(Errno::Eopnotsupp));
-    // With the feature, the same caller is refused for the mount.
-    assert_eq!(admit(&Req::GetEncryptionPwsalt, &c, &vol(), &reg()), Err(Errno::Erofs));
-}
 
 #[test]
 fn a_volume_without_verity_answers_no_verity_command() {

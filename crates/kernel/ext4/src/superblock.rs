@@ -17,6 +17,8 @@ pub const SUPERBLOCK_LEN: usize = 1024;
 /// `s_feature_incompat` bits per `ext4.h`.
 pub const INCOMPAT_FILETYPE: u32 = 0x0002;
 pub const INCOMPAT_RECOVER:  u32 = 0x0004;
+/// Filesystem image is an external journal device, not a mountable data fs.
+pub const INCOMPAT_JOURNAL_DEV: u32 = 0x0008;
 pub const INCOMPAT_META_BG:   u32 = 0x0010;
 pub const INCOMPAT_LARGEDIR:  u32 = 0x4000;
 pub const INCOMPAT_EXTENTS:  u32 = 0x0040;
@@ -31,8 +33,12 @@ pub const INCOMPAT_EA_INODE: u32 = 0x0400;
 pub const INCOMPAT_CSUM_SEED: u32 = 0x2000;
 /// Filename casefolding; the superblock also carries the Unicode encoding.
 pub const INCOMPAT_CASEFOLD: u32 = 0x20000;
+/// Inodes may carry fscrypt contexts and encrypted names/data.
+pub const INCOMPAT_ENCRYPT: u32 = 0x10000;
 /// Indexed directories are enabled on this filesystem.
 pub const COMPAT_DIR_INDEX: u32 = 0x0020;
+/// Inode numbers and the filesystem UUID remain stable across resize.
+pub const COMPAT_STABLE_INODES: u32 = 0x0800;
 pub(crate) const SB_OFF_FLAGS: usize = 0x160;
 pub(crate) const SIGNED_HASH: u32 = 1;
 pub(crate) const UNSIGNED_HASH: u32 = 2;
@@ -59,13 +65,12 @@ pub const RO_COMPAT_PROJECT:       u32 = 0x2000;
 pub const RO_COMPAT_ORPHAN_PRESENT: u32 = 0x0001_0000;
 
 /// INCOMPAT features this driver understands well enough to interpret the
-/// on-disk layout. An INCOMPAT bit OUTSIDE this set (e.g. MMP, INLINE_DATA,
-/// ENCRYPT or CASEFOLD) means the layout would be
+/// on-disk layout. An INCOMPAT bit OUTSIDE this set (e.g. MMP) means the layout would be
 /// misread → refuse the mount (Linux `EXT4_FEATURE_INCOMPAT_SUPP`).
 pub const SUPPORTED_INCOMPAT: u32 =
     INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG | INCOMPAT_EXTENTS | INCOMPAT_64BIT
     | INCOMPAT_FLEX_BG | INCOMPAT_LARGEDIR | INCOMPAT_CSUM_SEED | INCOMPAT_CASEFOLD
-    | INCOMPAT_INLINE_DATA | INCOMPAT_EA_INODE;
+    | INCOMPAT_INLINE_DATA | INCOMPAT_EA_INODE | INCOMPAT_ENCRYPT;
 
 /// RO_COMPAT features this driver can safely WRITE. A bit outside this set
 /// (for example VERITY) means the fs must not be written by us (Linux
@@ -98,8 +103,13 @@ pub enum SuperblockError {
 
 /// `s_uuid` byte offset in the superblock.
 pub const SB_OFF_UUID:           usize = 0x68;
+pub const SB_OFF_JOURNAL_UUID:   usize = 0xD0;
+pub const SB_OFF_JOURNAL_INUM:   usize = 0xE0;
+pub const SB_OFF_JOURNAL_DEV:    usize = 0xE4;
 /// `s_volume_name` byte offset in the superblock; fixed 16-byte ext4 label.
 pub const SB_OFF_VOLUME_NAME:    usize = 0x78;
+/// `s_encrypt_pw_salt` byte offset; zero until initialized by fscrypt.
+pub const SB_OFF_ENCRYPT_PW_SALT: usize = 0x258;
 /// `EXT4_LABEL_MAX`: on-disk label bytes, not necessarily NUL-terminated.
 pub const EXT4_LABEL_MAX:        usize = 16;
 /// Hidden quota inode fields (`s_*_quota_inum`) per Linux `ext4_super_block`.
@@ -167,6 +177,10 @@ pub struct Superblock {
     pub feature_incompat: u32,
     pub feature_ro_compat: u32,
     pub inode_size:      u16,
+    /// Minimum extra inode bytes required by the filesystem image.
+    pub min_extra_isize: u16,
+    /// Extra inode bytes preferred for newly allocated inodes.
+    pub want_extra_isize: u16,
     /// `s_first_data_block`. 1 for 1 KiB-block FS (block 0 = boot
     /// sector pad), 0 otherwise. Drives group→physical-block math.
     pub first_data_block: u32,
@@ -174,6 +188,10 @@ pub struct Superblock {
     pub free_inodes_count: u32,
     /// Inode of journal file (`s_journal_inum`). 0 ⇒ no journal.
     pub journal_inum: u32,
+    /// UUID expected on an external journal superblock.
+    pub journal_uuid: [u8; 16],
+    /// Encoded block device number of the external journal, or zero.
+    pub journal_dev: u32,
     /// 16-byte filesystem UUID (`s_uuid`). Used as the seed for
     /// metadata_csum computation when METADATA_CSUM_SEED is off.
     pub uuid: [u8; 16],
@@ -212,6 +230,7 @@ pub struct Superblock {
 /// Field offsets we mutate when persisting counter updates back to
 /// the on-disk superblock. Exposed for `mount`'s writeback path.
 pub const SB_OFF_FREE_BLOCKS_LO: usize = 0x0C;
+pub const SB_OFF_BLOCKS_LO:      usize = 0x04;
 pub const SB_OFF_FREE_INODES:    usize = 0x10;
 /// `s_r_blocks_count_lo` (__le32 @0x08) — blocks reserved for the super-user.
 /// `statfs` subtracts these from `f_bfree` to get `f_bavail`.
@@ -224,6 +243,9 @@ pub const SB_OFF_R_BLOCKS_HI:    usize = 0x154;
 pub const SB_OFF_FREE_BLOCKS_HI: usize = 0x158;
 /// `EXT4_NAME_LEN` — longest directory-entry name, reported as statfs `f_namelen`.
 pub const EXT4_NAME_LEN: u64 = 255;
+/// On-disk `s_min_extra_isize` / `s_want_extra_isize` offsets.
+pub const SB_OFF_MIN_EXTRA_ISIZE: usize = 0x15C;
+pub const SB_OFF_WANT_EXTRA_ISIZE: usize = 0x15E;
 
 /// Linux `uuid_to_fsid`: fold the 16-byte on-disk
 /// `s_uuid` to the 64-bit `statfs` `f_fsid` by XOR-ing its two little-endian
@@ -252,6 +274,8 @@ pub const SB_OFF_STATE:          usize = 0x3A;
 pub const SB_OFF_ERRORS:         usize = 0x3C;
 pub const SB_OFF_DEFAULT_MOUNT_OPTS: usize = 0x100;
 pub const DEFM_BSDGROUPS: u32 = 0x0002;
+/// On-disk default selecting the live `nouid32` mount policy.
+pub const DEFM_UID16: u32 = 0x0010;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
 pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;
@@ -320,6 +344,14 @@ impl Superblock {
         if inode_size < 128 || inode_size as u32 > block_size {
             return Err(SuperblockError::BadInodeSize);
         }
+        let min_extra_isize = rd_u16(buf, SB_OFF_MIN_EXTRA_ISIZE);
+        let want_extra_isize = rd_u16(buf, SB_OFF_WANT_EXTRA_ISIZE);
+        let max_extra_isize = inode_size - 128;
+        if feature_ro_compat & RO_COMPAT_EXTRA_ISIZE != 0
+            && (min_extra_isize > max_extra_isize || want_extra_isize > max_extra_isize)
+        {
+            return Err(SuperblockError::BadInodeSize);
+        }
         let free_blocks_lo = rd_u32(buf, SB_OFF_FREE_BLOCKS_LO) as u64;
         let free_blocks_hi = rd_u32(buf, SB_OFF_FREE_BLOCKS_HI) as u64;
         let is_64bit = (rd_u32(buf, 0x60) & INCOMPAT_64BIT) != 0;
@@ -330,7 +362,7 @@ impl Superblock {
         }
         Ok(Superblock {
             inodes_count:      rd_u32(buf, 0x00),
-            blocks_count_lo:   rd_u32(buf, 0x04),
+            blocks_count_lo:   rd_u32(buf, SB_OFF_BLOCKS_LO),
             blocks_count_hi:   if is_64bit { rd_u32(buf, SB_OFF_BLOCKS_HI) } else { 0 },
             r_blocks_count:    (rd_u32(buf, SB_OFF_R_BLOCKS_LO) as u64)
                 | if is_64bit { (rd_u32(buf, SB_OFF_R_BLOCKS_HI) as u64) << 32 } else { 0 },
@@ -352,10 +384,18 @@ impl Superblock {
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
             feature_ro_compat,
             inode_size,
+            min_extra_isize,
+            want_extra_isize,
             first_data_block:  rd_u32(buf, 0x14),
             free_blocks_count: free_blocks_lo | (free_blocks_hi << 32),
             free_inodes_count: rd_u32(buf, SB_OFF_FREE_INODES),
-            journal_inum:      rd_u32(buf, 0xE0),
+            journal_inum:      rd_u32(buf, SB_OFF_JOURNAL_INUM),
+            journal_uuid:      {
+                let mut u = [0u8; 16];
+                u.copy_from_slice(&buf[SB_OFF_JOURNAL_UUID..SB_OFF_JOURNAL_UUID + 16]);
+                u
+            },
+            journal_dev:       rd_u32(buf, SB_OFF_JOURNAL_DEV),
             uuid:              {
                 let mut u = [0u8; 16];
                 u.copy_from_slice(&buf[SB_OFF_UUID..SB_OFF_UUID + 16]);

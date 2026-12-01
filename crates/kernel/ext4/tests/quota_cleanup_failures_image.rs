@@ -224,7 +224,7 @@ fn external_leaf_split_inode_failure_cleanup_free_failure_preserves_quota_and_tr
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1, false);
     let seeded = m.state().mount.read_inode(ino).expect("raw seeded");
     assert_eq!(ext4::parse_extent_header(&seeded.i_block).expect("extent header").depth, 1);
 
@@ -306,7 +306,7 @@ fn external_leaf_split_metadata_failure_cleanup_free_failure_preserves_quota_and
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 1, false);
     let seeded = m.state().mount.read_inode(ino).expect("raw seeded");
     assert_eq!(ext4::parse_extent_header(&seeded.i_block).expect("extent header").depth, 1);
 
@@ -335,7 +335,7 @@ fn depth_two_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2, false);
     let seeded = m.state().mount.read_inode(ino).expect("raw seeded");
 
     sb.sync_fs(true).expect("checkpoint preparation before fault injection");

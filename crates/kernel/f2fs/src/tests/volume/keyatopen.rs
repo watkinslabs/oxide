@@ -34,8 +34,8 @@ fn spec() -> NewInode { NewInode { mode: S_IFREG | 0o644, uid: 0, gid: 0, rdev: 
 /// An encrypted regular file on a writable volume, with the key added unless
 /// the caller asked for it to be withheld.
 ///
-/// The context is attached directly because a newly created file does not yet
-/// take its parent's policy in this build.
+/// The context is attached directly because this fixture's root is deliberately
+/// unencrypted and the test controls key presence independently of creation.
 fn encrypted_file(with_key: bool) -> (Volume<MemImage>, u32) {
     let mut v = test_image::with_root().mount_rw().expect("mount");
     let ino = v.create(ROOT_INO, b"f", &spec(), None).expect("create");
@@ -163,7 +163,7 @@ fn a_writeback_consumes_the_record_and_never_builds_one() {
 // --------------------------------------------------- the key table changing
 
 #[test]
-fn removing_a_key_drops_what_was_resolved_under_it() {
+fn removing_a_key_retains_an_active_inode_until_eviction() {
     let (mut v, ino) = encrypted_file(true);
     let body: Vec<u8> = (0..BODY).map(|i| (i as u8) ^ 0x40).collect();
     v.write_file(ino, 0, &body).unwrap();
@@ -171,11 +171,15 @@ fn removing_a_key_drops_what_was_resolved_under_it() {
     let id = crate::crypto::KeyId::Identifier(
         crate::crypto::MasterKey::new(&master_bytes()).unwrap().identifier());
     assert!(v.remove_encryption_key(&id));
-    assert!(!v.crypt_is_held(ino), "a file opened under the key must not stay readable");
+    assert!(v.crypt_is_held(ino), "an active inode retains its derived key until eviction");
     // The buffered write went out BEFORE the key did, so nothing is left that
     // only the removed key could have enciphered.
     assert!(!v.data_cache.dirty_inodes().contains(&ino));
     let live = v.read_inode(ino).unwrap();
+    let mut plaintext = vec![0u8; BODY];
+    assert_eq!(v.read_file(&live, ino, 0, &mut plaintext).unwrap(), BODY);
+    assert_eq!(plaintext, body);
+    v.crypt_forget(ino);
     assert_eq!(v.read_file(&live, ino, 0, &mut vec![0u8; BODY]).err(), Some(Errno::Enokey));
 }
 
@@ -207,7 +211,10 @@ fn a_name_is_put_back_into_a_locked_directory_without_a_key_and_without_re_encry
     let info = v.crypt_require_key(&root, ROOT_INO).unwrap().unwrap();
     let stored = info.encrypt_name(b"recovered").unwrap();
     let want = v.entry_hash_crypt(&root, Some(&info), b"recovered").unwrap();
-    // The key goes away, which is the state a mount replaying a chain is in.
+    drop(info);
+    v.crypt_forget(ROOT_INO);
+    // The key goes away after the live inode is evicted, which is the state a
+    // fresh mount replaying a chain is in.
     assert!(v.remove_encryption_key(&id));
     assert!(!v.crypt_is_held(ROOT_INO));
     let root = v.root().unwrap();

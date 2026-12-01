@@ -104,10 +104,8 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
                 return Err(VfsError::Erofs);
             }
         }
-        let mut file = match fop_override {
-            Some(fop) => File::new_path_fop(path, file_flags, cred, fop),
-            None      => File::new_path(path, file_flags, cred),
-        };
+        let f_op = fop_override.unwrap_or_else(|| path.inode().i_fop().clone());
+        let mut file = File::new_unopened_path_fop(path, file_flags, cred, f_op);
         if write_ref {
             // The description has not been published or passed to its open hook.
             let desc = Arc::get_mut(&mut file).and_then(super::FileHandle::unpublished_mut).ok_or(VfsError::Ebusy)?;
@@ -117,6 +115,16 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
             }
         }
         if !file_flags.contains(OpenFlags::O_PATH) { file.open_hook()?; }
+        // This is the one `do_dentry_open` transition.  A failed backend open
+        // leaves the bit clear, so final put balances structural references
+        // but skips close/release.  O_PATH crosses the transition without a
+        // backend callback and carries empty fops, exactly as Linux does.
+        {
+            let desc = Arc::get_mut(&mut file)
+                .and_then(super::FileHandle::unpublished_mut)
+                .ok_or(VfsError::Ebusy)?;
+            desc.f_mode |= super::Fmode::OPENED;
+        }
         // Direct opens require the backend's real cache-bypass capability.
         // Pipe packet mode and non-regular device I/O keep their own policy.
         if file_flags.contains(OpenFlags::O_DIRECT)
@@ -125,6 +133,7 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
         {
             return Err(VfsError::Einval);
         }
+        super::fire_open_hook(file.inode(), file.dentry());
         if truncate { file.inode().truncate(0)?; }
         Ok(file)
     }

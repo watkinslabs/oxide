@@ -15,6 +15,18 @@ fn charge(uid: u32) -> (u64, u64) {
     (u.nkeys, u.nbytes)
 }
 
+#[test]
+fn fscrypt_claim_uses_and_refunds_the_generic_key_quota() {
+    let t = ctx(4020, 7020);
+    let before = charge(7020);
+    let token = fscrypt_claim_for(&t, &[0xab; fscrypt::uapi::KEY_IDENTIFIER_SIZE], 7020).unwrap();
+    let held = charge(7020);
+    assert_eq!(held.0 - before.0, 1);
+    assert_eq!(held.1 - before.1, 32 + 5 + 4 + 1 + fscrypt::uapi::MAX_RAW_KEY_SIZE as u64);
+    drop(token);
+    assert_eq!(charge(7020), before);
+}
+
 // Root gets the far higher ceilings; every other uid gets the general ones.
 #[test]
 fn root_has_its_own_quota_ceilings() {

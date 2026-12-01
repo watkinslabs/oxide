@@ -10,6 +10,7 @@ use super::collect::PhysRun;
 mod mapped;
 mod implied;
 mod preallocate;
+mod entry;
 
 #[cfg(test)]
 #[path = "write/tests.rs"]
@@ -310,7 +311,9 @@ impl Mount {
     /// must have already mapped the WRITTEN extents (data=ordered — the writes
     /// land before the batch commit persists the metadata).
     /// # C: O(N log N) sort + O(N/COALESCE) device requests
-    fn flush_pending_data_writes(&self, inode: &inode::Inode, mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>) -> Result<(), MountError> {
+    fn flush_pending_data_writes(&self, inode: &inode::Inode,
+        mut pending: alloc::vec::Vec<(u64, u32, alloc::vec::Vec<u8>)>,
+        crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         if pending.is_empty() { return Ok(()); }
         let bs = self.sb.block_size as u64;
         // Match the virtio-blk single-request data cap (BOUNCE_DATA_BYTES) so
@@ -322,20 +325,25 @@ impl Mount {
         // gives the same ordered, last-write-wins result without putting the
         // sorting algorithm's frame on the kernel stack.
         let mut ordered = BTreeMap::new();
-        for (phys, data) in pending.drain(..) { ordered.insert(phys, data); }
-        pending = ordered.into_iter().collect();
+        for (phys, logical, data) in pending.drain(..) { ordered.insert(phys, (logical, data)); }
+        let mut pending: alloc::vec::Vec<_> = ordered.into_iter().collect();
         let mut i = 0usize;
         while i < pending.len() {
             let start = pending[i].0;
-            let mut buf = core::mem::take(&mut pending[i].1);
+            let logical = pending[i].1.0;
+            let mut buf = core::mem::take(&mut pending[i].1.1);
             let mut next = start + 1;
             let mut j = i + 1;
-            while j < pending.len() && pending[j].0 == next && (next - start) < max_blocks {
-                buf.extend_from_slice(&pending[j].1);
+            let request_blocks = crypt.map_or(max_blocks, |info| info.limit_io_blocks(u64::from(logical), max_blocks));
+            while j < pending.len() && pending[j].0 == next
+                && pending[j].1.0 == logical + (next - start) as u32
+                && (next - start) < request_blocks {
+                buf.extend_from_slice(&pending[j].1.1);
                 next += 1;
                 j += 1;
             }
-            self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), start * bs, &buf)?;
+            self.write_plain_data_range(self.inode_data_mode(inode.mode, inode.i_flags), start * bs,
+                u64::from(logical) * bs, &buf, crypt)?;
             i = j;
         }
         Ok(())
@@ -382,25 +390,15 @@ impl Mount {
     /// Caller invalidates any page cache.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        if self.current_handle() {
-            return self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None));
-        }
-        let mut written = 0;
-        while written < data.len() {
-            let start = off.checked_add(written as u64).ok_or(MountError::BadBlock)?;
-            let limit = (data.len() - written).min(super::DATA_WRITE_CLUSTER_BYTES);
-            let (len, credits) = self.write_credit_window(ino, start, limit)?;
-            self.run_journaled(credits, |m| m.write_at_inner(ino, start, &data[written..written + len], None))?;
-            written += len;
-        }
-        Ok(())
+        self.write_at_crypt(ino, off, data, None)
     }
 
     /// Write a page-cache cluster inside the active writeback transaction.
     /// # C: O(file growth + N_blocks_in_range) I/O
-    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8], conversion: &super::delalloc::Conversion) -> Result<(), MountError> {
+    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8],
+        conversion: &super::delalloc::Conversion, crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         self.run_journaled_joined(|m| {
-            m.write_at_inner(ino, off, data, Some(conversion))?;
+            m.write_at_inner(ino, off, data, Some(conversion), crypt)?;
             conversion.finish_quota()
         })
     }
@@ -433,7 +431,7 @@ impl Mount {
                     // This working image carries each published extent edit. Its
                     // inode checksum is stamped on the journalled copy; the
                     // external extent nodes still verify against the real ino.
-                    let mut inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
+                    let mut inode = m.parse_inode(&inode_bytes)?;
                     inode.ino = ino;
                     let logical = logical as u32;
                     match m.lookup_block_run(&inode, logical, true) {
@@ -458,35 +456,34 @@ impl Mount {
         })
     }
 
-    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
-        -> Result<(), MountError>
-    {
+    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>,
+        crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         if data.is_empty() { return Ok(()); }
-        self.write_by_layout(ino, off, data, conversion).map_err(|error| error.finish(self, ino))
+        self.write_by_layout(ino, off, data, conversion, crypt).map_err(|error| error.finish(self, ino))
     }
 
     // Keep the decoded inode off the subsequent extent rollback stack.
     #[inline(never)]
-    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
-        -> Result<(), mapped::WriteError>
-    {
+    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>,
+        crypt: Option<&fscrypt::Info>) -> Result<(), mapped::WriteError> {
         let mut snapshot = self.read_inode(ino);
         let inode = snapshot.as_mut().map_err(|error| *error)?;
-        self.write_inode_layout(ino, inode, off, data, conversion)
+        self.write_inode_layout(ino, inode, off, data, conversion, crypt)
     }
 
     /// Shared layout/claim/publication path for writes and aligned regular appends.
     /// # C: O(touched blocks + touched extent paths)
     pub(in crate::extent_rw) fn write_inode_layout(&self, ino: u32, inode: &mut inode::Inode,
-        off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
+        off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>,
+        crypt: Option<&fscrypt::Info>)
         -> Result<(), mapped::WriteError>
     {
         if super::super::mount::inline::write_inline_data_claimed(self, ino, inode, off, data, conversion)? {
             return Ok(());
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.write_legacy_at_inner(ino, off, data, None, conversion).map_err(Into::into);
+            return self.write_legacy_at_inner(ino, off, data, None, conversion, crypt).map_err(Into::into);
         }
-        self.write_extent_data(ino, inode, off, data, conversion)
+        self.write_extent_data(ino, inode, off, data, conversion, crypt)
     }
 }

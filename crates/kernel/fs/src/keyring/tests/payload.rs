@@ -43,6 +43,27 @@ fn a_keyring_takes_no_payload() {
     assert!(add_key_core(&t, "keyring", "no-payload", alloc::vec![], false, KEY_SPEC_SESSION_KEYRING) > 0);
 }
 
+#[test]
+fn fscrypt_provisioning_payload_is_type_owned_and_read_by_serial() {
+    let t = ctx(4120, 0);
+    let mut payload = alloc::vec![0u8; fscrypt::uapi::PROVISIONING_PAYLOAD_HEAD
+        + fscrypt::uapi::MIN_KEY_SIZE];
+    payload[0..4].copy_from_slice(&fscrypt::uapi::KEY_SPEC_TYPE_IDENTIFIER.to_le_bytes());
+    let serial = add_key_core(&t, fscrypt::uapi::PROVISIONING_KEY_TYPE, "fscrypt-test",
+        payload.clone(), true, KEY_SPEC_SESSION_KEYRING) as i32;
+    assert!(serial > 0);
+    assert_eq!(super::super::provisioning_key_for(&t, serial as u32,
+        fscrypt::uapi::KEY_SPEC_TYPE_IDENTIFIER, 0).unwrap(),
+        payload[fscrypt::uapi::PROVISIONING_PAYLOAD_HEAD..]);
+    assert_eq!(super::super::provisioning_key_for(&t, serial as u32,
+        fscrypt::uapi::KEY_SPEC_TYPE_DESCRIPTOR, 0), Err(Errno::Ekeyrejected.as_i32()));
+
+    let mut invalid = payload;
+    invalid[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(add_key_core(&t, fscrypt::uapi::PROVISIONING_KEY_TYPE, "bad-flags",
+        invalid, true, KEY_SPEC_SESSION_KEYRING), einval());
+}
+
 // `big_key` is registered and takes up to 1 MiB — far past what a `user` key
 // accepts — and reads back byte-for-byte.
 #[test]
@@ -117,7 +138,8 @@ fn the_registered_type_table_matches_its_methods() {
          // An asymmetric key has neither method: its material never comes back
          // out, and swapping it under a caller that already queried it would
          // let a signature be checked against a different key.
-         ("asymmetric", false, false)]
+         ("asymmetric", false, false),
+         (fscrypt::uapi::PROVISIONING_KEY_TYPE, false, false)]
     {
         let t = types::lookup(name).expect("registered");
         assert_eq!(t.readable, readable, "{} read method", name);

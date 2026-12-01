@@ -202,6 +202,19 @@ must use grouped paths from day one.
    filesystem fault dispatch. Optional atime and lazy inode-table writes use
    nonblocking admission. Ext4 final orphan cleanup enters FS admission before
    journal ownership unless its current transaction already protects it.
+   `crates/kernel/fscrypt` owns filesystem-independent encryption policy,
+   context codecs, key derivation, filename/content transformations, no-key
+   presentation, inline-crypto selection, ioctl numbers/layouts, mount-option grammar, and the single
+   per-boot dummy-encryption key. `SuperBlock::s_master_keys` is the sole
+   mounted keyring owner; canonical `Inode::i_crypt_info` is the sole resolved
+   per-inode owner; `crates/kernel/fscrypt-vfs` binds those VFS slots to common
+   fscrypt without a filesystem-private registry. Filesystems provide explicit format facts
+   and own on-disk feature/remount admission, context xattrs, inode flags and
+   namespace/data-I/O adapters; they cannot retain or copy a private fscrypt
+   policy, key, inode-info cache, or option engine. Prepared create state is an
+   operation-local reservation: it becomes the canonical inode slot or is
+   released; key removal blocks new resolution and retains active inode state
+   until eviction.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
    dependencies. `journal::JournalFormat` owns immutable mounted geometry,
@@ -218,6 +231,13 @@ must use grouped paths from day one.
    directly rather than maintaining a second active count. Ordinary transaction
    sizing consumes the mounted format and the existing record emitter footprint;
    retained-format recovery remains separate.
+   `mount::JournalBacking` owns journal storage identity. Internal backing maps
+   the journal inode on the filesystem device; external backing retains one
+   canonical block-registry claim and one linear log range. `journal::JournalLog`
+   resolves device and mapping together. Log reads, writes and durability
+   barriers use the journal device; replay, checkpoint and ordered-data home I/O
+   use the filesystem device. Unmount and failed construction release the same
+   claim by mount ownership; no ext4-private device registry or release path exists.
    Unwritten initialization uses bounded physical I/O only for unaliased blocks.
    Canonical running/checkpoint buffer membership retains zero replacement in
    redo for aliased blocks; no live-block free/revoke is invented. Transient

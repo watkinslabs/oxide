@@ -55,9 +55,6 @@ mod recv_user {
 }
 
 mod recvmsg {
-    use alloc::sync::Arc;
-    use vfs::File;
-
     pub struct Target;
 
     pub fn from_file(_file: vfs::FileRef) -> Result<Target, ()> { Err(()) }

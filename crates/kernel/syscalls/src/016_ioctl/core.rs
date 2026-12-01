@@ -186,6 +186,9 @@ pub fn sys_ioctl(args: &SyscallArgs) -> i64 {
         if let Some(rv) = file::handle_file_ioctl(cur, &file, req, arg) {
             return rv;
         }
+        if let Some(rv) = super::fscrypt::handle(cur, &file, req, arg) {
+            return rv;
+        }
         // f2fs's own command set (`f2fs_ioctl`), reached with the number
         // untouched. It runs AFTER the typed set above and claims only what
         // neither the generic stage nor the typed stage owns, so no stage

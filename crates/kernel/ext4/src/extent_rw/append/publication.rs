@@ -13,7 +13,7 @@ impl Mount {
         let bs = u64::from(self.sb.block_size);
         if data.len() != bs as usize { return Err(MountError::BadBlock); }
         let (mut raw, offset) = self.read_inode_bytes(ino)?;
-        let mut inode = crate::Inode::parse(&raw, &self.sb)?;
+        let mut inode = self.parse_inode(&raw)?;
         inode.ino = ino;
         if !inode.is_dir() { return Err(MountError::NotDir); }
         if !self.behaviour().dir_may_grow(inode.size) { return Err(MountError::NoSpace); }
@@ -25,7 +25,7 @@ impl Mount {
         }
         if inode.i_flags & crate::inode::EXT4_EXTENTS_FL == 0 {
             self.write_legacy_at_inner_prepared(ino, u64::from(logical) * bs, data,
-                None, None, prepared, add_flags)?;
+                None, None, None, prepared, add_flags)?;
             return Ok(logical);
         }
         let flags = inode.i_flags | add_flags;

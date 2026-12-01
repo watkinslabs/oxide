@@ -30,6 +30,7 @@ pub(crate) mod meta;
 mod insert;
 mod nlink;
 mod punch;
+pub(crate) use punch::punch_end;
 mod records;
 mod shift;
 mod replay;

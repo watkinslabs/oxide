@@ -11,6 +11,7 @@
 // - `lifecycle`: sync, freeze/thaw, shutdown, and `put_super`.
 // - `userns`: `s_user_ns` stamping and the mounting-namespace probe.
 // - `encoding`: `s_encoding`/`s_encoding_flags` -- the instance's name encoding.
+// - `fscrypt`: `s_cop` callbacks and filesystem encryption facts.
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -30,6 +31,7 @@ use crate::types::Ino;
 mod attrs;
 mod remount;
 mod encoding;
+mod fscrypt;
 mod flags;
 mod icache;
 mod lifecycle;
@@ -43,8 +45,9 @@ mod userns;
 
 pub use flags::{MAX_LFS_FILESIZE, NSEC_PER_SEC, SB_ACTIVE, SB_BORN, SB_DIRSYNC, SB_FREEZE_COMPLETE, SB_FREEZE_FS, SB_FREEZE_PAGEFAULT, SB_FREEZE_WRITE, SB_I_NODEV, SB_I_NOEXEC, SB_I_NOIDMAP, SB_I_RESTRICTED_VARIANT, SB_I_USERNS_REQUIRED, SB_I_VERSION, SB_KERNMOUNT, SB_LAZYTIME, SB_MANDLOCK, SB_NOATIME, SB_NODEV, SB_NODIRATIME, SB_NOEXEC, SB_NOSUID, SB_NOUSER, SB_POSIXACL, SB_RDONLY, SB_SILENT, SB_SYNCHRONOUS, SB_UNFROZEN, TIME64_MAX, TIME64_MIN};
 pub use encoding::{encoding_errno, SB_ENC_STRICT_MODE};
+pub use fscrypt::{FscryptFacts, FscryptOperations};
 pub use ops::{FileSystemType, SbStatFs, SimpleSuperOps, SuperOps};
-pub(crate) use registry::sget_checked;
+pub(crate) use registry::{discard_anon_dev, register_anon_super, sget_checked, sget_keyed_checked};
 pub use registry::{fs_supers, iterate_supers, next_anon_dev, register_super, sb_by_dev, sb_iterable, sget, sget_result, sget_reused};
 pub use userns::{clear_current_user_ns_hook, set_current_user_ns_hook};
 pub(crate) use registry::alloc_anon_minor;
@@ -194,6 +197,12 @@ pub struct SuperBlock {
     /// because Linux sets it AFTER `alloc_super` (post-construction), so the slot
     /// is replaceable without rebuilding the SB. # consumers: per-fs state.
     s_fs_info: Spinlock<Arc<dyn Any + Send + Sync>, SbClass>,
+    /// `s_cop` -- filesystem callbacks consumed by the common fscrypt owner.
+    /// Policy, key, and ioctl semantics never live behind this slot.
+    s_cop: Spinlock<Option<Arc<dyn FscryptOperations>>, SbClass>,
+    /// `s_master_keys` — one fscrypt-owned master-key registry for this
+    /// filesystem instance. Filesystem-private state must not duplicate it.
+    s_master_keys: Spinlock<Option<Arc<dyn Any + Send + Sync>>, SbClass>,
     /// `s_security` — the composite LSM superblock blob. VFS owns the slot;
     /// the installed LSM owns the concrete value behind it.
     s_security: Spinlock<Arc<dyn Any + Send + Sync>, SbClass>,

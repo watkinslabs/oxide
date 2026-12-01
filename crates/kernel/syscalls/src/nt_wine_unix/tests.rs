@@ -38,10 +38,10 @@ fn load_so_dll_abi_carries_no_native_elf_source_or_dependency_provider() {
 
 #[test]
 fn mapping_size_defaults_to_remaining_section_and_rejects_overrun() {
-    assert_eq!(mapping_size(0, 0x4000, 0x1000), Some(0x3000));
-    assert_eq!(mapping_size(0x1000, 0x4000, 0x1000), Some(0x1000));
-    assert_eq!(mapping_size(0x3001, 0x4000, 0x1000), None);
-    assert_eq!(mapping_size(1, 0x4000, 0x4000), None);
+    assert_eq!(mapping::mapping_size(0, 0x4000, 0x1000), Some(0x3000));
+    assert_eq!(mapping::mapping_size(0x1000, 0x4000, 0x1000), Some(0x1000));
+    assert_eq!(mapping::mapping_size(0x3001, 0x4000, 0x1000), None);
+    assert_eq!(mapping::mapping_size(1, 0x4000, 0x4000), None);
 }
 
 #[test]

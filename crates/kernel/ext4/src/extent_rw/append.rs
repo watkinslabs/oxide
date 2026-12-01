@@ -45,13 +45,13 @@ impl Mount {
             // Regular-file allocation, PA claims and error cleanup have one
             // owner shared with ordinary writes. Directory/partial-block
             // append retains its distinct block-publication semantics below.
-            self.write_inode_layout(ino, &mut raw, cur_size, data, None)
+            self.write_inode_layout(ino, &mut raw, cur_size, data, None, None)
                 .map_err(|error| error.finish(self, ino))?;
             if let Some(node) = live { *node = self.read_inode(ino)?; }
             return Ok(new_logical);
         }
         if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 && raw.i_flags & inode::EXT4_INLINE_DATA_FL == 0 {
-            self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None, None)?;
+            self.write_legacy_at_inner(ino, u64::from(new_logical) * bs as u64, data, None, None, None)?;
             if let Some(node) = live { *node = self.read_inode(ino)?; }
             return Ok(new_logical);
         }
@@ -67,23 +67,10 @@ impl Mount {
         live: &mut Option<&mut inode::Inode>, ino: u32, bytes: &[u8],
     ) -> Result<(), MountError> {
         let Some(live) = live.as_deref_mut() else { return Ok(()); };
-        let mut updated = inode::Inode::parse(bytes, &self.sb)?;
+        let mut updated = self.parse_inode(bytes)?;
         updated.ino = ino;
         *live = updated;
         Ok(())
-    }
-
-    /// Map one unwritten block using an inode image already carried by the
-    /// caller. The image is updated by `persist_inode_after_append`, so a
-    /// multi-block fallocate request does not reread the inode table for every
-    /// logical block. # C: O(extents) + one metadata publication
-    pub(super) fn map_unwritten_block_inner_with_inode_bytes(
-        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
-        logical: u32, new_size: u64, physical: Option<u64>,
-    ) -> Result<u32, MountError> {
-        self.map_unwritten_block_inner_with_charge(
-            ino, ino_bytes, ino_byte_off, logical, new_size, physical,
-            self.sb.cluster_ratio, true)
     }
 
     pub(super) fn map_unwritten_block_inner_with_charge(
@@ -94,21 +81,6 @@ impl Mount {
         self.insert_logical_block_with_inode_bytes(
             ino, ino_bytes, ino_byte_off, logical, &[], new_size, true, false, physical,
             u64::from(charge_blocks) * u64::from(self.sb.sectors_per_block()), cleanup_cluster)
-    }
-
-    /// Allocate + map `logical` as a WRITTEN extent WITHOUT writing `data` now:
-    /// the caller writes the block content later (coalesced with adjacent
-    /// blocks into one large device request). The returned physical block IS the
-    /// final data location, so a later direct `write_byte_range` to it (before
-    /// the batch commit) satisfies data=ordered. Distinct from `unwritten`
-    /// (which marks the extent unwritten and serves zeros on read).
-    pub(super) fn alloc_written_block_defer_with_physical(
-        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, ino_byte_off: u64,
-        logical: u32, new_size: u64, physical: Option<u64>,
-    ) -> Result<u32, MountError> {
-        self.alloc_written_block_defer_with_charge(
-            ino, ino_bytes, ino_byte_off, logical, new_size, physical,
-            self.sb.cluster_ratio, true)
     }
 
     pub(super) fn alloc_written_block_defer_with_charge(

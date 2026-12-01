@@ -142,12 +142,21 @@ fn inode_in_the_iv_needs_the_tweakable_mode() {
 /// be long enough to need more than 32 bits of index cannot use them.
 #[test]
 fn inode_in_the_iv_needs_a_volume_whose_index_fits() {
-    let big = FsFacts { max_file_bytes: 1 << 46, blkbits: 12 };
+    let big = FsFacts { max_file_bytes: 1 << 46, ..fs() };
     let p = policy_v2(MODE_AES_256_XTS, MODE_AES_256_CTS, FLAG_IV_INO_LBLK_64);
     assert_eq!(check(&p, &reg(), &big).unwrap_err(), FscryptError::IvInoLblkVolume);
     // One bit smaller and it fits.
-    let ok = FsFacts { max_file_bytes: 1 << 44, blkbits: 12 };
+    let ok = FsFacts { max_file_bytes: 1 << 44, ..fs() };
     check(&p, &reg(), &ok).unwrap();
+}
+
+#[test]
+fn inode_in_the_iv_uses_filesystem_owned_inode_guarantees() {
+    let p = policy_v2(MODE_AES_256_XTS, MODE_AES_256_CTS, FLAG_IV_INO_LBLK_64);
+    let unstable = FsFacts { stable_inodes: false, ..fs() };
+    assert_eq!(check(&p, &reg(), &unstable), Err(FscryptError::IvInoLblkVolume));
+    let wide = FsFacts { inodes_32bit: false, ..fs() };
+    assert_eq!(check(&p, &reg(), &wide), Err(FscryptError::IvInoLblkVolume));
 }
 
 #[test]
@@ -161,6 +170,18 @@ fn the_data_unit_size_is_bounded_by_the_block_and_the_sector() {
     check(&p, &reg(), &fs()).unwrap();
     p.log2_data_unit_size = 12;
     check(&p, &reg(), &fs()).unwrap();
+}
+
+#[test]
+fn subblock_units_use_the_filesystem_owned_capability() {
+    let no_subblocks = FsFacts { subblock_data_units: false, ..fs() };
+    let mut p = default_v2();
+    p.log2_data_unit_size = 9;
+    assert_eq!(check(&p, &reg(), &no_subblocks), Err(FscryptError::DataUnitSize));
+    // Zero selects the filesystem block size without requesting the optional
+    // sub-block policy field at all.
+    p.log2_data_unit_size = 0;
+    check(&p, &reg(), &no_subblocks).unwrap();
 }
 
 /// A unit smaller than a block cannot be combined with the hashed-inode

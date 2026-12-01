@@ -73,6 +73,7 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::BadChecksum => b"bad-checksum",
         MountError::UnsupportedFeature => b"unsupported-feature",
         MountError::Quota(_) => b"quota",
+        MountError::Fscrypt(_) => b"fscrypt",
     }
 }
 
@@ -109,15 +110,6 @@ pub(crate) fn log_eio_leg(op: &'static [u8], leg: &'static [u8], ino: u32, idx: 
     klog::write_dec_u64(ino as u64);
     klog::write_raw(b" page=");
     klog::write_dec_u64(idx);
-    klog::write_raw(b"\n");
-}
-
-/// Emit the diagnostic-build record without changing error delivery.
-/// # C: O(1)
-#[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-fn log_error(e: &MountError) {
-    klog::write_raw(b"[EXT4-ERROR] kind=");
-    klog::write_raw(error_kind(e));
     klog::write_raw(b"\n");
 }
 

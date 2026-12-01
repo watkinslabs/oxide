@@ -60,6 +60,7 @@ pkey     = { path = "../../shared/pkey" }
 # Encryption padding must be unpredictable, so it comes from the kernel's
 # random pool rather than from anything the caller can influence.
 crng     = { path = "../crng" }
+fscrypt  = { path = "../fscrypt" }
 net      = { path = "../net" }
 
 [dev-dependencies]

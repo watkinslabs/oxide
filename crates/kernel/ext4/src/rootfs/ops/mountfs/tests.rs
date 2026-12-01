@@ -25,15 +25,41 @@ impl BlockDevice for CountingDev {
     }
 }
 
-fn fresh_dev() -> Arc<CountingDev> {
-    let cap = (IMAGE.len() as u64) / (SECTOR as u64);
+fn image_dev(image: Vec<u8>) -> Arc<CountingDev> {
+    let cap = (image.len() as u64) / (SECTOR as u64);
     let inner: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
     let mut req = BlockRequest {
         op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
-        buffer: Vec::from(IMAGE), ..Default::default()
+        buffer: image, ..Default::default()
     };
     inner.submit_sync(&mut req).unwrap();
     Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
+}
+
+fn fresh_dev() -> Arc<CountingDev> { image_dev(Vec::from(IMAGE)) }
+
+fn dev_with_superblock_copy(block: usize) -> Arc<CountingDev> {
+    const BLOCK: usize = 1024;
+    let mut image = Vec::from(IMAGE);
+    image[block * BLOCK..(block + 1) * BLOCK]
+        .copy_from_slice(&IMAGE[BLOCK..2 * BLOCK]);
+    image[(block + 1) * BLOCK..(block + 2) * BLOCK]
+        .copy_from_slice(&IMAGE[2 * BLOCK..3 * BLOCK]);
+    image_dev(image)
+}
+
+fn dev_with_uid16_default() -> Arc<CountingDev> {
+    const SB: usize = 1024;
+    let mut image = Vec::from(IMAGE);
+    let off = SB + crate::superblock::SB_OFF_DEFAULT_MOUNT_OPTS;
+    let mut options = u32::from_le_bytes(image[off..off + 4].try_into().unwrap());
+    options |= crate::superblock::DEFM_UID16;
+    image[off..off + 4].copy_from_slice(&options.to_le_bytes());
+    let sb = crate::Superblock::parse(&image[SB..SB + crate::superblock::SUPERBLOCK_LEN]).unwrap();
+    crate::csum::stamp_superblock_csum(
+        &sb, &mut image[SB..SB + crate::superblock::SUPERBLOCK_LEN],
+    );
+    image_dev(image)
 }
 
 #[test]
@@ -222,7 +248,7 @@ fn on_disk_error_policy_is_the_mount_baseline_and_errors_option_overrides_it() {
 fn the_behavioural_options_land_where_their_consumers_read_them() {
     let dev = fresh_dev() as Arc<dyn BlockDevice>;
     let m = Ext4Mount::open_with_data(dev, None,
-        "errors=continue,commit=30,max_dir_size_kb=64,nodelalloc,discard,noload")
+        "errors=continue,commit=30,max_dir_size_kb=64,nodelalloc,discard,noload,debug")
         .expect("mounts");
     let b = m.state().opts().behaviour;
     assert_eq!(b.errors, crate::mount_opts::ErrorsPolicy::Continue);
@@ -231,6 +257,89 @@ fn the_behavioural_options_land_where_their_consumers_read_them() {
     assert!(!b.delalloc);
     assert!(b.discard);
     assert!(b.noload);
+    assert!(b.debug);
     assert!(b.barrier, "an option the string did not name keeps its default");
     assert_eq!(b.data, crate::mount_opts::DataMode::Writeback, "noload has no active data journal");
+}
+
+#[test]
+fn wanted_inode_tail_is_validated_and_written_by_the_canonical_mount_owner() {
+    let fs = Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "debug_want_extra_isize=64",
+    ).expect("64 extra bytes fit a 256-byte inode");
+    assert_eq!(fs.state().opts().behaviour.want_extra_isize, 64);
+
+    let mount = &fs.state().mount;
+    let ino = mount.alloc_inode(2).expect("free inode");
+    mount.init_inode(2, ino, crate::inode::S_IFREG | 0o600, 1, 0, 0)
+        .expect("initialize inode");
+    let raw = mount.read_inode_bytes(ino).expect("read new inode").0;
+    assert_eq!(u16::from_le_bytes([
+        raw[crate::layout::I_EXTRA_ISIZE], raw[crate::layout::I_EXTRA_ISIZE + 1],
+    ]), 64);
+
+    assert!(Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "debug_want_extra_isize=130",
+    ).is_err(), "an inode tail cannot exceed the inode geometry");
+}
+
+#[test]
+fn nouid32_is_one_mount_policy_for_inode_create_update_and_read() {
+    let fs = Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "nouid32",
+    ).expect("mount with legacy owners");
+    let mount = &fs.state().mount;
+    let ino = mount.alloc_inode(2).expect("free inode");
+    let created = mount.init_inode(
+        2, ino, crate::inode::S_IFREG | 0o600, 1, 0x0001_2345, 0x0002_BEEF,
+    ).expect("initialize inode");
+    assert_eq!(created.uid, vfs::idmap::OVERFLOW_UID);
+    assert_eq!(created.gid, vfs::idmap::OVERFLOW_GID);
+
+    let raw = mount.read_inode_bytes(ino).expect("read created inode").0;
+    assert_eq!(u16::from_le_bytes(raw[0x02..0x04].try_into().unwrap()), vfs::idmap::OVERFLOW_UID as u16);
+    assert_eq!(u16::from_le_bytes(raw[0x18..0x1A].try_into().unwrap()), vfs::idmap::OVERFLOW_GID as u16);
+    assert_eq!(&raw[0x78..0x7C], &[0, 0, 0, 0]);
+
+    mount.persist_inode_meta(ino, created.mode, 0x0003_1111, 0x0004_2222,
+        created.atime, created.mtime, created.ctime).expect("update inode owner");
+    let updated = mount.read_inode(ino).expect("read updated inode");
+    assert_eq!(updated.uid, vfs::idmap::OVERFLOW_UID);
+    assert_eq!(updated.gid, vfs::idmap::OVERFLOW_GID);
+    let raw = mount.read_inode_bytes(ino).expect("read updated bytes").0;
+    assert_eq!(&raw[0x78..0x7C], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn on_disk_uid16_default_selects_the_same_owner_policy() {
+    let fs = Ext4Mount::open_with_data(
+        dev_with_uid16_default() as Arc<dyn BlockDevice>, None, "",
+    ).expect("mount with on-disk legacy-owner default");
+    assert!(fs.state().opts().behaviour.no_uid32);
+}
+
+#[test]
+fn sb_selects_one_superblock_and_gdt_layout_for_all_mount_consumers() {
+    const COPY_1K: u32 = 1000;
+    let fs = Ext4Mount::open_with_data(
+        dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
+        None, "sb=1000,noload",
+    ).expect("mount from selected superblock copy");
+    let mount = &fs.state().mount;
+    assert_eq!(mount.superblock_offset(), u64::from(COPY_1K) * 1024);
+    assert_eq!(mount.gdt_byte_offset(), u64::from(COPY_1K + 1) * 1024);
+    assert_eq!(mount.group_desc(0).expect("selected GDT").inode_table, 50);
+
+    let label = *b"selected-copy\0\0\0";
+    mount.persist_fs_label(&label).expect("write selected superblock");
+    let selected = mount.read_meta_byte_range(
+        mount.superblock_offset() + crate::superblock::SB_OFF_VOLUME_NAME as u64,
+        crate::superblock::EXT4_LABEL_MAX,
+    ).expect("selected label");
+    let primary = mount.read_meta_byte_range(
+        crate::superblock::SUPERBLOCK_OFFSET + crate::superblock::SB_OFF_VOLUME_NAME as u64,
+        crate::superblock::EXT4_LABEL_MAX,
+    ).expect("primary label");
+    assert_eq!(selected, label);
+    assert_eq!(primary, b"oxide-j\0\0\0\0\0\0\0\0\0", "primary copy is not a second owner");
 }

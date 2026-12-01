@@ -92,11 +92,28 @@ pub(crate) fn ext4_rename2(
     if !Arc::ptr_eq(&d.st, &nd.st) { return Err(VfsError::Exdev); }
 
     let (from_p, to_p) = (d.ino, nd.ino);
-    let target = d.st.lookup_child_ino_result(from_p, old_name).map_err(super::super::ops::namei_error_from_mount)?;
-    let dest_victim = optional_victim(d.st.lookup_child_ino_result(to_p, new_name))?;
+    let old_search = super::crypt::search_name(inode, old_name.as_bytes())?;
+    let new_search = super::crypt::search_name(new_dir, new_name.as_bytes())?;
+    if old_search.is_nokey() || new_search.is_nokey() { return Err(VfsError::Enokey); }
+    let old_parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
+    let new_parent = nd.mutation_parent(new_dir).unwrap_or_else(|| nd.raw.lock().as_ref().clone());
+    let (target, _, from_name) = d.st.mount.resolve_in_dir_search(&old_parent, &old_search, 0)
+        .map_err(super::regular::vfs_error_from_mount)?;
+    let (dest_victim, to_name) = match d.st.mount.resolve_in_dir_search(&new_parent, &new_search, 0) {
+        Ok((ino, _, name)) => (Some(ino), name),
+        Err(crate::MountError::NotFound) => (None,
+            alloc::vec::Vec::from(new_search.disk_name().ok_or(VfsError::Enokey)?)),
+        Err(error) => return Err(super::regular::vfs_error_from_mount(error)),
+    };
+    let source = d.st.wrap_any_ino(target).ok_or(VfsError::Eio)?;
+    if !super::crypt::permitted(new_dir, source.inode())? { return Err(VfsError::Exdev); }
+    if flags & RENAME_EXCHANGE != 0 {
+        let victim = d.st.wrap_any_ino(dest_victim.ok_or(VfsError::Enoent)?).ok_or(VfsError::Eio)?;
+        if !super::crypt::permitted(inode, victim.inode())? { return Err(VfsError::Exdev); }
+    }
     let s = RenameSides { st: &d.st, from_p, to_p, target, dest_victim,
         ctx: Some(vfs::CreateCtx { idmap: ctx.idmap, cred: ctx.cred, umask: ctx.umask }) };
-    let (moved_is_dir, swapped_is_dir) = rename_sides(&s, old_name.as_bytes(), new_name.as_bytes(), flags)?;
+    let (moved_is_dir, swapped_is_dir) = rename_sides(&s, &from_name, &to_name, flags)?;
     // Mirror the on-disk `..` accounting into the two cached VFS directory
     // inodes so `stat(2)`'s `st_nlink` agrees with the image without a
     // re-read (Linux `ext4_dec_count`/`ext4_inc_count` act on the live
@@ -181,7 +198,8 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
         let ctx = s.ctx.as_ref().unwrap_or(&root_ctx);
         let (uid, gid, mode) = mount.new_inode_owner(ctx, &parent, WHITEOUT_MODE, 0o7777, crate::inode::S_IFCHR);
         let acl = crate::acl::inherit(&parent, mode, 0, vfs::posix_acl::NewKind::Other)?;
-        Some((uid, gid, acl))
+        let metadata = crate::ialloc::CreateMetadata::new(Some(&acl), None);
+        Some((uid, gid, acl, metadata))
     } else { None };
     let credits = (|| {
         let mut plan = crate::mount::budgets::CreditPlan::new(mount);
@@ -193,16 +211,18 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
             plan.add_unknown_metadata(2)?; // Destination leaf and orphan slot.
             plan.add_superblock()?;
         } else { mount.plan_dir_insert(&mut plan, s.to_p)?; }
-        if let Some((_, _, acl)) = &marker { mount.plan_new_namespace_inode(&mut plan, 0, Some(acl))?; }
+        if let Some((_, _, _, metadata)) = &marker {
+            mount.plan_new_namespace_inode(&mut plan, 0, metadata)?;
+        }
         plan.finish()
     })().map_err(super::regular::vfs_error_from_mount)?;
     let rename = mount.run_journaled_deferred(credits, |m| {
-        if let Some((uid, gid, acl)) = marker {
+        if let Some((uid, gid, acl, metadata)) = marker {
             let group = (s.from_p - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(group, false, |new| {
-                m.init_inode(s.from_p, new.ino, acl.mode, 1, uid, gid)?;
+                let mut node = m.init_inode(s.from_p, new.ino, acl.mode, 1, uid, gid)?;
                 new.initialized();
-                acl.store(m, new.ino)?;
+                metadata.store(m, new.ino, &mut node)?;
                 let result = publish_plain(s, from_name, to_name, src, dest_raw, Some(new.ino), now)?;
                 new.published();
                 Ok(result)

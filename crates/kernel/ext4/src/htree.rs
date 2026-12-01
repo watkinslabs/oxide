@@ -17,6 +17,16 @@ mod grow;
 mod publication;
 use hash::DirectoryHash;
 
+/// Hash a stored name for no-key presentation. # C: O(name)
+pub(crate) fn stored_name_hash(mount: &Mount, dir: &Inode, name: &[u8])
+    -> Result<u32, MountError> {
+    let version = if dir.i_flags & EXT4_INDEX_FL != 0 {
+        let root = mount.read_file_block_meta_shared(dir, 0)?;
+        *root.get(0x1C).ok_or(MountError::BadBlock)?
+    } else { mount.sb.def_hash_version };
+    Ok(DirectoryHash::for_dir(mount, dir, version).major(name))
+}
+
 /// `EXT4_INDEX_FL` in `i_flags` — directory uses an htree index.
 pub const EXT4_INDEX_FL: u32 = 0x1000;
 
@@ -29,6 +39,30 @@ pub(crate) enum HtreeLookup {
 }
 
 impl Mount {
+    /// Find an abbreviated no-key search through the directory's hash tree.
+    /// # C: O(index depth + collision leaves)
+    pub(crate) fn htree_lookup_search(&self, dir_node: &Inode,
+        search: &fscrypt::name::Search) -> Result<Option<(u32, alloc::vec::Vec<u8>)>, MountError> {
+        let Some(hash) = search.hash() else { return Ok(None); };
+        let root = self.read_file_block_meta_shared(dir_node, 0)?;
+        if root.len() < 0x28 || !self.dx_block_valid(&root, 0x20) { return Ok(None); }
+        let levels = root[0x1E] as usize;
+        if levels > self.max_dx_levels() { return Ok(None); }
+        let usable = crate::csum::dir_usable_len(&self.sb, self.sb.block_size as usize);
+        let mut found = None;
+        let mut scan_leaf = |leaf_lblk| {
+            let leaf = self.read_file_block_meta_shared(dir_node, leaf_lblk)?;
+            if leaf.len() < usable { return Ok(false); }
+            found = dir::lookup_matching(&leaf[..usable], |name| search.matches(name))?
+                .map(|entry| (entry.inode, alloc::vec::Vec::from(entry.name)));
+            Ok(found.is_some())
+        };
+        if !self.collect_htree_leaves(dir_node, &root, 0x20, levels, hash, &mut scan_leaf)? {
+            return Ok(None);
+        }
+        Ok(found)
+    }
+
     /// Look up one name through an indexed directory's dx tree. The selected
     /// leaf is the normal Linux `ext4_dx_find_entry` path; callers may retain
     /// a linear fallback for collision runs or an index that cannot describe

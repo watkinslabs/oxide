@@ -6,8 +6,6 @@ use alloc::vec::Vec;
 use vfs::posix_acl::{self, AclType, NewKind};
 use vfs::{Inode, KResult, VfsError};
 
-use crate::mount::{Mount, MountError};
-
 /// The mode and stored ACL records a new inode receives from its parent.
 pub(crate) struct Inherited {
     pub(crate) mode: u16,
@@ -40,32 +38,19 @@ pub(crate) fn inherit(parent: &Inode, mode: u16, umask: u16, kind: NewKind) -> K
 }
 
 impl Inherited {
-    /// # C: O(ACL bytes + xattr placement)
-    pub(crate) fn plan_storage(&self, mount: &Mount, plan: &mut crate::mount::budgets::CreditPlan<'_>)
-        -> Result<(), MountError> {
-        if self.access.is_none() && self.default.is_none() { return Ok(()); }
-        // ACL storage may spill to an external block. Each value can become
-        // an EA inode when that feature is present.
-        mount.plan_new_xattr_block(plan)?;
-        if mount.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
-            for value in self.access.iter().chain(self.default.iter()) {
-                mount.plan_new_ea_value(plan, value.len())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Store the new directory template before its access ACL in the caller's
-    /// open metadata transaction. # C: O(N_entries)
-    pub(crate) fn store(&self, mount: &Mount, ino: u32) -> Result<(), MountError> {
-        let mut entries = Vec::new();
+    /// Append the inherited records to the one create-metadata set. # C: O(N_entries)
+    pub(crate) fn append_entries(&self, entries: &mut Vec<(String, Vec<u8>)>) {
         if let Some(value) = &self.default {
             entries.push((String::from(posix_acl::XATTR_NAME_ACL_DEFAULT), value.clone()));
         }
         if let Some(value) = &self.access {
             entries.push((String::from(posix_acl::XATTR_NAME_ACL_ACCESS), value.clone()));
         }
-        if entries.is_empty() { return Ok(()); }
-        mount.store_xattrs(ino, &entries)
+    }
+
+    /// # C: O(1)
+    #[cfg(test)]
+    pub(crate) fn test_access(value: Vec<u8>) -> Self {
+        Self { mode: 0o600, access: Some(value), default: None }
     }
 }
