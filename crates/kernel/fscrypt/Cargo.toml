@@ -16,6 +16,8 @@ blockcipher = { path = "../../shared/blockcipher" }
 sm4 = { path = "../../shared/sm4" }
 adiantum = { path = "../../shared/adiantum" }
 siphash = { path = "../../shared/siphash" }
+sync = { path = "../../shared/sync" }
+crng = { path = "../crng" }
 
 [lints]
 workspace = true

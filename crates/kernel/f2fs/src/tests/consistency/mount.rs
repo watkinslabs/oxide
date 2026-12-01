@@ -200,14 +200,11 @@ fn a_volume_marked_read_only_may_only_be_mounted_read_only() {
 
 // ------------------------------------------------------- dummy encryption
 
-/// The clause is checked against a policy built by hand rather than parsed:
-/// `test_dummy_encryption` is refused at the PARSER on a build that cannot
-/// encrypt, so a line carrying it never reaches the clause here.
+/// The clause is checked against the shared policy object independently of
+/// parsing, so format-feature admission has its own focused boundary.
 fn wants_dummy() -> Options {
-    Options { dummy_policy: Some(crate::opts::DummyPolicy {
-                  version: crate::opts::crypt::PolicyVersion::V2,
-                  contents_mode: crate::opts::crypt::MODE_AES_256_XTS,
-                  filenames_mode: crate::opts::crypt::MODE_AES_256_CTS }),
+    Options { dummy_policy: Some(crate::opts::DummyPolicy::for_version(
+                  crate::opts::crypt::PolicyVersion::V2)),
               ..Options::defaults() }
 }
 

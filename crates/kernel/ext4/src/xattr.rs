@@ -30,6 +30,12 @@ const XATTR_NS_POSIX_ACL_DEFAULT: u8 = 3;
 const XATTR_NS_TRUSTED: u8 = 4;
 const XATTR_NS_SECURITY: u8 = 6;
 const XATTR_NS_SYSTEM: u8 = 7;
+pub(crate) const XATTR_NS_ENCRYPTION: u8 = 9;
+/// Private xattr names have no VFS namespace.  Keep them in the inode's one
+/// canonical xattr store under an impossible userspace name so a public xattr
+/// rewrite cannot discard metadata owned by fscrypt, verity, or a newer ext4.
+const PRIVATE_XATTR_PREFIX: &str = "\0ext4:";
+pub(crate) const ENCRYPTION_CONTEXT_KEY: &str = "\0ext4:09:c";
 
 /// `EXT4_XATTR_LEN(name_len)` — on-disk entry record size, 4-byte aligned.
 #[inline]
@@ -43,6 +49,18 @@ fn xattr_value_size(value_len: usize) -> usize { (value_len + 3) & !3 }
 /// table. `None` for a name in no known namespace (caller leaves it in-core
 /// only). # C: O(1)
 fn split_name(full: &str) -> Option<(u8, &str)> {
+    if let Some(private) = full.strip_prefix(PRIVATE_XATTR_PREFIX) {
+        let bytes = private.as_bytes();
+        if bytes.len() < 3 || bytes[2] != b':' { return None; }
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        };
+        let index = digit(bytes[0])?.checked_mul(16)?.checked_add(digit(bytes[1])?)?;
+        return Some((index, &private[3..]));
+    }
     if let Some(rest) = full.strip_prefix("user.")     { return Some((XATTR_NS_USER, rest)); }
     if full == "system.posix_acl_access"               { return Some((XATTR_NS_POSIX_ACL_ACCESS, "")); }
     if full == "system.posix_acl_default"              { return Some((XATTR_NS_POSIX_ACL_DEFAULT, "")); }
@@ -55,6 +73,9 @@ fn split_name(full: &str) -> Option<(u8, &str)> {
 /// Reconstruct the full xattr name from `(e_name_index, e_name)`. For the
 /// POSIX-ACL indices (2/3) the name IS the prefix (`e_name` is empty). # C: O(1)
 fn join_name(name_index: u8, name: &str) -> Option<String> {
+    if name_index == XATTR_NS_ENCRYPTION && name == "c" {
+        return Some(ENCRYPTION_CONTEXT_KEY.to_string());
+    }
     let prefix = match name_index {
         XATTR_NS_USER => "user.",
         XATTR_NS_POSIX_ACL_ACCESS => return Some("system.posix_acl_access".to_string()),
@@ -62,7 +83,16 @@ fn join_name(name_index: u8, name: &str) -> Option<String> {
         XATTR_NS_TRUSTED => "trusted.",
         XATTR_NS_SECURITY => "security.",
         XATTR_NS_SYSTEM => "system.",
-        _ => return None,
+        _ => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut s = String::with_capacity(PRIVATE_XATTR_PREFIX.len() + 3 + name.len());
+            s.push_str(PRIVATE_XATTR_PREFIX);
+            s.push(HEX[(name_index >> 4) as usize] as char);
+            s.push(HEX[(name_index & 0x0f) as usize] as char);
+            s.push(':');
+            s.push_str(name);
+            return Some(s);
+        }
     };
     let mut s = String::with_capacity(prefix.len() + name.len());
     s.push_str(prefix);
@@ -185,8 +215,8 @@ pub fn encode_ibody(ino_bytes: &mut [u8], hdr_off: usize, isize: usize,
     if entries.is_empty() { return Ok(()); }
     if hdr_off + 4 > isize { return Err(()); }
 
-    // Split + sort. Names in no known namespace are dropped (cannot be
-    // expressed on disk); they survive only in the in-core store.
+    // Split + sort. Public names use Linux's prefix table; private indexed
+    // names use the internal representation produced by `join_name`.
     let mut sorted: Vec<(u8, Vec<u8>, &[u8])> = Vec::with_capacity(entries.len());
     for (full, val) in entries {
         if let Some((idx, suffix)) = split_name(full) {

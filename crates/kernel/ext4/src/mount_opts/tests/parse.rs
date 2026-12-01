@@ -203,13 +203,25 @@ fn linux_removed_options_are_accepted_as_compatibility_noops() {
 
 #[test]
 fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
-    for token in [
-        "min_batch_time=1",
-        "test_dummy_encryption", "inlinecrypt",
-    ] {
+    for token in ["min_batch_time=1"] {
         assert_eq!(Ext4MountOpts::parse(token).err(), Some(VfsError::Einval), "{token}");
     }
     assert_eq!(Ext4MountOpts::parse("rw,relatime").unwrap().other, ["rw", "relatime"]);
+}
+
+#[test]
+fn fscrypt_options_use_the_shared_linux_grammar() {
+    let v2 = Ext4MountOpts::parse("test_dummy_encryption,inlinecrypt").unwrap();
+    assert_eq!(v2.dummy_policy.unwrap().version(), fscrypt::mount::PolicyVersion::V2);
+    assert!(v2.inlinecrypt);
+    let v1 = Ext4MountOpts::parse("test_dummy_encryption=v1").unwrap();
+    assert_eq!(v1.dummy_policy.unwrap().version(), fscrypt::mount::PolicyVersion::V1);
+    assert_eq!(Ext4MountOpts::parse("test_dummy_encryption=v3").err(), Some(VfsError::Einval));
+    assert_eq!(Ext4MountOpts::parse("inlinecrypt=yes").err(), Some(VfsError::Einval));
+    assert_eq!(
+        Ext4MountOpts::parse("test_dummy_encryption=v1,test_dummy_encryption=v2").err(),
+        Some(VfsError::Einval),
+    );
 }
 
 #[test]

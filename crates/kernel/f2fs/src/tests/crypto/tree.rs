@@ -10,7 +10,7 @@ use crate::crypto::{symlink, FscryptError, Info};
 fn a_new_file_inherits_the_policy_and_gets_its_own_nonce() {
     let parent = info(dir(), 9);
     let fresh = [0x5au8; FILE_NONCE_SIZE];
-    let c = context_for_new(Some(&parent), &reg(), &fs(), fresh).unwrap().unwrap();
+    let c = context_for_new(Some(&parent), None, &reg(), &fs(), fresh).unwrap().unwrap();
     assert_eq!(&c.policy, parent.policy());
     assert_eq!(c.nonce, fresh);
     assert_ne!(c.nonce, nonce());
@@ -19,7 +19,23 @@ fn a_new_file_inherits_the_policy_and_gets_its_own_nonce() {
 /// An unencrypted directory's children inherit nothing.
 #[test]
 fn an_unencrypted_parent_hands_down_nothing() {
-    assert!(context_for_new(None, &reg(), &fs(), [0; FILE_NONCE_SIZE]).unwrap().is_none());
+    assert!(context_for_new(None, None, &reg(), &fs(), [0; FILE_NONCE_SIZE]).unwrap().is_none());
+}
+
+#[test]
+fn the_mount_dummy_policy_is_used_only_without_a_parent_policy() {
+    let dummy = crate::opts::DummyPolicy::for_version(crate::opts::crypt::PolicyVersion::V2)
+        .policy();
+    let fresh = [0x33; FILE_NONCE_SIZE];
+    let inherited = context_for_new(None, Some(&dummy), &reg(), &fs(), fresh)
+        .unwrap().unwrap();
+    assert_eq!(inherited.policy, dummy);
+    assert_eq!(inherited.nonce, fresh);
+
+    let parent = info(dir(), 9);
+    let real = context_for_new(Some(&parent), Some(&dummy), &reg(), &fs(), fresh)
+        .unwrap().unwrap();
+    assert_eq!(&real.policy, parent.policy(), "encrypted parent policy wins");
 }
 
 /// The parent's policy has to be usable for what the CHILD is. Refusing at
@@ -28,9 +44,9 @@ fn an_unencrypted_parent_hands_down_nothing() {
 fn a_policy_the_child_cannot_use_is_refused_at_creation() {
     let v1 = Info::setup(&ctx(policy_v1(MODE_AES_256_XTS, MODE_AES_256_CTS, 0)),
                          &dir(), &fs(), &master(), &uuid(), 9).unwrap();
-    let e = context_for_new(Some(&v1), &folding_dir(), &fs(), [1; FILE_NONCE_SIZE]).unwrap_err();
+    let e = context_for_new(Some(&v1), None, &folding_dir(), &fs(), [1; FILE_NONCE_SIZE]).unwrap_err();
     assert_eq!(e, FscryptError::V1WithCasefold);
-    context_for_new(Some(&v1), &dir(), &fs(), [1; FILE_NONCE_SIZE]).unwrap();
+    context_for_new(Some(&v1), None, &dir(), &fs(), [1; FILE_NONCE_SIZE]).unwrap();
 }
 
 /// A child of an encrypted directory must be encrypted under the identical

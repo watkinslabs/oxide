@@ -33,6 +33,8 @@ pub const INCOMPAT_EA_INODE: u32 = 0x0400;
 pub const INCOMPAT_CSUM_SEED: u32 = 0x2000;
 /// Filename casefolding; the superblock also carries the Unicode encoding.
 pub const INCOMPAT_CASEFOLD: u32 = 0x20000;
+/// Inodes may carry fscrypt contexts and encrypted names/data.
+pub const INCOMPAT_ENCRYPT: u32 = 0x10000;
 /// Indexed directories are enabled on this filesystem.
 pub const COMPAT_DIR_INDEX: u32 = 0x0020;
 pub(crate) const SB_OFF_FLAGS: usize = 0x160;

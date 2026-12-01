@@ -54,6 +54,29 @@ fn a_mount_asking_to_write_a_plain_volume_gets_it() {
 }
 
 #[test]
+fn dummy_encryption_creates_real_readable_encrypted_files() {
+    let mut b = test_image::with_root();
+    b.feature |= FEATURE_ENCRYPT;
+    let mut opts = crate::opts::Options::defaults();
+    opts.dummy_policy = Some(crate::opts::DummyPolicy::for_version(
+        crate::opts::crypt::PolicyVersion::V2,
+    ));
+    let mut v = b.mount_opts(opts).expect("dummy-encrypted mount");
+    let spec = crate::volume::NewInode {
+        mode: crate::mode::S_IFREG | 0o600,
+        uid: 0,
+        gid: 0,
+        rdev: 0,
+        now: (1_800_000_000, 0),
+    };
+    let body = b"dummy encryption is ciphertext, not a mount flag";
+    let ino = v.create(ROOT_INO, b"encrypted", &spec, Some(body)).expect("create");
+    let inode = v.read_inode(ino).unwrap();
+    assert!(inode.encrypted());
+    assert_eq!(v.read_whole(&inode, ino).unwrap(), body);
+}
+
+#[test]
 fn a_volume_marked_read_only_mounts_read_only_even_when_write_was_asked() {
     let mut b = test_image::with_root();
     b.feature |= FEATURE_RO;

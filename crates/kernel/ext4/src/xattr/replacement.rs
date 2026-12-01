@@ -8,6 +8,9 @@ use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_LEN};
 #[derive(Clone, Copy)]
 pub(crate) struct XattrUpdate {
     pub(crate) mode: Option<u16>,
+    /// Replacement on-disk `i_flags`.  fscrypt uses this to publish its
+    /// private context and `EXT4_ENCRYPT_FL` under the same journal handle.
+    pub(crate) flags: Option<u32>,
     pub(crate) ctime: vfs::Timespec64,
 }
 
@@ -91,6 +94,9 @@ impl Mount {
                         if let Some(mode) = update.mode {
                             let kind = u16::from_le_bytes(bytes[..2].try_into().unwrap()) & crate::inode::S_IFMT;
                             bytes[..2].copy_from_slice(&(kind | (mode & 0o7777)).to_le_bytes());
+                        }
+                        if let Some(flags) = update.flags {
+                            bytes[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
                         }
                         crate::timestamp::set_xtime(bytes, self.sb.inode_size as usize, 0x0c, 0x84, update.ctime);
                         crate::csum::stamp_inode_csum(&self.sb, ino, bytes);

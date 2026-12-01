@@ -34,8 +34,8 @@ fn spec() -> NewInode { NewInode { mode: S_IFREG | 0o644, uid: 0, gid: 0, rdev: 
 /// An encrypted regular file on a writable volume, with the key added unless
 /// the caller asked for it to be withheld.
 ///
-/// The context is attached directly because a newly created file does not yet
-/// take its parent's policy in this build.
+/// The context is attached directly because this fixture's root is deliberately
+/// unencrypted and the test controls key presence independently of creation.
 fn encrypted_file(with_key: bool) -> (Volume<MemImage>, u32) {
     let mut v = test_image::with_root().mount_rw().expect("mount");
     let ino = v.create(ROOT_INO, b"f", &spec(), None).expect("create");
