@@ -34,7 +34,9 @@ mod kernel;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use kernel::{call_hook, call_window_proc};
 
-pub(crate) use memory::{LParam, KERNEL_LPARAM};
+pub(crate) use memory::LParam;
+#[cfg(test)]
+pub(crate) use memory::KERNEL_LPARAM;
 pub(crate) use uapi::{CharMapping, MessageType};
 
 /// What the caller's delivery decides about one procedure call.

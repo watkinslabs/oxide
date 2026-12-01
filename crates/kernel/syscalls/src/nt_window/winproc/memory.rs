@@ -25,6 +25,8 @@ pub(crate) enum LParam<'a> {
     /// A plain value, or a pointer into the client's own memory.
     Value(u64),
     /// A record the kernel built; packed from and the reply copied back into it.
+    /// Its producers are the create and position owners (`31fd`), not yet migrated.
+    #[allow(dead_code)]
     Kernel(&'a mut [u8]),
 }
 

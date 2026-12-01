@@ -1,16 +1,13 @@
 //! The modal menu-tracking loop, driven one step at a time.
 //!
-//! The loop cannot run to completion on one kernel stack: a same-thread send
-//! and a message dispatch both arm a client callback and unwind the syscall.
-//! So the loop's position lives in the process record, the driver performs one
-//! step and suspends at every call into a window procedure, and the callback's
-//! return resumes it with the `LRESULT` the step asked for.
+//! Sends and dispatches enter their window procedure synchronously. The loop's
+//! position stays in the process record across each call, so the step that
+//! asked for an `LRESULT` reads it from there when the call returns.
 use super::entry::{current_tid, with_entry};
 use super::popup_window::{self, layout_of, window_rect};
 use super::session::{MenuSession, PendingTrack};
 use super::track_effects;
-use crate::nt_window::send::{self, Continuation, SendOutcome};
-use crate::nt_window::STATUS_PENDING;
+use crate::nt_window::send;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use ipc::win32_menu::chain::{self, BarChain, OpenMenu};
@@ -115,9 +112,7 @@ fn resolve_pointer(session: &MenuSession, top: u32, msg: RetrievedMessage) -> Op
     }
 }
 
-/// Where `TrackPopupMenuEx` opens a popup, and the loop that follows it. The
-/// pending report says the loop suspended in a window procedure and will
-/// report its command when the callback returns.
+/// Where `TrackPopupMenuEx` opens a popup, and the loop that follows it.
 /// # C: O(N_messages * N_items); # Sleeps: yes
 pub(crate) fn track_popup_menu(owner: u64, menu: u32, flags: u32, x: i32, y: i32) -> u64 {
     let Some(tid) = current_tid() else { return 0; };
@@ -130,7 +125,6 @@ pub(crate) fn track_popup_menu(owner: u64, menu: u32, flags: u32, x: i32, y: i32
 
 /// Track a window's menu bar or system menu from its owner: the bar is drawn in
 /// place, so no popup opens for the top menu and the owner holds the capture.
-/// The pending report has the same meaning as for a popup.
 /// # C: O(N_messages * N_items); # Sleeps: yes
 pub(crate) fn track_bar_menu(owner: u64, menu: u32, flags: u32, point: (i32, i32)) -> u64 {
     let Some(tid) = current_tid() else { return 0; };
@@ -140,15 +134,15 @@ pub(crate) fn track_bar_menu(owner: u64, menu: u32, flags: u32, point: (i32, i32
     drive()
 }
 
-/// Perform steps until the loop suspends in a window procedure or reports its
-/// command. # C: O(N_messages * N_items); # Sleeps: yes
+/// Perform steps until the loop reports its command.
+/// # C: O(N_messages * N_items) plus the procedures; # Sleeps: yes
 fn drive() -> u64 {
     loop {
         let Some(mut track) = take() else { return 0; };
         let Some(step) = with_entry(|entry| track.state.next(&mut entry.menus)) else { return 0; };
         match step {
             LoopStep::Done(executed) => return finish(executed),
-            LoopStep::Send(call) | LoopStep::Dispatch(call) => { put(track); if let Some(pending) = call_window_proc(call) { return pending; } }
+            LoopStep::Send(call) | LoopStep::Dispatch(call) => { put(track); call_window_proc(call); }
             LoopStep::Effect(effect) => { track_effects::apply(&mut track, effect); put(track); }
             LoopStep::ShowTop => { show_top(&mut track); put(track); }
             LoopStep::ShowSub { menu, position, submenu, select_first } => { track_effects::show_sub(&mut track, menu, position, submenu, select_first); put(track); }
@@ -159,25 +153,11 @@ fn drive() -> u64 {
     }
 }
 
-/// Enter one window procedure. A same-thread target arms a client callback and
-/// suspends the loop; anything the send resolves immediately is recorded and
-/// the loop continues. # C: O(sends + windows); # Sleeps: yes
+/// Enter one window procedure and record its `LRESULT` for the step.
+/// # C: O(sends + windows) plus the procedure; # Sleeps: yes
 #[inline(never)]
-fn call_window_proc(call: ProcCall) -> Option<u64> {
-    let Some(tid) = current_tid() else { return Some(0); };
-    match send::send_resumable_current(call.hwnd, call.message, call.wparam, call.lparam as u64, Continuation { token: tid, resume }) {
-        SendOutcome::Pending => Some(STATUS_PENDING),
-        SendOutcome::Complete(value) => { record(Ok(value)); None }
-        SendOutcome::Failed => { record(Err(())); None }
-    }
-}
-
-/// Resume the loop with the result of the window procedure a step entered.
-/// # C: O(N_messages * N_items); # Sleeps: yes
-fn resume(token: u64, result: Result<u64, ()>) -> u64 {
-    if current_tid() != Some(token) { return 0; }
-    record(result);
-    drive()
+fn call_window_proc(call: ProcCall) {
+    record(send::send_current(call.hwnd, call.message, call.wparam, call.lparam as u64));
 }
 
 /// Release the capture and report the chosen command. # C: O(N_windows)

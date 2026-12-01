@@ -31,17 +31,16 @@ fn transparent_control_hit_tests_the_next_candidate_instead_of_delivering_to_it(
 }
 
 #[test]
-fn suspended_transparent_walk_resumes_at_the_next_candidate() {
+fn transparent_walk_stays_parked_across_each_call_and_reaches_the_next_candidate() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     let label = window(Some(parent), (30, 40, 130, 68), HTTRANSPARENT);
     nt_window::GUI.lock()[0].state.post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
     let original = queued_button();
-    *SUSPEND.lock().unwrap() = true;
-    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    assert_eq!(complete_callback(), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    let nt_window::hardware::Selected { message, .. } = selected(complete_callback());
+    *DURING.lock().unwrap() = Some(parked_during_calls);
+    let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
+    assert!(nt_window::GUI.lock()[0].hardware.is_none(), "the finished ladder is retired");
     assert_eq!(message.hwnd, Some(button));
     assert_eq!(ipc::win32_window::hardware::split_point(message.lparam), (20, 10));
     assert_eq!(queued_button(), original);
@@ -131,17 +130,15 @@ fn exhausted_transparent_scope_drops_the_event() {
 }
 
 #[test]
-fn destroyed_next_candidate_is_skipped_after_callback_return() {
+fn next_candidate_destroyed_inside_a_hit_test_is_skipped() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     let label = window(Some(parent), (30, 40, 130, 68), HTTRANSPARENT);
     raw_button(parent, 330, 250);
-    *SUSPEND.lock().unwrap() = true;
-    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    nt_window::GUI.lock()[0].state.destroy(button).unwrap();
-    assert_eq!(complete_callback(), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    let nt_window::hardware::Selected { message, .. } = selected(complete_callback());
+    *TARGET.lock().unwrap() = Some(button);
+    *DURING.lock().unwrap() = Some(destroy_target);
+    let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
     assert_eq!(message.hwnd, Some(parent));
     let hits: Vec<_> = CALLS.lock().unwrap().iter().filter(|call| call.message == WM_NCHITTEST).map(|call| call.hwnd).collect();
     assert_eq!(hits, [label.raw(), parent.raw()]);
@@ -153,10 +150,9 @@ fn target_destroyed_by_its_hit_test_is_not_delivered() {
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     raw_button(parent, 330, 250);
-    *SUSPEND.lock().unwrap() = true;
-    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    nt_window::GUI.lock()[0].state.destroy(button).unwrap();
-    assert_eq!(complete_callback(), nt_window::hardware::Stage::Again);
+    *TARGET.lock().unwrap() = Some(button);
+    *DURING.lock().unwrap() = Some(destroy_target);
+    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Again);
     assert!(nt_window::GUI.lock()[0].state.peek_for_thread(41,
         MessageFilter { hwnd: None, first: ipc::win32_window::WM_LBUTTONDOWN, last: ipc::win32_window::WM_LBUTTONDOWN }, false).is_none());
 }
@@ -190,17 +186,15 @@ fn filtered_nonclient_event_survives_and_scan_finds_later_client_event() {
 }
 
 #[test]
-fn suspended_filtered_event_resumes_scan_without_consuming_it() {
+fn filtered_event_procedure_calls_keep_the_scan_and_do_not_consume_it() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     const HTCAPTION: i32 = 2;
     let frame = window(None, (280, 200, 740, 540), HTCAPTION);
     let client = window(None, (800, 200, 1000, 540), HTCLIENT);
     raw_button(frame, 330, 250); raw_button(client, 850, 250);
     let original = queued_button();
-    *SUSPEND.lock().unwrap() = true;
-    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    assert_eq!(complete_callback(), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    assert_eq!(selected(complete_callback()).message.hwnd, Some(client));
+    *DURING.lock().unwrap() = Some(parked_during_calls);
+    assert_eq!(selected(peek_mouse(false)).message.hwnd, Some(client));
     assert_eq!(queued_button(), original);
     assert_eq!(CALLS.lock().unwrap().len(), 2);
 }
@@ -294,16 +288,14 @@ fn transparent_popup_can_yield_to_its_immediately_following_owner() {
 }
 
 #[test]
-fn suspended_transparent_popup_walk_resumes_in_its_owner() {
+fn transparent_popup_walk_stays_parked_and_reaches_its_owner() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let owner = window(None, (280, 200, 740, 540), HTCLIENT);
     let popup = window(None, (280, 200, 740, 540), HTTRANSPARENT);
     nt_window::GUI.lock()[0].state.set_popup_owner(popup, Some(owner)).unwrap();
     raw_button(popup, 330, 250);
-    *SUSPEND.lock().unwrap() = true;
-    assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    assert_eq!(complete_callback(), nt_window::hardware::Stage::Pending(nt_window::STATUS_PENDING));
-    assert_eq!(selected(complete_callback()).message.hwnd, Some(owner));
+    *DURING.lock().unwrap() = Some(parked_during_calls);
+    assert_eq!(selected(peek_mouse(false)).message.hwnd, Some(owner));
 }
 
 #[test]

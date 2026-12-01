@@ -130,7 +130,10 @@ pub(crate) const PACK_ALIGN: usize = 16;
 /// `struct win_hook_params` (64-bit client); `module` is a NUL-terminated UTF-16 tail.
 pub(crate) const HOOK_PROC: usize = 0;
 pub(crate) const HOOK_HANDLE: usize = 8;
+// Zero in a same-thread call; the layout keeps their offsets.
+#[allow(dead_code)]
 pub(crate) const HOOK_PID: usize = 16;
+#[allow(dead_code)]
 pub(crate) const HOOK_TID: usize = 20;
 pub(crate) const HOOK_ID: usize = 24;
 pub(crate) const HOOK_CODE: usize = 28;
@@ -158,7 +161,9 @@ pub(crate) const MAX_HOOK_RECURSION: u32 = 25;
 pub(crate) const TEB_CLIENT_INFO: u64 = 0x800;
 pub(crate) const MSG_SOURCE_BYTES: usize = 8;
 
-/// Server message delivery kinds a procedure call is made for.
+/// Server message delivery kinds a procedure call is made for. ABI table:
+/// the complete value set, of which each caller constructs the kinds it delivers.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub(crate) enum MessageType {
@@ -167,6 +172,8 @@ pub(crate) enum MessageType {
 }
 
 /// Which caller's `WM_CHAR` mapping the client applies on an A→W conversion.
+/// ABI table: the complete value set.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub(crate) enum CharMapping {

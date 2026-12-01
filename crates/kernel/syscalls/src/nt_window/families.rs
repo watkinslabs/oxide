@@ -2,7 +2,7 @@
 //! routes: each child resolves the caller and calls exactly one owner.
 //!
 //! - `clipboard_api.rs` — window-station clipboard transaction and formats.
-//! - `hook_api.rs`      — hook registry, chain walk and procedure entry.
+//! - `hook_api.rs`      — hook registry, chain walk and WinEvent delivery.
 //! - `hook_event.rs`    — client accessibility callback record.
 //! - `hook_state.rs`    — registry and suspended accessibility walks.
 //! - `tree_api.rs`      — ancestry, point search, enumeration and reparenting.

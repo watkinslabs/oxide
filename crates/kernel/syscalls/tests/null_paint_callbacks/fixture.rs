@@ -19,7 +19,7 @@ pub mod thread_group{pub struct ThreadGroup;}
 impl Task{pub fn is_nt_personality(&self)->bool{true}}
 pub mod live{pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]enum Event{Nc,Erase,Retain,Copy,DeleteDc,DeleteRegion}
-#[derive(Default)]struct Env{task:Option<Task>,pending:Option<(u32,u64,send::Continuation)>,events:Vec<Event>,copies:Vec<(u64,Vec<u8>)>,milestones:usize}
+#[derive(Default)]struct Env{task:Option<Task>,sent:Vec<u32>,events:Vec<Event>,copies:Vec<(u64,Vec<u8>)>,milestones:usize}
 thread_local!{static ENV:RefCell<Env>=RefCell::new(Env::default());}
 struct Lock<T>(Mutex<T>);impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
 struct Entry{group:Weak<thread_group::ThreadGroup>,state:WindowManager,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}

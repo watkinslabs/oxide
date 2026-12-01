@@ -33,15 +33,15 @@ pub(crate) fn hook_remove_by_proc(thread: u64, id: i32, proc_address: u64) -> Re
 /// Count of hooks one thread would run in a chain. # C: O(N_threads + N_hooks)
 pub(crate) fn hook_chain_count(id: i32, caller: HookThread) -> usize { HOOKS.lock().registry.chain_count(id, caller) }
 
-/// The hook that follows the one being called, in the same chain.
-/// # C: O(N_threads + N_hooks)
-pub(crate) fn hook_next(current: u32, caller: HookThread) -> Option<Hook> {
+/// The hook that follows the one being called, in the same chain, and
+/// whether the one being called is Unicode. # C: O(N_threads + N_hooks)
+pub(crate) fn hook_next(current: u32, caller: HookThread) -> Option<(Hook, bool)> {
     let state = HOOKS.lock();
     let registry = &state.registry;
     let hook = registry.get(current)?;
-    let (id, event) = (hook.id, hook.event_min);
+    let (id, event, unicode) = (hook.id, hook.event_min, hook.unicode);
     let next = registry.next_hook(id, Some(current), caller, event)?;
-    registry.get(next.handle).cloned()
+    registry.get(next.handle).cloned().map(|next| (next, unicode))
 }
 
 /// Open one window-hook chain walk: the first hook the caller runs for `id`,
@@ -57,13 +57,6 @@ pub(crate) fn hook_start_chain(id: i32, caller: HookThread) -> Option<(Hook, Cha
 
 /// Close a walk `hook_start_chain` opened. # C: O(N_threads + N_hooks)
 pub(crate) fn hook_finish_chain(lease: ChainLease) { HOOKS.lock().registry.release_chain(lease); }
-
-/// Enter one hook procedure. The stored address is relative to the hook's
-/// module, which the client resolves; a hook with a module carries its base in
-/// the record the client published. # C: O(1)
-pub(crate) fn hook_call(hook: Hook, code: i32, wparam: u64, lparam: u64) -> u64 {
-    crate::nt_rtl::begin_hook_callback(code as u32 as u64, wparam, lparam, hook.proc_address)
-}
 
 /// Announce one accessibility event into the WinEvent chain. The procedure
 /// takes its hook handle, the event, the window, the two identifiers, the

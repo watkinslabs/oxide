@@ -116,8 +116,6 @@ pub(crate) fn track_for_current(hwnd: u64, command: MenuCommand, point: (i32, i3
     if already { return None; }
     let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel { owner: hwnd, exit: false }));
     let _ = work_area();
-    // The loop suspends in every window procedure it enters and reports from
-    // the callback return that finishes it.
     Some(track_bar_menu(hwnd, menu, flags, point))
 }
 

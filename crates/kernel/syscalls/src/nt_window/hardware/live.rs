@@ -1,19 +1,18 @@
 //! Drive the retrieval-time hardware ladder one step at a time.
 //!
-//! The ladder cannot run to completion on one kernel stack: every call it
-//! makes enters a window procedure, which arms a client callback and unwinds
-//! the syscall. So the position lives in the process GUI entry, the driver
-//! suspends at each call, and the callback's return resumes the whole
-//! retrieval, which finds the parked ladder and carries on.
+//! Every call the ladder makes enters a window procedure synchronously. The
+//! ladder's position stays in the process GUI entry across each call, so a
+//! retrieval nested inside that procedure finds the parked ladder and carries
+//! it on rather than preparing the message a second time.
 use super::context;
-use super::super::{GUI, STATUS_PENDING};
-use super::super::send::{self, Continuation, SendOutcome};
+use super::super::GUI;
+use super::super::send;
 use alloc::sync::Arc;
 use alloc::boxed::Box;
 use alloc::vec::IntoIter;
 use ipc::win32_window::hardware::{self, ClickUpdate, Ladder, LadderStep, MouseOutcome, ProcCall};
 use ipc::win32_window::{MessageFilter, WinMessage, WindowId};
-use syscall::nt::{NtCall, NtWindowCall};
+use syscall::nt::NtWindowCall;
 
 /// The ladder one thread has parked while a window procedure runs.
 pub(crate) struct PendingLadder { id: u64, ladder: Ladder, prepared: WinMessage,
@@ -59,8 +58,6 @@ pub(crate) enum Stage {
     Prepared(Box<Selected>),
     /// The message was consumed here; retrieve again.
     Again,
-    /// The stage suspended in a window procedure; report this status.
-    Pending(u64),
 }
 
 fn current_tid() -> Option<u64> { sched::live::current().filter(|task| task.is_nt_personality()).map(|task| task.tid as u64) }
@@ -97,22 +94,18 @@ fn record(result: Result<u64, ()>) {
 
 /// Process the message at the front of this thread's queue before the
 /// retrieval hands it over. # C: O(N_windows + N_sends); # Sleeps: yes
-pub(crate) fn process_for_current(call: NtCall, raw: bool, operation: NtWindowCall) -> Stage {
+pub(crate) fn process_for_current(operation: NtWindowCall) -> Stage {
     let mut after = 0;
     loop {
-        let stage = if let Some(parked) = take() { put(parked); drive(call, raw) }
-            else { match begin(operation, after) {
-                Some(Stage::Pending(_)) => drive(call, raw),
-                Some(stage) => stage,
-                None => Stage::Ready,
-            } };
+        let stage = if let Some(parked) = take() { put(parked); drive() }
+            else { begin(operation, after).unwrap_or(Stage::Ready) };
         match stage { Stage::Next(id) => after = id, stage => return stage }
     }
 }
 
-/// Prepare the front hardware message and park a ladder if it needs one.
-/// `Pending` here means the ladder was parked, not that anything suspended.
-/// # C: O(N_windows + N_classes)
+/// Prepare the front hardware message; a message that needs a ladder parks
+/// it and drives it to its end. # C: O(N_windows + N_classes) plus the ladder
+/// # Sleeps: yes
 fn begin(operation: NtWindowCall, after: u64) -> Option<Stage> {
     let (hwnd, first, last, flags) = match operation {
         NtWindowCall::Peek { hwnd, first, last, remove, .. } => (hwnd, first, last, remove),
@@ -141,8 +134,9 @@ fn begin(operation: NtWindowCall, after: u64) -> Option<Stage> {
         }
         Some(pointer(entry, tid, id, window, queued, modal, menu_mode, remove, filter, time_ms, double_click_ms))
     })??;
-    if let Some(parked) = parked { put(parked); }
-    Some(stage)
+    let Some(parked) = parked else { return Some(stage); };
+    put(parked);
+    Some(drive())
 }
 
 /// A keyboard message makes at most one message of its own and is then handed
@@ -159,7 +153,7 @@ fn keyboard(entry: &mut super::super::GuiEntry, tid: u64, id: u64, window: Windo
         // A posted extra joins the queue behind the key it came from; a sent
         // one has to enter the window procedure, which only the ladder can do.
         if extra.post { post(entry, extra.call); }
-        else { return (Stage::Pending(0), Some(sent_extra(tid, id, prepared.message, extra.call, false))); }
+        else { return (PARKED, Some(sent_extra(tid, id, prepared.message, extra.call, false))); }
     }
     (prepared_view(entry, tid, id, prepared.message), None)
 }
@@ -207,7 +201,7 @@ fn next_candidate(entry: &mut super::super::GuiEntry, tid: u64, mut probe: HitPr
         if record.style & ipc::win32_window::styles::WS_DISABLED != 0 {
             return decide(entry, tid, probe, ipc::win32_window::HTERROR);
         }
-        return (Stage::Pending(0), Some(PendingHardware::HitTest { tid, probe }));
+        return (PARKED, Some(PendingHardware::HitTest { tid, probe }));
     }
     let _ = entry.state.read_selected_for_thread(tid, probe.id, true);
     (Stage::Again, None)
@@ -240,17 +234,20 @@ fn decide(entry: &mut super::super::GuiEntry, tid: u64, probe: HitProbe, hit_tes
             let call = ProcCall { hwnd: window.raw(), message: ipc::win32_window::WM_SETCURSOR, wparam: window.raw() as u64,
                 lparam: hardware::make_hit_param(prepared.hit_test, prepared.origin) };
             let _ = entry.state.read_selected_for_thread(tid, id, true);
-            (Stage::Pending(0), Some(sent_extra(tid, id, prepared.message, call, true)))
+            (PARKED, Some(sent_extra(tid, id, prepared.message, call, true)))
         }
         MouseOutcome::Deliver => (prepared_view(entry, tid, id, prepared.message), None),
         MouseOutcome::Ladder => {
             let Some(ladder) = context::ladder_context(&entry.state, &prepared.message, prepared.origin,
                 prepared.hit_test, queued.lparam) else { return (Stage::Ready, None); };
-            (Stage::Pending(0), Some(PendingHardware::Ladder { tid,
+            (PARKED, Some(PendingHardware::Ladder { tid,
                 state: PendingLadder { id, ladder: Ladder::new(ladder), prepared: prepared.message, dropped: false } }))
         }
     }
 }
+
+/// The stage paired with a parked ladder; `begin` drives the ladder instead.
+const PARKED: Stage = Stage::Ready;
 
 /// A ladder that exists only to make one call and then deliver, which is what
 /// an error hit and a sent keyboard extra both are. # C: O(1)
@@ -273,9 +270,9 @@ fn post(entry: &mut super::super::GuiEntry, call: ProcCall) {
         wparam: call.wparam, lparam: call.lparam });
 }
 
-/// Perform ladder steps until one suspends in a window procedure or the
-/// ladder ends. # C: O(N_steps * (N_windows + N_sends)); # Sleeps: yes
-fn drive(call: NtCall, raw: bool) -> Stage {
+/// Perform ladder steps until the ladder ends.
+/// # C: O(N_steps * (N_windows + N_sends)) plus the procedures; # Sleeps: yes
+fn drive() -> Stage {
     loop {
         let Some(parked) = take() else { return Stage::Ready; };
         let (tid, mut state) = match parked {
@@ -285,7 +282,7 @@ fn drive(call: NtCall, raw: bool) -> Stage {
                     None => {
                         let Some(proc_call) = hardware::hit_test_call(probe.window.raw(), probe.queued.lparam, false) else { return Stage::Ready; };
                         put(PendingHardware::HitTest { tid, probe });
-                        if let Some(pending) = enter(proc_call, call, raw) { return Stage::Pending(pending); }
+                        enter(proc_call);
                         continue;
                     }
                     Some(result) => {
@@ -307,7 +304,7 @@ fn drive(call: NtCall, raw: bool) -> Stage {
         let step = state.ladder.next();
         match step {
             LadderStep::Done { eat } => return finish(state, eat),
-            LadderStep::Send(proc_call) => { put(PendingHardware::Ladder { tid, state }); if let Some(pending) = enter(proc_call, call, raw) { return Stage::Pending(pending); } }
+            LadderStep::Send(proc_call) => { put(PendingHardware::Ladder { tid, state }); enter(proc_call); }
             LadderStep::Activate(root) => {
                 let activated = activate(root);
                 put(PendingHardware::Ladder { tid, state });
@@ -330,25 +327,10 @@ fn activate(root: u32) -> bool {
     activated
 }
 
-/// Enter one window procedure. A suspended call unwinds this syscall, and the
-/// callback's return resumes the whole retrieval. # C: O(N_sends + N_windows); # Sleeps: yes
-fn enter(proc_call: ProcCall, call: NtCall, raw: bool) -> Option<u64> {
-    let Some(tid) = current_tid() else { record(Err(())); return None; };
-    if !super::super::retrieval::save(call, raw) { record(Err(())); return None; }
-    match send::send_resumable_current(proc_call.hwnd as u64, proc_call.message, proc_call.wparam,
-        proc_call.lparam as u64, Continuation { token: tid, resume }) {
-        SendOutcome::Pending => Some(STATUS_PENDING),
-        SendOutcome::Complete(value) => { let _ = super::super::retrieval::drop_saved(); record(Ok(value)); None }
-        SendOutcome::Failed => { let _ = super::super::retrieval::drop_saved(); record(Err(())); None }
-    }
-}
-
-/// Resume the retrieval the ladder interrupted. The parked ladder carries the
-/// position, so the queue is not consulted a second time. # C: O(N_steps); # Sleeps: yes
-fn resume(token: u64, result: Result<u64, ()>) -> u64 {
-    if current_tid() != Some(token) { return 0; }
-    record(result);
-    super::super::resume_position_message_current()
+/// Enter one window procedure and record its answer in the parked ladder.
+/// # C: O(N_sends + N_windows) plus the procedure; # Sleeps: yes
+fn enter(proc_call: ProcCall) {
+    record(send::send_current(proc_call.hwnd as u64, proc_call.message, proc_call.wparam, proc_call.lparam as u64));
 }
 
 /// Retire the ladder and say what the retrieval does with the message.

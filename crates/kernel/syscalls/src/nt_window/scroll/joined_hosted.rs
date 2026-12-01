@@ -11,8 +11,11 @@ extern crate self as sched;
 extern crate self as uaccess;
 #[path="refresh_hosted.rs"] mod refresh_hosted;
 pub mod nt_callback { #[derive(Clone,Copy,Debug)] pub struct Completion {pub kind:u64,pub argument:u64} }
-pub mod nt_user_callback {pub enum Input<'a>{Record(&'a[u8])}}
-pub mod nt_rtl {pub(crate) use crate::refresh_hosted::begin_user_callback;}
+pub mod nt_user_callback {pub mod sync {
+    pub enum Entry{Dispatcher{id:u32}}
+    pub struct Reply;
+    pub(crate) use crate::refresh_hosted::call;
+}}
 pub mod nt_compositor {pub mod caret {
     pub fn publish_current(hwnd:u64,snapshot:&syscall::nt_compositor::caret::Snapshot)->bool{
         assert!(crate::nt_window::GUI.0.try_lock().is_ok());
@@ -38,8 +41,7 @@ thread_local! {
     static RASTER: RefCell<Vec<(u64, i32, win32_window::ScrollState, bool)>> = const { RefCell::new(Vec::new()) };
     static CURSOR_CALLS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static SEND_CALLS: RefCell<Vec<(u64,u32,u64,u64)>> = const { RefCell::new(Vec::new()) };
-    static SEND_PENDING: Cell<bool> = const { Cell::new(false) };
-    static SEND_CONT: RefCell<Option<nt_window::send::Continuation>> = const { RefCell::new(None) };
+    static SEND_RESULT: Cell<u64> = const { Cell::new(u64::MAX) };
     static RASTER_FAIL: Cell<bool> = const { Cell::new(false) };
     static CARET_SNAPSHOTS:RefCell<Vec<syscall::nt_compositor::caret::Snapshot>>=const{RefCell::new(Vec::new())};
     static CARET_CALLS:RefCell<Vec<(u64,bool)>>=const{RefCell::new(Vec::new())};
@@ -127,18 +129,12 @@ pub mod nt_window {
     }
 
     pub mod send {
-        pub fn handles_callback(_:u64)->bool{false}
-        pub fn complete_callback(_:crate::nt_callback::Completion,_:u64)->u64{panic!("unexpected send completion")}
-        #[derive(Clone,Copy)] pub struct Continuation {pub token:u64,pub resume:fn(u64,Result<u64,()>)->u64}
-        pub enum SendOutcome {Complete(u64),Failed,Pending}
-        pub fn send_resumable_current(hwnd:u64,message:u32,wparam:u64,lparam:u64,caller:Continuation)->SendOutcome {
+        /// The parent's procedure answers `SEND_RESULT` synchronously; no GUI lock is held across it.
+        pub fn send_for_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->u64 {
             assert!(super::GUI.0.try_lock().is_ok());
             crate::SEND_CALLS.with(|calls|calls.borrow_mut().push((hwnd,message,wparam,lparam)));
-            if crate::SEND_PENDING.with(|pending|pending.get()) {
-                crate::SEND_CONT.with(|pending|*pending.borrow_mut()=Some(caller));SendOutcome::Pending
-            } else {SendOutcome::Complete(u64::MAX)}
+            crate::SEND_RESULT.with(|result|result.get())
         }
-        pub fn send_for_current(_: u64, _: u32, _: u64, _: u64) -> u64 { panic!("scroll fixture does not model window-procedure sends") }
     }
 
     pub mod position {
@@ -262,7 +258,7 @@ fn current(group: &Arc<thread_group::ThreadGroup>, tid: u64) {
     RASTER.with(|r| r.borrow_mut().clear());
     RASTER_FAIL.with(|f| f.set(false));
     CURSOR_CALLS.with(|calls|calls.borrow_mut().clear());SEND_CALLS.with(|calls|calls.borrow_mut().clear());
-    SEND_PENDING.with(|pending|pending.set(false));SEND_CONT.with(|pending|*pending.borrow_mut()=None);
+    SEND_RESULT.with(|result|result.set(u64::MAX));
     refresh_hosted::reset();
     CARET_CALLS.with(|calls|calls.borrow_mut().clear());CARET_SNAPSHOTS.with(|snapshots|snapshots.borrow_mut().clear());
 }

@@ -1,40 +1,27 @@
-//! Nested message retrieval survives internal position callbacks on its owner Task.
+//! Retrieval-time servicing of sent work; nested retrieval survives internal position callbacks on its owner Task.
 use super::*;
 use crate::nt_retrieval_policy as policy;
 pub(super) use policy::Retrieval;
 
+/// Run every send queued for this thread, then any queued position work,
+/// before the retrieval looks at its queue. `Some` is a status the retrieval
+/// returns. # C: O(N_sends + N_positions) plus the procedures; # Sleeps: yes
 pub(super) fn pump(call: NtCall, raw: bool) -> Option<u64> {
     loop {
-    if !send::has_current() && !position::has_remote_for_current() { return None; }
-    let cur = sched::live::current()?;
-    {
-        let mut entries = GUI.lock();
-        let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        if !policy::push(&mut entry.retrievals, Retrieval { tid: cur.tid as u64, call, raw }) { return Some(STATUS_QUOTA_EXCEEDED); }
-    }
-    let result = match send::pump_current() {
-        Some(send::Outcome::Pending) => Some(STATUS_PENDING),
-        Some(send::Outcome::Complete(_)) => Some(STATUS_SUCCESS),
-        None => position::pump_position_current(),
-    };
-    if result == Some(STATUS_PENDING) { return result; }
-    let _ = take();
+        if send::pump_current() { continue; }
+        if !position::has_remote_for_current() { return None; }
+        let cur = sched::live::current()?;
+        {
+            let mut entries = GUI.lock();
+            let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
+            if !policy::push(&mut entry.retrievals, Retrieval { tid: cur.tid as u64, call, raw }) { return Some(STATUS_QUOTA_EXCEEDED); }
+        }
+        let result = position::pump_position_current();
+        if result == Some(STATUS_PENDING) { return result; }
+        let _ = take();
+        if result.is_none() { return None; }
     }
 }
-
-/// Save the calling thread's retrieval so a window-procedure call made from
-/// inside it resumes the whole retrieval when the callback returns.
-/// # C: O(N_process_gui_states)
-pub(super) fn save(call: NtCall, raw: bool) -> bool {
-    let Some(cur) = sched::live::current() else { return false; };
-    let mut entries = GUI.lock();
-    let Some(entry) = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return false; };
-    policy::push(&mut entry.retrievals, Retrieval { tid: cur.tid as u64, call, raw })
-}
-
-/// Discard a saved retrieval whose call resolved without suspending.
-/// # C: O(N_process_gui_states)
-pub(super) fn drop_saved() -> Option<Retrieval> { take() }
 
 fn take() -> Option<Retrieval> {
     let cur = sched::live::current()?;

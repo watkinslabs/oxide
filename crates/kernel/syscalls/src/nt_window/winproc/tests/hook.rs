@@ -2,7 +2,7 @@ use super::support::*;
 use super::super::hook::*;
 
 fn call(module: &[u16]) -> HookCall<'_> {
-    HookCall { proc: 0x1111, handle: 7, id: 4, code: 0, wparam: 1, prev_unicode: true, next_unicode: false, module }
+    HookCall { proc: 0x1111, handle: 7, id: 4, code: 0, wparam: 1, lparam: 0, prev_unicode: true, next_unicode: false, module }
 }
 
 #[test]
@@ -14,6 +14,13 @@ fn bare_hook_record_ends_after_its_empty_module() {
     assert_eq!((u32_at(&bytes, 24), u32_at(&bytes, 28)), (4, 0));
     assert_eq!((u64_at(&bytes, 32), u64_at(&bytes, 40)), (1, 0));
     assert_eq!((u32_at(&bytes, 48), u32_at(&bytes, 52)), (1, 0));
+}
+
+#[test]
+fn bare_hook_record_carries_the_callers_lparam() {
+    let next = HookCall { lparam: 0xfeed_0000_1234, ..call(&[]) };
+    let bytes = payload(&next, &[], &[]).unwrap();
+    assert_eq!(u64_at(&bytes, 40), 0xfeed_0000_1234);
 }
 
 #[test]

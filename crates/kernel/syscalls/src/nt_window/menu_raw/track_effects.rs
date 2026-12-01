@@ -1,6 +1,6 @@
 //! What one tracking decision does to the live windows. Every effect that
 //! would enter a window procedure is queued back onto the loop as a step
-//! instead, so the loop suspends at the call rather than skipping it.
+//! instead, so the loop makes the call itself rather than skipping it.
 use super::entry::with_entry;
 use super::popup_window;
 use super::session::PendingTrack;

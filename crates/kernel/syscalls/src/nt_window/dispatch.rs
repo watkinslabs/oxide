@@ -37,8 +37,7 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
             // Activation, the cursor and the double click are decided here,
             // on the way out of the queue and inside the window procedure,
             // not by whatever posted the raw input.
-            match hardware::process_for_current(call, raw, operation) {
-                hardware::Stage::Pending(status) => return Some(status),
+            match hardware::process_for_current(operation) {
                 hardware::Stage::Again | hardware::Stage::Next(_) => continue,
                 hardware::Stage::Ready => {}
                 hardware::Stage::Drained(mark) => scanned = mark,

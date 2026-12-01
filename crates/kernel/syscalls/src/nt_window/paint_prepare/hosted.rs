@@ -1,4 +1,4 @@
-//! Production live adapter with real IPC/GDI owners and instrumented scheduler/copy/callback installation.
+//! Production live adapter with real IPC/GDI owners and instrumented scheduler, usercopy and recipient procedure.
 use std::{sync::{Arc,Weak,Mutex,MutexGuard},cell::RefCell};
 use ipc::{win32_window::{WindowManager,PaintRegion},win32_gdi::GdiManager};
 #[path="hosted_adapter.rs"]mod paint_prepare;
@@ -11,8 +11,7 @@ pub mod thread_group{pub struct ThreadGroup;}
 impl Task{pub fn is_nt_personality(&self)->bool{true}}
 pub mod live{pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}}
 #[derive(Default)]struct Env{task:Option<Task>,pending:Option<(paint_callbacks::Resources,paint_prepare::Prepared)>,bytes:Vec<u8>,copy_fault:bool,
-    send:Option<send::Continuation>,messages:Vec<(u64,u32,u64)>,fail_send:bool,milestones:usize,immediate:Option<u64>,
-    erase_finished:Vec<(u64,Result<u64,()>)>,deletions:Vec<u32>}
+    messages:Vec<(u64,u32,u64)>,fail_send:bool,milestones:usize,immediate:Option<u64>,deletions:Vec<u32>}
 thread_local!{static ENV:RefCell<Env>=RefCell::new(Env::default());}
 struct Lock<T>(Mutex<T>);impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
 struct Entry{group:Weak<thread_group::ThreadGroup>,state:WindowManager,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}
@@ -22,6 +21,13 @@ static SERIAL:Mutex<()>=Mutex::new(());
 pub(crate) fn milestone(){ENV.with(|e|e.borrow_mut().milestones+=1);}
 const STATUS_PENDING:u64=0x103;
 #[path="hosted_send.rs"]mod send;
+#[path="../paint_trace.rs"]mod paint_trace;
+mod scroll {
+    pub mod control_paint {
+        pub fn finish_for_current(_:super::super::paint_prepare::Prepared,_:Result<bool,()>)->u64{panic!("control paint belongs to the scrollbar fixture")}
+    }
+    pub mod control_refresh {pub fn discard(_:u32){panic!("control refresh belongs to the scrollbar fixture")}}
+}
 pub fn copy_to_user(_:u64,bytes:&[u8])->Result<(),()>{
     assert!(GUI.0.try_lock().is_ok());ENV.with(|e|{let mut e=e.borrow_mut();e.bytes=bytes.to_vec();if e.copy_fault{Err(())}else{Ok(())}})
 }

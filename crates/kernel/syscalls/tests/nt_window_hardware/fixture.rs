@@ -5,9 +5,10 @@ use ipc::win32_window::hardware::{ClickRecord, ProcCall};
 use syscall::nt::{NtCall, NtWindowCall};
 static SERIAL: Mutex<()> = Mutex::new(());
 static CALLS: Mutex<Vec<ProcCall>> = Mutex::new(Vec::new());
-static SUSPEND: Mutex<bool> = Mutex::new(false);
-static CALLBACK: Mutex<Option<(nt_window::send::Continuation, u64)>> = Mutex::new(None);
-static RESUMED: Mutex<Option<nt_window::hardware::Stage>> = Mutex::new(None);
+/// What every window procedure does before answering, with no GUI lock held.
+static DURING: Mutex<Option<fn(&ProcCall)>> = Mutex::new(None);
+/// A window the first procedure call destroys.
+static TARGET: Mutex<Option<WindowId>> = Mutex::new(None);
 static HITS: Mutex<Vec<(u32, i32)>> = Mutex::new(Vec::new());
 struct Lock<T>(Mutex<T>);
 impl<T> Lock<T> {
@@ -41,36 +42,19 @@ mod nt_window {
         state.validate_message_filter(hwnd).ok()?;
         Some(MessageFilter { hwnd, first, last })
     }
-    pub fn resume_position_message_current() -> u64 {
-        retrieval::drop_saved();
-        *RESUMED.lock().unwrap() = Some(peek_mouse(false));
-        0x777
-    }
-    pub mod retrieval {
-        use super::*;
-        static SAVED: Mutex<bool> = Mutex::new(false);
-        pub fn save(_: NtCall, _: bool) -> bool {
-            let mut saved = SAVED.lock().unwrap(); assert!(!*saved); *saved = true; true
-        }
-        pub fn drop_saved() -> Option<()> {
-            let mut saved = SAVED.lock().unwrap(); assert!(*saved); *saved = false; Some(())
-        }
-    }
-    #[path = "send/reply.rs"]
-    mod reply;
     pub mod send {
         use super::*;
-        pub(crate) use super::reply::{Continuation, SendOutcome};
-        pub fn send_resumable_current(hwnd: u64, message: u32, wparam: u64, lparam: u64, continuation: Continuation) -> SendOutcome {
+        /// The window procedure answers synchronously on the calling thread.
+        pub fn send_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> Result<u64, ()> {
             assert!(GUI.unlocked(), "user procedure called with GUI locked");
-            CALLS.lock().unwrap().push(ProcCall { hwnd: hwnd as u32, message, wparam, lparam: lparam as i64 });
+            let call = ProcCall { hwnd: hwnd as u32, message, wparam, lparam: lparam as i64 };
+            CALLS.lock().unwrap().push(call);
             let value = if message == ipc::win32_window::WM_NCHITTEST {
                 HITS.lock().unwrap().iter().find(|(id, _)| *id == hwnd as u32).expect("missing declared hit-test reply").1 as i64 as u64
             } else { 0 };
-            if *SUSPEND.lock().unwrap() {
-                assert!(CALLBACK.lock().unwrap().replace((continuation, value)).is_none());
-                SendOutcome::Pending
-            } else { SendOutcome::Complete(value) }
+            let during = *DURING.lock().unwrap();
+            if let Some(during) = during { during(&call); }
+            Ok(value)
         }
     }
     #[path = "hardware"]
@@ -92,9 +76,8 @@ fn setup() {
     entries.push(nt_window::GuiEntry { group: Arc::downgrade(&task.thread_group), state: WindowManager::new(),
         wait: Arc::new(Wait), foreground: true, hardware: None, last_click: None, menu_tracking: None });
     CALLS.lock().unwrap().clear(); HITS.lock().unwrap().clear();
-    *SUSPEND.lock().unwrap() = false;
-    *CALLBACK.lock().unwrap() = None;
-    *RESUMED.lock().unwrap() = None;
+    *DURING.lock().unwrap() = None;
+    *TARGET.lock().unwrap() = None;
 }
 fn window(parent: Option<WindowId>, rect: (i32, i32, i32, i32), hit: i32) -> WindowId {
     window_for_thread(41, parent, rect, hit)
@@ -120,7 +103,8 @@ fn peek_filtered(remove: bool, hwnd: u64, first: u32, last: u32) -> nt_window::h
         args: syscall::SyscallArgs { a0: 0, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 } };
     let operation = NtWindowCall::Peek { message: syscall::UserPtr::new(0x1000).unwrap(), hwnd,
         first, last, remove: u32::from(remove) };
-    nt_window::hardware::process_for_current(request, false, operation)
+    let _ = request;
+    nt_window::hardware::process_for_current(operation)
 }
 fn queued_button() -> WinMessage {
     nt_window::GUI.lock()[0].state.peek_for_thread(41,
@@ -128,10 +112,13 @@ fn queued_button() -> WinMessage {
             last: ipc::win32_window::WM_LBUTTONDOWN }, false).unwrap()
 }
 
-fn complete_callback() -> nt_window::hardware::Stage {
-    let (continuation, value) = CALLBACK.lock().unwrap().take().expect("no pending callback");
-    assert_eq!((continuation.resume)(continuation.token, Ok(value)), 0x777);
-    RESUMED.lock().unwrap().take().expect("callback did not resume retrieval")
+/// Every procedure call sees the ladder still parked in the GUI entry, where a
+/// retrieval nested inside the procedure would find it.
+fn parked_during_calls(_: &ProcCall) { assert!(nt_window::GUI.lock()[0].hardware.is_some(), "ladder not parked across the call"); }
+/// The first procedure call destroys `TARGET`.
+fn destroy_target(_: &ProcCall) {
+    let target = TARGET.lock().unwrap().take();
+    if let Some(target) = target { nt_window::GUI.lock()[0].state.destroy(target).unwrap(); }
 }
 
 fn raw_button(window: WindowId, x: i32, y: i32) {

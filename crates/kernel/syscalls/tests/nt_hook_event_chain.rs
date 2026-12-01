@@ -11,6 +11,3 @@ mod families;
 mod cases;
 mod nt_window { pub use crate::environment::send; }
 use environment::{nt_user_callback, send};
-mod nt_rtl {
-    pub fn begin_hook_callback(_: u64, _: u64, _: u64, _: u64) -> u64 { panic!("window hooks belong to their own fixture") }
-}

@@ -109,7 +109,7 @@ fn call_message_hooks(id: i32, same_thread: bool, record: &[u8], mem: &mut impl 
     let (msg, wparam, lparam) = message;
     if let Some((packed, _copy)) = pack_message(mem, packed_size, msg, wparam, lparam, ansi) {
         let call = HookCall { proc: first.proc_address, handle: first.handle as u64, id, code: HC_ACTION,
-            wparam: same_thread as u64, prev_unicode: true, next_unicode: first.unicode, module: &first.module };
+            wparam: same_thread as u64, lparam: 0, prev_unicode: true, next_unicode: first.unicode, module: &first.module };
         let _ = call_hook(&call, record, &packed.bytes);
     }
     crate::nt_window::hook_finish_chain(lease);

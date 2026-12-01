@@ -10,6 +10,8 @@ use super::uapi::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HookCall<'a> {
     pub proc: u64, pub handle: u64, pub id: i32, pub code: i32, pub wparam: u64,
+    /// The caller's lParam; the receiver replaces it with a copied record's address.
+    pub lparam: u64,
     pub prev_unicode: bool, pub next_unicode: bool,
     /// Module the procedure is relative to; empty for an absolute procedure.
     pub module: &'a [u16],
@@ -17,8 +19,8 @@ pub(crate) struct HookCall<'a> {
 
 /// The callback payload. `record` is the lParam record copied after the
 /// module name; `message` the packed message after it, carried only with a
-/// record. The lParam field is left zero: the receiver points it at the
-/// copied record. # C: O(module + record + message)
+/// record, in which case the receiver points lParam at the copied record.
+/// # C: O(module + record + message)
 pub(crate) fn payload(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     let module = call.module.iter().position(|unit| *unit == 0).map_or(call.module, |end| &call.module[..end]);
     let mut size = HOOK_MODULE.checked_add(module.len().checked_add(1)?.checked_mul(2)?)?;
@@ -39,6 +41,7 @@ pub(crate) fn payload(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> Opt
     put(&mut bytes, HOOK_ID, &call.id.to_le_bytes());
     put(&mut bytes, HOOK_CODE, &call.code.to_le_bytes());
     put(&mut bytes, HOOK_WPARAM, &call.wparam.to_le_bytes());
+    put(&mut bytes, HOOK_LPARAM, &call.lparam.to_le_bytes());
     put(&mut bytes, HOOK_PREV_UNICODE, &(call.prev_unicode as u32).to_le_bytes());
     put(&mut bytes, HOOK_NEXT_UNICODE, &(call.next_unicode as u32).to_le_bytes());
     for (index, unit) in module.iter().enumerate() { put(&mut bytes, HOOK_MODULE + index * 2, &unit.to_le_bytes()); }
