@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 691** — 668 `OPEN`, 23 `IN-PROGRESS`.
+**Live issue count: 692** — 669 `OPEN`, 23 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1145,3 +1145,4 @@ representation, including every subauthority.
 | KI-1139 | OPEN | DEFECT | med | NtSetInformationProcess(ProcessDefaultHardErrorMode) returns STATUS_INVALID_PARAMETER, so every SetErrorMode call fails | accB3711-fix uart 43.647 onward: service SetInformationProcess a0=-1 a1=0xc status c000000d, repeated per shell path probe. | B3711-notepad-child-window-display |
 | KI-1140 | OPEN | MISSING | med | C:\windows\winsxs\manifests absent from the staged prefix, so the Common-Controls v6 activation context never resolves | accB3711-fix uart 31.599/32.051: NT-OPEN-FAIL c000003a /windows/c/windows/winsxs/manifests then c0000034 for Microsoft.Windows.Common-Controls .dll/.manifest probes. | B3711-notepad-child-window-display |
 | KI-1141 | OPEN | INFRA | high | make hosted-gate is red on origin/main f219ffffa: crates/kernel/ext4 fails -D warnings with dead-code errors (flush_dirty_nowait, put_ea_inode and others), blocking every kernel push | B3711 pre-push 2026-12-01: "error: could not compile ext4 (lib) due to 10 previous errors" incl. framecache/dirty.rs:126 flush_dirty_nowait never used, put_ea_inode never used. Branch touches only crates/kernel/ipc, so pre-existing on main. | unowned |
+| KI-1142 | OPEN | INFRA | high | make feature-gate is red on origin/main f219ffffa: hal-aarch64 fails -D warnings with 20 dead-code errors (SYSTEM_CACHE, cpu_cache, user_ctr, VIPT, SCTLR_UCT and others) | B3711 pre-push 2026-12-01: "could not compile hal-aarch64 (lib) due to 20 previous errors" under make feature-gate debug-all aarch64. Branch touches only crates/kernel/ipc, so pre-existing on main. | unowned |
