@@ -1,9 +1,11 @@
-# B3687 full journal credits — quota repair merged
+# B3687 ext4 journal admission and direct I/O
 
-First command: `cd /home/nd/oxide/kernel-B3657 && git status --short --branch`.
+KI-1093 was fixed in 757051311. The mounted journal prices grants for metadata blocks and revokes. Bounded operations record their restart position. Direct I/O reserves both journal conversion capacity and a scheduler work entry before submitting block requests.
 
-- B3687 implements journal credits, bounded range mutations and detached direct-IO completion. Use the journal credit table in scratch/ext4.md for the validated paths and the issue ledger for remaining filesystem work. The working checkout includes main 624c6f3bb.
-- Current live32 =22ext4-scope (21owner+legacy0974)+10VFS;14DEFECT5MISSING8PERF5COVERAGE.24historical reconciliations distinct. Completed items moved out of active journal table into completed cohort row; exact current issue routing retained.
+The current ext4 inventory and focused test results are in `scratch/ext4.md`. There are 31 open items across ext4 and its VFS dependencies, including eight performance issues.
+
+## Previous quota repair
+
 - Prefix: InsertPrefix owns acquired qblocks+touched afterimages. One canonical metadata_modify_ranges publication composes qtree/header/free-entry-neighbor subranges, including1KiB qblocks sharing4KiB FSblocks. Early failure discards uncommitted plan only, returns acquired capacity to existing free list, persists CURRENT qinfo. Cleanup failure aborts. Reusable quota-file capacity remains allocated; no whole-file truncate/snapshot rollback. Parent insert manifest reexports prefix+established record child.
 - Activation: typed hidden capability uses same canonical cache/pins/backend IO; no extra enabled flag/transitionmutex. Actual syscall s_umount already serializes queries/transitions; original query-race diagnosis was wrong. Ordinary create had no activation read, now create_op and whiteout retain existing read before journal admission through charge/publication/cleanup. Prepare format/info/file/reservations/protections before enabled Release (limits initialized first). Suspended cache retires before hydration; retained failed token users preserve closing/hooks. Remove collect_tree/full-disk seed and remember_offset API. Visible orig flags are Option snapshot captured BEFORE mutation; None differs from Some(0), cleanup only restores acquired snapshot. Existing visible mark-error oracle caught this candidate bug; fixed without weakening test.
 - Stale orphan test reproduced on unchanged HEAD: drop counted InodeHold already evicts; explicit evict_orphan afterward repeats deletion. Diagnostic raw mode remains33152 (not zero), but quota/reservations already released. Updated test checks canonical inode bitmap/free inode counters/reserved+inode charges after drop, no production idempotence/retry patch. KI1123 archived.

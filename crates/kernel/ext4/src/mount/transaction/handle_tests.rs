@@ -144,7 +144,7 @@ fn admission_detached_completion_survives_commit_and_releases_on_drop() {
     let mount = alloc::sync::Arc::new(mount(true));
     mount.begin_batch();
     let one = JournalCredits::new(1, 0);
-    let (scope, reserved) = mount.begin_journal_reserved(one, one).unwrap();
+    let (scope, mut reserved) = mount.begin_journal_reserved(one, one).unwrap();
     assert!(mount.state.lock().handles.reservations() > 0);
     scope.finish(change_root(&mount)).unwrap();
     mount.commit_batch().unwrap();
@@ -153,6 +153,7 @@ fn admission_detached_completion_survives_commit_and_releases_on_drop() {
     assert_eq!(mount.state.lock().handles.reservations(), 0);
     counts(&mount, 1, 1);
     scope.finish(change_root(&mount)).unwrap();
+    assert!(matches!(reserved.activate(), Err(MountError::BadBlock)));
     let (prep, canceled) = mount.begin_journal_reserved(JournalCredits::ZERO, one).unwrap();
     drop(canceled);
     prep.finish(Ok(())).unwrap();
@@ -170,7 +171,7 @@ fn admission_checkpoints_to_fit_a_live_request_and_detached_completion() {
     mount.run_journaled(JournalCredits::new(1, 0), change_root).unwrap();
     mount.commit_batch_background().unwrap();
     assert!(!mount.state.lock().pending_checkpoints.is_empty());
-    let (scope, completion) = mount.begin_journal_reserved(grant, grant).unwrap();
+    let (scope, mut completion) = mount.begin_journal_reserved(grant, grant).unwrap();
     assert!(mount.state.lock().pending_checkpoints.is_empty());
     scope.finish(Ok(())).unwrap();
     let completion = completion.activate().unwrap();

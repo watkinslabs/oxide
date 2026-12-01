@@ -150,7 +150,7 @@ impl DioState {
         // The invalidate write lock keeps readers from observing the old
         // unwritten interpretation while this journal transaction publishes.
         if self.write {
-            let reservation = self.conversion.lock().take();
+            let mut reservation = self.conversion.lock().take();
             // Detached capacity does not block a transaction seal. Activate it
             // only while mapping exclusion is held; activation never seeks space.
             // SAFETY: end-I/O holds no page or journal handle while taking mapping exclusion.
@@ -162,8 +162,11 @@ impl DioState {
                 .map(|_| unsafe { self.data.st.mount.quota_activation.read() });
             let mut active = None;
             if result.is_ok() && !self.unwritten.is_empty() {
-                let start = reservation.ok_or(crate::MountError::BadBlock)
-                    .and_then(|r| r.handle.activate().map(|h| (h, r.aliases)));
+                let start = reservation.as_mut().ok_or(crate::MountError::BadBlock)
+                    .and_then(|r| {
+                        let aliases = r.aliases;
+                        r.handle.activate().map(|h| (h, aliases))
+                    });
                 match start {
                     Ok((handle, aliases)) => {
                         let conversion = self.data.st.mount.complete_dio_conversion(self.data.ino, &self.unwritten, aliases);

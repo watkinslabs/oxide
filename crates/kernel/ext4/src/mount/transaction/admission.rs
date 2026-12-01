@@ -3,7 +3,6 @@ use alloc::{collections::BTreeSet, sync::Arc};
 use core::marker::PhantomData;
 use crate::mount::{Mount, MountError, MountState};
 use super::{JournalCredits, JournalScope, JournalReservation};
-use super::handle::MountRef;
 
 struct Gate<'a>(&'a Mount);
 impl Drop for Gate<'_> { fn drop(&mut self) { self.0.txn_release(); } }
@@ -58,7 +57,7 @@ impl Mount {
         state.running_buffers.get_or_insert_with(BTreeSet::new);
         state.ensure_running_generation();
         state.handles.grant(context, credits);
-        Ok(JournalScope { mount: MountRef::Borrowed(self), context, depth: 1, outer: true,
+        Ok(JournalScope { mount: self, context, depth: 1, outer: true,
             batched: state.batch, active: true, same_context: PhantomData })
     }
     fn effective_credits(&self, credits: JournalCredits) -> JournalCredits {
@@ -172,22 +171,22 @@ impl Mount {
     }
     fn begin_journal_scope(&self, credits: JournalCredits, recovery: bool) -> Result<JournalScope<'_>, MountError> {
         let admitted = self.admit_journal(self.effective_credits(credits), 0, recovery)?;
-        Ok(JournalScope { mount: MountRef::Borrowed(self), context: crate::mount::ctx_id(),
+        Ok(JournalScope { mount: self, context: crate::mount::ctx_id(),
             depth: admitted.depth, outer: admitted.outer, batched: admitted.batched,
             active: true, same_context: PhantomData })
     }
     /// Atomically admit preparation and its independently owned completion capacity.
     /// # C: O(log active)+required commit/checkpoint; # Ctx: process; # Sleeps: yes
     pub(crate) fn begin_journal_reserved(self: &Arc<Self>, preparation: JournalCredits, completion: JournalCredits)
-        -> Result<(JournalScope<'static>, JournalReservation), MountError>
+        -> Result<(JournalScope<'_>, JournalReservation), MountError>
     {
         let completion = self.effective_credits(completion);
         let slots = self.journal_slots(completion)?;
         let admitted = self.admit_journal(self.effective_credits(preparation), slots, false)?;
-        let scope = JournalScope { mount: MountRef::Owned(self.clone()), context: crate::mount::ctx_id(),
+        let scope = JournalScope { mount: self, context: crate::mount::ctx_id(),
             depth: admitted.depth, outer: admitted.outer, batched: admitted.batched,
             active: true, same_context: PhantomData };
-        Ok((scope, JournalReservation { mount: Some(self.clone()), credits: completion, slots }))
+        Ok((scope, JournalReservation { mount: self.clone(), credits: completion, slots: Some(slots) }))
     }
     pub(super) fn activate_journal_reservation(&self, credits: JournalCredits, slots: u32)
         -> Result<(bool, usize, bool), MountError>

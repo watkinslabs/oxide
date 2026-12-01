@@ -1,18 +1,12 @@
 //! Active operation scopes and detached completion reservations share one pool.
 use alloc::sync::Arc;
-use core::{marker::PhantomData, ops::Deref};
+use core::marker::PhantomData;
 use crate::mount::{Mount, MountError};
 use super::JournalCredits;
 
-pub(super) enum MountRef<'a> { Borrowed(&'a Mount), Owned(Arc<Mount>) }
-impl Deref for MountRef<'_> {
-    type Target = Mount;
-    fn deref(&self) -> &Mount { match self { Self::Borrowed(mount) => mount, Self::Owned(mount) => mount } }
-}
-
 /// Active metadata work. Stop after releasing locks needed by another handle.
 pub(crate) struct JournalScope<'a> {
-    pub(super) mount: MountRef<'a>,
+    pub(super) mount: &'a Mount,
     pub(super) context: u64,
     pub(super) depth: usize,
     pub(super) outer: bool,
@@ -58,27 +52,27 @@ impl Drop for JournalScope<'_> {
 
 /// Capacity owned by completion work; not an active update blocking commit.
 pub(crate) struct JournalReservation {
-    pub(super) mount: Option<Arc<Mount>>,
+    pub(super) mount: Arc<Mount>,
     pub(super) credits: JournalCredits,
-    pub(super) slots: u32,
+    pub(super) slots: Option<u32>,
 }
 impl JournalReservation {
     /// Transfer reserved capacity into this execution context without seeking space.
     /// # C: O(log active); # Ctx: process; # Sleeps: only publisher gate
-    pub(crate) fn activate(mut self) -> Result<JournalScope<'static>, MountError> {
-        let mount = self.mount.as_ref().unwrap().clone();
-        let admitted = mount.activate_journal_reservation(self.credits, self.slots)?;
-        let owner = self.mount.take().unwrap();
-        Ok(JournalScope { mount: MountRef::Owned(owner), context: crate::mount::ctx_id(),
+    pub(crate) fn activate(&mut self) -> Result<JournalScope<'_>, MountError> {
+        let slots = self.slots.ok_or(MountError::BadBlock)?;
+        let admitted = self.mount.activate_journal_reservation(self.credits, slots)?;
+        self.slots = None;
+        Ok(JournalScope { mount: &self.mount, context: crate::mount::ctx_id(),
             outer: admitted.0, depth: admitted.1, batched: admitted.2,
             active: true, same_context: PhantomData })
     }
 }
 impl Drop for JournalReservation {
     fn drop(&mut self) {
-        if let Some(mount) = self.mount.take() {
-            mount.state.lock().handles.unreserve(self.slots);
-            mount.batch_wait.wake_all();
+        if let Some(slots) = self.slots.take() {
+            self.mount.state.lock().handles.unreserve(slots);
+            self.mount.batch_wait.wake_all();
         }
     }
 }
