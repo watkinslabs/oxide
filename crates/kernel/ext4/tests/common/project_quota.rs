@@ -21,7 +21,14 @@ pub fn disk() -> Arc<dyn BlockDevice> {
 /// Independently formatted project-ID filesystem for legacy named quota files.
 pub fn named_disk() -> Arc<dyn BlockDevice> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    disk_from(IMAGE.get_or_init(|| format_image(1024, false, false)).clone())
+    disk_from(IMAGE.get_or_init(|| format_image(1024, false, None)).clone())
+}
+
+/// Independently formatted hidden user, group, and project quota filesystem.
+pub fn all_hidden_disk() -> Arc<dyn BlockDevice> {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    disk_from(IMAGE.get_or_init(|| format_image(1024, false,
+        Some("usrquota:grpquota:prjquota"))).clone())
 }
 
 /// Fresh writable view of caller-supplied physical media.
@@ -62,10 +69,10 @@ pub fn check_image(bytes: &[u8], label: &str) {
 
 /// Bounded fresh fixture; ordinary quota cases retain their shared cached input.
 pub fn image_with(block_size: u32, metadata_csum: bool) -> Vec<u8> {
-    format_image(block_size, metadata_csum, true)
+    format_image(block_size, metadata_csum, Some("prjquota"))
 }
 
-fn format_image(block_size: u32, metadata_csum: bool, hidden_quota: bool) -> Vec<u8> {
+fn format_image(block_size: u32, metadata_csum: bool, quota_types: Option<&str>) -> Vec<u8> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("oxide-project-quota-{}-{block_size}-{id}.img", std::process::id()));
@@ -73,7 +80,7 @@ fn format_image(block_size: u32, metadata_csum: bool, hidden_quota: bool) -> Vec
     let file = std::fs::File::create_new(&path).expect("create owned quota fixture");
     let result = || {
         file.set_len(8 * 1024 * 1024).expect("size quota fixture");
-        let features = match (hidden_quota, metadata_csum) {
+        let features = match (quota_types.is_some(), metadata_csum) {
             (true, true) => "none,has_journal,extent,filetype,extra_isize,quota,project,metadata_csum",
             (true, false) => "none,has_journal,extent,filetype,extra_isize,quota,project",
             (false, true) => "none,has_journal,extent,filetype,extra_isize,project,metadata_csum",
@@ -85,10 +92,10 @@ fn format_image(block_size: u32, metadata_csum: bool, hidden_quota: bool) -> Vec
         ]).arg(block_size.to_string()).args([
             "-I", "256", "-m", "0", "-O", features,
         ]);
-        let extended = if hidden_quota {
-            "quotatype=prjquota,lazy_itable_init=0,lazy_journal_init=0"
-        } else { "lazy_itable_init=0,lazy_journal_init=0" };
-        let output = command.args(["-E", extended]).arg(&path).output().expect("run mke2fs");
+        let extended = quota_types.map_or_else(
+            || String::from("lazy_itable_init=0,lazy_journal_init=0"),
+            |types| format!("quotatype={types},lazy_itable_init=0,lazy_journal_init=0"));
+        let output = command.args(["-E", &extended]).arg(&path).output().expect("run mke2fs");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let check = std::process::Command::new("e2fsck").args(["-f", "-n"])
             .arg(&path).output().expect("check formatted quota fixture");
