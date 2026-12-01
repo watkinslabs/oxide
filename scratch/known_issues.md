@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 691** — 673 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 692** — 673 `OPEN`, 19 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
@@ -1145,3 +1145,4 @@ representation, including every subauthority.
 | KI-1179 | OPEN | DEFECT | low | window_min_maximize consults no WH_CBT hook (HCBT_MINMAX): no CBT hook owner exists, so a hook cannot veto a minimize/maximize | B3724 lane: nt_window/show_window/policy.rs window_min_maximize starts at the placement read; the reference calls the CBT hook first and answers SWP_NOSIZE\|SWP_NOMOVE on veto. grep HCBT_/WH_CBT finds no owner. Related: KI-0523. | chris@watkinslabs.com |
 | KI-1180 | OPEN | DEFECT | low | Window visibility has two representations: WindowRecord.visible beside the WS_VISIBLE style bit; set_style_bits keeps them in step but ipc WindowManager::set_visible (test-only callers, 41 uses) sets the field alone | B3724 lane: ipc state.rs set_visible writes record.visible without the style bit; the reference has only WS_VISIBLE. show owner reads the style bit (was_visible), the position commit sets both. | chris@watkinslabs.com |
 | KI-1181 | OPEN | INFRA | med | syscalls hosted targets mapped_file_lifetime (2 tests) fails on the B3724 base commit 3bd47b74b; ppoll_sigmask_hosted and pselect6_sigmask_hosted hung >60s in a no-fail-fast run on the B3724 lane (not compared on base) | B3724 lane: base worktree run of --test mapped_file_lifetime: 0 passed 2 failed (mapped_file_lifetime.rs:76,92). nt_window_paint_prepare 12 failures identical base vs lane (KI-1153); caret_blink_timedwait flaky 1-2 failures on base too (KI-0603); native_process_identity extra failure is multiple libsched rlibs in the lane target dir (KI-0468). | chris@watkinslabs.com |
+| KI-1182 | IN-PROGRESS B3729-ext4-mmp-owner | MISSING | high | [CLAIMED B3729-ext4-mmp-owner 2026-12-01] Ext4 multiple-mount protection is absent, so valid MMP filesystems are rejected instead of coordinating one writable mount owner. | Current superblock admission excludes EXT4_FEATURE_INCOMPAT_MMP and no ext4 source owns the MMP block, update interval, sequence, node identity, checksum, updater lifetime or final clean sequence. The compatibility inventory has all six MMP registrations unmapped. Implement one per-superblock owner matching the reference mount/start/update/stop/error lifecycle; do not add a side registry or fallback mount path. | ext4 |
