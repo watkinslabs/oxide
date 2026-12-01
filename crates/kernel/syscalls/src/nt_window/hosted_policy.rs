@@ -16,3 +16,5 @@ pub(crate) use crate::nt_redraw_contract as redraw;
 pub(crate) mod paint_callbacks;
 #[path = "position/hosted_policy.rs"]
 pub(crate) mod position;
+#[path = "show_window.rs"]
+pub(crate) mod show_window;

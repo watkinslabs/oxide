@@ -1,4 +1,7 @@
 use super::*;
+#[path = "../show_window/tests/commit.rs"]
+mod commit;
+use commit::CommitShow;
 use ipc::win32_window::{WindowId,WindowRect,WindowPosition,RDW_INVALIDATE,RDW_ERASE,RDW_FRAME,RDW_VALIDATE,RDW_NOFRAME};
 fn setup(flags:u32)->(u32,u32){
     let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});send::reset();

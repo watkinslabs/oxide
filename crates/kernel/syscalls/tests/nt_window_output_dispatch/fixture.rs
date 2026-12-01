@@ -138,8 +138,7 @@ mod nt_window{
     fn read_rect(_:syscall::UserPtr<nt::NtWindowRect>)->Option<ipc::win32_window::WindowRect>{panic!("unexpected rect input")}
     struct CreateStructArgs;impl CreateStructArgs{fn empty(_:u64)->Self{Self}}
     enum CreateReturnConvention{NativeStatus}
-    mod create{use super::*;pub(super) fn create_window_for_current(_:u64,_:CreateStructArgs,_:CreateReturnConvention)->u64{panic!("unexpected create")}
-        pub(super) fn send_size_messages(_:u64){panic!("no window here is owed its size")}}
+    mod create{use super::*;pub(super) fn create_window_for_current(_:u64,_:CreateStructArgs,_:CreateReturnConvention,_:u32)->u64{panic!("unexpected create")}}
     // The one destruction owner and the canonical release, compiled from
     // production; this fixture's windows have no procedure to call.
     mod winproc{pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}pub struct CallKind;impl CallKind{pub const SENT:Self=Self;}
@@ -190,8 +189,15 @@ mod nt_window{
         pub fn process_for_current(_:syscall::nt::NtWindowCall)->Stage{crate::hardware_view_fixture::stage()}}
     mod bridge{pub fn publish_destroy_current(hwnd:u64)->Result<(),()>{crate::teardown_fixture::publish(hwnd)}pub fn publish_visibility_current(_:u64)->Result<(),()>{Ok(())}
         pub fn publish_title_current(_:u64)->Result<(),()>{Ok(())}pub fn publish_geometry_current(_:u64)->Result<(),()>{Ok(())}}
-    // Visibility publication for a show goes through the show projection.
-    mod show_order{pub fn publish_for_current(_:u64,_:u64,_:bool)->Result<(),()>{Ok(())}}
+    // Every show and the default procedure's show messages belong to the show owner.
+    pub(crate) mod show_window{
+        pub mod policy{pub const SW_SHOW:u32=5;}
+        pub(crate) use crate::show_commit as commit;
+        pub fn show_for_current(_:u64,_:u32)->u64{panic!("show not covered by this fixture")}
+        pub fn show_owned_popups_for_current(_:u64,_:bool){panic!("owned popups not covered by this fixture")}
+        pub fn owned_popup_default_for_current(_:u64,_:bool){panic!("owned popups not covered by this fixture")}
+        pub fn window_pos_changing_for_current(_:u64,_:u64,_:bool)->u64{panic!("position defaults not covered by this fixture")}
+    }
     pub mod production{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/dispatch.rs"));}
     // The one default window procedure, compiled from production; effects
     // this fixture does not drive are seams that fail if reached.
@@ -201,7 +207,6 @@ mod nt_window{
     mod redraw{pub fn for_current(_:u64,_:u64,_:u64,_:u32)->u64{panic!("redraw not covered by this fixture")}}
     mod user_input{pub fn release_capture_for_current()->bool{panic!("capture not covered by this fixture")}}
     fn window_text_length_for_current(_:u64)->Option<u64>{panic!("text not covered by this fixture")}
-    fn owned_popups_for_current(_:u64,_:bool)->Vec<u32>{panic!("owned popups not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
         let hwnd=entry.state.create(task.tid as u64,None,0).unwrap();
         entry.state.set_rect(hwnd,ipc::win32_window::WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();

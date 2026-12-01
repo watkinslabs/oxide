@@ -101,6 +101,17 @@ use nt_window::GUI;
 mod paint_callbacks {
     pub fn reap_retired_current(){super::GUI_DEPTH.with(|d|assert_eq!(d.get(),0));}
 }
+mod show_window {
+    /// The cross-thread show message the owning thread runs itself.
+    pub const WM_WINE_SHOWWINDOW:u32=0x8000_0002;
+    /// Internal work run: (thread, hwnd, wparam).
+    pub static RUNS:std::sync::Mutex<Vec<(u64,u64,u64)>>=std::sync::Mutex::new(Vec::new());
+    pub fn run_internal(hwnd:u64,message:u32,wparam:u64)->Option<u64>{
+        if message!=WM_WINE_SHOWWINDOW{return None;}
+        crate::GUI_DEPTH.with(|d|assert_eq!(d.get(),0,"GUI held across a show"));
+        RUNS.lock().unwrap().push((crate::live::current().unwrap().tid,hwnd,wparam));Some(1)
+    }
+}
 mod position {
     use std::{cell::Cell,sync::atomic::{AtomicUsize,Ordering}};
     thread_local!{static READY:Cell<bool>=const{Cell::new(false)};}
@@ -188,6 +199,17 @@ fn actual_send_cycle_services_incoming_send_inside_the_wait(){
 fn shared_wait_returns_position_boolean_without_reinterpreting_it(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let reply=Arc::new(send::Reply::new());reply.complete(1);assert_eq!(send::wait_reply(reply),1);
+}
+#[test]
+fn a_cross_thread_show_is_queued_without_waiting_and_runs_on_the_owner_not_the_procedure(){
+    let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);show_window::RUNS.lock().unwrap().clear();
+    assert!(send::notify_current(7,show_window::WM_WINE_SHOWWINDOW,5,0),"queued; the sender does not wait");
+    assert!(show_window::RUNS.lock().unwrap().is_empty());
+    current(&group,2);
+    assert!(send::pump_current());
+    assert_eq!(*show_window::RUNS.lock().unwrap(),vec![(2,7,5)]);
+    assert!(CALLS.lock().unwrap().is_empty(),"internal work never reaches the window procedure");
+    assert!(!send::notify_current(0,show_window::WM_WINE_SHOWWINDOW,5,0));
 }
 #[path="outcome_hosted.rs"]mod outcome_hosted;
 

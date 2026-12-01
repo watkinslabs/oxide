@@ -51,7 +51,7 @@ pub(super) fn route(ordinal: u64, a: &Args) -> Option<u64> {
         WINE_DESTROY_WINDOW => win_bool(native(NtService::DestroyWindow, SyscallArgs { a0: a[0], a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 })),
         WINE_PEEK_MESSAGE => crate::nt_window::retrieve_raw(NtCall { service: NtService::PeekMessage, args: registers }),
         WINE_GET_MESSAGE => crate::nt_window::retrieve_raw(NtCall { service: NtService::GetMessage, args: registers }),
-        WINE_SHOW_WINDOW => placement::show(a[0], a[1]),
+        WINE_SHOW_WINDOW => crate::nt_window::show_window::show_for_current(a[0], a[1] as u32),
         WINE_SET_WINDOW_PLACEMENT => placement::set(a[0], a[1]),
         WINE_GET_WINDOW_PLACEMENT => placement::get(a[0], a[1]),
         WINE_SET_WINDOW_POS => position::set(&[a[0], a[1], a[2], a[3], a[4], a[5], a[6]]),

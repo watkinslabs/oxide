@@ -100,8 +100,8 @@ fn notepad_statusbar_sequence_applies_to_canonical_window_manager() {
         }
         fn commit(&mut self,r:Request) -> bool {
             let id=WindowId::from_raw(r.hwnd as u32).unwrap();
-            if self.windows.set_rect(id,r.rect).is_err() {return false;}
-            r.visible.is_none_or(|v|self.windows.show(self.tid,id,v).is_ok())
+            let change=ipc::win32_window::WindowPosition{window:id,rect:r.rect,client:None,order:None,visible:r.visible,flags:r.flags};
+            self.windows.apply_position(self.tid,change).is_ok()
         }
     }
     let mut e=Canonical {windows:WindowManager::new(),tid:37};

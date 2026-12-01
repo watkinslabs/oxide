@@ -6,6 +6,9 @@ use ipc::win32_window::{PaintRegion, WindowId, WindowManager, WindowRect};
 
 #[path = "../src/nt_wine_window/dc_raw.rs"]
 mod dc_raw;
+#[path = "../src/nt_window/show_window/tests/commit.rs"]
+mod commit;
+use commit::CommitShow;
 
 const WS_VISIBLE: u32 = 0x1000_0000;
 

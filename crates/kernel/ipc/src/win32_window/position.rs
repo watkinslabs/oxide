@@ -110,8 +110,9 @@ impl WindowManager {
             &&(resized||client!=followed||p.flags&FRAMECHANGED!=0||!record.visible||p.flags&NOCOPYBITS!=0);
         let damage=if repaint{Some(self.position_damage(id,p,valid)?)}else{None};
         if repaint&&!self.dirty.iter().any(|(window,_)|*window==id){self.dirty.try_reserve(1).map_err(|_|WindowError::NoMemory)?;}
-        let paint_message=damage.as_ref().is_some_and(|d|d.pending())&&!self.dirty.iter().any(|(window,_)|*window==id);
-        let messages=usize::from(activate&&child)+usize::from(paint_message);
+        // WM_PAINT is synthesized from the dirty set and takes no queue slot:
+        // only the posted WM_CHILDACTIVATE needs room.
+        let messages=usize::from(activate&&child);
         self.check_message_capacity(id,messages)?;
         // Activation can notify both old/new thread queues and their top-level windows.
         // Admission covers that complete bounded batch before any position mutation.
@@ -241,5 +242,19 @@ impl WindowManager {
     pub fn take_need_size(&mut self, id: WindowId) -> bool {
         let Some((_, target)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return false; };
         core::mem::replace(&mut target.need_size, false)
+    }
+}
+
+#[cfg(test)]
+impl WindowManager {
+    /// Tests change visibility the way a show does: through the position
+    /// commit, size, position, stack and activation kept. Answers the
+    /// previous visibility. # C: as `apply_position`
+    pub(crate) fn show(&mut self,tid:u64,id:WindowId,visible:bool)->Result<bool,WindowError> {
+        let previous=self.get(id).ok_or(WindowError::NoSuchWindow)?.visible;
+        let rect=self.rect(id).ok_or(WindowError::NoSuchWindow)?;
+        let flags=0x0001|0x0002|0x0004|NOACTIVATE|if visible{0x0040}else{HIDEWINDOW};
+        self.apply_position(tid,WindowPosition{window:id,rect,client:None,order:None,visible:Some(visible),flags})?;
+        Ok(previous)
     }
 }

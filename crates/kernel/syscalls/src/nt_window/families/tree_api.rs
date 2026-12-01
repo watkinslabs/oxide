@@ -83,20 +83,6 @@ pub(crate) fn window_from_dc_for_current(dc: u64) -> u64 {
     crate::nt_gdi::lease_window_for_current(dc).unwrap_or(0) as u64
 }
 
-/// The owned popups a show or hide request must reach, from the top of the
-/// z-order down. # C: O(N_processes + N_windows²)
-pub(crate) fn owned_popups_for_current(owner: u64, show: bool) -> Vec<u32> {
-    let Some(owner) = id(owner) else { return Vec::new(); };
-    access::with_state(|state| {
-        state.siblings_top_first(None).into_iter().filter(|candidate| {
-            if state.window_relative(*candidate, ipc::win32_window::styles::GW_OWNER) != Some(owner) { return false; }
-            let Some(record) = state.get(*candidate) else { return false };
-            // Showing reaches every owned popup; hiding reaches the visible ones.
-            show || record.style & ipc::win32_window::styles::WS_VISIBLE != 0
-        }).map(|id| id.raw()).collect()
-    }).unwrap_or_default()
-}
-
 /// The minimized children an arrange request repositions, in sibling order.
 /// # C: O(N_processes + N_windows²)
 pub(crate) fn iconic_children_for_current(parent: u64) -> Vec<u32> {

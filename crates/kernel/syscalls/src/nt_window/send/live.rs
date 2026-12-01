@@ -45,6 +45,20 @@ fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
     let Some((reply,wait))=queued else{return Ok(winproc::call_window_proc(hwnd,message,wparam,LParam::Value(lparam),SENT_HERE));};
     wait.wake_all();wait_for(reply)
 }
+/// SendNotifyMessage to another thread's window: queue the work and return
+/// without waiting. `false` when it cannot be queued.
+/// # C: O(processes + sends + windows); # Sleeps: no
+pub(crate) fn notify_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
+    let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return false;};
+    let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
+    let wait={
+        let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
+        let Some(r)=e.state.get(id)else{return false;};let target=r.owner_tid;
+        if e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam}).is_none(){return false;}
+        Arc::clone(&e.wait)
+    };
+    wait.wake_all();true
+}
 /// Post onto the hook owner's existing queue, including another process's queue.
 /// # C: O(processes + queues + windows); # Sleeps: no
 pub(crate) fn post_event(hook:ipc::win32_hook::Hook,event:super::super::HookNotification)->bool{
@@ -78,7 +92,10 @@ pub(crate) fn pump_current()->bool{
         (work,owned)
     };
     let result=if work.reply.result().is_some(){None}else if work.event.is_some(){deliver_event(&work);None}
-        else if owned{let m=work.message;Some(winproc::call_window_proc(m.hwnd,m.message,m.wparam,LParam::Value(m.lparam),RECEIVED))}else{None};
+        else if owned{let m=work.message;
+            // Window-manager internal work runs here, on the owning thread.
+            super::super::show_window::run_internal(m.hwnd,m.message,m.wparam)
+                .or_else(||Some(winproc::call_window_proc(m.hwnd,m.message,m.wparam,LParam::Value(m.lparam),RECEIVED)))}else{None};
     finish(work.token,result);true
 }
 fn deliver_event(work:&Work){
