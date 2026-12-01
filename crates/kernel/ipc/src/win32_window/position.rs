@@ -1,11 +1,7 @@
 //! Canonical position transaction; window vector order is bottom-to-top.
 use super::*;
-#[path="position/damage.rs"]mod damage;
-const NOREDRAW:u32=0x0008;
 const NOACTIVATE:u32=0x0010;
-const FRAMECHANGED:u32=0x0020;
 const HIDEWINDOW:u32=0x0080;
-const NOCOPYBITS:u32=0x0100;
 use super::styles::{WS_CHILD, WS_POPUP, WS_MINIMIZE, WS_MAXIMIZE, WS_EX_TOPMOST};
 const NOCLIENTSIZE:u32=0x0800;
 const NOCLIENTMOVE:u32=0x1000;
@@ -92,8 +88,8 @@ impl WindowManager {
         let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
         if record.owner_tid!=tid {return Err(WindowError::WrongThread);}
         let old=self.rect(id).ok_or(WindowError::NoSuchWindow)?;
-        let width=p.rect.right.checked_sub(p.rect.left).filter(|v|*v>=0).ok_or(WindowError::InvalidParent)?;
-        let height=p.rect.bottom.checked_sub(p.rect.top).filter(|v|*v>=0).ok_or(WindowError::InvalidParent)?;
+        p.rect.right.checked_sub(p.rect.left).filter(|v|*v>=0).ok_or(WindowError::InvalidParent)?;
+        p.rect.bottom.checked_sub(p.rect.top).filter(|v|*v>=0).ok_or(WindowError::InvalidParent)?;
         if let Some(client)=p.client {
             if client.right.checked_sub(client.left).filter(|n|*n>=0).is_none()
                 ||client.bottom.checked_sub(client.top).filter(|n|*n>=0).is_none() {return Err(WindowError::InvalidParent);}
@@ -102,25 +98,18 @@ impl WindowManager {
             let sibling=self.get(after).ok_or(WindowError::NoSuchWindow)?;
             if sibling.parent!=record.parent {return Err(WindowError::InvalidParent);}
         }
-        let resized=(old.right as i64-old.left as i64,old.bottom as i64-old.top as i64)!=(width as i64,height as i64);
         let visible=p.visible.unwrap_or(record.is_visible());
         let child=record.style&(WS_CHILD|WS_POPUP)==WS_CHILD;
         let activate=p.flags&(NOACTIVATE|HIDEWINDOW)==0&&record.style&WS_MINIMIZE==0;
         // A move carries the client rectangle with it: the nonclient insets do
         // not change, so a request that names no client rectangle offsets the
-        // stored one by the same delta. Leaving it at the old position makes
-        // the window rectangle and the client rectangle name different spaces,
-        // and every later child invalidation crops to nothing against them.
+        // stored one by the same delta.
         let delta=(p.rect.left.checked_sub(old.left).ok_or(WindowError::InvalidParent)?,
             p.rect.top.checked_sub(old.top).ok_or(WindowError::InvalidParent)?);
+        let old_client=record.client_rect.unwrap_or(old);
         let carried=match record.client_rect { Some(c)=>Some(offset_rect(c,delta).ok_or(WindowError::InvalidParent)?), None=>None };
         let client=p.client.or(carried).unwrap_or(p.rect);
-        // The client changed only if it did not follow the window's own move.
-        let followed=match carried { Some(c)=>c, None=>offset_rect(old,delta).ok_or(WindowError::InvalidParent)? };
-        let repaint=p.flags&NOREDRAW==0&&visible&&width>0&&height>0&&client.right>client.left&&client.bottom>client.top
-            &&(resized||client!=followed||p.flags&FRAMECHANGED!=0||!record.is_visible()||p.flags&NOCOPYBITS!=0);
-        let damage=if repaint{Some(self.position_damage(id,p,valid)?)}else{None};
-        if repaint&&!self.dirty.iter().any(|(window,_)|*window==id){self.dirty.try_reserve(1).map_err(|_|WindowError::NoMemory)?;}
+        let valid=match valid { Some([destination,_])=>Some(destination), None=>expose::default_valid(old_client,client,p.flags) };
         // WM_PAINT is synthesized from the dirty set and takes no queue slot:
         // only the posted WM_CHILDACTIVATE needs room.
         let messages=usize::from(activate&&child);
@@ -134,21 +123,14 @@ impl WindowManager {
                 if !self.queue_has_capacity(*owner,needed) {return Err(WindowError::QueueFull);}
             }
         }
-        let exposure=if p.flags&NOREDRAW==0 {Some(self.visible_snapshot(id)?)}else{None};
+        let exposure=self.position_snapshot(id,p.visible==Some(true))?;
         if let Some(order)=p.order {self.position_reorder(id,record.parent,order)?;}
         self.set_rect(id,p.rect)?;
         let target=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
         if visible {target.style|=WS_VISIBLE;}else{target.style&=!WS_VISIBLE;}
         if let Some(client)=p.client {target.client_rect=Some(client);}
-        if let Some(damage)=damage{
-            let before=self.paint_obligations(id);
-            if let Some(index)=self.dirty.iter().position(|(window,_)|*window==id){
-                if damage.pending(){self.dirty[index].1=damage;}else{self.dirty.remove(index);}
-            }else if damage.pending(){self.dirty.push((id,damage));}
-            self.note_paint_change(id,before);
-        }
         // Committed geometry stands even if exposure cannot allocate.
-        if let Some(old)=exposure {let _=self.expose_window(id,&old,true);}
+        let _=self.position_redraw(id,exposure,p.flags,valid);
         if activate {
             if child {self.post_to_window(id,WinMessage {hwnd:Some(id),message:WM_CHILDACTIVATE,wparam:0,lparam:0})?;}
             else {self.compositor_focus(id,true)?;}

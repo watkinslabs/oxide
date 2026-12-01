@@ -1,5 +1,6 @@
 use super::*;
 const TID:u64=37;
+const NOREDRAW:u32=0x0008;
 fn setup()->(WindowManager,WindowId,WindowId,WindowId) {
     let mut state=WindowManager::new();let root=state.create(TID,None,0).unwrap();
     let a=state.create(TID,Some(root),0).unwrap();let b=state.create(TID,Some(root),0).unwrap();

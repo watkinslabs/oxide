@@ -234,11 +234,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
                 // Answered before the lock by the one show owner.
                 NtWindowCall::Show { .. } => return Some(STATUS_INVALID_PARAMETER),
-                NtWindowCall::Invalidate { hwnd, rect } => {
+                NtWindowCall::Invalidate { hwnd, rect, erase } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let requested = rect.and_then(|pointer| read_rect(pointer));
                     if rect.is_some() && requested.is_none() { return Some(STATUS_INVALID_PARAMETER); }
-                    (Some(match state.invalidate(window, requested) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
+                    (Some(match state.invalidate_rect(window, requested, erase) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
                 }
                 NtWindowCall::BeginPaint { hwnd, rect } => {
                     let _ = (hwnd, rect);
