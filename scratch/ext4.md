@@ -149,24 +149,24 @@ Linux `ext4_handle_clustersize`: clusters cannot be smaller than blocks,
 non-BIGALLOC geometry is 1:1, the bitmap is bounded by one filesystem block,
 and blocks per group must equal clusters per group times the ratio.
 
-BIGALLOC remains outside `SUPPORTED_RO_COMPAT` until every writer consumes
-that authority. The remaining dependency order is: cluster-indexed block
-bitmaps and descriptor free-cluster counters; block-valued superblock/statfs
-counters; allocation/preallocation grants; partial-cluster ownership in extent
-insert, punch and truncate; implied-cluster allocation; quota and `i_blocks`
-charging; journal/revoke credit sizing; then independently formatted media,
-debugfs/e2fsck and adapted mballoc/extent cases. Enabling the feature before
-those owners migrate is prohibited because it would reinterpret cluster bits
-as blocks and corrupt media.
+BIGALLOC writable admission now requires extents and `first_data_block == 0`,
+matching Linux's mount prerequisites. The cluster-indexed bitmap, descriptor
+counts, block-valued superblock/statfs counts, allocation, partial-cluster
+extent ownership, implied clusters, quota/`i_blocks`, replay, xattrs and extent
+metadata all consume the canonical geometry. Block-bitmap checksums cover
+`clusters_per_group`, not `blocks_per_group`.
 
-Linux mballoc marks the complete normalized cluster grant in the durable
-bitmap and makes its inode/locality PA the owner of already-allocated space.
-The inherited Oxide PA model instead leaves unused PA blocks clear on disk and
-hides them only with an in-memory reservation mask. That is an identified
-semantic divergence, not a second mode to preserve. C1601 keeps clustered PA
-admission closed while migrating the PA claim/discard lifecycle to Linux's
-allocated-cluster ownership; the ordinary allocator now carries the logical
-cluster offset and converts bitmap/counter changes in cluster units.
+Linux mballoc reserves the normalized grant in the in-core buddy/PA state, then
+`ext4_mb_mark_diskspace_used()` journals only `ac_b_ex`, the clusters actually
+returned to the inode. Oxide previously journaled the complete speculative PA
+while keeping its only owner in RAM. A crash replay therefore leaked every
+unconsumed PA block. C1601 now keeps the full normalized reservation only in
+the canonical PA indexes and reservation mask; the disk bitmap and free counts
+change when a cluster is consumed by an inode. Claim transfers that exact
+cluster to the durable bitmap, while trim/discard only releases the in-core
+reservation. There is no recovery-time leak scan or second allocation bitmap.
+The ordinary allocator carries the logical cluster offset and converts durable
+bitmap/counter changes in cluster units.
 Extent hole allocation now also derives Linux's implied physical-cluster
 mapping from a left or right neighbouring extent, bounded by the cluster edge
 and the next mapped block. Because the bitmap already owns that cluster, this
@@ -183,17 +183,11 @@ out to every intersected cluster, reports the complete physical ownership to
 recovery, and release clears only clusters wholly covered by its range. Group
 descriptor deltas remain clusters while superblock deltas remain blocks.
 
-The inherited free-bitmap PA contract has now been removed for ordinary ext4:
-fresh normalized grants publish the complete allocation once, inode/locality
-PAs index already-allocated space, claims only verify and transfer that owner,
-and trim/discard explicitly free unused PAs outside the state spinlock. Failed
-reclaim restores the exact PA identity. BIGALLOC PA ownership now keeps only
-complete unclaimed clusters in an inode/locality PA. Selection reserves every
-cluster touched by a group request, consumption retires the complete cluster,
-and edge fragments stay with the caller's implied-cluster mapping. This removes
-the block-split PA boundary without adding a second allocation map. Writable
-BIGALLOC admission remains closed while the consumer audit and independent
-media proof are incomplete.
+BIGALLOC PA ownership keeps only complete unclaimed clusters in an
+inode/locality PA. Selection reserves every cluster touched by a group request,
+consumption durably claims and retires the complete cluster, and edge fragments
+stay with the caller's implied-cluster mapping. A power cut after journal
+publication replays the mapped cluster without replaying speculative PA tails.
 
 Data extent insertion now carries the allocator's cluster charge and cleanup
 ownership with the physical result. The first mapped block in a newly claimed
@@ -206,16 +200,22 @@ through `ext4_new_meta_blocks`, and therefore cannot share a cluster with a
 separately retired sibling. Insert, range-edit, rollback, contraction and replay
 charge one cluster per metadata node while data-release accounting deduplicates
 physical clusters. Journal homes and extent-node writes remain block-based;
-BIGALLOC does not multiply those credits by the cluster ratio. Writable
-admission remains closed for the remaining feature-consumer audit and
-independent media proof. Linux does not create
+BIGALLOC does not multiply those credits by the cluster ratio. Linux does not create
 missing indirect mappings on BIGALLOC; Oxide now preserves readable/existing
 legacy mappings but rejects a missing-branch allocation as corruption at the
 same boundary. External xattr references charge one cluster, EA-inode values
 round quota to cluster size, and replay reconstructs `i_blocks` from distinct
-data clusters plus independently owned metadata-node clusters. Admission stays
-closed until independent BIGALLOC media exercises mutation, recovery, xattrs,
-quota and partial-cluster range operations.
+data clusters plus independently owned metadata-node clusters.
+
+Independent 32 MiB media formatted by stock `mke2fs` with 4 KiB blocks,
+16 KiB clusters, metadata checksums and a journal now proves partial-cluster
+write/punch/release, external xattr allocation/removal, external extent-leaf
+allocation/collapse, reopen and stock `e2fsck`. A separate power cut after
+journal publication proves replay of the mapped cluster and absence of orphaned
+PA tails. Focused evidence is 27/27 PA tests and 2/2 BIGALLOC image tests.
+Remaining qualification is quota-enabled BIGALLOC media, broader feature
+combinations, malformed/large geometries and both production guests; those are
+qualification gaps, not alternate ownership implementations.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
@@ -225,7 +225,8 @@ quota and partial-cluster range operations.
 | PARTIAL | B3669-shared-metadata-rollback | Fast-commit recovery/emission, external journal | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission/owner must be fully classified, not inferred from recovery code |
 | PARTIAL | B3669-shared-metadata-rollback | Xattrs/EA inode, ACL, user/group/project quota, orphan chain/file | Readers and owners exist; operation-level publication/cleanup/accounting and cache coherence remain incomplete |
 | PARTIAL | B3669-shared-metadata-rollback | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist; host tests are not production DMA/IRQ/lifetime proof; DAX SMP=2 and ARM final runtime gaps remain |
-| MISSING | B3669-shared-metadata-rollback | BIGALLOC, encryption, verity, MMP | Absent from supported writable feature surface; require cluster allocator / encryption / verified data / multiple-mount protection owners, respectively. Explicit refusal prevents false support but does not meet full compatibility |
+| FOCUSED PASS / QUALIFICATION OPEN | C1601-ext4-bigalloc-cluster-geometry | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata and journal replay pass independent mke2fs/e2fsck media; quota-enabled media, broader combinations, large/malformed geometry and both guests remain |
+| MISSING | B3669-shared-metadata-rollback | Encryption, verity, MMP | Absent from supported writable feature surface; require encryption / verified-data / multiple-mount-protection owners. Explicit refusal prevents false support but does not meet full compatibility |
 | UNCLASSIFIED | B3669-shared-metadata-rollback | Resize, atomic writes, remaining ioctl/mount-option combinations | Inventory actual user entrypoints and feature/config-dependent Linux behavior; name backend and proof or retain missing status. Do not claim absent merely from a keyword scan |
 
 Coverage inventory is historical, not a fresh test run:

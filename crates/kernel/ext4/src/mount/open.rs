@@ -113,6 +113,12 @@ impl Mount {
         {
             return Err(MountError::UnsupportedFeature);
         }
+        // Linux permits BIGALLOC read-only inspection more broadly, but a
+        // writable mount requires extent-format support and zero
+        // s_first_data_block geometry.
+        if !read_only && sb.has_bigalloc() && (!sb.has_extents() || sb.first_data_block != 0) {
+            return Err(MountError::UnsupportedFeature);
+        }
         // ext4 casefold stores a compact encoding selector in the
         // superblock. This tree ships the same UTF-8 table used by VFS; an
         // unknown selector cannot safely participate in folded lookup.

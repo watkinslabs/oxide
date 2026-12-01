@@ -1,4 +1,4 @@
-//! Inode-local preallocation owns already-allocated ranges and claim leases.
+//! Inode-local preallocation owns buddy-reserved ranges and claim leases.
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::Mount;
@@ -19,7 +19,7 @@ pub(crate) struct InodePaLease {
 }
 
 impl InodePrealloc {
-    /// Retain a normalized allocated reservation. # C: O(blocks)
+    /// Retain a normalized in-core reservation. # C: O(blocks)
     pub(crate) fn new(logical_start: u32, blocks: Vec<u64>, cluster_ratio: u32) -> Arc<Self> {
         Arc::new(Self { logical_start, used: (0..blocks.len()).map(|_| AtomicBool::new(false)).collect(),
             blocks, cluster_ratio, leases: AtomicU32::new(0), closed: AtomicBool::new(false) })

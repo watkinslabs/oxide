@@ -107,7 +107,7 @@ pub fn bitmap_csum(sb: &Superblock, bitmap: &[u8], nbits: u32) -> u32 {
 /// # C: O(nbits/8)
 pub fn set_block_bitmap_csum(sb: &Superblock, gdt: &mut [u8], n: u32, bitmap: &[u8]) {
     if !sb.has_metadata_csum() { return; }
-    let csum = bitmap_csum(sb, bitmap, sb.blocks_per_group);
+    let csum = bitmap_csum(sb, bitmap, sb.clusters_per_group);
     let dsize = desc_size_for(sb) as usize;
     let off = (n as usize) * dsize;
     gdt[off + GD_BLOCK_BITMAP_CSUM_LO..off + GD_BLOCK_BITMAP_CSUM_LO + 2]
@@ -349,7 +349,7 @@ pub fn verify_superblock_csum(sb: &Superblock, sb_bytes: &[u8]) -> bool {
 /// # C: O(nbits/8)
 pub fn verify_block_bitmap_csum(sb: &Superblock, desc_slot: &[u8], bitmap: &[u8]) -> bool {
     if !sb.has_metadata_csum() { return true; }
-    let calc = bitmap_csum(sb, bitmap, sb.blocks_per_group);
+    let calc = bitmap_csum(sb, bitmap, sb.clusters_per_group);
     let dsize = desc_size_for(sb) as usize;
     let mut stored = u16::from_le_bytes([desc_slot[GD_BLOCK_BITMAP_CSUM_LO], desc_slot[GD_BLOCK_BITMAP_CSUM_LO + 1]]) as u32;
     if dsize > 32 {

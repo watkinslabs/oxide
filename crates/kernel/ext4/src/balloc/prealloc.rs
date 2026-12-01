@@ -1,6 +1,6 @@
-//! Module manifest. Inode and group preallocation own allocated, unconsumed blocks.
+//! Module manifest. Inode and group preallocation own in-core reserved blocks.
 //! Locality identifies the allocating CPU. Claim, discard and reclaim own
-//! bitmap admission, release and pressure-driven recovery of unused space.
+//! bitmap admission, release and pressure-driven reuse of unconsumed space.
 
 mod claim;
 mod discard;

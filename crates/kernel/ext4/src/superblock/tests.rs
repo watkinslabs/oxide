@@ -42,8 +42,9 @@
     }
 
     #[test]
-    fn indexed_directories_are_a_supported_writable_layout() {
+    fn indexed_directories_and_bigalloc_are_supported_writable_layouts() {
         assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BTREE_DIR, 0);
+        assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BIGALLOC, 0);
     }
 
     #[test]

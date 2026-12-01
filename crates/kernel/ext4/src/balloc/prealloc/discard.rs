@@ -30,7 +30,7 @@ impl Mount {
         Ok(())
     }
 
-    /// Free unleased locality reservations from the canonical bitmap.
+    /// Drop unleased locality reservations from the in-core buddy view.
     /// # C: O(N_group_PAs)
     pub(crate) fn release_all_group_prealloc(&self) -> Result<(), MountError> {
         self.discard_group_preallocations(u32::MAX).map(|_| ())
@@ -61,38 +61,25 @@ impl Mount {
             state.group_prealloc.retain(|_, entries| !entries.is_empty());
             (removed, free)
         };
-        let blocks: Vec<_> = removed.iter().flat_map(|(_, blocks)| blocks.iter().copied()).collect();
-        if let Err(error) = self.free_blocks_with_metadata(&blocks, &[]) {
-            let mut state = self.state.lock();
-            for (key, blocks) in removed {
-                state.group_prealloc.entry(key).or_default()
-                    .push(super::group::GroupPrealloc { blocks, reserved: 0 });
-            }
-            return Err(error);
-        }
+        let groups: alloc::collections::BTreeSet<_> = removed.iter().map(|(key, _)| key.1).collect();
+        self.invalidate_group_summaries(groups);
         Ok(free)
     }
 
-    pub(super) fn free_removed_inode_prealloc(&self, ino: u32,
+    pub(super) fn free_removed_inode_prealloc(&self, _ino: u32,
         removed: Vec<Arc<super::inode::InodePrealloc>>) -> Result<u32, MountError> {
         let blocks: Vec<_> = removed.iter().flat_map(|pa| pa.unused_blocks()).collect();
-        if blocks.is_empty() { return Ok(0); }
-        if let Err(error) = self.free_blocks_with_metadata(&blocks, &[]) {
-            self.state.lock().inode_prealloc.entry(ino).or_default().extend(removed);
-            return Err(error);
-        }
+        let groups: alloc::collections::BTreeSet<_> = blocks.iter()
+            .map(|block| self.group_of_block(*block)).collect();
+        self.invalidate_group_summaries(groups);
         Ok(blocks.len() as u32)
     }
 
     pub(crate) fn free_removed_group_prealloc(&self,
         removed: Vec<((usize, u32, u8), super::group::GroupPrealloc)>) -> Result<u32, MountError> {
-        let blocks: Vec<_> = removed.iter().flat_map(|(_, pa)| pa.blocks.iter().copied()).collect();
-        if blocks.is_empty() { return Ok(0); }
-        if let Err(error) = self.free_blocks_with_metadata(&blocks, &[]) {
-            let mut state = self.state.lock();
-            for (key, pa) in removed { state.group_prealloc.entry(key).or_default().push(pa); }
-            return Err(error);
-        }
-        Ok(blocks.len() as u32)
+        let count = removed.iter().map(|(_, pa)| pa.blocks.len() as u32).sum();
+        let groups: alloc::collections::BTreeSet<_> = removed.iter().map(|(key, _)| key.1).collect();
+        self.invalidate_group_summaries(groups);
+        Ok(count)
     }
 }

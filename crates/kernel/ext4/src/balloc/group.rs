@@ -74,8 +74,24 @@ impl Mount {
         if pa.is_some_and(|request| matches!(request.owner, super::prealloc::PreallocOwner::Group(_))) && offset != 0 {
             return Err(MountError::BadBlock);
         }
-        let bitmap_used = allocated_clusters;
-        let bitmap_start = start;
+        let reservation_start = first_phys
+            .checked_add(u64::from(start) * u64::from(self.sb.cluster_ratio))
+            .ok_or(MountError::BadBlock)?;
+        let reservation_end = reservation_start
+            .checked_add(u64::from(allocated_clusters) * u64::from(self.sb.cluster_ratio))
+            .ok_or(MountError::BadBlock)?
+            .min(first_phys + u64::from(self.blocks_in_group(group)));
+        let grant_start = reservation_start
+            .checked_add(u64::from(logical_offset))
+            .ok_or(MountError::BadBlock)?;
+        let claimed_start = grant_start.checked_add(u64::from(offset)).ok_or(MountError::BadBlock)?;
+        let claimed_end = claimed_start.checked_add(u64::from(used)).ok_or(MountError::BadBlock)?;
+        let ratio = u64::from(self.sb.cluster_ratio);
+        let bitmap_start = u32::try_from((claimed_start - first_phys) / ratio)
+            .map_err(|_| MountError::BadBlock)?;
+        let bitmap_end = u32::try_from((claimed_end - first_phys).div_ceil(ratio))
+            .map_err(|_| MountError::BadBlock)?;
+        let bitmap_used = bitmap_end.checked_sub(bitmap_start).ok_or(MountError::BadBlock)?;
         for bit in bitmap_start..bitmap_start + bitmap_used {
             disk_bitmap[bit as usize >> 3] |= 1u8 << (bit & 7);
         }
@@ -95,23 +111,17 @@ impl Mount {
             .map_err(|_| MountError::BadBlock)?;
         self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
             FreeCount::Blocks(-i64::from(allocated_blocks)), None)?;
-        let grant_start = first_phys
-            .checked_add(u64::from(start) * u64::from(self.sb.cluster_ratio))
-            .and_then(|block| block.checked_add(u64::from(logical_offset)))
-            .ok_or(MountError::BadBlock)?;
         let mut trimmed = Vec::new();
         if let Some(request) = pa {
             use super::prealloc::{PreallocOwner, InodePrealloc, GroupPrealloc};
-            let claimed_start = grant_start.checked_add(u64::from(offset)).ok_or(MountError::BadBlock)?;
-            let claimed_end = claimed_start.checked_add(u64::from(used)).ok_or(MountError::BadBlock)?;
             let (prefix, tail) = super::prealloc::unclaimed_cluster_blocks(
-                allocated_start..allocated_end, claimed_start..claimed_end, self.sb.cluster_ratio)
+                reservation_start..reservation_end, claimed_start..claimed_end, self.sb.cluster_ratio)
                 .ok_or(MountError::BadBlock)?;
             let logical_base = logical_start.ok_or(MountError::BadBlock)?
                 .checked_sub(logical_offset).ok_or(MountError::BadBlock)?;
             let logical_for = |blocks: &[u64]| -> Result<u32, MountError> {
-                let delta = blocks.first().copied().unwrap_or(allocated_start)
-                    .checked_sub(allocated_start).ok_or(MountError::BadBlock)?;
+                let delta = blocks.first().copied().unwrap_or(reservation_start)
+                    .checked_sub(reservation_start).ok_or(MountError::BadBlock)?;
                 logical_base.checked_add(u32::try_from(delta).map_err(|_| MountError::BadBlock)?)
                     .ok_or(MountError::BadBlock)
             };

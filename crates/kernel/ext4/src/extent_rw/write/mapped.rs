@@ -182,7 +182,7 @@ impl Mount {
                     let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
                     let charge_blocks = physical.map_or(self.sb.cluster_ratio,
                         |(_, _, _, _, _, charge, _)| charge);
-                    let cleanup_cluster = physical.is_none_or(
+                    let mut cleanup_cluster = physical.is_none_or(
                         |(_, _, _, _, _, _, cleanup)| cleanup);
                     let mut pa_phys = physical.and_then(
                         |(block, from_inode_pa, from_group_pa, _, group_cpu, _, _)|
@@ -194,7 +194,7 @@ impl Mount {
                         match self.claim_prealloc_block_with_flags(block, flags) {
                             Ok(true) => {
                                 if let Some(c) = conversion { c.planned(lb, 1); }
-
+                                cleanup_cluster = true;
                             }
                             // The reservation is stale -- the bitmap already owns
                             // this block. Using it anyway would hand one block to

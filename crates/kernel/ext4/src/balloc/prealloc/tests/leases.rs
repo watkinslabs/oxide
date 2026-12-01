@@ -13,6 +13,7 @@ fn mount() -> crate::Mount {
 fn pressure_cannot_reclaim_selected_inode_pa_before_lease_release() {
     let m = mount();
     let physical = m.alloc_block(0).unwrap();
+    m.free_block(physical).unwrap();
     m.add_inode_prealloc(12, 100, vec![physical]);
     let lease = m.peek_inode_prealloc(12, 100, 1).unwrap();
     assert_eq!(lease.blocks(), &[physical]);
@@ -28,6 +29,7 @@ fn pressure_cannot_reclaim_selected_inode_pa_before_lease_release() {
 fn closing_inode_pa_keeps_selected_mask_and_rejects_new_lease() {
     let m = mount();
     let physical = m.alloc_block(0).unwrap();
+    m.free_block(physical).unwrap();
     m.add_inode_prealloc(12, 100, vec![physical]);
     let lease = m.peek_inode_prealloc(12, 100, 1).unwrap();
     m.release_inode_prealloc(12).unwrap();
@@ -43,6 +45,8 @@ fn lease_retains_original_pa_identity_when_inode_index_gains_another_entry() {
     let m = mount();
     let first = m.alloc_block(0).unwrap();
     let second = m.alloc_block(0).unwrap();
+    m.free_block(first).unwrap();
+    m.free_block(second).unwrap();
     m.add_inode_prealloc(12, 100, vec![first]);
     let old = m.peek_inode_prealloc(12, 100, 1).unwrap();
     m.release_inode_prealloc(12).unwrap();
@@ -61,7 +65,13 @@ fn append_stale_locality_claim_retires_exact_busy_entry() {
     let data = vec![0x71; m.sb.block_size as usize];
     m.write_at(ino, 0, &data).unwrap();
     let goal = m.extent_map(ino).unwrap()[0].1;
-    let (cpu, group, blocks, reservation) = m.peek_group_prealloc_owner(1, goal).unwrap();
+    let reserved = m.alloc_block(0).unwrap();
+    m.free_block(reserved).unwrap();
+    let cpu = super::locality_cpu();
+    let group = m.group_of_block(reserved);
+    m.add_group_prealloc_on_cpu(cpu, group, 1, vec![reserved]);
+    let (cpu, group, blocks, reservation) = m.peek_group_prealloc_owner(1, goal)
+        .expect("in-core locality PA is selectable");
     let stale = blocks[0];
     m.restore_group_prealloc_on_cpu(cpu, group, reservation);
     assert!(m.claim_prealloc_block(stale).unwrap(), "simulate a bitmap owner invalidating the advisory slot");
