@@ -325,3 +325,20 @@ fn process_teb_publishes_the_actual_exec_stack_nt_tib_bounds() {
     assert_eq!(read64(TEB_OFF + TEB_STACK_LIMIT_OFF), stack.as_u64());
     assert_eq!(read64(TEB_OFF + TEB_DEALLOCATION_STACK_OFF), stack.as_u64());
 }
+
+#[test]
+fn winedebug_channel_table_is_published_two_pages_above_the_peb() {
+    let as_ = AddressSpace::new(0x20_000).unwrap();
+    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+        image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe",
+        environment: &[("WINEDEBUG", "warn+heap,notepad.exe:+relay")], process_id: 1, thread_id: 1 }, &as_).unwrap();
+    let vma = as_.find_vma(e.base).unwrap();
+    let (bytes, _) = match vma.backing { VmaBacking::KernelBytes { data, off } => (data, off), _ => panic!("environment must be immutable kernel bytes") };
+    let table = &bytes[PEB_OFF + PEB_DEBUG_OPTIONS_OFF..];
+    assert_eq!((table[0], &table[1..6]), (0b0111, &b"heap\0"[..]));
+    assert_eq!((table[16], &table[17..23]), (0xff, &b"relay\0"[..]));
+    assert_eq!(table[32], 0b0011, "default entry follows the named channels");
+    assert!(table[33..48].iter().all(|b| *b == 0));
+    assert_eq!(e.teb.as_u64(), e.base.as_u64() + TEB_OFF as u64);
+    assert!(TEB_OFF >= PEB_OFF + PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES, "the table never overlaps the first TEB");
+}

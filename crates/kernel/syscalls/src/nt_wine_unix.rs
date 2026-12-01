@@ -36,7 +36,6 @@ fn log_unix_failure(stage: &[u8], status: u64) {
     klog::write_hex_u64(status);
     klog::write_raw(b"\n");
 }
-const MAX_WINE_DEBUG_WRITE: usize = 1 << 20;
 const WINE_LOAD_SO_DLL_PARAMS_BYTES: u64 = 24;
 const WINE_LOAD_SO_DLL_MODULE_OFFSET: u64 = 16;
 const WINE_LOAD_SO_DLL_NAME_LENGTH_OFFSET: u64 = 0;
@@ -243,23 +242,15 @@ fn enter_aarch64_native_unix_call(callable: u64, call: NtCall) -> Result<(), u64
 fn write_unix_debug(args: u64) -> u64 {
     const STRING: u64 = 0;
     const LENGTH: u64 = 8;
-    const CHUNK: usize = 256;
+    // The runtime's debug output is the process's own standard error, the
+    // same descriptor the loader-side writer uses; the answer is write()'s.
+    const STDERR: u64 = 2;
     if args == 0 { return STATUS_INVALID_PARAMETER; }
     let (Some(string_address), Some(length_address)) = (wine_arg(args, STRING), wine_arg(args, LENGTH)) else { return STATUS_INVALID_PARAMETER; };
     let Ok(pointer) = uaccess::get_user_u64(string_address) else { return STATUS_INVALID_PARAMETER; };
     let Ok(length) = uaccess::get_user_u32(length_address) else { return STATUS_INVALID_PARAMETER; };
-    let length = length as usize;
-    if length > MAX_WINE_DEBUG_WRITE || (length != 0 && pointer == 0) { return STATUS_INVALID_PARAMETER; }
-    let mut copied = 0u64;
-    let mut buffer = [0u8; CHUNK];
-    while copied < length as u64 {
-        let count = (length as u64 - copied).min(CHUNK as u64) as usize;
-        let Some(source) = pointer.checked_add(copied) else { return STATUS_INVALID_PARAMETER; };
-        if uaccess::copy_from_user(&mut buffer[..count], source).is_err() { return STATUS_INVALID_PARAMETER; }
-        klog::write_raw(&buffer[..count]);
-        copied += count as u64;
-    }
-    STATUS_SUCCESS
+    let written = crate::s001_write::sys_write(&syscall::SyscallArgs { a0: STDERR, a1: pointer, a2: u64::from(length), a3: 0, a4: 0, a5: 0 });
+    if written < 0 { u64::MAX } else { written as u64 }
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]
