@@ -187,10 +187,13 @@ The inherited free-bitmap PA contract has now been removed for ordinary ext4:
 fresh normalized grants publish the complete allocation once, inode/locality
 PAs index already-allocated space, claims only verify and transfer that owner,
 and trim/discard explicitly free unused PAs outside the state spinlock. Failed
-reclaim restores the exact PA identity. BIGALLOC PA admission remains closed at
-the narrower cluster-edge boundary: the remaining block-vector representation
-can split one allocated cluster between mapped and unused blocks, so reclaim
-must become cluster-owned before that path is safe.
+reclaim restores the exact PA identity. BIGALLOC PA ownership now keeps only
+complete unclaimed clusters in an inode/locality PA. Selection reserves every
+cluster touched by a group request, consumption retires the complete cluster,
+and edge fragments stay with the caller's implied-cluster mapping. This removes
+the block-split PA boundary without adding a second allocation map. Writable
+BIGALLOC admission is still closed for the remaining `i_blocks`/quota,
+extent-metadata and journal-credit migrations and independent media proof.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|

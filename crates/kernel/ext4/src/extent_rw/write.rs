@@ -18,6 +18,7 @@ pub(super) struct ReservedRun {
     from_group_pa: bool,
     implied_cluster: bool,
     group_cpu: Option<usize>,
+    group_reservation: Vec<u64>,
     inode_lease: Option<crate::balloc::prealloc::InodePaLease>,
 
 }
@@ -52,7 +53,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             let used = blocks.len() as u32;
             runs.push(ReservedRun { logical_start: start as u32, blocks,
                 from_inode_pa: false, from_group_pa: false, implied_cluster: true,
-                group_cpu: None, inode_lease: None });
+                group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
             cursor = start + u64::from(used);
             continue;
         }
@@ -63,7 +64,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     let used = blocks.len() as u32;
                     runs.push(ReservedRun { logical_start: start as u32, blocks,
                         from_inode_pa: true, from_group_pa: false,
-                        implied_cluster: false, group_cpu: None, inode_lease: Some(lease) });
+                        implied_cluster: false, group_cpu: None,
+                        group_reservation: Vec::new(), inode_lease: Some(lease) });
                     cursor = start + u64::from(used);
                     continue;
                 }
@@ -85,11 +87,12 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         // before the reservation is published.
         let group_owner = group_prealloc.then(crate::balloc::prealloc::locality_cpu);
         if group_prealloc {
-            if let Some((group_cpu, _pa_group, blocks)) = m.peek_group_prealloc_owner(
+            if let Some((group_cpu, _pa_group, blocks, group_reservation)) = m.peek_group_prealloc_owner(
                 count, goal_phys.unwrap_or_else(|| crate::balloc::group_first_block(&m.sb, hint))) {
                 runs.push(ReservedRun { logical_start: start as u32, blocks,
                     from_inode_pa: false, from_group_pa: true,
-                    implied_cluster: false, group_cpu: Some(group_cpu), inode_lease: None });
+                    implied_cluster: false, group_cpu: Some(group_cpu), group_reservation,
+                    inode_lease: None });
                 cursor = start + u64::from(count);
                 continue;
             }
@@ -187,7 +190,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 runs.push(ReservedRun { logical_start: start as u32,
                     blocks: blocks[prefix_len..request_end].to_vec(), from_inode_pa: false,
                     from_group_pa: false, implied_cluster: false,
-                    group_cpu: None, inode_lease: None });
+                    group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
                 // A short grant leaves the rest of this hole unmapped; come
                 // back for it rather than reporting the whole write failed.
                 if (requested as u32) < count { cursor = start + requested as u64; }
@@ -235,9 +238,10 @@ fn consume_inode_reservation(runs: &[ReservedRun], logical: u32, physical: u64) 
 
 fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
     for run in runs {
-        if !run.from_group_pa || run.blocks.is_empty() { continue; }
+        if !run.from_group_pa || run.group_reservation.is_empty() { continue; }
         let cpu = run.group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
-        m.restore_group_prealloc_on_cpu(cpu, m.group_of_block(run.blocks[0]), run.blocks.clone());
+        m.restore_group_prealloc_on_cpu(cpu, m.group_of_block(run.group_reservation[0]),
+            run.group_reservation.clone());
     }
 }
 

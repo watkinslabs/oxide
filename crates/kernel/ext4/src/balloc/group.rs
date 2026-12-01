@@ -12,10 +12,6 @@ impl Mount {
         best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool,
     ) -> Result<Option<Vec<u64>>, MountError>
     {
-        // The durable PA owner is unified below, but a BIGALLOC PA still needs
-        // cluster-edge consumption/reclaim rather than block-vector splitting.
-        // Keep that unsafe shape unreachable until the cluster owner lands.
-        if self.sb.has_bigalloc() && pa.is_some() { return Err(MountError::UnsupportedFeature); }
         let logical_offset = logical_start.map_or(0, |logical|
             self.sb.block_cluster_offset(u64::from(logical)));
         let wanted_clusters = self.sb.request_clusters(logical_offset, count)
@@ -78,13 +74,6 @@ impl Mount {
         if pa.is_some_and(|request| matches!(request.owner, super::prealloc::PreallocOwner::Group(_))) && offset != 0 {
             return Err(MountError::BadBlock);
         }
-        let inode_ranges = match pa {
-            Some(request) if matches!(request.owner, super::prealloc::PreallocOwner::Inode(_)) => Some((
-                request.logical.checked_sub(offset).ok_or(MountError::BadBlock)?,
-                if offset + used < count { request.logical.checked_add(used).ok_or(MountError::BadBlock)? } else { 0 },
-            )),
-            _ => None,
-        };
         let bitmap_used = allocated_clusters;
         let bitmap_start = start;
         for bit in bitmap_start..bitmap_start + bitmap_used {
@@ -113,14 +102,29 @@ impl Mount {
         let mut trimmed = Vec::new();
         if let Some(request) = pa {
             use super::prealloc::{PreallocOwner, InodePrealloc, GroupPrealloc};
-            let prefix: Vec<_> = (0..offset).map(|n| grant_start + u64::from(n)).collect();
-            let tail: Vec<_> = (offset + used..count).map(|n| grant_start + u64::from(n)).collect();
+            let claimed_start = grant_start.checked_add(u64::from(offset)).ok_or(MountError::BadBlock)?;
+            let claimed_end = claimed_start.checked_add(u64::from(used)).ok_or(MountError::BadBlock)?;
+            let (prefix, tail) = super::prealloc::unclaimed_cluster_blocks(
+                allocated_start..allocated_end, claimed_start..claimed_end, self.sb.cluster_ratio)
+                .ok_or(MountError::BadBlock)?;
+            let logical_base = logical_start.ok_or(MountError::BadBlock)?
+                .checked_sub(logical_offset).ok_or(MountError::BadBlock)?;
+            let logical_for = |blocks: &[u64]| -> Result<u32, MountError> {
+                let delta = blocks.first().copied().unwrap_or(allocated_start)
+                    .checked_sub(allocated_start).ok_or(MountError::BadBlock)?;
+                logical_base.checked_add(u32::try_from(delta).map_err(|_| MountError::BadBlock)?)
+                    .ok_or(MountError::BadBlock)
+            };
             let mut state = self.state.lock();
             match request.owner {
                 PreallocOwner::Inode(ino) => {
                     let pas = state.inode_prealloc.entry(ino).or_default();
-                    if !prefix.is_empty() { pas.push(InodePrealloc::new(inode_ranges.unwrap().0, prefix)); }
-                    if !tail.is_empty() { pas.push(InodePrealloc::new(inode_ranges.unwrap().1, tail)); }
+                    if !prefix.is_empty() {
+                        pas.push(InodePrealloc::new(logical_for(&prefix)?, prefix, self.sb.cluster_ratio));
+                    }
+                    if !tail.is_empty() {
+                        pas.push(InodePrealloc::new(logical_for(&tail)?, tail, self.sb.cluster_ratio));
+                    }
                 }
                 PreallocOwner::Group(cpu) => {
                     if !tail.is_empty() {

@@ -61,9 +61,9 @@ fn append_stale_locality_claim_retires_exact_busy_entry() {
     let data = vec![0x71; m.sb.block_size as usize];
     m.write_at(ino, 0, &data).unwrap();
     let goal = m.extent_map(ino).unwrap()[0].1;
-    let (cpu, group, blocks) = m.peek_group_prealloc_owner(1, goal).unwrap();
+    let (cpu, group, blocks, reservation) = m.peek_group_prealloc_owner(1, goal).unwrap();
     let stale = blocks[0];
-    m.restore_group_prealloc_on_cpu(cpu, group, blocks);
+    m.restore_group_prealloc_on_cpu(cpu, group, reservation);
     assert!(m.claim_prealloc_block(stale).unwrap(), "simulate a bitmap owner invalidating the advisory slot");
     m.append_block(ino, &data).unwrap();
     let state = m.state.lock();
