@@ -1,5 +1,9 @@
 extern crate alloc;
 mod common;
+#[path = "quota_cleanup_failures_image/abort.rs"]
+mod abort;
+#[path = "quota_cleanup_failures_image/tree.rs"]
+mod tree;
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -9,53 +13,18 @@ use sync::TaskList;
 use vfs::fs::FileSystem;
 use vfs::{Kqid, SuperBlock};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
 
 fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
+    let blocks = image.len() as u64 / u64::from(SECTOR);
+    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
+    disk.submit_sync(&mut BlockRequest { op: BlockOp::Write, start_block: 0,
+        len_blocks: blocks as u32, buffer: image, ..Default::default() }).unwrap();
     disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
 }
 
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
+    common::project_quota::disk()
 }
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
@@ -64,22 +33,6 @@ fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::E
     let root = fs.root();
     let sb = common::realize_sb_result(fs, root, 0xE471_F1A7, String::from("ext4"))?;
     Ok((m, sb))
-}
-
-use common::extent_tree::pin_tree_maxes;
-
-
-fn force_depth_two_tree(disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32, bs: u64) {
-    for lb in [0u64, 2, 4, 6, 8] {
-        m.state().mount.write_at(ino, lb * bs, &[0xB1]).expect("seed external tree");
-    }
-    for lb in [10u64, 12, 14, 16] {
-        let raw = m.state().mount.read_inode(ino).expect("raw before depth grow");
-        pin_tree_maxes(disk, m, ino, &raw);
-        m.state().mount.write_at(ino, lb * bs, &[0xB2]).expect("grow depth two tree");
-    }
-    let raw = m.state().mount.read_inode(ino).expect("depth two raw");
-    assert_eq!(ext4::parse_extent_header(&raw.i_block).expect("extent header").depth, 2);
 }
 
 #[test]
@@ -92,23 +45,25 @@ fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    force_depth_two_tree(&disk, &m, ino, bs);
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2);
+    sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");
     let before_map = m.state().mount.extent_map(ino).expect("extent map before");
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
-    pin_tree_maxes(&disk, &m, ino, &before_raw);
+    let baseline = abort::snapshot(&disk);
+    abort::check_media(&baseline, ino);
 
     m.state().mount.fail_extent_block_write_after_for_tests(2);
     m.state().mount.fail_next_free_block_for_tests();
-    let err = m.state().mount.write_at(ino, 18 * bs, &[0xB3]).expect_err("depth-two parent right metadata write fails");
+    let err = m.state().mount.write_at(ino, next * bs, &[0xB3]).expect_err("depth-two parent right metadata write fails");
 
     assert!(matches!(err, ext4::MountError::BlockIo));
-    assert_eq!(m.state().mount.state_free_blocks(), before_free);
-    let after_raw = m.state().mount.read_inode(ino).expect("raw after");
-    assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
-    assert_eq!(after_raw.size, before_raw.size);
-    assert_eq!(ext4::parse_extent_header(&after_raw.i_block).expect("extent header").depth, 2);
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after").dqb_curspace, before_q.dqb_curspace);
-    assert_eq!(m.state().mount.extent_map(ino).expect("extent map after"), before_map);
+    let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb,
+        qid, ino, before_free, &before_raw, before_q.dqb_curspace);
+    assert!(recovered.disk.capacity_blocks() > 0);
+    assert!(recovered.sb.s_dquot.is_enabled(vfs::QuotaType::Project));
+    assert_eq!(recovered.fs.state().mount.extent_map(ino).unwrap(), before_map);
+    assert_eq!(ext4::parse_extent_header(&recovered.fs.state().mount.read_inode(ino).unwrap().i_block)
+        .unwrap().depth, 2);
 }
