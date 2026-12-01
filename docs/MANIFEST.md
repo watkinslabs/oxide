@@ -59,7 +59,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31k-windows-nt-process-query.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`13`,`31b`,`31d`,`31f`,`31h`,`52`,`53` |
 | `31l-windows-nt-thread-create.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31b`,`31d`,`31f`,`31g`,`31k`,`52`,`53` |
 | `31m-windows-nt-thread-lifecycle.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31b`,`31d`,`31f`,`31l`,`52`,`53` |
-| `31n-windows-thread-environment.md` | FROZEN REVIEW | 2026-09-06 | `01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53` |
+| `31n-windows-thread-environment.md` | FROZEN REVIEW | 2026-12-01 | `31fd`,`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53` |
 | `31o-windows-thread-handle-targets.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31f`,`31k`,`31m`,`52`,`53` |
 | `31p-windows-runtime-module-catalog.md` | FROZEN | 2026-08-31 | `01`,`02`,`31a`,`31h`,`52`,`53` |
 | `31q-windows-pe-forwarders.md` | FROZEN | 2026-08-31 | `01`,`02`,`31a`,`31h`,`31p`,`52`,`53` |
@@ -98,9 +98,9 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31gb-windows-winsock-events.md` | FROZEN | 2026-09-04 | `01`,`02`,`25`,`31d`,`31f`,`31g`,`52`,`53` |
 | `31gc-windows-winsock-overlapped.md` | FROZEN | 2026-09-04 | `01`,`02`,`25`,`31aa`,`31gb`,`52`,`53` |
 | `31gd-windows-compositor-bridge.md` | FROZEN | 2026-09-06 | `25`,`31ab`,`31fj`,`31fk`,`31fl`,`52`,`53` |
-| `31ge-windows-native-text-callback.md` | FROZEN | 2026-09-06 | `31fk`,`31n`,`31l`,`52`,`53`,`54` |
+| `31ge-windows-native-text-callback.md` | FROZEN | 2026-12-01 | `31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54` |
 | `31gf-windows-gdi-client-state.md` | FROZEN | 2026-09-06 | `31fk`,`31fj`,`31n`,`52`,`53` |
-| `31gg-windows-nt-delay-load.md` | FROZEN | 2026-09-06 | `31a`,`31aw`,`31fw`,`31h`,`52`,`53`,`54` |
+| `31gg-windows-nt-delay-load.md` | FROZEN | 2026-12-01 | `31fd`,`31a`,`31aw`,`31fw`,`31h`,`52`,`53`,`54` |
 | `31gh-windows-nt-ip-strings-md4.md` | FROZEN | 2026-09-06 | `01`,`02`,`31am`,`31h`,`52`,`53` |
 | `31ay-windows-nt-add-atom.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31az-windows-nt-assign-process-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
@@ -262,7 +262,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31fi-windows-nt-volume-information.md` | FROZEN | 2026-09-01 | `01`,`02`,`16`,`31h`,`52`,`53` |
 | `31fj-windows-user32-adapter.md` | FROZEN | 2026-09-01 | `01`,`02`,`29a`,`31h`,`31fi`,`52`,`53` |
 | `31fk-windows-gdi-text.md` | FROZEN | 2026-09-06 | `01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
-| `31fl-windows-user32-window-state.md` | FROZEN | 2026-09-06 | `01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
+| `31fl-windows-user32-window-state.md` | FROZEN | 2026-12-01 | `31fd`,`01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
 | `31fm-windows-user32-paint-invalidation.md` | FROZEN | 2026-09-01 | `01`,`02`,`29a`,`31h`,`31fl`,`52`,`53` |
 | `31fn-windows-native-input-routing.md` | FROZEN | 2026-09-01 | `28`,`31t`,`31u`,`31fl`,`52`,`53` |
 | `31fo-windows-nt-relay-target.md` | FROZEN | 2026-09-02 | `01`,`02`,`31h`,`31q`,`52`,`53` |

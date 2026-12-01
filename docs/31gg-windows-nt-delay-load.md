@@ -1,6 +1,6 @@
 # Windows NT delay-load resolution
 
-FROZEN 2026-09-06. Dep:`31a`,`31aw`,`31fw`,`31h`,`52`,`53`,`54`. Provides:
+FROZEN 2026-12-01. Dep:`31fd`,`31a`,`31aw`,`31fw`,`31h`,`52`,`53`,`54`. Provides:
 `LdrResolveDelayLoadedAPI`, the binding step every `-delayload` PE thunk runs
 on first call.
 
@@ -81,12 +81,10 @@ value for a by-ordinal import. `DELAYLOAD_GPA_FAILURE` is `4`.
 = NULL; `40h` `LastError`. `Description` carries the low word of the raw
 import-name-table entry for both import forms.
 
-The structure is written into user-stack storage reserved below the
-interrupted stack pointer, above the hook's four home slots, so the hook's own
-frame — which grows downward from its entry `RSP` — cannot overwrite the
-structure it was handed. The hook returns through the ntdll callback
-continuation (`54`), which restores the interrupted frame and delivers the
-hook's return value as the service result.
+The hook is called as a `31fd` `Routine` entry: the structure is the copied
+payload, named by the hook's second argument, below the interrupted stack
+pointer where the hook's own frame cannot reach it. The hook returns through
+the runtime's PE return leg; its return value is the service result.
 
 ## 5
 
