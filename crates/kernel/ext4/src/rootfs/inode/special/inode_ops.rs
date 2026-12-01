@@ -31,8 +31,7 @@ impl Ext4StatInodeOps {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
-        let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode as u16,
-            0o7777, vfs::types::S_IFREG, ctx.cred, 0);
+        let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o7777, vfs::types::S_IFREG);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
@@ -73,8 +72,7 @@ impl Ext4StatInodeOps {
             }
         }
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
-        let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode as u16,
-            0o1777, vfs::types::S_IFDIR, ctx.cred, 0);
+        let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o1777, vfs::types::S_IFDIR);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Dir)?;
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
@@ -307,8 +305,7 @@ impl InodeOps for Ext4StatInodeOps {
     fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
-        let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode as u16,
-            0o7777, vfs::types::S_IFREG, ctx.cred, 0);
+        let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode as u16, 0o7777, vfs::types::S_IFREG);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
@@ -393,7 +390,7 @@ impl Ext4StatInodeOps {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
-        let (uid, gid) = vfs::prepare_symlink_owner(ctx.idmap, inode, ctx.cred);
+        let (uid, gid, _) = d.st.mount.new_inode_owner(ctx, inode, 0o777, 0o777, vfs::types::S_IFLNK);
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
@@ -421,8 +418,7 @@ impl Ext4StatInodeOps {
         let d = Self::data(inode)?;
         if !matches!(d.ft, FileType::Directory) { return Err(VfsError::Enotdir); }
         if check_existing && d.st.lookup_child_ino(d.ino, name).is_some() { return Err(VfsError::Eexist); }
-        let (uid, gid, m) = vfs::prepare_create_owner_mode(ctx.idmap, inode, mode,
-            mode, mode, ctx.cred, 0);
+        let (uid, gid, m) = d.st.mount.new_inode_owner(ctx, inode, mode, mode, mode);
         let acl = crate::acl::inherit(inode, m, ctx.umask, vfs::posix_acl::NewKind::Other)?;
         let parent_projid = inode.projid();
         let charge = || crate::rootfs::quota::charge_new_inode_with_projid(&d.st, parent_projid, uid, gid)

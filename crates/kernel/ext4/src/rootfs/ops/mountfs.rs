@@ -312,6 +312,7 @@ impl Ext4Mount {
         mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, ext3_readonly: Option<bool>, read_only: bool) -> vfs::KResult<Arc<Self>> {
         let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
             .map_err(|_| vfs::VfsError::Einval)?;
+        if !ctx.grpid_specified { ctx.behaviour.grpid = defaults.grpid; }
         if !ctx.errors_specified { ctx.behaviour.errors = defaults.errors; }
         let mount = crate::Mount::open_with_options(dev, false, &mut ctx, read_only)
             .map_err(|err| match err {

@@ -151,6 +151,7 @@ pub struct Superblock {
     /// a mount default, not just e2fsck metadata: Linux seeds `s_mount_opt`
     /// from it before applying explicit `errors=` mount options.
     pub errors:          u16,
+    pub default_mount_opts: u32,
     pub feature_compat:   u32,
     pub feature_incompat: u32,
     pub feature_ro_compat: u32,
@@ -238,6 +239,8 @@ pub const SB_OFF_MNT_COUNT:      usize = 0x34;
 pub const SB_OFF_STATE:          usize = 0x3A;
 /// `s_errors` (__le16 @0x3C): on-disk ext4 error policy.
 pub const SB_OFF_ERRORS:         usize = 0x3C;
+pub const SB_OFF_DEFAULT_MOUNT_OPTS: usize = 0x100;
+pub const DEFM_BSDGROUPS: u32 = 0x0002;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
 pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;
@@ -308,6 +311,7 @@ impl Superblock {
             magic,
             mount_state:       rd_u16(buf, SB_OFF_STATE),
             errors:            rd_u16(buf, SB_OFF_ERRORS),
+            default_mount_opts: rd_u32(buf, SB_OFF_DEFAULT_MOUNT_OPTS),
             feature_compat:    rd_u32(buf, SB_OFF_FEATURE_COMPAT),
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
             feature_ro_compat: rd_u32(buf, SB_OFF_FEATURE_RO_COMPAT),

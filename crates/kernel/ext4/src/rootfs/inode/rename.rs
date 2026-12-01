@@ -179,8 +179,7 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
         let parent = s.st.wrap_any_ino(s.from_p).ok_or(VfsError::Eio)?;
         let root_ctx = vfs::CreateCtx::root();
         let ctx = s.ctx.as_ref().unwrap_or(&root_ctx);
-        let (uid, gid, mode) = vfs::prepare_create_owner_mode(ctx.idmap, &parent, WHITEOUT_MODE,
-            0o7777, crate::inode::S_IFCHR, ctx.cred, 0);
+        let (uid, gid, mode) = mount.new_inode_owner(ctx, &parent, WHITEOUT_MODE, 0o7777, crate::inode::S_IFCHR);
         let acl = crate::acl::inherit(&parent, mode, 0, vfs::posix_acl::NewKind::Other)?;
         Some((uid, gid, acl))
     } else { None };

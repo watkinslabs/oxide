@@ -200,6 +200,8 @@ pub struct Ext4Behaviour {
     pub delalloc: bool,
     /// Include metadata blocks in the total returned by statfs.
     pub minix_df: bool,
+    /// New inodes take the raw group of their parent directory.
+    pub grpid: bool,
     /// `block_validity`/`noblock_validity` — whether block ranges are checked
     /// against the filesystem's own metadata before use.
     pub block_validity: bool,
@@ -258,6 +260,7 @@ impl Default for Ext4Behaviour {
             discard: false,
             delalloc: true,
             minix_df: false,
+            grpid: false,
             block_validity: true,
             noload: false,
             warn_on_error: false,

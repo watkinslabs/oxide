@@ -41,6 +41,7 @@ impl Ext4MountOpts {
             // A behavioural option is acted on, not collected: a key that
             // reaches `other` is a key nothing in this filesystem reads.
             if o.behaviour.parse_one(key, val)? {
+                if matches!(key, "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups") { o.grpid_specified = true; }
                 if key == "errors" { o.errors_specified = true; }
                 if key == "data" { o.data_specified = true; }
                 if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
@@ -131,7 +132,6 @@ impl Ext4MountOpts {
 /// caller cannot mistake admission for an applied filesystem policy.
 fn unsupported_ext4_option(key: &str) -> bool {
     matches!(key,
-        "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups" |
         "sb" | "nouid32" | "debug" | "oldalloc" | "orlov" | "bh" | "nobh" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
         "data_err" | "abort" | "i_version" | "debug_want_extra_isize" |

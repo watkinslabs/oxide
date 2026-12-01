@@ -130,11 +130,17 @@ fn mode_strip_sgid_create(idmap: &Idmap, dir: &Inode, mode: Umode, cred: &Cred) 
 pub fn prepare_create_owner_mode(idmap: &Idmap, dir: &Inode, mode: Umode, mask_perms: Umode,
     ftype: Umode, cred: &Cred, umask: Umode) -> (u32, u32, Umode)
 {
-    let mut m = mode_strip_sgid_create(idmap, dir, mode, cred);
-    m &= !umask;
-    m &= mask_perms & !S_IFMT;
-    m |= ftype & S_IFMT;
+    let m = prepare_create_mode(idmap, dir, mode, mask_perms, ftype, cred, umask);
     inode_init_owner_idmap(idmap, dir, m, cred)
+}
+
+/// Prepare the requested mode before filesystem-specific ownership and ACL inheritance.
+/// # C: O(group membership and idmap extents)
+pub fn prepare_create_mode(idmap: &Idmap, dir: &Inode, mode: Umode, mask_perms: Umode,
+    ftype: Umode, cred: &Cred, umask: Umode) -> Umode
+{
+    let m = mode_strip_sgid_create(idmap, dir, mode, cred);
+    (m & !umask & mask_perms & !S_IFMT) | (ftype & S_IFMT)
 }
 
 /// Owner ids for a newly created symlink. # C: O(extents)
