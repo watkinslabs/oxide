@@ -496,3 +496,6 @@ fn a_dropped_dirty_mapping_is_written_by_the_flusher_not_by_the_drop() {
 
 #[path = "frame_coherency/shared_writeback.rs"]
 mod shared_writeback;
+
+#[path = "frame_coherency/extent_root.rs"]
+mod extent_root;

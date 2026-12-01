@@ -46,6 +46,10 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 | FIXED / MERGED | B3670-ext4-truncate-lifecycle | Prepared truncate/setattr, cache EOF retirement; KI1098/1099 | 27bf9b6e3.29 focused passes, both kernel checks, growth and postpublication-preparation negative controls. |
 | FIXED / MERGED | B3669-shared-metadata-rollback | Current metadata visibility, revoke/reuse, prepared publication, cache errors, ACL identity | PR7732. KI1087/1088→01ee7c70d;1089/1094→fe6b2b957;1090→43ae27eb9;1091→ec6f1c589;1095/1097→29d47b671. Broader qualification and KI1092 performance remain open. |
 
+## Extent-root reuse
+
+KI-0974 is closed. On a 1 MiB image the native test converts a preallocation, verifies that the tree shrinks into the inode and that another file now owns the former leaf as written data. Reading through the saved obsolete root fails. A cold buffered read through the retained VFS inode returns the expected byte and independent e2fsck passes. The guest probe checks a retained descriptor, a shared mapping and a reopen against a 2 MiB payload. It passed on Linux 6.19.14 and both Oxide desktop guests with GNOME Shell live. Physical block reuse is asserted in the native fixture.
+
 ## Journal credit admission and restart
 
 KI-1093 was fixed in 757051311. Focused validation across the repair includes 207 distinct ext4 tests and 13 scheduler workqueue tests. The native image oracles include remount, journal replay and independent e2fsck. These counts describe the repair cohort. The upstream test-suite coverage matrix is separate.
@@ -86,7 +90,7 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-The live inventory contains 31 items. Of those, 21 are ext4 scope (20 owned by ext4 plus KI-0974) and 10 are VFS scope. The ledger records 14 defects, 4 missing features, 8 performance issues and 5 coverage gaps. KI-1093 is fixed in 757051311. KI-1114 through KI-1118 were fixed in d2c67f327. KI-1121 through KI-1123 were fixed in 50ea53617. Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 and anonymous mount ownership/graft/root/rendering KI1062/1064/1066/1113 are now closed; KI1112 initialization-zeroout progress is now repaired by332e322d8; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not32 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+The live inventory contains 30 items. Of those, 20 are ext4 scope and 10 are VFS scope. The ledger records 13 defects, 4 missing features, 8 performance issues and 5 coverage gaps. KI-1093 is fixed in 757051311. KI-1114 through KI-1118 were fixed in d2c67f327. KI-1121 through KI-1123 were fixed in 50ea53617. Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 and anonymous mount ownership/graft/root/rendering KI1062/1064/1066/1113 are now closed; KI1112 initialization-zeroout progress is now repaired by332e322d8; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not32 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -121,11 +125,11 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All 31 live program IDs (30 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All 30 live program IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
-| RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024, KI-0974 | KI0974 was omitted from this routing: original stale frame-store root removed in7d9065450, dedicated stale-root/reuse and fresh guest qualification remain. Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,10. |
+| RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024 | Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,10. |
 | OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step8 after relevant correctness dependencies. Historical ratios are not current measurements. |
