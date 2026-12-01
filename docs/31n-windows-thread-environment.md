@@ -1,6 +1,6 @@
 # Windows thread environment
 
-FROZEN 2026-09-06. Dep:`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53`. Provides: same-task native libc attachment and per-thread TEB allocation.
+FROZEN 2026-12-01. Dep:`31fd`,`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53`. Provides: same-task native libc attachment and per-thread TEB allocation.
 
 ## 1 Contract
 
@@ -13,13 +13,13 @@ FROZEN 2026-09-06. Dep:`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53`. Provides
 ## 2 Native factory
 
 - Native ELF bootstrap registers factory and return entries in the existing process callback owner after source-built NTDLL attachment; no server or second registry.
-- Raw NT create redirects its creator through the existing task callback continuation. The factory uses libc pthread creation; that clone Task is the sole child identity throughout preparation, attachment, publication and exit.
+- Raw NT create calls the registered native factory as a `31fd` `Routine` level on its creator and answers the status the factory returns through `NtCallbackReturn`. The factory uses libc pthread creation; that clone Task is the sole child identity throughout preparation, attachment, publication and exit.
 - Linux task publication required by pthread creation precedes NT handle publication. Preparing child executes native initialization only; failure returns through libc cleanup without PE entry. This refines `31l§1` for native ELF processes.
 - Child preparation allocates private Windows stack/TEB on its existing mm, records task-owned PEB/TID and preserves libc TLS, robust-list and child-clear-TID ownership.
 - Child reports ready only after source-built `wine_oxide_attach_thread` succeeds. Creator publishes NT handle and initial suspend count after readiness; child enters PE only after successful publication. Initial suspension parks at the ENTER return checkpoint before the first PE instruction, never inside preparation or the publication gate; no libc mutex is held across the gate.
 - Failed attachment or handle writeback joins the pthread. Successful pthreads release libc resources through normal pthread return. TEB/Windows-stack mappings remain Task-owned until canonical kernel exit after libc TLS teardown; NTDLL's private pthread key cannot outlive its borrowed TEB.
 - Enter saves the child's native continuation on its canonical Task. PE return and NT termination restore that continuation and return through libc; terminal kernel exit releases Windows mappings. Forced termination skips Windows callbacks; kernel never fabricates NPTL state or invokes libc from a raw child.
-- Forced termination is consumed at return-to-user before suspension when interrupted PC belongs to a registered PE and no native factory continuation is active. Native ELF execution completes before consuming termination, preserving libc lock/cleanup ownership. Explicit PE-return consumes queued termination too. Kernel process destruction remains authoritative for fatal process-wide teardown; native cleanup is not run on a different Task.
+- Forced termination is consumed at return-to-user before suspension when interrupted PC belongs to a registered PE and no native factory callback level is active. Native ELF execution completes before consuming termination, preserving libc lock/cleanup ownership. Explicit PE-return consumes queued termination too. Kernel process destruction remains authoritative for fatal process-wide teardown; native cleanup is not run on a different Task.
 - Private `NtQueryVirtualMemory` class `1006`, version `1`, carries factory registration, child prepare/ready, creator publication/completion, child enter/return/release. Its operations validate process ownership and task-owned creation phase before mutation.
 
 ## 3 Tests
