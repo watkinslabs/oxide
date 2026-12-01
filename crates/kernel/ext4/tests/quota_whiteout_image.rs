@@ -4,68 +4,19 @@ mod common;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::inode::FS_PROJINHERIT_FL;
-use vfs::{CreateCtx, FileAttr, FileType, Kqid, MemDqblk, SuperBlock, VfsError};
+use vfs::{CreateCtx, FileAttr, FileType, Kqid, SuperBlock, VfsError};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
-fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
-}
-
-fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("Ext4Mount::open");
+fn mount_result(disk: Arc<dyn BlockDevice>)
+    -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>, Arc<dyn BlockDevice>)>
+{
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("Ext4Mount::open");
     let fs: Arc<dyn FileSystem> = m.clone();
     let root = fs.root();
     let sb = common::realize_sb_result(fs, root, 0xE471_F1A6, String::from("ext4"))?;
-    Ok((m, sb))
+    Ok((m, sb, disk))
 }
 
 fn set_project_dir(m: &Arc<ext4::rootfs::Ext4Mount>, path: &[u8], projid: u32) {
@@ -76,14 +27,25 @@ fn set_project_dir(m: &Arc<ext4::rootfs::Ext4Mount>, path: &[u8], projid: u32) {
         .expect("set project inherit");
 }
 
+fn curinodes(sb: &SuperBlock, qid: Kqid) -> u64 {
+    vfs::quota_getquota(sb, qid).expect("quota record").dqb_curinodes
+}
+
+fn check_media(sb: &SuperBlock, disk: &Arc<dyn BlockDevice>, label: &str) {
+    vfs::quota_sync(sb, vfs::QuotaType::Project).expect("sync whiteout quota");
+    sb.sync_fs(true).expect("checkpoint whiteout image");
+    common::project_quota::check_image(&common::project_quota::snapshot(disk), label);
+}
+
 #[test]
 fn whiteout_rename_charges_project_inode_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let baseline = curinodes(&sb, qid);
 
     m.state().create_at(b"/wo-src.txt", 0o644).expect("create source");
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after source").dqb_curinodes, 1);
+    assert_eq!(curinodes(&sb, qid), baseline + 1);
 
     m.state().whiteout_at(b"/wo-src.txt", b"/wo-dst.txt").expect("whiteout rename");
 
@@ -92,13 +54,14 @@ fn whiteout_rename_charges_project_inode_quota() {
     assert_eq!(src.file_type(), FileType::CharDev, "source becomes whiteout");
     assert_eq!(src.rdev(), 0, "whiteout rdev is 0:0");
     assert_eq!(dst.file_type(), FileType::Regular, "dest gets moved source inode");
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after whiteout").dqb_curinodes, 2);
+    assert_eq!(curinodes(&sb, qid), baseline + 2);
+    check_media(&sb, &disk, "whiteout-charge");
 }
 
 #[test]
 fn whiteout_rejects_cross_project_inherit_destination_without_quota_change() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid_a = Kqid::project(10);
     let qid_b = Kqid::project(20);
     set_project_dir(&m, b"/wo-proj-a", 10);
@@ -123,17 +86,20 @@ fn whiteout_rejects_cross_project_inherit_destination_without_quota_change() {
     assert_eq!(after_a.dqb_curspace, before_a.dqb_curspace);
     assert_eq!(after_b.dqb_curinodes, before_b.dqb_curinodes);
     assert_eq!(after_b.dqb_curspace, before_b.dqb_curspace);
+    check_media(&sb, &disk, "whiteout-cross-project");
 }
 
 #[test]
 fn whiteout_rename_edquot_leaves_names_and_quota_unchanged() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
 
     m.state().create_at(b"/wo-edquot-src.txt", 0o644).expect("create source");
-    vfs::quota_setquota(&sb, qid, MemDqblk { dqb_bhardlimit: 100, dqb_ihardlimit: 1, dqb_curinodes: 1, ..MemDqblk::new() })
-        .expect("set inode hardlimit at current usage");
+    let mut before = vfs::quota_getquota(&sb, qid).expect("quota before EDQUOT");
+    before.dqb_bhardlimit = 100;
+    before.dqb_ihardlimit = before.dqb_curinodes;
+    vfs::quota_setquota(&sb, qid, before).expect("set inode hardlimit at current usage");
     vfs::quota_enable_limits(&sb, vfs::QuotaType::Project).expect("enable project limits");
 
     assert_eq!(
@@ -144,19 +110,22 @@ fn whiteout_rename_edquot_leaves_names_and_quota_unchanged() {
     let src = m.state().lookup_inode_any(b"/wo-edquot-src.txt").expect("source remains");
     assert_eq!(src.file_type(), FileType::Regular, "failed whiteout leaves source regular");
     assert!(m.state().lookup_inode_any(b"/wo-edquot-dst.txt").is_none(), "failed whiteout creates no dest");
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after EDQUOT").dqb_curinodes, 1);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after EDQUOT"), before);
+    check_media(&sb, &disk, "whiteout-edquot");
 }
 
 #[test]
 fn vfs_whiteout_rename_edquot_leaves_names_and_quota_unchanged() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
 
     let src = root.create_child("iop-wo-edquot-src.txt", 0o644, &CreateCtx::root()).expect("create source");
-    vfs::quota_setquota(&sb, qid, MemDqblk { dqb_bhardlimit: 100, dqb_ihardlimit: 1, dqb_curinodes: 1, ..MemDqblk::new() })
-        .expect("set inode hardlimit at current usage");
+    let mut before = vfs::quota_getquota(&sb, qid).expect("quota before EDQUOT");
+    before.dqb_bhardlimit = 100;
+    before.dqb_ihardlimit = before.dqb_curinodes;
+    vfs::quota_setquota(&sb, qid, before).expect("set inode hardlimit at current usage");
     vfs::quota_enable_limits(&sb, vfs::QuotaType::Project).expect("enable project limits");
 
     assert_eq!(
@@ -168,13 +137,14 @@ fn vfs_whiteout_rename_edquot_leaves_names_and_quota_unchanged() {
     assert_eq!(src_after.ino(), src.ino());
     assert_eq!(src_after.file_type(), FileType::Regular, "failed whiteout leaves source regular");
     assert!(m.state().lookup_inode_any(b"/iop-wo-edquot-dst.txt").is_none(), "failed whiteout creates no dest");
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after EDQUOT").dqb_curinodes, 1);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after EDQUOT"), before);
+    check_media(&sb, &disk, "vfs-whiteout-edquot");
 }
 
 #[test]
-fn whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_quota() {
+fn whiteout_overwrite_quota_allocation_failure_preserves_namespace_and_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let src = m.state().create_at(b"/wo-quota-src.txt", 0o644).expect("create source");
     let dst = m.state().create_at(b"/wo-quota-dst.txt", 0o644).expect("create dest");
@@ -188,7 +158,7 @@ fn whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_quot
     drop(dst);
 
     m.state().mount.fail_next_quota_mark_dirty_for_tests();
-    let err = m.state().whiteout_at(b"/wo-quota-src.txt", b"/wo-quota-dst.txt").expect_err("quota release failure");
+    let err = m.state().whiteout_at(b"/wo-quota-src.txt", b"/wo-quota-dst.txt").expect_err("whiteout quota allocation failure");
 
     assert_eq!(err, VfsError::Eio);
     assert_eq!(m.state().lookup_path(b"/wo-quota-src.txt"), Some(src_ino));
@@ -204,12 +174,13 @@ fn whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_quot
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "whiteout-allocation-failure");
 }
 
 #[test]
-fn vfs_whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_quota() {
+fn vfs_whiteout_overwrite_quota_allocation_failure_preserves_namespace_and_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let src = root.create_child("iop-wo-quota-src.txt", 0o644, &CreateCtx::root()).expect("create source");
@@ -223,7 +194,7 @@ fn vfs_whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_
 
     m.state().mount.fail_next_quota_mark_dirty_for_tests();
     let err = root.rename_child("iop-wo-quota-src.txt", &root, "iop-wo-quota-dst.txt", vfs::namei::RENAME_WHITEOUT, &CreateCtx::root())
-        .expect_err("quota release failure");
+        .expect_err("whiteout quota allocation failure");
 
     assert_eq!(err, VfsError::Eio);
     assert_eq!(m.state().lookup_path(b"/iop-wo-quota-src.txt"), Some(src_ino));
@@ -242,12 +213,13 @@ fn vfs_whiteout_overwrite_quota_release_failure_preserves_namespace_and_project_
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-whiteout-allocation-failure");
 }
 
 #[test]
-fn whiteout_inode_write_failure_cleanup_quota_dirty_failure_preserves_project_quota() {
+fn whiteout_publication_failure_releases_unpublished_inode_despite_quota_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let src = m.state().create_at(b"/wo-cleanup-src.txt", 0o644).expect("create source");
     let src_ino = src.ino() as u32;
@@ -275,12 +247,13 @@ fn whiteout_inode_write_failure_cleanup_quota_dirty_failure_preserves_project_qu
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "whiteout-publication-failure");
 }
 
 #[test]
-fn vfs_whiteout_inode_write_failure_cleanup_quota_dirty_failure_preserves_project_quota() {
+fn vfs_whiteout_publication_failure_releases_unpublished_inode_despite_quota_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(common::project_quota::disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let src = root.create_child("iop-wo-cleanup-src.txt", 0o644, &CreateCtx::root()).expect("create source");
@@ -309,4 +282,5 @@ fn vfs_whiteout_inode_write_failure_cleanup_quota_dirty_failure_preserves_projec
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-whiteout-publication-failure");
 }
