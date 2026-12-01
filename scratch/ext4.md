@@ -92,7 +92,16 @@ Lock graph is a set of operation-specific edges, not a newly invented global fil
 
 ## Current inventory reconciliation
 
-The live inventory contains 30 items. Of those, 20 are ext4 scope and 10 are VFS scope. The ledger records 13 defects, 4 missing features, 8 performance issues and 5 coverage gaps. KI-1093 is fixed in 757051311. KI-1114 through KI-1118 were fixed in d2c67f327. KI-1121 through KI-1123 were fixed in 50ea53617. Twenty-four historical repairs are archived against their original fixing source. Conversion prerequisite KI1107, retry/claim/decoder KI1108/1109/1110 and mounted format authority KI1111 and anonymous mount ownership/graft/root/rendering KI1062/1064/1066/1113 are now closed; KI1112 initialization-zeroout progress is now repaired by332e322d8; previously omitted KI0974 remains routed for qualification of its earlier stale-root repair. These are open work items, not32 newly reproduced bugs; broad guest, durability and format qualification remain separate exit gates.
+The live routing below contains 25 items: one allocation-coverage item, eight
+performance items held until step 10, one ext4 feature item, four data/namespace
+compatibility defects, and eleven cross-subsystem dependencies. It is reconciled
+against merged main `428f9aecf`. KI-0005, KI-0017, KI-0022, KI-0023, KI-0024,
+KI-0957, KI-1036, KI-1037 and KI-1096 are archived fixed and no longer appear
+in the live routing. F1651 also retires KI-0368 after eleven unchanged focused
+runs crossed the lazy inode-group boundary with 496 concurrent creates and
+checker-clean media. No source patch is attributed without a historical
+bisection. Broad guest, durability and format qualification remain separate
+exit gates.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -127,16 +136,23 @@ Critical correctness defects and missing filesystem behavior take priority. Qual
 
 ## Complete live-work routing
 
-All 30 live program IDs have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All 25 live filesystem-program IDs have exactly one primary group below. Branch
+labels in this routing table are audit provenance; current execution ownership
+is the branch boundary and guarded issue claims. These are work items, not a
+claim that all historical defects remain reproducible. Kernel dependencies stay
+with their canonical subsystem; filesystem symptoms do not establish ext4
+causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
-| RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024 | Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,9. |
-| OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
 | OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. KI-0100's mballoc PA lifecycle and normalization is fixed in d7dbea05c; KI-0938's cluster geometry is fixed in 252eb47f2; KI-0961's delayed reservation owner is fixed in 4628f94dd; KI-0999's visible quota sync boundary is fixed in d4698b889. |
+| OPEN | current main | Data/cache integrity | KI-0313, KI-0315 | Steps5,9. Reproduce the remaining file-page fill error at the canonical frame/page owner; retain SIGBUS semantics for true media errors and remove no error path by suppression. |
+| OPEN | current main | Namespace/locking integrity | KI-0379 | Steps1,3,9. Move filesystem/security callbacks outside the VFS registry spinlocks while retaining canonical object publication and callback ordering. |
+| OPEN | current main | Case-insensitive lookup compatibility | KI-0484 | Steps3,7,8. Reconcile Linux ext4 casefold directories with the generic Windows-drive case-insensitive contract; one backend or VFS fallback owner, not two divergent scans. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step10 after correctness, compatibility and integration. Historical ratios are not current measurements. |
-| OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0957, KI-1096 | Steps7,8. Consumer/admission/runtime proof, including the incomplete ext4/039 run. DAX runtime KI-0111 is closed by F1650; exact ext4/030, /031 and /047 remain unrun coverage. |
+| OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094 | Steps7,8. External-journal lifecycle, removed-option disposition and batch-time tuning remain. DAX runtime KI-0111 and ext4/039 KI-0957 are closed; exact ext4/030, /031 and /047 remain unrun coverage. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1076 | Steps1,5,6,9. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
+| CRITICAL DEPENDENCY | current main | MM/architecture/scheduler runtime blockers exposed by filesystem workloads | KI-0998, KI-1000, KI-1002, KI-1005, KI-1010 | Steps1,5,9. Preserve subsystem ownership: page-table/writeback lock order, task-owned fault state, recoverable page-table allocation and ARM timer admission are kernel dependencies, not ext4 patches. |
 
 ## Feature and coverage matrix
 
