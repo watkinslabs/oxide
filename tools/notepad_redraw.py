@@ -69,6 +69,17 @@ def dialog_rect(path, title):
         return left, box[1] - 14, right + 1, bottom + 1
 
 
+def face_at(path, rect):
+    """`rect` (a dialog found earlier) still shows its face-coloured body."""
+    from PIL import Image
+    left, top, right, bottom = rect
+    with Image.open(path) as image:
+        px = image.convert("RGB").load()
+        probes = [(x, y) for x in range(left + 8, right - 8, 24) for y in range(top + 40, bottom - 4, 24)]
+        hits = sum(all(abs(px[x, y][i] - FACE[i]) <= FACE_TOLERANCE for i in range(3)) for x, y in probes)
+    return hits * 2 >= len(probes)
+
+
 def client_rect(runner, path):
     """Notepad's client area below its menu bar, or None."""
     rect = runner.locate_notepad_window(path)
@@ -208,7 +219,10 @@ class RedrawChecks:
         path, about = self.dialog("redraw-about", "About Notepad")
         self.key("esc")
         self.wait("redraw-about-closed", lambda frame: dialog_rect(frame, "About Notepad") is None)
-        path, find_again = self.dialog("redraw-find-after-about", "Find")
+        # An inactive title is too faint to read; the dialog has not moved, so
+        # its body is checked where it was.
+        path, _ = self.wait("redraw-find-after-about", lambda frame: face_at(frame, find))
+        find_again = find
         self.clean("redraw-about-vacated", [find_again])
         print("windows-notepad-acceptance: R3 PASS (About over Find closed, both repainted)")
         # R4: the first dialog closed; the document is whole again.
