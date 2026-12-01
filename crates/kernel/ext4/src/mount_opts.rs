@@ -29,6 +29,7 @@ pub use flags::{EXT4_MOUNT_GRPQUOTA, EXT4_MOUNT_PRJQUOTA, EXT4_MOUNT_QUOTA,
                 limit_bit};
 pub use behaviour::{DataErrorPolicy, DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour};
 pub use ctx::{Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
+pub(crate) use ctx::JournalTarget;
 pub use consistency::check_quota_consistency;
 pub use apply::apply_quota_options;
 pub use recovery::{JournalRecovery, recovery_action};

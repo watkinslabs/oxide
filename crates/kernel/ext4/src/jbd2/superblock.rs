@@ -7,6 +7,8 @@
 pub(crate) const FEATURE_COMPAT_OFFSET: usize = 0x24;
 pub(crate) const FEATURE_INCOMPAT_OFFSET: usize = 0x28;
 pub(crate) const CHECKSUM_TYPE_OFFSET: usize = 0x50;
+pub(crate) const MAXLEN_OFFSET: usize = 0x10;
+pub(crate) const NR_USERS_OFFSET: usize = 0x40;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct JournalSuperblock {
@@ -63,7 +65,7 @@ impl JournalSuperblock {
         let feature_incompat = if bt == 4 { u32::from_be_bytes(buf[FEATURE_INCOMPAT_OFFSET..FEATURE_INCOMPAT_OFFSET + 4].try_into().unwrap()) } else { 0 };
         let feature_ro = if bt == 4 { u32::from_be_bytes(buf[0x2c..0x30].try_into().unwrap()) } else { 0 };
         if feature_incompat & !KNOWN_INCOMPAT != 0 || feature_ro != 0 { return Err(JournalSuperblockError::BadFeatures); }
-        let maxlen = u32::from_be_bytes(buf[0x10..0x14].try_into().unwrap());
+        let maxlen = u32::from_be_bytes(buf[MAXLEN_OFFSET..MAXLEN_OFFSET + 4].try_into().unwrap());
         let first = u32::from_be_bytes(buf[0x14..0x18].try_into().unwrap());
         let start = u32::from_be_bytes(buf[0x1c..0x20].try_into().unwrap());
         let fc_blocks = if feature_incompat & JBD2_INCOMPAT_FAST_COMMIT == 0 { 0 } else {

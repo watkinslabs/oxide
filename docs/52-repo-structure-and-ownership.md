@@ -218,6 +218,13 @@ must use grouped paths from day one.
    directly rather than maintaining a second active count. Ordinary transaction
    sizing consumes the mounted format and the existing record emitter footprint;
    retained-format recovery remains separate.
+   `mount::JournalBacking` owns journal storage identity. Internal backing maps
+   the journal inode on the filesystem device; external backing retains one
+   canonical block-registry claim and one linear log range. `journal::JournalLog`
+   resolves device and mapping together. Log reads, writes and durability
+   barriers use the journal device; replay, checkpoint and ordered-data home I/O
+   use the filesystem device. Unmount and failed construction release the same
+   claim by mount ownership; no ext4-private device registry or release path exists.
    Unwritten initialization uses bounded physical I/O only for unaliased blocks.
    Canonical running/checkpoint buffer membership retains zero replacement in
    redo for aliased blocks; no live-block free/revoke is invented. Transient

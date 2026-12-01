@@ -1,6 +1,6 @@
 //! Mount-time journal configuration, replay and durable tail retirement.
 
-use super::{ExtentLogReader, map_journal_superblock_error};
+use super::{JournalLog, map_journal_superblock_error};
 use crate::jbd2::{JournalSuperblock, JournalLogReader, ReplayError, ReplayStats};
 use crate::mount::{Mount, MountError};
 use crate::superblock::INCOMPAT_RECOVER;
@@ -12,28 +12,26 @@ impl Mount {
     /// # C: O(1) journal-superblock I/O
     pub fn configure_journal_format(&self) -> Result<(), MountError> {
         let Some(format) = &self.journal_format else { return Ok(()); };
-        let jinode = self.read_inode(self.sb.journal_inum)?;
-        let log = ExtentLogReader::build(self, &jinode)?;
+        let log = JournalLog::build(self)?;
         let old = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let mut jsb = JournalSuperblock::parse(&old).map_err(map_journal_superblock_error)?;
         let mut bytes = old;
         if format.configure(&mut jsb, &mut bytes)? { log.write_journal_block(0, &bytes)?; }
         // A previous failed flush can leave matching volatile bytes. Writable
         // admission must establish durability even when no rewrite is needed.
-        self.dev.flush().map_err(|_| MountError::BlockIo)
+        log.device().flush().map_err(|_| MountError::BlockIo)
     }
 
     /// Replay the on-disk journal if `INCOMPAT_RECOVER` is set
-    /// + `sb.s_journal_inum != 0`. After replay, marks the
+    /// plus a resolved internal or external backing. After replay, marks the
     /// journal clean (sets `s_start = 0` in the journal SB on
     /// disk). No-op for filesystems with no journal or a clean
     /// log. Returns replay stats.
     /// # C: O(journal_size / fs_block) I/O
     pub fn recover_journal(&self) -> Result<Option<ReplayStats>, MountError> {
         if (self.sb.feature_incompat & INCOMPAT_RECOVER) == 0 { return Ok(None); }
-        if self.sb.journal_inum == 0 { return Ok(None); }
-        let jinode = self.read_inode(self.sb.journal_inum)?;
-        let log = ExtentLogReader::build(self, &jinode)?;
+        if matches!(self.journal_backing, crate::mount::JournalBacking::None) { return Ok(None); }
+        let log = JournalLog::build(self)?;
         let sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let jsb = match JournalSuperblock::parse(&sb_bytes) {
             Ok(s) => s,
@@ -80,7 +78,7 @@ impl Mount {
 
     /// Order all home writes before retirement and set the next log sequence.
     /// # C: O(1) device barrier and journal-superblock I/O
-    pub(crate) fn mark_journal_clean_seq(&self, log: &ExtentLogReader, jsb: &JournalSuperblock,
+    pub(crate) fn mark_journal_clean_seq(&self, log: &JournalLog, jsb: &JournalSuperblock,
                                          next_seq: u32, blocks: impl FnOnce() -> usize) -> Result<(), MountError>
     {
         let mut sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;

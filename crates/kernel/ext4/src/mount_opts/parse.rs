@@ -7,6 +7,7 @@ use alloc::string::{String, ToString};
 use vfs::{KResult, VfsError};
 
 use super::ctx::Ext4MountOpts;
+use super::ctx::JournalTarget;
 use super::flags::*;
 
 /// Quota classes that have a journalled-quota-file mount option.
@@ -40,6 +41,19 @@ impl Ext4MountOpts {
             if key == "sb" {
                 let raw = val.ok_or(VfsError::Einval)?;
                 self::parse_superblock_1k(raw).map(|block| o.superblock_1k = Some(block))?;
+                continue;
+            }
+            if key == "journal_dev" {
+                let dev = val.ok_or(VfsError::Einval)?.parse::<u32>()
+                    .map_err(|_| VfsError::Einval)?;
+                if dev == 0 { return Err(VfsError::Einval); }
+                o.journal_target = Some(JournalTarget::Dev(dev));
+                continue;
+            }
+            if key == "journal_path" {
+                let path = val.ok_or(VfsError::Einval)?;
+                if path.is_empty() { return Err(VfsError::Einval); }
+                o.journal_target = Some(JournalTarget::Path(path.into()));
                 continue;
             }
             if o.parse_one(key, val)? { continue; }
@@ -170,7 +184,7 @@ fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
 /// refused so a caller cannot mistake admission for applied policy.
 fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
+        "min_batch_time" | "max_batch_time" |
         "test_dummy_encryption" | "inlinecrypt")
 }
 

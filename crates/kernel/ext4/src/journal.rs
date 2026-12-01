@@ -15,7 +15,7 @@ mod recovery;
 mod log;
 mod format;
 pub(crate) use format::JournalFormat;
-pub use log::ExtentLogReader;
+pub use log::JournalLog;
 mod fast_commit;
 pub(crate) use checkpoint::PendingCheckpoint;
 
@@ -113,11 +113,9 @@ impl Mount {
             return self.apply_staged_to_target(&staged).map(|_| 0);
         }
         // A journal advertised by the superblock is a correctness owner, not
-        // an optional optimization.  If its inode cannot be read, propagate
-        // the failure; writing the homes directly would bypass JBD2's
-        // write-ahead contract and could expose a partially applied update.
-        let jinode = self.read_inode(self.sb.journal_inum)?;
-        let log = ExtentLogReader::build(self, &jinode)?;
+        // an optional optimization. Failure to resolve its canonical backing
+        // cannot fall through to direct home writes.
+        let log = JournalLog::build(self)?;
         let mut sb_bytes = log.read_journal_block(0).map_err(|_| MountError::BlockIo)?;
         let mut jsb = match JournalSuperblock::parse(&sb_bytes) {
             Ok(s) => s,
@@ -294,7 +292,7 @@ impl Mount {
         } else {
             // The oldest pending transaction remains the recovery anchor. The
             // later commit record is made durable without moving that anchor.
-            if self.behaviour().barrier { self.dev.flush().map_err(|_| MountError::BlockIo)?; }
+            if self.behaviour().barrier { log.device().flush().map_err(|_| MountError::BlockIo)?; }
         }
         #[cfg(feature = "debug-fsync-latency")]
         crate::fsync_latency::report(b"journal-publish", publish_started_ns, staged_blocks);
@@ -325,7 +323,7 @@ impl Mount {
             // happened to dirty the block, so they carry the journal's
             // priority too. Coalesce adjacent targets into one BIO-sized
             // request, as Linux writeback does.
-            self.write_journal_owned(start_lba * bs, run)?;
+            self.write_prioritized_owned(&*self.dev, start_lba * bs, run)?;
         }
         Ok(())
     }
@@ -398,7 +396,7 @@ mod tests {
 /// the log, so they coalesce almost perfectly. The bytes, their order and the
 /// barrier that follows them are unchanged; only the number of requests drops.
 struct JournalBodyWriter<'a, 'm> {
-    log:       &'a ExtentLogReader<'m>,
+    log:       &'a JournalLog<'m>,
     block_len: usize,
     /// Device byte offset the buffered run starts at.
     run_at:    Option<u64>,
@@ -410,7 +408,7 @@ struct JournalBodyWriter<'a, 'm> {
 }
 
 impl<'a, 'm> JournalBodyWriter<'a, 'm> {
-    fn new(log: &'a ExtentLogReader<'m>, block_len: usize, async_io: bool) -> Self {
+    fn new(log: &'a JournalLog<'m>, block_len: usize, async_io: bool) -> Self {
         Self { log, block_len, run_at: None, next_at: 0, run: Vec::new(),
                async_io, pending: Vec::new() }
     }
@@ -437,11 +435,11 @@ impl<'a, 'm> JournalBodyWriter<'a, 'm> {
         if self.run.is_empty() { return Ok(()); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::journal();
-        let mut req = self.log.mount.journal_write_request(at, core::mem::take(&mut self.run))?;
+        let mut req = self.log.mount.journal_write_request(self.log.device(), at, core::mem::take(&mut self.run))?;
         if self.async_io {
-            self.pending.push(block::submit_wait::submit_async(&*self.log.mount.dev, req));
+            self.pending.push(block::submit_wait::submit_async(self.log.device(), req));
         } else {
-            let result = self.log.mount.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo);
+            let result = self.log.device().submit_sync(&mut req).map_err(|_| MountError::BlockIo);
             self.run = req.buffer;
             self.run.clear();
             result?;
@@ -456,8 +454,8 @@ impl<'a, 'm> JournalBodyWriter<'a, 'm> {
         self.flush()?;
         let bs = self.log.mount.sb.block_size as u64;
         let at = self.log.map(jblk).ok_or(MountError::NotFound)? * bs;
-        let req = self.log.mount.journal_write_request(at, data.to_vec())?;
-        self.pending.push(block::submit_wait::submit_async(&*self.log.mount.dev, req));
+        let req = self.log.mount.journal_write_request(self.log.device(), at, data.to_vec())?;
+        self.pending.push(block::submit_wait::submit_async(self.log.device(), req));
         Ok(())
     }
 

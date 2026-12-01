@@ -30,7 +30,7 @@ pub enum RootSpec<'a> {
 pub fn parse_root_spec(value: &[u8]) -> Option<RootSpec<'_>> {
     if let Some(name) = value.strip_prefix(b"/dev/") {
         let name = core::str::from_utf8(name).ok()?;
-        if name.is_empty() || name.as_bytes().contains(&b'/') { return None; }
+        if name.is_empty() { return None; }
         return Some(RootSpec::Name(name));
     }
     if let Some(uuid) = value.strip_prefix(b"PARTUUID=") { return parse_part_uuid(uuid); }
@@ -58,6 +58,7 @@ pub fn resolve_root_device(value: &[u8]) -> Option<(Arc<dyn BlockDevice>, u32)> 
 pub(crate) fn resolve_root_owner(value: &[u8]) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>, super::DevNum)> {
     match parse_root_spec(value)? {
         RootSpec::Name(name) => by_name(name).map(|disk| (disk.clone(), disk.dev.clone(), disk.number))
+            .or_else(|| find_disk_node(name))
             .or_else(|| find_partition(|part| part.name == name)),
         RootSpec::PartUuid { uuid, offset } => {
             let disks = snapshot();
@@ -75,6 +76,14 @@ pub(crate) fn resolve_root_owner(value: &[u8]) -> Option<(Arc<Disk>, Arc<dyn Blo
         RootSpec::DevNum(dev) => by_dev(dev).map(|disk| (disk.clone(), disk.dev.clone(), disk.number))
             .or_else(|| find_partition(|part| super::encode_dev(part.number_dev.major, part.number_dev.minor) == dev)),
     }
+}
+
+fn find_disk_node(name: &str) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>, super::DevNum)> {
+    snapshot().into_iter().find_map(|disk| {
+        // SAFETY: node renaming and root resolution are process-context registry operations.
+        let matches = unsafe { disk.node_name.lock() }.as_str() == name;
+        matches.then(|| (disk.clone(), disk.dev.clone(), disk.number))
+    })
 }
 
 fn find_partition(predicate: impl Fn(&super::Partition) -> bool) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>, super::DevNum)> {
@@ -149,6 +158,7 @@ mod tests {
     fn exact_dev_node_is_a_name() {
         assert_eq!(parse_root_spec(b"/dev/nvme0n1"), Some(RootSpec::Name("nvme0n1")));
         assert_eq!(parse_root_spec(b"/dev/sda"), Some(RootSpec::Name("sda")));
+        assert_eq!(parse_root_spec(b"/dev/mapper/root"), Some(RootSpec::Name("mapper/root")));
     }
 
     #[test]
@@ -166,7 +176,7 @@ mod tests {
 
     #[test]
     fn malformed_forms_never_fallback() {
-        for value in [b"PARTUUID=".as_slice(), b"PARTUUID=id/PARTNROFF=", b"PARTUUID=id/WRONG=1", b"PARTLABEL=", b"/dev/", b"/dev/a/b", b"8:", b":1", b"8:1x", b"0x800"] {
+        for value in [b"PARTUUID=".as_slice(), b"PARTUUID=id/PARTNROFF=", b"PARTUUID=id/WRONG=1", b"PARTLABEL=", b"/dev/", b"8:", b":1", b"8:1x", b"0x800"] {
             assert_eq!(parse_root_spec(value), None, "{value:?}");
         }
     }
@@ -181,6 +191,9 @@ mod tests {
         assert!(resolve_root_spec(format_devnum(disk.number.major, disk.number.minor).as_bytes()).is_some());
         assert!(resolve_root_spec(alloc::format!("{dev:x}").as_bytes()).is_some());
         assert!(super::super::claim_target_spec(format_devnum(disk.number.major, disk.number.minor).as_bytes()).is_some());
+        let claim = super::super::claim_target_dev(dev).expect("exact device claim");
+        assert_eq!(claim.dev_t(), dev);
+        drop(claim);
         assert!(super::super::unregister(NAME));
         assert_ne!(index, 0);
     }
