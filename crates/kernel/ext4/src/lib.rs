@@ -1,13 +1,6 @@
-// ext4 read-only driver per Linux ext4 disk format.
-//
-// Phase 6 minimum: superblock parse + inode-table walk + path
-// lookup against extent-encoded directories. Write/journaling
-// (`docs/17` Phase 7b) ride later.
-//
-// Hosted-testable: pure on-disk-format parsers take `&[u8]`.
-// Block-device I/O lives behind the `BlockDevice` trait that
-// callers in the kernel side will plug in (the `block` crate's
-// `MemDisk` is enough to hosted-test against synthetic images).
+// Ext4 disk-format, allocation, journaling and VFS implementation.
+// Parsers accept byte slices; mount metadata and buffer ownership coordinate
+// hosted image controls and kernel block-device I/O through the same paths.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -38,6 +31,7 @@ pub use gdt::{GroupDesc, GdtError, desc_size_for, parse_descriptor, locate_inode
 
 pub mod csum;
 mod layout;
+mod range_set;
 
 pub mod timestamp;
 pub use timestamp::{EXT4_EXTRA_TIMESTAMP_MAX, EXT4_NON_EXTRA_TIMESTAMP_MAX, EXT4_TIMESTAMP_MIN,
@@ -50,6 +44,9 @@ pub mod errstat;
 /// `/sys/fs/ext4` entry descriptions, in terms `/sys` does not have to know.
 pub mod fsattr;
 pub mod mount;
+#[cfg(test)]
+#[path = "tests/block_validity.rs"]
+mod block_validity_kunit;
 pub use mount::{Mount, MountError, MountState, MountStateGuard};
 
 pub mod balloc;
@@ -76,7 +73,7 @@ mod fsync_latency;
 pub mod quota;
 
 pub mod mount_opts;
-pub use mount_opts::{DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour, Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
+pub use mount_opts::{DataErrorPolicy, DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour, Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
 
 // Host-compilable so the verify-left resolution harness
 // (tests/walk_image.rs) can drive the real ext4 Inode impls via
@@ -114,3 +111,5 @@ impl WriteSource {
 impl Drop for WriteSource {
     fn drop(&mut self) { pmm::faultcost::restore_write_source(self.0); }
 }
+
+pub use mount::JournalCredits;

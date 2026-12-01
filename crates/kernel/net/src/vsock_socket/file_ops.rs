@@ -67,7 +67,7 @@ impl vfs::FileOps for VsockFileOps {
             vfs::IoctlIntCmd::Siocatmark => return Err(vfs::VfsError::Enotty),
         })
     }
-    fn fasync_file(&self, fd: i32, file: &Arc<vfs::File>, on: bool) -> vfs::KResult<()> {
+    fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> vfs::KResult<()> {
         file.set_fasync_state(fd, on); Ok(())
     }
     fn on_release_file(&self, file: &vfs::File) {

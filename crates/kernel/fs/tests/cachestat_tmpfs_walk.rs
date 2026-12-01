@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use boot_info::{BootInfo, BootMemKind, BootMemRegion};
 use fs::tmpfs::TmpfsFs;
-use vfs::{CachestatCounts, CachestatRange, CreateCtx, InodeRef};
+use vfs::{CachestatCounts, CachestatRange, CreateCtx};
 
 const PAGE_SHIFT: u32 = 12;
 const PG: u64 = 1 << PAGE_SHIFT;
@@ -38,7 +38,7 @@ fn boot_hosted_pmm() {
     });
 }
 
-struct Fixture { _fs: Arc<TmpfsFs>, ino: InodeRef }
+struct Fixture { _fs: Arc<TmpfsFs>, ino: vfs::InodeHold }
 
 fn fixture(name: &str) -> Fixture {
     boot_hosted_pmm();

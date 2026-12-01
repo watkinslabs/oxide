@@ -22,7 +22,7 @@ pub fn root_dentry() -> Option<Arc<vfs::Dentry>> {
         let g = ROOT_DENTRY.lock();
         if let Some(d) = g.as_ref() { return Some(d.clone()); }
     }
-    let d = vfs::mount::root_path_for_ns(vfs::mount::current_ns()).map(|p| p.dentry)?;
+    let d = vfs::mount::root_path_for_ns(vfs::mount::current_ns()).map(|p| p.dentry().clone())?;
     let mut g = ROOT_DENTRY.lock();
     Some(g.get_or_insert(d).clone())
 }
@@ -33,16 +33,20 @@ pub fn root_dentry() -> Option<Arc<vfs::Dentry>> {
 pub(super) fn resolution_root_vfs() -> Option<(vfs::VfsPath, bool)> {
     #[cfg(feature = "debug-syscost")]
     let _cost = vfs::resolve_cost::root_state();
-    let global = root_dentry()?;
-    let ns = vfs::mount::current_ns();
-    let namespace_root = || -> Option<vfs::VfsPath> { vfs::mount::root_path_for_ns(ns) };
-    let Some(cur) = sched::live::current() else {
+    // Ordinary lookup uses the task's fs_struct. Consult the namespace only
+    // when that owner has no mounted path (early boot or legacy contexts).
+    let namespace_root = || vfs::mount::root_path_for_ns(vfs::mount::current_ns());
+    let default_root = || {
         if let Some(p) = namespace_root() { return Some((p, false)); }
+        let global = root_dentry()?;
         let inode = global.inode()?;
-        return Some((vfs::VfsPath { mnt_id: vfs::mount::MNT_ID_NONE, dentry: global, inode, last_component: None }, false));
+        Some((vfs::VfsPath::new(vfs::mount::MNT_ID_NONE, global, inode, None).ok()?, false))
+    };
+    let Some(cur) = sched::live::current() else {
+        return default_root();
     };
     if let Some(p) = cur.fs_root_vfs() {
-        if p.mnt_id == vfs::mount::MNT_ID_NONE {
+        if p.mnt_id() == vfs::mount::MNT_ID_NONE {
             if let Some(p) = namespace_root() { return Some((p, false)); }
         } else {
             return Some((p, true));
@@ -51,14 +55,13 @@ pub(super) fn resolution_root_vfs() -> Option<(vfs::VfsPath, bool)> {
     // Pre-mount or legacy contexts may carry only a rendered root. This is
     // outside the steady-state lookup path; retain the full snapshot fallback
     // so early boot and an explicitly staged root keep their old semantics.
-    let snapshot = cur.fs_context_snapshot();
+    let snapshot = cur.fs_context_snapshot()?;
     let rp = snapshot.root();
     if rp == "/" {
-        if let Some(p) = namespace_root() { return Some((p, false)); }
-        let inode = global.inode()?;
-        return Some((vfs::VfsPath { mnt_id: vfs::mount::MNT_ID_NONE, dentry: global, inode, last_component: None }, false));
+        return default_root();
     }
     let f = vfs::LookupFlags::default();
+    let global = root_dentry()?;
     let p = vfs::path_lookup_path(global.clone(), global, &rp, f).ok()?;
     Some((p, true))
 }

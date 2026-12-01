@@ -76,3 +76,14 @@ fn switch_host_fallback_compiles_and_returns() {
     // out on this build.
     unsafe { ContextAArch64::switch(&mut prev as *mut _, &next as *const _); }
 }
+
+#[test]
+fn only_fork_children_enter_the_fork_return_trampoline() {
+    let mut stack = alloc::vec![0u8; 4096];
+    let top = stack.as_mut_ptr_range().end;
+    let fresh = ContextAArch64::new_user_with_irq_frame(top, 0x4000, 0x8000);
+    let fork = ContextAArch64::new_user_for_fork(top, 0x4000, 0x8000, &ForkRegs::default());
+    assert_eq!(fresh.lr, finish_switch_tramp_addr());
+    assert_eq!(fork.lr, fork_return::address());
+    assert_ne!(fresh.lr, fork.lr);
+}

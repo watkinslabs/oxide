@@ -38,6 +38,10 @@ static NEXT_PEER_GROUP: AtomicU64 = AtomicU64::new(1);
 pub struct Mount {
     /// The mounted-instance superblock (Linux `mnt_sb`).
     pub sb: Arc<SuperBlock>,
+    active: Spinlock<Option<ActiveSuper>, MountClass>,
+    retirement: crate::cleanup::Link<Mount>,
+    /// Source supplied when this mount was created. Bind and namespace clones inherit it.
+    devname: Arc<str>,
     /// Rendered mount path — WRITE at attach/move, READ only by /proc. Behind
     /// a lock so MS_MOVE / pivot_root mutate it in place (no Arc rebuild,
     /// which would invalidate the intrusive links).
@@ -123,7 +127,7 @@ impl Mount {
 
     /// The mounted fs ROOT dentry (Linux `mnt_root` = `mnt_sb->s_root`). # C: O(1)
     pub fn mnt_root(&self) -> Option<Arc<Dentry>> {
-        self.mnt_root.lock().clone().or_else(|| self.sb.s_root())
+        self.mnt_root.lock().clone()
     }
 
     /// True iff this is its namespace's root mount, by the Linux SELF-PARENT
@@ -143,6 +147,13 @@ impl Mount {
     /// The mounted-instance superblock (Linux `mnt_sb`). # C: O(1)
     pub fn sb(&self) -> &Arc<SuperBlock> { &self.sb }
 
+    /// Acquire an independent active reference from a live source mount. # C: O(1)
+    fn clone_active(&self) -> Option<ActiveSuper> {
+        let owner = self.active.lock();
+        if self.is_detached() { return None; }
+        ActiveSuper::acquire(owner.as_ref()?.sb())
+    }
+
     /// Snapshot this mount's immutable idmap. # C: O(1)
     pub fn idmap(&self) -> Arc<crate::idmap::Idmap> { self.mnt_idmap.lock().clone() }
 
@@ -154,13 +165,21 @@ impl Mount {
     }
 
     /// Active writer count (Linux `mnt_writers`). # C: O(1)
-    pub fn writers(&self) -> i32 { self.mnt_writers.load(Ordering::Acquire) }
+    pub fn writers(&self) -> i32 { self.mnt_writers.load(Ordering::SeqCst).max(0) }
 
     /// Per-mount `MNT_*` option bits (Linux `mnt->mnt_flags`). # C: O(1)
     pub fn flags(&self) -> u64 { self.flags.load(Ordering::Acquire) }
 
-    /// Long-lived external reference count (Linux `mnt_count`). # C: O(1)
-    pub fn mnt_count(&self) -> i32 { self.mnt_count.load(Ordering::Acquire) }
+    /// Includes the structural tree reference and all external mount pins. # C: O(1)
+    pub(crate) fn has_live_refs(&self) -> bool { self.mnt_count.load(Ordering::Acquire) > 0 }
+
+    /// External reference count, excluding the published mount tree’s reference. # C: O(1)
+    pub fn total_mnt_count(&self) -> i32 { self.mnt_count.load(Ordering::Acquire) }
+
+    /// External references excluding the published tree reference. # C: O(1)
+    pub fn mnt_count(&self) -> i32 {
+        self.mnt_count.load(Ordering::Acquire) - i32::from(!self.is_detached())
+    }
 
     /// `!list_empty(&mnt->mnt_mounts)` — does anything sit under this mount?
     /// The `umount(2)` busy test and the expiry sweep both ask this. # C: O(1)
@@ -278,7 +297,7 @@ static HASH_KEY_OF: Spinlock<BTreeMap<u64, (u64, usize)>, MountClass> = Spinlock
 /// (70) structure lock and BEFORE `Superblock` (60, via `grab_active`), and NEVER
 /// while one of those is held. It is NEVER held across a SLEEPING call — the
 /// crossing-resolver `descend`/`descend_nocross`/`descend_mountpoint` (which call
-/// `inode.lookup`) and `put_super_if_last` (`deactivate_super`) run OUTSIDE the
+/// `inode.lookup`) and the final active superblock release run OUTSIDE the
 /// region — so each mutator scopes the lock to exactly its non-sleeping structural
 /// mutation. READERS do NOT take it (the D28b reader-seqlock is out of scope; a
 /// lock-free mount reader does not exist — readers still take `MOUNT_HASH.lock`).
@@ -405,9 +424,7 @@ pub fn root_mount_id(ns: u64) -> Option<u64> { mntns::ns_root_id(ns) }
 /// not chrooted". `None` before the root filesystem is mounted. # C: O(log N)
 pub fn root_path_for_ns(ns: u64) -> Option<crate::VfsPath> {
     let mnt_id = root_mount_id(ns)?;
-    let dentry = crate::mount::root_dentry_for_mount_id(mnt_id)?;
-    let inode = dentry.inode()?;
-    Some(crate::VfsPath { mnt_id, dentry, inode, last_component: None })
+    crate::mount::MountPin::by_id(mnt_id)?.root_path().ok()
 }
 
 /// `mnt_id` of `m`'s parent mount — the value RECORDED at attach. # C: O(1)
@@ -423,10 +440,10 @@ pub fn parent_mnt_id(m: &Mount) -> u64 { m.parent_id.load(Ordering::Acquire) }
 /// mounted on anything), its own parent (as a namespace root is). Separate entry
 /// point so `anon.rs` never re-implements `new_mount`'s field discipline.
 /// # C: O(1)
-pub(crate) fn new_mount_for_anon(sb: Arc<SuperBlock>, rendered: String, mnt_id: u64, ns: u64)
+pub(crate) fn new_mount_for_anon(sb: ActiveSuper, rendered: String, mnt_id: u64, ns: u64, source: Option<Arc<str>>)
     -> Arc<Mount>
 {
-    new_mount(sb, rendered, None, mnt_id, mnt_id, ns)
+    new_mount(sb, None, rendered, None, mnt_id, mnt_id, ns, source)
 }
 
 /// Publish / unpublish for the anonymous-mount path. Same arena, same indices —
@@ -437,13 +454,17 @@ pub(crate) fn mounts_publish_anon(m: Arc<Mount>) { mounts_publish(m); }
 /// # C: O(log N)
 pub(crate) fn mounts_unpublish_anon(id: u64) -> Option<Arc<Mount>> { mounts_unpublish(id) }
 
-fn new_mount(sb: Arc<SuperBlock>, rendered: String, mountpoint: Option<Arc<Dentry>>,
-             parent_id: u64, mnt_id: u64, ns: u64) -> Arc<Mount> {
-    let mnt_root = sb.s_root();
+fn new_mount(active: ActiveSuper, root: Option<Arc<Dentry>>, rendered: String, mountpoint: Option<Arc<Dentry>>,
+             parent_id: u64, mnt_id: u64, ns: u64, source: Option<Arc<str>>) -> Arc<Mount> {
+    let sb = active.sb().clone();
+    let mnt_root = root.or_else(|| sb.s_root()).as_ref().map(crate::dcache::dget);
     #[cfg(feature = "debug-mnt")]
     mntcreate_log("new_mount", mnt_id, parent_id, mountpoint.as_ref(), mnt_root.as_ref(), Some(&sb));
-    Arc::new(Mount {
-        sb, rendered_path: Spinlock::new(rendered), mountpoint: Spinlock::new(mountpoint),
+    let m = Arc::new(Mount {
+        devname: source.unwrap_or_else(|| Arc::from(sb.s_type.name())),
+        sb, active: Spinlock::new(Some(active)),
+        retirement: cleanup::new_link(),
+        rendered_path: Spinlock::new(rendered), mountpoint: Spinlock::new(mountpoint),
         parent_id: AtomicU64::new(parent_id), mnt_id,
         propagation: AtomicU8::new(Propagation::Private as u8),
         peer_group: AtomicU64::new(0), flags: AtomicU64::new(crate::mount::ms_to_mnt(0)), ns: AtomicU64::new(ns),
@@ -454,13 +475,16 @@ fn new_mount(sb: Arc<SuperBlock>, rendered: String, mountpoint: Option<Arc<Dentr
         mnt_master: Spinlock::new(Weak::new()),
         mnt_slave_list: Spinlock::new(Vec::new()),
         mnt_writers: AtomicI32::new(0),
-        mnt_count: AtomicI32::new(0),
+        mnt_count: AtomicI32::new(1),
         detached: AtomicBool::new(false),
         mnt_internal_flags: AtomicU32::new(0),
         mnt_idmap: Spinlock::new(Arc::new(crate::idmap::Idmap::identity())),
         anon_ns: Spinlock::new(None),
-    })
+    });
+    m.sb.link_mount(&m);
+    m
 }
+
 
 /// The `mnt_idmap` of mount `mnt_id`, or the identity map for an unknown /
 /// anonymous (`0`) id. Threaded into `getattr` (stat-out) and `notify_change`

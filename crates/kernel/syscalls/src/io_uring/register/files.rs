@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring::ctx::IoUringInode;
 use crate::io_uring::rsrc::RegFile;
@@ -29,7 +29,7 @@ fn nofile_soft() -> u32 {
 /// Resolve one slot. A ring may not be registered as a fixed file, which is
 /// what stops a ring from pinning itself. `-1` is the sparse empty slot.
 /// # C: O(1)
-fn resolve_slot(fdt: &Arc<vfs::FdTable>, raw: i32) -> Result<Option<Arc<File>>, i64> {
+fn resolve_slot(fdt: &Arc<vfs::FdTable>, raw: i32) -> Result<Option<vfs::FileRef>, i64> {
     if raw < 0 { return Ok(None); }
     let f = match fdt.get(raw) { Ok(f) => f, Err(_) => return Err(err(Errno::Ebadf)) };
     crate::io_uring_identity::admit_fixed_file(&f).map_err(err)?;

@@ -40,7 +40,7 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
     }) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    let display = vfs::mount::render_path_for_mount(vp.mnt_id, &vp.dentry);
+    let display = vfs::mount::render_path_for_mount(vp.mnt_id(), vp.dentry());
     // TEMP (D24, debug-mnt): mount-creating syscall ENTRY trace (Stage-1a
     // replication source) — pair with vfs [MNTCREATE] clone/commit_hashonly.
     #[cfg(feature = "debug-mount")]
@@ -58,12 +58,12 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         // SAME constructor: the namespace both syscalls hand back has one shape
         // — a copy of the caller's namespace root with the requested tree
         // mounted on top of it — and writing that twice is writing two shapes.
-        let mnt = match vfs::mount::mount_by_id(vp.mnt_id) {
+        let mnt = match vfs::mount::mount_by_id(vp.mnt_id()) {
             Some(m) => m,
             None => return -(Errno::Enoent.as_i32() as i64),
         };
         let created = vfs::mount::create_new_namespace(vfs::mount::NsMountSource::Tree {
-            src: mnt, base: vp.dentry.clone(), recursive: f.recursive,
+            src: mnt, base: vp.dentry().clone(), recursive: f.recursive,
         });
         let (_top, ns) = match created {
             Ok(pair) => pair,
@@ -81,7 +81,7 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         // commits it hash-only; fd-close releases it. This replaces the prior
         // single-(fs,root) capture that never replicated submounts.
         let recursive = f.recursive;
-        let mnt = match vfs::mount::mount_by_id(vp.mnt_id) {
+        let mnt = match vfs::mount::mount_by_id(vp.mnt_id()) {
             Some(m) => m,
             None => {
                 crate::mount_common::mnt_log("open_tree_clone_NONE", &display, -(Errno::Enoent.as_i32() as i64));
@@ -90,10 +90,12 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         };
         // Linux `__do_loopback`: unbindable / cross-namespace / locked-children
         // rungs, all EINVAL, before anything is copied.
-        if let Err(e) = vfs::mount::may_clone_mount_tree(&mnt, &vp.dentry, recursive) {
+        if let Err(e) = vfs::mount::may_clone_mount_tree(&mnt, vp.dentry(), recursive) {
             return crate::namei_common::errno_from_vfs(e);
         }
-        let tree = vfs::mount::clone_mount_tree(&mnt, recursive);
+        let tree = match vfs::mount::clone_mount_tree_at(&mnt, vp.dentry(), recursive) {
+            Ok(tree) => tree, Err(e) => return crate::namei_common::errno_from_vfs(e),
+        };
         if tree.is_empty() { return -(Errno::Einval.as_i32() as i64); }
         // Linux's `create_new_namespace` (reached from
         // `open_tree(OPEN_TREE_CLONE)` via `open_new_namespace`): `if (user_ns !=
@@ -105,8 +107,13 @@ pub fn open_tree_decided(args: &SyscallArgs, f: crate::open_tree_policy::OpenTre
         if crate::mount_perm::current_user_ns_differs_from_mount_ns_owner() {
             vfs::mount::lock_detached_tree(&tree);
         }
-        let mo = MountObjectInode::new_clone_tree(tree);
-        return install_fd(mo, "open_tree", cloexec);
+        let cred = match sched::live::current().and_then(crate::pathresolve::file_cred_for) {
+            Some(cred) => cred, None => return -(Errno::Ebadf.as_i32() as i64),
+        };
+        let file = match tree.into_file(cred) {
+            Ok(file) => file, Err(error) => return crate::namei_common::errno_from_vfs(error),
+        };
+        return install_file(file, cloexec);
     }
     // Non-clone: Linux `dentry_open(&path, O_PATH, current_cred())`. Preserve
     // the complete f_path so AT_EMPTY_PATH consumers operate on this mount.

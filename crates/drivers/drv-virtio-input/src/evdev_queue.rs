@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 #[cfg(target_os = "oxide-kernel")]
 use sched::live::wait_list::WaitList;
-use sync::{Spinlock, TaskList as TaskListClass};
+use crate::devfs::locking::EvdevLock;
 use vfs::{PollSubscribers, POLL_ERR, POLL_HUP, POLL_IN, POLL_OUT};
 
 use crate::evdev_mask::admit_values;
@@ -64,7 +64,7 @@ struct ClientBuffer {
 
 /// Queue and wait sources owned by one evdev open file description.
 pub(crate) struct EvdevClientQueue {
-    buf: Spinlock<ClientBuffer, TaskListClass>,
+    buf: EvdevLock<ClientBuffer>,
     revoked: AtomicBool,
     disconnected: AtomicBool,
     clock_id: AtomicI32,
@@ -76,8 +76,8 @@ impl EvdevClientQueue {
     /// # C: O(1)
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            buf: Spinlock::new(ClientBuffer {
-                events: VecDeque::new(),
+            buf: EvdevLock::new(ClientBuffer {
+                events: VecDeque::with_capacity(QUEUE_CAP),
                 ready: 0,
                 masks: crate::evdev_mask::EvdevMasks::new(),
             }),
@@ -124,14 +124,10 @@ impl EvdevClientQueue {
         {
             return;
         }
-        let admitted;
-        let values: &[input::InputValue] = if g.masks.any() {
-            admitted = admit_values(&g.masks, values);
-            if admitted.is_empty() { return; }
-            &admitted
-        } else {
-            values
-        };
+        let ClientBuffer { events, ready, masks } = &mut *g;
+        let admitted = admit_values(masks, values);
+        let count = admitted.clone().count();
+        if count == 0 { return; }
         let ns = match self.clock_id.load(Ordering::Acquire) {
             CLOCK_MONOTONIC => times.monotonic,
             CLOCK_BOOTTIME => times.boottime,
@@ -141,24 +137,16 @@ impl EvdevClientQueue {
             ns / NSEC_PER_SEC,
             (ns % NSEC_PER_SEC) / NSEC_PER_USEC,
         );
-        let overflow = g.events.len().saturating_add(values.len()) > QUEUE_CAP;
-        let values = if overflow {
-            g.events.clear();
-            g.ready = 0;
-            g.events.push_back(InputEvent {
-                tv_sec,
-                tv_usec,
-                ev_type: EV_SYN,
-                code: SYN_DROPPED,
-                value: 0,
-            });
-            let retained = QUEUE_CAP.saturating_sub(1);
-            &values[values.len().saturating_sub(retained)..]
+        let overflow = events.len().saturating_add(count) > QUEUE_CAP;
+        let skip = if overflow {
+            events.clear();
+            events.push_back(InputEvent { tv_sec, tv_usec, ev_type: EV_SYN, code: SYN_DROPPED, value: 0 });
+            count.saturating_sub(QUEUE_CAP - 1)
         } else {
-            values
+            0
         };
-        for value in values {
-            g.events.push_back(InputEvent {
+        for value in admitted.skip(skip) {
+            events.push_back(InputEvent {
                 tv_sec,
                 tv_usec,
                 ev_type: value.ev_type,
@@ -166,7 +154,7 @@ impl EvdevClientQueue {
                 value: value.value,
             });
         }
-        g.ready = g.events.len();
+        *ready = events.len();
         drop(g);
         self.waiters.wake_all();
         self.poll_subs.notify_mask(POLL_IN | POLL_OUT);
@@ -266,12 +254,16 @@ impl EvdevClientQueue {
         self.poll_subs.notify_mask(POLL_HUP | POLL_ERR);
     }
 
-    /// # C: O(queued)
+    /// Stop a retained delivery snapshot from enqueueing after final close.
+    /// # C: O(1)
+    pub(crate) fn detach(&self) {
+        let _g = self.buf.lock();
+        self.disconnected.store(true, Ordering::Release);
+    }
+
+    /// # C: O(waiters)
     pub(crate) fn disconnect(&self) {
-        {
-            let _g = self.buf.lock();
-            self.disconnected.store(true, Ordering::Release);
-        }
+        self.detach();
         self.waiters.wake_all();
         self.poll_subs.notify_mask(POLL_HUP | POLL_ERR);
     }

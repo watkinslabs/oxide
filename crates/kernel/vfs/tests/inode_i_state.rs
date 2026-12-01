@@ -56,7 +56,7 @@ fn i_state_bits_match_linux() {
 #[test]
 fn will_free_makes_inode_dying_and_unfindable() {
     let sb = sb();
-    let _held = sb.iget(11, || file(11)); // keep the Arc alive past eviction marking
+    let _held = sb.iget(11, || vfs::InodeHold::adopt(file(11))); // keep the Arc alive past eviction marking
     assert!(!sb.i_is_freeing(11), "fresh inode is not freeing");
     assert_eq!(sb.ilookup(11).map(|i| i.ino()), Some(11), "findable before");
 
@@ -75,10 +75,10 @@ fn will_free_makes_inode_dying_and_unfindable() {
 #[test]
 fn freeing_inode_is_rebuilt_by_iget() {
     let sb = sb();
-    let first = sb.iget(12, || file(12));
+    let first = sb.iget(12, || vfs::InodeHold::adopt(file(12)));
     sb.i_set_state(12, I_FREEING, 0);
     assert!(sb.i_is_freeing(12), "marked freeing");
-    let second = sb.iget(12, || file(12)); // must NOT hand back the freeing inode
+    let second = sb.iget(12, || vfs::InodeHold::adopt(file(12))); // must NOT hand back the freeing inode
     assert!(!Arc::ptr_eq(&first, &second), "iget rebuilds past a freeing slot");
     assert!(!sb.i_is_freeing(12), "rebuilt slot is live (not freeing)");
 }
@@ -88,7 +88,7 @@ fn freeing_inode_is_rebuilt_by_iget() {
 #[test]
 fn mark_inode_dirty_sets_only_dirty_bits() {
     let sb = sb();
-    let _i = sb.iget(13, || file(13));
+    let _i = sb.iget(13, || vfs::InodeHold::adopt(file(13)));
     sb.mark_inode_dirty(13, I_DIRTY_SYNC | I_FREEING);
     assert_ne!(sb.i_state(13) & I_DIRTY_SYNC, 0, "dirty bit set");
     assert_eq!(sb.i_state(13) & I_FREEING, 0, "lifecycle bit masked out");
@@ -99,7 +99,7 @@ fn mark_inode_dirty_sets_only_dirty_bits() {
 #[test]
 fn clear_inode_is_terminal_state() {
     let sb = sb();
-    let _i = sb.iget(14, || file(14));
+    let _i = sb.iget(14, || vfs::InodeHold::adopt(file(14)));
     sb.mark_inode_dirty(14, I_DIRTY_PAGES);
     sb.clear_inode(14);
     let st = sb.i_state(14);

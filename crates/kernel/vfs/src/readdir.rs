@@ -47,9 +47,18 @@ impl DirEmit for DotShift<'_> {
 pub fn readdir_dots(file: &crate::File, self_ino: u64, parent_ino: u64, start: u64,
                     actor: &mut dyn DirEmit) -> (KResult<()>, u64) {
     let inode = file.inode();
-    if inode.dir_emits_dots() {
+    let _read = inode.inode_lock_shared();
+    if let Err(err) = inode.check_live_dir() { return (Err(err), start); }
+    let result = readdir_live(file, self_ino, parent_ino, start, actor);
+    crate::file_accessed(file);
+    result
+}
+
+fn readdir_live(file: &crate::File, self_ino: u64, parent_ino: u64, start: u64,
+                actor: &mut dyn DirEmit) -> (KResult<()>, u64) {
+    if file.inode().dir_emits_dots() {
         let mut ctx = DirContext::new(start, actor);
-        let r = file.iterate_dir(&mut ctx);
+        let r = file.f_op().iterate_file(file, &mut ctx);
         return (r, ctx.pos);
     }
     let mut pos = start;
@@ -65,6 +74,6 @@ pub fn readdir_dots(file: &crate::File, self_ino: u64, parent_ino: u64, start: u
     }
     let mut shift = DotShift { inner: actor };
     let mut ctx = DirContext::new(pos - DOTS_RESERVED, &mut shift);
-    let r = file.iterate_dir(&mut ctx);
+    let r = file.f_op().iterate_file(file, &mut ctx);
     (r, ctx.pos + DOTS_RESERVED)
 }

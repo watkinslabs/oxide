@@ -44,10 +44,10 @@ fn may_decode_facts(cur: &sched::Task, anchor: &vfs::VfsPath, o_flags: u32) -> M
     let cap_dac_read_search = nscg::proc_ns::has_cap_for(cur, &init_user_ns,
                                                          sched::cap::DAC_READ_SEARCH);
     let sb = vfs::export::export_sb(
-        vfs::mount::mount_by_id(anchor.mnt_id).map(|m| m.sb().clone()), anchor.inode.i_sb());
+        anchor.mount_pin().map(|pin| pin.mount().sb().clone()), anchor.inode().i_sb());
     let sys_admin_over_sb_userns = sb.as_ref().is_some_and(|sb|
         nscg::proc_ns::has_cap_for(cur, &sb.s_user_ns, sched::cap::SYS_ADMIN));
-    let mount = vfs::mount::mount_by_id(anchor.mnt_id);
+    let mount = anchor.mount_pin().map(|pin| pin.mount());
     // Linux `is_mounted(mnt)`: the mount is still attached to a namespace. A
     // detached mount cannot be bind-mounted, so the bind argument fails.
     let anchor_is_mounted = mount.as_ref().is_some_and(|m| !m.is_detached());
@@ -56,7 +56,7 @@ fn may_decode_facts(cur: &sched::Task, anchor: &vfs::VfsPath, o_flags: u32) -> M
         .is_some_and(|ns| nscg::proc_ns::has_cap_for(cur, &ns.owner_user_namespace(),
                                                      sched::cap::SYS_ADMIN));
     let has_locked_children = mount.as_ref()
-        .is_some_and(|m| vfs::mount::has_locked_children(m, &anchor.dentry));
+        .is_some_and(|m| vfs::mount::has_locked_children(m, anchor.dentry()));
     // `ns_capable(current_user_ns(), CAP_DAC_READ_SEARCH)`.
     let dac_read_search_in_user_ns = cur.namespace_owner(NamespaceKind::User)
         .is_some_and(|ns| nscg::proc_ns::has_cap_for(cur, &ns.pin(),
@@ -93,7 +93,7 @@ fn acceptable_facts(cur: &sched::Task, anchor: &vfs::VfsPath) -> Option<Acceptab
     use nscg::user_ns::{self, IdMapKind};
     let owner = cur.namespace_owner(NamespaceKind::User)?;
     Some(AcceptableFacts {
-        idmap:   vfs::mount::idmap_for(anchor.mnt_id),
+        idmap:   anchor.idmap(),
         uid_map: user_ns::snapshot_map(&owner, IdMapKind::Uid).unwrap_or_default(),
         gid_map: user_ns::snapshot_map(&owner, IdMapKind::Gid).unwrap_or_default(),
     })
@@ -107,7 +107,7 @@ fn decoded_object_acceptable(facts: &Option<AcceptableFacts>, ctx: &DecodeCtx,
 {
     if !ctx.check_perms && !ctx.check_subtree { return true; }
     let Some(f) = facts else { return false };
-    crate::handle_policy::dentry_acceptable(ctx, &f.idmap, &anchor.dentry, d, |uid, gid| {
+    crate::handle_policy::dentry_acceptable(ctx, &f.idmap, anchor.dentry(), d, |uid, gid| {
         nscg::user_ns::has_mapping(&f.uid_map, uid) && nscg::user_ns::has_mapping(&f.gid_map, gid)
     })
 }
@@ -168,7 +168,7 @@ pub fn sys_open_by_handle_at(args: &SyscallArgs) -> i64 {
     // its inodes leaves `i_sb` unset, which reported ESTALE for every handle it
     // had itself just minted.
     let sb = match vfs::export::export_sb(
-        vfs::mount::mount_by_id(anchor.mnt_id).map(|m| m.sb().clone()), anchor.inode.i_sb())
+        anchor.mount_pin().map(|pin| pin.mount().sb().clone()), anchor.inode().i_sb())
     { Some(s) => s, None => return err(Errno::Estale) };
     if let Err(rv) = validate_user_buf(handle_ptr + HANDLE_HDR, bytes as u64, 1) { return rv; }
     let mut fid_bytes = vec![0u8; bytes as usize];
@@ -205,15 +205,15 @@ pub fn sys_open_by_handle_at(args: &SyscallArgs) -> i64 {
     // DAC + EROFS enforcement against the requested access mode
     // (`do_handle_open` -> `vfs_open` -> `may_open`), through the mount the
     // handle was decoded on.
-    let mnt_id = anchor.mnt_id;
-    if let Some(rv) = crate::open_common::enforce_open_perm(&inode, mnt_id, flags, false) {
+    let path = anchor.with_dentry(dentry, inode.inode().clone(), None);
+    if let Some(rv) = crate::open_common::enforce_open_perm(&path, flags, false) {
         return rv;
     }
     let oflags = OpenFlags::from_bits_truncate(flags) - OpenFlags::O_CLOEXEC;
     let file_cred = match crate::pathresolve::file_cred_for(cur) {
         Some(cred) => cred, None => return err(Errno::Esrch),
     };
-    let file = File::new_at(inode, dentry, oflags, mnt_id, file_cred);
+    let file = File::new_path(&path, oflags, file_cred);
     if let Err(e) = file.open_hook() { return -(e as i64); }
     match fdt_alloc(cur, file, flags) { Ok(fd) => fd, Err(rv) => rv }
 }
@@ -248,7 +248,7 @@ where F: Fn(&Arc<vfs::dentry::Dentry>) -> bool
         if !acceptable(&d) { return Err(Errno::Eacces); }
         return Ok(d);
     }
-    let result = vfs::export::fh_alias(inode.clone());
+    let result = vfs::export::fh_alias(vfs::InodeHold::acquire(inode));
     if let Some(a) = vfs::export::find_acceptable_alias(sb, &result, &acceptable) { return Ok(a); }
     let (pino, pgen) = fid.fid.parent.ok_or(Errno::Estale)?;
     let parent = sb.s_op.fh_to_parent(sb, pino, pgen).ok_or(Errno::Estale)?;
@@ -261,7 +261,7 @@ where F: Fn(&Arc<vfs::dentry::Dentry>) -> bool
 
 /// Install the reopened file under the RLIMIT_NOFILE soft cap, honoring
 /// O_CLOEXEC. # C: O(1)
-fn fdt_alloc(cur: &sched::Task, file: alloc::sync::Arc<File>, flags: u32) -> Result<i64, i64> {
+fn fdt_alloc(cur: &sched::Task, file: vfs::FileRef, flags: u32) -> Result<i64, i64> {
     // SAFETY: fd_table slot single-mutator per `13§5`; running task on this CPU; Arc clone.
     let fdt = match unsafe { cur.fd_table_ref() } {
         Some(t) => t.clone(), None => return Err(err(Errno::Ebadf)),

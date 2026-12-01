@@ -3,8 +3,7 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
-use crate::stat_common::{STAT_BYTES, new_stat_from_kstat, write_new_stat_user};
-use crate::userbuf::validate_user_buf_writable;
+use crate::stat_common::{new_stat_from_kstat, write_new_stat_user};
 
 #[cfg(target_os = "oxide-kernel")]
 fn current_task() -> Option<&'static sched::Task> { sched::live::current() }
@@ -39,8 +38,8 @@ pub fn sys_fstat(args: &SyscallArgs) -> i64 {
     // native inode metadata + idmap-out owner ids, identical to the other
     // stat-family handlers. The fd carries the owning mount for the idmap.
     let idmap = vfs::mount::idmap_for(file.mnt_id());
-    let st = vfs::vfs_getattr(inode, &idmap);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
+    let st = match vfs::vfs_getattr(file.dentry(), inode, &idmap) { Ok(st) => st, Err(e) => return -(e as i64) };
+    let dev = u64::from(st.dev.raw());
     // DIAG (debug-atexit): ld.so dedups DSOs by fstat (st_dev, st_ino) — log
     // every ext4-file fstat so unstable dev or colliding ino shows in the boot log.
     #[cfg(feature = "debug-atexit")]
@@ -62,7 +61,6 @@ pub fn sys_fstat(args: &SyscallArgs) -> i64 {
         Err(rv) => return rv,
     };
     // Linux vfs_fstat and cp_new_stat conversion run before the output buffer fault.
-    if let Err(rv) = validate_user_buf_writable(buf, STAT_BYTES, 1) { return rv; }
     if let Err(rv) = write_new_stat_user(buf, &out) { return rv; }
     0
 }

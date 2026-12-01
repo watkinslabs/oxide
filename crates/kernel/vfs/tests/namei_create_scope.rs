@@ -22,8 +22,8 @@ use vfs::{Dentry, FileType, InodeRef, LookupFlags, VfsError};
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl vfs::InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<InodeRef> {
-        inode.private::<DirData>().unwrap().kids.get(name).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<vfs::InodeHold> {
+        inode.private::<DirData>().unwrap().kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -82,7 +82,7 @@ fn scope(root: &Arc<Dentry>) -> Arc<Dentry> {
 fn parent_of(start: &Arc<Dentry>, root: &Arc<Dentry>, path: &str, flags: LookupFlags)
     -> vfs::KResult<u64>
 {
-    vfs::path_lookup_path(start.clone(), root.clone(), path, flags).map(|p| p.inode.ino())
+    vfs::path_lookup_path(start.clone(), root.clone(), path, flags).map(|p| p.inode().ino())
 }
 
 /// What shipped: every `RESOLVE_*` bit dropped.

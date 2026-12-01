@@ -4,34 +4,19 @@ mod common;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::{BlockDevice, BlockOp, BlockRequest};
 use vfs::fs::FileSystem;
 use vfs::superblock::SB_RDONLY;
 use vfs::{Kqid, MemDqblk, SuperBlock};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
 const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
 const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
 const PRJ_MAGIC: u32 = 0xd9c0_3f14;
 const V2_VERSION_V1: u32 = 1;
 const V2_VERSION_V0: u32 = 0;
 const FS_IMMUTABLE_FL: u32 = 0x0000_0010;
 const FS_NOATIME_FL: u32 = 0x0000_0080;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
 
 fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
     let start_block = (offset / SECTOR as usize) as u64;
@@ -46,41 +31,20 @@ fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
 }
 
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    // Seed the hidden inode before setting the quota feature: mount-time
-    // realization must consume an already valid on-disk quota file.
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
+    common::project_quota::disk()
+}
+
+fn rewrite_hidden_quota_file(disk: &Arc<dyn BlockDevice>, bytes: &[u8]) {
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("open formatted quota image");
+    let ino = m.state().mount.sb.prj_quota_inum;
+    m.state().mount.truncate_inode(ino, 0).expect("truncate hidden project quota file");
+    m.state().mount.write_at(ino, 0, bytes).expect("rewrite hidden project quota file");
+}
+
+fn invalid_hidden_quota_disk() -> Arc<dyn BlockDevice> {
+    let disk = seeded_quota_disk();
+    rewrite_hidden_quota_file(&disk, &[0]);
     disk
-}
-
-fn quota_disk() -> Arc<dyn BlockDevice> {
-    let mut image = IMAGE.to_vec();
-    let mut features = u32::from_le_bytes(image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].try_into().unwrap());
-    features |= EXT4_FEATURE_RO_COMPAT_PROJECT;
-    image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].copy_from_slice(&features.to_le_bytes());
-    image[EXT4_PRJ_QUOTA_INUM_OFF..EXT4_PRJ_QUOTA_INUM_OFF + 4].copy_from_slice(&HELLO_INO.to_le_bytes());
-    shared_disk_from(image)
-}
-
-fn quota_disk_with_project_inode(ino: u32) -> Arc<dyn BlockDevice> {
-    let mut image = IMAGE.to_vec();
-    let mut features = u32::from_le_bytes(image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].try_into().unwrap());
-    features |= EXT4_FEATURE_RO_COMPAT_PROJECT;
-    image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].copy_from_slice(&features.to_le_bytes());
-    image[EXT4_PRJ_QUOTA_INUM_OFF..EXT4_PRJ_QUOTA_INUM_OFF + 4].copy_from_slice(&ino.to_le_bytes());
-    shared_disk_from(image)
-}
-
-fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("Ext4Mount::open");
-    let fs: Arc<dyn FileSystem> = m.clone();
-    let root = fs.root();
-    let sb = common::realize_sb(fs, root, 0xE471_F1A6, String::from("ext4"));
-    (m, sb)
 }
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
@@ -97,6 +61,11 @@ fn mount_readonly_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::
     let root = fs.root();
     let sb = common::realize_sb_readonly_result(fs, root, 0xE471_F1A6, String::from("ext4"))?;
     Ok((m, sb))
+}
+
+fn check_disk(sb: &SuperBlock, disk: &Arc<dyn BlockDevice>, label: &str) {
+    sb.sync_fs(true).expect("checkpoint quota image");
+    common::project_quota::check_image(&common::project_quota::snapshot(disk), label);
 }
 
 fn empty_project_quota_file() -> Vec<u8> {
@@ -152,9 +121,7 @@ fn hidden_project_quota_auto_activates_at_ro_to_rw_remount() {
 #[test]
 fn hidden_project_quota_failure_aborts_ro_to_rw_remount() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
+    let disk = invalid_hidden_quota_disk();
     let (_m, sb) = mount_readonly_result(disk).expect("RO mount with invalid hidden quota");
     let kind = vfs::QuotaType::Project;
     assert!(sb.is_readonly(), "fixture starts read-only");
@@ -216,17 +183,15 @@ fn tmpfile_orphan_free_releases_project_inode_quota() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let baseline = vfs::quota_getquota(&sb, qid).expect("quota before tmpfile").dqb_curinodes;
     let root = m.state().lookup_inode_any(b"/").expect("lookup root");
     let tmp = root.tmpfile(0o600, &vfs::CreateCtx::root()).expect("tmpfile");
-    let ino = tmp.ino() as u32;
 
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after tmpfile").dqb_curinodes, 1);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after tmpfile").dqb_curinodes, baseline + 1);
 
     drop(tmp);
-    m.state().free_orphan_inode(ino).expect("free orphan");
-    m.state().orphan_remove(ino);
 
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after orphan free").dqb_curinodes, 0);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after orphan free").dqb_curinodes, baseline);
 }
 
 #[test]
@@ -234,16 +199,14 @@ fn legacy_anonymous_create_charges_project_inode_quota() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let baseline = vfs::quota_getquota(&sb, qid).expect("quota before anonymous create").dqb_curinodes;
     let tmp = m.state().create_anonymous_at(b"/", 0o600).expect("anonymous create");
-    let ino = tmp.ino() as u32;
 
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after anonymous create").dqb_curinodes, 1);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after anonymous create").dqb_curinodes, baseline + 1);
 
     drop(tmp);
-    m.state().free_orphan_inode(ino).expect("free orphan");
-    m.state().orphan_remove(ino);
 
-    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after anonymous free").dqb_curinodes, 0);
+    assert_eq!(vfs::quota_getquota(&sb, qid).expect("quota after anonymous free").dqb_curinodes, baseline);
 }
 
 #[test]
@@ -251,6 +214,7 @@ fn rename_overwrite_releases_replaced_project_quota_usage() {
     common::boot_hosted_pmm();
     let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let baseline = vfs::quota_getquota(&sb, qid).expect("quota before create");
     m.state().create_at(b"/rename-src.txt", 0o644).expect("create source");
     let dst = m.state().create_at(b"/rename-dst.txt", 0o644).expect("create dest");
     let dst_ino = dst.ino() as u32;
@@ -259,8 +223,8 @@ fn rename_overwrite_releases_replaced_project_quota_usage() {
     assert_ne!(dst_usage, 0);
 
     let before = vfs::quota_getquota(&sb, qid).expect("quota before rename");
-    assert_eq!(before.dqb_curinodes, 2);
-    assert_eq!(before.dqb_curspace, dst_usage);
+    assert_eq!(before.dqb_curinodes, baseline.dqb_curinodes + 2);
+    assert_eq!(before.dqb_curspace, baseline.dqb_curspace + dst_usage);
 
     m.state().rename_at(b"/rename-src.txt", b"/rename-dst.txt").expect("rename overwrite");
 
@@ -268,37 +232,35 @@ fn rename_overwrite_releases_replaced_project_quota_usage() {
     // only decrements the victim's link count and orphans it — no quota
     // release — so the charge lives until the inode is freed at eviction.
     let held = vfs::quota_getquota(&sb, qid).expect("quota after rename while victim held");
-    assert_eq!(held.dqb_curinodes, 2, "the overwritten victim stays charged while held");
-    assert_eq!(held.dqb_curspace, dst_usage);
+    assert_eq!(held.dqb_curinodes, baseline.dqb_curinodes + 2, "the overwritten victim stays charged while held");
+    assert_eq!(held.dqb_curspace, baseline.dqb_curspace + dst_usage);
 
-    vfs::file::iput(dst);
+    drop(dst);
     let after = vfs::quota_getquota(&sb, qid).expect("quota after victim eviction");
-    assert_eq!(after.dqb_curinodes, 1);
-    assert_eq!(after.dqb_curspace, 0);
+    assert_eq!(after.dqb_curinodes, baseline.dqb_curinodes + 1);
+    assert_eq!(after.dqb_curspace, baseline.dqb_curspace);
 }
 
 #[test]
 fn hidden_project_quota_failure_aborts_mount_realization() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
+    let disk = invalid_hidden_quota_disk();
     assert!(matches!(mount_result(disk), Err(vfs::VfsError::Einval)), "invalid hidden quota blocks mount");
 }
 
 #[test]
 fn hidden_project_quota_rejects_bad_superblock_quota_inode_number() {
     common::boot_hosted_pmm();
-    let (_m, sb) = mount(quota_disk_with_project_inode(4));
-    assert_eq!(sb.s_op.quota_on(&sb, vfs::QuotaType::Project, 0, None), Err(vfs::VfsError::Euclean));
+    let disk = seeded_quota_disk();
+    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, 4);
+    assert!(matches!(mount_result(disk), Err(vfs::VfsError::Euclean)));
 }
 
 #[test]
 fn hidden_project_quota_rejects_readonly_superblock_like_linux() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    let (m, sb) = mount(disk);
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
+    let (_m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    vfs::quota_off(&sb, vfs::QuotaType::Project).expect("disable hidden quota");
     sb.set_readonly(true);
     assert_eq!(sb.s_op.quota_on(&sb, vfs::QuotaType::Project, 0, None), Err(vfs::VfsError::Erofs));
 }
@@ -306,12 +268,8 @@ fn hidden_project_quota_rejects_readonly_superblock_like_linux() {
 #[test]
 fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    let (m, sb) = mount(disk.clone());
-    assert_eq!(m.state().mount.lookup_path(b"/hello.txt").expect("hello"), HELLO_INO);
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-
-    sb.s_op.quota_on(&sb, vfs::QuotaType::Project, 0, None).expect("quota_on");
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     assert_eq!(vfs::quota_getfmt(&sb, vfs::QuotaType::Project).expect("fmt"), vfs::QFMT_VFS_V1);
     assert_eq!(vfs::quota_getinfo(&sb, vfs::QuotaType::Project).expect("info").dqi_flags & vfs::DQF_SYS_FILE, vfs::DQF_SYS_FILE);
     let qid = Kqid::project(42);
@@ -331,8 +289,7 @@ fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     vfs::quota_off(&sb, vfs::QuotaType::Project).expect("quota_off");
     drop(sb); drop(m);
 
-    let (_m2, sb2) = mount(disk.clone());
-    sb2.s_op.quota_on(&sb2, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, None).expect("quota_on remount");
+    let (_m2, sb2) = mount_result(disk.clone()).expect("remount hidden quota");
     let (next, next_blk) = vfs::quota_getnextquota(&sb2, Kqid::project(1)).expect("getnext after remount");
     assert_eq!(next, qid);
     assert_eq!(next_blk.dqb_curspace, want.dqb_curspace);
@@ -349,20 +306,19 @@ fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     vfs::quota_setquota(&sb2, qid, MemDqblk::new()).expect("clear quota");
     vfs::quota_sync(&sb2, vfs::QuotaType::Project).expect("sync clear");
     vfs::quota_off(&sb2, vfs::QuotaType::Project).expect("quota_off clear");
-    drop(sb2);
+    drop((sb2, _m2));
 
-    let (_m3, sb3) = mount(disk);
-    sb3.s_op.quota_on(&sb3, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, None).expect("quota_on final");
+    let (_m3, sb3) = mount_result(disk.clone()).expect("final hidden quota remount");
     assert_eq!(vfs::quota_getnextquota(&sb3, qid), Err(vfs::VfsError::Enoent));
+    check_disk(&sb3, &disk, "hidden-qtree-lifecycle");
 }
 
 #[test]
-fn named_project_quota_file_persists_outside_hidden_inode() {
+fn named_project_quota_file_persists_across_remount() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    let (m, sb) = mount(disk.clone());
+    let disk = common::project_quota::named_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw project-id mount");
     let qfile = m.state().create_at(b"/visible.quota", 0o600).expect("create visible quota");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed hidden quota");
     m.state().mount.write_at(qfile.ino() as u32, 0, &empty_project_quota_file()).expect("seed visible quota");
     let root = sb.s_root().expect("root dentry");
     let qpath = vfs::path_lookup_path(root.clone(), root, "/visible.quota", vfs::LookupFlags::default()).expect("resolve visible quota");
@@ -399,18 +355,12 @@ fn named_project_quota_file_persists_outside_hidden_inode() {
     assert!(raw_after_off.ctime >= raw_before_off.ctime, "quota_off updates visible quota-file ctime");
     drop(sb); drop(m);
 
-    let (_m2, sb2) = mount(disk.clone());
-    sb2.s_op.quota_on(&sb2, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, None).expect("quota_on hidden");
-    assert_eq!(vfs::quota_getnextquota(&sb2, qid), Err(vfs::VfsError::Enoent), "hidden quota inode must not receive visible-file updates");
-    vfs::quota_off(&sb2, vfs::QuotaType::Project).expect("quota_off hidden");
-    drop(sb2);
-
-    let (m3, sb3) = mount(disk);
-    let root3 = sb3.s_root().expect("root dentry remount");
-    let qpath3 = vfs::path_lookup_path(root3.clone(), root3, "/visible.quota", vfs::LookupFlags::default()).expect("resolve visible remount");
-    assert_eq!(m3.state().mount.lookup_path(b"/visible.quota").expect("visible lookup"), qpath3.inode.ino() as u32);
-    sb3.s_op.quota_on(&sb3, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&qpath3)).expect("quota_on visible remount");
-    let got = vfs::quota_getquota(&sb3, qid).expect("getquota visible remount");
+    let (m2, sb2) = mount_result(disk.clone()).expect("remount for visible quota");
+    let root2 = sb2.s_root().expect("root dentry remount");
+    let qpath2 = vfs::path_lookup_path(root2.clone(), root2, "/visible.quota", vfs::LookupFlags::default()).expect("resolve visible remount");
+    assert_eq!(m2.state().mount.lookup_path(b"/visible.quota").expect("visible lookup"), qpath2.inode().ino() as u32);
+    sb2.s_op.quota_on(&sb2, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&qpath2)).expect("quota_on visible remount");
+    let got = vfs::quota_getquota(&sb2, qid).expect("getquota visible remount");
     assert_eq!(got.dqb_bhardlimit, want.dqb_bhardlimit);
     assert_eq!(got.dqb_bsoftlimit, want.dqb_bsoftlimit);
     assert_eq!(got.dqb_curspace, want.dqb_curspace);
@@ -419,12 +369,13 @@ fn named_project_quota_file_persists_outside_hidden_inode() {
     assert_eq!(got.dqb_curinodes, want.dqb_curinodes);
     assert_eq!(got.dqb_btime, want.dqb_btime);
     assert_eq!(got.dqb_itime, want.dqb_itime);
+    check_disk(&sb2, &disk, "named-quota-lifecycle");
 }
 
 #[test]
 fn named_project_quota_file_growth_is_not_quota_accounted_to_itself() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount(quota_disk());
+    let (m, sb) = mount_result(common::project_quota::named_disk()).expect("rw project-id mount");
     let qfile = m.state().create_at(b"/visible-grow.quota", 0o600).expect("create visible quota");
     let qino = qfile.ino() as u32;
     m.state().mount.write_at(qino, 0, &empty_project_quota_file()).expect("seed visible quota");
@@ -433,8 +384,8 @@ fn named_project_quota_file_growth_is_not_quota_accounted_to_itself() {
     sb.s_op.quota_on(&sb, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&qpath)).expect("quota_on visible");
 
     let owner = Kqid::project(0);
-    let before_quota = vfs::quota_getquota(&sb, owner).expect("owner quota before visible write");
     let before_blocks = m.state().mount.read_inode(qino).expect("raw visible quota before write").i_blocks;
+    let before_quota = vfs::quota_getquota(&sb, owner).expect("owner quota before visible write");
     vfs::quota_setquota(&sb, Kqid::project(88), MemDqblk { dqb_curspace: 4096, ..MemDqblk::new() }).expect("dirty new visible record");
     vfs::quota_sync(&sb, vfs::QuotaType::Project).expect("sync visible quota file");
 
@@ -448,8 +399,7 @@ fn named_project_quota_file_growth_is_not_quota_accounted_to_itself() {
 #[test]
 fn named_project_quota_file_rejects_encrypted_inode_like_linux() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    let (m, sb) = mount(disk);
+    let (m, sb) = mount_result(common::project_quota::named_disk()).expect("rw project-id mount");
     let qfile = m.state().create_at(b"/visible-encrypted.quota", 0o600).expect("create visible quota");
     m.state().mount.write_at(qfile.ino() as u32, 0, &empty_project_quota_file()).expect("seed visible quota");
     qfile.set_i_flags(qfile.i_flags() | vfs::inode::S_ENCRYPTED);
@@ -459,13 +409,19 @@ fn named_project_quota_file_rejects_encrypted_inode_like_linux() {
 }
 
 #[test]
-fn hidden_project_quota_v0_uses_v2r0_records() {
+fn named_project_quota_v0_uses_v2r0_records() {
     common::boot_hosted_pmm();
-    let disk = quota_disk();
-    let (m, sb) = mount(disk.clone());
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file_version(V2_VERSION_V0)).expect("seed v0 quota file");
+    let disk = common::project_quota::named_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw project-id mount");
+    let qfile = m.state().create_at(b"/visible-v0.quota", 0o600).expect("create visible v0 quota");
+    m.state().mount.write_at(qfile.ino() as u32, 0,
+        &empty_project_quota_file_version(V2_VERSION_V0)).expect("seed visible v0 quota");
+    let root = sb.s_root().expect("root dentry");
+    let qpath = vfs::path_lookup_path(root.clone(), root, "/visible-v0.quota",
+        vfs::LookupFlags::default()).expect("resolve visible v0 quota");
+    sb.s_op.quota_on(&sb, vfs::QuotaType::Project, vfs::QFMT_VFS_V0, Some(&qpath))
+        .expect("quota_on visible v0");
 
-    sb.s_op.quota_on(&sb, vfs::QuotaType::Project, 0, None).expect("quota_on v0");
     assert_eq!(vfs::quota_getfmt(&sb, vfs::QuotaType::Project).expect("fmt"), vfs::QFMT_VFS_V0);
     let qid = Kqid::project(55);
     let want = MemDqblk {
@@ -484,8 +440,12 @@ fn hidden_project_quota_v0_uses_v2r0_records() {
     vfs::quota_off(&sb, vfs::QuotaType::Project).expect("quota_off v0");
     drop(sb); drop(m);
 
-    let (_m2, sb2) = mount(disk);
-    sb2.s_op.quota_on(&sb2, vfs::QuotaType::Project, vfs::QFMT_VFS_V0, None).expect("quota_on v0 remount");
+    let (_m2, sb2) = mount_result(disk.clone()).expect("remount project-id filesystem");
+    let root2 = sb2.s_root().expect("remount root dentry");
+    let qpath2 = vfs::path_lookup_path(root2.clone(), root2, "/visible-v0.quota",
+        vfs::LookupFlags::default()).expect("resolve visible v0 quota after remount");
+    sb2.s_op.quota_on(&sb2, vfs::QuotaType::Project, vfs::QFMT_VFS_V0, Some(&qpath2))
+        .expect("quota_on visible v0 remount");
     let got = vfs::quota_getquota(&sb2, qid).expect("getquota v0 remount");
     assert_eq!(got.dqb_bhardlimit, want.dqb_bhardlimit);
     assert_eq!(got.dqb_bsoftlimit, want.dqb_bsoftlimit);
@@ -495,4 +455,5 @@ fn hidden_project_quota_v0_uses_v2r0_records() {
     assert_eq!(got.dqb_curinodes, want.dqb_curinodes);
     assert_eq!(got.dqb_btime, want.dqb_btime);
     assert_eq!(got.dqb_itime, want.dqb_itime);
+    check_disk(&sb2, &disk, "named-v0-quota-lifecycle");
 }

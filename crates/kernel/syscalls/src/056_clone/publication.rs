@@ -48,16 +48,14 @@ pub(super) fn commit(
 }
 
 /// Complete the post-publication vfork parent wait. # C: O(N_wakeups)
-pub(super) fn finish(child: Arc<sched::Task>, vfork: bool, child_event_msg: u64) {
-    if !vfork { drop(child); return; }
-    let watch = Arc::clone(&child);
-    drop(child);
-    // SAFETY: process context; watch retains the child through completion.
-    let completed = unsafe { sched::live::wait_for_vfork_done(&watch) };
-    drop(watch);
-    if completed {
-        crate::ptrace::stop::ptrace_event(
-            crate::s101_ptrace_uapi::EVENT_VFORK_DONE, child_event_msg);
+pub(super) fn finish(parent: &sched::Task, child: Arc<sched::Task>, vfork: bool) {
+    if !vfork { return; }
+    // SAFETY: process context; the child remains live through completion.
+    let completed = unsafe { sched::live::wait_for_vfork_done(&child) };
+    let event = crate::s101_ptrace_uapi::EVENT_VFORK_DONE;
+    let opts = parent.ptrace_options.load(core::sync::atomic::Ordering::Acquire);
+    if completed && crate::s101_ptrace_event::event_enabled(opts, event) {
+        crate::ptrace::stop::ptrace_event(event, parent.ptrace_pid_message(&child));
     }
 }
 

@@ -27,7 +27,7 @@
 // Ungated on purpose: this is the decision logic, and a target-gated module
 // would compile its tests away silently.
 
-use alloc::sync::Arc;
+
 use alloc::vec::Vec;
 
 use super::{UnixPair, UnixRing, UnixStreamSendError};
@@ -197,7 +197,7 @@ impl UnixPair {
 
     /// Out-of-band send with no ancillary data. # C: O(1)
     pub fn write_oob_byte(&self, end: UnixEnd, byte: u8) -> Result<usize, UnixStreamSendError> {
-        self.write_oob(end, byte, GcRights::from_files(Vec::<Arc<vfs::File>>::new()), None,
+        self.write_oob(end, byte, GcRights::from_files(Vec::<vfs::FileRef>::new()), None,
             usize::MAX)
     }
 }

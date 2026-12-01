@@ -106,13 +106,13 @@ fn x86_user_trap_hook(regs: &mut hal_x86_64::PtRegs) -> bool {
 /// # Ctx: kernel-mode tail of sync handler, IRQs masked
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-pub unsafe extern "C" fn oxide_arm_arm_singlestep(frame_ptr: *mut u8) {
+pub unsafe extern "C" fn oxide_arm_arm_singlestep(frame_ptr: *mut u8, stepped: bool) {
     let cur = match sched::current() { Some(c) => c, None => return };
     if cur.security.singlestep.load(Ordering::Acquire) == 0 { return; }
     // SAFETY: per fn contract; the SPSR slot is an aligned u64 within the 288 B frame we own.
     unsafe {
         let spsr_ptr = frame_ptr.add(FRAME_SPSR_OFF) as *mut u64;
-        *spsr_ptr |= SPSR_SS;
+        if stepped { *spsr_ptr &= !SPSR_SS; } else { *spsr_ptr |= SPSR_SS; }
     }
     // Set MDSCR_EL1.SS (bit 0) so the CPU treats SPSR.SS as
     // single-step rather than ignoring it. Stays set across the
@@ -223,12 +223,6 @@ pub unsafe extern "C" fn oxide_arm_software_step_handler(frame_ptr: *mut u8) -> 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
 pub unsafe extern "C" fn oxide_arm_undef_handler(frame_ptr: *mut u8) -> u64 {
-    // Point the SVC-frame accessors at THIS fault frame. The per-task
-    // svc_frame slot still holds the last *syscall's* frame (F206), so the
-    // work loop's frame builder would otherwise rewrite the wrong frame.
-    hal_aarch64::set_current_svc_frame(frame_ptr as u64);
-    let Some(cur) = sched::current() else { return 0 };
-    cur.security.svc_frame.store(frame_ptr as u64, Ordering::Release);
     // SAFETY: frame_ptr is the 288 B frame; x0 at offset 0, ELR at FRAME_ELR_OFF.
     let (saved_x0, elr) = unsafe {
         (core::ptr::read_volatile(frame_ptr.add(FRAME_X0_OFF) as *const u64),

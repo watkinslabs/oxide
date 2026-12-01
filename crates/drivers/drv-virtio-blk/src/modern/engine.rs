@@ -207,6 +207,7 @@ impl BlkState {
 }
 
 impl BlockDevice for BlkState {
+    fn is_read_only(&self) -> bool { self.read_only }
     fn block_size(&self) -> u32 { self.blk_size }
 
     /// The topology, carrying the negotiated cache mode as a queue FACT.
@@ -228,6 +229,7 @@ impl BlockDevice for BlkState {
     }
 
     fn submit(&self, mut request: BlockRequest, completion: BlockCompletion) {
+        if let Err(e) = self.check_write_access(request.op) { completion(request, Err(e)); return; }
         if let Some((type_, sector, is_in, is_flush, data_len)) = self.owned_request_plan(&mut request) {
             let q = self.queue_for(request.polled);
             match self.post_owned_request(q, request, completion, type_, sector, is_in, is_flush, data_len) {
@@ -243,6 +245,7 @@ impl BlockDevice for BlkState {
     }
 
     fn submit_sync(&self, req: &mut BlockRequest) -> KResult<()> {
+        self.check_write_access(req.op)?;
         let sec = blk::VIRTIO_BLK_SECTOR_BYTES as usize;
         match req.op {
             BlockOp::Flush => self.issue_flush(),

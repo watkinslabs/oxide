@@ -43,6 +43,7 @@ impl AddressSpace {
                 let vma_off = (va_page - vma.start.as_u64()) as u64;
                 let file_off = backing_off.saturating_add(vma_off);
                 let page = PAGE_SIZE_BYTES as usize;
+                let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                 // DIAG (debug-atexit): every File-arm ENTRY in the lib arena —
                 // proves whether the arm runs at all for a given (ino,foff) and
                 // which sub-branch (shmem vs fill) it takes. If a corrupted
@@ -75,7 +76,8 @@ impl AddressSpace {
                 // Device mappings install their owner frame for both mapping
                 // types. Page-cache frames do so only for MAP_SHARED; private
                 // file mappings retain the read-copy COW path below.
-                let direct = if let Some(pa) = backing.direct_frame(file_off) {
+                let device_frame = backing.direct_frame(file_off);
+                let direct = if let Some(pa) = device_frame {
                     Some((pa, false))
                 } else if vma.flags.contains(VmaFlags::SHARED) {
                     // A DAX frame is already the persistent object, so it has
@@ -127,18 +129,23 @@ impl AddressSpace {
                     if crate::recency::vma_has_recency(vma.flags, backing.noreuse()) {
                         mark_referenced(spa);
                     }
-                    let pte_flags = vma.page_flags() | wp;
+                    let mut pte_flags = vma.page_flags() | wp;
+                    // A shared file read installs a clean leaf. Its first store
+                    // must fault so the filesystem can admit and dirty the page.
+                    if device_frame.is_none() && vma.flags.contains(VmaFlags::SHARED)
+                        && !matches!(access, FaultAccess::Write) {
+                        pte_flags.remove(hal::PageFlags::WRITE);
+                    }
                     // SAFETY: `va_page` is page-aligned and `spa` is a resident page-cache frame
                     // this fault holds a reference on — either already held by the backing lookup
                     // or taken by the `inc_ref` above — so it stays live until the install wins.
                     let installed = unsafe {
-                        self.map_if_absent::<M>(Va(va_page), Pa(spa), pte_flags, PageSize::P4K)
+                        self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
                     };
-                    if !installed {
+                    if installed != Ok(true) {
                         dec_ref(spa);
-                        return Ok(());
+                        return installed.map(|_| ());
                     }
-                    self.accounting.install_pte(&vma);
                     if around_ok && !matches!(access, FaultAccess::Write) {
                         // SAFETY: the demand leaf is committed and the same
                         // live MMU/PMM callbacks govern adjacent PTE installs.
@@ -441,13 +448,12 @@ impl AddressSpace {
                 // from the backing file; the fault owns the only reference to it, and returns
                 // that reference via `dec_ref` if a sibling fault won the slot instead.
                 let installed = unsafe {
-                    self.map_if_absent::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
+                    self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K, || snapshot.current())
                 };
-                if !installed {
+                if installed != Ok(true) {
                     dec_ref(pa);
-                    return Ok(());
+                    return installed.map(|_| ());
                 }
-                self.accounting.install_pte(&vma);
                 if around_ok && !matches!(access, FaultAccess::Write) {
                     // SAFETY: the demand leaf is committed and the same live
                     // MMU/PMM callbacks govern adjacent PTE installs.

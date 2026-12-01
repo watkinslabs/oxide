@@ -12,7 +12,7 @@ const FIFO_INO: u64 = 0xf1f0_1000;
 /// calculation below is derived from that capacity: `PIPE_BUF` is the atomic
 /// unit, never the size of the ring, and a test that assumes the two are equal
 /// stops testing what its name says the moment the default size moves.
-fn pipe(flags: OpenFlags) -> (Arc<File>, Arc<File>, usize) {
+fn pipe(flags: OpenFlags) -> (vfs::FileRef, vfs::FileRef, usize) {
     let ino = fs::pipe::make_pipe_inode().expect("pipe inode");
     let p = fs::pipe::pipe_data(&ino).expect("pipe data");
     p.readers.store(1, Ordering::Release);
@@ -61,7 +61,7 @@ fn direct_fifo_vector_is_one_packet() {
     let ino = vfs::make_fifo_inode(FIFO_INO, 0o600, Weak::new());
     let flags = OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK | OpenFlags::O_DIRECT;
     let fop = fs::pipe::fifo_open(&ino, flags.bits()).expect("fifo open");
-    let file = File::new_at_fop(Arc::clone(&ino), Dentry::new_root(ino), flags, 0, vfs::FileCred::root(), fop);
+    let file = File::new_at_fop(Arc::clone(&ino), Dentry::new_root(ino), flags, 0, vfs::FileCred::root(), fop).unwrap();
     assert_eq!(file.write_iter(&[b"ab", b"cd"]), Ok(4));
 
     let mut head = [0u8; 2];

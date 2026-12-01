@@ -20,7 +20,7 @@ use super::permission::inode_permission;
 ///   3. write + search (`MAY_WRITE | MAY_EXEC`) on the parent.
 /// # C: O(ngroups)
 pub fn may_create(dir: &InodeRef, cred: &Cred) -> KResult<()> {
-    if dir.i_flags() & crate::inode::S_DEAD != 0 { return Err(VfsError::Enoent); }
+    dir.check_live_dir()?;
     if !id_representable(cred.uid) || !id_representable(cred.gid) {
         return Err(VfsError::Eoverflow);
     }

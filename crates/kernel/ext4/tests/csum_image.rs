@@ -150,3 +150,66 @@ fn verify_rejects_corruption() {
     gdt[0x00] ^= 0xFF;
     assert!(!ext4::csum::verify_group_desc_csum(&m.sb, 0, &gdt), "corrupted gd rejected");
 }
+
+#[test]
+fn inode_checksum_scope_matches_creator_and_slot_width() {
+    use ext4::csum::{stamp_inode_csum, verify_inode_csum};
+    use ext4::superblock::{RO_COMPAT_METADATA_CSUM, Superblock};
+
+    let mut super_raw = IMAGE[1024..2048].to_vec();
+    let mut sb = Superblock::parse(&super_raw).unwrap();
+    let mut raw = [0u8; 256];
+    raw[..2].copy_from_slice(&0o100644u16.to_le_bytes());
+    raw[0x1a..0x1c].copy_from_slice(&1u16.to_le_bytes());
+    raw[0x80] = 32;
+    stamp_inode_csum(&sb, 13, &mut raw);
+    assert!(verify_inode_csum(&sb, 13, &raw));
+    for (byte, bit) in [(0x7c, 1), (0x83, 0x80), (0, 2), (200, 1)] {
+        raw[byte] ^= bit;
+        assert!(!verify_inode_csum(&sb, 13, &raw));
+        raw[byte] ^= bit;
+        assert!(verify_inode_csum(&sb, 13, &raw));
+    }
+
+    for (width, extra) in [(256, 0), (256, 4), (128, 0)] {
+        sb.inode_size = width;
+        raw[0x80] = extra;
+        raw[0x82..0x84].copy_from_slice(&0xbeefu16.to_le_bytes());
+        stamp_inode_csum(&sb, 13, &mut raw);
+        assert!(verify_inode_csum(&sb, 13, &raw));
+        if extra == 0 { assert_eq!(&raw[0x82..0x84], &0xbeefu16.to_le_bytes()); }
+        raw[0x7d] ^= 1;
+        assert!(!verify_inode_csum(&sb, 13, &raw));
+    }
+
+    super_raw[0x48..0x4c].copy_from_slice(&1u32.to_le_bytes());
+    let hurd = Superblock::parse(&super_raw).unwrap();
+    let mut disabled = Superblock::parse(&IMAGE[1024..2048]).unwrap();
+    disabled.feature_ro_compat &= !RO_COMPAT_METADATA_CSUM;
+    for fs in [hurd, disabled] {
+        let original = raw;
+        assert!(verify_inode_csum(&fs, 13, &raw));
+        stamp_inode_csum(&fs, 13, &mut raw);
+        assert_eq!(raw, original);
+    }
+}
+
+#[test]
+fn append_and_write_reject_the_same_corrupt_inode_slot() {
+    let m = ext4::Mount::open(build_disk()).unwrap();
+    let ino = m.create_file(2, b"bad-append-slot", 0o644, 0, 0).unwrap();
+    let (good, offset) = m.read_inode_bytes(ino).unwrap();
+    let mut bad = good.clone();
+    bad[0x08] ^= 1;
+    assert!(!ext4::csum::verify_inode_csum(&m.sb, ino, &bad));
+    let free = m.state_free_blocks();
+    let map = m.extent_map(ino).unwrap();
+    m.metadata_write(offset, &bad).unwrap();
+    let data = vec![0x61; m.sb.block_size as usize];
+    assert_eq!(m.append_block(ino, &data), Err(ext4::MountError::BadChecksum));
+    assert_eq!(m.write_at(ino, 0, &data), Err(ext4::MountError::BadChecksum));
+    assert_eq!(m.read_inode_bytes(ino).unwrap().0, bad, "rejection cannot heal or overwrite the corrupt slot");
+    assert_eq!(m.state_free_blocks(), free);
+    m.metadata_write(offset, &good).unwrap();
+    assert_eq!(m.extent_map(ino).unwrap(), map);
+}

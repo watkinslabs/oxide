@@ -31,7 +31,7 @@ hal-aarch64 = { path = "../../arch/hal-aarch64" }
 conformance = { path = "../conformance" }
 uaccess     = { path = "../uaccess" }
 libc        = "0.2"
-sched       = { path = "../sched" }
+sched       = { path = "../sched", features = ["hosted"] }
 nscg        = { path = "../nscg" }
 timekeeper  = { path = "../timekeeper" }
 

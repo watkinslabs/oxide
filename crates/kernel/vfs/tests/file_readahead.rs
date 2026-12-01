@@ -20,7 +20,7 @@ impl FileOps for RegOps {
     fn read(&self, _inode: &Inode, _o: u64, b: &mut [u8]) -> KResult<usize> { Ok(b.len()) }
 }
 
-fn file() -> Arc<File> {
+fn file() -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(11, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(RegOps)).build();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new(ino, d, OpenFlags::O_RDONLY)

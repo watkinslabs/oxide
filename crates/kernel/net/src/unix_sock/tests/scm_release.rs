@@ -3,7 +3,7 @@ use super::*;
 use alloc::sync::Arc;
 
 fn socket_file(kind: crate::sock::SockKind, receiver: &GcNode)
-    -> (Arc<vfs::File>, Arc<crate::sock::InetSocket>)
+    -> (vfs::FileRef, Arc<crate::sock::InetSocket>)
 {
     let socket = Arc::new(crate::sock::InetSocket::new_unix());
     *socket.kind.lock() = kind;
@@ -14,7 +14,7 @@ fn socket_file(kind: crate::sock::SockKind, receiver: &GcNode)
     (file, socket)
 }
 
-fn self_cycle() -> (Arc<vfs::File>, alloc::sync::Weak<vfs::File>) {
+fn self_cycle() -> (vfs::FileRef, vfs::WeakFile) {
     let pair = UnixPair::new();
     let (file, _) = socket_file(crate::sock::SockKind::Unix(pair.clone(), UnixEnd::A),
         &pair.gc_node(UnixEnd::A));
@@ -24,7 +24,7 @@ fn self_cycle() -> (Arc<vfs::File>, alloc::sync::Weak<vfs::File>) {
     (file, weak)
 }
 
-fn assert_rooted(weak: &alloc::sync::Weak<vfs::File>) {
+fn assert_rooted(weak: &vfs::WeakFile) {
     collect_scm_rights();
     assert!(weak.upgrade().is_some(), "queued external edge roots the cycle");
 }

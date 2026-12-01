@@ -46,11 +46,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root_ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "atimefs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_dir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_dir(self.root_ino))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -307,4 +307,21 @@ fn a_repeat_touch_in_the_same_tick_is_a_no_op() {
     assert_eq!(ino.atime().unwrap(), ts(NOW_SEC));
     assert_eq!(ino.ctime().unwrap(), ctime_after_first,
         "an atime-only update never moves ctime");
+}
+
+#[test]
+fn frozen_superblock_read_skips_atime_without_waiting() {
+    let _g = guard();
+    let mnt_id = mount_with("/frozen-atime", 0xAD, MS_STRICTATIME);
+    let mnt = vfs::mount::mount_by_id(mnt_id).unwrap();
+    let ino = InodeBuilder::new(0x2001, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
+        .sb(Arc::downgrade(mnt.sb())).times(ts(1), ts(2), ts(3)).build();
+    assert_eq!(mnt.sb().freeze_super(), Ok(()));
+    touch_atime(mnt_id, &ino);
+    assert_eq!(ino.atime(), Some(ts(1)), "reads cannot mutate a frozen snapshot");
+    assert_eq!(mnt.sb().sb_writers(), 0);
+    assert_eq!(mnt.sb().thaw_super(), Ok(()));
+    touch_atime(mnt_id, &ino);
+    assert_eq!(ino.atime(), Some(ts(NOW_SEC)));
+    assert_eq!(mnt.sb().sb_writers(), 0);
 }

@@ -5,7 +5,7 @@
 // and shebang-chain resolution.
 //
 // SvcFrame note (aarch64): the aarch64 execve_inner patches the
-// saved SVC frame via `hal_aarch64::current_svc_frame()` so the
+// saved SVC frame via `crate::arch_frame::current_svc_frame()` so the
 // eret epilogue restores ELR_EL1 / SP_EL0 / SPSR_EL1 / x0 from the
 // live saved tail — see the per-arch `execve_inner` in
 // 059_execve.rs.
@@ -73,7 +73,7 @@ pub(crate) fn reset_caught_signals(cur: &sched::Task) {
 /// execve(2) "the set of signals pending is preserved across execve".
 /// # SAFETY: running task on this CPU, preempt-off; sole writer to
 /// every slot per `13§5` single-mutator invariant.
-/// # C: O(N_timers) — bounded by `PosixTimer::SLOTS` (32).
+/// # C: O(N_timers + wall queue removals).
 pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     use core::sync::atomic::Ordering;
     // Linux `begin_new_exec`: `me->flags &= ~PF_FORKNOEXEC`. A parent may only
@@ -112,26 +112,7 @@ pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     // POSIX timers do not survive execve. Remove their ordered deadline
     // entries before clearing process-owned timer state.
     sched::timers::clear_process_timers(cur);
-    // RT signal queues — drain. The siginfos hold sigval_t.ptr values
-    // that would point into the old AS. SAFETY: spinlock locks here,
-    // single-CPU UP; the lock guards the per-task queue array.
-    {
-        let mut g = cur.sigqueue.lock();
-        for q in g.iter_mut() { q.clear(); }
-    }
-}
-
-/// Linux `begin_new_exec`'s tail: `ptrace_event(PTRACE_EVENT_EXEC, old_vpid)`.
-/// A tracer that set `PTRACE_O_TRACEEXEC` stops here with the pre-exec pid as
-/// the event message; a classically-attached tracee whose tracer did not set
-/// it gets the legacy bare `SIGTRAP` instead. Runs at the very end of the
-/// arch execve so the tracer inspects the FULLY installed image.
-/// # Sleeps: yes when the tracer is listening.
-/// # C: O(N_schedule) when the event is reported
-pub(crate) fn ptrace_exec_event(cur: &sched::Task) {
-    use core::sync::atomic::Ordering;
-    let old_vpid = cur.security.vtgid.load(Ordering::Acquire) as u64;
-    crate::ptrace::stop::ptrace_event(crate::s101_ptrace_uapi::EVENT_EXEC, old_vpid);
+    cur.clear_queued_records();
 }
 
 /// Linux `PATH_MAX` (`limits.h`): the largest pathname execve accepts,
@@ -269,9 +250,12 @@ pub(crate) fn resolve_shebang_chain(
 /// out of it, so the program's own text and data are file-backed mappings
 /// rather than private memory with nothing behind them.
 /// # C: O(1)
-pub(crate) fn image_backing(vp: &vfs::VfsPath) -> alloc::sync::Arc<dyn vmm::FileBacking> {
-    let path = vp.dentry.dentry_path(None);
-    crate::mmap_file::InodeFileBacking::new_named(vp.inode.clone(), path.into_bytes())
+pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
+    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
+        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
+    let file = vfs::file::open_file_path(&vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
+    let path = file.dentry().dentry_path(None);
+    Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
 }
 
 /// Open the pathname a PT_INTERP names through the same `do_open_execat` gate
@@ -281,16 +265,16 @@ pub(crate) fn image_backing(vp: &vfs::VfsPath) -> alloc::sync::Arc<dyn vmm::File
 /// # C: O(components) + O(size/PAGE)
 pub(crate) fn open_interp(path: &[u8]) -> Option<elf_load::InterpImage> {
     let (blob, vp) = crate::pathresolve::open_exec(path).ok()?;
-    let dev = vp.inode.fsid();
-    Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp)), dev })
+    let dev = vp.inode().fsid();
+    Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp).ok()?), dev })
 }
 
-/// Total argv+envp payload accepted, matching the reference's per-exec budget.
+/// Aggregate payload ceiling enforced by this argument-vector reader.
 const ARG_MAX_BYTES: usize = 128 * 1024;
 /// Pointers walked in one argv/envp array before the walk is refused.
 const ARG_MAX_ENTRIES: usize = 1024;
-/// Longest single argument or environment string.
-const ARG_MAX_STR: u64 = 4096;
+/// Per-string limit including the terminating NUL for both argv and envp.
+const ARG_MAX_STR: u64 = 32 * hal::PAGE_SIZE_BYTES;
 
 /// Walk one NULL-terminated user array of string pointers (argv or envp) and
 /// copy every string it names into kernel storage, accumulating the shared byte

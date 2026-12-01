@@ -16,7 +16,7 @@ use crate::user_mem as um;
 fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// Resolve one fd to its open file description. # C: O(1)
-fn fd_file(fd: i32) -> Result<alloc::sync::Arc<vfs::File>, i64> {
+fn fd_file(fd: i32) -> Result<vfs::FileRef, i64> {
     let cur = sched::live::current().ok_or(errno(Errno::Ebadf))?;
     // SAFETY: fd_table slot single-mutator per `13§5`; running task on this CPU; Arc clone.
     let fdt = unsafe { cur.fd_table_ref() }.ok_or(errno(Errno::Ebadf))?.clone();

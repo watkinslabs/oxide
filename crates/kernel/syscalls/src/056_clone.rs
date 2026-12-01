@@ -92,6 +92,8 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
                 None    => return errno(Errno::Enomem),
             }
         };
+        // SAFETY: new_root was just allocated above and has never run on a CPU.
+        let root_owner = unsafe { vmm::UnpublishedRoot::new(new_root, pmm::user_as::free_unpublished_root, pmm::user_as::mmdrop) };
         let hhdm = pmm::user_as::hhdm_offset();
         // F157: COW fork (Linux's fork-time page-table COW semantic). Walks parent
         // PT, bumps struct-page refcount via inc_ref, maps same PA
@@ -103,7 +105,9 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         // sharing (a shared frame mapped writable); if not, fork is exonerated.
         #[cfg(all(target_arch = "x86_64", feature = "debug-eager-fork"))]
         let res = parent_mm.fork_copy_pages::<hal_x86_64::mmu_ops::X86Mmu, _>(
-            new_root, hhdm, pmm::setup::alloc_one_frame);
+            new_root, hhdm, pmm::setup::alloc_one_frame,
+            // SAFETY: the eager copy never installed this fresh leaf.
+            |pa| unsafe { pmm::setup::dec_and_maybe_free_frame(pa) });
         #[cfg(all(target_arch = "x86_64", not(feature = "debug-eager-fork")))]
         let res = loop {
             let parked = core::cell::Cell::new(false);
@@ -168,10 +172,11 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         };
         match res {
             Ok(m) => {
-                pmm::user_as::install_teardown(&m);
+                root_owner.publish(&m, pmm::user_as::exit_mmap);
                 m
             }
-            Err(_) => return errno(Errno::Enomem),
+            Err(vmm::Error::NoMem) => return errno(Errno::Enomem),
+            Err(_) => return errno(Errno::Efault),
         }
     };
     let child_tid = sched::live::next_tid();
@@ -314,7 +319,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     io_context::inherit(cur, &child, flags);
 
     let child_sigactions = if (flags & CLONE_CLEAR_SIGHAND) != 0 {
-        alloc::sync::Arc::new(sched::SigActions::new())
+        alloc::sync::Arc::new(cur.sigactions_ref().fork_clone_cleared())
     } else if (flags & CLONE_SIGHAND) != 0 {
         cur.sigactions_arc()
     } else {
@@ -428,10 +433,6 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         flags, exit_signal as u64, cur.traced_by.load(Ordering::Acquire) != 0,
         cur.ptrace_options.load(Ordering::Acquire));
     crate::ptrace::stop::init_task(cur, &child, traced_event);
-    // The message `PTRACE_GETEVENTMSG` reports for a fork/vfork/clone event is
-    // the CHILD's pid as the tracer's pid namespace numbers it.
-    let child_event_msg = child.security.vtid.load(Ordering::Acquire) as u64;
-
     // Linux `wake_up_new_task`: the child is now fully built — vtgid, fd
     // table, sigmask, CLONE_SETTLS FS_BASE, and the set_child_tid writes are
     // all final. ONLY now make it schedulable, so no CPU (SMP) can pick it up
@@ -465,9 +466,9 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // ptracer" — the fork/vfork/clone event stop is reported AFTER
     // `wake_up_new_task`, so a tracer that resumes us on the event finds the
     // child already alive and already stopped at its own attach point.
-    if let Some(ev) = traced_event { crate::ptrace::stop::ptrace_event(ev, child_event_msg); }
+    if let Some(ev) = traced_event { crate::ptrace::stop::ptrace_event(ev, cur.ptrace_pid_message(&child)); }
 
-    publication::finish(child, (flags & CLONE_VFORK) != 0, child_event_msg);
+    publication::finish(cur, child, (flags & CLONE_VFORK) != 0);
 
     // Return the child's vpid to the parent (Linux: clone/fork returns the
     // child's TID == its PID for a new process). vtid==vtgid for a forked

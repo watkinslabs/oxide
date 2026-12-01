@@ -8,8 +8,8 @@ pub fn targets(online: CpuMask, me: usize) -> CpuMask { online.without(CpuMask::
 
 /// Whether every requested CPU has entered the terminal stop handler.
 /// # C: O(words)
-pub fn converged(stopped: CpuMask, requested: CpuMask) -> bool {
-    requested.without(stopped).is_empty()
+pub fn converged(online: CpuMask, requested: CpuMask) -> bool {
+    online.intersect(requested).is_empty()
 }
 
 /// One-second-equivalent clock-free wait. Terminal callers have already
@@ -28,8 +28,7 @@ pub fn stop_other_cpus(me: usize) -> bool {
     hal::smp_call::call_function_many(requested.as_words(), hal::smp_call::CallKind::Stop, 0, false);
     let mut spun = 0u64;
     while spun < STOP_SPIN_BUDGET {
-        let stopped = CpuMask::from_words(&hal::smp_call::stopped_words());
-        if converged(stopped, requested) { return true; }
+        if converged(super::online_cpumask(), requested) { return true; }
         core::hint::spin_loop();
         spun += 1;
     }
@@ -48,8 +47,8 @@ mod tests {
         let requested = targets(mask(0b1111), 2);
         assert_eq!(requested, mask(0b1011));
         assert!(!converged(mask(0b0011), requested));
-        assert!(converged(mask(0b1011), requested));
-        assert!(converged(mask(0b1111), requested), "unrequested stopped CPUs are harmless");
+        assert!(!converged(mask(0b1111), requested));
+        assert!(converged(mask(0b0100), requested), "the caller remains online");
     }
 
     #[test]

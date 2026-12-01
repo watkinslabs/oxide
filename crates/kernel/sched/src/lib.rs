@@ -74,6 +74,7 @@ pub mod ldt;
 pub mod exit_to_user;
 pub mod syscall_work;
 pub mod landlock_tsync;
+pub mod task_work;
 pub mod selinux_label;
 pub mod pid;
 pub mod thread_group;
@@ -179,21 +180,19 @@ pub enum Error {
 
 pub type KResult<T> = core::result::Result<T, Error>;
 
-// Kernel-installed `current task` accessor. The per-CPU "current"
-// pointer lives in the kernel module (it depends on per-CPU state
-// the sched crate doesn't own — gs_base on x86, tpidr_el1 on arm).
-// Other workspace crates that need `current()` (security, nscg,
-// drivers) consume it through this hook so they don't have to
-// import kernel-internal modules.
 use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "oxide-kernel")]
+pub use live::current;
+
+#[cfg(not(target_os = "oxide-kernel"))]
 static CURRENT_HOOK: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(target_os = "oxide-kernel"))]
 pub type CurrentFn = fn() -> Option<&'static Task>;
 pub type AllocationContextFn = fn(&Task, bool);
 static ALLOCATION_CONTEXT_HOOK: AtomicU64 = AtomicU64::new(0);
 
-/// Install the per-CPU `current` accessor. Called once at boot from
-/// the kernel module that owns the per-CPU state.
-/// # C: O(1)
+/// Install the task provider for a hosted harness. # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
 pub fn set_current_hook(f: CurrentFn) {
     CURRENT_HOOK.store(f as u64, Ordering::Release);
 }
@@ -217,6 +216,7 @@ pub fn install_task_allocation_context(task: &Task, kernel: bool) {
 /// Returns the running task on this CPU, or `None` if unset (host
 /// tests, pre-init).
 /// # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
 pub fn current() -> Option<&'static Task> {
     let h = CURRENT_HOOK.load(Ordering::Acquire);
     if h == 0 { return None; }
@@ -368,7 +368,7 @@ pub fn halt_forever() -> ! {
         // on the whole word, so this CPU can never take a wakeup again. The
         // check sits at the moment the CPU gives up looking for work, which is
         // the last point the count is still attributable.
-        #[cfg(feature = "debug-preempt")] preempt::debug::check_idle(preempt::preempt_count());
+        preempt::debug::check_idle(preempt::preempt_count());
         // RCU quiescent state (`06§3.5`): an idle CPU holds no read-side
         // lock — entering idle is a QS (Linux `rcu_idle_enter`). One atomic
         // bump before parking lets a grace period complete on the UP runtime.
@@ -394,6 +394,17 @@ struct LiveIdleCpu;
 
 #[cfg(target_os = "oxide-kernel")]
 impl idle::IdleOps for LiveIdleCpu {
+    /// # C: O(1)
+    fn disable_irqs(&mut self) {
+        #[cfg(target_arch = "aarch64")] use hal_aarch64::ArmIrqGate as Gate;
+        #[cfg(target_arch = "x86_64")] use hal_x86_64::X86IrqGate as Gate;
+        // SAFETY: the idle task owns the local IRQ mask until the park exits.
+        unsafe { use sync::IrqGate; let _ = Gate::save_disable(); }
+    }
+
+    /// # C: O(1)
+    fn need_resched(&self) -> bool { preempt::need_resched() }
+
     /// # C: O(1)
     fn irqs_enabled(&self) -> bool { !preempt::irqs_disabled() }
 

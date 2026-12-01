@@ -43,7 +43,10 @@ fn syscost_profiler_does_not_enable_serial_workload_traces() {
 #[test]
 fn syscall_process_irqs_close_before_return_work() {
     let dispatch = include_str!("dispatch/core.rs");
-    let enable = dispatch.find("ProcessIrqs::enable()").expect("process IRQ guard");
+    let snapshot = dispatch.find("task.record_syscall_snapshot(").expect("procfs entry snapshot");
+    let enable = dispatch.find("super::process_irq::ProcessIrqs::enable").expect("process IRQ guard");
+    assert!(snapshot < enable);
+    assert_eq!(dispatch.matches("ProcessIrqs::enable").count(), 1, "one IRQ enable on both architectures");
     let route = dispatch.find("dispatch_routed_syscall(entry, nr, &args)").expect("syscall routes");
     let close = dispatch.rfind("drop(process_irqs);").expect("IRQ guard close");
     // Match the call by receiver and leading arguments, not its whole signature:
@@ -54,7 +57,7 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(enable < route, "IRQs enabled before ordinary syscall work");
     assert!(route < close, "IRQs stay enabled through syscall work");
     assert!(close < exit, "IRQs masked before return-work flag checks");
-    assert!(dispatch.contains("drop(process_irqs);\n        sched::cpustat::user_enter();\n        return rv;"),
+    assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
         "early user-dispatch return closes the IRQ guard");
 }
 

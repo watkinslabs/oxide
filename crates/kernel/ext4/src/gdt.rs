@@ -39,7 +39,9 @@ pub struct GroupDesc {
     pub inode_table:        u64,   // LBA of this group's inode table (lo|hi merged)
     pub block_bitmap:       u64,
     pub inode_bitmap:       u64,
-    pub free_blocks_count:  u32,
+    /// Free allocation clusters. On a non-BIGALLOC filesystem one cluster is
+    /// one block; the on-disk field retains its historical `free_blocks` name.
+    pub free_clusters_count: u32,
     pub free_inodes_count:  u32,
     pub used_dirs_count:    u32,
 }
@@ -63,6 +65,15 @@ pub fn parse_descriptor(buf: &[u8], n: u32, sb: &Superblock) -> Result<GroupDesc
     if off + dsize > buf.len() {
         return Err(GdtError::BadLen);
     }
+    parse_descriptor_slot(&buf[off..off + dsize], sb)
+}
+
+/// Decode one descriptor snapshot, without a table-sized temporary.
+/// # C: O(1)
+pub fn parse_descriptor_slot(buf: &[u8], sb: &Superblock) -> Result<GroupDesc, GdtError> {
+    let dsize = desc_size_for(sb) as usize;
+    if buf.len() < dsize { return Err(GdtError::BadLen); }
+    let off = 0;
     let bbm_lo = u32::from_le_bytes([buf[off],     buf[off+1], buf[off+2], buf[off+3]]) as u64;
     let ibm_lo = u32::from_le_bytes([buf[off+4],   buf[off+5], buf[off+6], buf[off+7]]) as u64;
     let it_lo  = u32::from_le_bytes([buf[off+8],   buf[off+9], buf[off+10], buf[off+11]]) as u64;
@@ -82,7 +93,7 @@ pub fn parse_descriptor(buf: &[u8], n: u32, sb: &Superblock) -> Result<GroupDesc
         block_bitmap:      (bbm_hi << 32) | bbm_lo,
         inode_bitmap:      (ibm_hi << 32) | ibm_lo,
         inode_table:       (it_hi  << 32) | it_lo,
-        free_blocks_count: (fb_hi << 16) | fb_lo,
+        free_clusters_count: (fb_hi << 16) | fb_lo,
         free_inodes_count: (fi_hi << 16) | fi_lo,
         used_dirs_count:   (ud_hi << 16) | ud_lo,
     })
@@ -101,7 +112,7 @@ pub fn write_descriptor_counters(buf: &mut [u8], n: u32, sb: &Superblock, gd: &G
     let off = (n as usize) * dsize;
     if off + dsize > buf.len() { return Err(GdtError::BadLen); }
     buf[off+GD_OFF_FREE_BLOCKS_LO  ..off+GD_OFF_FREE_BLOCKS_LO+2]
-        .copy_from_slice(&((gd.free_blocks_count & 0xFFFF) as u16).to_le_bytes());
+        .copy_from_slice(&((gd.free_clusters_count & 0xFFFF) as u16).to_le_bytes());
     buf[off+GD_OFF_FREE_INODES_LO  ..off+GD_OFF_FREE_INODES_LO+2]
         .copy_from_slice(&((gd.free_inodes_count & 0xFFFF) as u16).to_le_bytes());
     buf[off+GD_OFF_USED_DIRS_LO    ..off+GD_OFF_USED_DIRS_LO+2]
@@ -110,7 +121,7 @@ pub fn write_descriptor_counters(buf: &mut [u8], n: u32, sb: &Superblock, gd: &G
     buf[off+GD_OFF_CHECKSUM..off+GD_OFF_CHECKSUM+2].copy_from_slice(&0u16.to_le_bytes());
     if dsize == 64 {
         buf[off+GD_OFF_FREE_BLOCKS_HI..off+GD_OFF_FREE_BLOCKS_HI+2]
-            .copy_from_slice(&((gd.free_blocks_count >> 16) as u16).to_le_bytes());
+            .copy_from_slice(&((gd.free_clusters_count >> 16) as u16).to_le_bytes());
         buf[off+GD_OFF_FREE_INODES_HI..off+GD_OFF_FREE_INODES_HI+2]
             .copy_from_slice(&((gd.free_inodes_count >> 16) as u16).to_le_bytes());
         buf[off+GD_OFF_USED_DIRS_HI  ..off+GD_OFF_USED_DIRS_HI+2]
@@ -209,6 +220,14 @@ pub fn itable_unused(buf: &[u8], n: u32, sb: &Superblock) -> u32 {
     read_itable_unused(buf, off, dsize)
 }
 
+/// Unused inode count from the same immutable descriptor snapshot.
+/// # C: O(1)
+pub fn itable_unused_slot(buf: &[u8], sb: &Superblock) -> Result<u32, GdtError> {
+    let dsize = desc_size_for(sb) as usize;
+    if buf.len() < dsize { return Err(GdtError::BadLen); }
+    Ok(read_itable_unused(buf, 0, dsize))
+}
+
 /// Post-inode-allocation descriptor upkeep for group `n`: clear the
 /// EXT4_BG_INODE_UNINIT flag and clamp `bg_itable_unused` to the new
 /// high-water mark `inodes_per_group - (bit + 1)` (never increases).
@@ -273,6 +292,7 @@ mod tests {
     fn make_sb(incompat: u32, inodes_count: u32, ipg: u32, isize: u16) -> Superblock {
         let mut b = [0u8; SUPERBLOCK_LEN];
         b[0x18..0x1C].copy_from_slice(&2u32.to_le_bytes());
+        b[0x1C..0x20].copy_from_slice(&2u32.to_le_bytes());
         b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes());
         b[0x00..0x04].copy_from_slice(&inodes_count.to_le_bytes());
         b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());

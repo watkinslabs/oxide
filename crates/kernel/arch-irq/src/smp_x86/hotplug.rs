@@ -9,14 +9,12 @@ use super::{oxide_ap_entry_64, oxide_ap_tramp, oxide_ap_tramp_cr3,
 
 pub(super) const AP_ONLINE_SPINS: u32 = 50_000_000;
 static STACKS: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
-static PERCPUS: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 static APIC_IDS: [AtomicU32; cpu::MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; cpu::MAX_CPUS];
 
 /// Retain the successful cold-start tuple for later CPU-up. # C: O(1)
-pub(super) fn retain(logical: usize, apic: u32, stack: u64, percpu: u64) {
+pub(super) fn retain(logical: usize, apic: u32, stack: u64) {
     if logical >= cpu::MAX_CPUS { return; }
     STACKS[logical].store(stack, Ordering::Relaxed);
-    PERCPUS[logical].store(percpu, Ordering::Relaxed);
     APIC_IDS[logical].store(apic, Ordering::Release);
 }
 
@@ -71,7 +69,7 @@ unsafe fn restart_cpu(logical: u32) -> bool {
     if i >= cpu::MAX_CPUS { return false; }
     let id = APIC_IDS[i].load(Ordering::Acquire);
     let stack = STACKS[i].load(Ordering::Relaxed);
-    let percpu = PERCPUS[i].load(Ordering::Relaxed);
+    let percpu = hal_x86_64::preempt_count::page_base(i) as u64;
     if id == u32::MAX || stack == 0 || percpu == 0 { return false; }
     let hhdm = pmm::user_as::hhdm_offset();
     if hhdm == 0 { return false; }

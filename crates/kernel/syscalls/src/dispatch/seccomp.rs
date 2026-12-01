@@ -25,10 +25,9 @@ use crate::s101_ptrace_uapi as ptrace_uapi;
 /// internal x86_64 translation, or every libseccomp filter compiled for arm64
 /// misses every comparison and falls through to its default action.
 /// # C: O(F x I)
-pub(super) fn seccomp_gate(nr: u64, args: &[u64; 6]) -> Option<u64> {
+pub(super) fn seccomp_gate(task: Option<&sched::Task>, nr: u64, args: &[u64; 6]) -> Option<u64> {
     // `populate_seccomp_data`'s `instruction_pointer = KSTK_EIP(current)`.
-    let ip = crate::arch_frame::current_user_pc();
-    match security::seccomp::check(nr, args, ip) {
+    match security::seccomp::check_task(task?, nr, args, crate::arch_frame::current_user_pc) {
         Verdict::Allow => None,
         Verdict::Log { syscall } => {
             audit_action(syscall, security::seccomp::SECCOMP_RET_LOG, 0);
@@ -96,7 +95,7 @@ fn kill_group_sigsys(s: &Sigsys) -> ! {
     unsafe {
         ::fs::coredump::write_for_current(Signum::Sigsys as i32,
             crate::arch_frame::current_user_regs(),
-            Some(info.payload(Signum::Sigsys as u32)));
+            Some(info.payload(Signum::Sigsys as u32)), crate::signal_dispatch::core_file::open);
     }
     sched::live::terminate_current_with_signal(Signum::Sigsys.as_u8())
 }

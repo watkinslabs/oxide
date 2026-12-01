@@ -8,7 +8,6 @@
 // registry to keep in sync: whatever wakes a poller wakes the fasync holders.
 
 extern crate alloc;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -159,7 +158,7 @@ pub fn sicode_for(sig: i32, reason: i32) -> i32 {
 /// Idempotent. `false` when the inode has no poll source — such a backend can
 /// never signal readiness, which is why it has no fasync callback
 /// either. # C: O(N) registered fds
-pub fn fasync_register(file: &Arc<File>) -> bool {
+pub fn fasync_register(file: &super::FileRef) -> bool {
     match file.inode().poll_subscribers() {
         Some(s) => { s.fasync_add(file); true }
         None => false,
@@ -325,6 +324,6 @@ impl File {
 
 /// Deliver `reason` to every fasync holder in `list`, with the list lock
 /// already dropped — the signal hook takes sched locks. # C: O(N)
-pub fn deliver(list: Vec<Arc<File>>, sig: i32, reason: i32) {
+pub fn deliver(list: Vec<super::FileRef>, sig: i32, reason: i32) {
     for f in list { f.kill_fasync(sig, reason); }
 }

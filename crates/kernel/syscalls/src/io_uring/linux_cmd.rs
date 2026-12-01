@@ -28,10 +28,13 @@ type TaskFn = unsafe extern "C" fn(IoTwReq, IoTwState);
 pub struct ExternalCmd {
     pub cmd: LinuxIoUringCmd,
     req: Arc<IoReq>,
-    file: Arc<vfs::File>,
+    callback_slot: super::iowq::jobs::Credit,
+    file: vfs::FileRef,
     abi_file: *mut c_void,
     claims: CmdClaims,
     bvecs: Spinlock<Vec<NativeBioVec>, CmdLockClass>,
+    // The last command reference releases its drain receipt after the file and vectors.
+    owner: Arc<super::iowq::Owner>,
 }
 
 impl CmdLifetime for ExternalCmd { fn claims(&self) -> &CmdClaims { &self.claims } }
@@ -50,11 +53,12 @@ impl Drop for ExternalCmd {
 impl ExternalCmd {
     /// Allocate a command whose first byte is the ABI `io_uring_cmd`.
     /// # C: O(1)
-    pub fn new(req: Arc<IoReq>, file: Arc<vfs::File>, abi_file: *mut c_void) -> Arc<Self> {
+    fn new(req: Arc<IoReq>, owner: Arc<super::iowq::Owner>, callback_slot: super::iowq::jobs::Credit,
+        file: vfs::FileRef, abi_file: *mut c_void) -> Arc<Self> {
         Arc::new(Self {
             cmd: LinuxIoUringCmd { file: abi_file, sqe: req.sqe.raw.as_ptr(), cmd_op: req.sqe.off as u32,
                 flags: req.sqe.op_flags, pdu: [0; 32], unused: [0; 8] },
-            req, file, abi_file, claims: CmdClaims::new(),
+            req, owner, callback_slot, file, abi_file, claims: CmdClaims::new(),
             bvecs: Spinlock::new(Vec::new()),
         })
     }
@@ -77,8 +81,13 @@ pub fn issue(req: &Arc<IoReq>) -> Option<super::dispatch::OpOutcome> {
         let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return Some(super::dispatch::OpOutcome::res(-(Errno::Ebadf.as_i32() as i64))); };
         match fdt.get(req.sqe.fd) { Ok(f) => f, Err(_) => return Some(super::dispatch::OpOutcome::res(-(Errno::Ebadf.as_i32() as i64))) }
     };
+    let Some(owner) = req.owner() else { return Some(super::dispatch::OpOutcome::res(-(Errno::Ecanceled.as_i32() as i64))); };
+    let callback_slot = match super::iowq::jobs::Credit::new(&owner.work, &req.ring) {
+        Ok(slot) => slot,
+        Err(e) => return Some(super::dispatch::OpOutcome::res(-(e.as_i32() as i64))),
+    };
     let Some(abi_file) = vfs::opened_chrdev_uring_file_new(&file) else { return Some(super::dispatch::OpOutcome::res(-(Errno::Eopnotsupp.as_i32() as i64))); };
-    let state = ExternalCmd::new(Arc::clone(req), Arc::clone(&file), abi_file);
+    let state = ExternalCmd::new(Arc::clone(req), owner, callback_slot, Arc::clone(&file), abi_file);
     // The driver's reference: taken here, released by the terminal completion.
     let raw = Arc::into_raw(state);
     // SAFETY: raw names the retained ExternalCmd whose first member is the
@@ -111,6 +120,25 @@ unsafe fn state(cmd: *mut LinuxIoUringCmd) -> Option<&'static ExternalCmd> {
     Some(unsafe { &*cmd.cast::<ExternalCmd>() })
 }
 
+/// The driver's retained terminal reference, transferred to the completing worker.
+/// The command allocation and ABI file are released in process context.
+pub struct DriverRef(usize);
+
+impl DriverRef {
+    pub(super) fn req(&self) -> &Arc<IoReq> {
+        // SAFETY: this token exclusively owns the driver's raw Arc until Drop.
+        unsafe { &(*(self.0 as *const ExternalCmd)).req }
+    }
+}
+
+impl Drop for DriverRef {
+    fn drop(&mut self) {
+        // SAFETY: done transfers exactly one Arc::into_raw reference into this
+        // token after winning the terminal claim. Only its destructor consumes it.
+        drop(unsafe { Arc::from_raw(self.0 as *const ExternalCmd) });
+    }
+}
+
 /// Complete exactly once, post the selected CQE width, and release ABI storage.
 /// # C: O(N_chain)
 pub unsafe extern "C" fn done(cmd: *mut LinuxIoUringCmd, ret: i32, res2: u64, _flags: u32, cqe32: bool) {
@@ -125,7 +153,9 @@ pub unsafe extern "C" fn done(cmd: *mut LinuxIoUringCmd, ret: i32, res2: u64, _f
     let Some(s) = (unsafe { claim_terminal::<ExternalCmd>(cmd.cast()) }) else { return; };
     let out = if cqe32 { super::dispatch::OpOutcome::wide(ret as i64, [res2, 0]) }
         else { super::dispatch::OpOutcome::res(ret as i64) };
-    super::iowq::run::complete_out(&s.req, out);
+    let route = s.req.completion_slot.route();
+    let driver = DriverRef(Arc::into_raw(s) as usize);
+    route.publish(super::iowq::jobs::Job::CommandDone(driver, out));
 }
 
 const IORING_URING_CMD_FIXED: u32 = 1;
@@ -199,27 +229,32 @@ pub unsafe extern "C" fn import_fixed_vec(cmd: *mut LinuxIoUringCmd, vec: *const
 pub unsafe extern "C" fn do_in_task(cmd: *mut LinuxIoUringCmd, callback: usize, _flags: u32) {
     // SAFETY: `arm_handoff` requires a live command reference the caller holds
     // across the call; a driver reaches this hook only with the command this
-    // dispatch handed it, before completing it. Unlike the reference, which
-    // runs the callback and the completion off one per-request task-work node
-    // on one task, this kernel runs the callback on a workqueue that can
-    // overlap a completion on another CPU -- so the reference the worker runs
-    // under is taken here, before the work is queued.
+    // dispatch handed it, before completing it. An IRQ can publish terminal
+    // completion before the task consumes this callback, so the handoff
+    // retains ABI storage independently until the callback returns.
     let Some(handed) = (unsafe { arm_handoff::<ExternalCmd>(cmd.cast(), callback) }) else { return; };
-    if !sched::live::workqueue::queue_work(run_task, handed as usize) { run_task(handed as usize); }
+    // SAFETY: the successful handoff owns a command reference up to the
+    // owning task consumes it. Its pending callback has a reserved queue slot.
+    let command = unsafe { &*handed };
+    let route = command.callback_slot.route();
+    let job = super::iowq::jobs::Job::Driver(handed as usize, command.req.ring.clone());
+    route.publish(job);
 }
 
-fn run_task(arg: usize) {
+pub(super) fn run_task(arg: usize) {
     // SAFETY: `arg` is the hand-off pointer `arm_handoff` returned for this one
-    // queued work item, consumed exactly once here (`queue_work` delivers each
-    // item once, and the inline fallback runs only when it queued nothing).
+    // queued work item, consumed exactly once after its task dequeues it.
     // The reference it carries keeps the command alive for this whole
     // function, including across a driver completion landing on another CPU.
     let Some((s, task)) = (unsafe { take_handoff::<ExternalCmd>(arg as *const ExternalCmd) }) else { return; };
+    let current = sched::live::current().expect("task work has a running submitter");
+    debug_assert_eq!(current.tid, s.owner.tid);
+    let cancelling = s.owner.work.terminating_callback(current, &s.req.ring);
     // SAFETY: do_in_task stored the module callback's exact io_tw_req/io_tw_state ABI address.
     let callback: TaskFn = unsafe { core::mem::transmute(task) };
     let cmd = Arc::as_ptr(&s) as *mut ExternalCmd;
     // SAFETY: cmd is the io_kiocb-addressed first field required by
     // io_uring_cmd_from_tw, and `s` holds it live for the call -- including
     // the usual case where the callback completes the command.
-    unsafe { callback(IoTwReq { req: cmd.cast() }, IoTwState { cancel: false }); }
+    unsafe { callback(IoTwReq { req: cmd.cast() }, IoTwState { cancel: cancelling }); }
 }

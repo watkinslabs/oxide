@@ -39,6 +39,7 @@ pub const GICR_SGI_OFFSET: u64 = 0x10000;
 
 // Offsets within the SGI frame.
 pub const GICR_IGROUPR0:   usize = 0x0080;
+pub const CNTV_PPI: u32 = 27;
 pub const GICR_ISENABLER0: usize = 0x0100;
 pub const GICR_ICENABLER0: usize = 0x0180;
 pub const GICR_IPRIORITYR: usize = 0x0400;

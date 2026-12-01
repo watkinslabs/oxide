@@ -23,18 +23,18 @@ impl Inode {
     }
 
     /// `i_op->lookup`. # C: backend-dependent
-    pub fn lookup(&self, name: &str) -> KResult<InodeRef> { self.i_op.lookup(self, name) }
+    pub fn lookup(&self, name: &str) -> KResult<crate::InodeHold> { self.check_live_dir()?; self.i_op.lookup(self, name) }
     /// Resolve a name through the filesystem's casefold owner. # C: backend-dependent
-    pub fn lookup_casefold(&self, name: &str) -> KResult<InodeRef> { self.i_op.lookup_casefold(self, name) }
+    pub fn lookup_casefold(&self, name: &str) -> KResult<crate::InodeHold> { self.i_op.lookup_casefold(self, name) }
     /// `i_op->create`. # C: backend-dependent
-    pub fn create_child(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.create(self, name, mode, ctx) }
+    pub fn create_child(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.create(self, name, mode, ctx) }
     /// `i_op->create` with the VFS negative-dentry proof already established.
-    pub fn create_child_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.create_unchecked(self, name, mode, ctx) }
+    pub fn create_child_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.create_unchecked(self, name, mode, ctx) }
     /// `i_op->mkdir`. # C: backend-dependent
-    pub fn mkdir(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.mkdir(self, name, mode, ctx) }
+    pub fn mkdir(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.mkdir(self, name, mode, ctx) }
     /// `i_op->mkdir` with the VFS negative-dentry proof already established.
     /// # C: backend-dependent
-    pub fn mkdir_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.mkdir_unchecked(self, name, mode, ctx) }
+    pub fn mkdir_unchecked(&self, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.mkdir_unchecked(self, name, mode, ctx) }
     /// `i_op->rmdir`. # C: backend-dependent
     pub fn rmdir(&self, name: &str) -> KResult<()> { self.i_op.rmdir(self, name) }
     pub fn rmdir_with_ctx(&self, name: &str, ctx: &CreateCtx) -> KResult<()> {
@@ -42,7 +42,7 @@ impl Inode {
     }
     /// `i_op->rmdir` with the resolved victim. # C: backend-dependent
     pub fn rmdir_with_victim(&self, name: &str, victim: &InodeRef) -> KResult<()> {
-        self.i_op.rmdir_with_victim(self, name, victim)
+        victim.remove_directory(|| self.i_op.rmdir_with_victim(self, name, victim))
     }
     /// `i_op->unlink`. # C: backend-dependent
     pub fn unlink_child(&self, name: &str) -> KResult<()> { self.i_op.unlink(self, name) }
@@ -67,8 +67,20 @@ impl Inode {
     pub fn rename_child(&self, old: &str, new_dir: &Inode, new: &str, flags: u32, ctx: &CreateCtx) -> KResult<()> {
         self.i_op.rename(self, old, new_dir, new, flags, ctx)
     }
+    /// Rename with the victim resolved while the parents are locked.
+    /// The caller has excluded source-equals-target and ancestry traps.
+    /// # C: backend-dependent
+    pub fn rename_over(&self, old: &str, new_dir: &Inode, new: &str, flags: u32,
+                       ctx: &CreateCtx, target: Option<&InodeRef>) -> KResult<()> {
+        let rename = || self.rename_child(old, new_dir, new, flags, ctx);
+        match target {
+            Some(dir) if flags & namei::RENAME_EXCHANGE == 0 && dir.file_type() == crate::FileType::Directory =>
+                dir.remove_directory(rename),
+            _ => rename(),
+        }
+    }
     /// `i_op->tmpfile`. # C: backend-dependent
-    pub fn tmpfile(&self, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> { self.i_op.tmpfile(self, mode, ctx) }
+    pub fn tmpfile(&self, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> { self.i_op.tmpfile(self, mode, ctx) }
     /// `i_op->update_time`. # C: O(1)
     pub fn update_time(&self, now: Timespec64, flags: u32) -> KResult<()> { self.i_op.update_time(self, now, flags) }
     /// `i_op->sync_lazytime` — flush a deferred timestamp. # C: backend-dependent
@@ -103,30 +115,31 @@ impl Inode {
         -> Result<Vec<u8>, crate::xattr::XattrError> { self.i_op.getxattr_with_ctx(self, name, ctx) }
     /// `i_op->setxattr`. Writing either ACL attribute drops what is cached for
     /// it (`forget_cached_acl`), so the next permission check re-reads what was
-    /// just stored instead of deciding from the ACL this call replaced.
+    /// stored instead of deciding from the ACL this call replaced. A backend
+    /// error can follow publication, so it also invalidates the cached answer.
     /// # C: O(log N)
     pub fn setxattr(&self, name: &str, value: Vec<u8>, create: bool, replace: bool) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.setxattr(self, name, value, create, replace);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     pub fn setxattr_with_ctx(&self, name: &str, value: Vec<u8>, create: bool, replace: bool,
                              ctx: &CreateCtx) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.setxattr_with_ctx(self, name, value, create, replace, ctx);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     /// `i_op->removexattr`. Drops the cached ACL for the same reason as
     /// [`Self::setxattr`]. # C: O(log N)
     pub fn removexattr(&self, name: &str) -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.removexattr(self, name);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     pub fn removexattr_with_ctx(&self, name: &str, ctx: &CreateCtx)
         -> Result<(), crate::xattr::XattrError> {
         let r = self.i_op.removexattr_with_ctx(self, name, ctx);
-        if r.is_ok() { self.forget_acl_named(name); }
+        self.forget_acl_named(name);
         r
     }
     /// Invalidate the cached ACL an attribute name selects, if it selects one.
@@ -145,10 +158,16 @@ impl Inode {
     /// `i_op->fileattr_set`. # C: O(1)
     pub fn fileattr_set(&self, fa: &FileAttr) -> KResult<()> { self.i_op.fileattr_set(self, fa) }
     /// `i_op->permission`. # C: O(ngroups)
-    pub fn permission(&self, mask: u32, cred: &namei::Cred) -> KResult<()> { self.i_op.permission(self, mask, cred) }
+    pub fn permission(&self, mask: u32, cred: &namei::Cred) -> KResult<()> {
+        self.permission_idmapped(&crate::IDENTITY, mask, cred)
+    }
+    /// Dispatch through the actual mounted id domain. # C: backend-dependent
+    pub fn permission_idmapped(&self, idmap: &Idmap, mask: u32, cred: &namei::Cred) -> KResult<()> {
+        self.i_op.permission(idmap, self, mask, cred)
+    }
     /// `i_op->getattr` with the statx request mask and query flags. # C: O(1)
     pub fn getattr_mask(&self, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
-        self.i_op.getattr(self, idmap, request_mask, query_flags)
+        self.i_op.getattr(self, idmap, self.i_sb().as_deref(), request_mask, query_flags)
     }
     /// `i_op->getattr` for the `stat`-family callers, which have no statx mask:
     /// they ask for the basic set and accept whatever sync the backend prefers.
@@ -187,13 +206,24 @@ impl Inode {
     pub fn mmap_dax_frame(&self, off: u64) -> Option<u64> { self.i_fop.mmap_dax_frame(self, off) }
     /// A shared mapping is about to write this page (`page_mkwrite`).
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    pub fn mmap_page_mkwrite(&self, off: u64) -> KResult<()> { self.i_fop.mmap_page_mkwrite(self, off) }
+    pub fn mmap_page_mkwrite(self: &InodeRef, off: u64) -> KResult<()> {
+        let sb = self.i_sb();
+        if let Some(sb) = &sb {
+            if !sb.sb_start_pagefault() { return Err(crate::types::VfsError::Erofs); }
+        }
+        let result = self.i_fop.mmap_page_mkwrite(self, off);
+        if let Some(sb) = sb { sb.sb_end_pagefault(); }
+        result
+    }
     /// Huge-page size this inode's pages ARE, or 0 for base pages
     /// (`hstate_inode`). # C: O(1)
     pub fn huge_page_size(&self) -> u64 { self.i_fop.huge_page_size(self) }
     /// A private copy of the huge page at `off`. # C: O(huge page)
-    pub fn huge_cow_frame(&self, off: u64) -> KResult<Option<crate::SharedFrame>> {
-        self.i_fop.huge_cow_frame(self, off)
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    pub unsafe fn huge_cow_frame(&self, source_pa: u64) -> KResult<Option<crate::SharedFrame>> {
+        // SAFETY: the caller retains the source for this inode and granule.
+        unsafe { self.i_fop.huge_cow_frame(self, source_pa) }
     }
     /// Release one reference to a huge page this inode handed out. # C: O(log nr)
     pub fn huge_put_frame(&self, pa: u64) { self.i_fop.huge_put_frame(self, pa) }

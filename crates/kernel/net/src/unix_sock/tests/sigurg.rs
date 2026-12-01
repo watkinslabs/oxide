@@ -25,7 +25,7 @@ fn capture(ev: vfs::file::AsyncSignal) {
 /// A pair whose `end` receive queue is owned by a description with `owner` set
 /// as its `f_owner`. # C: O(1)
 fn receiver(end: UnixEnd, owner: i32)
-    -> (alloc::sync::Arc<UnixPair>, alloc::sync::Arc<vfs::File>)
+    -> (alloc::sync::Arc<UnixPair>, vfs::FileRef)
 {
     let pair = UnixPair::new();
     let file = anon_file();

@@ -8,12 +8,6 @@
 // mount graph can graft it at `/` through the same `register_typed` every
 // other mount uses.
 //
-// ext4 keeps its extra step. Its free-function root API (`ext4::rootfs`) is
-// what the journal commit timer, the frame store and the quota hooks reach
-// through, so the ext4 candidate publishes that singleton as well as returning
-// the VFS filesystem. A squashfs root publishes nothing: it is immutable, so
-// there is no journal to commit and no writable state to reach.
-
 use alloc::string::String;
 use alloc::sync::Arc;
 
@@ -60,7 +54,8 @@ pub fn log_available_roots(spec: &[u8]) {
 /// The mounted root: the filesystem to graft at `/` and the registered type
 /// name to graft it under.
 pub struct MountedRoot {
-    pub fs: Arc<dyn vfs::fs::FileSystem>,
+    pub sb: vfs::ActiveSuper,
+    pub source: Option<Arc<str>>,
     pub fstype: &'static str,
 }
 
@@ -68,7 +63,10 @@ pub struct MountedRoot {
 /// for the life of the kernel. The overlay's layer stack holds inodes of this
 /// filesystem, not the filesystem itself, and the root is never unmounted.
 #[cfg(target_os = "oxide-kernel")]
-static ROOT_UPPER: sync::Spinlock<Option<Arc<fs::tmpfs::TmpfsFs>>, sync::TaskList> =
+struct BootLayers { _lower: vfs::ActiveSuper, _upper: Arc<fs::tmpfs::TmpfsFs> }
+
+#[cfg(target_os = "oxide-kernel")]
+static ROOT_LAYERS: sync::Spinlock<Option<BootLayers>, sync::TaskList> =
     sync::Spinlock::new(None);
 
 /// Root filesystem types this kernel can mount a block root as.
@@ -92,7 +90,7 @@ const UPPER_MODE: u32 = 0o755;
 /// can observe the root.
 /// # C: O(candidates x mount cost)
 #[cfg(target_os = "oxide-kernel")]
-pub unsafe fn mount_root_device(spec: &[u8], dev: Arc<dyn block::BlockDevice>) -> Option<MountedRoot> {
+pub unsafe fn mount_root_device(spec: &[u8], dev: Arc<dyn block::BlockDevice>, dev_t: u32) -> Option<MountedRoot> {
     let line = crate::boot_cmdline::get();
     let buf;
     let candidates: &[&[u8]] = match cmdline::root_fstype::root_fstypes_in(line) {
@@ -102,7 +100,7 @@ pub unsafe fn mount_root_device(spec: &[u8], dev: Arc<dyn block::BlockDevice>) -
     for ty in candidates {
         // SAFETY: forwarded boot-entry contract — each attempt runs before the
         // root is published, so a candidate that fails leaves nothing visible.
-        let Some(root) = (unsafe { try_mount_as(ty, spec, &dev) }) else { continue };
+        let Some(root) = (unsafe { try_mount_as(ty, spec, &dev, dev_t) }) else { continue };
         return Some(match cmdline::root_fstype::root_overlay_in(line) {
             Some(cmdline::root_fstype::RootOverlay::Tmpfs) =>
                 step("rootovl::volatile", || volatile_over(&root)).unwrap_or(root),
@@ -125,15 +123,18 @@ pub unsafe fn mount_root_device(spec: &[u8], dev: Arc<dyn block::BlockDevice>) -
 /// # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
 fn volatile_over(root: &MountedRoot) -> Option<MountedRoot> {
-    let lower = vfs::fs::FileSystem::root(&*root.fs)?;
+    let lower = vfs::InodeHold::acquire(&root.sb.s_root_inode()?);
     let upper_fs = fs::tmpfs::TmpfsFs::new(String::from("rootovl"));
     let base = upper_fs.root_inode();
     let ctx = vfs::inode_ops::CreateCtx::root();
     let upper = base.i_op().mkdir(&base, "upper", UPPER_MODE, &ctx).ok()?;
     let work = base.i_op().mkdir(&base, "work", UPPER_MODE, &ctx).ok()?;
     let ovl = overlayfs::volatile_over(lower, upper, work).ok()?;
-    *ROOT_UPPER.lock() = Some(upper_fs);
-    Some(MountedRoot { fs: ovl, fstype: overlayfs::FS_NAME })
+    let overlay = realize_root(overlayfs::FS_NAME, ovl, "/")?;
+    // Overlay inodes retain their lower inodes, whose i_sb is weak. Pin the
+    // lower mount to keep its device and journal live while the overlay is root.
+    *ROOT_LAYERS.lock() = Some(BootLayers { _lower: vfs::ActiveSuper::acquire(root.sb.sb())?, _upper: upper_fs });
+    Some(overlay)
 }
 
 /// One candidate attempt. `None` when this kernel has no such root filesystem
@@ -141,27 +142,32 @@ fn volatile_over(root: &MountedRoot) -> Option<MountedRoot> {
 /// # SAFETY: see [`mount_root_device`].
 /// # C: O(mount cost)
 #[cfg(target_os = "oxide-kernel")]
-unsafe fn try_mount_as(ty: &[u8], spec: &[u8], dev: &Arc<dyn block::BlockDevice>) -> Option<MountedRoot> {
+unsafe fn try_mount_as(ty: &[u8], spec: &[u8], dev: &Arc<dyn block::BlockDevice>, dev_t: u32) -> Option<MountedRoot> {
     match ty {
         EXT4 => {
-            let opened = step("ext4::rootfs::init_from_dev", || {
-                // SAFETY: forwarded boot-entry contract, which is exactly what
-                // the ext4 root publisher requires — single CPU, and nothing
-                // has yet observed ROOT, so no reader can see a half-publish.
-                unsafe { ext4::rootfs::init_from_dev(dev.clone()) }
-            });
-            match opened {
-                Ok(()) => Some(MountedRoot { fs: Arc::new(ext4::rootfs::Ext4RootfsFs), fstype: "ext4" }),
-                Err(_) => None,
-            }
+            let ty = vfs::fs::get_fs_type("ext4")?;
+            let source = core::str::from_utf8(spec).ok()?;
+            let flags = if dev.is_read_only() { vfs::superblock::SB_RDONLY } else { 0 };
+            let sb = vfs::ActiveSuper::from_legacy_mount(||
+                ext4::rootfs::Ext4Mount::get_tree_bdev(ty, dev.clone(), dev_t.into(), source.into(), "", flags)).ok()?;
+            ext4::rootfs::publish_boot_root(&sb).ok()?;
+            Some(MountedRoot { sb, source: Some(source.into()), fstype: "ext4" })
         }
         SQUASHFS => {
             let source = core::str::from_utf8(spec).unwrap_or("root");
             match step("squashfs::SquashFs::open", || squashfs::SquashFs::open(dev.clone(), source)) {
-                Ok(fs) => Some(MountedRoot { fs, fstype: "squashfs" }),
+                Ok(fs) => realize_root("squashfs", fs, source),
                 Err(_) => None,
             }
         }
         _ => None,
     }
+}
+
+
+#[cfg(target_os = "oxide-kernel")]
+fn realize_root(fstype: &'static str, fs: Arc<dyn vfs::fs::FileSystem>, source: &str) -> Option<MountedRoot> {
+    let ty = vfs::fs::get_fs_type(fstype)?;
+    let sb = vfs::fs::active_superblock_from_filesystem(ty, fs, None, source.into(), 0).ok()?;
+    Some(MountedRoot { sb, source: None, fstype })
 }

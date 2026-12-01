@@ -153,26 +153,29 @@ pub fn uffd_wp_step<W: PtWalker>(raw: Option<u64>, protect: bool, markers: bool)
 /// # C: O((end - start) / 4096 * walk depth)
 pub unsafe fn uffd_wp_range_at_root<W: PtWalker, F: FnMut() -> Option<u64>>(
     root_pa: u64, start: u64, end: u64, protect: bool, markers: bool, hhdm: u64, alloc: &mut F,
-) -> usize {
-    let mut changed = 0usize;
+) -> Result<usize, super::WalkErr> {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    let mut changed = 0;
     let mut va = start;
     while va < end {
-        // SAFETY: per fn contract — one leaf slot at a time under the caller's page-table lock; the map path allocates only intermediate tables and publishes a non-present leaf, so it creates no mapping reference.
-        unsafe {
-            let slot = leaf_slot::<W>(root_pa, va, hhdm);
-            let old = slot.map(|s| ptr::read_volatile(s));
-            if let Some(new) = uffd_wp_step::<W>(old, protect, markers) {
-                match slot {
-                    Some(s) => { ptr::write_volatile(s, new); changed += 1; }
-                    None => {
-                        let placed = super::map_at_level_with_root::<W, _>(
-                            root_pa, va, LEAF_LEVEL_4K, new, hhdm, alloc);
-                        if placed.is_ok() { changed += 1; }
-                    }
+        // SAFETY: the caller's PT lock pins the table and serializes every software writer.
+        match unsafe { leaf_slot::<W>(root_pa, va, hhdm) } {
+            Some(slot) => {
+                // SAFETY: every page-table entry is an aligned 64-bit word. The CPU may update A/D.
+                let pte = unsafe { AtomicU64::from_ptr(slot) };
+                if pte.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+                    |raw| uffd_wp_step::<W>(Some(raw), protect, markers)).is_ok() {
+                    changed += 1;
                 }
             }
+            None => if let Some(new) = uffd_wp_step::<W>(None, protect, markers) {
+                // SAFETY: the same PT lock protects the empty path and the allocator provides table frames.
+                unsafe { super::map_at_level_with_root::<W, _>(
+                    root_pa, va, LEAF_LEVEL_4K, new, hhdm, alloc)?; }
+                changed += 1;
+            },
         }
-        va = va.wrapping_add(1u64 << L3_SHIFT);
+        va += 1u64 << L3_SHIFT;
     }
-    changed
+    Ok(changed)
 }

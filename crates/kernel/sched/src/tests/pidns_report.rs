@@ -205,3 +205,21 @@ fn the_number_a_clone_reports_is_the_callers_not_the_childs() {
     assert_eq!(child.security.vtgid.load(Ordering::Acquire), 1, "the child is its namespace's init");
     assert_ne!(reported, 1);
 }
+
+#[test]
+fn exec_and_fork_event_messages_identify_threads_in_the_tracers_namespace() {
+    let _guard = registry_test_lock();
+    registry::clear_for_tests();
+    let root = initial(NamespaceKind::Pid);
+    let inner = nested(&root);
+    let tracer = leader(0x2050, &root);
+    let group = leader(0x2051, &inner);
+    let worker = thread(0x2052, &inner, &group);
+    let child = leader(0x2053, &inner);
+    worker.traced_by.store(tracer.tid, Ordering::Release);
+
+    let old_tid = u64::from(worker.pid.visible_tid(&root).unwrap());
+    assert_ne!(old_tid, u64::from(worker.security.vtgid.load(Ordering::Acquire)));
+    assert_eq!(worker.ptrace_pid_message(&worker), old_tid);
+    assert_eq!(worker.ptrace_pid_message(&child), u64::from(child.pid.visible_tid(&root).unwrap()));
+}

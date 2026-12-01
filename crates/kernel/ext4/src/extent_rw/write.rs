@@ -1,4 +1,3 @@
-use alloc::vec;
 use alloc::vec::Vec;
 use alloc::collections::BTreeMap;
 
@@ -8,26 +7,45 @@ use crate::mount::{Mount, MountError};
 
 use super::collect::PhysRun;
 
-struct ReservedRun {
+mod mapped;
+mod implied;
+mod preallocate;
+
+#[cfg(test)]
+#[path = "write/tests.rs"]
+mod tests;
+#[cfg(test)]
+mod charge_tests;
+
+pub(super) struct ReservedRun {
     logical_start: u32,
     blocks: Vec<u64>,
+    charge_blocks: Vec<u32>,
     from_inode_pa: bool,
     from_group_pa: bool,
+    implied_cluster: bool,
     group_cpu: Option<usize>,
-    /// Fresh data reservation beyond this operation's requested range.
-    prefix_start: Option<u32>,
-    prefix_blocks: Vec<u64>,
-    tail_start: Option<u32>,
-    tail_blocks: Vec<u64>,
-}
+    group_reservation: Vec<u64>,
+    inode_lease: Option<crate::balloc::prealloc::InodePaLease>,
 
+}
 const GROUP_PREALLOC_MAX_REQUEST: u32 = 16;
+
+fn allocation_charges(cluster_ratio: u32, blocks: &[u64]) -> Vec<u32> {
+    let mut previous = None;
+    blocks.iter().map(|&block| {
+        let cluster = block / u64::from(cluster_ratio);
+        let charge = if previous == Some(cluster) { 0 } else { cluster_ratio };
+        previous = Some(cluster);
+        charge
+    }).collect()
+}
 
 /// Reserve each contiguous logical hole in one Linux-shaped mballoc request.
 /// An existing extent terminates a request; physical contiguity must never be
 /// claimed across a mapped logical block. # C: O(N_extents + N_hole_runs)
 fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino: u32,
-    current_size: u64, preallocate: bool) -> Result<Vec<ReservedRun>, MountError>
+    current_size: u64, preallocate: bool, conversion: Option<&super::delalloc::Conversion<'_>>) -> Result<Vec<ReservedRun>, MountError>
 {
     let mut runs = Vec::new();
     let mut cursor = first as u64;
@@ -47,15 +65,26 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         let start = cursor;
         while cursor <= end && !is_mapped(cursor as u32) { cursor += 1; }
         let count = (cursor - start) as u32;
+        if let Some(blocks) = implied::implied_cluster_blocks(&m.sb, extents, start as u32, count) {
+            let used = blocks.len() as u32;
+            let charge_blocks = alloc::vec![0; blocks.len()];
+            runs.push(ReservedRun { logical_start: start as u32, blocks,
+                charge_blocks,
+                from_inode_pa: false, from_group_pa: false, implied_cluster: true,
+                group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
+            cursor = start + u64::from(used);
+            continue;
+        }
         if preallocate {
-            if let Some(blocks) = m.peek_inode_prealloc(ino, start as u32, count) {
-                if !blocks.is_empty() {
+            if let Some(lease) = m.peek_inode_prealloc(ino, start as u32, count) {
+                if !lease.blocks().is_empty() {
+                    let blocks = lease.blocks().to_vec();
+                    let charge_blocks = allocation_charges(m.sb.cluster_ratio, &blocks);
                     let used = blocks.len() as u32;
-                    runs.push(ReservedRun { logical_start: start as u32, blocks,
+                    runs.push(ReservedRun { logical_start: start as u32, blocks, charge_blocks,
                         from_inode_pa: true, from_group_pa: false,
-                        group_cpu: None,
-                        prefix_start: None, prefix_blocks: Vec::new(),
-                        tail_start: None, tail_blocks: Vec::new() });
+                        implied_cluster: false, group_cpu: None,
+                        group_reservation: Vec::new(), inode_lease: Some(lease) });
                     cursor = start + u64::from(used);
                     continue;
                 }
@@ -77,13 +106,13 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         // before the reservation is published.
         let group_owner = group_prealloc.then(crate::balloc::prealloc::locality_cpu);
         if group_prealloc {
-            if let Some((group_cpu, _pa_group, blocks)) = m.peek_group_prealloc_owner(
+            if let Some((group_cpu, _pa_group, blocks, group_reservation)) = m.peek_group_prealloc_owner(
                 count, goal_phys.unwrap_or_else(|| crate::balloc::group_first_block(&m.sb, hint))) {
-                runs.push(ReservedRun { logical_start: start as u32, blocks,
+                let charge_blocks = allocation_charges(m.sb.cluster_ratio, &blocks);
+                runs.push(ReservedRun { logical_start: start as u32, blocks, charge_blocks,
                     from_inode_pa: false, from_group_pa: true,
-                    group_cpu: Some(group_cpu),
-                    prefix_start: None, prefix_blocks: Vec::new(),
-                    tail_start: None, tail_blocks: Vec::new() });
+                    implied_cluster: false, group_cpu: Some(group_cpu), group_reservation,
+                    inode_lease: None });
                 cursor = start + u64::from(count);
                 continue;
             }
@@ -92,6 +121,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             let (normalized_start, normalized_end) = super::prealloc::normalized_range(
                 m.sb.block_size as u64, current_size, start as u32, count,
                 m.sb.blocks_per_group);
+            let (normalized_start, normalized_end) = m.adjust_inode_prealloc_range(
+                ino, start as u32, normalized_start, normalized_end);
             let normalized_clear = count > GROUP_PREALLOC_MAX_REQUEST
                 && normalized_start <= start
                 && normalized_end >= start + u64::from(count)
@@ -107,7 +138,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 (start, count, false)
             }
         } else { (start, count, false) };
-        let mut reserve_count = if normalized {
+        let reserve_count = if normalized {
             reserve_count
         } else if preallocate {
             count.saturating_add(if group_prealloc {
@@ -116,9 +147,22 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             } else { super::prealloc::tail_blocks(m.sb.block_size as u64, current_size, start as u32, count) })
         } else { count };
         let normalized_prefix = start.saturating_sub(allocation_start) as usize;
-        let flags = m.data_reserve_flags(ino);
+        let mut flags = m.data_reserve_flags(ino);
+        flags.delayed = conversion.map_or(0, |c| c.credit(start as u32, count));
         let stream_ino = if preallocate && !group_prealloc { Some(ino) } else { None };
-        let mut allocated = m.alloc_data_blocks_best_effort(stream_ino, hint, reserve_count, flags, goal_phys);
+        let allocation = |reserve_count, offset| {
+            if preallocate {
+                let owner = group_owner.map(crate::balloc::prealloc::PreallocOwner::Group)
+                    .unwrap_or(crate::balloc::prealloc::PreallocOwner::Inode(ino));
+                m.alloc_data_with_prealloc(stream_ino, hint, reserve_count, flags, goal_phys,
+                    crate::balloc::prealloc::PreallocRequest { owner, logical: start as u32,
+                        offset, requested: count })
+            } else {
+                m.alloc_data_blocks_best_effort(
+                    stream_ino, hint, reserve_count, flags, goal_phys, allocation_start as u32)
+            }
+        };
+        let mut allocated = allocation(reserve_count, normalized_prefix as u32);
         if matches!(&allocated, Err(MountError::NoSpace)) && group_prealloc {
             // A stripe-rounded locality request is a preference. Retry with
             // progressively smaller group PAs before accepting an exact run;
@@ -128,15 +172,14 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 m.sb.block_size as u64, 0) / 2;
             while tail >= 32 {
                 let candidate = count.saturating_add(tail);
-                allocated = m.alloc_data_blocks_best_effort(stream_ino, hint, candidate, flags, goal_phys);
+                allocated = allocation(candidate, 0);
                 if allocated.is_ok() { break; }
                 tail /= 2;
             }
         }
         if matches!(&allocated, Err(MountError::NoSpace)) && reserve_count != count {
             normalized = false;
-            reserve_count = count;
-            allocated = m.alloc_data_blocks_best_effort(stream_ino, hint, count, flags, goal_phys);
+            allocated = allocation(count, 0);
         }
         match allocated {
             Ok(blocks) => {
@@ -164,42 +207,21 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     for &block in blocks.iter() { let _ = m.free_block(block); }
                     return Err(MountError::NoSpace);
                 }
+                if let Some(c) = conversion { c.planned(start as u32, requested as u32); }
                 let request_end = prefix_len + requested;
-                let prefix = blocks[..prefix_len].to_vec();
-                let tail = blocks[request_end..].to_vec();
-                // Linux keeps an inode PA tail free on disk and masks it only
-                // in the in-memory buddy bitmap.
-                for (n, &block) in prefix.iter().chain(tail.iter()).enumerate() {
-                    if let Err(e) = m.free_block(block) {
-                        for &rollback in &blocks[prefix_len..request_end] { let _ = m.free_block(rollback); }
-                        for &rollback in prefix.iter().chain(tail.iter()).skip(n + 1) { let _ = m.free_block(rollback); }
-                        return Err(e);
-                    }
-                }
+                let selected = blocks[prefix_len..request_end].to_vec();
+                let charge_blocks = allocation_charges(m.sb.cluster_ratio, &selected);
                 runs.push(ReservedRun { logical_start: start as u32,
-                    blocks: blocks[prefix_len..request_end].to_vec(), from_inode_pa: false,
-                    from_group_pa: false,
-                    group_cpu: None,
-                    prefix_start: if prefix.is_empty() || group_prealloc { None } else {
-                        Some(allocation_start as u32)
-                    }, prefix_blocks: if group_prealloc { Vec::new() } else { prefix },
-                    tail_start: if tail.is_empty() || group_prealloc { None } else {
-                        Some(start.saturating_add(u64::from(count)) as u32)
-                    }, tail_blocks: if group_prealloc {
-                        Vec::new()
-                    } else { tail.clone() } });
-                if group_prealloc && !tail.is_empty() {
-                    m.add_group_prealloc_on_cpu(
-                        group_owner.unwrap_or_else(crate::balloc::prealloc::locality_cpu),
-                        m.group_of_block(tail[0]), count, tail);
-                }
+                    blocks: selected, charge_blocks, from_inode_pa: false,
+                    from_group_pa: false, implied_cluster: false,
+                    group_cpu: None, group_reservation: Vec::new(), inode_lease: None });
                 // A short grant leaves the rest of this hole unmapped; come
                 // back for it rather than reporting the whole write failed.
                 if (requested as u32) < count { cursor = start + requested as u64; }
             }
             Err(e) => {
                 for run in &runs {
-                    if !run.from_inode_pa && !run.from_group_pa {
+                    if !run.from_inode_pa && !run.from_group_pa && !run.implied_cluster {
                         for &block in &run.blocks {
                             let _ = m.free_block(block);
                         }
@@ -214,24 +236,38 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
 }
 
 fn take_reserved(runs: &[ReservedRun], offsets: &mut [usize], lb: u32)
-    -> Option<(u64, bool, bool, Option<usize>)> {
+    -> Option<(u64, bool, bool, bool, Option<usize>, u32, bool)> {
     for (idx, run) in runs.iter().enumerate() {
         if lb < run.logical_start { break; }
         let at = (lb - run.logical_start) as usize;
         if at < run.blocks.len() {
             if offsets[idx] != at { return None; }
             offsets[idx] += 1;
-            return Some((run.blocks[at], run.from_inode_pa, run.from_group_pa, run.group_cpu));
+            let cleanup_cluster = !run.from_inode_pa && !run.from_group_pa
+                && !run.implied_cluster && run.charge_blocks[at] != 0;
+            return Some((run.blocks[at], run.from_inode_pa, run.from_group_pa,
+                run.implied_cluster, run.group_cpu, run.charge_blocks[at], cleanup_cluster));
         }
     }
     None
 }
 
+fn consume_inode_reservation(runs: &[ReservedRun], logical: u32, physical: u64) {
+    for run in runs {
+        if logical < run.logical_start { break; }
+        if logical - run.logical_start < run.blocks.len() as u32 {
+            if let Some(lease) = &run.inode_lease { lease.consume(physical); }
+            break;
+        }
+    }
+}
+
 fn restore_group_reservations(m: &Mount, runs: &[ReservedRun]) {
     for run in runs {
-        if !run.from_group_pa || run.blocks.is_empty() { continue; }
+        if !run.from_group_pa || run.group_reservation.is_empty() { continue; }
         let cpu = run.group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
-        m.restore_group_prealloc_on_cpu(cpu, m.group_of_block(run.blocks[0]), run.blocks.clone());
+        m.restore_group_prealloc_on_cpu(cpu, m.group_of_block(run.group_reservation[0]),
+            run.group_reservation.clone());
     }
 }
 
@@ -239,18 +275,22 @@ impl Mount {
     fn rollback_allocated_logical_blocks(&self, ino: u32, old_size: u64, blocks: &[u32])
         -> Result<(), MountError>
     {
-        let bs = self.sb.block_size as u64;
         let mut first_err = None;
+        // Each completed range publication owns physical and quota release;
+        // a failed removal retains its original allocation and charge.
         for &lb in blocks.iter().rev() {
-            let before_sectors = self.read_inode(ino).map(|i| i.i_blocks).ok();
-            if let Err(e) = self.punch_hole_inode(ino, lb as u64 * bs, bs) {
-                let mut err = e;
-                if let (Some(before), Ok(after)) = (before_sectors, self.read_inode(ino)) {
-                    if before <= u32::MAX as u64 && after.i_blocks <= u32::MAX as u64 {
-                        if let Err(qe) = self.account_i_blocks_delta(ino, before as u32, after.i_blocks as u32) { err = qe; }
-                    }
+            // Only newly mapped extent blocks enter this undo list. Remove the
+            // entire allocation even when KEEP_SIZE puts it past the visible EOF.
+            let removed = self.run_journaled_joined(|m| {
+                m.release_inode_prealloc(ino)?;
+                m.remove_extent_blocks(ino, lb, lb)
+            });
+            match removed {
+                Ok(_) => {},
+                Err(e) => {
+                    self.filesystem_error(e, crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort);
+                    first_err.get_or_insert(e);
                 }
-                if first_err.is_none() { first_err = Some(err); }
             }
         }
         if let Err(e) = self.set_inode_size(ino, old_size) {
@@ -270,7 +310,7 @@ impl Mount {
     /// must have already mapped the WRITTEN extents (data=ordered — the writes
     /// land before the batch commit persists the metadata).
     /// # C: O(N log N) sort + O(N/COALESCE) device requests
-    fn flush_pending_data_writes(&self, mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>) -> Result<(), MountError> {
+    fn flush_pending_data_writes(&self, inode: &inode::Inode, mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>) -> Result<(), MountError> {
         if pending.is_empty() { return Ok(()); }
         let bs = self.sb.block_size as u64;
         // Match the virtio-blk single-request data cap (BOUNCE_DATA_BYTES) so
@@ -295,7 +335,7 @@ impl Mount {
                 next += 1;
                 j += 1;
             }
-            self.write_data_byte_range(start * bs, &buf)?;
+            self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), start * bs, &buf)?;
             i = j;
         }
         Ok(())
@@ -310,11 +350,28 @@ impl Mount {
     pub(crate) fn set_inode_size_with_meta(&self, ino: u32, size: u64, meta: Option<InodeMetaUpdate>)
         -> Result<(), MountError>
     {
-        let (mut bytes, _off) = self.read_inode_bytes(ino)?;
-        bytes[0x04..0x08].copy_from_slice(&((size & 0xFFFF_FFFF) as u32).to_le_bytes());
-        bytes[0x6C..0x70].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
-        if let Some(meta) = meta { self.stamp_inode_meta_fields(&mut bytes, meta); }
-        self.write_inode_bytes_data(ino, &bytes)
+        self.set_inode_size_with_meta_count(ino, size, meta).map(|_| ())
+    }
+
+    /// Return the accounting from the same guarded inode image as EOF publication.
+    /// # C: O(1) metadata publication
+    pub(crate) fn set_inode_size_with_meta_count(&self, ino: u32, size: u64, meta: Option<InodeMetaUpdate>)
+        -> Result<u64, MountError>
+    {
+        let offset = self.inode_byte_offset(ino)?;
+        let mut sectors = 0;
+        self.metadata_modify_ranges(&[(offset, self.sb.inode_size as usize)], |_, bytes| {
+            #[cfg(not(target_os = "oxide-kernel"))]
+            self.check_inode_write_for_tests(ino)?;
+            sectors = inode::i_blocks(bytes, &self.sb)?;
+            bytes[0x04..0x08].copy_from_slice(&(size as u32).to_le_bytes());
+            bytes[0x6C..0x70].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
+            if let Some(meta) = meta { self.stamp_inode_meta_fields(bytes, meta); }
+            crate::csum::stamp_inode_csum(&self.sb, ino, bytes);
+            Ok(())
+        })?;
+        self.mark_inode_dirty(ino, true);
+        Ok(sectors)
     }
 
     /// Random-access write: `data` lands at byte offset `off` in
@@ -325,7 +382,27 @@ impl Mount {
     /// Caller invalidates any page cache.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled(|m| m.write_at_inner(ino, off, data, None))
+        if self.current_handle() {
+            return self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None));
+        }
+        let mut written = 0;
+        while written < data.len() {
+            let start = off.checked_add(written as u64).ok_or(MountError::BadBlock)?;
+            let limit = (data.len() - written).min(super::DATA_WRITE_CLUSTER_BYTES);
+            let (len, credits) = self.write_credit_window(ino, start, limit)?;
+            self.run_journaled(credits, |m| m.write_at_inner(ino, start, &data[written..written + len], None))?;
+            written += len;
+        }
+        Ok(())
+    }
+
+    /// Write a page-cache cluster inside the active writeback transaction.
+    /// # C: O(file growth + N_blocks_in_range) I/O
+    pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8], conversion: &super::delalloc::Conversion) -> Result<(), MountError> {
+        self.run_journaled_joined(|m| {
+            m.write_at_inner(ino, off, data, Some(conversion))?;
+            conversion.finish_quota()
+        })
     }
 
     /// Allocate the blocks touched by a buffered write when delayed allocation
@@ -333,329 +410,83 @@ impl Mount {
     /// metadata publication cannot expose stale media contents. Carry the
     /// journal-visible inode image through the range: the old loop reread the
     /// inode table once per block. # C: O(N_blocks × N_extents) + 1 inode read
-    pub(crate) fn prepare_nodelalloc(&self, ino: u32, off: u64, len: usize) -> Result<(), MountError> {
+    pub(crate) fn prepare_nodelalloc(&self, ino: u32, off: u64, len: usize, transfer: &super::delalloc::Conversion) -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
-        let flags = self.read_inode(ino)?.i_flags;
-        if flags & (inode::EXT4_INLINE_DATA_FL | inode::EXT4_EXTENTS_FL) == 0 {
-            // Legacy indirect writeback owns allocation at write time through
-            // `write_legacy_at_inner`; it has no unwritten-extent state to
-            // pre-install here. Do not send its pointer array to the extent
-            // parser merely because nodelalloc is enabled.
-            return Ok(());
-        }
-        if flags & inode::EXT4_INLINE_DATA_FL != 0 { return Ok(()); }
-        let bs = self.sb.block_size as u64;
+        let raw = self.read_inode(ino)?;
         let end = off.checked_add(len as u64).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
+        if raw.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
+            if crate::mount::inline::fits(self, ino, raw.size.max(end))? { return Ok(()); }
+            self.convert_inline_data_claimed(ino, &raw, 0, &[], Some(transfer))?;
+        } else if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 {
+            return self.prepare_legacy_blocks(ino, off, len as u64, true, Some(transfer));
+        }
+        let bs = self.sb.block_size as u64;
         let first = off / bs;
         let last = (end - 1) / bs;
         if last > u32::MAX as u64 { return Err(MountError::Inode(inode::InodeError::BadLen)); }
-        self.run_journaled(|m| {
+        self.run_journaled_joined(|m| {
             let (mut inode_bytes, inode_byte_off) = m.read_inode_bytes(ino)?;
-            for logical in first..=last {
-                let inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
-                let mapped = m.collect_phys_extents(&inode.i_block)?.iter().any(|run|
-                    logical >= u64::from(run.logical)
-                        && logical < u64::from(run.logical) + u64::from(run.len));
-                if !mapped {
-                    m.map_unwritten_block_inner_with_inode_bytes(
-                        ino, &mut inode_bytes, inode_byte_off, logical as u32,
-                        core::cmp::max(inode.size, end), None)?;
-                }
-            }
-            Ok(())
-        })
-    }
-
-    /// Allocate backing blocks through `offset + len`. With `keep_size`, the
-    /// original `i_size` is restored after allocation without freeing extents.
-    /// # C: O(file growth)
-    pub fn fallocate_inode(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
-        let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
-        if len == 0 { return Ok(()); }
-        self.run_journaled(|m| {
-            let mut current = m.read_inode(ino)?;
-            // Linux ext4 converts inline data before entering any fallocate
-            // mode. Inline payload bytes are not an indirect pointer tree.
-            if current.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
-                m.convert_inline_data(ino, &current, 0, &[])?;
-                current = m.read_inode(ino)?;
-            }
-            if current.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-                return m.fallocate_legacy_inode_inner(ino, offset, len, keep_size);
-            }
-            let old_size = current.size;
-            let bs = m.sb.block_size as u64;
-            let first_lb64 = offset / bs;
-            let last_lb64 = (end - 1) / bs;
-            if first_lb64 > u32::MAX as u64 || last_lb64 > u32::MAX as u64 {
-                return Err(MountError::Inode(inode::InodeError::BadLen));
-            }
-            let first_lb = first_lb64 as u32;
-            let last_lb = last_lb64 as u32;
-            let final_size = if keep_size { old_size } else { core::cmp::max(old_size, end) };
-
-            // Linux fallocate: map the range as UNWRITTEN extents — allocate the
-            // blocks but do NOT zero them (reads serve zeros via the unwritten
-            // flag; a later write converts the touched subrange). This replaces
-            // the O(range) eager zero-write that made journald's multi-MB journal
-            // preallocation a per-block alloc+write storm.
-            let mut allocated = alloc::vec::Vec::new();
-            // One fallocate request can contain both mapped and hole blocks.
-            // Linux mballoc reserves the missing part as one request; do not
-            // turn a partial range back into one bitmap scan per hole.
-            let (mut inode_bytes, inode_byte_off) = m.read_inode_bytes(ino)?;
-            let initial = inode::Inode::parse(&inode_bytes, &m.sb)?;
-            let extents = m.collect_phys_extents(&initial.i_block)?;
-            let reserved = reserve_hole_runs(m, first_lb, last_lb, &extents, ino, old_size, false)?;
-            let mut reserved_at = vec![0usize; reserved.len()];
-            for lb in first_lb..=last_lb {
-                // `insert_logical_block_with_inode_bytes` updates this image
-                // after each successful mapping. Keep extent membership local
-                // to the request instead of issuing one inode-table read per
-                // block (the old loop made fallocate O(N) metadata reads).
-                let inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
-                let was_mapped = m.collect_phys_extents(&inode.i_block)?
-                    .iter()
-                    .any(|r| lb >= r.logical && lb < r.logical + r.len);
-                let visible_size = core::cmp::max(inode.size, (lb as u64 + 1) * bs);
-                let physical = if was_mapped { None } else {
-                    take_reserved(&reserved, &mut reserved_at, lb).map(|(block, _, _, _)| block)
-                };
-                if let Err(e) = m.map_unwritten_block_inner_with_inode_bytes(
-                    ino, &mut inode_bytes, inode_byte_off, lb, visible_size, physical) {
-                    let _ = m.rollback_allocated_logical_blocks(ino, old_size, &allocated);
-                    for (idx, run) in reserved.iter().enumerate() {
-                        for &block in run.blocks.iter().skip(reserved_at[idx]) {
-                            let _ = m.free_block(block);
-                        }
+            let mut allocated = Vec::new();
+            let mut charged_clusters = alloc::collections::BTreeSet::new();
+            let result = (|| {
+                for logical in first..=last {
+                    // This working image carries each published extent edit. Its
+                    // inode checksum is stamped on the journalled copy; the
+                    // external extent nodes still verify against the real ino.
+                    let mut inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
+                    inode.ino = ino;
+                    let logical = logical as u32;
+                    match m.lookup_block_run(&inode, logical, true) {
+                        Ok(_) => continue,
+                        Err(MountError::NotFound) => {},
+                        Err(e) => return Err(e),
                     }
-                    return Err(e);
+                    let physical = if transfer.credit(logical, 1) == 0 { None } else { Some(transfer.alloc_data(ino, logical, 0)?) };
+                    let cluster = m.sb.block_to_cluster(u64::from(logical));
+                    let charge = if charged_clusters.insert(cluster) { m.sb.cluster_ratio } else { 0 };
+                    m.map_unwritten_block_inner_with_charge(
+                        ino, &mut inode_bytes, inode_byte_off, logical, inode.size, physical,
+                        charge, charge != 0)?;
+                    allocated.push(logical);
                 }
-                if !was_mapped { allocated.push(lb); }
+                Ok(())
+            })();
+            if result.is_err() && !allocated.is_empty() {
+                m.rollback_allocated_logical_blocks(ino, raw.size, &allocated)?;
             }
-            if let Err(e) = m.set_inode_size(ino, final_size) {
-                let _ = m.rollback_allocated_logical_blocks(ino, old_size, &allocated);
-                return Err(e);
-            }
-            Ok(())
+            result
         })
     }
 
-    pub(super) fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], meta: Option<InodeMetaUpdate>)
+    fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
         -> Result<(), MountError>
     {
-        let bs = self.sb.block_size as u64;
-        let bs_us = bs as usize;
         if data.is_empty() { return Ok(()); }
-        let inode = self.read_inode(ino)?;
-        if super::super::mount::inline::write_inline_data(self, ino, &inode, off, data)? {
+        self.write_by_layout(ino, off, data, conversion).map_err(|error| error.finish(self, ino))
+    }
+
+    // Keep the decoded inode off the subsequent extent rollback stack.
+    #[inline(never)]
+    fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
+        -> Result<(), mapped::WriteError>
+    {
+        let mut snapshot = self.read_inode(ino);
+        let inode = snapshot.as_mut().map_err(|error| *error)?;
+        self.write_inode_layout(ino, inode, off, data, conversion)
+    }
+
+    /// Shared layout/claim/publication path for writes and aligned regular appends.
+    /// # C: O(touched blocks + touched extent paths)
+    pub(in crate::extent_rw) fn write_inode_layout(&self, ino: u32, inode: &mut inode::Inode,
+        off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>)
+        -> Result<(), mapped::WriteError>
+    {
+        if super::super::mount::inline::write_inline_data_claimed(self, ino, inode, off, data, conversion)? {
             return Ok(());
         }
         if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.write_legacy_at_inner(ino, off, data, meta);
+            return self.write_legacy_at_inner(ino, off, data, None, conversion).map_err(Into::into);
         }
-        let cur_size = inode.size;
-        let end = off + data.len() as u64;
-        let new_size = core::cmp::max(cur_size, end);
-        let cur_blocks = (cur_size + bs - 1) / bs;
-        let new_blocks = (new_size + bs - 1) / bs;
-        // NO eager zero-extend: the gap between the old EOF and the write offset
-        // is left as a HOLE (Linux sparse-file semantics — reads serve zeros via
-        // read_file_block). The old code appended a zero block for EVERY block in
-        // `cur_blocks..new_blocks`, so a write landing far past EOF (e.g.
-        // out-of-order page-cache writeback) allocated + zero-wrote the whole
-        // span — the O(file-size) writeback stall the `[WAEXT]` probe hunted.
-        let _ = (cur_blocks, new_blocks);
-        // DIAG (debug-wakelat): flag a write landing far past the current EOF.
-        #[cfg(feature = "debug-wakelat")]
-        {
-            use core::sync::atomic::{AtomicU64, Ordering};
-            static WA: AtomicU64 = AtomicU64::new(0);
-            let span = new_blocks.saturating_sub(cur_blocks);
-            let k = WA.fetch_add(1, Ordering::Relaxed);
-            if span > 4 || (new_size >> 24) != (cur_size >> 24) || k < 8 {
-                klog::write_raw(b"[WAEXT ino="); klog::write_dec_u64(ino as u64);
-                klog::write_raw(b" off="); klog::write_hex_u64(off);
-                klog::write_raw(b" cursz="); klog::write_dec_u64(cur_size);
-                klog::write_raw(b" newsz="); klog::write_dec_u64(new_size);
-                klog::write_raw(b" span="); klog::write_dec_u64(span);
-                klog::write_raw(b"]\n");
-            }
-        }
-        // RMW / map each touched block; blocks in the gap are never mapped.
-        // Each block's assembled bytes + its physical block are collected into
-        // `pending`, then written in COALESCED runs (contiguous physical blocks
-        // in ONE device request, up to a device-request cap). Under the
-        // single-inflight virtio-blk driver a fresh large file (systemd-hwdb's
-        // 13.5MB) was ~3456 serialised 4KB writes; the allocator hands out
-        // contiguous blocks (find_first_clear), so coalescing collapses them to
-        // ~1 request per 128KB. Data blocks are written direct-to-target
-        // (data=ordered), so deferring + coalescing the writes is correct: they
-        // all land before the batch commit persists the (already-WRITTEN)
-        // extents. Partial-block edges keep the per-block RMW.
-        let first_lb = (off / bs) as u32;
-        let last_lb64 = (end - 1) / bs;
-        if last_lb64 > u32::MAX as u64 {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
-        }
-        let last_lb = last_lb64 as u32;
-        // (phys_block, assembled block bytes) in logical order.
-        let mut pending: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
-        let mut allocated = alloc::vec::Vec::new();
-        // `inode` is the live snapshot read at the top of this operation.  It
-        // is still the authoritative extent tree here; no metadata mutation
-        // occurs before the reservation plan is built.  Re-reading the same
-        // inode added one serialized metadata lookup to every writeback
-        // cluster and kept the caller's inode lock held across it.
-        // The write path also serves legacy indirect inodes.  Linux resolves
-        // their mapping through ext4_ind_map_blocks; do not parse the legacy
-        // i_block pointer array as an extent root here.  The collected runs
-        // are only the reservation snapshot, while the per-block resolver
-        // below remains the authoritative mapping owner.
-        let initial_extents = self.collect_inode_phys_extents(&inode)?;
-        // A write that starts beyond the current EOF is a sparse write, not a
-        // stream allocation. Linux leaves that gap unallocated; inode PA is
-        // eligible only when the request reaches the current file tail.
-        // Linux data PAs belong to regular-file allocation contexts. Directory
-        // block writes use ordinary metadata allocation and must never seed a
-        // data PA that a later file could consume.
-        let allow_prealloc = inode.is_reg() && u64::from(first_lb) <= cur_blocks;
-        let reserved = reserve_hole_runs(
-            self, first_lb, last_lb, &initial_extents, ino, cur_size, allow_prealloc
-        )?;
-        let mut reserved_at = vec![0usize; reserved.len()];
-        // Keep the inode/extent snapshot in-core for the common mapped-block
-        // path. Linux writeback carries one inode context through the extent
-        // walk; rereading the inode-table block for every logical block turns
-        // a clustered writeback BIO into serialized metadata I/O. Refresh it
-        // only after an operation that actually changes the extent state.
-        let mut current_inode = inode;
-        let mut written = 0usize;
-        for lb in first_lb..=last_lb {
-            // An UNWRITTEN (fallocate-preallocated) extent must be converted to a
-            // written extent before write_file_block (else it rejects with
-            // NotFound). No-op for a written extent or a hole.
-            let converted = self.convert_unwritten_at_cached(ino, lb, &current_inode)?;
-            if converted { current_inode = self.read_inode(ino)?; }
-            let inode2 = current_inode;
-            let blk_start_byte = (lb as u64) * bs;
-            let in_blk_off = if blk_start_byte >= off { 0usize }
-                             else { (off - blk_start_byte) as usize };
-            let blk_end_byte = blk_start_byte + bs;
-            let copy_end_in_blk = if end >= blk_end_byte { bs_us }
-                                  else { (end - blk_start_byte) as usize };
-            let copy_len = copy_end_in_blk - in_blk_off;
-            let full_block = in_blk_off == 0 && copy_len == bs_us;
-            // Resolve once and retain the physical result.  The old path
-            // walked the same extent tree again after assembling the block,
-            // and worse, collapsed every lookup error into "hole".  A real
-            // corrupt-tree/I/O error must not turn into a fresh allocation.
-            let mapped_phys = match self.resolve_pblock(&inode2, lb) {
-                Ok(phys) => Some(phys),
-                Err(MountError::NotFound) => None,
-                Err(error) => return Err(error),
-            };
-            // Base contents: the existing block if mapped, else zeros (a hole /
-            // partial-block write starts from zeros — Linux sparse semantics).
-            // A full-block write fully specifies the block, so skip the read.
-            let mut blk = if full_block {
-                alloc::vec![0u8; bs_us]
-            } else if mapped_phys.is_some() {
-                self.read_file_block(&inode2, lb)?
-            } else {
-                alloc::vec![0u8; bs_us]
-            };
-            if blk.len() < bs_us { blk.resize(bs_us, 0); }
-            blk[in_blk_off..in_blk_off + copy_len]
-                .copy_from_slice(&data[written .. written + copy_len]);
-            let phys = if let Some(mapped_phys) = mapped_phys {
-                mapped_phys
-            } else {
-                // Allocate + map THIS logical block as a WRITTEN extent (leaving
-                // the gap holes) WITHOUT writing the data now — deferred to the
-                // coalesced flush below. `extent_vec_contains` guards a re-map.
-                let vis = core::cmp::max(inode2.size, blk_end_byte);
-                let (mut ib, ioff) = self.read_inode_bytes(ino)?;
-                let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
-                let mut pa_phys = physical.and_then(|(block, from_inode_pa, from_group_pa, group_cpu)|
-                    (from_inode_pa || from_group_pa).then_some((block, from_inode_pa, from_group_pa, group_cpu)));
-                if let Some((block, _, _, _)) = pa_phys {
-                    match self.claim_prealloc_block(block) {
-                        Ok(true) => {}
-                        // The reservation is stale -- the bitmap already owns
-                        // this block. Using it anyway would hand one block to
-                        // two files, so drop the reservation and let the
-                        // ordinary allocator serve this logical block.
-                        Ok(false) => { physical = None; pa_phys = None; }
-                        Err(e) => {
-                            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-                            restore_group_reservations(self, &reserved);
-                            if let Err(rb) = rollback { return Err(rb); }
-                            return Err(e);
-                        }
-                    }
-                }
-                if let Err(e) = self.alloc_written_block_defer_with_physical(
-                    ino, &mut ib, ioff, lb, vis, physical.map(|(block, _, _, _)| block)) {
-                    if let Some((block, from_inode_pa, from_group_pa, _group_cpu)) = pa_phys {
-                        // The extent inserter owns cleanup of the claimed
-                        // physical block on every post-selection error.
-                        if from_inode_pa {
-                            let _ = self.rollback_inode_prealloc_claim(ino, lb, block);
-                        }
-                        if from_group_pa {
-                            let _ = self.free_block(block);
-                        }
-                    }
-                    let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-                    restore_group_reservations(self, &reserved);
-                    for (idx, run) in reserved.iter().enumerate() {
-                        for &block in run.blocks.iter().skip(reserved_at[idx]) {
-                            if !run.from_inode_pa && !run.from_group_pa { let _ = self.free_block(block); }
-                        }
-                    }
-                    if let Err(rb) = rollback { return Err(rb); }
-                    return Err(e);
-                }
-                // The inserter updates `ib` through the same journal-visible
-                // inode image it publishes. Re-parse that image directly;
-                // rereading the inode table here duplicated one metadata read
-                // for every newly mapped block in a clustered writeback.
-                current_inode = inode::Inode::parse(&ib, &self.sb)?;
-                if let Some((block, from_inode_pa, from_group_pa, group_cpu)) = pa_phys {
-                    if from_inode_pa { let _ = self.consume_inode_prealloc(ino, lb); }
-                    if from_group_pa {
-                        let cpu = group_cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu);
-                        let _ = self.consume_group_prealloc_on_cpu(cpu, self.group_of_block(block), block);
-                    }
-                }
-                allocated.push(lb);
-                self.resolve_pblock(&current_inode, lb)?
-            };
-            pending.push((phys, blk));
-            written += copy_len;
-        }
-        if let Err(e) = self.flush_pending_data_writes(pending) {
-            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-            restore_group_reservations(self, &reserved);
-            if let Err(rb) = rollback { return Err(rb); }
-            return Err(e);
-        }
-        // Persist the (potentially partial-block) i_size.
-        if let Err(e) = self.set_inode_size_with_meta(ino, new_size, meta) {
-            let rollback = self.rollback_allocated_logical_blocks(ino, cur_size, &allocated);
-            restore_group_reservations(self, &reserved);
-            if let Err(rb) = rollback { return Err(rb); }
-            return Err(e);
-        }
-        for run in &reserved {
-            if let Some(start) = run.prefix_start {
-                self.add_inode_prealloc(ino, start, run.prefix_blocks.clone());
-            }
-            if let Some(start) = run.tail_start {
-                self.add_inode_prealloc(ino, start, run.tail_blocks.clone());
-            }
-        }
-        Ok(())
+        self.write_extent_data(ino, inode, off, data, conversion)
     }
 }

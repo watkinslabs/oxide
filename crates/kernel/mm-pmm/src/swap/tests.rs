@@ -1,3 +1,4 @@
+use super::pages::pin_swap_read;
 use super::*;
 use std::sync::{Mutex, MutexGuard};
 
@@ -89,7 +90,11 @@ fn draining_area_refuses_fork_reference_before_child_pte_publication() {
     begin_drain(kind).unwrap();
     assert_eq!(retain_page(entry), Err(SwapError::Busy));
     assert_eq!(pte_mapcount(entry), Ok(INITIAL_SLOT_PTE_REFS));
+    let reader = pin_swap_read(entry).unwrap();
     free_page(entry).unwrap();
+    assert_eq!(pte_mapcount(entry), Ok(0));
+    assert_eq!(finish_drain(kind), Err(SwapError::Busy));
+    drop(reader);
     finish_drain(kind).unwrap();
     assert!(block::registry::unregister(name));
 }

@@ -27,13 +27,13 @@ fn namespace() -> network_namespace::NetworkNamespaceRef {
     crate::net_ns::test_support::allocate_namespace()
 }
 
-fn file_with_flags(sock: Arc<VsockSocket>, flags: vfs::OpenFlags) -> Arc<vfs::File> {
+fn file_with_flags(sock: Arc<VsockSocket>, flags: vfs::OpenFlags) -> vfs::FileRef {
     let inode = make_vsock_socket_inode(sock);
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
     vfs::File::new(inode, dentry, flags)
 }
 
-fn file(sock: Arc<VsockSocket>) -> Arc<vfs::File> {
+fn file(sock: Arc<VsockSocket>) -> vfs::FileRef {
     file_with_flags(sock, vfs::OpenFlags::O_RDWR)
 }
 

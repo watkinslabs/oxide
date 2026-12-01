@@ -76,7 +76,7 @@ pub struct ReqInner {
     /// The request is a punted operation being retried after its poll fired.
     pub poll_retry: bool,
     /// The description an armed poll reads its readiness from.
-    pub poll_file: Option<Arc<vfs::File>>,
+    pub poll_file: Option<vfs::FileRef>,
     /// The readiness callback registered on that description. Owned here
     /// because the description holds only a weak reference to it.
     pub poll_waker: Option<Arc<super::poll::PollWaker>>,
@@ -91,7 +91,7 @@ pub struct ReqInner {
     /// is a readiness subscription ("tell me when this can be read"), this one
     /// names a backend to ask "have you finished my I/O". Sharing one field
     /// would make a readiness wait drive a completion poll and the reverse.
-    pub iopoll_file: Option<Arc<vfs::File>>,
+    pub iopoll_file: Option<vfs::FileRef>,
     /// A transfer this ring handed to its backend and has not been told the
     /// result of — the reference's `-EIOCBQUEUED` request sitting on
     /// `ctx->iopoll_list`. `Some` is what makes the poll loop reap it; it is
@@ -116,7 +116,9 @@ pub struct IoReq {
     pub creds: Option<Arc<CredSnapshot>>,
     /// The address space, descriptor table and credentials a worker borrows to
     /// run this request as the task that submitted it.
-    pub owner: Arc<super::iowq::Owner>,
+    owner: Spinlock<Option<Arc<super::iowq::Owner>>, ReqLockClass>,
+    pub work: Arc<super::iowq::submitter::Submitter>,
+    pub(super) completion_slot: super::iowq::jobs::Credit,
     pub owner_tid: u32,
     st: crate::io_uring_abi::reqstate::ReqState,
     pub inner: Spinlock<ReqInner, ReqLockClass>,
@@ -125,11 +127,12 @@ pub struct IoReq {
 impl IoReq {
     /// # C: O(1)
     pub fn new(ring: &Arc<IoUringInode>, sqe: &Sqe, creds: Option<Arc<CredSnapshot>>,
-               owner: Arc<super::iowq::Owner>) -> Arc<Self>
+               owner: Arc<super::iowq::Owner>, completion_slot: super::iowq::jobs::Credit) -> Arc<Self>
     {
-        let owner_tid = sched::live::current().map(|t| t.tid).unwrap_or(0);
+        let owner_tid = owner.tid;
         Arc::new(Self {
-            ring: Arc::clone(ring), sqe: *sqe, creds, owner,
+            ring: Arc::clone(ring), sqe: *sqe, creds, work: owner.work.clone(),
+            completion_slot, owner: Spinlock::new(Some(owner)),
             owner_tid,
             user_data: AtomicU64::new(sqe.user_data),
             st: crate::io_uring_abi::reqstate::ReqState::new(),
@@ -157,10 +160,19 @@ impl IoReq {
 
     /// Put a claimed request back into the waiting state — a repeating timeout
     /// or a re-armed multishot poll is not finished. # C: O(1)
-    pub fn rearm(&self) { self.st.rearm() }
+    pub fn rearm(&self) { self.st.rearm(); self.work.changed(); }
 
     /// Mark a claimed request finished. # C: O(1)
-    pub fn finish(&self) { self.st.finish() }
+    pub fn finish(&self) {
+        self.st.finish();
+        self.ring.untrack_queued(self);
+        let owner = self.owner.lock_irqsave::<super::iowq::jobs::Irq>().take();
+        self.work.forget(self);
+        drop(owner);
+    }
+
+    /// Borrow the live execution context while issuing or scattering data. # C: O(1)
+    pub fn owner(&self) -> Option<Arc<super::iowq::Owner>> { self.owner.lock_irqsave::<super::iowq::jobs::Irq>().clone() }
 
     /// # C: O(1)
     pub fn is_done(&self) -> bool { self.st.is_done() }

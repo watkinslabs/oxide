@@ -9,12 +9,10 @@ use super::resolve::do_handle;
 #[cfg(all(feature = "debug-faultdiag", target_arch = "x86_64"))]
 mod faultdiag;
 
-#[cfg(all(feature = "debug-mount", target_arch = "x86_64"))]
-use crate::user_as::debug::{STEP_ROOT, STEP_RIP, STEP_VA};
-
 /// # C: O(log N_vmas) + O(walk depth) on demand-page; O(1) reject
 #[cfg(target_arch = "x86_64")]
-pub fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
+pub fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+    let (vec, err, rip) = (regs.vector, regs.error, regs.rip);
     if vec != 14 {
         // B44: non-#PF traps (#GP, #UD, #DE, #SS, #AC, ...). If they
         // came from user mode (CPL=3 in saved CS), the right answer
@@ -23,19 +21,14 @@ pub fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
         // dereferencing a non-canonical heap pointer) wedges every
         // CPU forever. Kernel-mode trips still fall through to the
         // halt-and-print path so we notice them.
-        let frame_ptr = hal_x86_64::current_fault_frame();
-        if !frame_ptr.is_null() {
-            // SAFETY: live PtRegs published by oxide_fault_print_rust on the kernel stack; we only read cs to check CPL.
-            let cs = unsafe { (*frame_ptr).cs };
-            if cs & 3 == 3 {
-                // Linux `do_error_trap`/`exc_general_protection`: a synchronous
-                // trap from CPL=3 becomes the signal the ARCHITECTURE names
-                // (SIGILL for #UD, SIGFPE for #DE, SIGBUS for #AC, …), queued
-                // with its `_sigfault` record. Reporting every one as a
-                // terminating SIGSEGV made a handled SIGFPE unhandleable.
-                signal::trace_user_fault_x86(vec, err, rip, cr2);
-                return force_user_fault_x86(vec, err, rip, cr2, None);
-            }
+        if regs.from_user() {
+            // Linux `do_error_trap`/`exc_general_protection`: a synchronous
+            // trap from CPL=3 becomes the signal the ARCHITECTURE names
+            // (SIGILL for #UD, SIGFPE for #DE, SIGBUS for #AC, …), queued
+            // with its `_sigfault` record. Reporting every one as a
+            // terminating SIGSEGV made a handled SIGFPE unhandleable.
+            signal::trace_user_fault_x86(regs, cr2);
+            return force_user_fault_x86(regs, cr2, None);
         }
         return false;
     }
@@ -43,62 +36,18 @@ pub fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
         Some(k) => k,
         None    => return false,
     };
-    // DIAG (debug-mount): the libc lock page is mapped RO (File arm) so its
-    // first write traps here — log the writing instruction's RIP. RIP inside
-    // glibc lll_lock = the lock pointer is right (a different bug); RIP inside
-    // a str/mem* or a stray addr (cr2 != the lock word) = the corruptor.
-    #[cfg(feature = "debug-mount")]
-    if matches!(kind, FaultKind::Protection { access: FaultAccess::Write }) {
-        if let Some(cur) = sched::live::current() {
-            // SAFETY: single-mutator mm slot per 13§5; read-only VMA query.
-            if let Some(mm) = unsafe { cur.mm_ref() } {
-                if let Some(uva) = UserVirtAddr::new(cr2 & !super::PAGE_MASK) {
-                    if let Some(v) = mm.find_vma(uva) {
-                        if let VmaBacking::File { off, backing } = &v.backing {
-                            let foff = off.wrapping_add((cr2 & !super::PAGE_MASK).wrapping_sub(v.start.as_u64()));
-                            if foff == 0x1e7000 && backing.ino() == 0x6e54000000062076
-                                && STEP_VA.load(Ordering::Acquire) == 0 {
-                                // Single-step write-trap: make the page writable
-                                // in place, arm RFLAGS.TF so a #DB fires right
-                                // after THIS write instruction, and stash the
-                                // target/RIP. The #DB hook (lock_step_hook) then
-                                // reads the bytes just written — when they're an
-                                // ASCII path ("/lib…") that RIP is the corruptor
-                                // — re-protects the page RO, and clears TF.
-                                let root = mm.root_pa();
-                                // SAFETY: `root` is the faulting task's own live
-                                // root, mutated here on the CPU that took the
-                                // fault for exactly one page inside the VMA `v`
-                                // that was just looked up in that same mm.
-                                unsafe { mprotect_pages(root, cr2 & !super::PAGE_MASK, super::PAGE_BYTES as usize, VmaProt::READ | VmaProt::WRITE, v.pkey); }
-                                let f = hal_x86_64::current_fault_frame();
-                                if !f.is_null() {
-                                    // SAFETY: live PtRegs on the kernel stack; set TF (bit 8).
-                                    unsafe { (*f).rflags |= 0x100; }
-                                    STEP_ROOT.store(root, Ordering::Release);
-                                    STEP_RIP.store(rip, Ordering::Release);
-                                    STEP_VA.store(cr2, Ordering::Release);
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
     // Linux `FAULT_FLAG_USER`: #PF error-code bit 2 (U/S) is set when the
     // access that faulted was issued at CPL=3. Kernel-mode faults on a user VA
     // (uaccess, exec's direct stack pushes) clear it, and a
     // `UFFD_USER_MODE_ONLY` context refuses to intercept those.
-    let failure = match handle(cr2, kind, err & 0x4 != 0, rip) {
+    let failure = match handle(cr2, kind, err & 0x4 != 0, rip, regs) {
         Ok(())   => return true,
         Err(f)   => f,
     };
     // debug-cow probe 2: the fault is now fatal (the demand-page resolver
     // refused it). Dump the failing VA + VMA + PTE/frame before SIGSEGV.
     #[cfg(feature = "debug-cow")]
-    segv_dump(rip, cr2, err);
+    segv_dump(rip, cr2, err, regs);
     // Unhandled fault from user mode. Linux `bad_area` -> `force_sig_fault`:
     // queue the signal the RESOLVER's reason earns — a hardware-classified
     // SIGSEGV (SEGV_MAPERR / SEGV_ACCERR / SEGV_PKUERR) for an absent or
@@ -106,94 +55,16 @@ pub fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
     // not supply the page, and no signal at all for the out-of-memory and
     // retry reasons, which resume userspace so the instruction re-faults.
     if err & 0x4 != 0 {
-        signal::trace_user_fault_x86(vec, err, rip, cr2);
-        return force_user_fault_x86(vec, err, rip, cr2, Some(failure));
+        signal::trace_user_fault_x86(regs, cr2);
+        return force_user_fault_x86(regs, cr2, Some(failure));
     }
     false
 }
 
-/// # C: O(log N_vmas) + O(walk depth) on demand-page; O(1) reject
 #[cfg(target_arch = "aarch64")]
-pub fn user_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
-    let kind = match classify_arm_abort(esr, far) {
-        Some(k) => k,
-        None    => return false,
-    };
-    // Linux `FAULT_FLAG_USER`: EC 0x20/0x24 are instruction/data aborts from a
-    // LOWER exception level (EL0 user); 0x21/0x25 are the same-EL (kernel
-    // uaccess) forms, which clear the flag.
-    let user_mode = matches!((esr >> 26) & 0x3F, 0x20 | 0x24);
-    let failure = match handle(far, kind, user_mode, elr) {
-        Ok(())  => return true,
-        Err(f)  => f,
-    };
-    #[cfg(feature = "debug-displaystack")]
-    if let Some(cur) = sched::live::current() {
-        // SAFETY: the synchronous EL0 fault runs against the current task;
-        // this trace only snapshots the task-owned AddressSpace VMA tree.
-        if let Some(mm) = unsafe { cur.mm_ref() } { dump_arm_vmas(mm); }
-    }
-    // Retained executable-stack fault provenance.  The same display-stack
-    // feature that traces wait/futex calls records the exception class and
-    // exact EL0/EL1 return PC when a child fails during desktop startup.
-    // This is diagnostic-only and absent from production builds.
-    #[cfg(feature = "debug-displaystack")]
-    if let Some(cur) = sched::live::current() {
-        klog::write_raw(b"[FAULT-ARM-CTX] tid=");
-        klog::write_dec_u64(cur.tid as u64);
-        klog::write_raw(b" vpid=");
-        klog::write_dec_u64(cur.security.vtgid.load(Ordering::Acquire) as u64);
-        klog::write_raw(b" esr=");
-        klog::write_hex_u64(esr);
-        klog::write_raw(b" ec=");
-        klog::write_hex_u64((esr >> 26) & 0x3F);
-        klog::write_raw(b" far=");
-        klog::write_hex_u64(far);
-        klog::write_raw(b" elr=");
-        klog::write_hex_u64(elr);
-        klog::write_raw(b"\n");
-    }
-    // D339: distinguish a missing VMA from a page-table/fault-fill failure
-    // for the ARM userspace translation fault that blocks target verification.
-    #[cfg(feature = "debug-faultdiag")]
-    if let Some(cur) = sched::live::current() {
-        // SAFETY: the current task's mm is read under the active-task
-        // single-mutator invariant while handling its synchronous fault.
-        if let Some(mm) = unsafe { cur.mm_ref() } {
-            klog::write_raw(b"[FAULT-ARM-VMA] far=");
-            klog::write_hex_u64(far);
-            klog::write_raw(b" root=");
-            klog::write_hex_u64(mm.root_pa());
-            if let Some(v) = hal::UserVirtAddr::new(far).and_then(|va| mm.find_vma(va)) {
-                klog::write_raw(b" hit start=");
-                klog::write_hex_u64(v.start.as_u64());
-                klog::write_raw(b" end=");
-                klog::write_hex_u64(v.end.as_u64());
-                klog::write_raw(b" prot=");
-                klog::write_hex_u64(v.prot.bits() as u64);
-                klog::write_raw(b" flags=");
-                klog::write_hex_u64(v.flags.bits() as u64);
-            } else {
-                klog::write_raw(b" miss");
-            }
-            klog::write_raw(b"\n");
-        }
-    }
-    // debug-cow probe 2: fatal fault — dump VA/VMA/PTE before SIGSEGV.
-    // (ELR / FAR / ESR map to the rip / cr2 / err columns.)
-    #[cfg(feature = "debug-cow")]
-    segv_dump(elr, far, esr);
-    // Same SIGSEGV-on-user-fault contract as x86. ESR EC bits 26..31
-    // distinguish lower-EL (user) from same-EL (kernel-mode user-buf
-    // access): EC=0x20/0x24 are EL0 (user), EC=0x21/0x25 are EL1
-    // same-EL (kernel-side). Only terminate the task on the EL0 case.
-    let ec = (esr >> 26) & 0x3F;
-    if matches!(ec, 0x20 | 0x24) {
-        signal::trace_user_fault_arm(esr, far, elr);
-        return force_user_fault_arm(esr, far, elr, Some(failure));
-    }
-    false
-}
+mod arm;
+#[cfg(target_arch = "aarch64")]
+pub use arm::user_fault_handler;
 
 /// Falls back to the global AS for boot-time faults that arrive
 /// before any task is current (e.g. the demand-page smoke). Allocates
@@ -205,25 +76,14 @@ pub fn user_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
 /// reason earns (`vmm::fault_signal`) instead of guessing from the hardware
 /// error code alone.
 /// # C: O(log N_vmas) + O(walk depth)
-fn handle(va_raw: u64, fault: FaultKind, user_mode: bool, ip: u64)
+fn handle(va_raw: u64, fault: FaultKind, user_mode: bool, ip: u64, #[cfg(target_arch = "x86_64")] regs: &hal_x86_64::PtRegs,
+          #[cfg(target_arch = "aarch64")] regs: &hal_aarch64::SvcFrame)
     -> Result<(), vmm::fault_signal::FaultFailure>
 {
-    // Snapshot before demand paging can enable interrupts, block, or switch
-    // tasks; later reads of the per-CPU live-frame slot may name another frame.
     #[cfg(target_arch = "x86_64")]
-    let fault_sp = hal_x86_64::current_fault_rsp();
-    #[cfg(not(target_arch = "x86_64"))]
-    let fault_sp = 0;
-    #[cfg(target_arch = "x86_64")]
-    let fault_regs = {
-        let ptr = hal_x86_64::current_fault_frame();
-        if ptr.is_null() { None } else {
-            // SAFETY: the exception stub published this live PtRegs before
-            // entering Rust; copy only scalar registers before any resolver.
-            let f = unsafe { &*ptr };
-            Some((f.rcx, f.rdx, f.r8, f.r9, f.r10, f.cs))
-        }
-    };
+    let (fault_sp, fault_regs) = (regs.rsp, Some((regs.rcx, regs.rdx, regs.r8, regs.r9, regs.r10, regs.cs)));
+    #[cfg(target_arch = "aarch64")]
+    let fault_sp = regs.sp_el0;
     #[cfg(not(target_arch = "x86_64"))]
     let fault_regs: Option<(u64, u64, u64, u64, u64, u64)> = None;
     let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
@@ -240,10 +100,7 @@ fn handle(va_raw: u64, fault: FaultKind, user_mode: bool, ip: u64)
     #[cfg(all(feature = "debug-atexit", target_arch = "x86_64"))]
     if matches!(fault, FaultKind::Protection { access: FaultAccess::Write })
         && (0x7ffff6000000..0x7ffff8000000).contains(&va_raw) {
-        let fp = hal_x86_64::current_fault_frame();
-        // SAFETY: null-checked; a non-null `current_fault_frame` is this CPU's
-        // live `PtRegs` on its own kernel stack, valid for the whole handler.
-        let rip = if fp.is_null() { 0 } else { unsafe { (*fp).rip } };
+        let rip = regs.rip;
         // memset lives at ld.so bias 0x40000000 + [0x24970, 0x24a40). When the
         // zeroing store faults inside memset, dump its ARGS (rdi=dst, sil=val,
         // rdx=len) — the exact range ld.so clears. A val==0 memset whose
@@ -262,12 +119,8 @@ fn handle(va_raw: u64, fault: FaultKind, user_mode: bool, ip: u64)
             klog::write_raw(b" rip=");
             klog::write_hex_u64(rip);
             if in_memset {
-                let gp = hal_x86_64::current_fault_frame();
-                if !gp.is_null() {
-                    // SAFETY: null-checked; a non-null `current_fault_frame` is
-                    // this CPU's live `PtRegs` on its own kernel stack, and the
-                    // borrow ends before the handler returns.
-                    let g = unsafe { &*gp };
+                {
+                    let g = regs;
                     klog::write_raw(b" MEMSET dst=");
                     klog::write_hex_u64(g.rdi);
                     klog::write_raw(b" len=");
@@ -462,6 +315,7 @@ fn handle(va_raw: u64, fault: FaultKind, user_mode: bool, ip: u64)
             FaultAccess::Read => klog::write_raw(b" access=read"),
             FaultAccess::Write => klog::write_raw(b" access=write"),
             FaultAccess::Exec => klog::write_raw(b" access=exec"),
+            FaultAccess::Dump => klog::write_raw(b" access=dump"),
         }
         match &r {
             None => klog::write_raw(b" result=no-mm"),

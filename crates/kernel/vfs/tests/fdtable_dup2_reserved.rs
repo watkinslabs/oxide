@@ -20,7 +20,7 @@ fn mk_inode(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).build()
 }
 
-fn mk_file(ino: u64) -> Arc<File> {
+fn mk_file(ino: u64) -> vfs::FileRef {
     let inode = mk_inode(ino);
     let dentry = Dentry::new(None, "f".into(), Arc::clone(&inode));
     File::new(inode, dentry, OpenFlags::O_RDWR)

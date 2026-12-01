@@ -186,10 +186,10 @@ fn mk_sb(s_dev: u64) -> Arc<vfs::SuperBlock> {
 /// A link-less inode resident in `sb`'s cache, born with one reference.
 /// # C: O(1)
 #[cfg(test)]
-fn cached_inode(sb: &Arc<vfs::SuperBlock>, ino: u64) -> InodeRef {
-    sb.iget(ino, || InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
+fn cached_inode(sb: &Arc<vfs::SuperBlock>, ino: u64) -> vfs::InodeHold {
+    sb.iget(ino, || vfs::InodeHold::adopt(InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(InotifyFileOps))
-        .sb(Arc::downgrade(sb)).nlink(0).build())
+        .sb(Arc::downgrade(sb)).nlink(0).build()))
 }
 
 /// `FAN_MARK_EVICTABLE` means "do not hold the object in memory". The mark
@@ -213,7 +213,6 @@ fn an_evictable_mark_takes_no_reference_and_leaves_with_the_inode() {
     fire_self(&ino, FAN_OPEN);
     assert_eq!(masks(&g), [FAN_OPEN], "armed before eviction");
     assert_eq!(ino.i_count(), 1, "an evictable mark took no reference");
-    sb.iput(ino.clone());
     drop(ino);
     assert!(sb.ilookup(0xE001).is_none(), "the inode left the cache");
     assert!(g.watches.lock().is_empty(), "and the mark left with it");
@@ -231,7 +230,6 @@ fn an_ordinary_mark_holds_its_inode_resident() {
     let ino = cached_inode(&sb, 0xE101);
     crate::inotify::syscalls::apply_inode_mark(&g, &ino, FAN_OPEN, true, false, 0);
     assert_eq!(ino.i_count(), 2, "the mark took a reference of its own");
-    sb.iput(ino.clone());
     drop(ino);
     let still = sb.ilookup(0xE101).expect("the mark keeps the inode resident");
     assert_eq!(still.i_count(), 1, "exactly the mark's reference remains");
@@ -250,7 +248,6 @@ fn retiring_a_mark_releases_the_inode_it_held() {
     let sb = mk_sb(0xE201);
     let ino = cached_inode(&sb, 0xE201);
     crate::inotify::syscalls::apply_inode_mark(&g, &ino, FAN_OPEN, true, false, 0);
-    sb.iput(ino.clone());
     drop(ino);
     crate::inotify::syscalls::apply_inode_mark(&g, &sb.ilookup(0xE201).unwrap(), FAN_OPEN, false, false, 0);
     assert!(g.watches.lock().is_empty(), "the mark is gone");
@@ -275,7 +272,7 @@ fn re_adding_a_mark_restates_whether_it_pins_its_object() {
     assert_eq!(ino.i_count(), 2, "and took a fresh one back");
     drop(g);
     assert_eq!(ino.i_count(), 1, "the group dying releases it");
-    sb.iput(ino.clone());
+    drop(ino);
 }
 
 /// A `FAN_REPORT_PIDFD` group's read carries a pidfd info record after the

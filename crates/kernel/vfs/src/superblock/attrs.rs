@@ -139,6 +139,12 @@ impl SuperBlock {
     /// mode) need in order to reject a change the live filesystem cannot make
     /// — dropping it made every such option silently accepted-and-ignored. # C: O(dirty) on RW→RO, else O(1)
     pub fn reconfigure_super(&self, set: u64, clear: u64, data: &str) -> KResult<()> {
+        self.with_s_umount_write(|| self.reconfigure_locked(set, clear, data, || Ok(())))
+    }
+
+    pub(crate) fn reconfigure_locked(&self, set: u64, clear: u64, data: &str,
+        configure: impl FnOnce() -> KResult<()>) -> KResult<()> {
+        if self.is_frozen() { return Err(crate::VfsError::Ebusy); }
         let cur = self.s_flags();
         let proposed = (cur & !clear) | set;
         let going_ro = (proposed & SB_RDONLY) != 0 && (cur & SB_RDONLY) == 0;
@@ -146,7 +152,11 @@ impl SuperBlock {
         // accounting), so no in-kernel file keeps writing to a filesystem
         // userspace has been told is read-only.
         if going_ro { crate::sb_pin::kill_sb_pins(crate::sb_pin::sb_key_ref(self)); }
+        let _transition = if (cur ^ proposed) & SB_RDONLY != 0 {
+            Some(self.start_readonly_change(going_ro)?)
+        } else { None };
         if going_ro { self.sync_filesystem()?; }
+        configure()?;
         self.s_op.remount_fs(proposed, data)?;
         self.set_s_flags(set, clear);
         Ok(())
@@ -155,15 +165,6 @@ impl SuperBlock {
     /// `s_active` snapshot — live active references (Linux `s->s_active`).
     /// `0` ⇒ the SB is being / has been torn down. # C: O(1)
     pub fn s_active(&self) -> u32 { self.s_active.load(Ordering::Acquire) }
-
-    /// `s_count` snapshot — existence/lookup references (Linux `s->s_count`).
-    /// # C: O(1)
-    pub fn s_count(&self) -> u32 { self.s_count.load(Ordering::Acquire) }
-
-    /// Take one extra `s_count` (Linux `grab_super`/`__put_super` pairing).
-    /// Bumped by an [`sget`] hit; the matching drop is the SB's own teardown.
-    /// # C: O(1)
-    pub fn s_count_inc(&self) { self.s_count.fetch_add(1, Ordering::AcqRel); }
 
     /// `grab_super` (Linux `atomic_inc_not_zero(&s->s_active)`): take one extra
     /// active reference IFF the SB is still live (count != 0). Returns `false`
@@ -189,6 +190,12 @@ impl SuperBlock {
     /// deactivate is a no-op returning `false`, never an unsigned underflow), so
     /// the teardown body fires exactly once. # C: O(tree) on last, else O(1)
     pub fn deactivate_super(&self) -> bool {
+        if self.s_active.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |n| (n > 1).then(|| n - 1)).is_ok() { return false; }
+        super::registry::with_device_teardown(self.s_dev, || self.deactivate_last())
+    }
+
+    fn deactivate_last(&self) -> bool {
         let mut cur = self.s_active.load(Ordering::Acquire);
         loop {
             if cur == 0 { return false; }

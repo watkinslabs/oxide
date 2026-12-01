@@ -39,7 +39,7 @@ fn mounted() -> Arc<F2fs> {
     fs
 }
 
-fn inode_of(fs: &Arc<F2fs>, ino: u32) -> vfs::InodeRef {
+fn inode_of(fs: &Arc<F2fs>, ino: u32) -> vfs::InodeHold {
     crate::mount::node::node_inode(Arc::clone(fs), ino).expect("inode")
 }
 

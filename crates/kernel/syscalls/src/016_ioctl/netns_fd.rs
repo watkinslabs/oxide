@@ -1,9 +1,9 @@
 extern crate alloc;
 
-use alloc::sync::Arc;
+
 
 /// Reserve and publish an nsfs file with `FD_CLOEXEC` set before visibility. # C: O(fd words)
-pub(crate) fn install(fdt: &vfs::FdTable, file: Arc<vfs::File>, nofile: usize)
+pub(crate) fn install(fdt: &vfs::FdTable, file: vfs::FileRef, nofile: usize)
     -> vfs::KResult<i32>
 {
     fdt.install_limit(file, vfs::OpenFlags::O_CLOEXEC, nofile)
@@ -13,7 +13,7 @@ pub(crate) fn install(fdt: &vfs::FdTable, file: Arc<vfs::File>, nofile: usize)
 mod tests {
     use super::*;
 
-    fn file() -> Arc<vfs::File> {
+    fn file() -> vfs::FileRef {
         let inode = vfs::InodeBuilder::new(
             0x534b_4e53, vfs::mk_mode(vfs::FileType::Regular, 0o444),
             vfs::default_inode_ops(), vfs::default_file_ops(),

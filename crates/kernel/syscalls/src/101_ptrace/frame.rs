@@ -27,6 +27,7 @@ pub const REGS_N: usize = crate::s101_ptrace_regs::arm64::N;
 
 /// Bytes the entry path reserves for the saved frame — its own size, so the
 /// base can never address the middle of it.
+#[cfg(target_arch = "x86_64")]
 pub const FRAME_BYTES: u64 = core::mem::size_of::<Frame>() as u64;
 
 /// This build's regset view.
@@ -36,17 +37,14 @@ pub const ARCH: crate::s101_ptrace_decide::Arch = crate::s101_ptrace_decide::Arc
 pub const ARCH: crate::s101_ptrace_decide::Arch = crate::s101_ptrace_decide::Arch::Aarch64;
 
 fn base(t: &Task) -> Option<*mut Frame> {
-    // aarch64 records the exact frame pointer at syscall dispatch entry
-    // (`dispatch/core.rs`), which is also where a fault handler re-points it;
-    // prefer it over deriving the address from the stack top.
-    #[cfg(target_arch = "aarch64")]
-    {
-        let p = t.security.svc_frame.load(Ordering::Acquire);
-        if p != 0 { return Some(p as *mut Frame); }
-    }
     let top = t.kernel_stack.load(Ordering::Acquire);
-    if top.is_null() { return None; }
-    Some((top as u64 - FRAME_BYTES) as *mut Frame)
+    #[cfg(target_arch = "aarch64")]
+    { Frame::at_stack_top(top) }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if top.is_null() { return None; }
+        Some((top as u64 - FRAME_BYTES) as *mut Frame)
+    }
 }
 
 /// Snapshot the tracee's saved entry frame.

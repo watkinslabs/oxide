@@ -59,8 +59,7 @@ pub fn sys_kcmp(args: &SyscallArgs) -> i64 {
             let f2 = t2.clone_fd_table().and_then(|t| t.get(idx2 as i32).ok());
             // Linux guarantees -EBADF if either fd is not allocated.
             match (f1, f2) {
-                (Some(f1), Some(f2)) => ptr_cmp(Arc::as_ptr(&f1) as usize,
-                                                Arc::as_ptr(&f2) as usize),
+                (Some(f1), Some(f2)) => ptr_cmp(f1.identity(), f2.identity()),
                 _ => errno(Errno::Ebadf),
             }
         }
@@ -78,8 +77,12 @@ pub fn sys_kcmp(args: &SyscallArgs) -> i64 {
             let p2 = t2.clone_fd_table().map(|t| Arc::as_ptr(&t) as usize);
             opt_cmp(p1, p2)
         }
-        abi::KCMP_FS => ptr_cmp(Arc::as_ptr(&t1.fs_context()) as usize,
-                                Arc::as_ptr(&t2.fs_context()) as usize),
+        abi::KCMP_FS => {
+            let left = t1.fs_context();
+            let right = t2.fs_context();
+            opt_cmp(left.as_ref().map(|fs| Arc::as_ptr(fs) as usize),
+                    right.as_ref().map(|fs| Arc::as_ptr(fs) as usize))
+        }
         // Linux `task->sighand`, shared by CLONE_SIGHAND. `sigactions_arc`
         // clones the same Arc `clone(2)` installs, so its allocation address
         // IS the sighand identity two threads of one process share. The old

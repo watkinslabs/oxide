@@ -394,8 +394,8 @@ pub fn register_sysctl_table(boot_id: &'static [u8]) {
         crate::random_uuid::make_boot_id_inode(boot_id));
     crate::reg::register("/proc/sys/kernel/random/uuid",
         crate::random_uuid::make_uuid_inode(crate::ids::RANDOM_UUID));
-    crate::reg::register(
-        "/proc/sys/fs/binfmt_misc",
+    crate::reg::proc_reg().insert_path(
+        "sys/fs/binfmt_misc",
         kernfs::PseudoDir::new_root(
             kernfs::dir_ino("/proc/sys/fs/binfmt_misc"), crate::reg::PROCFS_FSID).as_inode(),
     );

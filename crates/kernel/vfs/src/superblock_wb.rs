@@ -25,7 +25,7 @@ impl SuperBlock {
     /// one reconcile so every `i_set_state`/`mark_inode_dirty`/`clear_inode` path
     /// keeps `s_wb` exact. # C: O(log N_wb)
     pub(crate) fn wb_reconcile(&self, ino: Ino, inode: &InodeRef) {
-        if inode.i_state() & I_DIRTY_ALL != 0 { self.wb_pin(ino, inode); } else { self.wb_forget(ino); }
+        if inode.i_state() & I_DIRTY_ALL != 0 { self.wb_pin(ino, inode); } else { self.wb_forget(inode); }
     }
 
     /// Install the STRONG writeback pin for a now-dirty inode (idempotent). Kept
@@ -36,14 +36,24 @@ impl SuperBlock {
     /// named function. # C: O(log N_wb)
     pub(crate) fn wb_pin(&self, ino: Ino, inode: &InodeRef) {
         let mut wb = self.s_wb.lock();
-        if !wb.contains_key(&ino) { wb.insert(ino, inode.clone()); }
+        if inode.is_freeing() { return; }
+        if wb.get(&ino).is_some_and(|pin| !pin.is_freeing()) { return; }
+        let retired = wb.insert(ino, inode.clone());
+        drop(wb);
+        drop(retired);
     }
 
-    /// Drop the writeback pin for `ino` unconditionally — the terminal
-    /// `clear_inode`/`iput_final` path where the metadata is gone and no
-    /// writeback will follow (Linux clears `I_DIRTY` then takes the inode off the
-    /// writeback list). # C: O(log N_wb)
-    pub(crate) fn wb_forget(&self, ino: Ino) { self.s_wb.lock().remove(&ino); }
+    /// Retire this inode's pin after writeback or eviction. A recycled number
+    /// may already refer to a different inode. # C: O(log N_wb)
+    pub(crate) fn wb_forget(&self, inode: &InodeRef) {
+        let mut wb = self.s_wb.lock();
+        let ino = inode.ino();
+        if wb.get(&ino).is_some_and(|i| alloc::sync::Arc::ptr_eq(i, inode)) {
+            let pin = wb.remove(&ino);
+            drop(wb);
+            drop(pin);
+        }
+    }
 
     /// [`Self::wb_reconcile`] keyed off the inode's own `i_ino` — the form every
     /// writeback-path caller wants, since it holds the `Arc` already.

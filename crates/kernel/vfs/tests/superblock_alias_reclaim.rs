@@ -31,7 +31,7 @@ impl SuperOps for RamFsOps {
 /// Root directory inode; `i_sb` so `d_make_root` records the root alias.
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_ramdir(ino: u64, sb: Weak<SuperBlock>) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(RamDirOps), default_file_ops())
@@ -51,7 +51,7 @@ fn mount() -> Arc<SuperBlock> {
         0xA11A5, next_anon_dev(), 4096, "aliasfs".into(), Arc::new(()),
     );
     let root = make_ramdir(2, Arc::downgrade(&sb));
-    vfs::d_make_root(root, &sb); // installs s_root, gives a parent for d_alloc
+    vfs::d_make_root(vfs::InodeHold::adopt(root), &sb); // installs s_root, gives a parent for d_alloc
     sb
 }
 
@@ -114,7 +114,7 @@ fn iforget_drops_cache_slot_even_with_live_ref() {
     let sb = mount();
     // `iforget` is the raw icache-removal hook: it drops the slot regardless of a
     // still-live inode `Arc` (Linux `iput`/cache-evict removing the hash slot).
-    let held: InodeRef = sb.iget(21, || make_ramfile(21));
+    let held = sb.iget(21, || vfs::InodeHold::adopt(make_ramfile(21)));
     assert!(sb.ilookup(21).is_some(), "iget cached the inode");
     sb.iforget(21);
     assert!(sb.ilookup(21).is_none(), "iforget removed the slot");

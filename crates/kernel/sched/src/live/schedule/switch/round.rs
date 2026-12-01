@@ -44,7 +44,7 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
         crate::live::rq_locate::finish_terminal_deadline(prev_ref);
         rq.account_blocked(prev_ref);
         if !matches!(prev_ref.sched_class(), SchedClass::Idle)
-            && matches!(prev_ref.state(), TaskState::Runnable | TaskState::Waking)
+            && prev_ref.switch_requeues()
         {
             if prev_ref.yield_pending.swap(false, Ordering::AcqRel) {
                 inner.yield_current_task(prev_ref);
@@ -136,12 +136,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     let prev_ref = unsafe { &*prev_raw };
     prev_ref.debug_check_canary("schedule_prev_raw");
     next_arc.debug_check_canary("schedule_next_arc");
-    // Linux generic-vtime `vtime_task_switch`: settle the outgoing mode at
-    // the same scheduler timestamp and establish the incoming baseline. The
-    // off-CPU interval is represented by `vtime_start_ns == 0`, never charged
-    // to either task.
-    crate::cpustat::switch_out(prev_ref, now);
-    crate::cpustat::switch_in(&next_arc, now);
     // SAFETY: schedule path holds the runqueue invariant for both prev and next; preempt-off + single-CPU; no concurrent execve.
     let prev_root = unsafe { prev_ref.mm_ref() }.map(|a| a.root_pa()).unwrap_or(0);
     // SAFETY: next_arc is owned by this schedule scope; the runqueue invariant for the picked task; no concurrent execve writer on this CPU.
@@ -193,24 +187,18 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // SAFETY: next_arc aliases the next Task's arch_ctx; will be active on this CPU after swap_current; size fits per compile-time assert.
     let next_ctx_ptr: *const ArchCtx = unsafe { next_arc.arch_ctx_ptr::<ArchCtx>() };
 
-    crate::live::schedule::entry_frame::save_outgoing(prev_ref);
 
+    #[cfg(feature = "debug-lockdep")]
+    sync::lock_order::release::<sync::Runqueue, _>(&rq.inner);
     // SAFETY: caller asserts preempt-off; we are about to context-switch off this Task. Until that completes the prev Arc must remain alive - store it in a function-local where its destructor runs only on the eventual return.
     let prev_arc = unsafe { rq.swap_current(next_arc) };
+    #[cfg(feature = "debug-lockdep")]
+    rq.inner.record_handoff();
     // SAFETY: rq.current now owns the incoming Task and schedule remains
     // preempt-disabled; install the allocator domain before it executes.
     crate::install_task_allocation_context(unsafe { rq.current_ref() }, next_root == 0);
     #[cfg(target_arch = "aarch64")]
     {
-        // `current_svc_frame()` is per-CPU, while a blocked syscall's frame is
-        // per-task. Restore the incoming task's frame pointer before switching
-        // stacks so clone/exec/signal code cannot read or rewrite the task that
-        // last entered SVC on this CPU.
-        // SAFETY: `swap_current` just published the incoming task as
-        // `rq.current`, and `schedule` runs preempt-off, so the runqueue's Arc
-        // keeps this borrow alive for the whole read.
-        let frame = unsafe { rq.current_ref() }.security.svc_frame.load(Ordering::Acquire);
-        hal_aarch64::set_current_svc_frame(frame);
         // Publish the incoming task's kernel-stack bounds for the exception-entry
         // bad-stack check. x86 has published its equivalent on every switch since
         // `set_rsp0`/`set_syscall_kstack` below; aarch64 had no per-CPU record of
@@ -325,8 +313,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     {
         // SAFETY: rq.current was just updated to the new Arc<Task> by swap_current; its strong ref is held in the AtomicPtr.
         let now = unsafe { rq.current_ref() };
-        // SAFETY: rq.current now owns `now`; this CPU is in the preempt-disabled switch window.
-        unsafe { hal_x86_64::set_linux_current_task(now as *const _ as *const ()); }
         let top = now.kernel_stack.load(Ordering::Acquire);
         if !top.is_null() {
             // SAFETY: top is the next task's top-of-stack; set_rsp0 writes the RSP0 field of the live TSS used by ring-3->ring-0 transitions per `14§3`; set_syscall_kstack updates the per-task syscall scratch stack so the next `syscall` instruction lands here.
@@ -428,8 +414,6 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // an underflow that pins `in_interrupt()` forever. Keep the local count
     // intact across the register switch.
 
-    // SAFETY: the runqueue owns the incoming task throughout this preempt-off switch window.
-    crate::live::schedule::entry_frame::restore_incoming(unsafe { rq.current_ref() });
 
     // SAFETY: prev_ctx_ptr aliases prev's arch_ctx buffer (kept alive by `prev_arc` until after switch returns); next_ctx_ptr aliases next's arch_ctx (kept alive by the new `current` Arc); both buffers were init'd via `new_kernel_with_irq_frame`.
     unsafe { ArchCtx::switch(prev_ctx_ptr, next_ctx_ptr); }

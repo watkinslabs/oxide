@@ -7,7 +7,7 @@ use std::sync::Arc;
 use vfs::{Dentry, FdTable, File, FileType, InodeBuilder, InodeRef, OpenFlags, VfsError};
 use vfs::{default_file_ops, default_inode_ops, mk_mode};
 
-fn mk_file(ino: u64) -> Arc<File> {
+fn mk_file(ino: u64) -> vfs::FileRef {
     let inode: InodeRef = InodeBuilder::new(
         ino,
         mk_mode(FileType::Regular, 0o644),

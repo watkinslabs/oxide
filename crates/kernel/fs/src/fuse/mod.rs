@@ -68,7 +68,7 @@ pub const FUSE_WIRE_EIO: i32 = -5;
 #[cfg(target_os = "oxide-kernel")]
 pub fn register() {
     dev::register_chrdev().expect("FUSE character-device registration failed");
-    let factory: devfs::NodeFactory = alloc::sync::Arc::new(|| dev::make_fuse_dev_inode());
+    let factory: devfs::NodeFactory = alloc::sync::Arc::new(|| vfs::InodeHold::adopt(dev::make_fuse_dev_inode()));
     devfs::add_device_node("misc", "fuse", Some((dev::FUSE_DEV_MAJOR, dev::FUSE_DEV_MINOR)), Some(factory));
 }
 

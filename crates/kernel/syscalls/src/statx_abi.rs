@@ -226,7 +226,7 @@ mod tests {
             mtime: Timespec64 { sec: 1_600_000_000, nsec: 1 },
             ctime: Timespec64 { sec: 1_700_000_000, nsec: 999_999_999 },
             btime: Some(Timespec64::from_secs(1_400_000_000)),
-            fsid: 7, change_cookie: 0, dio_mem_align: 0, dio_offset_align: 0,
+            dev: vfs::Devt::from_kdev(7), change_cookie: 0, dio_mem_align: 0, dio_offset_align: 0,
             result_mask: STATX_BASIC_STATS | STATX_BTIME,
             attributes: STATX_ATTR_IMMUTABLE,
             attributes_mask: STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND | STATX_ATTR_AUTOMOUNT | STATX_ATTR_DAX,

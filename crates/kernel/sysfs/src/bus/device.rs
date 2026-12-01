@@ -204,12 +204,12 @@ impl SysfsOps for DevicePowerKobj {
 struct DevicePowerDirData { device: Arc<drv::Device> }
 struct DevicePowerDirOps;
 impl InodeOps for DevicePowerDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DevicePowerDirData>().ok_or(VfsError::Einval)?;
         dev_canon_exact(&data.device).ok_or(VfsError::Enodev)?;
         if name != "wakeup" || !data.device.can_wakeup() { return Err(VfsError::Enoent); }
         let ops: Arc<dyn SysfsOps> = Arc::new(DevicePowerKobj { device: Arc::clone(&data.device) });
-        Ok(make_attr_inode(&WAKEUP_ATTR, ops, INO_ATTR))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(&WAKEUP_ATTR, ops, INO_ATTR)))
     }
 }
 impl FileOps for DevicePowerDirOps {
@@ -257,34 +257,34 @@ struct DeviceDirData { device: Arc<drv::Device> }
 
 struct DeviceDirOps;
 impl InodeOps for DeviceDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DeviceDirData>().ok_or(VfsError::Einval)?;
         let dev = &data.device;
         let canon = dev_canon_exact(dev).ok_or(VfsError::Enoent)?;
         if name == "driver" {
             let drvname = dev.bound().ok_or(VfsError::Enoent)?;
             let t = alloc::format!("{}bus/{}/drivers/{}", ups_prefix(&canon), dev.bus, drvname);
-            return Ok(make_device_link_inode(Arc::clone(dev), t.into_bytes()));
+            return Ok(vfs::InodeHold::adopt(make_device_link_inode(Arc::clone(dev), t.into_bytes())));
         }
         if name == "subsystem" {
             let t = alloc::format!("{}bus/{}", ups_prefix(&canon), dev.bus);
-            return Ok(make_device_link_inode(Arc::clone(dev), t.into_bytes()));
+            return Ok(vfs::InodeHold::adopt(make_device_link_inode(Arc::clone(dev), t.into_bytes())));
         }
         if name == "parent" {
             let parent = drv::device_parent_canon_exact(dev).ok_or(VfsError::Enoent)?;
             let t = alloc::format!("{}{}", ups_prefix(&canon), parent);
-            return Ok(make_device_link_inode(Arc::clone(dev), t.into_bytes()));
+            return Ok(vfs::InodeHold::adopt(make_device_link_inode(Arc::clone(dev), t.into_bytes())));
         }
         if name == "drm" && crate::drm::has_parented_minors(dev.bus, &dev.addr) {
-            return Ok(crate::drm::make_parent_drm_inode(Arc::clone(dev)));
+            return Ok(vfs::InodeHold::adopt(crate::drm::make_parent_drm_inode(Arc::clone(dev))));
         }
         if name == "input" && crate::input::has_parented_inputs(dev.bus, &dev.addr) {
-            return Ok(crate::input::make_transport_input_dir(dev.bus, &dev.addr));
+            return Ok(vfs::InodeHold::adopt(crate::input::make_transport_input_dir(dev.bus, &dev.addr)));
         }
         if name == "net" && crate::net_class::has_parented_net(dev) {
-            return Ok(crate::net_class::make_parent_net_inode(Arc::clone(dev)));
+            return Ok(vfs::InodeHold::adopt(crate::net_class::make_parent_net_inode(Arc::clone(dev))));
         }
-        if name == "power" { return Ok(make_device_power_inode(Arc::clone(dev))); }
+        if name == "power" { return Ok(vfs::InodeHold::adopt(make_device_power_inode(Arc::clone(dev)))); }
         // Nested child-device directory: a device whose model parent is this
         // one lives *under* it (Linux sysfs topology), e.g. `virtioN` under its
         // PCI function. Only nesting-bus children are placed here; class devices
@@ -295,25 +295,25 @@ impl InodeOps for DeviceDirOps {
                 && c.parent() == Some((dev.bus, dev.addr.as_str()))
                 && dev_canon_exact(c).is_some()
         }) {
-            return Ok(make_device_dir_inode(child));
+            return Ok(vfs::InodeHold::adopt(make_device_dir_inode(child)));
         }
         if name == "dev" {
             if dev.dev_t.is_none() { return Err(VfsError::Enoent); }
             let ops: Arc<dyn SysfsOps> = Arc::new(DeviceKobj { device: Arc::clone(dev) });
-            return Ok(make_attr_inode(&DEV_ATTR, ops, INO_ATTR));
+            return Ok(vfs::InodeHold::adopt(make_attr_inode(&DEV_ATTR, ops, INO_ATTR)));
         }
         if dev.bus == "pci" {
             if let Some(bar) = pci_resource_index(name) {
                 if !dev.resources.iter().any(|r| r.bar == bar) {
                     return Err(VfsError::Enoent);
                 }
-                return Ok(super::pci_file::make_resource_inode(Arc::clone(dev), bar));
+                return Ok(vfs::InodeHold::adopt(super::pci_file::make_resource_inode(Arc::clone(dev), bar)));
             }
-            return super::pci_file::lookup(dev, name).ok_or(VfsError::Enoent);
+            return super::pci_file::lookup(dev, name).map(vfs::InodeHold::adopt).ok_or(VfsError::Enoent);
         }
         let attr = dev_group(dev.bus).find(name).ok_or(VfsError::Enoent)?;
         let ops: Arc<dyn SysfsOps> = Arc::new(DeviceKobj { device: Arc::clone(dev) });
-        Ok(make_attr_inode(attr, ops, INO_ATTR))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(attr, ops, INO_ATTR)))
     }
 }
 impl FileOps for DeviceDirOps {
@@ -384,7 +384,7 @@ pub(super) fn make_device_dir_inode(device: Arc<drv::Device>) -> InodeRef {
 }
 
 pub(super) fn find_dev(bus: &str, addr: &str) -> Option<Arc<drv::Device>> {
-    drv::devices().into_iter().find(|d| d.bus == bus && d.addr == addr)
+    drv::device_by_addr(bus, addr)
 }
 
 /// Buses whose devices live in the dynamic `/sys/devices/{pci0000:00,virtio,

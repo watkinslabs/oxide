@@ -679,6 +679,7 @@ dependencies = [
  "klog",
  "mmio-map",
  "pmm",
+ "sched",
  "sync",
  "tty",
  "vmm",
@@ -1070,12 +1071,15 @@ dependencies = [
  "hal-aarch64",
  "hal-x86_64",
  "klog",
+ "namespace-identity",
  "pmm",
  "sched",
  "sync",
  "timekeeper",
  "timer",
+ "utf8",
  "vfs",
+ "vmm",
 ]
 
 [[package]]
@@ -1385,6 +1389,8 @@ dependencies = [
 name = "input"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
  "timekeeper",
  "timer",
@@ -1447,7 +1453,7 @@ name = "kernel-bin-aarch64"
 version = "0.1.0"
 dependencies = [
  "boot-aarch64",
- "klog",
+ "power",
 ]
 
 [[package]]
@@ -1455,7 +1461,7 @@ name = "kernel-bin-x86_64"
 version = "0.1.0"
 dependencies = [
  "boot-x86_64",
- "klog",
+ "power",
 ]
 
 [[package]]
@@ -2937,6 +2943,8 @@ dependencies = [
 name = "timer"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
 ]
 

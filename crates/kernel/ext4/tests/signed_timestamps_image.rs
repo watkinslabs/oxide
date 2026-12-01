@@ -84,3 +84,28 @@ fn a_hand_written_high_bit_base_with_zero_extra_reads_back_pre_epoch() {
     assert_eq!(i.mtime, Timespec64::from_secs(-2_000_000_000));
     assert_ne!(i.mtime.sec, raw_base as i64, "not the zero-extended year-2106 reading");
 }
+
+#[test]
+fn remounted_vfs_getattr_returns_independent_inode_times() {
+    const BTIME: usize = 0x90;
+    const BTIME_EXTRA: usize = 0x94;
+    let disk = build_disk();
+    let atime = Timespec64::new(0x2_4000_1234, 987_654_321);
+    let mtime = Timespec64::new(0x1_9000_5678, 123_456_789);
+    let ctime = Timespec64::new(0x3_1000_9abc, 555_666_777);
+    let birth = Timespec64::new(0x2_2000_def0, 444_333_222);
+    {
+        let mount = ext4::Mount::open(disk.clone()).unwrap();
+        let ino = mount.create_file(2, b"times", 0o644, 0, 0).unwrap();
+        let mode = mount.read_inode(ino).unwrap().mode;
+        mount.persist_inode_meta(ino, mode, 0, 0, atime, mtime, ctime).unwrap();
+        let (mut bytes, _) = mount.read_inode_bytes(ino).unwrap();
+        bytes[BTIME..BTIME + 4].copy_from_slice(&0x2000_def0u32.to_le_bytes());
+        bytes[BTIME_EXTRA..BTIME_EXTRA + 4].copy_from_slice(&((444_333_222u32 << 2) | 2).to_le_bytes());
+        mount.write_inode_bytes(ino, &bytes).unwrap();
+    }
+    let fs = ext4::rootfs::Ext4Mount::open(disk).unwrap();
+    let node = fs.state().lookup_inode_any(b"/times").unwrap();
+    let stat = node.getattr(&vfs::idmap::Idmap::identity());
+    assert_eq!((stat.atime, stat.mtime, stat.ctime, stat.btime), (atime, mtime, ctime, Some(birth)));
+}

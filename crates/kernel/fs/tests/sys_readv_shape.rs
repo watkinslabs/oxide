@@ -60,7 +60,7 @@ mod recvmsg {
 
     pub struct Target;
 
-    pub fn from_file(_file: Arc<File>) -> Result<Target, ()> { Err(()) }
+    pub fn from_file(_file: vfs::FileRef) -> Result<Target, ()> { Err(()) }
     pub fn recv(_target: &Target, _user: &crate::recv_user::RecvUser, _flags: u64) -> i64 {
         unreachable!("socket receive disabled in readv shape tests")
     }
@@ -118,7 +118,7 @@ fn reset() {
     ERROR_ON_CALL.store(0, Ordering::SeqCst);
 }
 
-fn mk_file(flags: OpenFlags) -> Arc<File> {
+fn mk_file(flags: OpenFlags) -> vfs::FileRef {
     let ino = NEXT_INO.fetch_add(1, Ordering::Relaxed);
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), Arc::new(ReadOps)).build();

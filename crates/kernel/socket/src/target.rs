@@ -8,13 +8,13 @@ pub enum SendKind {
 }
 
 pub struct SendFile {
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     kind: SendKind,
 }
 
 impl SendFile {
     /// Retain and classify one open file description for a complete operation. # C: O(1)
-    pub fn new(file: Arc<vfs::File>) -> Self {
+    pub fn new(file: vfs::FileRef) -> Self {
         let private = file.inode().i_private();
         // Linux resolves a socket through its file-operation owner once. Most
         // socket traffic here is InetSocket (including AF_UNIX); probe that
@@ -31,7 +31,7 @@ impl SendFile {
     }
 
     /// Retained open file description. # C: O(1)
-    pub fn file(&self) -> &Arc<vfs::File> { &self.file }
+    pub fn file(&self) -> &vfs::FileRef { &self.file }
 
     /// Canonical family classification for this retained file. # C: O(1)
     pub fn kind(&self) -> &SendKind { &self.kind }

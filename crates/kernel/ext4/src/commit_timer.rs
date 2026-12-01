@@ -79,6 +79,24 @@ pub fn register(mount: &Arc<Mount>) {
                         itable: ItableProgress::default() });
 }
 
+/// Remove this mount from future walks and drain any already-selected work
+/// before the caller releases the block device for reuse. # C: O(N_mounts)
+pub(crate) fn unregister(mount: &Arc<Mount>) -> crate::mount::WritebackState {
+    MOUNTS.lock().retain(|r| r.mount.as_ptr() != Arc::as_ptr(mount));
+    // SAFETY: final filesystem teardown is in process context with no spinlock held.
+    let mut active = unsafe { mount.background_active.lock() };
+    core::mem::replace(&mut *active, crate::mount::WritebackState::Closed)
+}
+
+/// A snapshot can outlive registry removal. Serialize the active check with
+/// the job itself, so unmount also waits for a job that already started.
+/// # C: O(job)
+fn while_active(mount: &Mount, job: impl FnOnce()) {
+    // Both walks can be called by writeback. A busy mount has a worker already.
+    let Some(active) = mount.background_active.try_lock() else { return };
+    if *active == crate::mount::WritebackState::Writable && !mount.vfs_superblock().is_some_and(|sb| sb.sb_rdonly() || sb.is_frozen()) { job(); }
+}
+
 /// Checkpoint retained transactions, then commit every registered journal whose
 /// `commit=` interval has elapsed. The two operations intentionally belong to
 /// adjacent passes: a newly published commit remains replayable until the next
@@ -123,7 +141,10 @@ pub fn tick(now_ns: u64) {
     // retained by the previous pass before publishing any new commit, but do
     // not immediately checkpoint a transaction this pass just committed.
     // This keeps home-block writeback off the timer's commit critical path.
-    for m in &mounts { let _ = m.checkpoint_pending_background(); }
+    for m in &mounts { while_active(m, || {
+        let _ = m.flush_error_history();
+        let _ = m.checkpoint_pending_background();
+    }); }
     // Outside the registry lock: a commit sleeps on device I/O, and holding a
     // spinlock across that would park every other mount's registration behind
     // this one's disk.
@@ -131,8 +152,10 @@ pub fn tick(now_ns: u64) {
         // Cleared before the attempt: a commit that fails must not leave the
         // request latched, or a persistently failing device turns every visit
         // into another commit of the same batch.
-        m.batch_full.store(false, core::sync::atomic::Ordering::Release);
-        let _ = m.commit_batch_background();
+        while_active(&m, || {
+            m.batch_full.store(false, core::sync::atomic::Ordering::Release);
+            let _ = m.commit_batch_background();
+        });
     }
     run_itable_init(now_ns);
 }
@@ -171,7 +194,12 @@ fn run_itable_init_measured(now_ns: u64, mut clock: impl FnMut() -> u64) {
     };
     for (m, from, mult) in due {
         let started_ns = clock();
-        let outcome = m.init_next_inode_table(from);
+        let mut outcome = None;
+        let sb = m.vfs_superblock();
+        if let Some(sb) = &sb { if !sb.sb_start_write_trylock() { continue; } }
+        while_active(&m, || { outcome = Some(m.init_next_inode_table(from)); });
+        if let Some(sb) = sb { sb.sb_end_write(); }
+        let Some(outcome) = outcome else { continue };
         let finished_ns = clock().max(started_ns);
         let mut g = MOUNTS.lock();
         let Some(r) = g.iter_mut().find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&m)) else { continue };

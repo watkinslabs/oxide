@@ -5,8 +5,6 @@
 use hal::{MmuOps, Va};
 
 #[cfg(target_arch = "x86_64")]
-pub type Mmu = hal_x86_64::mmu_ops::X86Mmu;
-#[cfg(target_arch = "x86_64")]
 pub type Walker = hal_x86_64::vmm::PtWalkerX86;
 #[cfg(target_arch = "aarch64")]
 pub type Mmu = hal_aarch64::mmu_ops::ArmMmu;
@@ -38,10 +36,34 @@ pub fn leaf(mm: &vmm::AddressSpace, va: u64) -> Option<u64> {
     unsafe { hal::pt_walker::read_leaf_4k_at_root::<Walker>(mm.root_pa(), va, hhdm()) }
 }
 
-/// Replace the leaf for `va`, returning the previous value. `None` when no
-/// table covers `va` — the caller must have established one.
-/// # C: O(walk depth)
-pub fn set_leaf(mm: &vmm::AddressSpace, va: u64, raw: u64) -> Option<u64> {
-    // SAFETY: the caller holds this address space's page-table lock and owns the mapping it is rewriting; HHDM covers the table page holding the leaf.
-    unsafe { hal::pt_walker::write_leaf_4k_at_root::<Walker>(mm.root_pa(), va, raw, hhdm()) }
+/// Materialize a base-page slot before the short PTE commit. Allocate typed
+/// page-table frames outside P so a memcg charge or direct reclaim may sleep.
+/// Each retry can consume one missing level. A racing installer keeps its PTE.
+pub fn ensure_slot(mm: &vmm::AddressSpace, va: u64) -> Result<(), syscall::errno::Errno> {
+    use hal::pt_walker::{map_at_level_with_root, WalkErr};
+    use syscall::errno::Errno;
+    let mut spare = None;
+    let result = loop {
+        let walk = {
+            let _pt = mm.lock_page_table();
+            if leaf(mm, va).is_some() { break Ok(()); }
+            // SAFETY: the mmap guard pins the mapping, P pins the path, and
+            // every supplied frame is charged to this root and owned by the walker.
+            unsafe { map_at_level_with_root::<Walker, _>(mm.root_pa(), va, 3, 0,
+                hhdm(), &mut || spare.take()) }
+        };
+        match walk {
+            Ok(()) => break Ok(()),
+            Err(WalkErr::AllocFailed) => match pmm::setup::alloc_page_table_frame(mm.root_pa()) {
+                Some(pa) => spare = Some(pa),
+                None => break Err(Errno::Enomem),
+            },
+            Err(_) => break Err(Errno::Eexist),
+        }
+    };
+    if let Some(pa) = spare {
+        // SAFETY: an unused spare was never linked into a page-table tree.
+        unsafe { pmm::setup::free_one_frame(pa); }
+    }
+    result
 }

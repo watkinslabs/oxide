@@ -5,7 +5,7 @@ use net::uapi::{MSG_CMSG_CLOEXEC, MSG_CTRUNC};
 #[cfg(target_os = "oxide-kernel")]
 use alloc::sync::Arc;
 #[cfg(target_os = "oxide-kernel")]
-use vfs::File;
+
 
 use crate::msg_layout::{MsgLayout, cmsg};
 use crate::recv_user::RecvUser;
@@ -167,7 +167,7 @@ fn cred_bytes(cred: (u32, u32, u32)) -> [u8; 12] {
 
 /// Emit credentials, then reserve, copy, and publish each received fd. # C: O(files + faults)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn deliver(user: &RecvUser, files: Vec<Arc<File>>, scm: ScmReceive,
+pub(crate) fn deliver(user: &RecvUser, files: Vec<vfs::FileRef>, scm: ScmReceive,
     inq: Option<InqCmsg>, protocol: &[(i32, i32, &[u8])], recv_flags: u64)
     -> Result<DeliveredControl, i64>
 {

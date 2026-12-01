@@ -42,6 +42,12 @@ fn commit_retree(ns: u64, new_paths: &[(u64, String)], new_root_id: Option<u64>,
         if let Some(rid) = new_root_id { mntns::ns_set_root(ns, rid); }
         for m in mounts.iter() {
             let Some((_, p)) = new_paths.iter().find(|(id, _)| *id == m.mnt_id) else { continue; };
+            // Withdraw the old crossing before releasing its mountpoint flag.
+            if Some(m.mnt_id) == new_root_id || relocate.as_ref().is_some_and(|(id, _, _)| *id == m.mnt_id) {
+                if let Some(old) = m.mountpoint() {
+                    hash_remove(m.parent_id.load(Ordering::Acquire), dptr(&old), m.mnt_id);
+                }
+            }
             if Some(m.mnt_id) == new_root_id {
                 // The new root becomes self-parented: no mountpoint dentry.
                 set_mountpoint_dentry(m, None, p.clone());
@@ -57,22 +63,6 @@ fn commit_retree(ns: u64, new_paths: &[(u64, String)], new_root_id: Option<u64>,
         rebuild_ns_index(ns);
     }
     mntns::bump_gen(ns);
-}
-
-/// Last-umount teardown (Linux `mntput` → `deactivate_super`): drop THIS
-/// mount's active reference on `sb` via the [`SuperBlock`] `s_active` refcount
-/// (D6). Each live mount holds exactly one active ref: fill-super construction
-/// seeds the first (`s_active == 1`), and every SB-sharing clone (`copy_mnt_ns`,
-/// the Linux `clone_mnt` path) grabs one via [`SuperBlock::grab_active`] — so the LAST
-/// drop (1 → 0) runs `generic_shutdown_super` (sync_filesystem + `put_super`)
-/// exactly once, and a still-mounted sibling/ns-clone keeps the shared instance
-/// alive. Replaces the old O(N) `Arc::ptr_eq` mount-table scan, which could not
-/// see refs held by mounts already removed from `MOUNTS`. Call AFTER the victim
-/// is unlinked so the drop accounts for itself. # C: O(1) (O(tree) on last drop)
-pub(super) fn put_super_if_last(sb: &Arc<SuperBlock>) {
-    // deactivate_super = atomic_dec_and_test; on the 1→0 transition it runs
-    // sync_fs + put_super internally (idempotent once already at 0).
-    sb.deactivate_super();
 }
 
 /// MS_REC recursive bind (`docs/16§6`): mirror the SUBMOUNTS of the source tree

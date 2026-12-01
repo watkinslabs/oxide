@@ -20,7 +20,7 @@ use fs::fallocate::{vfs_fallocate, FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RA
 use fs::tmpfs::TmpfsFs;
 use sched::{SchedClass, Task};
 use syscall::errno::Errno;
-use vfs::{CreateCtx, Dentry, File, InodeRef, OpenFlags};
+use vfs::{CreateCtx, Dentry, File, OpenFlags};
 
 /// Serialises the `sched::current` hook these tests install.
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -81,7 +81,7 @@ fn boot_hosted_pmm() {
     });
 }
 
-struct Fixture { _fs: Arc<TmpfsFs>, root: InodeRef }
+struct Fixture { _fs: Arc<TmpfsFs>, root: vfs::InodeHold }
 
 fn fixture() -> Fixture {
     boot_hosted_pmm();
@@ -90,7 +90,7 @@ fn fixture() -> Fixture {
     Fixture { _fs: fs, root }
 }
 
-fn rw_file(f: &Fixture, name: &str) -> (InodeRef, Arc<File>) {
+fn rw_file(f: &Fixture, name: &str) -> (vfs::InodeHold, vfs::FileRef) {
     let ino = f.root.create_child(name, FILE_MODE, &CreateCtx::root()).expect("create");
     let file = File::new(Arc::clone(&ino), Dentry::new_root(Arc::clone(&ino)), OpenFlags::O_RDWR);
     (ino, file)

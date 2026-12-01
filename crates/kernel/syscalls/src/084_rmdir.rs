@@ -5,7 +5,7 @@
 
 use syscall::SyscallArgs;
 use crate::namei_common::{
-    child_dentry, drop_child_cache, errno_from_vfs, parent_mount_readonly, read_user_path,
+    lookup_child_dentry, errno_from_vfs, parent_mount_readonly, read_user_path,
     resolve_rmdir_parent_at,
 };
 
@@ -21,8 +21,6 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
     let (parent, name) = match resolve_rmdir_parent_at(dirfd, raw) {
         Ok(x) => x, Err(rv) => return rv,
     };
-    // D30: capture the victim dir dentry before the backend removes it.
-    let victim = child_dentry(&parent, &name);
     // The removal right is a property of the containing directory: a rule
     // granting it on the victim itself must not authorise removing the victim.
     if let Err(rv) = crate::landlock::check_parent(&parent,
@@ -30,45 +28,35 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
     if parent_mount_readonly(&parent) {
         return -(syscall::errno::Errno::Erofs.as_i32() as i64);
     }
-    if let Some(d) = victim.as_ref() {
+    let _write = match parent.write_guard() {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
+    loop {
+        let mut delegated = vfs::file::DelegatedInode::new();
+        let parent_lock = parent.inode().inode_lock();
+        let victim = match lookup_child_dentry(&parent, &name) {
+            Ok(Some(d)) => d,
+            Ok(None) => return errno_from_vfs(vfs::VfsError::Enoent),
+            Err(rv) => return rv,
+        };
+        let Some(inode) = victim.inode() else { return errno_from_vfs(vfs::VfsError::Enoent); };
         let cred = crate::pathresolve::current_cred();
-        if let Err(e) = vfs::namei::may_delete_dentry(&parent.inode, d, true, &cred) {
+        if let Err(e) = vfs::namei::may_delete_dentry(parent.inode(), &victim, true, &cred) {
             return errno_from_vfs(e);
         }
-        // `vfs_rmdir`'s `is_local_mountpoint` gate: a directory that something
-        // is mounted on top of keeps its name until the mount goes away.
-        if d.is_mounted() { return -(syscall::errno::Errno::Ebusy.as_i32() as i64); }
-    }
-    // The parent directory loses a name: recall any delegation on it before the
-    // backend removes the subdirectory. Only the parent — a directory being
-    // removed is empty, so nothing cached about the victim survives its
-    // disappearance.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
-    // D29: parent dir `i_rwsem` EXCLUSIVE across the backend rmdir (Linux
-    // `do_rmdir` locks the parent); dropped before the dcache invalidate below.
-    let victim_inode = victim.as_ref().and_then(|d| d.inode());
-    let r = { let _g = parent.inode.inode_lock(); match victim_inode.as_ref() {
-        Some(inode) => parent.inode.rmdir_with_victim(&name, inode),
-        None => parent.inode.rmdir(&name),
-    }};
-    match r {
-        // D25+D30: backend rmdir ran first. With the victim dir dentry in hand,
-        // `d_invalidate` FIRST tears down its whole cached subtree (the dentry +
-        // any negative dentries cached for names looked up inside it) while it is
-        // still hashed, then `d_unlink` drives the nlink↔alias coupling
-        // (`drop_link` + last-alias prune) on the now-disconnected dir inode. The
-        // invalidate must precede the unlink: d_unlink unhashes the dentry, after
-        // which d_invalidate would early-return and skip the subtree. No cached
-        // victim → the path-based whole-subtree invalidate, as before.
-        Ok(())  => {
-            match victim {
-                Some(d) => { vfs::d_invalidate(&d); vfs::dcache::d_unlink(&d); }
-                None    => drop_child_cache(&parent, &name),
-            }
-            vfs::fire_dirent_delete(&parent.inode, &name, true);
-            0
+        if victim.is_mounted() { return errno_from_vfs(vfs::VfsError::Ebusy); }
+        if let Err(e) = vfs::file::try_break_deleg(parent.inode(), &mut delegated) {
+            drop(parent_lock);
+            if !delegated.is_delegated() { return errno_from_vfs(e); }
+            if let Err(e) = vfs::file::break_deleg_wait(&mut delegated) { return errno_from_vfs(e); }
+            continue;
         }
-        Err(e)  => errno_from_vfs(e),
+        if let Err(e) = parent.inode().rmdir_with_victim(&name, &inode) { return errno_from_vfs(e); }
+        vfs::d_invalidate(&victim);
+        vfs::dcache::d_unlink(&victim);
+        drop(parent_lock);
+        vfs::fire_dirent_delete(parent.inode(), &name, true);
+        return 0;
     }
 }
 

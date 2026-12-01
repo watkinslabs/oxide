@@ -40,14 +40,14 @@ pub fn sys_statfs(args: &SyscallArgs) -> i64 {
             return rv;
         }
     };
-    let Some(m) = vfs::mount::mount_by_id(vp.mnt_id) else {
+    let Some(m) = vp.mount_pin().map(|pin| pin.mount()) else {
         #[cfg(feature = "debug-mount")]
         log_runtime_statfs(path_ptr, -(syscall::errno::Errno::Enoent.as_i32() as i64));
         return -(syscall::errno::Errno::Enoent.as_i32() as i64);
     };
     // The resolved object, not just its mount: a filesystem with per-object
     // limits reports what THIS path is confined to.
-    let st = crate::statfs_common::statfs_at_inode(&m.sb(), &vp.inode, m.flags());
+    let st = crate::statfs_common::statfs_at_inode(&m.sb(), vp.inode(), m.flags());
     if let Err(rv) = write_statfs(buf, &st) {
         #[cfg(feature = "debug-mount")]
         log_runtime_statfs(path_ptr, rv);

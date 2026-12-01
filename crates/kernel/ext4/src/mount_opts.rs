@@ -19,6 +19,7 @@ mod parse;
 mod consistency;
 mod apply;
 mod recovery;
+mod admission;
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,7 @@ mod tests;
 pub use flags::{EXT4_MOUNT_GRPQUOTA, EXT4_MOUNT_PRJQUOTA, EXT4_MOUNT_QUOTA,
                 EXT4_MOUNT_QUOTA_MASK, EXT4_MOUNT_USRQUOTA, jqfmt_from_name, jqfmt_name,
                 limit_bit};
-pub use behaviour::{DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour};
+pub use behaviour::{DataErrorPolicy, DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour};
 pub use ctx::{Ext4MountOpts, FsQuotaFeatures, Ext4SbOpts};
 pub use consistency::check_quota_consistency;
 pub use apply::apply_quota_options;
@@ -45,7 +46,7 @@ pub fn parse_data(data: &str, behaviour: Ext4Behaviour)
 {
     let mut ctx = alloc::boxed::Box::new(Ext4MountOpts::parse_from(data, behaviour)?);
     ctx.validate()?;
-    ctx.validate_journal_mode()?;
+    if ctx.data_specified { ctx.validate_journal_mode()?; }
     Ok(ctx)
 }
 

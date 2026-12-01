@@ -116,7 +116,7 @@ fn copy_pollfds_revents_to_user(fds_ptr: u64, fds: &[PollFd]) -> Result<(), i64>
     Ok(())
 }
 
-fn snapshot_poll_files(fdt: &vfs::FdTable, pfds: &[PollFd]) -> Vec<Option<Arc<vfs::File>>> {
+fn snapshot_poll_files(fdt: &vfs::FdTable, pfds: &[PollFd]) -> Vec<Option<vfs::FileRef>> {
     pfds.iter().map(|pfd| {
         if pfd.fd < 0 { None } else { fdt.get(pfd.fd).ok() }
     }).collect()

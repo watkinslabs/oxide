@@ -67,7 +67,7 @@ class DesktopCaptureTests(unittest.TestCase):
         uart = Mock()
         now = [100.0]
         captured = []
-        def frame_wait(conn, deadline, capture=None):
+        def frame_wait(conn, deadline, capture=None, reader=None):
             self.assertIsNotNone(capture, 'desktop wait must receive the live capture owner')
             capture.poll()
             uart.sendall.assert_not_called()

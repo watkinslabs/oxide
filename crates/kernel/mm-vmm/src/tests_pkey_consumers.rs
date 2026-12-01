@@ -99,3 +99,16 @@ fn a_secret_memory_mapping_can_never_be_unlocked() {
     assert!(v.flags.contains(VmaFlags::LOCKED), "secret memory stays locked");
     assert!(v.flags.contains(VmaFlags::DONTDUMP), "unrelated flags still change");
 }
+
+#[test]
+fn forced_dump_reads_require_mayread_and_managed_memory() {
+    use crate::{FaultAccess, Vma};
+    use crate::PhysCacheMode;
+    let permitted = |may_prot, flags, backing| Vma::new_with_may(
+        va(0x4000), va(0x5000), VmaProt::empty(), may_prot, flags, backing).permits(FaultAccess::Dump);
+    assert!(permitted(VmaProt::READ, VmaFlags::PRIVATE, VmaBacking::Anonymous));
+    assert!(!permitted(VmaProt::WRITE, VmaFlags::PRIVATE, VmaBacking::Anonymous));
+    assert!(!permitted(VmaProt::READ, VmaFlags::SECRETMEM, VmaBacking::Anonymous));
+    assert!(!permitted(VmaProt::READ, VmaFlags::SHARED,
+        VmaBacking::PhysRange { base_pa: 0, cache: PhysCacheMode::Device }));
+}

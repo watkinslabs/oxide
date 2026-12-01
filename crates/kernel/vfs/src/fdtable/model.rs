@@ -1,11 +1,9 @@
 extern crate alloc;
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use sync::{FdTable as FdTableClass, Spinlock};
 
-use crate::file::File;
 use crate::types::{KResult, VfsError};
 
 pub const FD_TABLE_MAX: usize = 1024;
@@ -25,7 +23,7 @@ pub(super) fn sane_fdtable_words(open_fds: &[u64]) -> usize {
 
 #[derive(Default)]
 pub(super) struct FdTableInner {
-    pub(super) files:    Vec<Option<Arc<File>>>,
+    pub(super) files:    Vec<Option<crate::FileRef>>,
     pub(super) open_fds: Vec<u64>,
     pub(super) cloexec:  Vec<u64>,
     pub(super) reserved: Vec<u64>,
@@ -80,7 +78,7 @@ impl FdTableInner {
         if fd >= max { return Err(VfsError::Emfile); }
         Ok(fd)
     }
-    pub(super) fn alloc_fd_flags_below(&mut self, file: Arc<File>, min: usize, max: usize,
+    pub(super) fn alloc_fd_flags_below(&mut self, file: crate::FileRef, min: usize, max: usize,
                                        cloexec: bool) -> KResult<i32> {
         let fd = self.find_free_fd(min, max)?;
         self.ensure_capacity(fd);
@@ -90,7 +88,7 @@ impl FdTableInner {
         self.set_reserved(fd, false);
         Ok(fd as i32)
     }
-    pub(super) fn alloc_fd_below(&mut self, file: Arc<File>, min: usize, max: usize) -> KResult<i32> {
+    pub(super) fn alloc_fd_below(&mut self, file: crate::FileRef, min: usize, max: usize) -> KResult<i32> {
         self.alloc_fd_flags_below(file, min, max, false)
     }
     pub(super) fn reserve_fd_below(&mut self, min: usize, max: usize, cloexec: bool) -> KResult<i32> {

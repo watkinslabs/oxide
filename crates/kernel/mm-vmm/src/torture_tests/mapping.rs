@@ -419,3 +419,46 @@ fn fork_does_not_inherit_mlockall_future_policy() {
     let child = parent.fork(0).unwrap();
     assert_eq!(child.mlock_future_policy(), (false, false));
 }
+
+#[test]
+fn zap_refuses_sealed_tail_before_touching_first_leaf() {
+    let mm = AddressSpace::new(0).unwrap();
+    let base = mm.mmap(None, 2 * PAGE, r_w(), priv_anon(), VmaBacking::Anonymous, false).unwrap();
+    let end = UserVirtAddr::new(base.as_u64() + 2 * PAGE as u64).unwrap();
+    let mid = UserVirtAddr::new(base.as_u64() + PAGE as u64).unwrap();
+    mm.mseal_range(mid, end).unwrap();
+    let mut visited = 0;
+    assert_eq!(mm.zap_range(base, 2 * PAGE, true, |_, _| visited += 1), Err(Error::Perm));
+    assert_eq!(visited, 0);
+}
+
+#[test]
+fn zap_visits_only_mapped_spans_and_finishes_before_detach() {
+    let mm = AddressSpace::new(0).unwrap();
+    let base = UserVirtAddr::new(0x40000000).unwrap();
+    let far = UserVirtAddr::new(base.as_u64() + 4 * PAGE as u64).unwrap();
+    for addr in [base, far] {
+        mm.mmap(Some(addr), PAGE, r_w(), priv_anon(), VmaBacking::Anonymous, true).unwrap();
+    }
+    let mut seen = alloc::vec::Vec::new();
+    for detach in [false, true] {
+        seen.clear();
+        mm.zap_range(base, 5 * PAGE, detach, |vma, span| {
+            assert_eq!(span, vma.start.as_u64()..vma.end.as_u64());
+            seen.push(vma.start);
+        }).unwrap();
+        assert_eq!(seen, [base, far]);
+    }
+    mm.zap_range(base, 5 * PAGE, true, |_, _| unreachable!("range was detached")).unwrap();
+}
+
+#[test]
+fn remap_expands_at_its_original_address_when_the_suffix_is_free() {
+    let mm = AddressSpace::new(0).unwrap();
+    let base = UserVirtAddr::new(0x40000000).unwrap();
+    mm.mmap(Some(base), PAGE, r_w(), priv_anon(), VmaBacking::Anonymous, true).unwrap();
+    let before = mm.accounting_snapshot().virtual_bytes;
+    assert_eq!(mm.mremap_full(base, PAGE, 2 * PAGE, false, false, false, None), Ok(base));
+    assert_eq!(mm.find_vma(base).unwrap().end.as_u64(), base.as_u64() + (2 * PAGE) as u64);
+    assert_eq!(mm.accounting_snapshot().virtual_bytes, before + PAGE as u64);
+}

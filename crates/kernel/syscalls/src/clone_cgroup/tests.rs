@@ -6,7 +6,7 @@ fn task_with_cgroup_fd_flags(name: &str, tid: u32, flags: vfs::OpenFlags)
     let cgid = cgroup::mkdir_child(cgroup::ROOT_CGROUP, name, 0, 0).unwrap();
     let inode = root.lookup(name).unwrap();
     let file = vfs::File::new(alloc::sync::Arc::clone(&inode),
-        vfs::Dentry::new_root(inode), flags);
+        vfs::d_obtain_alias(inode), flags);
     let fdt = alloc::sync::Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).unwrap();
     let task = sched::Task::new(tid, "clone-cgroup-fd",

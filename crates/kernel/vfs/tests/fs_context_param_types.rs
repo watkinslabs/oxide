@@ -18,7 +18,7 @@ use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, KResult, OpenFlags, Vf
           default_file_ops, default_inode_ops, mk_mode};
 
 /// Stand-in for the description `fget_raw(aux)` pins on `FSCONFIG_SET_FD`.
-fn auxfile() -> Arc<File> {
+fn auxfile() -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x9001, mk_mode(FileType::Regular, 0o600),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new(None, "auxfd".into(), Arc::clone(&ino));

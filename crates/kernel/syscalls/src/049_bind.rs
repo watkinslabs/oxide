@@ -31,21 +31,21 @@ fn create_unix_sock_node_bytes(path: &[u8]) -> Result<Option<UnixSockNode>, i64>
     // window between this create and systemd's SocketMode= chmod is where a
     // peer's watch-install read check answered EACCES -- after which nothing
     // retried, and the resolver never joined the bus.
+    let _write = parent.write_guard().map_err(crate::namei_common::errno_from_vfs)?;
     let r = {
-        let _g = parent.inode.inode_lock();
-        parent.inode.mknod_child(&name, vfs::S_IFSOCK as u16 | (0o777 & !umask), 0, &ctx)
+        let _g = parent.inode().inode_lock();
+        parent.inode().mknod_child(&name, vfs::S_IFSOCK as u16 | (0o777 & !umask), 0, &ctx)
     };
     match r {
         Ok(()) => {
-            vfs::notify_inode_created(&parent.inode, &name);
-            let inode = match parent.inode.lookup(&name) {
+            let inode = match parent.inode().lookup(&name) {
                 Ok(i) => i,
                 Err(e) => return Err(crate::namei_common::errno_from_vfs(e)),
             };
+            vfs::inode_created(parent.inode(), inode.inode(), &name);
             let addr = net::UnixAddr::from_inode_bytes(path.to_vec(), &inode);
-            vfs::file::iput(inode);
             crate::namei_common::drop_child_cache(&parent, &name);
-            vfs::fire_dirent_create(&parent.inode, &name, false);
+            vfs::fire_dirent_create(parent.inode(), &name, false);
             Ok(Some(UnixSockNode { parent, name, addr }))
         }
         Err(vfs::VfsError::Eexist) => Err(-(Errno::Eaddrinuse.as_i32() as i64)),
@@ -54,12 +54,13 @@ fn create_unix_sock_node_bytes(path: &[u8]) -> Result<Option<UnixSockNode>, i64>
 }
 
 fn remove_unix_sock_node(n: &UnixSockNode) {
+    let Ok(_write) = n.parent.write_guard() else { return };
     let _ = {
-        let _g = n.parent.inode.inode_lock();
-        n.parent.inode.unlink_child(&n.name)
+        let _g = n.parent.inode().inode_lock();
+        n.parent.inode().unlink_child(&n.name)
     };
     crate::namei_common::drop_child_cache(&n.parent, &n.name);
-    vfs::fire_dirent_delete(&n.parent.inode, &n.name, false);
+    vfs::fire_dirent_delete(n.parent.inode(), &n.name, false);
 }
 
 fn copy_sockaddr(addr_p: u64, len: usize) -> Result<net::SockaddrStorage, i64> {

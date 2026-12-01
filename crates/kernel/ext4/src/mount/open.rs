@@ -17,7 +17,7 @@ impl Mount {
     /// # C: O(N_groups * desc_size + 1024)
     pub(crate) fn open_with_orphan_cleanup(dev: alloc::sync::Arc<dyn block::BlockDevice>, cleanup_orphans: bool) -> Result<Self, MountError> {
         let behaviour = Self::behaviour_from_device(&*dev)?;
-        Self::open_with_behaviour(dev, cleanup_orphans, behaviour)
+        Self::open_with_behaviour(dev, cleanup_orphans, behaviour, false)
     }
 
     /// Read the on-disk ext4 error policy which supplies the default behaviour
@@ -31,8 +31,26 @@ impl Mount {
     pub(crate) fn behaviour_from_device(dev: &dyn block::BlockDevice)
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
+        Self::mount_defaults(dev, None)
+    }
+
+    /// The ext3 mount type accepts journaled legacy feature sets. Validate
+    /// these before any journal recovery or mount-time writes. # C: O(1) I/O
+    pub(crate) fn mount_defaults(dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>)
+        -> Result<crate::mount_opts::Ext4Behaviour, MountError>
+    {
+        use crate::superblock::{COMPAT_HAS_JOURNAL, INCOMPAT_FILETYPE, INCOMPAT_META_BG,
+            INCOMPAT_RECOVER, RO_COMPAT_BTREE_DIR, RO_COMPAT_LARGE_FILE, RO_COMPAT_SPARSE_SUPER};
         let sb_bytes = read_byte_range(dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
+        if let Some(readonly) = ext3_readonly {
+            let incompat = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG;
+            let ro_compat = RO_COMPAT_SPARSE_SUPER | RO_COMPAT_LARGE_FILE | RO_COMPAT_BTREE_DIR;
+            if sb.feature_compat & COMPAT_HAS_JOURNAL == 0 || sb.feature_incompat & !incompat != 0
+                || (!readonly && sb.feature_ro_compat & !ro_compat != 0) {
+                return Err(MountError::UnsupportedFeature);
+            }
+        }
         if sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0
             && sb.orphan_file_inum == 0 {
             return Err(MountError::UnsupportedFeature);
@@ -41,7 +59,10 @@ impl Mount {
             && sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE == 0 {
             return Err(MountError::UnsupportedFeature);
         }
-        Ok(crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors))
+        Ok(crate::mount_opts::Ext4Behaviour {
+            grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
+            ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
+        })
     }
 
     /// Open the filesystem with its behavioural options ALREADY decided.
@@ -59,16 +80,27 @@ impl Mount {
         dev: alloc::sync::Arc<dyn block::BlockDevice>,
         cleanup_orphans: bool,
         behaviour: crate::mount_opts::Ext4Behaviour,
+        read_only: bool,
     ) -> Result<Self, MountError> {
+        let mut ctx = crate::Ext4MountOpts::default();
+        ctx.behaviour = behaviour;
+        Self::open_with_options(dev, cleanup_orphans, &mut ctx, read_only)
+    }
+
+    /// Admit options and initialize the canonical mount owners. # C: O(groups + recovery records)
+    pub(crate) fn open_with_options(
+        dev: alloc::sync::Arc<dyn block::BlockDevice>, cleanup_orphans: bool,
+        ctx: &mut crate::Ext4MountOpts, read_only: bool,
+    ) -> Result<Self, MountError> {
+        let behaviour = ctx.behaviour;
         let sb_bytes = read_byte_range(&*dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
+        let read_only = read_only || sb.feature_ro_compat & crate::superblock::RO_COMPAT_READONLY != 0;
+        if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
         if behaviour.dax == crate::mount_opts::DaxMode::Always
             && (sb.feature_incompat & crate::superblock::INCOMPAT_INLINE_DATA != 0
                 || sb.block_size as u64 != hal::PAGE_SIZE_BYTES
                 || mappable_dax_region(&*dev).is_none())
-        { return Err(MountError::UnsupportedFeature); }
-        if behaviour.dax == crate::mount_opts::DaxMode::Always
-            && behaviour.data == crate::mount_opts::DataMode::Journal
         { return Err(MountError::UnsupportedFeature); }
         // Feature gating (Linux EXT4_FEATURE_{INCOMPAT,RO_COMPAT}_SUPP): refuse a
         // fs whose INCOMPAT bits we don't implement (layout would be misread) or
@@ -77,8 +109,14 @@ impl Mount {
         // them; inline_data is admitted only because mount::inline owns its
         // regular-file, directory, and symlink layout.
         if (sb.feature_incompat & !crate::superblock::SUPPORTED_INCOMPAT) != 0
-            || (sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT) != 0
+            || (!read_only && sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0)
         {
+            return Err(MountError::UnsupportedFeature);
+        }
+        // Linux permits BIGALLOC read-only inspection more broadly, but a
+        // writable mount requires extent-format support and zero
+        // s_first_data_block geometry.
+        if !read_only && sb.has_bigalloc() && (!sb.has_extents() || sb.first_data_block != 0) {
             return Err(MountError::UnsupportedFeature);
         }
         // ext4 casefold stores a compact encoding selector in the
@@ -133,16 +171,17 @@ impl Mount {
         let system_zones = super::super::validity::build_system_zones(&sb, &gdt_buf);
         let state = MountState {
             gdt_len,
-            shadow: None,
+            running_buffers: None,
+            data_flush_pending: false,
+            running_forgets: super::RunningForgets::new(),
             pending_checkpoints: Vec::new(),
             journal_cursor: None,
             journal_used: 0,
-            metadata_cache: alloc::collections::BTreeMap::new(),
-            metadata_order: alloc::collections::VecDeque::new(),
+            metadata_order: alloc::collections::BTreeSet::new(),
+            metadata_ticket: 0,
             metadata_epoch: 0,
             metadata_buffers: alloc::collections::BTreeMap::new(),
             metadata_prefetches: alloc::collections::BTreeSet::new(),
-            block_bitmap_cache: alloc::collections::BTreeMap::new(),
             group_free_order: alloc::collections::BTreeMap::new(),
             group_free_order_index: alloc::collections::BTreeMap::new(),
             group_avg_fragment_order: alloc::collections::BTreeMap::new(),
@@ -153,8 +192,9 @@ impl Mount {
             xattr_block_cache: alloc::collections::BTreeMap::new(),
             ea_inode_cache: alloc::collections::BTreeMap::new(),
             batch: false,
-            handles: alloc::collections::BTreeMap::new(),
-            active_handles: 0,
+            pending_frees: Default::default(),
+            handles: super::super::JournalHandles::new(),
+            sealing_handles: false,
             next_generation: 0,
             running_generation: 0,
             committed_generation: 0,
@@ -162,21 +202,28 @@ impl Mount {
             inode_generations: alloc::collections::BTreeMap::new(),
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
-        let mut m = Self { dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
-                       gdt_lock: sched::live::Mutex::new(()),
+        let overhead_blocks = sb.group_metadata_overhead();
+        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+                       orphan_lock: sched::live::Mutex::new(()),
+                       background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        faults: super::super::faults::HostedFaults::new(),
                        txn_owner: ::core::sync::atomic::AtomicU64::new(0),
                        txn_depth: ::core::sync::atomic::AtomicU32::new(0),
                        txn_wait: sched::live::WaitList::new(),
-                       committing_batch: ::core::sync::atomic::AtomicBool::new(false),
+                       commit_owner: ::core::sync::atomic::AtomicU64::new(0),
+                       quota_activation: sched::rwsem::RwSem::new(()),
+                       claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
+                       journal_aborted: ::core::sync::atomic::AtomicBool::new(false),
+                       error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),
-                       creating: ::core::sync::atomic::AtomicBool::new(false),
                        opts: sync::Spinlock::new(crate::mount_opts::Ext4SbOpts {
                            behaviour, ..Default::default() }),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        test_cred: sync::Spinlock::new(None) };
+        let mut revoke_available = false;
+        let mut journal_header = None;
         if m.sb.journal_inum != 0 {
             // The advertised journal is a required metadata owner. Ignoring a
             // failed read/map here would omit its blocks from system_zones and
@@ -184,26 +231,45 @@ impl Mount {
             // Linux rejects the mount when the journal inode cannot be loaded.
             let journal = m.read_inode(m.sb.journal_inum)?;
             let runs = m.collect_inode_phys_extents(&journal)?;
+            if m.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0 {
+                let bs = u64::from(m.sb.block_size);
+                let inode_blocks = journal.size / bs;
+                let journal_blocks = if behaviour.noload { inode_blocks } else {
+                    let first = runs.iter().find(|run| run.logical == 0).ok_or(MountError::BadBlock)?;
+                    let bytes = read_byte_range(&*m.dev, first.phys * bs, bs as usize)?;
+                    let jsb = crate::jbd2::superblock::JournalSuperblock::parse(&bytes)
+                        .map_err(crate::journal::map_journal_superblock_error)?;
+                    jsb.validate_backing(m.sb.block_size, inode_blocks).map_err(crate::journal::map_journal_superblock_error)?;
+                    revoke_available = jsb.block_type == 4;
+                    let blocks = u64::from(jsb.maxlen);
+                    journal_header = Some((jsb, bytes));
+                    blocks
+                };
+                m.overhead_blocks += journal_blocks;
+            }
             for run in runs {
                 m.system_zones.push((run.phys, run.phys.saturating_add(u64::from(run.len))));
             }
             m.system_zones.sort_unstable_by_key(|zone| zone.0);
         }
-        // `noload`/`norecovery` decides this, and it decides it BEFORE the
-        // replay rather than after. Every mount this code opens is writable, so
-        // a dirty log plus the option is the combination that has no correct
-        // answer and is refused here (Linux `ext4_fill_super`).
-        let needs_recovery = (m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER) != 0
-            && m.sb.journal_inum != 0;
-        const MOUNTED_READ_ONLY: bool = false;
-        match crate::mount_opts::recovery_action(behaviour.noload, MOUNTED_READ_ONLY, needs_recovery) {
+        ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
+            .map_err(|_| MountError::UnsupportedFeature)?;
+        m.opts.lock().behaviour = ctx.behaviour;
+        m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(
+            &header, &bytes, ctx.behaviour, &m.sb)).transpose()?;
+        let needs_recovery = m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
+        match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
             Err(_) => return Err(MountError::UnsupportedFeature),
-            Ok(crate::mount_opts::JournalRecovery::Replay) => { m.recover_journal()?; }
-            Ok(crate::mount_opts::JournalRecovery::Skip) => {}
+            Ok(crate::mount_opts::JournalRecovery::Replay) if needs_recovery => {
+                if m.dev.is_read_only() { return Err(MountError::ReadOnly); }
+                if m.sb.journal_inum == 0 { return Err(MountError::UnsupportedFeature); }
+                m.recover_journal()?;
+            }
+            Ok(_) => {}
         }
         if behaviour.prefetch_block_bitmaps { m.prefetch_block_bitmaps()?; }
-        m.configure_journal_checksum()?;
-        if cleanup_orphans { let _ = m.orphan_cleanup(); }
+        if !read_only && !behaviour.noload { m.configure_journal_format()?; }
+        if cleanup_orphans { m.finish_orphan_recovery(read_only)?; }
         Ok(m)
     }
 }

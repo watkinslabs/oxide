@@ -7,23 +7,63 @@ use core::sync::atomic::Ordering;
 use super::{Mount, MountError};
 
 impl Mount {
-    pub(crate) fn write_data_byte_range(&self, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
+    pub(crate) fn immediate_data_allocation(&self) -> bool {
+        let options = self.behaviour();
+        !options.delalloc || options.data.journals_data()
+    }
+
+
+    pub(crate) fn has_data_journal(&self) -> bool {
+        self.journal_format.is_some()
+    }
+
+    /// Select the effective data mode for this inode. # C: O(1)
+    pub(crate) fn inode_data_mode(&self, mode: u16, flags: u32) -> crate::DataMode {
+        use crate::inode::{flags::{EXT4_EA_INODE_FL, EXT4_ENCRYPT_FL, EXT4_JOURNAL_DATA_FL}, S_IFMT, S_IFREG};
+        let options = self.behaviour();
+        if !self.has_data_journal() {
+            return crate::DataMode::Writeback;
+        }
+        let regular = mode & S_IFMT == S_IFREG;
+        if !regular || flags & EXT4_EA_INODE_FL != 0 || options.data.journals_data()
+            || (flags & EXT4_JOURNAL_DATA_FL != 0 && !options.delalloc) {
+            if regular && flags & EXT4_ENCRYPT_FL != 0 { crate::DataMode::Ordered } else { crate::DataMode::Journal }
+        } else {
+            options.data
+        }
+    }
+
+    pub(crate) fn write_data_byte_range(&self, mode: crate::DataMode, byte_off: u64, data: &[u8]) -> Result<(), MountError> {
+        if data.is_empty() { return Ok(()); }
         #[cfg(not(target_os = "oxide-kernel"))]
-        if self.faults.next_data_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
+        if self.faults.data_write_after.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(self.data_write_error(MountError::BlockIo));
+        }
         // `data=journal`: file data goes through the journal WITH the metadata
         // that references it, which is the whole difference the mode buys — a
         // crash can then never expose a block whose extent committed but whose
         // contents never reached the disk. The other two modes write the data
         // straight to its target and differ only in when.
-        if self.behaviour().data.journals_data() { return self.metadata_write(byte_off, data); }
+        if mode.journals_data() { return self.metadata_write(byte_off, data); }
         #[cfg(feature = "debug-faultcost")]
         let _src = crate::WriteSource::data_direct();
-        write_byte_range(&*self.dev, byte_off, data)?;
+        write_byte_range(&*self.dev, byte_off, data)
+            .map_err(|error| self.data_write_error(error))?;
         // Quota files and directories use the metadata path for their blocks,
         // but a normal write may still target one of those blocks. Keep the
         // two cache views coherent by making the next metadata read reload it.
         self.invalidate_metadata_cache_range(byte_off, data.len());
+        if mode.orders_data() { self.ordered_data_completed(); }
         Ok(())
+    }
+
+    /// Retain the device-cache dependency of completed physical data in its
+    /// current metadata transaction. No future dirty-file work is enrolled.
+    /// # C: O(1)
+    pub(crate) fn ordered_data_completed(&self) {
+        if !self.has_data_journal() { return; }
+        let mut state = self.state.lock();
+        if state.running_buffers.is_some() { state.data_flush_pending = true; }
     }
 
     /// Write one journal block, carrying this mount's `journal_ioprio=`.
@@ -36,13 +76,20 @@ impl Mount {
     pub(crate) fn write_journal_byte_range(&self, byte_off: u64, data: &[u8])
         -> Result<(), MountError>
     {
+        self.write_journal_owned(byte_off, data.to_vec())
+    }
+
+    /// Transfer one complete request buffer to the journal device owner.
+    /// # C: one device write; no payload copy
+    pub(crate) fn write_journal_owned(&self, byte_off: u64, data: Vec<u8>) -> Result<(), MountError> {
         let mut req = self.journal_write_request(byte_off, data)?;
         self.dev.submit_sync(&mut req).map_err(|_| MountError::BlockIo)
     }
 
     /// Build one aligned journal write without submitting it. JBD2's async
     /// commit path uses this to post body and commit requests independently.
-    pub(crate) fn journal_write_request(&self, byte_off: u64, data: &[u8])
+    /// # C: O(1); transfers payload allocation without copying
+    pub(crate) fn journal_write_request(&self, byte_off: u64, data: Vec<u8>)
         -> Result<BlockRequest, MountError>
     {
         let bs = self.dev.block_size() as u64;
@@ -52,7 +99,7 @@ impl Mount {
         }
         let blocks = data.len() as u64 / bs;
         if blocks > u32::MAX as u64 { return Err(MountError::BlockIo); }
-        let mut req = BlockRequest::new_write(byte_off / bs, blocks as u32, data.to_vec());
+        let mut req = BlockRequest::new_write(byte_off / bs, blocks as u32, data);
         req.ioprio = self.journal_request_ioprio();
         Ok(req)
     }

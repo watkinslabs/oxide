@@ -1,7 +1,7 @@
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
-use vfs::{FileType, Inode, InodeBuilder, InodeOps, InodeRef, KResult, VfsError, mk_mode};
+use vfs::{FileType, Inode, InodeBuilder, InodeOps, KResult, VfsError, mk_mode};
 use vfs::superblock::SuperBlock;
 
 use super::inode::{fsid_of, iget_or_build};
@@ -27,7 +27,7 @@ impl InodeOps for TmpfsSymlinkOps {
 }
 
 /// Build a tmpfs symlink inode pointing at `target`, owned by `sb`. # C: O(1)
-pub(super) fn make_tmpfs_symlink_inode(target: &[u8], uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> InodeRef {
+pub(super) fn make_tmpfs_symlink_inode(target: &[u8], uid: u32, gid: u32, sb: Weak<SuperBlock>, acct: alloc::sync::Arc<super::accounting::TmpfsSb>) -> vfs::InodeHold {
     let ino = acct.alloc_ino();
     let sb2 = sb.clone();
     let target = target.to_vec();

@@ -44,7 +44,7 @@ pub fn sys_utimensat(args: &SyscallArgs) -> i64 {
     if let Err(e) = gate { return -(e.as_i32() as i64); }
     let no_follow = flags & syscall::at::AT_SYMLINK_NOFOLLOW as u64 != 0;
     let empty     = flags & syscall::at::AT_EMPTY_PATH as u64 != 0;
-    let (inode, mnt_id) = match resolve_target(dirfd, path_ptr, no_follow, empty) {
+    let path = match resolve_target(dirfd, path_ptr, no_follow, empty) {
         Ok(t) => t, Err(rv) => return rv,
     };
     let now = now();
@@ -57,5 +57,5 @@ pub fn sys_utimensat(args: &SyscallArgs) -> i64 {
             match utimensat_iattr(a, m, now) { Some(ia) => ia, None => return 0 }
         }
     };
-    crate::perms_common::notify_change(&inode, mnt_id, ia)
+    crate::perms_common::notify_change(&path, ia)
 }

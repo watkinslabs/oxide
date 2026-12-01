@@ -34,8 +34,8 @@ pub fn sys_chroot(args: &SyscallArgs) -> i64 {
         Ok(p)  => p,
         Err(e) => return crate::namei_common::errno_from_vfs(e),
     };
-    if !matches!(root_obj.inode.file_type(), vfs::FileType::Directory) {
-        trace_chroot_enotdir(s, s, root_obj.mnt_id);
+    if !matches!(root_obj.inode().file_type(), vfs::FileType::Directory) {
+        trace_chroot_enotdir(s, s, root_obj.mnt_id());
     }
     ::fs::cwd::set_fs_root(root_obj, &crate::pathresolve::current_cred(), may_chroot)
 }

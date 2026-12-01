@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use syscall::errno::Errno;
 use vfs::inode_ops::CreateCtx;
 use vfs::types::{FileType, S_IFCHR};
-use vfs::InodeRef;
+use vfs::InodeHold;
 
 use crate::config::{Config, FsyncMode};
 use crate::layers::{LayerStack, OvlEntry};
@@ -26,7 +26,7 @@ use crate::xattr::NAME_CAPS;
 use super::run::{copy_up, copy_up_data};
 
 /// A two-layer mount.
-fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeRef, InodeRef) {
+fn mount(config: Config) -> (Arc<LayerStack>, OvlEntry, InodeHold, InodeHold) {
     let up = layer(0);
     let lo = layer(1);
     let (s, root) = stack(config, Some(up.clone()), &[lo.clone()], &[]);

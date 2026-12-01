@@ -40,7 +40,8 @@ fn rmdir_frees_blocks_inode_and_parent_nlink() {
     assert!(m.state_free_blocks() < free_blk0, "mkdir consumes a data block");
     assert_eq!(m.state_free_inodes(), free_ino0 - 1, "mkdir consumes an inode");
 
-    m.rmdir(ROOT_INO, b"rd").expect("rmdir");
+    let removed = m.rmdir(ROOT_INO, b"rd").expect("rmdir");
+    m.free_orphan_inode(removed.ino).unwrap();
     assert_eq!(m.read_inode(ROOT_INO).unwrap().links_count, nlink0, "rmdir restores parent nlink");
     assert_eq!(m.state_free_blocks(), free_blk0, "rmdir frees the dir's data block (no leak)");
     assert_eq!(m.state_free_inodes(), free_ino0, "rmdir frees the inode");

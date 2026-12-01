@@ -30,10 +30,19 @@ pub(super) fn queue() -> virtio::VirtQueueResource {
     }
 }
 
+pub(super) fn input_device(key: virtio::VirtioChildDeviceKey) -> input::DeviceHandle {
+    let mut model = input::VirtioInputDev::empty_boxed(key);
+    model.ev_bits[(crate::EV_REL / u8::BITS as u16) as usize] |= 1 << (crate::EV_REL % u8::BITS as u16);
+    model.rel_bits.bits[0] |= 1 << input::REL_X;
+    input::install_handle(model).expect("input device")
+}
+
 pub(super) fn ctx(device_key: virtio::VirtioChildDeviceKey) -> QueueCtx {
     let statusq = virtio::VirtQueueResource { index: 1, ..queue() };
     QueueCtx {
-        device_key,
+        input: input_device(device_key),
+        event_batch: Some(alloc::vec::Vec::with_capacity(queue().size as usize)),
+        poll_again: false,
         bdf: pci::Bdf { segment: 0, bus: 0, device: 0, function: 0 },
         cfg_va: 0,
         hhdm: 0,

@@ -43,23 +43,7 @@ extern "C" {
     static oxide_vector_table: u8;
 }
 
-/// Saved-SVC-frame base, written by the lower-EL sync handler asm
-/// before `bl oxide_syscall_dispatch`. `current_svc_frame()` reads
-/// it to expose the saved x0..x29, ELR_EL1, SPSR_EL1, SP_EL0, x0
-/// retval slots to syscall handlers that need to redirect post-eret
-/// state (sys_execve overwrites ELR_EL1 + SP_EL0 to land at the new
-/// program entry; sys_fork copies the parent's saved regs into the
-/// child's iretq-equivalent frame).
-///
-/// Per-CPU SVC-frame base offset within the per-CPU area (the page
-/// `TPIDR_EL1` points at). Must match the `[x9, #24]` stores in the SVC
-/// save blocks above. Per-CPU area layout: `cpu_id@0`, preempt
-/// `next@8`/`cur@16` (sched/live/preempt.rs), SVC frame `@24`. SMP-safe:
-/// each CPU stores/reads its own slot, so concurrent syscalls on two CPUs
-/// never clobber each other's frame pointer (the SP_EL0-poison bug).
-const PERCPU_SVC_FRAME_OFF: usize = 24;
-/// Per-CPU IRQ-stack top offset within the per-CPU area (F699). Next free slot
-/// after `cpu_id@0`, preempt `next@8`/`cur@16`, SVC-frame`@24`. Must match the
+/// Per-CPU IRQ-stack top. Must match the
 /// `ldr x10, [x9, #32]` in `oxide_irq_vector_handler`. 0 = unarmed (pre-init) ⇒
 /// the IRQ dispatcher runs on the interrupted stack (safe; only reached before
 /// IRQs are unmasked at boot).
@@ -179,7 +163,7 @@ fn percpu_base() -> u64 {
     { 0 }
 }
 
-/// Layout of the saved SVC frame at `oxide_svc_frame_base` per the
+/// Layout of the saved lower-EL exception frame per the
 /// asm in `oxide_lower_el_sync_handler`. Offsets in u64 words from
 /// the base:
 ///   [0..30]   x0..x29 (with x18..x29 sharing slot 18..29 — the
@@ -209,6 +193,14 @@ pub struct SvcFrame {
 }
 
 impl SvcFrame {
+    /// Outer EL0 entry allocates one saved frame immediately below the task's stack top.
+    /// Only the running task or a stopped tracee owns access to its contents.
+    /// # C: O(1)
+    pub fn at_stack_top(top: *mut u8) -> Option<*mut Self> {
+        if top.is_null() { return None; }
+        Some(top.cast::<Self>().wrapping_sub(1))
+    }
+
     /// Install the architecturally clean EL0 register state for exec.
     /// # C: O(1)
     pub fn install_exec_state(&mut self, pc: u64, sp: u64) {
@@ -239,35 +231,6 @@ const _: () = {
     assert!(core::mem::offset_of!(SvcFrame, x19_x28) == 0xd0);
     assert!(core::mem::size_of::<SvcFrame>() == 0x120);
 };
-
-/// Pointer to the active task's saved SVC frame, or null pre-first-syscall.
-/// # SAFETY: caller is `oxide_syscall_dispatch` running on the active
-/// task's per-task kernel stack; the asm prologue stored sp into
-/// `oxide_svc_frame_base` before the dispatcher's `bl`. Single-CPU UP.
-/// # C: O(1)
-pub fn current_svc_frame() -> *mut SvcFrame {
-    let base = percpu_base();
-    if base == 0 { return core::ptr::null_mut(); }
-    // SAFETY: per-CPU area is ≥4 KiB; slot @24 holds this CPU's live SVC
-    // frame base (stored by the SVC asm save block on entry).
-    unsafe { core::ptr::read_volatile((base as usize + PERCPU_SVC_FRAME_OFF) as *const u64) as *mut SvcFrame }
-}
-
-/// F205: explicitly restore the per-CPU SVC-frame pointer. The
-/// dispatch tail snapshots this at entry and re-installs before
-/// signal delivery so a `schedule()`-driven race that updates the
-/// global to another task's frame doesn't corrupt our handler
-/// setup. Single-CPU UP only.
-/// # SAFETY: caller is the dispatch tail; `frame_base` must equal
-/// the live SP at our SVC save block (i.e. the value the asm
-/// stored at entry).
-/// # C: O(1)
-pub fn set_current_svc_frame(frame_base: u64) {
-    let base = percpu_base();
-    if base == 0 { return; }
-    // SAFETY: per-CPU area slot @24; sole writer is this CPU.
-    unsafe { core::ptr::write_volatile((base as usize + PERCPU_SVC_FRAME_OFF) as *mut u64, frame_base); }
-}
 
 /// Publish this CPU's IRQ-stack top (F699) into its per-CPU area slot `@32`,
 /// read by `oxide_irq_vector_handler` to relocate the IRQ dispatcher +

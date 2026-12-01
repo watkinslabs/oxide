@@ -35,6 +35,15 @@ impl Mount {
     /// says the work finished is the only part that is journalled.
     /// # C: O(itable bytes) I/O
     pub fn init_inode_table(&self, n: u32) -> Result<bool, MountError> {
+        if n >= self.sb.group_count() { return Err(gdt::GdtError::BadLen.into()); }
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.init_inode_table_in_transaction(n))
+    }
+
+    fn init_inode_table_in_transaction(&self, n: u32) -> Result<bool, MountError> {
+        let group = self.group_lock(n);
+        // SAFETY: admission precedes the allocator's sleepable group owner.
+        // Keep the high-water mark stable until no zero can reach a new inode.
+        let _group = unsafe { group.lock() };
         let gdt_bytes = self.read_gdt_bytes()?;
         let zeroed = gdt::inode_zeroed(&gdt_bytes, n, &self.sb);
         let unused = gdt::itable_unused(&gdt_bytes, n, &self.sb);
@@ -47,7 +56,15 @@ impl Mount {
             // Refuse rather than zero a range that may hold live inodes.
             return Err(MountError::Gdt(gdt::GdtError::BadItableUnused));
         };
+        // Group zero always contains the reserved system inodes. An
+        // inconsistent high-water mark must never expose them to zeroing.
+        if n == 0 && used_blocks < self.sb.first_ino.saturating_sub(1).div_ceil(geom.inodes_per_block.max(1)) {
+            return Err(MountError::Gdt(gdt::GdtError::BadItableUnused));
+        }
         let table = gdt::parse_descriptor(&gdt_bytes, n, &self.sb)?.inode_table;
+        if table.checked_add(u64::from(geom.blocks_per_table)).is_none_or(|end| end > self.sb.blocks_count()) {
+            return Err(MountError::BadBlock);
+        }
         let bs = self.sb.block_size as u64;
         let to_zero = geom.blocks_per_table.saturating_sub(used_blocks);
         if to_zero != 0 {
@@ -56,16 +73,13 @@ impl Mount {
             crate::mount::io_write_byte_range(&*self.dev, start * bs, &zeros)?;
             // `barrier`: the flag below says the zeros are on the disk, so it
             // must not overtake them on a device that reorders.
-            if self.behaviour().barrier { let _ = self.dev.flush(); }
+            if self.behaviour().barrier { self.dev.flush().map_err(|_| MountError::BlockIo)?; }
         }
-        self.run_journaled(|m| {
-            // SAFETY: process context, with no spinlock held.
-            let _gdt_guard = unsafe { m.gdt_lock.lock() };
-            let mut current = m.read_gdt_bytes()?;
-            gdt::set_inode_zeroed(&mut current, n, &m.sb);
-            m.persist_gdt_slot_bytes_meta(n, &current)?;
-            m.flush_pending_tx()
-        })?;
+        // SAFETY: same group -> descriptor order as inode allocation.
+        let _gdt_guard = unsafe { self.gdt_lock.lock() };
+        let mut current = self.read_gdt_bytes()?;
+        gdt::set_inode_zeroed(&mut current, n, &self.sb);
+        self.persist_gdt_slot_bytes_meta(n, &current)?;
         Ok(true)
     }
 

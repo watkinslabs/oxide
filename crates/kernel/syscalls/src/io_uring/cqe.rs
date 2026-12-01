@@ -9,7 +9,7 @@
 
 use crate::io_uring_abi::cqe_slot::{marks_32, place, IORING_CQE_F_SKIP};
 use crate::io_uring_abi::layout::{
-    RING_CQ_HEAD, RING_CQ_OVERFLOW, RING_CQ_TAIL, RING_SQ_FLAGS,
+    RING_CQ_HEAD, RING_CQ_OVERFLOW, RING_CQ_TAIL,
 };
 use crate::io_uring_abi::ops::IORING_CQE_F_32;
 use crate::io_uring_abi::uapi::IORING_SQ_CQ_OVERFLOW;
@@ -105,8 +105,7 @@ impl IoUringInode {
             ovf.pop_front();
         }
         let empty = ovf.is_empty();
-        let f = r.hdr_load(RING_SQ_FLAGS);
-        r.hdr_store(RING_SQ_FLAGS, if empty { f & !IORING_SQ_CQ_OVERFLOW } else { f | IORING_SQ_CQ_OVERFLOW });
+        self.update_sq_flags(|f| if empty { f & !IORING_SQ_CQ_OVERFLOW } else { f | IORING_SQ_CQ_OVERFLOW });
         empty
     }
 
@@ -153,7 +152,7 @@ impl IoUringInode {
         };
         let r = self.ring.lock();
         if queued {
-            r.hdr_store(RING_SQ_FLAGS, r.hdr_load(RING_SQ_FLAGS) | IORING_SQ_CQ_OVERFLOW);
+            self.update_sq_flags(|f| f | IORING_SQ_CQ_OVERFLOW);
         } else {
             r.hdr_store(RING_CQ_OVERFLOW, r.hdr_load(RING_CQ_OVERFLOW).wrapping_add(1));
             self.note_cqe_dropped();

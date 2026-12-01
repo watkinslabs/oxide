@@ -91,27 +91,8 @@ pub fn pending_for(sig: u32, info: Option<sched::SigInfo>) -> PendingSignal {
 pub fn take_lowest_pending() -> Option<PendingSignal> {
     use core::sync::atomic::Ordering;
     let cur = sched::live::current()?;
-    // Linux `dequeue_signal` looks at BOTH pending sets: the thread's private
-    // one and its process' `signal->shared_pending`. A worker thread that only
-    // ever consulted its own word was blind to every `kill(2)`, which is
-    // posted against the process.
-    let pending = sched::live::sigpend::all_pending(&cur);
-    let masked  = cur.sigmask.load(Ordering::Acquire);
-    // signal(7): SIGKILL/SIGSTOP bypass the mask, so a masked fatal signal can
-    // never wedge a task unkillable; everything else honours the mask. Lowest
-    // pending wins (Linux next_signal).
-    let sig = sched::signum::next_deliverable(pending, masked)?;
-    // One owner for "which set holds this signal, which queue backs it, and
-    // when does its pending bit clear" (`sigpend::dequeue_signal`): private
-    // set first then shared, RT signals keep the bit while records remain,
-    // standard signals clear on take but still surrender the single
-    // `legacy_queue` record an SA_SIGINFO handler reads. SIGCHLD is one of
-    // those: N children exiting in a burst produce ONE delivery carrying the
-    // first child's record, which is why a reaper must loop
-    // `waitpid(-1, WNOHANG)` rather than count signals.
-    // `None` = a concurrent consumer won the claim, which is Linux's
-    // `get_signal` seeing `dequeue_signal` return 0.
-    let info = sched::live::sigpend::dequeue_signal(&cur, sig)?;
+    let masked = cur.sigmask.load(Ordering::Acquire);
+    let (sig, info) = cur.dequeue_matching(!masked | sched::signum::UNBLOCKABLE_MASK)?;
     let h = cur.sigactions_ref().get(sig);
     // SIGKILL/SIGSTOP can never be caught or ignored (signal(7)): force SIG_DFL
     // so a stale/buggy handler-table slot can't intercept them. rt_sigaction

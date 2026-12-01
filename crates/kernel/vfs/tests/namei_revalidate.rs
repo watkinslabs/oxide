@@ -27,9 +27,9 @@ static SAW_REVAL: AtomicBool = AtomicBool::new(false);
 /// so a re-resolved (dropped-then-re-looked-up) child is observable.
 struct CountDirOps;
 impl vfs::InodeOps for CountDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
-        Ok(mk_leaf(0x4000))
+        Ok(vfs::InodeHold::adopt(mk_leaf(0x4000)))
     }
 }
 fn mk_countdir(ino: u64) -> InodeRef {

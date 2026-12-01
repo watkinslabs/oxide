@@ -29,8 +29,8 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(dir(NEXT_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(dir(NEXT_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn dir(ino: u64) -> InodeRef {
@@ -40,7 +40,7 @@ fn dir(ino: u64) -> InodeRef {
 struct RootFs;
 impl FileSystem for RootFs {
     fn name(&self) -> &str { "rootfs_cgroup_ro_test" }
-    fn root(&self) -> Option<InodeRef> { Some(dir(0xC610_0001)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(dir(0xC610_0001))) }
 }
 
 struct CgFileOps;
@@ -55,8 +55,8 @@ fn cgroup_file() -> InodeRef {
 
 struct CgDirOps;
 impl InodeOps for CgDirOps {
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
-        if n == "cgroup.subtree_control" { Ok(cgroup_file()) } else { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        if n == "cgroup.subtree_control" { Ok(vfs::InodeHold::adopt(cgroup_file())) } else { Err(VfsError::Enoent) }
     }
 }
 fn cgroup_root() -> InodeRef {
@@ -67,7 +67,7 @@ struct CgroupFs;
 impl FileSystem for CgroupFs {
     fn name(&self) -> &str { "cgroup2" }
     fn magic(&self) -> u64 { 0x6367_7270 }
-    fn root(&self) -> Option<InodeRef> { Some(cgroup_root()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(cgroup_root())) }
 }
 
 fn lookup(root: &Arc<Dentry>, root_mnt: u64, path: &str) -> vfs::VfsPath {
@@ -77,8 +77,8 @@ fn lookup(root: &Arc<Dentry>, root_mnt: u64, path: &str) -> vfs::VfsPath {
     ).expect("path resolves")
 }
 
-fn write_file_at(p: &vfs::VfsPath) -> Arc<File> {
-    File::new_at(p.inode.clone(), p.dentry.clone(), OpenFlags::O_WRONLY, p.mnt_id, vfs::FileCred::root())
+fn write_file_at(p: &vfs::VfsPath) -> vfs::FileRef {
+    File::new_path(p, OpenFlags::O_WRONLY, vfs::FileCred::root())
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn recursive_ro_staged_root_does_not_poison_live_cgroup_mount() {
         .expect("recursive MNT_RDONLY on staged root");
 
     let live = lookup(&root, root_mnt, "/sys/fs/cgroup/cgroup.subtree_control");
-    assert_eq!(live.mnt_id, orig_cg.mnt_id, "live cgroup file resolves through original mount");
+    assert_eq!(live.mnt_id(), orig_cg.mnt_id, "live cgroup file resolves through original mount");
     assert_eq!(orig_cg.flags() & MNT_RDONLY, 0, "live cgroup mount remains RW");
     assert!(!orig_cg.sb().is_readonly(), "live cgroup superblock remains RW");
     let subtree_write = b"+pids";
@@ -112,7 +112,7 @@ fn recursive_ro_staged_root_does_not_poison_live_cgroup_mount() {
         "live cgroup write is not EROFS-shaped");
 
     let staged = lookup(&root, root_mnt, "/run/systemd/mount-rootfs/sys/fs/cgroup/cgroup.subtree_control");
-    assert_eq!(staged.mnt_id, staged_cg.mnt_id, "staged cgroup file resolves through clone mount");
+    assert_eq!(staged.mnt_id(), staged_cg.mnt_id, "staged cgroup file resolves through clone mount");
     assert_ne!(staged_cg.flags() & MNT_RDONLY, 0, "staged cgroup clone is MNT_RDONLY");
     assert_eq!(write_file_at(&staged).write(subtree_write), Err(VfsError::Erofs),
         "staged cgroup write is EROFS-shaped through cloned RO mount");

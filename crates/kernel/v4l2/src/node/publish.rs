@@ -78,7 +78,7 @@ pub fn publish(device: &Arc<VideoDevice>) -> Result<(), Errno> {
     // The wait list must exist before the factory can run.
     let _ = waiters_for(index);
     let name = alloc::format!("video{}", index);
-    let factory: drv::NodeFactory = Arc::new(move || super::fileops::make_inode(index));
+    let factory: drv::NodeFactory = Arc::new(move || vfs::InodeHold::adopt(super::fileops::make_inode(index)));
     let model = Arc::new(
         drv::Device::new(ids::CLASS_NAME, name.clone(), 0, 0, index)
             .with_devnode(ids::CLASS_NAME, name, Some((ids::VIDEO_MAJOR, device.minor)))

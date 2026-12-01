@@ -82,9 +82,9 @@ pub fn blocks_reported(stored: u64) -> u64 {
 /// builds directly — the volume-level paths that mount a medium without the
 /// layer above.
 /// # C: O(log N_ino), plus O(1 block) on a miss
-pub(crate) fn node_inode(fs: Arc<F2fs>, ino: u32) -> KResult<InodeRef> {
+pub(crate) fn node_inode(fs: Arc<F2fs>, ino: u32) -> KResult<vfs::InodeHold> {
     if let Some(sb) = fs.superblock() {
-        if let Some(hit) = sb.ilookup(u64::from(ino)) { hit.igrab(); return Ok(hit); }
+        if let Some(hit) = sb.ilookup_hold(u64::from(ino)) { return Ok(hit); }
     }
     let (inode, rdev) = {
         let v = fs.volume.lock();
@@ -99,8 +99,8 @@ pub(crate) fn node_inode(fs: Arc<F2fs>, ino: u32) -> KResult<InodeRef> {
     // Published through the cache, so a concurrent lookup that raced this read
     // gets the object that won rather than a second one.
     match fs.superblock() {
-        Some(sb) => Ok(sb.iget(u64::from(ino), || build(fs, ino, inode, rdev))),
-        None => Ok(build(fs, ino, inode, rdev)),
+        Some(sb) => Ok(sb.iget(u64::from(ino), || vfs::InodeHold::adopt(build(fs, ino, inode, rdev)))),
+        None => Ok(vfs::InodeHold::adopt(build(fs, ino, inode, rdev))),
     }
 }
 

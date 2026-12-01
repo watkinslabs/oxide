@@ -70,18 +70,18 @@ fn table(state: Option<usize>) -> &'static [(&'static str, u16)] {
 struct DirOps;
 
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<DirData>().ok_or(VfsError::Einval)?;
         if !present() { return Err(VfsError::Enoent); }
         if data.state.is_none() {
             if let Some(state) = attrs::parse_state_dir(name) {
                 if state >= attrs::state_count(data.cpu) { return Err(VfsError::Enoent); }
-                return Ok(make_state_dir(data.cpu, state));
+                return Ok(vfs::InodeHold::adopt(make_state_dir(data.cpu, state)));
             }
         }
         let (attr, mode) = table(data.state).iter().find(|(attr, _)| *attr == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(make_attr(data.cpu, data.state, attr, *mode))
+        Ok(vfs::InodeHold::adopt(make_attr(data.cpu, data.state, attr, *mode)))
     }
 }
 

@@ -39,11 +39,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root_ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(make_tdir(0xD70)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(make_tdir(0xD70))) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -121,7 +121,7 @@ fn chrooted_pivot_rerenders_both_subtrees() {
 fn chrooted_pivot_fires_chroot_refs_for_the_callers_root() {
     let _g = guard();
     static SEEN: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-    fn record(old: u64, new: u64) { SEEN.lock().unwrap_or_else(|e| e.into_inner()).push((old, new)); }
+    fn record(old: &vfs::VfsPath, new: &vfs::VfsPath) { SEEN.lock().unwrap_or_else(|e| e.into_inner()).push((old.mnt_id(), new.mnt_id())); }
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     vfs::mount::set_chroot_refs_hook(record);
 

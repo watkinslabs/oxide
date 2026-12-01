@@ -88,18 +88,18 @@ pub struct InheritedTrace {
 }
 
 impl InheritedTrace {
-    /// Stop code the auto-attached child comes to rest at. A SEIZED child
-    /// reports `PTRACE_EVENT_STOP`; a classically-attached one reports the
-    /// bare `SIGSTOP` its pending set carries.
+    /// Schedule the child's first trap before publication. Only the child can
+    /// publish its wait record, once its saved frame is stable in a real stop.
     /// # C: O(1)
-    pub fn child_stop_code(&self) -> i32 {
-        if self.seized { uapi::event_stop_code(uapi::EVENT_STOP) } else { SIGSTOP }
+    pub fn arm_child_stop(&self, child: &sched::Task) {
+        use core::sync::atomic::Ordering;
+        if self.seized {
+            child.security.jobctl.fetch_or(sched::jobctl::TRAP_STOP, Ordering::Release);
+        } else {
+            child.sigpending.fetch_or(sched::Signum::Sigstop.bit(), Ordering::Release);
+        }
     }
 }
-
-/// `SIGSTOP`, the signal `ptrace_init_task` adds to a non-seized new tracee's
-/// pending set.
-pub const SIGSTOP: i32 = 19;
 
 /// Linux `ptrace_event`'s `else if (event == PTRACE_EVENT_EXEC)` arm: a
 /// classically-ATTACHED tracee whose tracer did NOT set

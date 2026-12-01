@@ -62,7 +62,7 @@ fn run_journaled_collects_metadata_writes_into_one_txn() {
     let bs = m.sb.block_size as usize;
     let payload_a = std::vec![0xAA; bs];
     let payload_b = std::vec![0xBB; bs];
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(2, 0), |mm| {
         mm.metadata_write(120 * (bs as u64), &payload_a)?;
         mm.metadata_write(121 * (bs as u64), &payload_b)?;
         Ok(())
@@ -86,7 +86,7 @@ fn shadow_buffer_lets_subsequent_reads_see_staged_bytes() {
     let m = ext4::Mount::open(disk).unwrap();
     let bs = m.sb.block_size as usize;
     let lba = 130u64;
-    m.run_journaled(|mm| {
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| {
         // Stage block: first half = 0xCC.
         let mut buf = std::vec![0u8; bs];
         for b in &mut buf[..bs/2] { *b = 0xCC; }
@@ -107,14 +107,12 @@ fn shadow_buffer_lets_subsequent_reads_see_staged_bytes() {
 }
 
 #[test]
-fn create_file_inside_scope_atomically() {
-    // Wrap an entire create_file in run_journaled — the alloc_inode
-    // (modifies inode bitmap + GDT + SB), init_inode (writes new
-    // inode bytes), and dir_link (writes parent's dir block) all
-    // share the same shadow + commit as one transaction.
+fn create_file_public_entry_is_atomic() {
+    // The public creator admits its full allocation/publication lifetime.
+    // Bitmap, inode and namespace metadata share that operation's transaction.
     let disk = build_disk();
     let m = ext4::Mount::open(disk.clone()).unwrap();
-    let n = m.run_journaled(|mm| mm.create_file(2, b"atomic", 0o644, 0, 0)).unwrap();
+    let n = m.create_file(2, b"atomic", 0o644, 0, 0).unwrap();
     assert!(n > 0);
     // Re-open: file is visible (transaction committed).
     drop(m);
@@ -166,53 +164,44 @@ fn journal_inode_failure_does_not_bypass_write_ahead_logging() {
 }
 
 #[test]
-fn checksum_v2_v3_journals_do_not_bypass_the_log() {
-    use ext4::jbd2::checksum::{self, ChecksumMode};
-    use ext4::jbd2::descriptor::DescriptorIter;
-    use ext4::jbd2::superblock::{JournalSuperblock, JBD2_INCOMPAT_CSUM_V2,
-                                JBD2_INCOMPAT_CSUM_V3};
-
-    // mini-j.img's journal inode maps logical blocks 0/1 to fs blocks 32/33
-    // and logical blocks 2..16 to fs blocks 35..49.
-    for (mode, feature) in [
-        (ChecksumMode::V2, JBD2_INCOMPAT_CSUM_V2),
-        (ChecksumMode::V3, JBD2_INCOMPAT_CSUM_V3),
-    ] {
+fn checksum_v2_v3_recovery_precedes_writable_format_negotiation() {
+    use ext4::jbd2::{checksum::{self, ChecksumMode}, descriptor::DescriptorIter};
+    use ext4::jbd2::superblock::{JournalSuperblock, JBD2_INCOMPAT_CSUM_V2, JBD2_INCOMPAT_CSUM_V3};
+    for (mode, feature) in [(ChecksumMode::V2, JBD2_INCOMPAT_CSUM_V2), (ChecksumMode::V3, JBD2_INCOMPAT_CSUM_V3)] {
         let disk = build_disk();
-        let mut jsb_block = read_fs_block(&disk, 32, 1024);
-        jsb_block[0x28..0x2C].copy_from_slice(&feature.to_be_bytes());
-        jsb_block[0x50] = checksum::JBD2_CRC32C_CHKSUM;
-        assert!(checksum::stamp_zeroed_word(
-            0xFFFF_FFFF, &mut jsb_block, checksum::SUPERBLOCK_CHECKSUM_OFFSET));
-        write_fs_block(&disk, 32, &jsb_block);
-
-        let jsb = JournalSuperblock::parse(&jsb_block).unwrap();
-        assert_eq!(jsb.checksum_mode(), mode);
-        let m = ext4::Mount::open(disk.clone()).unwrap();
-        let payload = std::vec![0xD3; 1024];
-        let seq = m.commit_metadata(std::vec![ext4::StagedBlock {
-            target_lba: 120,
-            data: payload,
-        }]).unwrap();
-
-        let descriptor = read_fs_block(&disk, 33, 1024); // journal logical 1
-        let data = read_fs_block(&disk, 35, 1024);       // journal logical 2
-        let commit = read_fs_block(&disk, 36, 1024);     // journal logical 3
-        let seed = checksum::checksum_seed(&jsb.uuid);
-        assert!(checksum::verify_zeroed_word(seed, &descriptor, 1020),
-                "{mode:?} descriptor tail");
-        let tag = DescriptorIter::with_checksum(&descriptor[12..1020], false, mode)
-            .next().unwrap().tag;
-        let actual = checksum::data_checksum(seed, seq, &data);
-        let expected = if mode == ChecksumMode::V2 { (actual as u16) as u32 } else { actual };
-        assert_eq!(tag.checksum, expected, "{mode:?} data tag");
-        assert!(checksum::verify_zeroed_word(
-            seed, &commit, checksum::COMMIT_CHECKSUM_OFFSET,
-        ), "{mode:?} commit checksum");
-
-        let clean_jsb = read_fs_block(&disk, 32, 1024);
-        let parsed = JournalSuperblock::parse(&clean_jsb).unwrap();
-        assert_eq!(parsed.start, 0, "{mode:?} checkpoint marks journal clean");
+        let mut raw = read_fs_block(&disk, 32, 1024);
+        raw[0x28..0x2c].copy_from_slice(&feature.to_be_bytes());
+        raw[0x50] = checksum::JBD2_CRC32C_CHKSUM;
+        raw[0x1c..0x20].copy_from_slice(&1u32.to_be_bytes());
+        assert!(checksum::stamp_zeroed_word(0xFFFF_FFFF, &mut raw, checksum::SUPERBLOCK_CHECKSUM_OFFSET));
+        let retained = JournalSuperblock::parse(&raw).unwrap();
+        let staged = [ext4::StagedBlock { target_lba: 120, data: std::vec![0xD3; 1024] }];
+        let mut blocks = std::vec::Vec::new();
+        ext4::jbd2::emit::emit_transaction_for(retained.sequence, &staged, 1024, false, &retained.uuid, mode,
+            |block| { blocks.push(block.to_vec()); Ok::<(), ()>(()) }).unwrap();
+        assert_eq!(blocks.len(), 3);
+        let seed = checksum::checksum_seed(&retained.uuid);
+        assert!(checksum::verify_zeroed_word(seed, &blocks[0], 1020));
+        let tag = DescriptorIter::with_checksum(&blocks[0][12..1020], false, mode).next().unwrap().tag;
+        let actual = checksum::data_checksum(seed, retained.sequence, &blocks[1]);
+        assert_eq!(tag.checksum, if mode == ChecksumMode::V2 { u32::from(actual as u16) } else { actual });
+        assert!(checksum::verify_zeroed_word(seed, &blocks[2], checksum::COMMIT_CHECKSUM_OFFSET));
+        write_fs_block(&disk, 32, &raw);
+        for (lba, bytes) in [33, 35, 36].into_iter().zip(&blocks) { write_fs_block(&disk, lba, bytes); }
+        let mut superblock = read_fs_block(&disk, 1, 1024);
+        assert!(!ext4::Superblock::parse(&superblock).unwrap().has_metadata_csum());
+        let flags = u32::from_le_bytes(superblock[0x60..0x64].try_into().unwrap()) | ext4::superblock::INCOMPAT_RECOVER;
+        superblock[0x60..0x64].copy_from_slice(&flags.to_le_bytes());
+        write_fs_block(&disk, 1, &superblock);
+        let mounted = ext4::Mount::open(disk.clone()).unwrap();
+        assert_eq!(read_fs_block(&disk, 120, 1024), staged[0].data, "retained format must replay first");
+        let negotiated = JournalSuperblock::parse(&read_fs_block(&disk, 32, 1024)).unwrap();
+        assert_eq!(negotiated.start, 0);
+        assert_eq!(negotiated.checksum_mode(), ChecksumMode::None,
+            "first writable mount applies this filesystem's checksum default after replay");
+        mounted.commit_metadata(std::vec![ext4::StagedBlock { target_lba: 120, data: std::vec![0xB5; 1024] }]).unwrap();
+        assert_eq!(read_fs_block(&disk, 120, 1024), std::vec![0xB5; 1024]);
+        assert_eq!(JournalSuperblock::parse(&read_fs_block(&disk, 32, 1024)).unwrap().start, 0);
     }
 }
 
@@ -480,3 +469,12 @@ fn partial_descriptor_and_data_body_without_commit_is_not_replayed() {
     assert_eq!(reopened.read_meta_byte_range(target * bs as u64, bs).unwrap(), before,
         "a partial descriptor/data body without a commit record is not replayable");
 }
+
+#[path = "journal_image/recovery.rs"]
+mod recovery;
+
+#[path = "journal_image/fast_commit.rs"]
+mod fast_commit;
+
+#[path = "journal_image/initialization.rs"]
+mod initialization;

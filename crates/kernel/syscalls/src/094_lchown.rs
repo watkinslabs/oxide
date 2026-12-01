@@ -16,10 +16,10 @@ use crate::perms_common::{resolve_path_mnt, do_chown, AT_FDCWD};
 /// chown/fchown/fchownat).
 /// # C: O(N_path)
 pub fn sys_lchown(args: &SyscallArgs) -> i64 {
-    let (inode, mnt_id) = match resolve_path_mnt(AT_FDCWD, args.a0, false) {
+    let path = match resolve_path_mnt(AT_FDCWD, args.a0, false) {
         Ok(p) => p,
         Err(rv) => return rv,
     };
-    let rc = do_chown(&inode, mnt_id, args.a1 as u32, args.a2 as u32);
+    let rc = do_chown(&path, args.a1 as u32, args.a2 as u32);
     rc
 }

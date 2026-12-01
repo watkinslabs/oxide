@@ -21,7 +21,7 @@ impl FileOps for PollOps {
     fn poll(&self, _inode: &Inode) -> u32 { self.0 }
 }
 
-fn file(mask: u32) -> Arc<File> {
+fn file(mask: u32) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x7011, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(PollOps(mask)))
         .size(1).build();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));

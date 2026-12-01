@@ -62,7 +62,7 @@ fn unlink_frees_inode_and_blocks() {
     let out = m.unlink(2, b"toremove").unwrap();
     assert!(out.orphaned() && out.ino == n);
     assert!(m.lookup_path(b"/toremove").is_err(), "name is gone immediately");
-    assert_eq!(m.read_sb_last_orphan().unwrap(), n, "inode is on the on-disk orphan list");
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0, "no-journal unlink leaves the disk orphan head empty");
     assert_eq!(m.read_inode(n).unwrap().links_count, 0);
     assert!(m.state_free_blocks() < pre_blocks, "blocks NOT reclaimed at unlink time");
     assert!(m.state_free_inodes() < pre_inodes, "inode slot NOT reclaimed at unlink time");
@@ -90,6 +90,17 @@ fn create_symlink_fast_inline_target() {
     assert_eq!(inode.size, target.len() as u64);
     assert_eq!(inode.links_count, 1);
     assert_eq!(inode.fast_symlink_target(), Some(target));
+}
+
+#[test]
+fn short_symlink_eviction_releases_only_its_inode() {
+    let m = ext4::Mount::open(build_disk()).unwrap();
+    let free = (m.state_free_inodes(), m.state_free_blocks());
+    let n = m.create_symlink(2, b"short", b"tmp.a81bff2", 0, 0).unwrap();
+    assert!(m.unlink(2, b"short").unwrap().orphaned());
+    m.free_orphan_inode(n).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    assert_eq!((m.state_free_inodes(), m.state_free_blocks()), free);
 }
 
 #[test]

@@ -33,17 +33,43 @@ fn fwm_teardown_backstop(va: u64, pa: u64, root_pa: u64, hhdm: u64) {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub unsafe extern "C" fn exit_mmap(root_pa: u64) {
+type Walker = hal_x86_64::vmm::PtWalkerX86;
+#[cfg(target_arch = "aarch64")]
+type Walker = hal_aarch64::vmm::PtWalkerArm;
+
+enum UserTree<'a> {
+    Unpublished(u64),
+    Live(&'a AddressSpace),
+}
+
+/// Reclaim a failed constructor's user subtrees. The unpublished-root guard
+/// separately owns and releases the top-level frame.
+/// # Safety
+/// This root must never have been active or reachable by another walker.
+/// # C: O(populated page table entries)
+pub unsafe extern "C" fn free_unpublished_root(root_pa: u64) {
+    // SAFETY: construction retains exclusive ownership of these inactive tables.
+    unsafe { release_user_tables(UserTree::Unpublished(root_pa)); }
+}
+
+/// Remove user mappings from a last-user mm, including lazy CPU residents.
+/// # Safety
+/// The VMA tree must have been detached, and the caller must retain the root.
+/// # Ctx: process
+/// # C: O(user root slots + populated page table entries)
+pub unsafe fn exit_mmap(mm: &AddressSpace) {
+    // SAFETY: finish_mmput drained VMA publication and retains the mm while
+    // release_user_tables disconnects the subtrees from the hardware root.
+    unsafe { release_user_tables(UserTree::Live(mm)); }
+}
+
+unsafe fn release_user_tables(tree: UserTree<'_>) {
+    let root_pa = match tree { UserTree::Unpublished(pa) => pa, UserTree::Live(mm) => mm.root_pa() };
     let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
-    // debug-atexit: the dec context for note_final_free — exit_mmap runs
-    // in the REAPER's task context, so current-mm is the wrong identity;
-    // the dying AS root is the honest one. UP single-threaded teardown.
+    #[cfg(all(target_arch = "aarch64", feature = "debug-arm-mprotect"))]
+    crate::arm_mprotect_trace::checkpoint(root_pa);
     #[cfg(feature = "debug-atexit")]
     crate::setup::set_dec_ctx(root_pa);
-    // SAFETY: per fn contract; HHDM covers PT memory; root quiesced.
-    // F157: leaves go through dec_and_maybe_free so COW-shared frames
-    // (multiple AS map them) only release once the last AS drops.
-    // Tables (intermediate PT levels) are always per-AS — direct free.
     let mut free_leaf = |_va: u64, pa: u64, size: hal::PageSize| {
         // A block leaf names a huge page, whose home is the hugetlb pool: the
         // ordinary release would hand pool memory to the buddy allocator and
@@ -81,64 +107,20 @@ pub unsafe extern "C" fn exit_mmap(root_pa: u64) {
         // SAFETY: PT tables are always private to this AS; free directly.
         unsafe { crate::setup::free_one_frame(pa); }
     };
-    // SAFETY: per fn contract; HHDM covers PT memory; root quiesced.
+    // SAFETY: the constructor owns an inactive root. For a live mm the PT
+    // lock excludes writers, and flush_user_mm completes invalidation on all
+    // potentially resident CPUs before any release callback runs.
     unsafe {
-        hal::pt_walker::free_user_tree_leafmap::<hal_x86_64::vmm::PtWalkerX86, _, _, _, _>(
-            root_pa, hhdm, &mut free_leaf, &mut free_swap, &mut free_migration, &mut free_table,
-        );
+        match tree {
+            UserTree::Unpublished(_) => hal::pt_walker::free_user_tree_leafmap::<Walker, _, _, _, _>(
+                root_pa, hhdm, &mut free_leaf, &mut free_swap, &mut free_migration, &mut free_table),
+            UserTree::Live(mm) => hal::pt_walker::retire_user_tree::<Walker, _>(
+                root_pa, hhdm, || mm.lock_page_table(), || super::tlb::flush_user_mm(mm),
+                &mut free_leaf, &mut free_swap, &mut free_migration, &mut free_table),
+        }
     }
     #[cfg(feature = "debug-atexit")]
     crate::setup::set_dec_ctx(0);
-}
-
-/// aarch64 mirror of `exit_mmap`.
-#[cfg(target_arch = "aarch64")]
-pub unsafe extern "C" fn exit_mmap(root_pa: u64) {
-    let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
-    #[cfg(feature = "debug-arm-mprotect")]
-    crate::arm_mprotect_trace::checkpoint(root_pa);
-    // debug-atexit: the dec context for note_final_free — exit_mmap runs
-    // in the REAPER's task context, so current-mm is the wrong identity;
-    // the dying AS root is the honest one. UP single-threaded teardown.
-    #[cfg(feature = "debug-atexit")]
-    crate::setup::set_dec_ctx(root_pa);
-    // SAFETY: per fn contract; HHDM covers PT memory; root quiesced.
-    let mut free_leaf = |_va: u64, pa: u64, size: hal::PageSize| {
-        // Block leaves go back to the hugetlb pool; mirror of x86_64 above.
-        if let Some(huge) = crate::hugetlb::HugePageSize::from_leaf(size) {
-            crate::hugetlb::huge_frame_dec_and_maybe_release(huge, pa);
-            return;
-        }
-        // Opt-in free-while-mapped backstop (debug-fwm); mirror of x86_64 above.
-        #[cfg(feature = "debug-fwm")]
-        fwm_teardown_backstop(_va, pa, root_pa, hhdm);
-        // SAFETY: leaf was reachable from this AS's PT; preserve rmap until
-        // the final fork-shared PTE release, mirroring the x86 path.
-        unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
-    };
-    // AS teardown owns the final swap-PTE references just as it owns final
-    // resident PTE references; release their canonical slots before tables go.
-    let mut free_swap = |_va: u64, entry: hal::pt_walker::SwapEntry| {
-        vmm::swap_pte_teardown(root_pa);
-        let _ = crate::swap::free_page(entry);
-    };
-    let mut free_migration = |_va: u64, entry: hal::pt_walker::MigrationEntry| {
-        if let Some(pa) = vmm::migration_drop_marker_mapping(entry) {
-            // SAFETY: mirror of the x86 teardown above — the marker's mapping
-            // was just dropped, so this AS held the last reference to `pa`.
-            unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
-        }
-    };
-    let mut free_table = |pa: u64| {
-        // SAFETY: PT tables are always per-AS; direct free.
-        unsafe { crate::setup::free_one_frame(pa); }
-    };
-    // SAFETY: per fn contract; HHDM covers PT memory; root quiesced.
-    unsafe {
-        hal::pt_walker::free_user_tree_leafmap::<hal_aarch64::vmm::PtWalkerArm, _, _, _, _>(
-            root_pa, hhdm, &mut free_leaf, &mut free_swap, &mut free_migration, &mut free_table,
-        );
-    }
 }
 
 /// Final structural release after every task user and lazy-TLB/observer pin is
@@ -148,6 +130,10 @@ pub unsafe extern "C" fn exit_mmap(root_pa: u64) {
 /// # Sleeps: no
 /// # C: O(1)
 pub unsafe extern "C" fn mmdrop(root_pa: u64) {
+    // SAFETY: the kernel can inspect this CPU's user translation root. A
+    // loaded root must retain a structural reference until after deactivation.
+    let active = unsafe { <Walker as hal::pt_walker::PtWalker>::read_pt_base(0) };
+    hal::kassert!(active != root_pa, "mmdrop attempted to release active root");
     // SAFETY: the final AddressSpace Arc is gone and exit_mmap completed, so
     // no CPU, PTE walker, or observer can retain this private root.
     unsafe { crate::setup::free_one_frame(root_pa); }
@@ -218,7 +204,9 @@ pub fn classify_arm_abort(esr: u64, far: u64) -> Option<FaultKind> {
         0x20 | 0x21 => FaultAccess::Exec,
         0x24 | 0x25 => {
             // ISS bit 6 = WnR: 0=read, 1=write.
-            if esr & (1 << 6) != 0 { FaultAccess::Write } else { FaultAccess::Read }
+            const WNR: u64 = 1 << 6;
+            const CACHE_MAINT: u64 = 1 << 8;
+            if esr & (WNR | CACHE_MAINT) == WNR { FaultAccess::Write } else { FaultAccess::Read }
         }
         _ => return None,
     };

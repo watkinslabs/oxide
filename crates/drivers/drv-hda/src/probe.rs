@@ -139,23 +139,23 @@ fn bring_up(bdf: pci::Bdf, mmio_base: u64, mapping: mmio_map::Mapping) -> bool {
         free_frames(&frames);
         return false;
     };
-    if !hda.enumerate(present) {
-        hda.quiesce();
-        if let Some(binding) = irq { binding.release(); }
-        free_frames(&frames);
-        return false;
-    }
-    hda.apply_plan();
-    let vendor_id = hda.codecs.first().map(|state| state.codec.vendor_id).unwrap_or(0);
-
     if !sound::reserve_card(owner) {
         hda.quiesce();
         if let Some(binding) = irq { binding.release(); }
         free_frames(&frames);
         return false;
     }
-    card::insert(Device::new(bdf, owner, hda, vendor_id, frame_list(&frames), mapping));
-    if irq.is_some() { card::with_device(owner, |device| device.hda.enable_interrupts()); }
+    card::insert(Device::new(bdf, owner, hda, frame_list(&frames), mapping));
+    let enumerated = card::with_device(owner, |device| {
+        if irq.is_some() { device.hda.enable_interrupts(); }
+        if !device.hda.enumerate(present) { return false; }
+        device.hda.apply_plan();
+        true
+    });
+    if enumerated != Some(true) {
+        teardown(bdf, &frames, irq);
+        return false;
+    }
     if !sound::ops::register(owner, &card::SOUND_OPS) {
         teardown(bdf, &frames, irq);
         return false;

@@ -35,18 +35,15 @@ fn hid_input_work(_arg: usize) {
 #[inline(never)]
 fn install_and_start(controller: &Controller, device: &UsbDevice) {
     let _ = device.with_transport(|mmio, _, _, state| {
-        if state.evdev.is_some() || state.device.hid_configuration().is_none() { return; }
+        if state.input.is_some() || state.device.hid_configuration().is_none() { return; }
         let Some(decoder) = state.decoder.as_deref() else { return; };
-        let Some(evdev) = crate::probe_input::install_hid_input(controller.bdf, state.slot, Some(decoder.layout())) else { return; };
-        state.evdev = Some(evdev);
-        state.input_platform = Some(crate::probe_input::platform_id(controller.bdf, state.slot));
+        let Some(handle) = crate::probe_input::install_hid_input(controller.bdf, state.slot, decoder.layout()) else { return; };
+        state.input = Some(handle);
         if state.device.submit_hid_report(mmio, state.slot).is_some() {
             #[cfg(feature = "debug-boot")]
             klog::write_raw(b"[INFO]  xhci: hid interrupt armed\n");
         } else {
-            crate::probe_input::remove_hid_input(state);
-            state.evdev = None;
-            state.input_platform = None;
+            crate::probe_input::unpublish_hid_input(state);
         }
     });
 }

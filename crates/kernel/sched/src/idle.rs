@@ -24,6 +24,14 @@
 /// it can be asked about. Implemented once for real hardware and once for the
 /// hosted model that pins the contract.
 pub trait IdleOps {
+    /// Mask local interrupts through the final scheduler test and idle entry.
+    /// # C: O(1)
+    fn disable_irqs(&mut self);
+
+    /// Test the current task’s scheduler request without consuming it.
+    /// # C: O(1)
+    fn need_resched(&self) -> bool;
+
     /// Are interrupts currently admitted on this CPU?
     /// # C: O(1)
     fn irqs_enabled(&self) -> bool;
@@ -58,6 +66,11 @@ pub trait IdleOps {
 /// something can interrupt the park.
 /// # C: O(1) plus the park
 pub fn idle_park<O: IdleOps>(ops: &mut O) {
+    ops.disable_irqs();
+    if ops.need_resched() {
+        ops.enable_irqs();
+        return;
+    }
     if !ops.cpuidle_park() { ops.safe_halt(); }
     if ops.irqs_enabled() { return; }
     ops.report_masked_return();

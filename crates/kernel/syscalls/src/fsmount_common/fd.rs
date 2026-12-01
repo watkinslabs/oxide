@@ -1,10 +1,10 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+
 use hal::USER_VA_END;
 use syscall::errno::Errno;
-use vfs::{File, InodeRef, OpenFlags};
+use vfs::{File, OpenFlags};
 
 /// Read a user pathname that may legally be empty for AT_EMPTY_PATH-style mount
 /// operations. Path bytes are opaque Linux bytes, so decode with the VFS
@@ -32,18 +32,21 @@ pub(crate) fn read_cstr_req(p: u64, max: usize) -> Result<String, i64> {
 }
 
 /// # C: O(1)
-pub(crate) fn install_fd(inode: InodeRef, name: &str, cloexec: bool) -> i64 {
+pub(crate) fn install_fd(inode: vfs::InodeHold, name: &str, cloexec: bool) -> i64 {
+    let dentry = vfs::dcache::d_alloc_pseudo(name, inode.inode().clone(), &crate::anon_dname::ANON_INODE_OPS);
+    install_file(File::new(inode.inode().clone(), dentry, OpenFlags::O_RDWR), cloexec)
+}
+
+/// Install one already initialized open description. Failed admission releases it.
+/// # C: O(fd slots)
+pub(crate) fn install_file(file: vfs::FileRef, cloexec: bool) -> i64 {
     let cur = match sched::live::current() {
-        Some(c) => c,
-        None => return -(Errno::Ebadf.as_i32() as i64),
+        Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    // SAFETY: running task on this CPU; preempt-off; sole reader of fd_table slot.
+    // SAFETY: current task owns its fd-table slot; clone retains the table through installation.
     let fdt = match unsafe { cur.fd_table_ref() } {
-        Some(t) => t.clone(),
-        None => return -(Errno::Ebadf.as_i32() as i64),
+        Some(t) => t.clone(), None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let dentry = vfs::dcache::d_alloc_pseudo(name, inode.clone(), &crate::anon_dname::ANON_INODE_OPS);
-    let file = File::new(inode, dentry, OpenFlags::O_RDWR);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => { if cloexec { let _ = fdt.set_cloexec(fd, true); } fd as i64 }
         Err(e) => -(e as i64),
@@ -68,9 +71,7 @@ pub(crate) fn install_path_fd(path: vfs::VfsPath, cloexec: bool) -> i64 {
         Some(c) => c,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let file = File::new_at(
-        path.inode, path.dentry, OpenFlags::O_PATH, path.mnt_id, cred,
-    );
+    let file = File::new_path(&path, OpenFlags::O_PATH, cred);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => {
             if cloexec { let _ = fdt.set_cloexec(fd, true); }
@@ -80,16 +81,11 @@ pub(crate) fn install_path_fd(path: vfs::VfsPath, cloexec: bool) -> i64 {
     }
 }
 
-/// # C: O(1)
-pub(crate) fn fd_inode(fd: i32) -> Option<InodeRef> {
-    fd_file(fd).map(|f| f.inode().clone())
-}
-
 /// `fget_raw(fd)` — the open file description behind `fd` with a
 /// reference held for the caller, O_PATH descriptions included. `fsconfig`'s
 /// `FSCONFIG_SET_FD` pins the file this way so the parameter survives the
 /// caller closing the fd mid-parse. # C: O(1)
-pub(crate) fn fd_file(fd: i32) -> Option<Arc<File>> {
+pub(crate) fn fd_file(fd: i32) -> Option<vfs::FileRef> {
     let cur = sched::live::current()?;
     // SAFETY: running task on this CPU; preempt-off; sole reader of fd_table slot.
     let fdt = unsafe { cur.fd_table_ref() }?.clone();
@@ -118,7 +114,7 @@ pub(crate) fn install_mount_path_fd(path: vfs::VfsPath, mnt_id: u64, cloexec: bo
         Some(c) => c,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
-    let file = File::new_at(path.inode, path.dentry, OpenFlags::O_PATH, path.mnt_id, cred);
+    let file = File::new_path(&path, OpenFlags::O_PATH, cred);
     file.set_need_unmount(mnt_id);
     match fdt.alloc_limit(file, cur.nofile_soft()) {
         Ok(fd) => { if cloexec { let _ = fdt.set_cloexec(fd, true); } fd as i64 }

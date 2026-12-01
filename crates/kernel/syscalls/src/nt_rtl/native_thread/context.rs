@@ -8,7 +8,7 @@ type Registers = hal_aarch64::SvcFrame;
 
 fn registers() -> *mut Registers {
     #[cfg(target_arch = "x86_64")] { hal_x86_64::current_pt_regs() }
-    #[cfg(target_arch = "aarch64")] { hal_aarch64::current_svc_frame() }
+    #[cfg(target_arch = "aarch64")] { crate::arch_frame::current_svc_frame() }
 }
 
 pub(super) fn factory(task: &Task, entry: u64, ret: u64, request: abi::FactoryRequest) -> Result<u64, u64> {

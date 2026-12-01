@@ -70,13 +70,14 @@ fn trace_open_erofs(inode: &vfs::InodeRef, mnt_id: u64, flags: u32, mnt_flags: u
 /// Returns `Some(neg_errno)` to fail the open, `None` to allow it.
 /// # C: O(ngroups)
 pub(crate) fn enforce_open_perm(
-    inode: &vfs::InodeRef,
-    mnt_id: u64,
+    path: &vfs::VfsPath,
     flags: u32,
     created: bool,
 ) -> Option<i64> {
     use core::sync::atomic::Ordering;
     if (flags & O_PATH) != 0 { return None; }
+    let inode = path.inode();
+    let mount = path.mount_pin().map(|pin| pin.mount());
     let accmode    = flags & O_ACCMODE;
     let want_write = accmode == O_WRONLY || accmode == O_RDWR || (flags & O_TRUNC) != 0;
     let want_read  = accmode != O_WRONLY;
@@ -87,14 +88,13 @@ pub(crate) fn enforce_open_perm(
     // Without that exemption a service's sandbox (a read-only bind mount of
     // /dev) could not open /dev/kmsg for logging, which fails every sandboxed
     // unit and stalls the boot before the graphical target.
-    if mnt_id != 0
-        && crate::open_flags::trunc_needs_mount_write(flags, inode.file_type(), created)
+    if crate::open_flags::trunc_needs_mount_write(flags, inode.file_type(), created)
     {
-        if let Some(m) = vfs::mount::mount_by_id(mnt_id) {
+        if let Some(m) = mount {
             let mnt_flags = m.flags.load(Ordering::Acquire);
             if (mnt_flags & vfs::mount::MNT_RDONLY) != 0 {
                 #[cfg(feature = "debug-mount")]
-                trace_open_erofs(inode, mnt_id, flags, mnt_flags, &m.mount_point_str());
+                trace_open_erofs(inode, path.mnt_id(), flags, mnt_flags, &m.mount_point_str());
                 return Some(-(Errno::Erofs.as_i32() as i64));
             }
         }
@@ -102,17 +102,16 @@ pub(crate) fn enforce_open_perm(
     // The device-node mount policy consumes the resolved mount identity, so
     // bind mounts of one superblock retain distinct `MNT_NODEV` policy. Ahead
     // of the `O_CREAT` bypass below.
-    if mnt_id != 0
-        && matches!(inode.file_type(), vfs::types::FileType::CharDev | vfs::types::FileType::BlockDev)
-        && !vfs::may_open_dev(mnt_id)
+    if matches!(inode.file_type(), vfs::types::FileType::CharDev | vfs::types::FileType::BlockDev)
+        && mount.is_some_and(|m| !vfs::namei::may_open_dev_mount(m))
     {
         return Some(-(Errno::Eacces.as_i32() as i64));
     }
-    if mnt_id == 0 { return None; }
+    if mount.is_none() { return None; }
     let intent = crate::open_flags::open_intent(flags, created);
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::namei::may_open_at(
-        inode, want_read && !created, want_write && !created, intent, &cred)
+    if let Err(e) = vfs::namei::may_open_idmapped(
+        &path.idmap(), inode, want_read && !created, want_write && !created, intent, &cred)
     {
         return Some(-(e as i64));
     }

@@ -41,6 +41,7 @@ mod devnum;
 mod framebuffer;
 mod open_binding;
 mod runtime_serial;
+mod shared_node_factory;
 mod tty_audit;
 pub mod boot_progress;
 pub mod identity;

@@ -3,6 +3,7 @@
 use super::*;
 
 pub struct TaskCore {
+    pub fault_reentry: hal::fault_reentry::FaultState,
     #[cfg(feature = "debug-smp")]
     pub dbg_canary_head: AtomicU64,
     pub tid:  u32,
@@ -17,7 +18,7 @@ pub struct TaskCore {
     pub nt_teb: AtomicU64,
     /// Handle-visible NT creation has not committed its task publication yet.
     pub nt_creation_pending: AtomicBool,
-    pub nt_native_thread: Spinlock<crate::nt_native_thread::State, TaskListClass>,
+    pub nt_native_thread: crate::nt_native_thread::Attachment,
     /// Win32 thread entry address published at native NT thread creation.
     pub nt_start_address: AtomicU64,
     /// Thread-local Windows preferred UI-language multi-string and input mode.
@@ -136,6 +137,8 @@ pub struct TaskCore {
     /// One-way OOM exit claim.  It closes concurrent memcg OOM selection so
     /// a task already being fatally exited cannot be selected a second time.
     pub oom_victim: AtomicBool,
+    /// The task is already reclaiming memory and cannot recursively enter reclaim from a charge.
+    pub reclaim_active: AtomicBool,
     /// Lockless wake-list linkage (Linux `task_struct.wake_entry`, an
     /// `llist_node`). Owned by whichever CPU's wake list currently holds this
     /// task; touched only between a successful `on_wake_list` claim and the
@@ -157,17 +160,10 @@ pub struct TaskCore {
     /// Set while this task is parked waiting for a device completion. The
     /// wake path consumes it to raise schedutil's iowait boost exactly once.
     pub in_iowait: AtomicBool,
-    /// Linux generic-vtime accounting boundary. While the task owns a CPU,
-    /// this is the monotonic timestamp at which its current user/system
-    /// interval began; zero means the task is off-CPU. Updated only by the
-    /// running task's entry/exit path or its runqueue during a switch.
-    pub vtime_start_ns: AtomicU64,
-    /// Current generic-vtime mode (`cpustat::VTIME_{SYSTEM,USER}`). The mode
-    /// survives a context switch; `vtime_start_ns` excludes the off-CPU gap.
-    pub vtime_state: AtomicU8,
+    pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     pub last_syscall_nr: AtomicU32, // diag: last syscall nr entered (u32::MAX=none); stamped in diag::note_syscall
     pub nsyscalls: AtomicU64,        // diag: monotonic syscall-entry count (sysrq/watchdog dump)
-    pub syscall_snapshot: Spinlock<SyscallSnapshot, TaskListClass>,
+    pub(crate) syscall_snapshot: super::syscall_snapshot::EntrySnapshot,
     /// Linux `task_struct::min_flt` / `maj_flt` — page faults resolved without
     /// and with a backing-store read. Feed `/proc/<pid>/stat` fields 10/12 and
     /// `PERF_COUNT_SW_PAGE_FAULTS{,_MIN,_MAJ}`.

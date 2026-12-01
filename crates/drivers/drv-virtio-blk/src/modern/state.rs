@@ -240,7 +240,7 @@ pub(super) fn log_submit_failure(
 /// device presents itself as flat, and a filesystem would place blocks the
 /// drive rejects. Negotiating it is what lets the probe see the model byte.
 const WANTED_FEATURES: u64 =
-    virtio::VIRTIO_F_VERSION_1 | virtio::VIRTIO_BLK_F_BLK_SIZE | virtio::VIRTIO_BLK_F_FLUSH
+    virtio::VIRTIO_F_VERSION_1 | virtio::blk::VIRTIO_BLK_F_RO | virtio::VIRTIO_BLK_F_BLK_SIZE | virtio::VIRTIO_BLK_F_FLUSH
     | virtio::VIRTIO_BLK_F_MQ | virtio::VIRTIO_BLK_F_ZONED;
 
 /// Requested transport feature mask. # C: O(1)
@@ -362,6 +362,7 @@ pub struct BlkState {
     /// `blk_queue_write_cache`). `false` = write-through: no volatile cache to
     /// fence, and `VIRTIO_BLK_T_FLUSH` must NOT go on the wire.
     pub(super) write_cache: bool,
+    pub(super) read_only: bool,
     /// The drive's zone geometry when it is host-managed, `None` when it has
     /// no zones. A drive that claims zones this driver cannot honour is never
     /// attached at all, so this is never a downgraded `None`.
@@ -407,6 +408,7 @@ impl BlkState {
             bounce_pa: 0,
             bounce_dma: 0,
             write_cache: true,
+            read_only: false,
             zoned: None,
             poisoned: core::sync::atomic::AtomicBool::new(false),
         }

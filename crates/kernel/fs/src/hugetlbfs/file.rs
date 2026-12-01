@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use pmm::hugetlb;
 use sync::{Spinlock, TaskList as TaskListClass};
 use vfs::superblock::SuperBlock;
-use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, InodeRef, KResult,
+use vfs::{AddressSpaceOps, FileOps, FileType, Inode, InodeBuilder, InodeOps, KResult,
           VfsError, mk_mode};
 
 use super::accounting::{HugetlbfsSb, ReservationPlan};
@@ -54,14 +54,17 @@ impl HugetlbfsFileData {
     /// a hole in a file reads as zero and a recycled pool page holds whatever
     /// its last owner wrote.
     /// # C: O(log N_pages) + O(huge page) on first touch
-    pub(super) fn ensure_page(&self, idx: u64) -> KResult<u64> {
+    pub(super) fn pin_page(&self, idx: u64) -> KResult<u64> {
         let size = self.sb.huge_size();
         let mut g = self.body.lock();
-        if let Some(&pa) = g.pages.get(&idx) { return Ok(pa); }
+        if let Some(&pa) = g.pages.get(&idx) {
+            hugetlb::huge_frame_inc_ref(pa);
+            return Ok(pa);
+        }
         let reservation = g.resv.remove(&idx);
         let reserved = reservation.is_some();
         if !reserved { self.sb.charge_unreserved_page()?; }
-        let Some(pa) = hugetlb::alloc_huge_frame(size, reserved, reservation.map(|r| r.token)) else {
+        let Some(pa) = hugetlb::alloc_huge_frame_in_subpool(size, reserved, reservation.map(|r| r.token), self.sb.spool.clone()) else {
             if let Some(owner) = reservation { g.resv.insert(idx, owner); } else { self.sb.uncharge_page(); }
             return Err(VfsError::Enomem);
         };
@@ -72,7 +75,15 @@ impl HugetlbfsFileData {
             unsafe { core::ptr::write_bytes(dst, 0, size.bytes() as usize); }
         }
         g.pages.insert(idx, pa);
+        hugetlb::huge_frame_inc_ref(pa);
         Ok(pa)
+    }
+
+    pub(super) fn pin_resident_page(&self, idx: u64) -> Option<u64> {
+        let body = self.body.lock();
+        let pa = *body.pages.get(&idx)?;
+        hugetlb::huge_frame_inc_ref(pa);
+        Some(pa)
     }
 
     /// Copy out of the file's pages, zero-filling holes and the tail past the
@@ -101,20 +112,14 @@ impl HugetlbfsFileData {
         Ok(done)
     }
 
-    /// A private copy of the huge page at `idx`, for a `MAP_PRIVATE` mapping.
-    ///
-    /// The source page is materialised first — a private mapping still reads
-    /// the file's contents, and a copy of a page that does not exist yet is a
-    /// page of zeroes, which is exactly what a hole reads as. The copy is
-    /// charged to the mount like any other page it hands out, and carries
-    /// exactly ONE reference, the caller's, so the mapping owns it outright and
-    /// releasing it returns it to the pool.
+    /// Copy a pinned resident mapping to a newly charged pool frame.
+    /// # Safety
+    /// The caller holds a reference to a huge page of this mount’s granule.
     /// # C: O(huge page)
-    pub(super) fn cow_page(&self, idx: u64) -> KResult<vfs::SharedFrame> {
+    unsafe fn cow_page(&self, src: u64) -> KResult<vfs::SharedFrame> {
         let size = self.sb.huge_size();
-        let src = self.ensure_page(idx)?;
         self.sb.charge_unreserved_page()?;
-        let Some(dst) = hugetlb::alloc_huge_frame(size, false, None) else {
+        let Some(dst) = hugetlb::alloc_huge_frame_in_subpool(size, false, None, self.sb.spool.clone()) else {
             self.sb.uncharge_page();
             return Err(VfsError::Enomem);
         };
@@ -123,7 +128,12 @@ impl HugetlbfsFileData {
             // the destination is off the pool free list, so nothing else can
             // reach it — and the HHDM mirror covers both runs in full.
             unsafe { core::ptr::copy_nonoverlapping(sp, dp, size.bytes() as usize); }
+        } else {
+            hugetlb::put_huge_object(size, dst);
+            return Err(VfsError::Eio);
         }
+        hugetlb::huge_frame_inc_ref(dst);
+        hugetlb::put_huge_object(size, dst);
         Ok(vfs::SharedFrame { pa: dst, map_ref_held: true })
     }
 
@@ -131,9 +141,7 @@ impl HugetlbfsFileData {
     /// to the pool when the last one goes.
     /// # C: O(log nr)
     pub(super) fn put_page(&self, pa: u64) {
-        if hugetlb::huge_frame_dec_and_maybe_release(self.sb.huge_size(), pa) {
-            self.sb.uncharge_page();
-        }
+        hugetlb::huge_frame_dec_and_maybe_release(self.sb.huge_size(), pa);
     }
 
     /// Drop every page and every unconsumed reservation the file holds,
@@ -148,8 +156,7 @@ impl HugetlbfsFileData {
         g.resv.clear();
         drop(g);
         for pa in pages {
-            hugetlb::huge_frame_dec_and_maybe_release(size, pa);
-            self.sb.uncharge_page();
+            hugetlb::put_huge_object(size, pa);
         }
         let global: alloc::vec::Vec<_> = reservations.iter().filter(|r| r.global).map(|r| r.token).collect();
         self.sb.unreserve_pages(reservations.len() as u64, &global);
@@ -204,8 +211,7 @@ impl HugetlbfsFileData {
         }
         drop(g);
         for pa in dropped {
-            hugetlb::huge_frame_dec_and_maybe_release(size, pa);
-            self.sb.uncharge_page();
+            hugetlb::put_huge_object(size, pa);
         }
         let global: alloc::vec::Vec<_> = resv_gone.iter().filter(|r| r.global).map(|r| r.token).collect();
         self.sb.unreserve_pages(resv_gone.len() as u64, &global);
@@ -248,7 +254,7 @@ pub fn reserve_mapping(inode: &Inode, off: u64, len: u64) -> KResult<()> {
 /// Build a hugetlbfs regular-file inode on `sb_acct`'s mount.
 /// # C: O(1)
 pub(super) fn make_file_inode(perm: u16, uid: u32, gid: u32, sb: Weak<SuperBlock>,
-                              acct: Arc<HugetlbfsSb>) -> Option<InodeRef> {
+                              acct: Arc<HugetlbfsSb>) -> Option<vfs::InodeHold> {
     if !acct.charge_inode() { return None; }
     let ino = next_ino();
     let sb2 = sb.clone();
@@ -309,9 +315,12 @@ impl FileOps for HugetlbfsFileOps {
     /// A private copy of the huge page at `off`, for a `MAP_PRIVATE` mapping
     /// whose writes must not reach the file.
     /// # C: O(huge page)
-    fn huge_cow_frame(&self, inode: &Inode, off: u64) -> KResult<Option<vfs::SharedFrame>> {
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    unsafe fn huge_cow_frame(&self, inode: &Inode, source_pa: u64) -> KResult<Option<vfs::SharedFrame>> {
         let d = inode.private::<HugetlbfsFileData>().ok_or(VfsError::Einval)?;
-        d.cow_page(off / d.huge_bytes()).map(Some)
+        // SAFETY: the fault owner pins this pool frame through the copy.
+        unsafe { d.cow_page(source_pa) }.map(Some)
     }
 
     /// # C: O(log nr)

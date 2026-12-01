@@ -15,101 +15,70 @@
 //! analysis has the same problem plus generics and fn-pointer edges. Linux
 //! reached the same conclusion; lockdep has always been runtime.
 //!
-//! Scope: usage bits only. This does NOT implement lock-ordering or
-//! deadlock-cycle detection (Linux's `check_prev_add` / dependency graph).
-//! Ordering is already covered separately by `LockClass::rank` per `06§3.6`.
+//! The shared dependency graph uses declared lock classes and task-held frames
+//! in `lock_order`. IRQ observations use the same declaration keys.
 
-use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::panic::Location;
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering};
 
-/// Ranks are the class identity (`LockClass::rank`, unique per class by
-/// construction). The highest declared rank is 206; round up so a new class
-/// cannot silently fall off the end.
+/// Reserved key space for explicitly declared lock classes.
 pub const MAX_CLASS_RANK: usize = 256;
 
-/// Per-LOCK usage slots. Keyed by the lock's address, not its class.
-///
-/// The class alone is not an identity here: `TaskList` (rank 100) is used as a
-/// catch-all by roughly 180 files, and `KMalloc` (200) by five unrelated locks.
-/// Judged per class, "some rank-100 lock ran in hard IRQ" and "some OTHER
-/// rank-100 lock was taken plainly in process" combine into a violation report
-/// for a pair of locks that never interact. That is what kept `TaskList` and
-/// `KMalloc` reporting after every real violation in them had been fixed.
-///
-/// Linux gives each lock its own `lock_class_key`; keying on the instance
-/// address is the same idea without touching 180 call sites. A slot is claimed
-/// by the first lock to hash there; a second lock landing on a taken slot is
-/// counted as UNTRACKED rather than merged into the first — silently sharing a
-/// slot would recreate exactly the conflation this fixes.
-const LOCK_SLOTS: usize = 1024;
+/// IRQ usage and acquisition ordering use the same static lock class key.
+const LOCK_SLOTS: usize = crate::lock_order::key::CLASSES;
 
 /// Linux usage bits, narrowed to the IRQ-state question.
 const USED_IN_HARDIRQ: u8 = 1 << 0;
 const USED_IN_SOFTIRQ: u8 = 1 << 1;
 /// Taken with a bare `lock()` while IRQs were enabled (process context).
-const USED_PLAIN_PROCESS: u8 = 1 << 2;
+const USED_HARDIRQ_ENABLED: u8 = 1 << 2;
+const USED_SOFTIRQ_ENABLED: u8 = 1 << 4;
+/// Context-hook flag for a process with bottom halves disabled. # C: O(1)
+pub const BH_DISABLED: u8 = 1 << 2;
 /// One report per class; a wedged CPU must not flood the log.
 const REPORTED: u8 = 1 << 3;
 
 static USAGE: [AtomicU8; LOCK_SLOTS] = [const { AtomicU8::new(0) }; LOCK_SLOTS];
-/// Address owning each slot (0 = unclaimed).
-static OWNER: [AtomicUsize; LOCK_SLOTS] = [const { AtomicUsize::new(0) }; LOCK_SLOTS];
-/// Rank+name of the owner, for the report.
-static OWNER_RANK: [AtomicU16; LOCK_SLOTS] = [const { AtomicU16::new(0) }; LOCK_SLOTS];
-/// First hard-IRQ acquisition site, and first plain-process acquisition site.
-///
-/// The lock address alone says WHICH lock is inconsistent; it does not say
-/// where the two conflicting acquisitions are, and with a class shared by ~180
-/// locks the class name does not either. Recording one call site per side turns
-/// the report into two `addr2line` inputs — the same provenance trick the heap
-/// hunt used to name a UAF's freer.
-static HARDIRQ_IP: [AtomicU64; LOCK_SLOTS] = [const { AtomicU64::new(0) }; LOCK_SLOTS];
-static PROCESS_IP: [AtomicU64; LOCK_SLOTS] = [const { AtomicU64::new(0) }; LOCK_SLOTS];
-
-/// Caller of `Spinlock::lock*`. Same frame-pointer / x30 ABI `kalloc::caller`
-/// uses; `0` where unavailable.
-#[inline(always)]
-fn acquire_ip() -> u64 {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let ip: u64;
-        // SAFETY: frame-pointer=always, so RBP is a valid frame base and [rbp+8] is this frame's return address. Read-only.
-        unsafe { core::arch::asm!("mov {out}, [rbp+8]", out = out(reg) ip, options(nostack, preserves_flags)); }
-        ip
-    }
-    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    {
-        let ip: u64;
-        // SAFETY: x30 holds the return address at this inlined first statement. Read-only.
-        unsafe { core::arch::asm!("mov {out}, x30", out = out(reg) ip, options(nomem, nostack, preserves_flags)); }
-        ip
-    }
-    #[cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "oxide-kernel")))]
-    { 0 }
+/// The two sites printed for a report must witness the same usage conflict.
+struct Sites {
+    hard: AtomicPtr<Location<'static>>,
+    soft: AtomicPtr<Location<'static>>,
+    hard_enabled: AtomicPtr<Location<'static>>,
+    soft_enabled: AtomicPtr<Location<'static>>,
 }
-/// Acquisitions dropped because their slot was taken by another lock. Non-zero
-/// means the table is too small to cover every lock this boot touched.
+
+impl Sites {
+    const fn new() -> Self {
+        Self { hard: AtomicPtr::new(core::ptr::null_mut()), soft: AtomicPtr::new(core::ptr::null_mut()),
+               hard_enabled: AtomicPtr::new(core::ptr::null_mut()), soft_enabled: AtomicPtr::new(core::ptr::null_mut()) }
+    }
+
+    fn record(&self, observed: u8, site: &'static Location<'static>) {
+        for (flag, slot) in [(USED_IN_HARDIRQ, &self.hard), (USED_IN_SOFTIRQ, &self.soft),
+                             (USED_HARDIRQ_ENABLED, &self.hard_enabled), (USED_SOFTIRQ_ENABLED, &self.soft_enabled)] {
+            if observed & flag != 0 && slot.load(Ordering::Relaxed).is_null() {
+                let _ = slot.compare_exchange(core::ptr::null_mut(), core::ptr::from_ref(site).cast_mut(),
+                                              Ordering::Release, Ordering::Relaxed);
+            }
+        }
+    }
+}
+static SITES: [Sites; LOCK_SLOTS] = [const { Sites::new() }; LOCK_SLOTS];
+
+fn print_site(label: &[u8], slot: &AtomicPtr<Location<'static>>) {
+    // SAFETY: slots only publish pointers to static caller locations and never free them.
+    if let Some(site) = unsafe { slot.load(Ordering::Acquire).as_ref() } {
+        klog::write_primary_raw(label);
+        klog::write_primary_raw(site.file().as_bytes());
+        klog::write_primary_raw(b":");
+        klog::write_primary_dec_u64(site.line() as u64);
+    }
+}
+
+/// Observations dropped after class-key capacity was exhausted.
 static UNTRACKED: AtomicU32 = AtomicU32::new(0);
 
-/// Slot for `addr`, claiming it if free. `None` when another lock owns it.
-fn slot_for(addr: usize) -> Option<usize> {
-    // Locks are at least pointer-aligned and usually far apart; fold the high
-    // bits in so nearby statics do not all collide.
-    let mut h = addr >> 3;
-    h ^= h >> 11;
-    let start = h % LOCK_SLOTS;
-    let cur = OWNER[start].load(Ordering::Acquire);
-    if cur == addr { return Some(start); }
-    if cur == 0
-        && OWNER[start].compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    {
-        return Some(start);
-    }
-    if OWNER[start].load(Ordering::Acquire) == addr { return Some(start); }
-    UNTRACKED.fetch_add(1, Ordering::Relaxed);
-    None
-}
-
-/// Acquisitions that could not be tracked because their slot was occupied.
+/// Acquisitions that could not be tracked because their key was unavailable.
 /// # C: O(1)
 pub fn untracked() -> u32 { UNTRACKED.load(Ordering::Acquire) }
 
@@ -151,11 +120,11 @@ static CTX_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// reported as inconsistent on every boot despite being correct.
 ///
 /// Null until installed. While null, lockdep records NOTHING — see
-/// `note_acquire`.
+/// the IRQ usage recorder.
 static IRQ_STATE_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Install the context reporter. Boot path, once, before secondary CPUs start.
-/// # SAFETY: `f` must be a `'static` fn returning a valid `Ctx` discriminant.
+/// # SAFETY: `f` must be a `'static` fn returning a valid `Ctx` with optional `BH_DISABLED`.
 /// # C: O(1)
 pub unsafe fn set_context_hook(f: fn() -> u8) {
     CTX_HOOK.store(f as *mut (), Ordering::Release);
@@ -178,51 +147,39 @@ fn irqs_disabled() -> bool {
     f()
 }
 
-fn context() -> Ctx {
+fn context() -> u8 {
     let p = CTX_HOOK.load(Ordering::Acquire);
-    if p.is_null() { return Ctx::Process; }
+    if p.is_null() { return Ctx::Process as u8; }
     // SAFETY: non-null only after `set_context_hook` stored a `fn() -> u8`.
     let f: fn() -> u8 = unsafe { core::mem::transmute(p) };
-    Ctx::from_raw(f())
+    f()
 }
 
 /// Record an acquisition and report the first inconsistency per class.
 ///
-/// `irqsafe` distinguishes `lock_irqsave` / `lock_bh` (which make the
-/// acquisition legal in any context) from a bare `lock()`. Only bare
-/// acquisitions in process context can conflict with hard-IRQ use — that is the
-/// whole rule.
-///
-/// A bare `lock()` taken while interrupts are ALREADY masked is equally safe,
-/// so the live hardware state counts as gated too. Linux's lockdep asks the
-/// same question of the hardware rather than of the call site.
-///
-/// # C: O(1) — two atomics on the hot path, no allocation, no locking
-pub fn note_acquire(rank: u16, name: &'static str, irqsafe: bool, addr: usize) {
-    // Record nothing until the IRQ-state hook exists. Before it does, every
-    // acquisition would be filed as "plain process" no matter the real state,
-    // and early boot is exactly where that is most wrong: `KAlloc::init` runs
-    // from `kmain::early::init` — single-CPU, interrupts masked — long before
-    // `install_lockdep`, and was reported as the plain-process half of a
-    // `KMalloc` violation on every boot for that reason alone.
-    //
-    // Not recording is right rather than merely convenient: pre-install
-    // acquisitions are provably single-threaded with interrupts masked, so
-    // there is no violation to miss. Guessing at unobservable state produced a
-    // false report that survived several rounds of chasing.
+/// A successful trylock can hold a lock with IRQs enabled but never waits
+/// for the interrupted owner. Bottom-half exclusion and hard IRQ masking
+/// affect independent usage bits.
+/// # C: O(1)
+#[track_caller]
+pub(crate) fn note_class_usage(class: u16, rank: u16, name: &'static str, irq_gate: bool, bh_gate: bool, trylock: bool, addr: usize) {
     if IRQ_STATE_HOOK.load(Ordering::Acquire).is_null() { return; }
-    let Some(idx) = slot_for(addr) else { return };
-    OWNER_RANK[idx].store(rank, Ordering::Relaxed);
-    let ip = acquire_ip();
-    let bit = match context() {
-        Ctx::Hardirq => { let _ = HARDIRQ_IP[idx].compare_exchange(0, ip, Ordering::AcqRel, Ordering::Relaxed); USED_IN_HARDIRQ }
+    let idx = class as usize;
+    if idx >= LOCK_SLOTS { UNTRACKED.fetch_add(1, Ordering::Relaxed); return; }
+    let raw = context();
+    let ctx = Ctx::from_raw(raw & !BH_DISABLED);
+    let mut bit = if trylock { 0 } else { match ctx {
+        Ctx::Hardirq => USED_IN_HARDIRQ,
         Ctx::Softirq => USED_IN_SOFTIRQ,
-        // An irqsave acquisition in process context is exactly the correct
-        // pattern; recording it as "plain" would report every fixed site.
-        Ctx::Process if !irqsafe && !irqs_disabled() => { let _ = PROCESS_IP[idx].compare_exchange(0, ip, Ordering::AcqRel, Ordering::Relaxed); USED_PLAIN_PROCESS }
         Ctx::Process => 0,
-    };
+    }};
+    if ctx != Ctx::Hardirq && !irq_gate && !irqs_disabled() {
+        bit |= USED_HARDIRQ_ENABLED;
+        if ctx == Ctx::Process && raw & BH_DISABLED == 0 && !bh_gate { bit |= USED_SOFTIRQ_ENABLED; }
+    }
     if bit == 0 { return; }
+    if bit & !USAGE[idx].load(Ordering::Acquire) == 0 { return; }
+    SITES[idx].record(bit, Location::caller());
     let prev = USAGE[idx].fetch_or(bit, Ordering::AcqRel);
     let now = prev | bit;
     if now & REPORTED != 0 { return; }
@@ -236,55 +193,58 @@ pub fn note_acquire(rank: u16, name: &'static str, irqsafe: bool, addr: usize) {
     // the matching ENABLED bits). Only the hard-IRQ pair was checked here, so a
     // softirq-shared lock taken plainly in process context — the exact case
     // `spin_lock_bh` exists for — was invisible.
-    if now & USED_PLAIN_PROCESS == 0 { return; }
-    if now & (USED_IN_HARDIRQ | USED_IN_SOFTIRQ) == 0 { return; }
+    let hard = now & USED_IN_HARDIRQ != 0 && now & USED_HARDIRQ_ENABLED != 0;
+    let soft = now & USED_IN_SOFTIRQ != 0 && now & USED_SOFTIRQ_ENABLED != 0;
+    if !hard && !soft { return; }
     if USAGE[idx].fetch_or(REPORTED, Ordering::AcqRel) & REPORTED != 0 { return; }
-    report(rank, name, now, addr, HARDIRQ_IP[idx].load(Ordering::Acquire), PROCESS_IP[idx].load(Ordering::Acquire));
+    report(rank, name, now, addr, &SITES[idx]);
 }
 
-fn report(rank: u16, name: &'static str, bits: u8, addr: usize, hardirq_ip: u64, process_ip: u64) {
-    klog::write_raw(b"[LOCKDEP] inconsistent usage: class=");
-    klog::write_raw(name.as_bytes());
-    klog::write_raw(b" rank=");
-    klog::write_dec_u64(rank as u64);
+fn report(rank: u16, name: &'static str, bits: u8, addr: usize, sites: &Sites) {
+    klog::write_primary_raw(b"[LOCKDEP] inconsistent usage: class=");
+    klog::write_primary_raw(name.as_bytes());
+    klog::write_primary_raw(b" rank=");
+    klog::write_primary_dec_u64(rank as u64);
     // The ADDRESS is what identifies the offending lock: the class is shared by
     // ~180 locks, so the name alone does not say which one.
-    klog::write_raw(b" lock=0x");
-    klog::write_hex_u64(addr as u64);
-    if bits & USED_IN_HARDIRQ != 0 {
-        klog::write_raw(b" used-in-hardirq AND taken-plain-in-process");
-        if bits & USED_IN_SOFTIRQ != 0 { klog::write_raw(b" (also softirq)"); }
+    klog::write_primary_raw(b" lock=0x");
+    klog::write_primary_hex_u64(addr as u64);
+    if bits & USED_IN_HARDIRQ != 0 && bits & USED_HARDIRQ_ENABLED != 0 {
+        klog::write_primary_raw(b" used-in-hardirq AND taken-plain-in-process");
+        if bits & USED_IN_SOFTIRQ != 0 { klog::write_primary_raw(b" (also softirq)"); }
     } else {
-        klog::write_raw(b" used-in-SOFTIRQ AND taken-plain-in-process (needs lock_bh)");
+        klog::write_primary_raw(b" used-in-SOFTIRQ AND taken-plain-in-process (needs lock_bh)");
     }
-    klog::write_raw(b"\n  hardirq-acquire-ip=0x");
-    klog::write_hex_u64(hardirq_ip);
-    klog::write_raw(b"  plain-process-acquire-ip=0x");
-    klog::write_hex_u64(process_ip);
-    if bits & USED_IN_HARDIRQ != 0 {
-        klog::write_raw(b"\n  -> needs lock_irqsave at every site, or the hard-IRQ side must move (06 3.1)\n");
+    if bits & USED_IN_HARDIRQ != 0 && bits & USED_HARDIRQ_ENABLED != 0 {
+        print_site(b"\n  hardirq=", &sites.hard);
+        print_site(b"  IRQ-enabled=", &sites.hard_enabled);
     } else {
-        klog::write_raw(b"\n  -> needs lock_bh on the process side (06 3.1)\n");
+        print_site(b"\n  softirq=", &sites.soft);
+        print_site(b"  BH-enabled=", &sites.soft_enabled);
     }
+    klog::write_primary_raw(b"\n");
 }
 
 /// Class-usage snapshot for the boot-time summary and for tests.
 /// Returns `(used_in_hardirq, used_in_softirq, used_plain_process, reported)`.
 /// # C: O(1)
-pub fn usage(addr: usize) -> (bool, bool, bool, bool) {
-    let Some(idx) = slot_for(addr) else { return (false, false, false, false) };
+pub fn usage(class: u16) -> (bool, bool, bool, bool) {
+    let idx = class as usize;
+    if idx >= LOCK_SLOTS { return (false, false, false, false); }
     let b = USAGE[idx].load(Ordering::Acquire);
     (b & USED_IN_HARDIRQ != 0, b & USED_IN_SOFTIRQ != 0,
-     b & USED_PLAIN_PROCESS != 0, b & REPORTED != 0)
+     b & (USED_HARDIRQ_ENABLED | USED_SOFTIRQ_ENABLED) != 0, b & REPORTED != 0)
 }
 
 /// Clear all recorded usage. Tests only — the kernel never resets this.
-/// # C: O(MAX_CLASS_RANK)
+/// # C: O(LOCK_SLOTS)
 pub fn reset_for_tests() {
     for slot in USAGE.iter() { slot.store(0, Ordering::Release); }
-    for slot in OWNER.iter() { slot.store(0, Ordering::Release); }
-    for slot in HARDIRQ_IP.iter() { slot.store(0, Ordering::Release); }
-    for slot in PROCESS_IP.iter() { slot.store(0, Ordering::Release); }
+    for sites in &SITES {
+        for slot in [&sites.hard, &sites.soft, &sites.hard_enabled, &sites.soft_enabled] {
+            slot.store(core::ptr::null_mut(), Ordering::Release);
+        }
+    }
     UNTRACKED.store(0, Ordering::Release);
 }
 
@@ -310,17 +270,21 @@ mod tests {
         set_irqs_disabled(false);
     }
 
-    /// Distinct fake lock addresses. Usage is keyed per LOCK now, so tests that
-    /// share a class must not share an address.
-    const A: usize = 0x1000;
-    const B: usize = 0x2000;
-    const C: usize = 0x3000;
-    const D: usize = 0x4000;
-    const E: usize = 0x5000;
-    const F: usize = 0x6000;
+    // Independent declaration keys can share a diagnostic rank.
+    const A: u16 = 101;
+    const B: u16 = 102;
+    const C: u16 = 103;
+    const D: u16 = 104;
+    const E: u16 = 105;
+    const F: u16 = 106;
+
+    fn note_acquire(rank: u16, name: &'static str, irqsafe: bool, key: u16) {
+        note_class_usage(key, rank, name, irqsafe, irqsafe, false, key as usize);
+    }
 
     #[test]
     fn plain_process_then_hardirq_is_reported() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Process);
@@ -335,7 +299,8 @@ mod tests {
     /// merely share a class must not combine into a violation. `TaskList` is
     /// used by ~180 locks, so per-class tracking reported exactly this.
     #[test]
-    fn two_locks_sharing_a_class_do_not_combine() {
+    fn independent_classes_sharing_a_rank_do_not_combine() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Process);
@@ -348,6 +313,7 @@ mod tests {
 
     #[test]
     fn irqsave_everywhere_is_clean() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Process);
@@ -362,9 +328,10 @@ mod tests {
     /// checked at all before.
     #[test]
     fn softirq_plus_plain_process_is_reported() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
-        const S: usize = 0x8000;
+        const S: u16 = 108;
         set_ctx(Ctx::Process);
         note_acquire(140, "Socket", false, S);
         assert!(!usage(S).3, "process alone is not a violation");
@@ -375,9 +342,10 @@ mod tests {
 
     #[test]
     fn softirq_with_bh_protected_process_is_clean() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
-        const S: usize = 0x9000;
+        const S: u16 = 108;
         // `lock_bh` records irqsafe=true, so a BH-protected process acquisition
         // is not "plain" and must not report.
         set_ctx(Ctx::Process);
@@ -388,7 +356,24 @@ mod tests {
     }
 
     #[test]
+    fn bottom_half_disable_still_allows_hardirq_preemption() {
+        const S: u16 = 108;
+        let _serial = crate::test_serial::gate();
+        install();
+        reset_for_tests();
+        set_ctx(Ctx::Process);
+        note_class_usage(S, 141, "Bh", false, true, false, S as usize);
+        set_ctx(Ctx::Softirq);
+        note_acquire(141, "Bh", false, S);
+        assert!(!usage(S).3);
+        set_ctx(Ctx::Hardirq);
+        note_acquire(141, "Bh", false, S);
+        assert!(usage(S).3);
+    }
+
+    #[test]
     fn hardirq_only_is_clean() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Hardirq);
@@ -398,6 +383,7 @@ mod tests {
 
     #[test]
     fn a_bare_lock_with_irqs_already_masked_is_not_a_violation() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Process);
@@ -412,6 +398,7 @@ mod tests {
 
     #[test]
     fn irqs_enabled_still_reports() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
         set_ctx(Ctx::Process);
@@ -424,9 +411,10 @@ mod tests {
 
     #[test]
     fn reported_once_per_lock() {
+        let _serial = crate::test_serial::gate();
         install();
         reset_for_tests();
-        const G: usize = 0x7000;
+        const G: u16 = 107;
         set_ctx(Ctx::Process);
         note_acquire(93, "TestD", false, G);
         set_ctx(Ctx::Hardirq);

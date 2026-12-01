@@ -53,6 +53,12 @@ impl<S: SectorSource> Volume<S> {
     /// # C: O(region bytes)
     pub fn set_xattr(&mut self, ino: u32, name: &str, value: Option<&[u8]>, create: bool,
                      replace: bool) -> Result<(), Errno> {
+        self.set_xattr_with_mode(ino, name, value, create, replace, None)
+    }
+
+    /// Publish attribute storage and optional mode through one inode update. # C: O(attribute bytes + node I/O)
+    pub(crate) fn set_xattr_with_mode(&mut self, ino: u32, name: &str, value: Option<&[u8]>,
+        create: bool, replace: bool, prepared_mode: Option<u16>) -> Result<(), Errno> {
         self.writable_or_err()?;
         if create && replace { return Err(Errno::Einval); }
         // An attribute list that outgrows the inode's own region takes a block,
@@ -64,7 +70,8 @@ impl<S: SectorSource> Volume<S> {
         let mut attrs = xattr::list(&area).map_err(|_| Errno::Eio)?;
         let at = attrs.iter().position(|a| a.index == index && a.name == key);
         match (value, at) {
-            (None, None) => return Err(Errno::Enodata),
+            (None, None) if prepared_mode.is_none() => return Err(Errno::Enodata),
+            (None, None) => {},
             (None, Some(i)) => { attrs.remove(i); }
             (Some(_), Some(_)) if create => return Err(Errno::Eexist),
             (Some(_), None) if replace => return Err(Errno::Enodata),
@@ -73,7 +80,7 @@ impl<S: SectorSource> Volume<S> {
                 attrs.push(Attr { index, name: key.to_vec(), value: v.to_vec() })
             }
         }
-        self.store_xattrs(ino, &attrs)
+        self.store_xattrs_with_mode(ino, &attrs, prepared_mode)
     }
 
     /// Lay an attribute list back down across the two halves.
@@ -83,6 +90,10 @@ impl<S: SectorSource> Volume<S> {
     /// to fit inline.
     /// # C: O(region bytes)
     pub(crate) fn store_xattrs(&mut self, ino: u32, attrs: &[Attr]) -> Result<(), Errno> {
+        self.store_xattrs_with_mode(ino, attrs, None)
+    }
+
+    fn store_xattrs_with_mode(&mut self, ino: u32, attrs: &[Attr], prepared_mode: Option<u16>) -> Result<(), Errno> {
         let inode = self.read_inode(ino)?;
         let encoded = encode(attrs);
         let reserve = inode.inline_xattr_addrs * 4;
@@ -109,6 +120,9 @@ impl<S: SectorSource> Volume<S> {
             block[I_INLINE] &= !INLINE_XATTR;
         }
         put32(&mut block, I_XATTR_NID, if needs_block { nid } else { 0 });
+        if let Some(mode) = prepared_mode {
+            super::dnode::put16(&mut block, I_MODE, (inode.mode & crate::mode::S_IFMT) | (mode & crate::mode::PERM_MASK));
+        }
         self.put_inode(ino, block)?;
         if needs_block {
             let mut xb = vec![0u8; BLKSIZE];

@@ -15,7 +15,6 @@
 //   off 24..28  l_pid    (i32)
 //   off 28..32  pad
 
-use alloc::sync::Arc;
 
 use syscall::errno::Errno;
 use vfs::{KResult, RECORD_END_MAX, RecordLock, RecordOwner, RecordTry, VfsError};
@@ -83,15 +82,15 @@ pub fn resolve(req: &LockReq, owner: RecordOwner, pid: u32) -> KResult<RecordLoc
 /// Owner identity for a record-lock request. Linux `fcntl_setlk`: POSIX locks
 /// use `current->files` — every thread of a process is ONE owner — and OFD
 /// locks use `filp`. # C: O(1)
-pub fn owner_for(is_ofd: bool, file: &Arc<vfs::File>, files_id: usize) -> RecordOwner {
-    if is_ofd { RecordOwner::Ofd(Arc::as_ptr(file) as *const u8 as usize) }
+pub fn owner_for(is_ofd: bool, file: &vfs::FileRef, files_id: usize) -> RecordOwner {
+    if is_ofd { RecordOwner::Ofd(file.identity()) }
     else { RecordOwner::Files(files_id) }
 }
 
 /// A read lock needs the fd open `FMODE_READ` and a write lock needs
 /// `FMODE_WRITE`, else `EBADF`. Applies to
 /// the `F_SETLK*` commands only — `F_GETLK` is exempt. # C: O(1)
-pub fn fmode_ok_for_setlk(file: &Arc<vfs::File>, l_type: i16) -> bool {
+pub fn fmode_ok_for_setlk(file: &vfs::FileRef, l_type: i16) -> bool {
     match l_type {
         F_RDLCK => file.f_mode().contains(vfs::Fmode::READ),
         F_WRLCK => file.f_mode().contains(vfs::Fmode::WRITE),
@@ -102,7 +101,7 @@ pub fn fmode_ok_for_setlk(file: &Arc<vfs::File>, l_type: i16) -> bool {
 /// `F_GETLK` / `F_OFD_GETLK`: probe for a conflicting record lock.
 /// Returns the blocking lock, or `None` when the request would succeed — the
 /// caller then reports `l_type = F_UNLCK`. # C: O(N_records)
-pub fn getlk(file: &Arc<vfs::File>, req: &RecordLock) -> Option<LockReq> {
+pub fn getlk(file: &vfs::FileRef, req: &RecordLock) -> Option<LockReq> {
     let blocker = file.inode().file_lock_context().probe_record_lock(req)?;
     let len = if blocker.end == RECORD_END_MAX { 0 } else { (blocker.end - blocker.start) as i64 };
     Some(LockReq { l_type: blocker.l_type, start: blocker.start as i64, len, pid: blocker.pid })
@@ -111,7 +110,7 @@ pub fn getlk(file: &Arc<vfs::File>, req: &RecordLock) -> Option<LockReq> {
 /// `F_SETLK` / `F_OFD_SETLK`: apply the record lock non-blocking, or report
 /// `EAGAIN` on conflict. Never sleeps.
 /// # C: O(N_records^2)
-pub fn setlk(file: &Arc<vfs::File>, req: &RecordLock) -> i64 {
+pub fn setlk(file: &vfs::FileRef, req: &RecordLock) -> i64 {
     let ctx = file.inode().file_lock_context();
     let wait_key = ctx.wait_key();
     match ctx.try_record_lock(req) {
@@ -138,7 +137,7 @@ pub fn setlk(file: &Arc<vfs::File>, req: &RecordLock) -> i64 {
 ///    that deadlock check since OFD ownership can't form the classic
 ///    process-cycle deadlock.
 /// # C: sleeps; O(N_records^2) per attempt
-pub fn setlkw(file: &Arc<vfs::File>, req: &RecordLock) -> i64 {
+pub fn setlkw(file: &vfs::FileRef, req: &RecordLock) -> i64 {
     let ctx = file.inode().file_lock_context();
     let wait_key = ctx.wait_key();
     loop {

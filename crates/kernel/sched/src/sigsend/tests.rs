@@ -50,18 +50,17 @@ fn only_user_originated_sends_face_the_permission_check() {
     // SI_KERNEL is not.
     let k = SigInfo { code: SI_KERNEL, ..q };
     assert!(!SigSource::Info(k).from_user());
-    assert!(SigSource::Info(k).force(), "a kernel-origin record forces past SIG_IGN");
 }
 
 #[test]
 fn an_ignored_disposition_drops_the_send() {
-    assert!(sig_ignored(SIG_IGN, SIGTERM, 0, false, false));
+    assert!(sig_ignored(SIG_IGN, SIGTERM, 0, false));
     // SIGCHLD's DEFAULT action is ignore, so SIG_DFL drops it too.
-    assert!(sig_ignored(SIG_DFL, SIGCHLD, 0, false, false));
+    assert!(sig_ignored(SIG_DFL, SIGCHLD, 0, false));
     // SIGTERM's default action is terminate — never dropped.
-    assert!(!sig_ignored(SIG_DFL, SIGTERM, 0, false, false));
+    assert!(!sig_ignored(SIG_DFL, SIGTERM, 0, false));
     // A handler is never a drop.
-    assert!(!sig_ignored(HANDLER, SIGCHLD, 0, false, false));
+    assert!(!sig_ignored(HANDLER, SIGCHLD, 0, false));
 }
 
 #[test]
@@ -69,27 +68,23 @@ fn a_blocked_signal_is_never_dropped_even_with_sig_ign_installed() {
     // Blocked wins over ignored: the record must stay pending so sigwait /
     // signalfd can still collect it and a later unblock can deliver it.
     let blocked = Signum::Sigterm.bit();
-    assert!(!sig_ignored(SIG_IGN, SIGTERM, blocked, false, false));
+    assert!(!sig_ignored(SIG_IGN, SIGTERM, blocked, false));
 }
 
 #[test]
-fn sigkill_and_sigstop_are_never_dropped() {
-    assert!(!sig_ignored(SIG_IGN, SIGKILL, u64::MAX, false, false));
-    assert!(!sig_ignored(SIG_IGN, SIGSTOP, u64::MAX, false, false));
+fn sigkill_and_sigstop_respect_worker_and_user_birth_dispositions() {
+    for sig in [SIGKILL, SIGSTOP] {
+        assert!(sig_ignored(SIG_IGN, sig, 0, false));
+        assert!(!sig_ignored(SIG_DFL, sig, 0, false));
+    }
 }
 
 #[test]
 fn a_traced_task_drops_nothing_but_sigkill() {
-    assert!(!sig_ignored(SIG_IGN, SIGTERM, 0, false, true));
-    assert!(!sig_ignored(SIG_IGN, SIGCHLD, 0, false, true));
-    // SIGKILL is exempt from the ptrace exemption, but is unblockable anyway.
-    assert!(!sig_ignored(SIG_IGN, SIGKILL, 0, false, true));
-}
-
-#[test]
-fn a_kernel_forced_send_overrides_sig_ign() {
-    assert!(!sig_ignored(SIG_IGN, SIGTERM, 0, true, false));
-    assert!(!sig_ignored(SIG_DFL, SIGCHLD, 0, true, false));
+    assert!(!sig_ignored(SIG_IGN, SIGTERM, 0, true));
+    assert!(!sig_ignored(SIG_IGN, SIGCHLD, 0, true));
+    // A traced worker still ignores SIGKILL until it opts in.
+    assert!(sig_ignored(SIG_IGN, SIGKILL, 0, true));
 }
 
 #[test]

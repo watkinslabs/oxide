@@ -13,7 +13,7 @@ use alloc::sync::Arc;
 use vfs::{Dentry, File, OpenFlags, VfsError};
 
 use crate::devfs::{register_node, unregister_node};
-use crate::devfs::shared::EVDEV_DEVICES;
+use crate::devfs::model_device;
 use crate::evdev_queue::{EventTimes, INPUT_EVENT_BYTES, MAX_EVDEV};
 
 const REBIND_KEY_CODE: u16 = 30;
@@ -27,23 +27,23 @@ fn times() -> EventTimes {
 
 /// The `/dev` node inode the devtmpfs hook would mint for the CURRENT
 /// registration of `id`, straight from the published model device's factory.
-fn published_node(id: u32) -> vfs::InodeRef {
-    let dev = EVDEV_DEVICES.lock()[id as usize].clone().expect("published model device");
+fn published_node(id: u32) -> vfs::InodeHold {
+    let dev = model_device(id).expect("published model device");
     let factory = dev.node_factory.clone().expect("evdev node factory");
     factory()
 }
 
-fn try_open_node(inode: vfs::InodeRef) -> Result<Arc<File>, VfsError> {
+fn try_open_node(inode: vfs::InodeHold) -> Result<vfs::FileRef, VfsError> {
     let file = File::new(
-        inode.clone(),
-        Dentry::new_anon(inode),
+        inode.inode().clone(),
+        Dentry::new_anon(inode.inode().clone()),
         OpenFlags::O_RDONLY | OpenFlags::O_NONBLOCK,
     );
     file.open_hook()?;
     Ok(file)
 }
 
-fn open_node(inode: vfs::InodeRef) -> Arc<File> {
+fn open_node(inode: vfs::InodeHold) -> vfs::FileRef {
     try_open_node(inode).expect("open published evdev node")
 }
 

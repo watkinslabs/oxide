@@ -59,7 +59,7 @@ impl DirEmit for Sink {
 }
 
 /// Populate `/dtypes` with one child per representable type and list it.
-fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeRef, Sink) {
+fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeHold, Sink) {
     let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
     let st = m.state();
     let root = st.wrap_any_ino(2).expect("root inode");
@@ -79,7 +79,7 @@ fn listing() -> (Arc<ext4::rootfs::Ext4Mount>, vfs::InodeRef, Sink) {
 /// The open description a `getdents` call carries. `readdir_dots` takes the
 /// `struct file`, not the inode, because Linux `iterate_shared` does — a
 /// backend with per-open cursor state (FUSE) needs it.
-fn dirfile(inode: &vfs::InodeRef) -> alloc::sync::Arc<vfs::File> {
+fn dirfile(inode: &vfs::InodeRef) -> vfs::FileRef {
     vfs::File::new(inode.clone(), vfs::Dentry::new_root(inode.clone()), vfs::OpenFlags::O_RDONLY)
 }
 
@@ -194,4 +194,24 @@ fn a_filetype_less_image_reports_dt_unknown_not_dt_reg() {
         assert_eq!(dirent_dtype(false, b).raw(), DT_UNKNOWN,
                    "byte {b} is name_len's high half, not a type");
     }
+}
+
+#[test]
+fn open_removed_directory_returns_enoent_before_reading_ext4_dots() {
+    let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
+    let root = m.state().wrap_any_ino(2).unwrap();
+    let ctx = vfs::inode_ops::CreateCtx::root();
+    let dir = root.mkdir("removed-dir", 0o755, &ctx).unwrap();
+    let held = dirfile(&dir);
+    assert!(dir.dir_emits_dots());
+    {
+        let _parent = root.inode_lock();
+        root.rmdir_with_victim("removed-dir", &dir).unwrap();
+    }
+    let mut sink = Sink::new();
+    assert_eq!(vfs::readdir_dots(&held, dir.ino(), root.ino(), 0, &mut sink),
+               (Err(vfs::VfsError::Enoent), 0));
+    assert!(sink.recs.is_empty());
+    let path = vfs::VfsPath::from_file(&held);
+    assert_eq!(vfs::vfs_create_at(&path, "new", 0o600, &ctx).err(), Some(vfs::VfsError::Enoent));
 }

@@ -87,14 +87,15 @@ const USER_RIP_POST_SYSRET: u64 = USER_CODE_VA + (USER_BLOB.len() as u64) - 2;
 
 /// Handler that watches for `#UD` from user at the ud2 tripwire —
 /// confirms full ring0→ring3→ring0 round-trip via syscall+sysretq.
-fn user_sysret_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
+fn user_sysret_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+    let (vec, rip) = (regs.vector, regs.rip);
     // Delegate demand-paging first per `11§5`: any user #PF whose VA
     // lies inside a registered VMA gets resolved by `user_as`. If
     // the demand-paging path returns true (handled), the dispatcher
     // retries the faulting instruction and we never see the smoke
     // landmark. Only faults user_as didn't recognize fall through
     // to the smoke's #UD landmark check below.
-    if pmm::user_as::user_fault_handler(vec, err, rip, cr2) {
+    if pmm::user_as::user_fault_handler(regs, cr2) {
         return true;
     }
     if vec == 6 && rip == USER_RIP_POST_SYSRET {

@@ -8,7 +8,7 @@
 
 use alloc::sync::Arc;
 
-use vfs::{mk_mode, FileOps, FileType, InodeBuilder, InodeOps, InodeRef, KResult};
+use vfs::{mk_mode, FileOps, FileType, InodeBuilder, InodeOps, KResult};
 
 use crate::uapi::itype;
 use crate::volume::{Inode, Kind};
@@ -56,13 +56,13 @@ pub fn dirent_type(type_word: u16) -> Option<FileType> {
 pub fn blocks_of(size: u64) -> u64 { size.div_ceil(512) }
 
 /// Build the VFS inode for one parsed inode. # C: O(1)
-pub(crate) fn inode_for(fs: &Arc<SquashFs>, reference: u64) -> KResult<InodeRef> {
+pub(crate) fn inode_for(fs: &Arc<SquashFs>, reference: u64) -> KResult<vfs::InodeHold> {
     let node = fs.volume().read_inode(reference).map_err(errno_to_vfs)?;
     build(fs, node)
 }
 
 /// # C: O(attribute bytes when the inode carries any)
-pub(crate) fn build(fs: &Arc<SquashFs>, node: Inode) -> KResult<InodeRef> {
+pub(crate) fn build(fs: &Arc<SquashFs>, node: Inode) -> KResult<vfs::InodeHold> {
     let ftype = file_type(node.type_word).ok_or(vfs::VfsError::Eio)?;
     let ops: Arc<dyn InodeOps> = Arc::new(SquashOps);
     let fops: Arc<dyn FileOps> = Arc::new(SquashOps);
@@ -82,5 +82,5 @@ pub(crate) fn build(fs: &Arc<SquashFs>, node: Inode) -> KResult<InodeRef> {
         builder = builder.link(target.clone().into_boxed_slice());
     }
     builder = builder.private(Arc::new(SquashNode { fs: Arc::clone(fs), node }));
-    Ok(builder.build())
+    Ok(vfs::InodeHold::adopt(builder.build()))
 }

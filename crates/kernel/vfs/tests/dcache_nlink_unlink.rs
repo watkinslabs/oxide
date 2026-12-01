@@ -51,15 +51,15 @@ fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
 fn hardlink_unlink_one_keeps_other_then_retires_on_last() {
     let _g = guard();
     let sb = mount_ramfs(1);
-    let root = vfs::d_make_root(ramdir(&sb, 2), &sb);
+    let root = vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
 
     // Build the inode born `i_count == 1`, nlink 2 (two names about to bind).
     let inode: InodeRef = ramfile(&sb, 50, 2);
     assert_eq!(inode.i_count(), 1, "fresh build: born i_count == 1");
 
     // Bind two hard-link names; each alias grabs one `i_count` (1 + 2 = 3).
-    let a = vfs::d_add(&root, "a", inode.clone());
-    let b = vfs::d_add(&root, "b", inode.clone());
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::acquire(&inode));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::acquire(&inode));
     assert_eq!(inode.i_count(), 3, "two aliases each count");
     assert_eq!(sb.i_aliases(50).len(), 2, "both names on the alias list");
 
@@ -97,10 +97,10 @@ fn hardlink_unlink_one_keeps_other_then_retires_on_last() {
 fn last_unlink_with_open_fd_defers_eviction() {
     let _g = guard();
     let sb = mount_ramfs(2);
-    let root = vfs::d_make_root(ramdir(&sb, 2), &sb);
+    let root = vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
 
     let inode: InodeRef = ramfile(&sb, 60, 1);
-    let d = vfs::d_add(&root, "f", inode.clone());            // born1 + alias = 2
+    let d = vfs::d_add(&root, "f", vfs::InodeHold::acquire(&inode));            // born1 + alias = 2
     let file = vfs::File::new(inode.clone(), d.clone(), vfs::OpenFlags::O_RDWR); // +file = 3
     vfs::file::iput(inode.clone());                            // release born: 3 → 2
     assert_eq!(inode.i_count(), 2, "alias + open file");
@@ -140,8 +140,8 @@ fn delete_self_fires_only_when_the_last_link_goes() {
     let sb = mount_ramfs(0x0D5E);
     let root = vfs::Dentry::new_root(ramfile(&sb, 1, 2));
     let inode: InodeRef = ramfile(&sb, 70, 2);
-    let a = vfs::d_add(&root, "a", inode.clone());
-    let b = vfs::d_add(&root, "b", inode.clone());
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::acquire(&inode));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::acquire(&inode));
     vfs::file::iput(inode.clone());
 
     // Two names: removing the first must NOT report the file as deleted. The
@@ -172,11 +172,49 @@ fn a_removed_directory_reports_delete_self() {
     let dir: InodeRef = vfs::InodeBuilder::new(71, vfs::mk_mode(FileType::Directory, 0o755),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(&sb)).nlink(2).build();
-    let d = vfs::d_add(&root, "sub", dir.clone());
+    let d = vfs::d_add(&root, "sub", vfs::InodeHold::acquire(&dir));
     vfs::file::iput(dir.clone());
 
     dir.drop_link();
     dir.drop_link();
     assert!(d_unlink(&d));
     assert_eq!(hits(), 1, "rmdir reports DELETE_SELF — it used to report nothing");
+}
+
+#[test]
+fn publication_transfers_lookup_count_and_releases_positive_cache_loser() {
+    let _lock = guard();
+    let sb = mount_ramfs(1);
+    let root = vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
+    let inode = ramfile(&sb, 300, 1);
+    let observed = inode.clone();
+    let first = vfs::d_add(&root, "handoff", vfs::InodeHold::adopt(inode));
+    assert_eq!(observed.i_count(), 1, "one reachable alias owns the birth");
+    let existing = vfs::d_add(&root, "handoff", vfs::InodeHold::acquire(&observed));
+    assert!(Arc::ptr_eq(&first, &existing));
+    assert_eq!(observed.i_count(), 1, "a second lookup reuses the original binding");
+    observed.drop_link();
+    d_unlink(&first);
+    assert_eq!(observed.i_count(), 0);
+}
+
+#[test]
+fn unnamed_file_transfers_birth_to_unhashed_child_of_its_directory() {
+    let _lock = guard();
+    let sb = mount_ramfs(1);
+    let parent = vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
+    let inode = ramfile(&sb, 301, 0);
+    let child = vfs::d_tmpfile(&parent, vfs::InodeHold::adopt(inode.clone()));
+    assert!(Arc::ptr_eq(&child.parent().unwrap(), &parent));
+    assert!(Arc::ptr_eq(&child.inode().unwrap(), &inode));
+    assert!(vfs::d_lookup(&parent, &child.name()).is_none());
+    assert!(!child.is_hashed());
+    assert_eq!(inode.nlink(), 0);
+    assert_eq!(inode.i_count(), 1);
+    let file = vfs::File::new(inode.clone(), child.clone(), vfs::OpenFlags::O_RDWR);
+    assert!(Arc::ptr_eq(file.inode(), &file.dentry().inode().unwrap()));
+    drop(child);
+    drop(file);
+    assert_eq!(inode.i_count(), 0);
+    assert!(sb.ilookup(301).is_none());
 }

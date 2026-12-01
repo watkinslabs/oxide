@@ -189,23 +189,23 @@ fn make_char_uevent_inode(class: &'static str, info: CharDevInfo) -> InodeRef {
 
 struct CharDevDirOps;
 impl InodeOps for CharDevDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<CharDevDirData>().ok_or(VfsError::Einval)?;
         let info = char_by_addr(d.class, &d.addr).ok_or(VfsError::Enoent)?;
         match name {
-            "dev" => Ok(crate::make_body_inode(
+            "dev" => Ok(vfs::InodeHold::adopt(crate::make_body_inode(
                 alloc::format!("{}:{}\n", info.dev_t.0, info.dev_t.1).into_bytes(),
                 INO_CHAR_ATTR,
-            )),
-            "uevent" => Ok(make_char_uevent_inode(d.class, info)),
-            "subsystem" => Ok(crate::make_symlink_inode(
+            ))),
+            "uevent" => Ok(vfs::InodeHold::adopt(make_char_uevent_inode(d.class, info))),
+            "subsystem" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 alloc::format!("{}class/{}",
                     if d.class == "sound" && sound_card_number(&d.addr).is_some() { "../../../../../" } else { "../../../../" },
                     d.class).into_bytes(),
-            )),
-            "device" => Ok(crate::make_symlink_inode(
+            ))),
+            "device" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 parent_device_target(&info).ok_or(VfsError::Enoent)?,
-            )),
+            ))),
             _ => Err(VfsError::Enoent),
         }
     }
@@ -259,16 +259,16 @@ fn make_sound_card_uevent(card: u32) -> InodeRef {
 
 struct SoundCardDirOps;
 impl InodeOps for SoundCardDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<SoundCardData>().ok_or(VfsError::Einval)?;
         if sound_card_devs(d.card).is_empty() { return Err(VfsError::Enoent); }
         match name {
-            "uevent" => Ok(make_sound_card_uevent(d.card)),
-            "subsystem" => Ok(crate::make_symlink_inode(b"../../../../class/sound".to_vec())),
+            "uevent" => Ok(vfs::InodeHold::adopt(make_sound_card_uevent(d.card))),
+            "subsystem" => Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(b"../../../../class/sound".to_vec()))),
             _ => {
                 let info = char_by_addr("sound", name).ok_or(VfsError::Enoent)?;
                 if sound_card_number(&info.addr) != Some(d.card) { return Err(VfsError::Enoent); }
-                Ok(make_char_dev_dir("sound", info.addr))
+                Ok(vfs::InodeHold::adopt(make_char_dev_dir("sound", info.addr)))
             }
         }
     }
@@ -298,19 +298,19 @@ struct VirtualClassData {
 
 struct VirtualClassOps;
 impl InodeOps for VirtualClassOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let class = inode
             .private::<VirtualClassData>()
             .ok_or(VfsError::Einval)?
             .class;
         if class == "sound" {
             if let Some(card) = name.strip_prefix("card").and_then(|n| n.parse::<u32>().ok()) {
-                if sound_cards().contains(&card) { return Ok(make_sound_card_dir(card)); }
+                if sound_cards().contains(&card) { return Ok(vfs::InodeHold::adopt(make_sound_card_dir(card))); }
             }
             if sound_card_number(name).is_some() { return Err(VfsError::Enoent); }
         }
         if char_by_addr(class, name).is_some() {
-            Ok(make_char_dev_dir(class, String::from(name)))
+            Ok(vfs::InodeHold::adopt(make_char_dev_dir(class, String::from(name))))
         } else {
             Err(VfsError::Enoent)
         }
@@ -355,14 +355,14 @@ struct SysClassData {
 
 struct SysClassOps;
 impl InodeOps for SysClassOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let class = inode.private::<SysClassData>().ok_or(VfsError::Einval)?.class;
         if class == "sound" {
             if let Some(card) = name.strip_prefix("card").and_then(|n| n.parse::<u32>().ok()) {
                 if sound_cards().contains(&card) {
-                    return Ok(crate::make_symlink_inode_ino(
+                    return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(
                         alloc::format!("../../devices/virtual/sound/card{}", card).into_bytes(),
-                        INO_CHAR_LINK));
+                        INO_CHAR_LINK)));
                 }
             }
         }
@@ -377,10 +377,10 @@ impl InodeOps for SysClassOps {
         } else {
             alloc::format!("../../devices/virtual/{}/{}", class, name)
         };
-        Ok(crate::make_symlink_inode_ino(
+        Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(
             target.into_bytes(),
             INO_CHAR_LINK,
-        ))
+        )))
     }
 }
 impl FileOps for SysClassOps {

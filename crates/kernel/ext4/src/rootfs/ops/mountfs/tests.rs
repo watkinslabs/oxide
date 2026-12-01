@@ -1,0 +1,236 @@
+use super::*;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+use sync::TaskList;
+use vfs::fs::FileSystem;
+
+const IMAGE: &[u8] = include_bytes!("../../../../tests/mini-j.img");
+const SECTOR: u32 = 512;
+
+/// A device that counts its durability barriers and forwards everything
+/// else. The flush COUNT is the whole point: `wait` is not observable from
+/// the return value, only from how much I/O the pass spends.
+struct CountingDev { inner: Arc<MemDisk<TaskList>>, flushes: AtomicUsize }
+
+impl BlockDevice for CountingDev {
+    fn block_size(&self) -> u32 { self.inner.block_size() }
+    fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+    fn submit_sync(&self, req: &mut BlockRequest) -> block::types::KResult<()> {
+        self.inner.submit_sync(req)
+    }
+    fn flush(&self) -> block::types::KResult<()> {
+        self.flushes.fetch_add(1, Ordering::SeqCst);
+        self.inner.flush()
+    }
+}
+
+fn fresh_dev() -> Arc<CountingDev> {
+    let cap = (IMAGE.len() as u64) / (SECTOR as u64);
+    let inner: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
+    let mut req = BlockRequest {
+        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
+        buffer: Vec::from(IMAGE), ..Default::default()
+    };
+    inner.submit_sync(&mut req).unwrap();
+    Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
+}
+
+#[test]
+fn statfs_df_modes_count_the_internal_journal_and_group_metadata() {
+    // dumpe2fs on mini-j.img reports 2048 blocks and 1108 overhead clusters.
+    let mut free = None;
+    for (options, total) in [("", 940), ("bsddf", 940), ("minixdf", 2048),
+                             ("minixdf,bsddf", 940), ("bsddf,minixdf", 2048)] {
+        let fs = Ext4Mount::open_with_data(fresh_dev(), None, options).unwrap();
+        let stat = fs.super_ops().unwrap().statfs().unwrap();
+        assert_eq!(stat.f_blocks, total, "{options}");
+        let counts = (stat.f_bfree, stat.f_bavail);
+        assert_eq!(*free.get_or_insert(counts), counts);
+    }
+}
+
+/// The non-waiting pass starts the commit and stops there. Before the split
+/// it also flushed the device, so the two passes the sync path issues cost
+/// two full device flushes per mount for one `sync(2)`.
+#[test]
+fn nowait_sync_fs_starts_the_commit_without_a_device_barrier() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    let ops = m.super_ops().expect("ext4 super_ops");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    ops.sync_fs(false).expect("nowait pass");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
+        "the pass that does not wait takes no device barrier");
+}
+
+/// The waiting pass is the one that owes the barrier, and owes exactly one.
+#[test]
+fn waiting_sync_fs_takes_exactly_one_device_barrier() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    let ops = m.super_ops().expect("ext4 super_ops");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    ops.sync_fs(true).expect("waiting pass");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
+        "the waiting pass takes the barrier, once");
+}
+
+/// The pair as the sync path actually issues it: one barrier for the whole
+/// filesystem, not one per pass.
+#[test]
+fn a_full_sync_pass_pair_costs_one_device_barrier() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    let ops = m.super_ops().expect("ext4 super_ops");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    ops.sync_fs(false).expect("nowait pass");
+    ops.sync_fs(true).expect("waiting pass");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
+        "one whole-filesystem sync, one device barrier");
+}
+
+/// A completed batched commit already flushed its checkpoint targets
+/// before publishing the clean journal superblock.  The batch owner must
+/// not add another device barrier after that ordered publication.
+#[test]
+fn batched_commit_does_not_repeat_the_checkpoint_barrier() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    m.state().mount.begin_batch();
+    let root = m.state().mount.lookup_path(b"/").expect("root");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    m.state().mount.create_file(root, b"barrier-once", 0o644, 0, 0)
+        .expect("create");
+    m.state().mount.commit_batch().expect("commit");
+
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
+        "checkpoint target durability is fenced once");
+}
+
+/// The periodic owner may finish the journal commit without waiting for
+/// home-block writeback; an explicit owner must then drain that retained
+/// transaction before returning.
+#[test]
+fn background_commit_defers_home_checkpoint_until_explicit_wait() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    m.state().mount.begin_batch();
+    let root = m.state().mount.lookup_path(b"/").expect("root");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    m.state().mount.create_file(root, b"checkpoint-later", 0o644, 0, 0)
+        .expect("create");
+    m.state().mount.commit_batch_background().expect("background commit");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
+        "write-through publication needs no device barrier");
+
+    m.state().mount.commit_batch().expect("explicit checkpoint");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
+        "explicit durability adds the retained home-block barrier");
+}
+
+/// Linux jbd2 keeps every committed-but-not-checkpointed transaction on
+/// the checkpoint list.  Two periodic commits must therefore both reach
+/// home blocks when one later synchronous pass drains the list; retaining
+/// only the newest transaction would lose the first directory entry.
+#[test]
+fn multiple_background_commits_checkpoint_in_order() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open(dev.clone() as Arc<dyn BlockDevice>).unwrap();
+    let root = m.state().mount.lookup_path(b"/").expect("root");
+    dev.flushes.store(0, Ordering::SeqCst);
+
+    m.state().mount.begin_batch();
+    m.state().mount.create_file(root, b"checkpoint-first", 0o644, 0, 0)
+        .expect("first create");
+    m.state().mount.commit_batch_background().expect("first background commit");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
+        "the first background commit needs no explicit device flush on MemDisk");
+
+    m.state().mount.begin_batch();
+    m.state().mount.create_file(root, b"checkpoint-second", 0o644, 0, 0)
+        .expect("second create");
+    m.state().mount.commit_batch_background().expect("second background commit");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 1,
+        "the later background commit makes its publication durable without checkpointing homes");
+
+    m.state().mount.commit_batch().expect("checkpoint all background commits");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 2,
+        "one explicit checkpoint drains the whole pending list");
+    drop(m);
+
+    let reopened = Ext4Mount::open(dev as Arc<dyn BlockDevice>).expect("reopen");
+    assert!(reopened.state().mount.lookup_path(b"/checkpoint-first").is_ok(),
+        "the oldest pending transaction reached its home directory block");
+    assert!(reopened.state().mount.lookup_path(b"/checkpoint-second").is_ok(),
+        "the newest pending transaction reached its home directory block");
+}
+
+/// `-o nobarrier` reaches the device, not just the option state.
+#[test]
+fn nobarrier_removes_the_device_flush_a_full_sync_would_take() {
+    let dev = fresh_dev();
+    let m = Ext4Mount::open_with_data(dev.clone() as Arc<dyn BlockDevice>, None, "nobarrier")
+        .expect("nobarrier mounts");
+    let ops = m.super_ops().expect("ext4 super_ops");
+    dev.flushes.store(0, Ordering::SeqCst);
+    ops.sync_fs(false).expect("nowait pass");
+    ops.sync_fs(true).expect("waiting pass");
+    assert_eq!(dev.flushes.load(Ordering::SeqCst), 0,
+        "a nobarrier mount takes no device flush");
+}
+
+/// An option value the filesystem does not have fails the mount instead of
+/// being swallowed. `errors=remount-rw` is not a value; it used to mount.
+#[test]
+fn an_unknown_option_value_fails_the_mount() {
+    let dev = fresh_dev() as Arc<dyn BlockDevice>;
+    assert!(Ext4Mount::open_with_data(dev.clone(), None, "errors=remount-rw").is_err());
+    assert!(Ext4Mount::open_with_data(dev.clone(), None, "data=sideways").is_err());
+    assert!(Ext4Mount::open_with_data(dev.clone(), None, "journal_ioprio=8").is_err());
+    assert!(Ext4Mount::open_with_data(dev.clone(), None, "commit=notanumber").is_err());
+    assert!(Ext4Mount::open_with_data(dev, None, "errors=panic").is_ok());
+}
+
+/// Linux seeds ext4's active error handling from `s_errors`, then lets an
+/// explicit `errors=` mount option replace only that policy.  The shipped
+/// image says `continue`; silently replacing it with the Rust default
+/// `remount-ro` turns one failed metadata operation into a dead rootfs.
+#[test]
+fn on_disk_error_policy_is_the_mount_baseline_and_errors_option_overrides_it() {
+    let inherited = Ext4Mount::open(fresh_dev() as Arc<dyn BlockDevice>)
+        .expect("mount inherits mini-j s_errors=continue");
+    assert_eq!(inherited.state().opts().behaviour.errors,
+        crate::mount_opts::ErrorsPolicy::Continue);
+
+    let overridden = Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "errors=remount-ro")
+        .expect("explicit errors=remount-ro mounts");
+    assert_eq!(overridden.state().opts().behaviour.errors,
+        crate::mount_opts::ErrorsPolicy::RemountRo);
+}
+
+/// The options a root filesystem is actually mounted with reach the state
+/// their consumers read, and the ones the string did not name keep their
+/// defaults.
+#[test]
+fn the_behavioural_options_land_where_their_consumers_read_them() {
+    let dev = fresh_dev() as Arc<dyn BlockDevice>;
+    let m = Ext4Mount::open_with_data(dev, None,
+        "errors=continue,commit=30,max_dir_size_kb=64,nodelalloc,discard,noload")
+        .expect("mounts");
+    let b = m.state().opts().behaviour;
+    assert_eq!(b.errors, crate::mount_opts::ErrorsPolicy::Continue);
+    assert_eq!(b.commit_secs, 30);
+    assert_eq!(b.max_dir_size_bytes(), Some(64 * 1024));
+    assert!(!b.delalloc);
+    assert!(b.discard);
+    assert!(b.noload);
+    assert!(b.barrier, "an option the string did not name keeps its default");
+    assert_eq!(b.data, crate::mount_opts::DataMode::Writeback, "noload has no active data journal");
+}

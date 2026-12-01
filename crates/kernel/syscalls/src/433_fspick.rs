@@ -1,11 +1,8 @@
 // 433 fspick — one syscall, one file (docs/53 §0). Moved verbatim from fsmount.rs.
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::string::ToString;
-
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
-use vfs::InodeRef;
 
 use crate::fsmount_common::*;
 
@@ -33,7 +30,7 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
         }) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    let mnt = match vfs::mount::mount_by_id(picked.mnt_id) {
+    let mnt = match picked.mount_pin().map(|pin| pin.mount()) {
         Some(m) => m, None => return -(Errno::Enoent.as_i32() as i64),
     };
     // Linux `fspick`: `if (target.mnt->mnt_root != target.dentry) -> EINVAL`.
@@ -41,7 +38,7 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
     // filesystem" is not a thing, and the old shim silently accepted it and
     // handed back a context bound to the whole superblock.
     match mnt.mnt_root() {
-        Some(root) if alloc::sync::Arc::ptr_eq(&root, &picked.dentry) => {}
+        Some(root) if alloc::sync::Arc::ptr_eq(&root, picked.dentry()) => {}
         _ => return -(Errno::Einval.as_i32() as i64),
     }
     // Bind a FOR_RECONFIGURE context to the picked mount's live SB + root dentry.
@@ -53,7 +50,14 @@ pub fn sys_fspick(args: &SyscallArgs) -> i64 {
         Some(r) => r, None => return -(Errno::Einval.as_i32() as i64),
     };
     let sb_flags = sb.s_flags();
-    let fc = vfs::fs::FsContext::for_reconfigure(sb, root, sb_flags, vfs::fs::SB_FLAGS_USER_MASK);
-    let inode: InodeRef = FsContextInode::new_reconfigure(mnt.sb().s_type.name().to_string(), fc);
-    install_fd(inode, "[fscontext]", f.cloexec)
+    let cred = match sched::live::current().and_then(crate::pathresolve::file_cred_for) {
+        Some(cred) => cred, None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    let fc = match vfs::fs::FsContext::for_reconfigure_with_cred(
+        sb, root, sb_flags, vfs::fs::SB_FLAGS_USER_MASK, cred.dac().clone()) {
+        Ok(fc) => fc, Err(e) => return crate::namei_common::errno_from_vfs(e),
+    };
+    let file = vfs::fs::new_fs_context_file(fc, cred, |inode|
+        vfs::dcache::d_alloc_pseudo("[fscontext]", inode, &crate::anon_dname::ANON_INODE_OPS));
+    install_file(file, f.cloexec)
 }

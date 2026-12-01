@@ -12,7 +12,7 @@ use crate::testfs::{layer, lookup, mkfile, mkpath, slurp};
 
 /// A composed root over a lower layer carrying `etc/issue`, plus the two
 /// directories a volatile upper layer supplies.
-fn composed() -> (vfs::InodeRef, vfs::InodeRef, alloc::sync::Arc<crate::OverlayFs>) {
+fn composed() -> (vfs::InodeHold, vfs::InodeHold, alloc::sync::Arc<crate::OverlayFs>) {
     let lower = layer(1);
     mkfile(&lower, "etc/issue", b"oxide\n");
     let volatile = layer(2);

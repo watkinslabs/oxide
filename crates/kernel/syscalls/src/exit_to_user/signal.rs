@@ -63,6 +63,16 @@ pub struct Outcome {
 /// # Ctx: return-to-user, interrupts enabled
 /// # Sleeps: yes — a job-control stop parks, and a faulting frame write can
 pub unsafe fn do_signal_or_restart(regs: *mut UserRegs, rv: i64, from_syscall: bool) -> Outcome {
+    if let Some(cur) = sched::live::current() {
+        use core::sync::atomic::Ordering;
+        if cur.security.jobctl.load(Ordering::Acquire) & sched::jobctl::TRAP_STOP != 0 {
+            cur.security.jobctl.fetch_and(!sched::jobctl::TRAP_STOP, Ordering::AcqRel);
+            if cur.traced_by.load(Ordering::Acquire) != 0 && cur.security.ptrace_seized.load(Ordering::Acquire) {
+                let code = crate::s101_ptrace_uapi::event_stop_code(crate::s101_ptrace_uapi::EVENT_STOP);
+                crate::ptrace::stop::notify(code, 0);
+            }
+        }
+    }
     let Some(p) = crate::signal::take_lowest_pending() else {
         // Linux `arch_do_signal_or_restart` with `get_signal()` returning 0:
         // the interrupting signal was consumed elsewhere (group-exit latch,

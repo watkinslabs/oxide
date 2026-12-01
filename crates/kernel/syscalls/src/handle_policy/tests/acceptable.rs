@@ -13,15 +13,15 @@ use vfs::dentry::Dentry;
 use vfs::idmap::Idmap;
 use vfs::inode::InodeBuilder;
 use vfs::superblock::next_anon_dev;
-use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, InodeRef, SuperBlock};
+use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, SuperBlock};
 
 use crate::handle_policy::acceptable::{dentry_acceptable, inode_owner_reachable};
 use crate::handle_policy::DecodeCtx;
 
-fn owned(sb: &Arc<SuperBlock>, ino: u64, uid: u32, gid: u32, dir: bool) -> InodeRef {
+fn owned(sb: &Arc<SuperBlock>, ino: u64, uid: u32, gid: u32, dir: bool) -> vfs::InodeHold {
     let ft = if dir { FileType::Directory } else { FileType::Regular };
-    InodeBuilder::new(ino, mk_mode(ft, 0o755), default_inode_ops(), default_file_ops())
-        .sb(Arc::downgrade(sb)).owner(uid, gid).build()
+    vfs::InodeHold::adopt(InodeBuilder::new(ino, mk_mode(ft, 0o755), default_inode_ops(), default_file_ops())
+        .sb(Arc::downgrade(sb)).owner(uid, gid).build())
 }
 
 /// Root + one child directory + one file, each with its own owner.

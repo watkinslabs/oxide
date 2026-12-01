@@ -97,7 +97,7 @@ pub struct PollSubscribers {
     /// ready. It hangs off the same queue as the pollers precisely so every
     /// readiness site drives both without a second registry to keep in sync.
     /// `Weak<File>` so a closed description drops out on its own.
-    fasync: PollIrqLock<Vec<Weak<crate::File>>>,
+    fasync: PollIrqLock<Vec<crate::WeakFile>>,
     /// Monotonic notification counter for diagnostics and source-level tests.
     /// Epoll edge delivery does not consult this counter: the registered
     /// per-epitem callback itself is the edge identity.
@@ -113,7 +113,7 @@ impl PollSubscribers {
 
     /// Link an `O_ASYNC` description onto this source's fasync list (Linux
     /// `fasync_insert_entry`). Idempotent; prunes dead entries. # C: O(N)
-    pub fn fasync_add(&self, file: &alloc::sync::Arc<crate::File>) {
+    pub fn fasync_add(&self, file: &crate::FileRef) {
         let mut l = self.fasync.lock();
         let p = alloc::sync::Arc::as_ptr(file);
         l.retain(|w| w.upgrade().is_some());
@@ -126,8 +126,8 @@ impl PollSubscribers {
     /// # C: O(N)
     pub fn fasync_del(&self, file: &crate::File) {
         let mut l = self.fasync.lock();
-        let p = file as *const crate::File;
-        l.retain(|w| w.upgrade().is_some_and(|f| alloc::sync::Arc::as_ptr(&f) != p));
+        let p = file.identity();
+        l.retain(|w| w.upgrade().is_some_and(|f| f.identity() != p));
     }
 
     /// Live fasync registrations on this source (prunes dead entries). # C: O(N)
@@ -139,7 +139,7 @@ impl PollSubscribers {
 
     /// Snapshot the live fasync holders, releasing the list lock — the signal
     /// hook takes sched locks and must not run under it. # C: O(N)
-    fn fasync_snapshot(&self) -> Vec<alloc::sync::Arc<crate::File>> {
+    fn fasync_snapshot(&self) -> Vec<crate::FileRef> {
         let mut l = self.fasync.lock();
         l.retain(|w| w.upgrade().is_some());
         l.iter().filter_map(|w| w.upgrade()).collect()

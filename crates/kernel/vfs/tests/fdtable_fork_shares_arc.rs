@@ -10,7 +10,7 @@ use std::sync::Arc;
 use vfs::{Dentry, FdTable, File, FileType, InodeBuilder, InodeRef, OpenFlags,
           default_file_ops, default_inode_ops, mk_mode};
 
-fn mk_file() -> Arc<File> {
+fn mk_file() -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x7, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new(None, "f".into(), Arc::clone(&ino));
@@ -49,7 +49,7 @@ fn shared_cursor_visible_through_both() {
 
     parent.get(fd).unwrap().set_pos(4096);
     assert_eq!(child.get(fd).unwrap().pos(), 4096,
-        "cursor is shared across the fork (same Arc<File>)");
+        "cursor is shared across the fork (same vfs::FileRef)");
 }
 
 /// Closing the parent's fd does NOT release the description while the child

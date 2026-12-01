@@ -40,12 +40,12 @@ pub fn sys_acct(args: &SyscallArgs) -> i64 {
         Ok(p)  => p,
         Err(e) => return crate::namei_common::errno_from_vfs(e),
     };
-    let inode = obj.inode;
+    let inode = obj.inode().clone();
     // Still part of the open, and in the open's order: taking a write reference
     // fails with EROFS on a read-only MOUNT as well as a read-only superblock;
     // then the permission test, whose EISDIR for a directory and EACCES for an
     // unwritable file are distinct answers a caller acts on differently.
-    let ro = match vfs::mount::mount_by_id(obj.mnt_id) {
+    let ro = match obj.mount_pin().map(|pin| pin.mount()) {
         Some(mnt) => vfs::mount::mnt_is_readonly(&mnt),
         None      => inode.i_sb().is_some_and(|sb| sb.is_readonly()),
     };

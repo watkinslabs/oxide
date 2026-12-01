@@ -27,8 +27,7 @@ pub(crate) fn build_system_zones(sb: &Superblock, gdt_buf: &[u8]) -> Vec<(u64, u
     let inode_blocks = (u64::from(sb.inodes_per_group) * u64::from(sb.inode_size) + bs - 1) / bs;
     for group in 0..sb.group_count() {
         let first = u64::from(sb.first_data_block) + u64::from(group) * u64::from(sb.blocks_per_group);
-        let has_super = !sb.has_sparse_super() || group == 0 || group == 1 || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7);
-        if has_super {
+        if sb.group_has_super(group) {
             add(first, 1);
             if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
                 add(first + 1, gdt_blocks);
@@ -43,26 +42,22 @@ pub(crate) fn build_system_zones(sb: &Superblock, gdt_buf: &[u8]) -> Vec<(u64, u
     zones
 }
 
-fn is_power_of(mut value: u32, base: u32) -> bool {
-    if value < base { return false; }
-    while value % base == 0 { value /= base; }
-    value == 1
-}
-
 impl crate::mount::Mount {
     /// Reject a file extent that overlaps filesystem-owned metadata or leaves
     /// the filesystem. Linux returns a bad mapping rather than reading a
     /// superblock, bitmap, or inode table as user file data. # C: O(zones)
     pub(crate) fn check_inode_blocks(&self, start: u64, len: u64) -> Result<(), crate::mount::MountError> {
-        if !range_allowed(&self.system_zones, self.sb.blocks_count(), self.behaviour().block_validity, start, len) {
+        let zones = if self.behaviour().block_validity { self.system_zones.as_slice() } else { &[] };
+        if !range_allowed(zones, self.sb.first_data_block, self.sb.blocks_count(), start, len) {
             return Err(crate::mount::MountError::BadBlock);
         }
         Ok(())
     }
 }
 
-fn range_allowed(zones: &[(u64, u64)], total: u64, enabled: bool, start: u64, len: u64) -> bool {
-    if !enabled { return true; }
+fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, len: u64) -> bool {
+    // ext4_sb_block_valid checks geometry even when the system-zone tree is absent.
+    if start <= u64::from(first_data) { return false; }
     let Some(end) = start.checked_add(len) else { return false; };
     end <= total && !zones.iter().any(|&(lo, hi)| start < hi && lo < end)
 }
@@ -77,7 +72,9 @@ mod tests {
         bytes[0x04..0x08].copy_from_slice(&65536u32.to_le_bytes());
         bytes[0x14..0x18].copy_from_slice(&0u32.to_le_bytes());
         bytes[0x18..0x1c].copy_from_slice(&2u32.to_le_bytes());
+        bytes[0x1c..0x20].copy_from_slice(&2u32.to_le_bytes());
         bytes[0x20..0x24].copy_from_slice(&32768u32.to_le_bytes());
+        bytes[0x24..0x28].copy_from_slice(&32768u32.to_le_bytes());
         bytes[0x28..0x2c].copy_from_slice(&1024u32.to_le_bytes());
         bytes[0x38..0x3a].copy_from_slice(&EXT4_SUPER_MAGIC.to_le_bytes());
         bytes[0x58..0x5a].copy_from_slice(&256u16.to_le_bytes());
@@ -91,12 +88,12 @@ mod tests {
     #[test]
     fn block_validity_rejects_reserved_and_out_of_range_runs() {
         let zones = [(0, 2), (8, 10)];
-        assert!(!range_allowed(&zones, 32, true, 1, 1));
-        assert!(!range_allowed(&zones, 32, true, 9, 2));
-        assert!(!range_allowed(&zones, 32, true, 31, 2));
-        assert!(!range_allowed(&zones, 32, true, u64::MAX, 1));
-        assert!(range_allowed(&zones, 32, true, 2, 6));
-        assert!(range_allowed(&zones, 32, false, 1, 1));
+        assert!(!range_allowed(&zones, 0, 32, 1, 1));
+        assert!(!range_allowed(&zones, 0, 32, 9, 2));
+        assert!(!range_allowed(&zones, 0, 32, 31, 2));
+        assert!(!range_allowed(&zones, 0, 32, u64::MAX, 1));
+        assert!(range_allowed(&zones, 0, 32, 2, 6));
+        assert!(range_allowed(&[], 0, 32, 1, 1));
     }
 
     #[test]
@@ -106,3 +103,7 @@ mod tests {
         assert_eq!(crate::mount::gdt_block_byte_offset_for(&sb, 1), 32768u64 * 64 * 4096);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/block_validity_zones.rs"]
+mod block_validity_zones;

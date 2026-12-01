@@ -66,7 +66,10 @@ impl Task {
         #[cfg(feature = "debug-task-fpu-provenance")]
         let dbg_fpu_state_expected = fpu_state.debug_ptr_bits();
         Self {
+            #[cfg(feature = "debug-lockdep")]
+            lockdep: alloc::boxed::Box::new(sync::lock_order::TaskLocks::new()),
             core: TaskCore {
+                fault_reentry: hal::fault_reentry::FaultState::new(),
                 #[cfg(feature = "debug-smp")]
                 dbg_canary_head: AtomicU64::new(task_canary_head(tid)),
                 tid,
@@ -74,7 +77,7 @@ impl Task {
                 nt_peb: AtomicU64::new(0),
                 nt_teb: AtomicU64::new(0),
                 nt_creation_pending: AtomicBool::new(false),
-                nt_native_thread: Spinlock::new(crate::nt_native_thread::State::new()),
+                nt_native_thread: crate::nt_native_thread::Attachment::new(),
                 nt_start_address: AtomicU64::new(0),
                 nt_thread_ui_languages: Spinlock::new((0, alloc::vec::Vec::new())),
                 nt_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
@@ -108,21 +111,17 @@ impl Task {
                 exiting:  AtomicBool::new(false),
                 oom_score_adj: AtomicI32::new(0),
                 oom_victim: AtomicBool::new(false),
+                reclaim_active: AtomicBool::new(false),
                 wake_next: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
                 on_wake_list: AtomicBool::new(false),
                 wake_seq: AtomicU64::new(0),
                 wake_done: AtomicU64::new(0),
                 cpu:      AtomicU16::new(u16::MAX),
                 in_iowait: AtomicBool::new(false),
-                vtime_start_ns: AtomicU64::new(0),
-                vtime_state: AtomicU8::new(if starts_in_user {
-                    crate::cpustat::VTIME_USER
-                } else {
-                    crate::cpustat::VTIME_SYSTEM
-                }),
+                prev_cputime: crate::cpustat::PreviousCpuTime::new(),
                 last_syscall_nr: AtomicU32::new(u32::MAX),
                 nsyscalls: AtomicU64::new(0),
-                syscall_snapshot: Spinlock::new(crate::task::SyscallSnapshot::default()),
+                syscall_snapshot: crate::task::syscall_snapshot::EntrySnapshot::new(),
                 min_flt: AtomicU64::new(0),
                 maj_flt: AtomicU64::new(0),
                 nvcsw:   AtomicU64::new(0),
@@ -162,6 +161,7 @@ impl Task {
                 used_superpriv: AtomicBool::new(false),
                 rt_requeue_tail: AtomicBool::new(false),
             },
+            task_work: crate::task_work::Queue::new(),
             security: TaskSecurity {
                 landlock_domain: Spinlock::new(None),
                 // A thread with no address space has never run user code and
@@ -172,10 +172,8 @@ impl Task {
                 } else {
                     crate::selinux_label::TaskLabel::kernel()
                 }),
-                landlock_tsync_work: Spinlock::new(None),
                 landlock_tsync_id: AtomicU64::new(0),
                 landlock_log_state: AtomicU32::new(0),
-                notify_signal: AtomicBool::new(false),
                 fpu_state:       UnsafeCell::new(fpu_state),
                 #[cfg(feature = "debug-task-fpu-provenance")]
                 dbg_fpu_state_expected: AtomicUsize::new(dbg_fpu_state_expected),
@@ -190,14 +188,6 @@ impl Task {
                 pkey_rights:   AtomicU64::new(crate::pkey_rights::init_value()),
                 shstk_features: AtomicU64::new(0),
                 shstk_locked:   AtomicU64::new(0),
-                #[cfg(target_arch = "aarch64")]
-                svc_frame:     core::sync::atomic::AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_frame:   AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_rsp:     AtomicU64::new(0),
-                #[cfg(target_arch = "x86_64")]
-                fault_rip:     AtomicU64::new(0),
                 seccomp_filters: Spinlock::new(alloc::vec::Vec::new()),
                 seccomp_mode:    AtomicU8::new(0),
                 robust_list_head: AtomicU64::new(0),
@@ -247,6 +237,7 @@ impl Task {
                 dbg_canary_tail: AtomicU64::new(task_canary_tail(tid)),
             },
             registered_rings: Spinlock::new(None),
+            io_uring_work: Spinlock::new(None),
             nt_callback_stack: Spinlock::new(crate::nt_callback::Stack::new()),
             nt_apc_queue: crate::nt_apc::Queue::new(),
             nt_activation_stack: Spinlock::new(crate::nt_activation::Stack::new()),
@@ -264,19 +255,19 @@ impl Task {
             fd_table: UnsafeCell::new(None),
             fd_table_pin_lock: Spinlock::new(()),
             sigpending: SignalPending::with_poll(signalfd_poll),
-            sigqueue: Spinlock::new(core::array::from_fn(|_| VecDeque::new())),
+            sigqueue: crate::sigqueue::new_queues(),
             sigmask:    AtomicU64::new(0),
             saved_sigmask:   AtomicU64::new(0),
             restore_sigmask: core::sync::atomic::AtomicBool::new(false),
             sigaltstack_sp:    AtomicU64::new(0),
             sigaltstack_size:  AtomicU64::new(0),
             sigaltstack_flags: AtomicU32::new(2 /* SS_DISABLE */),
-            sigactions: UnsafeCell::new(Arc::new(SigActions::new())),
+            sigactions: UnsafeCell::new(Arc::new(if starts_in_user { SigActions::new() } else { SigActions::for_kernel_thread() })),
             parent_arc: Spinlock::new(None),
             cmdline:    Spinlock::new(None),
             exe_path:   Spinlock::new(None),
             exe_inode:  Spinlock::new(None),
-            fs_context: Spinlock::new(Arc::new(super::super::FsContext::new())),
+            fs_context: Spinlock::new(Some(Arc::new(super::super::FsContext::new()))),
             environ:    Spinlock::new(None),
             io_context: Spinlock::new(crate::ioprio::IoContext::new(crate::ioprio::DEFAULT)),
             spawn_ns:   AtomicU64::new(0),

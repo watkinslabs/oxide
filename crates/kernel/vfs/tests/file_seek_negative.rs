@@ -10,7 +10,7 @@ use std::sync::Arc;
 use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, OpenFlags, SeekFrom, VfsError,
           default_file_ops, default_inode_ops, mk_mode};
 
-fn file(size: u64) -> Arc<File> {
+fn file(size: u64) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x5eec, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops())
         .size(size).build();
     let dentry = Dentry::new(None, "f".into(), Arc::clone(&ino));

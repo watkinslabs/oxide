@@ -16,10 +16,8 @@ use std::sync::Arc;
 use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, OpenFlags,
           default_file_ops, default_inode_ops, mk_mode};
 
-/// `O_DIRECT` / `O_NOATIME` are settable status flags not declared in
-/// `OpenFlags`; set them as raw bits exactly how the syscall layer forwards
-/// the user's `arg` word.
-const O_DIRECT:  u32 = 0o40000;
+/// Pass native status bits as the syscall forwards the user argument.
+const O_DIRECT:  u32 = OpenFlags::O_DIRECT.bits();
 const O_NOATIME: u32 = 0o1000000;
 
 /// Minimal regular inode; `set_fl` touches no I/O so the body is unused.
@@ -27,7 +25,7 @@ fn reg_inode() -> InodeRef {
     InodeBuilder::new(0x5F, mk_mode(FileType::Regular, 0), default_inode_ops(), default_file_ops()).build()
 }
 
-fn file(flags: u32) -> Arc<File> {
+fn file(flags: u32) -> vfs::FileRef {
     let ino: InodeRef = reg_inode();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new(ino, d, OpenFlags::from_bits_retain(flags))

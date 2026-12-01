@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
-use vfs::{CreateCtx, FileType, InodeRef};
+use vfs::{CreateCtx, FileType};
 
 #[path = "../../syscalls/src/memfd_flags.rs"]
 mod memfd_flags;
@@ -35,7 +35,7 @@ const CREATOR_GID: u32 = 91;
 /// Exactly the object graph `sys_memfd_create` builds after `setup()`:
 /// a sealable tmpfs inode carrying the derived seal word, permission bits and
 /// creator ownership, behind a pseudo dentry with the memfd `d_dname`.
-fn build_memfd(name: &str, flags: u32) -> (MemfdSetup, InodeRef, Arc<vfs::Dentry>) {
+fn build_memfd(name: &str, flags: u32) -> (MemfdSetup, vfs::InodeHold, Arc<vfs::Dentry>) {
     let eff = sanitize_flags(flags, MEMFD_NOEXEC_SCOPE_EXEC).expect("flags accepted");
     let st = setup(eff);
     assert!(!st.hugetlb, "this fixture builds the shmem-backed memfd only");
@@ -47,7 +47,7 @@ fn build_memfd(name: &str, flags: u32) -> (MemfdSetup, InodeRef, Arc<vfs::Dentry
     let mut full = alloc::vec::Vec::from(MFD_NAME_PREFIX);
     full.extend_from_slice(name.as_bytes());
     let path = vfs::path_from_bytes(&full);
-    let dentry = vfs::dcache::d_alloc_pseudo(&path, inode.clone(), &anon_dname::MEMFD_OPS);
+    let dentry = vfs::dcache::d_alloc_pseudo(&path, Arc::clone(&inode), &anon_dname::MEMFD_OPS);
     (st, inode, dentry)
 }
 

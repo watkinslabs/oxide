@@ -95,30 +95,30 @@ impl virtio::VirtioChildDriverOps<VirtioChildSession> for VirtioInputOps {
         let Some(resources) = session.child_resources() else {
             return Err(drv::Error::ProbeFailed);
         };
-        let evdev_id = match drv_virtio_input::prepare_device_with_parent(
+        let device = match drv_virtio_input::prepare_device_with_parent(
             device_key,
             resources,
             Some(parent),
         ) {
-            Some(id) => id,
+            Some(device) => device,
             None => {
                 return Err(drv::Error::ProbeFailed);
             }
         };
-        let installed = drv_virtio_input::drain::install_eventq(device_key, evdev_id, session.pci_bdf(), resources);
+        let installed = drv_virtio_input::drain::install_eventq(device_key, &device, session.pci_bdf(), resources);
         if installed.is_err() {
-            let _ = drv_virtio_input::remove_device_with_node(device_key);
+            let _ = device.remove();
             return Err(drv::Error::ProbeFailed);
         }
-        if !drv_virtio_input::publish_device_node(evdev_id, Some(parent)) {
+        if !drv_virtio_input::publish_device_node(&device, Some(parent)) {
             let _ = drv_virtio_input::drain::uninstall_eventq(device_key);
-            let _ = drv_virtio_input::remove_device_with_node(device_key);
+            let _ = device.remove();
             return Err(drv::Error::ProbeFailed);
         }
         debug_boot! {
             klog::write_raw(b"[INFO]  virtio-input installed evdev_id=");
-            klog::write_dec_u64(evdev_id as u64);
-            klog::write_raw(if drv_virtio_input::is_pointer(evdev_id) { b" pointer\n" } else { b" keyboard\n" });
+            klog::write_dec_u64(device.evdev_id as u64);
+            klog::write_raw(if device.is_pointer { b" pointer\n" } else { b" keyboard\n" });
         }
         Ok(())
     }

@@ -183,7 +183,7 @@ fn a_task_wakes_for_a_reply_a_descriptor_or_a_vanished_notification() {
     assert!(l.actionable(id), "a notification that is gone must not be waited on");
 }
 
-fn a_file() -> alloc::sync::Arc<vfs::File> {
+fn a_file() -> vfs::FileRef {
     let inode = vfs::InodeBuilder::new(1, vfs::mk_mode(vfs::FileType::Regular, 0o600),
         vfs::default_inode_ops(), vfs::default_file_ops()).build();
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("f"), inode.clone());

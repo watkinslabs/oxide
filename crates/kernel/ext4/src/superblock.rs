@@ -31,8 +31,16 @@ pub const INCOMPAT_EA_INODE: u32 = 0x0400;
 pub const INCOMPAT_CSUM_SEED: u32 = 0x2000;
 /// Filename casefolding; the superblock also carries the Unicode encoding.
 pub const INCOMPAT_CASEFOLD: u32 = 0x20000;
-/// `s_feature_compat` HAS_JOURNAL bit.
+/// Indexed directories are enabled on this filesystem.
+pub const COMPAT_DIR_INDEX: u32 = 0x0020;
+pub(crate) const SB_OFF_FLAGS: usize = 0x160;
+pub(crate) const SIGNED_HASH: u32 = 1;
+pub(crate) const UNSIGNED_HASH: u32 = 2;
+const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+/// Extended attributes may occupy inode bodies and external blocks.
+pub const COMPAT_EXT_ATTR: u32 = 0x0008;
+pub const COMPAT_FAST_COMMIT: u32 = 0x0400;
 pub const COMPAT_ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat` METADATA_CSUM bit.
 pub const RO_COMPAT_METADATA_CSUM: u32 = 0x0400;
@@ -44,6 +52,9 @@ pub const RO_COMPAT_HUGE_FILE:     u32 = 0x0008;
 pub const RO_COMPAT_DIR_NLINK:     u32 = 0x0020;
 pub const RO_COMPAT_EXTRA_ISIZE:   u32 = 0x0040;
 pub const RO_COMPAT_QUOTA:         u32 = 0x0100;
+/// Block-allocation bitmaps and group free counts are cluster-granular.
+pub const RO_COMPAT_BIGALLOC:      u32 = 0x0200;
+pub const RO_COMPAT_READONLY: u32 = 0x1000;
 pub const RO_COMPAT_PROJECT:       u32 = 0x2000;
 pub const RO_COMPAT_ORPHAN_PRESENT: u32 = 0x0001_0000;
 
@@ -57,15 +68,14 @@ pub const SUPPORTED_INCOMPAT: u32 =
     | INCOMPAT_INLINE_DATA | INCOMPAT_EA_INODE;
 
 /// RO_COMPAT features this driver can safely WRITE. A bit outside this set
-/// (notably BIGALLOC=0x200, whose cluster bitmap we'd misread as per-block, or
-/// VERITY) means the fs must not be written by us (Linux
+/// (for example VERITY) means the fs must not be written by us (Linux
 /// `EXT4_FEATURE_RO_COMPAT_SUPP` → RO mount). We have no RO-mount path yet, so
 /// an unknown RO_COMPAT bit refuses the mount rather than risk write corruption.
 pub const SUPPORTED_RO_COMPAT: u32 =
     RO_COMPAT_METADATA_CSUM | RO_COMPAT_GDT_CSUM | RO_COMPAT_SPARSE_SUPER
     | RO_COMPAT_LARGE_FILE | RO_COMPAT_BTREE_DIR | RO_COMPAT_HUGE_FILE | RO_COMPAT_DIR_NLINK
     | RO_COMPAT_EXTRA_ISIZE | RO_COMPAT_QUOTA | RO_COMPAT_PROJECT
-    | RO_COMPAT_METADATA_CSUM_SEED | RO_COMPAT_ORPHAN_PRESENT;
+    | RO_COMPAT_METADATA_CSUM_SEED | RO_COMPAT_ORPHAN_PRESENT | RO_COMPAT_BIGALLOC;
 
 /// Errors decoded from `parse`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -76,8 +86,14 @@ pub enum SuperblockError {
     BadMagic,
     /// `s_log_block_size` produced a block size out of range.
     BadBlockSize,
+    /// The cluster size is smaller than a block or exceeds Linux's limit.
+    BadClusterSize,
+    /// Per-group block and cluster counts do not describe the same geometry.
+    BadClusterGeometry,
     /// `s_inode_size` was outside [128, block_size].
     BadInodeSize,
+    /// Group descriptors must fit in one filesystem block.
+    BadDescriptorSize,
 }
 
 /// `s_uuid` byte offset in the superblock.
@@ -127,16 +143,26 @@ pub struct Superblock {
     /// placement. Zero is also the valid value for a filesystem whose first
     /// descriptor group is in the meta layout.
     pub first_meta_bg: u32,
+    /// Groups containing the two sparse_super2 backups.
+    backup_bgs: [u32; 2],
     /// Filesystem block size in bytes. Computed from
     /// `1024 << s_log_block_size`.
     pub block_size:      u32,
+    /// Allocation cluster size in bytes. Equal to `block_size` without BIGALLOC.
+    pub cluster_size:    u32,
+    /// Number of filesystem blocks represented by one allocation-bitmap bit.
+    pub cluster_ratio:   u32,
     pub blocks_per_group: u32,
+    /// Allocation-bitmap bits per group (`s_clusters_per_group`).
+    pub clusters_per_group: u32,
     pub inodes_per_group: u32,
     pub magic:           u16,
+    pub mount_state:     u16,
     /// `s_errors` (0x3C) — the filesystem's persisted error policy.  This is
     /// a mount default, not just e2fsck metadata: Linux seeds `s_mount_opt`
     /// from it before applying explicit `errors=` mount options.
     pub errors:          u16,
+    pub default_mount_opts: u32,
     pub feature_compat:   u32,
     pub feature_incompat: u32,
     pub feature_ro_compat: u32,
@@ -171,6 +197,8 @@ pub struct Superblock {
     pub hash_seed: [u32; 4],
     /// `s_def_hash_version` (offset 0xFC) — default htree hash algo.
     pub def_hash_version: u8,
+    pub(crate) unsigned_dirhash: bool,
+    linux_inode_layout: bool,
     /// `s_reserved_gdt_blocks`: resize_inode-reserved GDT blocks after each
     /// primary/backup descriptor table.
     pub reserved_gdt_blocks: u16,
@@ -222,8 +250,12 @@ pub const SB_OFF_MNT_COUNT:      usize = 0x34;
 pub const SB_OFF_STATE:          usize = 0x3A;
 /// `s_errors` (__le16 @0x3C): on-disk ext4 error policy.
 pub const SB_OFF_ERRORS:         usize = 0x3C;
+pub const SB_OFF_DEFAULT_MOUNT_OPTS: usize = 0x100;
+pub const DEFM_BSDGROUPS: u32 = 0x0002;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
+pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;
+pub const SB_OFF_FEATURE_RO_COMPAT: usize = 0x64;
 
 /// `s_state` EXT4_VALID_FS — set when the fs was cleanly unmounted. A rw mount
 /// clears it (Linux `ext4_setup_super`); a clean unmount restores it. e2fsck
@@ -260,6 +292,28 @@ impl Superblock {
             return Err(SuperblockError::BadBlockSize);
         }
         let block_size = 1024u32 << log_bs;
+        let feature_ro_compat = rd_u32(buf, SB_OFF_FEATURE_RO_COMPAT);
+        let log_cluster = rd_u32(buf, 0x1C);
+        // Linux EXT4_MAX_CLUSTER_LOG_SIZE is 30 and the on-disk value is
+        // relative to the 1 KiB minimum block size.
+        if log_cluster > 20 || log_cluster < log_bs {
+            return Err(SuperblockError::BadClusterSize);
+        }
+        let cluster_size = 1024u32.checked_shl(log_cluster)
+            .ok_or(SuperblockError::BadClusterSize)?;
+        let cluster_ratio = cluster_size / block_size;
+        let blocks_per_group = rd_u32(buf, 0x20);
+        let clusters_per_group = rd_u32(buf, 0x24);
+        let bigalloc = feature_ro_compat & RO_COMPAT_BIGALLOC != 0;
+        let group_geometry_matches = clusters_per_group.checked_mul(cluster_ratio)
+            == Some(blocks_per_group);
+        if (!bigalloc && cluster_ratio != 1)
+            || clusters_per_group > block_size.saturating_mul(8)
+            || !group_geometry_matches
+            || (!bigalloc && blocks_per_group > block_size.saturating_mul(8))
+        {
+            return Err(SuperblockError::BadClusterGeometry);
+        }
         let inode_size = rd_u16(buf, 0x58);
         // Pre-ext4 fs may set s_inode_size=0 meaning 128.
         let inode_size = if inode_size == 0 { 128 } else { inode_size };
@@ -271,6 +325,9 @@ impl Superblock {
         let is_64bit = (rd_u32(buf, 0x60) & INCOMPAT_64BIT) != 0;
         let first_ino = { let v = rd_u32(buf, 0x54); if v < 11 { 11 } else { v } };
         let desc_size = if is_64bit { let d = rd_u16(buf, 0xFE); if d < 64 { 64 } else { d } } else { 32 };
+        if u32::from(desc_size) > block_size || !desc_size.is_power_of_two() {
+            return Err(SuperblockError::BadDescriptorSize);
+        }
         Ok(Superblock {
             inodes_count:      rd_u32(buf, 0x00),
             blocks_count_lo:   rd_u32(buf, 0x04),
@@ -280,14 +337,20 @@ impl Superblock {
             first_ino,
             desc_size,
             first_meta_bg: rd_u32(buf, 0x104),
+            backup_bgs: [rd_u32(buf, 0x24c), rd_u32(buf, 0x250)],
             block_size,
-            blocks_per_group:  rd_u32(buf, 0x20),
+            cluster_size,
+            cluster_ratio,
+            blocks_per_group,
+            clusters_per_group,
             inodes_per_group:  rd_u32(buf, 0x28),
             magic,
+            mount_state:       rd_u16(buf, SB_OFF_STATE),
             errors:            rd_u16(buf, SB_OFF_ERRORS),
-            feature_compat:    rd_u32(buf, 0x5C),
+            default_mount_opts: rd_u32(buf, SB_OFF_DEFAULT_MOUNT_OPTS),
+            feature_compat:    rd_u32(buf, SB_OFF_FEATURE_COMPAT),
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
-            feature_ro_compat: rd_u32(buf, 0x64),
+            feature_ro_compat,
             inode_size,
             first_data_block:  rd_u32(buf, 0x14),
             free_blocks_count: free_blocks_lo | (free_blocks_hi << 32),
@@ -315,6 +378,8 @@ impl Superblock {
                 rd_u32(buf, 0xF4), rd_u32(buf, 0xF8),
             ],
             def_hash_version: buf[0xFC],
+            linux_inode_layout: rd_u32(buf, 0x48) == 0,
+            unsigned_dirhash: rd_u32(buf, SB_OFF_FLAGS) & (SIGNED_HASH | UNSIGNED_HASH) != SIGNED_HASH,
             reserved_gdt_blocks: rd_u16(buf, SB_OFF_RESERVED_GDT_BLOCKS),
             kbytes_written: {
                 let mut v = [0u8; 8];
@@ -330,17 +395,9 @@ impl Superblock {
         (self.feature_incompat & INCOMPAT_EXTENTS) != 0
     }
 
-    /// Number of block groups, derived from blocks_count + blocks_per_group.
-    /// # C: O(1)
     /// Total block count, merging `s_blocks_count_hi` (64bit fs). # C: O(1)
     pub fn blocks_count(&self) -> u64 {
         (self.blocks_count_lo as u64) | ((self.blocks_count_hi as u64) << 32)
-    }
-
-    pub fn group_count(&self) -> u32 {
-        if self.blocks_per_group == 0 { return 0; }
-        let total = self.blocks_count();
-        ((total + self.blocks_per_group as u64 - 1) / self.blocks_per_group as u64) as u32
     }
 
     /// True iff the FS was built with metadata_csum.
@@ -349,16 +406,27 @@ impl Superblock {
         (self.feature_ro_compat & RO_COMPAT_METADATA_CSUM) != 0
     }
 
+    /// Inode checksum words occupy creator-specific fields. # C: O(1)
+    pub(crate) fn has_inode_csum(&self) -> bool {
+        self.linux_inode_layout && self.has_metadata_csum()
+    }
+
+    /// Location of primary and backup superblocks (ext4_bg_has_super). # C: O(log group)
+    pub(crate) fn group_has_super(&self, group: u32) -> bool {
+        if group == 0 { return true; }
+        if self.feature_compat & COMPAT_SPARSE_SUPER2 != 0 { return self.backup_bgs.contains(&group); }
+        if group == 1 || !self.has_sparse_super() { return true; }
+        if group % 2 == 0 { return false; }
+        [3, 5, 7].into_iter().any(|base| {
+            let mut n = group;
+            while n % base == 0 { n /= base; }
+            n == 1
+        })
+    }
+
     /// True iff sparse-super backup layout is enabled. # C: O(1)
     pub fn has_sparse_super(&self) -> bool {
         (self.feature_ro_compat & RO_COMPAT_SPARSE_SUPER) != 0
-    }
-
-    /// `i_blocks` sectors charged by one filesystem block — the ONLY conversion
-    /// between the allocator's unit (fs blocks) and the on-disk accounting unit
-    /// (512-byte sectors). # C: O(1)
-    pub fn sectors_per_block(&self) -> u32 {
-        self.block_size / crate::layout::I_BLOCKS_SECTOR_BYTES
     }
 
     /// `EXT4_FEATURE_RO_COMPAT_HUGE_FILE`: when set, `i_blocks` uses the 48-bit
@@ -406,6 +474,8 @@ impl Superblock {
         }
     }
 }
+
+mod geometry;
 
 #[cfg(test)]
 #[path = "superblock/tests.rs"]

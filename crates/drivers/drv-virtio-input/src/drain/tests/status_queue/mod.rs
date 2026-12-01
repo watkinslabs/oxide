@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 
 use super::super::{queue, status};
 use super::{key, owned_frames, reset, take_eventq, QueueCtx, CTXS, TEST_LOCK};
-use crate::drain::{send_output_batch, send_status, send_status_batch, StatusError};
+use crate::drain::{send_output_batch, StatusError};
 use crate::VirtioInputEvent;
 
 const EVENT_QUEUE_SLOT: usize = 0;
@@ -70,7 +70,9 @@ impl Fixture {
         let status = status::StatusState::new(statusq.size).expect("valid status queue");
         let statusq_owner = virtio::VirtioSplitQueue::new(statusq, 0).expect("status queue");
         QueueCtx {
-            device_key,
+            input: super::input_device(device_key),
+            event_batch: Some(alloc::vec::Vec::with_capacity(size.into())),
+            poll_again: false,
             bdf: pci::Bdf { segment: 0, bus: 0, device: 0, function: 0 },
             cfg_va: 0,
             hhdm: 0,

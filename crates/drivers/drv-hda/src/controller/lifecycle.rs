@@ -6,7 +6,7 @@ impl Hda {
     pub fn bring_up(&mut self) -> Option<u16> {
         let present = transport::reset_link(&self.regs)?;
         transport::clear_interrupts(&self.regs, self.streams);
-        transport::init_cmd_io(&self.regs, &mut transport::lock_regs(&self.rings), self.interrupts);
+        transport::init_cmd_io(&self.regs, &mut transport::lock_regs(&self.rings));
         let (lo, hi) = crate::position::base_words(self.posbuf_pa);
         self.regs.w32(REG_DPLBASE, lo);
         self.regs.w32(REG_DPUBASE, hi);
@@ -17,7 +17,6 @@ impl Hda {
     /// Enable controller and response interrupts after the IRQ endpoint is
     /// reachable from the registry. # C: O(1)
     pub fn enable_interrupts(&mut self) {
-        self.regs.set8(REG_RIRBCTL, RIRBCTL_IRQ_EN);
         self.regs.set32(REG_INTCTL, INT_CTRL_EN | INT_GLOBAL_EN);
         self.interrupts = true;
     }

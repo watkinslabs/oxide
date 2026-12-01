@@ -24,10 +24,5 @@ pub fn sys_fchdir(args: &SyscallArgs) -> i64 {
         Err(_) => return -(Errno::Ebadf.as_i32() as i64),
     };
     // Linux uses `fd_raw` here: an O_PATH fd IS a valid fchdir target.
-    ::fs::cwd::set_fs_pwd(vfs::VfsPath {
-        mnt_id: file.mnt_id(),
-        dentry: file.dentry().clone(),
-        inode:  file.inode().clone(),
-        last_component: None,
-    }, &crate::pathresolve::current_cred())
+    ::fs::cwd::set_fs_pwd(vfs::VfsPath::from_file(&file), &crate::pathresolve::current_cred())
 }

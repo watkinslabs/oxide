@@ -60,18 +60,6 @@ pub unsafe fn eoi(intid: u32) {
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 #[no_mangle]
 unsafe extern "C" fn oxide_arm_irq_dispatch() {
-    // SPSR_EL1 still describes the interrupted context at dispatcher entry.
-    // Linux generic vtime closes the EL0 interval before hardirq accounting;
-    // the common return hook starts it again immediately before eret.
-    // SAFETY: dispatcher entry runs at EL1 and SPSR_EL1 is the architectural
-    // saved state for the interrupted context until the exception returns.
-    let entered_from_user = unsafe {
-        let spsr: u64;
-        core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr,
-            options(nomem, nostack, preserves_flags));
-        (spsr & 0xf) == 0
-    };
-    if entered_from_user { sched::cpustat::user_exit(); }
     // Linux `irq_enter`: hardirq-account the whole dispatcher. While the
     // HARDIRQ field is set, no `preempt_enable` pair inside any handler can
     // fire `schedule()` — so a context switch can never happen on the per-CPU
@@ -108,8 +96,8 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
         // so the level-triggered line drops and re-arms for the next
         // period; otherwise the IRQ would re-fire immediately on
         // eret. Period is published by `arm_timer::timer_periodic`.
-        if intid == 27 { crate::irqstat::hit_timer(); }
-        if intid == 27 {
+        if intid == crate::gicdef::CNTV_PPI { crate::irqstat::hit_timer(); }
+        if intid == crate::gicdef::CNTV_PPI {
             let p = hal_aarch64::timer::period() as u64;
             if p != 0 {
                 // SAFETY: CNTV_TVAL_EL0 is an unprivileged sysreg; writing it advances CVAL past the current count, deasserting the line.
@@ -140,7 +128,7 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
         unsafe { eoi(raw); }
         // Timer-hook work is BSP-only. APs arm their own CNTV (above,
         // per-CPU reload stays) and reach here too; they only resched.
-        if intid == 27 {
+        if intid == crate::gicdef::CNTV_PPI {
             // /proc/stat per-CPU cputime accounting runs on EVERY CPU when its
             // own CNTV timer fires (Linux per-CPU kcpustat). Was the timer
             // taken from EL0 (user)? SPSR_EL1 mode bits 3:0 == 0 (EL0t) = user.
@@ -150,13 +138,7 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
                 core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack, preserves_flags));
                 (spsr & 0xf) == 0
             };
-            sched::cpustat::account(sched::cpustat::tick_kind(from_user));
-            // G3: per-task utime/stime — charge the real inter-tick delta to
-            // the interrupted task's user/kernel CPU-time bucket (getrusage/
-            // times). Hard-IRQ safe: per-task atomics plus a NON-BLOCKING
-            // try_lock on the POSIX-timer backend (F703 removed the
-            // registry::lookup that used to make this reach REG).
-            sched::cpustat::charge_current_tick(from_user);
+            sched::cpustat::account_timer_irq(from_user);
             // Shared with the x86 dispatcher via `crate::tick` (Linux
             // `tick_do_timer_cpu`). This used to compare a LOGICAL cpu id
             // against `boot_cpu_id()`, which is the boot HARDWARE id — correct
@@ -174,12 +156,6 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
             // was inside the `is_bsp` block, so APs never programmed a deadline
             // and a task running on an AP got no one-shot at all.
             crate::deadline::rearm_local();
-            // Linux `scheduler_tick` -> `curr->sched_class->task_tick`. Scoped
-            // to the TIMER interrupt: it is the timeslice accountant, and
-            // running it for every acknowledged INTID charged a tick of the
-            // running SCHED_RR task's quantum to each unrelated device IRQ and
-            // forced a reschedule on every one of them.
-            sched::live::preempt::task_tick();
         }
         if intid == super::sgi::RESCHED_SGI {
             // Cross-CPU resched IPI: the wake list is consumed below on this

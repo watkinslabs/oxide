@@ -18,6 +18,8 @@ use vfs::Ino;
 static NEXT_DYNAMIC_INO: RegionAllocator = RegionAllocator::new(&PROCFS_DYNAMIC);
 
 /// Per-pid inode tags for entries whose identity is shared across modules.
+pub(crate) const PID_INO_TAG_STAT: u64 = 0x22;
+pub(crate) const PID_INO_TAG_THREAD_STAT: u64 = 0x32;
 pub(crate) const PID_INO_TAG_PERSONALITY: u64 = 0x2e;
 pub(crate) const PID_INO_TAG_PROJID_MAP: u64 = 0x30;
 pub(crate) const PID_INO_TAG_WCHAN: u64 = 0x31;

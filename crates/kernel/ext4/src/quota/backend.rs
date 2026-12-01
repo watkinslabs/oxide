@@ -9,7 +9,7 @@ use crate::rootfs::RootfsState;
 use super::blocks::journaled;
 // Quota-file byte I/O lives in `blocks`; re-exported so the qtree modules keep
 // one import surface for the quota-file primitives.
-pub(super) use super::blocks::{read_file_bytes, read_qblk, write_file_bytes, write_qblk, write_qinfo};
+pub(super) use super::blocks::{read_file_bytes, read_qblk, write_qblk, write_qinfo};
 use super::cleanup::clear_visible_quota_file;
 use super::delete::delete_dquot;
 use super::format::entry_size;
@@ -41,31 +41,28 @@ pub(super) struct Qinfo {
 
 pub(super) struct Ext4QuotaOps {
     st: Arc<RootfsState>,
+    io: sched::live::Mutex<()>,
     files: Spinlock<[u32; vfs::MAXQUOTAS], QuotaMapClass>,
     formats: Spinlock<[u32; vfs::MAXQUOTAS], QuotaMapClass>,
     hidden: Spinlock<[bool; vfs::MAXQUOTAS], QuotaMapClass>,
-    visible_orig_flags: Spinlock<[u32; vfs::MAXQUOTAS], QuotaMapClass>,
+    visible_orig_flags: Spinlock<[Option<u32>; vfs::MAXQUOTAS], QuotaMapClass>,
     offsets: Spinlock<BTreeMap<vfs::Kqid, u64>, QuotaMapClass>,
 }
 
 impl Ext4QuotaOps {
     pub(super) fn new(st: Arc<RootfsState>) -> Self {
-        Self { st, files: Spinlock::new([0; vfs::MAXQUOTAS]), formats: Spinlock::new([0; vfs::MAXQUOTAS]), hidden: Spinlock::new([false; vfs::MAXQUOTAS]), visible_orig_flags: Spinlock::new([0; vfs::MAXQUOTAS]), offsets: Spinlock::new(BTreeMap::new()) }
+        Self { st, io: sched::live::Mutex::new(()), files: Spinlock::new([0; vfs::MAXQUOTAS]), formats: Spinlock::new([0; vfs::MAXQUOTAS]), hidden: Spinlock::new([false; vfs::MAXQUOTAS]), visible_orig_flags: Spinlock::new([None; vfs::MAXQUOTAS]), offsets: Spinlock::new(BTreeMap::new()) }
     }
 
     pub(super) fn set_file(&self, kind: vfs::QuotaType, ino: u32, fmt: u32, hidden: bool) {
         self.files.lock()[kind.slot()] = ino;
         self.formats.lock()[kind.slot()] = fmt;
         self.hidden.lock()[kind.slot()] = hidden;
-        self.visible_orig_flags.lock()[kind.slot()] = 0;
+        self.visible_orig_flags.lock()[kind.slot()] = None;
     }
 
     pub(super) fn remember_visible_orig_flags(&self, kind: vfs::QuotaType, flags: u32) {
-        self.visible_orig_flags.lock()[kind.slot()] = flags;
-    }
-
-    pub(super) fn remember_offset(&self, qid: vfs::Kqid, off: u64) {
-        self.offsets.lock().insert(qid, off);
+        self.visible_orig_flags.lock()[kind.slot()] = Some(flags);
     }
 
     pub(super) fn has_active_file(&self, ino: u32) -> bool {
@@ -76,7 +73,7 @@ impl Ext4QuotaOps {
         self.files.lock()[kind.slot()] = 0;
         self.formats.lock()[kind.slot()] = 0;
         self.hidden.lock()[kind.slot()] = false;
-        self.visible_orig_flags.lock()[kind.slot()] = 0;
+        self.visible_orig_flags.lock()[kind.slot()] = None;
         self.offsets.lock().retain(|qid, _| qid.kind != kind);
     }
 
@@ -84,16 +81,18 @@ impl Ext4QuotaOps {
         let ino = self.files.lock()[kind.slot()];
         let hidden = self.hidden.lock()[kind.slot()];
         let orig_flags = self.visible_orig_flags.lock()[kind.slot()];
-        if ino != 0 && !hidden { clear_visible_quota_file(&self.st, ino, orig_flags)?; }
+        if ino != 0 && !hidden {
+            if let Some(flags) = orig_flags { clear_visible_quota_file(&self.st, ino, flags)?; }
+        }
         self.files.lock()[kind.slot()] = 0;
         self.hidden.lock()[kind.slot()] = false;
         self.formats.lock()[kind.slot()] = 0;
-        self.visible_orig_flags.lock()[kind.slot()] = 0;
+        self.visible_orig_flags.lock()[kind.slot()] = None;
         self.offsets.lock().retain(|qid, _| qid.kind != kind);
         Ok(())
     }
 
-    fn file_ino(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
+    pub(super) fn file_ino(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
         let ino = self.files.lock()[kind.slot()];
         if ino != 0 { Ok(ino) } else { quota_ino(&self.st.mount, kind) }
     }
@@ -101,6 +100,15 @@ impl Ext4QuotaOps {
     fn file_fmt(&self, kind: vfs::QuotaType) -> vfs::KResult<u32> {
         let fmt = self.formats.lock()[kind.slot()];
         if fmt != 0 { Ok(fmt) } else { Err(vfs::VfsError::Einval) }
+    }
+
+    fn record_lifetime_credits(&self, kind: vfs::QuotaType) -> vfs::KResult<crate::JournalCredits> {
+        let m = &self.st.mount;
+        m.planned_credits(|m| {
+            let mut plan = crate::mount::budgets::CreditPlan::new(m);
+            m.plan_record_lifetime(&mut plan, Some(self.file_ino(kind).map_err(MountError::Quota)?))?;
+            plan.finish()
+        }).map_err(map_mount)
     }
 
     fn rollback_inserted_dquot(&self, ino: u32, mut qi: Qinfo, info: vfs::MemDqinfo, qid: vfs::Kqid, off: u64) -> vfs::KResult<()> {
@@ -122,16 +130,36 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     fn as_any(&self) -> &dyn core::any::Any { self }
 
     fn acquire_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
-        if self.offsets.lock().contains_key(&dq.id()) { return Ok(()); }
-        let ino = self.file_ino(dq.id().kind)?;
-        let fmt = self.file_fmt(dq.id().kind)?;
-        let inode = read_quota_inode(&self.st.mount, ino)?;
-        let qi = read_info(&self.st.mount, &inode, dq.id().kind, fmt)?;
-        if let Some((off, blk)) = read_dquot_at(&self.st.mount, &inode, &qi, dq.id())? {
+        let credits = self.record_lifetime_credits(dq.id().kind)?;
+        journaled(&self.st.mount, credits, || {
+            // SAFETY: admitted process-context I/O; no spinlock is held.
+            let _dq_io = unsafe { dq.lock_io() };
+            // The file owner follows the dquot owner for all record lifetimes.
+            let _io = unsafe { self.io.lock() };
+            if self.offsets.lock().contains_key(&dq.id()) { return Ok(()); }
+            let ino = self.file_ino(dq.id().kind)?;
+            let fmt = self.file_fmt(dq.id().kind)?;
+            let inode = read_quota_inode(&self.st.mount, ino)?;
+            let mut qi = read_info(&self.st.mount, &inode, dq.id().kind, fmt)?;
+            if let Some((off, blk)) = read_dquot_at(&self.st.mount, &inode, &qi, dq.id())? {
+                dq.set_dqblk(blk);
+                self.offsets.lock().insert(dq.id(), off);
+                return Ok(());
+            }
+            let off = insert_dquot(&self.st.mount, ino, &inode, &mut qi, dq.id())?;
+            let info = self.st.i_sb().map(|s| s.s_dquot.info(dq.id().kind)).unwrap_or_default();
+            let initialized = (|| {
+                let grown = read_quota_inode(&self.st.mount, ino)?;
+                write_qinfo(&self.st.mount, ino, &grown, &qi, info)?;
+                write_existing_dquot(&self.st.mount, ino, &grown, off, dq.id().id, dq.dqblk(), fmt)
+            })();
+            if let Err(error) = initialized {
+                self.rollback_inserted_dquot(ino, qi, info, dq.id(), off)?;
+                return Err(error);
+            }
             self.offsets.lock().insert(dq.id(), off);
-            dq.set_dqblk(blk);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn mark_dirty(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
@@ -170,41 +198,25 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     }
 
     fn write_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        journaled(&self.st.mount, crate::JournalCredits::new(1, 0), || {
+        // SAFETY: handle admission precedes both sleepable I/O owners.
+        let _dq_io = unsafe { dq.lock_io() };
+        let _io = unsafe { self.io.lock() };
         let ino = self.file_ino(dq.id().kind)?;
         let fmt = self.file_fmt(dq.id().kind)?;
         let inode = read_quota_inode(&self.st.mount, ino)?;
-        let known = { self.offsets.lock().get(&dq.id()).copied() };
-        let mut inserted = None;
-        let off = match known {
-            Some(o) => o,
-            None => {
-                let mut qi = read_info(&self.st.mount, &inode, dq.id().kind, fmt)?;
-                let off = insert_dquot(&self.st.mount, ino, &inode, &mut qi, dq.id())?;
-                let info = self.st.i_sb().map(|s| s.s_dquot.info(dq.id().kind)).unwrap_or_default();
-                if let Err(e) = write_qinfo(&self.st.mount, ino, &inode, &qi, info) {
-                    if let Err(rb) = self.rollback_inserted_dquot(ino, qi, info, dq.id(), off) { return Err(rb); }
-                    return Err(e);
-                }
-                inserted = Some((qi, info));
-                off
-            }
-        };
-        let inode = read_quota_inode(&self.st.mount, ino)?;
-        if let Err(e) = write_existing_dquot(&self.st.mount, ino, &inode, off, dq.id().id, dq.dqblk(), fmt) {
-            if let Some((qi, info)) = inserted {
-                self.offsets.lock().remove(&dq.id());
-                if let Err(rb) = self.rollback_inserted_dquot(ino, qi, info, dq.id(), off) { return Err(rb); }
-            }
-            return Err(e);
-        }
-        if inserted.is_some() { self.offsets.lock().insert(dq.id(), off); }
+        // Active dquots have a record established by acquisition. Ordinary
+        // accounting must never allocate a qtree branch under its caller.
+        let off = self.offsets.lock().get(&dq.id()).copied().ok_or(vfs::VfsError::Eio)?;
+        write_existing_dquot(&self.st.mount, ino, &inode, off, dq.id().id, dq.dqblk(), fmt)?;
         Ok(())
         })
     }
 
     fn write_info(&self, kind: vfs::QuotaType, info: vfs::MemDqinfo) -> vfs::KResult<()> {
-        journaled(&self.st.mount, || {
+        journaled(&self.st.mount, crate::JournalCredits::new(1, 0), || {
+        // SAFETY: process-context journal admission precedes the file owner.
+        let _io = unsafe { self.io.lock() };
         let ino = self.file_ino(kind)?;
         let fmt = self.file_fmt(kind)?;
         let inode = read_quota_inode(&self.st.mount, ino)?;
@@ -220,13 +232,21 @@ impl vfs::DquotOperations for Ext4QuotaOps {
         Ok(vfs::QuotaFileStat { ino: ino as u64, blocks: inode.i_blocks, nextents })
     }
 
+    fn invalidate_file_pages(&self, sb: &vfs::SuperBlock, kind: vfs::QuotaType) -> vfs::KResult<()> {
+        self.st.invalidate_quota_file(sb, self.file_ino(kind)?)
+    }
+
     fn free_file_info(&self, kind: vfs::QuotaType) -> vfs::KResult<()> {
         self.clear_file(kind)
     }
 
     fn release_dquot(&self, dq: &vfs::Dquot) -> vfs::KResult<()> {
+        let credits = self.record_lifetime_credits(dq.id().kind)?;
+        journaled(&self.st.mount, credits, || {
+        // SAFETY: handle admission precedes dquot then shared file I/O.
+        let _dq_io = unsafe { dq.lock_io() };
+        let _io = unsafe { self.io.lock() };
         if !releasable_fake(dq) { return Ok(()); }
-        journaled(&self.st.mount, || {
         let off = match self.offsets.lock().get(&dq.id()).copied() {
             Some(o) => o,
             None => return Ok(()),
@@ -255,6 +275,8 @@ impl vfs::DquotOperations for Ext4QuotaOps {
     }
 
     fn get_next_id(&self, qid: vfs::Kqid) -> vfs::KResult<Option<vfs::Kqid>> {
+        // SAFETY: read-only tree walk never starts a journal handle while held.
+        let _io = unsafe { self.io.lock() };
         let ino = self.file_ino(qid.kind)?;
         let fmt = self.file_fmt(qid.kind)?;
         let inode = read_quota_inode(&self.st.mount, ino)?;
@@ -348,7 +370,7 @@ fn releasable_fake(dq: &vfs::Dquot) -> bool {
     dq.is_fake() && dqblk.dqb_curspace == 0 && dqblk.dqb_curinodes == 0
 }
 
-fn qtree_depth() -> usize { 4 }
+pub(super) fn qtree_depth() -> usize { 4 }
 pub(super) fn entries_per_blk(qi: &Qinfo) -> usize { (QBLK_SIZE - QT_DQDBHEADER) / qi.entry_size }
 pub(super) fn qindex(id: u32, depth: usize) -> usize {
     let mut div = qtree_depth() - depth - 1;

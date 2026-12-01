@@ -20,7 +20,7 @@ use core::sync::atomic::AtomicBool;
 use syscall::errno::Errno;
 
 use sectors::{BlockSource, SectorSource};
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use crate::opts::Options;
 use crate::time::Stamp;
@@ -107,7 +107,7 @@ impl ExfatFs {
     }
 
     /// The root inode. # C: O(1)
-    pub fn root_inode(self: &Arc<Self>) -> InodeRef {
+    pub fn root_inode(self: &Arc<Self>) -> vfs::InodeHold {
         node::node_inode(Arc::clone(self), None, DirHandle::Root)
     }
 

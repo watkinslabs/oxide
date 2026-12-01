@@ -110,10 +110,7 @@ fn mprotect_commits_linux_prefix_and_applies_read_implies_exec_per_vma() {
                      private(), VmaBacking::Anonymous, true).unwrap();
     mm.mdwe_set(MdweRequest::RefuseExecGain).unwrap();
 
-    let partial = mm.mprotect_user(first, 2 * PAGE, VmaProt::READ, true, &mut |v: &crate::Vma| v.pkey).unwrap();
-    assert_eq!(partial.error, Some(Error::Access));
-    assert_eq!(partial.steps.len(), 1);
-    assert_eq!(partial.steps[0].prot, VmaProt::READ | VmaProt::EXEC);
+    assert_eq!(mm.mprotect_user(first, 2 * PAGE, VmaProt::READ, true, &mut |v| v.pkey), Err(Error::Access));
     assert_eq!(mm.find_vma(first).unwrap().prot, VmaProt::READ | VmaProt::EXEC);
     assert_eq!(mm.find_vma(second).unwrap().prot, VmaProt::READ | VmaProt::WRITE);
 
@@ -122,10 +119,9 @@ fn mprotect_commits_linux_prefix_and_applies_read_implies_exec_per_vma() {
                         private(), VmaBacking::Anonymous, true).unwrap();
     mixed.mmap_with_may(Some(second), PAGE, VmaProt::READ, VmaProt::READ,
                         private(), VmaBacking::Anonymous, true).unwrap();
-    let outcome = mixed.mprotect_user(first, 2 * PAGE, VmaProt::READ, true, &mut |v: &crate::Vma| v.pkey).unwrap();
-    assert_eq!(outcome.error, None);
-    assert_eq!(outcome.steps[0].prot, VmaProt::READ | VmaProt::EXEC);
-    assert_eq!(outcome.steps[1].prot, VmaProt::READ);
+    mixed.mprotect_user(first, 2 * PAGE, VmaProt::READ, true, &mut |v| v.pkey).unwrap();
+    assert_eq!(mixed.find_vma(first).unwrap().prot, VmaProt::READ | VmaProt::EXEC);
+    assert_eq!(mixed.find_vma(second).unwrap().prot, VmaProt::READ);
 }
 
 #[test]
@@ -217,4 +213,46 @@ fn mremap_preserves_preexisting_write_exec_permissions_under_mdwe() {
         mm.find_vma(new).expect("moved VMA").prot,
         VmaProt::WRITE | VmaProt::EXEC,
     );
+}
+
+#[test]
+fn mprotect_finishes_the_changed_prefix_on_error_and_skips_unchanged_vmas() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    const ROOT: u64 = 0xb365_8000;
+    const BASE: u64 = 0x63_000;
+    static FLUSH_END: AtomicU64 = AtomicU64::new(0);
+    static BACKEND: crate::MprotectBackend = crate::MprotectBackend {
+        change: |mm, step| {
+            if mm.root_pa() != ROOT { return None; }
+            Some(step.start.as_u64()..step.start.as_u64() + step.len as u64)
+        },
+        flush: |mm, range| {
+            if mm.root_pa() == ROOT {
+                assert_eq!(range.start, BASE);
+                FLUSH_END.store(range.end, Ordering::Release);
+            }
+        },
+    };
+    crate::install_mprotect_backend(&BACKEND);
+    let mm = AddressSpace::new(ROOT).unwrap();
+    mm.mmap_with_may(Some(va(BASE)), PAGE, VmaProt::READ, ALL,
+                     private(), VmaBacking::Anonymous, true).unwrap();
+    assert_eq!(mm.mprotect(va(BASE), 2 * PAGE, VmaProt::EXEC), Err(Error::NoMem));
+    assert_eq!(FLUSH_END.swap(0, Ordering::AcqRel), BASE + PAGE as u64);
+    mm.mprotect(va(BASE), PAGE, VmaProt::EXEC).unwrap();
+    assert_eq!(FLUSH_END.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn mprotect_growsdown_uses_the_first_intersecting_vma_and_rejects_an_invalid_key_first() {
+    let mm = AddressSpace::new(0).unwrap();
+    let base = va(0x42000);
+    mm.mmap_with_may(Some(base), 2 * PAGE, VmaProt::READ, ALL,
+        private() | VmaFlags::GROWSDOWN, VmaBacking::Anonymous, true).unwrap();
+    mm.mprotect_checked(va(0x41000), 2 * PAGE, VmaProt::WRITE, false,
+        crate::MprotectGrow::Down, || true, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {}).unwrap();
+    assert_eq!(mm.find_vma(base).unwrap().prot, VmaProt::WRITE);
+    assert_eq!(mm.find_vma(va(0x43000)).unwrap().prot, VmaProt::READ);
+    assert_eq!(mm.mprotect_checked(va(0x40000), PAGE, VmaProt::READ, false,
+        crate::MprotectGrow::None, || false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {}), Err(Error::Inval));
 }

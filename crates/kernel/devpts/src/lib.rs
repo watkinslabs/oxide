@@ -57,7 +57,7 @@ pub use ctty::acquire_ctty_on_open;
 /// # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
 pub fn init() {
-    devfs::register("/dev/ptmx", inodes::make_ptmx_sentinel_inode());
+    devfs::register("/dev/ptmx", vfs::InodeHold::adopt(inodes::make_ptmx_sentinel_inode()));
     devfs::register_dir("/dev/pts");
 }
 

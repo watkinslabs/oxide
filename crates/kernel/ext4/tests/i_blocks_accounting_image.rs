@@ -211,7 +211,8 @@ fn rmdir_returns_every_block_the_dir_was_charged() {
             assert!(out.orphaned(), "last link gone");
             m.free_orphan_inode(out.ino).unwrap();
         }
-        m.rmdir(ROOT_INO, b"doomed").unwrap();
+        let removed = m.rmdir(ROOT_INO, b"doomed").unwrap();
+        m.free_orphan_inode(removed.ino).unwrap();
         assert_eq!(m.state_free_blocks(), free0, "rmdir returns every block the dir owned");
     }
     assert_fsck(&disk, cap, "mkdir + grow + rmdir");

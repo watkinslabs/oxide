@@ -27,8 +27,8 @@ impl SuperOps for RamFsOps {
 struct RamDirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, inode: &Inode, n: &str) -> KResult<InodeRef> {
-        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -46,7 +46,7 @@ fn ramfile(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 
 fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
     let sb = SuperBlock::new(Arc::new(RamFsType), Arc::new(RamFsOps), 0x858458f6, s_dev, 4096, "ramfs".into(), Arc::new(()));
-    vfs::d_make_root(ramdir(&sb, 2), &sb);
+    vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
     sb
 }
 
@@ -57,9 +57,9 @@ fn prune_drops_all_unused_hardlink_aliases() {
     let sb = mount_ramfs(1);
     let root = sb.s_root().unwrap();
     let inode: InodeRef = ramfile(&sb, 50);
-    let a = vfs::d_add(&root, "a", inode.clone());
-    let b = vfs::d_add(&root, "b", inode.clone());
-    let c = vfs::d_add(&root, "c", inode.clone());
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::acquire(&inode));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::acquire(&inode));
+    let c = vfs::d_add(&root, "c", vfs::InodeHold::acquire(&inode));
     assert_eq!(sb.i_aliases(50).len(), 3, "three hard-link aliases recorded");
     assert!(a.is_hashed() && b.is_hashed() && c.is_hashed());
 
@@ -81,9 +81,9 @@ fn prune_pins_in_use_alias() {
     let sb = mount_ramfs(2);
     let root = sb.s_root().unwrap();
     let inode: InodeRef = ramfile(&sb, 60);
-    let held = vfs::d_add(&root, "held", inode.clone());
-    let _gone1 = vfs::d_add(&root, "gone1", inode.clone());
-    let _gone2 = vfs::d_add(&root, "gone2", inode.clone());
+    let held = vfs::d_add(&root, "held", vfs::InodeHold::acquire(&inode));
+    let _gone1 = vfs::d_add(&root, "gone1", vfs::InodeHold::acquire(&inode));
+    let _gone2 = vfs::d_add(&root, "gone2", vfs::InodeHold::acquire(&inode));
     assert_eq!(sb.i_aliases(60).len(), 3);
 
     let hold = vfs::dget(&held); // d_count 1 -> in use
@@ -108,7 +108,7 @@ fn prune_idempotent_and_no_alias_noop() {
     let sb = mount_ramfs(3);
     let root = sb.s_root().unwrap();
     let inode: InodeRef = ramfile(&sb, 70);
-    let _a = vfs::d_add(&root, "x", inode.clone());
+    let _a = vfs::d_add(&root, "x", vfs::InodeHold::acquire(&inode));
     assert_eq!(d_prune_aliases(&inode), 1);
     assert_eq!(d_prune_aliases(&inode), 0, "second prune is a no-op");
 

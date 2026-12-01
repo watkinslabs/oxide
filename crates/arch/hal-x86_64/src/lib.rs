@@ -12,6 +12,8 @@ mod cpu;
 mod cpuid;
 mod cpuid_fault;
 pub mod cpufreq;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub mod preempt_count;
 pub mod pkru;
 pub mod debugreg;
 mod fault;
@@ -59,8 +61,7 @@ pub use debugreg::{validate_addr as validate_dr_addr, validate_dr7, DebugRegs, D
     Dr7Error, HBP_NUM};
 pub use fault::{
     fault_key, fixup_eligible, VEC_GP, VEC_PF,
-    capture_current_fault_frame, current_fault_frame, current_fault_rip, current_fault_rsp,
-    install_fault_handler, install_stack_name_hook, restore_current_fault_frame, StackReport, install_user_trap_hook,
+    install_fault_handler, install_stack_name_hook, StackReport, install_user_trap_hook,
     vector_stub_addr, FaultHandler, UserTrapHook,
 };
 pub use fpu::{
@@ -97,6 +98,8 @@ pub use regs::{read_clear_dr6, set_data_watchpoint};
 pub use regs::{arm_hole_watchpoint, disarm_hole_watchpoint, read_dr0_dr1};
 pub use regs::{clear_cr4_fsgsbase, enable_cpu_features, enable_sse, read_cr0, read_cr3, read_cr4, read_efer};
 pub use signal::{build_signal_frame, min_sigstksz, current_user_sp, sigframe_base, sigframe_range, restart_ignored_syscall, restart_via_restart_syscall, restore_signal_frame, rt_sigreturn_frame_range};
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub use syscall::linux_current_task;
 pub use syscall::{
     boot_syscall_kstack_top, current_kstack_top, current_pt_regs,
     init_percpu_syscall_kstack, install_syscall_msrs, set_linux_current_task, set_syscall_kstack,

@@ -1,21 +1,21 @@
 //! Migration-safe local preemption-count access.
 
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(target_os = "oxide-kernel")]
 use cpu::MAX_CPUS;
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 use sync::IrqGate;
 
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 #[repr(C, align(64))]
 struct Pcpu<T>(T);
 
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 const PC_ZERO: Pcpu<AtomicU32> = Pcpu(AtomicU32::new(0));
 
-/// The one kernel-target preemption-count owner.
-#[cfg(target_os = "oxide-kernel")]
+/// Per-CPU counts for architectures using IRQ-pinned indexed access.
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 static PREEMPT_COUNT: [Pcpu<AtomicU32>; MAX_CPUS] = [PC_ZERO; MAX_CPUS];
 
 #[cfg(not(target_os = "oxide-kernel"))]
@@ -44,11 +44,9 @@ fn hosted<R>(f: impl FnOnce(&core::cell::Cell<u32>) -> R) -> R {
 /// Run one local-slot operation while CPU identity is IRQ-pinned. The arch
 /// gates are raw IF/DAIF register operations and never touch preempt_count, so
 /// this lowest-level owner cannot recurse into itself. # C: O(1)
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
 #[inline]
 fn with_local<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
-    #[cfg(target_arch = "x86_64")]
-    type Gate = hal_x86_64::X86IrqGate;
     #[cfg(target_arch = "aarch64")]
     type Gate = hal_aarch64::ArmIrqGate;
     // SAFETY: restore consumes this exact token after the slot selection and
@@ -63,25 +61,42 @@ fn with_local<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
 pub(super) fn preempt_count_load() -> u32 {
     #[cfg(not(target_os = "oxide-kernel"))]
     { return hosted(core::cell::Cell::get); }
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    { hal_x86_64::preempt_count::load() }
+    #[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
     { with_local(|slot| slot.load(Ordering::Acquire)) }
 }
 
 pub(super) fn preempt_count_add_local(n: u32) {
     #[cfg(not(target_os = "oxide-kernel"))]
     { hosted(|count| count.set(count.get().wrapping_add(n))); }
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    { hal_x86_64::preempt_count::add(n) }
+    #[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
     { with_local(|slot| { slot.fetch_add(n, Ordering::AcqRel); }); }
 }
 
-// Checked before the sub: afterwards wrapping is indistinguishable from nesting.
+// The reschedule path consumes the old value. Ordinary guard release only
+// needs a local decrement; requesting the old value forces x86 to use XADD.
+#[inline]
+#[track_caller]
+pub(super) fn sub_without_reschedule(n: u32) {
+    let previous = preempt_count_load();
+    super::debug::check_preempt_sub(previous, n);
+    #[cfg(debug_assertions)]
+    debug_assert!(previous >= n, "preempt_count_sub underflow");
+    preempt_count_add_local(n.wrapping_neg());
+}
+
+
 #[track_caller]
 pub(super) fn preempt_count_sub_local(n: u32) -> u32 {
-    #[cfg(feature = "debug-preempt")]
     super::debug::check_preempt_sub(preempt_count_load(), n);
     #[cfg(not(target_os = "oxide-kernel"))]
     { return hosted(|count| { let prev = count.get(); count.set(prev.wrapping_sub(n)); prev }); }
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    { hal_x86_64::preempt_count::sub(n) }
+    #[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
     { with_local(|slot| slot.fetch_sub(n, Ordering::AcqRel)) }
 }
 
@@ -90,7 +105,9 @@ pub(super) fn preempt_count_sub_local(n: u32) -> u32 {
 pub fn preempt_count_on(cpu: usize) -> u32 {
     #[cfg(not(target_os = "oxide-kernel"))]
     { let _ = cpu; return 0; }
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    { hal_x86_64::preempt_count::on_cpu(cpu) }
+    #[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
     { PREEMPT_COUNT.get(cpu).map_or(0, |s| s.0.load(Ordering::Acquire)) }
 }
 
@@ -99,7 +116,9 @@ pub fn preempt_count_on(cpu: usize) -> u32 {
 pub(crate) fn preempt_count_set(value: u32) {
     #[cfg(not(target_os = "oxide-kernel"))]
     { hosted(|count| count.set(value)); }
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    { hal_x86_64::preempt_count::set(value) }
+    #[cfg(all(target_os = "oxide-kernel", not(target_arch = "x86_64")))]
     { with_local(|slot| slot.store(value, Ordering::Release)); }
 }
 

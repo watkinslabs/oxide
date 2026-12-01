@@ -14,7 +14,7 @@ const INODE_BLOCK_BYTES: u64 = 512;
 /// invents `ENOTTY` on a file's behalf. # C: O(1)
 pub(super) fn handle_common_ioctl(
     cur: &sched::Task,
-    file: &alloc::sync::Arc<vfs::File>,
+    file: &vfs::FileRef,
     fdt: &alloc::sync::Arc<vfs::FdTable>,
     fd: i32,
     req: u64,
@@ -116,7 +116,7 @@ fn ioctl_fionbio(file: &vfs::File, arg: u64) -> i64 {
 }
 
 /// Linux `ioctl_fioasync`: read caller int and toggle `FASYNC`. # C: O(1)
-fn ioctl_fioasync(file: &alloc::sync::Arc<vfs::File>, fd: i32, arg: u64) -> i64 {
+fn ioctl_fioasync(file: &vfs::FileRef, fd: i32, arg: u64) -> i64 {
     if let Err(rv) = validate_user_buf_readable(arg, INT_BYTES, 1) { return rv; }
     let on = match user::get_i32(arg) { Ok(v) => v != 0, Err(rv) => return rv };
     if file.is_async() == on { return 0; }
@@ -182,7 +182,7 @@ fn ioctl_figetbsz(file: &vfs::File, arg: u64) -> i64 {
 }
 
 /// Linux `FICLONERANGE`: copy `struct file_clone_range`, then clone. # C: FS-dependent
-fn ioctl_file_clone_range(file: &alloc::sync::Arc<vfs::File>, fdt: &vfs::FdTable, arg: u64) -> i64 {
+fn ioctl_file_clone_range(file: &vfs::FileRef, fdt: &vfs::FdTable, arg: u64) -> i64 {
     if let Err(rv) = validate_user_buf_readable(arg, FILE_CLONE_RANGE_BYTES, 1) { return rv; }
     let r = match user::get_bytes::<{ FILE_CLONE_RANGE_BYTES as usize }>(arg) {
         Ok(b) => b, Err(rv) => return rv,
@@ -191,7 +191,7 @@ fn ioctl_file_clone_range(file: &alloc::sync::Arc<vfs::File>, fdt: &vfs::FdTable
 }
 
 /// Linux `ioctl_file_clone`: fd lookup plus `vfs_clone_file_range`. # C: FS-dependent
-fn ioctl_file_clone(file: &alloc::sync::Arc<vfs::File>, fdt: &vfs::FdTable, src_fd: i64, src_off: u64, src_len: u64, dst_off: u64) -> i64 {
+fn ioctl_file_clone(file: &vfs::FileRef, fdt: &vfs::FdTable, src_fd: i64, src_off: u64, src_len: u64, dst_off: u64) -> i64 {
     let src_fd = match i32::try_from(src_fd) {
         Ok(fd) => fd,
         Err(_) => return -(Errno::Ebadf.as_i32() as i64),

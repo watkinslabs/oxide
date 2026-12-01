@@ -329,12 +329,12 @@ fn canonical_device_routes_published_and_mknod_nodes() {
     );
     let published = File::new(
         published_inode.clone(),
-        vfs::dcache::d_obtain_alias(published_inode),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(published_inode)),
         OpenFlags::O_NONBLOCK,
     );
     let cloned = File::new(
         cloned_inode.clone(),
-        vfs::dcache::d_obtain_alias(cloned_inode),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(cloned_inode)),
         OpenFlags::O_NONBLOCK,
     );
 
@@ -397,7 +397,7 @@ fn canonical_device_routes_published_and_mknod_nodes() {
     );
     let other = File::new(
         other_inode.clone(),
-        vfs::dcache::d_obtain_alias(other_inode),
+        vfs::dcache::d_obtain_alias(vfs::InodeHold::adopt(other_inode)),
         OpenFlags::empty(),
     );
     other.open_hook().unwrap();

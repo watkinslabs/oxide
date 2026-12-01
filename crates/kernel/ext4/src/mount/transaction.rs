@@ -1,58 +1,83 @@
-use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+#[cfg(test)]
 use crate::jbd2::StagedBlock;
-use super::super::{JournalHandle, Mount, MountError};
+use super::super::{Mount, MountError};
+
+#[path = "transaction/handle.rs"]
+mod handle;
+pub(crate) use handle::{JournalScope, JournalReservation};
+#[path = "transaction/admission.rs"]
+mod admission;
+#[path = "transaction/credits.rs"]
+mod credits;
+pub use credits::JournalCredits;
+#[path = "transaction/pool.rs"]
+mod pool;
+pub(crate) use pool::JournalHandles;
+#[path = "transaction/budgets.rs"]
+pub(crate) mod budgets;
 use super::ctx_id;
 use super::super::io::read_byte_range;
 use super::metadata::publish_metadata;
 
+#[cfg(any(test, target_os = "oxide-kernel"))]
 struct MetadataPrefetchJob {
-    mount: Arc<Mount>,
+    mount: alloc::sync::Weak<Mount>,
     first_lba: u64,
     blocks: u32,
 }
 
+#[cfg(any(test, target_os = "oxide-kernel"))]
+impl MetadataPrefetchJob {
+    fn new(mount: &Mount, first_lba: u64, blocks: u32) -> Option<Self> {
+        let owner = mount.self_ref.lock();
+        if owner.strong_count() == 0 { return None; }
+        Some(Self { mount: owner.clone(), first_lba, blocks })
+    }
+
+    fn run(self) {
+        if let Some(mount) = self.mount.upgrade() {
+            mount.finish_metadata_prefetch(self.first_lba, self.blocks);
+        }
+    }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 fn run_metadata_prefetch(raw: usize) {
-    // SAFETY: the raw pointer is created by Box::into_raw below and queued at
-    // most once; the worker takes ownership before running the I/O.
-    let job = unsafe { Box::from_raw(raw as *mut MetadataPrefetchJob) };
-    let _ = job.mount.prefetch_metadata_blocks(job.first_lba, job.blocks);
-    job.mount.finish_metadata_prefetch(job.first_lba);
+    // SAFETY: the accepted work item owns the box until this callback takes it.
+    let job = unsafe { alloc::boxed::Box::from_raw(raw as *mut MetadataPrefetchJob) };
+    job.run();
+}
+
+impl crate::mount::MountState {
+    /// Allocate the running metadata transaction number. # C: O(1)
+    pub(super) fn ensure_running_generation(&mut self) -> u64 {
+        if self.running_generation == 0 {
+            self.next_generation = self.next_generation.wrapping_add(1).max(1);
+            self.running_generation = self.next_generation;
+        }
+        self.running_generation
+    }
 }
 
 impl Mount {
-    /// Queue an inode-table window for asynchronous cache warming. The mount
-    /// owns the job through its Arc; a Weak self-reference means the queued
-    /// work cannot keep an otherwise-unmounted volume alive indefinitely.
+    /// Queue an inode-table window for cache warming. Only an executing worker
+    /// pins the mount. A refused request completes on the caller's borrowed mount.
     /// # C: O(1) enqueue + O(window) worker I/O
     pub(crate) fn prefetch_metadata_blocks_async(&self, first_lba: u64, blocks: u32) {
-        if blocks == 0 { return; }
-        let should_queue = {
-            let mut state = self.state.lock();
-            state.metadata_prefetches.insert(first_lba)
-        };
-        if !should_queue { return; }
-        let Some(owner) = self.self_ref.lock().upgrade() else {
-            // Standalone hosted Mount values are not Arc-owned. Preserve the
-            // deterministic hosted behavior while the real mount path uses
-            // the asynchronous worker below.
-            let _ = self.prefetch_metadata_blocks(first_lba, blocks);
-            self.finish_metadata_prefetch(first_lba);
-            return;
-        };
-        let raw = Box::into_raw(Box::new(MetadataPrefetchJob { mount: owner, first_lba, blocks }));
+        if blocks == 0 || !self.state.lock().metadata_prefetches.insert(first_lba) { return; }
         #[cfg(target_os = "oxide-kernel")]
-        if sched::live::workqueue::queue_work(run_metadata_prefetch, raw as usize) { return; }
-        // Hosted tests have no worker thread. If queue_work refuses on target,
-        // reclaim and run synchronously rather than leaking the job.
-        let job = unsafe { Box::from_raw(raw) };
-        let _ = job.mount.prefetch_metadata_blocks(job.first_lba, job.blocks);
-        job.mount.finish_metadata_prefetch(job.first_lba);
+        if let Some(job) = MetadataPrefetchJob::new(self, first_lba, blocks) {
+            let raw = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(job));
+            if sched::live::workqueue::queue_work(run_metadata_prefetch, raw as usize) { return; }
+            // SAFETY: queue_work refused this job, so the producer still owns the box.
+            drop(unsafe { alloc::boxed::Box::from_raw(raw) });
+        }
+        self.finish_metadata_prefetch(first_lba, blocks);
     }
 
-    fn finish_metadata_prefetch(&self, first_lba: u64) {
+    fn finish_metadata_prefetch(&self, first_lba: u64, blocks: u32) {
+        let _ = self.prefetch_metadata_blocks(first_lba, blocks);
         self.state.lock().metadata_prefetches.remove(&first_lba);
     }
 
@@ -65,96 +90,43 @@ impl Mount {
     {
         if blocks == 0 { return Ok(()); }
         let bs = self.sb.block_size as u64;
+        let epoch = self.state.lock().metadata_epoch;
         let bytes = read_byte_range(&*self.dev, first_lba * bs, blocks as usize * bs as usize)?;
         if bytes.len() != blocks as usize * bs as usize { return Err(MountError::BlockIo); }
-        let epoch = self.state.lock().metadata_epoch;
         let mut state = self.state.lock();
         if state.metadata_epoch != epoch { return Ok(()); }
         for i in 0..blocks as u64 {
             let start = i as usize * bs as usize;
             let end = start + bs as usize;
-            if state.shadow.as_ref().is_some_and(|shadow| shadow.contains_key(&(first_lba + i))) {
-                continue;
-            }
+            if state.metadata_image(first_lba + i).is_some() || state.metadata_pinned(first_lba + i) { continue; }
             publish_metadata(&mut state, first_lba + i,
                              alloc::sync::Arc::new(bytes[start..end].to_vec()));
         }
         Ok(())
     }
 
-    /// Open a shadow scope: every `metadata_write` inside `f`
-    /// populates `state.shadow` with the new fs-block bytes;
-    /// shadow-aware reads (`read_metadata_block`, `read_meta_byte_range`)
-    /// see the staged bytes immediately, so multiple sub-ops
-    /// (e.g. two `alloc_block` calls) within one fs op observe
-    /// each other's writes. At scope close, the shadow drains
-    /// into `commit_metadata` as one JBD2 transaction. On
-    /// `Err`, the shadow is dropped (no commit, no target writes).
-    ///
-    /// Re-entrant: nested calls participate in the outermost
-    /// shadow without opening a new one.
-    /// # C: O(N shadow blocks) commit + 2 journal I/Os + N target I/Os
-    /// Serialize + run a top-level metadata transaction. Acquires the reentrant
-    /// transaction gate for the current context so concurrent tasks/CPUs can't
-    /// race the group bitmaps / GDT / superblock counters / shadow; nested
-    /// same-context calls join without re-locking. # C: same as inner.
-    pub fn run_journaled<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Reserve this operation's metadata homes and revokes before entering its body.
+    /// Nested operations share the outer grant. # C: admission + F + journal I/O
+    pub fn run_journaled<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
-        if self.batch_is_running() { return self.run_batch_handle(f); }
-        self.txn_acquire();
-        let r = self.run_journaled_inner(f, false);
-        self.txn_release();
-        r
+        let scope = self.begin_journal(credits)?;
+        scope.finish(f(self))
     }
 
-    /// Run a metadata transaction whose durable journal commit is returned to
-    /// the caller, while home-block checkpointing remains with the background
-    /// checkpoint owner. Create operations use this Linux-shaped boundary so
-    /// VFS inode locks do not cover unrelated home writeback. # C: O(N staged) journal I/O
-    pub(crate) fn run_journaled_deferred<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
+    /// Commit immediate operations while leaving home writeback to checkpoint.
+    /// # C: admission + F + journal I/O
+    pub(crate) fn run_journaled_deferred<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
-        if self.batch_is_running() { return self.run_batch_handle(f); }
-        self.txn_acquire();
-        let r = self.run_journaled_inner(f, true);
-        self.txn_release();
-        r
+        let scope = self.begin_journal(credits)?;
+        scope.finish_deferred(f(self))
     }
 
-    fn batch_is_running(&self) -> bool {
-        let s = self.state.lock();
-        s.batch && s.shadow.is_some()
-    }
-
-    /// Run one handle in the running batch. The handle frame owns rollback
-    /// state while the transaction gate is released for the operation body;
-    /// metadata-buffer ownership serializes each Linux buffer-head equivalent.
-    /// # C: O(1) admission/finalization + F
-    fn run_batch_handle<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
-    {
-        self.txn_acquire();
-        if !self.batch_is_running() {
-            let r = self.run_journaled_inner(f, false);
-            self.txn_release();
-            return r;
-        }
-        self.batch_frame_push();
-        // Linux journal handles do not hold a superblock-wide mutex while
-        // unrelated inode work runs. The frame remains registered, while
-        // metadata_write() owns individual buffer heads and their undo image.
-        self.txn_release();
-        let r = f(self);
-        self.txn_acquire();
-        let result = match r {
-            Ok(v) => { self.batch_frame_commit(); Ok(v) }
-            Err(e) => { self.batch_frame_rollback(); Err(e) }
-        };
-        self.txn_release();
-        self.batch_wait.wake_all();
-        if result.is_ok() { self.maybe_commit_batch()?; }
-        result
+    pub(crate) fn current_handle(&self) -> bool {
+        let id = ctx_id();
+        let state = self.state.lock();
+        state.handles.contains_key(&id)
     }
 
     /// Try to claim the transaction gate, retaining same-context reentrancy.
@@ -208,152 +180,50 @@ impl Mount {
         }
     }
 
-    /// Add one operation frame and maintain the O(1) running-handle count.
-    /// `handles` removes an entry exactly when its last frame retires, so a
-    /// newly inserted context is the one transition that increments it.
-    /// # C: O(log N) map admission + O(1) count update
-    fn batch_frame_push(&self) {
-        let id = crate::mount::core::ctx_id();
+    /// Inject a publisher fault into an isolated immediate-mode fixture.
+    #[cfg(test)]
+    pub(crate) fn run_journaled_inner<R>(&self, credits: JournalCredits,
+        f: impl FnOnce(&Self) -> Result<R, MountError>,
+        publish: impl FnOnce(&Self, Vec<StagedBlock>) -> Result<u32, MountError>) -> Result<R, MountError>
+    {
+        let scope = self.begin_journal(credits)?;
+        let operation = f(self);
+        drop(scope);
+        self.commit_running_with(publish)?;
+        operation
+    }
+
+    /// Retain the caller's existing grant. # C: O(log active) + F
+    pub(crate) fn run_journaled_joined<R>(&self,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
+    {
+        pmm::kassert!(self.current_handle(), "joined metadata requires an active journal handle");
+        let scope = self.begin_journal(JournalCredits::ZERO)?;
+        scope.finish(f(self))
+    }
+
+    /// Pin quota activation while determining and spending the creation grant.
+    /// # C: operation planning + F + journal I/O
+    pub(crate) fn create_op<R>(&self, plan: impl FnOnce(&Self) -> Result<JournalCredits, MountError>,
+        f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
+    {
+        // SAFETY: activation ownership precedes journal admission and inode allocation.
+        let _activation = unsafe { self.quota_activation.read() };
+        self.run_journaled_deferred(self.planned_credits(plan)?, f)
+    }
+
+    /// Replay bypasses live allocation publication; retire derived indexes
+    /// before normal allocation resumes. # C: O(indexed groups)
+    pub(crate) fn invalidate_allocator_summaries(&self) {
         let mut s = self.state.lock();
-        if !s.handles.contains_key(&id) { s.active_handles += 1; }
-        s.handles.entry(id)
-            .or_insert_with(|| JournalHandle { frames: alloc::vec::Vec::new() })
-            .frames.push(alloc::collections::BTreeMap::new());
-    }
-
-    fn run_journaled_inner<R, F>(&self, f: F, defer_checkpoint: bool) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
-    {
-        let (already_open, batch) = { let s = self.state.lock(); (s.shadow.is_some(), s.batch) };
-        if already_open {
-            if !batch { return f(self); }
-            // Batch mode: this op JOINS the running transaction. Push an undo
-            // frame so a failure rolls back only THIS op's staged blocks (and
-            // its metadata-buffer mutations, refreshed from the restored shadow)
-            // without discarding prior batched ops. Success merges the frame up
-            // (or drops it at top level, leaving the writes in the running txn).
-            self.batch_frame_push();
-            let r = f(self);
-            match r {
-                Ok(v) => { self.batch_frame_commit(); self.maybe_commit_batch()?; Ok(v) }
-                Err(e) => { self.batch_frame_rollback(); Err(e) }
-            }
-        } else {
-            self.state.lock().shadow = Some(alloc::collections::BTreeMap::new());
-            let r = f(self);
-            let shadow = self.state.lock().shadow.take().unwrap_or_default();
-            match r {
-                Ok(v) => {
-                    if !shadow.is_empty() {
-                        let staged: Vec<StagedBlock> = shadow.into_iter()
-                            .map(|(target_lba, data)| StagedBlock { target_lba, data })
-                            .collect();
-                        if defer_checkpoint {
-                            self.commit_metadata_deferred(staged.clone())?;
-                        } else {
-                            self.commit_metadata(staged.clone())?;
-                        }
-                        self.cache_committed(&staged);
-                        let mut s = self.state.lock();
-                        for buffer in s.metadata_buffers.values() {
-                            buffer.transaction_owner.store(0, ::core::sync::atomic::Ordering::Release);
-                        }
-                        s.block_bitmap_cache.clear();
-                        s.group_free_order.clear();
-                        s.group_free_order_index.clear();
-                        s.group_avg_fragment_order.clear();
-                        s.group_avg_fragment_index.clear();
-                        s.committed_generation = s.running_generation;
-                        s.running_generation = 0;
-                    }
-                    Ok(v)
-                }
-                Err(e) => {
-                    self.refresh_cached_meta();
-                    Err(e)
-                }
-            }
-        }
-    }
-
-    /// Join the current batch with an undo frame, without re-entering the
-    /// transaction gate or asking the batch owner to consider a commit. The
-    /// caller must already own the outer transaction; this is the Linux-shaped
-    /// equivalent of a helper receiving the caller's existing journal handle.
-    /// # C: O(1) frame setup + F
-    pub(crate) fn run_journaled_joined<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
-    {
-        let batch = { let s = self.state.lock(); s.shadow.is_some() && s.batch };
-        if !batch { return f(self); }
-        self.batch_frame_push();
-        match f(self) {
-            Ok(v) => { self.batch_frame_commit(); Ok(v) }
-            Err(e) => { self.batch_frame_rollback(); Err(e) }
-        }
-    }
-
-    /// Run a top-level create op with `creating` set (which defers the
-    /// size-triggered batch commit until AFTER the transaction gate is released:
-    /// the batch commit's `dev.flush` SLEEPS on the virtio completion, and
-    /// yielding I/O while the gate is held livelocks a spinning contender). The
-    /// gate is now taken inside `run_journaled` for EVERY mutator, so creates no
-    /// longer need a separate lock; the commit still drains the shadow atomically
-    /// under `state.lock`, so ordering is preserved.
-    /// # C: same as the inner op + amortized O(1) deferred commit
-    pub(crate) fn create_op<R, F>(&self, f: F) -> Result<R, MountError>
-    where F: FnOnce(&Self) -> Result<R, MountError>
-    {
-        let r = {
-            self.creating.store(true, ::core::sync::atomic::Ordering::Release);
-            let r = self.run_journaled_deferred(f);
-            self.creating.store(false, ::core::sync::atomic::Ordering::Release);
-            r
-        };
-        let v = match r {
-            Ok(v) => v,
-            Err(e) => {
-                self.refresh_cached_meta();
-                return Err(e);
-            }
-        };
-        self.maybe_commit_batch()?;
-        Ok(v)
-    }
-
-    /// Drop allocator summaries after a failed operation restores the
-    /// shadow-aware metadata image. # C: O(1)
-    pub(crate) fn refresh_cached_meta(&self) {
-        // A failed batched operation may have restored bitmap bytes in the
-        // shadow after the allocator published a cache entry. Drop all bitmap
-        // snapshots so the next group scan revalidates against that view.
-        let mut s = self.state.lock();
-        s.block_bitmap_cache.clear();
         s.group_free_order.clear();
         s.group_free_order_index.clear();
         s.group_avg_fragment_order.clear();
         s.group_avg_fragment_index.clear();
     }
 
-    /// Refresh allocator mirrors after one handle rolls back. Only reload the
-    /// GDT/SB blocks touched by that handle, while holding metadata ownership
-    /// for those blocks so another handle's update cannot be lost.
-    /// # C: O(N touched metadata blocks + GDT bytes)
-    pub(crate) fn refresh_cached_meta_for(&self, affected: &[u64]) {
-        let bs = self.sb.block_size as u64;
-        if bs == 0 || affected.is_empty() { return; }
-        let _ = bs;
-        let mut s = self.state.lock();
-        s.block_bitmap_cache.clear();
-        s.group_free_order.clear();
-        s.group_free_order_index.clear();
-        s.group_avg_fragment_order.clear();
-        s.group_avg_fragment_index.clear();
-    }
-
-    /// No-op alias kept for legacy call sites. The shadow
-    /// scope mid-flushes implicitly through `metadata_write`
-    /// populating state.shadow which subsequent reads consult.
+    /// Existing callers need no intermediate flush: `metadata_write` publishes
+    /// current bytes into the canonical metadata entry before returning.
     /// # C: O(1)
     pub fn flush_pending_tx(&self) -> Result<(), MountError> { Ok(()) }
 
@@ -362,8 +232,8 @@ impl Mount {
         let tid = s.running_generation;
         if tid == 0 { return; }
         let e = s.inode_generations.entry(ino).or_insert((0, 0));
-        e.0 = tid;
-        if datasync { e.1 = tid; }
+        e.0 = e.0.max(tid);
+        if datasync { e.1 = e.1.max(tid); }
     }
 
     pub(crate) fn inode_sync_needed(&self, ino: u32, datasync: bool) -> bool {
@@ -377,8 +247,8 @@ impl Mount {
         if generation > s.barrier_generation { s.barrier_generation = generation; }
     }
 
-    /// Read `len` bytes starting at `byte_off`, splicing in
-    /// shadow-buffered fs-block bytes where present. Use this
+    /// Read `len` bytes starting at `byte_off` from the canonical current
+    /// metadata images, including running and committed versions. Use this
     /// in metadata read paths inside a `run_journaled` scope so
     /// staged-but-uncommitted writes are visible.
     /// # C: O(N affected fs blocks)
@@ -395,7 +265,7 @@ impl Mount {
         // first built a complete block-aligned buffer and then cloned the
         // requested slice, doubling transient metadata allocation during
         // mount and bitmap reads.  Linux's buffer-cache readers copy only the
-        // bytes requested by the caller; keep the same shadow/cache source
+        // bytes requested by the caller; keep the same canonical metadata source
         // while avoiding that second temporary allocation.
         //
         // The per-block read is the SHARED one for the same reason: an inode
@@ -413,17 +283,26 @@ impl Mount {
         Ok(out)
     }
 
-    /// Read the authoritative free-blocks counter from the shadow/cache-backed
+    /// Read the authoritative free-blocks counter from the canonical current
     /// superblock buffer, as Linux reads `s_free_blocks_count` from its cached
     /// superblock rather than maintaining a second mutable counter.
     /// # C: O(1) cached metadata read
     pub fn state_free_blocks(&self) -> u64 {
-        let Ok(sb) = self.read_meta_byte_range(
-            crate::superblock::SUPERBLOCK_OFFSET,
-            crate::superblock::SUPERBLOCK_LEN) else { return self.sb.free_blocks_count; };
-        let lo = u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_BLOCKS_LO..crate::superblock::SB_OFF_FREE_BLOCKS_LO + 4].try_into().unwrap()) as u64;
-        let hi = u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_BLOCKS_HI..crate::superblock::SB_OFF_FREE_BLOCKS_HI + 4].try_into().unwrap()) as u64;
-        (hi << 32) | lo
+        let bs = u64::from(self.sb.block_size);
+        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
+        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let decode = |bytes: &[u8]| {
+            let sb = &bytes[offset..];
+            let read = |off: usize| u32::from_le_bytes(sb[off..off+4].try_into().unwrap()) as u64;
+            read(crate::superblock::SB_OFF_FREE_BLOCKS_LO) | read(crate::superblock::SB_OFF_FREE_BLOCKS_HI) << 32
+        };
+        {
+            let state = self.state.lock();
+            if let Some(block) = state.metadata_image(lba) {
+                if block.len() == bs as usize { return decode(&block); }
+            }
+        }
+        self.read_metadata_block_shared(lba).map_or(self.sb.free_blocks_count, |bytes| decode(&bytes))
     }
 
     /// Read the authoritative free-inodes counter from the superblock buffer.
@@ -435,3 +314,11 @@ impl Mount {
         u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_INODES..crate::superblock::SB_OFF_FREE_INODES + 4].try_into().unwrap())
     }
 }
+
+#[cfg(test)]
+#[path = "transaction/prefetch_tests.rs"]
+mod prefetch_tests;
+
+#[cfg(test)]
+#[path = "transaction/handle_tests.rs"]
+mod handle_tests;

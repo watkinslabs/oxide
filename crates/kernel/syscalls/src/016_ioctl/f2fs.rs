@@ -15,7 +15,7 @@
 //! their inode carries, so a foreign inode falls through untouched rather than
 //! being told no such operation on another filesystem's behalf.
 
-use alloc::sync::Arc;
+
 use alloc::vec;
 
 use syscall::errno::Errno;
@@ -30,7 +30,7 @@ use crate::userbuf::{validate_user_buf_readable, validate_user_buf_writable};
 /// `None` says this is not this filesystem's file, or not this handler's
 /// command, and the caller carries on down its own chain.
 /// # C: command-dependent
-pub(super) fn handle_f2fs_ioctl(cur: &sched::Task, file: &Arc<vfs::File>, fdt: &vfs::FdTable,
+pub(super) fn handle_f2fs_ioctl(cur: &sched::Task, file: &vfs::FileRef, fdt: &vfs::FdTable,
                                 req: u64, arg: u64) -> Option<i64> {
     let cmd = req as u32;
     let s = spec::spec(cmd)?;
@@ -180,7 +180,7 @@ fn put_reply(i: Indirect, arg: u64, payload: &[u8], reply: &ioctl::Reply) -> i64
 /// Every field is the fact the ladder names, taken from whatever this kernel
 /// keeps it in — the ladder's contract is the FACT, not the accessor.
 /// # C: O(1)
-fn build_ctx(cur: &sched::Task, file: &Arc<vfs::File>, fdt: &vfs::FdTable, cmd: u32,
+fn build_ctx(cur: &sched::Task, file: &vfs::FileRef, fdt: &vfs::FdTable, cmd: u32,
              payload: &[u8]) -> Ctx {
     let mode = file.f_mode();
     let inode = file.inode();
@@ -209,7 +209,7 @@ fn build_ctx(cur: &sched::Task, file: &Arc<vfs::File>, fdt: &vfs::FdTable, cmd: 
 }
 
 /// Whether the mount would take a write reference. # C: O(1)
-fn mount_writable(file: &Arc<vfs::File>) -> bool {
+fn mount_writable(file: &vfs::FileRef) -> bool {
     match file.vfsmount() {
         Some(mnt) => {
             let ok = vfs::mount::mnt_want_write(&mnt).is_ok();
@@ -226,11 +226,11 @@ fn mount_writable(file: &Arc<vfs::File>) -> bool {
 /// Only for the one command that names one; every other command is handed the
 /// unusable answer, which none of them reads.
 /// # C: O(1)
-fn dst_of(file: &Arc<vfs::File>, fdt: &vfs::FdTable, cmd: u32, payload: &[u8]) -> DstFd {
+fn dst_of(file: &vfs::FileRef, fdt: &vfs::FdTable, cmd: u32, payload: &[u8]) -> DstFd {
     if cmd != ioctl::uapi::MOVE_RANGE { return DstFd::Unusable; }
     if payload.len() < 4 { return DstFd::Unusable; }
     let dst = fdt.get(le32(payload, 0) as i32).ok();
-    ioctl::vfs::resolve_dst(file, dst.as_deref())
+    ioctl::vfs::resolve_dst(file, dst.as_deref().map(|file| &**file))
 }
 
 #[cfg(not(test))]

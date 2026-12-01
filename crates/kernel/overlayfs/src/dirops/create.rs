@@ -13,7 +13,7 @@ use alloc::sync::Arc;
 use syscall::errno::Errno;
 use vfs::namei::RENAME_EXCHANGE;
 use vfs::types::{FileType, S_IFDIR, S_IFMT};
-use vfs::InodeRef;
+use vfs::{InodeHold, InodeRef};
 
 use crate::err::to_errno;
 use crate::layers::{LayerStack, OvlEntry};
@@ -35,7 +35,7 @@ pub enum New {
     /// A symbolic link with this target.
     Symlink(alloc::vec::Vec<u8>),
     /// Another name for an object already in the writable layer.
-    Hardlink(InodeRef),
+    Hardlink(InodeHold),
 }
 
 /// Create `name` under `parent`, which must already exist in the writable
@@ -45,7 +45,7 @@ pub enum New {
 /// decides whether a new directory has to hide them.
 /// # C: O(1)
 pub fn create(stack: &Arc<LayerStack>, parent: &OvlEntry, name: &str, what: New,
-              parent_merges: bool) -> Result<InodeRef, Errno> {
+              parent_merges: bool) -> Result<InodeHold, Errno> {
     let Some(dir) = parent.upper.clone() else { return Err(Errno::Erofs) };
     let existing = dir.lookup(name).ok();
     let over_whiteout = existing.as_ref()
@@ -78,7 +78,7 @@ pub fn create(stack: &Arc<LayerStack>, parent: &OvlEntry, name: &str, what: New,
 }
 
 /// Create one object in one real directory. # C: O(1)
-fn make(stack: &Arc<LayerStack>, dir: &InodeRef, name: &str, what: &New) -> Result<InodeRef, Errno> {
+fn make(stack: &Arc<LayerStack>, dir: &InodeRef, name: &str, what: &New) -> Result<InodeHold, Errno> {
     stack.with_access_ctx(|ctx| match what {
         New::File(mode) => dir.create_child(name, *mode, ctx).map_err(to_errno),
         New::Dir(mode) => dir.mkdir(name, mode | S_IFDIR as u32, ctx).map_err(to_errno),
@@ -108,9 +108,9 @@ pub fn creating_whiteout_refused(mode: u32, rdev: u32) -> bool {
 
 /// Add another name for `target` under `parent`. # C: O(1)
 pub fn link(stack: &Arc<LayerStack>, parent: &OvlEntry, name: &str, target: &InodeRef,
-            parent_merges: bool) -> Result<InodeRef, Errno> {
+            parent_merges: bool) -> Result<InodeHold, Errno> {
     if target.file_type() == FileType::Directory { return Err(Errno::Eperm); }
-    create(stack, parent, name, New::Hardlink(target.clone()), parent_merges)
+    create(stack, parent, name, New::Hardlink(InodeHold::acquire(target)), parent_merges)
 }
 
 /// Mark a directory as holding entries whose lower origin is not their name,

@@ -12,8 +12,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use sync::{Spinlock, Tty as FuseClass};
-use vfs::{DirContext, File, FileOps, FileType, Idmap, Inode, InodeOps, InodeRef, KResult, VfsError};
-use vfs::{Kstat, generic_fillattr};
+use vfs::{DirContext, File, FileOps, FileType, Idmap, Inode, InodeOps, KResult, VfsError};
+use vfs::{Kstat, getattr::generic_fillattr_with_super};
 
 use vfs::RecordOwner;
 
@@ -57,7 +57,7 @@ pub struct FuseInodeOps;
 impl InodeOps for FuseInodeOps {
     /// `FUSE_LOOKUP` — resolve `name` in this directory nodeid → a child inode.
     /// A daemon `entry.nodeid == 0` is a NEGATIVE lookup (`Enoent`). # C: O(1) + rtt
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = fuse_data(inode)?;
         let reply = d.conn.call(proto::FUSE_LOOKUP, d.nodeid, &name_body(name))?;
         let entry = proto::EntryOut::decode(&reply).ok_or(VfsError::Eio)?;
@@ -68,14 +68,14 @@ impl InodeOps for FuseInodeOps {
     /// `FUSE_GETATTR` — refresh + report this inode's attributes. On a daemon
     /// error, report the locally cached fields because this VFS signature cannot
     /// return an errno. # C: O(1) + rtt
-    fn getattr(&self, inode: &Inode, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
+    fn getattr(&self, inode: &Inode, idmap: &Idmap, sb: Option<&vfs::superblock::SuperBlock>, request_mask: u32, query_flags: u32) -> Kstat {
         let _ = request_mask;
         // The sync selector is the whole reason a network-backed filesystem
         // gets one: `DONT_SYNC` says a cached answer will do, so the round trip
         // is skipped. It used to be validated at the shim and then dropped, so
         // every such stat paid a full attribute round trip anyway.
         if query_flags & vfs::getattr::AT_STATX_DONT_SYNC != 0 {
-            return generic_fillattr(inode, idmap);
+            return generic_fillattr_with_super(inode, idmap, sb);
         }
         if let Ok(d) = fuse_data(inode) {
             let mut body = Vec::with_capacity(proto::FUSE_GETATTR_IN_SIZE);
@@ -84,7 +84,7 @@ impl InodeOps for FuseInodeOps {
                 if let Some(ao) = proto::AttrOut::decode(&reply) { apply_attr(inode, &ao.attr); }
             }
         }
-        generic_fillattr(inode, idmap)
+        generic_fillattr_with_super(inode, idmap, sb)
     }
 }
 

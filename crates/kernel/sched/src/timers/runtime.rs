@@ -21,39 +21,33 @@ static EARLIEST_WALL_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 static PROGRAM_DEADLINE: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static CLOCK_WAS_SET_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Per-CPU absolute expiry of the accounting tick (Linux `ts->sched_timer`).
-/// Owned by [`tick_deadline`], which only ever moves it FORWARD past a `now`
-/// that has already reached it — the property that makes a reprogram from an
-/// unrelated caller unable to postpone the tick (B1455).
+/// Per-CPU expiry shared between the one-shot programmer and its IRQ.
 static NEXT_TICK_NS: [AtomicU64; cpu::MAX_CPUS] =
     [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 
-/// This CPU's accounting-tick expiry, advanced when `now` has reached it.
-/// # C: O(1)
-/// # Ctx: IRQ or process, local CPU
-fn tick_deadline(now_ns: u64) -> u64 {
-    let slot = &NEXT_TICK_NS[crate::cpustat::this_cpu()];
-    let mut cur = slot.load(Ordering::Relaxed);
-    loop {
-        let next = advance_tick(cur, now_ns, ACCOUNTING_TICK_NS);
-        if next == cur { return cur; }
-        match slot.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return next,
-            // A concurrent tick on this CPU already advanced it; re-read rather
-            // than clobber, so the deadline never moves backwards.
-            Err(observed) => cur = observed,
-        }
-    }
+/// Reprogramming may arm the first periodic expiry, but only its interrupt
+/// consumes it. A process-context rearm racing a due tick leaves it pending.
+fn tick_deadline(slot: &AtomicU64, now_ns: u64) -> u64 {
+    let cur = slot.load(Ordering::Acquire);
+    if cur != 0 { return cur; }
+    let first = advance_tick(0, now_ns, ACCOUNTING_TICK_NS);
+    match slot.compare_exchange(0, first, Ordering::AcqRel, Ordering::Acquire) { Ok(_) => first, Err(v) => v }
 }
 
-fn pending(current: &Task, notify: Notify) -> bool {
-    let Notify::Signal { signo, target_tid, .. } = notify else { return false };
-    let Some(bit) = crate::bit_for(signo) else { return false; };
-    if target_tid == 0 {
-        return current.pending_signals() & bit != 0;
-    }
-    crate::registry::lookup(target_tid).map(|task|
-        task.pending_signals() & bit != 0).unwrap_or(false)
+/// Advance the local periodic deadline when its timer interrupt arrives. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn consume_accounting_tick() -> bool {
+    let now = clock::monotonic_now_ns();
+    let slot = &NEXT_TICK_NS[crate::cpustat::this_cpu()];
+    crate::cputime_trace::tick_entry(now, slot.load(Ordering::Relaxed), crate::live::current().is_some());
+    consume_tick(slot, now)
+}
+
+fn consume_tick(slot: &AtomicU64, now: u64) -> bool {
+    let expiry = tick_deadline(slot, now);
+    if now < expiry { return false; }
+    slot.compare_exchange(expiry, advance_tick(expiry, now, ACCOUNTING_TICK_NS),
+        Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
 /// Linux `posix_timer_queue_signal`'s send: the record the timer has owned
@@ -66,14 +60,14 @@ fn pending(current: &Task, notify: Notify) -> bool {
 /// happened to interrupt hid it from every sibling.
 /// # C: O(1)
 /// # Ctx: IRQ
-fn post(current: &Task, event: Expiration, timer_id: usize, wake: bool) {
+fn post(current: &Task, event: Expiration, timer_id: usize, stamp: &crate::sigqueue::TimerStamp, wake: bool) {
     let info = super::signal::timer_record(event.signo, timer_id, event.value);
     let (target, tid) = if event.target_tid == 0 {
         (current, current.tid)
     } else {
         match crate::registry::lookup(event.target_tid) {
             Some(t) => {
-                if crate::live::send::send_signal_irq(&t, info, crate::sigsend::SigTarget::Thread)
+                if crate::live::send::send_timer_signal_irq(&t, info, crate::sigsend::SigTarget::Thread, stamp)
                     && wake
                 {
                     // SAFETY: timer tick is an IRQ wake site and the registry Arc pins the target.
@@ -84,7 +78,7 @@ fn post(current: &Task, event: Expiration, timer_id: usize, wake: bool) {
             None => return,
         }
     };
-    if !crate::live::send::send_signal_irq(target, info, crate::sigsend::SigTarget::Process) { return; }
+    if !crate::live::send::send_timer_signal_irq(target, info, crate::sigsend::SigTarget::Process, stamp) { return; }
     if !wake { return; }
     if let Some(t) = crate::registry::lookup(tid) {
         // SAFETY: timer tick is an IRQ wake site and the registry Arc pins the target.
@@ -109,8 +103,8 @@ fn service_wake(timer: &mut PosixTimer, timer_id: usize, current: &Task, wake: b
         }
         return;
     }
-    if let Some(event) = timer.expire(now, pending(current, timer.notify)) {
-        post(current, event, timer_id, wake);
+    if let Some(event) = timer.expire(now, timer.stamp.is_pending()) {
+        post(current, event, timer_id, &timer.stamp, wake);
     }
 }
 
@@ -127,7 +121,7 @@ fn wake_sleeper(tid: u32) {
 fn wall_entry(owner_tid: u32, timer_id: usize, timer: &PosixTimer,
     owner: alloc::sync::Weak<Task>) -> Option<backend::WallEntry>
 {
-    if !timer.allocated || super::cpu_nanosleep::is_cpu_clock(timer.domain) { return None; }
+    if super::cpu_nanosleep::is_cpu_clock(timer.domain) { return None; }
     let deadline = timer.armed_deadline();
     if deadline == 0 { return None; }
     let now = clock::now_ns(timer.domain)?;
@@ -154,13 +148,13 @@ pub(super) fn setting(timer: &mut PosixTimer, timer_id: usize, current: &Task)
 {
     service(timer, timer_id, current);
     let now = clock::now_ns(timer.domain).unwrap_or(0);
-    timer.setting(now, pending(current, timer.notify))
+    timer.setting(now, timer.stamp.is_pending())
 }
 
 pub(super) fn overrun(timer: &mut PosixTimer, timer_id: usize, current: &Task) -> i64 {
     service(timer, timer_id, current);
     let now = clock::now_ns(timer.domain).unwrap_or(0);
-    timer.overrun_last(now, pending(current, timer.notify))
+    timer.overrun_last(now, timer.stamp.is_pending())
 }
 
 /// Linux `posixtimer_rearm`: a `SI_TIMER` record being handed to a consumer
@@ -176,15 +170,15 @@ pub(super) fn overrun(timer: &mut PosixTimer, timer_id: usize, current: &Task) -
 /// lock order.
 /// # C: O(1)
 /// # Ctx: process
-pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo) {
-    if !super::signal::is_timer_record(rec) { return; }
+pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo, tag: &crate::sigqueue::TimerStamp) -> bool {
     let id = super::signal::timer_id(rec);
     let timer_owner = clock::timer_owner(owner);
     let mut guard = backend::lock();
     // SAFETY: backend STATE serializes every process timer slot access.
     let slots = unsafe { &mut *owner.thread_group.posix_timers.get() };
-    let Some(timer) = slots.get_mut(id) else { return };
-    if !timer.allocated { return; }
+    let Some(timer) = slots.get_mut(id) else { return false };
+    if !timer.stamp.matches(tag) { return false; }
+    tag.consume();
     let now = clock::now_ns(timer.domain).unwrap_or(0);
     // `false`: the record is being TAKEN right now, so the delivery is no
     // longer pending no matter what the bitmap still says.
@@ -196,6 +190,7 @@ pub fn posixtimer_rearm(owner: &Task, rec: &mut SigInfo) {
     sync_wall_locked(&mut guard, timer_owner.task().tid, id, timer, timer_owner.weak());
     drop(guard);
     reprogram_posix_timers();
+    true
 }
 
 /// One owner with [`clock::now_ns_for`]'s registry-free branch: the filter
@@ -218,8 +213,8 @@ pub fn account_cpu_tick(current: &Task) {
     let Some(_guard) = backend::try_lock() else { return };
     // SAFETY: STATE try-lock serializes process timer slots without blocking IRQ context.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    for (timer_id, timer) in slots.iter_mut().enumerate().filter(|(_, timer)|
-        timer.allocated && cpu_clock_runs_for(timer.domain, current))
+    for (timer_id, timer) in slots.iter_mut().filter(|(_, timer)|
+        cpu_clock_runs_for(timer.domain, current))
     {
         service_wake(timer, timer_id, current, true);
     }
@@ -297,12 +292,12 @@ fn current_cpu_deadline(mono_ns: u64) -> u64 {
     // SAFETY: STATE try-lock serializes process timer slots in IRQ and process contexts.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
     let mut earliest = u64::MAX;
-    for timer in slots.iter_mut().filter(|timer|
-        timer.allocated && cpu_clock_runs_for(timer.domain, current))
+    for (_, timer) in slots.iter_mut().filter(|(_, timer)|
+        cpu_clock_runs_for(timer.domain, current))
     {
         let deadline = timer.armed_deadline();
         if deadline == 0 { continue; }
-        let Some(now) = clock::now_ns(timer.domain) else { continue };
+        let Some(now) = clock::now_ns_for(timer.domain, current) else { continue };
         earliest = earliest.min(project_deadline(deadline, now, mono_ns));
     }
     earliest
@@ -324,7 +319,7 @@ pub fn wall_timer_interrupt() {
         // SAFETY: backend STATE serializes every process timer slot access.
         let slots = unsafe { &mut *owner.thread_group.posix_timers.get() };
         let Some(timer) = slots.get_mut(entry.timer_id) else { continue };
-        if !timer.allocated || super::cpu_nanosleep::is_cpu_clock(timer.domain) { continue; }
+        if super::cpu_nanosleep::is_cpu_clock(timer.domain) { continue; }
         service_wake(timer, entry.timer_id, &owner, true);
         if let Some(restart) =
             wall_entry(entry.owner_tid, entry.timer_id, timer, entry.owner.clone())
@@ -336,21 +331,15 @@ pub fn wall_timer_interrupt() {
 }
 
 /// Delete every process-owned POSIX timer at exec or final process exit.
+/// # C: O(N_timers * (1 + N_wall_timers))
 pub fn clear_process_timers(current: &Task) {
     let owner = clock::timer_owner(current);
     let owner_tid = owner.task().tid;
     let mut guard = backend::lock();
     // SAFETY: backend STATE serializes every process timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    for (timer_id, timer) in slots.iter_mut().enumerate() {
-        guard.wall.remove(owner_tid, timer_id);
-        *timer = PosixTimer::default();
-    }
-    // Release anything the process grew beyond the base working set; the next
-    // `timer_create` grows again from a clean table (Linux frees every
-    // `k_itimer` back to its slab in `exit_itimers`).
-    slots.truncate(PosixTimer::SLOTS);
-    slots.shrink_to_fit();
+    for (timer_id, _) in slots.iter_mut() { guard.wall.remove(owner_tid, timer_id); }
+    slots.clear();
     publish_earliest(guard.wall.earliest_ns());
     drop(guard);
     program(next_interrupt_deadline());
@@ -361,7 +350,8 @@ pub fn next_interrupt_deadline() -> u64 {
     let now = clock::monotonic_now_ns();
     let advancing = EARLIEST_WALL_NS.load(Ordering::Acquire)
         .min(current_cpu_deadline(now));
-    let programmed = next_programmed_interrupt(now, advancing, tick_deadline(now));
+    let tick = tick_deadline(&NEXT_TICK_NS[crate::cpustat::this_cpu()], now);
+    let programmed = next_programmed_interrupt(now, advancing, tick);
     // B1460: armed WAIT expiries are part of the next event too — Linux
     // `__hrtimer_get_next_event` mins over every active base, and a blocking
     // wait's timeout is an hrtimer like any other. Folded here rather than into

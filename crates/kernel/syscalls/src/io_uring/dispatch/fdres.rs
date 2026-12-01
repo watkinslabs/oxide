@@ -15,7 +15,7 @@
 use alloc::sync::Arc;
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring::ctx::IoUringInode;
 use crate::io_uring::rsrc::{alloc_window, ProvidedBuf, RegFile};
@@ -29,7 +29,7 @@ pub const IORING_FILE_INDEX_ALLOC: u32 = u32::MAX;
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// Resolve a registered-file index. # C: O(1)
-pub fn fixed_file(inode: &IoUringInode, idx: u32) -> Result<Arc<File>, i64> {
+pub fn fixed_file(inode: &IoUringInode, idx: u32) -> Result<vfs::FileRef, i64> {
     let g = inode.reg.lock();
     match g.files.as_ref().and_then(|f| f.get(idx as usize)).and_then(|s| s.file.clone()) {
         Some(f) => Ok(f),
@@ -68,7 +68,7 @@ impl Drop for ScratchFd {
 
 /// Install `file` at the lowest free descriptor of the current task.
 /// # C: O(N_fds)
-pub fn install_scratch(file: Arc<File>) -> Result<ScratchFd, i64> {
+pub fn install_scratch(file: vfs::FileRef) -> Result<ScratchFd, i64> {
     let Some(cur) = sched::live::current() else { return Err(err(Errno::Ebadf)) };
     // SAFETY: running task on this CPU; preempt-off; sole reader of the fd_table slot for the scratch install.
     let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return Err(err(Errno::Ebadf)) };

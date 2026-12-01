@@ -31,7 +31,7 @@ pub struct ProcFdInfoDirInode {
 /// synthesises a body inode keyed on `(tid_opt, fd)`.
 struct FdInfoDirOps;
 impl InodeOps for FdInfoDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ProcFdInfoDirInode>().ok_or(VfsError::Einval)?;
         let fd: i32 = name.parse().map_err(|_| VfsError::Enoent)?;
         // Validate the fd exists for the resolved task now (ENOENT like
@@ -42,7 +42,7 @@ impl InodeOps for FdInfoDirOps {
         // pidfd `Pid:`) to everyone. Store `(tid_opt, fd)` and re-resolve
         // live in the body — matches Linux seq_file fdinfo.
         sched::proclink::proc_fd_file(d.tid_opt, fd).ok_or(VfsError::Enoent)?;
-        Ok(make_fdinfo_file(d.tid_opt, fd))
+        Ok(vfs::InodeHold::adopt(make_fdinfo_file(d.tid_opt, fd)))
     }
 }
 

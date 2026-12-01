@@ -1,33 +1,185 @@
-//! The mount's half of the volume's error history: adding an event to it, and
-//! handing a reader a snapshot of it.
-//!
-//! The rules about what an event does to the history live in `errstat`, which
-//! has no mount behind it and is answered under `cargo test`. What is here is
-//! the part that needs the live mount — the clock, and the lock.
-
+//! Filesystem failure disposition and the volume's single error-history owner.
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::errstat::{ErrEvent, ErrRecord};
+use crate::mount_opts::ErrorsPolicy;
 use crate::{Mount, MountError};
 
-impl Mount {
-    /// Add one filesystem error to this volume's history.
-    ///
-    /// The event carries no inode or block: the one place errors are reported
-    /// from is handed the failure, not the object it was found on, so a number
-    /// here would be invented. Zero is what the record means by "the site did
-    /// not name one".
-    /// # C: O(1)
-    pub(crate) fn record_error(&self, e: &MountError) {
-        let secs = vfs::inode_times::realtime_now_ns() / NS_PER_SEC;
-        self.err.lock().record(ErrEvent {
-            time_secs: secs,
-            ino:       0,
-            block:     0,
-            errcode:   crate::errstat::code_for(e),
-        });
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ErrorPhase { Preparation, Data, Metadata, Journal, Checkpoint, Cleanup }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ErrorDisposition { Recoverable, Policy, Abort }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ErrorAction { KeepGoing, StopWriting, Halt }
 
-    /// This volume's error history as it stands. # C: O(1)
-    pub fn error_record(&self) -> ErrRecord { *self.err.lock() }
+static WARNED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+const NS_PER_SEC: u64 = 1_000_000_000;
+
+/// The normal mount policy; forced abort overrides only continuation. # C: O(1)
+pub(crate) fn action_for(policy: ErrorsPolicy) -> ErrorAction {
+    match policy { ErrorsPolicy::Continue => ErrorAction::KeepGoing,
+        ErrorsPolicy::RemountRo => ErrorAction::StopWriting, ErrorsPolicy::Panic => ErrorAction::Halt }
 }
 
-const NS_PER_SEC: u64 = 1_000_000_000;
+/// Structural errors can be recognized without an operation phase. I/O errors
+/// require the producer's explicit disposition. # C: O(1)
+pub(crate) fn is_inconsistency(error: &MountError) -> bool {
+    use crate::dir::DirError;
+    use crate::InodeError;
+    matches!(error, MountError::CorruptExtentTree | MountError::BadChecksum
+        | MountError::Inode(InodeError::BadExtentMagic | InodeError::TooManyExtents)
+        | MountError::Superblock(_) | MountError::Gdt(_)
+        | MountError::Dir(DirError::Short | DirError::BadRecLen | DirError::Overrun | DirError::BadNameLen)
+        | MountError::DoubleFree | MountError::BadBlock)
+}
+
+/// Shared errno encoding for the thin VFS adapters. # C: O(1)
+pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
+    use vfs::VfsError as V;
+    match error {
+        MountError::NoSpace | MountError::DirFull => V::Enospc,
+        MountError::Dir(crate::dir::DirError::Exists) => V::Eexist,
+        MountError::ReadOnly | MountError::JournalAborted => V::Erofs,
+        MountError::NotDir => V::Enotdir,
+        MountError::Inode(crate::InodeError::BadLen) | MountError::UnsupportedFeature => V::Einval,
+        MountError::NotFound | MountError::DepthUnsupported | MountError::ExtentTreeFull | MountError::NotExtents => V::Eopnotsupp,
+        MountError::Quota(error) => error,
+        _ => V::Eio,
+    }
+}
+
+impl Mount {
+    /// Publish the one journal-aborted state and wake every admission waiter.
+    /// All abort causes converge here; no caller owns a shadow shutdown bit.
+    /// # C: O(1) + waiters
+    fn abort_journal(&self) {
+        self.journal_aborted.store(true, Ordering::Release);
+        self.batch_wait.wake_all();
+    }
+
+    /// Linux's `data_err=` is consulted only at file-data write completion.
+    /// It does not turn ordinary read errors or metadata errors into aborts.
+    /// # C: O(1)
+    pub(crate) fn data_write_error(&self, error: MountError) -> MountError {
+        if self.has_data_journal() && error == MountError::BlockIo
+            && self.behaviour().data_error == crate::mount_opts::DataErrorPolicy::Abort {
+            self.abort_journal();
+        }
+        error
+    }
+
+    /// Apply the explicit `abort` remount action after every other requested
+    /// transition has succeeded, matching ext4's last-step shutdown ordering.
+    /// # C: O(1)
+    pub(crate) fn force_journal_abort(&self) { self.abort_journal(); }
+
+    /// Decide at the failing owner before its journal handle stops. No I/O,
+    /// worker wait, state-spinlock or err-spinlock may span this call. A valid
+    /// recovery anchor may retain a recoverable cleanup error; a lost owner
+    /// must explicitly request Abort before publication can proceed.
+    /// # C: O(1) + error notification subscribers
+    pub(crate) fn filesystem_error(&self, error: MountError, phase: ErrorPhase, disposition: ErrorDisposition) -> MountError {
+        if disposition == ErrorDisposition::Recoverable { return error; }
+        let behaviour = self.behaviour();
+        let action = action_for(behaviour.errors);
+        if disposition == ErrorDisposition::Abort || action != ErrorAction::KeepGoing {
+            self.abort_journal();
+        }
+        self.record_error(&error);
+        #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
+        {
+            klog::write_raw(match phase { ErrorPhase::Preparation => b"[EXT4-ERROR preparation]",
+                ErrorPhase::Data => b"[EXT4-ERROR data]", ErrorPhase::Metadata => b"[EXT4-ERROR metadata]",
+                ErrorPhase::Journal => b"[EXT4-ERROR journal]", ErrorPhase::Checkpoint => b"[EXT4-ERROR checkpoint]",
+                ErrorPhase::Cleanup => b"[EXT4-ERROR cleanup]" });
+        }
+        #[cfg(not(any(feature = "debug-boot", feature = "debug-eio")))]
+        let _ = phase;
+        vfs::fire_fs_error(self.vfs_superblock().map_or(0, |sb| sb.s_dev), None, vfs_errno(error) as i32);
+        if behaviour.warn_on_error {
+            klog::warn::warn_on_once(true, &WARNED_ON_ERROR, "ext4: filesystem error on warn_on_error mount");
+        }
+        if action == ErrorAction::Halt { hal::kassert!(false, "ext4: panic forced after filesystem error"); }
+        error
+    }
+
+    /// Record a real filesystem event; pending persistence is independent of
+    /// normal/remount read-only flags and never supplies another history.
+    /// # C: O(1)
+    pub(crate) fn record_error(&self, error: &MountError) {
+        let seconds = vfs::inode_times::realtime_now_ns() / NS_PER_SEC;
+        self.err.lock().record(ErrEvent { time_secs: seconds, ino: 0, block: 0,
+            errcode: crate::errstat::code_for(error) });
+        self.error_record_dirty.store(true, Ordering::Release);
+    }
+
+    /// Snapshot the sole error-history owner. # C: O(1)
+    pub fn error_record(&self) -> ErrRecord { *self.err.lock() }
+
+    /// Persist pending history from the existing background/lifecycle owner.
+    /// Active mutation handles defer this work; no error callback waits for its
+    /// own handle. Dirty is taken BEFORE the snapshot so concurrent errors
+    /// leave the next persistence request visible.
+    /// # C: O(superblock + pending transaction I/O)
+    pub(crate) fn flush_error_history(&self) -> Result<(), MountError> {
+        if !self.error_record_dirty.load(Ordering::Acquire) || self.dev.is_read_only() || self.current_handle() { return Ok(()); }
+        let Some(_publisher) = self.begin_journal_commit() else { return Ok(()); };
+        // Error persistence only owns the recorded history and staged metadata.
+        // It cannot create allocation work by flushing unrelated dirty files.
+        let _updates = self.lock_journal_updates();
+        if !self.error_record_dirty.swap(false, Ordering::AcqRel) { return Ok(()); }
+        let record = self.error_record();
+        let result = if self.journal_aborted.load(Ordering::Acquire) { self.persist_error_history_direct(record) }
+            else { (|| {
+                self.commit_batch_inner()?;
+                self.checkpoint_pending()?;
+                let handle = self.begin_sealed_journal(crate::JournalCredits::new(1, 0))?;
+                let stamped = self.metadata_modify_ranges(&[(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)],
+                    |_, bytes| self.stamp_error_history(bytes, record));
+                drop(handle);
+                stamped?;
+                self.commit_batch_inner()?;
+                self.checkpoint_pending()
+            })() };
+        if result.is_err() { self.error_record_dirty.store(true, Ordering::Release); }
+        result
+    }
+
+    fn stamp_error_history(&self, bytes: &mut [u8], record: ErrRecord) -> Result<(), MountError> {
+        record.write_to(bytes)?;
+        let offset = crate::superblock::SB_OFF_STATE;
+        let state = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
+        bytes[offset..offset + 2].copy_from_slice(&(state | crate::superblock::EXT4_ERROR_FS).to_le_bytes());
+        crate::csum::stamp_superblock_csum(&self.sb, bytes);
+        Ok(())
+    }
+
+    /// An aborted transaction cannot publish its running_buffers while saving history.
+    /// Patch the fresh home superblock under its canonical buffer writer and
+    /// keep every recovery/state field other than the error bit intact.
+    fn persist_error_history_direct(&self, record: ErrRecord) -> Result<(), MountError> {
+        let bs = u64::from(self.sb.block_size);
+        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
+        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let _buffers = self.metadata_write_guards_for_lbas(&[lba]);
+        let mut bytes = super::io::read_byte_range(&*self.dev, lba * bs, bs as usize)?;
+        self.stamp_error_history(&mut bytes[offset..offset + crate::superblock::SUPERBLOCK_LEN], record)?;
+        if self.behaviour().barrier { super::write_durable_block(&*self.dev, lba * bs, &bytes, sched::ioprio::DEFAULT)?; }
+        else { super::io_write_byte_range(&*self.dev, lba * bs, &bytes)?; }
+        self.publish_home_metadata(&[crate::jbd2::StagedBlock { target_lba: lba, data: bytes }]);
+        Ok(())
+    }
+
+    /// Journal replay must not roll a newer, separately persisted error region
+    /// back to an older transaction's superblock bytes. The pre-replay history
+    /// is already retained in err; no wall-clock ordering is involved.
+    /// # C: O(1) metadata I/O
+    pub(crate) fn restore_error_history_after_replay(&self) -> Result<(), MountError> {
+        let record = self.error_record();
+        if record.count == 0 && self.sb.mount_state & crate::superblock::EXT4_ERROR_FS == 0 { return Ok(()); }
+        self.persist_error_history_direct(record)
+    }
+}
+
+#[cfg(test)]
+#[path = "errors/tests.rs"]
+mod tests;

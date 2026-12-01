@@ -83,12 +83,12 @@ fn sync_filesystem_aborts_before_wait_on_async_error() {
 fn drop_caches_reclaims_clean_keeps_busy_and_dirty() {
     let (sb, _ops) = build();
     // held: clean + referenced → busy, retained.
-    let held: InodeRef = sb.iget(11, || make_ramfile(11));
+    let held = sb.iget(11, || vfs::InodeHold::adopt(make_ramfile(11)));
     // clean + unreferenced → reclaimable.
-    drop(sb.iget(12, || make_ramfile(12)));
+    drop(sb.iget(12, || vfs::InodeHold::adopt(make_ramfile(12))));
     // dirty + unreferenced → retained: dirty it while held, then drop the caller's
     // `Arc` — the sb writeback list's strong pin (not the caller's) keeps it alive.
-    let dirty13: InodeRef = sb.iget(13, || make_ramfile(13));
+    let dirty13 = sb.iget(13, || vfs::InodeHold::adopt(make_ramfile(13)));
     sb.mark_inode_dirty(13, I_DIRTY_SYNC);
     drop(dirty13);
 

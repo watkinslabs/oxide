@@ -33,7 +33,7 @@ fn guard(ns: u64) -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -42,7 +42,7 @@ fn tdir(ino: u64) -> InodeRef {
 struct RFs { ino: u64 }
 impl FileSystem for RFs {
     fn name(&self) -> &str { "rfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir(self.ino))) }
 }
 
 /// All three root-truth encodings agree for a freshly attached root mount.

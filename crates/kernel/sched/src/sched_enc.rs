@@ -271,7 +271,7 @@ impl crate::task::Task {
     }
 
     /// Current validated Linux scheduler policy code. # C: O(1)
-    pub fn sched_policy_code(&self) -> u32 { self.sched.priority_snapshot().policy.code() }
+    pub fn sched_policy_code(&self) -> u32 { self.sched.policy_generation().0 }
 
     /// Policy plus the exact published configuration generation used by a
     /// syscall's optimistic validation pass. The stable commit rejects either

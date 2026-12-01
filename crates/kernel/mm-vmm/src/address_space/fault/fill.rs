@@ -28,7 +28,7 @@ impl AddressSpace {
         M:  MmuOps,
         A:  FnMut() -> Option<u64>,
         DR: FnMut(u64),
-        SR: FnMut(u64, &alloc::sync::Arc<crate::AnonVma>, u32),
+        SR: FnMut(u64, &alloc::sync::Arc<crate::AnonVma>, u64),
         IR: FnMut(u64),
         CA: FnMut() -> KResult<()>,
         UA: FnMut(),
@@ -61,9 +61,10 @@ impl AddressSpace {
         // Speculative neighbour installs are suppressed while a monitor watches
         // the range: they publish ordinary leaves over addresses the monitor
         // armed, dropping barriers no fault ever touched.
-        let around_ok = !crate::uffd::fault_around_disabled(vma.flags & VmaFlags::UFFD_MASK);
+        let around_ok = access != FaultAccess::Dump && !crate::uffd::fault_around_disabled(vma.flags & VmaFlags::UFFD_MASK);
 
         match &vma.backing {
+            VmaBacking::Anonymous if access == FaultAccess::Dump => Err(Error::Fault),
             VmaBacking::Anonymous => {
                 // SAFETY: forwards the live MMU and PMM callbacks unchanged.
                 unsafe { self.handle_anonymous_not_present::<M, _, _, _, _, _>(
@@ -151,13 +152,12 @@ impl AddressSpace {
                 // whose BSS tail this arm just zeroed; it is unpublished and solely owned
                 // here, and dropped with `dec_ref` if the install loses the race.
                 let installed = unsafe {
-                    self.map_if_absent::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
+                    self.map_if_absent::<M>(&vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
                 };
-                if !installed {
+                if installed != Ok(true) {
                     dec_ref(pa);
-                    return Ok(());
+                    return installed.map(|_| ());
                 }
-                self.accounting.install_pte(&vma);
                 Ok(())
             }
             VmaBacking::File { backing, off: backing_off } => unsafe {

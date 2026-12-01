@@ -8,7 +8,7 @@ mod exec;
 pub mod group_acct;
 pub mod shared_signal;
 use crate::pid::PidIdentity;
-use crate::task::PosixTimer;
+use crate::timer_model::slots::TimerTable;
 use crate::Task;
 /// Reserved initial bit for the native Windows diagnostic event set.
 pub const NT_WINDOWS_MILESTONE_INITIAL: u8 = 1;
@@ -31,7 +31,7 @@ pub struct ThreadGroup {
     /// They previously lived on the *leader's* `Task` and every access resolved
     /// the leader through the global task registry: `timer_owner` →
     /// `registry::lookup` → `REG.lock()` plus an O(N) scan. Two hard-IRQ paths
-    /// did that on EVERY tick (`deadline::rearm_local`, `cpustat::charge_current_tick`)
+    /// did that on EVERY tick (`deadline::rearm_local`, `cpustat::account_timer_irq`)
     /// for any thread that is not its group leader — i.e. constantly. `REG` is a
     /// plain lock held by fork/exit/execve with IRQs enabled, so the tick could
     /// preempt a holder and wedge that CPU permanently (`06§3.1`).
@@ -47,7 +47,7 @@ pub struct ThreadGroup {
     /// its own slab with no per-process ceiling, so a fixed array would EAGAIN
     /// a process that legitimately holds more timers than the initial working
     /// set.
-    pub posix_timers: UnsafeCell<Vec<PosixTimer>>,
+    pub posix_timers: UnsafeCell<TimerTable>,
     /// Process-wide resource limits (Linux `signal_struct.rlim`). 16 slots
     /// indexed by `RLIMIT_*`, each `(cur, max)`.
     ///
@@ -91,7 +91,7 @@ pub struct ThreadGroup {
     /// stream the launcher opened under its own credentials in its own
     /// namespaces. Retaining the open file, rather than a pathname, is what
     /// keeps the kernel from resolving a per-user socket as root.
-    pub nt_registry_endpoint: Spinlock<Option<Arc<vfs::File>>, TaskListClass>,
+    pub nt_registry_endpoint: Spinlock<Option<vfs::FileRef>, TaskListClass>,
     /// Serializes one registry request/response exchange at a time over the
     /// single process-owned endpoint, so concurrent NT threads cannot
     /// interleave frames on the shared connection.
@@ -244,6 +244,7 @@ pub struct ThreadGroup {
     /// which owes that group SIGHUP+SIGCONT — without it a job stopped at the
     /// instant of a carrier drop stays stopped with nothing able to resume it.
     tty_old_pgrp: Spinlock<Option<Arc<PidIdentity>>, TaskListClass>,
+    pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     user_ns: AtomicU64,
     system_ns: AtomicU64,
     /// Linux `signal_struct::sum_sched_runtime` — the process-wide scheduler
@@ -288,7 +289,7 @@ impl ThreadGroup {
             pgrp: Spinlock::new(Arc::clone(&leader)),
             session: Spinlock::new(Arc::clone(&leader)),
             leader,
-            posix_timers: UnsafeCell::new(alloc::vec![PosixTimer::default(); PosixTimer::SLOTS]),
+            posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_window_station: Spinlock::new(None),
@@ -332,6 +333,7 @@ impl ThreadGroup {
             signalfd_poll: alloc::sync::Arc::new(vfs::PollSubscribers::new()),
             ctty: Spinlock::new(None),
             tty_old_pgrp: Spinlock::new(None),
+            prev_cputime: crate::cpustat::PreviousCpuTime::new(),
             user_ns: AtomicU64::new(0),
             system_ns: AtomicU64::new(0),
             sched_runtime_ns: AtomicU64::new(0),
@@ -379,10 +381,10 @@ impl ThreadGroup {
         *self.nt_bootstrap.lock() = image.map(|bytes| Arc::<[u8]>::from(bytes));
     }
     /// Return the process-owned connected registry endpoint. # C: O(1)
-    pub fn nt_registry_endpoint(&self) -> Option<Arc<vfs::File>> { self.nt_registry_endpoint.lock().clone() }
+    pub fn nt_registry_endpoint(&self) -> Option<vfs::FileRef> { self.nt_registry_endpoint.lock().clone() }
     /// Install or clear the endpoint admitted for this NT process. The pin on
     /// the open file outlives the launcher's descriptor table. # C: O(1)
-    pub fn set_nt_registry_endpoint(&self, file: Option<Arc<vfs::File>>) {
+    pub fn set_nt_registry_endpoint(&self, file: Option<vfs::FileRef>) {
         *self.nt_registry_endpoint.lock() = file;
     }
     /// The process' `signalfd` readiness source, handed to every thread's

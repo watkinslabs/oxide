@@ -96,6 +96,10 @@ mod namei_common {
     pub(crate) fn read_user_path(_ptr: u64) -> Result<alloc::string::String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
+    pub(crate) fn read_user_path_buffered(ptr: u64, _buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+        read_user_path_allow_empty(ptr).map(alloc::borrow::Cow::Owned)
+    }
+
     pub(crate) fn read_user_path_allow_empty(_ptr: u64) -> Result<alloc::string::String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
@@ -152,10 +156,10 @@ fn build_root() -> std::sync::Arc<Dentry> {
 }
 
 fn root_vfs_path(root_dentry: &std::sync::Arc<Dentry>) -> VfsPath {
-    VfsPath { mnt_id: 1, dentry: root_dentry.clone(), inode: root_dentry.inode().unwrap(), last_component: None }
+    VfsPath::new(0, root_dentry.clone(), root_dentry.inode().unwrap(), None).unwrap()
 }
 
-fn mk_file(_ino: u64, inode: InodeRef) -> std::sync::Arc<File> {
+fn mk_file(_ino: u64, inode: InodeRef) -> vfs::FileRef {
     let dentry = Dentry::new_root(inode.clone());
     File::new(inode, dentry, OpenFlags::O_RDWR)
 }
@@ -174,7 +178,7 @@ fn absolute_path_ignores_non_directory_dirfd() {
 
     let p = at::resolve_at_path_cred(non_dir_fd, "/thing", LookupFlags::default(), vfs::Cred::root())
         .expect("absolute path resolves through the real root; dirfd is ignored");
-    assert_eq!(p.inode.ino(), 50);
+    assert_eq!(p.inode().ino(), 50);
     reset();
 }
 
@@ -190,7 +194,7 @@ fn absolute_path_ignores_invalid_dirfd() {
 
     let p = at::resolve_at_path_cred(99, "/thing", LookupFlags::default(), vfs::Cred::root())
         .expect("absolute path resolves without ever fetching dirfd 99");
-    assert_eq!(p.inode.ino(), 50);
+    assert_eq!(p.inode().ino(), 50);
     reset();
 }
 

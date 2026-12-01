@@ -15,7 +15,7 @@ use vfs::inode_ops::{CreateCtx, InodeOps};
 use vfs::setattr::Iattr;
 use vfs::types::{FileType, S_IFMT};
 use vfs::xattr::XattrError;
-use vfs::{Idmap, Inode, InodeRef, KResult, VfsError, MAY_READ, MAY_WRITE};
+use vfs::{Idmap, Inode, InodeHold, InodeRef, KResult, VfsError, MAY_READ, MAY_WRITE};
 
 use crate::copyup;
 use crate::dirops::create::{create, creating_whiteout_refused, New};
@@ -85,7 +85,7 @@ pub(crate) fn copy_up_with_data(inode: &Inode) -> Result<(), Errno> {
 
 impl OvlOps {
     /// Resolve `name` and build its overlay inode. # C: O(layers)
-    fn child(&self, name: &str, this: &OvlInode) -> KResult<InodeRef> {
+    fn child(&self, name: &str, this: &OvlInode) -> KResult<InodeHold> {
         let parent = this.entry();
         let found = lookup(&this.stack, &parent, &this.stack.root, name).map_err(to_vfs)?;
         let entry = found.ok_or(VfsError::Enoent)?;
@@ -94,19 +94,59 @@ impl OvlOps {
 
     /// Create one object of any kind, having first put the parent in the
     /// writable layer. # C: O(depth)
-    fn make(&self, inode: &Inode, name: &str, what: New) -> KResult<InodeRef> {
+    fn make(&self, inode: &Inode, name: &str, what: New) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let parent = this.entry();
         let merges = !parent.lower.is_empty();
-        create(&this.stack, &parent, name, what, merges).map_err(to_vfs)?;
+        drop(create(&this.stack, &parent, name, what, merges).map_err(to_vfs)?);
         refresh(inode);
         self.child(name, this)
     }
 }
 
 impl InodeOps for OvlOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn get_inode_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType)
+        -> KResult<Option<Vec<vfs::posix_acl::AclEntry>>> {
+        let this = ovl(inode)?;
+        let real = this.real().ok_or(VfsError::Eio)?;
+        let map = this.real_idmap().ok_or(VfsError::Eio)?;
+        let Some(acl) = real.get_inode_acl(ty)? else { return Ok(None); };
+        let mut acl = acl.to_vec();
+        for entry in &mut acl {
+            entry.id = match entry.tag {
+                vfs::posix_acl::ACL_USER => map.map_out_uid(entry.id),
+                vfs::posix_acl::ACL_GROUP => map.map_out_gid(entry.id),
+                _ => continue,
+            };
+        }
+        Ok(Some(acl))
+    }
+
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &CreateCtx<'_>) -> KResult<()> {
+        copy_up_chain(inode).map_err(|_| VfsError::Eio)?;
+        let this = ovl_of(inode).ok_or(VfsError::Eio)?;
+        let real = this.entry().upper.ok_or(VfsError::Eio)?;
+        let map = this.stack.upper.as_ref().ok_or(VfsError::Erofs)?.root.idmap();
+        let mut acl = acl;
+        if let Some(entries) = acl.as_mut() {
+            for entry in entries {
+                entry.id = match entry.tag {
+                    vfs::posix_acl::ACL_USER => map.map_in_uid(entry.id),
+                    vfs::posix_acl::ACL_GROUP => map.map_in_gid(entry.id),
+                    _ => continue,
+                };
+                if entry.id == u32::MAX { return Err(VfsError::Eoverflow); }
+            }
+        }
+        let real_ctx = CreateCtx { idmap: &map, cred: ctx.cred, umask: ctx.umask };
+        let result = real.set_posix_acl(ty, acl, &real_ctx);
+        refresh(inode);
+        result
+    }
+
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeHold> {
         self.child(name, ovl(inode)?)
     }
 
@@ -114,9 +154,9 @@ impl InodeOps for OvlOps {
     /// inode with the mount owner retained by `override_creds`. A lower file
     /// opened for write also has to be readable by that owner because copy-up
     /// may need to read its contents first. # C: O(ngroups)
-    fn permission(&self, inode: &Inode, mask: u32, cred: &vfs::Cred) -> KResult<()> {
+    fn permission(&self, idmap: &Idmap, inode: &Inode, mask: u32, cred: &vfs::Cred) -> KResult<()> {
         let this = ovl(inode)?;
-        vfs::generic_permission(inode, mask, cred)?;
+        vfs::generic_permission_idmapped(idmap, inode, mask, cred)?;
         let real = this.real().ok_or(VfsError::Eio)?;
         let mut real_mask = mask;
         if this.entry().upper.is_none()
@@ -128,14 +168,18 @@ impl InodeOps for OvlOps {
         }
         let owner = if this.stack.config.override_creds { this.stack.creator_cred.clone() }
             else { cred.clone() };
-        vfs::inode_permission(&real, real_mask, &owner)
+        let entry = this.entry();
+        let layer = if entry.upper.is_some() { this.stack.upper.clone() }
+            else { entry.lower_top().map(|path| path.layer.clone()) }.ok_or(VfsError::Eio)?;
+        let map = layer.root.idmap();
+        vfs::inode_permission_idmapped(&map, &real, real_mask, &owner)
     }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         self.make(inode, name, New::File(mode))
     }
 
-    fn tmpfile(&self, inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let upper_dir = this.entry().upper.ok_or(VfsError::Erofs)?;
@@ -158,7 +202,7 @@ impl InodeOps for OvlOps {
         real.fiemap(start, len, emit)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         self.make(inode, name, New::Dir(mode & !(S_IFMT as u32)))
     }
 
@@ -231,11 +275,13 @@ impl InodeOps for OvlOps {
         ovl(inode)?.real().ok_or(VfsError::Einval)?.get_link()
     }
 
-    fn getattr(&self, inode: &Inode, idmap: &Idmap, mask: u32, flags: u32) -> vfs::getattr::Kstat {
-        let mut st = match ovl_of(inode).and_then(|o| o.real()) {
-            Some(r) => r.getattr_mask(idmap, mask, flags),
-            None => return vfs::getattr::Kstat::default(),
-        };
+    fn getattr(&self, inode: &Inode, idmap: &Idmap, _sb: Option<&vfs::superblock::SuperBlock>, mask: u32, flags: u32) -> vfs::getattr::Kstat {
+        let Some(this) = ovl_of(inode) else { return vfs::getattr::Kstat::default(); };
+        let Some(real) = this.real() else { return vfs::getattr::Kstat::default(); };
+        let Some(real_map) = this.real_idmap() else { return vfs::getattr::Kstat::default(); };
+        let mut st = real.getattr_mask(&vfs::IDENTITY, mask, flags);
+        st.uid = idmap.map_out_uid_munged(real_map.map_out_uid(real.uid().unwrap_or(0)));
+        st.gid = idmap.map_out_gid_munged(real_map.map_out_gid(real.gid().unwrap_or(0)));
         // The merge is invisible to `stat` except here: the identity is the
         // overlay's, so a copy-up does not change it.
         st.ino = inode.ino();
@@ -250,7 +296,13 @@ impl InodeOps for OvlOps {
         }
         let this = ovl(inode)?;
         let real = this.entry().upper.ok_or(VfsError::Erofs)?;
-        real.setattr(idmap, ia)?;
+        let map = this.stack.upper.as_ref().ok_or(VfsError::Erofs)?.root.idmap();
+        let mut actual = *ia;
+        if ia.valid & vfs::ATTR_UID != 0 { actual.uid = idmap.map_in_uid(ia.uid); }
+        if ia.valid & vfs::ATTR_GID != 0 { actual.gid = idmap.map_in_gid(ia.gid); }
+        if (ia.valid & vfs::ATTR_UID != 0 && map.map_in_uid(actual.uid) == u32::MAX)
+            || (ia.valid & vfs::ATTR_GID != 0 && map.map_in_gid(actual.gid) == u32::MAX) { return Err(VfsError::Eoverflow); }
+        real.setattr(&map, &actual)?;
         refresh(inode);
         Ok(())
     }
@@ -274,7 +326,9 @@ impl InodeOps for OvlOps {
         -> Result<Vec<u8>, XattrError> {
         let this = ovl_of(inode).ok_or(XattrError::NotSup)?;
         if xattr::is_private(&this.stack.config, name) { return Err(XattrError::NotFound); }
-        this.real().ok_or(XattrError::NotSup)?.getxattr_with_ctx(name, ctx)
+        let map = this.real_idmap().ok_or(XattrError::NotSup)?;
+        let actual = CreateCtx { idmap: &map, cred: ctx.cred, umask: ctx.umask };
+        this.real().ok_or(XattrError::NotSup)?.getxattr_with_ctx(name, &actual)
     }
 
     fn setxattr(&self, inode: &Inode, name: &str, value: Vec<u8>, create: bool, replace: bool)
@@ -294,7 +348,9 @@ impl InodeOps for OvlOps {
         if xattr::is_private(&this.stack.config, name) { return Err(XattrError::NotSup); }
         copy_up_chain(inode).map_err(|_| XattrError::NotSup)?;
         let real = this.entry().upper.ok_or(XattrError::NotSup)?;
-        let r = real.setxattr_with_ctx(name, value, create, replace, ctx);
+        let map = this.stack.upper.as_ref().ok_or(XattrError::NotSup)?.root.idmap();
+        let real_ctx = CreateCtx { idmap: &map, cred: ctx.cred, umask: ctx.umask };
+        let r = real.setxattr_with_ctx(name, value, create, replace, &real_ctx);
         refresh(inode);
         r
     }
@@ -311,7 +367,9 @@ impl InodeOps for OvlOps {
         let this = ovl_of(inode).ok_or(XattrError::NotSup)?;
         if xattr::is_private(&this.stack.config, name) { return Err(XattrError::NotFound); }
         copy_up_chain(inode).map_err(|_| XattrError::NotSup)?;
-        this.entry().upper.ok_or(XattrError::NotSup)?.removexattr_with_ctx(name, ctx)
+        let map = this.stack.upper.as_ref().ok_or(XattrError::NotSup)?.root.idmap();
+        let real_ctx = CreateCtx { idmap: &map, cred: ctx.cred, umask: ctx.umask };
+        this.entry().upper.ok_or(XattrError::NotSup)?.removexattr_with_ctx(name, &real_ctx)
     }
 
     fn listxattr(&self, inode: &Inode) -> Result<Vec<String>, XattrError> {
@@ -327,7 +385,9 @@ impl InodeOps for OvlOps {
         -> Result<Vec<String>, XattrError> {
         let this = ovl_of(inode).ok_or(XattrError::NotSup)?;
         let real = this.real().ok_or(XattrError::NotSup)?;
-        let names = real.listxattr_with_ctx(ctx)?;
+        let map = this.real_idmap().ok_or(XattrError::NotSup)?;
+        let actual = CreateCtx { idmap: &map, cred: ctx.cred, umask: ctx.umask };
+        let names = real.listxattr_with_ctx(&actual)?;
         Ok(names.into_iter().filter(|n| !xattr::is_private(&this.stack.config, n)).collect())
     }
 
@@ -351,7 +411,7 @@ pub fn has_marker(inode: &Inode, m: crate::uapi::Marker) -> bool {
 /// The real object an operation on `inode` reaches, for a caller outside this
 /// module. `data` selects the one holding the contents rather than the
 /// metadata, which differ on a metadata-only object. # C: O(1)
-pub fn real_of(inode: &Inode, data: bool) -> Option<InodeRef> {
+pub fn real_of(inode: &Inode, data: bool) -> Option<InodeHold> {
     let o = ovl_of(inode)?;
     if data { o.realdata() } else { o.real() }
 }

@@ -1,9 +1,9 @@
 use super::*;
 use namespace_identity::NamespaceRef;
 
-fn inode_file(inode: InodeRef) -> Arc<vfs::File> {
-    let dentry = vfs::Dentry::new(None, String::from("nsfs"), inode.clone());
-    vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDONLY)
+fn inode_file(inode: InodeHold) -> vfs::FileRef {
+    let dentry = vfs::Dentry::new(None, String::from("nsfs"), Arc::clone(&inode));
+    vfs::File::new(Arc::clone(&inode), dentry, vfs::OpenFlags::O_RDONLY)
 }
 
 fn uts_owner() -> NamespaceRef {
@@ -11,7 +11,7 @@ fn uts_owner() -> NamespaceRef {
     namespace_identity::allocate(NamespaceKind::Uts, user, None).unwrap()
 }
 
-fn ns_file(owner: NamespaceRef) -> Arc<vfs::File> {
+fn ns_file(owner: NamespaceRef) -> vfs::FileRef {
     inode_file(ns_node(&NsInode::new(NsKind::Uts, NsOwner::Uts(owner))))
 }
 
@@ -21,10 +21,8 @@ fn task(tid: u32, name: &'static str) -> sched::Task {
     task
 }
 
-fn proc_ns_file(source: &sched::Task, kind: NsKind) -> Arc<vfs::File> {
-    let link = ns_inode_for(source, kind).unwrap();
-    let captured = link.private::<NsInode>().unwrap();
-    inode_file(ns_node(captured))
+fn proc_ns_file(source: &sched::Task, kind: NsKind) -> vfs::FileRef {
+    inode_file(ns_fd_inode_for(source, kind).unwrap())
 }
 
 fn identity_owner(ns: &NsInode) -> &NamespaceRef {
@@ -211,7 +209,10 @@ fn nsfd_only_owner_retains_uts_state_until_close() {
     drop(retained);
     assert!(isolation.uts_state(id));
 
-    fdt.close(fd).unwrap();
+    // This assertion is specifically about final object destruction. Normal
+    // close may defer the last fput, just as Linux does, so use the explicit
+    // synchronous close test hook before checking the weak owner/finalizer.
+    fdt.close_sync(fd).unwrap();
     assert!(weak.upgrade().is_none());
     assert!(!isolation.uts_state(id));
 }

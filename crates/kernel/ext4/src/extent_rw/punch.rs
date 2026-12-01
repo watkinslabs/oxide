@@ -1,42 +1,55 @@
 // fallocate PUNCH_HOLE — deallocate a byte range, turning it into holes.
 // Whole blocks fully inside the range are freed and removed from the extent
 // tree; partial-block edges are zeroed in place (Linux `ext4_punch_hole`).
-// The extent tree is rebuilt from the surviving runs (general across depth 0/1).
+// Only intersecting paths are prepared; mapping and bitmap retirement publish together.
 
-use crate::inode::{self, Extent, I_BLOCK_LEN};
+mod cursor;
+mod clusters;
+mod plan;
+mod publish;
+mod tree;
+mod window;
+pub(in crate::extent_rw) use plan::Change;
+
+use crate::inode::{self, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
-use crate::balloc::reserve::ReserveFlags;
 use alloc::vec::Vec;
 
-use super::records::extent_run as mk_extent;
+/// A request reaching EOF removes the containing allocation block, while
+/// KEEP_SIZE preserves the byte EOF. Requests wholly past EOF do no work.
+/// # C: O(1)
+pub(in crate::extent_rw) fn punch_end(size: u64, offset: u64, len: u64, block_size: u64)
+    -> Result<Option<u64>, MountError>
+{
+    if len == 0 || offset >= size { return Ok(None); }
+    let end = offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?;
+    let end = if end >= size { size.div_ceil(block_size).checked_mul(block_size)
+        .ok_or(MountError::Inode(inode::InodeError::BadLen))? } else { end };
+    Ok(Some(end))
+}
 
 impl Mount {
     /// fallocate `FALLOC_FL_PUNCH_HOLE` (always with KEEP_SIZE): deallocate
     /// `[offset, offset+len)`, leaving holes that read as zeros. File size is
     /// unchanged. # C: O(N_extents) + O(freed blocks) I/O
     pub fn punch_hole_inode(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.punch_hole_inner(ino, offset, len))
+
+        self.punch_hole_progress(ino, offset, len, &mut super::ZeroedBytes::default())
     }
 
-    fn punch_hole_inner(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
+    /// # C: O(visited mapping windows + retirement I/O)
+    pub(crate) fn punch_hole_progress(&self, ino: u32, offset: u64, len: u64, done: &mut super::ZeroedBytes)
+        -> Result<(), MountError> {
         if len == 0 { return Ok(()); }
         let bs = self.sb.block_size as u64;
         let mut inode = self.read_inode(ino)?;
         // Linux converts inline data before punch-hole. Falling through to
         // the legacy owner would interpret payload bytes as block pointers.
         if inode.i_flags & inode::EXT4_INLINE_DATA_FL != 0 {
-            self.convert_inline_data(ino, &inode, 0, &[])?;
+            self.convert_range_inline(&inode, None)?;
             inode = self.read_inode(ino)?;
         }
-        if inode.i_flags & inode::EXT4_EXTENTS_FL == 0 {
-            return self.punch_legacy_inode_inner(ino, offset, len);
-        }
-        let size = inode.size;
-        let end = core::cmp::min(
-            offset.checked_add(len).ok_or(MountError::Inode(inode::InodeError::BadLen))?,
-            size,
-        );
-        if offset >= end { return Ok(()); }
+        let Some(end) = punch_end(inode.size, offset, len, bs)? else { return Ok(()); };
 
         // Linux ext4_punch_hole discards inode-local preallocation before it
         // changes the extent layout.  Otherwise a retained tail can remain
@@ -48,163 +61,74 @@ impl Mount {
         let first_full = offset.div_ceil(bs);
         let last_full_excl = end / bs;
         let left_end = core::cmp::min(end, first_full * bs);
-        if offset < left_end {
-            self.write_at(ino, offset, &alloc::vec![0u8; (left_end - offset) as usize])?;
-        }
-        let right_start = core::cmp::max(offset, last_full_excl * bs);
-        if right_start < end {
-            self.write_at(ino, right_start, &alloc::vec![0u8; (end - right_start) as usize])?;
-        }
+        self.zero_block_part(&inode, offset, left_end - offset)?;
+        done.head = offset..left_end;
+        let right_start = left_end.max(last_full_excl * bs);
+        self.zero_block_part(&inode, right_start, end - right_start)?;
 
+        done.tail = right_start..end;
         if first_full < last_full_excl {
-            self.punch_blocks_rebuild(ino, first_full as u32, (last_full_excl - 1) as u32)?;
+            let mut retired_from = None;
+            let result = self.retire_extent_windows(ino, first_full..last_full_excl, None, None, true,
+                &mut None, &mut retired_from);
+            if let Some(first) = retired_from { done.blocks = first * bs..last_full_excl * bs; }
+            result?;
         }
         Ok(())
     }
 
-    /// Remove whole logical blocks `[first, last]` from the extent tree: collect
-    /// every data run, free the OLD extent-tree metadata nodes, subtract the
-    /// punched range (freeing the physical blocks + splitting straddling
-    /// extents), then rebuild the tree from the survivors.
-    fn punch_blocks_rebuild(&self, ino: u32, first: u32, last: u32) -> Result<(), MountError> {
-        let (mut ibytes, _off) = self.read_inode_bytes(ino)?;
-        let mut i_block = [0u8; I_BLOCK_LEN];
-        i_block.copy_from_slice(&ibytes[0x28..0x28 + I_BLOCK_LEN]);
-        let hdr = inode::parse_extent_header(&i_block)?;
-
-        let runs = self.collect_phys_extents(&i_block)?;
-        let mut meta_to_free = Vec::new();
-        self.collect_extent_meta(&i_block, &hdr, &mut meta_to_free)?;
-
-        let (ps, pe) = (first, last + 1);
-        let mut out: Vec<Extent> = Vec::new();
-        let mut data_to_free = Vec::new();
-        for r in runs {
-            let es = r.logical;
-            let ee = r.logical + r.len;
-            let is = es.max(ps);
-            let ie = ee.min(pe);
-            if is >= ie {
-                out.push(mk_extent(r.logical, r.phys, r.len, r.unwritten));
-                continue;
-            }
-            for b in is..ie { data_to_free.push(r.phys + (b - es) as u64); }
-            if is > es { out.push(mk_extent(es, r.phys, is - es, r.unwritten)); }
-            if ie < ee { out.push(mk_extent(ie, r.phys + (ie - es) as u64, ee - ie, r.unwritten)); }
-        }
-        out.sort_unstable_by_key(|e| e.block);
-        let (old_sectors, sectors) = self.write_extent_tree(ino, &mut ibytes, &out)?;
-        for b in data_to_free.into_iter().chain(meta_to_free.into_iter()) {
-            if let Err(e) = self.free_block(b) {
-                return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
-            }
-        }
-        Ok(())
+    /// Remove whole logical blocks without rebuilding untouched extent paths.
+    /// # C: O(affected extent nodes + freed blocks)
+    pub(super) fn remove_extent_blocks(&self, ino: u32, first: u32, last: u32) -> Result<(u64, u64), MountError> {
+        self.mutate_extent_range(ino, Change::Punch { first: u64::from(first), end: u64::from(last) + 1 },
+            None, None, true)
     }
 
     /// Collect ONLY the extent-tree metadata node blocks (interior + leaf), not
     /// data blocks. No-op for a depth-0 inline tree. # C: O(tree) block reads
-    pub(super) fn collect_extent_meta(&self, i_block: &[u8; I_BLOCK_LEN], hdr: &inode::ExtentHeader, out: &mut Vec<u64>) -> Result<(), MountError> {
-        if hdr.depth == 0 { return Ok(()); }
-        for i in 0..hdr.entries {
-            if let Some(idx) = inode::parse_extent_idx(i_block, hdr, i) {
-                self.collect_meta_subtree(idx.leaf_lba(), hdr.depth - 1, out)?;
-            }
-        }
-        Ok(())
+    pub(super) fn collect_extent_meta(&self, ino: u32, generation: u32, i_block: &[u8; I_BLOCK_LEN],
+        hdr: &inode::ExtentHeader, out: &mut Vec<u64>) -> Result<(), MountError>
+    {
+        self.extent_storage_blocks(ino, generation, i_block, *hdr,
+            &mut |block| out.push(block), &mut |_| {}).map(|_| ())
     }
 
-    fn collect_meta_subtree(&self, lba: u64, depth: u16, out: &mut Vec<u64>) -> Result<(), MountError> {
-        if depth > 0 {
-            let buf = self.read_metadata_block(lba)?;
-            let chdr = inode::parse_extent_header_slice(&buf)?;
-            for i in 0..chdr.entries {
-                if let Some(idx) = inode::parse_extent_idx_slice(&buf, &chdr, i) {
-                    self.collect_meta_subtree(idx.leaf_lba(), depth - 1, out)?;
-                }
-            }
-        }
-        out.push(lba);
-        Ok(())
+    /// Complete geometry is needed during replay inode reconstruction, not
+    /// ordinary range mutations. Share its checked walk with metadata collection.
+    /// # C: O(extent tree nodes + records)
+    pub(super) fn extent_tree_sectors(&self, ino: u32, generation: u32, root: &[u8; I_BLOCK_LEN]) -> Result<u64, MountError> {
+        let hdr = inode::parse_extent_header(root)?;
+        let mut extents = Vec::new();
+        let mut metadata = 0u64;
+        self.extent_storage_blocks(ino, generation, root, hdr,
+            &mut |_| metadata += 1, &mut |extent| extents.push(extent))?;
+        let data = clusters::extent_cluster_count(&self.sb, &extents)?;
+        data.checked_add(metadata).and_then(|clusters|
+            clusters.checked_mul(self.sb.sectors_per_cluster())).ok_or(MountError::BadBlock)
     }
 
-    /// Rebuild the inode's extent tree from a sorted extent list: inline (depth
-    /// 0) for ≤4 extents, else depth-1 leaves under an inline root (≤4 leaves).
-    /// Recomputes `i_blocks` and persists the inode. A list too large for a
-    /// depth-1 tree (very fragmented, >4·leaf_max extents) is `ExtentTreeFull`.
-    pub(super) fn write_extent_tree(&self, ino: u32, ibytes: &mut Vec<u8>, extents: &[Extent]) -> Result<(u32, u32), MountError> {
-        let bs = self.sb.block_size as usize;
-        let gen = Self::inode_generation(ibytes);
-        let mut i_block = [0u8; I_BLOCK_LEN];
-
-        if extents.len() <= 4 {
-            let hdr = inode::ExtentHeader {
-                magic: inode::EXT4_EXT_MAGIC, entries: extents.len() as u16, max: 4, depth: 0, generation: 0,
-            };
-            inode::write_extent_header(&mut i_block, &hdr);
-            for (i, e) in extents.iter().enumerate() { inode::write_inline_extent(&mut i_block, i as u16, e); }
-        } else {
-            let leaf_max = crate::csum::extent_block_max(&self.sb, bs) as usize;
-            let nleaves = extents.len().div_ceil(leaf_max);
-            if nleaves > 4 { return Err(MountError::ExtentTreeFull); }
-            let hint = self.extent_hint_group(extents, extents[0].block);
-            let mut root_hdr_written = false;
-            let root_hdr = inode::ExtentHeader {
-                magic: inode::EXT4_EXT_MAGIC, entries: nleaves as u16, max: 4, depth: 1, generation: 0,
-            };
-            let new_meta = match self.alloc_blocks_flags(hint, nleaves as u32, ReserveFlags::METADATA_NOFAIL) {
-                Ok(meta) if meta.len() == nleaves => meta,
-                Ok(meta) => {
-                    self.free_allocated_blocks(&meta);
-                    return Err(MountError::NoSpace);
-                }
-                Err(e) => return Err(e),
-            };
-            for (li, (chunk, &leaf_lba)) in extents.chunks(leaf_max).zip(new_meta.iter()).enumerate() {
-                let mut leaf_buf = alloc::vec![0u8; bs];
-                let lhdr = inode::ExtentHeader {
-                    magic: inode::EXT4_EXT_MAGIC, entries: chunk.len() as u16,
-                    max: crate::csum::extent_block_max(&self.sb, bs), depth: 0, generation: 0,
-                };
-                Self::write_slice_extents(&mut leaf_buf, lhdr, chunk);
-                if let Err(e) = self.write_extent_block(ino, gen, leaf_lba, &mut leaf_buf) {
-                    self.free_allocated_blocks(&new_meta);
-                    return Err(e);
-                }
-                if !root_hdr_written { inode::write_extent_header(&mut i_block, &root_hdr); root_hdr_written = true; }
-                inode::write_extent_idx(&mut i_block, li as u16, &Self::idx_for_lba(chunk[0].block, leaf_lba));
-            }
-            let sectors = match self.count_all_sectors(&i_block) {
-                Ok(sectors) => sectors.saturating_add(super::external_xattr_sectors(&self.sb, ibytes)),
-                Err(e) => {
-                    self.free_allocated_blocks(&new_meta);
-                    return Err(e);
-                }
-            };
-            let old_sectors = u32::from_le_bytes([ibytes[0x1C], ibytes[0x1D], ibytes[0x1E], ibytes[0x1F]]);
-            if let Err(e) = self.account_i_blocks_delta(ino, old_sectors, sectors) {
-                self.free_allocated_blocks(&new_meta);
-                return Err(e);
-            }
-            ibytes[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());
-            ibytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
-            if let Err(e) = self.write_inode_bytes_data(ino, ibytes) {
-                self.free_allocated_blocks(&new_meta);
-                return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
-            }
-            return Ok((old_sectors, sectors));
+    fn extent_storage_blocks(&self, ino: u32, generation: u32, bytes: &[u8],
+        hdr: inode::ExtentHeader, metadata: &mut impl FnMut(u64),
+        data: &mut impl FnMut(inode::Extent)) -> Result<u64, MountError>
+    {
+        if hdr.depth > inode::EXT4_MAX_EXTENT_DEPTH { return Err(MountError::CorruptExtentTree); }
+        if hdr.depth == 0 {
+            let extents = (0..hdr.entries).map(|index|
+                inode::parse_inline_extent_slice(bytes, &hdr, index).ok_or(MountError::CorruptExtentTree))
+                .collect::<Result<Vec<_>, _>>()?;
+            let blocks = tree::validate_extent_records(self, extents.iter().copied().map(Ok))?;
+            for extent in extents { data(extent); }
+            return Ok(blocks);
         }
-
-        // Recompute i_blocks (512-byte sectors) from the rebuilt tree.
-        let sectors = self.count_all_sectors(&i_block)?
-            .saturating_add(super::external_xattr_sectors(&self.sb, ibytes));
-        let old_sectors = u32::from_le_bytes([ibytes[0x1C], ibytes[0x1D], ibytes[0x1E], ibytes[0x1F]]);
-        self.account_i_blocks_delta(ino, old_sectors, sectors)?;
-        ibytes[0x1C..0x20].copy_from_slice(&sectors.to_le_bytes());
-        ibytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(&i_block);
-            if let Err(e) = self.write_inode_bytes_data(ino, ibytes) {
-            return Err(self.rollback_i_blocks_delta(ino, sectors, old_sectors, e));
+        let mut blocks = 0u64;
+        for index in 0..hdr.entries {
+            let child = inode::parse_extent_idx_slice(bytes, &hdr, index).ok_or(MountError::CorruptExtentTree)?.leaf_lba();
+            let bytes = tree::read_extent_node(self, ino, generation, child, hdr.depth - 1)?;
+            let header = inode::parse_extent_header_slice(&bytes)?;
+            let count = self.extent_storage_blocks(ino, generation, &bytes, header, metadata, data)?;
+            blocks = blocks.checked_add(1).and_then(|blocks| blocks.checked_add(count)).ok_or(MountError::BadBlock)?;
+            metadata(child);
         }
-        Ok((old_sectors, sectors))
+        Ok(blocks)
     }
 }

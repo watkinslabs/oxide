@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use hal::UserVirtAddr;
 use crate::tree::VmaTree;
-use crate::vma::{Vma, VmaBacking, VmaFlags, VmaProt};
+use crate::vma::{Vma, VmaBacking, VmaFlags};
 use crate::{Error, KResult};
 
 use super::layout::{end_of_raw, validate_aligned, validate_len};
@@ -11,9 +11,60 @@ use super::limits::STACK_GROW_MAX;
 use super::AddressSpace;
 
 mod mprotect;
-pub use mprotect::{MprotectOutcome, MprotectStep};
+mod zap;
+pub use mprotect::{install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep};
 
 impl AddressSpace {
+    /// Link the first private page to its VMA family under this mm's mmap write guard.
+    pub(crate) fn ensure_anon_owner(&self, live: &mut Vma) -> Arc<crate::AnonVma> {
+        if let Some(owner) = live.anon_vma.as_ref() { return Arc::clone(owner); }
+        let owner = crate::AnonVma::new();
+        owner.attach_at(self.self_weak.clone(), live.start.as_u64(), live.end.as_u64(),
+            live.anon_page_index(live.start).expect("nonempty mapped interval"));
+        live.anon_vma = Some(Arc::clone(&owner));
+        owner
+    }
+
+    /// Execute a short PTE operation against the current stable mapping.
+    /// The callback cannot block or acquire the mapping semaphore. # C: O(log N + callback)
+    pub fn with_mapping_pte<T>(&self, va: UserVirtAddr, op: impl FnOnce(&Vma) -> T) -> Option<T> {
+        let layout = self.vmas.read();
+        let vma = layout.find_containing(va)?;
+        let _pt = self.lock_page_table();
+        Some(op(vma))
+    }
+
+    /// Hold the live user page tables for a non-sleeping diagnostic or swap walk.
+    pub fn with_live_page_table<T>(&self, walk: impl FnOnce() -> T) -> Option<T> {
+        let layout = self.vmas.read();
+        if layout.is_empty() { return None; }
+        let _pt = self.lock_page_table();
+        Some(walk())
+    }
+
+    /// Account a present leaf removed under its mapping and PTE guards.
+    pub fn account_pte_remove(&self, vma: &Vma) { self.accounting.remove_pte(vma); }
+
+    /// Nonblocking mapping guard for an rmap lookup from allocator context. # C: O(1)
+    pub fn try_read_reclaim_vmas(&self) -> Option<impl core::ops::Deref<Target = VmaTree> + '_> {
+        self.vmas.try_read()
+    }
+
+    /// Stabilize mappings and exclude concurrent faults for one short reclaim window. # C: O(1)
+    pub fn try_write_reclaim_vmas(&self) -> Option<impl core::ops::Deref<Target = VmaTree> + '_> {
+        self.vmas.try_write()
+    }
+
+    /// Reclaim must skip a table already held by the allocating task. # C: O(1)
+    pub fn try_reclaim_pt(&self) -> Option<impl Drop + '_> { self.pt_lock.try_lock() }
+
+    /// Charge a present-to-swap transition under its caller's mapping and PTE guards.
+    /// # C: O(1)
+    pub fn account_present_to_swap(&self, vma: &Vma) {
+        self.accounting.remove_pte(vma);
+        self.accounting.install_swap_pte();
+    }
+
     /// Configure Linux `mm->def_flags` locking inheritance for new mappings.
     /// # C: O(1)
     pub fn set_mlock_future(&self, enabled: bool, onfault: bool) {
@@ -51,7 +102,7 @@ impl AddressSpace {
     /// exists. Leaf mutation is PMM/HAL-owned; backing classification is VMM-owned.
     /// # C: O(log N)
     pub fn account_pte_remove_at(&self, va: UserVirtAddr) {
-        if let Some(vma) = self.find_vma(va) { self.accounting.remove_pte(&vma); }
+        if let Some(vma) = self.find_vma(va) { self.account_pte_remove(&vma); }
     }
 
     /// A leaf installed into a hole by an owner outside the fault path (the
@@ -64,12 +115,18 @@ impl AddressSpace {
 
     /// Account one checked present→swap leaf replacement. # C: O(log N)
     pub fn account_present_to_swap_at(&self, va: UserVirtAddr) {
-        if let Some(vma) = self.find_vma(va) { self.accounting.remove_pte(&vma); self.accounting.install_swap_pte(); }
+        if let Some(vma) = self.find_vma(va) { self.account_present_to_swap(&vma); }
     }
 
     /// Account one checked swap→present leaf replacement. # C: O(log N)
     pub fn account_swap_to_present_at(&self, va: UserVirtAddr) {
-        if let Some(vma) = self.find_vma(va) { self.accounting.remove_swap_pte(); self.accounting.install_pte(&vma); }
+        if let Some(vma) = self.find_vma(va) { self.account_swap_to_present(&vma); }
+    }
+
+    /// Account the exact swap leaf restored while the mapping and PTE guards are held.
+    pub fn account_swap_to_present(&self, vma: &Vma) {
+        self.accounting.remove_swap_pte();
+        self.accounting.install_pte(vma);
     }
 
     /// Account removal of a non-present swap leaf. # C: O(1)
@@ -79,6 +136,11 @@ impl AddressSpace {
     /// # C: O(1)
     pub fn vma_count(&self) -> usize {
         self.vmas.read().len()
+    }
+
+    /// Whether a VMA contains or follows the address. # C: O(log N)
+    pub fn has_vma_at_or_above(&self, va: UserVirtAddr) -> bool {
+        self.vmas.read().iter().next_back().is_some_and(|last| va < last.end)
     }
 
     /// Find the VMA covering `va` and return a snapshot. The returned
@@ -158,7 +220,8 @@ impl AddressSpace {
     }
 
     /// Tear a leaf only while `va` still belongs to the named file page.
-    /// Caller holds the page-table lock before entering, preserving lock order.
+    /// Acquire the mapping read guard before the leaf lock. Keep the backing
+    /// classification stable through the accounting update.
     /// # C: O(log N)
     pub fn tear_file_page_if<F: FnOnce() -> bool>(
         &self, va: UserVirtAddr, owner: &crate::FileRmap, page_index: u64, tear: F,
@@ -173,7 +236,9 @@ impl AddressSpace {
                 (off + va.as_u64() - vma.start.as_u64()) / hal::PAGE_SIZE_BYTES,
             _ => return false,
         };
-        if index != page_index || !tear() { return false; }
+        if index != page_index { return false; }
+        let _pt = self.lock_page_table();
+        if !tear() { return false; }
         self.accounting.remove_pte(vma);
         true
     }
@@ -278,14 +343,15 @@ impl AddressSpace {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of_raw(addr, len as u64)?;
+        let mut retired = Vec::new();
         let mut tree = self.vmas.write();
-        self.munmap_locked(&mut tree, addr, end)
+        self.munmap_locked(&mut tree, addr, end, &mut retired)
     }
 
     /// VMA-only unmap with the caller's write transaction still held.
     /// Page-table teardown remains the PMM owner's responsibility.
     pub(crate) fn munmap_locked(
-        &self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64,
+        &self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64, retired: &mut Vec<Vma>,
     ) -> KResult<()> {
         // mseal(2): a sealed VMA anywhere in the range refuses the whole
         // unmap, before any split.
@@ -295,75 +361,32 @@ impl AddressSpace {
         // the charge was never taken for is exactly how a charge outlives its
         // release. Whole-VMA unmaps are unaffected.
         if tree.refuses_split_raw_end(addr, end) { return Err(Error::Inval); }
-        // A4-rmap (GAP A4-2): detach the anon_vma chain edges of every
-        // VMA the unmap touches (their pre-split ranges), then re-attach
-        // the surviving fragments' new ranges after the tree mutation.
-        // Linux `unlink_anon_vmas` / `__split_vma` keep the chain in
-        // lock-step with the VMA tree; lazy weak-pruning alone leaves
-        // stale wide edges (still PTE-checked by the walker, so this is
-        // hygiene, not a soundness fix — but it keeps the chain bounded).
-        let mut removed = Vec::new();
-        self.rmap_resplit(tree, addr.as_u64(), end, |t, s, e| {
-            removed = t.remove_range_raw_end(UserVirtAddr::new(s).expect("uva"), e); Ok(())
-        })?;
-        for vma in &removed { self.accounting.remove_vma(vma); }
+        self.detach_vma_range(tree, addr, end, retired);
         Ok(())
     }
 
-    /// A4-rmap helper: snapshot the anon edges overlapping `[s,e)`,
-    /// detach them, run `op` (the tree mutation), then re-attach every
-    /// anon VMA fragment still present in the touched super-range. Used
-    /// by `munmap` and `mprotect` so VMA splits keep precise rmap edges.
-    /// # C: O(K_touched · N_edges)
-    fn rmap_resplit<O>(&self, tree: &mut VmaTree, s: u64, e: u64, op: O) -> KResult<()>
-    where O: FnOnce(&mut VmaTree, u64, u64) -> KResult<()> {
-        // Pass 1: the super-range [lo,hi) spanned by every VMA the op
-        // touches (overlaps [s,e)). Splits stay within this span.
-        let (mut lo, mut hi) = (u64::MAX, 0u64);
-        for v in tree.iter() {
-            if v.end.as_u64() > s && v.start.as_u64() < e {
-                lo = lo.min(v.start.as_u64());
-                hi = hi.max(v.end.as_u64());
-            }
+    /// Account just the newly mapped suffix of an in-place remap expansion.
+    pub(crate) fn expand_remap_locked(&self, tree: &mut VmaTree, vma: &Vma, end: UserVirtAddr) -> KResult<bool> {
+        if vma.flags.contains(VmaFlags::SEALED) { return Err(Error::Perm); }
+        if !matches!(vma.backing, VmaBacking::Anonymous | VmaBacking::File { .. }) { return Ok(false); }
+        if tree.intersecting(vma.end, end.as_u64()).next().is_some() { return Ok(false); }
+        if let VmaBacking::File { backing, .. } = &vma.backing {
+            let huge = backing.huge_page_size();
+            if huge != 0 && end.as_u64() % huge != 0 { return Err(Error::Inval); }
         }
-        if lo > hi { return op(tree, s, e); } // nothing anon to re-key
-        // Pass 2: detach EVERY anon edge inside [lo,hi) (not just the
-        // [s,e)-overlapping ones) so a fully-contained but untouched VMA
-        // is detached and re-attached with the SAME range (net no-op) —
-        // never double-attached. Detach matches one (weak,start,end).
-        let detach: Vec<(Arc<crate::AnonVma>, u64, u64)> = tree.iter()
-            .filter(|v| v.end.as_u64() > lo && v.start.as_u64() < hi)
-            .filter_map(|v| v.anon_vma.as_ref()
-                .map(|av| (Arc::clone(av), v.start.as_u64(), v.end.as_u64())))
-            .collect();
-        for (av, vs, ve) in &detach { av.detach(&self.self_weak, *vs, *ve); }
-        let file_detach: Vec<(Arc<crate::FileRmap>, u64, u64, u64)> = tree.iter()
-            .filter(|v| v.end.as_u64() > lo && v.start.as_u64() < hi)
-            .filter_map(|v| match (&v.file_rmap, &v.backing) {
-                (Some(rmap), VmaBacking::File { off, .. }) => Some((Arc::clone(rmap), v.start.as_u64(), v.end.as_u64(), off / hal::PAGE_SIZE_BYTES)),
-                _ => None,
-            })
-            .collect();
-        for (rmap, vs, ve, idx) in &file_detach { rmap.detach(&self.self_weak, *vs, *ve, *idx); }
-        op(tree, s, e)?;
-        // Pass 3: re-attach every surviving anon fragment in [lo,hi).
-        for v in tree.iter() {
-            if v.end.as_u64() > lo && v.start.as_u64() < hi {
-                if let Some(av) = v.anon_vma.as_ref() {
-                    av.attach(self.self_weak.clone(), v.start.as_u64(), v.end.as_u64());
-                }
-                if let (Some(rmap), VmaBacking::File { off, .. }) = (v.file_rmap.as_ref(), &v.backing) {
-                    rmap.attach(
-                        self.self_weak.clone(),
-                        v.start.as_u64(),
-                        v.end.as_u64(),
-                        off / hal::PAGE_SIZE_BYTES,
-                        v.may_prot.contains(VmaProt::WRITE),
-                    );
-                }
-            }
-        }
-        Ok(())
+        let suffix = vma.clone_subrange(vma.end, end);
+        self.accounting.add_vma(&suffix);
+        tree.expand_end(vma.start, end);
+        Ok(true)
+    }
+
+    /// Remove and account mappings while locked; the caller releases their files after unlocking.
+    /// # C: O(K + log N)
+    pub(super) fn detach_vma_range(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64,
+        retired: &mut Vec<Vma>) {
+        let first = retired.len();
+        tree.remove_range_into(addr, end, retired);
+        for vma in &retired[first..] { self.accounting.remove_vma(vma); }
     }
 
 }

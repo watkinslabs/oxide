@@ -99,7 +99,7 @@ pub fn isar0_hwcap(isar0: u64) -> u64 {
 }
 
 /// `CTR_EL0` fields exposed to EL0. Linux presents the effective cache type,
-/// not an unsanitised per-CPU value: DIC is at least one for the user ABI and
+/// preserving the hardware DIC value. The effective
 /// IDC is raised when the cache hierarchy makes instruction/data coherence
 /// maintenance unnecessary.
 pub const CTR_DIC: u64 = 1 << 29;
@@ -113,7 +113,7 @@ pub const CLIDR_LOC_SHIFT: u32 = 24;
 /// # C: O(1)
 pub fn effective_ctr_el0(raw: u64, clidr: u64) -> u64 {
     let mut ctr = raw as u32 as u64;
-    ctr |= CTR_RES1 | CTR_DIC;
+    ctr |= CTR_RES1;
     let loc = (clidr >> CLIDR_LOC_SHIFT) & 0x7;
     let louis = (clidr >> CLIDR_LOUIS_SHIFT) & 0x7;
     let louu = (clidr >> CLIDR_LOUU_SHIFT) & 0x7;
@@ -383,9 +383,10 @@ mod tests {
         let raw = 0x1234_0000u64;
         let value = effective_ctr_el0(raw, 0);
         assert_eq!(value & CTR_RES1, CTR_RES1);
-        assert_eq!(value & CTR_DIC, CTR_DIC);
+        assert_eq!(value & CTR_DIC, raw & CTR_DIC);
+        assert_eq!(effective_ctr_el0(raw | CTR_DIC, 0) & CTR_DIC, CTR_DIC);
         assert_eq!(value & CTR_IDC, CTR_IDC);
-        assert_eq!(value & 0xffff_ffff, (raw | CTR_RES1 | CTR_DIC | CTR_IDC) & 0xffff_ffff);
+        assert_eq!(value & 0xffff_ffff, (raw | CTR_RES1 | CTR_IDC) & 0xffff_ffff);
     }
 
     #[test]

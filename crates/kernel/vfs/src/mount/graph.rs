@@ -14,7 +14,7 @@ fn mntcreate_log(via: &str, new_id: u64, parent: u64, mp: Option<&Arc<Dentry>>,
     klog::write_raw(b" mp_dentry=ptr:0x");
     klog::write_hex_u64(mp.map(|d| dptr(d) as u64).unwrap_or(0));
     klog::write_raw(b" name:");
-    klog::write_raw(mp.map(|d| d.name()).unwrap_or("<none>").as_bytes());
+    klog::write_raw(mp.map(|d| d.name()).unwrap_or_else(|| String::from("<none>")).as_bytes());
     klog::write_raw(b" root_dentry=ptr:0x");
     klog::write_hex_u64(root.map(|d| dptr(d) as u64).unwrap_or(0));
     klog::write_raw(b" sb=ptr:0x");
@@ -143,24 +143,54 @@ fn rendered_path_for(parent_id: u64, d: &Arc<Dentry>) -> String {
     crate::path::path_from_bytes(&d_ap)
 }
 
-/// Render a full `struct path` (`mnt_id`, dentry) for user-visible path text
-/// such as `getcwd`, using mount identity as authority. # C: O(depth)
+/// Render a pinned path and report whether its mount and dentry ancestry
+/// reached the supplied root. With no root, walk to the top. # C: O(depth)
+pub fn render_path_from_root(path: &crate::VfsPath, root: Option<&crate::VfsPath>) -> (String, bool) {
+    render_ancestry(path.mount_pin().map(|p| p.mount()), path.dentry(), root)
+}
+
+/// Render an indexed path for callers that only have a mount id. # C: O(depth + log mounts)
 pub fn render_path_for_mount(mnt_id: u64, d: &Arc<Dentry>) -> String {
-    if mnt_id == MNT_ID_NONE { return abs_string(d); }
-    let d_ap = d.absolute_path();
     let Some(m) = mount_by_id(mnt_id) else { return abs_string(d); };
-    let Some(root) = root_dentry_for_mount_id(mnt_id) else { return abs_string(d); };
-    let root_ap = root.absolute_path();
-    if !d.is_subdir_of(&root) || !d_ap.starts_with(root_ap.as_slice()) { return abs_string(d); }
-    let strip = if root_ap.as_slice() == b"/" { 0 } else { root_ap.len() };
-    let rel = crate::path::path_from_bytes(&d_ap[strip..]);
-    let mut base = m.mount_point_str();
-    if base == "/" {
-        if rel.is_empty() { String::from("/") } else { String::from(rel) }
-    } else {
-        base.push_str(&rel);
-        base
+    render_ancestry(Some(&m), d, None).0
+}
+
+fn render_ancestry(start: Option<&Arc<Mount>>, leaf: &Arc<Dentry>, root: Option<&crate::VfsPath>) -> (String, bool) {
+    let (parts, reached) = crate::dcache::read_rename_consistent(|| {
+        let _topology = MOUNT_WRITE.lock();
+        let mut mount = start.cloned();
+        let mut d = leaf.clone();
+        let mut parts = Vec::new();
+        let reached = 'mounts: loop {
+            let id = mount.as_ref().map_or(MNT_ID_NONE, |m| m.mnt_id);
+            let boundary = mount.as_ref().and_then(|m| m.mnt_root());
+            loop {
+                if root.is_some_and(|r| r.mnt_id() == id && Arc::ptr_eq(r.dentry(), &d)) {
+                    break 'mounts true;
+                }
+                if boundary.as_ref().is_some_and(|b| Arc::ptr_eq(b, &d)) { break; }
+                let (parent, name) = d.parent_and_name();
+                let Some(parent) = parent else { break 'mounts root.is_none() && mount.is_none(); };
+                parts.push(name);
+                d = parent;
+            }
+            let Some(m) = &mount else { break false; };
+            if m.is_detached() { break false; }
+            if m.is_root() { break root.is_none(); }
+            let Some(mp) = m.mountpoint() else { break false; };
+            let parent = m.mnt_parent.lock().upgrade();
+            if parent.is_none() && parent_mnt_id(m) != MNT_ID_NONE { break false; }
+            mount = parent;
+            d = mp;
+        };
+        (parts, reached)
+    });
+    let mut path = String::from("/");
+    for (i, name) in parts.iter().rev().enumerate() {
+        if i != 0 { path.push('/'); }
+        path.push_str(name);
     }
+    (path, reached)
 }
 
 /// Project an absolute mount path into a reader's root view. `None` means the
@@ -277,14 +307,14 @@ fn parent_by_dentry(ns: u64, mp_d: &Arc<Dentry>) -> u64 {
     if mp_d.is_root() {
         if let Some(id) = visible_mnt_id_of_root_dentry(ns, mp_d) { return id; }
     }
-    let mut cur = mp_d.parent().cloned();
+    let mut cur = mp_d.parent();
     while let Some(a) = cur {
         if let Some(id) = top_mount_on(ns, &a) { return id; }
         if a.is_root() {
             if let Some(id) = visible_mnt_id_of_root_dentry(ns, &a) { return id; }
             match cross_up(ns, &a) { Some(p) => { cur = Some(p); continue; } None => break }
         }
-        cur = a.parent().cloned();
+        cur = a.parent();
     }
     root_mount_id(ns).unwrap_or(0)
 }
@@ -382,7 +412,7 @@ fn plain_rel_under(mp: &Arc<Dentry>, stop: &Arc<Dentry>) -> Option<String> {
     while let Some(d) = cur {
         if Arc::ptr_eq(&d, stop) { return Some(join_names(&names)); }
         if !d.name().is_empty() { names.push(d.name().to_string()); }
-        cur = d.parent().cloned();
+        cur = d.parent();
     }
     None
 }

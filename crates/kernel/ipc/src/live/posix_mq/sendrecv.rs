@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::mqueue_policy::limits::MQ_PRIO_MAX;
 use crate::mqueue_policy::open::{open_fmode, O_NONBLOCK};
@@ -24,7 +24,7 @@ fn fd_to_mq(fd: i32, want_write: bool) -> Result<(Arc<MqQueue>, bool), Errno> {
     let cur = sched::live::current().ok_or(Errno::Ebadf)?;
     // SAFETY: running task on this CPU; preempt-off; sole reader of the fd_table slot.
     let fdt = (unsafe { cur.fd_table_ref() }).map(|t| t.clone()).ok_or(Errno::Ebadf)?;
-    let file: Arc<File> = fdt.get(fd).map_err(|_| Errno::Ebadf)?;
+    let file: vfs::FileRef = fdt.get(fd).map_err(|_| Errno::Ebadf)?;
     let q = queue_of(&file.inode()).ok_or(Errno::Ebadf)?;
     let flags = file.flags().bits() as i32;
     let (may_read, may_write) = open_fmode(flags);

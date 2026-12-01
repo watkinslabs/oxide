@@ -69,6 +69,7 @@ pub mod iopoll;
 pub mod linux_cmd;
 
 pub use ctx::IoUringInode;
+pub use iowq::submitter::cancel_task;
 pub use ring::{make_io_uring_inode, mmap_backing, ring_ctx, ring_of, IoUring, MmapBacking};
 pub use rsrc::IoUringReg;
 

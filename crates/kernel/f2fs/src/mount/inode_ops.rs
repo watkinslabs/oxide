@@ -1,6 +1,29 @@
 use super::*;
 
 impl InodeOps for F2fsOps {
+    fn set_acl(&self, inode: &Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &CreateCtx<'_>) -> KResult<()> {
+        let node = Self::node(inode)?;
+        if !node.fs.is_writable() { return Err(VfsError::Erofs); }
+        let update = vfs::posix_acl::prepare_set(inode, ty, acl, ctx)?;
+        let value = update.acl.as_deref().map(crate::acl::to_disk).transpose().map_err(errno_to_vfs)?;
+        let result = node.fs.volume_now().set_xattr_with_mode(node.ino, ty.xattr_name(),
+            value.as_deref(), false, false, update.mode);
+        // Restat's shape owner covers size/blocks only. ACL publication also
+        // changes mode, including when later storage completion reports an error.
+        let current = node.live();
+        if let Ok(live) = current.as_ref() {
+            inode.set_perm(live.mode & crate::mode::PERM_MASK)?;
+            crate::mount::node::apply_shape(inode, live);
+        }
+        match result {
+            Ok(()) => {},
+            Err(syscall::errno::Errno::Enodata) if value.is_none() => {},
+            Err(error) => return Err(errno_to_vfs(error)),
+        }
+        current.map(|_| ())
+    }
+
     fn swapfile_backing(&self, inode: &InodeRef)
         -> KResult<Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>>> {
         let node = Self::node(inode)?;
@@ -65,7 +88,7 @@ impl InodeOps for F2fsOps {
         crate::ioctl::vfs::fileattr_set(inode, fa)
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = {
             let v = node.fs.volume.lock();
@@ -81,12 +104,12 @@ impl InodeOps for F2fsOps {
     }
 
     fn create(&self, inode: &Inode, name: &str, mode_bits: u32, ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         Self::make(inode, name, FileType::Regular, mode_bits, 0, None, ctx, true)
     }
 
     fn mkdir(&self, inode: &Inode, name: &str, mode_bits: u32, ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         Self::make(inode, name, FileType::Directory, mode_bits, 0, None, ctx, false)
     }
 
@@ -176,7 +199,7 @@ impl InodeOps for F2fsOps {
 
     /// A file with no name, which the volume keeps on the same orphan list an
     /// unlink of an open file uses.
-    fn tmpfile(&self, inode: &Inode, mode_bits: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, inode: &Inode, mode_bits: u32, ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         if !node.fs.is_writable() { return Err(VfsError::Erofs); }
         // A file with no name is still a file created in this directory: it takes
@@ -216,15 +239,19 @@ impl InodeOps for F2fsOps {
     fn setattr(&self, inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         let node = Self::node(inode)?;
         if !node.fs.is_writable() { return Err(VfsError::Erofs); }
-        if ia.valid & ATTR_SIZE != 0 { node.fs.truncate(node.ino, ia.size)?; }
-        let mode_bits = if ia.valid & ATTR_MODE != 0 { Some(ia.mode) } else { None };
+        // Iattr names VFS-domain owners; volume and quota metadata store
+        // filesystem-domain IDs. Admit the complete identity change before
+        // a combined truncate or any other mutation can publish.
         let owner = if ia.valid & (ATTR_UID | ATTR_GID) != 0 {
-            let uid = if ia.valid & ATTR_UID != 0 { ia.uid } else { inode.uid().unwrap_or(0) };
-            let gid = if ia.valid & ATTR_GID != 0 { ia.gid } else { inode.gid().unwrap_or(0) };
+            let uid = if ia.valid & ATTR_UID != 0 { idmap.map_in_uid(ia.uid) } else { inode.uid().unwrap_or(0) };
+            let gid = if ia.valid & ATTR_GID != 0 { idmap.map_in_gid(ia.gid) } else { inode.gid().unwrap_or(0) };
+            if uid == u32::MAX || gid == u32::MAX { return Err(VfsError::Eoverflow); }
             Some((uid, gid))
         } else {
             None
         };
+        if ia.valid & ATTR_SIZE != 0 { node.fs.truncate(node.ino, ia.size)?; }
+        let mode_bits = if ia.valid & ATTR_MODE != 0 { Some(ia.mode) } else { None };
         if mode_bits.is_some() || owner.is_some() {
             node.fs.volume_now().set_attr(node.ino, mode_bits, owner, now())
                 .map_err(errno_to_vfs)?;

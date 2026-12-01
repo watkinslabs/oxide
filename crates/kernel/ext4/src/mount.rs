@@ -29,16 +29,21 @@ use crate::superblock::{Superblock, SuperblockError};
 
 mod blocks;
 mod batch;
+mod commit_owner;
+pub(crate) use commit_owner::JournalCommit;
 mod core;
-pub(crate) use core::gdt_block_byte_offset_for;
+pub(crate) use core::{ctx_id, gdt_block_byte_offset_for};
 mod csum_trace;
 /// Register the current-context id source for the transaction gate (kernel).
 #[cfg(target_os = "oxide-kernel")]
 pub use core::set_ctx_id_hook;
 pub(crate) use csum_trace::first_csum_failure;
 mod dirs;
+pub(crate) use dirs::{DirReplacement, PreparedDirEdits, PreparedDirInsert};
+pub(crate) use dirs::publication as namespace_publication;
 mod direct;
-mod errors;
+pub(crate) mod errors;
+pub(crate) use errors::{ErrorPhase, ErrorDisposition};
 #[cfg(not(target_os = "oxide-kernel"))]
 mod faults;
 mod io;
@@ -55,7 +60,9 @@ pub(crate) use io::write_byte_range as io_write_byte_range;
 /// Errors at the Mount layer.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MountError {
+    ReadOnly,
     BlockIo,
+    JournalAborted,
     Superblock(SuperblockError),
     Gdt(GdtError),
     Inode(InodeError),
@@ -100,41 +107,68 @@ pub enum MountError {
     Quota(vfs::VfsError),
 }
 
+/// Background writer and put_super ownership, serialized across remount.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WritebackState { Writable, ReadOnly, Closed }
+
 /// One persistent owner for a filesystem metadata block.  The clean bytes
-/// live in `metadata_cache`; this object is the synchronization identity, just
+/// live in its MetadataEntry; this object is the synchronization identity, just
 /// as Linux keeps lock/completion and JBD2 membership on the buffer head
 /// rather than creating separate read and write owners.
 pub(crate) struct MetadataBuffer {
-    pub(crate) done: AtomicBool,
-    pub(crate) result: Spinlock<Option<(u64, Result<Arc<Vec<u8>>, MountError>)>, SuperblockLockClass>,
-    pub(crate) wait: sched::live::WaitList,
-    pub(crate) read_active: ::core::sync::atomic::AtomicBool,
-    /// Context that most recently dirtied this buffer in the running
-    /// transaction. This is JBD2 buffer membership, not a second byte image;
-    /// rollback uses it to avoid restoring an older handle over a newer one.
-    pub(crate) transaction_owner: ::core::sync::atomic::AtomicU64,
     pub(crate) write_owner: ::core::sync::atomic::AtomicU64,
     pub(crate) write_depth: ::core::sync::atomic::AtomicU32,
     pub(crate) write_wait: sched::live::WaitList,
 }
 
-/// The in-memory equivalent of Linux's `handle_t`. The handle owns operation
-/// frames; metadata buffers remain the authoritative per-block ownership
-/// objects shared by the running transaction.
-pub(crate) struct JournalHandle {
-    pub(crate) frames: Vec<alloc::collections::BTreeMap<u64, Option<Vec<u8>>>>,
+/// One read request. Waiters retain their exact result across invalidation or retry.
+pub(crate) struct MetadataRead {
+    pub(crate) done: AtomicBool,
+    pub(crate) result: Spinlock<Option<(u64, Result<Arc<Vec<u8>>, MountError>)>, SuperblockLockClass>,
+    pub(crate) wait: sched::live::WaitList,
 }
+
+/// The mount lock owns the in-flight read pointer for this persistent buffer.
+/// Completion takes its own lock only after releasing the mount lock.
+pub(crate) struct MetadataEntry {
+    buffer: Arc<MetadataBuffer>,
+    read: Option<Arc<MetadataRead>>,
+    current: Option<Arc<Vec<u8>>>,
+    checkpoint_refs: usize,
+    clean_ticket: Option<u64>,
+}
+impl Default for MetadataEntry {
+    fn default() -> Self { Self { buffer: Arc::new(MetadataBuffer::new()), read: None, current: None, checkpoint_refs: 0, clean_ticket: None } }
+}
+impl MetadataEntry {
+    fn start_read(&mut self) -> (Arc<MetadataRead>, bool) {
+        if let Some(pending) = &self.read { return (pending.clone(), false); }
+        let read = Arc::new(MetadataRead::new());
+        self.read = Some(read.clone());
+        (read, true)
+    }
+}
+
+pub use core::JournalCredits;
+pub(crate) use core::{JournalHandles, JournalScope, JournalReservation, budgets};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JournalForget { Forget, Revoke }
+pub(crate) use core::RunningForgets;
 
 impl MetadataBuffer {
     pub(crate) fn new() -> Self {
-        Self { done: AtomicBool::new(false), result: Spinlock::new(None), wait: sched::live::WaitList::new(),
-               read_active: ::core::sync::atomic::AtomicBool::new(false),
-               transaction_owner: ::core::sync::atomic::AtomicU64::new(0),
-               write_owner: ::core::sync::atomic::AtomicU64::new(0),
+        Self { write_owner: ::core::sync::atomic::AtomicU64::new(0),
                write_depth: ::core::sync::atomic::AtomicU32::new(0),
                write_wait: sched::live::WaitList::new() }
     }
 
+}
+
+impl MetadataRead {
+    fn new() -> Self {
+        Self { done: AtomicBool::new(false), result: Spinlock::new(None), wait: sched::live::WaitList::new() }
+    }
     pub(crate) fn complete(&self, epoch: u64, result: Result<Arc<Vec<u8>>, MountError>) {
         let mut slot = self.result.lock();
         // Completion is a one-shot ownership transfer. A broken lower layer
@@ -157,14 +191,13 @@ pub struct MountState {
     /// Length of the on-disk GDT image. Descriptor bytes themselves belong to
     /// the canonical metadata-buffer cache, never to mount state.
     pub(crate) gdt_len: usize,
-    /// In-memory shadow buffer used during a `run_journaled`
-    /// scope: keyed by target fs LBA, value = the new contents
-    /// of that fs-block. `metadata_write` populates this; reads
-    /// (`read_byte_range_pub`) consult it before going to disk
-    /// so that staged-but-uncommitted bytes are visible to
-    /// subsequent ops within the same scope. Drained at scope
-    /// close + committed as one JBD2 transaction.
-    pub(crate) shadow: Option<alloc::collections::BTreeMap<u64, Vec<u8>>>,
+    /// Running transaction membership only. Current readable bytes belong to
+    /// MetadataEntry; frozen committed versions belong to checkpoint records.
+    pub(crate) running_buffers: Option<alloc::collections::BTreeSet<u64>>,
+    /// Completed ordered data and physical initialization must be stable
+    /// before the running transaction can make their mappings replayable.
+    pub(crate) data_flush_pending: bool,
+    pub(crate) running_forgets: RunningForgets,
     /// Committed transactions retained until their filesystem home blocks are
     /// checkpointed in order. The journal superblock remains dirty while this
     /// list is non-empty, so recovery owns the same bytes if power is lost.
@@ -175,34 +208,20 @@ pub struct MountState {
     /// entry before the checkpoint owner advances the on-disk tail.
     pub(crate) journal_cursor: Option<crate::jbd2::LogCursor>,
     pub(crate) journal_used: u32,
-    /// Clean metadata buffers keyed by filesystem LBA.  The VFS dcache avoids
-    /// repeating name walks, but a cold dentry miss still needs the ext4 inode
-    /// table and directory blocks.  Linux serves those from the buffer/page
-    /// cache (`sb_bread`); bypassing it made every component issue synchronous
-    /// device I/O again.  `shadow` remains authoritative for an open journal
-    /// transaction, so this cache contains only clean on-disk bytes.
-    pub(crate) metadata_cache: alloc::collections::BTreeMap<u64, alloc::sync::Arc<Vec<u8>>>,
-    /// Publication order of `metadata_cache`, so a full cache evicts its
-    /// oldest entries instead of dropping every buffer it holds. Clearing the
-    /// whole cache on overflow threw away the inode table and the extent
-    /// blocks the running workload was reading, and every reader then went
-    /// back to the device; the reference retires buffers one at a time.
-    pub(crate) metadata_order: alloc::collections::VecDeque<u64>,
+    /// Clean-image reclaim index only; current bytes belong to MetadataEntry.
+    pub(crate) metadata_order: alloc::collections::BTreeSet<(u64, u64)>,
+    pub(crate) metadata_ticket: u64,
     /// Monotonic invalidation generation for clean metadata bytes. An
     /// in-flight read may only publish into the generation it started in.
     pub(crate) metadata_epoch: u64,
     /// One persistent buffer identity per metadata LBA. Read completion and
     /// journal write ownership both use this object, matching Linux's
     /// buffer_head/JBD2 ownership boundary.
-    pub(crate) metadata_buffers: alloc::collections::BTreeMap<u64, alloc::sync::Arc<MetadataBuffer>>,
+    pub(crate) metadata_buffers: alloc::collections::BTreeMap<u64, MetadataEntry>,
     /// Inode-table windows already queued for asynchronous warming. The
     /// metadata cache remains the byte owner; this set only suppresses
     /// duplicate work items until their owner completes.
     pub(crate) metadata_prefetches: alloc::collections::BTreeSet<u64>,
-    /// Validated block bitmaps retained for repeated mballoc group scans.
-    /// Linux keeps bitmap/buddy state resident after a group is loaded; this
-    /// map is the bitmap half of that ownership boundary.
-    pub(crate) block_bitmap_cache: alloc::collections::BTreeMap<u64, Vec<u8>>,
     /// Largest free buddy order known for each group. A missing entry means
     /// that group has not yet had its bitmap scanned by this mount.
     pub(crate) group_free_order: alloc::collections::BTreeMap<u32, u8>,
@@ -214,38 +233,36 @@ pub struct MountState {
     pub(crate) group_avg_fragment_order: alloc::collections::BTreeMap<u32, u8>,
     /// Linux's average-fragment xarrays, represented by order-indexed sets.
     pub(crate) group_avg_fragment_index: alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
-    /// Reusable locality-group data preallocation tails. The blocks remain
-    /// free on disk and are masked from every in-memory bitmap scan.
+    /// Reusable locality-group data preallocation tails. Their allocation bits
+    /// are durable; this index owns transfer to an extent or explicit reclaim.
     pub(crate) group_prealloc: alloc::collections::BTreeMap<(usize, u32, u8), Vec<crate::balloc::prealloc::GroupPrealloc>>,
     /// Last successful stream-allocation group, keyed by the Linux-style
     /// inode hash slot. The allocator uses this as the next stream goal.
     pub(crate) stream_last_groups: alloc::collections::BTreeMap<u32, u32>,
-    /// Per-inode data preallocation tails. The bitmap owns these blocks on
-    /// disk, while this table owns their not-yet-mapped logical range.
-    pub(crate) inode_prealloc: alloc::collections::BTreeMap<u32, Vec<crate::balloc::prealloc::InodePrealloc>>,
-    /// Linux mbcache's ext4 xattr-block index: h_hash -> candidate block
-    /// numbers. The block bytes remain owned by metadata_cache; this index is
-    /// only a lookup accelerator and never a second xattr representation.
-    pub(crate) xattr_block_cache: alloc::collections::BTreeMap<u32, Vec<u64>>,
-    /// Linux EA-inode mbcache index: value hash -> hidden inode numbers. The
-    /// inode bytes remain canonical on disk; this is only a candidate index.
-    pub(crate) ea_inode_cache: alloc::collections::BTreeMap<u32, Vec<u32>>,
+    /// Per-inode preallocation identities own allocated tails. Retained leases
+    /// stabilize an in-flight selection until ownership transfers to an extent.
+    pub(crate) inode_prealloc: alloc::collections::BTreeMap<u32, Vec<Arc<crate::balloc::prealloc::InodePrealloc>>>,
+    /// Xattr cache entries own share-candidate lifetimes, never block bytes.
+    pub(crate) xattr_block_cache: alloc::collections::BTreeMap<u32, Vec<Arc<crate::xattr::cache::CacheEntry>>>,
+    /// EA cache entries own value-candidate lifetimes, never inode bytes.
+    pub(crate) ea_inode_cache: alloc::collections::BTreeMap<u32, Vec<Arc<crate::xattr::cache::CacheEntry>>>,
     /// Cross-operation batching (Linux jbd2 running-transaction model). When
-    /// set, the `shadow` PERSISTS across `run_journaled` scopes: each op joins
+    /// set, the `running_buffers` PERSISTS across `run_journaled` scopes: each op joins
     /// the running transaction instead of committing its own, and the batch is
     /// drained by `commit_batch` on a trigger (size threshold / fsync / sync /
     /// unmount). Committing per-op (the default) makes every fs-heavy service
     /// pay a full journal commit and checkpoint per operation — the systematic
     /// sysinit slowness. Opt-in per mount (rootfs enables it).
     pub(crate) batch: bool,
-    /// Active journal handles (batch mode only), keyed by execution context.
-    /// Each handle owns operation frames recording the pre-op shadow value of
-    /// every LBA it stages; a failed handle restores only its own frames.
-    /// Keyed by LBA (BTreeMap), recording remains O(log n) per staged block.
-    pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
-    /// Number of contexts with at least one live batch frame. Maintained with
-    /// `handles` under `state`; the running-update predicate stays O(1).
-    pub(crate) active_handles: usize,
+    /// Freed bitmap ranges remain unavailable until this transaction commits.
+    /// The bitmap owns allocation; these intervals own pre-commit reuse exclusion.
+    pub(crate) pending_frees: crate::range_set::Intervals,
+    /// Active journal handles in immediate and batch modes, keyed by execution context.
+    /// Each context retains one nested handle; the running transaction owns
+    /// all published metadata regardless of an individual operation result.
+    pub(crate) handles: JournalHandles,
+    /// Close new top-level handles while the commit owner drains admitted updates.
+    pub(crate) sealing_handles: bool,
     pub(crate) next_generation: u64,
     pub(crate) running_generation: u64,
     pub(crate) committed_generation: u64,
@@ -263,8 +280,17 @@ pub struct Mount {
     /// installed when the VFS-facing `RootfsState` takes ownership of the
     /// freshly opened mount; standalone hosted Mount users remain synchronous.
     pub(crate) self_ref: Spinlock<Weak<Mount>, SuperblockLockClass>,
+    /// Mount-time geometry/format snapshot; live mutable fields are owned by
+    /// canonical superblock metadata, including feature advertisement/counters.
     pub sb: Superblock,
+    /// First-mount negotiated geometry/record format, without cached journal bytes.
+    /// Recovery retains its input format; ordinary emission uses this owner.
+    pub(crate) journal_format: Option<crate::journal::JournalFormat>,
+    pub(crate) quota_activation: sched::rwsem::RwSem<()>,
+    pub(crate) claimed_blocks: ::core::sync::atomic::AtomicU64,
     pub(crate) system_zones: Vec<(u64, u64)>,
+    /// Metadata and internal journal blocks excluded by BSD statfs.
+    pub(crate) overhead_blocks: u64,
     pub(crate) state: Spinlock<MountState, SuperblockLockClass>,
     /// Sleepable ownership locks for allocation groups. Linux's
     /// `ext4_lock_group()` protects one group's bitmap and descriptor while
@@ -275,6 +301,10 @@ pub struct Mount {
     /// share one filesystem GDT block; this leaf prevents a concurrent RMW
     /// from publishing a descriptor image assembled from stale bytes.
     pub(crate) gdt_lock: sched::live::Mutex<()>,
+    /// Serializes background filesystem I/O with the last superblock shutdown.
+    pub(crate) background_active: sched::live::Mutex<WritebackState>,
+    /// Serializes the orphan chain and slot allocation across concurrent journal handles.
+    pub(crate) orphan_lock: sched::live::Mutex<()>,
     pub(crate) quota_sb: Spinlock<Weak<vfs::SuperBlock>, SuperblockLockClass>,
     /// This volume's error history, seeded at open from the superblock and
     /// extended by every filesystem error this mount finds. Lives on the mount
@@ -288,7 +318,7 @@ pub struct Mount {
     /// (create/write/unlink/truncate/alloc_block/…), not just creates, so
     /// concurrent tasks/CPUs cannot (a) read the same group bitmap and
     /// double-allocate one inode/block (Linux `ext4_lock_group`) nor (b) race
-    /// the shared `MountState.shadow` transaction lifecycle. `run_journaled`
+    /// the shared `MountState.running_buffers` transaction lifecycle. `run_journaled`
     /// acquires it at the OUTERMOST scope keyed on the current context
     /// (`ctx_id`); nested same-context calls bump `txn_depth` and join without
     /// re-locking; concurrent contexts wait until free. `txn_owner`==0 ⇒ free.
@@ -304,7 +334,7 @@ pub struct Mount {
     /// writes; those writes must not recursively start another batch commit.
     /// Linux's ordered-data phase completes writeback before the metadata
     /// commit, so nested `maybe_commit_batch` calls defer to this owner.
-    pub(crate) committing_batch: ::core::sync::atomic::AtomicBool,
+    pub(crate) commit_owner: ::core::sync::atomic::AtomicU64,
     /// The running batch has grown past its block budget and wants a commit.
     /// Set by the operation that filled it and cleared by the commit; the
     /// operation does NOT commit on its own stack. Committing there put the
@@ -312,18 +342,14 @@ pub struct Mount {
     /// whatever directory operation happened to be the one that tipped the
     /// batch over — which is how a `rename` came to be the kernel's deepest
     /// call path.
+    /// Journal publication failed. Further updates on this mounted journal are refused.
+    pub(crate) journal_aborted: ::core::sync::atomic::AtomicBool,
+    /// Pending persistence hint; err remains the sole error-history owner.
+    pub(crate) error_record_dirty: AtomicBool,
     pub(crate) batch_full: ::core::sync::atomic::AtomicBool,
     /// Waiters blocked by the running transaction's hard credit ceiling.
     /// The periodic committer wakes them after retiring the transaction.
     pub(crate) batch_wait: sched::live::WaitList,
-    /// True while a create op holds `op_lock`. The size-triggered batch commit
-    /// (`maybe_commit_batch` → `dev.flush`, which SLEEPS on the virtio
-    /// completion) must NOT fire while `op_lock` is held: `op_lock` is a
-    /// busy-wait spinlock, so a holder that yields for I/O while a contender
-    /// spins the lock livelocks (hard hang). The commit is deferred to AFTER the
-    /// creator releases `op_lock`; it still drains the shadow atomically under
-    /// `state.lock`, so it stays serialized. # Lk: none (atomic).
-    pub(crate) creating: ::core::sync::atomic::AtomicBool,
     /// The mount options in force. SOLE owner of this mount's option truth:
     /// Linux keeps them in the per-superblock info every ext4 function reaches
     /// through its inode's superblock, which is why every layer can read them.
@@ -380,7 +406,7 @@ impl Mount {
         let regular = u32::from(mode) & u32::from(crate::inode::S_IFMT) == u32::from(crate::inode::S_IFREG);
         regular && dax_layout_supported(flags) && self.dax_region().is_some()
             && self.behaviour().dax != crate::mount_opts::DaxMode::Never
-            && self.behaviour().data != crate::mount_opts::DataMode::Journal
+            && !self.inode_data_mode(mode, flags).journals_data()
             && (self.behaviour().dax == crate::mount_opts::DaxMode::Always
                 || flags & vfs::inode::FS_DAX_FL != 0)
     }

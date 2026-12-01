@@ -21,7 +21,7 @@ use core::sync::atomic::AtomicBool;
 
 use syscall::errno::Errno;
 
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use crate::ident::DirLocation;
 use crate::opts::Options;
@@ -132,7 +132,7 @@ impl FatFs {
     }
 
     /// The root inode. # C: O(1)
-    pub fn root_inode(self: &Arc<Self>) -> InodeRef {
+    pub fn root_inode(self: &Arc<Self>) -> vfs::InodeHold {
         let location = {
             let v = self.volume.lock();
             if v.geometry().has_fixed_root() { DirLocation::FixedRoot }
@@ -148,7 +148,7 @@ impl FatFs {
     /// `nfs=nostale_ro` owner: the medium, rather than the inode cache, is the
     /// source of truth after an eviction. # C: O(directory bytes)
     pub(crate) fn inode_for_handle(self: &Arc<Self>, sb: &vfs::SuperBlock,
-                                   position: u64, generation: u32) -> Option<InodeRef> {
+                                   position: u64, generation: u32) -> Option<vfs::InodeHold> {
         if position == node::ROOT_HANDLE_POSITION {
             let inode = self.root_inode();
             return if generation == vfs::export::GENERATION_ANY
@@ -166,7 +166,7 @@ impl FatFs {
             (hit, location)
         };
         let ino = crate::ident::inode_number(&location, Some(&hit.entry));
-        if let Some(existing) = sb.ilookup(ino) {
+        if let Some(existing) = sb.ilookup_hold(ino) {
             return if generation == vfs::export::GENERATION_ANY
                 || existing.i_generation() == generation { Some(existing) } else { None };
         }
@@ -182,7 +182,7 @@ impl FatFs {
     /// identities are their starting clusters; if the inode is not resident,
     /// walk the directory tree to recover the entry position. # C: O(volume)
     pub(crate) fn directory_for_handle(self: &Arc<Self>, sb: &vfs::SuperBlock,
-                                       identity: u64, generation: u32) -> Option<InodeRef> {
+                                       identity: u64, generation: u32) -> Option<vfs::InodeHold> {
         if identity == 0 || identity == crate::ident::ROOT_INO {
             return self.inode_for_handle(sb, node::ROOT_HANDLE_POSITION, generation);
         }

@@ -12,7 +12,7 @@ mod lpi;
 pub(crate) mod regs;
 mod sgi;
 
-pub use bringup::{ap_cpu_interface_enable, cpu_interface_disable, enable, gicr_base, GicStatus, GICR_STRIDE};
+pub use bringup::{ap_cpu_interface_enable, set_cpu_group1_enabled, enable, gicr_base, GicStatus, GICR_STRIDE};
 pub use dispatch::{LAST_INTID, TICK_COUNT, UART_IRQ_FIRES};
 pub use lines::{disable_intid, enable_intid, enable_intid_level, enable_registered_ppis_on, ispendr_word};
 pub use lpi::{lpi_set_config, lpis_enable, LpisStatus, LPI_BASE, LPI_PROP_DEFAULT,

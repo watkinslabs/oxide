@@ -3,61 +3,14 @@ mod common;
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::inode::FS_PROJINHERIT_FL;
 use vfs::{CreateCtx, FileAttr, Kqid, SuperBlock, VfsError};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
+    common::project_quota::disk()
 }
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
@@ -274,4 +227,32 @@ fn vfs_create_family_inode_write_and_cleanup_dirty_failure_releases_project_quot
     let after = quota(&sb, qid);
     assert_eq!(after.dqb_curinodes, base.dqb_curinodes, "failed i_op tmpfile must release inode quota");
     assert_eq!(after.dqb_curspace, base.dqb_curspace, "failed i_op tmpfile must not change block quota");
+}
+
+#[test]
+fn failed_create_cleanup_keeps_charge_until_recoverable_inode_is_reclaimed() {
+    common::boot_hosted_pmm();
+    let (fs, sb) = mount_result(seeded_quota_disk()).unwrap();
+    set_project_dir(&fs, b"/proj", 123);
+    let qid = Kqid::project(123);
+    let before = quota(&sb, qid);
+    let dir = fs.state().lookup_inode_any(b"/proj").unwrap();
+    let m = &fs.state().mount;
+    let free = m.state_free_inodes();
+    m.begin_batch();
+    m.fail_inode_write_for_tests(dir.ino() as u32, 0);
+    m.fail_next_free_block_for_tests();
+    assert!(dir.mkdir("unpublished", 0o755, &CreateCtx::root()).is_err());
+    assert!(dir.lookup("unpublished").is_err());
+    let orphan = m.read_sb_last_orphan().unwrap();
+    assert_ne!(orphan, 0, "failed cleanup must retain a recovery owner");
+    assert_eq!(m.state_free_inodes(), free - 1);
+    let partial = quota(&sb, qid);
+    assert_eq!(partial.dqb_curinodes, before.dqb_curinodes + 1,
+        "a recoverable allocated inode must retain its charge");
+    assert!(partial.dqb_curspace > before.dqb_curspace);
+    fs.state().free_orphan_inode(orphan).unwrap();
+    assert_eq!(m.state_free_inodes(), free);
+    let after = quota(&sb, qid);
+    assert_eq!((after.dqb_curinodes, after.dqb_curspace), (before.dqb_curinodes, before.dqb_curspace));
 }

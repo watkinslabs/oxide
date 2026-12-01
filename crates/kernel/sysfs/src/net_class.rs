@@ -98,13 +98,13 @@ pub(crate) fn invalidate_netdev_paths(name: &str, parent: Option<&Arc<drv::Devic
 struct SysClassNetOps;
 
 impl InodeOps for SysClassNetOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         if let Some((_, current, _, parent)) = snapshot_net_devs().iter()
             .find(|(_, current, _, _)| current == name)
         {
-            return Ok(crate::make_symlink_inode(
+            return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(
                 class_target(current, parent.as_ref()).ok_or(VfsError::Enoent)?.into_bytes(),
-            ));
+            )));
         }
         Err(VfsError::Enoent)
     }
@@ -138,11 +138,11 @@ pub(crate) fn make_sys_class_net_inode() -> InodeRef {
 struct SysDevicesVirtualNetOps;
 
 impl InodeOps for SysDevicesVirtualNetOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (_, _, dev, parent) = snapshot_net_devs().into_iter()
             .find(|(_, current, _, parent)| current == name && parent.is_none())
             .ok_or(VfsError::Enoent)?;
-        Ok(make_net_iface_inode(String::from(name), dev, parent))
+        Ok(vfs::InodeHold::adopt(make_net_iface_inode(String::from(name), dev, parent)))
     }
 }
 
@@ -315,27 +315,27 @@ impl NetIfaceOps {
 }
 
 impl InodeOps for NetIfaceOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<NetIfaceData>().ok_or(VfsError::Einval)?;
         if name == "bonding_slave" {
             let ifindex = lookup_net_ifindex(&data.name);
             let bond = bonding::link_kind::bond_for(net::NetIfaceId::from_raw(ifindex))
                 .ok_or(VfsError::Enoent)?;
-            return Ok(crate::bond_sysfs::make_root(bond));
+            return Ok(vfs::InodeHold::adopt(crate::bond_sysfs::make_root(bond)));
         }
         if name == "statistics" {
-            return Ok(net_stats::make_net_stats_inode(Arc::clone(&data.dev)));
+            return Ok(vfs::InodeHold::adopt(net_stats::make_net_stats_inode(Arc::clone(&data.dev))));
         }
         if name == "subsystem" {
-            return Ok(crate::make_symlink_inode(NET_SUBSYSTEM_TARGET.to_vec()));
+            return Ok(vfs::InodeHold::adopt(crate::make_symlink_inode(NET_SUBSYSTEM_TARGET.to_vec())));
         }
         if name == "device" {
             let parent = data.parent.as_ref().ok_or(VfsError::Enoent)?;
-            return Ok(crate::bus::make_device_link_inode(Arc::clone(parent), b"../..".to_vec()));
+            return Ok(vfs::InodeHold::adopt(crate::bus::make_device_link_inode(Arc::clone(parent), b"../..".to_vec())));
         }
         let attr = NET_IFACE_GROUP.find(name).ok_or(VfsError::Enoent)?;
         let ino: Ino = if name == "uevent" { ids::UEVENT } else { ids::ATTR };
-        Ok(crate::kobject::make_attr_inode(attr, NetIfaceOps::ops(data), ino))
+        Ok(vfs::InodeHold::adopt(crate::kobject::make_attr_inode(attr, NetIfaceOps::ops(data), ino)))
     }
 }
 
@@ -391,11 +391,11 @@ struct ParentNetData { parent: Arc<drv::Device> }
 
 struct ParentNetOps;
 impl InodeOps for ParentNetOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let parent = &inode.private::<ParentNetData>().ok_or(VfsError::Einval)?.parent;
         let (dev, parent) = parented_iface(parent, name).ok_or(VfsError::Enoent)?;
         iface_canon(&parent, name).ok_or(VfsError::Enoent)?;
-        Ok(make_net_iface_inode(String::from(name), dev, Some(parent)))
+        Ok(vfs::InodeHold::adopt(make_net_iface_inode(String::from(name), dev, Some(parent))))
     }
 }
 impl FileOps for ParentNetOps {

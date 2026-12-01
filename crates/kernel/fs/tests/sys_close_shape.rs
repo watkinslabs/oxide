@@ -38,7 +38,7 @@ fn args(fd: u64) -> SyscallArgs {
     SyscallArgs { a0: fd, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }
 }
 
-fn mk_file(ino: u64) -> Arc<File> {
+fn mk_file(ino: u64) -> vfs::FileRef {
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new_root(Arc::clone(&inode));

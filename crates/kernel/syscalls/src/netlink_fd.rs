@@ -13,31 +13,31 @@ use crate::net_sockaddr::{copy_sockaddr_to_user, encoded_sockaddr_nl};
 
 /// NETLINK socket plus the Linux `fget`-style file pin retained for one syscall.
 pub struct NetlinkFileRef {
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     socket: Arc<::netlink::NetlinkSocket>,
 }
 
 impl NetlinkFileRef {
     /// Classify an already-pinned file without consulting the descriptor table. # C: O(1)
-    pub fn from_file(file: Arc<vfs::File>) -> Option<Self> {
+    pub fn from_file(file: vfs::FileRef) -> Option<Self> {
         let socket = ::netlink::netlink_arc_from_inode(file.inode())?;
         Some(Self { file, socket })
     }
 
     /// Retained open file description for status flags and VFS operations. # C: O(1)
-    pub fn file(&self) -> &Arc<vfs::File> { &self.file }
+    pub fn file(&self) -> &vfs::FileRef { &self.file }
 
     /// Concrete NETLINK endpoint owned by the retained file. # C: O(1)
     pub fn socket(&self) -> &Arc<::netlink::NetlinkSocket> { &self.socket }
 }
 
 /// Classify an already-pinned file as NETLINK while retaining that exact file. # C: O(1)
-pub fn from_file(file: Arc<vfs::File>) -> Option<NetlinkFileRef> {
+pub fn from_file(file: vfs::FileRef) -> Option<NetlinkFileRef> {
     NetlinkFileRef::from_file(file)
 }
 
 /// True if `file` is backed by a NetlinkSocket inode. # C: O(1)
-pub fn is_netlink_file(file: &Arc<vfs::File>) -> bool {
+pub fn is_netlink_file(file: &vfs::FileRef) -> bool {
     file.inode().private::<::netlink::NetlinkSocket>().is_some()
 }
 

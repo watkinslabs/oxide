@@ -33,6 +33,14 @@ pub fn rirb_step(read: u16) -> (u16, usize) {
     (next, next as usize * 2)
 }
 
+/// Acknowledge observed status before sampling the write pointer. Clearing the
+/// response latch lets the controller process its next command. # C: O(1)
+pub(crate) fn service_responses<T>(status: u8, ack: impl FnOnce(u8), drain: impl FnOnce() -> T) -> T {
+    let latched = status & crate::uapi::RIRBSTS_INT_MASK;
+    if latched != 0 { ack(latched); }
+    drain()
+}
+
 #[cfg(test)]
 #[path = "tests/ring.rs"]
 mod tests;

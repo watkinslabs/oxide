@@ -22,14 +22,14 @@ struct TestFs { ino: u64 }
 
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "open-tree-mntns-owner" }
-    fn root(&self) -> Option<InodeRef> { Some(test_dir(self.ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(test_dir(self.ino))) }
 }
 
 struct TestDirOps;
 
 impl vfs::InodeOps for TestDirOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
-        Ok(test_dir(0xB865))
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(test_dir(0xB865)))
     }
 }
 
@@ -41,7 +41,7 @@ fn test_dir(ino: u64) -> InodeRef {
 fn test_fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(TestFs { ino }) }
 
 #[test]
-fn detached_clone_pins_source_then_rebinds_to_destination() {
+fn detached_clone_owns_anonymous_namespace_and_rebinds_to_destination() {
     common::install();
     vfs::mount::set_current_ns_provider(current_namespace);
     let init = vfs::mntns::initial();
@@ -53,18 +53,20 @@ fn detached_clone_pins_source_then_rebinds_to_destination() {
     common::register("/", test_fs(1)).unwrap();
     let source_root = vfs::mount::root_mount_id(source_id).unwrap();
     let tree = vfs::mount::clone_mount_tree(
-        &vfs::mount::mount_by_id(source_root).unwrap(), true);
+        &vfs::mount::mount_by_id(source_root).unwrap(), true).unwrap();
     let clone_id = tree.iter().find(|node| node.rel.is_empty()).unwrap().m.mnt_id;
 
     set_current(Some(destination.clone()));
     common::register("/", test_fs(2)).unwrap();
     let destination_root = vfs::mount::root_mount_id(destination_id).unwrap();
     drop(source);
-    assert!(vfs::mntns::ns_by_id(source_id).is_some(),
-        "detached mount-object tree retains the exact source owner");
+    assert!(vfs::mntns::ns_by_id(source_id).is_none(),
+        "the detached clone must not keep its source namespace alive");
+    assert_ne!(tree.root_mount().namespace_id(), source_id);
+    assert!(vfs::mount::anon_ns_root(tree.root_mount()));
 
     let target = common::dentry("/attached");
-    assert_eq!(vfs::mount::commit_tree_hashonly_at(tree, &target, destination_root), 1);
+    assert_eq!(vfs::mount::commit_tree_hashonly_at(&tree, &target, destination_root), Ok(1));
 
     assert!(vfs::mntns::ns_by_id(source_id).is_none(),
         "source finalizes after the detached tree releases its owner");

@@ -47,11 +47,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs(u64);
 impl FileSystem for TFs {
     fn name(&self) -> &str { "lkfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.0)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.0))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -87,7 +87,7 @@ fn ns_under_new_user_ns() -> vfs::mntns::MntNamespaceRef {
 }
 
 fn mount_with(p: &str, ino: u64, ms: u64) -> Arc<vfs::mount::Mount> {
-    let sb = common::realize_sb(fs(ino), None, ino, String::from(p));
+    let sb = common::realize_active_sb(fs(ino), None, ino, String::from(p));
     vfs::mount::attach_sb_with_flags_at(Some(common::dentry(p)), sb, vfs::mount::ms_to_mnt(ms), None)
         .expect("graft");
     common::mount_at_path_exact(p).expect("mount exists")

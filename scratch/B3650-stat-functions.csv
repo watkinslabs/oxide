@@ -1,0 +1,103 @@
+operation,machine_function,before_instructions,before_entry_visits,before_profile_A_ns,before_profile_B_ns,after_instructions,after_entry_visits,after_profile_ns
+fd-stat,<ext4::rootfs::inode::data::Ext4FileData as core::any::Any>::type_id,9,1,4.932,4.868,9,1,5.345
+fd-stat,<ext4::rootfs::inode::regular::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,46,1,9.426,7.142,0,0,
+fd-stat,<ext4::rootfs::inode::regular::inode_ops::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,0,0,,,47,1,7.072
+fd-stat,<fs::ninep_fs::file::NinepFileOps as vfs::file_ops::FileOps>::can_poll,5,1,4.657,4.771,5,1,4.752
+fd-stat,<kmain::kmain::runtime::init_runtime_subsystems::{closure#3} as core::ops::function::FnOnce<()>>::call_once,52,4,22.01,23.812,0,0,
+fd-stat,<vfs::fdtable::model::FdTable>::get,70,1,2.782,2.663,69,1,3.761
+fd-stat,<vfs::inode::model::Inode>::i_sb,140,2,13.155,13.827,70,1,5.192
+fd-stat,<vfs::mount::Mount>::idmap,53,1,4.891,5.173,0,0,
+fd-stat,core::str::converts::from_utf8,19,1,0.601,0.818,19,1,0.534
+fd-stat,memcpy,38,1,9.558,9.902,38,1,13.086
+fd-stat,oxide_raw_copy_to_user,147,1,7.204,6.393,147,1,16.373
+fd-stat,oxide_raw_get_user_u64,4,1,unobserved,unobserved,4,1,unobserved
+fd-stat,oxide_syscall_dispatch,363,1,42.491,42.464,239,1,40.876
+fd-stat,oxide_syscall_entry,64,1,20.064,20.983,64,1,22.683
+fd-stat,oxide_x86_arm_singlestep,18,1,1.457,1.331,10,1,0.025
+fd-stat,oxide_x86_sysret_ok,22,1,0.377,0.153,22,1,0.822
+fd-stat,sched::preempt::debug::check_preempt_sub,154,7,9.721,9.389,0,0,
+fd-stat,sched::preempt::preempt_enable_no_check::{shim:reify#0},70,7,28.226,28.18,36,4,20.828
+fd-stat,sync::preempt_gate::trace_pop,105,7,5.024,4.895,68,4,2.177
+fd-stat,sync::preempt_gate::trace_push,133,7,9.283,9.735,72,4,10.223
+fd-stat,syscalls::dispatch::core::dispatch_routed_syscall,49,1,11.596,11.33,49,1,11.858
+fd-stat,syscalls::dispatch::core::raw_nt_ordinals_claimed,31,1,2.201,2.247,24,1,1.448
+fd-stat,syscalls::dispatch::core::syscall_entry_work,84,1,2.975,3.009,49,1,1.245
+fd-stat,syscalls::exit_to_user::exit_to_user_mode_loop,206,1,10.465,9.43,142,1,5.59
+fd-stat,syscalls::namei_common::read_user_path_buffered,44,1,2.221,2.108,44,1,2.744
+fd-stat,syscalls::newfstatat::sys_newfstatat,184,1,19.177,18.528,169,1,15.187
+fd-stat,uaccess::cstr::scan_buffered::<uaccess::cstr::read_chunk>,46,1,2.568,2.857,46,1,2.753
+fd-stat,uaccess::cstr::scan_prefix::<uaccess::cstr::read_chunk>,105,1,6.165,5.769,105,1,6.09
+fd-stat,vfs::getattr::generic_fillattr,150,1,7.581,8.141,0,0,
+fd-stat,vfs::getattr::generic_fillattr_with_super,0,0,,,141,1,7.005
+fd-stat,vfs::getattr::vfs_getattr,59,1,3.526,3.8,0,0,
+fd-stat,vfs::getattr::vfs_getattr_mask,0,0,,,70,1,6.573
+fd-stat,vfs::mount::idmap_for,0,0,,,60,1,5.345
+fd-stat,vfs::mount::mount_by_id,71,1,4.259,3.939,69,1,3.252
+gettid,<kmain::kmain::runtime::init_runtime_subsystems::{closure#3} as core::ops::function::FnOnce<()>>::call_once,52,4,22.223,22.603,0,0,
+gettid,oxide_syscall_dispatch,363,1,45.139,44.361,239,1,40.44
+gettid,oxide_syscall_entry,64,1,19.668,19.382,64,1,23.813
+gettid,oxide_x86_arm_singlestep,18,1,1.609,1.664,10,1,0.019
+gettid,oxide_x86_sysret_ok,22,1,0.403,0.43,22,1,0.632
+gettid,sched::preempt::debug::check_preempt_sub,44,2,2.958,2.939,0,0,
+gettid,sched::preempt::preempt_enable_no_check::{shim:reify#0},20,2,8.223,8.141,0,0,
+gettid,sync::preempt_gate::trace_pop,30,2,2.819,2.617,0,0,
+gettid,sync::preempt_gate::trace_push,38,2,2.5,2.463,0,0,
+gettid,syscalls::dispatch::core::dispatch_routed_syscall,55,1,7.038,6.798,46,1,5.2
+gettid,syscalls::dispatch::core::raw_nt_ordinals_claimed,31,1,2.386,2.369,24,1,1.248
+gettid,syscalls::dispatch::core::syscall_entry_work,84,1,2.934,2.886,49,1,1.025
+gettid,syscalls::exit_to_user::exit_to_user_mode_loop,206,1,10.997,10.349,142,1,5.325
+named-stat,<core::str::iter::SplitInternal<char>>::next_back,27,1,2.09,2.037,27,1,1.23
+named-stat,<core::str::pattern::CharSearcher as core::str::pattern::ReverseSearcher>::next_match_back,56,1,1.381,1.418,56,1,1.588
+named-stat,<ext4::rootfs::inode::data::Ext4FileData as core::any::Any>::type_id,9,1,4.87,6.085,9,1,5.668
+named-stat,<ext4::rootfs::inode::regular::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,46,1,9.068,8.329,0,0,
+named-stat,<ext4::rootfs::inode::regular::inode_ops::Ext4RegInodeOps as vfs::inode_ops::InodeOps>::getattr,0,0,,,47,1,7.443
+named-stat,<fs::ninep_fs::file::NinepFileOps as vfs::file_ops::FileOps>::can_poll,10,2,10.467,9.154,10,2,10.215
+named-stat,<kmain::kmain::runtime::init_runtime_subsystems::{closure#3} as core::ops::function::FnOnce<()>>::call_once,65,5,29.07,28.287,0,0,
+named-stat,<sched::task::Task>::fs_context,53,1,2.911,3.043,0,0,
+named-stat,<sched::task::creds::Creds>::vfs_group_list,59,1,2.09,2.604,58,1,3.145
+named-stat,<sysfs::SymlinkOps as vfs::inode_ops::InodeOps>::permission,9,1,4.459,4.59,9,1,5.108
+named-stat,<vfs::dentry::Dentry>::inode,189,3,16.96,16.761,124,2,11.398
+named-stat,<vfs::inode::model::Inode>::i_sb,140,2,13.826,13.46,70,1,5.59
+named-stat,<vfs::mount::Mount>::idmap,53,1,4.982,4.874,0,0,
+named-stat,<vfs::namei::state::Nameidata>::new_at,74,1,4.833,4.719,74,1,3.831
+named-stat,<vfs::namei::state::Nameidata>::walk,559,1,42.69,42.624,558,1,36.111
+named-stat,compiler_builtins::mem::impls::compare_bytes::{closure#3},32,1,0.597,0.567,32,1,0.763
+named-stat,core::ptr::drop_in_place::<vfs::namei::state::Nameidata>,25,1,6.512,6.627,25,1,6.462
+named-stat,core::slice::memchr::memrchr,96,1,1.754,2.475,96,1,2.523
+named-stat,core::str::converts::from_utf8,78,1,2.631,2.321,78,1,3.613
+named-stat,fs::selinux::perm::inode_permission,27,1,5.168,5.106,27,1,5.388
+named-stat,memcmp,24,1,0.653,0.516,24,1,0.825
+named-stat,memcpy,38,1,9.74,9.953,38,1,12.208
+named-stat,oxide_raw_copy_from_user,22,2,9.385,9.051,22,2,7.101
+named-stat,oxide_raw_copy_to_user,147,1,7.072,7.194,147,1,16.288
+named-stat,oxide_syscall_dispatch,363,1,41.776,43.165,239,1,40.736
+named-stat,oxide_syscall_entry,64,1,19.125,19.417,64,1,22.33
+named-stat,oxide_x86_arm_singlestep,18,1,1.791,1.573,10,1,0.109
+named-stat,oxide_x86_sysret_ok,22,1,0.429,0.309,22,1,0.654
+named-stat,sched::preempt::debug::check_preempt_sub,352,16,22.092,22.769,0,0,
+named-stat,sched::preempt::preempt_enable_no_check::{shim:reify#0},160,16,66.928,66.012,99,11,55.03
+named-stat,security::lsm::hooks::inode_permission,80,1,7.351,7.839,79,1,6.26
+named-stat,selinux_runtime::security_state,63,1,3.956,4.152,62,1,4.391
+named-stat,sync::preempt_gate::trace_pop,225,15,10.113,9.979,170,10,4.345
+named-stat,sync::preempt_gate::trace_push,285,15,28.044,29.009,180,10,32.669
+named-stat,syscalls::dispatch::core::dispatch_routed_syscall,49,1,11.997,11.99,49,1,11.757
+named-stat,syscalls::dispatch::core::raw_nt_ordinals_claimed,31,1,3.284,3.069,24,1,1.853
+named-stat,syscalls::dispatch::core::syscall_entry_work,84,1,2.202,2.424,49,1,0.919
+named-stat,syscalls::exit_to_user::exit_to_user_mode_loop,206,1,10.542,9.979,142,1,6.229
+named-stat,syscalls::namei_common::read_user_path_buffered,44,1,1.94,2.011,44,1,2.242
+named-stat,syscalls::newfstatat::sys_newfstatat,219,1,17.688,17.792,212,1,13.843
+named-stat,syscalls::pathresolve::at::resolve_at_path_cred,278,1,24.069,23.104,303,1,27.889
+named-stat,uaccess::cstr::scan_buffered::<uaccess::cstr::read_chunk>,46,1,2.37,3.249,46,1,2.896
+named-stat,uaccess::cstr::scan_prefix::<uaccess::cstr::read_chunk>,154,1,6.288,7.22,154,1,8.175
+named-stat,vfs::dcache::alloc::d_lookup_reval_rcu_with_hash_and_inode,108,1,6.4,6.936,108,1,5.699
+named-stat,vfs::getattr::generic_fillattr,150,1,7.482,8.793,0,0,
+named-stat,vfs::getattr::generic_fillattr_with_super,0,0,,,141,1,6.961
+named-stat,vfs::getattr::vfs_getattr,59,1,3.75,4.203,0,0,
+named-stat,vfs::getattr::vfs_getattr_mask,0,0,,,70,1,6.322
+named-stat,vfs::mount::hash_top,135,1,5.821,5.08,0,0,
+named-stat,vfs::mount::idmap_for,0,0,,,60,1,6.353
+named-stat,vfs::mount::mount_by_id,71,1,2.967,3.326,69,1,2.709
+named-stat,vfs::namei::device_permission::device_permission,25,1,0.933,1.057,25,1,1.215
+named-stat,vfs::namei::permission::generic_permission,31,1,0.466,0.774,31,1,0.607
+named-stat,vfs::namei::permission::inode_permission,49,1,3.881,4.126,49,1,4.438
+named-stat,vfs::namei::traverse::follow_mount_down,36,1,2.761,2.295,0,0,

@@ -56,3 +56,23 @@ fn native_resume_and_terminal_status_remain_on_the_same_task() {
     assert!(!state.termination_ready(true));
     assert_eq!(task.tid, 703);
 }
+
+#[test]
+fn terminal_status_remains_visible_until_finish_or_cleanup_across_personality_changes() {
+    let task = Task::new(704, "native-pending", SchedClass::Normal { weight: 1024 });
+    for status in [0, u32::MAX] {
+        let native = &task.nt_native_thread;
+        let mut guard = native.lock();
+        assert_eq!(native.pending_termination(), None);
+        assert!(!guard.request_termination(status));
+        guard.child = Some(child());
+        task.set_nt_personality(true);
+        assert!(guard.request_termination(status));
+        task.set_nt_personality(false);
+        assert!(guard.request_termination(!status));
+        assert_eq!(native.pending_termination(), Some(status));
+        assert!(!guard.termination_ready(true));
+        assert!(guard.take_exiting_child().is_some());
+        assert_eq!(native.pending_termination(), None);
+    }
+}

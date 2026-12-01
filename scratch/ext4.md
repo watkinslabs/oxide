@@ -1,416 +1,270 @@
-DRAFT 2026-08-28. Dep: `docs/02`, `docs/03`, `docs/07`, `docs/08`, `docs/16`, `docs/17`, `docs/39`, `docs/42`, `docs/43`.
+# ext4 program — unified repair plan
 
-# ext4 program
+Reconciled 2026-11-30. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. The historical sections below are evidence, not the current queue or current completion claims.
 
-## 1
+## Current branch boundary
 
-One ext4 program owns the remaining ext4 correctness, compatibility, performance, and test work. The reference tree is the authority for Linux behavior. `scratch/known_issues.md` is the issue ledger; IDs in this plan are the canonical ext4 work items. Historical rows remain evidence, but this inventory controls status.
+C1600 closes KI-0023 as an older duplicate of resolved KI-0017 against verified main `47673f886`. Current journaled media boots on both architectures, repeated x86 confirmation passes, and forced-stop recovery leaves checked root/home images structurally clean. No new test or source patch was warranted.
 
-No item closes on a parser change alone. Each closes only when the Linux-shaped owner exists, focused tests pass, the relevant image test passes, both architecture checks pass, and the same smoke milestone passes on x86_64 and aarch64.
+| Owner | Repaired path | Focused evidence |
+|---|---|---|
+| Topology and sysfs | One retained input installation per device. Driver-model lookup retains one match. Sysfs reads capabilities from its model owner. | Real VFS resolution and removal; same-minor replacement; IRQ injection while reading mutable input state. |
+| Input event order | Each device serializes state, ordered packet delivery, native enqueue and output admission under IRQ-save. Producers and timers retain the installation. | Stale hardware report, stale queued output, rejected output state, nested IRQ mask restoration, synthetic release. |
+| Virtio rings | Retire/recycle under transport exclusion; submit the copied batch after unlock. A concurrent drainer leaves pending work with the same queue. | Completion during delivery; replacement between two reports; corrupt completions. |
+| Evdev | One published endpoint per minor. Readers retain that endpoint and their own unread buffer. One immutable membership snapshot serves a packet. | Concurrent client close/open, grab at last close, filter/overflow, disconnect/rebind. |
+| Repeat and native delivery | Timer mutation saves IRQ state and expiry releases the queue before calling input. Native handlers enqueue to one ordered worker before returning to the producer. | Timer cancellation and release; keyboard and button release capacity under saturation. |
+| Generic asynchronous poll | KI-1126 tracks per-request wake attribution and synchronous completion under a source subscriber lock. | Independent code finding outside the captured boot stack. |
 
-## 2 — master inventory
+Verified f3c82cdff input behavior on x86_64/KVM and aarch64/TCG with one vCPU and 4 GiB each. Both guests read event0's uevent, completed an input-subsystem change trigger and settle, reached active GDM, and delivered QEMU Right Ctrl press/release in order to two separately opened evdev readers. The x86 framebuffer rendered the GNOME desktop. ARM started Mutter/Wayland; its visible desktop was not confirmed. Both entered userspace shutdown when requested from the guest; the boot harness terminated QEMU before clean power-off. KI-0674/0675 retain the power-button investigation. Boot proof does not measure filesystem durability or syscall latency. Evidence: B3688-x86-physical-input.log, B3688-arm-boot.log and B3688-x86-display.png in the retained ext4-current evidence directory.
 
-| ID | Priority | Current gap | Depends on | Exit evidence |
+The keyboard regression uses the production evdev hook, two independent file descriptions and a counting native consumer. Reintroducing the former packet callback delivered two native presses where one was expected. The repaired path delivered one press and one release to each consumer.
+
+
+## Completed work — retained evidence
+
+Completed cohort details and intermediate controls moved to [closed cohort evidence](archive/ext4-completed-cohorts-2026-11-30.md). The live issue ledger is authoritative; historical candidate labels in that capture do not reopen fixed issues.
+
+| Status | Branch | Completed owner / issue | Fixing source / evidence |
+|---|---|---|---|
+| FIXED / MERGED | B3686-ext4-quota-prefix-cleanup | Prepared quota insertion, hidden activation and final-put oracle; KI1121/1122/1123 | 50ea53617. Touched qtree/free-entry fragments publish together; failed prefixes return owned capacity to current free list/qinfo. Hidden activation uses existing s_umount and filesystem activation lifetime; create/whiteout guards precede handles. Enabled bit last; visible flag snapshot captured before mutation; failed retained users keep closing/backend ownership. Eager full-record scan/seed API removed. Counted final-put oracle replaces stale second eviction, reproduced on unchanged main.151 distinct focused native passes; both kernel checks.17 prefix fault cuts plus cleanup double-failure include1KiB/4KiB neighbor variants, independent reopen/e2fsck. Old insertion, omitted create guard and early enabled controls RED; restored owners GREEN. No guest/full credit/latency claim. |
+| FIXED / MERGED | B3685-ext4-credit-admission | Quota acquire and cache IO lifetime; KI1119/1120 | 2db7584f7. Logical-user pin under cache publication lock; allocation outside cache lock with enabled recheck; acquire owns record provisioning, dquot IO and shared quota-file IO serialize after journal admission. Canonical typed forget/revoke sets.129 distinct focused native passes and both kernel checks. Acquisition and pin controls RED then restored GREEN; real same/distinct-ID concurrency independently reopened. No guest or full credit-admission claim; insertion-prefix and activation races remain KI1121/1122. |
+| FIXED / MERGED | B3684-ext4-journal-credit-admission | Journal publisher/data completion and sync lifetime; KI1114/1115/1116/1117/1118 | d2c67f327. Removes future dirty-store transaction registry/callback; completed physical data and polled conversion share precommit fence. Named sync preserves unrelated delalloc; no-new-transaction fsync fences physical overwrites. One sync_fs completion owner; writeback completion releases clean pin while retry/in-flight tags retain ownership. Canonical aborted-journal errno. Stale noload unit expectation corrected.108 distinct focused native passes; both kernel checks. Callback, submitted-data fence, DIO enrollment, fallback fence, duplicate barrier and pin-release controls RED then restored GREEN. No guest/runtime or latency parity claim; full credits subsequently landed in 757051311. |
+| FIXED / MERGED | B3683-ext4-initialization-io-owner | Unwritten initialization versus logical zero; KI1112 | 332e322d8. Actual1200-block ENOSPC fallback changed from successful in-memory conversion followed by NoSpace publication to bounded physical initialization and durable reopen. Running/checkpoint aliases stay redo-owned; transient writer entries retire per cluster. Failed/partial initialization keeps old unwritten map; failed pre-commit flush emits no commit and closes writes.95 focused native passes, independent8MiB e2fsck and both kernel checks. Alias and stable-before-commit hook removals are RED; restored controls GREEN. No guest or Linux latency ratio claim. |
+| FIXED / MERGED | B3682-ext4-journal-credit-admission | Canonical anonymous mount/File owner, atomic whole-tree graft and walked-root/path rendering; KI1062/1064/1066/1113 | b4086b6a5. Removes inode-private clone state and source-namespace pin; creator File owns dissolution, dup retains description, metadata observer and ordinary reopen inherit no dissolution. Graft reserves whole subtree before source changes, retains source/errno on failure and uses existing render helpers.91 distinct focused native passes plus both kernel checks; actual file-owner and whole-tree-charge controls RED then GREEN. Guest/syscall runtime remains unqualified. |
+| MERGED / FOCUSED-PASS | B3682-ext4-journal-credit-admission | Journal membership and exact mounted footprint | b4086b6a5 removes mirrored active-handle count; sealing reads canonical handle map. Ordinary publication uses mounted-format exact footprint with checked width conversion;6 format units include actual emitted descriptor/revoke boundary counts. Full pre-mutation admission, reserves and restart remain OPEN1093; initialization prerequisite KI1112 is FIXED below. No new budget engine claimed. |
+| FIXED / MERGED | B3681-ext4-journal-admission-owner | Mounted journal geometry/width/checksum/async; KI1111 | 063118cb1, PR7744.53 focused native passes and both kernel checks. Replay retains old format; remount/emitter share loaded format; RO orphan/configuration flush retry and first-revoke clean-tail controls pass. No guest/performance claim. |
+| FIXED / MERGED | B3680-ext4-retry-allocation-contract | One regular append/write allocator, exact PA commit/abort and inode decoder; KI1108/1109/1110 | bb1819057, PR7743.51 focused passes, both kernel checks; repeated publication failures preserve physical retry identity. |
+| FIXED / MERGED | B3679-ext4-journal-budget-owner | Path-local unwritten conversion and owned ENOSPC fallback; KI1107 | 598c57f54, PR7742.78 focused passes; identified PA baseline failure subsequently repaired by B3680. Both kernel checks. |
+| FIXED / MERGED | B3678-vfs-mount-accounting-owner | One namespace accounting owner; KI1067 | fc6721077, PR7741.26 focused passes, both kernel checks. Clone/graft/root/lifetime repairs merged in B3682; remaining runtime qualification stays open. |
+| FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | First external-xattr feature publication and valid-media cleanup evidence; KI0997/1106 | f4fe344c5, PR7740.48 focused passes and both kernel checks. Historical epoll repair KI0983 separately reconciled, not a new source fix. |
+| FIXED / MERGED | B3676-ext4-wide-count-finalization | Remaining wide-sector writer/finalization; KI1086 | 8c6d18483. Actual mutation, xattr/quota rollover and terminal encoding controls; synthetic wide states do not qualify multi-terabyte media. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | Disk bitmap authority and consolidated allocator summaries | becb8759d; bounded allocator/cache controls.24 historical repairs reconciled separately against their original sources. |
+| FIXED / MERGED | B3672-ext4-journal-layout-owner | Shared journal backing/geometry validation | Retained native journal/checkpoint/recovery controls; full credits subsequently landed in 757051311. |
+| FIXED / MERGED | B3671-ext4-journal-credit-admission | Shared scoped handle identity/nesting | 47ad3753d.67 focused checks and both kernel checks; immediate registration negative control. No credit reservation claim. |
+| FIXED / MERGED | B3670-ext4-truncate-lifecycle | Prepared truncate/setattr, cache EOF retirement; KI1098/1099 | 27bf9b6e3.29 focused passes, both kernel checks, growth and postpublication-preparation negative controls. |
+| FIXED / MERGED | B3669-shared-metadata-rollback | Current metadata visibility, revoke/reuse, prepared publication, cache errors, ACL identity | PR7732. KI1087/1088→01ee7c70d;1089/1094→fe6b2b957;1090→43ae27eb9;1091→ec6f1c589;1095/1097→29d47b671. Broader qualification and KI1092 performance remain open. |
+
+## Parent group inheritance
+
+The group inheritance part of KI-0094 is complete in bc88012c9. A native idmapped creation case verifies the raw on-disk GID and the child directory's setgid bit. Linux 6.19.14, x86-64 Oxide and arm64 Oxide passed the same creation and remount probe on independent 16 MiB images. Each image passed read-only e2fsck and debugfs reported GID 313 for the renamed file created with the formatted default. The broader mount-option issue remains open.
+
+## Extent-root reuse
+
+KI-0974 is closed. On a 1 MiB image the native test converts a preallocation, verifies that the tree shrinks into the inode and that another file now owns the former leaf as written data. Reading through the saved obsolete root fails. A cold buffered read through the retained VFS inode returns the expected byte and independent e2fsck passes. The guest probe checks a retained descriptor, a shared mapping and a reopen against a 2 MiB payload. It passed on Linux 6.19.14 and both Oxide desktop guests with GNOME Shell live. Physical block reuse is asserted in the native fixture.
+
+## Journal credit admission and restart
+
+KI-1093 was fixed in 757051311. Focused validation across the repair includes 207 distinct ext4 tests and 13 scheduler workqueue tests. The native image oracles include remount, journal replay and independent e2fsck. These counts describe the repair cohort. The upstream test-suite coverage matrix is separate.
+
+| Status | Branch | Operation | Implementation and evidence |
+|---|---|---|---|
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | KI-1093 capacity and publication | The mounted journal format prices homes, descriptor blocks, revokes and the commit record. The handle map owns unspent grants and detached reservations. Running homes and revokes own consumption. Insufficient credit refuses the entire prepared metadata update before any byte changes. Pressure tests exercise checkpoint and retry. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Buffered IO, mmap and direct IO | Writeback transfers a bounded dirty range after admission and mapping revalidation. Direct IO reserves conversion before dispatch. Completion consumes its reservation and releases mapping exclusion before immediate publication. Buffered-space and polled-IO image cases cover block sizes above and below page size, failed admissions, fsync and polling. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Range changes and orphan recovery | Truncate and punch retire logical windows from the right. Insert extends EOF before shifting to the right. Collapse removes the gap, shifts left, then shrinks EOF. Reopen and independent filesystem checks cover published prefixes, quota accounting and orphan cleanup. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Namespace, quota and inode-table initialization | Operation budgets cover directory growth, inode and block bitmaps, quota records, xattrs, and cleanup. The deep indexed-directory case forces a split below an interior parent. Inode allocation stays excluded while lazy initialization zeroes the table and fences the device. |
+
+Range operations close direct-IO admission and wait for submitted completions before taking mapping exclusion. A producer that prices a write and encounters mapping contention releases its journal handle before waiting. DIO reserves one worker entry at submission. The last block callback publishes it to the existing scheduler handoff, including when ordinary worker slots are full. The worker converts unwritten extents, releases the inode DIO token and calls the VFS completion with its spinlocks released. Aggregate detached reservations leave room for a live operation. Journal publication and checkpointing never initiate dirty-file writeback.
+
+The guest regression is `crates/kernel/ext4/tests/guest/polled_dio.py`. Run it inside the guest with `/var/tmp` on ext4. Both 4 GiB, single-vCPU release guests reached active GDM and passed the filesystem and IOPOLL controls on snapshot disks. The IOPOLL control preallocates a file, submits an aligned O_DIRECT write and read through an IOPOLL ring, checks both completion results, fsyncs and checks the data through a buffered reopen.
+
+Static stack qualification remains open under KI-0019 and KI-1127. With the same 13,000-byte task-path threshold, main and the candidate report 237 and 156 over-budget x86-64 paths, and 156 and 70 arm64 paths. The estimated ext4 mount path fell from 20,296 to 18,744 bytes on x86-64 and from 20,080 to 18,512 on arm64. The checker now emits a separate fast-commit apply symbol on that path. The x86-64 xattr release estimate rose from 13,320 to 13,456 bytes. Its selected chain follows nested allocation admission into a checkpoint while the range handle is live. Nested admission returns at the existing handle before reaching checkpoint. These static estimates do not measure guest stack high-water marks.
+
+## Ownership map and lock obligations
+
+| Status | Branch | Invariant | Canonical owner / participating paths | Required reconciliation |
 |---|---|---|---|---|
-| E4-00 | DONE | The ext4 baseline and fixture ownership are frozen. The package suite passes in parallel, all workspace test targets build independently, and the real-root workloads use the caller-selected image without shared mutable fixtures. | baseline | 375 unit tests plus image suite; 177 isolated workspace test-target builds; serial real-root workload on both GNOME images |
-| E4-01 | DONE | Owned concurrent block reads are the ordinary ext4 file-read path. The focused concurrency harness, byte-for-byte real-image reads, serial 7/7 real-root workloads on both arches, target checks, and current boot smokes are green. | E4-02 | concurrent read stress, serial 7/7 real-root workload on both arches, byte-for-byte image validation, no boot regression |
-| E4-02 | DONE | Metadata/frame ownership has canonical shared reads, generation fencing, frame-identity retry, failed-owner retry, and first-completion retention. The synchronous metadata-read contract has no cancellation point: the owner waits for completion, publishes the result, then removes in-flight ownership. | baseline only | one cache/request ownership model, injected completion/error tests, no stale-frame publication; cancellation is not part of this synchronous contract |
-| E4-03 | DONE | Canonical size publication and short-fill retry handling are in place. The complete ignored real-root harness passes serially on both GNOME root images, including VFS journald writes, merged-usr symlink walks, metadata churn, and remount checks; x86 full GNOME/Firefox and ARM SMP=2 graphical resolver checks pass. | E4-02 | serial 7/7 real-root workload on both arches; provenance identifies the failing boundary; live GNOME read survives |
-| E4-04 | DONE | Journal replay stale-cache `EIO` is fixed and quota replay coverage is present. The complete ignored real-root harness passes serially on both GNOME root images, including batched journald persistence, writeback, and remount checks. A real dconf database overwrite and a newly allocated dconf database both survive frame-cache writeback, journal flush, and remount. | E4-02, E4-05 | serial 7/7 real-root journal workload on both arches, crash/replay matrix, real dconf allocation/write/persistence |
-| E4-05 | DONE | Retained pending checkpoint images, coalescing, journal-space accounting, and clean-publication state are implemented. Journal commit records use a distinct device-write phase. The crash/replay matrix covers torn commit, descriptor, data, publish, and checkpoint boundaries; quota replay and write-amplification coverage are green. | E4-01, E4-02 | 18 journal image tests, 5 quota replay tests, 40-page writeback at 0.25 device writes/page, batched-create accounting, repeated boot/perf evidence |
-| E4-06 | DONE | Async journal commit option and JBD2 ordering owner are implemented and validated. Shared crash/replay coverage is tracked under E4-05. | E4-01, E4-05 | option validation and async commit ordering complete; shared crash/replay matrix under E4-05 |
-| E4-07 | DONE | Exact physical preallocation ownership, failed-claim rollback, contiguous locality-tail consumption with Linux-style size re-bucketing, Linux's `fls(len)-2` average-fragment buckets, the bounded three-order best-available scan fallback, bounded multiblock extent selection, and inode-PA release on truncate, punch-hole, range shifts, final orphan eviction, last-writer release, ENOSPC discard, and mount teardown are covered. | E4-01, E4-02, E4-05 | allocator model tests, fragmentation/failure tests, e2fsck-clean images, full ext4 matrix |
-| E4-08 | medium | Indexed-directory lookup and inode construction reuse the type-probe image and resident VFS inode identity; special inode construction and directory mutation now reuse parsed inode fields instead of rereading the inode table. Ordinary pathname walks start in Linux RCU mode and fall back at blocking boundaries. The Linux-shaped rwsem reader fast path removes the wait-lock round trip for uncontended shared readers, delayed-allocation buffered writes no longer reread the inode table before returning, and linear-directory byte matching now avoids per-entry object and closure work while borrowing the shared metadata block. Linear scans now retain Linux's per-directory last-successful-block hint and issue a bounded readahead window through the canonical metadata cache, matching the reference's batched lookup reads without adding a second cache owner. Canonical VFS regular-file creates now pass their already-resolved parent inode through inheritance and directory insertion, matching Linux's in-core parent ownership; the controlled run was performance-neutral, so no whole-boot gain is claimed. Create/mkdir/symlink/mknod and ordinary VFS unlink/rmdir/link/rename/writeback transactions now durably publish journal records before returning and defer home-block checkpointing to the background owner, matching the reference journal-handle boundary and shortening the VFS inode-lock hold. Ext4 inode xattrs now load lazily behind a sleepable per-inode owner on the first xattr, ACL, or list operation, matching Linux's on-demand path. The checkpoint owner skips a busy mutation gate and retries asynchronously. Batched handles now release the mount transaction gate while unrelated operation bodies run; locality preallocation selection retires its claimed prefix atomically, preserving Linux's reservation ownership under concurrent handles. The latest valid aggregate measurements remain within harness variance, so whole-boot closure is not credited. Aggregate closure is still open at ~12–15x host; the remaining owners are the blocking ext4 lookup path, residual mutation work, and repeatable controlled performance evidence. | E4-01, E4-02 | named phase owner; repeated controlled comparison closes the ratio |
-| E4-09 | DONE | `inode_readahead_blks` warms a Linux-bounded inode-table window through the canonical metadata cache and excludes each group's `bg_itable_unused` tail. The ext4 address-space readahead worker is exercised against both real GNOME root images and publishes multiple resident file pages. | E4-01, E4-02 | cold-lookup/image coverage, async ownership integration, both-arch target checks, boot-smoke and perf comparison |
-| E4-10 | IN-PROGRESS | Ext4 owns synchronous `O_DIRECT` and polled io_uring I/O through canonical extent/indirect mapping, allocation, cache invalidation, and durability owners. Inline-data and legacy-indirect mutation are covered. DAX now has Linux-shaped mount policy, shared-only mmap/page-mkwrite, direct byte I/O, virtio shared-memory transport handoff, and a kernel-target virtio-pmem block/DAX provider with config fallback and probe-failure cleanup. Provider tests, both-arch checks, and real PMEM image mounts with `dax=inode` and `dax=always` pass on SMP=1; strict harness runs now also prove DAX writes and PMEM flush completion. Final SMP=2 GNOME/runtime and AArch64 graphical evidence remain open. | E4-01, E4-02 | final SMP=2/AArch64 runtime closure and boot evidence |
-| E4-11 | DONE | Bitmap prefetch, ext4 external-xattr mbcache sharing/refcounting, Linux EA-inode values with reusable hash-indexed hidden inodes, and Linux orphan-file slots are wired and covered; `nombcache`/`no_mbcache` disables external-block sharing. | E4-02, E4-07 | EA-inode image round-trip/sharing and full ext4 matrix pass; real Linux-image compatibility remains in runtime closure |
-
-E4-10 status correction (B2979): multi-block inline regular-file conversion is
-covered. Legacy indirect inodes preserve the legacy pointer tree for mapped
-writes, direct/single/double/triple branch geometry, direct/single/double
-allocation, truncate, punch-hole, and keep-size fallocate; a mounted-image
-triple-indirect chain is also read through the same mapper. DIO now uses the
-same inode-aware mapping and zero-prepares legacy holes, and nodelalloc no
-longer rejects legacy inodes before writeback. DAX provider and byte-I/O owners
-are implemented; real-image validation remains open.
-This correction supersedes the stale E4-10 wording in the inventory row above:
-multi-block inline conversion and legacy-indirect mutation are covered by
-canonical owners. Collapse/insert range remains extent-only, matching Linux;
-the remaining E4-10 closure item is DAX real-image and final boot evidence.
-
-E4-10 status update (B3015): DAX is no longer parser-only refusal. The block
-device owns a bounded persistent-memory aperture, partition devices preserve
-its offset, ext4 persists and exposes the inode DAX flag, and the VMM has a
-shared-only DAX frame hook so private mappings retain copy-on-write semantics.
-Virtio-pmem now owns the Linux virtio-pmem region/config discovery, flush
-request format, block registration, DAX region publication, bounded polled
-completion, and DMA/frame cleanup on failed probe and removal. Real PMEM image
-mounts with both `dax=inode` and `dax=always` pass on SMP=1; final SMP=2
-runtime evidence remains a scheduler-lane issue.
-
-E4-10 status update (2ecc04b33): PMEM's queue-only polling profile is now
-restricted to transports with no queue-zero interrupt owner, and the block
-major allocator reserves the fixed virtio-blk major before dynamic PMEM
-registration. A PMEM-enabled SMP=2 boot publishes vda/vdb, mounts the root
-ext4 filesystem, and reaches network-online.target. Real PMEM image mounts
-with both `dax=inode` and `dax=always` pass on SMP=1; final SMP=2 runtime
-evidence remains a scheduler-lane issue.
-
-E4-10 identity update (current branch): a fresh instrumented SMP=2 GNOME boot
-reproduced the page-cache failure as `[FILL-ERR lock-cache-page ino=89925
-page=0]` after an inode slot had been recycled. The canonical frame-store index
-was keyed only by raw inode number, so a still-live old page store could be
-returned to a new inode incarnation. Linux binds `address_space` to the
-in-core inode; the owner now keys the store by `(ino, i_generation)`. The
-hosted regression proves same-generation reuse and cross-generation
-separation. A fresh fixed SMP=2 debug boot reached GNOME Shell at 18.094s;
-`colord` and `fwupd` started successfully, with no fill diagnostics or early
-EIO cascade. Remaining E4-10 closure is the final DAX/runtime matrix and
-AArch64 graphical evidence.
-
-E4-10 PMEM transport update (current branch): the PCI handoff no longer
-notifies an empty request queue. Linux's child driver owns the first
-notification together with its published descriptor; virtio-pmem/QEMU treats
-an empty notification as a malformed flush request and marks the device
-broken. The strict x86_64 SMP=1 harness now proves `/dev/pmem1`, `dax=inode`,
-`dax=always`, DAX writes, and successful PMEM flush completions (`ret=0`).
-The hosted ext4 suite remains 407/407. Final SMP=2 and AArch64 graphical
-evidence remain open.
-
-E4-10 runtime probe (2026-08-30): a clean x86_64 SMP=1 PMEM boot reached
-GNOME Shell, reported an active IPv4 DNS scope, passed five D-Bus
-`resolve1` Pings, and passed positive and negative DNS queries. In that boot,
-`systemd-oomd` received a transient `EIO` on its first spawn and systemd
-retried it successfully; this is retained as runtime reliability evidence,
-not clean-boot closure. A separately instrumented writeback run reproduced
-D-Bus timeouts while serial fsync/block diagnostics were enabled; those
-diagnostics are not production behavior but remain useful for the outstanding
-scheduler/writeback stress audit.
-
-Real-root ext4 workload evidence (2026-08-30): the ignored seven-test
-workload passed against both `gnome-x86_64-root.img` and
-`gnome-aarch64-root.img`. Each run covered batched journal creation, a
-1,200-directory/15,600-operation metadata churn phase, remount persistence,
-merged-usr systemd symlink walks, VFS-path journald writes, frame-cache
-coherency, and udev directory creation. This closes the real-image ext4
-workload evidence gap; it does not close E4-08 performance or E4-10 DAX
-SMP/runtime evidence.
-
-E4-10/E4-08 status update (B3016): the shared page-cache owner now follows
-Linux's `page_mkwrite` dirtying boundary. Read-side `shared_frame` lookup no
-longer marks clean pages dirty; shared-write admission does. Frame-coherency
-image coverage is 13/13, and an instrumented GNOME x86_64 SMP=1 boot reaches
-GNOME, colord, and fwupd without fill diagnostics. The AArch64 run reached
-normal userspace services but did not reach the graphical milestone before its
-timeout; this remains runtime evidence to repeat, not a closure claim.
-
-E4-12 status update (B3016): `INCOMPAT_LARGEDIR` is now admitted and the
-existing htree owner descends and grows through the third-level layout used by
-Linux. Unknown incompatibility bits remain refused. A full third-level root
-still returns `DirFull` until the format's maximum-depth/large-directory
-stress harness is present.
-
-E4-10 status update (B2989): inline data is also converted before fallocate,
-punch-hole, and truncate, so those operations cannot dispatch inline payload
-bytes to the indirect-pointer owner. The focused inline-image operation test
-and the full ext4 suite pass on merged main.
-
-E4-10 status update (B2990): polled DIO now admits device-aligned offsets and
-lengths, translates sub-filesystem-block ranges to the correct device sectors,
-and delegates partial writes into unwritten extents to the synchronous RMW
-owner. Deferred-device image coverage and the full ext4 suite pass.
-
-E4-03/E4-10 runtime update (B2995): the current merged main passes a real
-GNOME userspace probe on x86_64 and AArch64 with SMP=1. The probe requires
-active `gdm.service` and a running `gnome-shell`, then the harness also proves
-serial RX. Basic boot and both architecture checks remain green. Whole-boot
-performance closure is still separate and requires a comparable instrumented
-sample.
-| E4-12 | DONE | Legacy options without consumers are refused explicitly; generic VFS tokens remain pass-through. | baseline only | known unowned ext4 options refuse |
-| E4-13 | DONE | All ext4 e2fsck image fixtures use PID/sequence-unique temporary paths and clean up after each run; the large allocator harness uses a per-process directory, and serial/parallel runs agree. | baseline only | isolated fixture ownership; parallel and serial suites agree |
-| E4-14 | DONE | The previously reported ARM sysinit EIO/SIGBUS event did not reproduce in the controlled ARM boot-smoke run; userspace answered the systemd probe and the serial RX probe passed in 22 seconds. | E4-02, E4-03 | controlled ARM boot-smoke evidence; retain broader ARM desktop validation under E4-03 |
-| E4-15 | DONE | Controlled GNOME/SMP=1 comparison, phase attribution, and repeatability evidence are recorded. The result remains within harness variance and is not credited as a whole-boot gain; the dominant remaining resolution cost is parent-lock contention. | E4-01 through E4-05 | saved baseline, phase metrics, repeated runs, comparison report |
-
-E4-10 current implementation evidence: ext4 regular files expose one
-filesystem-owned `submit_direct`/`iopoll` path for extent-backed polled reads
-and the safe subset of writes. In-file holes are journal-mapped as unwritten
-before a queued write, then converted only after device completion. It takes the Linux-shaped invalidate/read-side
-preparation, writes device-owned polled block requests, represents holes and
-unwritten extents as zero-filled aggregate regions, and completes through one
-inode DIO lifetime owner. Polled write completion that can invalidate the
-canonical frame cache is handed to process-context work; allocation,
-unwritten conversion, extension, and journal-data completion remain on their
-synchronous owners. Scalar, vectored, fixed-buffer, and fixed-vector io_uring
-operands all use the same filesystem alignment contract. The shared VFS
-completion owner now runs queued-write notification and `O_SYNC`/`O_DSYNC`
-durability after device success, with sync errors carried into the CQE. E4-10
-The scalar io_uring read/write dispatch now carries `sqe.rw_flags` through the
-same shared RWF admission and VFS owners as vectored I/O, including cursor
-NOWAIT reads and per-operation append/sync behavior. E4-10
-stays IN-PROGRESS pending final boot closure; inline-data and legacy-indirect mutation are covered, while journal-data remains on its synchronous owner. DAX provider completion is implemented and real-image evidence now covers x86_64 SMP=1. Focused io_uring
-timestamp/RWF-sync image coverage passes on both architectures. The per-operation sync mode now travels with
-the owned DIO transfer through the filesystem and block completion owners;
-`dio_polled_image` pins deferred success/error, hole allocation, unwritten
-conversion, and that transport, while `frame_coherency_image` proves mapped-page
-invalidation.
-| E4-16 | DONE | Historical ext4 rows are explicitly historical, mapped to the E4 inventory, and no longer carry stale pending SHAs or old current-suite counts. | baseline only | corrected rows map to an E4 item or retain explicit evidence |
-| E4-17 | DONE | The multiblock allocator now keeps the canonical bitmap, free-order, fragment-order, locality-PA, inode-PA, stream-goal, and bounded candidate owners. Locality PAs retain a Linux-shaped busy/reserved prefix through durable claim, partial consumption, rebucketing, and abort; the on-disk bitmap remains authoritative and no parallel allocator state was introduced. | E4-07 | 401 unit tests, complete ext4 image matrix, fragmentation/ENOSPC and e2fsck coverage, both-architecture checks, and both-arch smoke |
-
-## 3 — supported mode contract
-
-The target is every useful ext4 mode that this kernel can support honestly. A mode is not “supported” because mount-option admission accepts its name.
-
-| Mode family | Target disposition |
-|---|---|
-| `data=journal`, `data=ordered`, `data=writeback` | fully live, with Linux ordering and recovery rules |
-| journal barriers and `nobarrier` | fully live through the block durability owner |
-| journal checksums and `journal_async_commit` | live JBD2 feature transitions, ordering, and replay |
-| delayed allocation and immediate allocation | live allocation/writeback policy |
-| multiblock allocation, locality PAs, stream goals, stripe alignment | Linux-shaped lifecycle and heuristics |
-| inode-table readahead | asynchronous cache-backed behavior |
-| discard | capability-gated post-free discard |
-| ACLs, user xattrs, quotas, project quotas | live policy and persistence |
-| journal recovery, `noload`, `norecovery`, error policies | Linux ordering and error result |
-| direct I/O options | implement when the direct-I/O owner is present; otherwise refuse rather than silently ignore |
-| Inline data (regular files, directories, symlinks) | live through the shared inline-data owner, including multi-block regular-file conversion |
-| DAX | live owner exists; x86_64 SMP=1 virtio-pmem image mounts, writes, and flushes pass; final SMP=2/AArch64 runtime evidence remains |
-| encryption, bigalloc, verity, and other absent device/layout owners | explicit refusal is correct until the required owner exists |
-| obsolete compatibility spellings | preserve Linux-compatible no-op behavior only where that is the reference behavior; document each one |
-
-## 4 — dependency-ordered execution
-
-### 4.1 E4-00: freeze the baseline and fixture ownership
-
-1. Record the current ext4 package/image test counts, both architecture checks, dual smoke, and controlled GNOME/perf measurements.
-2. Give every image test an isolated copy or an exclusive generated fixture; remove shared mutable image paths.
-3. Add a failure-injection matrix for metadata reads, data reads, owned completions, extent reads, allocation, journal writes, flushes, and remounts.
-4. Close or update stale ledger evidence only after the current commands reproduce it.
-
-Evidence: `TMPDIR=/home/nd/oxide/ext4-test-tmp cargo test -p ext4 --all-targets
---no-fail-fast -- --test-threads=4` passed 375 unit tests plus the image suite;
-`tools/test-build-check.sh` passed all 177 workspace test-target builds in
-isolation; the complete ignored real-root workload passed serially on both
-GNOME images. The former 62-failure result is historical only.
-
-Exit: COMPLETE. The controlled baseline is committed, every mutable fixture
-has one owner, E4-13 and E4-16 are resolved, and later measurements identify
-the commit, image, architecture, SMP setting, and harness mode.
-
-### 4.2 E4-02: establish the ext4 I/O and cache ownership model
-
-1. Read the complete reference read, buffer-cache, page-cache, and completion paths.
-2. Make one owner responsible for an outstanding request, its buffer, completion, error, and cache publication.
-3. Define the mount lifetime needed by deferred work; cancellation/drop must prevent callbacks from touching a dead mount.
-4. Preserve journal shadow precedence over clean metadata cache bytes.
-5. Add tests for completion-before-wait, completion-after-wait, error completion, short completion, duplicate completion, invalid frame, and unmount cancellation.
-
-Exit: E4-02 passes independently on x86_64 and aarch64 hosted/build paths, with no second cache or side-channel source of truth.
-
-### 4.3 E4-01: repair and adopt owned concurrent block reads
-
-1. Implement the reference-shaped owned-request path at the block boundary.
-2. Convert ext4 reads only after E4-02 proves buffer and mount ownership.
-3. Test out-of-order completions, queue depth, partial-range reads, metadata reads, extent-node reads, and concurrent callers.
-4. Re-run boot images after every ownership change; do not mask failures with retries, timeouts, or disabled concurrency.
-
-Exit: ext4 no longer depends on the serialized compatibility path for ordinary reads, all bytes match the device image, and both architectures reach the normal smoke milestone.
-
-### 4.4 E4-03 and E4-04: close the ext4 read/write correctness failures
-
-1. Instrument one provenance boundary at a time: inode read, extent resolution, device completion, frame allocation, frame publication, and page fill.
-2. Reproduce the dconf read failure and classify the first failing owner.
-3. Reproduce `/home` dconf write EIO with a small focused image, then follow allocation → extent update → data writeback → journal checkpoint.
-4. Fix the owner named by evidence; preserve normal error returns and rollback semantics.
-5. Verify remount, crash/replay, and live GNOME behavior on both architectures.
-
-Exit: no unexplained EIO/SIGBUS remains in the controlled matrix; E4-14 is either fixed through the same owner or closed with controlled evidence.
-
-### 4.5 E4-05 and E4-06: finish JBD2 transaction ownership and modes
-
-1. Read the complete reference transaction, commit-record, barrier, checkpoint, and recovery ordering.
-2. Replace the one-entry pending handoff with a retained checkpoint list and exact journal-space accounting.
-3. Keep data ordering, journal ordering, target writeback, and clean-superblock publication in separate owned phases.
-4. Add `journal_async_commit` as a real policy: validate incompatible data modes, set/read the on-disk feature, submit the commit record with the correct durability contract, and wait at the checkpoint boundary.
-5. Add crash points before/after descriptor, data, commit, journal-superblock, home-write, and clean-publication operations. The harness now covers torn commit-record publication as well as partial descriptor/data bodies; broader crash/replay and write-amplification evidence remains.
-
-Exit: all three data modes, barriers, checksums, recovery, and async commit have positive and negative tests; no mode is admitted while its ordering owner is absent.
-
-### 4.6 E4-07: finish mballoc from the reference model
-
-1. Compare every allocation-context field and state transition with the reference.
-2. Complete group scan criteria and best-group selection after the order indexes are consulted. The bounded Linux best-available goal trim and bounded extent scoring are wired.
-3. Complete locality PA candidate distance selection, use, trim, discard, and release lifecycle.
-4. Validate stream/locality goals under fragmentation, CPU migration, ENOSPC, rollback, truncate, unlink, and remount.
-5. Keep bitmap, buddy summaries, PA reservations, quota, journal, and on-disk counters under their canonical owners.
-
-Exit: allocator model tests, fragmented image tests, failure injection, and e2fsck validation pass on both architectures; measured allocation work improves without changing placement correctness.
-
-### 4.7 E4-09, E4-10, E4-11, E4-12: complete useful mount modes
-
-1. Add each option to the one `Ext4Behaviour` owner only once.
-2. Wire inode-table readahead through the lifetime-safe asynchronous I/O/cache owner from E4-02/E4-01.
-3. Implement direct-I/O policy only through a real direct-I/O owner; refuse unsupported combinations with the reference errno.
-4. Wire mbcache and bitmap-prefetch policy into the actual allocator cache lifecycle.
-5. Audit every remaining admitted spelling and record implemented/refused/intentional-no-op disposition.
-6. Test mount, remount, sysfs exposure, recovery, and option-order behavior.
-
-Exit: no useful mode is accept-and-drop; no absent owner is represented as supported.
-
-### 4.8 E4-08 and E4-15: optimize and prove the result
-
-1. Re-run the syscall/function-time harness only after correctness work is green.
-2. Attribute `newfstatat`, metadata reads, journal commits, allocations, and page fills to named phases.
-3. Complete the transaction ownership dependency chain:
-   - [DONE] add per-metadata-block ownership for read-modify-write and shadow publication;
-   - [DONE] add per-operation running-transaction handles and rollback frames keyed by the handle;
-   - [DONE] protect allocation-group bitmap/GDT decisions with group ownership while unrelated handles run;
-   - make handle stop release credits without holding the parent inode lock across unrelated journal work;
-   - retain checkpoint ordering, ordered-data rules, replay visibility, and failure rollback.
-4. Fix htree downstream cost at its actual owner; do not optimize the already-fast index selection based on the aggregate ratio.
-5. Compare against the frozen local-Linux baseline with the same userspace, image, SMP, workload, and measurement window.
-6. Record distributions and regressions, not a single favorable run.
-
-Current E4-08 transaction status: per-metadata-block writer ownership, per-handle
-rollback frames, allocation-group ownership, and gate release during unrelated
-handle bodies are implemented. Locality preallocation selection and retirement
-are one atomic ownership transition, preventing concurrent handles from claiming
-the same reserved block. The ext4 suite is 378/378; the allocator/e2fsck harness
-is 7/7; hosted/test-build/feature checks pass on x86_64 and AArch64. The valid
-real-root harness passes on current main. The whole-boot aggregate remains
-uncredited because a fresh perf boot failed before the GNOME marker with
-userspace resource/EIO failures and therefore is not comparable. A single-extent-cursor planner
-experiment (PR #6496) passed hosted/image fixtures but produced early GNOME
-boot EIOs and orphan/bitmap damage on a freshly repaired disposable image; it
-was reverted in PR #6497. The planner remains unchanged until a harness covers
-that real-root allocation shape.
-
-The canonical VFS create paths now carry the already-resolved parent inode image
-through regular-file create, mkdir, symlink, and mknod. This is a correctness and
-ownership change shaped after Linux's in-core namespace operation; the existing
-fallback remains for noncanonical/test callers. Focused create/ACL, real-root,
-unit, and e2fsck harnesses are green; no aggregate speed gain is claimed.
-
-The initial directory-block append now publishes the updated extent image into
-the live newly-created directory inode. Hardlink and rename paths also publish
-directory `i_size` after a possible append, so the VFS inode and ext4 image do
-not diverge after namespace growth. The inode-reuse regression and complete
-ext4 suite are green; this is a correctness closure, not a measured speed claim.
-
-The mkdir path also publishes `i_nlink` to the live VFS parent and updates the
-cached ext4 image from that same locked parent state. The serialized field and
-the in-memory field now advance together as in Linux `ext4_mkdir`/`inc_nlink`.
-
-The writeback path now waits for the per-page lock instead of converting
-transient page-lock contention into `EIO`, matching Linux page writeback;
-invalid frames and real device-write failures remain errors. Both the current
-GNOME control and the immediate pre-B2925 control reproduced the old userspace
-EIO before this fix. The post-fix harness reaches GNOME Shell at 33.57s with
-that early EIO cascade gone. A later colord database disk-I/O error remains a
-separate owner to investigate; it is not attributed to this page-lock change.
-
-Indexed-directory lookup now visits selected htree leaves directly rather than
-allocating a heap vector per lookup. This matches Linux's bounded `dx_frame`
-traversal while preserving collision continuation and corruption fallback. The
-full ext4 suite, directory image tests, and htree/e2fsck image matrix pass; the
-standard GNOME image has no indexed directories, so no whole-boot gain is
-claimed from this lane.
-
-Fast symlink follows are now eligible for the Linux `i_link` inline cache, but
-only after `fast_symlink_target()` excludes `EXT4_INLINE_DATA_FL`, as Linux's
-`ext4_inode_is_fast_symlink()` does. The prior unguarded cache attempt caused
-early GNOME I/O failures and was removed; this guarded version requires a fresh
-harness boot before any performance claim.
-
-Exit: each claimed gain has a reproducible before/after measurement; no correctness regression is traded for speed.
-
-### 4.9 E4-17: finish the remaining mballoc lifecycle
-
-The current allocator has the right ownership boundary and several Linux
-selection summaries. B3004 adds a bounded indexed candidate pass before the
-bitmap fallback; B3005 preserves physical-goal-first ordering; B3006 makes
-locality-PA reclaim follow filesystem group order; B3007 filters PA masking to
-the target group; B3010 makes inode-PA reclaim follow the same group order.
-The Linux request normalization and partial-PA state-transition gap is closed.
-Locality PAs retain their canonical object while a request is in flight, expose
-only their unreserved suffix to competing requests, decrement busy ownership
-after a successful claim, and release ownership without consuming blocks on
-abort. The on-disk bitmap remains the authority; summaries are rebuilt or
-invalidated at every transaction boundary and never become a second allocation
-truth. B3014 adds the state-machine and full image evidence.
-
-Exit: focused allocator state-machine tests, fragmentation/ENOSPC and
-e2fsck-clean image coverage, both architecture checks, and both-arch smoke.
-
-### 4.10 preserved performance history
-
-The rows below are intentionally kept as a comparison series. They are not
-interchangeable workloads: each is a real GNOME boot with `SMP=1`, and normal
-desktop and socket variance is expected.
-
-| revision | syscalls | CPU ms | average ns | `newfstatat` | block reads / ms | block writes / ms | result |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `5d15845be` | 1,367,309 | 6,938 | 5,074 | 20,150 | 526 / 368 | 8,027 / 2,807 | GNOME Shell marker reached |
-| `baf0ad839` | 1,367,913 | 7,043 | 5,148 | 20,921 | 526 / 333 | 8,300 / 2,878 | GNOME Shell marker reached |
-
-The second row includes the merged inode-image and inode-cache lookup changes.
-It does not demonstrate a whole-boot gain: the aggregate and `newfstatat`
-values are within the harness's documented run-to-run variance. The lookup
-phase remains the next measurement target.
-
-B2994 (`c342e465d`): linear directory lookup now consumes the current block
-through the canonical metadata owner before queuing the next bounded readahead
-window. The previous ordering resolved the current block once for asynchronous
-prefetch and again for the synchronous read, duplicating the extent walk on
-each probe. This follows Linux `__ext4_find_entry`'s batch-read-then-consume
-shape. Focused mount-image coverage, the full ext4 matrix, and both architecture
-checks pass. The GNOME-marker harness did not reach a valid desktop sample, so
-no aggregate speed gain is claimed yet.
-
-B2995 runtime/perf evidence: the merged tree passes GNOME userspace probes on
-both x86_64 and AArch64 SMP=1. One standard instrumented x86_64 run reached
-the GNOME marker at 32 seconds and measured 1,368,741 syscalls, 5,706 ms CPU,
-4,169 ns average, and `newfstatat` at 12,255 ns (16x host). Its repeat hit the
-known dbus/GDM resources/EIO failure before the marker, so it is retained as
-non-comparable; no whole-boot gain is claimed until successful repeats are
-available.
-
-B2997 status: slow symlink bodies now use one per-inode cache, matching Linux's
-`page_get_link` page-cache ownership. Fast symlinks remain owned by the VFS
-`i_link` cache, and immutable on-disk symlink contents are the only source
-value. Two valid GNOME/SMP=1 runs reduced the symlink phase from the prior
-~2.1 seconds to 322 ms and 271 ms. The aggregate syscall workload remains
-within variance, so this is recorded as a phase win only. Blocking lookup and
-inode-mutation attribution remain open under E4-08.
-
-B2998 runtime evidence: the merged `main` tree reached GNOME Shell in a fresh
-`make perf-report SMP=1` run at 32 seconds. It measured 1,369,358 syscalls,
-5,633 ms CPU, and 4,114 ns average; the cumulative symlink phase was 380 ms.
-This is a third valid post-cache sample, but the aggregate remains within
-harness variance, so E4-08 and E4-10 are not closed by this measurement.
-
-Current controlled perf sample (2026-08-30): `make perf-report SMP=1` reached
-GNOME Shell in 36 seconds and measured 1,368,471 syscalls, 6,386 ms CPU, and
-4,667 ns average. The largest compared ratios were `recvfrom` 20x,
-`newfstatat` 16x, `munmap` 16x, `recvmsg` 13x, and absent-page write faults
-13x. Ext4/VFS phase attribution names the remaining filesystem-side owner:
-contended parent `i_rwsem` acquisition averaged 293 us on slow lookups,
-exclusive inode hold averaged 698 us, ext4 linear lookup averaged 124 us, and
-the backend lookup averaged 67 us. This is the input for the next
-dependency-ordered mutation critical-section audit; it is not a whole-boot
-gain claim.
-
-## 5 — phase gate
-
-Every execution item must pass:
-
-- reference behavior read and mechanism recorded;
-- focused hosted tests and relevant image tests;
-- `git diff --check`;
-- x86_64 kernel check;
-- aarch64 kernel check;
-- x86_64 smoke milestone;
-- aarch64 smoke milestone;
-- current `scratch/known_issues.md` evidence;
-- clean merged `main` before the next dependency phase.
-
-No ext4 item is complete while its dependency is only partially implemented, its mode is parser-only, or its performance claim lacks a controlled baseline.
+| AUDITED | B3669-shared-metadata-rollback | One device, one live filesystem | VFS device registry → superblock → RootfsState → Mount; mount aliases retain separate mount identities | Keep boot, ordinary mount, remount, lazy detach and last release on this owner; verify failure/concurrent reopen |
+| GAP | B3669-shared-metadata-rollback | One inode incarnation and data cache | Counted InodeHold, VFS inode cache, frame_stores keyed by inode+generation, mapping frames | Audit raw helper entry points and resident flags/size/block projections; no new inode or data cache |
+| MERGED / FOCUSED-PASS | B3669-shared-metadata-rollback | Current metadata through commit and checkpoint | Canonical MetadataEntry.current, running membership and immutable checkpoint versions | Parallel readable byte stores removed; named pressure/reuse/retry controls pass. Broader recovery coverage remains open |
+| GAP | B3669-shared-metadata-rollback | Physical allocation and reuse | Disk bitmap authoritative; allocator summaries/PAs advisory; freeing transaction owns pending reuse exclusion | Forget/revoke merged; bounded credit and restart are covered by 757051311. No second allocation bitmap or broad rollback |
+| GAP | B3669-shared-metadata-rollback | Namespace + inode + recovery consistency | Prepared directory edits/insertion, current inode fields, canonical orphan owner | Rename/link/unlink/rmdir now use shared publication; qualify remaining directory formats, fault cuts and lifecycle combinations |
+| GAP | B3669-shared-metadata-rollback | Xattr values and quota charges | Inode writer → existing xattr mutex → leased advisory caches → current metadata/refcounts; canonical orphan final release | Provisional refs, old-ref retirement, parent publication, quota and cached values need one explicit lifetime contract |
+| GAP | B3669-shared-metadata-rollback | Read/write/mmap/DIO coherence | Inode operation exclusion, DIO admission/count, mapping invalidation, page lock, dirty/writeback owners | Join range publication with checked cache/delalloc transitions and original error propagation |
+| PARTIAL / QUALIFICATION OPEN | B3669-shared-metadata-rollback | Filesystem error and shutdown policy | Mount error record and existing journal-aborted gate; existing worker/lifecycle persistence | Four focused phase/error-owner controls pass; complete protected-region persistence, panic durability and lifecycle qualification remain open |
+
+Lock graph is a set of operation-specific edges, not a newly invented global filesystem mutex:
+
+- Syscall mount-write admission precedes inode writer exclusion. Namespace operations additionally obey parent/child/rename topology ordering. Generic xattr/ACL mutations must use the same inode writer; low-level hooks must not recursively acquire it.
+- Range-changing regular-file operations exclude/drain DIO before mapping invalidation and extent mutation. Writeback uses mapping exclusion without inventing a competing inode lock; mmap/page-mkwrite and raw Mount callers require explicit entry contracts.
+- Allocation uses existing group ownership, descriptor ownership and sorted metadata-buffer guards. Orphan publication uses existing orphan ownership and the same prepared-buffer owner. Document actual nested edges per caller, including callbacks and failure cleanup; do not infer safety from lock rank alone.
+- Never wait for cache leases, outstanding I/O or journal restart while retaining a lock needed by their completion. Bounded restart must stop the current handle and release/revalidate relevant operation state before committing or reacquiring.
+- Short MountState/index spinlocks protect state transitions only; blocking device I/O and teardown run outside them. Verify deferred release under real socket/IRQ/workqueue contexts as well as hosted execution.
+
+## Current inventory reconciliation
+
+The live routing below contains 22 items: one allocation-coverage item, eight
+performance items held until step 10, one ext4 feature item, four data/namespace
+compatibility defects, and eight cross-subsystem dependencies. It is reconciled
+against merged main `f219ffffa`. KI-0005, KI-0017, KI-0022, KI-0023, KI-0024,
+KI-0957, KI-1036, KI-1037 and KI-1096 are archived fixed and no longer appear
+in the live routing. F1651 also retires KI-0368 after eleven unchanged focused
+runs crossed the lazy inode-group boundary with 496 concurrent creates and
+checker-clean media. No source patch is attributed without a historical
+bisection. F1652 attributes KI-0998's PTE/mmap inversion repair to d4698b889
+and revalidates both focused lock-order controls. F1653 attributes KI-1000 and
+KI-1002's unified task-owned fault lifetime to d8d54f634 and revalidates the
+cross-worker retirement and owner-pin controls. Broad guest, durability and
+format qualification remain separate exit gates.
+
+| Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
+|---|---|---|---|
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0976/0977 polled EOF and DIO exclusion | d4698b889; dio_polled_image EOF, sparse boundary, punch/mode-change in-flight write drainage. Exhaustive admission races and guest coverage remain qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0978/0979 committed revoke prefix and recovery read errors | d4698b889; revoke commit/uncommitted alternatives, all-three-pass read faults, dirty-log retention image. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0980 home-write barrier before clean marker | d4698b889; journal_image recovery flush-failure retains log and later retry succeeds. Volatile-cache reorder oracle remains broader qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0982/0985 dirty truncate prefix and KEEP_SIZE live EOF | d4698b889, strengthened27bf9b6e3; zero_range_image dirty-prefix/preallocation and cache_truncate_publication_image lifecycle controls. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI0986 feature-specific journal admission/recovery | 4628f94dd; feature/geometry checks, incomplete-tail/read-failure controls and every recovery-write-cut image. Exhaustive feature/media combinations remain qualification. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1081/1085 pending frees/discard and retained PA admission | 0b9d7e648; pending_frees_image durability/refusal plus PA pressure/lease identity/mask and allocation-publication controls. Credit pressure controls are recorded under KI-1093. |
+| FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1082/1083/1084 EA cleanup, create charge and xattr serialization | fe6b2b957 completes0b9d7e648; xattr_publication_image failure/reopen/concurrency and quota_create_rollback_image owned-charge cleanup. |
+| FIXED / FOCUSED-PASS | B3676-ext4-wide-count-finalization | KI1086 wide sector writers | bb2256c62/fe6b2b957 established codec/live migration; source8c6d18483 completes terminal zero encoding and actual mutation/xattr/quota rollover controls. Synthetic encoded states are not multi-terabyte media qualification. |
+
+
+| FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | KI0983 epoll/input callback inversion | Original source d4698b889 releases epitem/interest locks before device poll and deadline callbacks. Fresh callback recursion regression:1PASS, all three sweeps; B3677-epoll-reconciliation.log. Historical repair, not a new source fix or fresh guest-hang qualification. |
+
+## Dependency-ordered execution and exit gates
+
+| Status | Branch | Order / existing E4 scope | Required deliverable | Gate before dependent work |
+|---|---|---|---|---|
+| PLAN | B3669-shared-metadata-rollback | 1. Ownership/locks — E4-02/03/10 | Caller→state→lock→publication→final release map for normal, background, mmap/DIO, raw/internal and failure paths; retain useful existing owners and name removed state | Review all changed contracts against affected subsystems; explicit lock edges and callback progress, no duplicate authority |
+| PLAN | B3669-shared-metadata-rollback | 2. Metadata/journal lifetime — E4-02/05/06 | Canonical current buffer visibility across running/committed/checkpoint states, prefetch/reclaim, forget/revoke and block reuse | Fault-sensitive eviction/prefetch + metadata→data reuse + crash/replay controls and independent media reader |
+| PLAN | B3669-shared-metadata-rollback | 3. Complete mutation migration — E4-03/07/11 | Link/unlink/rmdir/create/rename, inline/htree growth, extent/legacy ranges, xattr replacement all follow prepared publication and owned field updates | Named late-preparation faults, unaffected-neighbor preservation, concurrency, quota and remount agreement for EACH operation family |
+| PLAN | B3669-shared-metadata-rollback | 4. Resource/accounting/error contract — E4-04/07/11/17 | Unpublished allocation/ref cleanup, 64-bit sectors, physical/inode quota release, PAs, pending-free pressure and bounded transaction credits/restart | Allocation+preparation+cleanup double-failure cases; retained orphan keeps charge; no unanchored resources committed; restart progress without held-owner deadlock |
+| PLAN | B3669-shared-metadata-rollback | 5. Data/cache/kernel integration — E4-03/04/10 | Buffered write/read, shared mmap/mprotect, DIO sync/polled, zero/punch/truncate/shift, writeback/reclaim and swap exclusion share mapping/page lifetime | Actual VFS calls; dirty prefix/partial EOF, stale offsets, in-flight I/O, reservation failures and inode-read EIO; no swallowed failures |
+| PLAN | B3669-shared-metadata-rollback | 6. Recovery/lifecycle — E4-04/05/06/11/14 | Mount/replay, orphan/quota activation, remount-ro, freeze/thaw, lazy detach, last unmount/shutdown, errors policy and durable clean state | Enumerated write/flush cuts; repeated recovery; no clean stamp after failed work; fresh and retained media checked independently |
+| PLAN | B3669-shared-metadata-rollback | 7. Feature surface — E4-06/10/11/12 | Per-feature admission, actual consumers, media layouts, mutation/recovery, architecture prerequisites and missing owners listed below | Feature combinations tested on independently formatted media; refusal is honest admission, NOT completed compatibility |
+| PLAN | B3669-shared-metadata-rollback | 8. Compatibility coverage — E4-00/13/16 | Classify every upstream registration/case by contract and applicability; independently authored native cases plus unmodified upstream comparison where runnable | Per-case Linux/x86/ARM result, exact revision/inputs/log, failure reason and owner; no mapping credit from a name match |
+| PLAN | B3669-shared-metadata-rollback | 9. Integration — all dependent E4 items | One coherent candidate, both kernels, GNOME/Nautilus/root/home/Firefox workload, repeated sync/shutdown/remount | Final candidate native checks + both actual guests + independent root/home checks. Merge through canonical PR, fast-forward main, remove finished branch; no older worktree replay |
+| PLAN | B3669-shared-metadata-rollback | 10. Performance — E4-08/09/15/17 | Full syscall/function attribution; descriptor-local access, canonical targeted writeback/reclaim, touched-path traversal, bounded copies and batching | Same inputs/CPU placement/permissions; call counts, exclusive time, copy bytes, waits, allocation/I/O/flush counts and probe overhead; repeated uninstrumented Linux/Oxide results |
+
+Critical correctness defects and missing filesystem behavior take priority. Qualify compatibility and integrate correctness repairs before starting performance work. Independent read-only analysis may overlap; implementation has exclusive files/invariants and one integrator. Merged mechanisms retain their recorded focused evidence; remaining surface and qualification follow the current issue routing. No wholesale rewrite or new cache/registry is authorized by the existence of a defect.
+
+## Complete live-work routing
+
+All 22 live filesystem-program IDs have exactly one primary group below. Branch
+labels in this routing table are audit provenance; current execution ownership
+is the branch boundary and guarded issue claims. These are work items, not a
+claim that all historical defects remain reproducible. Kernel dependencies stay
+with their canonical subsystem; filesystem symptoms do not establish ext4
+causality.
+
+| Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
+|---|---|---|---|---|
+| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. KI-0100's mballoc PA lifecycle and normalization is fixed in d7dbea05c; KI-0938's cluster geometry is fixed in 252eb47f2; KI-0961's delayed reservation owner is fixed in 4628f94dd; KI-0999's visible quota sync boundary is fixed in d4698b889. |
+| OPEN | current main | Data/cache integrity | KI-0313, KI-0315 | Steps5,9. Reproduce the remaining file-page fill error at the canonical frame/page owner; retain SIGBUS semantics for true media errors and remove no error path by suppression. |
+| OPEN | current main | Namespace/locking integrity | KI-0379 | Steps1,3,9. Move filesystem/security callbacks outside the VFS registry spinlocks while retaining canonical object publication and callback ordering. |
+| OPEN | current main | Case-insensitive lookup compatibility | KI-0484 | Steps3,7,8. Reconcile Linux ext4 casefold directories with the generic Windows-drive case-insensitive contract; one backend or VFS fallback owner, not two divergent scans. |
+| OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step10 after correctness, compatibility and integration. Historical ratios are not current measurements. |
+| OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094 | Steps7,8. External-journal lifecycle, removed-option disposition and batch-time tuning remain. DAX runtime KI-0111 and ext4/039 KI-0957 are closed; exact ext4/030, /031 and /047 remain unrun coverage. |
+| DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1076 | Steps1,5,6,9. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
+| CRITICAL DEPENDENCY | current main | MM/architecture/scheduler runtime blockers exposed by filesystem workloads | KI-1005, KI-1010 | Steps1,5,9. Preserve subsystem ownership: recoverable page-table allocation and ARM timer admission are kernel dependencies, not ext4 patches. KI-0998's PTE/mmap inversion is fixed by d4698b889 and revalidated by F1652. KI-1000/KI-1002's task-owned fault lifetime is fixed by d8d54f634 and revalidated by F1653. |
+
+## Feature and coverage matrix
+
+### C1601 BIGALLOC migration boundary
+
+KI-0938's cluster-granular allocator migration is fixed by 252eb47f2 on top of
+the C1601 implementation cohort. The merged implementation has
+one canonical `Superblock` geometry authority for the on-disk block size,
+cluster size, cluster ratio and blocks/clusters per group. Parsing follows
+Linux `ext4_handle_clustersize`: clusters cannot be smaller than blocks,
+non-BIGALLOC geometry is 1:1, the bitmap is bounded by one filesystem block,
+and blocks per group must equal clusters per group times the ratio.
+
+BIGALLOC writable admission now requires extents and `first_data_block == 0`,
+matching Linux's mount prerequisites. The cluster-indexed bitmap, descriptor
+counts, block-valued superblock/statfs counts, allocation, partial-cluster
+extent ownership, implied clusters, quota/`i_blocks`, replay, xattrs and extent
+metadata all consume the canonical geometry. Block-bitmap checksums cover
+`clusters_per_group`, not `blocks_per_group`.
+
+Linux mballoc reserves the normalized grant in the in-core buddy/PA state, then
+`ext4_mb_mark_diskspace_used()` journals only `ac_b_ex`, the clusters actually
+returned to the inode. Oxide previously journaled the complete speculative PA
+while keeping its only owner in RAM. A crash replay therefore leaked every
+unconsumed PA block. C1601 now keeps the full normalized reservation only in
+the canonical PA indexes and reservation mask; the disk bitmap and free counts
+change when a cluster is consumed by an inode. Claim transfers that exact
+cluster to the durable bitmap, while trim/discard only releases the in-core
+reservation. There is no recovery-time leak scan or second allocation bitmap.
+The ordinary allocator carries the logical cluster offset and converts durable
+bitmap/counter changes in cluster units.
+Extent hole allocation now also derives Linux's implied physical-cluster
+mapping from a left or right neighbouring extent, bounded by the cluster edge
+and the next mapped block. Because the bitmap already owns that cluster, this
+path performs no second allocation or counter change.
+
+Extent punch/truncate now has a distinct data-cluster retirement stage. It
+releases a candidate physical cluster only when no retained mapping in the
+inode still intersects that cluster, then clears one allocation-bitmap bit and
+increments the group descriptor by one cluster while expanding the
+superblock/pending-free accounting back to filesystem blocks. This preserves
+Linux's partial-cluster rule without introducing a second ownership map.
+Fast-commit and extent-bitmap replay use that same geometry: assignment rounds
+out to every intersected cluster, reports the complete physical ownership to
+recovery, and release clears only clusters wholly covered by its range. Group
+descriptor deltas remain clusters while superblock deltas remain blocks.
+
+BIGALLOC PA ownership keeps only complete unclaimed clusters in an
+inode/locality PA. Selection reserves every cluster touched by a group request,
+consumption durably claims and retires the complete cluster, and edge fragments
+stay with the caller's implied-cluster mapping. A power cut after journal
+publication replays the mapped cluster without replaying speculative PA tails.
+
+Data extent insertion now carries the allocator's cluster charge and cleanup
+ownership with the physical result. The first mapped block in a newly claimed
+cluster charges the complete cluster to `i_blocks`/quota; later blocks and
+implied mappings charge zero. Only the first fresh owner may free that cluster
+on publication failure, so a failed later insertion cannot clear a bitmap bit
+under an earlier mapping. Extent-tree metadata charging remains separate and
+is now cluster-owned too: each node is allocated independently, as Linux does
+through `ext4_new_meta_blocks`, and therefore cannot share a cluster with a
+separately retired sibling. Insert, range-edit, rollback, contraction and replay
+charge one cluster per metadata node while data-release accounting deduplicates
+physical clusters. Journal homes and extent-node writes remain block-based;
+BIGALLOC does not multiply those credits by the cluster ratio. Linux does not create
+missing indirect mappings on BIGALLOC; Oxide now preserves readable/existing
+legacy mappings but rejects a missing-branch allocation as corruption at the
+same boundary. External xattr references charge one cluster, EA-inode values
+round quota to cluster size, and replay reconstructs `i_blocks` from distinct
+data clusters plus independently owned metadata-node clusters.
+
+Independent 32 MiB media formatted by stock `mke2fs` with 4 KiB blocks,
+16 KiB clusters, metadata checksums and a journal now proves partial-cluster
+write/punch/release, external xattr allocation/removal, external extent-leaf
+allocation/collapse, reopen and stock `e2fsck`. A separate power cut after
+journal publication proves replay of the mapped cluster and absence of orphaned
+PA tails. Focused evidence is 27/27 PA tests, 3/3 BIGALLOC image tests and 2/2
+allocator-conformance tests. The latter exercises four groups at 1 KiB, 4 KiB
+and 64 KiB block sizes with both one-block and eight-block allocation units,
+exhaustion, wraparound, disjoint release, reopen and stock e2fsck. Hidden
+project quota charges and releases exactly one physical cluster on independent
+BIGALLOC media. Remaining qualification is broader feature combinations,
+malformed/large geometries and both production guests; those are
+qualification gaps, not alternate ownership implementations.
+
+| Status | Branch | Surface | Present / gap / required proof |
+|---|---|---|---|
+| PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |
+| PARTIAL | B3669-shared-metadata-rollback | Direct/indirect/extents, inline files/dirs/symlinks, indexed/casefold dirs | Distinct valid disk formats must remain; share policy, publication and lifetime rather than force one format. Fault/restart coverage incomplete |
+| PARTIAL | B3669-shared-metadata-rollback | Full journal modes, barriers, checksums, async commit, nojournal | Current-buffer/revoke/loaded-format owners merged; complete credits/restart, panic/error-region durability and full feature/media qualification remain |
+| PARTIAL | B3669-shared-metadata-rollback | Fast-commit recovery/emission, external journal | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission/owner must be fully classified, not inferred from recovery code |
+| PARTIAL | B3669-shared-metadata-rollback | Xattrs/EA inode, ACL, user/group/project quota, orphan chain/file | Readers and owners exist; operation-level publication/cleanup/accounting and cache coherence remain incomplete |
+| PARTIAL | B3669-shared-metadata-rollback | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist. F1650 proves real x86 SMP2 virtio-pmem `dax=inode` and `dax=always`, plus current ARM SMP2 graphical/runtime and both target builds. Exact DAX fstests remain unrun; installed ARM QEMU lacks a virtio-pmem model. Other DIO/swap/mmap/reclaim qualification remains. |
+| FOCUSED PASS / QUALIFICATION OPEN | F1623-ext4-bigalloc-case-parity | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata, hidden project quota, journal replay and exact eight-block allocator geometries pass independent mke2fs/e2fsck media; broader combinations, large/malformed geometry and both guests remain |
+| MISSING | B3669-shared-metadata-rollback | Encryption, verity, MMP | Absent from supported writable feature surface; require encryption / verified-data / multiple-mount-protection owners. Explicit refusal prevents false support but does not meet full compatibility |
+| UNCLASSIFIED | B3669-shared-metadata-rollback | Resize, atomic writes, remaining ioctl/mount-option combinations | Inventory actual user entrypoints and feature/config-dependent Linux behavior; name backend and proof or retain missing status. Do not claim absent merely from a keyword scan |
+
+Coverage inventory is historical, not a fresh test run:
+
+| Status | Branch | Inventory | Qualified mapping/results | Outstanding |
+|---|---|---|---|---|
+| HISTORICAL | B3669-shared-metadata-rollback | 350 ext4 KUnit registrations / 23 objects | 14 direct + 11 adapted + 15 partial | 310 unmapped; mapped is not a current full-parameter pass |
+| HISTORICAL | B3669-shared-metadata-rollback | 71 ext4 fstests | 10 recorded paired passes | 61 unrun |
+| HISTORICAL | B3669-shared-metadata-rollback | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
+| HISTORICAL | B3669-shared-metadata-rollback | 1,009 native entries in CSV | 1,000 recorded pass / 9 ignored at their recorded inputs | Not a fresh current-branch suite; do not aggregate old passes into branch qualification |
+| OPEN | B3669-shared-metadata-rollback | Shared publication syscall probe | Linux host is Btrfs: explicit SKIP77 | Run same probe on actual Linux ext4 and both Oxide guests |
+
+Test economy: first add one fault-sensitive reproduction for each missing contract, then run only the affected harness/cases during implementation. At integrated candidate only, run required cross-subsystem/architecture/media gates once; repeat for changed inputs or specific failures. Do not run the full suite for every edit. Performance target remains Linux parity, with no new ratio claim until measured.
+
+## Latest recorded performance boundary
+
+No matched timing run exists for current merged main8ac26c6f6. The latest B3657 survey predates this merge and contains 16 operation shapes. It records open+close1.92x, named stat1.41x, pread4KiB3.61x, pwrite4KiB3.17x, nullwritev6.70x, madvise3.90x, message pair3.33x and empty poll2.97x Linux time. Complete timings: scratch/B3657-syscall-survey.csv. No measured 1:1 claim. Descriptor-local reads prove bounded metadata work only.

@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use vfs::{
-    mk_mode, DirContext, FileOps, FileType, Inode, InodeBuilder, InodeOps, InodeRef, KResult,
+    mk_mode, DirContext, FileOps, FileType, Inode, InodeBuilder, InodeOps, KResult,
     VfsError,
 };
 
@@ -12,7 +12,7 @@ use crate::DIR_PERM;
 struct ClassInputOps;
 
 impl InodeOps for ClassInputOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let info = input_devs().into_iter()
             .find(|info| info.addr == name || parent_name(info) == name)
             .ok_or(VfsError::Enoent)?;
@@ -21,10 +21,10 @@ impl InodeOps for ClassInputOps {
         } else {
             info.sysfs_parent_canon()
         }.ok_or(VfsError::Enoent)?;
-        Ok(crate::make_symlink_inode_ino(
+        Ok(vfs::InodeHold::adopt(crate::make_symlink_inode_ino(
             alloc::format!("../../{canon}").into_bytes(),
             INO_INPUT_LINK,
-        ))
+        )))
     }
 }
 
@@ -61,7 +61,7 @@ pub fn init() {
 }
 
 #[cfg(test)]
-pub(super) fn make_class_input_dir() -> InodeRef {
+pub(super) fn make_class_input_dir() -> vfs::InodeRef {
     InodeBuilder::new(
         INO_CLASS_INPUT,
         mk_mode(FileType::Directory, DIR_PERM),

@@ -17,5 +17,5 @@ pub fn for_range_check(addr: u64) -> u64 {
     if unsafe { oxide_untag_user_pointers() } == 0 { return addr; }
     // Linux `untagged_addr`: sign-extend bit 55 and use it as a mask, so a
     // user address loses its top byte and a kernel address is unchanged.
-    addr & (((addr as i64) << 8 >> 8) as u64)
+    hal::uregs::aarch64::untagged_addr(addr)
 }

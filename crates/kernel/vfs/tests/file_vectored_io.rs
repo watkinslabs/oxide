@@ -39,7 +39,7 @@ impl FileOps for MemFileOps {
     }
 }
 
-fn mem_file(init: &[u8], flags: OpenFlags) -> Arc<File> {
+fn mem_file(init: &[u8], flags: OpenFlags) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x7ec, mk_mode(FileType::Regular, 0o644),
             default_inode_ops(), Arc::new(MemFileOps))
         .size(init.len() as u64)
@@ -110,7 +110,7 @@ impl FileOps for WriteProbe {
     }
 }
 
-fn probe_file(ops: &Arc<WriteProbe>, flags: OpenFlags) -> Arc<File> {
+fn probe_file(ops: &Arc<WriteProbe>, flags: OpenFlags) -> vfs::FileRef {
     let fops: Arc<dyn FileOps> = ops.clone();
     let ino: InodeRef = InodeBuilder::new(0x7ed, mk_mode(FileType::Regular, 0o644),
             default_inode_ops(), fops)

@@ -68,7 +68,7 @@ pub(crate) fn page_mkwrite(inode: &Inode, off: u64) -> vfs::KResult<()> {
     let _inode_lock = inode.inode_lock();
     // SAFETY: the DAX fault runs in process context and no spinlock is held;
     // exclusive invalidation serializes extent changes against mmap/readers.
-    let _invalidate = unsafe { d.invalidate_lock.write() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let size = inode.size();
     if off >= size { return Err(vfs::VfsError::Eio); }
     prepare_page_locked(d, inode, off)?;
@@ -82,7 +82,7 @@ pub(crate) fn read(inode: &Inode, off: u64, buf: &mut [u8]) -> vfs::KResult<usiz
     let _inode_lock = inode.inode_lock_shared();
     // SAFETY: process-context DAX reads share the invalidate owner, so extent
     // translations remain stable for each copied range.
-    let _invalidate = unsafe { d.invalidate_lock.read() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.read() };
     let size = inode.size();
     if off >= size { return Ok(0); }
     let count = core::cmp::min(buf.len(), (size - off) as usize);
@@ -113,7 +113,7 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
     let _inode_lock = inode.inode_lock();
     // SAFETY: process-context DAX writes exclusively hold extent invalidation
     // while allocation, conversion, and persistent CPU stores are performed.
-    let _invalidate = unsafe { d.invalidate_lock.write() };
+    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let extending = end > inode.size();
     if extending {
         // Linux ext4_dax_write_iter puts an extending write on the orphan
@@ -122,10 +122,10 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
         // inode-size update.
         d.st.mount.orphan_add(d.ino)
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
-        d.st.mount.fallocate_inode(d.ino, off, end - off, false)
+        d.st.mount.prepare_dax_blocks(d.ino, off, end - off, false)
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
         d.refresh_inode_usage(inode);
-        // `ext4_fallocate` with KEEP_SIZE clear allocates the blocks but the
+        // Preparing a growing DAX write allocates the blocks but the
         // extent owner does not publish i_size until the data is persistent.
         // The DAX fault preparation still needs the new logical EOF to admit
         // the page, so publish the in-core size at the same boundary Linux's
@@ -171,7 +171,7 @@ fn prepare_page_locked(d: &Ext4FileData, inode: &Inode, off: u64) -> vfs::KResul
         let runs = d.st.mount.collect_inode_phys_extents(&raw).map_err(|_| vfs::VfsError::Eio)?;
         if !runs.iter().any(|r| logical >= u64::from(r.logical)
             && logical < u64::from(r.logical) + u64::from(r.len)) {
-            d.st.mount.fallocate_inode(d.ino, logical * bs, bs, true)
+            d.st.mount.prepare_dax_blocks(d.ino, logical * bs, bs, true)
                 .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
         }
         let raw = d.st.mount.read_inode(d.ino).map_err(|_| vfs::VfsError::Eio)?;

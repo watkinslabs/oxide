@@ -16,7 +16,7 @@ use vfs::file_ops::FileOps;
 use vfs::inode::InodeBuilder;
 use vfs::inode_ops::InodeOps;
 use vfs::types::{FileType, S_IFDIR};
-use vfs::{Idmap, InodeRef};
+use vfs::{Idmap, InodeHold, InodeRef};
 
 use crate::layers::{LayerStack, OvlEntry};
 use crate::xino;
@@ -44,16 +44,41 @@ impl OvlInode {
     /// The shared handle on this state. # C: O(1)
     pub fn shared(&self) -> Option<Arc<OvlInode>> { self.me.upgrade() }
     /// Recover the VFS inode owning this state. # C: O(1)
-    pub fn inode(&self) -> Option<InodeRef> { self.self_inode.lock().as_ref()?.upgrade() }
+    pub fn inode(&self) -> Option<InodeHold> {
+        let observed = self.self_inode.lock().as_ref()?.upgrade()?;
+        InodeHold::try_acquire(&observed)
+    }
     /// A snapshot of the object list. # C: O(layers)
     pub fn entry(&self) -> OvlEntry { self.entry.lock().clone() }
-    /// Replace it after a copy-up. # C: O(1)
-    pub fn set_entry(&self, e: OvlEntry) { *self.entry.lock() = e; }
+    /// Publish the copy-up result before releasing old layer references.
+    /// An underlying final iput may perform filesystem I/O. # C: O(layers)
+    pub fn set_entry(&self, e: OvlEntry) {
+        let old = core::mem::replace(&mut *self.entry.lock(), e);
+        drop(old);
+    }
     /// The real object reads go to. # C: O(1)
-    pub fn real(&self) -> Option<InodeRef> { self.entry.lock().real() }
+    pub fn real(&self) -> Option<InodeHold> { self.entry.lock().real() }
+    /// Identity policy belongs to the exact layer holding this metadata.
+    /// # C: O(layer entries)
+    pub fn real_idmap(&self) -> Option<Arc<Idmap>> { real_idmap(&self.stack, &self.entry()) }
+
     /// The real object holding the DATA, which for a metadata-only object is
     /// not the same one. # C: O(1)
-    pub fn realdata(&self) -> Option<InodeRef> { self.entry.lock().realdata() }
+    pub fn realdata(&self) -> Option<InodeHold> { self.entry.lock().realdata() }
+}
+
+fn real_idmap(stack: &LayerStack, entry: &OvlEntry) -> Option<Arc<Idmap>> {
+    if entry.upper.is_some() { stack.upper.as_ref().map(|layer| layer.root.idmap()) }
+    else { entry.lower_top().map(|path| path.layer.root.idmap()) }
+}
+
+fn real_stat(stack: &LayerStack, entry: &OvlEntry, real: &InodeRef) -> vfs::getattr::Kstat {
+    let mut stat = real.getattr(&Idmap::identity());
+    if let Some(map) = real_idmap(stack, entry) {
+        stat.uid = map.map_out_uid(real.uid().unwrap_or(0));
+        stat.gid = map.map_out_gid(real.gid().unwrap_or(0));
+    }
+    stat
 }
 
 /// The overlay state behind an inode. # C: O(1)
@@ -114,25 +139,37 @@ fn cache_key(stack: &LayerStack, entry: &OvlEntry) -> Option<usize> {
 /// and, when the layers differ, the device.
 /// # C: O(1)
 pub fn make_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlInode>>,
-                  name: &str) -> InodeRef {
-    let key = cache_key(stack, &entry);
-    if let Some(key) = key {
+                  name: &str) -> InodeHold {
+    let Some(key) = cache_key(stack, &entry) else {
+        return build_inode(stack, entry, parent, name);
+    };
+    let mut observed = stack.inode_cache.lock().get(&key).cloned();
+    if let Some(existing) = grab_cached(&observed) { return existing; }
+    // getattr on the underlying inode and final iput both run outside the hash lock.
+    let candidate = build_inode(stack, entry, parent, name);
+    loop {
         let mut cache = stack.inode_cache.lock();
-        if let Some(existing) = cache.get(&key).and_then(|w| w.upgrade()) { return existing; }
-        cache.remove(&key);
-        let inode = build_inode(stack, entry, parent, name);
-        cache.insert(key, Arc::downgrade(&inode));
-        return inode;
+        let current = cache.get(&key);
+        if current.map(Weak::as_ptr) == observed.as_ref().map(Weak::as_ptr) {
+            cache.insert(key, Arc::downgrade(&candidate));
+            return candidate;
+        }
+        observed = current.cloned();
+        drop(cache);
+        if let Some(winner) = grab_cached(&observed) { return winner; }
     }
-    build_inode(stack, entry, parent, name)
+}
+
+fn grab_cached(slot: &Option<Weak<vfs::Inode>>) -> Option<InodeHold> {
+    InodeHold::try_acquire(&slot.as_ref()?.upgrade()?)
 }
 
 /// Build one uncached overlay inode after the cache owner has selected its
 /// canonical identity. # C: O(1)
 fn build_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlInode>>,
-               name: &str) -> InodeRef {
+               name: &str) -> InodeHold {
     let real = entry.real();
-    let st = real.as_ref().map(|r| r.getattr(&Idmap::identity()));
+    let st = real.as_ref().map(|r| real_stat(stack, &entry, r));
     let mode = st.as_ref().map(|s| s.mode).unwrap_or(S_IFDIR as u32 | 0o755);
     let ino = report_ino(stack, &entry);
     // The size of a metadata-only object is the upper object's, which the
@@ -157,7 +194,7 @@ fn build_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlI
     }
     let inode = b.build();
     *ovl.self_inode.lock() = Some(Arc::downgrade(&inode));
-    inode
+    InodeHold::adopt(inode)
 }
 
 /// Refresh an overlay inode's metadata from the real object, after something
@@ -165,7 +202,7 @@ fn build_inode(stack: &Arc<LayerStack>, entry: OvlEntry, parent: Option<Arc<OvlI
 pub fn refresh(inode: &vfs::Inode) {
     let Some(ovl) = ovl_of(inode) else { return };
     let Some(real) = ovl.real() else { return };
-    let st = real.getattr(&Idmap::identity());
+    let st = real_stat(&ovl.stack, &ovl.entry(), &real);
     inode.set_size(st.size);
     let _ = inode.set_perm((st.mode & 0o7777) as u16);
     let _ = inode.set_owner(st.uid, st.gid);

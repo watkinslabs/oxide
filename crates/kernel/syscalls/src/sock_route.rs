@@ -16,7 +16,6 @@
 // the order of two literals, which could not fail on a behaviour change and
 // broke whenever the text moved.
 
-use alloc::sync::Arc;
 use syscall::errno::Errno;
 
 /// Which socket implementation backs an open file. # C: n/a
@@ -112,7 +111,7 @@ pub fn accept_route<R>(endpoint: Option<Endpoint>, arg_error: Option<Errno>,
 /// Classify an already-pinned open file. Ungated so the classification a
 /// control syscall acts on is provable against real socket inodes.
 /// # C: O(1)
-pub fn endpoint_of(file: &Arc<vfs::File>) -> Endpoint {
+pub fn endpoint_of(file: &vfs::FileRef) -> Endpoint {
     let inode = file.inode();
     if ::netlink::netlink_arc_from_inode(inode).is_some() { return Endpoint::Netlink; }
     if crate::net_common::inode_as_vsock(inode).is_some() { return Endpoint::Vsock; }
@@ -122,6 +121,7 @@ pub fn endpoint_of(file: &Arc<vfs::File>) -> Endpoint {
 
 #[cfg(all(test, not(target_os = "oxide-kernel")))]
 mod tests {
+    use alloc::sync::Arc;
     use super::*;
 
     const OPS: [ControlOp; 4] = [ControlOp::Shutdown, ControlOp::Listen,
@@ -186,7 +186,7 @@ mod tests {
         }
     }
 
-    fn file_for(inode: vfs::InodeRef) -> Arc<vfs::File> {
+    fn file_for(inode: vfs::InodeRef) -> vfs::FileRef {
         let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
         vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
     }

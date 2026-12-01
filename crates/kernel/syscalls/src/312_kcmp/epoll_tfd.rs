@@ -5,8 +5,6 @@
 // file an epoll instance owned by `task2` watches. `idx2` points at a user
 // `struct kcmp_epoll_slot`, not at an fd.
 
-use alloc::sync::Arc;
-
 use syscall::errno::Errno;
 use crate::kcmp_abi::ptr_cmp;
 use crate::misc::misc_common::errno;
@@ -20,7 +18,7 @@ const SLOT_OFF_TOFF: usize = 8;
 /// Linux `ep_find_tfd`: the `toff`-th interest in `ep` whose watched fd number
 /// is `tfd`. `toff` disambiguates the duplicates an epoll may hold for one fd
 /// number. # C: O(N_entries)
-fn find_tfd(ep: &::fs::epoll::EpollData, tfd: i32, toff: u64) -> Option<Arc<vfs::File>> {
+fn find_tfd(ep: &::fs::epoll::EpollData, tfd: i32, toff: u64) -> Option<vfs::FileRef> {
     let mut seen: u64 = 0;
     for item in ep.entries.lock().iter() {
         if item.fd != tfd { continue; }
@@ -59,7 +57,7 @@ pub fn compare(t1: &sched::Task, t2: &sched::Task, idx1: u64, idx2: u64) -> i64 
         Some(ep) => ep, None => return errno(Errno::Einval),
     };
     match find_tfd(ep, tfd, toff) {
-        Some(target) => ptr_cmp(Arc::as_ptr(&filp) as usize, Arc::as_ptr(&target) as usize),
+        Some(target) => ptr_cmp(filp.identity(), target.identity()),
         None => errno(Errno::Enoent),
     }
 }

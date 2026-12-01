@@ -58,7 +58,7 @@ fn clear_current() {
     vfs::clear_rlimit_fsize_hook();
 }
 
-struct Fixture { _fs: Arc<TmpfsFs>, root: InodeRef }
+struct Fixture { _fs: Arc<TmpfsFs>, root: vfs::InodeHold }
 
 fn fixture() -> Fixture {
     let fs = TmpfsFs::new(String::from("trunc"));
@@ -73,11 +73,10 @@ fn unprivileged() -> Cred {
 }
 
 fn path_of(inode: &InodeRef) -> VfsPath {
-    VfsPath { mnt_id: ANON_MNT, dentry: Dentry::new_root(Arc::clone(inode)),
-              inode: Arc::clone(inode), last_component: None }
+    VfsPath::new(ANON_MNT, Dentry::new_root(Arc::clone(inode)), Arc::clone(inode), None).unwrap()
 }
 
-fn description(inode: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn description(inode: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     File::new(Arc::clone(inode), Dentry::new_root(Arc::clone(inode)), flags)
 }
 
@@ -188,7 +187,7 @@ fn growth_past_rlimit_fsize_is_efbig_and_shrinking_is_never_limited() {
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = fixture();
     let file = f.root.create_child("capped", FILE_MODE, &CreateCtx::root()).expect("create");
-    assert_eq!(do_truncate(&file, ANON_MNT, GROW_LEN, 0, &Cred::root()), 0);
+    assert_eq!(do_truncate(&file, &path_of(&file).write_guard().unwrap(), GROW_LEN, 0, &Cred::root()), 0);
 
     install_current(SHRINK_LEN);
     // Linux `inode_newsize_ok` only consults RLIMIT_FSIZE when i_size < offset,
@@ -219,7 +218,7 @@ fn truncating_a_running_executable_is_etxtbsy() {
     clear_current();
     let f = fixture();
     let bin = f.root.create_child("prog", 0o755, &CreateCtx::root()).expect("create");
-    assert_eq!(do_truncate(&bin, ANON_MNT, GROW_LEN, 0, &Cred::root()), 0);
+    assert_eq!(do_truncate(&bin, &path_of(&bin).write_guard().unwrap(), GROW_LEN, 0, &Cred::root()), 0);
 
     // `exec` of this image: deny_write_access.
     bin.deny_write_access().expect("no writer holds the inode yet");
@@ -250,7 +249,7 @@ fn immutable_inode_rejects_every_size_change_with_eperm() {
     clear_current();
     let f = fixture();
     let file = f.root.create_child("locked", FILE_MODE, &CreateCtx::root()).expect("create");
-    assert_eq!(do_truncate(&file, ANON_MNT, GROW_LEN, 0, &Cred::root()), 0);
+    assert_eq!(do_truncate(&file, &path_of(&file).write_guard().unwrap(), GROW_LEN, 0, &Cred::root()), 0);
     file.set_i_flags(vfs::S_IMMUTABLE);
 
     assert_eq!(vfs_truncate(&path_of(&file), 0, &Cred::root()), eperm());

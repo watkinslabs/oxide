@@ -28,7 +28,7 @@ fn tdir() -> InodeRef {
 struct TFs { nm: &'static str }
 impl FileSystem for TFs {
     fn name(&self) -> &str { self.nm }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct Ty { nm: &'static str }
@@ -58,7 +58,7 @@ fn nodev_builds_a_fresh_sb_every_call() {
     let mut fc2 = FsContext::for_mount(ty, 0);
     let b = get_tree_nodev(&mut fc2, filler("gt_nodev", calls.clone())).unwrap();
 
-    assert!(!Arc::ptr_eq(&a, &b), "nodev never shares — two distinct superblocks");
+    assert!(!Arc::ptr_eq(a.sb(), b.sb()), "nodev never shares — two distinct superblocks");
     assert_ne!(a.s_dev, b.s_dev, "each nodev mount gets its own anon dev");
     assert_eq!(calls.load(Ordering::SeqCst), 2, "fill_super ran for both");
 }
@@ -73,7 +73,7 @@ fn single_collapses_to_one_sb_and_fills_once() {
     let mut fc2 = FsContext::for_mount(ty, 0);
     let b = get_tree_single(&mut fc2, filler("gt_single", calls.clone())).unwrap();
 
-    assert!(Arc::ptr_eq(&a, &b), "single shares ONE sb across mounts of the fs_type");
+    assert!(Arc::ptr_eq(a.sb(), b.sb()), "single shares ONE sb across mounts of the fs_type");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "fill_super ran once (cache hit on 2nd)");
     assert!(a.s_active() >= 2, "shared reuse bumped s_active");
 }
@@ -90,8 +90,8 @@ fn keyed_shares_within_a_key_and_separates_across_keys() {
     let mut fc3 = FsContext::for_mount(ty, 0);
     let k2 = get_tree_keyed(&mut fc3, "netns-9", filler("gt_keyed", calls.clone())).unwrap();
 
-    assert!(Arc::ptr_eq(&k1a, &k1b), "same key shares the superblock");
-    assert!(!Arc::ptr_eq(&k1a, &k2), "different key → distinct superblock");
+    assert!(Arc::ptr_eq(k1a.sb(), k1b.sb()), "same key shares the superblock");
+    assert!(!Arc::ptr_eq(k1a.sb(), k2.sb()), "different key → distinct superblock");
     assert_eq!(calls.load(Ordering::SeqCst), 2, "fill ran once per distinct key");
 }
 
@@ -107,4 +107,30 @@ fn sb_flags_stamped_on_freshly_built_sb() {
     let mut rw = FsContext::for_mount(ty, 0);
     let sb2 = get_tree_nodev(&mut rw, filler("gt_flags", calls)).unwrap();
     assert!(!sb2.is_readonly(), "no SB_RDONLY → writable sb");
+}
+
+#[test]
+fn keyed_competing_fill_and_exclusive_probe_balance_active_uses() {
+    let name = "competing-fill";
+    let ty = Arc::new(Ty { nm: name });
+    let mut outer = FsContext::for_mount(ty.clone(), 0);
+    let mut inner = FsContext::for_mount(ty, 0);
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut first = None;
+    let mut loser = None;
+    let result = get_tree_keyed(&mut outer, "same", |fc| {
+        first = Some(get_tree_keyed(&mut inner, "same", filler(name, calls.clone()))?);
+        let own = filler(name, calls.clone())(fc)?;
+        loser = Some(own.clone());
+        Ok(own)
+    }).unwrap();
+    assert_eq!(loser.unwrap().s_active(), 0);
+    let observer = result.sb().clone();
+    assert_eq!(observer.s_active(), 2);
+    inner.set_create_exclusive(true);
+    assert!(matches!(get_tree_keyed(&mut inner, "same", |_| unreachable!()), Err(VfsError::Ebusy)));
+    assert_eq!(observer.s_active(), 2);
+    drop(result);
+    drop(first);
+    assert_eq!(observer.s_active(), 0);
 }

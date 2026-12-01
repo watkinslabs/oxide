@@ -34,7 +34,7 @@ use device_file::DeviceFileOps;
 /// `dev_t` (Linux `MKDEV`/`MAJOR`/`MINOR`, glibc 12:20 encoding). Stored as
 /// the 32-bit value `mknod(2)` passes: minor in bits `[0..8)`+`[20..32)`,
 /// major in `[8..20)`.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Debug)]
+#[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd, Debug)]
 pub struct Devt(pub u32);
 
 impl Devt {
@@ -258,7 +258,7 @@ fn device_data(inode: &Inode) -> KResult<&DeviceNodeData> {
 /// ops take the generic defaults. # C: O(1)
 struct SpecialInodeOps;
 impl InodeOps for SpecialInodeOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Err(VfsError::Enotdir) }
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> { Err(VfsError::Enotdir) }
 }
 
 /// `file_operations` for a socket node (`sock_no_open`): `open(2)` by path is
@@ -342,7 +342,7 @@ pub unsafe fn opened_chrdev_uring_file_drop(file: &File, raw: *mut core::ffi::c_
 }
 /// Build the retained character driver's mapping object for this exact open.
 /// # C: driver-dependent
-pub fn opened_chrdev_mmap_backing(file: &Arc<File>, off: u64)
+pub fn opened_chrdev_mmap_backing(file: &crate::FileRef, off: u64)
     -> Option<KResult<Option<Arc<dyn vmm::FileBacking>>>>
 {
     let (devt, ops) = opened_chrdev(file)?;

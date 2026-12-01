@@ -1,6 +1,6 @@
 // Produce the vDSO images the crate compiles in.
 //
-// `src/vdso.rs` and `src/vdso_elf.rs` both `include_bytes!` an ELF out of
+// `src/vdso.rs` and its mapping tests both `include_bytes!` an ELF out of
 // `vdso/`, and those blobs are gitignored build artifacts. Nothing in a normal
 // `cargo` invocation used to make them: only `xtask kernel` ran `vdso/build.sh`,
 // and only for the one arch it was building. So `cargo test -p syscalls`

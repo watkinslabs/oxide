@@ -10,7 +10,7 @@ const CONCURRENT_DEVICE_KEY_BASE: u32 = 0x0090_0000;
 const PLATFORM_POINTER_ID: u32 = 0x0000_8042;
 const UPDATED_REPEAT: crate::RepeatSettings = [400, 20];
 
-fn reject_evdev_publish(_id: u32) -> bool { false }
+fn reject_evdev_publish(_id: &crate::DeviceHandle) -> bool { false }
 
 #[test]
 fn install_snapshot_remove_round_trips_device() {

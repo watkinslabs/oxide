@@ -137,7 +137,10 @@ fn unprivileged_caller_is_denied() {
 /// O_DIRECTORY's value is the real one; a wrong constant would silently send
 /// every relaxed decode down the EPERM arm. # C: O(1)
 #[test]
-fn o_directory_bit_value() { assert_eq!(O_DIRECTORY, 0o200000); }
+fn o_directory_bit_value() {
+    let expected = match std::env::consts::ARCH { "aarch64" => 0o40000, _ => 0o200000 };
+    assert_eq!(O_DIRECTORY, expected);
+}
 
 /// Both FID types classify as ours; the pre-generation 8-byte handle does not,
 /// so an old handle cannot be decoded against the new layout. # C: O(1)

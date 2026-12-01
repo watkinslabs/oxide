@@ -191,14 +191,26 @@ fn a_visible_journalled_quota_file_can_spend_the_root_block_reserve() {
     let (m, _sb) = mount_opts(disk, "rw,usrjquota=aquota.user,jqfmt=vfsv1").expect("mount");
     assert!(!m.state().mount.sb.is_quota_inode(qino), "fixture must use a visible quota inode");
     m.state().mount.set_alloc_cred_for_tests(1000, &[], false);
-    while m.state().mount.state_free_blocks() > m.state().mount.sb.r_blocks_count {
-        m.state().mount.alloc_block_nofail(0).expect("consume ordinary free block");
+    let mount = &m.state().mount;
+    let metadata = mount.metadata_reserve();
+    let root = mount.sb.r_blocks_count;
+    assert!(metadata > 0);
+    assert_eq!(root, 1);
+    while mount.state_free_blocks() > metadata + root {
+        mount.alloc_block_nofail(0).expect("consume ordinary free block");
     }
-    assert_eq!(m.state().mount.state_free_blocks(), m.state().mount.sb.r_blocks_count);
-    let before = m.state().mount.state_free_blocks();
-    m.state().mount.write_at(qino, 1024 * 1024, b"x")
-        .expect("Linux lets an active quota file spend the root reserve");
-    assert!(m.state().mount.state_free_blocks() < before, "the write must allocate a real block");
+    assert_eq!(mount.state_free_blocks(), metadata + root);
+    assert_eq!(mount.alloc_block(0), Err(ext4::MountError::NoSpace),
+        "ordinary data must leave both reserves intact");
+
+    let offset = 1024 * 1024;
+    mount.write_at(qino, offset, b"x").expect("the active quota file may spend the root block");
+    assert_eq!(mount.state_free_blocks(), metadata);
+    assert_eq!(mount.write_at(qino, offset + u64::from(mount.sb.block_size), b"y"),
+        Err(ext4::MountError::NoSpace), "quota data must preserve the extent metadata reserve");
+    assert_eq!(mount.state_free_blocks(), metadata);
+    mount.alloc_block_nofail(0).expect("extent metadata may use the remaining reserve");
+    assert_eq!(mount.state_free_blocks(), metadata - 1);
 }
 
 #[test]

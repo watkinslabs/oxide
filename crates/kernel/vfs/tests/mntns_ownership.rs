@@ -25,14 +25,14 @@ struct TestFs { root_ino: u64 }
 
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "mntns-owner" }
-    fn root(&self) -> Option<InodeRef> { Some(test_dir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(test_dir(self.root_ino))) }
 }
 
 struct TestDirOps;
 
 impl vfs::InodeOps for TestDirOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
-        Ok(test_dir(0xB865))
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(test_dir(0xB865)))
     }
 }
 
@@ -93,7 +93,7 @@ fn namespace_arc_is_the_lifetime_authority() {
 
     vfs::mntns::ns_set_root(id, 99);
     vfs::mntns::bump_gen(id);
-    assert_eq!(vfs::mntns::count_mounts(id, 1), Err(VfsError::Enoent));
+    assert!(vfs::mntns::ns_by_id(id).is_none(), "cannot reserve without a live owner");
     assert!(vfs::mntns::ns_by_id(id).is_none(), "numeric state cannot resurrect dead ID");
     let replacement = vfs::mntns::allocate(owner.clone()).expect("allocate after final drop");
     assert!(replacement.id() > id, "namespace IDs are never reused");

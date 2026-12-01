@@ -25,7 +25,7 @@ pub fn sys_file_getattr(dfd: i32, path_ptr: u64, ubuf: u64, usize_bytes: usize, 
     let p = match crate::pathresolve::resolve_at_or_dirfd(dfd, path_ptr, at_flags) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    let fa = match vfs::fileattr_get(&p.inode) {
+    let fa = match vfs::fileattr_get(p.inode()) {
         Ok(fa) => fa, Err(e) => return ::fs::fileattr::map_backend_err(e),
     };
     ::fs::fileattr::write_user(ubuf, usize_bytes, &fa)
@@ -41,7 +41,7 @@ pub fn sys_file_setattr(dfd: i32, path_ptr: u64, ubuf: u64, usize_bytes: usize, 
     let p = match crate::pathresolve::resolve_at_or_dirfd(dfd, path_ptr, at_flags) {
         Ok(p) => p, Err(rv) => return rv,
     };
-    crate::perms_common::with_mnt_write(p.mnt_id, || apply(&p, want))
+    crate::perms_common::with_mnt_write(&p, || apply(&p, want))
 }
 
 /// `vfs_fileattr_set` with the caller's idmap/creds. The request always
@@ -50,9 +50,9 @@ pub fn sys_file_setattr(dfd: i32, path_ptr: u64, ubuf: u64, usize_bytes: usize, 
 /// # C: FS-dependent
 fn apply(p: &vfs::VfsPath, want: vfs::FileAttr) -> i64 {
     let Some(cur) = sched::live::current() else { return -(Errno::Eperm.as_i32() as i64) };
-    let idmap = vfs::mount::idmap_for(p.mnt_id);
+    let idmap = p.idmap();
     let init_ns = cur.namespace_id(namespace_identity::NamespaceKind::User) == Some(0);
-    match vfs::fileattr_set(&idmap, &p.inode, want, vfs::FileAttrSource::Fsxattr,
+    match vfs::fileattr_set(&idmap, p.inode(), want, vfs::FileAttrSource::Fsxattr,
                             &crate::pathresolve::current_cred(),
                             init_ns && cur.has_cap(sched::cap::LINUX_IMMUTABLE), init_ns)
     {

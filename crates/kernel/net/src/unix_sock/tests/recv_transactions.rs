@@ -6,11 +6,11 @@ impl vfs::FileOps for NullOps {
     fn write(&self, _i: &vfs::inode::Inode, _o: u64, b: &[u8]) -> vfs::KResult<usize> { Ok(b.len()) }
 }
 
-fn anon_file() -> alloc::sync::Arc<vfs::File> {
+fn anon_file() -> vfs::FileRef {
     let ino = vfs::InodeBuilder::new(0xB816, vfs::mk_mode(vfs::FileType::Socket, 0o600),
         vfs::default_inode_ops(), alloc::sync::Arc::new(NullOps)).build();
     let d = vfs::Dentry::new(None, "rx".into(), alloc::sync::Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDWR, 0, vfs::FileCred::root())
+    vfs::File::new_anonymous(ino, d, vfs::OpenFlags::O_RDWR, vfs::FileCred::root())
 }
 
 #[test]

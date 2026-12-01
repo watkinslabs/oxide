@@ -16,7 +16,7 @@ impl AddressSpace {
         vma: &Vma,
         pages: &Arc<[u64]>,
         backing_off: usize,
-        _dec_ref: &mut DR,
+        dec_ref: &mut DR,
         inc_ref: &mut IR,
     ) -> KResult<()>
     where
@@ -28,15 +28,14 @@ impl AddressSpace {
         let off = (va_page - vma.start.as_u64()) as usize + backing_off;
         let index = off / PAGE_SIZE_BYTES as usize;
         let pa = *pages.get(index).ok_or(crate::Error::Inval)?;
+        inc_ref(pa);
         let installed = unsafe {
             self.map_if_absent::<M>(
-                Va(va_page), Pa(pa), vma.page_flags(), PageSize::P4K,
+                vma, Va(va_page), Pa(pa), vma.page_flags(), PageSize::P4K,
             )
         };
-        if !installed { return Ok(()); }
-        self.accounting.install_pte(vma);
-        inc_ref(pa);
-        Ok(())
+        if installed != Ok(true) { dec_ref(pa); }
+        installed.map(|_| ())
     }
 
     /// Map a kernel-owned frame such as vvar into userspace.
@@ -47,7 +46,7 @@ impl AddressSpace {
         va: UserVirtAddr,
         vma: &Vma,
         pa: u64,
-        _dec_ref: &mut DR,
+        dec_ref: &mut DR,
         inc_ref: &mut IR,
     ) -> KResult<()>
     where
@@ -66,13 +65,12 @@ impl AddressSpace {
         // SAFETY: `va_page` is page-aligned and `pa` is the offset-adjusted frame of a
         // physically contiguous refcounted run whose owner keeps it alive for the life
         // of this VMA; `inc_ref` below balances the AS-drop decrement once installed.
-        let installed = unsafe {
-            self.map_if_absent::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
-        };
-        if !installed { return Ok(()); }
-        self.accounting.install_pte(vma);
         inc_ref(pa);
-        Ok(())
+        let installed = unsafe {
+            self.map_if_absent::<M>(vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
+        };
+        if installed != Ok(true) { dec_ref(pa); }
+        installed.map(|_| ())
     }
 
     /// Map a VMA_PFNMAP-style physical device range directly into userspace.
@@ -105,10 +103,8 @@ impl AddressSpace {
         // SAFETY: `va_page` is page-aligned and `base_pa + off` stays inside the device
         // aperture the VMA was created over, which is unrefcounted MMIO owned by the
         // driver for as long as the mapping exists, so there is no frame lifetime here.
-        let installed = unsafe {
-            self.map_if_absent::<M>(Va(va_page), Pa(base_pa + off), pte_flags, PageSize::P4K)
-        };
-        if installed { self.accounting.install_pte(vma); }
-        Ok(())
+        unsafe {
+            self.map_if_absent::<M>(vma, Va(va_page), Pa(base_pa + off), pte_flags, PageSize::P4K)
+        }.map(|_| ())
     }
 }

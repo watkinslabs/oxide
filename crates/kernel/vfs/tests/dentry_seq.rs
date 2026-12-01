@@ -37,8 +37,8 @@ fn write_window_is_odd_then_even_new_generation() {
 #[test]
 fn d_move_makes_reader_retry() {
     let r = root();
-    let p2 = d_add(&r, "dst", dir(20));
-    let child = d_add(&r, "old", dir(21));
+    let p2 = d_add(&r, "dst", vfs::InodeHold::adopt(dir(20)));
+    let child = d_add(&r, "old", vfs::InodeHold::adopt(dir(21)));
     // A walker snapshots `child`'s seqcount before the rename.
     let snap = child.read_seqbegin();
     assert!(!child.read_seqretry(snap), "stable before the move");

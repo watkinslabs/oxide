@@ -18,6 +18,17 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The value that means "no cap".
 pub const CORE_PIPE_UNLIMITED: u32 = 0;
 
+/// Pending SIGKILL and a system freezer request interrupt the dump. A cgroup-v2
+/// freezer checkpoint runs on return to userspace. # C: O(1)
+pub(crate) fn interrupted(kill: bool, freeze_reasons: u8) -> bool {
+    kill || freeze_reasons & sched::freeze_reason::SLEEP != 0
+}
+
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn task_interrupted(task: &sched::Task) -> bool {
+    interrupted(sched::live::sigpend::fatal_kill_pending(task), task.freeze_reasons.load(Ordering::Acquire))
+}
+
 /// Concurrency accounting for the pipe destination: the live cap and how many
 /// dumps are being collected right now.
 pub struct PipeCounter {

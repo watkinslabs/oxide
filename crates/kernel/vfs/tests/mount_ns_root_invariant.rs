@@ -44,22 +44,22 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root: InodeRef }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "nsroot-test" }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(tdir(0xC01)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0xC01))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
         Arc::new(TDirOps), vfs::default_file_ops()).build()
 }
 
-fn realized_sb(dev: u64, ino: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(dev: u64, ino: u64) -> vfs::ActiveSuper {
     let root = tdir(ino);
     let f: Arc<dyn FileSystem> = Arc::new(TFs { root: root.clone() });
     common::ensure_fs_type(&f);
-    common::realize_sb(f, Some(root), dev, String::from("nsroot-test"))
+    common::realize_active_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsroot-test"))
 }
 
 /// A fresh caller mount namespace with a root filesystem in it, made current.
@@ -221,7 +221,7 @@ fn the_recursive_namespace_form_counts_every_mount_it_copied() {
 
     let root = ns_root(held.id());
     assert_eq!(top.parent_id.load(Ordering::Acquire), root.mnt_id);
-    assert_eq!(held.nr_mounts.load(Ordering::Acquire), 3,
+    assert_eq!(held.mount_counts().0, 3,
         "root copy + the subtree's two mounts");
     let ids: Vec<u64> = vfs::mount::mounts_in_ns_snapshot(held.id())
         .iter().map(|m| m.mnt_id).collect();
@@ -242,5 +242,5 @@ fn the_non_recursive_namespace_form_takes_only_the_named_mount() {
     let (_top, held) = vfs::mount::create_new_namespace(NsMountSource::Tree {
         src, base, recursive: false,
     }).expect("namespace form");
-    assert_eq!(held.nr_mounts.load(Ordering::Acquire), 2, "root copy + the one mount");
+    assert_eq!(held.mount_counts().0, 2, "root copy + the one mount");
 }

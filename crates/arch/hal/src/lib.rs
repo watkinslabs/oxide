@@ -3,11 +3,13 @@
 // IrqOps, TimerOps. Per 07§5 these are NEVER `dyn`; arch-specific impls live
 // in `hal-x86_64` and `hal-aarch64`, monomorphized at compile time.
 //
-// Method bodies live in arch crates; this crate is trait-only.
+// Architecture implementations live in arch crates. local_irq selects the
+// raw save/restore primitives shared by those gates and CPU-mask writers.
 
 #![no_std]
 
 pub mod fault_reentry;
+pub mod table_frames;
 pub mod fault_class;
 pub mod siginfo;
 pub use siginfo::{read_siginfo, write_siginfo, SigFault, SigPayload, SigPoll, Sigsys};
@@ -29,6 +31,7 @@ pub mod time;
 pub mod uregs;
 pub mod zerotrap;
 pub mod smp_call;
+pub mod local_irq;
 pub mod tlb;
 
 mod traits;

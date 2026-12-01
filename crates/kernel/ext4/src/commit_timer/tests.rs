@@ -141,3 +141,36 @@ fn a_mount_waits_out_the_pause_its_option_earned() {
     assert_eq!(mine.itable.wait_ns, MULT * (finished - started),
         "a sub-tick write is priced at its measured duration");
 }
+
+#[test]
+fn unmount_drains_inflight_background_io_and_rejects_queued_work() {
+    use std::sync::{mpsc, Barrier};
+    use vfs::fs::FileSystem;
+    let _walk = drives_the_walk();
+    let fs = Ext4Mount::open(fresh_dev()).unwrap();
+    let mount = fs.state().mount.clone();
+    let ops = fs.super_ops().unwrap();
+    let started = Barrier::new(2);
+    let release = Barrier::new(2);
+    let (done, completed) = mpsc::channel();
+    let (off, len) = crate::itable_init::tests::dirty_the_table(&mount, 0);
+    std::thread::scope(|threads| {
+        threads.spawn(|| while_active(&mount, || {
+            started.wait();
+            release.wait();
+            assert!(mount.init_inode_table(0).unwrap());
+        }));
+        started.wait();
+        threads.spawn(move || { ops.put_super(); done.send(()).unwrap(); });
+        // unregister removes the entry before waiting for the running callback.
+        while MOUNTS.lock().iter().any(|r| r.mount.as_ptr() == Arc::as_ptr(&mount)) {
+            std::thread::yield_now();
+        }
+        assert!(completed.try_recv().is_err());
+        release.wait();
+        completed.recv().unwrap();
+    });
+    assert!(crate::mount::read_byte_range_pub(&*mount.dev, off, len).unwrap().iter().all(|b| *b == 0));
+    // A callback picked up before unregister still holds a strong Arc.
+    while_active(&mount, || panic!("stale callback ran after put_super"));
+}

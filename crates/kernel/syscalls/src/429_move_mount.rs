@@ -31,28 +31,28 @@ fn resolve_move_target_at(dirfd: i32, raw: &str, side: crate::move_mount_policy:
     -> Result<(vfs::MountTarget, alloc::string::String), i64> {
     let raw = trim_move_path(raw)?;
     if let Some(p) = crate::pathresolve::procfd_path(raw) {
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         let target = vfs::mount_target_from_resolved_path(p);
         return Ok((target, display));
     }
     if raw == "/" {
         let p = crate::pathresolve::resolve_at_path(dirfd, raw, side_lookup(side, false))?;
-        let target = vfs::MountTarget { parent: p.clone(), mountpoint: p.dentry.clone() };
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let target = vfs::MountTarget { parent: p.clone(), mountpoint: p.dentry().clone() };
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         return Ok((target, display));
     }
     let parent = crate::pathresolve::resolve_parent_at_flags(dirfd, raw, side_lookup(side, true))?;
     if parent.last_type() != vfs::LastType::Norm { return Err(-(Errno::Einval.as_i32() as i64)); }
     let name = parent.last_component.as_deref().ok_or(-(Errno::Einval.as_i32() as i64))?;
-    let pi = parent.dentry.inode().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-    let mountpoint = match vfs::d_lookup(&parent.dentry, name) {
+    let pi = parent.dentry().inode().ok_or(-(Errno::Enoent.as_i32() as i64))?;
+    let mountpoint = match vfs::d_lookup(parent.dentry(), name) {
         Some(d) if !d.is_negative() => d,
         _ => {
             let ci = pi.lookup(name).map_err(crate::namei_common::errno_from_vfs)?;
-            vfs::d_add(&parent.dentry, name, ci)
+            vfs::d_add(parent.dentry(), name, ci)
         }
     };
-    let display = vfs::mount::render_path_for_mount(parent.mnt_id, &mountpoint);
+    let display = vfs::mount::render_path_for_mount(parent.mnt_id(), &mountpoint);
     Ok((vfs::MountTarget { parent, mountpoint }, display))
 }
 
@@ -124,7 +124,7 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
             args.a2 as i32, args.a3, syscall::at::AT_EMPTY_PATH) {
             Ok(p) => p, Err(rv) => return rv,
         };
-        let display = vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry);
+        let display = vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry());
         (vfs::mount_target_from_resolved_path(p), display)
     } else {
         match resolve_move_target_at(args.a2 as i32, &to_path, f.to) {
@@ -132,7 +132,7 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
         }
     };
     let target_d = target_mt.mountpoint.clone();
-    let target_mnt = target_mt.parent.mnt_id;
+    let target_mnt = target_mt.parent.mnt_id();
 
     // Linux security_move_mount() checks the destination mountpoint before
     // any detached or existing mount is grafted there. The target inode is
@@ -167,62 +167,6 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
                 Err(e) => crate::namei_common::errno_from_vfs(e),
             };
         }
-        let inode = match fd_inode(from_fd) {
-            Some(i) => i, None => return -(Errno::Ebadf.as_i32() as i64),
-        };
-        if let Some(mo) = inode.private::<MountObjectInode>() {
-            // D24 Stage 1a: an open_tree-cloned SUBTREE → splice it under the
-            // target HASH-ONLY (adds the (clone_root,/proc) etc. strict-hash
-            // entries; the legacy `mounted_mounts` walk oracle is untouched, so
-            // boot stays green this stage). TAKE it so the inode's Drop does not
-            // also release the now-committed clones.
-            if let Some(tree) = mo.detached_tree.lock().take() {
-                // A commit that spliced NOTHING is a failed graft, not a
-                // success: reporting 0 here left the caller believing its
-                // detached tree was attached while the fd had already given it
-                // up (the `take()` above), leaking the clone.
-                let n = vfs::mount::commit_tree_hashonly_at(tree, &target_d, target_mnt);
-                if n == 0 { return -(Errno::Einval.as_i32() as i64); }
-                return 0;
-            }
-            // open_tree clone (legacy non-recursive): bind the captured (fs, root).
-            if let Some((fs, root)) = mo.clone_of.as_ref() {
-                return match vfs::mount::register_bind_at(
-                    Some(target_d.clone()), fs.clone(), root.clone(), Some(target_mnt)) {
-                    Ok(_) => 0,
-                    Err(vfs::VfsError::Eexist) => -(Errno::Ebusy.as_i32() as i64),
-                    Err(e) => crate::namei_common::errno_from_vfs(e),
-                };
-            }
-            // Graft the already-realized SB (Linux do_move_mount over a
-            // fsmount object), then deliver mount propagation to the destination
-            // peer group. [D51] The `fsmount(2)` property set stored on the
-            // object is mapped into the MNT_* option space and
-            // stamped on the new mount BEFORE it goes live, so a following
-            // `propagate_mount` peer-copy inherits it (clone_mnt copies src.flags).
-            if let Some((sb, _root)) = mo.realized.as_ref() {
-                let state = mo.mount_state.lock().clone();
-                let mnt_flags = vfs::mount::mount_attr_to_mnt(state.attrs);
-                // Parent = the mount the target-dir walk crossed into, not a
-                // re-derivation from the (bind-shared) mountpoint dentry. systemd
-                // creates the sandbox apivfs at /run/systemd/namespace-X after
-                // rbinding / onto /run/systemd/mount-rootfs, so parent_by_dentry
-                // is ambiguous; the walked mnt_id places it under the real /run.
-                // The MNT_LOCK_*/MNT_LOCKED word `fsmount(2)` decided
-                // (`mount_too_revealing`'s preserved attributes +
-                // `create_new_namespace`'s `lock_mnt_tree`) is installed with the
-                // option mask, before the mount goes live.
-                let attached = vfs::mount::attach_sb_detached_at(
-                    Some(target_d.clone()), sb.clone(), mnt_flags, state.lock_flags,
-                    state.idmap, state.propagation, Some(target_mnt));
-                return match attached {
-                    Ok(()) => { let _ = vfs::mount::propagate_mount(&target_d); 0 }
-                    Err(vfs::VfsError::Eexist) => -(Errno::Ebusy.as_i32() as i64),
-                    Err(e) => crate::namei_common::errno_from_vfs(e),
-                };
-            }
-            return -(Errno::Einval.as_i32() as i64);
-        }
         return -(Errno::Einval.as_i32() as i64);
     }
     // Mode (b): relocate an existing mount.
@@ -236,13 +180,13 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
     // join the source's sharing group (Linux `do_set_group`). Both sides must
     // be mount roots, which is what `path_mounted` asks of each resolved path.
     if f.set_group {
-        let (Some(from_m), Some(to_m)) = (vfs::mount::mount_by_id(from_vp.mnt_id),
-                                          vfs::mount::mount_by_id(target_mt.parent.mnt_id)) else {
+        let (Some(from_m), Some(to_m)) = (vfs::mount::mount_by_id(from_vp.mnt_id()),
+                                          vfs::mount::mount_by_id(target_mt.parent.mnt_id())) else {
             return -(Errno::Einval.as_i32() as i64);
         };
-        let from_at_root = vfs::mount::root_dentry_for_mount_id(from_vp.mnt_id)
-            .map(|r| alloc::sync::Arc::ptr_eq(&r, &from_vp.dentry)).unwrap_or(false);
-        let to_at_root = vfs::mount::root_dentry_for_mount_id(target_mt.parent.mnt_id)
+        let from_at_root = vfs::mount::root_dentry_for_mount_id(from_vp.mnt_id())
+            .map(|r| alloc::sync::Arc::ptr_eq(&r, from_vp.dentry())).unwrap_or(false);
+        let to_at_root = vfs::mount::root_dentry_for_mount_id(target_mt.parent.mnt_id())
             .map(|r| alloc::sync::Arc::ptr_eq(&r, &target_d)).unwrap_or(false);
         return match vfs::mount::set_group(&from_m, from_at_root, &to_m, to_at_root) {
             Ok(()) => 0,
@@ -253,18 +197,18 @@ fn sys_move_mount_impl(args: &SyscallArgs) -> i64 {
     // target, so the target path must BE that mount's root; anything else has
     // no top mount to go beneath.
     if f.beneath {
-        let top_id = target_mt.parent.mnt_id;
+        let top_id = target_mt.parent.mnt_id();
         let at_root = vfs::mount::root_dentry_for_mount_id(top_id)
             .map(|r| alloc::sync::Arc::ptr_eq(&r, &target_d)).unwrap_or(false);
         if !at_root { return -(Errno::Einval.as_i32() as i64); }
-        return match vfs::mount::move_mount_beneath(from_vp.mnt_id, top_id) {
+        return match vfs::mount::move_mount_beneath(from_vp.mnt_id(), top_id) {
             Ok(()) => 0,
             Err(e) => crate::namei_common::errno_from_vfs(e),
         };
     }
     // Destination mount id from the walk: disambiguates a `to` sitting in a bind
     // mount (shared dentries defeat `parent_by_dentry`). Falls back to `target_d`.
-    match vfs::mount::move_mount_by_id_to_rendered(from_vp.mnt_id, Some(target_mnt), &target_d, target) {
+    match vfs::mount::move_mount_by_id_to_rendered(from_vp.mnt_id(), Some(target_mnt), &target_d, target) {
         Ok(())                    => 0,
         Err(vfs::VfsError::Ebusy) => -(Errno::Ebusy.as_i32() as i64),
         Err(_)                    => -(Errno::Einval.as_i32() as i64),
@@ -286,6 +230,7 @@ fn anon_mount_of_fd(fd: i32) -> Option<alloc::sync::Arc<vfs::mount::Mount>> {
     let file = fdt.get(fd).ok()?;
     let id = file.need_unmount();
     if id == 0 { return None; }
-    let m = vfs::mount::mount_by_id(id)?;
+    let m = file.vfsmount()?;
+    if m.mnt_id != id { return None; }
     if vfs::mount::anon_ns_root(&m) { Some(m) } else { None }
 }

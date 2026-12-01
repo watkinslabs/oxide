@@ -71,12 +71,11 @@ pub fn propagate_busy_decision(refcnt: i32, m: &BusyFacts, mirrors: &[MirrorBusy
 
 /// Sample [`BusyFacts`] for `m` against reference base `refcnt`.
 ///
-/// Oxide's `mnt_count` counts only the pins held BEYOND the references the tree
-/// itself owns, so an idle mount reads `0` where Linux reads `refcnt`. Shift it
-/// into Linux's space here rather than rewriting the rule's constants.
+/// Count the actual structural and external owners. A syscall target includes
+/// its retained lookup path; propagation mirrors carry only their tree owner.
 /// # C: O(1)
-fn busy_facts(m: &Arc<Mount>, refcnt: i32) -> BusyFacts {
-    BusyFacts { has_children: m.has_child_mounts(), ref_count: refcnt + m.mnt_count().max(0) }
+fn busy_facts(m: &Arc<Mount>, _refcnt: i32) -> BusyFacts {
+    BusyFacts { has_children: m.has_child_mounts(), ref_count: m.total_mnt_count().max(0) }
 }
 
 /// Sample [`MirrorBusyFacts`] for one propagation mirror. # C: O(children)
@@ -92,7 +91,7 @@ fn mirror_busy_facts(mirror: &Arc<Mount>) -> MirrorBusyFacts {
     MirrorBusyFacts {
         child_count: children.len(),
         only_child_overmounts,
-        ref_count: PASSIVE_REFCNT + mirror.mnt_count().max(0),
+        ref_count: mirror.total_mnt_count().max(0),
     }
 }
 

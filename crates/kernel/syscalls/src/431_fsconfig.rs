@@ -29,10 +29,8 @@ pub fn sys_fsconfig(args: &SyscallArgs) -> i64 {
         Ok(c)  => c,
         Err(e) => return -(e.as_i32() as i64),
     };
-    let inode = match fd_inode(fd) { Some(i) => i, None => return -(Errno::Ebadf.as_i32() as i64) };
-    let ctx = match inode.private::<FsContextInode>() {
-        Some(c) => c, None => return -(Errno::Einval.as_i32() as i64),
-    };
+    let file = match fd_file(fd) { Some(f) => f, None => return -(Errno::Ebadf.as_i32() as i64) };
+    if !vfs::fs::is_fs_context_file(&file) { return -(Errno::Einval.as_i32() as i64); }
 
     // Copy the key/value in from user memory FIRST — outside any fs_context
     // lock, because a user page must never be faulted while holding a spinlock.
@@ -56,46 +54,46 @@ pub fn sys_fsconfig(args: &SyscallArgs) -> i64 {
 
     let key = &fetched.key;
     let value = &fetched.value;
-    // SAFETY: fsconfig runs in process context and the filesystem parser may
-    // sleep; this is the Linux fs_context mutex contract.
-    let mut g = unsafe { ctx.fc.lock() };
-    let Some(fc) = g.as_mut() else { return -(Errno::Einval.as_i32() as i64) };
-    // `finish_clean_context(fc)` heads every command.
-    if let Err(e) = vfs::fs::finish_clean_context(fc) {
-        return crate::namei_common::errno_from_vfs(e);
-    }
-    match cmd {
-        FsconfigCmd::CmdCreate | FsconfigCmd::CmdCreateExcl => {
-            let excl = cmd == FsconfigCmd::CmdCreateExcl;
-            let can = mount_capable(fc.fs_type().fs_flags(), caps);
-            match vfs::fs::vfs_cmd_create(fc, excl, can) {
-                Ok(())  => 0,
-                Err(e)  => crate::namei_common::errno_from_vfs(e),
-            }
+    match vfs::fs::with_fs_context(&file, |fc| {
+        // `finish_clean_context(fc)` heads every command.
+        if let Err(e) = vfs::fs::finish_clean_context(fc) {
+            return crate::namei_common::errno_from_vfs(e);
         }
-        FsconfigCmd::CmdReconfigure => {
-            // `ns_capable(sb->s_user_ns, CAP_SYS_ADMIN)`. No superblock means no
-            // instance to be privileged over; the phase rung inside
-            // `vfs_cmd_reconfigure` reports that case.
-            let can = fc.sb().map(|sb| crate::mount_perm::cap_sys_admin_in_sb_user_ns(sb))
-                .unwrap_or(false);
-            match vfs::fs::vfs_cmd_reconfigure(fc, can) {
-                Ok(())  => 0,
-                Err(e)  => crate::namei_common::errno_from_vfs(e),
+        match cmd {
+            FsconfigCmd::CmdCreate | FsconfigCmd::CmdCreateExcl => {
+                let excl = cmd == FsconfigCmd::CmdCreateExcl;
+                let can = mount_capable(fc.fs_type().fs_flags(), caps);
+                match vfs::fs::vfs_cmd_create(fc, excl, can) {
+                    Ok(())  => 0,
+                    Err(e)  => crate::namei_common::errno_from_vfs(e),
+                }
             }
+            FsconfigCmd::CmdReconfigure => {
+                // `ns_capable(sb->s_user_ns, CAP_SYS_ADMIN)`. No superblock means no
+                // instance to be privileged over; the phase rung inside
+                // `vfs_cmd_reconfigure` reports that case.
+                let can = fc.sb().map(|sb| crate::mount_perm::cap_sys_admin_in_sb_user_ns(sb))
+                    .unwrap_or(false);
+                match vfs::fs::vfs_cmd_reconfigure(fc, can) {
+                    Ok(())  => 0,
+                    Err(e)  => crate::namei_common::errno_from_vfs(e),
+                }
+            }
+            FsconfigCmd::SetFlag => parse(fc, vfs::fs::FsParameter::flag(key)),
+            FsconfigCmd::SetPath => parse(fc, vfs::fs::FsParameter::path_at(key, value, aux, false)),
+            FsconfigCmd::SetPathEmpty => parse(fc, vfs::fs::FsParameter::path_at(key, value, aux, true)),
+            FsconfigCmd::SetBinary => match &fetched.blob {
+                Some(bytes) => parse(fc, vfs::fs::FsParameter::blob(key, bytes)),
+                None => -(Errno::Einval.as_i32() as i64),
+            },
+            FsconfigCmd::SetString => parse(fc, vfs::fs::FsParameter::string(key, value)),
+            FsconfigCmd::SetFd => match aux_file {
+                Some(f) => parse(fc, vfs::fs::FsParameter::fd(key, aux, f)),
+                None    => -(Errno::Ebadf.as_i32() as i64),
+            },
         }
-        FsconfigCmd::SetFlag => parse(fc, vfs::fs::FsParameter::flag(key)),
-        FsconfigCmd::SetPath => parse(fc, vfs::fs::FsParameter::path_at(key, value, aux, false)),
-        FsconfigCmd::SetPathEmpty => parse(fc, vfs::fs::FsParameter::path_at(key, value, aux, true)),
-        FsconfigCmd::SetBinary => match &fetched.blob {
-            Some(bytes) => parse(fc, vfs::fs::FsParameter::blob(key, bytes)),
-            None => -(Errno::Einval.as_i32() as i64),
-        },
-        FsconfigCmd::SetString => parse(fc, vfs::fs::FsParameter::string(key, value)),
-        FsconfigCmd::SetFd => match aux_file {
-            Some(f) => parse(fc, vfs::fs::FsParameter::fd(key, aux, f)),
-            None    => -(Errno::Ebadf.as_i32() as i64),
-        },
+    }) {
+        Ok(rv) => rv, Err(e) => crate::namei_common::errno_from_vfs(e),
     }
 }
 

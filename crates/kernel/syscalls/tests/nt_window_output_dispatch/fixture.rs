@@ -131,7 +131,7 @@ mod nt_window{
             entries.retain(|entry|entry.group.upgrade().is_some());
             if let Some(index)=entries.iter().position(|entry|entry.group.upgrade().is_some_and(|candidate|Arc::ptr_eq(&candidate,group))){return index;}
             entries.push(new_entry(group));entries.len()-1}}
-    fn route_hardware_key(){}fn route_hardware_rel(){}fn route_hardware_mouse(){}
+    mod native_input { pub(super) fn install() {} }
     fn callback_argument(_:u64,_:usize)->u64{0}
     fn valid_window(hwnd:u64)->Option<WindowId>{u32::try_from(hwnd).ok().and_then(WindowId::from_raw)}
     fn message_filter(state:&WindowManager,hwnd:u64,first:u32,last:u32)->Option<MessageFilter>{

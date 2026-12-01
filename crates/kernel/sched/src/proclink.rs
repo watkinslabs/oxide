@@ -46,28 +46,28 @@ pub fn task_exe_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
 /// # C: O(1)
 pub fn task_cwd_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
     let p = task_cwd_vfs(tid_opt)?;
-    Ok(vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry).into_bytes())
+    Ok(vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry()).into_bytes())
 }
 
 /// Return `/proc/<pid>/root` readlink bytes from the target task's live path.
 /// # C: O(1)
 pub fn task_root_path(tid_opt: Option<u32>) -> KResult<Vec<u8>> {
     let p = task_root_vfs(tid_opt)?;
-    Ok(vfs::mount::render_path_for_mount(p.mnt_id, &p.dentry).into_bytes())
+    Ok(vfs::mount::render_path_for_mount(p.mnt_id(), p.dentry()).into_bytes())
 }
 
 /// Return `/proc/<pid>/cwd` as the target task's live `struct path`.
 /// # C: O(1)
 pub fn task_cwd_vfs(tid_opt: Option<u32>) -> KResult<VfsPath> {
     let task = task_for_proc_link(tid_opt)?;
-    task.fs_context_snapshot().cwd_vfs().ok_or(VfsError::Enoent)
+    task.fs_cwd_vfs().ok_or(VfsError::Enoent)
 }
 
 /// Return `/proc/<pid>/root` as the target task's live `struct path`.
 /// # C: O(1)
 pub fn task_root_vfs(tid_opt: Option<u32>) -> KResult<VfsPath> {
     let task = task_for_proc_link(tid_opt)?;
-    task.fs_context_snapshot().root_vfs().ok_or(VfsError::Enoent)
+    task.fs_root_vfs().ok_or(VfsError::Enoent)
 }
 
 /// Return the open `File` behind `/proc/<pid|self>/fd/<n>` so open(2)
@@ -75,7 +75,7 @@ pub fn task_root_vfs(tid_opt: Option<u32>) -> KResult<VfsPath> {
 /// reopen) instead of reopening the underlying path. None if no such
 /// task or fd.
 /// # C: O(1)
-pub fn proc_fd_file(tid_opt: Option<u32>, fd: i32) -> Option<alloc::sync::Arc<vfs::File>> {
+pub fn proc_fd_file(tid_opt: Option<u32>, fd: i32) -> Option<vfs::FileRef> {
     let task = match tid_opt {
         Some(tid) => crate::live::registry::lookup(tid)?,
         None      => crate::live::registry::lookup(crate::live::current()?.tid)?,

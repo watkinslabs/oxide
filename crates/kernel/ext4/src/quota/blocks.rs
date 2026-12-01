@@ -15,8 +15,8 @@ use super::backend::{Qinfo, QBLK_BITS, QBLK_SIZE, V2_DQINFOOFF, map_mount};
 /// transaction and commit together, so a crash cannot expose a qtree that is
 /// half-linked against a file header that does not know about it.
 /// # C: cost of `f` + one journal commit
-pub(super) fn journaled<R>(m: &Mount, f: impl FnOnce() -> vfs::KResult<R>) -> vfs::KResult<R> {
-    m.run_journaled(|_| f().map_err(MountError::Quota)).map_err(map_mount)
+pub(super) fn journaled<R>(m: &Mount, credits: crate::JournalCredits, f: impl FnOnce() -> vfs::KResult<R>) -> vfs::KResult<R> {
+    m.run_journaled(credits, |_| f().map_err(MountError::Quota)).map_err(map_mount)
 }
 
 /// Shadow-aware quota-file block read: a read inside an open transaction must
@@ -53,6 +53,13 @@ pub(super) fn read_qblk(m: &Mount, inode: &Inode, blk: u32) -> vfs::KResult<Vec<
 
 pub(super) fn write_qblk(m: &Mount, ino: u32, inode: &Inode, blk: u32, buf: &[u8]) -> vfs::KResult<()> {
     if buf.len() != QBLK_SIZE { return Err(vfs::VfsError::Einval); }
+    prepare_qblk_write(m)?;
+    write_file_bytes(m, ino, inode, (blk as u64) << QBLK_BITS, buf)
+}
+
+/// Admit one logical qtree write before preparing its metadata ranges.
+/// # C: O(1)
+pub(super) fn prepare_qblk_write(m: &Mount) -> vfs::KResult<()> {
     #[cfg(not(target_os = "oxide-kernel"))]
     if m.faults.next_quota_qblk_write.swap(false, core::sync::atomic::Ordering::AcqRel) { return Err(vfs::VfsError::Eio); }
     #[cfg(not(target_os = "oxide-kernel"))]
@@ -70,7 +77,35 @@ pub(super) fn write_qblk(m: &Mount, ino: u32, inode: &Inode, blk: u32, buf: &[u8
             );
         }
     }
-    write_file_bytes(m, ino, inode, (blk as u64) << QBLK_BITS, buf)
+    Ok(())
+}
+
+/// Publish prepared qtree fragments through the canonical filesystem-block
+/// owner. Multiple qblocks sharing one filesystem block compose as subranges.
+/// Each logical write has already passed prepare_qblk_write.
+/// # C: O(touched qblocks + filesystem-block ranges)
+pub(super) fn publish_qblk_writes(m: &Mount, inode: &Inode,
+    writes: &alloc::collections::BTreeMap<u32, Vec<u8>>) -> vfs::KResult<()> {
+    let bs = u64::from(m.sb.block_size);
+    let mut ranges = Vec::new();
+    let mut fragments = Vec::new();
+    for (&block, bytes) in writes {
+        let mut done = 0;
+        let offset = u64::from(block) << QBLK_BITS;
+        while done < bytes.len() {
+            let position = offset + done as u64;
+            let logical = u32::try_from(position / bs).map_err(|_| vfs::VfsError::Efbig)?;
+            let physical = m.resolve_pblock(inode, logical).map_err(map_mount)?;
+            let within = position % bs;
+            let count = (bytes.len() - done).min((bs - within) as usize);
+            ranges.push((physical * bs + within, count));
+            fragments.push(&bytes[done..done + count]);
+            done += count;
+        }
+    }
+    m.metadata_modify_ranges(&ranges, |index, bytes| {
+        bytes.copy_from_slice(fragments[index]); Ok(())
+    }).map_err(map_mount)
 }
 
 /// Write `data` at byte offset `off` of the quota file at `ino`.
@@ -107,7 +142,13 @@ fn stage_file_bytes(m: &Mount, inode: &Inode, off: u64, data: &[u8]) -> Result<(
 
 pub(super) fn write_file_bytes(m: &Mount, ino: u32, inode: &Inode, off: u64, data: &[u8]) -> vfs::KResult<()> {
     let end = off.checked_add(data.len() as u64).ok_or(vfs::VfsError::Efbig)?;
-    m.run_journaled(|m| write_file_bytes_inner(m, ino, inode, end, off, data)).map_err(map_mount)
+    m.run_journaled_planned(|m| {
+        let mut plan = crate::mount::budgets::CreditPlan::new(m);
+        let blocks = crate::mount::budgets::fs_blocks_for_bytes(m.sb.block_size, off, data.len())?;
+        if end > inode.size { m.plan_mapping_growth(&mut plan, ino, blocks)?; }
+        plan.add_unknown_metadata(blocks)?;
+        plan.finish()
+    }, |m| write_file_bytes_inner(m, ino, inode, end, off, data)).map_err(map_mount)
 }
 
 /// `dqi_bgrace`/`dqi_igrace` + the qtree free-list header of the quota file.

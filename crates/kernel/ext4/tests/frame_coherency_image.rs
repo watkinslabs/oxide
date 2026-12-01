@@ -162,7 +162,7 @@ fn direct_write_invalidates_a_resident_mapped_frame() {
     assert_eq!(inode.read(0, &mut cached).expect("fault mapped page"), bs);
     assert_eq!(cached, old, "resident mapping starts with the seeded bytes");
 
-    let direct = File::new(inode.clone(), Dentry::new_root(inode.clone()),
+    let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)),
         OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
     let new = alloc::vec![0xE7u8; bs];
     assert_eq!(direct.pwrite(&new, 0).expect("direct overwrite"), bs);
@@ -261,6 +261,26 @@ fn buffered_growing_write_persists_full_extent_across_remount() {
     let r = f2.read(0, &mut got).expect("read after remount");
     assert_eq!(r, total, "reads the full extent back");
     assert_eq!(&got[..], &pat[..], "every byte of the grown file persisted (no tail truncation)");
+}
+
+#[test]
+fn directly_owned_mount_flushes_dirty_frames_before_release() {
+    common::boot_hosted_pmm();
+    let disk = fresh_disk();
+    const BYTES: &[u8] = b"data held in a dirty frame";
+    {
+        let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+        let st = fs.state();
+        let ino = st.mount.create_file(2, b"direct", 0o644, 0, 0).unwrap();
+        let file = st.wrap_file(ino).unwrap();
+        assert_eq!(file.write(0, BYTES).unwrap(), BYTES.len());
+    }
+    let (fs, _sb) = open_with_sb(disk);
+    let st = fs.state();
+    let file = st.wrap_file(st.lookup_path(b"/direct").unwrap()).unwrap();
+    let mut actual = [0; BYTES.len()];
+    assert_eq!(file.read(0, &mut actual).unwrap(), BYTES.len());
+    assert_eq!(&actual, BYTES);
 }
 
 #[test]
@@ -473,3 +493,9 @@ fn a_dropped_dirty_mapping_is_written_by_the_flusher_not_by_the_drop() {
     f2.read(0, &mut got).expect("read after remount");
     assert_eq!(&got[..], &payload[..], "the flusher wrote what the drop no longer does");
 }
+
+#[path = "frame_coherency/shared_writeback.rs"]
+mod shared_writeback;
+
+#[path = "frame_coherency/extent_root.rs"]
+mod extent_root;

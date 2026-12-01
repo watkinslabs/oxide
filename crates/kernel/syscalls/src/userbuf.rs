@@ -33,15 +33,9 @@ pub(crate) fn validate_user_buf(ptr: u64, len: u64, align: u64) -> Result<(), i6
     Ok(())
 }
 
-/// Same as `validate_user_buf` but also confirms every page in
-/// the range belongs to a VMA carrying `VmaProt::WRITE`. Used by
-/// syscalls that perform kernel-side writes into user buffers
-/// (getcwd / read / readv / readlinkat / uname / ...). Without
-/// this, a userspace caller passing a pointer into its own
-/// .rodata or .text segment would trigger a #PF in CPL=0 when
-/// CR0.WP=1 — the kernel doesn't have an extable, so the fault
-/// halts the whole system. Pre-validating returns -EFAULT to the
-/// syscall caller, which is what the user expected anyway.
+/// Check the user range and the write permission of every VMA it spans.
+/// Callers requesting preflight receive EFAULT before any destination byte
+/// changes. A subsequent exception-table copy handles faults during transfer.
 /// # C: O(N_vmas spanning the range)
 pub(crate) fn validate_user_buf_writable(ptr: u64, len: u64, align: u64) -> Result<(), i64> {
     use vmm::VmaProt;

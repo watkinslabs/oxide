@@ -21,7 +21,7 @@ use vfs::types::{FileType, S_IFREG};
 use vfs::posix_acl::{to_xattr, AclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER,
                      ACL_UNDEFINED_ID, ACL_USER, ACL_USER_OBJ};
 use vfs::fs::FileSystem;
-use vfs::{Cred, GroupList, Iattr, InodeRef, VfsError, ATTR_MODE, MAY_READ, MAY_WRITE};
+use vfs::{Cred, GroupList, Iattr, InodeHold, InodeRef, VfsError, ATTR_MODE, MAY_READ, MAY_WRITE};
 
 use crate::config::Config;
 use crate::testfs::{layer, lookup as find_path, mkfile, mkpath, slurp};
@@ -31,17 +31,17 @@ use super::OverlayFs;
 
 /// A resolver over named layers, standing in for the path walk a real mount
 /// does.
-struct Layers(BTreeMap<String, InodeRef>);
+struct Layers(BTreeMap<String, InodeHold>);
 
 impl Layers {
-    fn resolve(&self) -> impl Fn(&str) -> Result<InodeRef, Errno> + '_ {
+    fn resolve(&self) -> impl Fn(&str) -> Result<InodeHold, Errno> + '_ {
         move |p: &str| self.0.get(p).cloned().ok_or(Errno::Enoent)
     }
 }
 
 /// An image layer, a writable layer and a work base, as a runtime lays them
 /// out.
-fn image() -> (Layers, InodeRef, InodeRef) {
+fn image() -> (Layers, InodeHold, InodeHold) {
     let up = layer(0);
     let lo = layer(1);
     let work = layer(2);
@@ -82,3 +82,6 @@ mod credentials;
 mod mount_validation;
 #[path = "tests/options.rs"]
 mod options;
+
+#[path = "tests/mapped_layers.rs"]
+mod mapped_layers;

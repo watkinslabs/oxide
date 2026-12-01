@@ -1,7 +1,7 @@
 // Reader-writer spinlock per `06§3.2`. Reader-prefer (writers can
 // starve, accepted by spec; "use sparingly. Prefer RCU for read-mostly").
-// Carries a `LockClass` like `Spinlock` so the partial-order check in
-// `06§3.6` covers it once `debug-lockdep` lands.
+// Carries the same diagnostic lock class as a spinlock. Readers are
+// recursive because only an active writer excludes them.
 //
 // State word layout (`AtomicU32`):
 //   bit 31         : writer holds (or pending — set during writer wait)
@@ -26,6 +26,8 @@ const READER_MAX: u32 = READER_MASK; // saturates at 2^31 - 1 readers
 pub struct RwLock<T, C: LockClass> {
     state: AtomicU32,
     cell:  UnsafeCell<T>,
+    #[cfg(feature = "debug-lockdep")]
+    key: crate::lock_order::key::Key,
     _class: PhantomData<C>,
 }
 
@@ -37,10 +39,13 @@ unsafe impl<T: Send,         C: LockClass> Send for RwLock<T, C> {}
 
 impl<T, C: LockClass> RwLock<T, C> {
     /// # C: O(1)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub const fn new(val: T) -> Self {
         Self {
             state: AtomicU32::new(0),
             cell:  UnsafeCell::new(val),
+            #[cfg(feature = "debug-lockdep")]
+            key: crate::lock_order::key::Key::new(),
             _class: PhantomData,
         }
     }
@@ -49,10 +54,13 @@ impl<T, C: LockClass> RwLock<T, C> {
     /// Multiple readers are concurrent.
     /// # C: O(contention)
     /// # Lk: this lock acquired (read)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub fn read(&self) -> RwReadGuard<'_, T, C> {
         // Linux `read_lock` = `preempt_disable()` + the acquire: a reader
         // descheduled inside its section holds off every writer while not
         // running, which on one CPU is a wedge nothing can break.
+        #[cfg(feature = "debug-lockdep")]
+        crate::lock_order::acquire_key::<C, _>(self, self.key.id::<C>(), crate::lock_order::Mode::RecursiveRead, false);
         let preempt = crate::preempt_gate::acquire(C::rank());
         loop {
             let s = self.state.load(Ordering::Relaxed);
@@ -74,8 +82,11 @@ impl<T, C: LockClass> RwLock<T, C> {
     /// continuous reader load (`06§3.2` accepts this).
     /// # C: O(contention)
     /// # Lk: this lock acquired (write)
+    #[cfg_attr(feature = "debug-lockdep", track_caller)]
     pub fn write(&self) -> RwWriteGuard<'_, T, C> {
         // Linux `write_lock` — same contract as `read`.
+        #[cfg(feature = "debug-lockdep")]
+        crate::lock_order::acquire_key::<C, _>(self, self.key.id::<C>(), crate::lock_order::Mode::Write, false);
         let preempt = crate::preempt_gate::acquire(C::rank());
         loop {
             let s = self.state.load(Ordering::Relaxed);
@@ -118,6 +129,7 @@ impl<T, C: LockClass> Deref for RwReadGuard<'_, T, C> {
 
 impl<T, C: LockClass> Drop for RwReadGuard<'_, T, C> {
     fn drop(&mut self) {
+        crate::lock_order::release::<C, _>(self.lock);
         self.lock.state.fetch_sub(1, Ordering::Release);
         crate::preempt_gate::release(self.preempt);
     }
@@ -148,6 +160,7 @@ impl<T, C: LockClass> DerefMut for RwWriteGuard<'_, T, C> {
 
 impl<T, C: LockClass> Drop for RwWriteGuard<'_, T, C> {
     fn drop(&mut self) {
+        crate::lock_order::release::<C, _>(self.lock);
         self.lock.state.store(0, Ordering::Release);
         crate::preempt_gate::release(self.preempt);
     }

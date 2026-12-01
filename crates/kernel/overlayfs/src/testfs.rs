@@ -27,14 +27,14 @@ use vfs::types::{FileType, Ino, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use vfs::superblock::next_anon_dev;
 use vfs::xattr::SimpleXattrs;
 use vfs::{SimpleSuperOps, SuperBlock};
-use vfs::{Inode, InodeRef, KResult, VfsError};
+use vfs::{Inode, InodeHold, InodeRef, KResult, VfsError};
 
 use crate::uapi::WHITEOUT_RDEV;
 
 /// Per-inode state the VFS inode does not carry: a directory's children and a
 /// regular file's bytes.
 pub struct Node {
-    kids: Spinlock<BTreeMap<String, InodeRef>, TaskList>,
+    kids: Spinlock<BTreeMap<String, InodeHold>, TaskList>,
     data: Spinlock<Vec<u8>, TaskList>,
     verity: Spinlock<Option<(u8, Vec<u8>)>, TaskList>,
 }
@@ -63,7 +63,7 @@ struct Ops { alloc: Arc<Alloc> }
 
 impl Ops {
     /// Build an inode of this layer. # C: O(1)
-    fn make(alloc: &Arc<Alloc>, ino: Ino, mode: u32, rdev: u32, link: Option<&[u8]>) -> InodeRef {
+    fn make(alloc: &Arc<Alloc>, ino: Ino, mode: u32, rdev: u32, link: Option<&[u8]>) -> InodeHold {
         let ops: Arc<dyn InodeOps> = Arc::new(Ops { alloc: alloc.clone() });
         let fops: Arc<dyn FileOps> = Arc::new(Ops { alloc: alloc.clone() });
         let mut b = InodeBuilder::new(ino, mode, ops, fops)
@@ -73,10 +73,9 @@ impl Ops {
             .fsid(alloc.fsid);
         if let Some(sb) = alloc.sb.lock().as_ref() { b = b.sb(sb.clone()); }
         if let Some(l) = link { b = b.link(l.to_vec().into_boxed_slice()); }
-        let inode = b.build();
+        let inode = InodeHold::adopt(b.build());
         if let Some(sb) = alloc.sb.lock().as_ref().and_then(|w| w.upgrade()) {
-            let made = inode.clone();
-            sb.iget(ino, move || made);
+            return sb.iget(ino, || inode);
         }
         inode
     }
@@ -84,7 +83,7 @@ impl Ops {
 
 /// An empty layer, identified by `fsid`, with its root directory returned.
 /// # C: O(1)
-pub fn layer(fsid: u64) -> InodeRef {
+pub fn layer(fsid: u64) -> InodeHold {
     let alloc = Arc::new(Alloc { next: AtomicU64::new(FIRST_INO), fsid,
                                  sb: Spinlock::new(None) });
     let root = Ops::make(&alloc, 1, S_IFDIR as u32 | 0o755, 0, None);
@@ -110,13 +109,13 @@ fn node_of(i: &Inode) -> &Node {
 
 impl Ops {
     /// Build a child of this layer. # C: O(1)
-    fn child(&self, mode: u32, rdev: u32, link: Option<&[u8]>) -> InodeRef {
+    fn child(&self, mode: u32, rdev: u32, link: Option<&[u8]>) -> InodeHold {
         let ino = self.alloc.next.fetch_add(1, Ordering::Relaxed);
         Ops::make(&self.alloc, ino, mode, rdev, link)
     }
 
     /// Insert `child` under `name`, refusing to replace. # C: O(log n)
-    fn insert(&self, dir: &Inode, name: &str, child: InodeRef) -> KResult<InodeRef> {
+    fn insert(&self, dir: &Inode, name: &str, child: InodeHold) -> KResult<InodeHold> {
         let n = node_of(dir);
         let mut k = n.kids.lock();
         if k.contains_key(name) { return Err(VfsError::Eexist); }
@@ -126,22 +125,27 @@ impl Ops {
 }
 
 impl InodeOps for Ops {
+    fn set_acl(&self, inode: &vfs::Inode, ty: vfs::posix_acl::AclType,
+        acl: Option<Vec<vfs::posix_acl::AclEntry>>, ctx: &vfs::CreateCtx<'_>) -> vfs::KResult<()> {
+        vfs::posix_acl::simple_set_acl(inode, ty, acl, ctx)
+    }
+
     fn verity_digest(&self, inode: &Inode) -> KResult<Option<(u8, Vec<u8>)>> {
         Ok(node_of(inode).verity.lock().clone())
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeHold> {
         node_of(inode).kids.lock().get(name).cloned().ok_or(VfsError::Enoent)
     }
 
     fn dir_is_empty(&self, inode: &Inode) -> bool { node_of(inode).kids.lock().is_empty() }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         let child = self.child((mode & !S_IFMT as u32) | S_IFREG as u32, 0, None);
         self.insert(inode, name, child)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
         let child = self.child((mode & !S_IFMT as u32) | S_IFDIR as u32, 0, None);
         self.insert(inode, name, child)
     }
@@ -157,7 +161,7 @@ impl InodeOps for Ops {
     }
 
     fn link(&self, inode: &Inode, target: &InodeRef, name: &str, _c: &CreateCtx) -> KResult<()> {
-        let r = self.insert(inode, name, target.clone());
+        let r = self.insert(inode, name, InodeHold::acquire(target));
         if r.is_ok() { target.inc_nlink(); }
         r.map(|_| ())
     }
@@ -192,7 +196,7 @@ impl InodeOps for Ops {
         Ok(())
     }
 
-    fn tmpfile(&self, _inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, _inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeHold> {
         let child = self.child((mode & !S_IFMT as u32) | S_IFREG as u32, 0, None);
         child.drop_nlink();
         Ok(child)
@@ -278,7 +282,7 @@ impl FileOps for Ops {
     }
 
     fn iterate(&self, inode: &Inode, ctx: &mut DirContext) -> KResult<()> {
-        let kids: Vec<(String, InodeRef)> = node_of(inode).kids.lock()
+        let kids: Vec<(String, InodeHold)> = node_of(inode).kids.lock()
             .iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (i, (name, child)) in kids.iter().enumerate() {
             let pos = i as u64;
@@ -291,8 +295,8 @@ impl FileOps for Ops {
 }
 
 /// Create every directory on `path` under `dir`, returning the last. # C: O(len(path))
-pub fn mkpath(dir: &InodeRef, path: &str) -> InodeRef {
-    let mut cur = dir.clone();
+pub fn mkpath(dir: &InodeRef, path: &str) -> InodeHold {
+    let mut cur = InodeHold::acquire(dir);
     for part in path.split('/').filter(|p| !p.is_empty()) {
         cur = match cur.lookup(part) {
             Ok(c) => c,
@@ -303,7 +307,7 @@ pub fn mkpath(dir: &InodeRef, path: &str) -> InodeRef {
 }
 
 /// Create a regular file with `body` at `path` under `dir`. # C: O(len(path) + len(body))
-pub fn mkfile(dir: &InodeRef, path: &str, body: &[u8]) -> InodeRef {
+pub fn mkfile(dir: &InodeRef, path: &str, body: &[u8]) -> InodeHold {
     let (parent, name) = split(dir, path);
     let f = parent.create_child(name, S_IFREG as u32 | 0o644, &CreateCtx::root()).unwrap();
     if !body.is_empty() { f.write(0, body).unwrap(); }
@@ -331,16 +335,16 @@ pub fn slurp(f: &InodeRef) -> Vec<u8> {
 
 /// Split `path` into its parent directory (created as needed) and last name.
 /// # C: O(len(path))
-pub fn split<'a>(dir: &InodeRef, path: &'a str) -> (InodeRef, &'a str) {
+pub fn split<'a>(dir: &InodeRef, path: &'a str) -> (InodeHold, &'a str) {
     match path.rfind('/') {
         Some(i) => (mkpath(dir, &path[..i]), &path[i + 1..]),
-        None => (dir.clone(), path),
+        None => (InodeHold::acquire(dir), path),
     }
 }
 
 /// Resolve `path` from `dir`. # C: O(len(path))
-pub fn lookup(dir: &InodeRef, path: &str) -> Option<InodeRef> {
-    let mut cur = dir.clone();
+pub fn lookup(dir: &InodeRef, path: &str) -> Option<InodeHold> {
+    let mut cur = InodeHold::acquire(dir);
     for part in path.split('/').filter(|p| !p.is_empty()) {
         cur = cur.lookup(part).ok()?;
     }
@@ -370,7 +374,7 @@ pub fn mkwhiteout(dir: &InodeRef, name: &str) {
 
 /// Build a mount over `upper` and `lowers`, and the root object's own layer
 /// list. Data-only layers are named by index in `data`. # C: O(layers)
-pub fn stack(config: crate::config::Config, upper: Option<InodeRef>, lowers: &[InodeRef],
+pub fn stack(config: crate::config::Config, upper: Option<InodeHold>, lowers: &[InodeHold],
              data: &[usize]) -> (Arc<crate::layers::LayerStack>, crate::layers::OvlEntry) {
     use crate::layers::{Layer, LayerStack, OvlEntry, OvlPath};
     let upper_layer = upper.as_ref().map(|u| Layer::new(u.clone(), 0, 0, false));
@@ -382,7 +386,7 @@ pub fn stack(config: crate::config::Config, upper: Option<InodeRef>, lowers: &[I
         root.lower.push(OvlPath { layer: layer.clone(), inode: l.clone() });
         lower.push(layer);
     }
-    let workdir = upper.as_ref().map(|u| mkpath(u, "..work"));
+    let workdir = upper.as_ref().map(|u| crate::layers::LayerRoot::Private(mkpath(u, "..work")));
     let stack = Arc::new(LayerStack {
         config, creator_cred: vfs::Cred::root(), upper: upper_layer, lower, workdir, indexdir: None,
         xino: crate::xino::Mode::Off, namelen: crate::limits::NAME_MAX,

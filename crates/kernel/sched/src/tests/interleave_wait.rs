@@ -31,7 +31,8 @@ const STATUS: i32 = 3 << 8;
 const CHILD_FAULTS: u64 = 5;
 
 fn published(tid: u32) -> Arc<Task> {
-    let t = Arc::new(Task::new(tid, "il", SchedClass::Normal { weight: 1024 }));
+    let t = Arc::new(Task::new_user(tid, "il", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     t.exit_signal.store(Signum::Sigchld.as_u8(), Ordering::Release);
     t.security.vtgid.store(tid, Ordering::Release);
     crate::registry::insert(&t);

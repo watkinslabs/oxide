@@ -29,21 +29,26 @@ pub fn mountinfo_root_field(m: &Arc<super::Mount>) -> String {
 /// # C: O(depth)
 pub fn render_mount_root_field(root: Option<Arc<Dentry>>, sb_root: Option<Arc<Dentry>>) -> String {
     let Some(r) = root else { return String::from("/"); };
+    crate::dcache::read_rename_consistent(|| render_root_once(&r, sb_root.as_ref()))
+}
+
+fn render_root_once(r: &Arc<Dentry>, sb_root: Option<&Arc<Dentry>>) -> String {
     if let Some(dyn_name) = r.d_dname() { return dyn_name; }
     // Stop at the superblock root by IDENTITY. Linux's `IS_ROOT` (`d_parent ==
     // dentry`) is the same boundary: a real superblock root's parent link ends
     // the walk, and `sb_root` names it explicitly for callers whose fixture
     // trees share one parent chain across filesystems.
-    let stop = sb_root.as_ref().map(Arc::as_ptr);
+    let stop = sb_root.map(Arc::as_ptr);
     let me = r.as_ref() as *const Dentry;
     let mut parts: alloc::vec::Vec<String> = alloc::vec::Vec::new();
     if stop != Some(me) && !r.is_root() && !r.is_disconnected() {
-        if !r.name().is_empty() { parts.push(String::from(r.name())); }
-        let mut cur = r.parent().cloned();
+        let (mut cur, name) = r.parent_and_name();
+        if !name.is_empty() { parts.push(name); }
         while let Some(d) = cur {
             if stop == Some(Arc::as_ptr(&d)) || d.is_root() || d.is_disconnected() { break; }
-            if !d.name().is_empty() { parts.push(String::from(d.name())); }
-            cur = d.parent().cloned();
+            let (parent, name) = d.parent_and_name();
+            if !name.is_empty() { parts.push(name); }
+            cur = parent;
         }
     }
     let mut out = String::new();
@@ -78,7 +83,18 @@ pub fn mountinfo_optional_fields(m: &Arc<super::Mount>) -> String {
 
 /// Render mountinfo field 10 (`source`) from VFS/SB ownership. # C: O(len name)
 pub fn mountinfo_source_field(m: &Arc<super::Mount>) -> String {
-    m.sb().show_devname().unwrap_or_else(|| String::from(m.sb().s_type.name()))
+    let source = m.sb().show_devname().unwrap_or_else(|| String::from(m.devname.as_ref()));
+    let mut escaped = String::with_capacity(source.len());
+    for ch in source.chars() {
+        match ch {
+            ' ' => escaped.push_str("\\040"),
+            '\t' => escaped.push_str("\\011"),
+            '\n' => escaped.push_str("\\012"),
+            '\\' => escaped.push_str("\\134"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 /// Render mountinfo field 11 (`super options`). # C: O(1)

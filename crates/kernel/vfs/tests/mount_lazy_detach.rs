@@ -37,11 +37,11 @@ fn set_namespace(key: u64) -> vfs::mntns::MntNamespaceRef {
 struct TFs { root_ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(make_tdir(0xD60)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(make_tdir(0xD60))) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -75,12 +75,14 @@ fn lazy_detach_of_busy_mount_defers_put_super() {
     assert!(a.is_detached(), "/a flagged MNT_DETACHED");
 
     // /a/b had no external pin → torn down immediately on detach.
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(b.sb().s_active(), 0, "unpinned child SB torn down at detach");
     // /a is pinned → its SB teardown is DEFERRED (this is the fails-before line).
     assert_eq!(a.sb().s_active(), 1, "pinned /a SB teardown deferred past detach");
 
     // Drop the last external reference → deferred `put_super` runs now.
     vfs::mount::mntput(&a);
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(a.sb().s_active(), 0, "final mntput completes the deferred teardown");
 }
 
@@ -100,5 +102,88 @@ fn lazy_detach_without_pin_tears_down_now() {
 
     assert_eq!(vfs::mount::unregister_top(&common::dentry("/a"), true), 2, "subtree detached");
     assert!(a.is_detached(), "/a flagged MNT_DETACHED");
+    vfs::mount::drain_delayed_mounts();
     assert_eq!(a.sb().s_active(), 0, "unpinned lazy detach tears the SB down at once");
+}
+
+#[test]
+fn open_description_keeps_detached_mount_alive_until_final_close() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD7);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/open", fs(0x4)).unwrap();
+    let m = common::mount_at_path_exact("/open").unwrap();
+    let ino = InodeBuilder::new(0xD70, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
+        .sb(Arc::downgrade(m.sb())).build();
+    let d = vfs::Dentry::new(None, "kept".into(), ino.clone());
+    let file = vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, m.mnt_id, vfs::FileCred::root()).unwrap();
+    let duplicate = file.clone();
+    assert_eq!(m.mnt_count(), 1, "one mount pin per open description");
+    assert_eq!(vfs::mount::unregister_top(&common::dentry("/open"), true), 1);
+    assert!(vfs::mount::mount_by_id(m.mnt_id).is_none());
+    assert_eq!(m.sb().s_active(), 1, "open file defers filesystem teardown");
+    assert!(Arc::ptr_eq(&file.vfsmount().unwrap(), &m), "file keeps the original mount after namespace removal");
+    {
+        let _mutation = file.mount_write_guard().expect("detached file retains mutation admission");
+        assert_eq!(m.sb().sb_writers(), 1);
+        assert_eq!(m.mnt_count(), 2);
+    }
+    assert_eq!(m.sb().sb_writers(), 0);
+    drop(file);
+    assert_eq!(m.mnt_count(), 1, "dup shares the same description pin");
+    assert_eq!(m.sb().s_active(), 1);
+    drop(duplicate);
+    assert_eq!(m.mnt_count(), 0);
+    vfs::mount::drain_delayed_mounts();
+    assert_eq!(m.sb().s_active(), 0, "last close performs deferred teardown");
+}
+
+#[test]
+fn writable_open_blocks_readonly_remount_but_not_freeze() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD8);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/writer", fs(0x5)).unwrap();
+    let m = common::mount_at_path_exact("/writer").unwrap();
+    let ino = InodeBuilder::new(0xD80, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), default_file_ops())
+        .sb(Arc::downgrade(m.sb())).build();
+    let file = vfs::file::open_file_at(ino.clone(), vfs::Dentry::new_root(ino.clone()), vfs::OpenFlags::O_RDWR,
+        m.mnt_id, vfs::FileCred::root(), None).unwrap();
+    assert_eq!(m.writers(), 1);
+    assert_eq!(m.sb().sb_writers(), 0, "an idle descriptor does not block snapshots");
+    assert_eq!(m.sb().freeze_super(), Ok(()));
+    assert_eq!(m.sb().thaw_super(), Ok(()));
+    let duplicate = file.clone();
+    assert_eq!(vfs::mount::remount_flags_by_id(m.mnt_id, vfs::mount::MS_RDONLY), Err(vfs::VfsError::Ebusy));
+    drop(file);
+    assert_eq!(m.writers(), 1);
+    drop(duplicate);
+    assert_eq!(m.writers(), 0);
+    assert_eq!(ino.writecount(), 0);
+    assert_eq!(vfs::mount::remount_flags_by_id(m.mnt_id, vfs::mount::MS_RDONLY), Ok(()));
+}
+
+#[test]
+fn backend_release_keeps_mount_write_access_until_it_finishes() {
+    let _g = guard();
+    let _namespace = set_namespace(0xD9);
+    common::register("/", fs(0x1)).unwrap();
+    common::register("/release", fs(0x6)).unwrap();
+    let m = common::mount_at_path_exact("/release").unwrap();
+    struct ReleaseOps { mount: Arc<vfs::mount::Mount> }
+    impl vfs::FileOps for ReleaseOps {
+        fn on_release_file(&self, file: &vfs::File) {
+            assert_eq!(self.mount.writers(), 1, "backend close still owns mount write access");
+            assert_eq!(file.inode().writecount(), 1);
+            assert_eq!(self.mount.sb().sb_writers(), 0);
+        }
+    }
+    let ops = Arc::new(ReleaseOps { mount: m.clone() });
+    let ino = InodeBuilder::new(0xD90, mk_mode(FileType::Regular, 0o644), Arc::new(TDirOps), ops)
+        .sb(Arc::downgrade(m.sb())).build();
+    let file = vfs::file::open_file_at(ino.clone(), vfs::Dentry::new_root(ino.clone()), vfs::OpenFlags::O_RDWR,
+        m.mnt_id, vfs::FileCred::root(), None).unwrap();
+    drop(file);
+    assert_eq!(m.writers(), 0);
+    assert_eq!(ino.writecount(), 0);
 }

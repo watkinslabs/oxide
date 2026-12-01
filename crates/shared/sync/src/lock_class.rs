@@ -53,6 +53,7 @@ decl_lock_class! {
     // below the address-space VMA tree (30); pageout never holds it while
     // taking a page-table lock or while sleeping.
     Migration    = 26,
+    Mmap         = 29,
     AddressSpace = 30,
     Inode        = 40,
     // Global blocked-record-lock graph (Linux `blocked_lock_lock` guarding
@@ -62,6 +63,8 @@ decl_lock_class! {
     // context has been released — never nested inside one — and takes no
     // nested tracked lock itself, so it is a leaf just above `Inode`.
     FileLockBlocked = 45,
+    // Writers re-key existing dentries under the parent inode locks.
+    Rename       = 49,
     Dentry       = 50,
     // Pseudo-fs (kernfs) directory-structure locks: held during VFS lookup/
     // readdir (under `Dentry`/`Inode`) and call `SuperBlock::iget` (the icache

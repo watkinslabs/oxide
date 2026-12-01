@@ -21,7 +21,7 @@ fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// A live anonymous pipe with both ends open: `readers`/`writers` primed the
 /// way `sys_pipe2` primes them, so the EOF / EPIPE decisions are real.
-fn pipe_pair() -> (InodeRef, Arc<File>, Arc<File>) {
+fn pipe_pair() -> (InodeRef, vfs::FileRef, vfs::FileRef) {
     let inode = make_pipe_inode().expect("pipe inode");
     let p = pipe_data(&inode).expect("anon pipe carries its ring");
     p.readers.store(1, Ordering::Release);
@@ -34,7 +34,7 @@ fn pipe_pair() -> (InodeRef, Arc<File>, Arc<File>) {
 
 /// A non-pipe description (regular file inode with the default no-op ops) —
 /// enough to make the "at least one end must be a pipe" rule observable.
-fn plain_file(ino: u64, flags: OpenFlags) -> Arc<File> {
+fn plain_file(ino: u64, flags: OpenFlags) -> vfs::FileRef {
     let inode = InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644),
         default_inode_ops(), default_file_ops()).build();
     let d = Dentry::new_root(inode.clone());

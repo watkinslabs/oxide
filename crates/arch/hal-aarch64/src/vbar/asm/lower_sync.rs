@@ -152,21 +152,7 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Stash sp (= base of saved SVC frame) into the global so the
-    // dispatcher can locate the saved ELR_EL1 / SP_EL0 / x0 slots
-    // for syscalls that need to redirect the post-eret state
-    // (sys_execve overwrites ELR_EL1 + SP_EL0 to land at the new
-    //  program; sys_fork copies parent regs into the child frame).
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
-    // Pass the live entry frame explicitly, like Linux do_el0_svc(regs).
-    // It must not be rediscovered from the per-CPU cache after IRQs open:
-    // a context switch can replace that cache before the task owns the frame.
+    // Pass the task-stack frame directly to syscall dispatch.
     "    mov  x6, sp",
     // Shuffle Linux SVC args (x8=nr, x0..x4=a0..a4) into Rust AAPCS64
     // (x0=nr, x1..x5=a0..a4, x6=frame). Bottom-up so we don't clobber sources.
@@ -210,29 +196,25 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    bl   oxide_arm_software_step_handler",
     "    str  x0,       [sp, #0xc8]",
-    // The synchronous EL0 traps that are NOT syscalls reach userspace through
-    // this block, which — unlike the SVC path — never ran the return-to-user
-    // work loop. A SIGILL/SIGTRAP the hook above queued therefore waited for
-    // the task's NEXT kernel entry, which for a `siglongjmp`-style probe
-    // handler is never. Linux `el0_undef`/`el0_dbg` both end in
-    // `arm64_exit_to_user_mode(regs)`; so do we now. The x0 slot is refreshed
-    // from the frame afterwards because a delivered signal re-seeds gp[0] with
-    // the handler's first AAPCS64 argument.
+    "oxide_sync_exit_to_user:",
+    "    mov  x19, xzr",
+    "oxide_sysreg_exit_to_user:",
     "    mov  x0,  sp",
     "    bl   oxide_irq_exit_to_user",
     "    ldr  x0,       [sp, #0x00]",
     "    str  x0,       [sp, #0xc8]",
+    // A caught signal can replace the PC during the work loop.
+    "    ldr  x1, [sp, #0xb0]",
+    "    cmp  x19, x1",
+    "    ccmp x19, #0, #4, eq",
+    "    cset x1, ne",
+    "    b    oxide_sync_restore_step",
     "oxide_lower_sync_restore:",
+    "    mov  x1, xzr",
+    "oxide_sync_restore_step:",
     // F51: arm SS bits if Task.singlestep is set. Hook ORs (1<<21)
     // into the saved SPSR slot at [sp+0xb8] and writes MDSCR_EL1.SS.
     // Hook clobbers x0..x15; the post-hook restores reload
@@ -298,29 +280,10 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    // Per-CPU SVC-frame base: store SP into THIS CPU's per-CPU area
-    // (TPIDR_EL1 + 24), not a shared global — two CPUs in `svc` at once
-    // must not clobber each other's frame pointer (SP_EL0 poison on the
-    // wrong-frame restore). Slot @24: cpu_id@0, preempt_next@8, cur@16.
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    bl   oxide_arm_undef_handler",
     "    str  x0,       [sp, #0xc8]",
-    // The synchronous EL0 traps that are NOT syscalls reach userspace through
-    // this block, which — unlike the SVC path — never ran the return-to-user
-    // work loop. A SIGILL/SIGTRAP the hook above queued therefore waited for
-    // the task's NEXT kernel entry, which for a `siglongjmp`-style probe
-    // handler is never. Linux `el0_undef`/`el0_dbg` both end in
-    // `arm64_exit_to_user_mode(regs)`; so do we now. The x0 slot is refreshed
-    // from the frame afterwards because a delivered signal re-seeds gp[0] with
-    // the handler's first AAPCS64 argument.
-    "    mov  x0,  sp",
-    "    bl   oxide_irq_exit_to_user",
-    "    ldr  x0,       [sp, #0x00]",
-    "    str  x0,       [sp, #0xc8]",
-    "    b    oxide_lower_sync_restore",
+    "    b    oxide_sync_exit_to_user",
     "oxide_sysreg_save_block:",
     "    ldr  x9, [sp]",
     "    add  sp, sp, #16",
@@ -346,14 +309,16 @@ core::arch::global_asm!(
     "    stp  x23, x24, [sp, #0xf0]",
     "    stp  x25, x26, [sp, #0x100]",
     "    stp  x27, x28, [sp, #0x110]",
-    "    mrs  x9, tpidr_el1",
-    "    mov  x10, sp",
-    "    str  x10, [x9, #24]",
     "    mov  x0, sp",
     "    mrs  x1, esr_el1",
+    // A trapped operation can demand-page and block on I/O.
+    "    msr  daifclr, #2",
     "    bl   oxide_arm_sysreg_trap_handler",
-    "    str  x0,       [sp, #0xc8]",
-    "    b    oxide_lower_sync_restore",
+    "    msr  daifset, #2",
+    "    ldr  x19, [sp, #0xb0]",
+    "    cmp  w0, #0",
+    "    csel x19, x19, xzr, ne",
+    "    b    oxide_sysreg_exit_to_user",
     ".size oxide_lower_el_sync_handler, . - oxide_lower_el_sync_handler",
 
     // IRQ entry per `22§5` + `14§6.5`. Frame = 288 B: x0..x18,

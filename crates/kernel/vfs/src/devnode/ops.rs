@@ -72,7 +72,7 @@ pub trait CharDevOps: Send + Sync {
     /// Build one persistent mapping object for this exact open character file.
     /// The VMM invokes its setup hook after choosing the final VMA range.
     /// # C: driver-dependent
-    fn mmap_backing_file(&self, devt: Devt, file: &Arc<File>, off: u64)
+    fn mmap_backing_file(&self, devt: Devt, file: &crate::FileRef, off: u64)
         -> KResult<Option<Arc<dyn vmm::FileBacking>>>
     { let _ = (devt, file, off); Ok(None) }
     /// `cdev->release`. # C: driver-dependent

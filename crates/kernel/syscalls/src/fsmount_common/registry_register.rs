@@ -16,7 +16,7 @@ pub(super) fn register_filesystems() {
     // Linux stamps `s_flags` in `alloc_super()`, so the flags a `mount -o
     // ro,nosuid,noatime` requested land on the superblock the fill-super
     // creates — and an `sget` HIT keeps the flags the live instance already has.
-    fn mounted(ty: Arc<dyn vfs::FileSystemType>, fs: Arc<dyn vfs::fs::FileSystem>, root: Option<vfs::InodeRef>,
+    fn mounted(ty: Arc<dyn vfs::FileSystemType>, fs: Arc<dyn vfs::fs::FileSystem>, root: Option<vfs::InodeHold>,
         s_id: &str, sb_flags: u64) -> R {
         superblock_from_filesystem(ty, fs, root, s_id.to_string(), sb_flags)
     }
@@ -51,18 +51,20 @@ pub(super) fn register_filesystems() {
         Some(::fs::tmpfs::TMPFS_PARAMS)));
     let _ = register_fs(FsType::with_parameters("ramfs", RAMFS_MAGIC,
         FsFlags::FS_USERNS_MOUNT, Box::new(ramfs_ctor), Some(::fs::tmpfs::RAMFS_PARAMS)));
-    let _ = register_fs(FsType::with_parameters("ext4", EXT4_MAGIC,
-        FsFlags::FS_REQUIRES_DEV | FsFlags::FS_ALLOW_IDMAP, Box::new(|ty, source: Option<&str>, _t: &str, d: &str, sb_flags: u64, _p: &[vfs::fs::FsParameter]| -> R {
+    fn ext_ctor(ty: Arc<dyn vfs::FileSystemType>, source: Option<&str>, _target: &str,
+        data: &str, sb_flags: u64, _params: &[vfs::fs::FsParameter]) -> R {
         let source = source.ok_or(vfs::VfsError::Enoent)?;
-        let access = vfs::MAY_READ
-            | if sb_flags & vfs::superblock::SB_RDONLY == 0 { vfs::MAY_WRITE } else { 0 };
+        let readonly = sb_flags & vfs::superblock::SB_RDONLY != 0;
+        let access = vfs::MAY_READ | if readonly { 0 } else { vfs::MAY_WRITE };
         let (dev, dev_t) = resolve_block_source(source, access)?;
-        // Honour the `-o usrquota/grpquota/prjquota/usrjquota=/grpjquota=/
-        // jqfmt=/quota/noquota` option string. Was: dropped on the floor, so
-        // every quota mount option was silently accepted and did nothing.
-        let fs: Arc<dyn vfs::fs::FileSystem> = ext4::rootfs::Ext4Mount::open_with_data(dev, dev_t, d)?;
-        mounted(ty, fs, None, source, sb_flags)
-    }), Some(ext4::rootfs::EXT4_PARAMS)));
+        ext4::rootfs::Ext4Mount::get_tree_bdev(ty, dev, dev_t.ok_or(vfs::VfsError::Enotblk)?,
+            source.to_string(), data, sb_flags)
+    }
+    for (name, flags) in [("ext4", FsFlags::FS_REQUIRES_DEV | FsFlags::FS_ALLOW_IDMAP),
+                          ("ext3", FsFlags::FS_REQUIRES_DEV)] {
+        let _ = register_fs(FsType::with_parameters(name, EXT4_MAGIC, flags,
+            Box::new(ext_ctor), Some(ext4::rootfs::EXT4_PARAMS)));
+    }
     // FAT is what the EFI system partition and almost every removable medium
     // carry. `vfat` and `msdos` are two TYPES over one on-disk format, and the
     // difference is the naming rules: `msdos` neither reads nor writes
@@ -111,10 +113,13 @@ pub(super) fn register_filesystems() {
     // has to know which namespace it is being mounted from.
     fn overlay_ctor(ty: Arc<dyn vfs::FileSystemType>, d: &str, sb_flags: u64,
         creator_cred: &vfs::Cred) -> R {
-        let resolve = |p: &str| -> Result<vfs::InodeRef, syscall::errno::Errno> {
-            vfs::resolve_abs(p).map_err(overlayfs::err::to_errno)
+        let resolve = |p: &str| -> Result<vfs::VfsPath, syscall::errno::Errno> {
+            let root = vfs::namei::root_dentry().ok_or(syscall::errno::Errno::Enoent)?;
+            let path = vfs::namei::path_lookup_path(root.clone(), root, p, vfs::LookupFlags::default())
+                .map_err(overlayfs::err::to_errno)?;
+            Ok(path)
         };
-        let fs = overlayfs::OverlayFs::open_with_cred(d, &resolve, in_initial_user_ns(), creator_cred)
+        let fs = overlayfs::OverlayFs::open_with_paths(d, &resolve, in_initial_user_ns(), creator_cred)
             .map_err(overlayfs::err::to_vfs)?;
         let root = fs.root_inode();
         // A mount with no writable layer reports itself read-only, so a write

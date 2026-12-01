@@ -20,7 +20,7 @@ use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, KResult, OpenFlags, Sb
           VfsError, default_file_ops, default_inode_ops, mk_mode};
 
 /// Stand-in for the description `fget_raw(aux)` pins on `FSCONFIG_SET_FD`.
-fn auxfile() -> Arc<File> {
+fn auxfile() -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x9002, mk_mode(FileType::Regular, 0o600),
         default_inode_ops(), default_file_ops()).build();
     let dentry = Dentry::new(None, "auxfd".into(), Arc::clone(&ino));
@@ -34,7 +34,7 @@ fn tdir() -> InodeRef {
 struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "rsfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct CountOps { remounts: AtomicU32 }
@@ -49,7 +49,7 @@ impl SuperOps for CountOps {
 struct CountFs { ops: Arc<CountOps> }
 impl FileSystem for CountFs {
     fn name(&self) -> &str { "countfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { Some(self.ops.clone()) }
 }
 
@@ -62,22 +62,23 @@ impl FileSystemType for Ty {
 }
 
 /// Build a live SB through the normal mount lane so it has a real `s_root`.
-fn live_sb() -> Arc<SuperBlock> {
+fn live_sb() -> vfs::ActiveSuper {
     let mut fc = FsContext::for_mount(Arc::new(Ty), 0);
     vfs_get_tree(&mut fc).unwrap();
-    fc.sb().unwrap().clone()
+    vfs::ActiveSuper::acquire(fc.sb().unwrap()).unwrap()
 }
 
 fn counted_sb() -> (Arc<SuperBlock>, Arc<CountOps>) {
     let ops = Arc::new(CountOps { remounts: AtomicU32::new(0) });
     let fs = Arc::new(CountFs { ops: ops.clone() });
-    let sb = common::realize_sb(fs, Some(tdir()), next_anon_dev(), "countfs".to_string());
+    let sb = common::realize_sb(fs, Some(vfs::InodeHold::adopt(tdir())), next_anon_dev(), "countfs".to_string());
     (sb, ops)
 }
 
 #[test]
 fn flag_only_remount_flips_live_sb_both_ways() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     assert!(!sb.is_readonly());
     reconfigure_single(sb.clone(), SB_RDONLY, &[]).unwrap();
     assert!(sb.is_readonly(), "reconfigure_single(SB_RDONLY) flips the live sb RO");
@@ -95,7 +96,8 @@ fn reconfigure_single_calls_superblock_remount_hook() {
 
 #[test]
 fn string_param_is_accepted_and_committed() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     // The default legacy ops accept a string remount option; the helper parses it
     // and commits a (no-op) reconfigure, returning Ok with the sb left writable.
     reconfigure_single(sb.clone(), 0, &[FsParameter::string("mode", "0700")]).unwrap();
@@ -104,7 +106,8 @@ fn string_param_is_accepted_and_committed() {
 
 #[test]
 fn rejected_param_fails_and_does_not_commit() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     // An fd value has no string form a classic mount comma-blob ->mount can carry, so the
     // classic mount parse_param rejects it (EINVAL). The helper surfaces that and never
     // reaches reconfigure_super, leaving the requested SB_RDONLY UNAPPLIED.

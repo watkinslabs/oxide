@@ -12,6 +12,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::{BlockDevice, BlockRequest, KResult};
+use crate::bh_gate::BlockBh;
 
 #[cfg(any(target_os = "oxide-kernel", test))]
 #[path = "submit_wait/policy.rs"]
@@ -49,7 +50,7 @@ impl SubmittedIo {
         #[cfg(target_os = "oxide-kernel")]
         note_resume_delay(sched::deadline::clock::now_ns().saturating_sub(
             self.state.completed_ns.load(Ordering::Relaxed)));
-        self.state.slot.lock().take().expect("completed request leaves its result")
+        self.state.slot.lock_bh::<BlockBh>().take().expect("completed request leaves its result")
     }
 }
 
@@ -68,7 +69,7 @@ impl IoWait {
     /// Publish the result, then the flag. The submitter loads the flag with
     /// `Acquire`, so a task that observes it set also observes the slot.
     fn complete(&self, request: BlockRequest, result: KResult<()>) {
-        let mut slot = self.slot.lock();
+        let mut slot = self.slot.lock_bh::<BlockBh>();
         // Completion is a one-shot ownership transfer. Retain the first
         // result if a broken driver invokes its callback twice.
         if slot.is_some() { return; }

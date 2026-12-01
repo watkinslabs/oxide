@@ -35,13 +35,8 @@ mod tree;
 
 use alloc::string::String;
 
-use vfs::InodeRef;
-
 /// devtmpfs filesystem identity for stat(2) `st_dev`.
 pub const DEVFS_FSID: u64 = 0x0102_1994_0000_0001;
-
-/// Register `path` → `inode` in the init namespace (`ns == 0`).
-/// Used by the boot bootstrap; takes a `'static` path so we don't
 
 // Current-task mount-namespace hook. devfs is a filesystem; it must not
 // depend on the scheduler — the kernel installs this at boot so device
@@ -59,9 +54,9 @@ use core::sync::atomic::Ordering as HookOrdering;
 /// # C: O(1)
 pub fn set_current_hooks(_mount_ns: fn() -> u64, _chroot_root: fn() -> Option<String>) {}
 
-/// clone for the common case.
+/// Publish an inode at a static path in the init namespace.
 /// # C: O(depth)
-pub fn register(path: &'static str, inode: InodeRef) {
+pub fn register(path: &'static str, inode: vfs::InodeHold) {
     tree::register(0, path, inode);
 }
 
@@ -74,14 +69,14 @@ pub fn register_dir(path: &str) {
 /// Same as `register` but accepts an owned `String`. Used by
 /// runtime mounts and overlay creation.
 /// # C: O(depth)
-pub fn register_owned(path: String, inode: InodeRef) {
+pub fn register_owned(path: String, inode: vfs::InodeHold) {
     tree::register(0, &path, inode);
 }
 
 /// Register `path` in a specific namespace `ns`. Mount-namespace
 /// fork support per `27`.
 /// # C: O(depth)
-pub fn register_in_ns(ns: u64, path: String, inode: InodeRef) {
+pub fn register_in_ns(ns: u64, path: String, inode: vfs::InodeHold) {
     tree::register(ns, &path, inode);
 }
 
@@ -90,7 +85,7 @@ pub fn register_in_ns(ns: u64, path: String, inode: InodeRef) {
 /// (namei resolved any chroot/confined-root before reaching here, D18), so no
 /// string-prefix translation is applied.
 /// # C: O(depth)
-fn lookup(path: &str) -> Option<InodeRef> {
+fn lookup(path: &str) -> Option<vfs::InodeHold> {
     let namespace = vfs::mount::current_namespace();
     let cur_ns = namespace.id();
     if cur_ns != 0 {
@@ -99,10 +94,7 @@ fn lookup(path: &str) -> Option<InodeRef> {
     tree::lookup(0, path)
 }
 
-/// `/dev`-node factory carried by the drv `DEVTMPFS_HOOK` (structurally
-/// identical to `drv::NodeFactory`, so the two coerce when kmain wires
-/// `add_device_node` as the hook). # C: O(1)
-pub type NodeFactory = alloc::sync::Arc<dyn Fn() -> InodeRef + Send + Sync>;
+pub use drv::NodeFactory;
 
 /// Monotonic inode-number source for `device_add`-minted `/dev` nodes. High
 /// base avoids collision with the boot pseudo-device inos (`0x2000_00xx`).
@@ -123,8 +115,8 @@ pub fn add_device_node(class: &str, name: &str, dev_t: Option<(u32, u32)>, facto
             Some((maj, min)) => {
                 let ft = if class == "block" { vfs::FileType::BlockDev } else { vfs::FileType::CharDev };
                 let ino = DEVNODE_INO.fetch_add(1, HookOrdering::Relaxed);
-                vfs::devnode::make_device_node_inode(
-                    ino, ft, vfs::devnode::Devt::new(maj, min), 0o600, alloc::sync::Weak::new())
+                vfs::InodeHold::adopt(vfs::devnode::make_device_node_inode(
+                    ino, ft, vfs::devnode::Devt::new(maj, min), 0o600, alloc::sync::Weak::new()))
             }
             None => return, // neither a factory nor a dev_t: nothing to create
         },
@@ -205,7 +197,7 @@ impl vfs::fs::FileSystem for DevfsFs {
     /// The path walk crosses into the devfs mount and resolves every
     /// `/dev/*` component via `DevDir::lookup` — no whole-path lookup.
     /// # C: O(1)
-    fn root(&self) -> Option<vfs::InodeRef> {
+    fn root(&self) -> Option<vfs::InodeHold> {
         // A remounted devtmpfs must rehydrate kernel-owned pseudo-devices;
         // device-model records can survive a namespace-local tree teardown.
         let _ = crate::boot::try_populate_defaults();
@@ -387,7 +379,7 @@ mod fs_tests {
         add_device_node("block", "vdtest0", Some((254, 0)), None);
         assert!(lookup("/dev/vdtest0").is_some(), "dev_t block node minted at /dev/vdtest0");
         // factory path (bespoke inode, custom FileOps).
-        let f: NodeFactory = Arc::new(|| crate::misc::make_null_inode());
+        let f: NodeFactory = Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_null_inode()));
         add_device_node("mem", "nulltest", None, Some(f));
         assert!(lookup("/dev/nulltest").is_some(), "factory node minted at /dev/nulltest");
         // no dev_t + no factory ⇒ no node.
@@ -401,8 +393,8 @@ mod fs_tests {
     #[test]
     fn urandom_and_loop_control_keep_distinct_cached_inodes() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        register("/dev/b2628-urandom", crate::misc::make_urandom_inode());
-        register("/dev/b2628-loop-control", crate::misc::make_loop_control_inode());
+        register("/dev/b2628-urandom", vfs::InodeHold::adopt(crate::misc::make_urandom_inode()));
+        register("/dev/b2628-loop-control", vfs::InodeHold::adopt(crate::misc::make_loop_control_inode()));
         let urandom = lookup("/dev/b2628-urandom").expect("urandom node");
         let loop_control = lookup("/dev/b2628-loop-control").expect("loop-control node");
         assert_ne!(urandom.ino(), loop_control.ino(), "device inode numbers are cache keys");

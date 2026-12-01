@@ -10,14 +10,14 @@ struct DirData { kids: BTreeMap<&'static str, InodeRef> }
 struct DirOps;
 
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
     fn symlink(&self, _inode: &Inode, _name: &str, _target: &[u8], _ctx: &CreateCtx) -> KResult<()> {
@@ -56,16 +56,16 @@ fn access_lookup_uses_selected_cred_for_intermediate_dirs() {
 
     let wrong_split_truth = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), effective.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &real));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &real));
     assert_eq!(wrong_split_truth, Ok(()));
 
     let linux_access = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), real.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &real));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &real));
     assert_eq!(linux_access, Err(VfsError::Eacces));
 
     let linux_faccessat2_eaccess = vfs::path_lookup_at_root_cred(
         root.clone(), 0, root.clone(), 0, "/gate/leaf", LookupFlags::default(), effective.clone())
-        .and_then(|p| vfs::inode_permission(&p.inode, vfs::MAY_READ, &effective));
+        .and_then(|p| vfs::inode_permission(p.inode(), vfs::MAY_READ, &effective));
     assert_eq!(linux_faccessat2_eaccess, Ok(()));
 }

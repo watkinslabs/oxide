@@ -38,33 +38,36 @@ fn relocate_user(src: u64, dst: u64, len: usize) -> KResult<()> {
 struct RemapWatch {
     ctx: Arc<dyn UffdContext>,
     modes: VmaFlags,
+    charged: bool,
+}
+
+impl Drop for RemapWatch {
+    fn drop(&mut self) { if self.charged { self.ctx.change_abort(); } }
 }
 
 impl AddressSpace {
     /// Charge a move against the source's monitor, if it tracks moves.
     /// # C: O(log N)
-    fn remap_watch(&self, old: UserVirtAddr) -> Option<RemapWatch> {
-        if !self.maybe_uffd() { return None; }
-        let hit = self.uffd_vma_at(old)?;
-        let ctx = hit.ctx?;
+    fn remap_watch(&self, source: &crate::Vma) -> Option<RemapWatch> {
+        let ctx = source.uffd.as_ref()?.clone();
         if !ctx.wants_event(UffdEventKind::Remap) { return None; }
         ctx.change_begin();
-        Some(RemapWatch { ctx, modes: hit.modes })
+        Some(RemapWatch { ctx, modes: source.flags & VmaFlags::UFFD_MASK, charged: true })
     }
 
     /// Re-arm the registration over the destination and announce the move,
     /// blocking until the monitor has read it.
     /// # C: O(K log N) + block
     fn remap_done(&self, w: Option<RemapWatch>, from: u64, to: u64, len: u64) {
-        let Some(w) = w else { return };
-        self.set_uffd(to, to + len, Arc::clone(&w.ctx), w.modes);
+        let Some(mut w) = w else { return };
+        w.charged = false;
         w.ctx.change_complete(UffdEvent::Remap { from, to, len });
     }
 }
 
 /// Release a charge for a move that did not happen. # C: O(1)
 fn remap_failed(w: Option<RemapWatch>) {
-    if let Some(w) = w { w.ctx.change_abort(); }
+    drop(w);
 }
 
 fn rebase_backing(backing: &VmaBacking, delta: u64) -> VmaBacking {
@@ -115,7 +118,7 @@ impl AddressSpace {
         new_addr: Option<UserVirtAddr>,
     ) -> KResult<UserVirtAddr> {
         let mut copy = |src: u64, dst: u64, len: usize| relocate_user(src, dst, len);
-        let mut unmap_destination = |_addr: u64, _len: u64| Ok(());
+        let mut unmap_destination = |_: &crate::Vma, _: core::ops::Range<u64>| {};
         self.mremap_full_with_move(old, old_size, new_size, maymove, fixed,
                                    dontunmap, new_addr, &mut copy, &mut unmap_destination)
     }
@@ -144,13 +147,33 @@ impl AddressSpace {
         dontunmap: bool,
         new_addr: Option<UserVirtAddr>,
         move_pages: &mut dyn FnMut(u64, u64, usize) -> KResult<()>,
-        unmap_destination: &mut dyn FnMut(u64, u64) -> KResult<()>,
+        zap: &mut dyn FnMut(&crate::Vma, core::ops::Range<u64>),
     ) -> KResult<UserVirtAddr> {
+        let mut notifications = alloc::vec::Vec::new();
+        let mut teardown = |tree: &crate::VmaTree, start: u64, len: u64| {
+            let addr = UserVirtAddr::new(start).ok_or(Error::Inval)?;
+            let end = start.checked_add(len).ok_or(Error::Inval)?;
+            let watchers = self.zap_locked(tree, addr, end, true, zap)?;
+            if !watchers.is_empty() { notifications.push((watchers, UffdEvent::Unmap { start, end })); }
+            Ok(())
+        };
+        let result = self.remap_transaction(old, old_size, new_size, maymove, fixed, dontunmap,
+            new_addr, move_pages, &mut teardown);
+        for (watchers, event) in notifications { crate::address_space::uffd::uffd_change_complete(watchers, event); }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remap_transaction(&self, old: UserVirtAddr, old_size: usize, new_size: usize,
+        maymove: bool, fixed: bool, dontunmap: bool, new_addr: Option<UserVirtAddr>,
+        move_pages: &mut dyn FnMut(u64, u64, usize) -> KResult<()>,
+        zap: &mut dyn FnMut(&crate::VmaTree, u64, u64) -> KResult<()>) -> KResult<UserVirtAddr> {
         if old.as_u64() & (hal::PAGE_SIZE_BYTES - 1) != 0 || new_size == 0 {
             return Err(Error::Inval);
         }
         let old_end = old.as_u64().checked_add(old_size as u64).ok_or(Error::Inval)?;
         let move_or_expand = fixed || dontunmap || new_size > old_size;
+        let mut retired = alloc::vec::Vec::new();
         if dontunmap {
             // DONTUNMAP requires MAYMOVE, forbids resize, and is
             // disallowed for VM_DONTEXPAND/VM_PFNMAP mappings. Oxide
@@ -159,32 +182,34 @@ impl AddressSpace {
             if !maymove || new_size != old_size {
                 return Err(Error::Inval);
             }
-            let watch = self.remap_watch(old);
             let mut vmas = self.vmas.write();
             let src_vma = vmas.find_containing(old).ok_or(Error::Fault)?.clone();
             if old_size == 0 || old_end > src_vma.end.as_u64() {
                 return Err(Error::Fault);
             }
+            self.validate_remap_source(&vmas, old, old_end)?;
+            let watch = self.remap_watch(&src_vma);
             let delta = old.as_u64() - src_vma.start.as_u64();
             let moved_backing = rebase_backing(&src_vma.backing, delta);
             let hint = new_addr;
             if fixed {
                 if let Some(destination) = hint {
-                    if let Err(e) = unmap_destination(destination.as_u64(), new_size as u64) {
+                    if let Err(e) = zap(&vmas, destination.as_u64(), new_size as u64) {
                         remap_failed(watch);
                         return Err(e);
                     }
                 }
             }
             let new_va = match self.mmap_preserving_prot_locked(
-                &mut vmas,
+                &mut vmas, &mut retired,
                 hint,
                 new_size,
                 src_vma.prot,
                 src_vma.may_prot,
                 src_vma.flags,
-                moved_backing,
+                &moved_backing,
                 fixed,
+                (&src_vma, old),
             ) {
                 Ok(v) => v,
                 Err(e) => { remap_failed(watch); return Err(e); }
@@ -194,24 +219,25 @@ impl AddressSpace {
                 // created is abandoned, mirroring the reference's revert-then-
                 // unmap-the-new-area error path.
                 let end = new_va.as_u64() + new_size as u64;
-                let _ = self.munmap_locked(&mut vmas, new_va, end);
+                let _ = self.munmap_locked(&mut vmas, new_va, end, &mut retired);
                 remap_failed(watch);
                 return Err(e);
             }
             // Source VMA stays. PTE eviction so future reads refault
             // as zero is performed by the syscall-layer caller (it
             // sits in the mm-pmm crate where the PT walker lives).
+            if let Some(w) = watch.as_ref() {
+                let end = UserVirtAddr::new(new_va.as_u64() + old_size.min(new_size) as u64).expect("validated remap range");
+                vmas.set_uffd_range(new_va, end, Some(Arc::clone(&w.ctx)), w.modes);
+            }
             drop(vmas);
+            drop(retired);
             self.remap_done(watch, old.as_u64(), new_va.as_u64(), old_size as u64);
             return Ok(new_va);
         }
-        let watch = if (new_size >= old_size || fixed) && (maymove || fixed) {
-            self.remap_watch(old)
-        } else {
-            None
-        };
         let mut vmas = self.vmas.write();
         let src_vma = vmas.find_containing(old).ok_or(Error::Fault)?.clone();
+        self.validate_remap_source(&vmas, old, old_end)?;
         if move_or_expand {
             let covered_old_len = if new_size < old_size { new_size } else { old_size };
             let covered_end = old.as_u64().checked_add(covered_old_len as u64).ok_or(Error::Inval)?;
@@ -227,7 +253,8 @@ impl AddressSpace {
             let drop_va = old.as_u64() + new_size as u64;
             if let Some(da) = UserVirtAddr::new(drop_va) {
                 if let Some(end) = UserVirtAddr::new(old.as_u64() + old_size as u64) {
-                    let _ = self.munmap_locked(&mut vmas, da, end.as_u64());
+                    zap(&vmas, drop_va, (old_size - new_size) as u64)?;
+                    self.munmap_locked(&mut vmas, da, end.as_u64(), &mut retired)?;
                 }
             }
             return Ok(old);
@@ -235,9 +262,17 @@ impl AddressSpace {
         if new_size == old_size && !fixed {
             return Ok(old);
         }
+        if !fixed && old_size != 0 && old_end == src_vma.end.as_u64() && new_size > old_size {
+            let end = old.as_u64().checked_add(new_size as u64).and_then(UserVirtAddr::new).ok_or(Error::NoMem)?;
+            if self.expand_remap_locked(&mut vmas, &src_vma, end)? {
+                drop(vmas);
+                return Ok(old);
+            }
+        }
         if !maymove && !fixed {
             return Err(Error::NoMem);
         }
+        let watch = self.remap_watch(&src_vma);
         // Linux mremap MOVES the vma: the destination keeps the SOURCE's
         // prot, flags, and backing (file off shifted by the intra-vma
         // delta). Forcing Anonymous|PRIVATE|RW here (the old behavior)
@@ -249,21 +284,22 @@ impl AddressSpace {
         let hint = if fixed { new_addr.or(Some(old)) } else { None };
         if fixed {
             if let Some(destination) = hint {
-                if let Err(e) = unmap_destination(destination.as_u64(), new_size as u64) {
+                if let Err(e) = zap(&vmas, destination.as_u64(), new_size as u64) {
                     remap_failed(watch);
                     return Err(e);
                 }
             }
         }
         let new_va = match self.mmap_preserving_prot_locked(
-            &mut vmas,
+            &mut vmas, &mut retired,
             hint,
             new_size,
             src_vma.prot,
             src_vma.may_prot,
             src_vma.flags,
-            moved_backing,
+            &moved_backing,
             fixed,
+            (&src_vma, old),
         ) {
             Ok(v) => v,
             Err(e) => { remap_failed(watch); return Err(e); }
@@ -275,16 +311,24 @@ impl AddressSpace {
             // The source has not been unmapped yet, so abandoning the
             // destination leaves the caller's mapping exactly as it was.
             let end = new_va.as_u64() + new_size as u64;
-            let _ = self.munmap_locked(&mut vmas, new_va, end);
+            let _ = self.munmap_locked(&mut vmas, new_va, end, &mut retired);
             remap_failed(watch);
             return Err(e);
         }
+        if old_size > new_size {
+            zap(&vmas, old.as_u64() + new_size as u64, (old_size - new_size) as u64)?;
+        }
         let old_end_va = old.as_u64() + old_size as u64;
-        let _ = self.munmap_locked(&mut vmas, old, old_end_va);
+        let _ = self.munmap_locked(&mut vmas, old, old_end_va, &mut retired);
         // The move is complete before the monitor is told, and the monitor is
         // told before the caller returns: the mapping is never observable at
         // its new address by anyone the monitor has not yet heard about.
+        if let Some(w) = watch.as_ref() {
+            let end = UserVirtAddr::new(new_va.as_u64() + old_size.min(new_size) as u64).expect("validated remap range");
+            vmas.set_uffd_range(new_va, end, Some(Arc::clone(&w.ctx)), w.modes);
+        }
         drop(vmas);
+        drop(retired);
         self.remap_done(watch, old.as_u64(), new_va.as_u64(), old_size as u64);
         Ok(new_va)
     }
@@ -342,6 +386,9 @@ mod tests {
                 VmaProt::READ | VmaProt::WRITE,
                 VmaFlags::PRIVATE | VmaFlags::ANONYMOUS,
                 VmaBacking::Anonymous, true).expect("mmap");
+        let neighbor = UserVirtAddr::new(REGION + LEN).unwrap();
+        mm.mmap(Some(neighbor), hal::PAGE_SIZE_BYTES as usize, VmaProt::READ,
+            VmaFlags::PRIVATE, VmaBacking::Anonymous, true).unwrap();
         let ctx = Mock::new(tracks);
         let dynctx: Arc<dyn UffdContext> = ctx.clone();
         mm.set_uffd(REGION, REGION + LEN, dynctx, VmaFlags::UFFD_MISSING);

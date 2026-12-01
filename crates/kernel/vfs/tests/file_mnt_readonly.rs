@@ -54,7 +54,7 @@ fn char_file() -> InodeRef {
 struct TestFs;
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "rotestfs" }
-    fn root(&self) -> Option<InodeRef> { Some(rw_file()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(rw_file())) }
 }
 
 /// Register a fresh mount at `at`, return its `Mount` (carrying a real mnt_id).
@@ -64,10 +64,10 @@ fn mount_at(at: &str) -> Arc<Mount> {
 }
 
 /// Build a write-open `File` threaded with `mnt_id`, as the open syscall does.
-fn wfile(mnt_id: u64) -> Arc<File> {
+fn wfile(mnt_id: u64) -> vfs::FileRef {
     let ino: InodeRef = rw_file();
     let d = Dentry::new(None, "f".into(), Arc::clone(&ino));
-    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root())
+    File::new_at(ino, d, OpenFlags::O_WRONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn device_write_through_mnt_readonly_succeeds() {
     m.flags.store(MNT_RDONLY, Ordering::Release);
     let ino = char_file();
     let d = Dentry::new(None, "dev".into(), Arc::clone(&ino));
-    let f = File::new_at(ino, d, OpenFlags::O_WRONLY, m.mnt_id, vfs::FileCred::root());
+    let f = File::new_at(ino, d, OpenFlags::O_WRONLY, m.mnt_id, vfs::FileCred::root()).unwrap();
     assert_eq!(f.write(b"device"), Ok(6), "device f_op remains writable on RO mount");
     assert_eq!(f.write_iter(&[b"x".as_slice()]), Ok(1));
 }

@@ -59,7 +59,7 @@ enum Slot {
     Hibernate,
     /// `refs` is the number of swap PTEs; `memcg` is the one canonical
     /// cgroup charge for their shared anonymous contents.
-    Used { refs: u32, memcg: u64 },
+    Used { refs: u32, readers: u32, memcg: u64 },
 }
 struct Area {
     name: String,
@@ -368,4 +368,6 @@ pub fn cancel_drain(kind: u8) {
 #[cfg(test)]
 mod tests;
 mod pages;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use pages::{pin_swap_read, store_owned_page};
 pub use pages::{store_page, load_page, retain_page, pte_mapcount, free_page, memcg, snapshot, kind_for_name};

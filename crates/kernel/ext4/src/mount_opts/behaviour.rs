@@ -60,6 +60,10 @@ const DATA_WRITEBACK: &str = "writeback";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DaxMode { Inode, Always, Never }
 
+/// File-data write I/O error policy selected by `data_err=`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataErrorPolicy { Ignore, Abort }
+
 impl DaxMode {
     /// Linux mount spelling to policy.
     /// # C: O(1)
@@ -171,6 +175,11 @@ pub struct Ext4Behaviour {
     pub errors: ErrorsPolicy,
     /// `data=` — data/metadata journal ordering.
     pub data: DataMode,
+    /// `data_err=` — whether a failed file-data write aborts JBD2. This is
+    /// deliberately separate from `errors=`, which owns metadata corruption.
+    pub data_error: DataErrorPolicy,
+    /// `abort` — a forced journal shutdown applied at the end of remount.
+    pub force_abort: bool,
     /// `commit=` — journal commit interval, in seconds.
     pub commit_secs: u32,
     /// `journal_ioprio=` — I/O priority level of journal writeback.
@@ -198,6 +207,10 @@ pub struct Ext4Behaviour {
     pub discard: bool,
     /// `delalloc`/`nodelalloc` — whether allocation is deferred to writeback.
     pub delalloc: bool,
+    /// Include metadata blocks in the total returned by statfs.
+    pub minix_df: bool,
+    /// New inodes take the raw group of their parent directory.
+    pub grpid: bool,
     /// `block_validity`/`noblock_validity` — whether block ranges are checked
     /// against the filesystem's own metadata before use.
     pub block_validity: bool,
@@ -205,12 +218,11 @@ pub struct Ext4Behaviour {
     pub noload: bool,
     /// `warn_on_error` — announce a filesystem error loudly.
     pub warn_on_error: bool,
-    /// Explicit journal checksum policy. `None` preserves the journal's
-    /// existing JBD2 format; an explicit value is applied after recovery.
+    /// First-mount checksum request. `None` uses the filesystem checksum default;
+    /// the resolved mounted journal format is applied after recovery.
     pub journal_checksum: Option<bool>,
-    /// `journal_async_commit` — submit the commit record before waiting for
-    /// the preceding journal I/O. The journal path must opt into this
-    /// explicitly; it is not inferred from the on-disk feature bit.
+    /// First-mount async request; remount may retain a reported request without
+    /// changing the loaded journal. Emission follows its resolved feature set.
     pub journal_async_commit: bool,
     /// `acl` — whether the superblock advertises and consults POSIX ACLs.
     pub posix_acl: bool,
@@ -245,6 +257,8 @@ impl Default for Ext4Behaviour {
         Self {
             errors: ErrorsPolicy::RemountRo,
             data: DataMode::Ordered,
+            data_error: DataErrorPolicy::Ignore,
+            force_abort: false,
             commit_secs: DEFAULT_COMMIT_SECS,
             journal_ioprio: DEFAULT_JOURNAL_IOPRIO,
             max_dir_size_kb: NO_DIR_SIZE_LIMIT,
@@ -256,6 +270,8 @@ impl Default for Ext4Behaviour {
             barrier: true,
             discard: false,
             delalloc: true,
+            minix_df: false,
+            grpid: false,
             block_validity: true,
             noload: false,
             warn_on_error: false,

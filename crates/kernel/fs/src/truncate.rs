@@ -51,7 +51,7 @@ pub fn install_rlimit_fsize_hook() { vfs::set_rlimit_fsize_hook(rlimit_fsize_all
 /// authority (`inode_permission(MAY_WRITE)` for the path form, `FMODE_WRITE`
 /// for the descriptor form), and Linux does not re-derive it inside
 /// `notify_change`. # C: O(1)
-pub fn do_truncate(inode: &InodeRef, mnt_id: u64, len: u64, times: u32, cred: &vfs::Cred) -> i64 {
+pub fn do_truncate(inode: &InodeRef, write: &vfs::mount::MountWriteGuard, len: u64, times: u32, cred: &vfs::Cred) -> i64 {
     let mut valid = vfs::ATTR_SIZE | vfs::ATTR_FORCE | times;
     // A size change drops the privilege bits, so a set-user-ID binary
     // cannot be re-shaped and keep its setid.
@@ -64,7 +64,7 @@ pub fn do_truncate(inode: &InodeRef, mnt_id: u64, len: u64, times: u32, cred: &v
         ctime: vfs::Timespec64::from_clock_ns(now),
         ..Default::default()
     };
-    match vfs::notify_change_mnt(inode, mnt_id, &mut ia, cred, now) {
+    match vfs::notify_change_with_write(write, inode, &mut ia, cred, now) {
         Ok(())  => 0,
         Err(e)  => -(e as i64),
     }
@@ -75,13 +75,13 @@ pub fn do_truncate(inode: &InodeRef, mnt_id: u64, len: u64, times: u32, cred: &v
 /// check (`EACCES`), 3) mount read-only gate (`EROFS`) and append-only
 /// reject (`EPERM`) inside the attr-change apply. # C: O(1)
 pub fn vfs_truncate(vp: &VfsPath, len: u64, cred: &vfs::Cred) -> i64 {
-    match vp.inode.file_type() {
+    match vp.inode().file_type() {
         // "For directories it's -EISDIR, for other non-regulars - -EINVAL".
         FileType::Directory => return -(Errno::Eisdir.as_i32() as i64),
         FileType::Regular   => {}
         _                   => return -(Errno::Einval.as_i32() as i64),
     }
-    if let Err(e) = vfs::inode_permission(&vp.inode, vfs::MAY_WRITE, cred) {
+    if let Err(e) = vfs::inode_permission(vp.inode(), vfs::MAY_WRITE, cred) {
         return -(e as i64);
     }
     // Linux `vfs_truncate` takes `get_write_access` here — after the permission
@@ -91,12 +91,15 @@ pub fn vfs_truncate(vp: &VfsPath, len: u64, cred: &vfs::Cred) -> i64 {
     // fanotify FAN_PRE_ACCESS: a pre-content watcher fills the content a
     // truncate is about to cut or extend, so it is asked BEFORE the size
     // changes and is told the range holding the new end.
-    if let Err(e) = crate::inotify::check_truncate_perm(&vp.inode, len) {
+    if let Err(e) = crate::inotify::check_truncate_perm(vp.inode(), len) {
         return -(e.as_i32() as i64);
     }
-    if let Err(e) = vp.inode.get_write_access() { return -(e as i64); }
-    let rc = do_truncate(&vp.inode, vp.mnt_id, len, 0, cred);
-    vp.inode.put_write_access();
+    let write = match vp.write_guard() {
+        Ok(g) => g, Err(e) => return -(e as i64),
+    };
+    if let Err(e) = vp.inode().get_write_access() { return -(e as i64); }
+    let rc = do_truncate(vp.inode(), &write, len, 0, cred);
+    vp.inode().put_write_access();
     rc
 }
 
@@ -120,8 +123,11 @@ pub fn do_ftruncate(file: &File, len: u64, cred: &vfs::Cred) -> i64 {
     if let Err(e) = crate::inotify::check_truncate_perm(file.inode(), len) {
         return -(e.as_i32() as i64);
     }
+    let write = match file.mount_write_guard() {
+        Ok(g) => g, Err(e) => return -(e as i64),
+    };
     if let Err(e) = file.inode().get_write_access() { return -(e as i64); }
-    let rc = do_truncate(file.inode(), file.mnt_id(), len, vfs::ATTR_MTIME | vfs::ATTR_CTIME, cred);
+    let rc = do_truncate(file.inode(), &write, len, vfs::ATTR_MTIME | vfs::ATTR_CTIME, cred);
     file.inode().put_write_access();
     rc
 }

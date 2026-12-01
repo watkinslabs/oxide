@@ -1,13 +1,20 @@
 //! i8042 keyboard publication through the canonical evdev input owner.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::sync::Arc;
+use crate::scancode::Decoder;
+use hal_x86_64::X86IrqGate;
+use sync::{Spinlock, TaskList};
 
 const PLATFORM_KEYBOARD_ID: u32 = 0x8042_0001;
-const NO_EVDEV_ID: u64 = u64::MAX;
 const BUS_I8042: u16 = 0x11;
 const KEYBOARD_NAME: &[u8] = b"AT Translated Set 2 keyboard";
 
-static EVDEV_ID: AtomicU64 = AtomicU64::new(NO_EVDEV_ID);
+pub(super) struct Keyboard {
+    handle: input::DeviceHandle,
+    decoder: Spinlock<Decoder, TaskList>,
+}
+
+static KEYBOARD: Spinlock<Option<Arc<Keyboard>>, TaskList> = Spinlock::new(None);
 
 fn set_bit(bits: &mut [u8], bit: u16) {
     let byte = bit as usize / 8;
@@ -23,27 +30,31 @@ pub(super) fn install_device() -> bool {
     dev.name_present = true;
     set_bit(&mut dev.ev_bits, input::EV_KEY);
     for key in 1..input::KEY_CNT as u16 { set_bit(&mut dev.key_bits.bits, key); }
-    let Some((_, id)) = input::install(dev) else { return false; };
-    if !input::publish_evdev(id) {
-        let _ = input::remove_device(input::InputDeviceKey::platform(PLATFORM_KEYBOARD_ID));
-        return false;
-    }
-    EVDEV_ID.store(id as u64, Ordering::Release);
+    let Some(handle) = input::install_and_publish_handle(dev) else { return false; };
+    let keyboard = Arc::new(Keyboard { handle, decoder: Spinlock::new(Decoder::default()) });
+    *KEYBOARD.lock_irqsave::<X86IrqGate>() = Some(keyboard);
     true
 }
 
 /// Withdraw the first i8042 port from evdev before controller teardown. # C: O(N_devices)
 pub(super) fn remove_device() {
-    let id = EVDEV_ID.swap(NO_EVDEV_ID, Ordering::AcqRel);
-    if id == NO_EVDEV_ID { return; }
-    let _ = input::unpublish_evdev(id as u32);
-    let _ = input::remove_device(input::InputDeviceKey::platform(PLATFORM_KEYBOARD_ID));
+    let handle = KEYBOARD.lock_irqsave::<X86IrqGate>().take();
+    if let Some(keyboard) = handle {
+        let handle = &keyboard.handle;
+        handle.disconnect();
+        let _ = handle.unpublish_evdev();
+        let _ = handle.remove();
+    }
 }
 
+/// Retain the keyboard installation before the controller IRQ reads its bytes. # C: O(1)
+pub(super) fn handle() -> Option<Arc<Keyboard>> { KEYBOARD.lock_irqsave::<X86IrqGate>().clone() }
+
 /// Report a decoded scancode through evdev as one synchronized input frame. # C: O(1)
-pub(super) fn report_key(key: u16, pressed: bool) {
-    let id = EVDEV_ID.load(Ordering::Acquire);
-    if id == NO_EVDEV_ID { return; }
-    let _ = input::push_evdev_event(id as u32, input::EV_KEY, key, i32::from(pressed));
-    let _ = input::push_evdev_event(id as u32, input::EV_SYN, input::SYN_REPORT, 0);
+pub(super) fn handle_byte(keyboard: &Keyboard, byte: u8) {
+    let event = keyboard.decoder.lock_irqsave::<X86IrqGate>().decode_byte(byte);
+    let Some((key, pressed)) = event else { return; };
+    let handle = &keyboard.handle;
+    let _ = handle.report(input::EV_KEY, key, i32::from(pressed));
+    let _ = handle.report(input::EV_SYN, input::SYN_REPORT, 0);
 }

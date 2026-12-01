@@ -10,8 +10,8 @@ use crate::namei_common::{
 };
 
 pub(crate) fn link_path_at(srcp: &vfs::VfsPath, dirfd: i32, raw_link: &str) -> i64 {
-    let src = srcp.inode.clone();
-    let src_mnt_id = srcp.mnt_id;
+    let src = srcp.inode().clone();
+    let src_mnt_id = srcp.mnt_id();
     let (parent, name) = match resolve_link_parent_at(dirfd, raw_link) {
         Ok(x) => x, Err(rv) => return rv,
     };
@@ -27,7 +27,7 @@ pub(crate) fn link_path_at(srcp: &vfs::VfsPath, dirfd: i32, raw_link: &str) -> i
     }
     // Cross-mount hardlinks are EXDEV even when both sides share a superblock:
     // the name would escape the mount the caller reached the inode through.
-    if src_mnt_id != parent.mnt_id {
+    if src_mnt_id != parent.mnt_id() {
         return -(Errno::Exdev.as_i32() as i64);
     }
     let cred = crate::pathresolve::current_cred();
@@ -41,16 +41,14 @@ pub(crate) fn link_path_at(srcp: &vfs::VfsPath, dirfd: i32, raw_link: &str) -> i
     // Linking is a reparenting: the destination hierarchy must allow creating
     // this file type AND must be no less restricted than the source, otherwise
     // the new name would grant the file rights it did not have.
-    let src_target = ::landlock::refer::Target { dentry: srcp.dentry.clone(), inode: src.clone() };
-    let src_dir = match srcp.dentry.parent() {
-        Some(d) => vfs::VfsPath { mnt_id: srcp.mnt_id, dentry: d.clone(),
-                                  inode: d.inode().unwrap_or_else(|| src.clone()),
-                                  last_component: None },
+    let src_target = ::landlock::refer::Target { dentry: srcp.dentry().clone(), inode: src.clone() };
+    let src_dir = match srcp.dentry().parent() {
+        Some(d) => srcp.with_dentry(d.clone(), d.inode().unwrap_or_else(|| src.clone()), None),
         None => srcp.clone(),
     };
     if let Err(rv) = crate::landlock::check_refer(&src_dir, &src_target, &parent, None,
                                                   false, false) { return rv; }
-    if let Err(e) = vfs::may_create(&parent.inode, &cred) {
+    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
         return errno_from_vfs(e);
     }
     if let Err(e) = vfs::may_link_source(&src, &cred) {
@@ -59,15 +57,18 @@ pub(crate) fn link_path_at(srcp: &vfs::VfsPath, dirfd: i32, raw_link: &str) -> i
     // A hard link changes two objects: the destination directory gains a name,
     // and the source inode gains a link (its ctime moves). Recall the
     // delegations on both, destination first, after every permission gate.
-    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&parent.inode) { return rv; }
+    if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(parent.inode()) { return rv; }
     if let Some(rv) = crate::deleg_break::break_deleg_for_mutation(&src) { return rv; }
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: 0 };
-    let r = { let _g = parent.inode.inode_lock(); parent.inode.link_child(&src, &name, &ctx) };
+    let _write = match parent.write_guard() {
+        Ok(g) => g, Err(e) => return errno_from_vfs(e),
+    };
+    let r = { let _g = parent.inode().inode_lock(); parent.inode().link_child(&src, &name, &ctx) };
     match r {
         Ok(())  => {
             src.set_state(0, vfs::I_LINKABLE);
             drop_child_cache(&parent, &name);
-            vfs::fire_dirent_create(&parent.inode, &name, false);
+            vfs::fire_dirent_create(parent.inode(), &name, false);
             // Linux `fsnotify_link` = `fsnotify_link_count(inode)` + the named
             // FS_CREATE on the parent. A watch on the FILE must see its link
             // count move; only the parent leg existed.

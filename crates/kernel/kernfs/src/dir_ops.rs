@@ -1,4 +1,4 @@
-use vfs::{DirContext, FileAttr, FileOps, Inode, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{DirContext, FileAttr, FileOps, Inode, InodeOps, KResult, VfsError};
 
 use crate::tree::PseudoDir;
 
@@ -47,7 +47,7 @@ impl InodeOps for PseudoDirOps {
         }
     }
 
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         pdir(inode)?.op_lookup(name)
     }
 
@@ -62,7 +62,7 @@ impl InodeOps for PseudoDirOps {
         Some(&crate::reval::KERNFS_DENTRY_OPS)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, ctx: &vfs::CreateCtx) -> KResult<vfs::InodeHold> {
         pdir(inode)?.op_mkdir(name, mode, ctx)
     }
 

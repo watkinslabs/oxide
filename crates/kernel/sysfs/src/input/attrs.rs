@@ -67,7 +67,7 @@ struct IdDirData { identity: InputIdentity }
 struct IdDirOps;
 
 impl InodeOps for IdDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<IdDirData>().ok_or(VfsError::Einval)?;
         let ids = input_by_identity(&data.identity)
             .ok_or(VfsError::Enoent)?.model.ids;
@@ -78,7 +78,7 @@ impl InodeOps for IdDirOps {
             "version" => ids.version,
             _ => return Err(VfsError::Enoent),
         };
-        Ok(make_attr(id_body(value)))
+        Ok(vfs::InodeHold::adopt(make_attr(id_body(value))))
     }
 }
 
@@ -105,7 +105,7 @@ struct CapDirData { identity: InputIdentity }
 struct CapDirOps;
 
 impl InodeOps for CapDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let data = inode.private::<CapDirData>().ok_or(VfsError::Einval)?;
         let dev = input_by_identity(&data.identity)
             .ok_or(VfsError::Enoent)?.model;
@@ -121,7 +121,7 @@ impl InodeOps for CapDirOps {
             "sw" => &dev.sw_bits.bits,
             _ => return Err(VfsError::Enoent),
         };
-        Ok(make_attr(bitmap_body(bits)))
+        Ok(vfs::InodeHold::adopt(make_attr(bitmap_body(bits))))
     }
 }
 
@@ -246,6 +246,7 @@ mod tests {
                 0,
                 TEST_DEVICE_CLASS,
             )
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
                 .with_sysfs_relpath(alloc::format!(
                     "input{input_id}/event{evdev_id}",
                 ))

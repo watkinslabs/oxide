@@ -1,14 +1,4 @@
-// P6-07 → Stage 3: ext4 root mount + de-singletonised per-mount state.
-//
-// The ROOT filesystem (`Ext4RootfsFs`, a unit struct kmain registers at
-// "/") resolves through a single published root `RootfsState`. Stage 3
-// adds `Ext4Mount` (in `ops.rs`) — a self-contained FileSystem instance
-// that carries its OWN `RootfsState` (mount + frame-store registry + orphan set),
-// so /home or a tools volume can each be its own ext4 mount without
-// aliasing the root's device, cache, or orphan tracking. The free-fn API
-// (`read_file`, `lookup_path`, …) and `Ext4RootfsFs` stay bound to the
-// root, so existing callers (smoke/elf.rs, kmain) need no edits during
-// the transition.
+//! Root helpers borrow the state owned by the mounted ext4 superblock.
 
 mod state;
 mod evict;
@@ -34,62 +24,26 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-#[cfg(target_os = "oxide-kernel")]
-use block::BlockDevice;
-
-/// Published root `RootfsState` (leaked `&'static`, filled by
-/// `init`/`set_test_mount`). The free-fn API + `Ext4RootfsFs` resolve
-/// through this. Non-root mounts use their own `Arc<RootfsState>` via
-/// `Ext4Mount` and never touch this pointer.
 static ROOT: AtomicPtr<Arc<RootfsState>> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Resolve the published root state, or None if not yet mounted.
-/// # C: O(1)
 fn root() -> Option<&'static Arc<RootfsState>> {
-    let p = ROOT.load(Ordering::Acquire);
-    if p.is_null() { return None; }
-    // SAFETY: ROOT is published once via init()/set_test_mount() with a leaked Arc<RootfsState>; the pointee is stable for the kernel lifetime and only ever read here.
-    Some(unsafe { &*p })
+    // SAFETY: the first published boxed Arc is retained for the lifetime of the kernel.
+    unsafe { ROOT.load(Ordering::Acquire).as_ref() }
 }
 
-/// Publish `st` as the root state (idempotent — first writer wins).
-/// Atomic `compare_exchange`: a losing writer drops its just-leaked box
-/// rather than racing the `store`, so ROOT is published exactly once.
 fn publish_root(st: Arc<RootfsState>) {
-    let leaked: *mut Arc<RootfsState> = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(st));
-    if ROOT
-        .compare_exchange(core::ptr::null_mut(), leaked, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        // Lost the race / already published — reclaim the unused box.
-        // SAFETY: leaked came from Box::into_raw above and was never stored; we hold the sole pointer, so reconstituting the Box to drop it is the matching deallocation.
-        drop(unsafe { alloc::boxed::Box::from_raw(leaked) });
+    let p = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(st));
+    if ROOT.compare_exchange(core::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        // SAFETY: this allocation did not become visible to readers.
+        drop(unsafe { alloc::boxed::Box::from_raw(p) });
     }
 }
 
-/// Mount `dev` as the ext4 ROOT filesystem + publish it for the free-fn
-/// API. Idempotent (first ROOT publisher wins). Returns the opened
-/// `RootfsState` so the caller can also build the VFS FileSystem object.
-/// `Err` if the ext4 superblock fails to open.
-///
-/// # SAFETY: caller is the boot path post-allocator-up; no other CPU
-/// has yet seen ROOT.
-/// # C: O(N_groups + 1024) one-shot
-#[cfg(target_os = "oxide-kernel")]
-pub unsafe fn init_from_dev(dev: Arc<dyn BlockDevice>) -> Result<(), block::types::BlockError> {
-    if root().is_some() { return Ok(()); }
-    let st = RootfsState::open(dev)?;
-    // Cross-operation journal batching (Linux jbd2 running-transaction model):
-    // metadata ops join ONE running transaction drained on fsync/sync/msync/
-    // threshold, instead of a full journal commit + checkpoint per operation. That
-    // per-op tax made every fs-heavy sysinit service (tmpfiles, hwdb, …) 20-90×
-    // too slow. File data still writes through (data=writeback); only metadata
-    // batches. Root fs only — fixture mounts keep per-op commits.
-    st.mount.begin_batch();
-    // The root filesystem batches its metadata, so its running transaction is
-    // exactly the one `commit=` bounds the age of.
-    crate::commit_timer::arm();
-    crate::commit_timer::register(&st.mount);
+/// Publish the same mount state and inode cache used by ordinary block mounts.
+/// # C: O(1)
+pub fn publish_boot_root(sb: &vfs::SuperBlock) -> vfs::KResult<()> {
+    let inode = sb.s_root_inode().ok_or(vfs::VfsError::Eio)?;
+    let (st, _) = ext4_state_of(&inode).ok_or(vfs::VfsError::Eio)?;
     publish_root(st);
     Ok(())
 }
@@ -138,19 +92,19 @@ pub fn read_file(path: &[u8]) -> Option<Vec<u8>> { root()?.read_file(path) }
 /// # C: O(N_extents) + O(1) block I/O
 pub fn write_file(path: &[u8], data: &[u8]) -> Option<()> { root()?.write_file(path, data) }
 /// # C: O(path components)
-pub fn lookup_inode_any(path: &[u8]) -> Option<vfs::InodeRef> { root()?.lookup_inode_any(path) }
+pub fn lookup_inode_any(path: &[u8]) -> Option<vfs::InodeHold> { root()?.lookup_inode_any(path) }
 /// # C: O(N_entries in dir)
 pub fn lookup_child_ino(dir_ino: u32, name: &str) -> Option<u32> { root()?.lookup_child_ino(dir_ino, name) }
 /// # C: O(1) inode read
-pub fn wrap_any_ino(ino: u32) -> Option<vfs::InodeRef> { root()?.wrap_any_ino(ino) }
+pub fn wrap_any_ino(ino: u32) -> Option<vfs::InodeHold> { root()?.wrap_any_ino(ino) }
 /// # C: O(path components × dir size)
 pub fn stat_path(path: &[u8]) -> Option<(u32, vfs::FileType, u64)> { root()?.stat_path(path) }
 /// # C: O(file size) on first call, O(log N) on cache hit
-pub fn lookup_inode(path: &[u8]) -> Option<vfs::InodeRef> { root()?.lookup_inode(path) }
+pub fn lookup_inode(path: &[u8]) -> Option<vfs::InodeHold> { root()?.lookup_inode(path) }
 /// # C: O(N parent entries)
-pub fn create_at(path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> { root()?.create_at(path, mode_perm) }
+pub fn create_at(path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> { root()?.create_at(path, mode_perm) }
 /// # C: O(1) inode alloc + 1 I/O
-pub fn create_anonymous_at(dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeRef> {
+pub fn create_anonymous_at(dir_path: &[u8], mode_perm: u16) -> Option<vfs::InodeHold> {
     root()?.create_anonymous_at(dir_path, mode_perm)
 }
 
@@ -198,47 +152,3 @@ pub fn exchange_at(a: &[u8], b: &[u8]) -> Result<(), vfs::VfsError> {
 pub fn whiteout_at(from: &[u8], to: &[u8]) -> Result<(), vfs::VfsError> {
     root().ok_or(vfs::VfsError::Eio)?.whiteout_at(from, to)
 }
-
-/// FileSystem trait impl for the ROOT ext4 mount. Unit struct so kmain's
-/// `Arc::new(Ext4RootfsFs)` and `Ext4RootfsFs.root()` keep compiling
-/// unchanged; methods forward to the published root state.
-pub struct Ext4RootfsFs;
-
-impl vfs::fs::FileSystem for Ext4RootfsFs {
-    fn name(&self) -> &str { "ext4" }
-    /// EXT4_SUPER_MAGIC (the statfs f_type value).
-    fn magic(&self) -> u64 { crate::EXT4_SUPER_MAGIC as u64 }
-    /// Linux ext4: block-device backed and supports idmapped mounts. # C: O(1)
-    fn fs_flags(&self) -> vfs::fs::FsFlags {
-        vfs::fs::FsFlags::FS_REQUIRES_DEV | vfs::fs::FsFlags::FS_ALLOW_IDMAP
-    }
-    fn sb_flags(&self) -> u64 {
-        root().filter(|st| st.mount.behaviour().posix_acl)
-            .map_or(0, |_| vfs::superblock::SB_POSIXACL)
-    }
-    /// On-disk `s_blocksize` of the published root mount. # C: O(1)
-    fn block_size(&self) -> u32 { root().map(|st| st.mount.sb.block_size).unwrap_or(4096) }
-    /// Install live ext4 statfs accounting (root mount's state) as `s_op`.
-    /// # C: O(1)
-    fn super_ops(&self) -> Option<Arc<dyn vfs::SuperOps>> {
-        root().map(|st| Arc::new(ops::Ext4SuperOps::new(st.clone())) as Arc<dyn vfs::SuperOps>)
-    }
-    /// ext4 root is always inode 2 (`docs/16§2`).
-    fn root(&self) -> Option<vfs::InodeRef> { wrap_any_ino(2) }
-    fn dentry_ops(&self) -> Option<&'static vfs::dentry::DentryOps> {
-        root().and_then(|st| {
-            (st.mount.sb.feature_incompat & crate::superblock::INCOMPAT_CASEFOLD != 0)
-                .then_some(&vfs::dentry::casefold::GENERIC_CI_DENTRY_OPS)
-        })
-    }
-    /// Back-stamp the SB into the published ROOT state so root-fs inodes'
-    /// `i_sb()` resolves and `fsid()` reports `sb.s_dev`. # C: O(1)
-    fn set_sb(&self, sb: alloc::sync::Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
-        if let Some(st) = root() { st.set_sb(sb)?; }
-        Ok(())
-    }
-}
-
-/// Singleton accessor for the root FS.
-/// # C: O(1)
-pub fn instance() -> &'static dyn vfs::fs::FileSystem { &Ext4RootfsFs }

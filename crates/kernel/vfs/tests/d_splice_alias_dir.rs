@@ -30,8 +30,8 @@ impl SuperOps for RamFsOps {
 struct RamDirData { kids: Mutex<BTreeMap<String, InodeRef>> }
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, inode: &Inode, n: &str) -> KResult<InodeRef> {
-        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        inode.private::<RamDirData>().unwrap().kids.lock().unwrap().get(n).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -49,7 +49,7 @@ fn ramfile(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 
 fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
     let sb = SuperBlock::new(Arc::new(RamFsType), Arc::new(RamFsOps), 0x858458f6, s_dev, 4096, "ramfs".into(), Arc::new(()));
-    vfs::d_make_root(ramdir(&sb, 2), &sb);
+    vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
     sb
 }
 
@@ -63,7 +63,7 @@ fn splice_reattaches_disconnected_dir_alias_no_split() {
     let dino: InodeRef = ramdir(&sb, 50);
 
     // exportfs/NFS path produced a disconnected dir dentry first.
-    let anon = d_obtain_alias(dino.clone());
+    let anon = d_obtain_alias(vfs::InodeHold::acquire(&dino));
     assert!(anon.is_disconnected());
     assert_eq!(sb.i_aliases(50).len(), 1, "one (anon) alias before splice");
 
@@ -71,7 +71,7 @@ fn splice_reattaches_disconnected_dir_alias_no_split() {
     let neg = d_alloc(&root, "sub");
     assert!(neg.is_negative());
 
-    let spliced = d_splice_alias(dino.clone(), &neg);
+    let spliced = d_splice_alias(vfs::InodeHold::acquire(&dino), &neg);
 
     // Invariant: the inode has exactly ONE alias after the splice.
     let aliases = sb.i_aliases(50);
@@ -87,9 +87,8 @@ fn splice_reattaches_disconnected_dir_alias_no_split() {
     assert!(Arc::ptr_eq(&hit, &spliced));
     assert!(Arc::ptr_eq(&spliced.inode().unwrap(), &dino));
 
-    // The original anon alias is no longer on the inode's alias list and the
-    // passed negative dentry was not turned into a second positive dir dentry.
-    assert!(!Arc::ptr_eq(&spliced, &neg) || neg.is_negative() == false);
+    assert!(Arc::ptr_eq(&spliced, &anon), "a retained alias becomes connected in place");
+    assert!(neg.is_negative());
     for a in &aliases { assert!(!a.is_disconnected(), "no disconnected alias survives"); }
 }
 
@@ -104,7 +103,7 @@ fn splice_regular_file_instantiates_passed_dentry() {
     let neg = d_alloc(&root, "f");
     assert!(neg.is_negative());
 
-    let spliced = d_splice_alias(fino.clone(), &neg);
+    let spliced = d_splice_alias(vfs::InodeHold::acquire(&fino), &neg);
     assert!(Arc::ptr_eq(&spliced, &neg), "regular splice keeps the passed dentry");
     assert!(!spliced.is_negative());
     assert!(spliced.is_hashed());
@@ -123,7 +122,7 @@ fn splice_dir_without_prior_alias_uses_passed_dentry() {
     let dino: InodeRef = ramdir(&sb, 70);
 
     let neg = d_alloc(&root, "g");
-    let spliced = d_splice_alias(dino.clone(), &neg);
+    let spliced = d_splice_alias(vfs::InodeHold::acquire(&dino), &neg);
     assert!(Arc::ptr_eq(&spliced, &neg), "no anon alias -> reuse passed dentry");
     assert!(spliced.is_hashed());
     assert_eq!(sb.i_aliases(70).len(), 1, "single dir dentry");

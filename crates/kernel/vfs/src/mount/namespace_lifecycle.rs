@@ -1,16 +1,22 @@
 /// `mntget` (Linux `mntget`): pin a long-lived external reference on `m`. # C: O(1)
 pub fn mntget(m: &Arc<Mount>) {
     m.mnt_count.fetch_add(1, Ordering::AcqRel);
-    m.mnt_internal_flags.fetch_and(!MNT_EXPIRE_MARK, Ordering::AcqRel);
 }
 
 /// `mntput` (Linux `mntput_no_expire`): drop a long-lived mount reference.
 /// # C: O(1) (O(tree) on last)
 pub fn mntput(m: &Arc<Mount>) {
+    m.mnt_internal_flags.fetch_and(!MNT_EXPIRE_MARK, Ordering::AcqRel);
+    mntput_no_expire(m);
+}
+
+/// Release a reference without changing the expiry mark used by umount. # C: O(1)
+pub fn mntput_no_expire(m: &Arc<Mount>) {
     let prev = m.mnt_count.fetch_sub(1, Ordering::AcqRel);
-    hal::kassert!(prev > 0, "mntput: mnt_count underflow below zero");
-    if prev == 1 && m.detached.load(Ordering::Acquire) {
-        put_super_if_last(&m.sb);
+    hal::kassert!(prev > 0, "mntput: mount reference underflow");
+    if prev == 1 {
+        hal::kassert!(m.is_detached(), "published mount lost structural reference");
+        cleanup::retire(m);
     }
 }
 
@@ -33,25 +39,25 @@ pub fn copy_mnt_ns_map(from: &mntns::MntNamespaceRef, to: &mntns::MntNamespaceRe
     -> KResult<Vec<(u64, u64)>> {
     let from_ns = from.id();
     let to_ns = to.id();
+    let _w = MOUNT_WRITE.lock();
     let src = mounts_in_ns(from_ns);
     let from_root = root_mount_id(from_ns);
     let same_user_ns = namespace_identity::NamespacePin::ptr_eq(
         &from.owner_user_namespace(), &to.owner_user_namespace());
     let reservation = mntns::MountReservation::reserve(to, src.len() as u64)?;
     let mut map = Vec::new();
-    let _w = MOUNT_WRITE.lock();
     for m in src.iter() {
         let prop = Propagation::from_u8(m.propagation.load(Ordering::Acquire));
         let clone = match prop {
             Propagation::Shared if same_user_ns => {
-                clone_mnt(m, CloneType::MakeShared, m.peer_group.load(Ordering::Acquire), m, to_ns)
+                clone_mnt(m, CloneType::MakeShared, m.peer_group.load(Ordering::Acquire), m, to_ns).expect("published source mount")
             }
             Propagation::Shared => {
-                let c = clone_mnt(m, CloneType::Slave, 0, m, to_ns);
+                let c = clone_mnt(m, CloneType::Slave, 0, m, to_ns).expect("published source mount");
                 c.peer_group.store(m.peer_group.load(Ordering::Acquire), Ordering::Release);
                 c
             }
-            _ => clone_mnt(m, CloneType::Private, 0, m, to_ns),
+            _ => clone_mnt(m, CloneType::Private, 0, m, to_ns).expect("published source mount"),
         };
         *clone.mountpoint.lock() = m.mountpoint();
         map.push((m.mnt_id, clone.mnt_id));
@@ -88,14 +94,5 @@ pub fn snapshot_ns_map(from: &mntns::MntNamespaceRef, to: &mntns::MntNamespaceRe
 
 /// Reap every mount belonging to `ns` (Linux `free_mnt_ns`). # C: O(N_ns_mounts)
 pub(crate) fn reap_ns(ns: u64) {
-    let mounts = mounts_in_ns(ns);
-    for m in mounts.iter() {
-        if let Some(o) = m.mnt_mp.lock().take() { put_mountpoint(&o); }
-        m.mnt_mounts.lock().clear();
-        mounts_unpublish(m.mnt_id);
-        put_super_if_last(&m.sb);
-    }
-    mntns::dec_mounts(ns, mounts.len() as u64);
-    hash_drop_ids(&mounts.iter().map(|m| m.mnt_id).collect::<Vec<_>>());
-    mntns::bump_gen(ns);
+    detach::detach_tree(ns, mounts_in_ns(ns));
 }

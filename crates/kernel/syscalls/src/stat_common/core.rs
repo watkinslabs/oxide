@@ -148,7 +148,7 @@ fn write_aarch64<S: StatSink>(s: &mut S, st: &NewStat) {
     write_ts(s, 104, st.ctime);
 }
 
-/// Copy Linux `struct stat` to a validated user buffer. `Err` is the caller's
+/// Copy Linux `struct stat` through the fault-recoverable usercopy path. `Err` is the caller's
 /// `-EFAULT`: a copy-out that faulted partway through. # C: O(1)
 pub(crate) fn write_new_stat_user(buf: u64, st: &NewStat) -> Result<(), i64> {
     let mut bytes = [0u8; STAT_BYTES as usize];

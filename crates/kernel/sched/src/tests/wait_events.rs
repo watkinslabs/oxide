@@ -142,6 +142,7 @@ fn the_wait_rusage_folds_the_childs_own_counters_with_its_accumulated_children()
     let (_p, c) = fixture();
     // Charge through the SAME entry points the fault / block / switch paths
     // use, so the test cannot pass against counters production never writes.
+    crate::cputime::charge_exec_runtime(&c, 3_000_000_000);
     c.utime_ns.store(2_000_000_000, Ordering::Release);
     c.stime_ns.store(1_000_000_000, Ordering::Release);
     c.thread_group.charge_cpu(true,  2_000_000_000);

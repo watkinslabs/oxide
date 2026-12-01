@@ -84,6 +84,10 @@ pub unsafe fn enable(gicd_va: u64, gicr_va: u64) -> GicStatus {
         super::sgi::enable_sgi_on(gicr_va, super::sgi::RESCHED_SGI);
         super::sgi::enable_sgi_on(gicr_va, super::sgi::CALL_FUNCTION_SGI);
 
+        // Register the banked timer line before diagnostics or scheduler startup.
+        // APs replay this same level-triggered registration on their own GICR.
+        hal_aarch64::timer::timer_disarm();
+        super::lines::enable_intid_level(crate::gicdef::CNTV_PPI);
         GicStatus::Enabled { typer, gicd_iidr, gicr_typer_lo }
     }
 }
@@ -140,10 +144,12 @@ pub unsafe fn ap_cpu_interface_enable(ap_gicr_va: u64) {
     }
 }
 
-/// Disable Group-1 delivery on this PE before PSCI CPU_OFF. # C: O(1)
+/// Set this PE’s Group-1 interrupt delivery across CPU_OFF and refusal. # C: O(1)
 /// # SAFETY: caller runs on the target PE with IRQs masked.
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub unsafe fn cpu_interface_disable() {
-    // SAFETY: ICC_IGRPEN1_EL1 is local to this PE; zero blocks new IRQ delivery.
-    unsafe { core::arch::asm!("msr s3_0_c12_c12_7, xzr", "isb", options(nomem, nostack, preserves_flags)); }
+pub unsafe fn set_cpu_group1_enabled(enabled: bool) {
+    // SAFETY: ICC_IGRPEN1_EL1 is PE-local. ISB completes the group change
+    // before this PE enters PSCI or publishes its restored capabilities.
+    unsafe { core::arch::asm!("msr s3_0_c12_c12_7, {value}", "isb",
+        value = in(reg) u64::from(enabled), options(nostack, preserves_flags)); }
 }

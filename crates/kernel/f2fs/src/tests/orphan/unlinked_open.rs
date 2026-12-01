@@ -67,7 +67,7 @@ fn mounted() -> (Arc<F2fs>, Arc<SuperBlock>) {
 }
 
 /// A handle on `inode`, as `open` produces one. # C: O(1)
-fn open_file(inode: &InodeRef) -> (Arc<File>, Arc<Dentry>) {
+fn open_file(inode: &InodeRef) -> (vfs::FileRef, Arc<Dentry>) {
     let dentry = Dentry::new_root(inode.clone());
     (File::new(inode.clone(), dentry.clone(), OpenFlags::O_RDWR), dentry)
 }
@@ -143,6 +143,23 @@ fn a_handle_held_across_the_unlink_still_reads_what_it_wrote() {
 }
 
 #[test]
+fn a_memory_observer_does_not_pin_an_unlinked_inode() {
+    let (fs, sb) = mounted();
+    let root = sb.s_root_inode().unwrap();
+    let before = fs.volume.lock().valid_inode_count;
+    let created = root.create_child("observer", 0o600, &CreateCtx::root()).unwrap();
+    let observer = Arc::clone(&created);
+    drop(created);
+    assert_eq!(observer.i_count(), 0);
+
+    root.unlink_child("observer").unwrap();
+
+    assert_eq!(fs.volume.lock().valid_inode_count, before);
+    assert!(!fs.volume.lock().is_orphan(observer.ino() as u32));
+    assert_ne!(observer.i_state() & vfs::inode::I_CLEAR, 0);
+}
+
+#[test]
 fn the_last_reference_going_is_what_frees_the_unlinked_file() {
     let (fs, sb) = mounted();
     let root = sb.s_root_inode().expect("root");
@@ -172,7 +189,7 @@ fn the_last_reference_going_is_what_frees_the_unlinked_file() {
     // `drop_inode` (this inode has no links) -> `F2fsSuperOps::evict_inode`.
     drop(file);
     drop(dentry);
-    vfs::file::iput(inode);
+    drop(inode);
 
     {
         let v = fs.volume.lock();
@@ -249,7 +266,7 @@ fn a_name_arriving_before_the_last_reference_goes_saves_the_file() {
 
     drop(file);
     drop(dentry);
-    vfs::file::iput(inode);
+    drop(inode);
 
     let v = fs.volume.lock();
     assert!(v.read_inode(ino).is_ok(), "a file with a name was freed at eviction");

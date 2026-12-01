@@ -66,22 +66,13 @@ pub fn do_exit(status: i32) -> i64 {
     if sched::live::global().is_none() {
         return 0;
     }
-    if let Some(rq) = sched::live::global() {
-        // Mark prev Zombie + post SIGCHLD without bumping the
-        // rq.current strong count. `schedule()` below detects
-        // the Zombie state on prev and transfers the swap_current-
-        // returned Arc into ZOMBIES — that avoids the prior leak
-        // where the bumped Arc was permanently stranded on the
-        // dead task's kernel-stack frame inside `schedule()`.
-        let raw = rq.current.load(Ordering::Acquire);
-        if !raw.is_null() {
-            // SAFETY: rq.current was installed via Arc::into_raw and is non-null after install_global; the AtomicPtr's strong-ref-via-raw keeps the pointee alive across this borrow; we are running ON this task so no concurrent freer.
-            let task: &sched::Task = unsafe { &*raw };
+    if let Some(task) = sched::live::current() {
+        {
             task.debug_check_canary("sys_exit_current");
             task.nt_exception.clear();
             crate::nt_window::cleanup_thread_at_exit(task);
             crate::nt_native_thread::cleanup_at_exit(task);
-            sched::cpustat::exit_current(task);
+            sched::cpustat::settle_current_runtime();
             if task.thread_group.is_single_member() {
                 sched::timers::clear_process_timers(task);
             }
@@ -137,11 +128,8 @@ pub fn do_exit(status: i32) -> i64 {
             // cgroup v2 (`26§4`): drop the exiting task from its
             // cgroup so cgroup.procs / cgroup.events `populated`
             // reflect reality — systemd keys service liveness on it.
-            // A queued Landlock TSYNC task-work can no longer reach the
-            // return-to-user hook after do_exit. Retire its two barrier debts
-            // before publishing PF_EXITING so the initiator cannot hang.
-            sched::landlock_tsync::cancel_current_on_exit(task);
             sched::cgroup::exit_task(task);
+            sched::task_work::run(task);
             // Linux `do_exit` -> `acct_collect()` + `acct_process()`: BSD
             // process accounting appends one `acct_v3` record per exit. Runs
             // while the mm and fd table are still attached (the RSS figure and
@@ -245,10 +233,9 @@ pub fn do_exit(status: i32) -> i64 {
             // Registered io_uring rings hold file references of their own, so
             // they are released alongside the fd table — a ring must not
             // outlive the task that registered it by index.
-            task.io_uring_rings_drain();
-            // B13/B14: drop fd_table+mm at exit + reparent children to init.
-            // SAFETY: exiting task on this CPU; sole writer per single-mutator.
-            unsafe { task.replace_fd_table(None); task.replace_mm(None); }
+            crate::io_uring::cancel_task(task);
+            // SAFETY: this running task owns its MM slot; I/O access is drained.
+            unsafe { task.replace_mm(None); }
             // SysV shm creator teardown (Linux do_exit -> exit_shm, ordered
             // after exit_mm). Per-TASK, not per-group: `shmget` records the
             // creating thread, so a `pthread_exit` orphans exactly the segments
@@ -257,6 +244,11 @@ pub fn do_exit(status: i32) -> i64 {
             // it created and never shared is reclaimed here rather than leaking
             // until an explicit `IPC_RMID` that never comes.
             ipc::sysv_shm::exit_shm(task);
+            task.io_uring_rings_drain();
+            // SAFETY: this running task owns its descriptor-table slot, and
+            // its user mappings have retired before the open files close.
+            unsafe { task.replace_fd_table(None); }
+            task.exit_fs();
             // Linux `do_exit`: `if (group_dead) disassociate_ctty(1)`, after
             // the files and fs are gone and BEFORE the parent is notified. A
             // session leader's last thread hangs its terminal up — foreground
@@ -272,6 +264,8 @@ pub fn do_exit(status: i32) -> i64 {
             fs::tty_audit::on_group_exit(task);
             sched::live::run_disassociate_ctty(task);
             sched::live::reparent_children(task.tid);
+            task.release_exit_namespaces();
+            sched::task_work::close(task);
             sched::live::mark_done(task);
             // finish_exit inside mark_done retires the canonical group member.
             // Only the zero-live process state disconnects the shared transport.

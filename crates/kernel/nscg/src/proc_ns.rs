@@ -1,11 +1,12 @@
-// `/proc/<pid>/ns/<type>` real Inode (NsInode). Per `26§5`.
+// `/proc/<pid>/ns/<type>` magic links and their nsfs targets. Per `26§5`.
 //
-// open(/proc/self/ns/uts) yields a fd whose inode is an NsInode;
-// setns(fd, nstype) downcasts via Inode::as_any, validates kind
-// matches nstype, and installs the captured namespace in the caller.
+// The proc inode retains task identity without owning the namespace. Following
+// it snapshots the task's current namespace into an owning NsInode, so
+// open(/proc/self/ns/uts) yields a descriptor that remains valid after task
+// exit and setns(fd, nstype) can install that exact captured owner.
 
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use namespace_identity::{NamespaceKind, NamespacePin};
@@ -15,7 +16,7 @@ use network_namespace::NetworkNamespaceRef;
 use vfs::inode::InodeBuilder;
 use vfs::inode_ops::{default_inode_ops, mk_mode};
 use vfs::file_ops::default_file_ops;
-use vfs::{FileType, Ino, Inode, InodeOps, InodeRef, KResult, LinkTarget, VfsError, VfsPath};
+use vfs::{FileType, Ino, Inode, InodeOps, InodeHold, KResult, LinkTarget, VfsError, VfsPath};
 
 use crate::owner::NsOwner;
 
@@ -88,7 +89,7 @@ impl NsKind {
     }
 }
 
-/// Point-in-time concrete ownership snapshot held by a proc magic link or nsfd.
+/// Point-in-time concrete ownership snapshot held by an nsfs inode.
 pub struct NsInode {
     pub kind: NsKind,
     owner: NsOwner,
@@ -118,13 +119,25 @@ impl NsInode {
 /// `open("/proc/self/ns/net")` failed the same way, tripping the PrivateNetwork
 /// "does not support ... network namespace" path.
 struct NsLinkOps;
+
+/// Non-owning identity for a `/proc/<pid>/ns/<kind>` magic link. Linux keeps
+/// the target PID in the proc inode and acquires the namespace only while
+/// resolving the link into nsfs. Keeping a namespace owner here lets a cached
+/// proc dentry retain a dead mount namespace and its entire mount tree.
+struct ProcNsLink {
+    task: Weak<sched::Task>,
+    kind: NsKind,
+}
+
 impl InodeOps for NsLinkOps {
     /// `readlink(2)` text — Linux nsfs "<type>:[<inode>]". # C: O(1)
     fn readlink(&self, inode: &Inode) -> KResult<Vec<u8>> {
         use core::fmt::Write as _;
-        let d = inode.private::<NsInode>().ok_or(VfsError::Einval)?;
+        let link = inode.private::<ProcNsLink>().ok_or(VfsError::Einval)?;
+        let task = link.task.upgrade().ok_or(VfsError::Enoent)?;
+        let owner = owner_for(&task, link.kind)?;
         let mut s = String::new();
-        let _ = write!(s, "{}:[{}]", d.kind.proc_name(), d.ino());
+        let _ = write!(s, "{}:[{}]", link.kind.proc_name(), owner.ino());
         Ok(s.into_bytes())
     }
 
@@ -133,10 +146,12 @@ impl InodeOps for NsLinkOps {
     /// inode (nsfs owns no vfsmount in this tree; matches pipe/socket fds).
     /// # C: O(1)
     fn get_link(&self, inode: &Inode) -> KResult<LinkTarget> {
-        let d = inode.private::<NsInode>().ok_or(VfsError::Einval)?;
-        let target = ns_node(d);
-        let dentry = vfs::d_obtain_alias(target.clone());
-        Ok(LinkTarget::Jump(VfsPath { mnt_id: 0, dentry, inode: target, last_component: None }))
+        let link = inode.private::<ProcNsLink>().ok_or(VfsError::Einval)?;
+        let task = link.task.upgrade().ok_or(VfsError::Enoent)?;
+        let target = ns_node(&NsInode::new(link.kind, owner_for(&task, link.kind)?));
+        let inode = Arc::clone(&target);
+        let dentry = vfs::d_obtain_alias(target);
+        Ok(LinkTarget::Jump(VfsPath::new(0, dentry, inode, None)?))
     }
 }
 
@@ -144,14 +159,14 @@ impl InodeOps for NsLinkOps {
 /// inode whose `i_private` carries `(kind, id)` for `setns(2)` to downcast. Not
 /// a symlink (Linux nsfs files aren't links; only the `/proc/.../ns/<t>` entry
 /// is), so the walk terminates here instead of re-following. # C: O(1)
-fn ns_node(ns: &NsInode) -> InodeRef {
-    InodeBuilder::new(ns.ino(), mk_mode(FileType::Regular, 0o444), default_inode_ops(), default_file_ops())
+fn ns_node(ns: &NsInode) -> InodeHold {
+    InodeHold::adopt(InodeBuilder::new(ns.ino(), mk_mode(FileType::Regular, 0o444), default_inode_ops(), default_file_ops())
         .private(Arc::new(ns.clone_for_node()))
-        .build()
+        .build())
 }
 
 /// Build an nsfs node retaining a concrete network namespace owner. # C: O(1)
-pub fn net_ns_inode(namespace: NetworkNamespaceRef) -> InodeRef {
+pub fn net_ns_inode(namespace: NetworkNamespaceRef) -> InodeHold {
     let ns = NsInode::new(NsKind::Net, NsOwner::Net(namespace));
     ns_node(&ns)
 }
@@ -171,21 +186,20 @@ pub fn net_ns_from_fd(fdt: &vfs::FdTable, fd: i32) -> KResult<NetworkNamespaceRe
 /// Build an nsfs node retaining a concrete MOUNT namespace owner — the node a
 /// walk through `/proc/<pid>/ns/mnt` lands on, and the object a mark or a
 /// `setns` names when it says "that mount namespace". # C: O(1)
-pub fn mnt_ns_inode(namespace: vfs::mntns::MntNamespaceRef) -> InodeRef {
+pub fn mnt_ns_inode(namespace: vfs::mntns::MntNamespaceRef) -> InodeHold {
     let ns = NsInode::new(NsKind::Mnt, NsOwner::Mnt(namespace));
     ns_node(&ns)
 }
 
-/// Construct the `/proc/<pid>/ns/<type>` inode retaining `task`'s exact owner for
-/// `kind`. A `S_IFLNK` magic node (Linux nsfs): a walk through it jumps to
-/// [`ns_node`]; `readlink` yields the "<type>:[<ino>]" text; the captured
-/// the namespace in `i_private` for an `O_NOFOLLOW`/`O_PATH` `setns`.
+/// Construct the non-owning `/proc/<pid>/ns/<type>` magic link. A walk through
+/// it snapshots the task's then-current owner into [`ns_node`]; the proc inode
+/// itself retains only weak task identity, matching Linux `proc_ns_get_link`.
 /// Returns `ENOENT` when lookup races task namespace release. # C: O(1)
-pub fn ns_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
-    let ns = NsInode::new(kind, owner_for(task, kind)?);
-    Ok(InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777), Arc::new(NsLinkOps), default_file_ops())
-        .private(Arc::new(ns))
-        .build())
+pub fn proc_ns_inode_for(task: &Arc<sched::Task>, kind: NsKind) -> KResult<InodeHold> {
+    let ino = owner_for(task, kind)?.ino();
+    Ok(InodeHold::adopt(InodeBuilder::new(ino, mk_mode(FileType::Symlink, 0o777), Arc::new(NsLinkOps), default_file_ops())
+        .private(Arc::new(ProcNsLink { task: Arc::downgrade(task), kind }))
+        .build()))
 }
 
 /// The nsfs node a descriptor for `task`'s `kind` namespace refers to — what a
@@ -193,7 +207,7 @@ pub fn ns_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
 /// namespace-descriptor ioctls hand back without a procfs path in between.
 /// Same retained owner, so `setns(2)` downcasts it identically.
 /// Returns `ENOENT` when the lookup races task namespace release. # C: O(1)
-pub fn ns_fd_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeRef> {
+pub fn ns_fd_inode_for(task: &sched::Task, kind: NsKind) -> KResult<InodeHold> {
     Ok(ns_node(&NsInode::new(kind, owner_for(task, kind)?)))
 }
 
@@ -348,16 +362,12 @@ fn mntns_install(owner: &vfs::mntns::MntNamespaceRef, cur: &sched::Task) -> i64 
         return -(Errno::Esrch.as_i32() as i64);
     }
     // Resolve "/" in the namespace just installed.
-    let root = vfs::mntns::ns_root_id(ns_id)
-        .and_then(|mnt_id| vfs::mount::root_dentry_for_mount_id(mnt_id)
-            .and_then(|d| vfs::mount::root_for_mount_id(mnt_id).map(|ino| (mnt_id, d, ino))));
-    let Some((mnt_id, dentry, inode)) = root else {
+    let Some(path) = vfs::mount::root_path_for_ns(ns_id) else {
         // Revert to the old namespace rather than leave the caller in a
         // namespace whose root it cannot resolve (Linux's error arm).
         let _ = cur.replace_mount_namespace(old);
         return -(Errno::Einval.as_i32() as i64);
     };
-    let path = vfs::VfsPath { mnt_id, dentry, inode, last_component: None };
     cur.set_fs_root(alloc::string::String::from("/"), path.clone());
     cur.set_fs_cwd(alloc::string::String::from("/"), path);
     0

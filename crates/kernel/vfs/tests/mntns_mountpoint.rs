@@ -12,8 +12,6 @@
 //! This locks down the refcount lifecycle the mount engine (`mount.rs` attach /
 //! `detach.rs` umount) depends on but never exercises directly in `cargo test`.
 //!
-//! Own test binary → own copy of the vfs statics; single `#[test]` fn so the
-//! shared MOUNTPOINTS table is mutated single-threaded (no SERIAL guard needed).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -26,7 +24,7 @@ use vfs::{Dentry, FileType, InodeBuilder, InodeOps, InodeRef, KResult, VfsError,
 // keys on dentry identity (`Arc::as_ptr`), so the inode body is irrelevant.
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 fn make_dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(DirOps), default_file_ops()).build()
@@ -76,4 +74,27 @@ fn mountpoint_refcount_lifecycle() {
     assert_eq!(mp1c.m_count.load(Ordering::Acquire), 1, "fresh get → m_count 1");
     mntns::put_mountpoint(&mp1c);
     assert!(!mntns::is_registered_mountpoint(&d1), "cleanup: d1 unregistered again");
+}
+
+#[test]
+fn concurrent_mountpoint_holds_survive_flag_updates_and_last_put() {
+    let dentry = Dentry::new_root(make_dir(3));
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..2000 {
+                    let hold = mntns::get_mountpoint(&dentry);
+                    assert!(dentry.is_mounted());
+                    assert!(mntns::is_registered_mountpoint(&dentry));
+                    mntns::put_mountpoint(&hold);
+                }
+            });
+        }
+        for _ in 0..4000 {
+            dentry.set_referenced(true);
+            dentry.set_referenced(false);
+        }
+    });
+    assert!(!dentry.is_mounted());
+    assert!(!mntns::is_registered_mountpoint(&dentry));
 }

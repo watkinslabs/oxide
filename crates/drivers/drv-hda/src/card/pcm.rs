@@ -8,7 +8,7 @@ fn hex4(value: u32, out: &mut [u8; 4]) {
 }
 
 fn identity(owner: sound::SoundOwnerKey) -> sound::CardIdentity {
-    let vendor = with_device(owner, |device| device.vendor_id).unwrap_or(0);
+    let vendor = with_device(owner, |device| device.hda.primary_codec().map(|codec| codec.vendor_id)).flatten().unwrap_or(0);
     let mut components = [0u8; 13];
     components[..4].copy_from_slice(b"HDA:");
     let mut digits = [0u8; 4];

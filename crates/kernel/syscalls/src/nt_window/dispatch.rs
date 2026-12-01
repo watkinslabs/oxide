@@ -49,9 +49,7 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
     }
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
     if crate::nt_compositor::monitors_current().is_none() {
-        input::set_native_key_hook(Some(route_hardware_key));
-        input::set_native_rel_hook(Some(route_hardware_rel));
-        input::set_native_mouse_hook(Some(route_hardware_mouse));
+        native_input::install();
     }
     let group = Arc::clone(&cur.thread_group);
     loop {

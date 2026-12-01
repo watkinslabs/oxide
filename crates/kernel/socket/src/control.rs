@@ -9,7 +9,7 @@ const SCM_RIGHTS: i32 = 1;
 const SCM_CREDENTIALS: i32 = 2;
 
 pub(crate) struct Scm {
-    files: Vec<Arc<vfs::File>>,
+    files: Vec<vfs::FileRef>,
     creds: Option<net::sock::SenderCreds>,
 }
 

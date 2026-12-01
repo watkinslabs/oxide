@@ -102,15 +102,14 @@ bitflags::bitflags! {
 pub struct PageMeta {
     pub refcount:   AtomicU32,
     pub flags:      AtomicU32,
+    /// Number of live user PTEs referencing this frame.
+    pub mapcount: AtomicU32,
     /// Diagnostic-only holder for `LOCKED`. Zero means boot/interrupt context
     /// or no recorded task; normal lock semantics remain solely in `flags`.
     #[cfg(feature = "debug-watchdog")]
     pub lock_owner: AtomicU32,
     pub mapping:    AtomicPtr<()>,
-    pub page_index: AtomicU32,
-    /// Live user-PTE count (Linux `page->_mapcount`). Distinct from
-    /// `refcount`; occupies the former 4-byte pad.
-    pub mapcount:   AtomicU32,
+    pub page_index: AtomicU64,
     /// Owning cgroup-v2 id for anonymous memory. Zero is unowned/non-anon;
     /// the root cgroup has a nonzero identifier.
     pub memcg:      AtomicU64,
@@ -154,7 +153,7 @@ impl PageMeta {
             #[cfg(feature = "debug-watchdog")]
             lock_owner: AtomicU32::new(0),
             mapping:    AtomicPtr::new(core::ptr::null_mut()),
-            page_index: AtomicU32::new(0),
+            page_index: AtomicU64::new(0),
             mapcount:   AtomicU32::new(0),
             memcg:      AtomicU64::new(cgroup::NO_MEMCG),
             lru_prev:   AtomicU64::new(u64::MAX),
@@ -219,6 +218,13 @@ impl PageMetaArr {
     /// # C: O(1)
     pub fn inc_ref(&self, pfn: Pfn) -> Option<u32> {
         Some(self.get(pfn)?.refcount.fetch_add(1, Ordering::AcqRel))
+    }
+
+    /// Take a non-PTE reference without reviving a page committed to final free.
+    /// # C: O(1) uncontended
+    pub(crate) fn try_get_live_ref(&self, pfn: Pfn) -> bool {
+        self.get(pfn).is_some_and(|page| page.refcount.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |count| if count == 0 { None } else { count.checked_add(1) }).is_ok())
     }
 
     /// Atomic refcount decrement. Returns the new value, or `None` if
@@ -370,14 +376,14 @@ impl PageMetaArr {
     /// Set the page_index — the page-aligned VA offset within the
     /// originating VMA. Per Linux `struct page->index`.
     /// # C: O(1)
-    pub fn set_page_index(&self, pfn: Pfn, idx: u32) -> Option<()> {
+    pub fn set_page_index(&self, pfn: Pfn, idx: u64) -> Option<()> {
         self.get(pfn)?.page_index.store(idx, Ordering::Release);
         Some(())
     }
 
     /// Snapshot of `page_index`.
     /// # C: O(1)
-    pub fn page_index(&self, pfn: Pfn) -> Option<u32> {
+    pub fn page_index(&self, pfn: Pfn) -> Option<u64> {
         Some(self.get(pfn)?.page_index.load(Ordering::Acquire))
     }
 

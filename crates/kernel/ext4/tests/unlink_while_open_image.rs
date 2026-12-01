@@ -31,10 +31,14 @@ const SECTOR: u32 = 512;
 const PAGE_SIZE: usize = 4096;
 
 fn build_disk() -> (Arc<dyn BlockDevice>, u64) {
-    let cap = (IMAGE.len() as u64) / (SECTOR as u64);
+    build_disk_with_image(IMAGE)
+}
+
+fn build_disk_with_image(image: &[u8]) -> (Arc<dyn BlockDevice>, u64) {
+    let cap = (image.len() as u64) / (SECTOR as u64);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
     let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: IMAGE.to_vec(), ..Default::default() };
+        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image.to_vec(), ..Default::default() };
     disk.submit_sync(&mut req).expect("seed memdisk");
     (disk, cap)
 }
@@ -48,7 +52,7 @@ fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<Super
     (m, sb)
 }
 
-fn open_file(inode: &InodeRef) -> (Arc<File>, Arc<Dentry>) {
+fn open_file(inode: &InodeRef) -> (vfs::FileRef, Arc<Dentry>) {
     let dentry = Dentry::new_root(inode.clone());
     (File::new(inode.clone(), dentry.clone(), OpenFlags::O_RDWR), dentry)
 }
@@ -205,7 +209,7 @@ fn last_close_frees_the_inode_and_leaves_the_image_fsck_clean() {
         // -> `ext4_evict_inode`, which is what actually frees.
         drop(file);
         drop(dentry);
-        vfs::file::iput(inode);
+        drop(inode);
 
         assert_eq!(m.state().mount.state_free_blocks(), pre_blocks, "blocks returned on last close");
         assert_eq!(m.state().mount.state_free_inodes(), pre_inodes, "inode returned on last close");
@@ -256,7 +260,7 @@ fn final_eviction_discards_dirty_mmap_pages_before_reusing_storage() {
         root.unlink_child("dconf.tmp").expect("unlink victim");
         drop(file);
         drop(dentry);
-        vfs::file::iput(inode);
+        drop(inode);
 
         // Final eviction must return every inode/block charge.  A late dirty
         // write through the freed inode consumes a block again and fails this
@@ -298,4 +302,115 @@ fn an_orphan_still_held_at_umount_is_reaped_and_the_image_stays_clean() {
         // Everything drops here, mount included.
     }
     assert_fsck_clean(&disk, cap, "after an orphan survived to umount");
+}
+
+#[test]
+fn nojournal_unlink_preserves_open_fd_until_eviction_without_persistent_record() {
+    let (disk, cap) = build_disk_with_image(include_bytes!("mini.img"));
+    {
+        let (m, sb) = mount(disk.clone());
+        let free = m.state().mount.state_free_inodes();
+        let root = sb.s_root_inode().unwrap();
+        let inode = root.create_child("alive", 0o600, &CreateCtx::root()).unwrap();
+        let (fd, dentry) = open_file(&inode);
+        fd.pwrite(b"alive", 0).unwrap();
+        root.unlink_child("alive").unwrap();
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+        assert_eq!(m.state().mount.state_free_inodes(), free - 1);
+        let mut bytes = [0; 5];
+        assert_eq!(fd.pread(&mut bytes, 0).unwrap(), 5);
+        assert_eq!(&bytes, b"alive");
+        drop(fd);
+        drop(dentry);
+        drop(inode);
+        assert_eq!(m.state().mount.state_free_inodes(), free);
+        assert_eq!(m.state().mount.read_sb_last_orphan().unwrap(), 0);
+    }
+    assert_fsck_clean(&disk, cap, "no-journal unlink and final close");
+}
+
+#[test]
+fn repeated_orphan_add_at_tail_keeps_chain_acyclic() {
+    let (disk, _) = build_disk();
+    let m = ext4::Mount::open(disk).unwrap();
+    let tail = m.create_anonymous(2, 0o600).unwrap();
+    let head = m.create_anonymous(2, 0o600).unwrap();
+    m.orphan_add(tail).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), head);
+    m.free_orphan_inode(tail).unwrap();
+    m.free_orphan_inode(head).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    let (before, _) = m.read_inode_bytes(tail).unwrap();
+    m.orphan_del(tail).unwrap();
+    let (after, _) = m.read_inode_bytes(tail).unwrap();
+    assert_eq!(before, after, "deletion time of a released inode is preserved");
+}
+
+#[test]
+fn concurrent_batch_additions_preserve_both_orphans() {
+    let (disk, _) = build_disk();
+    let m = ext4::Mount::open(disk).unwrap();
+    let a = m.create_file(2, b"first", 0o600, 0, 0).unwrap();
+    let b = m.create_file(2, b"second", 0o600, 0, 0).unwrap();
+    m.begin_batch();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for ino in [a, b] {
+            let (m, barrier) = (&m, &barrier);
+            scope.spawn(move || { barrier.wait(); m.orphan_add(ino).unwrap(); });
+        }
+    });
+    let head = m.read_sb_last_orphan().unwrap();
+    assert!([a, b].contains(&head));
+    m.orphan_del(head).unwrap();
+    let tail = if head == a { b } else { a };
+    assert_eq!(m.read_sb_last_orphan().unwrap(), tail);
+    m.orphan_del(tail).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    m.commit_batch().unwrap();
+}
+
+#[path = "unlink_while_open_image/directory.rs"]
+mod directory;
+
+#[test]
+fn failed_final_orphan_eviction_retains_recovery_and_reports_writeback_error() {
+    let (disk, _) = build_disk();
+    let (fs, sb) = mount(disk);
+    let st = fs.state();
+    let m = &st.mount;
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    m.write_at(ino, 0, &[0x39; 1024]).unwrap();
+    m.commit_batch().unwrap();
+    st.orphan_insert(ino);
+    let inode = st.wrap_any_ino(ino).unwrap();
+    assert_eq!(inode.i_count(), 1);
+    let file_cursor = inode.wb_err().sample();
+    let fs_cursor = sb.s_wb_err.sample();
+    m.fail_next_free_block_for_tests();
+    let observer = Arc::clone(&inode);
+    drop(inode);
+    let inode = observer;
+    assert_eq!(inode.i_count(), 0);
+    assert_ne!(inode.i_state() & vfs::inode::I_CLEAR, 0, "failed disk reclaim still clears the in-core inode");
+    assert!(st.orphan_contains(ino));
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+    assert!(inode.wb_err().check(file_cursor), "final reclaim failure must survive inode eviction");
+    assert!(sb.s_wb_err.check(fs_cursor), "syncfs must observe a failure whose inode was evicted");
+}
+
+#[test]
+fn uncounted_memory_observer_does_not_defer_unlinked_inode_eviction() {
+    let (disk, _) = build_disk();
+    let (fs, sb) = mount(disk);
+    let root = sb.s_root_inode().unwrap();
+    let free = fs.state().mount.state_free_inodes();
+    let created = root.create_child("uncounted", 0o600, &CreateCtx::root()).unwrap();
+    let observer = created.inode().clone();
+    drop(created);
+    assert_eq!(observer.i_count(), 0);
+    root.unlink_child("uncounted").unwrap();
+    assert_eq!(fs.state().mount.state_free_inodes(), free);
+    assert_ne!(observer.i_state() & vfs::inode::I_CLEAR, 0, "the canonical last-put owner clears the cached inode");
+    assert!(sb.ilookup(observer.ino()).is_none());
 }

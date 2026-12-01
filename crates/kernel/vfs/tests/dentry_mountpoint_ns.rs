@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use vfs::fs::FileSystem;
-use vfs::{FileType, InodeRef};
+use vfs::{FileType};
 
 mod common;
 
@@ -29,9 +29,9 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
-    fn root(&self) -> Option<InodeRef> {
-        Some(vfs::InodeBuilder::new(self.ino, vfs::mk_mode(FileType::Directory, 0o755),
-            vfs::default_inode_ops(), vfs::default_file_ops()).build())
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(vfs::InodeBuilder::new(self.ino, vfs::mk_mode(FileType::Directory, 0o755),
+            vfs::default_inode_ops(), vfs::default_file_ops()).build()))
     }
 }
 fn fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(TFs { ino }) }

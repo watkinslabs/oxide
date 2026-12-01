@@ -295,7 +295,7 @@ struct NetlinkBatch {
 }
 
 impl BatchIo for NetlinkBatch {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> KResult<vfs::FileRef> {
         let namespace = network_namespace::initial();
         let endpoint = Arc::new(netlink::NetlinkSocket::new(netlink::proto::NETLINK_ROUTE, &namespace));
         let inode = netlink::make_netlink_socket_inode(endpoint);

@@ -1,6 +1,6 @@
-use alloc::sync::Arc;
 
-use vfs::{FdTable, File, KResult};
+
+use vfs::{FdTable, KResult};
 
 /// Duplicate one descriptor after retaining its open-file description. # C: O(fd words)
 pub(crate) fn duplicate_fd(
@@ -36,14 +36,14 @@ fn run_post_pin_hook() {
 }
 
 /// Retain the source open-file description once for F_DUPFD*. # C: O(1)
-pub(crate) fn pin_duplicate_source(fdt: &FdTable, fd: i32) -> KResult<Arc<File>> {
+pub(crate) fn pin_duplicate_source(fdt: &FdTable, fd: i32) -> KResult<vfs::FileRef> {
     fdt.get(fd)
 }
 
 /// Publish a duplicate of the retained source with descriptor flags atomically. # C: O(fd words)
 pub(crate) fn publish_duplicate(
     fdt: &FdTable,
-    file: &Arc<File>,
+    file: &vfs::FileRef,
     min: i32,
     cloexec: bool,
     limit: usize,

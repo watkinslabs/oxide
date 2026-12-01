@@ -21,7 +21,7 @@ struct GcState {
 
 struct GcNodeInner {
     id: u64,
-    file: Spinlock<Option<Weak<vfs::File>>, GcLockClass>,
+    file: Spinlock<Option<vfs::WeakFile>, GcLockClass>,
     pins: AtomicUsize,
 }
 
@@ -41,7 +41,7 @@ struct GcBatch {
     receiver: AtomicU64,
     targets: Vec<Option<u64>>,
     edges: usize,
-    files: Spinlock<Vec<Arc<vfs::File>>, GcLockClass>,
+    files: Spinlock<Vec<vfs::FileRef>, GcLockClass>,
     registered: AtomicBool,
 }
 
@@ -75,12 +75,12 @@ impl GcNode {
     /// `sk->sk_socket->file`), while one is bound. `None` for a socket
     /// userspace holds no descriptor for, which is exactly the case Linux's
     /// `sk_send_sigurg` skips. # C: O(1)
-    pub fn owner_file(&self) -> Option<Arc<vfs::File>> {
+    pub fn owner_file(&self) -> Option<vfs::FileRef> {
         self.0.file.lock().as_ref().and_then(Weak::upgrade)
     }
 
     #[cfg(test)]
-    pub(crate) fn is_bound_to(&self, file: &Arc<vfs::File>) -> bool {
+    pub(crate) fn is_bound_to(&self, file: &vfs::FileRef) -> bool {
         self.0.file.lock().as_ref().and_then(Weak::upgrade)
             .is_some_and(|bound| Arc::ptr_eq(&bound, file))
     }
@@ -99,18 +99,18 @@ impl Drop for GcPin {
 
 impl GcRights {
     /// Build a batch whose files are not AF_UNIX graph edges. # C: O(files)
-    pub fn from_files(files: Vec<Arc<vfs::File>>) -> Self {
+    pub fn from_files(files: Vec<vfs::FileRef>) -> Self {
         let targets = (0..files.len()).map(|_| None).collect();
         Self::new_inner(files, targets)
     }
 
     /// Build one aligned file/AF_UNIX-target batch. # C: O(files)
-    pub fn new(files: Vec<Arc<vfs::File>>, targets: Vec<Option<GcNode>>) -> Result<Self, ()> {
+    pub fn new(files: Vec<vfs::FileRef>, targets: Vec<Option<GcNode>>) -> Result<Self, ()> {
         if files.len() != targets.len() { return Err(()); }
         Ok(Self::new_inner(files, targets.into_iter().map(|n| n.map(|n| n.id())).collect()))
     }
 
-    fn new_inner(files: Vec<Arc<vfs::File>>, targets: Vec<Option<u64>>) -> Self {
+    fn new_inner(files: Vec<vfs::FileRef>, targets: Vec<Option<u64>>) -> Self {
         if files.is_empty() { return Self(None); }
         let edges = targets.iter().filter(|target| target.is_some()).count();
         Self(Some(Arc::new(GcBatch {
@@ -130,7 +130,7 @@ impl GcRights {
     }
 
     /// Move every file out of this batch as one unit. # C: O(1)
-    pub fn take_files(&self) -> Vec<Arc<vfs::File>> {
+    pub fn take_files(&self) -> Vec<vfs::FileRef> {
         let Some(batch) = self.0.as_ref() else { return Vec::new(); };
         let _gc = GC.lock();
         let files = core::mem::take(&mut *batch.files.lock());
@@ -141,7 +141,7 @@ impl GcRights {
     }
 
     /// Clone file references without consuming this queued rights batch. # C: O(files)
-    pub fn clone_files(&self) -> Vec<Arc<vfs::File>> {
+    pub fn clone_files(&self) -> Vec<vfs::FileRef> {
         self.0.as_ref().map(|batch| batch.files.lock().clone()).unwrap_or_default()
     }
 
@@ -164,7 +164,7 @@ impl Drop for GcBatch {
 }
 
 /// Bind a socket open-file description to its receive queue and install GC. # C: O(1)
-pub fn register_file(file: &Arc<vfs::File>, receiver: &GcNode) {
+pub fn register_file(file: &vfs::FileRef, receiver: &GcNode) {
     *receiver.0.file.lock() = Some(Arc::downgrade(file));
     if HOOK_SET.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         vfs::set_file_ref_drop_hook(collect);
@@ -175,7 +175,7 @@ pub fn register_file(file: &Arc<vfs::File>, receiver: &GcNode) {
 // Operates on `crate::sock::InetSocket`; shares the `sock` module's cfg gate so a
 // plain host build (no `hosted`/`test`, not the kernel target) still compiles.
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub fn bind_file(file: &Arc<vfs::File>, sock: &crate::sock::InetSocket) -> bool {
+pub fn bind_file(file: &vfs::FileRef, sock: &crate::sock::InetSocket) -> bool {
     use crate::sock::SockKind;
     sock.set_file(file);
     let receiver = match &*sock.kind.lock() {
@@ -190,7 +190,7 @@ pub fn bind_file(file: &Arc<vfs::File>, sock: &crate::sock::InetSocket) -> bool 
 }
 
 /// Classify each passed file against the canonical AF_UNIX file bindings. # C: O(files * sockets)
-pub fn classify_files(files: Vec<Arc<vfs::File>>) -> GcRights {
+pub fn classify_files(files: Vec<vfs::FileRef>) -> GcRights {
     let bindings: Vec<(usize, GcNode)> = {
         let gc = GC.lock();
         gc.nodes.iter().filter_map(Weak::upgrade).filter_map(|node| {
@@ -286,7 +286,7 @@ pub(crate) fn test_recover_collection_after_unwind() {
 
 fn collect_once() {
     if INFLIGHT.load(Ordering::Acquire) == 0 { return; }
-    let mut drop_later: Vec<Vec<Arc<vfs::File>>> = Vec::new();
+    let mut drop_later: Vec<Vec<vfs::FileRef>> = Vec::new();
     {
         let mut gc = GC.lock();
         let nodes: Vec<Arc<GcNodeInner>> = gc.nodes.iter().filter_map(Weak::upgrade).collect();

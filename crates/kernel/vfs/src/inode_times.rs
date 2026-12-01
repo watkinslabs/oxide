@@ -158,3 +158,15 @@ pub fn current_time(inode: &crate::inode::Inode, now_ns: u64) -> Timespec64 {
 pub fn inode_set_ctime_current(inode: &crate::InodeRef, now_ns: u64) -> Timespec64 {
     current_time(&**inode, now_ns)
 }
+
+/// Update a modified regular file through its filesystem or lazytime writeback.
+/// Buffered writes and shared write faults use the same clock and version flags.
+/// # C: O(1) plus filesystem metadata I/O
+pub fn file_update_time(inode: &crate::InodeRef) {
+    if inode.file_type() != crate::FileType::Regular { return; }
+    let raw = realtime_now_ns();
+    if raw == 0 { return; }
+    let now = current_time(inode, raw);
+    let _ = crate::writeback::inode_update_time(
+        inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
+}

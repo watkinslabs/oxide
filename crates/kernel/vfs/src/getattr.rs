@@ -9,6 +9,7 @@
 extern crate alloc;
 use crate::idmap::Idmap;
 use crate::inode::Inode;
+use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
 use crate::types::FileType;
 
@@ -123,7 +124,7 @@ pub struct Kstat {
     /// Creation time; `None` (and no `STATX_BTIME` in `result_mask`) on a
     /// backend that stores none.
     pub btime: Option<Timespec64>,
-    pub fsid: u64,
+    pub dev: crate::Devt,
     pub change_cookie: u64,
     /// Direct-I/O memory-buffer alignment, valid only with `STATX_DIOALIGN` in
     /// `result_mask`.
@@ -149,21 +150,8 @@ pub const fn encode_dev(major: u32, minor: u32) -> u32 {
     (minor & 0xff) | ((major & 0xfff) << 8) | ((minor & !0xff) << 12)
 }
 
-/// Map a filesystem identity (`Inode::fsid()` / `SuperBlock::s_dev`) to the
-/// Linux `dev_t` userspace sees in `st_dev` — THE single transform `stat`/
-/// `statx` apply (`syscalls::namei_common::fsid_to_dev` delegates here).
-/// Reproducing it outside the stat path lets a subsystem match the `st_dev`
-/// userspace holds: autofs `AUTOFS_DEV_IOCTL_OPENMOUNT` carries the `devid`
-/// systemd took from `fstat`, so the autofs registry MUST key on this
-/// user-visible dev — not the raw identity, which neither equals the encoded
-/// `st_dev` nor fits the ioctl's `__u32` devid field.
-///
-/// Linux-faithful path (no more hash): the identity is resolved to a REAL anon
-/// `dev_t` `(major 0, unique minor)` by [`crate::superblock::st_dev_for_fsid`]
-/// (the `get_anon_bdev`/`unnamed_dev_ida` model every nodev filesystem uses),
-/// then `huge_encode_dev`'d to the 64-bit user wire form — exactly what
-/// `/proc/mounts` shows as `0:NN` for a nodev fs. Distinct per filesystem,
-/// stable across a boot, always `<= u32::MAX`. # C: O(log N_fs)
+/// Encode a detached synthetic inode's filesystem identity for userspace.
+/// Mounted inodes use their superblock's device directly. # C: O(log N_fs)
 pub fn fsid_to_dev(fsid: u64) -> u64 {
     crate::devnode::huge_encode_dev(st_dev_for_fsid(fsid))
 }
@@ -306,6 +294,13 @@ pub fn default_perm_for(ft: FileType) -> u16 {
 /// the mount `idmap` to the owner ids. An identity idmap returns the raw fs ids,
 /// so the output is byte-identical to the pre-idmap stat path. # C: O(1)
 pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
+    let sb = inode.i_sb();
+    generic_fillattr_with_super(inode, idmap, sb.as_deref())
+}
+
+/// Fill attributes using the owning superblock pinned for this inode operation.
+/// A detached inode uses its own block size and synthetic identity. # C: O(1)
+pub fn generic_fillattr_with_super(inode: &Inode, idmap: &Idmap, sb: Option<&SuperBlock>) -> Kstat {
     let ft = inode.file_type();
     // ONE place builds the `S_IFMT` half of the mode: `FileType::to_ifmt`
     // (shared with `Inode::i_mode`). `st_rdev` is only meaningful for device
@@ -323,7 +318,9 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
     // reports its mount's block size. `blksize()` is only the fallback for
     // SB-less anon inodes (pidfd/pipe/socket — pending D35's anon SB). The same
     // effective allocation unit also drives `st_blocks` (see `blocks_for`).
-    let bsize: u32 = inode.i_sb().map(|s| s.s_blocksize).unwrap_or_else(|| inode.blksize());
+    let bsize = inode.blksize_with_super(sb);
+    let size = inode.size();
+    let blocks = inode.blocks();
     // `stx_btime` is only valid when the inode stores a real creation time.
     // Linux omits `STATX_BTIME` from `stx_mask` otherwise (it does NOT fall
     // back to ctime) — pseudo-fs without an `i_crtime` leave the bit clear.
@@ -345,7 +342,7 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         uid:      idmap.map_out_uid(raw_uid),
         gid:      idmap.map_out_gid(raw_gid),
         rdev,
-        size:     inode.size(),
+        size,
         blksize:  bsize,
         // Linux `generic_fillattr`: `stat->blocks = inode->i_blocks`. A backend
         // that maintains a real `i_blocks` (sparse/preallocated extents) reports
@@ -353,12 +350,12 @@ pub fn generic_fillattr(inode: &Inode, idmap: &Idmap) -> Kstat {
         // size-rounded estimate (`blocks_for`). The old code ALWAYS estimated,
         // silently discarding a stored `i_blocks` — wrong for a sparse file
         // (over-count) or a file with preallocation past EOF (under-count). D20.
-        blocks:   if inode.blocks() != 0 { inode.blocks() } else { blocks_for(inode.size(), bsize) },
+        blocks:   if blocks != 0 { blocks } else { blocks_for(size, bsize) },
         atime:    inode.atime().unwrap_or_default(),
         mtime:    inode.mtime().unwrap_or_default(),
         ctime:    inode.ctime().unwrap_or_default(),
         btime,
-        fsid:     inode.fsid(),
+        dev:      inode.stat_dev_with_super(sb),
         // `change_cookie` is NOT filled here: querying the i_version latches the
         // QUERIED flag, a side effect a plain stat must avoid. Only the
         // request-mask-gated `vfs_getattr_mask` populates it (Linux gates the
@@ -404,8 +401,8 @@ pub fn blocks_for(size: u64, bsize: u32) -> u64 {
 ///   and BOTH are advertised in `attributes_mask` unconditionally
 ///   — a clear bit then means "not an automount", not
 ///   "unknown". # C: O(1)
-fn vfs_getattr_post(inode: &crate::inode::InodeRef, st: &mut Kstat) {
-    if inode.i_sb().map(|s| s.s_flags() & crate::superblock::SB_NOATIME != 0).unwrap_or(false) {
+fn vfs_getattr_post(inode: &Inode, sb: Option<&SuperBlock>, st: &mut Kstat) {
+    if sb.is_some_and(|s| s.s_flags() & crate::superblock::SB_NOATIME != 0) {
         st.result_mask &= !STATX_ATIME;
     }
     if inode.i_op().is_automount(inode) { st.attributes |= STATX_ATTR_AUTOMOUNT; }
@@ -413,30 +410,36 @@ fn vfs_getattr_post(inode: &crate::inode::InodeRef, st: &mut Kstat) {
     st.attributes_mask |= KSTAT_ATTR_VFS_LEVEL;
 }
 
-/// `vfs_getattr`: the stat-family entry that dispatches to
-/// `i_op->getattr` (override) or `generic_fillattr` (default), then applies the
-/// VFS-level mask/attribute rules in [`vfs_getattr_post`]. # C: O(1)
-pub fn vfs_getattr(inode: &crate::inode::InodeRef, idmap: &Idmap) -> Kstat {
-    let mut st = inode.getattr(idmap);
-    vfs_getattr_post(inode, &mut st);
-    st
+/// Target inode metadata authorization for stat-family operations.
+pub type InodeGetattrHook = fn(&crate::Dentry, &crate::InodeRef) -> crate::KResult<()>;
+static GETATTR_HOOK: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Publish the LSM dispatcher during filesystem initialization. # C: O(1)
+pub fn set_inode_getattr_hook(hook: InodeGetattrHook) {
+    GETATTR_HOOK.store(hook as *mut (), core::sync::atomic::Ordering::Release);
 }
 
-/// `vfs_getattr` with the statx `request_mask` honored for the request-gated
-/// fields (Linux `vfs_getattr_nosec`). Runs the base `i_op->getattr` then, when
-/// `STATX_CHANGE_COOKIE` is requested AND the inode carries an `i_version`
-/// (`IS_I_VERSION`), fills `change_cookie` from `inode_query_iversion` and sets
-/// the result bit. The query LATCHES the inode's QUERIED flag so the next
-/// modification is guaranteed to bump the version — which is exactly why this is
-/// gated on the request mask and not done in the unconditional
-/// `generic_fillattr`. # C: O(1)
-pub fn vfs_getattr_mask(inode: &crate::inode::InodeRef, idmap: &Idmap,
-                        request_mask: u32, query_flags: u32) -> Kstat {
-    let mut st = inode.getattr_mask(idmap, request_mask, query_flags);
-    vfs_getattr_post(inode, &mut st);
+/// Read basic stat fields after checking the resolved target. # C: O(1) cached
+pub fn vfs_getattr(dentry: &crate::Dentry, inode: &crate::InodeRef, idmap: &Idmap) -> crate::KResult<Kstat> {
+    vfs_getattr_mask(dentry, inode, idmap, STATX_BASIC_STATS, 0)
+}
+
+/// Authorize metadata access before calling the filesystem or latching a queried version.
+pub fn vfs_getattr_mask(dentry: &crate::Dentry, inode: &crate::InodeRef, idmap: &Idmap,
+                        request_mask: u32, query_flags: u32) -> crate::KResult<Kstat> {
+    let hook = GETATTR_HOOK.load(core::sync::atomic::Ordering::Acquire);
+    if !hook.is_null() && inode.i_flags() & crate::inode::S_PRIVATE == 0 {
+        // SAFETY: the installer publishes only permanent InodeGetattrHook function pointers.
+        let check: InodeGetattrHook = unsafe { core::mem::transmute(hook) };
+        check(dentry, inode)?;
+    }
+    let sb = inode.i_sb();
+    let mut st = inode.i_op().getattr(inode, idmap, sb.as_deref(), request_mask, query_flags);
+    vfs_getattr_post(inode, sb.as_deref(), &mut st);
     if request_mask & STATX_CHANGE_COOKIE != 0 && inode.i_version_raw().is_some() {
         st.change_cookie = crate::inode::inode_query_iversion(inode.as_ref());
         st.result_mask |= STATX_CHANGE_COOKIE;
     }
-    st
+    Ok(st)
 }

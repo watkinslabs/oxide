@@ -15,7 +15,7 @@ mod runtime;
 // the user-visible half of `timer_create(2)`.
 pub mod signal;
 pub(crate) mod sigevent;
-pub mod slots;
+pub use crate::timer_model::slots;
 // CPU-time clock_nanosleep rules. NOT gated: the admission ladder and the
 // interrupted-return split are the user-visible contract.
 pub mod cpu_nanosleep;
@@ -24,6 +24,8 @@ mod syscalls;
 mod uapi;
 
 pub use clock::{cpu_clock_sample_ns, cpu_clock_valid};
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use runtime::consume_accounting_tick;
 pub use runtime::{account_cpu_tick, clear_process_timers, clock_was_set, posixtimer_rearm,
     install_clock_was_set_hook, install_deadline_programmer, next_interrupt_deadline,
     reprogram_local, reprogram_posix_timers, wall_timer_interrupt, ACCOUNTING_TICK_NS};

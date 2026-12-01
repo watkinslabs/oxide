@@ -52,7 +52,7 @@ pub fn claim_target(name: &str) -> Option<DeviceClaim> {
 /// Resolve and atomically claim any canonical block-device spelling accepted
 /// by the boot root-device parser. # C: O(disks + partitions)
 pub fn claim_target_spec(value: &[u8]) -> Option<DeviceClaim> {
-    let (disk, dev) = resolve_root_owner(value)?;
+    let (disk, dev, _) = resolve_root_owner(value)?;
     // SAFETY: holder admission is process-context lifecycle work and uses the
     // same exclusion as name-based whole-disk and partition claims.
     let mut life = unsafe { disk.life.lock() };

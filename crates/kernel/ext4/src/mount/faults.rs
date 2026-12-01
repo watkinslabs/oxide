@@ -7,6 +7,7 @@ pub(crate) struct HostedFaults {
     pub(crate) alloc_block_after: AtomicU32,
     pub(crate) next_free_block:  AtomicBool,
     pub(crate) free_block_after: AtomicU32,
+    pub(crate) free_failures: AtomicU32,
     pub(crate) next_inode_write: AtomicBool,
     pub(crate) inode_write_after: AtomicU32,
     pub(crate) inode_write_ino: AtomicU32,
@@ -16,9 +17,10 @@ pub(crate) struct HostedFaults {
     pub(crate) next_inode_read: AtomicBool,
     pub(crate) inode_read_after: AtomicU32,
     pub(crate) inode_reads: AtomicU32,
+    pub(crate) metadata_reads: AtomicU32,
     pub(crate) next_extent_write: AtomicBool,
     pub(crate) extent_write_after: AtomicU32,
-    pub(crate) next_data_write:  AtomicBool,
+    pub(crate) data_write_after: AtomicU32,
     pub(crate) next_quota_info_write: AtomicBool,
     pub(crate) quota_info_write_after: AtomicU32,
     pub(crate) next_quota_record_write: AtomicBool,
@@ -35,6 +37,7 @@ impl HostedFaults {
             alloc_block_after: AtomicU32::new(0),
             next_free_block: AtomicBool::new(false),
             free_block_after: AtomicU32::new(0),
+            free_failures: AtomicU32::new(0),
             next_inode_write: AtomicBool::new(false),
             inode_write_after: AtomicU32::new(0),
             inode_write_ino: AtomicU32::new(0),
@@ -44,9 +47,10 @@ impl HostedFaults {
             next_inode_read: AtomicBool::new(false),
             inode_read_after: AtomicU32::new(0),
             inode_reads: AtomicU32::new(0),
+            metadata_reads: AtomicU32::new(0),
             next_extent_write: AtomicBool::new(false),
             extent_write_after: AtomicU32::new(0),
-            next_data_write: AtomicBool::new(false),
+            data_write_after: AtomicU32::new(0),
             next_quota_info_write: AtomicBool::new(false),
             quota_info_write_after: AtomicU32::new(0),
             next_quota_record_write: AtomicBool::new(false),
@@ -59,6 +63,19 @@ impl HostedFaults {
 }
 
 impl Mount {
+    /// Observe availability of the existing activation writer. # C: O(1)
+    pub fn quota_activation_write_available_for_tests(&self) -> bool {
+        self.quota_activation.try_write().is_some()
+    }
+
+    /// Hosted observation: reset canonical metadata lookup requests, including
+    /// cache hits. # C: O(1)
+    pub fn reset_metadata_read_count_for_tests(&self) { self.faults.metadata_reads.store(0, Ordering::Release); }
+
+    /// Hosted observation: canonical metadata lookup requests since reset.
+    /// # C: O(1)
+    pub fn metadata_read_count_for_tests(&self) -> u32 { self.faults.metadata_reads.load(Ordering::Acquire) }
+
     /// Hosted-test hook: fail the next block-allocation attempt. # C: O(1)
     pub fn fail_next_alloc_block_for_tests(&self) {
         self.faults.next_alloc_block.store(true, Ordering::Release);
@@ -71,12 +88,19 @@ impl Mount {
 
     /// Hosted-test hook: fail the next block-free attempt. # C: O(1)
     pub fn fail_next_free_block_for_tests(&self) {
+        self.faults.free_failures.store(0, Ordering::Release);
         self.faults.next_free_block.store(true, Ordering::Release);
     }
 
     /// Hosted-test hook: fail after `ok_count` successful free attempts. # C: O(1)
     pub fn fail_free_block_after_for_tests(&self, ok_count: u32) {
+        self.faults.free_failures.store(0, Ordering::Release);
         self.faults.free_block_after.store(ok_count + 1, Ordering::Release);
+    }
+
+    /// Actual injected free failures since arming the hosted fault. # C: O(1)
+    pub fn free_block_failure_count_for_tests(&self) -> u32 {
+        self.faults.free_failures.load(Ordering::Acquire)
     }
 
     /// Hosted-test hook: fail the next inode metadata write. # C: O(1)
@@ -168,7 +192,11 @@ impl Mount {
 
     /// Hosted-test hook: fail the next direct byte-range data write. # C: O(1)
     pub fn fail_next_data_write_for_tests(&self) {
-        self.faults.next_data_write.store(true, Ordering::Release);
+        self.fail_data_write_after_for_tests(0);
+    }
+
+    pub fn fail_data_write_after_for_tests(&self, successes: u32) {
+        self.faults.data_write_after.store(successes + 1, Ordering::Release);
     }
 
     /// Hosted-test hook: fail the next quota-file info write. # C: O(1)
@@ -227,7 +255,7 @@ impl Mount {
     pub fn drop_metadata_cache_for_tests(&self) {
         let mut state = self.state.lock();
         state.metadata_epoch = state.metadata_epoch.wrapping_add(1);
-        state.metadata_cache.clear();
+        state.evict_clean_metadata();
     }
 }
 
@@ -260,8 +288,26 @@ mod tests {
         let m = Mount::open(fresh_dev()).unwrap();
         let lba = m.group_desc(0).unwrap().inode_table as u64;
         let expected = m.read_metadata_block(lba).unwrap();
-        m.state.lock().metadata_cache.insert(lba, alloc::sync::Arc::new(vec![0; expected.len() - 1]));
+        m.state.lock().metadata_buffers.get_mut(&lba).unwrap().current = Some(alloc::sync::Arc::new(vec![0; expected.len() - 1]));
         let actual = m.read_metadata_block(lba).unwrap();
         assert_eq!(actual, expected);
     }
+}
+
+impl Mount {
+    /// Observe the canonical seal, live handles and detached completion slots.
+    /// # C: O(1)
+    pub fn journal_activity_for_tests(&self) -> (bool, bool, u32) {
+        let state = self.state.lock();
+        (state.sealing_handles, !state.handles.is_empty(), state.handles.reservations())
+    }
+
+    /// Hold the actual quota activation writer for deterministic contention.
+    /// # C: O(writer wait + callback)
+    pub fn with_quota_activation_writer_for_tests(&self, run: impl FnOnce()) {
+        // SAFETY: hosted caller runs in process context, without a live handle.
+        let _activation = unsafe { self.quota_activation.write() };
+        run();
+    }
+
 }

@@ -128,11 +128,8 @@ fn register_binds_the_context_to_the_ctx_mm_vmas() {
     let v = mm.uffd_vma_at(UserVirtAddr::new(REGION).expect("va")).expect("vma");
     assert!(v.ctx.is_some(), "UFFDIO_REGISTER must install vm_userfaultfd_ctx");
     assert!(mm.maybe_uffd());
-    // `find_vma` clones the VMA, and `Vma::clone` IS the fork-dup path, which
-    // deliberately drops `uffd` — so it can never answer "is this registered?".
-    // That is why the fill ladder uses `uffd_vma_at`; assert the trap exists so
-    // a future reader does not "simplify" back onto `find_vma`.
-    assert!(mm.find_vma(UserVirtAddr::new(REGION).expect("va")).expect("vma").uffd.is_none());
+    let snapshot = mm.find_vma(UserVirtAddr::new(REGION).unwrap()).unwrap();
+    assert!(vmm::uffd::uffd_ptr_eq(&v.ctx, &snapshot.uffd));
 }
 
 /// A write-protect registration arms the mode on the VMA, and a minor
@@ -370,4 +367,57 @@ fn a_dropped_context_reports_no_mm() {
     handshake(&inode);
     assert!(ufd_of(&inode).mm().is_none());
     drop(mm);
+}
+
+#[test]
+fn replacement_registration_rejects_prepared_page_and_foreign_fill() {
+    let mm = mk_mm();
+    let inode = mk_registered(&mm);
+    let va = UserVirtAddr::new(REGION).unwrap();
+    let prepared = mm.uffd_vma_at(va).unwrap();
+    assert_eq!(mm.with_uffd_page(REGION, &prepared, None, true, |page| {
+        assert!(mm.try_reclaim_pt().is_some());
+        page.commit(|| assert!(mm.try_reclaim_pt().is_none()))
+    }), Some(Some(())));
+    mm.clear_uffd(REGION, REGION + REGION_LEN);
+    assert!(mm.with_uffd_page(REGION, &prepared, None, false, |_| ()).is_none());
+    let _other = mk_registered(&mm);
+    assert!(mm.with_uffd_page(REGION, &prepared, None, false, |_| ()).is_none());
+    let zero = [REGION, PAGE, 0u64, 0u64];
+    assert_eq!(handle_uffd_ioctl(&inode, UFFDIO_ZEROPAGE, zero.as_ptr() as u64), e(Errno::Enoent));
+}
+
+#[test]
+fn file_invalidation_and_pending_event_reject_uffd_pte_commit() {
+    struct Shmem(Arc<vmm::FileRmap>);
+    impl vmm::FileBacking for Shmem {
+        fn size_hint(&self) -> u64 { PAGE }
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, vmm::FileBackingError> { Ok(0) }
+        fn file_rmap(&self) -> Option<Arc<vmm::FileRmap>> { Some(self.0.clone()) }
+        fn is_shmem(&self) -> bool { true }
+    }
+    let mm = AddressSpace::new(0).unwrap();
+    let owner = vmm::FileRmap::new();
+    let va = UserVirtAddr::new(REGION).unwrap();
+    let map = |owner: &Arc<vmm::FileRmap>| {
+        mm.mmap(Some(va), PAGE as usize, VmaProt::READ | VmaProt::WRITE, VmaFlags::SHARED,
+            VmaBacking::File { backing: Arc::new(Shmem(owner.clone())), off: 0 }, true).unwrap();
+    };
+    map(&owner);
+    let inode = make_userfaultfd_inode(0, Arc::downgrade(&mm));
+    let ctx = ufd_of(&inode);
+    mm.set_uffd(REGION, REGION + PAGE, ctx.clone(), VmaFlags::UFFD_MINOR);
+    let expected = mm.uffd_vma_at(va).unwrap();
+    assert_eq!(mm.with_uffd_page(REGION, &expected, None, false, |page| {
+        ctx.charge_change();
+        assert!(page.commit(|| ()).is_none());
+        ctx.release_change();
+        assert!(page.commit(|| ()).is_some());
+        owner.invalidate_fault_frames();
+        page.commit(|| panic!("stale prepared frame committed"))
+    }), Some(None::<()>));
+    mm.munmap(va, PAGE as usize).unwrap();
+    map(&vmm::FileRmap::new());
+    mm.set_uffd(REGION, REGION + PAGE, ctx, VmaFlags::UFFD_MINOR);
+    assert!(mm.with_uffd_page(REGION, &expected, None, false, |_| ()).is_none());
 }

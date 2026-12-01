@@ -165,7 +165,7 @@ const SB_REPORTED_MASK: u64 = crate::superblock::SB_RDONLY | crate::superblock::
 pub fn statmount_facts(mnt_id: u64, root_mnt: u64, root_d: &Arc<Dentry>) -> Option<MountFacts> {
     let m = mount_by_id(mnt_id)?;
     let sb = m.sb();
-    let dev = sb.s_dev;
+    let (sb_dev_major, sb_dev_minor) = sb.device_number();
     let parent = m.parent_id.load(Ordering::Acquire);
     let idmap = m.idmap();
     let root_str = render_path_for_mount(root_mnt, root_d);
@@ -183,8 +183,8 @@ pub fn statmount_facts(mnt_id: u64, root_mnt: u64, root_d: &Arc<Dentry>) -> Opti
         mnt_parent_id: unique_mnt_id(parent),
         mnt_id_old: mnt_id as u32,
         mnt_parent_id_old: parent as u32,
-        sb_dev_major: (dev >> crate::devnode::MINORBITS) as u32,
-        sb_dev_minor: (dev & crate::devnode::MINORMASK as u64) as u32,
+        sb_dev_major,
+        sb_dev_minor,
         sb_magic: sb.s_magic,
         sb_flags: (sb.s_flags() & SB_REPORTED_MASK) as u32,
         mnt_attr: mnt_to_attr_flags(&m),
@@ -197,7 +197,7 @@ pub fn statmount_facts(mnt_id: u64, root_mnt: u64, root_d: &Arc<Dentry>) -> Opti
         mnt_root: mountinfo_root_field(&m),
         mnt_point: point,
         mnt_opts: String::from(opts),
-        sb_source: mountinfo_source_field(&m),
+        sb_source: m.sb().show_devname().unwrap_or_else(|| String::from(m.devname.as_ref())),
         // No backend in this tree publishes a subtype, so the field is always
         // absent — exactly what Linux emits for `sb->s_subtype == NULL`.
         fs_subtype: String::new(),

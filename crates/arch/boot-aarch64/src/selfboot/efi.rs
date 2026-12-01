@@ -1,4 +1,4 @@
-use super::{EFI_CMDLINE, EFI_CMDLINE_LEN, EFI_CMDLINE_MAX, EFI_FB_BASE, EFI_FB_BLUE_MASK, EFI_FB_BYTES, EFI_FB_FORMAT, EFI_FB_GREEN_MASK, EFI_FB_HEIGHT, EFI_FB_PIXELS_PER_SCANLINE, EFI_FB_RED_MASK, EFI_FB_RESERVED_MASK, EFI_FB_WIDTH, EFI_RAM_BASE, EFI_RAM_COUNT, EFI_RAM_MAX, EFI_RAM_PAGES, EFI_RSDP_PA, EFI_SYSTAB_PA, EFI_TYPE_PAGES};
+use super::{EFI_CMDLINE, EFI_CMDLINE_LEN, EFI_CMDLINE_MAX, EFI_FB_BASE, EFI_FB_BLUE_MASK, EFI_FB_BYTES, EFI_FB_FORMAT, EFI_FB_GREEN_MASK, EFI_FB_HEIGHT, EFI_FB_PIXELS_PER_SCANLINE, EFI_FB_RED_MASK, EFI_FB_RESERVED_MASK, EFI_FB_WIDTH, EFI_RSDP_PA, EFI_SYSTAB_PA, EFI_TYPE_PAGES};
 use core::sync::atomic::Ordering;
 
 /// EFI device-tree config-table GUID (gFdtTableGuid,
@@ -231,110 +231,45 @@ pub unsafe extern "C" fn efi_stub_setup(handle: u64, systab: *const u8) -> u64 {
         let exit_boot_services: ExitBootServicesFn =
             core::mem::transmute(*(boot_services.add(0xE8) as *const u64));
 
-        // Size and allocate the map with Linux's 32-descriptor slack. The
-        // allocation itself changes the map, so the headroom is required for
-        // the subsequent GetMemoryMap and ExitBootServices retry.
-        const EFI_BUFFER_TOO_SMALL: u64 = 5;
-        const EFI_LOADER_DATA: u32 = 2;
-        const EFI_MMAP_NR_SLACK_SLOTS: u64 = 32;
-        let mut required = 0u64;
-        let mut initial_key = 0u64;
-        let mut initial_desc_size = 0u64;
-        let mut initial_desc_ver = 0u32;
-        if get_memory_map(&mut required, core::ptr::null_mut(), &mut initial_key,
-                          &mut initial_desc_size, &mut initial_desc_ver) != EFI_BUFFER_TOO_SMALL
-            || initial_desc_size == 0
-        { return dtb; }
-        let mut alloc_size = match required.checked_add(initial_desc_size.checked_mul(EFI_MMAP_NR_SLACK_SLOTS).unwrap_or(0)) {
-            Some(size) if size != 0 => size as usize,
-            _ => return dtb,
-        };
-        let mut map_buf = core::ptr::null_mut();
-        if allocate_pool(EFI_LOADER_DATA, alloc_size, &mut map_buf) != 0 || map_buf.is_null() { return dtb; }
-        let mut map_key: u64 = 0;
-        let mut desc_size: u64 = 0;
-        let mut desc_ver: u32 = 0;
-        let mut tries = 0;
-        loop {
-            let mut map_size: u64 = alloc_size as u64;
-            let map_status = get_memory_map(
-                &mut map_size, map_buf,
-                &mut map_key, &mut desc_size, &mut desc_ver,
-            );
-            if map_status != 0 || map_size > alloc_size as u64 {
-                // A firmware with more descriptors than the initial sizing
-                // call reported needs a larger pool. Keep the old allocation
-                // alive: freeing it would itself mutate the map and consume
-                // the fresh key we need for the next attempt.
-                if map_size <= alloc_size as u64 { break; }
-                let Some(new_size) = map_size.checked_add(desc_size.checked_mul(EFI_MMAP_NR_SLACK_SLOTS).unwrap_or(0))
-                    .and_then(|size| usize::try_from(size).ok()) else { break; };
-                let mut new_buf = core::ptr::null_mut();
-                if allocate_pool(EFI_LOADER_DATA, new_size, &mut new_buf) != 0 || new_buf.is_null() { break; }
-                map_buf = new_buf;
-                alloc_size = new_size;
-                tries += 1;
-                if tries > 8 { break; }
-                continue;
+        use crate::efi_exit::{exit_with_map, map_capacity, DESC_MIN, LOAD_ERROR};
+        const EFI_ACPI_RECLAIM_MEMORY: u32 = 9;
+        let (mut size, mut key, mut stride, mut version) = (0, 0, 0, 0);
+        let status = get_memory_map(&mut size, core::ptr::null_mut(), &mut key, &mut stride, &mut version);
+        let Some(capacity) = map_capacity(status, size, stride) else { return LOAD_ERROR };
+        let mut buf = core::ptr::null_mut();
+        let status = allocate_pool(EFI_ACPI_RECLAIM_MEMORY, capacity, &mut buf);
+        if status != 0 { return status; }
+        if buf.is_null() { return LOAD_ERROR; }
+        let firmware_dtb = dtb;
+        let result = exit_with_map(|| {
+            size = capacity as u64;
+            let status = get_memory_map(&mut size, buf, &mut key, &mut stride, &mut version);
+            if status != 0 { return Err(status); }
+            if stride < DESC_MIN || size == 0 || size > capacity as u64 || size % stride != 0
+                || size > u32::MAX as u64 { return Err(LOAD_ERROR); }
+            // The complete map stays in its own firmware allocation. Only the final key is consumed.
+            super::efi_memmap::retain(buf, size as u32, stride as u32, version);
+            let map = core::slice::from_raw_parts(buf, size as usize);
+            for total in &EFI_TYPE_PAGES { total.store(0, Ordering::Relaxed); }
+            for d in map.chunks_exact(stride as usize) {
+                let ty = u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
+                let pages = u64::from_le_bytes(d[24..32].try_into().unwrap());
+                if let Some(total) = EFI_TYPE_PAGES.get(ty) { total.fetch_add(pages, Ordering::Relaxed); }
             }
-            // Capture EfiConventionalMemory (type 7 = genuinely-free DRAM,
-            // excludes the kernel image, ACPI tables, reserved + MMIO) so
-            // build_selfboot_memmap can size the PMM from the real map when
-            // the firmware exposes no FDT. Descriptor layout (UEFI 2.x):
-            // Type u32 @0, PhysicalStart u64 @8, NumberOfPages u64 @24;
-            // stride is the firmware-reported desc_size (>= 40).
-            if desc_size >= 40 {
-                let mut n = 0usize;
-                let mut off: u64 = 0;
-                // Reset per-type tallies (loop may re-run on a stale map_key).
-                let mut k = 0usize;
-                while k < 16 { EFI_TYPE_PAGES[k].store(0, core::sync::atomic::Ordering::Release); k += 1; }
-                while off + desc_size <= map_size {
-                    let d = map_buf.add(off as usize);
-                    let ty = *(d as *const u32);
-                    let phys = *(d.add(8) as *const u64);
-                    let pages = *(d.add(24) as *const u64);
-                    if (ty as usize) < 16 {
-                        EFI_TYPE_PAGES[ty as usize]
-                            .fetch_add(pages, core::sync::atomic::Ordering::Release);
-                    }
-                    // type 7 = EfiConventionalMemory → unconditionally usable.
-                    if ty == 7 && pages != 0 && n < EFI_RAM_MAX {
-                        EFI_RAM_BASE[n].store(phys, core::sync::atomic::Ordering::Release);
-                        EFI_RAM_PAGES[n].store(pages, core::sync::atomic::Ordering::Release);
-                        n += 1;
-                    }
-                    off += desc_size;
-                }
-                EFI_RAM_COUNT.store(n as u64, core::sync::atomic::Ordering::Release);
-                // Keep the map itself, not just the tallies drawn from it. The
-                // firmware's buffer is boot-services memory that stops being
-                // promised the moment ExitBootServices returns, and the next
-                // kernel this one starts has nowhere else to learn where
-                // memory is.
-                // A map the firmware could not fit reports the size it
-                // WANTED, not the size it wrote; copying that many bytes would
-                // read past the buffer.
-                if map_size <= alloc_size as u64 {
-                    // SAFETY: `map_buf` holds `map_size` bytes the firmware just
-                    // wrote; boot CPU, single writer of the retained block.
-                    let _ = super::efi_memmap::retain(map_buf, map_buf, map_size, desc_size, desc_ver);
-                }
+            if firmware_dtb == 0 {
+                dtb = super::synth_fdt::build();
+                if dtb == 0 { return Err(LOAD_ERROR); }
             }
-            // ExitBootServices must immediately follow GetMemoryMap with
-            // the fresh key; on EFI_INVALID_PARAMETER the map changed —
-            // re-fetch and retry.
-            if exit_boot_services(handle, map_key) == 0 { break; }
-            tries += 1;
-            if tries > 8 { break; }
+            Ok(key)
+        }, |k| exit_boot_services(handle, k));
+        if let Err((status, attempted_exit)) = result {
+            if !attempted_exit {
+                let free_pool: extern "C" fn(*mut u8) -> u64 =
+                    core::mem::transmute(*(boot_services.add(BS_FREE_POOL) as *const u64));
+                free_pool(buf);
+            }
+            return status;
         }
-        // Firmware that describes itself with ACPI installs no FDT table, and
-        // arm64 userspace still expects a device tree to exist — the kexec
-        // loader reads the raw blob and refuses an image without one. Build the
-        // minimal tree in that case.
-        // SAFETY: boot CPU, firmware flat map still live, single writer of the
-        // BSS blocks; runs at most once per boot.
-        if dtb == 0 { dtb = super::synth_fdt::build(); }
         dtb
     }
 }

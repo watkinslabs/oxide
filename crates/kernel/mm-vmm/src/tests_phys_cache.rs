@@ -29,16 +29,14 @@ impl MmuOps for CaptureMmu {
 
     fn flush_all_local() {}
 
-    unsafe fn map_at(
-        _root_pa: u64,
-        _va: Va,
-        _pa: Pa,
-        _flags: PageFlags,
-        _size: PageSize,
-    ) -> Option<Pa> {
-        None
+    unsafe fn map_at(_root: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize, _spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
+        if Self::translate(va).is_some_and(|(old, _)| old != pa) {
+            return Err(hal::pt_walker::WalkErr::AlreadyMapped);
+        }
+        // SAFETY: the hosted fixture has one active root and the slot was checked above.
+        unsafe { Self::map(va, pa, flags, size); }
+        Ok(())
     }
-
     unsafe fn activate(_root_pa: u64) {}
 }
 

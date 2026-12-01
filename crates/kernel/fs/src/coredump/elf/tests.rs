@@ -17,3 +17,4 @@ mod files;
 mod segments;
 mod xnum;
 mod consistency;
+mod stream;

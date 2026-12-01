@@ -13,9 +13,9 @@ fn dir_inode(ino: u64) -> vfs::InodeRef {
                       default_inode_ops(), default_file_ops()).build()
 }
 
-fn path(mnt_id: u64, dentry: Arc<Dentry>) -> VfsPath {
+fn path(dentry: Arc<Dentry>) -> VfsPath {
     let inode = dentry.inode().expect("test dentry inode");
-    VfsPath { mnt_id, dentry, inode, last_component: None }
+    VfsPath::new(0, dentry, inode, None).unwrap()
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn an_open_records_the_optional_rights_it_was_granted() {
     rs.add_fs(root.inode().unwrap(), true,
               ACCESS_FS_READ_FILE | ACCESS_FS_TRUNCATE, 0).unwrap();
     let dom = Domain::merge(None, &rs).unwrap();
-    let a = open_decide(&dom, &path(7, root), ACCESS_FS_READ_FILE, false).unwrap();
+    let a = open_decide(&dom, &path(root), ACCESS_FS_READ_FILE, false).unwrap();
     assert!(truncate_allowed(a));
 }
 
@@ -66,7 +66,7 @@ fn an_open_without_the_truncate_right_still_succeeds_but_forbids_truncation() {
         handled_fs: ACCESS_FS_READ_FILE | ACCESS_FS_TRUNCATE, ..Default::default() });
     rs.add_fs(root.inode().unwrap(), true, ACCESS_FS_READ_FILE, 0).unwrap();
     let dom = Domain::merge(None, &rs).unwrap();
-    let a = open_decide(&dom, &path(7, root), ACCESS_FS_READ_FILE, false).unwrap();
+    let a = open_decide(&dom, &path(root), ACCESS_FS_READ_FILE, false).unwrap();
     assert!(!truncate_allowed(a));
 }
 
@@ -77,7 +77,7 @@ fn an_open_missing_a_required_right_is_refused() {
         handled_fs: ACCESS_FS_READ_FILE, ..Default::default() });
     rs.add_fs(root.inode().unwrap(), true, ACCESS_FS_READ_FILE, 0).unwrap();
     let dom = Domain::merge(None, &rs).unwrap();
-    let p = path(7, root);
+    let p = path(root);
     assert!(open_decide(&dom, &p, ACCESS_FS_READ_FILE, false).is_ok());
     // Writing is not handled by this layer, so it is not filtered.
     assert!(open_decide(&dom, &p, ACCESS_FS_WRITE_FILE, false).is_ok());
@@ -91,7 +91,7 @@ fn a_denied_required_right_reports_permission_denied() {
         handled_fs: ACCESS_FS_READ_FILE, ..Default::default() });
     rs.add_fs(sub.inode().unwrap(), true, ACCESS_FS_READ_FILE, 0).unwrap();
     let dom = Domain::merge(None, &rs).unwrap();
-    assert_eq!(open_decide(&dom, &path(7, root), ACCESS_FS_READ_FILE, false),
+    assert_eq!(open_decide(&dom, &path(root), ACCESS_FS_READ_FILE, false),
                Err(Errno::Eacces));
 }
 
@@ -103,7 +103,7 @@ fn device_control_is_recorded_only_for_devices() {
     rs.add_fs(root.inode().unwrap(), true,
               ACCESS_FS_READ_FILE | ACCESS_FS_IOCTL_DEV, 0).unwrap();
     let dom = Domain::merge(None, &rs).unwrap();
-    let p = path(7, root);
+    let p = path(root);
     let non_dev = open_decide(&dom, &p, ACCESS_FS_READ_FILE, false).unwrap();
     assert_eq!(non_dev & ACCESS_FS_IOCTL_DEV, 0);
     let dev = open_decide(&dom, &p, ACCESS_FS_READ_FILE, true).unwrap();
@@ -117,7 +117,7 @@ fn an_unsandboxed_open_records_everything() {
     let rs = Ruleset::new(&RulesetAttr { scoped: SCOPE_SIGNAL, ..Default::default() });
     let dom = Domain::merge(None, &rs).unwrap();
     let root = Dentry::new_root(dir_inode(1));
-    let a = open_decide(&dom, &path(7, root), ACCESS_FS_READ_FILE, false).unwrap();
+    let a = open_decide(&dom, &path(root), ACCESS_FS_READ_FILE, false).unwrap();
     assert!(truncate_allowed(a));
 }
 

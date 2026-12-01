@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use vfs::fs::{get_fs, get_fs_type, register_fs, superblock_from_filesystem, unregister_fs, FileSystem, FsFlags, FsType};
-use vfs::{InodeBuilder, InodeRef, FileType, default_file_ops, default_inode_ops, mk_mode};
+use vfs::{InodeBuilder, FileType, default_file_ops, default_inode_ops, mk_mode};
 
 const T_MAGIC: u64 = 0x7430_3431; // arbitrary, unique to this test
 
@@ -21,9 +21,9 @@ struct T040Fs;
 impl FileSystem for T040Fs {
     fn name(&self) -> &str { "t040ctor" }
     fn magic(&self) -> u64 { T_MAGIC }
-    fn root(&self) -> Option<InodeRef> {
-        Some(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
-            default_inode_ops(), default_file_ops()).build())
+    fn root(&self) -> Option<vfs::InodeHold> {
+        Some(vfs::InodeHold::adopt(InodeBuilder::new(1, mk_mode(FileType::Directory, 0),
+            default_inode_ops(), default_file_ops()).build()))
     }
 }
 

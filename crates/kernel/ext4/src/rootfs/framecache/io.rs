@@ -28,7 +28,7 @@ impl Ext4FrameStore {
             // DIAG (debug-fillverify): a clean page must still match its fill-time
             // checksum; a mismatch = something wrote the cached frame since fill.
             #[cfg(feature = "debug-fillverify")]
-            if !self.dirty.lock().contains(&idx) {
+            if !self.dirty.lock().contains_key(&idx) {
                 if let Some(&want) = self.sums.lock().get(&idx) {
                     let got = debug::page_sum(base);
                     if got != want {
@@ -46,10 +46,8 @@ impl Ext4FrameStore {
                 }
             }
             let want = (dst.len() - written).min(PG - pgoff).min((total - cur) as usize);
-            if want == 0 { break; }
-            // SAFETY: pa is an inode-owned frame kept alive for this read by
-            // the inode's reference; [pgoff, pgoff+want) ⊆ [0, PG); dst slice
-            // is distinct from the HHDM mirror.
+            // SAFETY: lock_cache_page holds a transient object reference and
+            // the PMM page lock. The bounded source and caller's dst are disjoint.
             unsafe { core::ptr::copy_nonoverlapping(base.add(pgoff), dst[written..].as_mut_ptr(), want); }
             written += want;
             self.unlock_cache_page(pa);
@@ -65,36 +63,159 @@ impl Ext4FrameStore {
     /// (fsync/msync/sync/inode-drop). Replaces the old per-write `write_at`
     /// write-through, which cost one synchronous block RMW + inode round-trip
     /// per write(2) (systemd-hwdb-update: ~11.6k writes ≈ 56s). # C: O(src.len)
-    pub(crate) fn write_buffered(&self, off: u64, src: &[u8]) -> KResult<usize> {
-        if src.is_empty() { return Ok(0); }
-        // Do NOT read the on-disk inode on the hot path. A write that lands in an
-        // already-resident page needs nothing from it — Linux writes go through
-        // the in-core inode, never a per-write disk read. `ensure_page` now reads
-        // the inode (an UNCACHED, busy-polled inode-table block read) only on a
-        // genuine page miss that must be RMW-filled from disk.
+    pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>)
+        -> KResult<usize>
+    {
+        let disk = if immediate.is_some() || src.is_empty() { None } else {
+            Some(self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?)
+        };
         let mut done = 0usize;
         while done < src.len() {
-            let cur = off + done as u64;
-            let idx = cur / PG as u64;
-            let pgoff = (cur % PG as u64) as usize;
-            let chunk = (PG - pgoff).min(src.len() - done);
-            let pa = self.lock_cache_page(idx)?;
-            let Some(base) = pmm::setup::frame_ptr(pa) else {
-                self.unlock_cache_page(pa);
-                return Err(VfsError::Eio);
-            };
-            // Publish dirty state before the first byte can change. A clean
-            // shrinker holding this same page lock can therefore never evict
-            // a page concurrently being modified.
-            self.mark_dirty(idx);
-            // SAFETY: pa is an inode-owned resident frame (resident or just
-            // filled); [pgoff, pgoff+chunk) ⊆ [0, PG); src is a distinct caller
-            // slice, non-overlapping with the HHDM frame mirror.
-            unsafe { core::ptr::copy_nonoverlapping(src[done..].as_ptr(), base.add(pgoff), chunk); }
-            self.unlock_cache_page(pa);
-            done += chunk;
+            let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
+            let offset = (cur % PG as u64) as usize;
+            let mut chunk = (PG - offset).min(src.len() - done);
+            {
+                // Each allocated block can carry a successful prefix even if
+                // the following block would cross the filesystem reserve.
+                let bs = self.st.mount.sb.block_size as usize;
+                chunk = chunk.min(bs - (cur % bs as u64) as usize);
+            }
+            match self.write_buffered_chunk(inode, cur, &src[done..done + chunk], immediate, disk.as_ref()) {
+                Ok(()) => done += chunk,
+                Err(_) if done != 0 => break,
+                Err(err) => return Err(err),
+            }
         }
         Ok(done)
+    }
+
+    fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>, disk: Option<&crate::Inode>)
+        -> KResult<()>
+    {
+        let end = off.checked_add(src.len() as u64).ok_or(VfsError::Einval)?;
+        let idx = off / PG as u64;
+        let offset = (off % PG as u64) as usize;
+        if let Some(activation) = immediate {
+            self.prepare_immediate(off, src.len(), activation)?;
+        }
+        let pa = self.lock_cache_page(idx)?;
+        let result = (|| {
+            let base = pmm::setup::frame_ptr(pa).ok_or(VfsError::Eio)?;
+            if let Some(raw) = disk { self.reserve_delayed_range(raw, off, end)?; }
+            self.mark_dirty(idx, self.dirty_mask(off, end));
+            // SAFETY: the page lock pins this frame, and the caller split the
+            // source at the page boundary. The source and frame do not alias.
+            unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(offset), src.len()); }
+            super::super::inode::publish_size_max(inode, end);
+            Ok(())
+        })();
+        self.unlock_cache_page(pa);
+        result
+    }
+}
+
+impl Ext4FrameStore {
+    /// Acquire a priced handle before the mapping semaphore. A contended
+    /// semaphore never holds journal capacity while waiting for its owner.
+    /// # C: O(mapping estimates + admission waits)
+    pub(crate) fn lock_write_window(&self, off: u64, limit: usize)
+        -> Result<(usize, crate::mount::JournalScope<'_>, sched::rwsem::RwSemWriteGuard<'_, ()>, sched::rwsem::RwSemReadGuard<'_, ()>), crate::MountError> {
+        let m = &self.st.mount;
+        loop {
+            let (len, credits, activation) = {
+                // SAFETY: no journal handle or page lock is held while pricing.
+                let _mapping = unsafe { self.invalidate_lock.read() };
+                let Some(activation) = m.quota_activation.try_read() else {
+                    drop(_mapping);
+                    // SAFETY: no mapping or handle held while quota activation finishes.
+                    drop(unsafe { m.quota_activation.read() });
+                    continue;
+                };
+                let (len, credits) = m.write_credit_window(self.ino, off, limit)?;
+                (len, credits, activation)
+            };
+            let handle = m.begin_journal(credits)?;
+            if let Some(mapping) = self.invalidate_lock.try_write() {
+                let needed = m.write_credits(self.ino, off, len)?;
+                let extra = crate::JournalCredits::new(needed.metadata.saturating_sub(credits.metadata),
+                    needed.revokes.saturating_sub(credits.revokes));
+                if extra == crate::JournalCredits::ZERO || m.try_extend_journal(extra)? {
+                    return Ok((len, handle, mapping, activation));
+                }
+                continue;
+            }
+            drop(handle);
+            drop(activation);
+            // SAFETY: wait without a handle, then price the current mapping.
+            drop(unsafe { self.invalidate_lock.write() });
+        }
+    }
+
+    fn prepare_immediate(&self, off: u64, len: usize, activation: &sched::rwsem::RwSemReadGuard<'_, ()>) -> KResult<()> {
+        let m = &self.st.mount;
+        let transfer = crate::extent_rw::delalloc::Conversion::new(m, self, activation);
+        let result = m.run_journaled_joined(|m| {
+            m.prepare_nodelalloc(self.ino, off, len, &transfer)?;
+            transfer.finish_quota()
+        });
+        result.map_err(|e| super::super::fserror::report(&self.st, e))
+    }
+
+    pub(super) fn dirty_mask(&self, off: u64, end: u64) -> u8 {
+        let granule = u64::from(self.st.mount.sb.block_size).min(PG as u64);
+        let first = (off % PG as u64) / granule;
+        let last = ((end - 1) % PG as u64) / granule;
+        ((1u8 << (last - first + 1)) - 1) << first
+    }
+
+    pub(super) fn reserve_delayed_range(&self, raw: &crate::Inode, off: u64, end: u64) -> KResult<()> {
+        let m = &self.st.mount;
+        let bs = u64::from(m.sb.block_size);
+        let inline = raw.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0;
+        if inline && crate::mount::inline::fits(m, self.ino, end.max(self.size.load(Ordering::Acquire)))
+            .map_err(|e| super::super::fserror::report(&self.st, e))? { return Ok(()); }
+        let mut holes = [0; PG / 1024 + 1];
+        let mut count = usize::from(inline && off / bs != 0 && (raw.size != 0 || self.dirty.lock().contains_key(&0)));
+        for block in off / bs..end.div_ceil(bs) {
+            if self.delayed.contains(block) { continue; }
+            let logical = u32::try_from(block).map_err(|_| VfsError::Efbig)?;
+            if !inline {
+                match m.lookup_block_run(raw, logical, true) {
+                    Ok(_) => continue,
+                    Err(crate::MountError::NotFound) => {}
+                    Err(e) => return Err(super::super::fserror::report(&self.st, e)),
+                }
+            }
+            holes[count] = block;
+            count += 1;
+        }
+        self.delayed.reserve(m, raw, &holes[..count], m.data_reserve_flags(self.ino))
+            .map_err(|e| super::super::fserror::report(&self.st, e))
+    }
+}
+
+impl Ext4FrameStore {
+    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64, immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>) -> KResult<()> {
+        let idx = off / PG as u64;
+        let pa = self.lock_cache_page(idx)?;
+        // Bind before dirtying: writeback can run before the fault installs its PTE.
+        // SAFETY: the pinned and locked ext4 cache frame belongs to this inode and page index.
+        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &inode.file_rmap(), idx as u64); }
+        let start = idx * PG as u64;
+        let end = self.size.load(Ordering::Acquire).min(start + PG as u64);
+        if end <= start { self.unlock_cache_page(pa); return Err(VfsError::Eio); }
+        let result = (|| {
+            if let Some(activation) = immediate {
+                self.prepare_immediate(start, (end - start) as usize, activation)?;
+            } else {
+                let raw = self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?;
+                self.reserve_delayed_range(&raw, start, end)?;
+            }
+            self.mark_dirty(idx, self.dirty_mask(start, end));
+            Ok(())
+        })();
+        self.unlock_cache_page(pa);
+        result
     }
 
 }

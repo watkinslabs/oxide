@@ -32,19 +32,16 @@ type ActiveMmu = hal_aarch64::mmu_ops::ArmMmu;
 /// # Ctx: process
 pub unsafe fn kthread_use_mm(mm: &Arc<AddressSpace>) {
     let Some(cur) = super::super::schedule::current() else { return };
-    let me = super::super::schedule::sched_current_cpu();
-    // The shootdown sender consults this mask, so it is set BEFORE the root is
-    // installed: an unmap on another processor between the two would otherwise
-    // skip this one and leave it running on a stale translation.
-    mm.mark_cpu(me);
-    // SAFETY: forwarded fn-level contract — the running task is a kernel thread with no address space, so this replace displaces nothing.
-    unsafe { cur.replace_borrowed_mm(Some(Arc::clone(mm))); }
-    // SAFETY: forwarded fn-level contract — the root carries the shared kernel half, so kernel mappings stay valid across the write.
-    unsafe { ActiveMmu::activate(mm.root_pa()); }
-    // A kernel thread executes no user segment load, but it may be preempted
-    // and it must not leave the previous mm's descriptors reachable through
-    // LDTR while borrowing a different address space.
-    crate::ldt::switch_ldt(None, Some(mm));
+    // SAFETY: this thread owns its empty borrowed slot. The callback marks
+    // residency before hardware activation, with IRQs masked through slot
+    // publication, so migration cannot separate those operations.
+    let old = unsafe { cur.switch_mm_slot(Some(Arc::clone(mm)), || {
+        let me = super::super::schedule::sched_current_cpu();
+        mm.mark_cpu(me);
+        ActiveMmu::activate(mm.root_pa());
+        crate::ldt::switch_ldt(None, Some(mm));
+    }) };
+    hal::kassert!(old.is_none(), "kthread_use_mm displaced a live mm");
 }
 
 /// Release the borrow. The root STAYS installed — this processor is now lazily

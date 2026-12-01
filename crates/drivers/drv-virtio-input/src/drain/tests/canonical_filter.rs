@@ -15,6 +15,7 @@ fn native_and_kpi_events_share_canonical_inhibit_filter() {
     model.rel_bits.bits[(REL_CODE / u8::BITS as u16) as usize] |=
         1 << (REL_CODE % u8::BITS as u16);
     let (input_id, evdev_id) = input::install(model).expect("input model");
+    let handle = input::device_handle(evdev_id).expect("live device");
     let event = input::VirtioInputEvent {
         ty: crate::EV_REL,
         code: REL_CODE,
@@ -24,7 +25,7 @@ fn native_and_kpi_events_share_canonical_inhibit_filter() {
     assert!(input::set_inhibited_by_identity(
         device_key, input_id, evdev_id, true,
     ).is_some());
-    assert!(!super::super::ring::deliver_event(evdev_id, event));
+    assert!(!super::super::ring::deliver_event(&handle, event));
     assert!(!input::push_evdev_event(
         evdev_id,
         event.ty,
@@ -34,7 +35,7 @@ fn native_and_kpi_events_share_canonical_inhibit_filter() {
     assert!(input::set_inhibited_by_identity(
         device_key, input_id, evdev_id, false,
     ).is_some());
-    assert!(super::super::ring::deliver_event(evdev_id, event));
+    assert!(super::super::ring::deliver_event(&handle, event));
     assert!(input::push_evdev_event(
         evdev_id,
         event.ty,

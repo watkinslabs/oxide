@@ -13,105 +13,28 @@
 //
 // Deliberately free of any target gate so the classification is hosted-testable.
 
-use crate::dir::DirError;
-use crate::mount_opts::ErrorsPolicy;
-use crate::{InodeError, MountError};
-use core::sync::atomic::AtomicBool;
-
+use crate::MountError;
+#[cfg(any(feature = "debug-boot", feature = "debug-eio", feature = "debug-fillverify", test))]
+use crate::DirError;
 use super::state::RootfsState;
+use crate::mount::{ErrorDisposition, ErrorPhase};
+#[cfg(test)]
+use crate::mount_opts::ErrorsPolicy;
+#[cfg(test)]
+use crate::mount::errors::{action_for, ErrorAction};
 
-static WARNED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+pub(crate) use crate::mount::errors::is_inconsistency;
 
-/// Is `e` the filesystem reporting that its own state is wrong, rather than
-/// answering a question about a healthy one? # C: O(1)
-pub(crate) fn is_inconsistency(e: &MountError) -> bool {
-    match e {
-        // On-disk structure that cannot be what it claims to be.
-        MountError::CorruptExtentTree | MountError::BadChecksum => true,
-        MountError::Inode(InodeError::BadExtentMagic)
-        | MountError::Inode(InodeError::TooManyExtents) => true,
-        MountError::Superblock(_) | MountError::Gdt(_) => true,
-        MountError::Dir(DirError::Short)
-        | MountError::Dir(DirError::BadRecLen)
-        | MountError::Dir(DirError::Overrun)
-        | MountError::Dir(DirError::BadNameLen) => true,
-        // Freeing a block whose bit was already clear, or naming one outside
-        // every group, means the allocator's on-disk view disagrees with
-        // itself.
-        MountError::DoubleFree | MountError::BadBlock => true,
-        // The device did not answer. The structures may be perfectly fine, but
-        // the filesystem is no longer able to read them, which is the other
-        // half of what a watcher is listening for.
-        MountError::BlockIo => true,
-        _ => false,
-    }
-}
+/// VFS adapter: structural errors have a known metadata disposition. An I/O
+/// errno alone does not identify the failed phase or justify publication abort.
+/// # C: O(1) + error notification subscribers
+pub(crate) fn report(st: &RootfsState, error: MountError) -> vfs::VfsError { report_mount(&st.mount, error) }
 
-/// Announce a filesystem error and map it to the errno the caller sees.
-///
-/// One call site does both so the two can never disagree: an error cannot be
-/// returned to userspace as a corruption errno while no watcher was told, and a
-/// watcher cannot be told about something the caller was never refused for.
-/// # C: O(1) + subscribers
-pub(crate) fn report(st: &RootfsState, e: MountError) -> vfs::VfsError {
-    let bad = is_inconsistency(&e);
-    #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-    if bad { log_error(&e); }
-    let mapped = super::inode::regular::vfs_error_from_mount(e);
-    if bad {
-        // The volume's own history, before anything is done about the error:
-        // `errors=panic` never returns, and an event the machine went down
-        // over is exactly the one worth having recorded.
-        st.mount.record_error(&e);
-        act_on_error(st);
-        vfs::fire_fs_error(watcher_fsid(st), None, mapped as i32);
-    }
-    mapped
-}
-
-/// What `-o errors=` asks the filesystem to DO when it finds itself wrong.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ErrorAction {
-    /// Keep serving the filesystem and let the caller see the error.
-    KeepGoing,
-    /// Stop accepting writes.
-    StopWriting,
-    /// Take the machine down rather than write anything else.
-    Halt,
-}
-
-/// The action a policy asks for. Split out from the acting so the decision is
-/// answerable on the host — the acting needs a live superblock.
-/// # C: O(1)
-pub(crate) fn action_for(policy: ErrorsPolicy) -> ErrorAction {
-    match policy {
-        ErrorsPolicy::Continue => ErrorAction::KeepGoing,
-        ErrorsPolicy::RemountRo => ErrorAction::StopWriting,
-        ErrorsPolicy::Panic => ErrorAction::Halt,
-    }
-}
-
-/// Carry out the mount's error policy.
-///
-/// `remount-ro` is the default and the one that matters: a filesystem that has
-/// contradicted itself must stop accepting writes, or the next write compounds
-/// the damage the first one revealed. Marking the superblock read-only is what
-/// makes every write path refuse — the permission check every writer already
-/// passes through, rather than a new refusal bolted onto each of them.
-/// # C: O(1)
-fn act_on_error(st: &RootfsState) {
-    let opts = st.opts();
-    if opts.behaviour.warn_on_error {
-        // Linux's WARN_ON_ONCE is a production warning, not a debug trace:
-        // it also honours panic_on_warn, so use the shared warning owner.
-        klog::warn::warn_on_once(true, &WARNED_ON_ERROR,
-                                 "ext4: filesystem error on warn_on_error mount");
-    }
-    match action_for(opts.behaviour.errors) {
-        ErrorAction::KeepGoing => {}
-        ErrorAction::StopWriting => { if let Some(sb) = st.i_sb() { sb.set_readonly(true); } }
-        ErrorAction::Halt => hal::kassert!(false, "ext4: panic forced after filesystem error"),
-    }
+/// Report known structural corruption; phase-aware owners already report their
+/// I/O failures before returning from the transaction body. # C: O(1)
+pub(crate) fn report_mount(mount: &crate::Mount, error: MountError) -> vfs::VfsError {
+    if is_inconsistency(&error) { mount.filesystem_error(error, ErrorPhase::Metadata, ErrorDisposition::Policy); }
+    crate::mount::errors::vfs_errno(error)
 }
 
 /// What `-o warn_on_error` announces. Behind the same gate every other
@@ -121,10 +44,12 @@ fn act_on_error(st: &RootfsState) {
 /// is the only one whose entire observable effect is a message.
 /// Stable error-only diagnostic kind; no pathname or transient allocation.
 /// # C: O(1)
-#[cfg(any(feature = "debug-boot", feature = "debug-eio", test))]
+#[cfg(any(feature = "debug-boot", feature = "debug-eio", feature = "debug-fillverify", test))]
 pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
     match e {
+        MountError::ReadOnly => b"read-only",
         MountError::BlockIo => b"block-io",
+        MountError::JournalAborted => b"journal-aborted",
         MountError::Superblock(_) => b"superblock",
         MountError::Gdt(_) => b"gdt",
         MountError::Inode(_) => b"inode",
@@ -133,6 +58,7 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::Dir(DirError::Overrun) => b"directory-overrun",
         MountError::Dir(DirError::BadNameLen) => b"directory-bad-name-len",
         MountError::Dir(DirError::Full) => b"directory-full",
+        MountError::Dir(DirError::Exists) => b"directory-exists",
         MountError::Dir(DirError::NotFound) => b"directory-not-found",
         MountError::NotFound => b"not-found",
         MountError::NotDir => b"not-directory",
@@ -195,19 +121,10 @@ fn log_error(e: &MountError) {
     klog::write_raw(b"\n");
 }
 
-/// The filesystem identity a report carries: the `st_dev` every inode on this
-/// mount reports. It MUST be that number and not any other per-mount identity,
-/// because a watcher attaches its mark by `st_dev` — a report keyed on anything
-/// else reaches nobody. `0` for a mount whose superblock is already gone, which
-/// no mark can be attached to either.
-/// # C: O(1)
-fn watcher_fsid(st: &RootfsState) -> u64 {
-    st.sb.lock().upgrade().map(|sb| sb.s_dev).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{dir::DirError, InodeError};
 
     /// The structural failures a monitoring daemon exists to hear about.
     /// # C: O(1)
@@ -219,7 +136,7 @@ mod tests {
         assert!(is_inconsistency(&MountError::Inode(InodeError::TooManyExtents)));
         assert!(is_inconsistency(&MountError::DoubleFree));
         assert!(is_inconsistency(&MountError::BadBlock));
-        assert!(is_inconsistency(&MountError::BlockIo));
+        assert!(!is_inconsistency(&MountError::BlockIo), "I/O disposition requires its owning phase");
         assert!(is_inconsistency(&MountError::Dir(DirError::BadRecLen)));
         assert_eq!(error_kind(&MountError::BlockIo), b"block-io");
         assert_eq!(error_kind(&MountError::BadChecksum), b"bad-checksum");

@@ -75,19 +75,27 @@ fn open_rw(path: &std::path::Path) -> ext4::Mount {
 
 /// A journalled copy of the real boot rootfs, the configuration the shipped
 /// image does NOT use and that a boot cannot currently survive.
-fn journalled_boot_image(tag: &str) -> Option<std::path::PathBuf> {
+struct ScratchImage(std::path::PathBuf);
+
+impl Drop for ScratchImage {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+fn journalled_boot_image(tag: &str) -> Option<ScratchImage> {
     let src = std::env::var("OXIDE_EXT4_BOOT_IMG")
         .unwrap_or_else(|_| std::string::String::from("/home/nd/oxide/images/out/gnome-x86_64-root.img"));
     if File::open(&src).is_err() { eprintln!("SKIP: no boot image at {src}"); return None; }
     if !have("e2fsck") { eprintln!("SKIP: e2fsck absent"); return None; }
     let path = scratch(tag);
     let _ = std::fs::remove_file(&path);
+    let image = ScratchImage(path);
+    let path = &image.0;
     std::fs::copy(&src, &path).expect("copy boot image");
     let st = Command::new("tune2fs").arg("-O").arg("has_journal").arg(&path).status().ok()?;
     if !st.success() { eprintln!("SKIP: tune2fs could not add a journal"); return None; }
     let (ok, log) = fsck(&path);
     assert!(ok, "journalled copy is dirty before any writing:\n{log}");
-    Some(path)
+    Some(image)
 }
 
 /// `systemd-hwdb` rewrites a ~13.5 MB database early in every boot, and on a
@@ -95,7 +103,8 @@ fn journalled_boot_image(tag: &str) -> Option<std::path::PathBuf> {
 /// writeback of that size is one transaction; the journal has to carry it.
 #[test]
 fn a_large_database_write_survives_on_a_journalled_boot_image() {
-    let Some(path) = journalled_boot_image("hwdb") else { return };
+    let Some(image) = journalled_boot_image("hwdb") else { return };
+    let path = &image.0;
     {
         let m = open_rw(&path);
         m.begin_batch();
@@ -125,7 +134,8 @@ fn a_large_database_write_survives_on_a_journalled_boot_image() {
 /// large enough for the file still has to be large enough for the flush.
 #[test]
 fn a_large_buffered_writeback_survives_on_a_journalled_boot_image() {
-    let Some(path) = journalled_boot_image("writeback") else { return };
+    let Some(image) = journalled_boot_image("writeback") else { return };
+    let path = &image.0;
     common::boot_hosted_pmm();
     {
         let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
@@ -163,7 +173,8 @@ fn a_large_buffered_writeback_survives_on_a_journalled_boot_image() {
 /// the boot's journal workload.
 #[test]
 fn a_large_writeback_survives_the_periodic_journal_owner() {
-    let Some(path) = journalled_boot_image("periodic") else { return };
+    let Some(image) = journalled_boot_image("periodic") else { return };
+    let path = &image.0;
     common::boot_hosted_pmm();
     {
         let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
@@ -228,7 +239,8 @@ fn a_large_writeback_survives_the_periodic_journal_owner() {
 /// reason a boot's large write fails is only visible here.
 #[test]
 fn the_periodic_owner_does_not_break_a_large_extent_write() {
-    let Some(path) = journalled_boot_image("periodic-raw") else { return };
+    let Some(image) = journalled_boot_image("periodic-raw") else { return };
+    let path = &image.0;
     let outcome = {
         let m = Arc::new(open_rw(&path));
         m.begin_batch();
@@ -281,7 +293,8 @@ fn the_periodic_owner_does_not_break_a_large_extent_write() {
 /// journal with nothing in it. Do not read a pass here as covering it.
 #[test]
 fn sustained_writing_against_the_commit_owner_is_never_refused_for_space() {
-    let Some(path) = journalled_boot_image("nospace") else { return };
+    let Some(image) = journalled_boot_image("nospace") else { return };
+    let path = &image.0;
     let outcome = {
         let m = Arc::new(open_rw(&path));
         m.begin_batch();

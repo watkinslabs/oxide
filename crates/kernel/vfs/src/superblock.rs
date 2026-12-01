@@ -28,10 +28,13 @@ use crate::rwsem::VfsRwsem;
 use crate::types::Ino;
 
 mod attrs;
+mod remount;
 mod encoding;
 mod flags;
 mod icache;
 mod lifecycle;
+mod active;
+pub use active::ActiveSuper;
 mod model;
 mod ops;
 mod registry;
@@ -41,6 +44,7 @@ mod userns;
 pub use flags::{MAX_LFS_FILESIZE, NSEC_PER_SEC, SB_ACTIVE, SB_BORN, SB_DIRSYNC, SB_FREEZE_COMPLETE, SB_FREEZE_FS, SB_FREEZE_PAGEFAULT, SB_FREEZE_WRITE, SB_I_NODEV, SB_I_NOEXEC, SB_I_NOIDMAP, SB_I_RESTRICTED_VARIANT, SB_I_USERNS_REQUIRED, SB_I_VERSION, SB_KERNMOUNT, SB_LAZYTIME, SB_MANDLOCK, SB_NOATIME, SB_NODEV, SB_NODIRATIME, SB_NOEXEC, SB_NOSUID, SB_NOUSER, SB_POSIXACL, SB_RDONLY, SB_SILENT, SB_SYNCHRONOUS, SB_UNFROZEN, TIME64_MAX, TIME64_MIN};
 pub use encoding::{encoding_errno, SB_ENC_STRICT_MODE};
 pub use ops::{FileSystemType, SbStatFs, SimpleSuperOps, SuperOps};
+pub(crate) use registry::sget_checked;
 pub use registry::{fs_supers, iterate_supers, next_anon_dev, register_super, sb_by_dev, sb_iterable, sget, sget_result, sget_reused};
 pub use userns::{clear_current_user_ns_hook, set_current_user_ns_hook};
 pub(crate) use registry::alloc_anon_minor;
@@ -120,12 +124,7 @@ pub struct SuperBlock {
     /// This is the refcount the mount table's O(N) `Arc::ptr_eq` scan stands in
     /// for (mount.rs D6). # consumers: D6 last-umount teardown, sget sb sharing.
     s_active: AtomicU32,
-    /// `s_count` — the existence/lookup refcount (Linux `super_block.s_count`),
-    /// distinct from `s_active`: it counts references that merely keep the SB
-    /// OBJECT alive (an [`sget`] lookup walking `fs_supers`, a `grab_super`
-    /// retry), whereas `s_active` counts live mounts. Born at 1; an `sget` hit
-    /// bumps it ([`SuperBlock::s_count_inc`]). # consumers: D6 sget sb sharing.
-    s_count: AtomicU32,
+
     /// `s_maxbytes` — largest file size this fs can represent (write-path cap).
     pub s_maxbytes: u64,
     /// `s_max_links` — zero means unlimited; nonzero caps hardlinks in `vfs_link`.
@@ -162,10 +161,11 @@ pub struct SuperBlock {
     /// `s_writers.frozen` — current freeze level (`SB_UNFROZEN`..`SB_FREEZE_COMPLETE`).
     /// `freeze_super`/`thaw_super` ratchet it; `sb_start_write` gates on it.
     s_writers_frozen: AtomicU32,
-    /// In-flight `sb_start_write` holders (write/pagefault). `freeze_super`
-    /// blocks NEW writers via the level then drains these (Linux percpu_rwsem
-    /// write-side); a future blocking layer waits on it. # consumers: freeze drain.
-    s_writers_count: AtomicU32,
+    /// In-flight holders indexed by WRITE, PAGEFAULT, and FS admission level.
+    /// Each stage drains only its own class before the next stage closes.
+    s_writers_count: [AtomicU32; 3],
+    s_readonly_remount: core::sync::atomic::AtomicBool,
+    s_mounts: crate::irq_lock::IrqLock<BTreeMap<u64, Weak<crate::mount::Mount>>, SbClass>,
     /// `s_id` — `"/dev/vda1"`, `"tmpfs"`; `/proc/mounts` source column.
     pub s_id: String,
     /// `s_sysfs_name` — programmatic handle under `/sys/fs/<fstype>/...`.
@@ -184,6 +184,8 @@ pub struct SuperBlock {
     /// `s_umount` — Linux superblock rwsem analogue; quota on/off take it
     /// exclusive, other targeted quota ops take it shared.
     s_umount: VfsRwsem<SbClass>,
+    /// Serializes parent topology while a cross-directory rename is in progress.
+    pub(crate) s_vfs_rename_mutex: VfsRwsem<SbClass>,
     /// `s_fs_info` — backend-private state slot (Linux `super_block.s_fs_info`):
     /// the ext4 on-disk-sb struct / tmpfs arena / pseudo-fs context a backend
     /// hangs off its instance. Typed `Arc<dyn Any>` like `inode.i_private`;

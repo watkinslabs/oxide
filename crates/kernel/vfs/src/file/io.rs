@@ -42,7 +42,7 @@ impl File {
         klog::write_raw(b"[VFS-WRITE-EROFS] op=");
         klog::write_raw(op);
         klog::write_raw(b" mnt_id=");
-        klog::write_dec_u64(self.mnt_id);
+        klog::write_dec_u64(self.mnt_id());
         if let Some(m) = self.vfsmount() {
             klog::write_raw(b" mnt_ns=");
             klog::write_dec_u64(m.namespace_id());
@@ -138,15 +138,6 @@ impl File {
         Ok(n)
     }
 
-    /// `iterate_dir`'s backend call (Linux `file->f_op->iterate_shared(file,
-    /// ctx)`): dispatch readdir through the cached `f_op` with the open
-    /// DESCRIPTION, so a backend holding per-open cursor state (FUSE's daemon
-    /// `OPENDIR` handle) keeps it across the paginated calls of one listing.
-    /// # C: backend-dependent
-    pub fn iterate_dir(&self, ctx: &mut crate::file_ops::DirContext) -> KResult<()> {
-        self.f_op.iterate_file(self, ctx)
-    }
-
     /// `file_start_write` (`sb_start_write` via the
     /// `vfs_write`/`write_iter` path): admit THIS description as an in-flight
     /// writer against its inode's superblock freeze gate before any data write,
@@ -213,12 +204,7 @@ impl File {
     /// bump. No clock installed yet (early boot) → `current_time` floors 0 and
     /// the op is skipped. # C: O(1) + one backend inode writeback
     pub fn file_update_time(&self) {
-        if !matches!(self.inode.file_type(), FileType::Regular) { return; }
-        let raw = crate::inode_times::realtime_now_ns();
-        if raw == 0 { return; }
-        let now = crate::inode_times::current_time(&*self.inode, raw);
-        let _ = crate::writeback::inode_update_time(
-            &self.inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
+        crate::inode_times::file_update_time(&self.inode);
     }
 
     /// `lseek(2)` SEEK_SET / CUR / END. Returns the new position.

@@ -65,7 +65,7 @@ fn named_access(inode: &InodeRef) {
                "the named default entry must reach the child access ACL");
 }
 
-fn setup() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<ext4::rootfs::RootfsState>, InodeRef, Vec<u8>) {
+fn setup() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<ext4::rootfs::RootfsState>, vfs::InodeHold, Vec<u8>) {
     let mount = ext4::rootfs::Ext4Mount::open(build_disk()).expect("mount");
     let state = mount.state().clone();
     let root = state.wrap_any_ino(2).expect("root");

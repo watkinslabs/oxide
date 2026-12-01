@@ -139,8 +139,8 @@ pub fn check(dom: &Domain, old_dir: &VfsPath, old: &Target,
 
     // Same directory: no hierarchy changes, so no reparenting right is needed
     // and one ordinary check on that directory answers both sides.
-    let same_dir = old_dir.mnt_id == new_dir.mnt_id
-        && Arc::ptr_eq(&old_dir.dentry, &new_dir.dentry);
+    let same_dir = old_dir.mnt_id() == new_dir.mnt_id()
+        && Arc::ptr_eq(old_dir.dentry(), new_dir.dentry());
     if same_dir {
         return dom.check_fs(new_dir, req1 | req2);
     }
@@ -148,7 +148,7 @@ pub fn check(dom: &Domain, old_dir: &VfsPath, old: &Target,
     req1 |= ACCESS_FS_REFER;
     req2 |= ACCESS_FS_REFER;
 
-    let mnt_root = walk::mount_root(new_dir.mnt_id, &new_dir.dentry);
+    let mnt_root = walk::mount_root(new_dir.mnt_id(), new_dir.dentry());
     let old_parent = if Arc::ptr_eq(&old.dentry, &mnt_root) {
         old.dentry.clone()
     } else {
@@ -157,14 +157,14 @@ pub fn check(dom: &Domain, old_dir: &VfsPath, old: &Target,
 
     let mut m1 = LayerMasks::default();
     let mut m2 = LayerMasks::default();
-    let allow1 = collect_domain_accesses(dom, old_dir.mnt_id, old_parent, &mnt_root, &mut m1);
-    let allow2 = collect_domain_accesses(dom, new_dir.mnt_id, new_dir.dentry.clone(),
+    let allow1 = collect_domain_accesses(dom, old_dir.mnt_id(), old_parent, &mnt_root, &mut m1);
+    let allow2 = collect_domain_accesses(dom, new_dir.mnt_id(), new_dir.dentry().clone(),
                                          &mnt_root, &mut m2);
     if allow1 && allow2 { return Ok(()); }
 
-    let c1 = child_masks(dom, old_dir.mnt_id, old);
-    let c2 = if exchange { new.map(|n| child_masks(dom, new_dir.mnt_id, n)) } else { None };
-    let chain: Vec<Node> = walk::from(new_dir.mnt_id, mnt_root);
+    let c1 = child_masks(dom, old_dir.mnt_id(), old);
+    let c2 = if exchange { new.map(|n| child_masks(dom, new_dir.mnt_id(), n)) } else { None };
+    let chain: Vec<Node> = walk::from(new_dir.mnt_id(), mnt_root);
     let ok = dual_walk(dom, &chain, req1, &mut m1, req2, &mut m2,
                        &c1, old.is_dir(),
                        c2.as_ref(), new.map(|n| n.is_dir()).unwrap_or(false));

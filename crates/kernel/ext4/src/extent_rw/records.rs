@@ -77,7 +77,7 @@ impl Mount {
         a.is_unwritten() == b.is_unwritten()
             && Self::extent_end(a) == b.block as u64
             && a.start_lba() + a.real_len() as u64 == b.start_lba()
-            && (a.real_len() + b.real_len()) <= EXTENT_LEN_MAX as u32
+            && a.real_len() + b.real_len() <= u32::from(EXTENT_LEN_MAX) - u32::from(a.is_unwritten())
     }
 
     pub(super) fn insert_extent_record(extents: &mut Vec<Extent>, new_extent: Extent) -> Result<(), MountError> {
@@ -91,22 +91,18 @@ impl Mount {
         extents.push(new_extent);
         extents.sort_unstable_by_key(|e| e.block);
 
-        let mut merged: Vec<Extent> = Vec::with_capacity(extents.len());
-        for e in extents.iter().copied() {
-            if let Some(last) = merged.last_mut() {
-                if Self::can_merge(last, &e) {
-                    // Combine REAL lengths and re-apply the unwritten flag (both
-                    // are same-writtenness per can_merge) — never sum raw `len`,
-                    // which would double the EXTENT_LEN_MAX flag for unwritten.
-                    let combined = last.real_len() + e.real_len();
-                    last.len = if last.is_unwritten() { combined as u16 + EXTENT_LEN_MAX } else { combined as u16 };
-                    continue;
-                }
-            }
-            merged.push(e);
-        }
-        *extents = merged;
+        Self::merge_extent_records(extents);
         Ok(())
+    }
+
+    /// Merge adjacent, contiguous runs of the same state in logical order.
+    pub(super) fn merge_extent_records(extents: &mut Vec<Extent>) {
+        extents.dedup_by(|next, previous| {
+            if !Self::can_merge(previous, next) { return false; }
+            // The previous record already holds the unwritten-state bit.
+            previous.len += next.real_len() as u16;
+            true
+        });
     }
 
     pub(super) fn inline_extents(i_block: &[u8; I_BLOCK_LEN], hdr: &inode::ExtentHeader) -> Result<Vec<Extent>, MountError> {
@@ -223,5 +219,27 @@ impl Mount {
     pub(super) fn split_indices_for_node(idxs: &[inode::ExtentIdx]) -> (Vec<inode::ExtentIdx>, Vec<inode::ExtentIdx>) {
         let split = idxs.len() / 2;
         (idxs[..split].to_vec(), idxs[split..].to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extent_merge_respects_the_encoded_length_limit_for_each_state() {
+        for unwritten in [true, false] {
+            let limit = u32::from(EXTENT_LEN_MAX) - u32::from(unwritten);
+            let mut runs = alloc::vec![
+                extent_run(0, 99, limit - 1, unwritten),
+                extent_run(limit - 1, 99 + u64::from(limit - 1), 1, unwritten),
+                extent_run(limit, 99 + u64::from(limit), 1, unwritten),
+            ];
+            Mount::merge_extent_records(&mut runs);
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].real_len(), limit);
+            assert_eq!(runs[0].is_unwritten(), unwritten);
+            assert_eq!(runs[1].block, limit);
+        }
     }
 }

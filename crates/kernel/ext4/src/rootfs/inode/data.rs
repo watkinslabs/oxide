@@ -9,6 +9,9 @@ use sched::live::WaitList;
 use ::sync as sync;
 
 use super::super::state::RootfsState;
+#[path = "data/acl.rs"]
+mod acl;
+pub(crate) use acl::set_inode_acl;
 
 /// `i_private` for a regular ext4 file. Stat (size/perm) doesn't pull file
 /// contents; read(2)/mmap serve incrementally through the inode's canonical
@@ -17,10 +20,9 @@ use super::super::state::RootfsState;
 pub(crate) struct Ext4FileData {
     pub(crate) st:        Arc<RootfsState>,
     pub(crate) ino:       u32,
-    /// Linux `address_space->invalidate_lock`: shared page-cache/mmap access
-    /// is excluded from exclusive DIO, truncate, and extent remapping. The
-    /// frame store and the extent map therefore have one coherency owner.
-    pub(crate) invalidate_lock: sched::rwsem::RwSem<()>,
+    /// Range changes exclude new direct submissions while existing tokens drain.
+    /// Completions retire their tokens without reacquiring admission.
+    pub(crate) dio_admission: sched::rwsem::RwSem<()>,
     /// The on-disk `i_flags` word, held in memory the way the reference holds
     /// `EXT4_I(inode)->i_flags`. `stat` needs it for the statx attribute bits,
     /// and re-reading the inode from the device to answer a stat is what made
@@ -51,17 +53,12 @@ pub(crate) struct Ext4FileData {
     /// The count is lifetime state, not another mapping or cache.
     pub(crate) dio_count: AtomicU64,
     pub(crate) dio_wait: WaitList,
-    /// One canonical completion list for this inode's polled direct reads.
-    /// The block device owns request completion; this list only lets the
-    /// filesystem's `iopoll` find its completed transfer.
-    pub(crate) dio_queue: sync::Spinlock<Vec<Arc<super::dio::DioState>>, sync::Inode>,
     /// Xattrs are loaded on first xattr/ACL access, not during pathname lookup.
     pub(crate) xattrs: Ext4XattrState,
 }
 
-/// Serializes the one lazy load for an inode. Holding this lock across the
-/// load prevents readers from observing a partially populated store and
-/// prevents duplicate inode-table/xattr-block reads.
+/// One sleepable owner serializes lazy load, mutation, persistence and cache
+/// publication. No caller can snapshot a cache another mutation is replacing.
 pub(crate) struct Ext4XattrState {
     loaded: sched::live::Mutex<bool>,
 }
@@ -69,16 +66,18 @@ pub(crate) struct Ext4XattrState {
 impl Ext4XattrState {
     pub(crate) const fn new() -> Self { Self { loaded: sched::live::Mutex::new(false) } }
 
-    pub(crate) fn ensure_loaded(&self, inode: &Inode, st: &RootfsState, ino: u32) {
-        // Xattr and ACL hooks run in process context. The load can block on
-        // the inode table or external xattr block, so this must be a sleeping
-        // mutex rather than a spinlock held across I/O.
+    fn loaded_guard<'a>(&'a self, inode: &Inode, st: &RootfsState, ino: u32)
+        -> Result<sched::live::MutexGuard<'a, bool>, XattrError>
+    {
+        // SAFETY: xattr operations run in process context without spinlocks;
+        // this per-inode owner covers filesystem I/O and cache publication.
         let mut loaded = unsafe { self.loaded.lock() };
-        if *loaded { return; }
-        if let Some(store) = inode.simple_xattrs() {
-            st.mount.load_xattrs(ino, store);
+        if !*loaded {
+            let store = inode.simple_xattrs().ok_or(XattrError::NotSup)?;
+            st.mount.load_xattrs(ino, store).map_err(xattr_error_from_mount)?;
+            *loaded = true;
         }
-        *loaded = true;
+        Ok(loaded)
     }
 }
 
@@ -116,6 +115,17 @@ impl Ext4FileData {
         // atomic state changed by DioToken::drop, and no lock is held here.
         let _ = unsafe { sched::live::wait_event_uninterruptible(&self.dio_wait,
             || self.dio_count.load(Ordering::Acquire) == 0) };
+    }
+
+    /// Close admission before draining outstanding extent snapshots. The guard
+    /// spans the change so a new submitter cannot race the final zero count.
+    /// # C: O(in-flight completions)
+    pub(crate) fn exclude_dio(&self) -> sched::rwsem::RwSemWriteGuard<'_, ()> {
+        // SAFETY: process-context mutation enters before taking mapping locks
+        // needed by completion, and no spinlock is held while waiting.
+        let admission = unsafe { self.dio_admission.write() };
+        self.wait_dio();
+        admission
     }
 
     fn finish_swap_mutation(&self) {
@@ -159,7 +169,6 @@ impl Ext4FileData {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
             publish_size(inode, i.size);
             inode.set_blocks(i.i_blocks as u64);
-            self.frames.refresh_inode_cache(i);
         }
     }
 }
@@ -274,15 +283,9 @@ pub(crate) fn ext4_state_of(inode: &Inode) -> Option<(Arc<RootfsState>, u32)> {
     None
 }
 
-fn ensure_xattrs(inode: &Inode) -> Result<(), XattrError> {
-    if let Some(f) = inode.private::<Ext4FileData>() {
-        f.xattrs.ensure_loaded(inode, &f.st, f.ino);
-        return Ok(());
-    }
-    if let Some(s) = inode.private::<Ext4StatData>() {
-        s.xattrs.ensure_loaded(inode, &s.st, s.ino);
-        return Ok(());
-    }
+fn xattr_guard(inode: &Inode) -> Result<sched::live::MutexGuard<'_, bool>, XattrError> {
+    if let Some(f) = inode.private::<Ext4FileData>() { return f.xattrs.loaded_guard(inode, &f.st, f.ino); }
+    if let Some(s) = inode.private::<Ext4StatData>() { return s.xattrs.loaded_guard(inode, &s.st, s.ino); }
     Err(XattrError::NotSup)
 }
 
@@ -300,7 +303,11 @@ fn persist_xattr_entries(inode: &Inode, entries: &[(alloc::string::String, Vec<u
     -> Result<(), XattrError>
 {
     if let Some((st, ino)) = ext4_state_of(inode) {
-        st.mount.store_xattrs(ino, entries).map_err(xattr_error_from_mount)?;
+        let ctime = vfs::inode_times::current_time(inode, vfs::inode_times::realtime_now_ns());
+        let update = crate::xattr::XattrUpdate { mode: None, ctime };
+        st.mount.store_xattrs_with_update(ino, entries, Some(update), || {
+            inode.set_times(None, None, ctime).map_err(|_| crate::MountError::BadBlock)
+        }).map_err(xattr_error_from_mount)?;
     }
     Ok(())
 }
@@ -324,7 +331,7 @@ fn user_xattr_allowed(inode: &Inode, name: &str) -> Result<(), XattrError> {
 /// # C: O(log N_xattr)
 pub(crate) fn get_inode_xattr(inode: &Inode, name: &str) -> Result<Vec<u8>, XattrError> {
     user_xattr_allowed(inode, name)?;
-    ensure_xattrs(inode)?;
+    let _xattrs = xattr_guard(inode)?;
     let store = inode.simple_xattrs().ok_or(XattrError::NotSup)?;
     let stored = store.get(name).ok_or(XattrError::NotFound)?;
     if vfs::posix_acl::AclType::from_xattr_name(name).is_some() {
@@ -339,7 +346,7 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
     -> Result<(), XattrError>
 {
     user_xattr_allowed(inode, name)?;
-    ensure_xattrs(inode)?;
+    let mut xattrs = xattr_guard(inode)?;
     let value = if vfs::posix_acl::AclType::from_xattr_name(name).is_some() {
         vfs::posix_acl::disk::disk_from_xattr(&value).map_err(vfs::posix_acl::disk::xattr_error)?
     } else {
@@ -354,7 +361,10 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
         Some(idx) => entries[idx].1 = value,
         None => entries.push((alloc::string::String::from(name), value)),
     }
-    persist_xattr_entries(inode, &entries)?;
+    if let Err(error) = persist_xattr_entries(inode, &entries) {
+        *xattrs = false;
+        return Err(error);
+    }
     store.replace_all(&entries);
     Ok(())
 }
@@ -363,20 +373,23 @@ pub(crate) fn set_inode_xattr(inode: &Inode, name: &str, value: Vec<u8>, create:
 /// # C: O(N_xattr)+journal I/O
 pub(crate) fn remove_inode_xattr(inode: &Inode, name: &str) -> Result<(), XattrError> {
     user_xattr_allowed(inode, name)?;
-    ensure_xattrs(inode)?;
+    let mut xattrs = xattr_guard(inode)?;
     let store = inode.simple_xattrs().ok_or(XattrError::NotSup)?;
     let mut entries = store.entries();
     let Some(pos) = entries.iter().position(|(n, _)| n == name) else {
         return Err(XattrError::NotFound);
     };
     entries.remove(pos);
-    persist_xattr_entries(inode, &entries)?;
+    if let Err(error) = persist_xattr_entries(inode, &entries) {
+        *xattrs = false;
+        return Err(error);
+    }
     store.replace_all(&entries);
     Ok(())
 }
 
 pub(crate) fn list_inode_xattrs(inode: &Inode) -> Result<Vec<String>, XattrError> {
-    ensure_xattrs(inode)?;
+    let _xattrs = xattr_guard(inode)?;
     inode.simple_xattrs().map(|store| store.list_names()).ok_or(XattrError::NotSup)
 }
 
@@ -424,4 +437,22 @@ pub(crate) fn publish_size_max(inode: &Inode, size: u64) {
     }
     inode.i_size_fetch_max(published);
     d.frames.set_size(published);
+}
+
+#[cfg(not(target_os = "oxide-kernel"))]
+impl crate::rootfs::RootfsState {
+    /// Hosted observation of an actual outstanding transfer and exclusive
+    /// range admission. Neither observation changes the transfer count.
+    /// # C: O(1)
+    pub fn draining_dio_for_tests(&self, inode: &vfs::Inode) -> bool {
+        inode.private::<Ext4FileData>().is_some_and(|d| d.dio_count.load(Ordering::Acquire) != 0
+            && d.dio_admission.try_read().is_none())
+    }
+
+    /// Observe exclusive mapping ownership while the poll worker waits on quota.
+    /// # C: O(1)
+    pub fn mapping_excluded_for_tests(&self, inode: &vfs::Inode) -> bool {
+        inode.private::<Ext4FileData>().is_some_and(|d| d.frames.invalidate_lock.try_read().is_none())
+    }
+
 }

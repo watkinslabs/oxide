@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::fs::{FsContext, FsContextOps, FsParamVerdict, FsParameter, FsValue, ParamResult};
-use vfs::{File, SuperBlock, VfsError};
+use vfs::{ActiveSuper, VfsError};
 
 use super::{
     resolve_fd, AutofsFs, AutofsMountOptions, AutofsMountType, AUTOFS_PARAMS,
@@ -16,7 +16,7 @@ use super::{
 };
 
 struct Context {
-    pipe: Option<Arc<File>>,
+    pipe: Option<vfs::FileRef>,
     uid: u32,
     gid: u32,
     pgrp: u32,
@@ -105,7 +105,7 @@ fn uint(param: &FsParameter) -> Result<u32, VfsError> {
     parsed.map_err(|_| VfsError::Einval)
 }
 
-fn file(param: &FsParameter) -> Result<Arc<File>, VfsError> {
+fn file(param: &FsParameter) -> Result<vfs::FileRef, VfsError> {
     let file = match &param.value {
         FsValue::File { file, .. } => Ok(file.clone()),
         FsValue::String(_) => {
@@ -158,11 +158,11 @@ impl FsContextOps for AutofsContextOps {
         Ok(ParamResult::Consumed)
     }
 
-    fn get_tree(&self, fc: &mut FsContext) -> Result<Arc<SuperBlock>, VfsError> {
+    fn get_tree(&self, fc: &mut FsContext) -> Result<ActiveSuper, VfsError> {
         let options = state(fc).lock().mount_options()?;
         if options.pgrp_set && !pgrp_exists(options.pgrp) { return Err(VfsError::Einval); }
         let fs = AutofsFs::from_context(options);
-        vfs::fs::superblock_from_filesystem(
+        vfs::fs::active_superblock_from_filesystem(
             fc.fs_type().clone(), fs, None, "autofs".into(), fc.sb_flags(),
         )
     }
@@ -170,18 +170,19 @@ impl FsContextOps for AutofsContextOps {
 
 #[cfg(test)]
 mod tests {
+    use vfs::File;
     use super::*;
     use vfs::fs::{FsFlags, FsType, vfs_get_tree, vfs_parse_fs_param};
     use vfs::{FileType, InodeBuilder, OpenFlags, default_file_ops, default_inode_ops, mk_mode};
 
-    fn pinned_file() -> Arc<File> {
+    fn pinned_file() -> vfs::FileRef {
         let inode = InodeBuilder::new(9, mk_mode(FileType::Fifo, 0o600),
             default_inode_ops(), default_file_ops()).build();
         let dentry = vfs::dentry::Dentry::new_root(inode.clone());
         File::new(inode, dentry, OpenFlags::O_WRONLY)
     }
 
-    fn regular_file() -> Arc<File> {
+    fn regular_file() -> vfs::FileRef {
         let inode = InodeBuilder::new(10, mk_mode(FileType::Regular, 0o600),
             default_inode_ops(), default_file_ops()).build();
         let dentry = vfs::dentry::Dentry::new_root(inode.clone());

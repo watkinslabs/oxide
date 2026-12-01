@@ -89,6 +89,7 @@ impl From<WalkErr> for MapErr {
 pub struct PtWalkerArm;
 
 impl PtWalker for PtWalkerArm {
+    const PROTECTION_MASK: u64 = (0b11 << 6) | PXN | UXN;
     const PHYS_MASK: u64 = PHYS_MASK_ARM;
 
     /// Pick TTBR0_EL1 (user-half) or TTBR1_EL1 (kernel-half) by the

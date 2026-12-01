@@ -33,8 +33,7 @@ pub(crate) use local::this_cpu;
 /// `PREEMPT_DISABLED`.
 pub const PREEMPT_DISABLED: u32 = 1;
 
-/// `CONFIG_DEBUG_PREEMPT` subset — the count-leak detectors.
-#[cfg(feature = "debug-preempt")]
+/// Count-field integrity checks and diagnostic IRQ entry witnesses.
 pub mod debug;
 /// Module manifest: spinlock-gate installation owns the scheduler→sync bridge.
 mod gate;
@@ -72,7 +71,6 @@ pub fn preempt_count() -> u32 { preempt_count_load() }
 /// underflow.
 #[track_caller]
 pub(crate) fn preempt_count_set(value: u32) {
-    #[cfg(feature = "debug-preempt")]
     debug::check_count_set(preempt_count(), value);
     local::preempt_count_set(value);
 }
@@ -161,7 +159,7 @@ pub fn irq_exit() {
     // Checked BEFORE the sub — afterwards the evidence is gone: an underflow
     // borrows out of the HARDIRQ field into SOFTIRQ, so the count read after
     // the fact is indistinguishable from a legitimate softirq drain.
-    #[cfg(feature = "debug-preempt")] debug::check_irq_exit(preempt_count());
+    debug::check_irq_exit(preempt_count());
     preempt_count_sub(HARDIRQ_OFFSET);
 }
 
@@ -183,7 +181,7 @@ pub fn in_interrupt() -> bool { (preempt_count() & (SOFTIRQ_MASK | HARDIRQ_MASK)
 /// # C: O(1)
 #[cfg(feature = "debug-lockdep")]
 pub fn lockdep_context() -> u8 {
-    if hardirq_count() != 0 { 2 } else if softirq_count() != 0 { 1 } else { 0 }
+    if hardirq_count() != 0 { 2 } else if softirq_count() & SOFTIRQ_OFFSET != 0 { 1 } else { 0 }
 }
 
 /// True iff interrupts are masked on THIS CPU right now — the question Linux's
@@ -215,13 +213,31 @@ pub fn irqs_disabled() -> bool {
     { false }
 }
 
+#[cfg(all(feature = "debug-lockdep", any(target_os = "oxide-kernel", test, feature = "hosted")))]
+fn observe_dependency(event: sync::lock_order::Event) {
+    use sync::{IrqGate, lockdep::Ctx};
+    type Gate = crate::registry::RegIrq;
+    // SAFETY: observe_dependency restores the saved local interrupt state before returning.
+    let flags = unsafe { Gate::save_disable() };
+    if let Some(task) = crate::live::current() {
+        let ctx = match lockdep_context() { 2 => Ctx::Hardirq, 1 => Ctx::Softirq, _ => Ctx::Process };
+        task.lockdep.observe(event, ctx);
+    }
+    // SAFETY: flags were captured by this call on the same IRQ-pinned CPU.
+    unsafe { Gate::restore(flags); }
+}
+
 /// Install the lockdep context reporter. Boot path, before secondary CPUs.
 /// # C: O(1)
 #[cfg(feature = "debug-lockdep")]
 pub fn install_lockdep() {
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    sync::lock_order::set_hook(observe_dependency);
     // SAFETY: `lockdep_context` is a 'static fn with the documented ABI and
     // returns only 0/1/2; installed once from the single-CPU boot path.
-    unsafe { sync::lockdep::set_context_hook(lockdep_context); }
+    unsafe { sync::lockdep::set_context_hook(|| {
+        lockdep_context() | if softirq_count() != 0 { sync::lockdep::BH_DISABLED } else { 0 }
+    }); }
     // SAFETY: `irqs_disabled` is a 'static fn that only reads a status
     // register — no allocation, no locking, safe from any context.
     unsafe { sync::lockdep::set_irq_state_hook(irqs_disabled); }
@@ -273,8 +289,7 @@ pub fn preempt_count_add(n: u32) { preempt_count_add_local(n); }
 /// Raw subtract from this CPU's count (Linux `preempt_count_sub`). No
 /// reschedule check — the bh layer decides when to resched. # C: O(1)
 #[track_caller] pub fn preempt_count_sub(n: u32) {
-    let prev = preempt_count_sub_local(n);
-    debug_assert!(prev >= n, "preempt_count_sub underflow");
+    local::sub_without_reschedule(n);
 }
 
 /// The single resched decision: a reschedule was requested AND this is a
@@ -328,11 +343,7 @@ pub fn preempt_disable() {
 /// switching back into a preempt-off region).
 /// # C: O(1)
 #[track_caller] pub fn preempt_enable_no_check() {
-    let prev = preempt_count_sub_local(1);
-    // Underflow check in debug; in release the saturating_sub
-    // semantics on AtomicU32::fetch_sub wrap, which would surface
-    // as a wedged scheduler — so refuse in debug.
-    debug_assert!(prev != 0, "preempt_enable_no_check underflow");
+    local::sub_without_reschedule(1);
 }
 
 /// Decrement and, if the count returns to zero with `need_resched`

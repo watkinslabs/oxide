@@ -106,7 +106,7 @@ mod tests {
     impl vfs::fs::FileSystem for AutomountFs {
         fn name(&self) -> &str { UNREGISTERED_FS_NAME }
         fn magic(&self) -> u64 { DEBUGFS_MAGIC }
-        fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+        fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
     }
 
     struct AutomountType;
@@ -162,7 +162,7 @@ mod tests {
         assert!(!d.is_null());
 
         // AT_NO_AUTOMOUNT: trigger is traversed as the plain directory it is.
-        let root = || vfs::Dentry::new_root(tracefs::debug_root().as_inode());
+        let root = || vfs::Dentry::new_root(Arc::clone(&tracefs::debug_root().as_inode()));
         let no_auto = vfs::LookupFlags { no_automount: true, ..Default::default() };
         let (trigger, _) = vfs::path_lookup(root(), root(), &name, no_auto)
             .expect("AT_NO_AUTOMOUNT resolves the trigger itself");
@@ -192,14 +192,14 @@ mod tests {
         name[prefix.len()] = digit;
 
         let mounted = kernfs::PseudoDir::new_root(0x6d20_0000 + n as u64, 0x6d21_0000 + n as u64);
-        mounted.insert_path("leaf", vfs::make_static_file_inode(b"mounted\n"));
+        mounted.insert_path("leaf", vfs::InodeHold::adopt(vfs::make_static_file_inode(b"mounted\n")));
         let root_inode = mounted.as_inode();
 
         let d = debugfs_create_automount(
             name.as_ptr() as *const c_char,
             null_mut(),
             Some(mount_cb),
-            &root_inode as *const InodeRef as *mut c_void,
+            root_inode.inode() as *const InodeRef as *mut c_void,
         );
         assert!(!d.is_null());
 
@@ -207,7 +207,7 @@ mod tests {
         assert!(vfs::fs::get_fs_type(UNREGISTERED_FS_NAME).is_none(),
             "automount fs type is deliberately unregistered");
 
-        let debug_root = vfs::Dentry::new_root(tracefs::debug_root().as_inode());
+        let debug_root = vfs::Dentry::new_root(Arc::clone(&tracefs::debug_root().as_inode()));
         let path = alloc::format!("{}/leaf", core::str::from_utf8(&name[..prefix.len() + 1]).unwrap());
         let (inode, _) = vfs::path_lookup(debug_root.clone(), debug_root, &path, vfs::LookupFlags::default())
             .expect("automount path resolves");

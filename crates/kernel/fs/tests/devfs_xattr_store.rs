@@ -29,14 +29,14 @@ use vfs::posix_acl::{from_xattr, to_xattr, AclEntry, ACL_GROUP_OBJ, ACL_MASK, AC
 fn e(x: Errno) -> i64 { -(x.as_i32() as i64) }
 
 fn get(ino: &InodeRef, name: &str) -> Result<Vec<u8>, i64> {
-    vfs_getxattr(ino, name, &XattrCred::root())
+    vfs_getxattr(&vfs::IDENTITY, ino, name, &XattrCred::root())
 }
 
 /// A `/dev` node reached the way a path walk reaches one: the devtmpfs mount
 /// root, then the directory's own `->lookup` for the component. Nothing here
 /// touches devfs's internals, so a store granted only through some test-visible
 /// side door could not satisfy it.
-fn dev_node(name: &str) -> InodeRef {
+fn dev_node(name: &str) -> vfs::InodeHold {
     let root = devfs::instance().root().expect("devtmpfs has a mount root");
     let op = alloc::sync::Arc::clone(root.i_op());
     op.lookup(&root, name).expect("the node resolves under /dev")
@@ -44,8 +44,8 @@ fn dev_node(name: &str) -> InodeRef {
 
 /// Publish a node under `/dev` through the registration funnel every driver's
 /// hotplug path uses, then resolve it by walk.
-fn published_dev_node(path: &'static str, name: &str) -> InodeRef {
-    devfs::register(path, devfs::misc::make_null_inode());
+fn published_dev_node(path: &'static str, name: &str) -> vfs::InodeHold {
+    devfs::register(path, vfs::InodeHold::adopt(devfs::misc::make_null_inode()));
     dev_node(name)
 }
 
@@ -108,7 +108,7 @@ fn an_inode_that_never_joined_devtmpfs_still_has_no_store() {
 fn a_device_node_stores_and_returns_a_value() {
     let n = published_dev_node("/dev/b2260_rw", "b2260_rw");
     let c = XattrCred::root();
-    vfs_setxattr(&n, "security.ima", b"digest".to_vec(), 0, &c).expect("the node accepts a value");
+    vfs_setxattr(&vfs::IDENTITY, &n, "security.ima", b"digest".to_vec(), 0, &c).expect("the node accepts a value");
     assert_eq!(get(&n, "security.ima"), Ok(b"digest".to_vec()));
     // A DIFFERENT name in the same namespace is still absent — the store
     // answers per name, so a test that only read back what it wrote could not
@@ -136,7 +136,7 @@ fn a_device_node_accepts_a_posix_access_acl() {
         AclEntry { tag: ACL_OTHER, perm: 0o1, id: ACL_UNDEFINED_ID },
     ];
     let blob = to_xattr(&acl);
-    vfs_setxattr(&n, "system.posix_acl_access", blob.clone(), 0, &XattrCred::root())
+    vfs_setxattr(&vfs::IDENTITY, &n, "system.posix_acl_access", blob.clone(), 0, &XattrCred::root())
         .expect("devtmpfs accepts POSIX access ACLs");
     assert_eq!(get(&n, "system.posix_acl_access"), Ok(blob.clone()));
     assert_eq!(from_xattr(&blob), Ok(acl));

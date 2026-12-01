@@ -21,7 +21,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use vfs::fs::FileSystem;
-use vfs::FileType;
+use vfs::InodeHold;
 
 use crate::compress::algo::COMPRESS_LZ4;
 use crate::mount::F2fs;
@@ -136,8 +136,8 @@ fn remount(dev: &Disk) -> Arc<F2fs> {
     F2fs::open_with(fresh, "/dev/fake", true, Options::defaults()).expect("remount")
 }
 
-fn mapping_of(fs: &Arc<F2fs>, ino: u32) -> Arc<dyn vfs::mapping::AddressSpaceOps> {
-    crate::mount::mapping::address_space(fs, ino, FileType::Regular).expect("address space")
+fn file_inode(fs: &Arc<F2fs>, ino: u32) -> InodeHold {
+    crate::mount::node::node_inode(Arc::clone(fs), ino).expect("file inode")
 }
 
 /// What the memory manager does with the frame a mapping handed it: a plain CPU
@@ -151,8 +151,8 @@ fn store_through_frame(pa: u64, at: usize, bytes: &[u8]) {
 
 /// The fault's own order: tell the filesystem the page is about to be written,
 /// then take the frame the page table will point at.
-fn fault_write(m: &Arc<dyn vfs::mapping::AddressSpaceOps>, off: u64) -> u64 {
-    m.page_mkwrite(off).expect("page_mkwrite");
+fn fault_write(inode: &vfs::InodeRef, m: &dyn vfs::mapping::AddressSpaceOps, off: u64) -> u64 {
+    m.page_mkwrite(inode, off).expect("page_mkwrite");
     m.shared_frame(off).expect("shared_frame").expect("a shared mapping needs a frame").pa
 }
 
@@ -164,7 +164,8 @@ fn fault_write(m: &Arc<dyn vfs::mapping::AddressSpaceOps>, off: u64) -> u64 {
 #[test]
 fn a_shared_mapping_of_a_file_has_a_frame_to_point_at() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
     let pa = m.shared_frame(0).expect("frame").expect("a file's page must be mappable");
     assert_ne!(pa.pa, 0);
     assert!(!pa.map_ref_held, "the caller takes the mapping's reference when it installs the PTE");
@@ -175,7 +176,8 @@ fn a_shared_mapping_of_a_file_has_a_frame_to_point_at() {
 #[test]
 fn two_asks_for_one_page_answer_the_same_frame() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
     let a = m.shared_frame(0).expect("a").expect("a present");
     let b = m.shared_frame(0).expect("b").expect("b present");
     assert_eq!(a.pa, b.pa, "a page's frame is chosen once, so a mapper's address is stable");
@@ -185,7 +187,8 @@ fn two_asks_for_one_page_answer_the_same_frame() {
 #[test]
 fn the_frame_a_mapping_hands_out_holds_the_files_bytes() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
     let pa = m.shared_frame(0).expect("frame").expect("present").pa;
     let base = pmm::setup::frame_ptr(pa).expect("frame pointer");
     // SAFETY: the mapping's own frame for page 0, read within its span.
@@ -204,8 +207,9 @@ fn a_store_through_the_mapping_survives_a_flush_and_a_remount() {
     let (fs, dev) = mounted();
     let pattern = *b"MAPPED-WRITE";
     {
-        let m = mapping_of(&fs, FILE_INO);
-        let pa = fault_write(&m, 0);
+        let inode = file_inode(&fs, FILE_INO);
+        let m = inode.i_mapping().expect("address space");
+        let pa = fault_write(&inode, m, 0);
         store_through_frame(pa, 0, &pattern);
         // An `msync`, which has no descriptor and reaches the mapping directly.
         m.writeback().expect("msync writeback");
@@ -225,8 +229,9 @@ fn a_shared_writable_mapping_can_modify_a_compressed_cluster() {
     let ino = compressed_file(&fs);
     let patch = *b"COMPRESSED-MAPPED";
     {
-        let m = mapping_of(&fs, ino);
-        let pa = fault_write(&m, 0);
+        let inode = file_inode(&fs, ino);
+        let m = inode.i_mapping().expect("address space");
+        let pa = fault_write(&inode, m, 0);
         store_through_frame(pa, 0, &patch);
         m.writeback().expect("compressed mapped writeback");
         m.sync_backing().expect("compressed mapped durability");
@@ -245,8 +250,9 @@ fn a_store_into_a_hole_through_the_mapping_reserves_a_block_and_persists() {
     let (fs, dev) = mounted();
     let pattern = *b"HOLE-FILLED";
     {
-        let m = mapping_of(&fs, HOLE_INO);
-        let pa = fault_write(&m, 0);
+        let inode = file_inode(&fs, HOLE_INO);
+        let m = inode.i_mapping().expect("address space");
+        let pa = fault_write(&inode, m, 0);
         store_through_frame(pa, 0, &pattern);
         m.writeback().expect("msync writeback");
         m.sync_backing().expect("msync durability");
@@ -263,8 +269,9 @@ fn a_store_into_a_hole_through_the_mapping_reserves_a_block_and_persists() {
 fn statfs_counts_a_mapped_write_reservation_before_writeback() {
     let (fs, _dev) = mounted();
     let before = fs.super_ops().expect("superblock operations").statfs().unwrap().f_bfree;
-    let m = mapping_of(&fs, HOLE_INO);
-    fault_write(&m, 0);
+    let inode = file_inode(&fs, HOLE_INO);
+    let m = inode.i_mapping().expect("address space");
+    fault_write(&inode, m, 0);
     let after = fs.super_ops().expect("superblock operations").statfs().unwrap().f_bfree;
     assert_eq!(after, before - 1, "the unplaced reservation already occupies one block");
 }
@@ -273,8 +280,9 @@ fn statfs_counts_a_mapped_write_reservation_before_writeback() {
 #[test]
 fn a_read_sees_the_mapped_store_and_the_mapping_sees_the_write() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
-    let pa = fault_write(&m, 0);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
+    let pa = fault_write(&inode, m, 0);
     store_through_frame(pa, 0, b"ONECOPY");
     let whole = fs.read_all(FILE_INO).expect("read");
     assert_eq!(&whole[..7], b"ONECOPY", "a read of a mapped file goes through the mapper's page");
@@ -296,8 +304,9 @@ fn a_read_sees_the_mapped_store_and_the_mapping_sees_the_write() {
 #[test]
 fn a_hint_spares_a_page_a_mapper_is_holding() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
-    let pa = fault_write(&m, 0);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
+    let pa = fault_write(&inode, m, 0);
     // Take the mapping's reference the way the fault path does when it installs
     // the page-table entry, so the frame is genuinely user-mapped.
     // SAFETY: `pa` is a live object frame the mapping published; this models the
@@ -323,9 +332,10 @@ fn a_hint_spares_a_page_a_mapper_is_holding() {
 #[test]
 fn a_mapped_write_is_charged_to_the_mapped_layer() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
     let before = fs.volume.lock().counters().iostat;
-    fault_write(&m, 0);
+    fault_write(&inode, m, 0);
     let after = fs.volume.lock().counters().iostat;
     let idx = crate::stats::iostat::Io::AppMapped as usize;
     assert_eq!(after.bytes[idx] - before.bytes[idx], BLKSIZE as u64,
@@ -339,9 +349,10 @@ fn a_mapped_write_is_charged_to_the_mapped_layer() {
 #[test]
 fn a_mapped_write_past_the_end_of_the_file_is_refused() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
     // The file is two blocks; page 2 begins at its end.
-    assert!(m.page_mkwrite(2 * BLKSIZE as u64).is_err(),
+    assert!(m.page_mkwrite(&inode, 2 * BLKSIZE as u64).is_err(),
             "a fault past the end of a mapping's object is not a write the object accepts");
 }
 
@@ -355,8 +366,9 @@ fn a_mapped_write_to_an_immutable_file_is_refused() {
                                     crate::flags::F2FS_IMMUTABLE_FL);
         v.put_inode(FILE_INO, block).expect("stamp immutable");
     }
-    let m = mapping_of(&fs, FILE_INO);
-    assert_eq!(m.page_mkwrite(0), Err(vfs::VfsError::Eperm),
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
+    assert_eq!(m.page_mkwrite(&inode, 0), Err(vfs::VfsError::Eperm),
                "a file whose contents are fixed is fixed however it is reached");
 }
 
@@ -368,9 +380,10 @@ fn a_mapped_write_to_an_immutable_file_is_refused() {
 #[test]
 fn a_range_flush_writes_the_range_and_leaves_the_rest_dirty() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, FILE_INO);
-    let pa0 = fault_write(&m, 0);
-    let pa1 = fault_write(&m, BLKSIZE as u64);
+    let inode = file_inode(&fs, FILE_INO);
+    let m = inode.i_mapping().expect("address space");
+    let pa0 = fault_write(&inode, m, 0);
+    let pa1 = fault_write(&inode, m, BLKSIZE as u64);
     store_through_frame(pa0, 0, b"PAGE-ZERO");
     store_through_frame(pa1, 0, b"PAGE-ONE");
     assert_eq!(fs.volume.lock().data_cache().dirty_pages(FILE_INO), 2, "both pages are dirty");
@@ -397,16 +410,17 @@ fn a_range_flush_writes_the_range_and_leaves_the_rest_dirty() {
 #[test]
 fn a_mapped_store_over_a_hole_claims_its_block_at_the_fault() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, HOLE_INO);
+    let inode = file_inode(&fs, HOLE_INO);
+    let m = inode.i_mapping().expect("address space");
     let before = fs.volume.lock().read_inode(HOLE_INO).expect("inode").blocks;
-    m.page_mkwrite(0).expect("page_mkwrite");
+    m.page_mkwrite(&inode, 0).expect("page_mkwrite");
     let after = fs.volume.lock().read_inode(HOLE_INO).expect("inode").blocks;
     assert_eq!(after - before, 1,
                "a hole's block is claimed while the fault can still be refused");
     // And a second fault on the same page claims nothing more: the slot is
     // already paid for, and charging twice would report the file bigger on the
     // medium than it is.
-    m.page_mkwrite(0).expect("page_mkwrite again");
+    m.page_mkwrite(&inode, 0).expect("page_mkwrite again");
     assert_eq!(fs.volume.lock().read_inode(HOLE_INO).expect("inode").blocks, after,
                "a slot already reserved is not paid for twice");
 }
@@ -432,8 +446,9 @@ fn the_tail_past_the_end_of_the_file_is_not_published_by_a_mapped_store() {
     let short = BLKSIZE as u64 + 100;
     fs.truncate(FILE_INO, short).expect("shorten");
     {
-        let m = mapping_of(&fs, FILE_INO);
-        let pa = fault_write(&m, BLKSIZE as u64);
+        let inode = file_inode(&fs, FILE_INO);
+        let m = inode.i_mapping().expect("address space");
+        let pa = fault_write(&inode, m, BLKSIZE as u64);
         // A store INSIDE the file, in the page whose tail is outside it.
         store_through_frame(pa, 0, b"INSIDE");
         m.writeback().expect("flush");
@@ -462,11 +477,12 @@ fn the_tail_past_the_end_of_the_file_is_not_published_by_a_mapped_store() {
 #[test]
 fn a_page_mapped_for_reading_keeps_its_frame_across_the_write_fault() {
     let (fs, _dev) = mounted();
-    let m = mapping_of(&fs, HOLE_INO);
+    let inode = file_inode(&fs, HOLE_INO);
+    let m = inode.i_mapping().expect("address space");
     // The read fault: a frame, no reservation.
     let read_pa = m.shared_frame(0).expect("read fault").expect("frame present").pa;
     // The write fault on the SAME page, which is what takes the block.
-    m.page_mkwrite(0).expect("page_mkwrite");
+    m.page_mkwrite(&inode, 0).expect("page_mkwrite");
     let write_pa = m.shared_frame(0).expect("write fault").expect("frame present").pa;
     assert_eq!(write_pa, read_pa,
                "reserving the block must not move the page the mapper is already pointing at");

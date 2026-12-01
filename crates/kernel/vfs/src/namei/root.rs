@@ -22,7 +22,7 @@ pub fn resolve_abs(path: &str) -> KResult<InodeRef> {
 pub fn resolve_abs_flags(path: &str, flags: LookupFlags) -> KResult<InodeRef> {
     let root = root_dentry().ok_or(VfsError::Enoent)?;
     let p = path_lookup_path(root.clone(), root, path, flags)?;
-    Ok(p.inode)
+    Ok(p.inode().clone())
 }
 
 /// Read the whole of the regular file at absolute `path`.
@@ -40,7 +40,9 @@ pub fn read_abs(path: &str) -> KResult<alloc::vec::Vec<u8>> {
 /// Read the whole of the regular file at absolute `path` under a
 /// caller-selected lookup policy. # C: O(file bytes)
 pub fn read_abs_flags(path: &str, flags: LookupFlags) -> KResult<alloc::vec::Vec<u8>> {
-    let inode = resolve_abs_flags(path, flags)?;
+    let root = root_dentry().ok_or(VfsError::Enoent)?;
+    let resolved = path_lookup_path(root.clone(), root, path, flags)?;
+    let inode = resolved.inode();
     if inode.file_type() != crate::types::FileType::Regular { return Err(VfsError::Einval); }
     let size = usize::try_from(inode.size()).map_err(|_| VfsError::Einval)?;
     let mut bytes = alloc::vec![0u8; size];
@@ -62,7 +64,7 @@ pub fn resolve_path_dentry(path: &str) -> Option<Arc<Dentry>> {
     let root = root_dentry()?;
     path_lookup_path(root.clone(), root, path, LookupFlags::default())
         .ok()
-        .map(|p| p.dentry)
+        .map(|p| p.dentry().clone())
 }
 
 /// Global root-dentry provider — supplies the start of an absolute mount-
@@ -115,13 +117,7 @@ pub fn walk_to_mount(path: &str) -> Option<u64> {
             Some(d) if !d.is_negative() => d,
             Some(_) => return Some(cur_mnt), // cached negative: current mount owns it
             None => match cur_inode.lookup(&comp) {
-                Ok(ci) => {
-                    // D3/D37: release the iget/build temporary; the dentry's
-                    // `d_add` grab is the durable hold (see `walk`'s slow path).
-                    let child = crate::dcache::d_add(&cur_dentry, &comp, ci.clone());
-                    crate::file::iput(ci);
-                    child
-                }
+                Ok(ci) => crate::dcache::d_add(&cur_dentry, &comp, ci),
                 Err(_) => return Some(cur_mnt), // missing leaf / whole-path fs
             },
         };

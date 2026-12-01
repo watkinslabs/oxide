@@ -31,11 +31,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root_ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir(self.root_ino))) }
 }
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(tdir(0xB00)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0xB00))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -45,10 +45,10 @@ fn fs(ino: u64) -> Arc<dyn FileSystem> { Arc::new(TFs { root_ino: ino }) }
 
 /// A realized superblock, as `fsopen`+`fsconfig(CMD_CREATE)` produces before
 /// `fsmount` is called.
-fn realized_sb(ino: u64, dev: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(ino: u64, dev: u64) -> vfs::ActiveSuper {
     let f = fs(ino);
     common::ensure_fs_type(&f);
-    common::realize_sb(f, None, dev, String::from("anonfs"))
+    common::realize_active_sb(f, None, dev, String::from("anonfs"))
 }
 
 /// The property the old shape could not have: a mount, with an id, before
@@ -204,4 +204,32 @@ fn an_anonymous_mount_can_only_be_moved_once() {
     vfs::mount::graft_anon_mount_at(&m, common::dentry("/mnt3"), base).expect("first graft");
     assert_eq!(vfs::mount::graft_anon_mount_at(&m, common::dentry("/mnt4"), base),
         Err(vfs::VfsError::Einval), "the source is no longer an anonymous root");
+}
+
+#[test]
+fn device_source_survives_graft_and_bind_and_is_escaped_only_in_proc() {
+    let _g = guard();
+    common::register("/", fs(1)).unwrap();
+    let caller_root = vfs::mount::root_mount_id(vfs::mount::current_ns()).unwrap();
+    let name = "/dev/by label/test";
+    let sb = realized_sb(0xA10, u64::from(vfs::mkdev(259, 0x345)));
+    let m = vfs::mount::create_anon_mount_with_source(vfs::ActiveSuper::acquire(sb.sb()).unwrap(), 0, 0, None, Some(Arc::from(name))).unwrap();
+    let target = common::dentry("/mnt/device");
+    vfs::mount::graft_anon_mount_at(&m, target, caller_root).unwrap();
+    vfs::mount::register_bind_clone_at(Some(common::dentry("/mnt/bound")), m.mnt_id,
+        m.mnt_root().unwrap(), Some(caller_root)).unwrap();
+    let bound = common::mount_at_path_exact("/mnt/bound").unwrap();
+    assert_ne!(m.mnt_id, bound.mnt_id);
+    for mounted in [m, bound] {
+        assert_eq!(mounted.sb().device_number(), (259, 0x345));
+        assert_eq!(vfs::mount::mountinfo_source_field(&mounted), "/dev/by\\040label/test");
+        let facts = vfs::mount::statmount_facts(mounted.mnt_id, caller_root, &common::dentry("/")).unwrap();
+        assert_eq!((facts.sb_dev_major, facts.sb_dev_minor), (259, 0x345));
+        assert_eq!(facts.sb_source, name);
+    }
+    // A second mount sharing the superblock can have a different source.
+    vfs::mount::attach_sb_with_source_at(Some(common::dentry("/mnt/other")), sb, 0, 0,
+        Some(caller_root), Some(Arc::from("/dev/alias"))).unwrap();
+    let alias = common::mount_at_path_exact("/mnt/other").unwrap();
+    assert_eq!(vfs::mount::mountinfo_source_field(&alias), "/dev/alias");
 }

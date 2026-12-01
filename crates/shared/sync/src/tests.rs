@@ -18,6 +18,26 @@
 
     fn bh_disabled() -> bool { BH_DEPTH.load(Ordering::Acquire) > 0 }
 
+    #[test]
+    fn bh_credit_check_receives_the_acquiring_site() {
+        static LINE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        struct SiteBh;
+        impl BhGate for SiteBh {
+            unsafe fn disable() {}
+            fn check_enable_at(rank: u16, site: &'static core::panic::Location<'static>) {
+                assert_eq!(rank, Buddy::rank());
+                assert_eq!(site.file(), file!());
+                LINE.store(site.line(), Ordering::Relaxed);
+            }
+            unsafe fn enable() {}
+        }
+        let lock: Spinlock<(), Buddy> = Spinlock::new(());
+        let acquired = line!() + 1;
+        let guard = lock.lock_bh::<SiteBh>();
+        drop(guard);
+        assert_eq!(LINE.load(Ordering::Relaxed), acquired);
+    }
+
     /// A `lock_bh` section must be VISIBLE to the held-lock trace.
     ///
     /// Every sleep-while-atomic report inside one printed `held=[]` and named
@@ -43,6 +63,7 @@
     /// The trace helper must not add another credit beside the gate.
     #[test]
     fn joining_the_trace_does_not_change_the_bottom_half_accounting() {
+        let _serial = crate::test_serial::gate();
         BH_DEPTH.store(0, Ordering::Release);
         let s: Spinlock<u32, Buddy> = Spinlock::new(0);
         {
@@ -54,6 +75,7 @@
 
     #[test]
     fn lock_bh_excludes_softirqs_for_the_whole_critical_section() {
+        let _serial = crate::test_serial::gate();
         BH_DEPTH.store(0, Ordering::Release);
         BH_REENTERED_HELD.store(false, Ordering::Release);
         let s: Spinlock<u32, Buddy> = Spinlock::new(0);

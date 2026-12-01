@@ -9,12 +9,12 @@ use super::attr::Caps;
 use super::{BPF_FS_MAGIC, BpfCgroupLinkInode, BpfMapInode, BpfProgInode,
     BpfRawTracepointLinkInode, attr, btf, install_fd_access, uapi};
 
-fn object_from_fd(fd: u32) -> Result<InodeRef, Errno> {
+fn object_from_fd(fd: u32) -> Result<vfs::InodeHold, Errno> {
     let current = sched::current().ok_or(Errno::Ebadf)?;
     // SAFETY: syscall dispatch pins the running task and its descriptor table for this lookup.
     let table = unsafe { current.fd_table_ref() }.ok_or(Errno::Ebadf)?.clone();
     let file = table.get(fd as i32).map_err(|_| Errno::Ebadf)?;
-    let inode = Arc::clone(file.inode());
+    let inode = vfs::InodeHold::acquire(file.inode());
     if inode.private::<BpfMapInode>().is_none()
         && inode.private::<BpfProgInode>().is_none()
         && inode.private::<BpfRawTracepointLinkInode>().is_none()
@@ -26,8 +26,8 @@ fn object_from_fd(fd: u32) -> Result<InodeRef, Errno> {
 }
 
 fn bpffs_dir(path: &VfsPath) -> Result<&kernfs::PseudoDir, Errno> {
-    bpffs_magic(&path.inode)?;
-    path.inode.private::<kernfs::PseudoDir>().ok_or(Errno::Enotdir)
+    bpffs_magic(path.inode())?;
+    path.inode().private::<kernfs::PseudoDir>().ok_or(Errno::Enotdir)
 }
 
 fn bpffs_magic(inode: &InodeRef) -> Result<(), Errno> {
@@ -56,9 +56,9 @@ pub(crate) fn get(a: &attr::Attr, object: &VfsPath, caps: Caps) -> Result<i64, E
     attr::check_attr(a, o::LAST_END)?;
     if !caps.bpf_capable() { return Err(Errno::Eperm); }
     let access = obj_get_access(a.u32_at(o::FILE_FLAGS))?;
-    if object.inode.statfs_magic() != BPF_FS_MAGIC { return Err(Errno::Enodev); }
-    let _ = object_from_inode(&object.inode)?;
-    install_fd_access(Arc::clone(&object.inode), "bpf-object", access)
+    if object.inode().statfs_magic() != BPF_FS_MAGIC { return Err(Errno::Enodev); }
+    let _ = object_from_inode(&object.inode())?;
+    install_fd_access(Arc::clone(&object.inode()), "bpf-object", access)
 }
 
 fn object_from_inode(inode: &InodeRef) -> Result<(), Errno> {
@@ -99,10 +99,10 @@ mod tests {
     #[test]
     fn bpffs_leaf_rejects_duplicate_pin_and_retains_closed_descriptor_object() {
         let dir = kernfs::PseudoDir::new_root(1, BPF_FS_MAGIC);
-        let object = super::super::map::allocate(uapi::map_type::ARRAY, 4, 8, 1, 0).unwrap();
+        let object = vfs::InodeHold::adopt(super::super::map::allocate(uapi::map_type::ARRAY, 4, 8, 1, 0).unwrap());
         let weak: Weak<vfs::Inode> = Arc::downgrade(&object);
-        dir.insert_leaf("map", Arc::clone(&object)).unwrap();
-        assert_eq!(dir.insert_leaf("map", Arc::clone(&object)), Err(vfs::VfsError::Eexist));
+        dir.insert_leaf("map", object.clone()).unwrap();
+        assert_eq!(dir.insert_leaf("map", object.clone()), Err(vfs::VfsError::Eexist));
         drop(object);
         assert!(weak.upgrade().is_some(), "bpffs leaf retains the pinned object");
     }

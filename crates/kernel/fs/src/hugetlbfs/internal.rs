@@ -10,7 +10,6 @@ use alloc::sync::{Arc, Weak};
 
 use pmm::hugetlb::{self, HugePageSize};
 use sync::{Spinlock, TaskList as TaskListClass};
-use vfs::InodeRef;
 
 use super::accounting::HugetlbfsSb;
 
@@ -64,7 +63,7 @@ pub fn hugetlb_file_setup(
     uid: u32,
     gid: u32,
     reserve: bool,
-) -> Result<InodeRef, HugetlbSetupError> {
+) -> Result<vfs::InodeHold, HugetlbSetupError> {
     let size = hugetlb::size_from_log(page_size_log).ok_or(HugetlbSetupError::NoSuchSize)?;
     let acct = internal_sb(size);
     let inode = super::file::make_file_inode(perm, uid, gid, Weak::new(), acct)

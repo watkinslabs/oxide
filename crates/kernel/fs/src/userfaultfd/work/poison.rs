@@ -16,20 +16,22 @@ use super::Progress;
 /// present page, a swap entry, or another marker — is what keeps poisoning
 /// from destroying state the process still owns.
 /// # C: O((end - start) / 4096 * walk depth)
-pub fn poison_range(mm: &vmm::AddressSpace, start: u64, end: u64) -> Progress {
+pub fn poison_range(mm: &vmm::AddressSpace, start: u64, end: u64, expected: &vmm::address_space::uffd::UffdVma) -> Progress {
     let mut done = 0u64;
     while start + done < end {
         let va = start + done;
-        let _pt = mm.lock_page_table();
-        if let Err(e) = super::leaf::dst_must_be_empty(leaf(mm, va)) { return (done, Some(e)); }
-        let marker = <Walker as PtWalker>::pack_poison_marker();
-        // SAFETY: the page-table lock is held; `va` lies in a VMA of this address space that the caller has already validated, and the marker is a non-present leaf, so no mapping reference is created or destroyed by installing it. Intermediate tables are allocated from the PMM.
-        let placed = unsafe {
-            hal::pt_walker::map_at_level_with_root::<Walker, _>(
-                mm.root_pa(), va, 3, marker, hhdm(),
-                &mut (|| pmm::setup::alloc_one_frame()))
-        };
-        if placed.is_err() { return (done, Some(Errno::Enomem)); }
+        let result = mm.with_uffd_page(va, expected, None, false, |page| {
+            super::arch::ensure_slot(mm, va)?;
+            page.commit(|| {
+                super::leaf::dst_must_be_empty(leaf(mm, va))?;
+                let marker = Walker::pack_poison_marker();
+                // SAFETY: the live registered VMA and the empty PTE are held through installation.
+                unsafe { hal::pt_walker::map_at_level_with_root::<Walker, _>(
+                    mm.root_pa(), va, 3, marker, hhdm(), &mut || None)
+                }.map_err(|_| Errno::Enomem)
+            }).ok_or(Errno::Eagain)?
+        }).unwrap_or(Err(Errno::Enoent));
+        if let Err(e) = result { return (done, Some(e)); }
         done += hal::PAGE_SIZE_BYTES;
     }
     (done, None)

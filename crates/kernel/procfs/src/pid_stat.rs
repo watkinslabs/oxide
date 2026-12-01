@@ -1,16 +1,15 @@
 // F351: /proc/<pid>/stat body builder. Extracted from kernel procfs/mod.rs
 // to keep that file under the 1000-line cap, mirroring `pid_status`.
-// Field 1 (pid) and field 4 (ppid) are namespace PIDs (vtgid), NOT the
+// Field 1 (pid) and field 4 (ppid) are namespace-visible PIDs, never the
 // internal kernel tid — `ps`/`top` read field 1 and must show 1 for init.
 
 use alloc::vec::Vec;
 
 /// # C: O(1) — fixed field set; two registry lookups for the vpids.
-pub fn body(tid: u32) -> Vec<u8> {
-    use core::sync::atomic::Ordering;
+pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(192);
     let task = match sched::live::registry::lookup(tid) { Some(t) => t, None => return out };
-    let vpid = sched::live::registry::display_vpid(tid);
+    let vpid = sched::live::registry::display_vtid(tid);
     let ppid = sched::live::registry::parent_vpid(tid);
     let reader = sched::live::registry::reader_pid_ns();
     let pgrp = task.pgrp().nr_in_or_tid(&reader) as u64;
@@ -26,8 +25,10 @@ pub fn body(tid: u32) -> Vec<u8> {
     // USER_HZ. `sum_exec_runtime` is scheduler runtime, not a substitute for
     // utime; reporting it in field 14 and hardcoding field 15 made every
     // syscall-heavy process appear to spend zero time in the kernel.
-    let utime = sched::clock::ns_to_clk_tck(task.utime_ns.load(Ordering::Acquire));
-    let stime = sched::clock::ns_to_clk_tck(task.stime_ns.load(Ordering::Acquire));
+    let (utime_ns, stime_ns) = if whole { task.thread_group.adjusted_cputime() } else { task.adjusted_cputime() };
+    let (cutime_ns, cstime_ns) = task.thread_group.child_acct().cpu_ns();
+    let utime = sched::clock::ns_to_clk_tck(utime_ns);
+    let stime = sched::clock::ns_to_clk_tck(stime_ns);
     let starttime = crate::proc_clock::ReaderClock::current()
         .starttime_ticks(task.start_boottime_ns);
     // mm-layout numeric fields (Linux `/proc/pid/stat`): 26 startcode,
@@ -63,8 +64,11 @@ pub fn body(tid: u32) -> Vec<u8> {
     for f in 5u32..=52 {
         if f == 5 { push(&mut out, b" "); push_u64(&mut out, pgrp); }
         else if f == 6 { push(&mut out, b" "); push_u64(&mut out, session); }
+        else if f == 9 { push(&mut out, b" "); push_u64(&mut out, crate::task_flags::flags(&task)); }
         else if f == 14 { push(&mut out, b" "); push_u64(&mut out, utime); }
         else if f == 15 { push(&mut out, b" "); push_u64(&mut out, stime); }
+        else if f == 16 { push(&mut out, b" "); push_u64(&mut out, sched::clock::ns_to_clk_tck(cutime_ns)); }
+        else if f == 17 { push(&mut out, b" "); push_u64(&mut out, sched::clock::ns_to_clk_tck(cstime_ns)); }
         else if f == 18 { push(&mut out, b" "); push_i64(&mut out, priority); }
         else if f == 19 { push(&mut out, b" "); push_i64(&mut out, nice); }
         else if f == 22 { push(&mut out, b" "); push_u64(&mut out, starttime); }

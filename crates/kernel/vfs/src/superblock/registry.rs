@@ -32,12 +32,35 @@ pub fn next_anon_dev() -> u64 {
 /// Global registry of every live `SuperBlock` instance, held by `Weak` so it
 /// never keeps an SB alive past its last reference. [`sget`] scans this to SHARE an existing
 /// instance for the same backing device instead of building a duplicate. # C: O(1)
-static FS_SUPERS: Spinlock<Vec<Weak<SuperBlock>>, SbClass> = Spinlock::new(Vec::new());
+struct DeviceSlot {
+    dev: u64,
+    sb: Weak<SuperBlock>,
+    gate: Arc<crate::rwsem::VfsRwsem<SbClass>>,
+}
+static FS_SUPERS: Spinlock<Vec<DeviceSlot>, SbClass> = Spinlock::new(Vec::new());
+
+/// Pin this device's registry slot before sleeping in fill_super. A waiter
+/// keeps the slot alive even if a preceding constructor fails.
+fn device_gate(dev: u64) -> Arc<crate::rwsem::VfsRwsem<SbClass>> {
+    let mut slots = FS_SUPERS.lock();
+    slots.retain(|slot| slot.sb.strong_count() != 0 || Arc::strong_count(&slot.gate) > 1);
+    if let Some(slot) = slots.iter().find(|slot| slot.dev == dev) { return slot.gate.clone(); }
+    let gate = Arc::new(crate::rwsem::VfsRwsem::new());
+    slots.push(DeviceSlot { dev, sb: Weak::new(), gate: gate.clone() });
+    gate
+}
+
+/// Serialize final teardown with a new fill_super for the same device.
+pub(super) fn with_device_teardown<T>(dev: u64, f: impl FnOnce() -> T) -> T {
+    let gate = FS_SUPERS.lock().iter().find(|slot| slot.dev == dev).map(|slot| slot.gate.clone());
+    let _guard = gate.as_ref().map(|gate| gate.write());
+    f()
+}
 
 /// Snapshot of the registry — every live registered superblock
 /// instance (dead `Weak`s skipped). # C: O(N_sb)
 pub fn fs_supers() -> Vec<Arc<SuperBlock>> {
-    FS_SUPERS.lock().iter().filter_map(Weak::upgrade).collect()
+    FS_SUPERS.lock().iter().filter_map(|slot| slot.sb.upgrade()).collect()
 }
 
 /// `iterate_supers`: run `f` over every REGISTERED superblock instance that is
@@ -79,20 +102,26 @@ pub fn sb_iterable(mounted: bool, has_root: bool) -> bool { mounted && has_root 
 
 /// Find a live superblock by backing `s_dev`. # C: O(N_sb)
 pub fn sb_by_dev(dev: u64) -> Option<Arc<SuperBlock>> {
-    FS_SUPERS.lock().iter().filter_map(Weak::upgrade).find(|sb| sb.s_dev == dev)
+    FS_SUPERS.lock().iter().find(|slot| slot.dev == dev)?.sb.upgrade()
 }
 
 /// Register `sb` in the global superblock registry. Prunes dead `Weak`s and
 /// de-dups an already-registered live instance on the way. # C: O(N_sb)
 pub fn register_super(sb: &Arc<SuperBlock>) {
-    let mut g = FS_SUPERS.lock();
-    g.retain(|w| w.upgrade().map(|e| !Arc::ptr_eq(&e, sb)).unwrap_or(false));
-    g.push(Arc::downgrade(sb));
+    let gate = device_gate(sb.s_dev);
+    let _guard = gate.write();
+    publish_super(sb);
+}
+
+fn publish_super(sb: &Arc<SuperBlock>) {
+    if let Some(slot) = FS_SUPERS.lock().iter_mut().find(|slot| slot.dev == sb.s_dev) {
+        slot.sb = Arc::downgrade(sb);
+    }
 }
 
 /// Find-or-create a superblock for the backing
 /// device `dev`. If a LIVE registered instance already serves `dev` AND is still
-/// active ([`SuperBlock::grab_active`]), SHARE it: bump `s_count` and return it
+/// active ([`SuperBlock::grab_active`]), SHARE it: acquire one active reference and return it
 /// (the caller owns one extra active ref to pair with `deactivate_super` at
 /// umount). Otherwise `build()` a fresh instance, register it, and return it.
 /// This is the dedup used by the mount table's device-backed fill-super path;
@@ -111,17 +140,34 @@ pub fn sget_result(dev: u64, build: impl FnOnce() -> KResult<Arc<SuperBlock>>) -
 /// disagrees. `true` = reused. # C: O(N_sb)
 pub fn sget_reused(dev: u64, build: impl FnOnce() -> KResult<Arc<SuperBlock>>)
     -> KResult<(Arc<SuperBlock>, bool)> {
-    {
-        let g = FS_SUPERS.lock();
-        for w in g.iter() {
-            if let Some(sb) = w.upgrade() {
-                if sb.s_dev == dev && sb.grab_active() { sb.s_count_inc(); return Ok((sb, true)); }
-            }
+    sget_checked(dev, |_| Ok(()), build)
+}
+
+/// Check a live instance before acquiring its mount reference. The same
+/// sleeping device gate excludes fill, compatibility checks and final teardown.
+pub(crate) fn sget_checked(dev: u64, check: impl FnOnce(&SuperBlock) -> KResult<()>,
+    build: impl FnOnce() -> KResult<Arc<SuperBlock>>) -> KResult<(Arc<SuperBlock>, bool)> {
+    let gate = device_gate(dev);
+    let _guard = gate.write();
+    if let Some(sb) = sb_by_dev(dev) {
+        if sb.s_active() != 0 {
+            check(&sb)?;
+            if sb.grab_active() { return Ok((sb, true)); }
         }
     }
-    let sb = build()?;
-    register_super(&sb);
-    Ok((sb, false))
+    match build() {
+        Ok(sb) => {
+            publish_super(&sb);
+            Ok((sb, false))
+        }
+        Err(error) => {
+            // Retain the rendezvous if another mount is already waiting on
+            // this gate. Its retry must not race a third mount on a new gate.
+            let mut slots = FS_SUPERS.lock();
+            if Arc::strong_count(&gate) == 2 { slots.retain(|slot| slot.dev != dev); }
+            Err(error)
+        }
+    }
 }
 
 /// Infallible compatibility wrapper for callers whose fill-super cannot fail.

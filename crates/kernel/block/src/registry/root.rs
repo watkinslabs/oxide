@@ -44,14 +44,20 @@ pub fn parse_root_spec(value: &[u8]) -> Option<RootSpec<'_>> {
 /// Resolve a boot `root=` value only through the published block registry.
 /// # C: O(N_disks)
 pub fn resolve_root_spec(value: &[u8]) -> Option<Arc<dyn BlockDevice>> {
-    resolve_root_owner(value).map(|(_, dev)| dev)
+    resolve_root_owner(value).map(|(_, dev, _)| dev)
+}
+
+/// Resolve the exact published node and its encoded device number for mounting.
+/// # C: O(disks + partitions)
+pub fn resolve_root_device(value: &[u8]) -> Option<(Arc<dyn BlockDevice>, u32)> {
+    resolve_root_owner(value).map(|(_, dev, num)| (dev, super::encode_dev(num.major, num.minor)))
 }
 
 /// Resolve a supported spelling to the canonical parent lifecycle owner and
 /// exact whole-disk or partition backend. # C: O(disks + partitions)
-pub(crate) fn resolve_root_owner(value: &[u8]) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>)> {
+pub(crate) fn resolve_root_owner(value: &[u8]) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>, super::DevNum)> {
     match parse_root_spec(value)? {
-        RootSpec::Name(name) => by_name(name).map(|disk| (disk.clone(), disk.dev.clone()))
+        RootSpec::Name(name) => by_name(name).map(|disk| (disk.clone(), disk.dev.clone(), disk.number))
             .or_else(|| find_partition(|part| part.name == name)),
         RootSpec::PartUuid { uuid, offset } => {
             let disks = snapshot();
@@ -63,18 +69,18 @@ pub(crate) fn resolve_root_owner(value: &[u8]) -> Option<(Arc<Disk>, Arc<dyn Blo
             let number = i64::from(base.number).checked_add(i64::from(offset))?;
             let number = u32::try_from(number).ok().filter(|number| *number != 0)?;
             let part = disk.partitions().into_iter().find(|part| part.number == number)?;
-            Some((disk, part.dev.clone()))
+            Some((disk, part.dev.clone(), part.number_dev))
         }
         RootSpec::PartLabel(label) => find_partition(|part| part.label.as_deref() == Some(label)),
-        RootSpec::DevNum(dev) => by_dev(dev).map(|disk| (disk.clone(), disk.dev.clone()))
+        RootSpec::DevNum(dev) => by_dev(dev).map(|disk| (disk.clone(), disk.dev.clone(), disk.number))
             .or_else(|| find_partition(|part| super::encode_dev(part.number_dev.major, part.number_dev.minor) == dev)),
     }
 }
 
-fn find_partition(predicate: impl Fn(&super::Partition) -> bool) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>)> {
+fn find_partition(predicate: impl Fn(&super::Partition) -> bool) -> Option<(Arc<Disk>, Arc<dyn BlockDevice>, super::DevNum)> {
     snapshot().into_iter().find_map(|disk| {
         disk.partitions().into_iter().find(|part| predicate(part))
-            .map(|part| (disk, part.dev.clone()))
+            .map(|part| (disk, part.dev.clone(), part.number_dev))
     })
 }
 

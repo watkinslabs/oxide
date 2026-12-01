@@ -17,7 +17,7 @@ pub fn set_ctx_id_hook(f: fn() -> u64) {
 
 /// Unique-per-concurrent-context id for the transaction gate.
 #[cfg(target_os = "oxide-kernel")]
-pub(super) fn ctx_id() -> u64 {
+pub(crate) fn ctx_id() -> u64 {
     let raw = CTX_ID_HOOK.load(::core::sync::atomic::Ordering::Acquire);
     if raw == 0 { return 1; } // pre-registration: boot is single-threaded
     // SAFETY: `raw` is a `fn() -> u64` pointer stored only by set_ctx_id_hook.
@@ -31,7 +31,7 @@ pub(super) fn ctx_id() -> u64 {
 /// Host builds: a unique nonzero id per thread (thread-local, stable) so the
 /// concurrent-churn tests exercise real cross-context serialization.
 #[cfg(not(target_os = "oxide-kernel"))]
-pub(super) fn ctx_id() -> u64 {
+pub(crate) fn ctx_id() -> u64 {
     std::thread_local!(static ID: u64 = {
         static NEXT: ::core::sync::atomic::AtomicU64 = ::core::sync::atomic::AtomicU64::new(2);
         NEXT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed)
@@ -44,8 +44,11 @@ pub(super) fn ctx_id() -> u64 {
 mod open;
 #[path = "metadata.rs"]
 mod metadata;
+pub(crate) use metadata::RunningForgets;
 #[path = "transaction.rs"]
 mod transaction;
+pub use transaction::JournalCredits;
+pub(crate) use transaction::{JournalHandles, JournalScope, JournalReservation, budgets};
 
 fn gdt_byte_offset_for(sb: &Superblock) -> u64 {
     if sb.block_size == 1024 {
@@ -64,14 +67,7 @@ pub(crate) fn gdt_block_byte_offset_for(sb: &Superblock, desc_block: u32) -> u64
     let group = u64::from(desc_block) * desc_per_block;
     let first = u64::from(sb.first_data_block)
         .saturating_add(group.saturating_mul(u64::from(sb.blocks_per_group)));
-    let mut has_super = !sb.has_sparse_super()
-        || group == 0 || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7);
+    let mut has_super = u32::try_from(group).is_ok_and(|g| sb.group_has_super(g));
     if sb.block_size == 1024 && desc_block == 0 && sb.first_data_block == 0 { has_super = true; }
     first.saturating_add(if has_super { 1 } else { 0 }) * u64::from(sb.block_size)
-}
-
-fn is_power_of(mut n: u64, base: u64) -> bool {
-    if n == 0 { return false; }
-    while n % base == 0 { n /= base; }
-    n == 1
 }

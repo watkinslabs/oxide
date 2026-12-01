@@ -36,12 +36,12 @@ fn fire_sys_exit_if_armed(task: Option<&sched::Task>, nr: u32, rv: i64, args: &S
 /// dispatch on, which a tracer may have rewritten.
 /// # C: O(1) plus the filter's own cost
 #[inline(never)]
-fn syscall_entry_work(orig_nr: u64, args: &SyscallArgs) -> (Option<u64>, u64) {
+fn syscall_entry_work(task: Option<&sched::Task>, orig_nr: u64, args: &SyscallArgs) -> (Option<u64>, u64) {
     let aborted = ptrace_syscall_stop_if_armed(ENOSYS_AT_ENTRY_STOP, true);
     let abi_nr = super::ptrace::syscall_nr_after_entry_stop(orig_nr);
     let outcome = crate::dispatch_entry_order::entry_work(
         aborted, abi_nr, ENOSYS_AT_ENTRY_STOP,
-        |n| super::seccomp::seccomp_gate(n,
+        |n| super::seccomp::seccomp_gate(task, n,
             &[args.a0, args.a1, args.a2, args.a3, args.a4, args.a5]));
     match outcome {
         crate::dispatch_entry_order::EntryOutcome::Skip(rv) => (Some(rv), abi_nr),
@@ -177,55 +177,49 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
         klog::write_raw(b" a1="); klog::write_hex_u64(a1);
         klog::write_raw(b" a2="); klog::write_hex_u64(a2); klog::write_raw(b"\n");
     }
-    // Linux `vtime_user_exit`: the architectural syscall entry has crossed
-    // into kernel mode; close the user interval before any dispatch work.
-    sched::cpustat::user_exit();
+    #[cfg(all(feature = "debug-syscost", target_arch = "x86_64"))]
+    let timed_gettid = nr == syscall::nrs::NR_GETTID;
+    #[cfg(all(feature = "debug-syscost", target_arch = "aarch64"))]
+    let timed_gettid = syscall::arm_abi::aarch64_nr_to_x86(nr) == syscall::nrs::NR_GETTID;
+    #[cfg(feature = "debug-syscost")]
+    let phase = |idx| timed_gettid.then(|| crate::syscost_phase::Phase::start(idx));
+    #[cfg(feature = "debug-syscost")]
+    drop(phase(crate::syscost_phase::PH_CLOCK_CONTROL));
+    #[cfg(feature = "debug-syscost")]
+    let setup = phase(crate::syscost_phase::PH_ENTRY_SETUP);
     let dispatch_task = sched::current();
-    // Linux hands `pt_regs *` from el0_svc directly to the syscall path. Bind
-    // that same explicit entry argument to the task BEFORE opening IRQs. The
-    // old order opened IRQs and then re-read a per-CPU cache; a switch to a
-    // first-syscall task could replace it with zero in between.
-    #[cfg(target_arch = "aarch64")]
-    let process_irqs = crate::dispatch_frame_order::bind_then_enable(
-        entry_frame,
-        |frame| {
-            if let Some(task) = dispatch_task {
-                task.security.svc_frame.store(frame as u64, core::sync::atomic::Ordering::Release);
-            }
-        },
-        super::process_irq::ProcessIrqs::enable,
-    );
-    // Architectural entry masks IRQs while it saves the user frame. Ordinary
-    // syscall work is process context: timers, completion IRQs and wakeups
-    // must run while it blocks. Dropping this guard restores the entry mask
-    // before the return-to-user work loop starts its flag-check discipline.
     #[cfg(target_arch = "x86_64")]
+    let entry_frame = hal_x86_64::current_pt_regs();
+    // SAFETY: the entry stub saved this task's user registers before calling
+    // dispatch. Local IRQs remain masked until the complete snapshot is visible.
+    let frame = unsafe { entry_frame.as_ref() };
+    #[cfg(target_arch = "x86_64")]
+    let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.r9, f.rsp, f.rip));
+    #[cfg(target_arch = "aarch64")]
+    let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.gp[5], f.sp_el0, f.elr_el1));
+    if let Some(task) = dispatch_task {
+        task.record_syscall_snapshot(sched::SyscallSnapshot {
+            nr: nr as u32, args: [a0, a1, a2, a3, a4, a5], sp, ip,
+        });
+    }
     let process_irqs = super::process_irq::ProcessIrqs::enable();
     let orig_nr = nr;
     #[cfg(target_arch = "aarch64")]
     let nr = syscall::arm_abi::aarch64_nr_to_x86(nr);
     debug_ssh! { crate::signal_trace::dispatch_entry(orig_nr, nr); }
-    // SAFETY: `syscall_a5` reads the sixth argument out of the per-CPU entry
-    // save block, which the arch stub filled for THIS syscall before calling
-    // here and which nothing else writes until the next entry.
-    let a5 = unsafe { crate::syscall_a5::read() };
     let args = SyscallArgs { a0, a1, a2, a3, a4, a5 };
     let is_nt_entry = crate::nt_dispatch::decode_entry(nr, args).is_some();
-    if let Some(task) = dispatch_task {
-        task.record_syscall_snapshot(sched::SyscallSnapshot {
-            nr: orig_nr as u32,
-            args: [a0, a1, a2, a3, a4, a5],
-            sp: crate::arch_frame::current_user_sp(),
-            ip: crate::arch_frame::current_user_pc(),
-        });
-    }
+    #[cfg(feature = "debug-syscost")]
+    drop(setup);
+    #[cfg(feature = "debug-syscost")]
+    let work = phase(crate::syscost_phase::PH_ENTRY_WORK);
     let entry = if is_nt_entry {
         (None, nr)
     } else {
     // Linux rseq syscall-entry work revokes a current slice grant before any
     // tracer, filter, or syscall body can observe this kernel entry.
     sched::rseq::slice_syscall_enter(nr);
-    if let Some(c) = sched::current() {
+    if let Some(c) = dispatch_task {
         c.note_syscall(nr as u32);
         // Per-syscall checkpoint (state.md: stack-guard-wipe hunt) — `current_ref`
         // alone only checks at scheduler-internal touchpoints (~a dozen call
@@ -261,7 +255,6 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // THIS ABI may be shown its arguments.
     if let Some(rv) = super::user_dispatch::user_dispatch_gate(orig_nr, a0) {
         drop(process_irqs);
-        sched::cpustat::user_enter();
         return rv;
     }
     // The ptrace entry stop runs BEFORE seccomp, and the number is re-read
@@ -271,8 +264,10 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // Kept in its own non-inlined frame: its locals would otherwise sum into
     // this function's, which sits on the deepest aarch64 syscall chain the
     // stack gate measures. The entry work is a shallow sibling of the routes.
-    syscall_entry_work(orig_nr, &args)
+    syscall_entry_work(dispatch_task, orig_nr, &args)
     };
+    #[cfg(feature = "debug-syscost")]
+    drop(work);
     #[cfg(target_arch = "aarch64")]
     let nr = if entry.1 == orig_nr { nr } else { syscall::arm_abi::aarch64_nr_to_x86(entry.1) };
     #[cfg(not(target_arch = "aarch64"))]
@@ -292,6 +287,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // console line that would itself dominate the measurement.
     let __pump_start = crate::nt_window::pump_profile::start();
     let rv = dispatch_routed_syscall(entry, nr, &args);
+    #[cfg(feature = "debug-syscost")]
+    let ret_work = phase(crate::syscost_phase::PH_RETURN_WORK);
     crate::nt_window::pump_profile::charge(__pump_start, nr);
     // rv is left un-normalized here (may still carry an internal restart
     // sentinel like -ERESTARTSYS) — the ignored-restart check below and
@@ -367,7 +364,11 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     if let Some(task) = return_task {
         sched::diag::syscall_return_stage(task, sched::diag::SYSCALL_RETURN_STAGE_IN_EXIT_TO_USER);
     }
-    let regs = crate::arch_frame::current_user_regs();
+    #[cfg(feature = "debug-syscost")]
+    drop(ret_work);
+    #[cfg(feature = "debug-syscost")]
+    let ret_loop = phase(crate::syscost_phase::PH_RETURN_LOOP);
+    let regs = entry_frame;
     // SAFETY: syscall-return tail on the running task's own kernel stack; the
     // entry frame is live and exclusively owned until the epilogue consumes it.
     let rv_out = unsafe { crate::exit_to_user::exit_to_user_mode_loop(regs, Some(rv), false) };
@@ -379,7 +380,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // this task for the whole dispatch, including any schedule() above.
     #[cfg(all(target_arch = "aarch64", feature = "debug-smp"))]
     if nr == syscall::nrs::NR_WAIT4 {
-        let frame = crate::arch_frame::current_svc_frame();
+        let frame = entry_frame;
         if !frame.is_null() {
             // SAFETY: the task-owned frame is live until the assembly SVC
             // epilogue consumes it after this dispatcher returns.
@@ -393,9 +394,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
             klog::write_raw(b"]\n");
         }
     }
-    // Linux `vtime_user_enter`: all exit work is complete and the assembly
-    // epilogue is about to resume userspace.
-    sched::cpustat::user_enter();
+    #[cfg(feature = "debug-syscost")]
+    drop(ret_loop);
     rv_out
 }
 
@@ -405,13 +405,18 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
 #[no_mangle]
 pub unsafe extern "C" fn oxide_nt_syscall_dispatch(
     entry: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
-    #[cfg(target_arch = "aarch64")] _entry_frame: *mut hal_aarch64::SvcFrame,
+    #[cfg(target_arch = "aarch64")] entry_frame: *mut hal_aarch64::SvcFrame,
 ) -> u64 {
     #[cfg(feature = "debug-syscost")]
     let transition_start = crate::nt_transition_measure::start();
-    // SAFETY: `syscall_a5` reads the sixth argument saved by this
-    // architecture's syscall entry stub before any nested call can replace it.
-    let a5 = unsafe { crate::syscall_a5::read() };
+    #[cfg(target_arch = "x86_64")]
+    let entry_frame = hal_x86_64::current_pt_regs();
+    // SAFETY: native syscall entry owns the complete saved register frame until return.
+    let frame = unsafe { entry_frame.as_ref() };
+    #[cfg(target_arch = "aarch64")]
+    let a5 = frame.map_or(0, |f| f.gp[5]);
+    #[cfg(target_arch = "x86_64")]
+    let a5 = frame.map_or(0, |f| f.r9);
     let args = SyscallArgs { a0, a1, a2, a3, a4, a5 };
     let Some(call) = crate::nt_dispatch::decode_entry(entry, args) else {
         #[cfg(feature = "debug-syscost")]

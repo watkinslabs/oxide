@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 use syscall::errno::Errno;
 
 use sectors::BlockSource;
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use crate::features::Access;
 use crate::opts::Options;
@@ -376,7 +376,7 @@ impl F2fs {
     }
 
     /// The root inode. # C: O(1 block)
-    pub fn root_inode(self: &Arc<Self>) -> KResult<InodeRef> {
+    pub fn root_inode(self: &Arc<Self>) -> KResult<vfs::InodeHold> {
         let ino = self.volume.lock().root_ino();
         node::node_inode(Arc::clone(self), ino)
     }

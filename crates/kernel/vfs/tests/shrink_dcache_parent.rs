@@ -36,17 +36,17 @@ fn ramfile(sb: &Arc<SuperBlock>, ino: u64) -> InodeRef {
 
 fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
     let sb = SuperBlock::new(Arc::new(RamFsType), Arc::new(RamFsOps), 0x858458f6, s_dev, 4096, "ramfs".into(), Arc::new(()));
-    vfs::d_make_root(ramdir(&sb, 2), &sb);
+    vfs::d_make_root(vfs::InodeHold::adopt(ramdir(&sb, 2)), &sb);
     sb
 }
 
 // Build:  root / a(dir) / { b(dir)/c(file), d(file) }  via the cache builders.
 fn build_tree(sb: &Arc<SuperBlock>) -> (Arc<Dentry>, Arc<Dentry>, Arc<Dentry>, Arc<Dentry>, Arc<Dentry>) {
     let root = sb.s_root().unwrap();
-    let a = d_add(&root, "a", ramdir(sb, 10));
-    let b = d_add(&a, "b", ramdir(sb, 11));
-    let c = d_add(&b, "c", ramfile(sb, 12));
-    let d = d_add(&a, "d", ramfile(sb, 13));
+    let a = d_add(&root, "a", vfs::InodeHold::adopt(ramdir(sb, 10)));
+    let b = d_add(&a, "b", vfs::InodeHold::adopt(ramdir(sb, 11)));
+    let c = d_add(&b, "c", vfs::InodeHold::adopt(ramfile(sb, 12)));
+    let d = d_add(&a, "d", vfs::InodeHold::adopt(ramfile(sb, 13)));
     (root, a, b, c, d)
 }
 
@@ -101,7 +101,7 @@ fn in_use_descendant_pins_its_ancestors() {
 fn empty_parent_prunes_nothing() {
     let sb = mount_ramfs(3);
     let root = sb.s_root().unwrap();
-    let leaf = d_add(&root, "x", ramfile(&sb, 20));
+    let leaf = d_add(&root, "x", vfs::InodeHold::adopt(ramfile(&sb, 20)));
     assert_eq!(shrink_dcache_parent(&leaf), 0);
     assert!(d_lookup(&root, "x").is_some(), "parent itself never pruned");
 }

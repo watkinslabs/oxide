@@ -51,14 +51,12 @@ impl Task {
     /// copied the remainder to `rmtp` and never armed the restart block, so a
     /// stop/cont pair silently skipped `restart_syscall(2)` (B1456).
     ///
-    /// Linux drops an ignored signal at send time, so it is never pending at
-    /// all; this kernel posts every signal and filters at the consumer, so the
-    /// ignored-but-pending bits are cleared here to reach the same end state
-    /// (a sleeper that parks forever must not leave them in `SigPnd`).
+    /// The sender honors the disposition at enqueue. Recheck pending signals
+    /// here because an action or mask may have changed since enqueue.
     /// # C: O(N_sig)
     pub fn sleep_wake(&self) -> SleepWake {
         use core::sync::atomic::Ordering;
-        if self.security.notify_signal.load(Ordering::Acquire)
+        if self.notified()
             || self.freeze_reasons.load(Ordering::Acquire) != 0
         {
             return SleepWake::Notify;
@@ -153,7 +151,7 @@ impl WaitOutcome {
 /// # C: O(N_sig)
 pub fn signal_pending_state(task: &Task, state: WaitState) -> bool {
     if matches!(state, WaitState::Uninterruptible) { return false; }
-    if task.security.notify_signal.load(core::sync::atomic::Ordering::Acquire)
+    if task.notified()
         || task.freeze_reasons.load(core::sync::atomic::Ordering::Acquire) != 0
     {
         return matches!(state, WaitState::Interruptible);
@@ -188,7 +186,10 @@ mod tests {
     const SIG_IGN: u64 = 1;
     const HANDLER: u64 = 0x5555_7430;
 
-    fn task() -> Task { Task::new(0x7430, "sigwake", SchedClass::Normal { weight: 1024 }) }
+    fn task() -> Task {
+        Task::new_user(0x7430, "sigwake", SchedClass::Normal { weight: 1024 },
+            vmm::AddressSpace::new(0).unwrap())
+    }
 
     fn act(t: &Task, sig: Signum, handler: u64) {
         t.rt_sigaction(sig as usize, Some(SaHandler { handler, flags: 0, restorer: 0, mask: 0 })).unwrap();
@@ -204,7 +205,7 @@ mod tests {
     #[test]
     fn notify_signal_breaks_interruptible_waits_without_becoming_a_real_signal() {
         let t = task();
-        t.security.notify_signal.store(true, Ordering::Release);
+        t.set_worker_notify();
         assert_eq!(t.sleep_wake(), SleepWake::Notify);
         assert!(t.sleep_wake().interrupted());
         assert!(signal_pending_state(&t, WaitState::Interruptible));

@@ -71,7 +71,7 @@ fn sb(id: &str) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(FdFreezeType), Arc::new(FdFreezeOps), 0x5155_443F, 0x443F, 4096, id.into(), Arc::new(()))
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -82,14 +82,17 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
     let ns = namespace.id();
     *CUR_NS.lock().unwrap() = Some(namespace);
     vfs::mount::set_current_ns_provider(cur_ns);
-    vfs::mount::attach_sb(None, mount_sb.clone()).expect("attach root mount");
+    // This fixture transfers the constructor's initial active use to its mount.
+    let active = vfs::ActiveSuper::acquire(&mount_sb).expect("live fixture superblock");
+    mount_sb.deactivate_super();
+    vfs::mount::attach_sb(None, active).expect("attach root mount");
     let mnt_id = vfs::mount::root_mount_id(ns).expect("root mount id");
     let ino = vfs::InodeBuilder::new(0x443F, vfs::mk_mode(vfs::FileType::Regular, 0o644),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(&mount_sb))
         .build();
     let d = vfs::Dentry::new(None, "quota-fd-freeze-hosted".into(), Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
+    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 fn hosted_current_task() -> Option<&'static sched::Task> {
@@ -110,7 +113,7 @@ fn begin_test() -> MutexGuard<'static, ()> {
     guard
 }
 
-fn install_fd(file: Arc<vfs::File>) -> i32 {
+fn install_fd(file: vfs::FileRef) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install fd");
     let task = Box::leak(Box::new(sched::Task::new(0x443F, "quotactl-fd-freeze-hosted", sched::SchedClass::Normal { weight: 1024 })));

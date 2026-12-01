@@ -192,7 +192,7 @@ extern "C" fn configfs_create_link(parent: *mut ConfigItem, target: *mut ConfigI
     }
     let link_path = join_path(&parent_path, &name);
     let _g = LOCK.lock();
-    tracefs::config_root().insert_path(&link_path, symlink_inode(target_path.as_bytes()));
+    tracefs::config_root().insert_path(&link_path, vfs::InodeHold::adopt(symlink_inode(target_path.as_bytes())));
     LINUX_OK
 }
 
@@ -264,7 +264,7 @@ pub(super) fn install_attrs(path: &str, item: *mut ConfigItem) {
                 // SAFETY: same non-null attr from the ct_attrs table whose name was read above; mode is a plain field of that entry, no further pointer chased.
                 let mode = unsafe { (*attr).mode };
                 let data = AttrData { item: item as usize, attr: attr as usize, frag: Arc::clone(&frag) };
-                tracefs::config_root().insert_path(&ap, attr_inode(mode, data));
+                tracefs::config_root().insert_path(&ap, vfs::InodeHold::adopt(attr_inode(mode, data)));
             }
         }
         i += 1;
@@ -287,7 +287,7 @@ pub(super) fn install_bin_attrs(path: &str, item: *mut ConfigItem) {
                 // SAFETY: bin attr pointer comes from module-owned static configfs storage.
                 let mode = unsafe { (*attr).attr.mode };
                 let data = BinAttrData { item: item as usize, attr: attr as usize, frag: Arc::clone(&frag) };
-                tracefs::config_root().insert_path(&ap, bin_attr_inode(mode, data));
+                tracefs::config_root().insert_path(&ap, vfs::InodeHold::adopt(bin_attr_inode(mode, data)));
             }
         }
         i += 1;

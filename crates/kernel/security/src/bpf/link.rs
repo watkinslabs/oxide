@@ -76,7 +76,7 @@ pub(crate) struct BpfRawTracepointPrimer {
     id: u32,
     fd: i32,
     fdt: Arc<vfs::FdTable>,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     inode: InodeRef,
     settled: bool,
 }
@@ -248,7 +248,7 @@ pub(crate) struct BpfCgroupLinkPrimer {
     id: u32,
     fd: i32,
     fdt: Arc<vfs::FdTable>,
-    file: Arc<vfs::File>,
+    file: vfs::FileRef,
     inode: InodeRef,
     settled: bool,
 }

@@ -44,7 +44,7 @@ impl ExfatOps {
     }
 
     /// Build the inode for an entry found in `home`. # C: O(1)
-    fn child(node: &ExfatNode, home: &DirHandle, hit: DirEntry) -> InodeRef {
+    fn child(node: &ExfatNode, home: &DirHandle, hit: DirEntry) -> vfs::InodeHold {
         node_inode(Arc::clone(&node.fs), Some(hit), home.clone())
     }
 
@@ -60,7 +60,7 @@ impl ExfatOps {
 }
 
 impl InodeOps for ExfatOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = {
             let v = node.fs.volume.lock();
@@ -81,13 +81,13 @@ impl InodeOps for ExfatOps {
     /// permission bits, and what an entry presents with is the mount's
     /// `fmask=`/`dmask=` answer rather than anything the creator asked for.
     fn create(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx)
-        -> KResult<InodeRef> {
+        -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = node.fs.volume.lock().create_file(&dir, name, now()).map_err(errno_to_vfs)?;
         Ok(Self::child(node, &dir, hit))
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, inode: &Inode, name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         let (node, dir) = Self::dir_of(inode)?;
         let hit = node.fs.volume.lock().create_dir(&dir, name, now()).map_err(errno_to_vfs)?;
         Ok(Self::child(node, &dir, hit))

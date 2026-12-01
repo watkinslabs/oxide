@@ -78,7 +78,7 @@ unsafe fn mount_root() -> super::root_mount::MountedRoot {
         }
         let root_spec = crate::boot_cmdline::parameter_value(b"root")
             .expect("boot command line has no root=");
-        let root_dev = match block::registry::resolve_root_spec(root_spec) {
+        let (root_dev, dev_t) = match block::registry::resolve_root_device(root_spec) {
             Some(dev) => dev,
             None => {
                 super::root_mount::log_available_roots(root_spec);
@@ -89,7 +89,8 @@ unsafe fn mount_root() -> super::root_mount::MountedRoot {
         // Runs under this function's forwarded boot-entry contract, which is
         // what each candidate's publisher requires: single CPU, nothing has
         // yet observed a root.
-        let root = super::root_mount::mount_root_device(root_spec, root_dev)
+        crate::syscalls::ensure_mount_filesystems_registered();
+        let root = super::root_mount::mount_root_device(root_spec, root_dev, dev_t)
             .expect("root device carries no filesystem this kernel can mount");
         step("pci_boot::retry_firmware_gated_drivers", pci_boot::retry_firmware_gated_drivers);
         net::sock::init();
@@ -109,7 +110,6 @@ unsafe fn mount_root() -> super::root_mount::MountedRoot {
         modules::registry::init_exports();
         crate::syscalls::mount::install_vfs_hooks();
         vmm::set_mmap_event_hook(crate::syscalls::perf_sideband::note_vma_mmap);
-        crate::syscalls::ensure_mount_filesystems_registered();
         root
     }
 }
@@ -127,12 +127,10 @@ fn mount_boot_filesystems(root: super::root_mount::MountedRoot) {
     // Every outcome is reported. A root that is silently not grafted produces
     // a boot in which nothing resolves and no line says why — which is how
     // this landed the first time.
-    let outcome: &[u8] = match vfs::fs::get_fs_type(root.fstype) {
-        None => b"no registered filesystem type",
-        Some(ty) => match vfs::mount::register_typed(ty, None, root.fs) {
-            Ok(()) => b"ok",
-            Err(_) => b"refused",
-        },
+    let flags = if root.sb.sb_rdonly() { vfs::mount::MNT_RDONLY } else { 0 };
+    let outcome: &[u8] = match vfs::mount::attach_sb_with_source_at(None, root.sb, flags, 0, None, root.source) {
+        Ok(()) => b"ok",
+        Err(_) => b"refused",
     };
     let mut line = [0u8; 96];
     let mut n = 0;
@@ -155,9 +153,20 @@ fn mount_boot_filesystems(root: super::root_mount::MountedRoot) {
     let run = fs::tmpfs::TmpfsFs::new(alloc::string::String::from("/run"));
     let run_root = run.root_inode();
     boot_register_bind("tmpfs", "/run", run, run_root);
-    if let Some(home_dev) = block::registry::by_serial("oxide-home") {
-        if let Ok(home_fs) = ext4::rootfs::Ext4Mount::open(home_dev) {
-            boot_register("ext4", "/home", home_fs);
+    if let (Some(disk), Some(ty), Some(mp)) = (block::registry::disk_by_serial("oxide-home"),
+        vfs::fs::get_fs_type("ext4"), vfs::resolve_path_dentry("/home")) {
+        let dev_t = block::registry::encode_dev(disk.number.major, disk.number.minor);
+        let source = alloc::format!("/dev/{}", disk.name);
+        let flags = if disk.dev.is_read_only() { vfs::superblock::SB_RDONLY } else { 0 };
+        if let Err(err) = vfs::ActiveSuper::from_legacy_mount(||
+            ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk.dev.clone(),
+                dev_t.into(), source.clone(), "", flags)).and_then(|sb| {
+                let flags = if sb.sb_rdonly() { vfs::mount::MNT_RDONLY } else { 0 };
+                vfs::mount::attach_sb_with_source_at(Some(mp), sb, flags, 0, None, Some(source.into()))
+            }) {
+            klog::write_raw(b"[BOOT-MOUNT-FAIL] ext4 /home errno=");
+            klog::write_dec_u64(err as u64);
+            klog::write_raw(b"\n");
         }
     }
 }
@@ -353,12 +362,12 @@ fn handoff_to_userspace(info: &BootInfo) {
         fs::ptrace::install();
         #[cfg(feature = "debug-wrotelock")]
         pmm::user_as::install_lock_step_hook();
-        smoke::elf::run_as_task(info.hhdm_offset);
+        smoke::elf::run_as_task(syscalls::vdso::map_into);
     }
     // SAFETY: same mounted-rootfs, scheduler-running handoff point as the
     // x86_64 arm above.
     #[cfg(target_arch = "aarch64")]
-    unsafe { smoke::elf_arm::run(); }
+    unsafe { smoke::elf_arm::run(syscalls::vdso::map_into); }
 }
 
 /// Boot mount registration: do the single namei walk to the mountpoint
@@ -405,10 +414,10 @@ fn boot_register(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>) {
 /// Boot bind-mount registration (per-mount root inode), same walk-then-attach
 /// contract as `boot_register`. # C: O(path components)
 #[cfg(target_os = "oxide-kernel")]
-fn boot_register_bind(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>, root: vfs::InodeRef) {
+fn boot_register_bind(fstype: &str, path: &str, fs: Arc<dyn vfs::fs::FileSystem>, root: vfs::InodeHold) {
     if let Some(d) = vfs::resolve_path_dentry(path) {
         if let Some(ty) = vfs::fs::get_fs_type(fstype) {
-            let _ = vfs::mount::register_bind_typed(ty, Some(d), fs, root);
+            let _ = vfs::mount::register_bind_typed(ty, Some(d), fs, root.inode().clone());
         }
     }
 }

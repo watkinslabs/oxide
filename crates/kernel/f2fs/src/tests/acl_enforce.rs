@@ -13,7 +13,7 @@ use sync::TaskList;
 use vfs::posix_acl::{to_xattr, AclEntry, ACL_GROUP, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER,
                      ACL_UNDEFINED_ID, ACL_USER, ACL_USER_OBJ, AclType};
 use vfs::setattr::{Iattr, ATTR_MODE};
-use vfs::{Cred, CreateCtx, GroupList, InodeRef, MAY_EXEC, MAY_READ, MAY_WRITE, VfsError};
+use vfs::{Cred, CreateCtx, GroupList, MAY_EXEC, MAY_READ, MAY_WRITE, VfsError};
 
 use crate::mount::F2fs;
 use crate::opts::Options;
@@ -46,7 +46,7 @@ fn mounted() -> Arc<F2fs> {
 /// A file owned by uid 100 / gid 500 with `mode`, carrying `acl` as its access
 /// ACL — stored through the real attribute boundary, so what the check reads is
 /// what the MEDIUM holds.
-fn file_with_acl(fs: &Arc<F2fs>, name: &str, mode: u32, acl: &[AclEntry]) -> InodeRef {
+fn file_with_acl(fs: &Arc<F2fs>, name: &str, mode: u32, acl: &[AclEntry]) -> vfs::InodeHold {
     let root = fs.root_inode().expect("root");
     let file = root.create_child(name, mode, &CreateCtx::root()).expect("create");
     file.setxattr("system.posix_acl_access", to_xattr(acl), false, false).expect("set acl");

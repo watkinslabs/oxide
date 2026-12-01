@@ -17,10 +17,10 @@ pub fn fill_pages(_mm: &vmm::AddressSpace, req: &FillReq, _vma: &UffdVma) -> Pro
 }
 
 /// # C: O(1)
-pub fn wp_range(_mm: &vmm::AddressSpace, _start: u64, _end: u64, _protect: bool, _markers: bool) {}
+pub fn wp_range(_mm: &vmm::AddressSpace, _start: u64, _end: u64, _protect: bool, _markers: bool) -> Result<(), syscall::errno::Errno> { Ok(()) }
 
 /// # C: O(1)
-pub fn poison_range(_mm: &vmm::AddressSpace, start: u64, end: u64) -> Progress {
+pub fn poison_range(_mm: &vmm::AddressSpace, start: u64, end: u64, _vma: &UffdVma) -> Progress {
     (end - start, None)
 }
 

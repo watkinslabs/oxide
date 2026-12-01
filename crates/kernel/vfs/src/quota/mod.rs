@@ -9,6 +9,7 @@
 // `transfer` owns Linux-shaped `__dquot_transfer` movement across dquot slots.
 
 mod auth;
+mod activation;
 mod charge;
 mod control;
 mod dquot;
@@ -16,6 +17,7 @@ mod error;
 mod ids;
 mod info;
 mod inode;
+mod reservation;
 mod kqid;
 mod limits;
 mod ops;
@@ -34,13 +36,16 @@ pub use error::{QuotaError, QuotaResult};
 pub use ids::{Kqid, QuotaId, QuotaType, MAXQUOTAS};
 pub use kqid::{from_kqid, from_kqid_munged, id_map_kind as quota_id_map_kind, make_kqid, qid_has_mapping};
 pub use info::{QuotaInfo, clear_quota_wait_hooks, set_quota_wait_hooks};
-pub use inode::{DquotTransferIds, InodeDquots, dquot_alloc_inode, dquot_charge_usage, dquot_drop, dquot_drop_type, dquot_free_inode, dquot_initialize, dquot_release_usage, dquot_transfer_inode, dquot_transfer_owner, dqget, dqput, inode_dquot};
+pub use inode::{DquotTransferIds, InodeDquots, dquot_adjust_space, dquot_alloc_inode, dquot_charge_usage, dquot_drop, dquot_drop_type, dquot_free_inode, dquot_initialize, dquot_release_usage, dquot_transfer_inode, dquot_transfer_owner, dqget, dqput, inode_dquot};
 pub use limits::{DQB_INO_COUNT, DQB_INO_HARD, DQB_INO_SOFT, DQB_INO_TIMER, DQB_RTB_COUNT, DQB_RTB_HARD, DQB_RTB_SOFT, DQB_RTB_TIMER, DQB_SPACE, DQB_SPC_HARD, DQB_SPC_SOFT, DQB_SPC_TIMER, DQB_VFS_MASK, DQF_GETINFO_MASK, DQF_ROOT_SQUASH, DQF_SETINFO_MASK, DQF_SYS_FILE, DquotLimits, IIF_ALL, IIF_BGRACE, IIF_BWARN, IIF_FLAGS, IIF_IGRACE, IIF_IWARN, IIF_RT_BGRACE, IIF_RTBWARN, MemDqblk, MemDqinfo, QuotaLimit};
 pub use ops::{DquotOperations, QuotaFileStat, QuotaState, QuotaTypeState};
 pub use transfer::{__dquot_transfer, DquotTransferSlot, dquot_transfer, dquot_transfer_with_grace};
 pub use usage::DquotUsage;
+pub use reservation::{prepare_reserved_space_release, PreparedReservedRelease};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wake_gate_race;
+
+pub use activation::{QuotaActivation, quota_on_prepared};

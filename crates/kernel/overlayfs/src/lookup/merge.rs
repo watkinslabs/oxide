@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use syscall::errno::Errno;
-use vfs::InodeRef;
+use vfs::{InodeHold, InodeRef};
 
 use crate::layers::{LayerStack, OvlEntry, OvlPath};
 use crate::metacopy;
@@ -56,13 +56,13 @@ pub fn lookup(stack: &Arc<LayerStack>, parent: &OvlEntry, root: &OvlEntry, name:
 /// What the walk has accumulated across the layers.
 #[derive(Default)]
 struct Walk {
-    upper: Option<InodeRef>,
+    upper: Option<InodeHold>,
     lower: Vec<OvlPath>,
     /// Lower object named by the upper object's origin record rather than by
     /// a name in any layer.
     origin_path: Option<OvlPath>,
     /// The lower object this one's identity comes from, once verified.
-    origin: Option<InodeRef>,
+    origin: Option<InodeHold>,
     opaque: bool,
     upper_metacopy: bool,
     metacopy_size: usize,
@@ -217,7 +217,7 @@ fn finish(stack: &Arc<LayerStack>, d: &mut Data, w: &mut Walk) -> Result<(), Err
         }
     }
     if w.upper_metacopy && stack.config.verity_mode != crate::config::VerityMode::Off {
-        validate_verity(stack, w.upper.as_ref(), w.lowerdata.as_ref()
+        validate_verity(stack, w.upper.as_deref(), w.lowerdata.as_ref()
                         .or_else(|| w.lower.last()))?;
     }
     if w.upper.is_none() && !w.lower.is_empty() { w.origin = Some(w.lower[0].inode.clone()); }

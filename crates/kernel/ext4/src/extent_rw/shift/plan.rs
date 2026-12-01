@@ -7,95 +7,35 @@ use crate::inode::{self, Extent};
 use crate::mount::MountError;
 use alloc::vec::Vec;
 
-use crate::extent_rw::EXTENT_LEN_MAX;
 use crate::extent_rw::collect::PhysRun;
 use crate::extent_rw::records::extent_run;
 
-/// Widest logical block a shift may produce: `ee_block` is 32 bits, so a run
-/// whose shifted end passes this cannot be represented.
-const LOGICAL_BLOCK_MAX: u64 = u32::MAX as u64;
-
-/// # C: O(1)
-fn piece(logical: u64, phys: u64, len: u64, unwritten: bool) -> PhysRun {
-    PhysRun { logical: logical as u32, phys, len: len as u32, unwritten }
-}
-
-/// Fuse runs that ended up logically AND physically adjacent after a shift,
-/// same writtenness, whose combined length still fits one extent record. A
-/// left shift routinely makes two runs that straddled the removed range meet.
-/// # C: O(N)
-fn coalesce(runs: Vec<PhysRun>) -> Vec<PhysRun> {
-    let mut out: Vec<PhysRun> = Vec::with_capacity(runs.len());
-    for r in runs {
-        if let Some(last) = out.last_mut() {
-            let joins = last.unwritten == r.unwritten
-                && last.logical as u64 + last.len as u64 == r.logical as u64
-                && last.phys + last.len as u64 == r.phys
-                && last.len as u64 + r.len as u64 <= EXTENT_LEN_MAX as u64;
-            if joins { last.len += r.len; continue; }
-        }
-        out.push(r);
-    }
-    out
-}
-
-/// # C: O(N)
-fn to_extents(runs: Vec<PhysRun>) -> Vec<Extent> {
-    runs.into_iter().map(|r| extent_run(r.logical, r.phys, r.len, r.unwritten)).collect()
-}
-
-/// Left shift: drop logical blocks `[start, start+shift)` and pull everything
-/// at or past `start+shift` down by `shift`. Returns the surviving extents in
-/// ascending logical order plus the physical blocks the removed range frees.
-/// A run straddling either edge is split; a run wholly inside is freed whole.
-/// # C: O(N_runs + N_freed_blocks)
-pub(in crate::extent_rw) fn plan_collapse(runs: &[PhysRun], start: u32, shift: u32)
-    -> (Vec<Extent>, Vec<u64>)
-{
-    let (start, shift) = (start as u64, shift as u64);
-    let end = start + shift;
-    let mut out: Vec<PhysRun> = Vec::with_capacity(runs.len() + 1);
-    let mut freed: Vec<u64> = Vec::new();
-    for r in runs {
-        let s = r.logical as u64;
-        let e = s + r.len as u64;
-        let head_end = e.min(start);
-        if s < head_end { out.push(piece(s, r.phys, head_end - s, r.unwritten)); }
-        let (mid_start, mid_end) = (s.max(start), e.min(end));
-        for b in mid_start..mid_end { freed.push(r.phys + (b - s)); }
-        let tail_start = s.max(end);
-        if tail_start < e {
-            out.push(piece(tail_start - shift, r.phys + (tail_start - s), e - tail_start, r.unwritten));
-        }
-    }
-    out.sort_unstable_by_key(|r| r.logical);
-    (to_extents(coalesce(out)), freed)
-}
-
-/// Right shift: open a `shift`-block logical hole at `start` by pushing every
-/// block at or past `start` up by `shift`. Physical blocks are untouched — no
-/// allocation, no free. A run straddling `start` is split there. A shifted run
-/// whose end would pass the 32-bit logical block ceiling is rejected.
-/// # C: O(N_runs)
-pub(in crate::extent_rw) fn plan_insert(runs: &[PhysRun], start: u32, shift: u32)
+/// Move just the original logical interval selected by the cursor. A changed
+/// parent key or a join with a previously moved record cannot move it twice.
+/// Caller processes higher keys first for insert and lower keys first for collapse.
+/// # C: O(entries in one leaf)
+pub(in crate::extent_rw) fn shift_window(runs: &[PhysRun], window: core::ops::Range<u64>, delta: i64)
     -> Result<Vec<Extent>, MountError>
 {
-    let (start, shift) = (start as u64, shift as u64);
-    let mut out: Vec<PhysRun> = Vec::with_capacity(runs.len() + 1);
+    let bad = MountError::Inode(inode::InodeError::BadLen);
+    let mut out = Vec::with_capacity(runs.len() + 1);
     for r in runs {
-        let s = r.logical as u64;
-        let e = s + r.len as u64;
-        if e <= start { out.push(piece(s, r.phys, e - s, r.unwritten)); continue; }
-        if s < start { out.push(piece(s, r.phys, start - s, r.unwritten)); }
-        let moved = s.max(start);
-        let shifted = moved + shift;
-        if shifted + (e - moved) > LOGICAL_BLOCK_MAX {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
+        let start = u64::from(r.logical);
+        let end = start + u64::from(r.len);
+        let a = start.max(window.start);
+        let b = end.min(window.end);
+        if a >= b {
+            out.push(extent_run(r.logical, r.phys, r.len, r.unwritten));
+            continue;
         }
-        out.push(piece(shifted, r.phys + (moved - s), e - moved, r.unwritten));
+        if start < a { out.push(extent_run(r.logical, r.phys, (a - start) as u32, r.unwritten)); }
+        let shifted = a.checked_add_signed(delta).ok_or(bad)?;
+        if shifted + (b - a) > u64::from(u32::MAX) { return Err(bad); }
+        out.push(extent_run(shifted as u32, r.phys + a - start, (b - a) as u32, r.unwritten));
+        if b < end { out.push(extent_run(b as u32, r.phys + b - start, (end - b) as u32, r.unwritten)); }
     }
-    out.sort_unstable_by_key(|r| r.logical);
-    Ok(to_extents(coalesce(out)))
+    crate::Mount::merge_extent_records(&mut out);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -110,6 +50,29 @@ mod tests {
 
     fn shape(extents: &[Extent]) -> Vec<(u32, u64, u32, bool)> {
         extents.iter().map(|e| (e.block, e.start_lba(), e.real_len(), e.is_unwritten())).collect()
+    }
+
+    fn plan_insert(runs: &[PhysRun], start: u32, shift: u32) -> Result<Vec<Extent>, MountError> {
+        shift_window(runs, u64::from(start)..1u64 << 32, i64::from(shift))
+    }
+
+    fn plan_collapse(runs: &[PhysRun], start: u32, shift: u32) -> (Vec<Extent>, Vec<u64>) {
+        let records: Vec<_> = runs.iter().map(|r| extent_run(r.logical, r.phys, r.len, r.unwritten)).collect();
+        let mut freed = Vec::new();
+        let end = u64::from(start) + u64::from(shift);
+        let kept = crate::extent_rw::punch::Change::Punch { first: u64::from(start), end }
+            .leaf(&records, &mut freed).unwrap();
+        let kept: Vec<_> = kept.iter().map(PhysRun::of).collect();
+        (shift_window(&kept, end..1u64 << 32, -i64::from(shift)).unwrap(), freed)
+    }
+
+    #[test]
+    fn restart_does_not_move_neighbors_twice() {
+        let runs = [run(0, 100, 2), run(4, 200, 2), run(12, 300, 2)];
+        let right = shift_window(&runs, 4..6, 2).unwrap();
+        assert_eq!(shape(&right), std::vec![(0, 100, 2, false), (6, 200, 2, false), (12, 300, 2, false)]);
+        let left = shift_window(&runs, 4..6, -2).unwrap();
+        assert_eq!(shape(&left), std::vec![(0, 100, 2, false), (2, 200, 2, false), (12, 300, 2, false)]);
     }
 
     #[test]
@@ -202,4 +165,14 @@ mod tests {
         let inserted = plan_insert(&runs, 4, 0).unwrap();
         assert_eq!(shape(&inserted), std::vec![(0, 100, 4, false), (9, 200, 3, false)]);
     }
+    #[test]
+    fn unwritten_coalescing_preserves_the_extent_length_limit() {
+        let runs = [PhysRun { logical: 0, phys: 100, len: 32760, unwritten: true },
+            PhysRun { logical: 32760, phys: 32860, len: 8, unwritten: true }];
+        let out = plan_insert(&runs, 40000, 1).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].real_len(), 32760);
+        assert_eq!(out[1].real_len(), 8);
+    }
+
 }

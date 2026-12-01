@@ -36,9 +36,9 @@ fn set_ns(ns: u64) { CUR_NS.store(ns, Ordering::Release); }
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -54,7 +54,7 @@ fn file(ino: u64) -> InodeRef {
 static FAC_INO: AtomicU64 = AtomicU64::new(0x9000);
 struct FacOps;
 impl InodeOps for FacOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(facdir(FAC_INO.fetch_add(1, Ordering::Relaxed))) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(facdir(FAC_INO.fetch_add(1, Ordering::Relaxed)))) }
 }
 fn facdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(FacOps), default_file_ops()).build()
@@ -63,7 +63,7 @@ fn facdir(ino: u64) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 fn fs_type_for(fs: &Arc<dyn FileSystem>) -> Arc<dyn vfs::FileSystemType> {
     vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is mounted explicitly")))
@@ -112,10 +112,10 @@ fn recursive_bind_root_onto(root: &Arc<Dentry>, stage_path: &str) -> Arc<Dentry>
     let source_mnt = vfs::mount::root_mount_id(ns.id()).expect("source root mount");
     let stage = vfs::path_lookup_at_root_cred(root.clone(), source_mnt, root.clone(), source_mnt,
         stage_path, LookupFlags::default(), vfs::Cred::root()).expect("stage dir");
-    vfs::mount::register_bind_clone_under(stage.mnt_id, stage.dentry.clone(), source_mnt, root.clone())
+    vfs::mount::register_bind_clone_under(stage.mnt_id(), stage.dentry().clone(), source_mnt, root.clone())
         .expect("top bind");
-    vfs::mount::bind_submounts_rec_at(Some(source_mnt), root, &stage.dentry, Some(stage.mnt_id));
-    stage.dentry
+    vfs::mount::bind_submounts_rec_at(Some(source_mnt), root, stage.dentry(), Some(stage.mnt_id()));
+    stage.dentry().clone()
 }
 
 /// After systemd relocates the sandbox root (MS_MOVE stage -> /), logind resolves

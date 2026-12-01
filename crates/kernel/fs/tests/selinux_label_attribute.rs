@@ -87,7 +87,7 @@ fn inode_on(fstype: &'static str, ft: FileType, store: bool) -> (Arc<vfs::SuperB
 }
 
 fn read_label(ino: &InodeRef) -> Result<alloc::vec::Vec<u8>, i64> {
-    vfs_getxattr(ino, NAME, &XattrCred::root())
+    vfs_getxattr(&vfs::IDENTITY, ino, NAME, &XattrCred::root())
 }
 
 /// The failure the boot logged: `pam_selinux` asking `/dev/tty2` for its label
@@ -156,7 +156,7 @@ fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
         TEST_MAGIC, TEST_DEV + 1, TEST_BLOCKSIZE, String::from("proc"), Arc::new(()));
     let root = InodeBuilder::new(1, mk_mode(FileType::Directory, 0o555),
         default_inode_ops(), default_file_ops()).build();
-    let root_d = d_make_root(root, &sb);
+    let root_d = d_make_root(vfs::InodeHold::adopt(root), &sb);
     let mut parent = root_d;
     let mut ino = 2;
     for component in nested.split('/').filter(|part| !part.is_empty()) {
@@ -166,7 +166,7 @@ fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
             mk_mode(FileType::Directory, 0o555)
         };
         let child = InodeBuilder::new(ino, mode, default_inode_ops(), default_file_ops()).build();
-        parent = d_add(&parent, component, child);
+        parent = d_add(&parent, component, vfs::InodeHold::adopt(child));
         ino += 1;
     }
     let inode = parent.inode().expect("the nested genfs dentry is positive");
@@ -218,5 +218,5 @@ fn an_attribute_no_module_claims_still_comes_from_the_store() {
 }
 
 fn read_attr(ino: &InodeRef, name: &str) -> Result<alloc::vec::Vec<u8>, i64> {
-    vfs_getxattr(ino, name, &XattrCred::root())
+    vfs_getxattr(&vfs::IDENTITY, ino, name, &XattrCred::root())
 }

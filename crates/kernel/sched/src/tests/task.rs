@@ -341,7 +341,7 @@ fn try_wake_stopped_flips_only_stopped_tasks() {
     assert_eq!(t.state(), TaskState::Runnable);
     t.set_state(TaskState::Stopped);
     assert!(crate::registry::try_wake_stopped(&t, WakeKind::Cont));
-    assert_eq!(t.state(), TaskState::Runnable);
+    assert_eq!(t.state(), TaskState::Waking);
     assert!(!crate::registry::try_wake_stopped(&t, WakeKind::Cont));
 }
 
@@ -417,8 +417,8 @@ fn clone_fs_shares_owner_and_unshare_copies_it() {
     assert!(child.shares_fs_context_with(&parent), "CLONE_FS must retain one fs_struct owner");
     child.unshare_fs_context();
     assert!(!child.shares_fs_context_with(&parent), "unshare(CLONE_FS) must make a private fs_struct copy");
-    assert_eq!(child.fs_context_snapshot().cwd(), parent.fs_context_snapshot().cwd());
-    assert_eq!(child.fs_context_snapshot().root(), parent.fs_context_snapshot().root());
+    assert_eq!(child.fs_context_snapshot().unwrap().cwd(), parent.fs_context_snapshot().unwrap().cwd());
+    assert_eq!(child.fs_context_snapshot().unwrap().root(), parent.fs_context_snapshot().unwrap().root());
 }
 
 #[test]
@@ -431,8 +431,8 @@ fn fork_copies_fs_owner_without_clone_fs() {
 
     child.inherit_fs_context_from(&parent, false);
     assert!(!child.shares_fs_context_with(&parent), "fork must copy rather than share fs_struct");
-    assert_eq!(child.fs_context_snapshot().cwd(), parent.fs_context_snapshot().cwd());
-    assert_eq!(child.fs_context_snapshot().root(), parent.fs_context_snapshot().root());
+    assert_eq!(child.fs_context_snapshot().unwrap().cwd(), parent.fs_context_snapshot().unwrap().cwd());
+    assert_eq!(child.fs_context_snapshot().unwrap().root(), parent.fs_context_snapshot().unwrap().root());
 }
 
 #[test]

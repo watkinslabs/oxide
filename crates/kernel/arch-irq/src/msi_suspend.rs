@@ -2,7 +2,11 @@
 
 #[cfg(target_arch = "aarch64")]
 use core::sync::atomic::Ordering;
-use sync::{Devices, IrqGate, Spinlock};
+use sync::{Devices, Spinlock};
+#[cfg(target_arch = "x86_64")]
+use hal_x86_64::X86IrqGate as Gate;
+#[cfg(target_arch = "aarch64")]
+use hal_aarch64::ArmIrqGate as Gate;
 use power::hibernate::log::{self, IrqKind, IrqPhase};
 
 use crate::irq_sync::{InFlight, InFlightGuard};
@@ -63,7 +67,7 @@ fn descriptor(irq: u32) -> Option<&'static Descriptor> {
 /// Publish one MSI lifecycle descriptor. # C: O(1)
 pub(crate) fn install(irq: u32) -> bool {
     let Some(descriptor) = descriptor(irq) else { return false; };
-    let mut state = descriptor.state.lock();
+    let mut state = descriptor.state.lock_irqsave::<Gate>();
     state.installed = true;
     state.suspended = false;
     state.armed = false;
@@ -75,14 +79,14 @@ pub(crate) fn install(irq: u32) -> bool {
 pub(crate) fn uninstall(irq: u32) {
     let Some(descriptor) = descriptor(irq) else { return; };
     descriptor.in_flight.synchronize();
-    *descriptor.state.lock() = State::new();
+    *descriptor.state.lock_irqsave::<Gate>() = State::new();
 }
 
 /// Bind the architecture IRQ descriptor to its device-level MSI/MSI-X mask.
 /// # C: O(1)
 pub fn set_source_mask(irq: u32, mask: SourceMask, arg0: u64, arg1: u64) -> bool {
     let Some(descriptor) = descriptor(irq) else { return false; };
-    let mut state = descriptor.state.lock();
+    let mut state = descriptor.state.lock_irqsave::<Gate>();
     if !state.installed { return false; }
     state.source_mask = Some(mask);
     state.arg0 = arg0;
@@ -93,7 +97,7 @@ pub fn set_source_mask(irq: u32, mask: SourceMask, arg0: u64, arg1: u64) -> bool
 /// Adjust one MSI wake-depth owner. # C: O(1)
 pub(crate) fn set_wake(irq: u32, enabled: bool) -> Option<bool> {
     let descriptor = descriptor(irq)?;
-    let mut state = descriptor.state.lock();
+    let mut state = descriptor.state.lock_irqsave::<Gate>();
     if !state.installed { return Some(false); }
     if enabled {
         let Some(depth) = state.wake_depth.checked_add(1) else { return Some(false); };
@@ -111,7 +115,7 @@ pub(crate) enum Dispatch<'a> { Run(InFlightGuard<'a>), Wake, Suspended, Absent }
 /// Admit, defer, or suppress one MSI dispatch. # C: O(1)
 pub(crate) fn begin(irq: u32) -> Dispatch<'static> {
     let Some(descriptor) = descriptor(irq) else { return Dispatch::Absent; };
-    let mut state = descriptor.state.lock();
+    let mut state = descriptor.state.lock_irqsave::<Gate>();
     if !state.installed { return Dispatch::Absent; }
     if state.armed {
         state.armed = false;
@@ -127,9 +131,9 @@ pub(crate) fn begin(irq: u32) -> Dispatch<'static> {
     Dispatch::Run(descriptor.in_flight.enter())
 }
 
-fn suspend_descriptor<I: IrqGate>(descriptor: &Descriptor, _irq: u32) {
+fn suspend_descriptor(descriptor: &Descriptor, _irq: u32) {
     let source = {
-        let mut state = descriptor.state.lock_irqsave::<I>();
+        let mut state = descriptor.state.lock_irqsave::<Gate>();
         if !state.installed { return; }
         log::noirq_irq(IrqKind::Msi, _irq, IrqPhase::Descriptor, descriptor.in_flight.active());
         state.pending = false;
@@ -156,19 +160,19 @@ fn suspend_descriptor<I: IrqGate>(descriptor: &Descriptor, _irq: u32) {
 pub(crate) fn suspend_all() {
     #[cfg(target_arch = "x86_64")]
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
-        suspend_descriptor::<hal_x86_64::X86IrqGate>(descriptor,
+        suspend_descriptor(descriptor,
             u32::from(hal_x86_64::VEC_MSI_POOL_FIRST) + index as u32);
     }
     #[cfg(target_arch = "aarch64")]
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
         let irq = crate::ARM_MSI_SPIS[index].load(Ordering::Acquire);
-        if irq != 0 { suspend_descriptor::<hal_aarch64::ArmIrqGate>(descriptor, irq); }
+        if irq != 0 { suspend_descriptor(descriptor, irq); }
     }
 }
 
-fn resume_descriptor<I: IrqGate>(descriptor: &Descriptor, _irq: u32) -> bool {
+fn resume_descriptor(descriptor: &Descriptor, _irq: u32) -> bool {
     let source = {
-        let mut state = descriptor.state.lock_irqsave::<I>();
+        let mut state = descriptor.state.lock_irqsave::<Gate>();
         if !state.installed { return false; }
         state.armed = false;
         if !state.suspended {
@@ -181,7 +185,7 @@ fn resume_descriptor<I: IrqGate>(descriptor: &Descriptor, _irq: u32) -> bool {
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     let _ = crate::msi::set_arm_irq_enabled(_irq, true);
     if let Some((mask, arg0, arg1)) = source { mask(arg0, arg1, false); }
-    let mut state = descriptor.state.lock_irqsave::<I>();
+    let mut state = descriptor.state.lock_irqsave::<Gate>();
     let replay = state.pending;
     state.pending = false;
     state.suspended = false;
@@ -193,14 +197,14 @@ pub(crate) fn resume_all() {
     #[cfg(target_arch = "x86_64")]
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
         let irq = u32::from(hal_x86_64::VEC_MSI_POOL_FIRST) + index as u32;
-        if resume_descriptor::<hal_x86_64::X86IrqGate>(descriptor, irq) {
+        if resume_descriptor(descriptor, irq) {
             crate::msi::invoke_x86_owned(irq);
         }
     }
     #[cfg(target_arch = "aarch64")]
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
         let irq = crate::ARM_MSI_SPIS[index].load(Ordering::Acquire);
-        if irq != 0 && resume_descriptor::<hal_aarch64::ArmIrqGate>(descriptor, irq) {
+        if irq != 0 && resume_descriptor(descriptor, irq) {
             let _ = crate::msi_context::invoke_arm_spi_handler(irq);
         }
     }

@@ -98,9 +98,34 @@ fn rename_file_onto_nonempty_dir_is_still_refused_at_the_backend() {
     m.state().mount.create_dir(dst, b"child", 0o755, 0, 0).expect("mkdir d/child");
     m.state().create_at(b"/f", 0o644).expect("create f");
 
-    // The VFS type-agreement gate (`may_delete` → EISDIR) is what Linux uses
-    // here; this backend-level call bypasses it, so the emptiness check is the
-    // only thing standing between a file rename and a destroyed subtree.
-    assert_eq!(m.state().rename_at(b"/f", b"/d"), Err(VfsError::Enotempty));
+    // Direct helpers preserve the same source/target type error as pathname
+    // rename; the nonempty target subtree remains untouched.
+    assert_eq!(m.state().rename_at(b"/f", b"/d"), Err(VfsError::Eisdir));
     assert!(m.state().mount.lookup_path(b"/d/child").is_ok(), "d/child survives");
+}
+
+#[test]
+fn failed_rename_lookup_or_victim_inode_read_preserves_both_names() {
+    common::boot_hosted_pmm();
+    let disk = shared_disk();
+    let (m, sb) = mount(disk.clone());
+    let root = sb.s_root_inode().unwrap();
+    let src = root.mkdir("source", 0o755, &vfs::CreateCtx::root()).unwrap();
+    let dst = root.mkdir("victim", 0o755, &vfs::CreateCtx::root()).unwrap();
+    let child = dst.mkdir("live", 0o755, &vfs::CreateCtx::root()).unwrap();
+    let names = [(b"/source".as_slice(), src.ino() as u32),
+        (b"/victim", dst.ino() as u32), (b"/victim/live", child.ino() as u32)];
+    let fs = &m.state().mount;
+    let free = (fs.state_free_inodes(), fs.state_free_blocks());
+    // Parent lookups, project inheritance, source inode and victim inode.
+    for reads in 0..5 {
+        fs.fail_inode_read_after_for_tests(reads);
+        assert_eq!(root.rename_child("source", &root, "victim", 0, &vfs::CreateCtx::root()), Err(VfsError::Eio), "read {reads}");
+        for (path, ino) in names { assert_eq!(fs.lookup_path(path), Ok(ino)); }
+        assert_eq!((fs.state_free_inodes(), fs.state_free_blocks()), free);
+    }
+    sb.sync_fs(true).unwrap();
+    drop((child, dst, src, root, sb, m));
+    let cold = ext4::Mount::open(disk).unwrap();
+    for (path, ino) in names { assert_eq!(cold.lookup_path(path), Ok(ino)); }
 }

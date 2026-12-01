@@ -1,6 +1,9 @@
 // Hosted POSIX timer state model. Kernel glue supplies native clock samples and signal state.
 // Clock-id decode and the per-clock callback tables belong to `posix_clock`.
 
+#[path = "slots.rs"]
+pub mod slots;
+
 pub(crate) use crate::posix_clock::ClockSpec;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub(crate) use crate::posix_clock::{ClockError, CpuClock, CpuMeasure};
@@ -79,9 +82,9 @@ pub(crate) struct TimerSetting { pub interval_ns: u64, pub value_ns: u64 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Expiration { pub signo: u32, pub value: u64, pub target_tid: u32 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Debug)]
 pub struct PosixTimer {
-    pub(crate) allocated: bool,
+    pub(crate) stamp: crate::sigqueue::TimerStamp,
     pub(crate) clock: ClockSpec,
     pub(crate) domain: ClockSpec,
     pub(crate) notify: Notify,
@@ -93,18 +96,13 @@ pub struct PosixTimer {
 }
 
 impl PosixTimer {
-    /// Slots pre-created with the thread group. Linux allocates each timer from
-    /// `posix_timers_cache` with no per-process cap, so the slot table grows on
-    /// demand past this point (`super::slots`); this is only the no-allocation
-    /// working set every process starts with.
-    pub const SLOTS: usize = 8;
-
     pub(crate) fn allocate(clock: ClockSpec, notify: Notify) -> Self {
-        Self { allocated: true, clock, domain: crate::posix_clock::sample_domain(clock),
+        Self { stamp: if matches!(notify, Notify::Signal { .. }) { crate::sigqueue::TimerStamp::new() } else { Default::default() }, clock, domain: crate::posix_clock::sample_domain(clock),
             notify, ..Self::default() }
     }
 
     pub(crate) fn set(&mut self, domain: ClockSpec, deadline_ns: u64, interval_ns: u64) {
+        self.stamp.advance();
         self.domain = domain;
         self.deadline_ns = deadline_ns;
         self.interval_ns = if deadline_ns == 0 { 0 } else { interval_ns };
@@ -180,7 +178,7 @@ impl PosixTimer {
 impl Default for PosixTimer {
     fn default() -> Self {
         Self {
-            allocated: false,
+            stamp: Default::default(),
             clock: ClockSpec::Monotonic,
             domain: ClockSpec::Monotonic,
             notify: Notify::None,

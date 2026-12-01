@@ -45,11 +45,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root_ino: u64 }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
-    fn root(&self) -> Option<InodeRef> { Some(make_tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(make_tdir(self.root_ino))) }
 }
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(make_tdir(0xB16)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(make_tdir(0xB16))) }
 }
 fn make_tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -61,6 +61,7 @@ fn mount_obj(p: &str) -> Arc<vfs::mount::Mount> {
     common::mount_at_path_exact(p).expect("mount exists")
 }
 fn busy(m: &Arc<vfs::mount::Mount>) -> bool {
+    let _lookup = vfs::mount::MountPin::try_get(m).expect("umount lookup pin");
     vfs::mount::propagate_mount_busy(m, vfs::mount::UMOUNT_SYSCALL_REFCNT)
 }
 /// Register `p` as an automounter's disposable submount (Linux

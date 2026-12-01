@@ -28,7 +28,6 @@
 // - uapi: TASK_COMM_LEN / SUID_DUMP_* constants.
 
 extern crate alloc;
-use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -59,9 +58,11 @@ mod proc_strings;
 mod rlimits;
 mod fd_table;
 mod mm_slot;
+pub use mm_slot::DepartingMm;
 mod fs_context;
 mod io_context;
 pub mod io_uring;
+pub use io_uring::set_io_uring_cancel_hook;
 mod lifetime; mod load; mod util;
 mod mempolicy;
 mod methods;
@@ -108,23 +109,17 @@ pub use types::WakeDiagPhase;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PendingWake { Drop, Ready, Defer }
 
-/// The last syscall entry saved for `/proc/<pid>/syscall`. The snapshot is
-/// replaced at entry and remains readable after the task blocks or is
-/// descheduled, matching Linux's `task_current_syscall` source. # C: O(1)
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SyscallSnapshot {
-    pub nr: u32,
-    pub args: [u64; 6],
-    pub sp: u64,
-    pub ip: u64,
-}
-
+mod syscall_snapshot;
+pub use syscall_snapshot::SyscallSnapshot;
 pub use uapi::{MCE_KILL_EARLY, MCE_KILL_PROCESS, SUID_DUMP_DISABLE, SUID_DUMP_ROOT,
     SUID_DUMP_USER, TASK_COMM_LEN, THP_DISABLE_COMPLETELY, THP_DISABLE_EXCEPT_ADVISED,
     THP_DISABLE_OFF};
 
 pub struct Task {
+    #[cfg(feature = "debug-lockdep")]
+    pub(crate) lockdep: alloc::boxed::Box<sync::lock_order::TaskLocks>,
     pub core: TaskCore,
+    pub(crate) task_work: crate::task_work::Queue,
 
     /// Per-thread nested native NT callback continuations.
     pub nt_callback_stack: Spinlock<crate::nt_callback::Stack, TaskListClass>,
@@ -212,6 +207,9 @@ pub struct Task {
     /// ring and must not pay for the slots. Dropped at exit and at `execve`.
     pub registered_rings: Spinlock<Option<alloc::boxed::Box<io_uring::RegisteredRings>>,
         TaskListClass>,
+    /// The submitting task's work context. Workers retain the context that
+    /// admitted their request, including while exit drains that context.
+    io_uring_work: Spinlock<Option<Arc<dyn core::any::Any + Send + Sync>>, TaskListClass>,
     /// io_uring filters this task imposed on ITSELF, in registration order.
     /// Inherited across fork and kept across `execve` — like seccomp, a
     /// confinement a task accepts must not be shed by replacing its image, or
@@ -249,7 +247,7 @@ pub struct Task {
     /// child-exit record is queued on the PROCESS' shared set by
     /// `do_notify_parent`, so any thread can collect it.
     /// # C: O(1) push / O(1) pop
-    pub sigqueue: Spinlock<[VecDeque<crate::sigqueue::Queued>; 64], TaskListClass>,
+    pub sigqueue: crate::sigqueue::SigQueues,
 
     /// Per-task signal mask per `27§3`. Bit i set ⇔ signal i+1
     /// blocked. `rt_sigprocmask` writes; signal-delivery checks.
@@ -335,7 +333,7 @@ pub struct Task {
     /// Linux `fs_struct` analogue: shared by `CLONE_FS` tasks and replaced by
     /// `unshare(CLONE_FS)`.  Private so readers/writers must use owned
     /// snapshots and cannot race pivot-root's remote update.
-    fs_context: Spinlock<Arc<FsContext>, TaskListClass>,
+    fs_context: Spinlock<Option<Arc<FsContext>>, TaskListClass>,
 
     /// User-side envp string per `19§4` for `/proc/<pid>/environ`.
     /// NUL-separated copy of `envp[0..envc]`, written at execve time.

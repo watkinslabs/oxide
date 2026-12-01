@@ -108,7 +108,7 @@ impl IrqEndpoint {
     /// Acknowledge one controller interrupt and publish completed responses.
     /// # C: O(new responses)
     pub fn handle(&self, ring_lock: &RegLock<Rings>) -> bool {
-        let mut rings = transport::lock_regs(ring_lock);
+        let regs_guard = transport::lock_regs(ring_lock);
         let status = self.regs.r32(REG_INTSTS);
         if status == 0 || status == u32::MAX { return false; }
         for index in self.playback_indices.iter().chain(self.capture_indices.iter()).copied() {
@@ -117,13 +117,8 @@ impl IrqEndpoint {
             self.regs.w8(self.regs.sd(index) + SD_STS, SD_INT_MASK as u8);
             let _ = sd_status;
         }
-        let rirb = self.regs.r8(REG_RIRBSTS);
-        let mut unsolicited = false;
-        if rirb & RIRBSTS_INT_MASK != 0 {
-            self.regs.w8(REG_RIRBSTS, RIRBSTS_INT_MASK);
-            if rirb & RIRBSTS_IRQ != 0 { unsolicited = transport::update_rirb(&self.regs, &mut rings); }
-        }
-        unsolicited
+        drop(regs_guard);
+        transport::service_rirb(&self.regs, ring_lock)
     }
 }
 

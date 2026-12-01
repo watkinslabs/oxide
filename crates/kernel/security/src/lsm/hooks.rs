@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use sync::{SecurityPolicy as LockClass, Spinlock};
@@ -42,8 +43,13 @@ pub type TaskSetNiceHook = fn(&sched::Task, &sched::Task, i32) -> Result<(), i64
 pub type TaskSetSchedulerHook = fn(&sched::Task, &sched::Task) -> Result<(), i64>;
 
 static OPEN_HOOKS: Spinlock<Vec<(u16, OpenHook)>, LockClass> = Spinlock::new(Vec::new());
-static INODE_PERMISSION_HOOKS: Spinlock<Vec<(u16, InodePermissionHook)>, LockClass> =
-    Spinlock::new(Vec::new());
+// Dispatch can nest into registration. Publish a new ordered list only when
+// registration changes it; in-flight readers keep the preceding list.
+type InodePermissionHooks = Arc<Vec<(u16, InodePermissionHook)>>;
+static INODE_PERMISSION_HOOKS: Spinlock<Option<InodePermissionHooks>, LockClass> =
+    Spinlock::new(None);
+type InodeGetattrHooks = Arc<Vec<(u16, vfs::getattr::InodeGetattrHook)>>;
+static INODE_GETATTR_HOOKS: Spinlock<Option<InodeGetattrHooks>, LockClass> = Spinlock::new(None);
 static INODE_CREATE_HOOKS: Spinlock<Vec<(u16, InodeCreateHook)>, LockClass> = Spinlock::new(Vec::new());
 static INODE_INSTANTIATE_HOOKS: Spinlock<Vec<(u16, InodeInstantiateHook)>, LockClass> =
     Spinlock::new(Vec::new());
@@ -85,10 +91,32 @@ pub fn register_inode_permission(hook: InodePermissionHook) {
 
 pub fn register_inode_permission_for(module: u64, hook: InodePermissionHook) {
     let Some(at) = position(module) else { return };
-    let mut hooks = INODE_PERMISSION_HOOKS.lock();
-    if hooks.iter().any(|(_, installed)| *installed as usize == hook as usize) { return; }
+    let mut slot = INODE_PERMISSION_HOOKS.lock();
+    let published = slot.get_or_insert_with(|| Arc::new(Vec::new()));
+    if published.iter().any(|(_, installed)| *installed as usize == hook as usize) { return; }
+    let hooks = Arc::make_mut(published);
     hooks.push((at, hook));
     hooks.sort_by_key(|(at, _)| *at);
+}
+
+/// Register a target metadata provider in configured LSM order.
+pub fn register_inode_getattr_for(module: u64, hook: vfs::getattr::InodeGetattrHook) {
+    let Some(at) = position(module) else { return };
+    let mut slot = INODE_GETATTR_HOOKS.lock();
+    let published = slot.get_or_insert_with(|| Arc::new(Vec::new()));
+    if published.iter().any(|(_, installed)| *installed as usize == hook as usize) { return; }
+    let hooks = Arc::make_mut(published);
+    hooks.push((at, hook));
+    hooks.sort_by_key(|(at, _)| *at);
+}
+
+/// Dispatch metadata authorization on the resolved target. # C: O(providers)
+pub fn inode_getattr(dentry: &Dentry, inode: &InodeRef) -> KResult<()> {
+    let hooks = INODE_GETATTR_HOOKS.lock().clone();
+    if let Some(hooks) = hooks {
+        for &(_, hook) in hooks.iter() { hook(dentry, inode)?; }
+    }
+    Ok(())
 }
 
 fn register_once<T>(hooks: &mut Vec<(u16, T)>, module: u64, hook: T, same: fn(&T, &T) -> bool) {
@@ -169,7 +197,9 @@ pub fn open(path: &VfsPath, inode: &InodeRef, access: u64, flags: u64,
 /// VFS adapter for the common inode-permission hook. # C: O(providers)
 pub fn inode_permission(inode: &InodeRef, mask: u32) -> KResult<()> {
     let hooks = INODE_PERMISSION_HOOKS.lock().clone();
-    for (_, hook) in hooks { hook(inode, mask)?; }
+    if let Some(hooks) = hooks {
+        for &(_, hook) in hooks.iter() { hook(inode, mask)?; }
+    }
     Ok(())
 }
 

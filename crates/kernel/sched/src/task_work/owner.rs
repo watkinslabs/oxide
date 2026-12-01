@@ -1,0 +1,225 @@
+//! Owner-thread callbacks. Producers link preallocated nodes atomically.
+//! The owner detaches a batch before running its callbacks.
+
+use alloc::{alloc::alloc, boxed::Box, sync::Arc};
+use core::{alloc::Layout, mem, ptr, sync::atomic::{AtomicUsize, Ordering}};
+use crate::Task;
+
+// An aligned node address or an empty/closed head shares one word with the
+// independent worker notification, read together on the signal fast path.
+const WORKER: usize = 1;
+const CLOSED: usize = 2;
+const _: () = assert!(mem::align_of::<Node>() >= 4);
+
+/// A payload retained through delivery. The callback can reuse its node.
+pub trait Callback: Send + Sync {
+    /// # C: callback-specific
+    fn run(self: Arc<Self>, task: &Task, token: TaskWork);
+}
+
+struct Node {
+    next: usize,
+    callback: Option<Arc<dyn Callback>>,
+}
+
+/// A unique, preallocated queue entry. A rejected enqueue returns ownership.
+pub struct TaskWork(Box<Node>);
+
+impl TaskWork {
+    /// Reserve one entry before publishing a request.
+    /// # Ctx: process
+    /// # C: O(1) allocation
+    pub fn try_new() -> Option<Self> {
+        // SAFETY: allocate precisely the layout Box<Node> will deallocate.
+        // Check for failure and initialize every field before taking ownership.
+        unsafe {
+            let ptr = alloc(Layout::new::<Node>()).cast::<Node>();
+            if ptr.is_null() { return None; }
+            ptr.write(Node { next: 0, callback: None });
+            Some(Self(Box::from_raw(ptr)))
+        }
+    }
+}
+
+// Detached nodes have one owner. Each link is an exposed Box address; an
+// address can be reused between a producer's head load and successful CAS.
+struct Batch(usize);
+
+impl Iterator for Batch {
+    type Item = Box<Node>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 { return None; }
+        // SAFETY: detaching removed this entire chain from the published head.
+        // Each address was exposed by Box::into_raw and is reclaimed once.
+        let mut node = unsafe { Box::from_raw(ptr::with_exposed_provenance_mut::<Node>(self.0)) };
+        self.0 = mem::take(&mut node.next);
+        Some(node)
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        for node in self.by_ref() { drop(node); }
+    }
+}
+
+pub(crate) struct Queue {
+    state: AtomicUsize,
+}
+
+impl Queue {
+    /// Create an empty callback list. # C: O(1)
+    pub(crate) fn new() -> Self { Self { state: AtomicUsize::new(0) } }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        let head = *self.state.get_mut() & !WORKER;
+        if head != CLOSED { drop(Batch(head)); }
+    }
+}
+
+impl Task {
+    /// Interrupt a dedicated worker's wait for cancellation or shutdown.
+    /// # C: O(1)
+    pub fn set_worker_notify(&self) { self.task_work.state.fetch_or(WORKER, Ordering::Release); }
+
+    /// Consume the worker wakeup without disturbing queued callbacks.
+    /// # C: O(1)
+    pub fn clear_worker_notify(&self) { self.task_work.state.fetch_and(!WORKER, Ordering::Release); }
+
+    /// Read the callback and worker notification reasons together. # C: O(1)
+    pub(crate) fn notified(&self) -> bool {
+        let state = self.task_work.state.load(Ordering::Acquire);
+        state != 0 && state != CLOSED
+    }
+}
+
+/// Queue a callback to its task, or return its token and payload after close.
+/// # Ctx: any, including IRQ
+/// # C: O(1) plus scheduler wake
+pub fn add<T: Callback + 'static>(target: &Arc<Task>, token: TaskWork, payload: Arc<T>)
+    -> Result<(), (TaskWork, Arc<T>)>
+{
+    let was_empty = link(target, token, payload)?;
+    #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+    if was_empty { crate::live::signal_wake_up(target); }
+    #[cfg(not(any(target_os = "oxide-kernel", feature = "hosted", test)))]
+    let _ = was_empty;
+    Ok(())
+}
+
+/// Admit work for the running user task's next return. Publishing the work bit
+/// suffices for the current task, which already owns the CPU.
+/// # C: O(1)
+pub fn add_current<T: Callback + 'static>(token: TaskWork, payload: Arc<T>)
+    -> Result<(), (TaskWork, Arc<T>)>
+{
+    let Some(task) = crate::current() else { return Err((token, payload)); };
+    add_resume(task, token, payload)
+}
+
+fn add_resume<T: Callback + 'static>(task: &Task, token: TaskWork, payload: Arc<T>)
+    -> Result<(), (TaskWork, Arc<T>)>
+{
+    if task.kernel_thread.load(Ordering::Acquire) { return Err((token, payload)); }
+    link(task, token, payload).map(|_| ())
+}
+
+fn link<T: Callback + 'static>(target: &Task, token: TaskWork, payload: Arc<T>)
+    -> Result<bool, (TaskWork, Arc<T>)>
+{
+    let state = &target.task_work.state;
+    let mut observed = state.load(Ordering::Acquire);
+    if observed & !WORKER == CLOSED { return Err((token, payload)); }
+
+    let TaskWork(mut node) = token;
+    node.callback = Some(payload);
+    let raw = Box::into_raw(node);
+    let address = raw.expose_provenance();
+    loop {
+        let head = observed & !WORKER;
+        if head == CLOSED {
+            // SAFETY: every CAS failed, so the unpublished node is still ours.
+            let mut node = unsafe { Box::from_raw(raw) };
+            let erased = node.callback.take().expect("unpublished callback");
+            // SAFETY: the erased Arc came from this call's Arc<T>. Its data
+            // pointer retains the same allocation and the same strong reference.
+            let payload = unsafe { Arc::from_raw(Arc::into_raw(erased).cast::<T>()) };
+            node.next = 0;
+            return Err((TaskWork(node), payload));
+        }
+        // SAFETY: only this producer owns the node until a successful CAS.
+        unsafe { (*raw).next = head; }
+        let next = address | (observed & WORKER);
+        match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(head == 0),
+            Err(current) => observed = current,
+        }
+    }
+}
+
+#[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+#[path = "vfs.rs"]
+mod vfs_cleanup;
+#[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+pub use vfs_cleanup::install_vfs_cleanup;
+
+/// Whether this task has callbacks to run at its next safe point.
+/// # C: O(1)
+pub fn pending(task: &Task) -> bool {
+    let head = task.task_work.state.load(Ordering::Acquire) & !WORKER;
+    head != 0 && head != CLOSED
+}
+
+/// Dispatch admitted callbacks on the current task's stack.
+/// # Ctx: current task, sleepable
+/// # C: O(queued callbacks) plus callback bodies
+pub fn run(task: &Task) { dispatch(task, false); }
+
+/// Drain through the last callback and atomically close admission when empty.
+/// # Ctx: exiting current task, sleepable, after I/O cancellation
+/// # C: O(queued callbacks) plus callback bodies
+pub fn close(task: &Task) { dispatch(task, true); }
+
+fn dispatch(task: &Task, closing: bool) {
+    let current = crate::current().expect("task work requires a current task");
+    dispatch_as(current, task, closing);
+}
+
+fn dispatch_as(current: &Task, task: &Task, closing: bool) {
+    assert!(core::ptr::eq(task, current), "task work requires its owner");
+    hal::kassert!(!crate::preempt::in_atomic() && !crate::preempt::irqs_disabled(),
+        "task work requires sleepable context");
+    drain(current, closing);
+}
+
+fn drain(task: &Task, closing: bool) {
+    loop {
+        let state = &task.task_work.state;
+        let mut observed = state.load(Ordering::Acquire);
+        let batch = loop {
+            let head = observed & !WORKER;
+            if head == CLOSED || (head == 0 && !closing) { return; }
+            // Leave admission open throughout callback execution. Only an
+            // observed empty head can transition to CLOSED.
+            let next = (observed & WORKER) | if head == 0 { CLOSED } else { 0 };
+            match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) if head == 0 => return,
+                Ok(_) => break Batch(head),
+                Err(current) => observed = current,
+            }
+        };
+        for mut node in batch {
+            let callback = node.callback.take().expect("queued task work without callback");
+            callback.run(task, TaskWork(node));
+            #[cfg(any(target_os = "oxide-kernel", feature = "hosted", test))]
+            crate::live::cond_resched();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

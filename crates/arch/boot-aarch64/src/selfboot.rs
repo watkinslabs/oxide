@@ -94,19 +94,8 @@ pub static EFI_FB_BLUE_MASK: AtomicU64 = AtomicU64::new(0);
 pub static EFI_FB_RESERVED_MASK: AtomicU64 = AtomicU64::new(0);
 pub static EFI_FB_PIXELS_PER_SCANLINE: AtomicU64 = AtomicU64::new(0);
 
-/// Max `EfiConventionalMemory` regions captured from the EFI memory map by
-/// `efi_stub_setup` for the no-DTB PMM memmap (QEMU EDK2 in ACPI mode hands
-/// no FDT, so the DTB `/memory` extent is unavailable — without this the
-/// kernel fell back to a hardcoded 1 GiB and ignored the rest of guest RAM).
-pub const EFI_RAM_MAX: usize = 64;
-/// Count of valid entries in `EFI_RAM_BASE`/`EFI_RAM_PAGES`.
-pub static EFI_RAM_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Per-region base PA of each captured `EfiConventionalMemory` block.
-pub static EFI_RAM_BASE: [AtomicU64; EFI_RAM_MAX] =
-    [const { AtomicU64::new(0) }; EFI_RAM_MAX];
-/// Per-region page count (4 KiB) of each captured block.
-pub static EFI_RAM_PAGES: [AtomicU64; EFI_RAM_MAX] =
-    [const { AtomicU64::new(0) }; EFI_RAM_MAX];
+/// Supported number of DT memory banks; oversized handoffs fail explicitly.
+pub const DT_RAM_MAX: usize = 64;
 /// Total pages per EFI memory type (0..=14), summed across the EFI memory
 /// map by `efi_stub_setup`. Diagnostic: shows exactly where guest RAM goes
 /// (firmware-reserved vs boot-services vs ACPI vs free conventional).

@@ -1,6 +1,6 @@
 // Module manifest: `acl` owns the inode's cached POSIX ACLs and the fetch that
 // fills them, `model` owns the concrete inode types/state, `metadata`
-// owns field accessors and mutators, `rwsem` owns sleeping exclusion,
+// owns field accessors and mutators, `open_counts` owns reader/writer references, `rwsem` owns sleeping exclusion,
 // `locking` owns `i_rwsem` helpers,
 // `ops` owns the `i_op`/`i_fop` delegators, `builder` owns construction, and
 // `helpers`/`flags` own shared utility routines and ABI constants; `file_lock`
@@ -16,8 +16,11 @@ mod file_lock;
 mod windows_share;
 mod windows_attributes;
 mod helpers;
+mod hold;
+pub use hold::InodeHold;
 mod locking;
 mod metadata;
+mod open_counts;
 mod model;
 mod ops;
 pub(crate) mod rwsem;
@@ -42,7 +45,7 @@ pub use flags::{
     FS_XFLAG_MISC_MASK, FS_XFLAG_NODEFRAG, FS_XFLAG_NOSYMLINKS, FS_XFLAG_PREALLOC,
     FS_XFLAG_RDONLY_MASK, FS_XFLAG_REALTIME, FS_XFLAG_VALUES_MASK, FS_XFLAGS_MASK,
     POLL_ERR, POLL_HUP, POLL_IN, POLL_MSG, POLL_NVAL, POLL_OUT, POLL_PRI, POLL_RDBAND, POLL_RDNORM, POLL_WRBAND, POLL_WRNORM, POLL_RDHUP, S_APPEND, S_ATIME, S_CASEFOLD,
-    S_CTIME, S_DAX, S_DEAD, S_DIRSYNC, S_ENCRYPTED, S_IMMUTABLE, S_MTIME, S_NOATIME, S_SWAPFILE,
+    S_CTIME, S_PRIVATE, S_DAX, S_DEAD, S_DIRSYNC, S_ENCRYPTED, S_IMMUTABLE, S_MTIME, S_NOATIME, S_SWAPFILE,
     S_SYNC, S_VERITY, S_VERSION, S_NODUMP,
 };
 pub use file_lock::{
@@ -59,7 +62,7 @@ pub use helpers::{
     generic_update_time, get_next_ino, inode_inc_iversion, inode_init_owner,
     inode_init_owner_idmap, inode_maybe_inc_iversion, inode_owner_or_capable,
     inode_peek_iversion_raw, inode_query_iversion, inode_set_iversion_raw,
-    is_append, is_immutable, is_noatime, is_sync, prepare_create_owner_mode,
+    is_append, is_immutable, is_noatime, is_sync, prepare_create_mode, prepare_create_owner_mode,
     prepare_symlink_owner,
 };
 pub(crate) use helpers::no_data_op_errno;

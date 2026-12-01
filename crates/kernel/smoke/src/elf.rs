@@ -1,5 +1,5 @@
 // PID 1 boot + user-task spawn (x86_64). Loads the real init
-// (`/lib/systemd/systemd`, else `/sbin/init`/`/init`) from the mounted ext4
+// selected by the common PID 1 path resolver from the mounted
 // rootfs and spawns it as PID 1 via the proven user-thread primitive (returns
 // to ring 3 through the task's saved frame on first schedule — Linux
 // ret_from_fork). The initial stack is mapped into the new AS eagerly
@@ -10,27 +10,7 @@
 
 use elf_load::load_static_blob;
 
-/// Load an executable by path from the mounted ext4 rootfs. Returns the file
-/// bytes leaked to `'static` (kernel-lifetime), or `None` if absent. One leak
-/// per exec is fine for v1 — Phase 7a page-cache replaces this.
-/// # C: O(path lookup)
-pub fn lookup_blob_by_path(path: &[u8]) -> Option<&'static [u8]> {
-    #[cfg(target_os = "oxide-kernel")]
-    {
-        // Through the VFS, not through one filesystem's own reader: the root
-        // is whatever `rootfstype=` mounted, and reaching past the mount to a
-        // particular filesystem's API finds init on exactly one of them. It
-        // also resolves the symlinks a distribution's `/lib` and `/sbin` are.
-        let bytes = vfs::read_abs(core::str::from_utf8(path).ok()?).ok()?;
-        let leaked: &'static [u8] = alloc::boxed::Box::leak(bytes.into_boxed_slice());
-        return Some(leaked);
-    }
-    #[cfg(not(target_os = "oxide-kernel"))]
-    {
-        let _ = path;
-        None
-    }
-}
+pub use crate::init_image::lookup_blob_by_path;
 
 /// User stack length for boot-spawned user blobs. 64 KiB matches
 /// the execve path; the prior 4 KiB underflowed in the first wide
@@ -42,8 +22,9 @@ const USER_STACK_LEN: u64 = EXEC_USER_STACK_LEN;
 
 /// User-page fault handler: demand-paging for PIE relocs + stack/heap growth.
 /// # C: O(1) typical
-fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
-    if pmm::user_as::user_fault_handler(vec, err, rip, cr2) {
+fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+    let err = regs.error;
+    if pmm::user_as::user_fault_handler(regs, cr2) {
         return true; // resolved: demand-page / COW / stack-grow → retry the insn
     }
     // Unresolvable. err bit 2 (PF_USER) set ⇒ the access came from ring 3: a
@@ -62,13 +43,12 @@ fn user_fault_handler(vec: u64, err: u64, rip: u64, cr2: u64) -> bool {
 }
 
 /// Boot PID 1: install the runqueue + user-fault handler, arm the LAPIC timer,
-/// load the real init from the rootfs, and spawn it as PID 1, then schedule
-/// forever. No kernel-embedded init (51§2 invariant 1).
+/// load the configured init from the rootfs and enqueue PID 1.
 /// # SAFETY: boot path; pmm::user_as::init ran; PMM+GDT+TSS+IDT+syscall MSRs
 /// up; single-CPU; IRQs masked.
 /// # C: O(phdrs) parse + O(log N) enqueue
-/// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
+/// # Ctx: boot task, IRQ-off
+pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     if !sched::live::runqueue_active() {
         // SAFETY: boot path; allocator up; no concurrent runqueue users.
         unsafe { sched::live::install_default_runqueue(); }
@@ -89,38 +69,9 @@ pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
     // recent-syscall ring: writev=-9 before exit_group(127)). `sti` moves
     // to AFTER the spawn so PID 1 is fully formed before its first schedule.
 
-    // PID 1 = systemd (oxide distro init), loaded from the rootfs. Prefer
-    // /init when present: imagectl's desktop roots install it as a regular
-    // fallback copy with a patched PT_INTERP that avoids early symlink-heavy
-    // loader paths. CLI roots without /init still use the distro locations.
-    let init_candidates: &[&[u8]] = &[
-        b"/init",
-        b"/lib/systemd/systemd",
-        b"/sbin/init",
-    ];
-    let mut init_path: &[u8] = b"/init";
-    let mut init_blob_opt = None;
-    // Honor the Linux `init=<path>` kernel parameter first (init=/bin/bash for a
-    // rescue/diagnostic shell, init=/sbin/init, …). Falls through to the distro
-    // candidates when absent or the named path is missing from the rootfs.
-    if let Some(p) = cmdline::init_path() {
-        if let Some(blob) = lookup_blob_by_path(p) {
-            init_path = p;
-            init_blob_opt = Some(blob);
-        }
-    }
-    if init_blob_opt.is_none() {
-        for path in init_candidates {
-            if let Some(blob) = lookup_blob_by_path(path) {
-                init_path = path;
-                init_blob_opt = Some(blob);
-                break;
-            }
-        }
-    }
-    hal::kassert!(init_blob_opt.is_some(),
-        "no /lib/systemd/systemd, /sbin/init or /init in rootfs (51§2 invariant 1)");
-    let mut init_blob = init_blob_opt.unwrap_or(b"");
+    let selected = crate::init_image::from_rootfs();
+    hal::kassert!(selected.is_some(), "no init executable in rootfs (51§2 invariant 1)");
+    let (init_path, mut init_blob) = selected.unwrap_or((b"", b""));
     // `#!`: init may be a script, exactly as any other executable may. Linux
     // reaches this through `search_binary_handler`, which tries every format in
     // turn for PID 1 too; here the ELF loader is the only other one, so the
@@ -166,28 +117,14 @@ pub unsafe fn run_as_task(_hhdm_offset: u64) -> ! {
         spawn_user_blob_with_vpid(
             init_blob, "init",
             0xC0DE_0002, /* vtgid */ 1, /* vtid */ 1,
-            init_argv,
+            init_argv, map_vdso,
         );
     }
     // PID 1 is now fully formed (fd table installed). Enable IRQs: the
-    // idle anchor's first schedule() drops into ring 3 with IF=1, and the
+    // boot task's final schedule() drops into ring 3 with IF=1, and the
     // periodic timer drives preemption + UART poll from here on.
     // SAFETY: STI legal at CPL=0; runqueue + PID 1 fully set up above.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)); }
-
-    // Idle anchor. schedule() runs any runnable task (diverging into it); it
-    // returns here only when nothing is runnable — then sti+hlt parks the CPU
-    // with IRQs ENABLED so the periodic timer keeps firing. UART IRQs deliver
-    // stdin bytes, while the timer tick runs tick_wake_expired for tasks parked
-    // on poll/select deadlines (e.g. systemd's terminal-query ppoll).
-    // A bare `loop { schedule() }` spins with IF=0 after the first switch-back,
-    // so no timer IRQ fires and deadline waits hang forever.
-    loop {
-        // SAFETY: dispatch ctx; runqueue installed; preempt-off.
-        unsafe { sched::live::schedule(); }
-        // SAFETY: STI+HLT at CPL=0 idles with IRQs on until the next IRQ.
-        unsafe { core::arch::asm!("sti; hlt", options(nomem, nostack, preserves_flags)); }
-    }
 }
 
 /// Variant of this fn that stamps explicit
@@ -213,9 +150,10 @@ unsafe fn spawn_user_blob_with_vpid(
     vpid_tgid: u32,
     vpid_tid:  u32,
     argv:      &[&[u8]],
+    map_vdso: fn(&vmm::AddressSpace) -> Option<u64>,
 ) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
-    use hal::{MmuOps, UserVirtAddr};
+    use hal::UserVirtAddr;
 
     // Fresh per-task AS so back-to-back smokes don't overlap PIE
     // pages. Kernel-half is shared (entries 256..512 copied from
@@ -237,17 +175,8 @@ unsafe fn spawn_user_blob_with_vpid(
         }
     };
 
-    // Activate the new AS BEFORE load_static_blob — that function
-    // applies DT_RELA self-relocations by writing through user
-    // VAs (e.g. 0x10003000 GOT slots). Those writes only land
-    // in the right page table if the task's AS is the active CR3;
-    // otherwise the kernel page-faults on a not-present user page
-    // in whatever AS happened to be active. Pre-fix this worked
-    // by luck when the previous task's AS had compatible pages
-    // mapped at the same VAs.
-    // SAFETY: per-AS PML4 was constructed with kernel-half shared from master so kernel mappings remain valid; CR3 swap legal at CPL=0 IRQ-off.
-    unsafe { <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(root_pa); }
-
+    // The boot task retains its own hardware root while preparing this mm.
+    // The scheduler installs the child's root on its first context switch.
     #[cfg(feature = "debug-boot")]
     {
         klog::write_raw(b"[INFO]  user-blob: load begin ");
@@ -326,13 +255,17 @@ unsafe fn spawn_user_blob_with_vpid(
     }
     #[cfg(feature = "debug-boot")]
     klog::write_raw(b"[INFO]  user-blob: stack prefault ok\n");
-    let layout = match elf_load::stack::build_user_stack(
+    let Some(vdso_ehdr) = map_vdso(&mm) else {
+        klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
+        return;
+    };
+    let layout = match elf_load::stack::build_user_stack_in(&mm,
             stack_plan,
             argv_ref, &[b"TERM=vt100" as &[u8]],
             &img,
             &random16,
             argv_ref.first().copied().unwrap_or(b""),
-            0, // smoke: no vDSO mapped
+            vdso_ehdr,
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap(),
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap2(),
             // The smoke loader runs before any credential exists: uid 0,

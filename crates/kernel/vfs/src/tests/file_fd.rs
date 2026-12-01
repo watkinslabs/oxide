@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-fn mk_file() -> Arc<File> {
+fn mk_file() -> crate::FileRef {
     let i: InodeRef = MemFile::new(1);
     let d = Dentry::new_root(Arc::clone(&i));
     File::new(i, d, OpenFlags::O_RDWR)

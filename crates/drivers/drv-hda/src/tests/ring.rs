@@ -37,3 +37,22 @@ fn stepping_the_rirb_gives_the_dword_index_of_the_new_entry() {
     assert_eq!(rirb_step(255), (0, 0));
     assert_eq!(corb_offset(3), 12);
 }
+
+#[test]
+fn probe_and_irq_consumers_release_each_response_before_reading_the_producer() {
+    use crate::uapi::{RIRBSTS_IRQ, RIRBSTS_OVERRUN};
+    use core::cell::Cell;
+
+    // A one-response threshold holds the next completed command until W1C.
+    let produced = Cell::new(1);
+    let latched = Cell::new(RIRBSTS_IRQ | RIRBSTS_OVERRUN | 0x80);
+    for next in 2..=4 {
+        let write = service_responses(latched.get(), |bits| {
+            assert_eq!(bits, if next == 2 { RIRBSTS_IRQ | RIRBSTS_OVERRUN } else { RIRBSTS_IRQ });
+            produced.set(produced.get() + 1);
+            latched.set(RIRBSTS_IRQ);
+        }, || produced.get());
+        assert_eq!(write, next);
+    }
+    assert_eq!(service_responses(0, |_| unreachable!(), || produced.get()), 4);
+}

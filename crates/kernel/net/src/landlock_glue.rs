@@ -86,11 +86,11 @@ mod tests {
         Domain::merge(Some(parent), &rs).unwrap()
     }
 
-    fn socket_file(domain: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, Arc<vfs::File>) {
+    fn socket_file(domain: Option<Arc<Domain>>) -> (Arc<crate::sock::InetSocket>, vfs::FileRef) {
         let sock = Arc::new(crate::sock::InetSocket::new_unix());
         let inode = crate::sock::make_inet_socket_inode(sock.clone());
         let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
-        let file = vfs::File::new_at(inode, dentry, vfs::OpenFlags::O_RDWR, 0,
+        let file = vfs::File::new_anonymous(inode, dentry, vfs::OpenFlags::O_RDWR,
             vfs::FileCred::root().with_security(domain));
         assert!(crate::bind_file(&file, &sock));
         (sock, file)

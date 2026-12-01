@@ -44,7 +44,10 @@ pub(super) fn handle_blk_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
                 None => Some(-errno(Errno::Einval)),
             }
         }
-        super::uapi::BLKROGET => Some(write_u32(arg, 0)),
+        super::uapi::BLKROGET => {
+            let devt = vfs::device_inode_devt(&inode)?;
+            Some(block::devbridge::is_read_only(devt.raw()).map_or(-errno(Errno::Einval), |ro| write_u32(arg, u32::from(ro))))
+        }
         super::uapi::BLKDISCARD => Some(ioctl_discard(&inode, file, arg)),
         super::uapi::BLKSECDISCARD => Some(ioctl_secure_erase(file)),
         super::uapi::BLKZEROOUT => Some(ioctl_zeroout(&inode, file, arg)),

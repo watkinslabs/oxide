@@ -226,7 +226,19 @@ impl Inode {
             _ => { *owner = Arc::downgrade(sb); true }
         }
     }
-    /// Superblock/mount identity (`st_dev`). # C: O(1)
+    /// Mounted inodes share the superblock device, including through bind aliases.
+    /// Detached synthetic inodes retain their backend identity. # C: O(log N_fs)
+    pub fn stat_dev(&self) -> crate::Devt {
+        self.stat_dev_with_super(self.i_sb().as_deref())
+    }
+
+    /// Compute st_dev with the owning superblock already pinned. # C: O(log N_fs)
+    pub(crate) fn stat_dev_with_super(&self, sb: Option<&SuperBlock>) -> crate::Devt {
+        if let Some(sb) = sb { return sb.dev_t(); }
+        let fsid = self.i_fsid.load(Ordering::Relaxed);
+        crate::Devt::from_kdev(crate::getattr::st_dev_for_fsid(fsid))
+    }
+    /// Backend filesystem identity. # C: O(1)
     pub fn fsid(&self) -> u64 {
         let f = self.i_fsid.load(Ordering::Relaxed);
         if f != 0 { f } else { self.i_sb().map(|s| s.s_dev).unwrap_or(0) }
@@ -243,7 +255,11 @@ impl Inode {
     /// base page size for such a file tells it the wrong one.
     /// # C: O(1)
     pub fn blksize(&self) -> u32 {
-        if let Some(s) = self.i_sb() { return s.s_blocksize; }
+        self.blksize_with_super(self.i_sb().as_deref())
+    }
+
+    pub(crate) fn blksize_with_super(&self, sb: Option<&SuperBlock>) -> u32 {
+        if let Some(s) = sb { return s.s_blocksize; }
         match self.huge_page_size() { 0 => 4096, huge => huge as u32 }
     }
     /// `i_mapping` — the per-inode page cache. # C: O(1)
@@ -304,7 +320,28 @@ impl Inode {
     /// `i_blocks`. # C: O(1)
     pub fn blocks(&self) -> u64 { self.i_blocks.load(Ordering::Relaxed) }
     /// Set `i_flags`. # C: O(1)
-    pub fn set_i_flags(&self, flags: u32) { self.i_flags.store(flags, Ordering::Relaxed); }
+    pub fn set_i_flags(&self, flags: u32) {
+        // Directory removal is final for this inode even if fileattr sampled
+        // its previous flags before the removal completed.
+        let _ = self.i_flags.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |old| Some(flags | (old & super::flags::S_DEAD)));
+    }
+
+    /// Check whether a directory still admits lookup or iteration. # C: O(1)
+    pub(crate) fn check_live_dir(&self) -> crate::KResult<()> {
+        if self.i_flags() & super::flags::S_DEAD != 0 { return Err(crate::VfsError::Enoent); }
+        Ok(())
+    }
+
+    /// Commit a successful directory removal under the victim's exclusive i_rwsem.
+    /// # C: backend-dependent
+    pub(super) fn remove_directory(&self, remove: impl FnOnce() -> crate::KResult<()>) -> crate::KResult<()> {
+        let _victim = self.inode_lock();
+        self.check_live_dir()?;
+        remove()?;
+        self.i_flags.fetch_or(super::flags::S_DEAD, Ordering::Release);
+        Ok(())
+    }
 
     /// `IS_SYNC(inode)`: the `chattr +S` per-inode
     /// synchronous-write flag. Makes every write on this inode behave as if the
@@ -374,6 +411,12 @@ impl Inode {
     pub fn i_count(&self) -> u32 { self.i_count.load(Ordering::Acquire) }
     /// Drop one `i_count`; returns the prior value. # C: O(1)
     pub fn i_count_dec(&self) -> u32 { self.i_count.fetch_sub(1, Ordering::AcqRel) }
+    /// Release a non-final hold without taking the inode state lock. # C: O(1) uncontended
+    pub(crate) fn put_unless_last(&self) -> bool {
+        self.i_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            if n > 1 { Some(n - 1) } else { None }
+        }).is_ok()
+    }
     /// `i_state` snapshot. # C: O(1)
     pub fn i_state(&self) -> u32 { self.i_state.load(Ordering::Acquire) }
     /// Set/clear `i_state` bits. # C: O(1)
@@ -408,84 +451,5 @@ impl Inode {
     pub fn drop_link(&self) -> bool {
         let prev = self.i_nlink.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
         matches!(prev, Ok(n) if n <= 1)
-    }
-}
-
-/// `i_writecount` accessors. The counter
-/// is one word with two signs: `>0` writers, `<0` execs. Both directions refuse
-/// the other, which is what makes `ETXTBSY` mutual — a running binary cannot be
-/// opened for write, and a file open for write cannot be executed.
-impl super::Inode {
-    /// Linux `get_write_access` — `atomic_inc_unless_negative`. # C: O(1)
-    pub fn get_write_access(&self) -> crate::KResult<()> {
-        let mut cur = self.i_writecount.load(core::sync::atomic::Ordering::Acquire);
-        loop {
-            if cur < 0 { return Err(crate::VfsError::Etxtbsy); }
-            match self.i_writecount.compare_exchange_weak(
-                cur, cur + 1,
-                core::sync::atomic::Ordering::AcqRel,
-                core::sync::atomic::Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(()),
-                Err(seen) => cur = seen,
-            }
-        }
-    }
-
-    /// Linux `deny_write_access` — `atomic_dec_unless_positive`. # C: O(1)
-    pub fn deny_write_access(&self) -> crate::KResult<()> {
-        let mut cur = self.i_writecount.load(core::sync::atomic::Ordering::Acquire);
-        loop {
-            if cur > 0 { return Err(crate::VfsError::Etxtbsy); }
-            match self.i_writecount.compare_exchange_weak(
-                cur, cur - 1,
-                core::sync::atomic::Ordering::AcqRel,
-                core::sync::atomic::Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(()),
-                Err(seen) => cur = seen,
-            }
-        }
-    }
-
-    /// Linux `put_write_access` — unconditional decrement. # C: O(1)
-    pub fn put_write_access(&self) {
-        self.i_writecount.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
-    }
-
-    /// Linux `allow_write_access` — unconditional increment. # C: O(1)
-    pub fn allow_write_access(&self) {
-        self.i_writecount.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
-    }
-
-    /// Current `i_writecount`, for tests and `/proc` style reporting. # C: O(1)
-    pub fn writecount(&self) -> i32 {
-        self.i_writecount.load(core::sync::atomic::Ordering::Acquire)
-    }
-}
-
-/// `i_readcount` accessors: how many open file descriptions hold this inode
-/// open for reading ONLY. The reference is taken for the whole life of such a
-/// description and released by `File::drop`, exactly like the writer reference,
-/// so the count answers "who has it open right now", never "who read it".
-impl super::Inode {
-    /// One more read-only open of this inode (Linux `i_readcount_inc`).
-    /// # C: O(1)
-    pub fn i_readcount_inc(&self) {
-        self.i_readcount.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// One fewer read-only open (Linux `i_readcount_dec`). The count may never
-    /// go negative: a release with no matching acquire would let an exclusive
-    /// lease be granted over a reader that still has the file open. # C: O(1)
-    pub fn i_readcount_dec(&self) {
-        let prev = self.i_readcount.fetch_sub(1, Ordering::AcqRel);
-        hal::kassert!(prev > 0, "i_readcount released more times than acquired");
-    }
-
-    /// Live count of read-only opens, for the lease admission test and for
-    /// `/proc`-style reporting. # C: O(1)
-    pub fn readcount(&self) -> i32 {
-        self.i_readcount.load(Ordering::Acquire)
     }
 }

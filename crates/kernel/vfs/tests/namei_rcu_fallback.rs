@@ -33,9 +33,9 @@ fn dir_data(kids: &[(&str, InodeRef)]) -> Arc<DirData> {
 }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -87,8 +87,8 @@ fn rcu_equals_arc_plain_and_symlink() {
     for path in ["/a/b/c", "/ln"] {
         let arc = vfs::path_lookup_path(root.clone(), root.clone(), path, LookupFlags::default()).unwrap();
         let lazy = vfs::path_lookup_path(root.clone(), root.clone(), path, rcu()).unwrap();
-        assert_eq!(arc.inode.ino(), lazy.inode.ino(), "rcu inode == arc inode for {path}");
-        assert!(Arc::ptr_eq(&arc.dentry, &lazy.dentry), "rcu dentry identity == arc for {path}");
+        assert_eq!(arc.inode().ino(), lazy.inode().ino(), "rcu inode == arc inode for {path}");
+        assert!(Arc::ptr_eq(arc.dentry(), lazy.dentry()), "rcu dentry identity == arc for {path}");
     }
 }
 
@@ -103,7 +103,7 @@ fn rcu_falls_back_on_cold_miss() {
     let root = Dentry::new_root(root_inode);
     let lazy = vfs::path_lookup_path(root.clone(), root.clone(), "/d/leaf", rcu())
         .expect("rcu falls back through the cold-miss slow path");
-    assert_eq!(lazy.inode.ino(), 0x99);
+    assert_eq!(lazy.inode().ino(), 0x99);
 }
 
 #[test]
@@ -121,9 +121,9 @@ fn rcu_equals_arc_across_mount() {
 
     let arc = vfs::path_lookup_path(root.clone(), root.clone(), "/mnt/file", LookupFlags::default()).unwrap();
     let lazy = vfs::path_lookup_path(root.clone(), root.clone(), "/mnt/file", rcu()).unwrap();
-    assert_eq!(arc.inode.ino(), 99);
-    assert_eq!(lazy.inode.ino(), 99, "rcu crosses the mount identically to arc");
-    assert!(Arc::ptr_eq(&arc.dentry, &lazy.dentry), "rcu lands on the same mounted-fs dentry");
+    assert_eq!(arc.inode().ino(), 99);
+    assert_eq!(lazy.inode().ino(), 99, "rcu crosses the mount identically to arc");
+    assert!(Arc::ptr_eq(arc.dentry(), lazy.dentry()), "rcu lands on the same mounted-fs dentry");
 }
 
 #[test]

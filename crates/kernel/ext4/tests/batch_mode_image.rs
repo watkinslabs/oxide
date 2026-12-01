@@ -85,15 +85,15 @@ fn failed_op_rolls_back_without_touching_prior() {
 
     m.begin_batch();
     // A: succeeds -> stays in the running txn.
-    m.run_journaled(|mm| mm.metadata_write(a * bs, &alloc::vec![0xAA; bs as usize])).unwrap();
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| mm.metadata_write(a * bs, &alloc::vec![0xAA; bs as usize])).unwrap();
     // B: stages then FAILS -> must be rolled back out of the shared shadow.
-    let r = m.run_journaled(|mm| {
+    let r = m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| {
         mm.metadata_write(b * bs, &alloc::vec![0xBB; bs as usize])?;
         Err::<(), _>(MountError::NotFound)
     });
     assert!(r.is_err(), "op B deliberately failed");
     // C: succeeds -> stays.
-    m.run_journaled(|mm| mm.metadata_write(c * bs, &alloc::vec![0xCC; bs as usize])).unwrap();
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| mm.metadata_write(c * bs, &alloc::vec![0xCC; bs as usize])).unwrap();
     m.commit_batch().unwrap();
     drop(m);
 

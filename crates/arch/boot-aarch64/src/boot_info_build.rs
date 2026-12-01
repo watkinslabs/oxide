@@ -9,7 +9,7 @@ use boot_info::{BootFramebuffer, BootInfo, BootMemRegion};
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 mod dtb_helpers;
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-use dtb_helpers::{acpi_extent, dtb_totalsize, publish_pl011_clock, read_dtb_memory_all,
+use dtb_helpers::{dtb_totalsize, publish_pl011_clock, read_dtb_memory_all,
                   read_dtb_reserved_all};
 mod efi_topology;
 mod memmap;
@@ -110,7 +110,7 @@ pub(crate) unsafe fn kernel_stack_top() -> *mut u8 {
 /// trampoline's EFI stub (GRUB `linux` / UEFI). Stored by `_start`
 /// before the stack swap so `_start_rust` can reach it from the new
 /// stack. Validation happens inside `_start_rust`; if `parse_header`
-/// rejects the blob we fall back to a conservative memmap.
+/// rejects the blob, EFI must provide the memory map.
 pub(super) static DTB_PHYS_ADDR: core::sync::atomic::AtomicU64
     = core::sync::atomic::AtomicU64::new(0);
 
@@ -224,7 +224,9 @@ unsafe fn build_selfboot_memmap(info: &mut BootInfo) {
     let regions = unsafe { &mut *MEMMAP_WORKSPACE.0.get() };
     regions.fill(empty);
     let nregions;
-    let mut acpi_blk = (0, 0);
+    let mut ram = [(0u64, 0u64); MAX_BOOT_REGIONS];
+    let nr_ram;
+    let mut map_block = (0, 0);
     // Publish the DTB-resolved PL011 UARTCLK before consuming the memmap, so the
     // runtime UART driver's baud reprogram uses the real reference clock.
     // SAFETY: pa is the bootloader DTB pointer; helper bounds reads by header.
@@ -232,25 +234,25 @@ unsafe fn build_selfboot_memmap(info: &mut BootInfo) {
     if let Some((map_pa, map_size, desc_size, _)) = selfboot::retained_efi_memmap() {
         let map_va = selfboot::ARM_SELFBOOT_HHDM.checked_add(map_pa)
             .expect("ARM EFI map address overflow");
-        // SAFETY: EFI stub retained exactly `map_size` bytes in the loaded
-        // kernel image, whose physical extent is HHDM-mapped for this boot.
+        // SAFETY: EFI retained this validated allocation and the trampoline mapped its full extent.
         let bytes = unsafe { core::slice::from_raw_parts(map_va as *const u8, map_size as usize) };
         nregions = efi_topology::decode(bytes, desc_size as usize, regions)
             .expect("ARM EFI memory map is malformed or too large");
-        // SAFETY: reads HHDM-mapped ACPI tables, each bounded by its header.
-        acpi_blk = unsafe { acpi_extent() }.unwrap_or((0, 0));
+        nr_ram = efi_topology::normal_ram(bytes, desc_size as usize, &mut ram)
+            .expect("ARM EFI linear-map extents exceed capacity");
+        map_block = (map_pa & !0xfff, (map_pa + u64::from(map_size) + 0xfff) & !0xfff);
     } else {
-        let mut dt_regions = [(0u64, 0u64); selfboot::EFI_RAM_MAX];
+        let mut dt_regions = [(0u64, 0u64); selfboot::DT_RAM_MAX];
         // SAFETY: pa is the bootloader DTB pointer; helper bounds its walk.
-        let mut nr = unsafe { read_dtb_memory_all(pa, &mut dt_regions) }
-            .min(dt_regions.len());
-        if nr == 0 {
-            dt_regions[0] = (0x4000_0000, 0x4000_0000);
-            nr = 1;
-        }
+        let nr = unsafe { read_dtb_memory_all(pa, &mut dt_regions) };
+        assert!(nr > 0 && nr <= dt_regions.len(), "no complete ARM firmware memory map");
         for (dst, &(base_pa, len)) in regions.iter_mut().zip(dt_regions[..nr].iter()) {
             *dst = BootMemRegion { base_pa, len, kind: boot_info::BootMemKind::Usable };
         }
+        for (out, &(base, len)) in ram.iter_mut().zip(&dt_regions[..nr]) {
+            *out = (base, base.checked_add(len).expect("ARM DT RAM end overflow"));
+        }
+        nr_ram = nr;
         nregions = nr;
     }
 
@@ -264,14 +266,14 @@ unsafe fn build_selfboot_memmap(info: &mut BootInfo) {
         ((pa & !0xFFF), ((pa + ts + 0xFFF) & !0xFFF))
     } else { (0, 0) };
 
-    // Reserved blocks (kernel image, DTB blob, ACPI tables), sorted by start
+    // Reserved blocks (kernel image, DTB blob, EFI map), sorted by start
     // for the per-region gap walk. An absent block is (0,0) and skipped; a
     // block not inside a given region is skipped too.
     const DT_RESERVED_MAX: usize = 32;
-    let mut blocks = [(0u64, 0u64, boot_info::BootMemKind::Reserved); DT_RESERVED_MAX + 3];
+    let mut blocks = [(0u64, 0u64, boot_info::BootMemKind::Reserved); DT_RESERVED_MAX + 4];
     blocks[0] = (kstart, kend, boot_info::BootMemKind::KernelImage);
     blocks[1] = (dstart, dend, boot_info::BootMemKind::Reserved);
-    blocks[2] = (acpi_blk.0, acpi_blk.1, boot_info::BootMemKind::Reserved);
+    blocks[2] = (map_block.0, map_block.1, boot_info::BootMemKind::Reserved);
     let mut reserved = [(0u64, 0u64); DT_RESERVED_MAX];
     // SAFETY: `pa` is the bootloader's retained, header-bounded DTB pointer.
     let nr_reserved = unsafe { read_dtb_reserved_all(pa, &mut reserved) };
@@ -294,6 +296,18 @@ unsafe fn build_selfboot_memmap(info: &mut BootInfo) {
     let storage = unsafe { &mut *MEMMAP_STORAGE.0.get() };
     let mut n = efi_topology::overlay(&regions[..nregions], &blocks[..block_count], storage)
         .expect("ARM boot topology exceeds retained capacity");
+    let ram = &ram[..nr_ram];
+    let bytes = crate::linear_map::extend::table_bytes(ram).expect("ARM RAM outside bootstrap HHDM aperture");
+    if bytes != 0 {
+        let pool = crate::linear_map::extend::table_pool(&storage[..n], bytes)
+            .expect("no directly mapped RAM for the ARM linear map");
+        blocks[block_count] = (pool, pool + bytes, boot_info::BootMemKind::Reserved);
+        blocks[..=block_count].sort_unstable_by_key(|block| block.0);
+        n = efi_topology::overlay(&regions[..nregions], &blocks[..=block_count], storage)
+            .expect("ARM page-table reservation exceeds capacity");
+        // SAFETY: this BSP has exclusive ownership of the carved and retained bootstrap RAM.
+        unsafe { crate::linear_map::extend::install(ram, pool, bytes); }
+    }
     // A malformed firmware map must not make the loaded image disappear from
     // physical truth; EFI normally reaches it through the loader descriptor.
     memmap::retain_kernel_image(storage, &mut n, kstart, kend);

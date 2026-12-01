@@ -22,6 +22,8 @@ use crate::{RunqueueInner, Task};
 use sync::{Runqueue as RunqueueClass, Spinlock};
 use vmm::AddressSpace;
 
+#[path = "runqueue/current.rs"]
+mod current;
 #[path = "runqueue/nice.rs"]
 mod nice;
 pub use nice::{set_nice, set_task_group};
@@ -178,58 +180,7 @@ impl Runqueue {
             Ordering::Release);
     }
 
-    /// Read the current task. Returns a borrowed `&Task` valid for
-    /// the duration of a non-preempt-enable critical section. The
-    /// underlying `Arc` is owned by the runqueue; the borrow is
-    /// safe under `13§2` invariant 2 (`current_task` ptr equals the
-    /// task whose ctx is loaded).
-    /// # SAFETY: caller is in IRQ-off / preempt-off context, OR
-    /// reads only refcounted-stable fields (`tid`, `name`).
-    /// # C: O(1)
-    pub unsafe fn current_ref(&self) -> &Task {
-        let p = self.current.load(Ordering::Acquire);
-        // SAFETY: `current` is non-null after `Runqueue::new`; the
-        // pointed-to Task lives until the next `schedule()` swaps
-        // it out and drops the prior strong ref. The borrow's
-        // lifetime is the caller's preempt-off window.
-        let t = unsafe { &*p };
-        t.debug_check_canary("current_ref");
-        t
-    }
 
-    /// Clone the runqueue-owned current reference while preemption is disabled.
-    /// # SAFETY: the caller excludes a concurrent current-task swap.
-    pub unsafe fn current_arc(&self) -> Arc<Task> {
-        let raw = self.current.load(Ordering::Acquire).cast_const();
-        // SAFETY: current owns a strong reference until it is swapped.
-        unsafe { Arc::increment_strong_count(raw); }
-        // SAFETY: the increment above created the returned strong reference.
-        unsafe { Arc::from_raw(raw) }
-    }
-
-    /// Atomically swap `current` to `next`, returning the prior
-    /// `Arc<Task>`. The caller is `schedule()` and is responsible
-    /// for ensuring the prior task is still reachable (e.g. via
-    /// the runqueue's class lists for runnable, or via the
-    /// per-task `tasks` registry for sleeping).
-    /// # SAFETY: caller holds the runqueue invariant for this CPU.
-    /// # C: O(1)
-    pub unsafe fn swap_current(&self, next: Arc<Task>) -> Arc<Task> {
-        let next_raw = Arc::into_raw(next) as *mut Task;
-        let prev_raw = self.current.swap(next_raw, Ordering::AcqRel);
-        // SAFETY: `prev_raw` was previously installed via
-        // `Arc::into_raw`; the matching `from_raw` reclaims the
-        // strong ref we conceptually held in `current`.
-        let prev = unsafe { Arc::from_raw(prev_raw) };
-        prev.debug_check_canary("swap_current_prev");
-        // Linux `rq->nr_switches++` in `__schedule`, and the `nr_running`
-        // refresh that makes the load view follow `current`: the task just
-        // installed is off the class trees, so without this a CPU that is
-        // flat-out running a task advertises the load of an idle one.
-        self.nr_switches.fetch_add(1, Ordering::Relaxed);
-        self.refresh_nr_running();
-        prev
-    }
 }
 
 impl Drop for Runqueue {
@@ -326,15 +277,22 @@ pub unsafe fn global_for(cpu: u32) -> Option<&'static Runqueue> {
 /// its own slot; IRQ-off; no other context on this CPU has yet
 /// observed `GLOBALS[this_cpu()]`.
 /// # C: O(1)
-pub unsafe fn install_global(rq: Runqueue) {
+pub unsafe fn install_global(mut rq: Runqueue) {
     let cpu = this_cpu();
     assert!(cpu < MAX_CPUS, "crate::install_global cpu out of range");
-    // SAFETY: see static-level comment; this CPU is the sole writer for its slot.
-    unsafe {
-        let slot = GLOBALS[cpu].0.get();
-        assert!((*slot).is_none(), "crate::install_global double-init");
-        *slot = Some(rq);
-    }
+    crate::task_group::publish_cpu(|groups, present| {
+        rq.inner.get_mut().cfs.reconcile_groups(groups, present);
+        // SAFETY: see static-level comment; this CPU is the sole writer for its slot.
+        unsafe {
+            let slot = GLOBALS[cpu].0.get();
+            assert!((*slot).is_none(), "crate::install_global double-init");
+            #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+            let idle = rq.current.load(Ordering::Acquire);
+            *slot = Some(rq);
+            #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+            hal_x86_64::set_linux_current_task(idle.cast());
+        }
+    });
 }
 
 /// Tear down this CPU's runqueue. Used by smoke harnesses that
@@ -345,6 +303,9 @@ pub unsafe fn install_global(rq: Runqueue) {
 pub unsafe fn uninstall_global() -> Option<Runqueue> {
     let cpu = this_cpu();
     if cpu >= MAX_CPUS { return None; }
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    // SAFETY: teardown owns this CPU with IRQs masked and still holds the current Arc.
+    unsafe { hal_x86_64::set_linux_current_task(core::ptr::null()); }
     // SAFETY: this CPU is the sole writer for its own slot.
     unsafe { (*GLOBALS[cpu].0.get()).take() }
 }
@@ -354,7 +315,7 @@ pub unsafe fn uninstall_global() -> Option<Runqueue> {
 pub(crate) fn online_group(group: &crate::task_group::TaskGroup) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.online_group(group);
     }
 }
@@ -364,7 +325,7 @@ pub(crate) fn online_group(group: &crate::task_group::TaskGroup) {
 pub(crate) fn reweight_group(group: &crate::task_group::TaskGroup) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.reweight_group(group);
     }
 }
@@ -374,7 +335,7 @@ pub(crate) fn reweight_group(group: &crate::task_group::TaskGroup) {
 pub(crate) fn offline_group(id: u64) {
     for cpu in 0..MAX_CPUS as u32 {
         // SAFETY: slots are queried only for installed runqueues; absent CPUs are skipped.
-        let Some(rq) = (unsafe { global_for(cpu) }) else { continue; };
+        let Some(rq) = crate::task_group::read_cpu(|| unsafe { global_for(cpu) }) else { continue; };
         rq.inner.lock_irqsave::<RqIrq>().cfs.offline_group(id);
     }
 }

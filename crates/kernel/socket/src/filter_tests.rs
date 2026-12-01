@@ -3,20 +3,20 @@ use alloc::sync::Arc;
 use super::{FilterError, FilterFile};
 use net::bpf_filter::{FilterKind, FilterProgram};
 
-fn file(inode: vfs::InodeRef) -> Arc<vfs::File> {
+fn file(inode: vfs::InodeRef) -> vfs::FileRef {
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("filter"), inode.clone());
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
 }
 
-fn inet_file(socket: Arc<net::sock::InetSocket>) -> Arc<vfs::File> {
+fn inet_file(socket: Arc<net::sock::InetSocket>) -> vfs::FileRef {
     file(net::sock::make_inet_socket_inode(socket))
 }
 
-fn netlink_file(socket: Arc<netlink::NetlinkSocket>) -> Arc<vfs::File> {
+fn netlink_file(socket: Arc<netlink::NetlinkSocket>) -> vfs::FileRef {
     file(netlink::make_netlink_socket_inode(socket))
 }
 
-fn vsock_file(socket: Arc<net::vsock_socket::VsockSocket>) -> Arc<vfs::File> {
+fn vsock_file(socket: Arc<net::vsock_socket::VsockSocket>) -> vfs::FileRef {
     file(net::vsock_socket::make_vsock_socket_inode(socket))
 }
 

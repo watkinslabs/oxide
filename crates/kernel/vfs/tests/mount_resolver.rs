@@ -31,7 +31,7 @@ fn guard() -> MutexGuard<'static, ()> {
 
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(tdir(0xD00)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0xD00))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -41,7 +41,7 @@ fn tdir(ino: u64) -> InodeRef {
 struct TestFs { root_ino: u64 }
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "testfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir(self.root_ino))) }
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn move_mount_relocates_preserving_mnt_id() {
 // as the mount root; mount_root_at returns THAT inode (not fs.root()).
 struct BindChildDirOps;
 impl vfs::InodeOps for BindChildDirOps {
-    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<InodeRef> {
-        if n == "kid" { Ok(tdir(0xC0DE)) } else { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, n: &str) -> KResult<vfs::InodeHold> {
+        if n == "kid" { Ok(vfs::InodeHold::adopt(tdir(0xC0DE))) } else { Err(VfsError::Enoent) }
     }
 }
 fn bind_child() -> InodeRef {

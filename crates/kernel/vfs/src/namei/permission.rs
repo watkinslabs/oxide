@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicPtr, Ordering};
 use crate::inode::InodeRef;
 use crate::posix_acl::{self, AclType};
 use crate::types::S_IRWXG;
@@ -9,10 +10,18 @@ use super::{Cred, MAY_EXEC, MAY_NOT_BLOCK, MAY_READ, MAY_WRITE};
 /// Owner/group/other class selection uses the caller credential snapshot.
 /// # C: O(ngroups)
 pub fn generic_permission(inode: &crate::inode::Inode, mask: u32, cred: &Cred) -> KResult<()> {
+    generic_permission_idmapped(&crate::IDENTITY, inode, mask, cred)
+}
+
+/// Evaluate the canonical inode/ACL permissions through the actual mount map.
+/// Cached ACL entries remain in filesystem id space. # C: O(ngroups + ACL entries)
+pub fn generic_permission_idmapped(idmap: &crate::Idmap, inode: &crate::inode::Inode, mask: u32, cred: &Cred) -> KResult<()> {
     let Some(mode) = inode.perm() else { return Ok(()); };
     let mode = mode as u32;
-    let uid = inode.uid().unwrap_or(0);
-    let gid = inode.gid().unwrap_or(0);
+    let raw_uid = inode.uid().unwrap_or(0);
+    let raw_gid = inode.gid().unwrap_or(0);
+    let uid = idmap.map_out_uid(raw_uid);
+    let gid = idmap.map_out_gid(raw_gid);
     let want = mask & (MAY_READ | MAY_WRITE | MAY_EXEC);
     let granted = if cred.uid == uid {
         (mode >> 6) & 0o7
@@ -23,7 +32,7 @@ pub fn generic_permission(inode: &crate::inode::Inode, mask: u32, cred: &Cred) -
         // group/other mode-bit selection. Absent an ACL, fall to the mode bits.
         // A denial still falls through to the capability rungs below, which is
         // the one reason this is not a plain early return.
-        match check_acl(inode, cred, uid, gid, mask, want, mode) {
+        match check_acl(idmap, inode, cred, raw_uid, raw_gid, mask, want, mode) {
             Some(Ok(()))                => return Ok(()),
             Some(Err(VfsError::Eacces)) => 0,
             Some(Err(e))                => return Err(e),
@@ -34,12 +43,12 @@ pub fn generic_permission(inode: &crate::inode::Inode, mask: u32, cred: &Cred) -
     if granted & want == want { return Ok(()); }
     let is_dir = matches!(inode.file_type(), FileType::Directory);
     // CAP_DAC_OVERRIDE: dirs always; non-dir exec only if some exec bit set.
-    if cred.cap_dac_override
+    if uid != crate::idmap::INVALID_ID && gid != crate::idmap::INVALID_ID && cred.cap_dac_override
         && (is_dir || mask & MAY_EXEC == 0 || (mode & 0o111) != 0) {
         return Ok(());
     }
     // CAP_DAC_READ_SEARCH: read + directory search (not write).
-    if cred.cap_dac_read_search && mask & MAY_WRITE == 0 && (is_dir || mask & MAY_EXEC == 0) {
+    if uid != crate::idmap::INVALID_ID && gid != crate::idmap::INVALID_ID && cred.cap_dac_read_search && mask & MAY_WRITE == 0 && (is_dir || mask & MAY_EXEC == 0) {
         return Ok(());
     }
     #[cfg(feature = "debug-eacces")]
@@ -80,7 +89,7 @@ pub fn generic_permission(inode: &crate::inode::Inode, mask: u32, cred: &Cred) -
 /// path that writes an ACL, so all-clear group bits mean the ACL can grant
 /// nothing and the fetch is pointless.
 /// # C: O(N_acl_entries), one medium read per inode
-fn check_acl(inode: &crate::inode::Inode, cred: &Cred, i_uid: u32, i_gid: u32,
+fn check_acl(idmap: &crate::Idmap, inode: &crate::inode::Inode, cred: &Cred, i_uid: u32, i_gid: u32,
              mask: u32, want: u32, mode: u32) -> Option<KResult<()>> {
     if inode.i_sb().is_some_and(|sb| !sb.is_posixacl()) { return None; }
     if mode & u32::from(S_IRWXG) == 0 { return None; }
@@ -95,7 +104,7 @@ fn check_acl(inode: &crate::inode::Inode, cred: &Cred, i_uid: u32, i_gid: u32,
         Ok(acl) => acl?,
         Err(e) => return Some(Err(e)),
     };
-    Some(posix_acl::permission(&acl, cred.uid, i_uid, i_gid, want as u16,
+    Some(posix_acl::permission_idmapped(idmap, &acl, cred.uid, i_uid, i_gid, want as u16,
                                |g| cred.in_group(g)).map_err(acl_error))
 }
 
@@ -119,10 +128,15 @@ fn acl_error(e: syscall::errno::Errno) -> VfsError {
 /// each of them re-testing the flag.
 /// # C: O(ngroups)
 pub fn inode_permission(inode: &InodeRef, mask: u32, cred: &Cred) -> KResult<()> {
+    inode_permission_idmapped(&crate::IDENTITY, inode, mask, cred)
+}
+
+/// VFS permission dispatch retains the caller's mounted id domain. # C: O(ngroups)
+pub fn inode_permission_idmapped(idmap: &crate::Idmap, inode: &InodeRef, mask: u32, cred: &Cred) -> KResult<()> {
     if mask & MAY_WRITE != 0 && inode.i_flags() & crate::inode::S_IMMUTABLE != 0 {
         return Err(VfsError::Eperm);
     }
-    inode.permission(mask, cred)?;
+    inode.permission_idmapped(idmap, mask, cred)?;
     super::device_permission(inode.file_type(), inode.rdev(), mask)?;
     // The label-based decision is SEPARATE from the discretionary one above and
     // combined by refusing if either refuses. It runs last because a refusal it
@@ -135,14 +149,13 @@ pub fn inode_permission(inode: &InodeRef, mask: u32, cred: &Cred) -> KResult<()>
 /// module the kernel glue installed.
 pub type InodeMacHook = fn(&InodeRef, u32) -> KResult<()>;
 
-static INODE_MAC_HOOK: sync::Spinlock<Option<InodeMacHook>, sync::Inode> =
-    sync::Spinlock::new(None);
+static INODE_MAC_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Install the label-based inode permission check. Idempotent. # C: O(1)
 ///
 /// A hook rather than a direct call because the module that answers needs the
 /// calling task's own label, and this crate sits below the task.
-pub fn set_inode_mac_hook(hook: InodeMacHook) { *INODE_MAC_HOOK.lock() = Some(hook); }
+pub fn set_inode_mac_hook(hook: InodeMacHook) { INODE_MAC_HOOK.store(hook as *mut (), Ordering::Release); }
 
 /// Label hook for a freshly materialised inode. # C: O(1)
 pub type InodeCreateHook = fn(&InodeRef, &InodeRef, &str);
@@ -195,16 +208,19 @@ pub fn inode_init_security_anon(inode: &InodeRef, name: &str,
 
 /// Ask the installed module, or allow when none is installed. # C: O(1)
 fn mac_permission(inode: &InodeRef, mask: u32) -> KResult<()> {
-    let hook = *INODE_MAC_HOOK.lock();
-    match hook { Some(check) => check(inode, mask), None => Ok(()) }
+    let ptr = INODE_MAC_HOOK.load(Ordering::Acquire);
+    if ptr.is_null() { return Ok(()); }
+    // SAFETY: the setter publishes only static InodeMacHook function pointers.
+    let hook: InodeMacHook = unsafe { core::mem::transmute(ptr) };
+    hook(inode, mask)
 }
 
 /// `may_lookup` (Linux): search permission (MAY_EXEC) on a directory before
 /// resolving a component within it. # C: O(1)
-pub(crate) fn may_lookup(inode: &InodeRef, cred: &Cred, rcu: bool) -> KResult<()> {
+pub(crate) fn may_lookup(idmap: &crate::Idmap, inode: &InodeRef, cred: &Cred, rcu: bool) -> KResult<()> {
     #[cfg(feature = "debug-resolve-cost")]
     let _cost = crate::resolve_cost::may_lookup();
-    inode_permission(inode, MAY_EXEC | if rcu { MAY_NOT_BLOCK } else { 0 }, cred)
+    inode_permission_idmapped(idmap, inode, MAY_EXEC | if rcu { MAY_NOT_BLOCK } else { 0 }, cred)
 }
 
 /// The open-flag rungs `may_open` applies AFTER the access-mode DAC check.
@@ -251,6 +267,12 @@ pub fn may_open_at(
     intent: OpenIntent,
     cred: &Cred,
 ) -> KResult<()> {
+    may_open_idmapped(&crate::IDENTITY, inode, want_read, want_write, intent, cred)
+}
+
+/// Open permission and no-atime ownership through the resolved mount. # C: O(ngroups)
+pub fn may_open_idmapped(idmap: &crate::Idmap, inode: &InodeRef, want_read: bool,
+    want_write: bool, intent: OpenIntent, cred: &Cred) -> KResult<()> {
     let mut intent = intent;
     match inode.file_type() {
         FileType::Symlink => return Err(VfsError::Eloop),
@@ -266,7 +288,7 @@ pub fn may_open_at(
     let mut mask = 0u32;
     if want_read  { mask |= MAY_READ; }
     if want_write { mask |= MAY_WRITE; }
-    if mask != 0 { inode_permission(inode, mask, cred)?; }
+    if mask != 0 { inode_permission_idmapped(idmap, inode, mask, cred)?; }
     // An append-only inode accepts a write-mode open ONLY in append mode, and
     // never a truncating one. The flag bounds what the description may ever do,
     // so the refusal belongs at open — a description that could not legally
@@ -278,12 +300,6 @@ pub fn may_open_at(
     // `O_NOATIME` suppresses the access-time update for every read through this
     // description, so it is an owner-only privilege: without this rung any
     // caller could silently freeze the atime of another user's file.
-    if intent.noatime && !owner_or_capable(inode, cred) { return Err(VfsError::Eperm); }
+    if intent.noatime && !crate::inode::inode_owner_or_capable(idmap, inode.as_ref(), cred) { return Err(VfsError::Eperm); }
     Ok(())
-}
-
-/// `inode_owner_or_capable`: the caller's filesystem uid owns `inode`, or the
-/// caller holds the file-owner capability. # C: O(1)
-fn owner_or_capable(inode: &InodeRef, cred: &Cred) -> bool {
-    cred.uid == inode.uid().unwrap_or(0) || cred.cap_fowner
 }

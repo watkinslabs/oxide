@@ -49,9 +49,9 @@ impl SysfsOps for Control {
 
 struct RootOps;
 impl InodeOps for RootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let attr = GROUP.find(name).ok_or(VfsError::Enoent)?;
-        Ok(make_attr_inode(attr, Arc::new(Control), attr_ino(name)?))
+        Ok(vfs::InodeHold::adopt(make_attr_inode(attr, Arc::new(Control), attr_ino(name)?)))
     }
 }
 impl FileOps for RootOps {
@@ -118,7 +118,7 @@ mod tests {
     fn hot_add_partial_file_reads_publish_one_disk_per_open() {
         let root = root();
         let add = root.lookup("hot_add").unwrap();
-        let dentry = vfs::Dentry::new_root(add);
+        let dentry = vfs::Dentry::new_root(add.inode().clone());
         let fdt = vfs::FdTable::new();
         let fd = vfs::file::install_open_at(&fdt, dentry.inode().expect("hot_add dentry inode"), dentry,
             vfs::OpenFlags::O_RDONLY, 0, vfs::FileCred::root(), usize::MAX, None).unwrap();

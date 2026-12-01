@@ -1,26 +1,17 @@
-use crate::inode::{self, I_BLOCK_LEN};
 use crate::mount::{Mount, MountError};
+use crate::jbd2::StagedBlock;
 use alloc::vec::Vec;
 #[cfg(not(target_os = "oxide-kernel"))]
 use core::sync::atomic::Ordering;
 
 impl Mount {
-    pub(super) fn persist_inode_after_append(
-        &self, ino: u32, ino_bytes: &mut alloc::vec::Vec<u8>, _ino_byte_off: u64,
-        i_block: &[u8; I_BLOCK_LEN], new_size: u64, extra_meta_sectors: u32, precharged: bool,
-    ) -> Result<(), MountError> {
-        ino_bytes[0x28..0x28 + I_BLOCK_LEN].copy_from_slice(i_block);
-        ino_bytes[0x04..0x08].copy_from_slice(&((new_size & 0xFFFF_FFFF) as u32).to_le_bytes());
-        ino_bytes[0x6C..0x70].copy_from_slice(&((new_size >> 32) as u32).to_le_bytes());
-        let prev_i_blocks = u32::from_le_bytes([ino_bytes[0x1C], ino_bytes[0x1D], ino_bytes[0x1E], ino_bytes[0x1F]]);
-        let added_sectors = self.sb.sectors_per_block() + extra_meta_sectors;
-        let new_i_blocks = prev_i_blocks.saturating_add(added_sectors);
-        if !precharged { self.account_i_blocks_delta(ino, prev_i_blocks, new_i_blocks)?; }
-        ino_bytes[0x1C..0x20].copy_from_slice(&new_i_blocks.to_le_bytes());
-        if let Err(e) = self.write_inode_bytes_data(ino, ino_bytes) {
-            return Err(self.rollback_i_blocks_delta(ino, new_i_blocks, prev_i_blocks, e));
-        }
-        Ok(())
+    /// Locate an inode slot without reading or copying its contents.
+    /// # C: O(1) descriptor lookup
+    pub(crate) fn inode_byte_offset(&self, ino: u32) -> Result<u64, MountError> {
+        let (group, index) = crate::gdt::locate_inode(&self.sb, ino)?;
+        let descriptor = self.group_desc(group)?;
+        Ok(descriptor.inode_table * u64::from(self.sb.block_size)
+            + u64::from(index) * u64::from(self.sb.inode_size))
     }
 
     /// Read the raw on-disk inode slot bytes for `ino`. Returns the
@@ -28,10 +19,7 @@ impl Mount {
     /// can write the mutated buffer back to the same slot).
     /// # C: O(1) I/O
     pub fn read_inode_bytes(&self, ino: u32) -> Result<(Vec<u8>, u64), MountError> {
-        let (group, idx) = crate::gdt::locate_inode(&self.sb, ino)?;
-        let gd = self.group_desc(group)?;
-        let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
-        let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
+        let byte_off = self.inode_byte_offset(ino)?;
         let bytes = self.read_meta_byte_range(byte_off, self.sb.inode_size as usize)?;
         Ok((bytes, byte_off))
     }
@@ -49,9 +37,12 @@ impl Mount {
     }
 
     fn write_inode_bytes_kind(&self, ino: u32, bytes: &[u8], datasync: bool) -> Result<(), MountError> {
-        #[cfg(not(target_os = "oxide-kernel"))]
+        self.write_inode_and_path(ino, bytes, datasync, Vec::new(), None)
+    }
+
+    #[cfg(not(target_os = "oxide-kernel"))]
+    pub(crate) fn check_inode_write_for_tests(&self, ino: u32) -> Result<(), MountError> {
         if self.faults.next_inode_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
-        #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.inode_write_ino.load(Ordering::Acquire) == ino {
             let n = self.faults.inode_write_ino_after.load(Ordering::Acquire);
             if n == 1 {
@@ -68,7 +59,6 @@ impl Mount {
                 );
             }
         }
-        #[cfg(not(target_os = "oxide-kernel"))]
         {
             let n = self.faults.inode_write_after.load(Ordering::Acquire);
             if n != 0 {
@@ -79,18 +69,6 @@ impl Mount {
                 let _ = self.faults.inode_write_after.compare_exchange(n, n - 1, Ordering::AcqRel, Ordering::Acquire);
             }
         }
-        let (group, idx) = crate::gdt::locate_inode(&self.sb, ino)?;
-        let gd = self.group_desc(group)?;
-        let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
-        let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
-        if bytes.len() != self.sb.inode_size as usize {
-            return Err(MountError::Inode(inode::InodeError::BadLen));
-        }
-        let mut owned = bytes.to_vec();
-        crate::csum::stamp_inode_csum(&self.sb, ino, &mut owned);
-        // Inode bytes are metadata — route through journaled path.
-        self.metadata_write(byte_off, &owned)?;
-        self.mark_inode_dirty(ino, datasync);
         Ok(())
     }
 
@@ -102,6 +80,21 @@ impl Mount {
     pub(crate) fn write_extent_block(&self, ino: u32, gen: u32, lba: u64, buf: &mut Vec<u8>)
         -> Result<(), MountError>
     {
+        self.prepare_extent_block(ino, gen, buf)?;
+        self.metadata_write(lba * u64::from(self.sb.block_size), buf)
+    }
+
+    pub(super) fn stage_extent_block(&self, path: &mut Vec<StagedBlock>, ino: u32, gen: u32,
+        lba: u64, mut data: Vec<u8>) -> Result<(), MountError>
+    {
+        self.prepare_extent_block(ino, gen, &mut data)?;
+        #[cfg(not(target_os = "oxide-kernel"))]
+        if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
+        path.push(StagedBlock { target_lba: lba, data });
+        Ok(())
+    }
+
+    pub(super) fn prepare_extent_block(&self, ino: u32, gen: u32, buf: &mut [u8]) -> Result<(), MountError> {
         let _ = ino;
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_extent_write.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
@@ -113,8 +106,7 @@ impl Mount {
             }
         }
         crate::csum::stamp_extent_block_csum(&self.sb, ino, gen, buf);
-        let bs = self.sb.block_size as u64;
-        self.metadata_write(lba * bs, buf)
+        Ok(())
     }
 
     /// Read this inode's on-disk `i_generation` (csum keying input).

@@ -130,11 +130,11 @@ fn open_core(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) -> i64 
                 // uid/gid/mode. root:root => chown not applied; 979 => applied.
                 if let Ok(vp) = crate::pathresolve::resolve_path_raw(s, false) {
                     klog::write_raw(b" ino.uid=");
-                    klog::write_dec_u64(vp.inode.uid().unwrap_or(0xFFFF_FFFF) as u64);
+                    klog::write_dec_u64(vp.inode().uid().unwrap_or(0xFFFF_FFFF) as u64);
                     klog::write_raw(b" ino.gid=");
-                    klog::write_dec_u64(vp.inode.gid().unwrap_or(0xFFFF_FFFF) as u64);
+                    klog::write_dec_u64(vp.inode().gid().unwrap_or(0xFFFF_FFFF) as u64);
                     klog::write_raw(b" ino.mode=");
-                    klog::write_hex_u64(vp.inode.i_mode() as u64);
+                    klog::write_hex_u64(vp.inode().i_mode() as u64);
                 }
                 klog::write_raw(b" rv=-13\n");
             }

@@ -9,6 +9,14 @@
 
 #[cfg(test)] mod tests;
 
+/// Per-task values are synthesized on read. Truncating their proc inode accepts
+/// the open and leaves the process value for the write operation to update.
+pub(crate) struct ProcPidValueInodeOps;
+impl vfs::InodeOps for ProcPidValueInodeOps {
+    /// # C: O(1)
+    fn truncate(&self, _inode: &vfs::Inode, _len: u64) -> vfs::KResult<()> { Ok(()) }
+}
+
 /// `S_IRUGO` — world-readable, the `/proc` default.
 pub const MODE_RUGO: u16 = 0o444;
 /// `S_IRUSR` — owner-only. Linux uses it for every per-pid file whose content

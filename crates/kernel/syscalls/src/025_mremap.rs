@@ -126,12 +126,9 @@ pub fn sys_mremap(args: &SyscallArgs) -> i64 {
     };
     if let Err(rv) = pmm::user_as::admit_as_growth(&mm, as_delta) { return rv; }
     let mut move_pages = |src: u64, dst: u64, len: usize| {
-        pmm::user_as::move_pages(src, dst, len as u64)
+        pmm::user_as::move_pages(&mm, src, dst, len as u64)
     };
-    let mut unmap_destination = |addr: u64, len: u64| {
-        let _ = pmm::user_as::evict_pages_in_range(addr, len);
-        Ok(())
-    };
+    let mut unmap_destination = |vma: &vmm::Vma, span| pmm::user_as::zap_vma_leaves(&mm, vma, span);
     match mm.mremap_full_with_move(old_ua, old_size, new_size,
                     (flags & MREMAP_MAYMOVE) != 0,
                     (flags & MREMAP_FIXED) != 0,
@@ -140,25 +137,7 @@ pub fn sys_mremap(args: &SyscallArgs) -> i64 {
                     &mut move_pages,
                     &mut unmap_destination)
     {
-        Ok(va) => {
-            if dontunmap {
-                // The raw PTE move left the source VMA in place. Its source
-                // leaves are already empty; the canonical zap is retained to
-                // clear any sparse-range markers or entries not moved.
-                let _ = pmm::user_as::evict_pages_in_range(old, old_size as u64);
-            } else if va.as_u64() != old {
-                // The raw move already removed the source leaves. This is a
-                // no-op for moved pages and still clears any tail not in the
-                // transferred range before the old VMA is reused.
-                let _ = pmm::user_as::evict_pages_in_range(old, old_size as u64);
-            } else if new_size < old_size {
-                // SHRINK in place: mremap_full dropped the tail VMA only;
-                // free the tail's PTEs + frames for the same reason.
-                let drop = old.wrapping_add(new_size as u64);
-                let _ = pmm::user_as::evict_pages_in_range(drop, (old_size - new_size) as u64);
-            }
-            va.as_u64() as i64
-        }
+        Ok(va) => va.as_u64() as i64,
         Err(e) => err_from_vmm(e),
     }
 }

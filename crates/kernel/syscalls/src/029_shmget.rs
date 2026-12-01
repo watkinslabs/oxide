@@ -46,7 +46,8 @@ fn make_backing(want: ipc::sysv_shm::SegBacking)
             }
         }
     };
-    Ok(crate::mmap_file::InodeFileBacking::new(inode))
+    Ok(crate::mmap_file::InodeFileBacking::new(
+        crate::mmap_file::anonymous_file(inode), alloc::vec::Vec::new()))
 }
 
 /// `sys_shmget(key, size, shmflg)` — slot 29.

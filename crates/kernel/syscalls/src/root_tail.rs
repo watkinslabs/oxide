@@ -31,7 +31,6 @@ pub mod setns_flags;
 /// `dispatch/mod.rs`, which is kernel-gated: a `#[cfg(test)]` block inside a
 /// gated module compiles away silently and its tests never run.
 #[path = "dispatch/entry_order.rs"] pub mod dispatch_entry_order;
-#[path = "dispatch/frame_order.rs"] pub mod dispatch_frame_order;
 #[cfg(any(target_os = "oxide-kernel", test))]
 #[path = "101_ptrace/decide.rs"] pub mod s101_ptrace_decide;
 #[cfg(any(target_os = "oxide-kernel", test))]
@@ -130,6 +129,10 @@ mod namei_common {
     pub fn read_user_path(_addr: u64) -> Result<String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }
+    pub(crate) fn read_user_path_buffered(ptr: u64, _buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+        read_user_path_allow_empty(ptr).map(alloc::borrow::Cow::Owned)
+    }
+
     pub fn read_user_path_allow_empty(_addr: u64) -> Result<String, i64> {
         Err(-(syscall::errno::Errno::Efault.as_i32() as i64))
     }

@@ -35,7 +35,7 @@ pub(crate) fn to_host(cur: &Task, kind: IdMapKind, ns_id: u32) -> Option<u32> {
     };
     match user_namespace::resolve_to_host(&owner, kind, ns_id) {
         Ok(host) => host,
-        Err(_) => identity_to_host(ns_id),
+        Err(_) => None,
     }
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn to_host(cur: &Task, kind: IdMapKind, ns_id: u32) -> Option<u32> {
 /// # C: O(extents); # Lk: Namespace
 pub(crate) fn to_ns(cur: &Task, kind: IdMapKind, host_id: u32) -> u32 {
     let Some(owner) = cur.namespace_owner(NamespaceKind::User) else { return host_id; };
-    user_namespace::resolve_to_ns(&owner, kind, host_id).unwrap_or(host_id)
+    user_namespace::resolve_to_ns(&owner, kind, host_id).unwrap_or(kind.overflow().value())
 }
 
 /// Linux `make_kuid(ns, 0)` — the internal id of the SUPERUSER inside this
@@ -81,4 +81,16 @@ pub fn make_kuid(ns_id: u32) -> Option<u32> {
 /// # C: O(extents); # Lk: Namespace
 pub fn make_kgid(ns_id: u32) -> Option<u32> {
     match crate::current() { Some(cur) => to_host(cur, IdMapKind::Gid, ns_id), None => identity_to_host(ns_id) }
+}
+
+/// Translate a filesystem-visible internal uid for the current caller. # C: O(extents)
+pub fn from_kuid_munged(host_id: u32) -> u32 {
+    if host_id == user_namespace::INVALID_ID { return user_namespace::OVERFLOW_UID; }
+    match crate::current() { Some(cur) => to_ns(cur, IdMapKind::Uid, host_id), None => host_id }
+}
+
+/// Translate a filesystem-visible internal gid for the current caller. # C: O(extents)
+pub fn from_kgid_munged(host_id: u32) -> u32 {
+    if host_id == user_namespace::INVALID_ID { return user_namespace::OVERFLOW_GID; }
+    match crate::current() { Some(cur) => to_ns(cur, IdMapKind::Gid, host_id), None => host_id }
 }

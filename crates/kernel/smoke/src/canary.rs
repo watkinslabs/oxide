@@ -239,8 +239,6 @@ pub unsafe fn smoke_canary_arm(period: u32) {
     unsafe { ksched::install_default_runqueue(); }
     let _kts = spawn_canary_set();
     let _ = sched::live::preempt::clear_need_resched();
-    // SAFETY: GIC mapped + enabled; INTID 27 is the QEMU-virt CNTV PPI.
-    unsafe { arch_irq::gic::enable_intid(27); }
     // SAFETY: timer sysregs are unprivileged at EL1; INTID 27 enabled.
     unsafe { hal_aarch64::timer::timer_periodic(period); }
     // SAFETY: opening DAIF.I lets the GIC deliver the CNTV line via VBAR_EL1[0x280] → oxide_arm_irq_dispatch.

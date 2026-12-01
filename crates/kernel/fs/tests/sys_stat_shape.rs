@@ -28,7 +28,7 @@ fn kstat() -> Kstat {
         mtime: Timespec64::new(1_700_000_002, 345_678_901),
         ctime: Timespec64::new(1_700_000_003, 456_789_012),
         btime: None,
-        fsid: 0,
+        dev: vfs::Devt::from_kdev(0),
         change_cookie: 0,
         dio_mem_align: 0, dio_offset_align: 0,
         result_mask: 0,

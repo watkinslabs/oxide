@@ -51,25 +51,6 @@ mod pathresolve {
     }
 }
 
-mod userbuf {
-    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use syscall::errno::Errno;
-
-    pub static VALIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
-    pub static VALIDATE_LEN: AtomicU64 = AtomicU64::new(0);
-
-    pub fn reset() {
-        VALIDATE_CALLS.store(0, Ordering::SeqCst);
-        VALIDATE_LEN.store(0, Ordering::SeqCst);
-    }
-
-    pub fn validate_user_buf_writable(ptr: u64, len: u64, _align: u64) -> Result<(), i64> {
-        VALIDATE_CALLS.fetch_add(1, Ordering::SeqCst);
-        VALIDATE_LEN.store(len, Ordering::SeqCst);
-        if ptr == 0 { Err(-(Errno::Efault.as_i32() as i64)) } else { Ok(()) }
-    }
-}
-
 #[path = "../../syscalls/src/stat_common/core.rs"]
 mod stat_common;
 
@@ -95,7 +76,6 @@ fn args(path: u64, buf: u64) -> SyscallArgs {
 
 fn reset() {
     pathresolve::reset();
-    userbuf::reset();
 }
 
 fn mk_path(kind: FileType, mode: u16, size: u64) -> VfsPath {
@@ -107,7 +87,7 @@ fn mk_path(kind: FileType, mode: u16, size: u64) -> VfsPath {
         .blocks(TEST_BLOCKS)
         .build();
     let dentry = Dentry::new_root(Arc::clone(&inode));
-    VfsPath { mnt_id: 0, dentry, inode, last_component: None }
+    VfsPath::new(0, dentry, inode, None).unwrap()
 }
 
 fn u32_at(buf: &[u8], off: usize) -> u32 {
@@ -131,39 +111,35 @@ fn assert_lstat_lookup(path_ptr: u64) {
 }
 
 #[test]
-fn sys_lstat_path_resolution_error_precedes_user_buffer_validation() {
+fn sys_lstat_path_resolution_error_precedes_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     pathresolve::set_result(Err(-(Errno::Enoent.as_i32() as i64)));
 
     assert_eq!(lstat_syscall::sys_lstat(&args(TEST_PATH_PTR, 0)), -(Errno::Enoent.as_i32() as i64));
     assert_lstat_lookup(TEST_PATH_PTR);
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
     reset();
 }
 
 #[test]
-fn sys_lstat_conversion_precedes_user_buffer_validation() {
+fn sys_lstat_conversion_precedes_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     pathresolve::set_result(Ok(mk_path(FileType::Regular, 0o644, i64::MAX as u64 + 1)));
 
     assert_eq!(lstat_syscall::sys_lstat(&args(TEST_PATH_PTR, 0)), -(Errno::Eoverflow.as_i32() as i64));
     assert_lstat_lookup(TEST_PATH_PTR);
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 0);
     reset();
 }
 
 #[test]
-fn sys_lstat_valid_path_faults_only_at_copyout_validation() {
+fn sys_lstat_valid_path_faults_only_at_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
     pathresolve::set_result(Ok(mk_path(FileType::Regular, 0o644, TEST_SIZE)));
 
     assert_eq!(lstat_syscall::sys_lstat(&args(TEST_PATH_PTR, 0)), -(Errno::Efault.as_i32() as i64));
     assert_lstat_lookup(TEST_PATH_PTR);
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(userbuf::VALIDATE_LEN.load(Ordering::SeqCst), stat_common::STAT_BYTES);
     reset();
 }
 
@@ -173,12 +149,11 @@ fn sys_lstat_writes_final_symlink_metadata_without_following() {
     reset();
     let ino = NEXT_INO.load(Ordering::Relaxed);
     pathresolve::set_result(Ok(mk_path(FileType::Symlink, 0o777, TEST_SIZE)));
-    let mut buf = [0u8; stat_common::STAT_BYTES_X86_64 as usize];
+    let mut buf = [0xa5u8; stat_common::STAT_BYTES_X86_64 as usize + 1];
 
     assert_eq!(lstat_syscall::sys_lstat(&args(TEST_PATH_PTR, buf.as_mut_ptr() as u64)), 0);
     assert_lstat_lookup(TEST_PATH_PTR);
-    assert_eq!(userbuf::VALIDATE_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(userbuf::VALIDATE_LEN.load(Ordering::SeqCst), stat_common::STAT_BYTES);
+    assert_eq!(buf[stat_common::STAT_BYTES_X86_64 as usize], 0xa5);
     assert_eq!(u64_at(&buf, 0), vfs::fsid_to_dev(TEST_FSID));
     assert_eq!(u64_at(&buf, 8), ino);
     assert_eq!(u32_at(&buf, 24), mk_mode(FileType::Symlink, 0o777));

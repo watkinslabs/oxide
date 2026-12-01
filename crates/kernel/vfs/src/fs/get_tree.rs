@@ -28,59 +28,54 @@ fn stamp_sb_flags(sb: &SuperBlock, fc: &fs_context::FsContext) {
     apply_sb_flags(sb, fc.sb_flags(), fc.sb_flags_mask());
 }
 
-fn sget_probe(fs_name: &str, key: &str) -> Option<Arc<SuperBlock>> {
-    let mut list = SHARED_SUPERS.lock();
+fn sget_probe(list: &mut Vec<SharedSuper>, fs_name: &str, key: &str) -> Option<crate::ActiveSuper> {
     list.retain(|e| e.sb.strong_count() > 0);
-    for e in list.iter() {
-        if e.fs_name == fs_name && e.key == key {
-            if let Some(sb) = e.sb.upgrade() {
-                if sb.grab_active() { return Some(sb); }
-            }
-        }
-    }
-    None
+    list.iter().filter(|e| e.fs_name == fs_name && e.key == key)
+        .find_map(|e| crate::ActiveSuper::acquire(&e.sb.upgrade()?))
 }
 
-pub fn get_tree_nodev<F>(fc: &mut fs_context::FsContext, fill: F) -> KResult<Arc<SuperBlock>>
+/// # C: O(fill)
+pub fn get_tree_nodev<F>(fc: &mut fs_context::FsContext, fill: F) -> KResult<crate::ActiveSuper>
 where F: FnOnce(&mut fs_context::FsContext) -> KResult<Arc<SuperBlock>> {
-    let sb = fill(fc)?;
+    let sb = crate::ActiveSuper::from_legacy_mount(|| fill(fc))?;
     stamp_sb_flags(&sb, fc);
     Ok(sb)
 }
 
-pub fn get_tree_keyed<F>(fc: &mut fs_context::FsContext, key: &str, fill: F) -> KResult<Arc<SuperBlock>>
+/// # C: O(shared instances + fill + loser teardown)
+pub fn get_tree_keyed<F>(fc: &mut fs_context::FsContext, key: &str, fill: F) -> KResult<crate::ActiveSuper>
 where F: FnOnce(&mut fs_context::FsContext) -> KResult<Arc<SuperBlock>> {
     let fs_name = fc.fs_type().name().to_string();
-    if let Some(sb) = sget_probe(&fs_name, key) {
-        if fc.create_exclusive() { return Err(crate::types::VfsError::Ebusy); }
-        return Ok(sb);
+    let existing = sget_probe(&mut SHARED_SUPERS.lock(), &fs_name, key);
+    if let Some(hit) = existing {
+        return if fc.create_exclusive() { Err(crate::VfsError::Ebusy) } else { Ok(hit) };
     }
-    let sb = fill(fc)?;
-    stamp_sb_flags(&sb, fc);
-    let mut list = SHARED_SUPERS.lock();
-    list.retain(|e| e.sb.strong_count() > 0);
-    for e in list.iter() {
-        if e.fs_name == fs_name && e.key == key {
-            if let Some(shared) = e.sb.upgrade() {
-                if shared.grab_active() {
-                    if fc.create_exclusive() { return Err(crate::types::VfsError::Ebusy); }
-                    return Ok(shared);
-                }
-            }
+    let candidate = get_tree_nodev(fc, fill)?;
+    let winner = {
+        let mut list = SHARED_SUPERS.lock();
+        let hit = sget_probe(&mut list, &fs_name, key);
+        if hit.is_none() {
+            list.push(SharedSuper { fs_name, key: key.to_string(), sb: Arc::downgrade(candidate.sb()) });
         }
+        hit
+    };
+    match winner {
+        None => Ok(candidate),
+        Some(_) if fc.create_exclusive() => Err(crate::VfsError::Ebusy),
+        Some(shared) => Ok(shared),
     }
-    list.push(SharedSuper { fs_name, key: key.to_string(), sb: Arc::downgrade(&sb) });
-    Ok(sb)
 }
 
-pub fn get_tree_single<F>(fc: &mut fs_context::FsContext, fill: F) -> KResult<Arc<SuperBlock>>
+/// # C: O(shared instances + fill + loser teardown)
+pub fn get_tree_single<F>(fc: &mut fs_context::FsContext, fill: F) -> KResult<crate::ActiveSuper>
 where F: FnOnce(&mut fs_context::FsContext) -> KResult<Arc<SuperBlock>> {
     get_tree_keyed(fc, "", fill)
 }
 
+/// # C: O(parameters + reconfiguration)
 pub fn reconfigure_single(sb: Arc<SuperBlock>, sb_flags: u64, params: &[FsParameter]) -> KResult<()> {
     let root: Arc<Dentry> = sb.s_root().ok_or(crate::types::VfsError::Einval)?;
-    let mut fc = fs_context::FsContext::for_reconfigure(sb, root, sb_flags, SB_FLAGS_USER_MASK);
+    let mut fc = fs_context::FsContext::for_reconfigure(sb, root, sb_flags, SB_FLAGS_USER_MASK)?;
     for p in params {
         if let Err(e) = fs_context::vfs_parse_fs_param(&mut fc, p) {
             fc.fail();

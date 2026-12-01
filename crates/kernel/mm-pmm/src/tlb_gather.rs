@@ -51,11 +51,11 @@ pub const GATHER_BATCH_PAGES: usize = 64;
 
 /// Effectful half of a page-range teardown. Split out so the flush-before-free
 /// ordering in [`TlbGather`] can be exercised against a recording fake.
-pub trait GatherOps {
+pub trait GatherOps<R: Copy = u64> {
     /// Clear the leaf mapping `va` in the target root, returning the physical
     /// frame it mapped, or `None` if `va` was not present. Must NOT flush any
     /// TLB — the gather owns invalidation.
-    fn tear_leaf(&mut self, va: u64) -> Option<u64>;
+    fn tear_leaf(&mut self, va: u64) -> Option<R>;
     /// Invalidate `va` in this CPU's TLB. On aarch64 this is the
     /// inner-shareable broadcast that also covers peer CPUs.
     fn invalidate_local(&mut self, va: u64);
@@ -64,23 +64,23 @@ pub trait GatherOps {
     fn shootdown_others(&mut self, targets: cpu::CpuMask);
     /// Release one frame's mapping reference, freeing it only if this was the
     /// last one. Called strictly after the invalidation that covers it.
-    fn free_frame(&mut self, pa: u64);
+    fn free_frame(&mut self, retired: R);
 }
 
 /// Batching page-teardown gather enforcing Linux's flush-before-free rule.
-pub struct TlbGather {
-    pas: [u64; GATHER_BATCH_PAGES],
+pub struct TlbGather<R: Copy = u64> {
+    retired: [Option<R>; GATHER_BATCH_PAGES],
     n: usize,
     cpumask: cpu::CpuMask,
     tlb_dirty: bool,
 }
 
-impl TlbGather {
+impl<R: Copy> TlbGather<R> {
     /// Open a gather against the mm whose `cpumask` (Linux `mm_cpumask`) names
     /// the CPUs that may hold its user TLB entries.
     /// # C: O(1)
     pub fn new(cpumask: cpu::CpuMask) -> Self {
-        Self { pas: [0; GATHER_BATCH_PAGES], n: 0, cpumask, tlb_dirty: false }
+        Self { retired: [None; GATHER_BATCH_PAGES], n: 0, cpumask, tlb_dirty: false }
     }
 
     /// Tear `va` out of the target root and queue its frame for release.
@@ -88,13 +88,13 @@ impl TlbGather {
     /// only batched, so no frame can outlive its invalidation. Returns whether
     /// a present leaf was torn.
     /// # C: O(1) amortised; a full batch costs one flush cycle
-    pub fn unmap_one<O: GatherOps>(&mut self, ops: &mut O, va: u64) -> bool {
+    pub fn unmap_one<O: GatherOps<R>>(&mut self, ops: &mut O, va: u64) -> bool {
         let pa = match ops.tear_leaf(va) { Some(p) => p, None => return false };
         // Local invalidate immediately after the PTE write, before the frame
         // can be released by any later flush cycle.
         ops.invalidate_local(va);
         self.tlb_dirty = true;
-        self.pas[self.n] = pa;
+        self.retired[self.n] = Some(pa);
         self.n += 1;
         if self.n == GATHER_BATCH_PAGES { self.flush(ops); }
         true
@@ -104,20 +104,20 @@ impl TlbGather {
     /// `tlb_flush_mmu_free()`. The remote shootdown is issued FIRST and waits
     /// for completion; only then are the batched frames released.
     /// # C: O(popcount(cpumask)) IPI round-trip + O(batch) frame releases
-    pub fn flush<O: GatherOps>(&mut self, ops: &mut O) {
+    pub fn flush<O: GatherOps<R>>(&mut self, ops: &mut O) {
         if self.tlb_dirty {
             ops.shootdown_others(self.cpumask);
             self.tlb_dirty = false;
         }
         for i in 0..self.n {
-            ops.free_frame(self.pas[i]);
+            ops.free_frame(self.retired[i].take().expect("queued leaf"));
         }
         self.n = 0;
     }
 
     /// Close the gather, flushing any partial batch. Linux `tlb_finish_mmu`.
     /// # C: same as [`TlbGather::flush`]
-    pub fn finish<O: GatherOps>(mut self, ops: &mut O) {
+    pub fn finish<O: GatherOps<R>>(mut self, ops: &mut O) {
         self.flush(ops);
     }
 

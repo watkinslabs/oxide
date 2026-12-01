@@ -26,7 +26,7 @@ const MAX_WALK: usize = 4096;
 /// Object-to-root chain, nearest first.
 /// # C: O(depth)
 pub fn ancestors(path: &VfsPath) -> Vec<Node> {
-    from(path.mnt_id, path.dentry.clone())
+    from(path.mnt_id(), path.dentry().clone())
 }
 
 /// Chain starting at an explicit `(mnt_id, dentry)`.

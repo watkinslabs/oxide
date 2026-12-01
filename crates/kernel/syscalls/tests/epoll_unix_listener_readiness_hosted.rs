@@ -111,7 +111,7 @@ fn read_epoll_event(ev: &[u8; 12]) -> (u32, u64) {
 /// Publish a listener fd exactly the way `net::sock::ops::listen`'s AF_UNIX
 /// branch wires readiness: `listener.register_poll_subs(&subs)`, and the SAME
 /// `subs` shared with the inode epoll actually subscribes into.
-fn listener_file(listener: &Arc<UnixListener>) -> Arc<File> {
+fn listener_file(listener: &Arc<UnixListener>) -> vfs::FileRef {
     let subs = Arc::new(PollSubscribers::new());
     let sock = Arc::new(net::sock::InetSocket::new_unix());
     *sock.kind.lock() = net::sock::SockKind::UnixListener(listener.clone());

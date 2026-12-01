@@ -30,9 +30,9 @@ fn dir_data(kids: &[(&str, InodeRef)]) -> Arc<DirData> {
 }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -66,7 +66,7 @@ fn error_exit_leaves_dcache_usable() {
         Some(VfsError::Enoent));
     let ok = vfs::path_lookup_path(root.clone(), root.clone(), "/a/hostname", LookupFlags::default())
         .expect("cache usable after an erroring walk");
-    assert_eq!(ok.inode.ino(), 0xC);
+    assert_eq!(ok.inode().ino(), 0xC);
 }
 
 #[test]

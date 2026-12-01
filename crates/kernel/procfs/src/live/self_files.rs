@@ -111,34 +111,11 @@ fn self_cmdline_body() -> Vec<u8> {
 /// `/proc/self/cmdline` inode. # C: O(1)
 pub fn make_proc_self_cmdline() -> InodeRef { crate::dyn_file::make_gen_file(crate::ids::SELF_CMDLINE, self_cmdline_body) }
 
-/// `/proc/self/stat` per `19§4` — single space-separated line of fields. v1:
-/// pid, comm in parens, state R, ppid, then zeros to pad to ~52 fields.
 fn self_stat_body() -> Vec<u8> {
-    let mut body = Vec::with_capacity(192);
-    let cur = sched::live::current();
-    // /proc/self/stat reports the VPID userspace sees (Linux field 1), not the
-    // opaque internal tid; PPid likewise resolves to the parent's vpid.
-    let vpid = cur.map(|c| sched::live::registry::display_vpid(c.tid)).unwrap_or(1);
-    let ppid = cur.map(|c| sched::live::registry::parent_vpid(c.tid)).unwrap_or(0);
-    let name = cur.map(|c| c.comm()).unwrap_or_else(|| alloc::string::String::from("init"));
-    let starttime = cur.map(|c| crate::proc_clock::ReaderClock::current()
-        .starttime_ticks(c.start_boottime_ns)).unwrap_or(0);
-    push_u64(&mut body, vpid);
-    push(&mut body, b" (");
-    push(&mut body, name.as_bytes());
-    let state_char = cur.map(|c| c.linux_state_char()).unwrap_or(b'R');
-    push(&mut body, b") ");
-    body.push(state_char);
-    body.push(b' ');
-    push_u64(&mut body, ppid);
-    // Fields 5..52; starttime is Linux field 22.
-    for field in 5..=52 {
-        push(&mut body, b" ");
-        push_u64(&mut body, if field == 22 { starttime } else { 0 });
-    }
-    body.push(b'\n');
-    body
+    sched::live::current().map(|t| crate::pid_stat::body(t.tgid.load(core::sync::atomic::Ordering::Acquire), true))
+        .unwrap_or_default()
 }
+
 /// `/proc/self/stat` inode. # C: O(1)
 pub fn make_proc_self_stat() -> InodeRef { crate::dyn_file::make_gen_file(crate::ids::SELF_STAT, self_stat_body) }
 
@@ -344,7 +321,7 @@ fn fd_lookup_for(tid_opt: Option<u32>, name: &str) -> KResult<InodeRef> {
 /// TARGET task's live fd table (`tid = None` ⇒ caller's own, for `/proc/self`).
 struct ProcSelfFdOps { tid: Option<u32> }
 impl InodeOps for ProcSelfFdOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> { fd_lookup_for(self.tid, name) }
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> { fd_lookup_for(self.tid, name).map(vfs::InodeHold::adopt) }
 }
 impl FileOps for ProcSelfFdOps {
     /// kernfs / procfs attributes always install a `->poll`. # C: O(1)

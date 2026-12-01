@@ -242,7 +242,7 @@ fn sb_with_ops(id: &str, ops: Arc<dyn vfs::SuperOps>) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(FdXfsType), ops, 0x5155_4450, 0x445, 4096, id.into(), Arc::new(()))
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -253,14 +253,17 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
     let ns = namespace.id();
     *CUR_NS.lock().unwrap() = Some(namespace);
     vfs::mount::set_current_ns_provider(cur_ns);
-    vfs::mount::attach_sb(None, mount_sb).expect("attach root mount");
+    // This fixture transfers the constructor's initial active use to its mount.
+    let active = vfs::ActiveSuper::acquire(&mount_sb).expect("live fixture superblock");
+    mount_sb.deactivate_super();
+    vfs::mount::attach_sb(None, active).expect("attach root mount");
     let mnt_id = vfs::mount::root_mount_id(ns).expect("root mount id");
     let ino = vfs::InodeBuilder::new(0x445, vfs::mk_mode(vfs::FileType::Regular, 0o644),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(&inode_sb))
         .build();
     let d = vfs::Dentry::new(None, "quota-fd-xfs-hosted".into(), Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
+    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
 fn hosted_current_task() -> Option<&'static sched::Task> {
@@ -293,14 +296,14 @@ fn install_current(fdt: Arc<vfs::FdTable>) {
     install_current_with_creds(fdt, 0, true);
 }
 
-fn install_fd(file: Arc<vfs::File>) -> i32 {
+fn install_fd(file: vfs::FileRef) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install hosted fd");
     install_current(fdt);
     fd
 }
 
-fn install_fd_with_creds(file: Arc<vfs::File>, euid: u32, cap_sys_admin: bool) -> i32 {
+fn install_fd_with_creds(file: vfs::FileRef, euid: u32, cap_sys_admin: bool) -> i32 {
     let fdt = Arc::new(vfs::FdTable::new());
     let fd = fdt.alloc(file).expect("install hosted fd");
     install_current_with_creds(fdt, euid, cap_sys_admin);

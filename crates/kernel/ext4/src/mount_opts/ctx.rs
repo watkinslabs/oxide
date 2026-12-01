@@ -44,6 +44,11 @@ pub struct Ext4MountOpts {
     /// what the filesystem already has, so a remount that names one option
     /// does not reset the others.
     pub behaviour: Ext4Behaviour,
+    /// The request overrides the error policy stored in the on-disk superblock.
+    pub(crate) errors_specified: bool,
+    pub(crate) grpid_specified: bool,
+    pub(crate) data_specified: bool,
+    pub(crate) delalloc_specified: bool,
 }
 
 impl Ext4MountOpts {

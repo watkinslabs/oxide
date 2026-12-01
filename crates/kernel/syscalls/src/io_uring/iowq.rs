@@ -16,7 +16,9 @@
 //   worker — one worker thread's loop
 //   run    — issuing one request and continuing its chain
 
+#[path = "iowq/submitter.rs"] pub mod submitter;
 #[path = "iowq/owner.rs"]  pub mod owner;
+#[path = "iowq/jobs.rs"] pub(super) mod jobs;
 #[path = "iowq/pool.rs"]   pub mod pool;
 #[path = "iowq/worker.rs"] pub mod worker;
 #[path = "iowq/run.rs"]    pub mod run;

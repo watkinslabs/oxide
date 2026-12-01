@@ -78,12 +78,12 @@ pub trait InodeOps: Send + Sync {
 
     /// `i_op->lookup` — resolve `name` within this directory inode. Default
     /// `Enotdir` (a non-directory has no `lookup`). # C: backend-dependent
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> {
         Err(VfsError::Enotdir)
     }
 
     /// Filesystem-owned case-insensitive lookup preserving the stored spelling. # C: backend-dependent
-    fn lookup_casefold(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> {
+    fn lookup_casefold(&self, _inode: &Inode, _name: &str) -> KResult<crate::InodeHold> {
         Err(VfsError::Enosys)
     }
 
@@ -121,7 +121,7 @@ pub trait InodeOps: Send + Sync {
     /// `i_op->create` — create a regular child `name` (`mode` = full umode_t).
     /// `ctx` carries the mount idmap + caller cred + umask for owner/mode.
     /// Default `Eperm`: A filesystem with no such slot answers `EPERM`, not `EROFS`: `EROFS` is the read-only-MOUNT verdict, decided a layer up. # C: backend-dependent
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eperm)
     }
 
@@ -129,21 +129,21 @@ pub trait InodeOps: Send + Sync {
     /// and holds the parent directory exclusive. Linux passes that proof to
     /// the filesystem callback; backends that need a direct, unlocked helper
     /// keep using `create` with their own existence check.
-    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         self.create(inode, name, mode, ctx)
     }
 
     /// `i_op->mkdir` — create a child directory `name`. `ctx` carries the mount
     /// idmap + caller cred + umask. Default `Eperm` (see `create`).
     /// # C: backend-dependent
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eperm)
     }
 
     /// `i_op->mkdir` after the VFS has resolved the negative final dentry and
     /// holds the parent directory exclusive. Direct backend helpers keep
     /// using `mkdir`, which retains their own existence check.
-    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir_unchecked(&self, inode: &Inode, name: &str, mode: u32, ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         self.mkdir(inode, name, mode, ctx)
     }
 
@@ -232,7 +232,7 @@ pub trait InodeOps: Send + Sync {
     /// compiles unchanged until it overrides. Acts on the parent dir-inode,
     /// takes the idmap, and stamps the caller owner.
     /// # C: backend-dependent
-    fn tmpfile(&self, _inode: &Inode, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn tmpfile(&self, _inode: &Inode, _mode: u32, _ctx: &CreateCtx) -> KResult<crate::InodeHold> {
         Err(VfsError::Eopnotsupp)
     }
 
@@ -256,6 +256,7 @@ pub trait InodeOps: Send + Sync {
     /// `i_op->getattr` — assemble the stat/statx `Kstat`. Default
     /// `generic_fillattr` over the concrete inode fields + mount idmap.
     ///
+    /// `sb` pins this inode's owning superblock through VFS post-processing.
     /// `request_mask` is the statx mask the caller asked for and `query_flags`
     /// carries the sync-type selector. Both are part of the backend contract,
     /// not decoration: the request-gated `STATX_*` fields cost real work (an
@@ -264,9 +265,9 @@ pub trait InodeOps: Send + Sync {
     /// filesystem can be told to answer from cache. Omitting them from this
     /// signature made every such field unimplementable and silently discarded
     /// the sync-type selector after validating it. # C: O(1)
-    fn getattr(&self, inode: &Inode, idmap: &Idmap, request_mask: u32, query_flags: u32) -> Kstat {
+    fn getattr(&self, inode: &Inode, idmap: &Idmap, sb: Option<&crate::superblock::SuperBlock>, request_mask: u32, query_flags: u32) -> Kstat {
         let _ = (request_mask, query_flags);
-        crate::getattr::generic_fillattr(inode, idmap)
+        crate::getattr::generic_fillattr_with_super(inode, idmap, sb)
     }
 
     /// Filesystem-specific relaxation for non-owner timestamp updates, the
@@ -311,13 +312,13 @@ pub trait InodeOps: Send + Sync {
 
     /// `i_op->permission` — DAC check for `mask` (`MAY_*`). Default the immutable
     /// write-deny then `generic_permission`. # C: O(ngroups)
-    fn permission(&self, inode: &Inode, mask: u32, cred: &Cred) -> KResult<()> {
+    fn permission(&self, idmap: &Idmap, inode: &Inode, mask: u32, cred: &Cred) -> KResult<()> {
         // Linux `inode_permission`: no writer to an immutable file, not even
         // CAP_DAC_OVERRIDE — checked before the DAC class check.
         if mask & crate::namei::MAY_WRITE != 0 && inode.i_flags() & S_IMMUTABLE != 0 {
             return Err(VfsError::Eperm);
         }
-        crate::namei::generic_permission(inode, mask, cred)
+        crate::generic_permission_idmapped(idmap, inode, mask, cred)
     }
 
     /// `f_op->fallocate` — apply `mode` (a `FALLOC_FL_*` combination already
@@ -373,6 +374,13 @@ pub trait InodeOps: Send + Sync {
     /// Read an xattr under an internal operation credential.
     fn getxattr_with_ctx(&self, inode: &Inode, name: &str, _ctx: &CreateCtx)
         -> Result<Vec<u8>, XattrError> { self.getxattr(inode, name) }
+
+    /// Persist an ACL and its associated mode through the filesystem owner.
+    /// Backends opt in explicitly; generic xattr support does not imply ACL support.
+    fn set_acl(&self, _inode: &Inode, _ty: crate::posix_acl::AclType,
+        _acl: Option<Vec<crate::posix_acl::AclEntry>>, _ctx: &CreateCtx<'_>) -> KResult<()> {
+        Err(VfsError::Eopnotsupp)
+    }
 
     /// `i_op->get_inode_acl` — the POSIX ACL of `ty` as entries, or `None` when
     /// this object carries none.

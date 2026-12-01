@@ -25,7 +25,7 @@ impl FileOps for RwOps {
 
 /// Build a `File` over an always-ok regular file with the given raw open flags
 /// (retaining unknown bits like O_PATH).
-fn file(flags: u32) -> Arc<File> {
+fn file(flags: u32) -> vfs::FileRef {
     let ino: InodeRef = InodeBuilder::new(0x4242, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(RwOps)).build();
     let dentry = Dentry::new(None, "f".into(), Arc::clone(&ino));
     File::new(ino, dentry, OpenFlags::from_bits_retain(flags))

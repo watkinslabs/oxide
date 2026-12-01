@@ -416,7 +416,7 @@ impl ContextAArch64 {
             x27: regs.x[27],
             x28: regs.x[28],
             x29: regs.x[29],
-            lr:    finish_switch_tramp_addr(),
+            lr:    fork_return::address(),
             tpidr: parent_tpidr,
         }
     }
@@ -424,7 +424,7 @@ impl ContextAArch64 {
 
 /// Parent-side SVC-frame snapshot used by `new_user_for_fork`.
 /// Populated by `sys_clone_dispatch` from the saved frame
-/// at `current_svc_frame()`. v1 captures x0..x30 + the post-svc
+/// on the parent task’s kernel stack. v1 captures x0..x30 + the post-svc
 /// ELR_EL1 + SPSR_EL1 + SP_EL0.
 #[derive(Copy, Clone, Default)]
 pub struct ForkRegs {
@@ -433,6 +433,8 @@ pub struct ForkRegs {
     pub spsr_el1: u64,
     pub sp_el0:   u64,
 }
+
+mod fork_return;
 
 #[cfg(test)]
 #[path = "context/tests/mod.rs"]

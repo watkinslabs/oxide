@@ -136,7 +136,7 @@ fn duplicate_status_completion_poison_queue() {
 }
 
 #[test]
-fn status_batch_capacity_failure_does_not_partially_publish() {
+fn corrupt_status_completion_rejects_output_before_queueing() {
     let _devices = crate::registry::own_device_table();
     const DEVICE_KEY_RAW: u32 = 0x4270_0000;
     const QUEUE_SIZE: u16 = 2;
@@ -148,15 +148,16 @@ fn status_batch_capacity_failure_does_not_partially_publish() {
     let mut ctx = fixture.context(device_key, QUEUE_SIZE);
 
     assert_eq!(status::submit(&mut ctx, event(INITIAL_EVENT_VALUE)), Ok(()));
+    let handle = ctx.input.clone();
     CTXS.lock()[EVENT_QUEUE_SLOT] = Some(ctx);
-    assert_eq!(
-        send_status_batch(device_key,
-            &[event(SECOND_EVENT_VALUE), event(RETRY_EVENT_VALUE)]),
-        Err(StatusError::QueueFull),
-    );
+    write_u32(&mut fixture.used, RING_ENTRIES_OFF + USED_ID_OFF, 0);
+    write_u32(&mut fixture.used, RING_ENTRIES_OFF + USED_LEN_OFF, EVENT_BYTES as u32);
+    write_u16(&mut fixture.used, RING_INDEX_OFF, 1);
+    let output = input::OutputBatch { events: alloc::vec![input::OutputEvent {
+        ev_type: crate::EV_LED, code: TEST_LED_CODE, value: SECOND_EVENT_VALUE as i32,
+    }] };
+    assert_eq!(send_output_batch(&handle, &output), Err(StatusError::CorruptQueue));
+    assert!(CTXS.lock()[EVENT_QUEUE_SLOT].as_ref().unwrap().pending_output.is_empty());
     assert_eq!(read_u16(&fixture.avail, RING_INDEX_OFF), 1);
-    assert_eq!(fixture.notify, STATUS_QUEUE_INDEX);
     reset();
 }
-
-

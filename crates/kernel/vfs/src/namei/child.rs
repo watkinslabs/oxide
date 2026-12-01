@@ -40,12 +40,12 @@ impl Nameidata {
         // dynamically-appearing entry is never masked.
         // Linux computes qstr.hash while parsing the component and carries it
         // through both the fast probe and any slow dentry allocation.
-        let hash = Dentry::compute_hash(Some(&self.cur_dentry), comp);
+        let hash = Dentry::compute_hash(Some(&self.current.dentry()), comp);
         let cached = {
             #[cfg(feature = "debug-resolve-cost")]
             let _probe_cost = crate::resolve_cost::dcache_probe();
             crate::dcache::d_lookup_reval_rcu_with_hash_and_inode(
-                &self.cur_dentry,
+                &self.current.dentry(),
                 comp,
                 self.flags.reval,
                 self.rcu,
@@ -60,9 +60,9 @@ impl Nameidata {
                 #[cfg(feature = "debug-neg-trace")]
                 if comp.contains("system_bus") {
                     klog::write_raw(b"[NEG serve parent=");
-                    klog::write_hex_u64(alloc::sync::Arc::as_ptr(&self.cur_dentry) as u64);
+                    klog::write_hex_u64(alloc::sync::Arc::as_ptr(&self.current.dentry()) as u64);
                     klog::write_raw(b" ino=");
-                    klog::write_hex_u64(self.cur_inode.ino());
+                    klog::write_hex_u64(self.current.inode().ino());
                     klog::write_raw(b"]\n");
                 }
                 #[cfg(feature = "debug-resolve-cost")]
@@ -102,23 +102,23 @@ impl Nameidata {
         let _slow_cost = crate::resolve_cost::slow_lookup();
         #[cfg(feature = "debug-resolve-cost")]
         let _parent_lock_cost = crate::resolve_cost::parent_lock();
-        let _dir_lk = self.cur_inode.inode_lock_shared();
+        let _dir_lk = self.current.inode().inode_lock_shared();
         #[cfg(feature = "debug-resolve-cost")]
         drop(_parent_lock_cost);
         #[cfg(feature = "debug-resolve-cost")]
         let _backend_cost = crate::resolve_cost::backend_lookup();
-        let lookup = self.cur_inode.lookup(comp);
+        let lookup = self.current.inode().lookup(comp);
         let lookup = match lookup {
             Err(crate::types::VfsError::Enoent) if self.flags.case_insensitive => {
-                match self.cur_inode.lookup_casefold(comp) {
+                match self.current.inode().lookup_casefold(comp) {
                     Ok(inode) => Ok(inode),
                     // A filesystem with no case-folding index of its own is
                     // resolved by scanning the directory for the stored
                     // spelling, then looking that up. Without this every
                     // case-insensitive path is served case-sensitively.
                     Err(crate::types::VfsError::Enosys) => {
-                        match super::casefold::stored_name(&self.cur_inode, comp) {
-                            Some(stored) => self.cur_inode.lookup(&stored),
+                        match super::casefold::stored_name(&self.current.inode(), comp) {
+                            Some(stored) => self.current.inode().lookup(&stored),
                             None => Err(crate::types::VfsError::Enoent),
                         }
                     }
@@ -133,16 +133,8 @@ impl Nameidata {
                 drop(_backend_cost);
                 #[cfg(feature = "debug-resolve-cost")]
                 let _install_cost = crate::resolve_cost::dentry_install();
-                // D3/D37: `lookup` returned `ci` carrying the iget/build hold;
-                // `d_add` takes the dentry's OWN counted hold (`grab_inode_hold`).
-                // Release the walk's temporary so `i_count` tracks (aliases + open
-                // files) and can reach 0 for eviction (Linux `d_splice_alias`/
-                // `d_add` consumes the caller's iget ref). iput AFTER the grab →
-                // never evicts a live inode; on the race-loser path the dentry
-                // already counts its inode, so this drops the redundant build.
-                let child_inode = ci.clone();
-                let child = crate::dcache::d_add_with_hash(&self.cur_dentry, comp, ci.clone(), hash);
-                crate::file::iput(ci);
+                let child = crate::dcache::d_add_with_hash(&self.current.dentry(), comp, ci, hash);
+                let child_inode = child.inode().ok_or(VfsError::Enoent)?;
                 Ok(ChildLookup::Found(child, child_inode))
             }
             Err(VfsError::Enoent) => {
@@ -156,24 +148,23 @@ impl Nameidata {
                 // backend lookup. Explicit dynamic-filesystem opt-ins retain
                 // one bounded recheck for namespace changes that can occur
                 // outside that ordinary VFS create path.
-                if super::neg_cache_ok(&self.cur_inode, comp) {
+                if super::neg_cache_ok(&self.current.inode(), comp) {
                     #[cfg(feature = "debug-neg-trace")]
                     if comp.contains("system_bus") {
                         klog::write_raw(b"[NEG insert parent=");
-                        klog::write_hex_u64(alloc::sync::Arc::as_ptr(&self.cur_dentry) as u64);
+                        klog::write_hex_u64(alloc::sync::Arc::as_ptr(&self.current.dentry()) as u64);
                         klog::write_raw(b" ino=");
-                        klog::write_hex_u64(self.cur_inode.ino());
+                        klog::write_hex_u64(self.current.inode().ino());
                         klog::write_raw(b"]\n");
                     }
                     let negative = crate::dcache::d_add_negative_with_hash(
-                        &self.cur_dentry, comp, hash);
-                    if super::neg_cache_recheck(&self.cur_inode, comp) {
-                        if let Ok(ci) = self.cur_inode.lookup(comp) {
+                        &self.current.dentry(), comp, hash);
+                    if super::neg_cache_recheck(&self.current.inode(), comp) {
+                        if let Ok(ci) = self.current.inode().lookup(comp) {
                             crate::dcache::d_drop(&negative);
-                            let child_inode = ci.clone();
                             let child = crate::dcache::d_add_with_hash(
-                                &self.cur_dentry, comp, ci.clone(), hash);
-                            crate::file::iput(ci);
+                                &self.current.dentry(), comp, ci, hash);
+                            let child_inode = child.inode().ok_or(VfsError::Enoent)?;
                             return Ok(ChildLookup::Found(child, child_inode));
                         }
                     }

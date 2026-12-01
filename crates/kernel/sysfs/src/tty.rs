@@ -125,11 +125,11 @@ fn emit_tty_uevent(action: &str, name: &str, major: u32, minor: u32) {
 
 struct SysClassTtyOps;
 impl InodeOps for SysClassTtyOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         if tty_dev(name).is_none() { return Err(VfsError::Enoent); }
         let mut target = String::from("../../devices/virtual/tty/");
         target.push_str(name);
-        Ok(make_symlink_inode(target.into_bytes()))
+        Ok(vfs::InodeHold::adopt(make_symlink_inode(target.into_bytes())))
     }
 }
 impl FileOps for SysClassTtyOps {
@@ -147,9 +147,9 @@ pub(crate) fn make_sys_class_tty_inode() -> InodeRef {
 
 struct SysDevicesVirtualTtyOps;
 impl InodeOps for SysDevicesVirtualTtyOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (major, minor) = tty_dev(name).ok_or(VfsError::Enoent)?;
-        Ok(make_tty_device_inode(String::from(name), major, minor))
+        Ok(vfs::InodeHold::adopt(make_tty_device_inode(String::from(name), major, minor)))
     }
 }
 impl FileOps for SysDevicesVirtualTtyOps {
@@ -181,17 +181,17 @@ fn tty_dev_attrs(name: &str) -> &'static [&'static str] {
 
 struct TtyDeviceOps;
 impl InodeOps for TtyDeviceOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<TtyDeviceData>().ok_or(VfsError::Einval)?;
         match name {
             "dev" => {
                 let body = alloc::format!("{}:{}\n", d.major, d.minor).into_bytes();
-                Ok(make_body_inode(body, crate::ids::TTY_ATTR + d.minor as Ino))
+                Ok(vfs::InodeHold::adopt(make_body_inode(body, crate::ids::TTY_ATTR + d.minor as Ino)))
             }
-            "uevent" => Ok(make_tty_uevent_inode(d.name.clone(), d.major, d.minor)),
-            "subsystem" => Ok(make_symlink_inode(b"../../../../class/tty".to_vec())),
+            "uevent" => Ok(vfs::InodeHold::adopt(make_tty_uevent_inode(d.name.clone(), d.major, d.minor))),
+            "subsystem" => Ok(vfs::InodeHold::adopt(make_symlink_inode(b"../../../../class/tty".to_vec()))),
             "active" if tty_has_active(&d.name) =>
-                Ok(make_tty_active_inode(&d.name, d.minor)),
+                Ok(vfs::InodeHold::adopt(make_tty_active_inode(&d.name, d.minor))),
             _ => Err(VfsError::Enoent),
         }
     }

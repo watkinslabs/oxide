@@ -107,7 +107,7 @@ impl DirEmit for DotDot {
 /// with whatever records its hierarchy, or its directory handles reconnect only
 /// while an ancestor is still cached.
 /// # C: O(N_entries)
-pub fn generic_get_parent(sb: &SuperBlock, dir: &InodeRef) -> Option<InodeRef> {
+pub fn generic_get_parent(sb: &SuperBlock, dir: &InodeRef) -> Option<crate::InodeHold> {
     if dir.file_type() != FileType::Directory { return None; }
     if !dir.i_fop().iterate_emits_dots() { return None; }
     let mut actor = DotDot { parent: None };
@@ -134,8 +134,8 @@ pub fn generic_get_parent(sb: &SuperBlock, dir: &InodeRef) -> Option<InodeRef> {
 /// # C: O(depth * N_entries)
 pub fn reconnect_path(sb: &Arc<SuperBlock>, inode: &InodeRef) -> Option<Arc<Dentry>> {
     if inode.file_type() != FileType::Directory { return None; }
-    let mut chain: Vec<(InodeRef, String)> = Vec::new();
-    let mut cur = inode.clone();
+    let mut chain: Vec<(crate::InodeHold, String)> = Vec::new();
+    let mut cur = crate::InodeHold::acquire(inode);
     let mut anchor = None;
     for _ in 0..MAX_RECONNECT_DEPTH {
         if let Some(d) = connected_alias(sb, &cur) { anchor = Some(d); break; }
@@ -145,7 +145,7 @@ pub fn reconnect_path(sb: &Arc<SuperBlock>, inode: &InodeRef) -> Option<Arc<Dent
         // (or the image is corrupt); either way no further hop can help.
         if parent.ino() == cur.ino() { return None; }
         let name = super::get_name(&parent, cur.ino())?;
-        chain.push((cur.clone(), name));
+        chain.push((cur, name));
         cur = parent;
     }
     let mut d = anchor?;

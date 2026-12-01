@@ -29,41 +29,6 @@ fn pre_1970_round_trips_and_stays_negative() {
 }
 
 #[test]
-fn epoch_bit_bands_from_the_ext4_h_table_round_trip() {
-    // ext4 on-disk "extra epoch bits" table: one probe per band, at both
-    // ends where the band is a boundary.
-    let bands: [(i64, u32); 10] = [
-        (-0x8000_0000,      0), // 1901-12-13, epoch 0,0 msb 1
-        (-1,                0), // 1969-12-31, epoch 0,0 msb 1
-        (0,                 0), // 1970-01-01, epoch 0,0 msb 0
-        (0x7fff_ffff,       0), // 2038-01-19, epoch 0,0 msb 0
-        (0x8000_0000,       1), // 2038-01-19, epoch 0,1 msb 1
-        (0xffff_ffff,       1), // 2106-02-07, epoch 0,1 msb 1
-        (0x1_0000_0000,     1), // 2106-02-07, epoch 0,1 msb 0
-        (0x1_7fff_ffff,     1), // 2174-02-25, epoch 0,1 msb 0
-        (0x3_0000_0000,     3), // 2378-04-22, epoch 1,1 msb 0
-        (0x3_7fff_ffff,     3), // 2446-05-10, epoch 1,1 msb 0
-    ];
-    for (sec, want_epoch) in bands {
-        let ts = Timespec64::new(sec, 999_999_999);
-        let extra = encode_extra_time(ts);
-        assert_eq!(extra & EXT4_EPOCH_MASK, want_epoch, "epoch bits for sec {sec:#x}");
-        assert_eq!(round_trip(ts), ts, "round-trip for sec {sec:#x}");
-    }
-}
-
-#[test]
-fn every_intermediate_band_round_trips_too() {
-    // The four bands the probe list above only touches at one end, plus the
-    // 2242/2310 rows, so all eight table rows are covered.
-    for sec in [0x1_8000_0000i64, 0x1_ffff_ffff, 0x2_0000_0000, 0x2_7fff_ffff,
-                0x2_8000_0000, 0x2_ffff_ffff] {
-        let ts = Timespec64::new(sec, 1);
-        assert_eq!(round_trip(ts), ts, "round-trip for sec {sec:#x}");
-    }
-}
-
-#[test]
 fn extra_max_is_the_last_representable_second() {
     let max = Timespec64::new(EXT4_EXTRA_TIMESTAMP_MAX, 999_999_999);
     assert_eq!(EXT4_EXTRA_TIMESTAMP_MAX, 0x3_7fff_ffff);
@@ -81,15 +46,6 @@ fn nsec_never_encodes_out_of_the_30_bit_field() {
     let extra = encode_extra_time(ts);
     assert_eq!(extra >> EXT4_EPOCH_BITS, 999_999_999);
     assert_eq!(extra & EXT4_EPOCH_MASK, 0);
-}
-
-#[test]
-fn corrupt_nsec_field_normalizes_instead_of_breaking_the_invariant() {
-    // The nsec field holds 30 bits (max 1_073_741_823) — above NSEC_PER_SEC.
-    let extra = 1_073_741_823u32 << EXT4_EPOCH_BITS;
-    let ts = decode_extra_time(0, extra);
-    assert!(ts.nsec < 1_000_000_000);
-    assert_eq!(ts, Timespec64 { sec: 1, nsec: 73_741_823 });
 }
 
 #[test]
@@ -193,4 +149,63 @@ fn superblock_time_range_matches_ext4_fill_super() {
     assert_eq!(time_range_for_inode_size(I_ATIME_EXTRA + TIME_FIELD_LEN - 1).0, 1_000_000_000);
     // Pre-1970 is IN range for ext4 — 1901-12-13, not clamped away.
     assert_eq!(EXT4_TIMESTAMP_MIN, -2_147_483_648);
+}
+
+#[test]
+fn all_disk_timestamp_fields_round_trip() {
+    const MAX_NS_FIELD: u32 = (1 << 30) - 1;
+    let cases = [
+        (0x8000_0000, 0, -0x8000_0000, 0),
+        (0xffff_ffff, 0, -1, 0),
+        (0, 0, 0, 0),
+        (0x7fff_ffff, 0, 0x7fff_ffff, 0),
+        (0x8000_0000, 1, 0x8000_0000, 0),
+        (0xffff_ffff, 1, 0xffff_ffff, 0),
+        (0, 1, 0x1_0000_0000, 0),
+        (0x7fff_ffff, 1, 0x1_7fff_ffff, 0),
+        (0x8000_0000, 2, 0x1_8000_0000, 0),
+        (0xffff_ffff, 2, 0x1_ffff_ffff, 0),
+        (0, 2, 0x2_0000_0000, 0),
+        (0x7fff_ffff, 2, 0x2_7fff_ffff, 0),
+        (0x7fff_ffff, 6, 0x2_7fff_ffff, 1),
+        (0, u32::MAX, 0x3_0000_0000, MAX_NS_FIELD),
+        (0x8000_0000, 3, 0x2_8000_0000, 0),
+        (0xffff_ffff, 3, 0x2_ffff_ffff, 0),
+        (0, 3, 0x3_0000_0000, 0),
+        (0x7fff_ffff, 3, 0x3_7fff_ffff, 0),
+    ];
+    for (base, extra, seconds, nanoseconds) in cases {
+        let time = decode_extra_time(base, extra);
+        assert_eq!((time.sec, time.nsec), (seconds, nanoseconds));
+        assert_eq!((encode_base(time), encode_extra_time(time)), (base, extra));
+    }
+}
+
+#[test]
+fn independent_inode_times_survive_the_slot_width() {
+    let mut slot = slot_256();
+    let atime = Timespec64::new(0x2_4000_1234, 987_654_321);
+    let mtime = Timespec64::new(0x1_9000_5678, 123_456_789);
+    let ctime = Timespec64::new(0x3_1000_9abc, 555_666_777);
+    let birth = Timespec64::new(0x2_2000_def0, 444_333_222);
+    let fields = [(I_ATIME, I_ATIME_EXTRA, atime), (I_MTIME, I_MTIME_EXTRA, mtime),
+                  (I_CTIME, I_CTIME_EXTRA, ctime)];
+    for (base, extra, time) in fields { set_xtime(&mut slot, 256, base, extra, time); }
+    set_crtime(&mut slot, 256, birth);
+    for (base, extra, time) in fields { assert_eq!(get_xtime(&slot, 256, base, extra), time); }
+    assert_eq!(get_crtime(&slot, 256), Some(birth));
+}
+
+#[test]
+fn legacy_inode_writes_leave_the_adjacent_slot_intact() {
+    let mut slots = [0u8; 256];
+    let size = EXT4_GOOD_OLD_INODE_SIZE;
+    slots[size..].fill(0xaa);
+    set_xtime(&mut slots, size, I_ATIME, I_ATIME_EXTRA, Timespec64::new(EXT4_TIMESTAMP_MIN, 700));
+    set_xtime(&mut slots, size, I_MTIME, I_MTIME_EXTRA, Timespec64::new(EXT4_NON_EXTRA_TIMESTAMP_MAX, 500));
+    set_crtime(&mut slots, size, Timespec64::new(100, 1));
+    assert_eq!(get_xtime(&slots, size, I_ATIME, I_ATIME_EXTRA), Timespec64::from_secs(EXT4_TIMESTAMP_MIN));
+    assert_eq!(get_xtime(&slots, size, I_MTIME, I_MTIME_EXTRA), Timespec64::from_secs(EXT4_NON_EXTRA_TIMESTAMP_MAX));
+    assert_eq!(get_crtime(&slots, size), None);
+    assert!(slots[size..].iter().all(|&byte| byte == 0xaa));
 }

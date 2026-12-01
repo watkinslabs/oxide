@@ -8,7 +8,7 @@ fn cpus(bits: u64) -> cpu::CpuMask { cpu::CpuMask::from_words(&[bits]) }
 /// set to something a fabricated constant could not produce.
 fn unprivileged() -> Status<'static> {
     Status {
-        name: "gdbus", umask: 0o22, state: "S (sleeping)",
+        name: "gdbus", umask: Some(0o22), state: "S (sleeping)",
         tgid: 812, ngid: 0, pid: 815, ppid: 1, tracer_pid: 0,
         uid: [1000, 1000, 1000, 1000],
         gid: [1000, 1000, 1000, 1000],
@@ -160,6 +160,15 @@ fn field_order_matches_linux_proc_pid_status() {
         "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches",
     ]);
     assert_eq!(field(&b, "Umask"), "0022", "4-digit octal, as Linux %#04o renders it");
+}
+
+#[test]
+fn status_omits_umask_after_task_releases_fs() {
+    let mut task = unprivileged();
+    task.umask = None;
+    let body = String::from_utf8(render(&task)).unwrap();
+    assert!(!body.lines().any(|line| line.starts_with("Umask:")));
+    assert!(body.lines().any(|line| line.starts_with("State:")));
 }
 
 /// A task in a two-deep PID namespace nest reports one number per level in

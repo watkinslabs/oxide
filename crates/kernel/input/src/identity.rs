@@ -51,35 +51,36 @@ fn logical_len(bytes: &[u8], len: usize) -> usize {
 
 /// # C: O(capability bytes + MT slots)
 pub(crate) fn normalize(dev: &mut VirtioInputDev) {
-    bound_bitmap(&mut dev.ev_bits, EV_CNT);
-    bound_bitmap(&mut dev.prop_bits, INPUT_PROP_CNT);
-    bound_bitmap(&mut dev.key_bits.bits, KEY_CNT);
-    bound_bitmap(&mut dev.rel_bits.bits, REL_CNT);
-    bound_bitmap(&mut dev.abs_bits.bits, ABS_CNT);
-    bound_bitmap(&mut dev.msc_bits.bits, MSC_CNT);
-    bound_bitmap(&mut dev.led_bits.bits, LED_CNT);
-    bound_bitmap(&mut dev.snd_bits.bits, SND_CNT);
-    bound_bitmap(&mut dev.ff_bits.bits, FF_CNT);
-    bound_bitmap(&mut dev.sw_bits.bits, SW_CNT);
-    set_bit(&mut dev.ev_bits, EV_SYN as usize);
-    dev.key_bits.bits[KEY_RESERVED as usize / 8] &= !(1u8 << (KEY_RESERVED % 8));
-    clear_unadvertised(&dev.ev_bits, EV_KEY as usize, &mut dev.key_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_REL as usize, &mut dev.rel_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_ABS as usize, &mut dev.abs_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_MSC as usize, &mut dev.msc_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_LED as usize, &mut dev.led_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_SND as usize, &mut dev.snd_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_FF as usize, &mut dev.ff_bits.bits);
-    clear_unadvertised(&dev.ev_bits, EV_SW as usize, &mut dev.sw_bits.bits);
-    mask_state(&mut dev.key_state.bits, &dev.key_bits.bits, KEY_CNT);
-    mask_state(&mut dev.switch_state.bits, &dev.sw_bits.bits, SW_CNT);
-    mask_state(&mut dev.led_state.bits, &dev.led_bits.bits, LED_CNT);
-    mask_state(&mut dev.sound_state.bits, &dev.snd_bits.bits, SND_CNT);
-    dev.name_len = logical_len(&dev.name, dev.name_len);
-    dev.phys_len = logical_len(&dev.phys, dev.phys_len);
-    dev.serial_len = logical_len(&dev.serial, dev.serial_len);
-    dev.is_pointer = bit_is_set(&dev.ev_bits, EV_REL as usize)
-        || bit_is_set(&dev.ev_bits, EV_ABS as usize);
+    let caps = alloc::sync::Arc::make_mut(&mut dev.metadata);
+    bound_bitmap(&mut caps.ev_bits, EV_CNT);
+    bound_bitmap(&mut caps.prop_bits, INPUT_PROP_CNT);
+    bound_bitmap(&mut caps.key_bits.bits, KEY_CNT);
+    bound_bitmap(&mut caps.rel_bits.bits, REL_CNT);
+    bound_bitmap(&mut caps.abs_bits.bits, ABS_CNT);
+    bound_bitmap(&mut caps.msc_bits.bits, MSC_CNT);
+    bound_bitmap(&mut caps.led_bits.bits, LED_CNT);
+    bound_bitmap(&mut caps.snd_bits.bits, SND_CNT);
+    bound_bitmap(&mut caps.ff_bits.bits, FF_CNT);
+    bound_bitmap(&mut caps.sw_bits.bits, SW_CNT);
+    set_bit(&mut caps.ev_bits, EV_SYN as usize);
+    caps.key_bits.bits[KEY_RESERVED as usize / 8] &= !(1u8 << (KEY_RESERVED % 8));
+    clear_unadvertised(&caps.ev_bits, EV_KEY as usize, &mut caps.key_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_REL as usize, &mut caps.rel_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_ABS as usize, &mut caps.abs_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_MSC as usize, &mut caps.msc_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_LED as usize, &mut caps.led_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_SND as usize, &mut caps.snd_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_FF as usize, &mut caps.ff_bits.bits);
+    clear_unadvertised(&caps.ev_bits, EV_SW as usize, &mut caps.sw_bits.bits);
+    mask_state(&mut dev.key_state.bits, &caps.key_bits.bits, KEY_CNT);
+    mask_state(&mut dev.switch_state.bits, &caps.sw_bits.bits, SW_CNT);
+    mask_state(&mut dev.led_state.bits, &caps.led_bits.bits, LED_CNT);
+    mask_state(&mut dev.sound_state.bits, &caps.snd_bits.bits, SND_CNT);
+    caps.name_len = logical_len(&caps.name, caps.name_len);
+    caps.phys_len = logical_len(&caps.phys, caps.phys_len);
+    caps.serial_len = logical_len(&caps.serial, caps.serial_len);
+    caps.is_pointer = bit_is_set(&caps.ev_bits, EV_REL as usize)
+        || bit_is_set(&caps.ev_bits, EV_ABS as usize);
     dev.configure_absolute();
 }
 
@@ -112,7 +113,7 @@ fn push_modalias_bits(out: &mut String, name: char, bits: &[u8], first: usize, c
 
 /// Input modalias derived from canonical identity and capabilities.
 /// # C: O(capability bits)
-pub fn modalias(dev: &VirtioInputDev) -> String {
+pub fn modalias(dev: &crate::InputMetadata) -> String {
     let mut out = alloc::format!(
         "input:b{:04X}v{:04X}p{:04X}e{:04X}-",
         dev.ids.bustype, dev.ids.vendor, dev.ids.product, dev.ids.version,
@@ -144,7 +145,7 @@ fn quoted_env(name: &str, bytes: &[u8], present: bool) -> Option<Vec<u8>> {
 
 /// Input uevent environment from one retained canonical snapshot.
 /// # C: O(capability bits)
-pub fn uevent_env_for(dev: &VirtioInputDev) -> Vec<Vec<u8>> {
+pub fn uevent_env_for(dev: &crate::InputMetadata) -> Vec<Vec<u8>> {
     let mut env = alloc::vec![alloc::format!(
         "PRODUCT={:x}/{:x}/{:x}/{:x}",
         dev.ids.bustype, dev.ids.vendor, dev.ids.product, dev.ids.version,
@@ -182,7 +183,7 @@ pub fn uevent_env_for(dev: &VirtioInputDev) -> Vec<Vec<u8>> {
 /// Input uevent environment from the current evdev identity.
 /// # C: O(N_devices + capability bits)
 pub fn uevent_env(evdev_id: u32) -> Vec<Vec<u8>> {
-    crate::registry::device(evdev_id)
+    crate::device_handle(evdev_id)
         .as_ref()
         .map(|dev| uevent_env_for(dev))
         .unwrap_or_default()

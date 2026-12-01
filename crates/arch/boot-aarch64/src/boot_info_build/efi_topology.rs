@@ -31,6 +31,7 @@ fn u64_at(bytes: &[u8], off: usize) -> Option<u64> {
 
 fn kind(ty: u32, attr: u64) -> Option<BootMemKind> {
     if attr & (EFI_MEMORY_WB | EFI_MEMORY_WT | EFI_MEMORY_WC) == 0 { return None; }
+    if attr & crate::efi_memmap_edit::EFI_MEMORY_RUNTIME != 0 { return Some(BootMemKind::Reserved); }
     Some(match ty {
         EFI_ACPI_RECLAIM_MEMORY => BootMemKind::AcpiReclaim,
         EFI_ACPI_MEMORY_NVS => BootMemKind::AcpiNvs,
@@ -56,6 +57,20 @@ fn push(out: &mut [BootMemRegion], n: &mut usize, region: BootMemRegion) -> bool
     out[*n] = region;
     *n += 1;
     true
+}
+
+/// Cacheable physical RAM extents for the architecture linear map.
+pub(super) fn normal_ram(map: &[u8], stride: usize, out: &mut [(u64, u64)]) -> Option<usize> {
+    let mut n = 0;
+    for desc in map.chunks_exact(stride) {
+        let ty = u32_at(desc, 0)?;
+        let pages = u64_at(desc, 24)?;
+        if u64_at(desc, 32)? & EFI_MEMORY_WB == 0 || matches!(ty, 11 | 12) || pages == 0 { continue; }
+        let base = u64_at(desc, 8)?;
+        *out.get_mut(n)? = (base, base.checked_add(pages.checked_mul(EFI_PAGE_BYTES)?)?);
+        n += 1;
+    }
+    Some(n)
 }
 
 /// Decode the retained EFI map into sorted, coalesced physical-memory truth.
@@ -165,6 +180,22 @@ mod tests {
         assert_eq!(out[0].kind, BootMemKind::AcpiReclaim);
         assert_eq!(out[1].kind, BootMemKind::AcpiNvs);
         assert_eq!(out[2].kind, BootMemKind::BadMem);
+    }
+
+    #[test]
+    fn runtime_ownership_overrides_usable_type_and_retained_map_pages_stay_reserved() {
+        let mut bytes = [0; 80];
+        bytes[..40].copy_from_slice(&desc(EFI_CONVENTIONAL_MEMORY, 0x6000, 2,
+            EFI_MEMORY_WB | crate::efi_memmap_edit::EFI_MEMORY_RUNTIME));
+        bytes[40..].copy_from_slice(&desc(EFI_ACPI_RECLAIM_MEMORY, 0x8000, 3, EFI_MEMORY_WB));
+        let mut decoded = [EMPTY; 4];
+        let count = decode(&bytes, 40, &mut decoded).unwrap();
+        let mut out = [EMPTY; 4];
+        let count = overlay(&decoded[..count], &[(0x9000, 0xa000, BootMemKind::Reserved)], &mut out).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(out[0].kind, BootMemKind::Reserved);
+        assert_eq!(out[2].kind, BootMemKind::Reserved);
+        assert!(out[..count].iter().all(|r| r.kind != BootMemKind::Usable));
     }
 
     #[test]

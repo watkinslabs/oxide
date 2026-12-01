@@ -100,6 +100,8 @@ pub trait PtWalker {
     /// excludes flag bits). `0x000f_ffff_ffff_f000` on x86_64,
     /// `0x0000_ffff_ffff_f000` on aarch64.
     const PHYS_MASK: u64;
+    /// Bits selectable by a live permission change on pages and blocks.
+    const PROTECTION_MASK: u64;
 
     /// Read the active page-table base PA for the walk targeting
     /// `va`. On x86_64 there's a single CR3 so `va` is ignored. On

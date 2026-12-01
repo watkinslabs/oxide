@@ -32,7 +32,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, 
 use sync::{MountTable as MountClass, MountWrite as MountWriteClass, Spinlock};
 
 use crate::dentry::Dentry;
-use crate::fs::{superblock_from_filesystem, FileSystem, KResult};
+use crate::fs::{active_superblock_from_filesystem, FileSystem, KResult};
+use crate::ActiveSuper;
 use crate::inode::InodeRef;
 use crate::mntns::{self, get_mountpoint, put_mountpoint, Mountpoint};
 use crate::superblock::{FileSystemType, SuperBlock};
@@ -49,13 +50,21 @@ pub use crate::mntns::{
 // Mount-propagation engine (peer/slave fan-out) lives in a submodule to hold
 // the line cap; its public surface stays `vfs::mount::*` verbatim.
 mod anon;
-pub use anon::{anon_ns_root, create_anon_mount, create_ns_mount, dissolve_anon, graft_anon_mount_at};
+mod cleanup;
+pub use cleanup::{drain_delayed_mounts, set_mount_cleanup_hooks};
+mod pin;
+pub use pin::MountPin;
+pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, create_ns_mount, dissolve_anon, graft_anon_mount_at};
 
 // The namespace form of `fsmount(2)` and `open_tree(2)`: ONE constructor for the
 // namespace both build, so the root-copy / placement / propagation / freezing
 // shape exists exactly once.
 mod new_namespace;
 pub use new_namespace::{create_new_namespace, NsMountSource};
+
+mod write_access;
+pub use write_access::{mnt_get_write_access, mnt_put_write_access};
+pub(crate) use write_access::mnt_try_get_write_access;
 
 mod propagation;
 pub use propagation::{change_type_by_id, join_peer_group, peer_group_of, propagate_mount, set_group,
@@ -126,7 +135,7 @@ pub use locked::{
 // state, shared by open_tree and the deferred fsmount representation.
 mod idmapped;
 pub use idmapped::{can_idmap_mount, can_idmap_superblock, idmap_facts_for, IdmapFacts,
-    IdmapSet, mnt_setattr_attached, mnt_setattr_detached_tree};
+    IdmapSet, mnt_setattr_attached, mnt_setattr_detached_tree, mnt_setattr_anon_mount};
 
 // mount_too_revealing: the visibility constraint on an unprivileged user-ns
 // mount of a FS_USERNS_MOUNT_RESTRICTED filesystem (procfs/sysfs). A submodule

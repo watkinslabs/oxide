@@ -2,12 +2,12 @@
 /// native `FileSystemType::mount` implementation. It returns a realized SB and
 /// never crosses into namespace state with the backend object. # C: O(depth)
 fn realize_compat_sb(s_type: Arc<dyn FileSystemType>, mp: Option<&Arc<Dentry>>,
-    fs: Arc<dyn FileSystem>, root: Option<InodeRef>) -> KResult<Arc<SuperBlock>> {
+    fs: Arc<dyn FileSystem>, root: Option<InodeRef>) -> KResult<ActiveSuper> {
     let s_id = match mp { Some(d) => abs_string(d), None => String::from("/") };
     // A compat graft creates the superblock for an ALREADY-CHOSEN backend
     // object; the mount(2) `SB_*` request never reaches here (a bind creates no
     // superblock in Linux at all), so the instance is born with no user flags.
-    superblock_from_filesystem(s_type, fs, root, s_id, 0)
+    active_superblock_from_filesystem(s_type, fs, root.as_ref().map(crate::InodeHold::acquire), s_id, 0)
 }
 
 /// Graft an ALREADY-REALIZED `SuperBlock` (built by the new mount API's
@@ -17,9 +17,9 @@ fn realize_compat_sb(s_type: Arc<dyn FileSystemType>, mp: Option<&Arc<Dentry>>,
 /// the mount root inode (`mnt_root`), so the resulting mount-table state matches
 /// the equivalent `register`/`register_bind` graft byte-for-byte (both resolve
 /// the SAME root inode + root dentry). # C: O(depth)
-pub fn attach_sb(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>) -> KResult<()> {
+pub fn attach_sb(mp: Option<Arc<Dentry>>, sb: ActiveSuper) -> KResult<()> {
     #[cfg(feature = "debug-mnt")]
-    mntcreate_log("attach_sb", 0, 0, mp.as_ref(), sb.s_root().as_ref(), Some(&sb));
+    mntcreate_log("attach_sb", 0, 0, mp.as_ref(), sb.sb().s_root().as_ref(), Some(sb.sb()));
     graft_realized(mp, sb, 0, None)
 }
 
@@ -29,7 +29,7 @@ pub fn attach_sb(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>) -> KResult<()> {
 /// peer-copy inherits them ([`clone_mnt`] copies `src.flags`). Only
 /// `MNT_OPTION_MASK` bits are honoured; internal-flag bits are ignored.
 /// # C: O(depth)
-pub fn attach_sb_with_flags(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_flags: u64)
+pub fn attach_sb_with_flags(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u64)
     -> KResult<()> {
     attach_sb_with_flags_at(mp, sb, mnt_flags, None)
 }
@@ -43,7 +43,7 @@ pub fn attach_sb_with_flags(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_fl
 /// /run/systemd/mount-rootfs, so the /run root dentry is bind-shared and the
 /// new mount was born parented under mount-rootfs/run). Threading the walked
 /// parent mnt_id fixes the placement. # C: O(depth)
-pub fn attach_sb_with_flags_at(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>,
+pub fn attach_sb_with_flags_at(mp: Option<Arc<Dentry>>, sb: ActiveSuper,
     mnt_flags: u64, parent_hint: Option<u64>) -> KResult<()> {
     attach_sb_locked_at(mp, sb, mnt_flags, 0, parent_hint)
 }
@@ -55,12 +55,18 @@ pub fn attach_sb_with_flags_at(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>,
 /// `do_add_mount` installs. Here the two spaces are separate fields, so the
 /// caller passes them separately. Only `MNT_LOCK_MASK | MNT_LOCKED` bits are
 /// honoured. # C: O(depth)
-pub fn attach_sb_locked_at(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>,
+pub fn attach_sb_locked_at(mp: Option<Arc<Dentry>>, sb: ActiveSuper,
     mnt_flags: u64, lock_flags: u32, parent_hint: Option<u64>) -> KResult<()> {
+    attach_sb_with_source_at(mp, sb, mnt_flags, lock_flags, parent_hint, None)
+}
+
+/// Graft a filesystem with its source name captured before publication. # C: O(depth)
+pub fn attach_sb_with_source_at(mp: Option<Arc<Dentry>>, sb: ActiveSuper,
+    mnt_flags: u64, lock_flags: u32, parent_hint: Option<u64>, source: Option<Arc<str>>) -> KResult<()> {
     #[cfg(feature = "debug-mnt")]
-    mntcreate_log("attach_sb_with_flags", 0, 0, mp.as_ref(), sb.s_root().as_ref(), Some(&sb));
+    mntcreate_log("attach_sb_with_flags", 0, 0, mp.as_ref(), sb.sb().s_root().as_ref(), Some(sb.sb()));
     graft_realized_locked(mp, sb, mnt_flags & MNT_OPTION_MASK,
-        lock_flags & (MNT_LOCK_MASK | MNT_LOCKED), None, None, parent_hint)
+        lock_flags & (MNT_LOCK_MASK | MNT_LOCKED), None, None, parent_hint, source)
 }
 
 /// Attach the complete property set of a deferred `fsmount`. Validation
@@ -68,7 +74,7 @@ pub fn attach_sb_locked_at(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>,
 /// on the same new `Mount`. # C: O(depth)
 pub fn attach_sb_detached_at(
     mp: Option<Arc<Dentry>>,
-    sb: Arc<SuperBlock>,
+    sb: ActiveSuper,
     mnt_flags: u64,
     lock_flags: u32,
     idmap: Option<Arc<crate::idmap::Idmap>>,
@@ -77,10 +83,10 @@ pub fn attach_sb_detached_at(
 ) -> KResult<()> {
     if let Some(map) = idmap.as_ref() {
         if map.is_identity() { return Err(VfsError::Einval); }
-        idmapped::can_idmap_superblock(&sb)?;
+        idmapped::can_idmap_superblock(sb.sb())?;
     }
     graft_realized_locked(mp, sb, mnt_flags & MNT_OPTION_MASK,
-        lock_flags & (MNT_LOCK_MASK | MNT_LOCKED), idmap, propagation, parent_hint)
+        lock_flags & (MNT_LOCK_MASK | MNT_LOCKED), idmap, propagation, parent_hint, None)
 }
 
 /// Shared TAIL of [`attach`]/[`attach_sb`]: reserve the per-ns mount slot,
@@ -88,31 +94,28 @@ pub fn attach_sb_detached_at(
 /// crossing-hash links, and commit. The mount root inode is derived from
 /// `sb.s_root()` (Linux `mnt_root`), not a stored copy. `mp == None` ⇒ the
 /// namespace root mount. # C: O(depth)
-fn graft_realized(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_flags: u64,
+fn graft_realized(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u64,
     parent_hint: Option<u64>) -> KResult<()> {
-    graft_realized_locked(mp, sb, mnt_flags, 0, None, None, parent_hint)
+    graft_realized_locked(mp, sb, mnt_flags, 0, None, None, parent_hint, None)
 }
 
 /// [`graft_realized`] with an additional kernel-internal `mnt_flags` word
 /// (`MNT_LOCK_*` / `MNT_LOCKED`) stamped alongside the option mask.
 /// # C: O(depth)
-fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_flags: u64,
+fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: ActiveSuper, mnt_flags: u64,
     lock_flags: u32, idmap: Option<Arc<crate::idmap::Idmap>>,
-    propagation: Option<Propagation>, parent_hint: Option<u64>) -> KResult<()> {
+    propagation: Option<Propagation>, parent_hint: Option<u64>, source: Option<Arc<str>>) -> KResult<()> {
     let namespace = current_namespace();
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let ns = reservation.namespace_id();
     let mnt_flags = mnt_flags & MNT_OPTION_MASK;
-    // Per-ns mount cap (Linux `count_mounts` in `attach_recursive_mnt`): RESERVE
-    // one slot in `pending_mounts` BEFORE building any mount state; over
-    // `sysctl_mount_max` ⇒ ENOSPC. The reservation is rolled live by
-    // `commit_mounts` once the mount is in `MOUNTS`; there is no fallible step
-    // after this point, so no `abort_mounts` unwind path is reachable.
+    // The retained reservation charges admission before mount preparation.
+    // Publish the live charge under MOUNT_WRITE with the structural insert;
+    // failed preparation drops the reservation against the same owner.
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
     let mp = mp.filter(|d| !is_ns_root_dentry(d));
     let Some(d) = mp else {
-        let m = new_mount(sb, String::from("/"), None, mnt_id, mnt_id, ns);
-        if let Some(global) = global_root() { *m.mnt_root.lock() = Some(global); }
+        let m = new_mount(sb, global_root(), String::from("/"), None, mnt_id, mnt_id, ns, source);
         // [D51] Stamp the requested option bits before the mount goes live.
         if mnt_flags != 0 { m.flags.store(mnt_flags, Ordering::Release); }
         if lock_flags != 0 { m.set_internal_flag(lock_flags); }
@@ -128,14 +131,14 @@ fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_flags
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
     let parent_id = parent_hint.unwrap_or_else(|| parent_by_dentry(ns, &d));
     let rendered = rendered_path_for(parent_id, &d);
-    let m = new_mount(sb, rendered, Some(d.clone()), parent_id, mnt_id, ns);
+    let m = new_mount(sb, None, rendered, Some(d.clone()), parent_id, mnt_id, ns, source);
     // [D51] Stamp the requested option bits before the mount goes live, so a
     // following propagate_mount peer-copy inherits them via clone_mnt.
     if mnt_flags != 0 { m.flags.store(mnt_flags, Ordering::Release); }
@@ -156,8 +159,8 @@ fn graft_realized_locked(mp: Option<Arc<Dentry>>, sb: Arc<SuperBlock>, mnt_flags
         }
         mounts_publish(m);
         hash_insert(parent_id, dptr(&d), mnt_id);
+        reservation.commit();
     }
-    reservation.commit();
     mntns::bump_gen(ns);
     Ok(())
 }
@@ -248,15 +251,14 @@ pub fn register_bind_path_typed_at(s_type: Arc<dyn FileSystemType>, mp: Option<A
     let sb = realize_compat_sb(s_type, mp.as_ref(), fs, Some(root))?;
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
     let Some(d) = mp else {
-        let m = new_mount(sb, String::from("/"), None, mnt_id, mnt_id, ns);
-        *m.mnt_root.lock() = Some(root_dentry);
+        let m = new_mount(sb, Some(root_dentry), String::from("/"), None, mnt_id, mnt_id, ns, None);
         m.set_internal_flag(MNT_INTERNAL);
         {
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
@@ -276,14 +278,12 @@ pub fn register_bind_clone_at(mp: Option<Arc<Dentry>>, source_mnt_id: u64,
     let namespace = current_namespace();
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let ns = reservation.namespace_id();
-    let grabbed = src.sb.grab_active();
-    hal::kassert!(grabbed, "register_bind_clone_at: live source SB must grab active ref");
+    let active = src.clone_active().ok_or(VfsError::Einval)?;
     let mp = mp.filter(|d| !is_ns_root_dentry(d));
-    let sb = src.sb.clone();
+    let sb = active;
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
     let Some(d) = mp else {
-        let m = new_mount(sb, String::from("/"), None, mnt_id, mnt_id, ns);
-        *m.mnt_root.lock() = Some(root_dentry);
+        let m = new_mount(sb, Some(root_dentry), String::from("/"), None, mnt_id, mnt_id, ns, Some(src.devname.clone()));
         m.flags.store(src.flags.load(Ordering::Acquire), Ordering::Release);
         m.mnt_internal_flags.store(
             src.mnt_internal_flags.load(Ordering::Acquire) & MNT_LOCK_MASK, Ordering::Release);
@@ -292,8 +292,8 @@ pub fn register_bind_clone_at(mp: Option<Arc<Dentry>>, source_mnt_id: u64,
             let _w = MOUNT_WRITE.lock();
             mntns::ns_set_root(ns, mnt_id);
             mounts_publish(m);
+            reservation.commit();
         }
-        reservation.commit();
         mntns::bump_gen(ns);
         return Ok(());
     };
@@ -302,7 +302,7 @@ pub fn register_bind_clone_at(mp: Option<Arc<Dentry>>, source_mnt_id: u64,
     graft_bind_realized_with_flags(d, sb, root_dentry, parent_id, rendered,
         src.flags.load(Ordering::Acquire),
         src.mnt_internal_flags.load(Ordering::Acquire) & MNT_LOCK_MASK,
-        reservation)
+        reservation, Some(src.devname.clone()))
 }
 
 /// Bind attach with an EXPLICIT parent mount id + rendered path — Linux
@@ -323,8 +323,8 @@ pub fn register_bind_under(parent_id: u64, mp_d: Arc<Dentry>, _rendered: String,
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let rendered = rendered_path_for(parent_id, &mp_d);
     let ty = crate::fs::get_fs_type(fs.name()).ok_or(VfsError::Enodev)?;
-    let sb = superblock_from_filesystem(ty, fs, Some(root), rendered.clone(), 0)?;
-    let root_dentry = sb.s_root().ok_or(VfsError::Enoent)?;
+    let sb = active_superblock_from_filesystem(ty, fs, Some(crate::InodeHold::acquire(&root)), rendered.clone(), 0)?;
+    let root_dentry = sb.sb().s_root().ok_or(VfsError::Enoent)?;
     graft_bind_realized(mp_d, sb, root_dentry, parent_id, rendered, reservation)
 }
 
@@ -337,7 +337,7 @@ pub fn register_bind_path_under(parent_id: u64, mp_d: Arc<Dentry>, _rendered: St
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
     let rendered = rendered_path_for(parent_id, &mp_d);
     let ty = crate::fs::get_fs_type(fs.name()).ok_or(VfsError::Enodev)?;
-    let sb = superblock_from_filesystem(ty, fs, Some(root), rendered.clone(), 0)?;
+    let sb = active_superblock_from_filesystem(ty, fs, Some(crate::InodeHold::acquire(&root)), rendered.clone(), 0)?;
     graft_bind_realized(mp_d, sb, root_dentry, parent_id, rendered, reservation)
 }
 
@@ -349,28 +349,26 @@ pub fn register_bind_clone_under(parent_id: u64, mp_d: Arc<Dentry>,
     if !check_mnt(&src) { return Err(VfsError::Einval); }
     let namespace = current_namespace();
     let reservation = mntns::MountReservation::reserve(&namespace, 1)?;
-    let grabbed = src.sb.grab_active();
-    hal::kassert!(grabbed, "register_bind_clone_under: live source SB must grab active ref");
+    let active = src.clone_active().ok_or(VfsError::Einval)?;
     let rendered = rendered_path_for(parent_id, &mp_d);
-    graft_bind_realized_with_flags(mp_d, src.sb.clone(), root_dentry, parent_id, rendered,
+    graft_bind_realized_with_flags(mp_d, active, root_dentry, parent_id, rendered,
         src.flags.load(Ordering::Acquire),
         src.mnt_internal_flags.load(Ordering::Acquire) & MNT_LOCK_MASK,
-        reservation)
+        reservation, Some(src.devname.clone()))
 }
 
-fn graft_bind_realized(mp_d: Arc<Dentry>, sb: Arc<SuperBlock>, root_dentry: Arc<Dentry>,
+fn graft_bind_realized(mp_d: Arc<Dentry>, sb: ActiveSuper, root_dentry: Arc<Dentry>,
     parent_id: u64, rendered: String, reservation: mntns::MountReservation) -> KResult<()> {
     graft_bind_realized_with_flags(mp_d, sb, root_dentry, parent_id, rendered,
-                                   crate::mount::ms_to_mnt(0), 0, reservation)
+                                   crate::mount::ms_to_mnt(0), 0, reservation, None)
 }
 
-fn graft_bind_realized_with_flags(mp_d: Arc<Dentry>, sb: Arc<SuperBlock>, root_dentry: Arc<Dentry>,
+fn graft_bind_realized_with_flags(mp_d: Arc<Dentry>, sb: ActiveSuper, root_dentry: Arc<Dentry>,
     parent_id: u64, rendered: String, mnt_flags: u64, internal_flags: u32,
-    reservation: mntns::MountReservation) -> KResult<()> {
+    reservation: mntns::MountReservation, source: Option<Arc<str>>) -> KResult<()> {
     let ns = reservation.namespace_id();
     let mnt_id = NEXT_MNT_ID.fetch_add(1, Ordering::Relaxed);
-    let m = new_mount(sb, rendered, Some(mp_d.clone()), parent_id, mnt_id, ns);
-    *m.mnt_root.lock() = Some(root_dentry);
+    let m = new_mount(sb, Some(root_dentry), rendered, Some(mp_d.clone()), parent_id, mnt_id, ns, source);
     m.flags.store(mnt_flags & MNT_OPTION_MASK, Ordering::Release);
     // Linux `clone_mnt` masks `~MNT_INTERNAL_FLAGS`: the sticky MNT_LOCK_* bits
     // ride along (a bind of a frozen mount stays frozen), MNT_LOCKED does not
@@ -385,8 +383,8 @@ fn graft_bind_realized_with_flags(mp_d: Arc<Dentry>, sb: Arc<SuperBlock>, root_d
         }
         mounts_publish(m);
         hash_insert(parent_id, dptr(&mp_d), mnt_id);
+        reservation.commit();
     }
-    reservation.commit();
     mntns::bump_gen(ns);
     Ok(())
 }

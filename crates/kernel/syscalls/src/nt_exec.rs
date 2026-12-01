@@ -5,10 +5,10 @@
 use alloc::{string::{String, ToString}, vec, vec::Vec};
 use syscall::nt::{NtCall, NtLoaderCall};
 
+mod error;
+
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_NO_MEMORY: u64 = 0xc000_0017;
-const STATUS_INVALID_IMAGE_FORMAT: u64 = 0xc000_007b;
 const MAX_IMAGE_BYTES: u64 = 1 << 31;
 const MAX_MODULES: u32 = syscall::nt_exec::MAX_EXEC_MODULES as u32;
 
@@ -101,8 +101,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             attach_interactive_desktop(cur);
             Some(STATUS_SUCCESS)
         },
-        Err(error) if error == -(syscall::errno::Errno::Enomem.as_i32() as i64) => Some(STATUS_NO_MEMORY),
-        Err(_) => Some(STATUS_INVALID_IMAGE_FORMAT),
+        Err(error) => Some(error::return_value(error)),
     }
 }
 

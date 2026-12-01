@@ -28,7 +28,7 @@ struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "tfs" }
     fn magic(&self) -> u64 { 0x7466_7300 }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 /// A `file_system_type` whose `mount` (fill_super) records the `src`/`opts` it
@@ -154,13 +154,13 @@ fn reconfigure_super_toggles_rdonly_on_live_sb() {
     assert!(!sb.is_readonly());
 
     // fspick → remount RO.
-    let mut rc = FsContext::for_reconfigure(sb.clone(), root.clone(), SB_RDONLY, SB_RDONLY);
+    let mut rc = FsContext::for_reconfigure(sb.clone(), root.clone(), SB_RDONLY, SB_RDONLY).unwrap();
     assert_eq!(rc.purpose(), FsContextPurpose::Reconfigure);
     reconfigure_super(&mut rc).unwrap();
     assert!(sb.is_readonly(), "reconfigure(SB_RDONLY) flips the live sb read-only");
 
     // remount RW again.
-    let mut rc2 = FsContext::for_reconfigure(sb.clone(), root, 0, SB_RDONLY);
+    let mut rc2 = FsContext::for_reconfigure(sb.clone(), root, 0, SB_RDONLY).unwrap();
     reconfigure_super(&mut rc2).unwrap();
     assert!(!sb.is_readonly(), "reconfigure clearing SB_RDONLY re-admits writers");
 }
@@ -189,9 +189,9 @@ impl FsContextOps for CustomOps {
         }
         Ok(ParamResult::Declined)
     }
-    fn get_tree(&self, _fc: &mut FsContext) -> FcResult<Arc<SuperBlock>> {
+    fn get_tree(&self, _fc: &mut FsContext) -> FcResult<vfs::ActiveSuper> {
         self.seen.lock().unwrap().push((Some("custom".to_string()), String::new()));
-        Ok(common::realize_sb(Arc::new(TFs), TFs.root(), next_anon_dev(), "tfs".to_string()))
+        vfs::ActiveSuper::from_legacy_mount(|| Ok(common::realize_sb(Arc::new(TFs), TFs.root(), next_anon_dev(), "tfs".to_string())))
     }
     fn reconfigure(&self, _fc: &mut FsContext) -> FcResult<()> {
         *self.reconfigured.lock().unwrap() = true;
@@ -217,7 +217,7 @@ fn custom_ops_parse_param_and_reconfigure_hooks_fire() {
     vfs_get_tree(&mut fc).unwrap();
     let sb = fc.sb().unwrap().clone();
     let root = fc.root().unwrap().clone();
-    let mut rc = FsContext::for_reconfigure(sb, root, 0, SB_RDONLY);
+    let mut rc = FsContext::for_reconfigure(sb, root, 0, SB_RDONLY).unwrap();
     rc.set_ops(Arc::new(CustomOps {
         saw_foo, reconfigured: reconfigured.clone(), seen,
     }));

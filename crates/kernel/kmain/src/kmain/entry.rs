@@ -96,9 +96,9 @@ extern "C" fn kernel_init(arg: usize) -> ! {
     // what its blocking mount path requires.
     unsafe { super::rootfs::init(info); }
     klog::initcall::finish("rootfs::init", t, 0);
-    // The handoff normally diverges into userspace. Reaching here means it
-    // returned; there is nothing left for this task to do.
-    sched::halt_forever()
+    // PID 1 has its own scheduled task. Only the runqueue idle task parks the CPU.
+    // SAFETY: kernel_init owns no locks or pending work after rootfs::init returns.
+    unsafe { sched::live::kthread::exit(0) }
 }
 
 /// kthread phase of `kernel_main`: every pinned per-CPU kernel thread and the

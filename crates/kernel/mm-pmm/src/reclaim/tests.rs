@@ -401,3 +401,23 @@ mod irq_masking {
         assert_eq!(DEPTH.load(Ordering::SeqCst), 0, "LRU lock left interrupts masked");
     }
 }
+
+#[test]
+fn isolation_pin_survives_last_unmap_without_resurrecting_a_dying_page() {
+    let meta = meta(1);
+    let pfn = Pfn(0);
+    let reclaim = Reclaim::<PmmIrq>::new();
+    meta.set_flags(pfn, PageFlags::ANON).unwrap();
+    reclaim.add(&meta, pfn, Lru::InactiveAnon).unwrap();
+    assert_eq!(reclaim.isolate_with_pin(&meta, Lru::InactiveAnon, true), Ok(None));
+    assert_eq!(meta.refcount(pfn), Some(0));
+    assert_eq!(reclaim.len(Lru::InactiveAnon), 1);
+
+    meta.inc_ref(pfn).unwrap();
+    let token = reclaim.isolate_with_pin(&meta, Lru::InactiveAnon, true).unwrap().unwrap();
+    assert_eq!(meta.dec_ref(pfn), Some(1), "last mapping leaves the isolation pin");
+    reclaim.putback(&meta, token).unwrap();
+    assert_eq!(meta.dec_ref(pfn), Some(0));
+    reclaim.unlink_for_free(&meta, pfn).unwrap();
+    assert_eq!(reclaim.len(Lru::InactiveAnon), 0);
+}

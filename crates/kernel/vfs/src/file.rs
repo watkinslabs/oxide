@@ -32,6 +32,10 @@ use crate::file_ops::FileOps;
 use crate::inode::InodeRef;
 
 mod async_notify;
+mod cleanup;
+mod handle;
+pub use cleanup::{drain_delayed_files, set_file_cleanup_hooks};
+pub use handle::{FileHandle, FileRef, WeakFile, fput_close_sync};
 mod cred;
 mod deleg;
 mod epoll;
@@ -47,6 +51,7 @@ mod mode;
 mod pos_lock;
 mod kernel_open;
 mod open;
+pub(crate) use open::publish_open_dentry;
 pub(crate) mod readahead;
 mod fsync;
 mod tty_audit;
@@ -64,7 +69,7 @@ pub use lock_wait::{clear_file_lock_wait_hooks, file_lock_interrupted, file_lock
 pub use lifetime::{fput, get_file, iput};
 pub use mode::{Fmode, SeekFrom};
 pub use kernel_open::kernel_open_at_root;
-pub use open::{install_open_at, open_dentry_at, open_file_at, read_ref_for};
+pub use open::{install_open_path, open_file_path, install_open_at, open_dentry_at, open_file_at, read_ref_for};
 pub use readahead::FileRaState;
 pub use iocb::WriteIocb;
 pub use fsync::{iocb_sync_mode, fsync_slot_present, SyncMode, SYNC_TO_EOF};
@@ -75,9 +80,10 @@ pub(super) use lease::F_UNLCK;
 pub(super) use mode::{fmode_from_flags, O_ASYNC, SETFL_MASK};
 pub(super) use readahead::{FileRa, DEFAULT_RA_PAGES, PAGE_SIZE};
 
-/// Backing handle for an open file. Stored as `Arc<File>` so dup / fork
+/// Backing handle for an open file. Shared through `FileRef` so dup / fork
 /// share the position cursor per POSIX (`15§2`).
 pub struct File {
+    retirement: crate::cleanup::Link<File>,
     inode:  InodeRef,
     /// `file->f_op` (Linux `struct file.f_op`) — the `file_operations` vtable
     /// SNAPSHOTTED from `inode->i_fop` at open. The data path
@@ -87,11 +93,8 @@ pub struct File {
     /// inode's; the snapshot is the open-time binding). # C: O(1)
     f_op: Arc<dyn FileOps>,
     dentry: Arc<Dentry>,
-    /// `f_path.vfsmount` resolved by id (Linux `struct path.mnt`). The
-    /// mount the file was opened through, recovered from the lookup's
-    /// `VfsPath.mnt_id`. `0` = anonymous inode (pipe/eventfd/socket/…)
-    /// with no vfsmount, matching Linux `anon_inode` files.
-    mnt_id: u64,
+    /// The open description pins its mount through final inode release.
+    mnt: Option<crate::mount::MountPin>,
     /// `f_mode` (FMODE_*), derived from the open access mode once at
     /// construction. Immutable for the life of the open description.
     f_mode: Fmode,

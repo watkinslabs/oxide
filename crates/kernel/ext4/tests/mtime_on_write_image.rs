@@ -73,13 +73,30 @@ fn create_stamps_now_and_write_advances_mtime() {
     assert_eq!(inode.ctime(), Some(ts(T_WRITE)), "in-core ctime advanced by write");
     assert_eq!(inode.atime(), Some(ts(T_CREATE)), "atime unchanged (S_ATIME not set)");
 
+    // A read-first shared mapping must leave timestamps alone until the
+    // filesystem admits a store. The mmap timestamp survives a remount.
+    common::boot_hosted_pmm();
+    inode.write(0, b"page").expect("seed a mapped page");
+    let mmap_time = T_WRITE + 1_000_000_000;
+    NOW.store(mmap_time, Ordering::Relaxed);
+    inode.mmap_shared_frame(0).expect("map read").expect("resident frame");
+    assert_eq!(inode.mtime(), Some(ts(T_WRITE)));
+    inode.mmap_page_mkwrite(0).expect("shared write fault");
+    assert_eq!(inode.mtime(), Some(ts(mmap_time)));
+    assert_eq!(inode.ctime(), Some(ts(mmap_time)));
+    assert_eq!(inode.atime(), Some(ts(T_CREATE)));
+
+    let file = vfs::File::new(Arc::clone(&inode), vfs::Dentry::new_root(Arc::clone(&inode)), vfs::OpenFlags::O_RDWR);
+    file.vfs_fsync(false).expect("persist the last timestamp in this dirty burst");
+    drop(file);
+
     // Persisted: remount the same disk and confirm the on-disk inode carries
     // the advanced mtime/ctime (would be 1970 before A1).
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     let node = m2.state().lookup_inode_any(b"/j.txt").expect("lookup after remount");
-    assert_eq!(node.mtime(), Some(ts(T_WRITE)), "remount: mtime persisted");
-    assert_eq!(node.ctime(), Some(ts(T_WRITE)), "remount: ctime persisted");
+    assert_eq!(node.mtime(), Some(ts(mmap_time)), "remount: mtime persisted");
+    assert_eq!(node.ctime(), Some(ts(mmap_time)), "remount: ctime persisted");
     assert_eq!(node.atime(), Some(ts(T_CREATE)), "remount: atime persisted");
     assert_ne!(node.mtime(), Some(vfs::Timespec64::ZERO), "remount: not frozen at epoch");
 }

@@ -4,61 +4,10 @@ mod common;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::inode::FS_PROJINHERIT_FL;
 use vfs::{CreateCtx, FileAttr, FileType, Kqid, MemDqblk, SuperBlock, VfsError};
-
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
-fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
-}
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
     let m = ext4::rootfs::Ext4Mount::open(disk).expect("Ext4Mount::open");
@@ -84,10 +33,16 @@ fn raw_space(m: &ext4::rootfs::Ext4Mount, ino: u32) -> u64 {
     m.state().mount.read_inode(ino).expect("raw inode").i_blocks as u64 * 512
 }
 
+fn check_media(sb: &SuperBlock, disk: &Arc<dyn BlockDevice>, label: &str) {
+    sb.sync_fs(true).expect("checkpoint namespace quota image");
+    common::project_quota::check_image(&common::project_quota::snapshot(disk), label);
+}
+
 #[test]
 fn project_inherit_namespace_ops_account_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/proj", 123);
     assert_eq!(curinodes(&sb, qid), 1, "project dir transfer charges project 123");
@@ -141,17 +96,19 @@ fn project_inherit_namespace_ops_account_project_quota() {
     m.state().unlink_at(b"/proj/fifo").expect("unlink final name of a still-held inode");
     assert_eq!(m.state().lookup_path(b"/proj/fifo"), None, "the name goes immediately");
     assert_eq!(curinodes(&sb, qid), 6, "unlink of a HELD inode keeps its charge until eviction");
-    vfs::file::iput(file);
+    drop(file);
     assert_eq!(curinodes(&sb, qid), 5, "the last iput evicts the orphan and releases the charge");
 
     m.state().rmdir_at(b"/proj/subdir").expect("rmdir child");
     assert_eq!(curinodes(&sb, qid), 4, "cleanup leaves project dir plus retained symlink, fifo, and whiteout charged");
+    check_media(&sb, &disk, "namespace-ops");
 }
 
 #[test]
 fn project_inherit_vfs_inode_ops_account_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/iop-proj", 123);
     let dir = m.state().lookup_inode_any(b"/iop-proj").expect("lookup project dir");
@@ -193,14 +150,16 @@ fn project_inherit_vfs_inode_ops_account_project_quota() {
     assert_eq!(curinodes(&sb, qid), 5, "the charge survives an unlink that still has an i_count holder");
     // The last `iput`, evicting the inode and freeing it, is what actually
     // gives the charge back.
-    vfs::file::iput(file);
+    drop(file);
     assert_eq!(curinodes(&sb, qid), 4, "eviction on the last iput releases the inode charge");
+    check_media(&sb, &disk, "inode-ops");
 }
 
 #[test]
 fn project_inherit_slow_symlink_accounts_and_limits_project_space() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/slow-link", 123);
     let dir = m.state().lookup_inode_any(b"/slow-link").expect("lookup project dir");
@@ -242,12 +201,14 @@ fn project_inherit_slow_symlink_accounts_and_limits_project_space() {
     let after_limit = vfs::quota_getquota(&sb, limit_qid).expect("quota after blocked slow symlink");
     assert_eq!(after_limit.dqb_curinodes, before_limit.dqb_curinodes);
     assert_eq!(after_limit.dqb_curspace, before_limit.dqb_curspace);
+    check_media(&sb, &disk, "slow-symlink");
 }
 
 #[test]
 fn project_inherit_create_family_edquot_leaves_namespace_and_quota_unchanged() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/limit", 123);
     let before = vfs::quota_getquota(&sb, qid).expect("quota before limit");
@@ -273,12 +234,14 @@ fn project_inherit_create_family_edquot_leaves_namespace_and_quota_unchanged() {
     let after = vfs::quota_getquota(&sb, qid).expect("quota after failures");
     assert_eq!(after.dqb_curinodes, before.dqb_curinodes);
     assert_eq!(after.dqb_curspace, before.dqb_curspace);
+    check_media(&sb, &disk, "namespace-edquot");
 }
 
 #[test]
 fn project_inherit_vfs_inode_create_family_edquot_leaves_namespace_and_quota_unchanged() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/iop-limit", 123);
     let dir = m.state().lookup_inode_any(b"/iop-limit").expect("lookup project dir");
@@ -314,12 +277,14 @@ fn project_inherit_vfs_inode_create_family_edquot_leaves_namespace_and_quota_unc
     let after = vfs::quota_getquota(&sb, qid).expect("quota after failures");
     assert_eq!(after.dqb_curinodes, before.dqb_curinodes);
     assert_eq!(after.dqb_curspace, before.dqb_curspace);
+    check_media(&sb, &disk, "inode-edquot");
 }
 
 #[test]
 fn project_inherit_write_append_and_xattr_account_project_space() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/space", 123);
     let base = vfs::quota_getquota(&sb, qid).expect("quota after project dir");
@@ -358,17 +323,19 @@ fn project_inherit_write_append_and_xattr_account_project_space() {
         "the data and xattr blocks stay allocated until eviction");
 
     // Eviction and inode-free is the release point.
-    vfs::file::iput(file);
+    drop(file);
     let after = vfs::quota_getquota(&sb, qid).expect("quota after eviction");
     assert_eq!(after.dqb_curspace, base.dqb_curspace);
     assert_eq!(after.dqb_curinodes, base.dqb_curinodes);
     assert_eq!(m.state().mount.state_free_blocks(), free_blocks_before_file_data);
+    check_media(&sb, &disk, "space-release");
 }
 
 #[test]
 fn project_inherit_rename_overwrite_releases_replaced_project_usage() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let disk = common::project_quota::disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(123);
     set_project_dir(&m, b"/replace", 123);
     let base = vfs::quota_getquota(&sb, qid).expect("quota after project dir");
@@ -398,4 +365,5 @@ fn project_inherit_rename_overwrite_releases_replaced_project_usage() {
     let after = vfs::quota_getquota(&sb, qid).expect("quota after rename overwrite");
     assert_eq!(after.dqb_curinodes, base.dqb_curinodes + 1);
     assert_eq!(after.dqb_curspace, base.dqb_curspace + src_space);
+    check_media(&sb, &disk, "rename-overwrite");
 }

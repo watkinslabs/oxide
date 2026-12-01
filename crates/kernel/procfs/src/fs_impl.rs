@@ -28,7 +28,7 @@ impl ProcfsFs {
     /// Build a procfs instance for one mount. # C: O(N static files)
     pub fn new(info: crate::fs_info::ProcFsInfo, user_ns: namespace_identity::NamespaceRef) -> Self {
         let info = Arc::new(info);
-        ProcfsFs { root: crate::static_files::build_root(Arc::clone(&info), user_ns), info }
+        ProcfsFs { root: Arc::clone(&vfs::InodeHold::adopt(crate::static_files::build_root(Arc::clone(&info), user_ns))), info }
     }
 
     /// # C: O(1)
@@ -97,7 +97,7 @@ impl vfs::fs::FileSystem for ProcfsFs {
     /// `ProcRootInode::lookup` + `ProcPidDirInode::lookup` — no whole-path
     /// synthesis.
     /// # C: O(1)
-    fn root(&self) -> Option<vfs::InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 
     /// Publish this mount's identity where the reference keeps it — the
     /// superblock's private slot (`sb->s_fs_info`, read back through

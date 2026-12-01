@@ -197,6 +197,12 @@ impl<I: IrqGate> Reclaim<I> {
     /// both terminal transitions, preventing a PFN from being put on another
     /// queue by mistake. # C: O(1); # Lk: TaskList
     pub fn isolate(&self, meta: &PageMetaArr, lru: Lru) -> Result<Option<Isolation>, ReclaimError> {
+        self.isolate_with_pin(meta, lru, false)
+    }
+
+    /// Optionally transfer a live physical reference to the reclaim owner while
+    /// the LRU gate still excludes final unlink. # C: O(N_scanned)
+    pub(crate) fn isolate_with_pin(&self, meta: &PageMetaArr, lru: Lru, pin: bool) -> Result<Option<Isolation>, ReclaimError> {
         let mut q = self.q.lock_irqsave::<I>();
         let Some(pfn) = q.q[lru.index()].pop_front(meta)? else { return Ok(None); };
         q.scanned += 1;
@@ -205,6 +211,10 @@ impl<I: IrqGate> Reclaim<I> {
         if !lru.class_matches(flags) { return Err(ReclaimError::Class); }
         if reclaim_state(flags) != (ReclaimPageState::OnLru { active: lru.active(), unevictable: lru.unevictable() }) {
             return Err(ReclaimError::State);
+        }
+        if pin && !meta.try_get_live_ref(pfn) {
+            q.q[lru.index()].push_back(meta, pfn)?;
+            return Ok(None);
         }
         page.flags.fetch_update(core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire, |raw| {
             let current = PageFlags::from_bits_retain(raw);
@@ -223,6 +233,12 @@ impl<I: IrqGate> Reclaim<I> {
     /// must never reclaim an unrelated cgroup merely because it happened to
     /// be older on the global LRU. # C: O(N_lru); # Lk: TaskList
     pub fn isolate_memcg(&self, meta: &PageMetaArr, lru: Lru, memcg: u64) -> Result<Option<Isolation>, ReclaimError> {
+        self.isolate_memcg_with_pin(meta, lru, memcg, false)
+    }
+
+    /// Optionally transfer a live physical reference to the reclaim owner while
+    /// the LRU gate still excludes final unlink. # C: O(N_scanned)
+    pub(crate) fn isolate_memcg_with_pin(&self, meta: &PageMetaArr, lru: Lru, memcg: u64, pin: bool) -> Result<Option<Isolation>, ReclaimError> {
         let mut q = self.q.lock_irqsave::<I>();
         let entries = q.q[lru.index()].len();
         for _ in 0..entries {
@@ -233,6 +249,10 @@ impl<I: IrqGate> Reclaim<I> {
                 || reclaim_state(flags) != (ReclaimPageState::OnLru { active: lru.active(), unevictable: lru.unevictable() })
             { return Err(if lru.class_matches(flags) { ReclaimError::State } else { ReclaimError::Class }); }
             if page.memcg.load(core::sync::atomic::Ordering::Acquire) != memcg {
+                q.q[lru.index()].push_back(meta, pfn)?;
+                continue;
+            }
+            if pin && !meta.try_get_live_ref(pfn) {
                 q.q[lru.index()].push_back(meta, pfn)?;
                 continue;
             }
@@ -255,6 +275,12 @@ impl<I: IrqGate> Reclaim<I> {
     /// PFN; this operation exists only for a caller that already owns a VMA
     /// range and has identified a resident target. # C: O(1); # Lk: TaskList
     pub fn isolate_anon_pfn(&self, meta: &PageMetaArr, pfn: Pfn) -> Result<Option<Isolation>, ReclaimError> {
+        self.isolate_anon_pfn_with_pin(meta, pfn, false)
+    }
+
+    /// Optionally transfer a live physical reference to the reclaim owner while
+    /// the LRU gate still excludes final unlink. # C: O(N_scanned)
+    pub(crate) fn isolate_anon_pfn_with_pin(&self, meta: &PageMetaArr, pfn: Pfn, pin: bool) -> Result<Option<Isolation>, ReclaimError> {
         let page = meta.get(pfn).ok_or(ReclaimError::OutOfRange)?;
         let mut q = self.q.lock_irqsave::<I>();
         let flags = PageFlags::from_bits_retain(page.flags.load(core::sync::atomic::Ordering::Acquire));
@@ -266,6 +292,7 @@ impl<I: IrqGate> Reclaim<I> {
             ReclaimPageState::NotOnLru | ReclaimPageState::Isolated { .. } => return Ok(None),
             _ => return Err(ReclaimError::Class),
         };
+        if pin && !meta.try_get_live_ref(pfn) { return Ok(None); }
         q.q[lru.index()].remove(meta, pfn)?;
         q.scanned += 1;
         page.flags.fetch_update(core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire, |raw| {

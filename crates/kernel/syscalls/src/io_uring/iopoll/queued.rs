@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use syscall::errno::Errno;
 use vfs::file_ops::{DirectIo, DirectSubmit};
-use vfs::File;
+
 
 use sync::{Spinlock, TaskList as QueuedLockClass};
 
@@ -200,7 +200,7 @@ fn gather(sink: &Sink, len: usize) -> Result<Vec<u8>, Errno> {
 /// many actually landed, which is what the completion reports: a caller told it
 /// read more bytes than reached its buffer would act on data that is not there.
 /// # C: O(n)
-fn scatter(sink: &Sink, root_pa: u64, src: &[u8]) -> usize {
+fn scatter(sink: &Sink, mm: Option<&vmm::AddressSpace>, src: &[u8]) -> usize {
     match sink {
         // The walk itself — segment order, the short-write stop, the bytes
         // reported — is in `abi::iopoll::scatter_segments`, away from the
@@ -208,7 +208,8 @@ fn scatter(sink: &Sink, root_pa: u64, src: &[u8]) -> usize {
         // left here is the write.
         Sink::User(segs) => crate::io_uring_abi::iopoll::scatter_segments(segs, src.len(), |va, at, n| {
             // SAFETY: the request holds the submitter's AddressSpace Arc for its whole life, so `root_pa` names live page tables; write_foreign_user refuses non-writable leaves and stops at the first unmapped one.
-            unsafe { pmm::user_as::write_foreign_user(root_pa, va, &src[at..at + n]) }
+            let Some(mm) = mm else { return 0; };
+            unsafe { pmm::user_as::write_foreign_user(mm, va, &src[at..at + n]) }
         }),
         Sink::Fixed { buf, off } => {
             let mut at = 0usize;
@@ -325,7 +326,7 @@ fn try_prepare(req: &Arc<IoReq>) -> Result<(), Errno> {
 }
 
 /// The description an entry names, in the submitting task. # C: O(1)
-fn resolve(fd: i32) -> Result<Arc<File>, Errno> {
+fn resolve(fd: i32) -> Result<vfs::FileRef, Errno> {
     let cur = sched::live::current().ok_or(Errno::Ebadf)?;
     // SAFETY: running task on this CPU in the submission path; sole reader of the fd_table slot, which is not mutated across this read.
     let fdt = (unsafe { cur.fd_table_ref() }).ok_or(Errno::Ebadf)?;
@@ -452,14 +453,8 @@ impl<'a> ReapSet for LiveSet<'a> {
         let q = { let g = r.inner.lock(); g.iopoll_io.clone() };
         let Some(q) = q else { return 0 };
         let src = &self.buf[..core::cmp::min(delivered, self.buf.len())];
-        let root = r.owner.mm.as_ref().map(|m| m.root_pa());
-        match (&q.sink, root) {
-            (Sink::Fixed { .. } | Sink::FixedVec(_), _) => scatter(&q.sink, 0, src),
-            (Sink::User(_), Some(root)) => scatter(&q.sink, root, src),
-            // No address space to write into: the submitter is gone, so the
-            // bytes have nowhere to land.
-            (Sink::User(_), None) => 0,
-        }
+        let Some(owner) = r.owner() else { return 0 };
+        scatter(&q.sink, owner.mm.as_ref().map(|pin| &**pin.mm()), src)
     }
 
     /// # C: O(N_queued)

@@ -9,6 +9,7 @@ Three pseudo-FSes that present kernel state as a tree of files. Surface defined 
 ## 2 Invariants (frozen)
 
 1. `/proc/<pid>/` exists ⇔ task with that pid is alive (or a zombie awaiting reap).
+   Kernel-thread identity in `stat` flags and `status` Kthread comes from the task's canonical birth identity. An absent user mm during exit does not turn a user task into a kernel thread.
 2. `/sys/class/<class>/<name>` is a symlink into `/sys/devices/...` for the canonical device path.
 3. Every `/dev/<n>` node corresponds to a device registered with `Drv` (`35`); unregister removes node.
 4. Reads from `/proc` and `/sys` files: data snapshot taken at first `read`; consistent across the read sequence (until next `open`).

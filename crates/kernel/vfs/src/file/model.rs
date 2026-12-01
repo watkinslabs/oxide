@@ -11,16 +11,35 @@ use crate::inode::InodeRef;
 use crate::namei::Cred;
 use crate::types::{FileType, OpenFlags};
 
-use super::{fire_open_hook, fasync_register, fasync_unregister, fmode_from_flags, File, FileCred, FileRaState, Fmode, DEFAULT_RA_PAGES, O_ASYNC, SETFL_MASK};
+use super::{FileHandle, FileRef, fire_open_hook, fasync_register, fasync_unregister, fmode_from_flags, File, FileCred, FileRaState, Fmode, DEFAULT_RA_PAGES, O_ASYNC, SETFL_MASK};
 
 impl File {
+    /// Stable address for open-description identity consumers. # C: O(1)
+    pub fn identity(&self) -> usize { self as *const File as usize }
+
     /// Anonymous-inode / early-boot constructor: no vfsmount (`mnt_id=0`)
     /// and root credentials. Used by every anon fd (pipe/eventfd/socket/
     /// memfd/timerfd/…) where there is no mount the file was opened
     /// through — exactly Linux's `anon_inode` files.
     /// # C: O(1)
-    pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> Arc<Self> {
-        Self::new_at(inode, dentry, flags, 0, FileCred::root())
+    pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> FileRef {
+        Self::new_anonymous(inode, dentry, flags, FileCred::root())
+    }
+
+    /// Construct an anonymous description with explicit opener credentials. # C: O(1)
+    pub fn new_anonymous(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags, cred: FileCred) -> FileRef {
+        let f_op = inode.i_fop().clone();
+        Self::new_owned(inode, dentry, flags, None, cred, f_op)
+    }
+
+    /// Open through the already-owned path, including after namespace detach. # C: O(1)
+    pub fn new_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred) -> FileRef {
+        Self::new_path_fop(path, flags, cred, path.inode().i_fop().clone())
+    }
+
+    /// Bind an overriding operation table while retaining the original path. # C: O(1)
+    pub fn new_path_fop(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred, f_op)
     }
 
     /// Full `f_path`-carrying constructor (Linux `struct file` with
@@ -35,7 +54,7 @@ impl File {
         flags: OpenFlags,
         mnt_id: u64,
         cred: FileCred,
-    ) -> Arc<Self> {
+    ) -> crate::KResult<FileRef> {
         // D2: default binding snapshots `inode->i_fop` into `file->f_op`.
         let f_op = inode.i_fop().clone();
         Self::new_at_fop(inode, dentry, flags, mnt_id, cred, f_op)
@@ -66,7 +85,15 @@ impl File {
         mnt_id: u64,
         cred: FileCred,
         f_op: Arc<dyn FileOps>,
-    ) -> Arc<Self> {
+    ) -> crate::KResult<FileRef> {
+        let pin = if mnt_id == 0 { None } else {
+            Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
+        };
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op))
+    }
+
+    fn new_owned(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags,
+        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
         fire_open_hook(&inode, &dentry);
         let mut f_mode = fmode_from_flags(flags);
         // FMODE_LSEEK/PREAD/PWRITE (Linux `do_dentry_open`): a seekable backing
@@ -104,11 +131,12 @@ impl File {
         if super::open::read_ref_for(f_mode) { inode.i_readcount_inc(); }
         let inode_wb_err = inode.wb_err().sample();
         let sb_wb_err = inode.i_sb().map_or(0, |sb| sb.s_wb_err.sample());
-        Arc::new(Self {
+        FileHandle::new(Self {
+            retirement: super::cleanup::new_link(),
             inode,
             f_op,
             dentry,
-            mnt_id,
+            mnt,
             f_mode,
             f_cred: cred,
             private_data: AtomicU64::new(0),
@@ -145,15 +173,6 @@ impl File {
         })
     }
 
-    /// `f_count` snapshot (Linux `atomic_long_read(&file->f_count)`): the
-    /// number of open-file-description references currently alive — fd-table
-    /// slots, dups, and in-flight `get_file` takers all count. The reference
-    /// count IS the backing `Arc<File>` strong count; the LAST one to drop
-    /// (its `fput`) runs the backend release hook chain exactly once. `1`
-    /// means this is the sole owner. Advisory under concurrent get_file/fput.
-    /// # C: O(1)
-    pub fn f_count(self: &Arc<Self>) -> usize { Arc::strong_count(self) }
-
     /// `f_inode` cache (Linux `file->f_inode`). # C: O(1)
     pub fn inode(&self) -> &InodeRef { &self.inode }
 
@@ -164,10 +183,10 @@ impl File {
     pub fn dentry(&self) -> &Arc<Dentry> { &self.dentry }
 
     /// `f_path` = (vfsmount id, dentry) per Linux `struct path`. # C: O(1)
-    pub fn f_path(&self) -> (u64, &Arc<Dentry>) { (self.mnt_id, &self.dentry) }
+    pub fn f_path(&self) -> (u64, &Arc<Dentry>) { (self.mnt_id(), &self.dentry) }
 
     /// The id of the vfsmount this file was opened through; 0 = anon. # C: O(1)
-    pub fn mnt_id(&self) -> u64 { self.mnt_id }
+    pub fn mnt_id(&self) -> u64 { self.mnt.as_ref().map_or(0, |pin| pin.mount().mnt_id) }
 
     /// Sandbox rights recorded at open. # C: O(1)
     pub fn landlock_access(&self) -> u64 { self.landlock_access.load(Ordering::Acquire) }
@@ -176,23 +195,22 @@ impl File {
     /// on the open path, before the fd is installed. # C: O(1)
     pub fn set_landlock_access(&self, a: u64) { self.landlock_access.store(a, Ordering::Release); }
 
-    /// Resolve `f_path.mnt` to its `Mount`, if still mounted. # C: O(log N)
+    /// Original mount, retained across namespace detachment. # C: O(1)
     pub fn vfsmount(&self) -> Option<Arc<crate::mount::Mount>> {
-        if self.mnt_id == 0 { return None; }
-        crate::mount::mount_by_id(self.mnt_id)
+        self.mnt.as_ref().map(|pin| pin.mount().clone())
     }
 
-    /// True iff a write through this open file description must be refused
-    /// `EROFS` because its mount or backing superblock is read-only (Linux
-    /// `mnt_want_write` → `__mnt_want_write` + `sb_rdonly`). Reads the mount
-    /// the file was opened THROUGH (the captured `f_path.vfsmount`, recovered
-    /// by `mnt_id`) — O(1) by mount-id lookup — instead of re-deriving the
-    /// absolute pathname and re-walking it on every write, which could resolve
-    /// a DIFFERENT mount than the one the file was opened through if the tree
-    /// changed since open. An anon file (`mnt_id == 0`: pipe/socket/eventfd/…)
-    /// has no vfsmount and is never mount-RO-blocked; its backend governs
-    /// writability directly.
-    /// # C: O(log N)
+    /// Borrow the original mount reference for an owning path snapshot. # C: O(1)
+    pub fn mount_pin(&self) -> Option<&crate::mount::MountPin> { self.mnt.as_ref() }
+
+    /// Admit mutation through the original mount, including after detach. # C: O(1) or sleeps
+    pub fn mount_write_guard(&self) -> crate::KResult<crate::mount::MountWriteGuard> {
+        crate::mount::mount_write_guard_pin(self.mnt.clone())
+    }
+
+    /// Refuse writes when the retained mount or its superblock is read-only.
+    /// The original attachment remains authoritative after namespace detach.
+    /// Anonymous and special files leave admission to their backend. # C: O(1)
     pub(super) fn mnt_readonly(&self) -> bool {
         // Linux `mnt_want_write` protects filesystem data. Character and block
         // device writes are driver operations and remain valid on a read-only
@@ -294,14 +312,6 @@ impl File {
         self.f_op.can_poll(self)
     }
 
-    /// `file_operations->fasync` dispatch for this open file description.
-    /// Backends that support async notification adjust `FASYNC` themselves,
-    /// matching Linux's `f_op->fasync` ownership of the flag transition.
-    /// # C: backend-dependent
-    pub fn fasync(self: &Arc<Self>, fd: i32, on: bool) -> crate::KResult<()> {
-        self.f_op.fasync_file(fd, self, on)
-    }
-
     /// Int-valued `file_operations->unlocked_ioctl` dispatch for queue queries.
     /// # C: backend-dependent
     pub fn ioctl_int(&self, cmd: crate::IoctlIntCmd) -> crate::KResult<u32> {
@@ -317,26 +327,6 @@ impl File {
         cmd: crate::FileIoctlCmd,
     ) -> crate::KResult<crate::FileIoctlReply> {
         self.f_op.unlocked_ioctl(self, idmap, cred, cmd)
-    }
-
-    /// Generic `fasync_helper` state transition for async-capable backends.
-    /// Unsupported files never reach this; their `f_op->fasync` default returns
-    /// `ENOTTY`, so no registry entry is published by accident. # C: O(1)
-    pub fn set_fasync_state(self: &Arc<Self>, fd: i32, on: bool) {
-        let mut fl = self.flags();
-        let async_flag = OpenFlags::from_bits_retain(O_ASYNC);
-        if on {
-            // `fasync_insert_entry` records the descriptor BEFORE the list link,
-            // so the first readiness signal already reports the right `si_fd`.
-            self.set_fasync_fd(fd);
-            fl |= async_flag;
-            self.set_flags(fl);
-            fasync_register(self);
-        } else {
-            fl &= !async_flag;
-            self.set_flags(fl);
-            fasync_unregister(self);
-        }
     }
 
     /// Run `file_operations->open` after this open file description exists.
@@ -460,3 +450,42 @@ impl File {
     }
 }
 mod readahead_methods;
+
+impl FileHandle {
+    /// `f_count` snapshot (Linux `atomic_long_read(&file->f_count)`): the
+    /// number of open-file-description references currently alive — fd-table
+    /// slots, dups, and in-flight `get_file` takers all count. The reference
+    /// count IS the logical `FileRef` strong count; the LAST one to drop
+    /// (its `fput`) runs the backend release hook chain exactly once. `1`
+    /// means this is the sole owner. Advisory under concurrent get_file/fput.
+    /// # C: O(1)
+    pub fn f_count(self: &Arc<Self>) -> usize { Arc::strong_count(self) }
+
+    /// `file_operations->fasync` dispatch for this open file description.
+    /// Backends that support async notification adjust `FASYNC` themselves,
+    /// matching Linux's `f_op->fasync` ownership of the flag transition.
+    /// # C: backend-dependent
+    pub fn fasync(self: &Arc<Self>, fd: i32, on: bool) -> crate::KResult<()> {
+        self.f_op.fasync_file(fd, self, on)
+    }
+
+    /// Generic `fasync_helper` state transition for async-capable backends.
+    /// Unsupported files never reach this; their `f_op->fasync` default returns
+    /// `ENOTTY`, so no registry entry is published by accident. # C: O(1)
+    pub fn set_fasync_state(self: &Arc<Self>, fd: i32, on: bool) {
+        let mut fl = self.flags();
+        let async_flag = OpenFlags::from_bits_retain(O_ASYNC);
+        if on {
+            // `fasync_insert_entry` records the descriptor BEFORE the list link,
+            // so the first readiness signal already reports the right `si_fd`.
+            self.set_fasync_fd(fd);
+            fl |= async_flag;
+            self.set_flags(fl);
+            fasync_register(self);
+        } else {
+            fl &= !async_flag;
+            self.set_flags(fl);
+            fasync_unregister(self);
+        }
+    }
+}

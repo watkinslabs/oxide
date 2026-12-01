@@ -58,7 +58,7 @@ pub struct UnixMsgPair {
 
 pub struct UnixMsg {
     pub payload: Vec<u8>,
-    pub fds: Vec<Arc<vfs::File>>,
+    pub fds: Vec<vfs::FileRef>,
     pub(crate) rights: Option<GcRights>,
     /// Sender (pid, uid, gid) captured at send time for SO_PASSCRED /
     /// SCM_CREDENTIALS. Per-MESSAGE (not the shared per-end cred slot) so a
@@ -198,7 +198,7 @@ impl UnixMsgPair {
 
     /// Enqueue one message plus SCM_RIGHTS files from `end`.
     /// # C: O(payload.len())
-    pub fn send_with_fds(&self, end: UnixEnd, payload: &[u8], fds: Vec<Arc<vfs::File>>) -> Result<usize, UnixMsgError> {
+    pub fn send_with_fds(&self, end: UnixEnd, payload: &[u8], fds: Vec<vfs::FileRef>) -> Result<usize, UnixMsgError> {
         self.send_with_rights(end, payload, GcRights::from_files(fds))
     }
 

@@ -162,7 +162,7 @@ pub fn sys_inotify_add_watch(args: &syscall::SyscallArgs) -> i64 {
     let s = match read_watch_path(path_p) { Ok(s) => s, Err(rv) => return rv };
     let no_follow = (mask & IN_DONT_FOLLOW) != 0;
     let only_dir = (mask & IN_ONLYDIR) != 0;
-    let inode = match resolve_watch_path(&s, no_follow, only_dir) {
+    let path = match resolve_watch_path(&s, no_follow, only_dir) {
         Ok(i) => i,
         Err(rv) => {
             #[cfg(feature = "debug-inotify")]
@@ -176,9 +176,10 @@ pub fn sys_inotify_add_watch(args: &syscall::SyscallArgs) -> i64 {
             return rv;
         }
     };
-    let key = inode_key(&inode);
+    let inode = path.inode();
+    let key = inode_key(inode);
     let is_dir = inode.file_type() == FileType::Directory;
-    match add_or_update_watch(&inotify, key, inode.fsid(), mask, is_dir, Some(&inode)) {
+    match add_or_update_watch(&inotify, key, inode.fsid(), mask, is_dir, Some(inode)) {
         Ok(wd) => {
             // The other half of the lifecycle the ENOENT arm above records: a
             // dispatch that matches nothing is only explicable next to the
@@ -422,7 +423,7 @@ pub fn sys_fanotify_mark(args: &syscall::SyscallArgs) -> i64 {
     let bits = mask & FAN_ALL_EVENT_BITS;
     if bits == 0 { return -(Errno::Einval.as_i32() as i64); }
     let s = match read_watch_path(path_p) { Ok(s) => s, Err(rv) => return rv };
-    let inode = match resolve_watch_path(&s, flags & FAN_MARK_DONT_FOLLOW != 0, false) {
+    let path = match resolve_watch_path(&s, flags & FAN_MARK_DONT_FOLLOW != 0, false) {
         Ok(i) => i,
         Err(rv) => {
             #[cfg(feature = "debug-inotify")]
@@ -430,6 +431,7 @@ pub fn sys_fanotify_mark(args: &syscall::SyscallArgs) -> i64 {
             return rv;
         }
     };
+    let inode = path.inode();
     if flags & FAN_MARK_ONLYDIR != 0 && inode.file_type() != FileType::Directory {
         return -(Errno::Enotdir.as_i32() as i64);
     }
@@ -438,16 +440,16 @@ pub fn sys_fanotify_mark(args: &syscall::SyscallArgs) -> i64 {
     // namespace itself, so a path that is not a mount-namespace node names no
     // object at all and the call is rejected.
     if scope == MarkScope::MountNamespace {
-        let Some(ns) = mnt_ns_from_inode(&inode) else {
+        let Some(ns) = mnt_ns_from_inode(inode) else {
             return -(Errno::Einval.as_i32() as i64);
         };
         return apply_mark_ns(&inotify, scope, 0, 0, ns, bits,
                              flags & FAN_MARK_ADD != 0, ignored, flags, None, None);
     }
     if scope == MarkScope::Inode {
-        return apply_inode_mark(&inotify, &inode, bits, flags & FAN_MARK_ADD != 0, ignored, flags);
+        return apply_inode_mark(&inotify, inode, bits, flags & FAN_MARK_ADD != 0, ignored, flags);
     }
-    let (key, fsid) = (inode_key(&inode), inode.fsid());
+    let (key, fsid) = (inode_key(inode), inode.fsid());
     apply_mark(&inotify, scope, key, fsid, bits, flags & FAN_MARK_ADD != 0, ignored, flags)
 }
 

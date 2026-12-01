@@ -7,11 +7,13 @@
 
 use vfs::{KResult, VfsError};
 
-use super::{DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour, DEFAULT_COMMIT_SECS, DEFAULT_LI_WAIT_MULT,
+use super::{DataErrorPolicy, DataMode, DaxMode, ErrorsPolicy, Ext4Behaviour, DEFAULT_COMMIT_SECS, DEFAULT_LI_WAIT_MULT,
             MAX_COMMIT_SECS, MAX_JOURNAL_IOPRIO};
 
 pub const OPT_ERRORS: &str = "errors";
 pub const OPT_DATA: &str = "data";
+pub const OPT_DATA_ERR: &str = "data_err";
+pub const OPT_ABORT: &str = "abort";
 pub const OPT_COMMIT: &str = "commit";
 pub const OPT_JOURNAL_IOPRIO: &str = "journal_ioprio";
 pub const OPT_MAX_DIR_SIZE_KB: &str = "max_dir_size_kb";
@@ -65,6 +67,12 @@ impl Ext4Behaviour {
         match key {
             OPT_ERRORS => self.errors = ErrorsPolicy::from_name(value(val)?).ok_or(VfsError::Einval)?,
             OPT_DATA => self.data = DataMode::from_name(value(val)?).ok_or(VfsError::Einval)?,
+            OPT_DATA_ERR => self.data_error = match value(val)? {
+                "abort" => DataErrorPolicy::Abort,
+                "ignore" => DataErrorPolicy::Ignore,
+                _ => return Err(VfsError::Einval),
+            },
+            OPT_ABORT => { flag(val)?; self.force_abort = true; }
             OPT_COMMIT => {
                 let n = number(value(val)?)?;
                 // Zero does not mean "never commit"; it means "the default".
@@ -89,6 +97,10 @@ impl Ext4Behaviour {
             OPT_NODISCARD => { flag(val)?; self.discard = false; }
             OPT_DELALLOC => { flag(val)?; self.delalloc = true; }
             OPT_NODELALLOC => { flag(val)?; self.delalloc = false; }
+            "grpid" | "bsdgroups" => { flag(val)?; self.grpid = true; }
+            "nogrpid" | "sysvgroups" => { flag(val)?; self.grpid = false; }
+            "bsddf" => { flag(val)?; self.minix_df = false; }
+            "minixdf" => { flag(val)?; self.minix_df = true; }
             OPT_BLOCK_VALIDITY => { flag(val)?; self.block_validity = true; }
             OPT_NOBLOCK_VALIDITY => { flag(val)?; self.block_validity = false; }
             // Two spellings of one answer: do not replay the journal.

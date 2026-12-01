@@ -8,7 +8,6 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use syscall::errno::Errno;
-use hal::USER_VA_END;
 
 // The VfsError->errno table lives UNGATED at the crate root (`crate::vfs_errno`)
 // so every module that reports a VFS failure is compiled — and testable —
@@ -101,24 +100,21 @@ pub(crate) fn trace_logind_dev(op: &'static [u8], path: &str, rv: i64) {
 /// whether it names the empty path from the returned buffer.
 /// # C: O(strlen)
 pub(crate) fn read_user_path_allow_empty(ptr: u64) -> Result<String, i64> {
-    if ptr == 0 || ptr >= USER_VA_END {
-        return Err(-(Errno::Efault.as_i32() as i64));
+    read_user_path_buffered(ptr, &mut [0; 64]).map(alloc::borrow::Cow::into_owned)
+}
+
+/// Borrow the imported name while the path walk is active. # C: O(length)
+pub(crate) fn read_user_path_buffered(ptr: u64, buf: &mut [u8; 64]) -> Result<alloc::borrow::Cow<'_, str>, i64> {
+    use alloc::borrow::Cow;
+    match uaccess::strndup_user_buffered(ptr, vfs::path::PATH_MAX as u64, buf)
+        .map_err(|e| -(e.as_i32() as i64))? {
+        Cow::Borrowed(bytes) => Ok(match core::str::from_utf8(bytes) {
+            Ok(path) => Cow::Borrowed(path),
+            Err(_) => Cow::Owned(vfs::path_from_bytes(bytes)),
+        }),
+        Cow::Owned(bytes) => Ok(Cow::Owned(String::from_utf8(bytes)
+            .unwrap_or_else(|bad| vfs::path_from_bytes(bad.as_bytes())))),
     }
-    const EMBEDDED_NAME_MAX: usize = 32;
-    let mut embedded = [0u8; EMBEDDED_NAME_MAX];
-    let inline_len = uaccess::strncpy_from_user_into(&mut embedded, ptr)
-        .map_err(|e| -(e.as_i32() as i64))?;
-    if inline_len < EMBEDDED_NAME_MAX {
-        let path = vfs::path_from_bytes(&embedded[..inline_len]);
-        vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
-        return Ok(path);
-    }
-    let bytes = devfs::read_user_cstr(ptr, vfs::path::PATH_MAX)
-        .ok_or(-(Errno::Efault.as_i32() as i64))?;
-    let path = vfs::path_from_bytes(&bytes);
-    // No NUL within PATH_MAX bytes → pathname too long (Linux ENAMETOOLONG).
-    vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
-    Ok(path)
 }
 
 /// Read a user-space pathname with the full Linux errno contract:
@@ -144,36 +140,10 @@ pub(crate) fn read_user_path(ptr: u64) -> Result<String, i64> {
 /// after `getname`, it does not round-trip through a UTF-8 string.
 /// # C: O(strlen)
 pub(crate) fn read_user_path_bytes(ptr: u64) -> Result<Vec<u8>, i64> {
-    if ptr == 0 || ptr >= USER_VA_END {
-        return Err(-(Errno::Efault.as_i32() as i64));
-    }
-    let bytes = devfs::read_user_cstr(ptr, vfs::path::PATH_MAX)
-        .ok_or(-(Errno::Efault.as_i32() as i64))?;
-    if bytes.is_empty() {
-        return Err(-(Errno::Enoent.as_i32() as i64));
-    }
-    let path = vfs::path_from_bytes(&bytes);
-    vfs::path::check_path_len(&path).map_err(errno_from_vfs)?;
+    let bytes = uaccess::strndup_user(ptr, vfs::path::PATH_MAX as u64)
+        .map_err(|e| -(e.as_i32() as i64))?;
+    if bytes.is_empty() { return Err(-(Errno::Enoent.as_i32() as i64)); }
     Ok(bytes)
-}
-
-pub(crate) fn dev_major(dev: u64) -> u32 {
-    (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)) as u32
-}
-
-pub(crate) fn dev_minor(dev: u64) -> u32 {
-    ((dev & 0xff) | ((dev >> 12) & !0xff)) as u32
-}
-
-/// Encode a filesystem identity into Linux `dev_t`. The source identity is
-/// owned by the filesystem (`Inode::fsid()`); this helper only gives it the
-/// ABI shape expected by stat/statx.
-/// # C: O(1)
-pub(crate) fn fsid_to_dev(fsid: u64) -> u64 {
-    // Single source of truth in `vfs::fsid_to_dev` so autofs OPENMOUNT (which
-    // must reproduce the `st_dev` userspace stat'd) can never drift from the
-    // value this stat path encodes.
-    vfs::fsid_to_dev(fsid)
 }
 
 /// Boot diagnostic for namespace mutation failures during systemd setup.
@@ -320,7 +290,7 @@ pub(crate) fn resolve_rename_parent_at(dirfd: i32, raw: &str)
 /// Render a resolved parent path for hooks/diagnostics. Display only; never
 /// feed the result back into authority decisions. # C: O(depth)
 pub(crate) fn render_parent_path(parent: &vfs::VfsPath) -> String {
-    vfs::mount::render_path_for_mount(parent.mnt_id, &parent.dentry)
+    vfs::mount::render_path_for_mount(parent.mnt_id(), parent.dentry())
 }
 
 /// Render `parent/leaf` for Landlock/logging from exact parent identity.
@@ -339,53 +309,46 @@ pub(crate) fn render_child_path(parent: &vfs::VfsPath, leaf: &str) -> String {
 /// True if `leaf` exists below the exact parent dentry. This replaces whole-path
 /// string re-walks for create EEXIST ordering. # C: O(1) expected + fs lookup
 pub(crate) fn child_exists(parent: &vfs::VfsPath, leaf: &str) -> Result<bool, i64> {
-    if let Some(d) = vfs::d_lookup(&parent.dentry, leaf) {
+    if let Some(d) = vfs::d_lookup(parent.dentry(), leaf) {
         return Ok(d.inode().is_some());
     }
-    match parent.inode.lookup(leaf) {
+    match parent.inode().lookup(leaf) {
         Ok(_) => Ok(true),
         Err(vfs::VfsError::Enoent) => Ok(false),
         Err(e) => Err(errno_from_vfs(e)),
     }
 }
 
-/// Lookup a child inode below an exact parent. `None` means a real negative
-/// result; other lookup failures preserve their errno. # C: O(1) expected + fs lookup
-pub(crate) fn child_inode(parent: &vfs::VfsPath, leaf: &str) -> Result<Option<vfs::InodeRef>, i64> {
-    if let Some(d) = vfs::d_lookup(&parent.dentry, leaf) {
-        return Ok(d.inode());
+/// Resolve the child once under its exact parent. A negative dentry or ENOENT
+/// is absent; other backend errors retain their errno. # C: O(lookup)
+pub(crate) fn lookup_child_dentry(parent: &vfs::VfsPath, leaf: &str)
+    -> Result<Option<Arc<vfs::Dentry>>, i64>
+{
+    if let Some(d) = vfs::d_lookup(parent.dentry(), leaf) {
+        return Ok(d.inode().is_some().then_some(d));
     }
-    match parent.inode.lookup(leaf) {
-        Ok(i) => Ok(Some(i)),
+    match parent.inode().lookup(leaf) {
+        Ok(i) => Ok(Some(vfs::d_add(parent.dentry(), leaf, i))),
         Err(vfs::VfsError::Enoent) => Ok(None),
         Err(e) => Err(errno_from_vfs(e)),
     }
 }
 
-/// Capture the positive child dentry under an already-resolved parent, without
-/// rendering/re-walking the full path. Used before unlink/rmdir so the VFS tail
-/// can update the exact alias the backend removed. # C: O(1) expected + fs lookup
+/// Best-effort capture for callers whose operation resolves its own errno. # C: O(lookup)
 pub(crate) fn child_dentry(parent: &vfs::VfsPath, leaf: &str) -> Option<Arc<vfs::Dentry>> {
-    match vfs::d_lookup(&parent.dentry, leaf) {
-        Some(d) if d.inode().is_some() => Some(d),
-        Some(_) => None,
-        None => match parent.inode.lookup(leaf) {
-            Ok(i) => Some(vfs::d_add(&parent.dentry, leaf, i)),
-            Err(_) => None,
-        },
-    }
+    lookup_child_dentry(parent, leaf).ok().flatten()
 }
 
 /// Read-only check by the already-resolved owning mount. # C: O(log N)
 pub(crate) fn parent_mount_readonly(parent: &vfs::VfsPath) -> bool {
-    vfs::mount::mount_by_id(parent.mnt_id)
+    parent.mount_pin().map(|pin| pin.mount())
         .map(|m| (m.flags() & vfs::mount::MNT_RDONLY) != 0)
         .unwrap_or(false)
 }
 
 /// Drop stale child cache by object parent, not rendered pathname. # C: O(1)
 pub(crate) fn drop_child_cache(parent: &vfs::VfsPath, leaf: &str) {
-    vfs::d_drop_child(&parent.dentry, leaf);
+    vfs::d_drop_child(parent.dentry(), leaf);
 }
 
 /// Resolve a user AF_UNIX sockaddr path to the kernel rendezvous key. Abstract
@@ -399,12 +362,12 @@ pub(crate) fn resolve_unix_addr(path: alloc::vec::Vec<u8>) -> Result<net::UnixAd
     let decoded = vfs::path_from_bytes(&path);
     let p = crate::pathresolve::resolve_path_raw(&decoded, false)
         .map_err(errno_from_vfs)?;
-    vfs::inode_permission(&p.inode, vfs::MAY_WRITE, &crate::pathresolve::current_cred())
+    vfs::inode_permission(p.inode(), vfs::MAY_WRITE, &crate::pathresolve::current_cred())
         .map_err(errno_from_vfs)?;
-    if p.inode.file_type() != vfs::FileType::Socket {
+    if p.inode().file_type() != vfs::FileType::Socket {
         return Err(-(Errno::Econnrefused.as_i32() as i64));
     }
-    let addr = net::UnixAddr::from_inode_bytes(path, &p.inode);
+    let addr = net::UnixAddr::from_inode_bytes(path, p.inode());
     // Resolving a pathname socket published outside this sandbox is a
     // filesystem right, checked once the object is known to be a socket so a
     // name that is not one keeps its own error.

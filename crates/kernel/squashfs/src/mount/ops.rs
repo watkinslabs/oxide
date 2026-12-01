@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use vfs::xattr::XattrError;
-use vfs::{DirContext, FileOps, FileType, Inode, InodeOps, InodeRef, KResult, VfsError};
+use vfs::{DirContext, FileOps, FileType, Inode, InodeOps, KResult, VfsError};
 
 use crate::volume::dir::SYNTHETIC_ENTRIES;
 use crate::volume::Kind;
@@ -31,7 +31,7 @@ impl SquashOps {
 }
 
 impl InodeOps for SquashOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let n = Self::node(inode)?;
         let hit = {
             let v = n.fs.volume();

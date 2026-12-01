@@ -101,15 +101,13 @@ fn set_algorithm_params(zram: &drv_zram::Zram, value: &str) -> KResult<()> {
 #[cfg(target_os = "oxide-kernel")]
 fn set_backing_dev(zram: &drv_zram::Zram, value: &str) -> KResult<()> {
     let context = sched::live::current_vfs_lookup_context().ok_or(VfsError::Enoent)?;
-    let path = vfs::path_lookup_at_root_cred(
-        context.start.dentry, context.start.mnt_id,
-        context.root.dentry, context.root.mnt_id,
+    let path = vfs::path_lookup_owned_cred(&context.start, &context.root,
         value, vfs::LookupFlags { beneath: context.beneath, ..Default::default() },
         sched::cred::current_vfs_cred(),
     )?;
-    if path.inode.file_type() != FileType::BlockDev { return Err(VfsError::Enotblk); }
-    let disk = block::registry::by_dev(path.inode.rdev()).ok_or(VfsError::Enxio)?;
-    let display = vfs::mount::render_path_for_mount(path.mnt_id, &path.dentry);
+    if path.inode().file_type() != FileType::BlockDev { return Err(VfsError::Enotblk); }
+    let disk = block::registry::by_dev(path.inode().rdev()).ok_or(VfsError::Enxio)?;
+    let display = vfs::mount::render_path_for_mount(path.mnt_id(), path.dentry());
     zram.set_backing_disk(display, disk).map_err(error)
 }
 

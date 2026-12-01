@@ -30,7 +30,7 @@ fn tdir() -> InodeRef {
 struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "lsmtfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct Ty;

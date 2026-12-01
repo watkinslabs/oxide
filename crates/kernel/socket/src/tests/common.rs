@@ -14,7 +14,7 @@ impl vfs::FileOps for Ops {
 }
 
 /// A retained regular file, which is never a send target. # C: O(1)
-pub(super) fn file(flags: vfs::OpenFlags) -> Arc<vfs::File> {
+pub(super) fn file(flags: vfs::OpenFlags) -> vfs::FileRef {
     let inode = vfs::InodeBuilder::new(41, vfs::mk_mode(vfs::FileType::Regular, 0o600),
         vfs::default_inode_ops(), Arc::new(Ops)).build();
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("send"), inode.clone());
@@ -27,7 +27,7 @@ pub(super) fn valid_netlink_payload(index: u32) -> Vec<u8> {
 }
 
 /// A retained NETLINK_ROUTE socket in the initial namespace. # C: O(1)
-pub(super) fn netlink_file() -> Arc<vfs::File> {
+pub(super) fn netlink_file() -> vfs::FileRef {
     let namespace = network_namespace::initial();
     let socket = Arc::new(netlink::NetlinkSocket::new(netlink::proto::NETLINK_ROUTE, &namespace));
     let inode = netlink::make_netlink_socket_inode(socket);
@@ -36,7 +36,7 @@ pub(super) fn netlink_file() -> Arc<vfs::File> {
 }
 
 /// A retained internet-family socket. # C: O(1)
-pub(super) fn inet_file(socket: Arc<net::sock::InetSocket>) -> Arc<vfs::File> {
+pub(super) fn inet_file(socket: Arc<net::sock::InetSocket>) -> vfs::FileRef {
     let inode = net::sock::make_inet_socket_inode(socket);
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("inet"), inode.clone());
     vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
@@ -50,7 +50,7 @@ impl vfs::FileOps for InterruptOps {
 }
 
 /// A retained AF_VSOCK socket whose backing write always reports EINTR. # C: O(1)
-pub(super) fn vsock_file(socket: Arc<net::vsock_socket::VsockSocket>) -> Arc<vfs::File> {
+pub(super) fn vsock_file(socket: Arc<net::vsock_socket::VsockSocket>) -> vfs::FileRef {
     let inode = vfs::InodeBuilder::new(0x5653_4f43_0000_0042,
         vfs::mk_mode(vfs::FileType::Socket, 0o600), vfs::default_inode_ops(), Arc::new(InterruptOps))
         .private(socket).build();
@@ -83,13 +83,13 @@ pub(super) fn rights_control(fds: &[i32]) -> Vec<u8> {
 
 /// Records which import phases one send actually ran.
 pub(super) struct Phased {
-    pub(super) target: Arc<vfs::File>,
+    pub(super) target: vfs::FileRef,
     pub(super) events: Vec<&'static str>,
     pub(super) name: Option<Vec<u8>>,
 }
 
 impl MessageIo for Phased {
-    fn file(&mut self) -> KResult<Arc<vfs::File>> {
+    fn file(&mut self) -> KResult<vfs::FileRef> {
         self.events.push("file"); Ok(self.target.clone())
     }
     fn import(&mut self, _mode: ImportMode) -> KResult<Message> {

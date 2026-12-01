@@ -4,11 +4,11 @@
 // `IORING_FEAT_RW_CUR_POS` promises: the same entry works for a pipe or a
 // socket, where a positional read has no meaning.
 
-use alloc::sync::Arc;
+
 use alloc::vec;
 
 use syscall::errno::Errno;
-use vfs::File;
+
 
 use crate::io_uring_abi::ops::IORING_FSYNC_DATASYNC;
 
@@ -20,7 +20,7 @@ fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 const CUR_POS: u64 = u64::MAX;
 
 /// Resolve the operation's descriptor to an open description. # C: O(1)
-pub(super) fn file_of(fd: i32) -> Result<Arc<File>, i64> {
+pub(super) fn file_of(fd: i32) -> Result<vfs::FileRef, i64> {
     let Some(cur) = sched::live::current() else { return Err(err(Errno::Ebadf)) };
     // SAFETY: running task on this CPU; preempt-off; sole reader of the fd_table slot.
     let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return Err(err(Errno::Ebadf)) };
@@ -56,7 +56,7 @@ pub(super) fn polled_admission(op: &Op, hipri: bool) -> Result<(), i64> {
 /// description can serve an attribute vector yet. The answer is asked of the
 /// description rather than assumed, so the admission ladder below is the one
 /// that runs the moment a target does. # C: O(1)
-fn has_metadata(_f: &Arc<File>) -> bool { false }
+fn has_metadata(_f: &vfs::FileRef) -> bool { false }
 
 /// The attribute vector the entry points at, if any: decoded, validated, and
 /// checked against what the description can carry.

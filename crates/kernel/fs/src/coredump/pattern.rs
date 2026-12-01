@@ -151,29 +151,10 @@ pub fn expand(fragment: &[u8], cx: &CoreContext, kind: CoreKind) -> Expanded {
     out
 }
 
-/// Expand a file pattern into the pathname the dump is written to. A relative
-/// pattern is rooted, since the dying process's working directory is not a
-/// dependable place to leave a dump.
-/// # C: O(len)
+/// A relative pattern resolves from the crashing task's working directory. # C: O(len)
 pub fn file_path(pattern: &[u8], cx: &CoreContext) -> String {
-    let trimmed = trim_newline(pattern);
-    let expanded = expand(trimmed, cx, CoreKind::File);
-    let text = vfs::path_from_bytes(&expanded.text);
-    if text.is_empty() { return default_path(cx); }
-    if text.starts_with('/') { return text; }
-    let mut rooted = String::from("/");
-    rooted.push_str(&text);
-    rooted
-}
-
-/// Where a dump goes when the pattern expands to nothing at all.
-/// # C: O(1)
-pub fn default_path(cx: &CoreContext) -> String {
-    let mut s = String::from("/core.");
-    let mut digits = Vec::new();
-    push_u64(&mut digits, cx.vpid as u64);
-    s.push_str(&vfs::path_from_bytes(&digits));
-    s
+    let expanded = expand(trim_newline(pattern), cx, CoreKind::File);
+    vfs::path_from_bytes(&expanded.text)
 }
 
 /// The program and argument vector a `|` pattern names.

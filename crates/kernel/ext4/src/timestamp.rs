@@ -111,15 +111,9 @@ pub fn fits_in_inode(raw: &[u8], inode_size: usize, field_end: usize) -> bool {
         && field_end <= raw.len()
 }
 
-/// `ext4_encode_extra_time`: pack the seconds ABOVE the
-/// signed 32-bit base field (2 bits) with the nanoseconds (30 bits).
-///
-/// `sec - (sec as i32 as i64)` is C's `ts.tv_sec - (s32)ts.tv_sec` — what the
-/// base field's wrapping truncation loses — arithmetic-shifted down 32 and
-/// masked to the epoch width. `nsec` is `< NSEC_PER_SEC` by the `Timespec64`
-/// invariant, so `nsec << 2` never exceeds 32 bits. # C: O(1)
+/// Pack the high seconds bits and all 30 on-disk nanosecond bits. # C: O(1)
 pub fn encode_extra_time(ts: Timespec64) -> u32 {
-    let epoch = (((ts.sec - (ts.sec as i32 as i64)) >> 32) & EXT4_EPOCH_MASK as i64) as u32;
+    let epoch = (ts.sec.wrapping_sub(i64::from(ts.sec as i32)) >> 32) as u32 & EXT4_EPOCH_MASK;
     epoch | (ts.nsec << EXT4_EPOCH_BITS)
 }
 
@@ -139,20 +133,12 @@ pub fn encode_base_clamped(ts: Timespec64) -> u32 {
     sec as i32 as u32
 }
 
-/// `ext4_decode_extra_time`. The base word is SIGN-extended
-/// (`(signed)le32_to_cpu(base)`) — zero-extending it is the pre-1970 read bug
-/// that turns a 1901 timestamp into year 2106 — then the epoch-high bits are
-/// added as a positive `<< 32` bias per the ext4.h encoding table.
-///
-/// A corrupt `extra` can carry a nanosecond field at or above `NSEC_PER_SEC`
-/// (the field holds 30 bits); [`Timespec64::new`] folds the excess into the
-/// seconds rather than storing a value that would break the ordering
-/// invariant. # C: O(1)
+/// Decode the inode fields verbatim. The 30-bit subsecond field can exceed
+/// one second and must retain its bits through stat and inode writeback.
+/// # C: O(1)
 pub fn decode_extra_time(base: u32, extra: u32) -> Timespec64 {
-    let mut sec = base as i32 as i64;
-    let epoch = extra & EXT4_EPOCH_MASK;
-    if epoch != 0 { sec += (epoch as i64) << 32; }
-    Timespec64::new(sec, (extra & EXT4_NSEC_MASK) >> EXT4_EPOCH_BITS)
+    let sec = i64::from(base as i32) + (i64::from(extra & EXT4_EPOCH_MASK) << 32);
+    Timespec64 { sec, nsec: (extra & EXT4_NSEC_MASK) >> EXT4_EPOCH_BITS }
 }
 
 /// `EXT4_INODE_GET_XTIME_VAL` fallback branch — an inode with no extra field

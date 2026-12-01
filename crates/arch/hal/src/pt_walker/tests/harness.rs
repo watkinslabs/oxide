@@ -40,6 +40,7 @@ use super::super::*;
 
     /// HHDM offset = 0 for the host test (PA == VA on the in-process heap).
     impl PtWalker for HostWalker {
+        const PROTECTION_MASK: u64 = 0;
         const PHYS_MASK: u64 = 0xffff_ffff_ffff_f000;
         unsafe fn read_pt_base(_va: u64) -> u64 {
             // Hosted test; raw-ref-to-`static mut` needs no unsafe.

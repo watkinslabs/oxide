@@ -25,6 +25,7 @@
 // - pidfd: exact pidfd identity acquisition + `release_task`-equivalent reap.
 
 mod core;
+pub(crate) use self::core::RegIrq;
 mod mm;
 mod pidfd;
 mod snapshot;

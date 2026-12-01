@@ -2,6 +2,17 @@
 
 use vfs::Timespec64;
 
+/// Four 16-byte identifiers in a FILE_OBJECTID_BUFFER.
+pub(crate) const FILE_OBJECTID_BUFFER_SIZE: usize = 64;
+
+/// Pack the file’s userspace st_dev and st_ino into the first identifier.
+pub(crate) fn object_id_buffer(stat: &vfs::Kstat) -> [u8; FILE_OBJECTID_BUFFER_SIZE] {
+    let mut out = [0; FILE_OBJECTID_BUFFER_SIZE];
+    out[..8].copy_from_slice(&u64::from(stat.dev.raw()).to_le_bytes());
+    out[8..16].copy_from_slice(&stat.ino.to_le_bytes());
+    out
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CreateDisposition {
     Supersede,
@@ -204,6 +215,16 @@ pub(crate) use crate::nt_file_status::status_from_errno;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn object_id_buffer_preserves_volume_and_inode_widths() {
+        let stat = vfs::Kstat { dev: vfs::Devt::new(259, 0x345), ino: 0x0102_0304_0506_0708,
+                                ..Default::default() };
+        let out = super::object_id_buffer(&stat);
+        assert_eq!(&out[..16], &[0x45, 0x03, 0x31, 0x00, 0, 0, 0, 0,
+                                 8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(&out[16..], &[0; 48]);
+    }
+
     #[test]
     fn accepts_the_six_nt_create_dispositions() {
         for value in 0..=5 { assert!(CreateDisposition::decode(value).is_some()); }

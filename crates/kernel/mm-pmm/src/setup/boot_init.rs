@@ -402,13 +402,11 @@ pub unsafe fn init_from_boot_info(
     Ok(pmm_ref)
 }
 
-/// Wire the OOM selector to the two PMM-owned truths once both the PMM and
-/// user page-table observer exist. Hosted PMM tests intentionally have no
+/// Publish the managed-page denominator after PMM initialization. Hosted tests have no
 /// scheduler OOM runtime to configure.
 #[cfg(target_os = "oxide-kernel")]
 fn install_oom_accounting(pmm: &Pmm<HhdmBacking, KernelIrqGate>) {
     sched::oom::install_managed_pages(pmm.snapshot().managed_pages);
-    sched::oom::install_memory_observer(crate::user_as::oom_memory);
     // Same truth, second consumer: the page cache's dirty thresholds are a
     // percentage of the machine's managed pages (`17§4.3`), and PMM is the
     // only thing that knows that number. Installed here rather than counted

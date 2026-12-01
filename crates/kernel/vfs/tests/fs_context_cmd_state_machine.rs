@@ -43,7 +43,7 @@ fn tdir() -> InodeRef {
 struct TFs;
 impl FileSystem for TFs {
     fn name(&self) -> &str { "cmdfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir())) }
 }
 
 struct Ty;
@@ -100,20 +100,21 @@ fn create_excl_is_the_same_command_carrying_the_exclusive_bit() {
 
 // ---- CMD_RECONFIGURE ----------------------------------------------------
 
-fn live_sb() -> Arc<SuperBlock> {
+fn live_sb() -> vfs::ActiveSuper {
     let mut fc = fresh();
     vfs_get_tree(&mut fc).unwrap();
-    fc.sb().unwrap().clone()
+    vfs::ActiveSuper::acquire(fc.sb().unwrap()).unwrap()
 }
 
 fn picked(sb: &Arc<SuperBlock>) -> FsContext {
     let root = sb.s_root().expect("live sb has an s_root");
-    FsContext::for_reconfigure(sb.clone(), root, sb.s_flags(), SB_FLAGS_USER_MASK)
+    FsContext::for_reconfigure(sb.clone(), root, sb.s_flags(), SB_FLAGS_USER_MASK).unwrap()
 }
 
 #[test]
 fn an_unprivileged_reconfigure_is_eperm_and_fails_the_context() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     let mut fc = picked(&sb);
     assert_eq!(vfs_cmd_reconfigure(&mut fc, false), Err(VfsError::Eperm));
     assert_eq!(fc.phase(), FsContextPhase::Failed,
@@ -124,7 +125,8 @@ fn an_unprivileged_reconfigure_is_eperm_and_fails_the_context() {
 
 #[test]
 fn a_privileged_reconfigure_cleans_the_context_back_to_awaiting_reconf() {
-    let sb = live_sb();
+    let active = live_sb();
+    let sb = active.sb();
     let mut fc = picked(&sb);
     assert_eq!(vfs_cmd_reconfigure(&mut fc, true), Ok(()));
     assert_eq!(fc.phase(), FsContextPhase::AwaitingReconf);

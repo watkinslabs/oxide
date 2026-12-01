@@ -9,7 +9,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vfs::{mk_mode, FileOps, FileType, InodeBuilder, InodeOps, InodeRef};
+use vfs::{mk_mode, FileOps, FileType, InodeBuilder, InodeOps};
 
 use crate::attrs::make_mode;
 use crate::ident::{self, Position};
@@ -54,7 +54,7 @@ impl ExfatNode {
 /// would not be.
 /// # C: O(1)
 pub(crate) fn node_inode(fs: Arc<ExfatFs>, entry: Option<DirEntry>, home: DirHandle)
-    -> InodeRef {
+    -> vfs::InodeHold {
     let opts = fs.options();
     let (ino, ftype, attr, size, times) = match &entry {
         // The root has no entry set and therefore no attribute word; it
@@ -95,5 +95,5 @@ pub(crate) fn node_inode(fs: Arc<ExfatFs>, entry: Option<DirEntry>, home: DirHan
         // records IS a modification.
         builder = builder.times(atime, mtime, mtime).btime(btime);
     }
-    builder.build()
+    vfs::InodeHold::adopt(builder.build())
 }

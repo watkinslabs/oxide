@@ -16,9 +16,18 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use syscall::errno::Errno;
-use vfs::File;
 
 use super::Task;
+use core::any::Any;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+static CANCEL: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Install the io_uring owner's sleepable process-exit cancellation hook.
+/// # C: O(1)
+pub fn set_io_uring_cancel_hook(cancel: fn(&Task)) {
+    CANCEL.store(cancel as *mut (), Ordering::Release);
+}
 
 /// `IO_RINGFD_REG_MAX`: how many rings one task may register.
 pub const IO_RINGFD_REG_MAX: usize = 16;
@@ -27,7 +36,7 @@ pub const IO_RINGFD_REG_MAX: usize = 16;
 pub const IO_RINGFD_ALLOC_ANY: u32 = u32::MAX;
 
 /// The registered-ring slot array itself. Allocated on first registration.
-pub type RegisteredRings = [Option<Arc<File>>; IO_RINGFD_REG_MAX];
+pub type RegisteredRings = [Option<vfs::FileRef>; IO_RINGFD_REG_MAX];
 
 /// One io_uring BPF filter registration, kept in the order it was made.
 ///
@@ -79,6 +88,45 @@ fn slot_index(offset: u32) -> Result<usize, Errno> {
 }
 
 impl Task {
+    /// Obtain this submitter's work context, allocating on first submission.
+    /// The calling task owns admission. Queued workers keep the original Arc.
+    /// # C: O(1) plus creation on first use
+    pub fn io_uring_work<T: Any + Send + Sync>(&self, create: impl FnOnce() -> Arc<T>) -> Arc<T> {
+        let existing = self.io_uring_work.lock().clone();
+        let owner = existing.unwrap_or_else(|| {
+            let new: Arc<dyn Any + Send + Sync> = create();
+            let mut slot = self.io_uring_work.lock();
+            Arc::clone(slot.get_or_insert_with(|| Arc::clone(&new)))
+        });
+        owner.downcast().expect("inconsistent io_uring work owner type")
+    }
+
+    /// Pin the current work context through cancellation without reopening
+    /// submission or creating a context on a task that has never submitted.
+    /// # C: O(1)
+    pub fn existing_io_uring_work<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let owner = self.io_uring_work.lock().clone()?;
+        Some(owner.downcast().expect("inconsistent io_uring work owner type"))
+    }
+
+    /// Detach this submitter's context for the owner's exit or exec barrier.
+    /// # C: O(1)
+    pub fn take_io_uring_work<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let owner = self.io_uring_work.lock().take()?;
+        Some(owner.downcast().expect("inconsistent io_uring work owner type"))
+    }
+
+    /// Drain this task's admitted requests before releasing its mm or files.
+    /// # C: O(outstanding requests)
+    pub(crate) fn cancel_io_uring_work(&self) {
+        let raw = CANCEL.load(Ordering::Acquire);
+        if !raw.is_null() {
+            // SAFETY: only set_io_uring_cancel_hook publishes a fn(&Task).
+            let cancel: fn(&Task) = unsafe { core::mem::transmute(raw) };
+            cancel(self);
+        }
+    }
+
     /// Install `file` at `offset`, or at the first free slot when `offset` is
     /// [`IO_RINGFD_ALLOC_ANY`]. Returns the slot actually used, which the
     /// caller writes back to the registration record.
@@ -86,7 +134,7 @@ impl Task {
     /// `EINVAL` for an out-of-range explicit offset, `EBUSY` when the named
     /// slot is taken or when an any-slot request finds the array full.
     /// # C: O(IO_RINGFD_REG_MAX)
-    pub fn io_uring_ring_install(&self, offset: u32, file: Arc<File>) -> Result<u32, Errno> {
+    pub fn io_uring_ring_install(&self, offset: u32, file: vfs::FileRef) -> Result<u32, Errno> {
         // Bounds first: an out-of-range request must not be what allocates the
         // context for a task that has registered nothing.
         let explicit = if offset == IO_RINGFD_ALLOC_ANY { None } else { Some(slot_index(offset)?) };
@@ -125,7 +173,7 @@ impl Task {
     /// the array is even indexed); `EBADF` for an empty in-range slot once
     /// the array exists — "no such slot" vs. "that slot names no descriptor".
     /// # C: O(1)
-    pub fn io_uring_ring_lookup(&self, offset: u32) -> Result<Arc<File>, Errno> {
+    pub fn io_uring_ring_lookup(&self, offset: u32) -> Result<vfs::FileRef, Errno> {
         let idx = slot_index(offset)?;
         let g = self.registered_rings.lock();
         let Some(slots) = g.as_ref() else { return Err(Errno::Einval) };
@@ -190,6 +238,7 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
+    use vfs::File;
     use super::*;
     use crate::task::SchedClass;
     use vfs::OpenFlags;
@@ -198,7 +247,7 @@ mod tests {
 
     /// A file standing in for a ring descriptor. What makes a slot legal is
     /// decided by the ring layer; the array only cares that it holds one file.
-    fn ring(ino: u64) -> Arc<File> {
+    fn ring(ino: u64) -> vfs::FileRef {
         let inode = vfs::InodeBuilder::new(ino, vfs::S_IFCHR | 0o600,
             Arc::new(vfs::DefaultInodeOps), Arc::new(vfs::DefaultFileOps)).build();
         let d = vfs::Dentry::new(None, alloc::string::String::from("ring"), inode.clone());

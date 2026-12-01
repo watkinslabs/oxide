@@ -32,9 +32,9 @@ pub fn sys_sched_yield(_args: &SyscallArgs) -> i64 {
             // SAFETY: current_pt_regs() is this task's live syscall entry frame; rip is the trapped user PC.
             #[cfg(target_arch = "x86_64")]
             let rip = { let f = hal_x86_64::current_pt_regs(); if f.is_null() { 0 } else { unsafe { (*f).rip } } };
-            // SAFETY: current_svc_frame() is this CPU's live SVC frame; elr_el1 is the trapped user PC.
+            // SAFETY: current_svc_frame() is the running task's saved user frame; elr_el1 is the trapped user PC.
             #[cfg(target_arch = "aarch64")]
-            let rip = { let f = hal_aarch64::current_svc_frame(); if f.is_null() { 0 } else { unsafe { (*f).elr_el1 } } };
+            let rip = { let f = crate::arch_frame::current_svc_frame(); if f.is_null() { 0 } else { unsafe { (*f).elr_el1 } } };
             let cur = sched::live::current();
             let tid = cur.as_ref().map(|t| t.tid).unwrap_or(0);
             klog::write_raw(b"[mnt] YIELD-SPIN rip="); klog::write_hex_u64(rip);
@@ -47,9 +47,9 @@ pub fn sys_sched_yield(_args: &SyscallArgs) -> i64 {
             // SAFETY: current_pt_regs() is this task's live syscall entry frame; rsp is the trapped user SP.
             #[cfg(target_arch = "x86_64")]
             let ursp = unsafe { hal_x86_64::current_user_sp(hal_x86_64::current_pt_regs()) };
-            // SAFETY: current_svc_frame() is this CPU's live SVC frame; sp_el0 is the trapped user SP.
+            // SAFETY: current_svc_frame() is the running task's saved user frame; sp_el0 is the trapped user SP.
             #[cfg(target_arch = "aarch64")]
-            let ursp = { let f = hal_aarch64::current_svc_frame(); if f.is_null() { 0 } else { unsafe { (*f).sp_el0 } } };
+            let ursp = { let f = crate::arch_frame::current_svc_frame(); if f.is_null() { 0 } else { unsafe { (*f).sp_el0 } } };
             if let Some(c) = cur.as_ref() {
                 // SAFETY: running task on this CPU; single-mutator mm slot.
                 if let Some(mm) = unsafe { c.mm_ref() } {

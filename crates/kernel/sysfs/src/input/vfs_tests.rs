@@ -17,7 +17,7 @@ const TEST_PCI_CLASS: u32 = 0x030000;
 fn hosted_sysfs_root() -> Arc<Dentry> {
     use vfs::fs::FileSystem;
 
-    Dentry::new_root(crate::SysfsFs.root().expect("hosted sysfs root inode"))
+    Dentry::new_root(Arc::clone(&crate::SysfsFs.root().expect("hosted sysfs root inode")))
 }
 
 fn resolve(root: &Arc<Dentry>, full_path: &str) -> Result<Arc<Dentry>, VfsError> {
@@ -108,6 +108,7 @@ fn real_vfs_resolves_physical_input_projections_and_invalidates_remove() {
     let minor = input::EVENT_MINOR_BASE + evdev_id;
     let input_device = Arc::new(
         drv::Device::new("input", event_name.clone(), 0, 0, evdev_id)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
             .with_parent("virtio", String::from(VIRTIO_ADDR))
             .with_sysfs_relpath(alloc::format!(
                 "input/input{input_id}/{event_name}",

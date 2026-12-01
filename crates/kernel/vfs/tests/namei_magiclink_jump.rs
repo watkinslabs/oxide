@@ -21,9 +21,9 @@ use vfs::{Dentry, FileType, InodeRef, KResult, LinkTarget, LookupFlags, VfsError
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -50,9 +50,7 @@ impl InodeOps for MagicOps {
     }
     fn get_link(&self, inode: &Inode) -> KResult<LinkTarget> {
         let d = inode.private::<MagicData>().unwrap();
-        Ok(LinkTarget::Jump(VfsPath {
-            mnt_id: 0, dentry: d.dentry.clone(), inode: d.inode.clone(), last_component: None,
-        }))
+        Ok(LinkTarget::Jump(VfsPath::new(0, d.dentry.clone(), d.inode.clone(), None)?))
     }
 }
 /// A magic-link inode (FileType::Symlink) whose `get_link` jumps to

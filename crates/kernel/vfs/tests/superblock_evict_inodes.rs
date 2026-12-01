@@ -49,8 +49,8 @@ fn build() -> (Arc<SuperBlock>, Arc<TeardownOps>) {
 fn evict_inodes_reclaims_dead_counts_busy() {
     let (sb, _ops) = build();
     // Two cached inodes; keep `held` alive, drop the other's only Arc.
-    let held: InodeRef = sb.iget(11, || make_ramfile(11));
-    drop(sb.iget(12, || make_ramfile(12)));
+    let held = sb.iget(11, || vfs::InodeHold::adopt(make_ramfile(11)));
+    drop(sb.iget(12, || vfs::InodeHold::adopt(make_ramfile(12))));
     // ino 12's only strong ref is gone → its Weak slot is reclaimable; ino 11
     // still upgrades → counted busy and retained.
     assert_eq!(sb.evict_inodes(), 1, "one busy inode (the held ino 11)");
@@ -66,7 +66,7 @@ fn evict_inodes_reclaims_dead_counts_busy() {
 fn shutdown_clears_active_flag_syncs_evicts_then_put_super() {
     let (sb, ops) = build();
     assert_ne!(sb.s_flags() & SB_ACTIVE, 0, "fresh SB carries the SB_ACTIVE flag");
-    drop(sb.iget(11, || make_ramfile(11))); // idle inode in icache
+    drop(sb.iget(11, || vfs::InodeHold::adopt(make_ramfile(11)))); // idle inode in icache
     let busy = sb.generic_shutdown_super();
     assert_eq!(busy, 0, "no inode outlived the unmount");
     assert_eq!(sb.s_flags() & SB_ACTIVE, 0, "SB_ACTIVE flag cleared by shutdown");
@@ -88,6 +88,6 @@ fn last_deactivate_routes_through_generic_shutdown() {
 #[test]
 fn busy_inode_outliving_unmount_is_reported() {
     let (sb, _ops) = build();
-    let _leak: InodeRef = sb.iget(11, || make_ramfile(11)); // ref outlives shutdown
+    let _leak = sb.iget(11, || vfs::InodeHold::adopt(make_ramfile(11))); // ref outlives shutdown
     assert_eq!(sb.generic_shutdown_super(), 1, "busy inode counted at shutdown");
 }

@@ -13,6 +13,16 @@ owner, not a Wine relay, host-nice mapping, or parallel scheduler.
 Canonical structures and field meanings are in `13a`; this spec owns mutation,
 locking, selection, wakeup, migration, and verification.
 
+At birth a kernel worker owns a sighand initialized to `SIG_IGN` for every
+signal. A worker can accept an individual signal with `Task::allow_signal`;
+the same disposition table controls enqueue and interruptible waits. Fresh user
+tasks, including PID 1 and usermode helper children, start with `SIG_DFL`.
+Ordinary exec preserves `SIG_IGN` and resets caught handlers and action metadata. `CLONE_CLEAR_SIGHAND` copies the parent table and applies the same reset. A kernel-origin
+signal honors these dispositions. A forced synchronous fault can explicitly
+restore its default action and unblock the signal before queueing it.
+
+Task filesystem contexts own coherent VFS root/pwd paths. The optional task slot is detached after files close and before terminal notification; zombie allocation observers do not retain filesystem resources, while other CLONE_FS users keep their own references. Lookup snapshots retain those paths under the context lock without mount-registry acquisition. Replacement releases displaced paths after unlocking. Namespace remap acquires both destination paths before publication and commits both or neither. Pivot fixup receives pre-retained exact paths and performs no fallible identity reconstruction after topology commit.
+
 ## 2
 
 - Inputs: context switch (`14`), locks/per-CPU storage (`06`), timer/reschedule
@@ -361,3 +371,33 @@ native process/thread ABI, repository ownership, and syscall layering.
 ## 19
 
 (none)
+
+## 20
+
+Task work has one per-task callback queue and notification owner. Landlock cross-thread transactions and I/O task callbacks publish through this owner; payload lifetimes remain with their subsystems.
+
+| Boundary | Contract |
+|---|---|
+| Preparation | Allocate callback storage in process context before publishing asynchronous work. |
+| Admission | Nonallocating atomic-head publication and empty-to-closed transition share one owner; rejection returns the unqueued payload. |
+| Execution | Owning task stack, IRQs enabled, no queue lock across callbacks; detach before execution; execute each detached callback stack in reverse admission order and permit callback requeue. |
+| Notification | One tagged atomic head carries callback readiness and worker interruption; clearing one cannot erase another; empty and closed states preserve worker notification. |
+| User return | Run pending task work before ordinary signal dequeue. |
+| I/O wait | Run eligible task work before parking and after notification; SQ polling drains its own work. |
+| Exec | Drain old I/O context and callbacks before retiring its MM; preserve task-work admission for the replacement image. |
+| Exit | Publish exiting state; discharge transaction callbacks and drain I/O before MM teardown. Release files and namespace owners, then drain and close task work before parent notification. |
+| Fork | Child starts with no inherited callback nodes or pending notification reasons. |
+| Dead target | Reject new admission after final close; never execute a live-task callback on an unrelated worker while pretending to preserve task identity. |
+
+## 21
+
+| Scheduler group boundary | Ownership and ordering |
+|---|---|
+| Namespace | Directory unlink removes new-attachment visibility; existing tasks may still run in the group. |
+| Task | One typed group slot owns one logical scheduler use through final TaskFree; reading its identity requires one atomic load. |
+| Observation | Descriptor allocation references do not own runtime entities and never trigger physical offlining. |
+| Ancestry | Each registered child retains one parent use until its final per-CPU entity is removed. |
+| Migration | The membership writer covers canonical membership and task/runqueue assignment; release the displaced use after TaskPi/runqueue exclusion. |
+| Retirement | An unlinked group retires only after owning uses reach zero; enqueue final physical removal through the existing RCU callback path, never on the VFS unlink stack. Release registry exclusion before taking per-CPU runqueue locks. |
+| Atomic TaskFree | Transfer the existing logical use to the existing RCU drainer; callbacks execute after drainer queue guards are released. |
+| CPU publication | Reconcile the private hierarchy under registry exclusion through global runqueue publication; mutate the exclusively owned runqueue without acquiring its spinlock. |

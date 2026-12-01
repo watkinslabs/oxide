@@ -37,13 +37,13 @@ pub fn sys_swapon(args: &SyscallArgs) -> i64 {
         Err(error) => return crate::namei_common::errno_from_vfs(error),
     };
     let access = vfs::MAY_READ | vfs::MAY_WRITE;
-    if matches!(node.inode.file_type(), vfs::FileType::BlockDev | vfs::FileType::CharDev)
-        && !vfs::may_open_dev(node.mnt_id)
+    if matches!(node.inode().file_type(), vfs::FileType::BlockDev | vfs::FileType::CharDev)
+        && !node.mount_pin().is_some_and(|pin| vfs::may_open_dev_mount(pin.mount()))
     {
         return errno(Errno::Eacces);
     }
     if let Err(error) = vfs::inode_permission(
-        &node.inode,
+        node.inode(),
         access,
         &crate::pathresolve::current_cred(),
     ) {
@@ -54,9 +54,9 @@ pub fn sys_swapon(args: &SyscallArgs) -> i64 {
         flags.discard_once,
         flags.discard_pages,
     );
-    let result = match node.inode.file_type() {
+    let result = match node.inode().file_type() {
         vfs::FileType::BlockDev => {
-            let disk = match block::registry::by_dev(node.inode.rdev()) {
+            let disk = match block::registry::by_dev(node.inode().rdev()) {
                 Some(disk) => disk,
                 None => return errno(Errno::Enodev),
             };
@@ -65,7 +65,7 @@ pub fn sys_swapon(args: &SyscallArgs) -> i64 {
             pmm::swap::activate_registered_with_options(&disk.name, flags.priority, discard)
         }
         vfs::FileType::Regular => {
-            let backing = match node.inode.swapfile_backing() {
+            let backing = match node.inode().swapfile_backing() {
                 Ok(Some(backing)) => match backing.downcast::<pmm::swap::SwapFileBacking>() {
                     Ok(backing) => backing,
                     Err(_) => return errno(Errno::Eopnotsupp),

@@ -88,8 +88,7 @@ unsafe fn frame_retval(regs: *const UserRegs) -> i64 {
 /// masked so the value the loop acts on cannot go stale before the final
 /// re-check (`exit_to_user_mode_prepare`'s `lockdep_assert_irqs_disabled`).
 /// # C: O(1)
-fn work_flags() -> u32 {
-    let Some(cur) = sched::live::current() else { return 0 };
+fn work_flags(cur: &sched::Task) -> u32 {
     // `should_resched` is the ONE owner of "a reschedule is wanted AND this is
     // a safe point"; it is a pure read, so the flag is consumed only by the
     // pass that actually schedules. The flag it reads is `TIF_NEED_RESCHED` on
@@ -100,11 +99,10 @@ fn work_flags() -> u32 {
     // "is there work" question and the "which signal" answer must never
     // disagree, or the loop either spins on a signal it cannot dequeue or
     // returns to userspace with a deliverable one still queued.
-    let pending = sched::live::sigpend::all_pending(&cur);
+    let pending = sched::live::sigpend::all_pending(cur);
     let blocked = cur.sigmask.load(Ordering::Acquire);
-    // Landlock TSYNC's pseudo-signal task work is Linux `_TIF_NOTIFY_SIGNAL`:
-    // it wakes interruptible waits and is consumed by the target thread here.
-    let notify_signal = sched::landlock_tsync::pending(&cur);
+    // Task work is consumed on the owning task before ordinary signals.
+    let notify_signal = sched::task_work::pending(cur);
     // `NOTIFY_RESUME` is Linux's `resume_user_mode_work()`. Never set on this
     // port: task work uses NOTIFY_SIGNAL and there is no blkcg/memcg
     // association to release, so nothing can raise it.
@@ -116,9 +114,11 @@ fn work_flags() -> u32 {
     // a pass another item earned; the syscall tail calls `rseq_writeback()`
     // directly before this loop, so a return with no other work still gets it.
     let rseq = cur.security.rseq_ptr.load(Ordering::Acquire) != 0;
-    let freeze = sched::live::freezer::freeze_requested(&cur);
-    sched::exit_to_user::work_flags(need_resched, pending, blocked,
-                                    notify_signal, false, rseq, freeze)
+    let freeze = sched::live::freezer::freeze_requested(cur);
+    let trace_trap = cur.security.jobctl.load(Ordering::Acquire) & sched::jobctl::TRAP_STOP != 0;
+    let flags = sched::exit_to_user::work_flags(need_resched, pending, blocked,
+                                    notify_signal, false, rseq, freeze);
+    if trace_trap { flags | work::SIGPENDING } else { flags }
 }
 
 /// Build the native x86-64 user APC trampoline on the target's user stack.
@@ -169,7 +169,9 @@ unsafe fn deliver_nt_apc(_regs: *mut UserRegs) -> bool { false }
 /// Deliver one pending Windows exception into the user dispatcher. The frame
 /// build lives in its own module; this loop only owns the decision to run it.
 /// # SAFETY: `regs` is the live return-to-user frame of the current task.
+// Keep the exception context off ordinary signal, IRQ, and fork-return stacks.
 #[cfg(target_arch = "x86_64")]
+#[inline(never)]
 unsafe fn deliver_nt_exception(regs: *mut UserRegs) -> bool {
     // SAFETY: forwarding this pass's live entry frame to the one frame builder.
     unsafe { crate::nt_exception_frame::deliver(regs) }
@@ -230,7 +232,8 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
     let mut syscall_pass = from_syscall;
     let mut passes: u32 = 0;
     loop {
-        if let Some(task) = sched::live::current() {
+        let current = sched::live::current();
+        if let Some(task) = current {
             // SAFETY: this loop owns the actual live frame on every IRQ,
             // exception and syscall return; native restoration never uses a stale syscall frame.
             if let Some(status) = unsafe { crate::nt_native_thread::exit_to_user(task, regs) } {
@@ -240,18 +243,14 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
                 syscall_pass = false;
             }
         }
-        let native_callbacks = sched::live::current().map(|task| {
-            let state = task.nt_native_thread.lock();
-            state.callbacks_ready()
-        }).unwrap_or(true);
-        let w = work_flags();
-        let apc_pending = sched::live::current().map(|task| task.is_nt_personality()
-            && native_callbacks && task.nt_apc_queue.delivery_pending()).unwrap_or(false);
-        let exception_pending = sched::live::current().map(|task| task.is_nt_personality()
-            && native_callbacks && task.nt_exception.is_pending()).unwrap_or(false);
-        let nt_suspend_pending = sched::live::current().map(|task| task.is_nt_personality()
-            && native_callbacks && !task.nt_creation_pending.load(core::sync::atomic::Ordering::Acquire)
-            && task.nt_suspend_requested()).unwrap_or(false);
+        let w = current.map(work_flags).unwrap_or(0);
+        // Only NT tasks deliver native callbacks. Keep the native termination
+        // hook above independent and sample task state anew after every pass.
+        let callbacks = current.filter(|t| t.is_nt_personality() && t.nt_native_thread.lock().callbacks_ready());
+        let apc_pending = callbacks.is_some_and(|t| t.nt_apc_queue.delivery_pending());
+        let exception_pending = callbacks.is_some_and(|t| t.nt_exception.is_pending());
+        let nt_suspend_pending = callbacks.is_some_and(|t| !t.nt_creation_pending.load(Ordering::Acquire)
+            && t.nt_suspend_requested());
         let want_notify = (w & work::NOTIFY_SIGNAL) != 0;
         let want_freeze = (w & work::FREEZE) != 0;
         let want_signal = (w & work::SIGPENDING) != 0 || owe_signal_arm || want_notify;
@@ -280,7 +279,7 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
         }
         // Linux `get_signal()` clears TIF_NOTIFY_SIGNAL and runs task_work
         // before it dequeues an ordinary signal.
-        if want_notify { sched::landlock_tsync::run_current_work(); }
+        if want_notify { if let Some(task) = current { sched::task_work::run(task); } }
         if want_freeze {
             // SAFETY: this is the return-to-user safe point, after the entry
             // path released its locks and enabled interrupts.
@@ -328,8 +327,13 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
     if vmm::any_ldt_in_use() { reload_ldt_if_stale(); }
     // Linux `arch_exit_to_user_mode_prepare` publishes the incoming task's
     // I/O bitmap at the user-return boundary, after all kernel-only work.
+    #[cfg(target_arch = "x86_64")]
     if let Some(current) = sched::live::current() {
-        sched::ioport::arch::update(current);
+        // Grant changes program the running CPU immediately, including final
+        // revocation. Switching away from a grant parks the outgoing window.
+        if current.security.tif_io_bitmap.load(Ordering::Acquire) {
+            sched::ioport::arch::update(current);
+        }
     }
     match arch_retval {
         Some(v) => v,
@@ -369,7 +373,17 @@ pub unsafe extern "C" fn irqentry_exit(regs: *mut u8) {
     // SAFETY: this fn's own contract is forwarded unchanged — `regs` is a live
     // entry frame, checked non-null and user-mode above, with a current task.
     let _ = unsafe { exit_to_user_mode_loop(regs, None, true) };
-    sched::cpustat::user_enter();
+}
+
+/// Return a fork child through its initial register frame.
+///
+/// # SAFETY: both fork trampolines mask interrupts after releasing the
+/// scheduler handoff and pass their complete return frame on the task stack.
+/// # C: O(1) plus the work serviced
+#[no_mangle]
+pub unsafe extern "C" fn oxide_fork_user_return(regs: *mut UserRegs) {
+    // SAFETY: interrupts are masked and the incoming task owns its kernel stack.
+    unsafe { exit_to_user_mode_loop(regs, None, false); }
 }
 
 /// Install the loop. Boot path, before the first interrupt can be taken from

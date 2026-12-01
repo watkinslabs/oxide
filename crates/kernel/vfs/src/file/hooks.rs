@@ -134,13 +134,13 @@ pub fn set_close_hook(f: fn(&InodeRef, bool, &Arc<Dentry>)) {
 /// Install the clone hook (fires when an fd-table reference to a `File` is
 /// duplicated: fork_clone / dup / dup2). Every "open count++" event thus has a
 /// matching close-hook "open count--". Without it, fork_clone bumps the
-/// `Arc<File>` refcount but the pipe writer/reader counts stay at 1; closing
+/// `FileRef` refcount but the pipe writer/reader counts stay at 1; closing
 /// the original drops the Arc to 1 (File alive), no close hook fires, pipe
 /// POLL_HUP never propagates. F205. `bool` = opened-writable. # C: O(1)
 pub fn set_clone_hook(f: fn(&InodeRef, bool)) { HOOKS.lock().clone = Some(f); }
 
 /// Fire the clone hook for a `File` reference being duplicated. The caller
-/// (fork_clone / dup / dup2) has already produced the new `Arc<File>`
+/// (fork_clone / dup / dup2) has already produced the new `FileRef`
 /// reference; this announces it to any subscriber tracking per-reference state
 /// (e.g. the pipe writer count). # C: O(1)
 pub fn fire_clone_hook(file: &File) {

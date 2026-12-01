@@ -8,7 +8,7 @@ use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_OFFSET};
 
 // ext4 on-disk `i_flags` (@0x20) bits — IDENTICAL to the `FS_*_FL` chattr view.
 use crate::inode::flags::{EXT4_APPEND_FL, EXT4_IMMUTABLE_FL, EXT4_NOATIME_FL, EXT4_SYNC_FL};
-const EXT4_JOURNAL_DATA_FL: u32 = 0x0000_4000;
+use crate::inode::flags::EXT4_JOURNAL_DATA_FL;
 const EXT4_EXTENTS_FL:   u32 = 0x0008_0000;
 const EXT4_ENCRYPT_FL:   u32 = 0x0000_0800;
 const EXT4_VERITY_FL:    u32 = 0x0010_0000;
@@ -118,24 +118,66 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     if inode.file_type() == vfs::FileType::Regular && fa.flags & EXT4_PROJINHERIT_FL != 0 {
         return Err(VfsError::Eopnotsupp);
     }
+    if fa.flags & EXT4_JOURNAL_DATA_FL != 0
+        && !matches!(inode.file_type(), vfs::FileType::Regular | vfs::FileType::Directory) {
+        return Err(VfsError::Eopnotsupp);
+    }
     if fa.flags & !FS_FL_USER_VISIBLE != 0 {
         return Err(VfsError::Eopnotsupp);
     }
+    let regular = inode.private::<Ext4FileData>();
+    // SAFETY: attribute setters serialize mode admission before waiting for data I/O.
+    // Previously submitted operations release their tokens without entering this semaphore.
+    let _admission = regular.map(|d| unsafe { d.dio_admission.write() });
+    let _nonregular = if regular.is_none() { Some(inode.inode_lock()) } else { None };
     let cur = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?.i_flags;
-    if (cur ^ fa.flags) & EXT4_JOURNAL_DATA_FL != 0 {
+    let toggle = (cur ^ fa.flags) & EXT4_JOURNAL_DATA_FL != 0;
+    let mut new = (cur & !FS_FL_USER_MODIFIABLE) | (fa.flags & FS_FL_USER_MODIFIABLE);
+    let requested = (new & !EXT4_JOURNAL_DATA_FL) | (fa.flags & EXT4_JOURNAL_DATA_FL);
+    ext4_ioctl_check_immutable(&st, ino, cur, fa.fsx_projid, requested)?;
+    if toggle && !journal_change_capable(sched::current()) { return Err(VfsError::Eperm); }
+    let mut dax_conflicts = EXT4_VERITY_FL | EXT4_ENCRYPT_FL | EXT4_JOURNAL_DATA_FL;
+    if inode.file_type() != vfs::FileType::Directory { dax_conflicts |= EXT4_INLINE_DATA_FL; }
+    if (requested & EXT4_DAX_FL != 0 && (cur | requested) & dax_conflicts != 0)
+        || (cur & EXT4_DAX_FL != 0 && requested & dax_conflicts != 0) {
         return Err(VfsError::Eopnotsupp);
     }
-    let new = (cur & !FS_FL_USER_MODIFIABLE) | (fa.flags & FS_FL_USER_MODIFIABLE);
-    if new & EXT4_DAX_FL != 0
-        && (new & (EXT4_VERITY_FL | EXT4_ENCRYPT_FL | EXT4_JOURNAL_DATA_FL | EXT4_INLINE_DATA_FL)) != 0
-    { return Err(VfsError::Eopnotsupp); }
-    ext4_ioctl_check_immutable(&st, ino, cur, fa.fsx_projid, new)?;
+    let change_mode = toggle && st.mount.has_data_journal();
+    if change_mode { new = requested; }
     if (cur ^ new) & EXT4_EXTENTS_FL != 0 {
         return Err(VfsError::Eopnotsupp);
     }
     let raw_now = vfs::inode_times::realtime_now_ns();
     let ctime = vfs::inode_times::current_time(inode, raw_now);
-    st.mount.persist_inode_flags(ino, new, ctime).map_err(|_| VfsError::Eio)?;
+    if change_mode && inode.i_flags() & vfs::inode::S_DAX != 0 { return Err(VfsError::Ebusy); }
+    if change_mode && (st.i_sb().is_some_and(|sb| sb.sb_rdonly()) || st.mount.check_journal_writable().is_err()) {
+        return Err(VfsError::Erofs);
+    }
+    if change_mode {
+        if let Some(data) = regular { data.wait_dio(); }
+    }
+    // SAFETY: any previously admitted direct completions have retired. The gate keeps
+    // new submissions out while we quiesce cache and mmap mutations for this inode.
+    let _invalidate = match regular {
+        Some(d) if change_mode => Some(d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?),
+        // SAFETY: project-id transfer excludes mapping and quota changes.
+        Some(d) if fa.fsx_projid != inode.projid() => Some(unsafe { d.frames.invalidate_lock.write() }),
+        _ => None,
+    };
+    if change_mode {
+        if let Some(data) = regular {
+            inode.file_rmap().unmap_truncate_range(0, u64::MAX);
+            data.frames.invalidate_range_checked(0, u64::MAX)?;
+        }
+        // File writeback may allocate; finish it before taking the publisher.
+        // The journal owner never enters a mapping lock or submits dirty stores.
+        let publisher = st.mount.begin_journal_commit().ok_or(VfsError::Ebusy)?;
+        st.mount.persist_journal_mode(&publisher, ino, new, ctime)
+            .map_err(|error| super::regular::fs_err(&st, error))?;
+    } else {
+        st.mount.persist_inode_flags(ino, new, ctime)
+            .map_err(|error| super::regular::fs_err(&st, error))?;
+    }
     // The in-memory flags word is what `stat` answers from, so it moves with
     // the on-disk one (the reference updates `EXT4_I(inode)->i_flags` here).
     set_cached_raw_flags(inode, new);
@@ -151,6 +193,12 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     inode.set_i_flags(s);
     ext4_fileattr_setproject(&st, inode, ino, fa.fsx_projid)?;
     Ok(())
+}
+
+/// A task needs CAP_SYS_RESOURCE in the initial user namespace. A kernel
+/// context without a userspace task has the initial kernel credential.
+fn journal_change_capable(task: Option<&sched::Task>) -> bool {
+    task.is_none_or(|t| t.security.creds.user_namespace().is_initial() && t.has_cap(sched::cap::SYS_RESOURCE))
 }
 
 fn ext4_ioctl_check_immutable(
@@ -185,6 +233,8 @@ fn ext4_fileattr_setproject(
     if st.mount.sb.inode_size as usize <= crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
         return Err(VfsError::Eopnotsupp);
     }
+    // SAFETY: class activation reads the old project and its reservations together.
+    let _activation = unsafe { st.mount.quota_activation.read() };
     let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     if raw.i_projid == projid { return Ok(()); }
     super::super::quota::transfer_project_inode(st, inode, &raw, projid)?;
@@ -192,10 +242,10 @@ fn ext4_fileattr_setproject(
     let ctime = vfs::inode_times::current_time(inode, raw_now);
     vfs::inode::inode_inc_iversion(inode);
     inode.set_projid(projid);
-    if st.mount.persist_inode_project(ino, projid, ctime).is_err() {
+    if let Err(error) = st.mount.persist_inode_project(ino, projid, ctime) {
         super::super::quota::rollback_project_inode_transfer(st, inode, &raw, raw.i_projid)?;
         inode.set_projid(raw.i_projid);
-        return Err(VfsError::Eio);
+        return Err(super::regular::fs_err(st, error));
     }
     if let Some(s) = inode.private::<super::data::Ext4StatData>() {
         s.publish_project_id(projid);
@@ -220,6 +270,14 @@ pub(crate) fn ext4_setattr(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<
     if ia.valid & vfs::ATTR_SIZE != 0 {
         return ext4_setattr_size(inode, idmap, ia);
     }
+    let _owner_guard = if ia.valid & (vfs::ATTR_UID | vfs::ATTR_GID) != 0 {
+        // SAFETY: ownership changes exclude new reservations and writeback through persistence.
+        inode.private::<Ext4FileData>().map(|d| unsafe { d.frames.invalidate_lock.write() })
+    } else { None };
+    let _activation = _owner_guard.as_ref().and_then(|_| inode.private::<Ext4FileData>()).map(|d| {
+        // SAFETY: this ownership change holds the mapping lock before quota activation.
+        unsafe { d.st.mount.quota_activation.read() }
+    });
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -262,6 +320,8 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         }
         return Ok(());
     };
+    let _admission = inode.private::<Ext4FileData>().map(Ext4FileData::exclude_dio);
+    let _invalidate = inode.private::<Ext4FileData>().map(|d| d.frames.lock_writeback_idle(0, u64::MAX));
     let old_uid = inode.uid().unwrap_or(0);
     let old_gid = inode.gid().unwrap_or(0);
     let old_mode = inode.i_mode();
@@ -270,12 +330,13 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let old_ctime = inode.ctime().unwrap_or(Timespec64::ZERO);
     let raw_before = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     inode.set_blocks(raw_before.i_blocks as u64);
-    super::data::publish_size(inode, raw_before.size);
     let new_uid = if ia.valid & vfs::ATTR_UID != 0 { idmap.map_in_uid(ia.uid) } else { old_uid };
     let new_gid = if ia.valid & vfs::ATTR_GID != 0 { idmap.map_in_gid(ia.gid) } else { old_gid };
     let owner_changed = new_uid != old_uid || new_gid != old_gid;
     if owner_changed {
-        let usage = vfs::DquotUsage { space: raw_before.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
+        // SAFETY: the mapping lock serializes writes until truncate consumes the new ids.
+        let _activation = unsafe { st.mount.quota_activation.read() };
+        let usage = vfs::DquotUsage { space: raw_before.i_blocks.saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 };
         vfs::dquot_transfer_inode(inode, usage, vfs::DquotTransferIds {
             uid: Some(new_uid),
             gid: Some(new_gid),
@@ -304,20 +365,31 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
         }
     }
     let meta = size_setattr_meta(inode, ia, new_uid, new_gid, old_mode, old_atime, old_mtime, old_ctime);
-    st.mount.truncate_inode_with_meta(ino, ia.size, meta)
-        .map_err(super::regular::vfs_error_from_mount)?;
-    refresh_after_size_setattr(inode, ino, ia.size);
-    let mut rest = *ia;
-    rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
-    if rest.valid == 0 { return Ok(()); }
-    if vfs::simple_setattr(inode, idmap, &rest).is_err() {
-        rollback_setattr_inode(inode, old_uid, old_gid, old_mode, old_atime, old_mtime, old_ctime)?;
-        return Err(VfsError::Eio);
-    }
-    if rest.valid & vfs::ATTR_MODE != 0 {
-        inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
-    }
-    Ok(())
+    // SAFETY: size changes replace extent mappings under the inode's mapping semaphore.
+
+    let mut warnings = vfs::quota::DquotWarns::new();
+    let resized = if let Some(data) = inode.private::<Ext4FileData>() {
+        super::truncate::truncate_regular(inode, data, ia.size, Some(meta), &mut warnings)
+    } else {
+        st.mount.truncate_file_inode(ino, inode.size(), ia.size, Some(meta))
+            .map(|_| ()).map_err(super::regular::vfs_error_from_mount)
+    };
+    let result = resized.and_then(|_| {
+        let mut rest = *ia;
+        rest.valid &= !(vfs::ATTR_SIZE | vfs::ATTR_UID | vfs::ATTR_GID);
+        if rest.valid == 0 { return Ok(()); }
+        if vfs::simple_setattr(inode, idmap, &rest).is_err() {
+            rollback_setattr_inode(inode, old_uid, old_gid, old_mode, old_atime, old_mtime, old_ctime)?;
+            return Err(VfsError::Eio);
+        }
+        if rest.valid & vfs::ATTR_MODE != 0 {
+            inode.store_posix_acl_chmod(inode.perm().unwrap_or(0))?;
+        }
+        Ok(())
+    });
+    drop(_invalidate);
+    warnings.flush(new_uid);
+    result
 }
 
 fn size_setattr_meta(
@@ -345,14 +417,6 @@ fn size_setattr_meta(
     }
 }
 
-fn refresh_after_size_setattr(inode: &Inode, _ino: u32, new_size: u64) {
-    if let Some(d) = inode.private::<Ext4FileData>() {
-        d.frames.invalidate_inode_cache();
-        d.frames.invalidate_range(new_size & !(4095u64), u64::MAX);
-        d.refresh_inode_usage(inode);
-    }
-}
-
 fn rollback_setattr_inode(
     inode: &Inode,
     old_uid: u32,
@@ -363,7 +427,7 @@ fn rollback_setattr_inode(
     old_ctime: Timespec64,
 ) -> KResult<()> {
     if inode.uid().unwrap_or(0) != old_uid || inode.gid().unwrap_or(0) != old_gid {
-        let usage = vfs::DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: 0, inodes: 1 };
+        let usage = vfs::DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 };
         match vfs::dquot_transfer_inode(inode, usage, vfs::DquotTransferIds {
             uid: Some(old_uid),
             gid: Some(old_gid),
@@ -389,7 +453,7 @@ fn refresh_cached_usage_from_raw(
 ) -> KResult<()> {
     let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
     inode.set_blocks(raw.i_blocks as u64);
-    super::data::publish_size(inode, raw.size);
+    super::data::publish_size_max(inode, raw.size);
     Ok(())
 }
 
@@ -399,8 +463,12 @@ fn refresh_cached_usage_from_raw(
 pub(crate) fn set_cached_raw_flags(inode: &Inode, flags: u32) {
     use core::sync::atomic::Ordering;
     if let Some(f) = inode.private::<super::data::Ext4FileData>() {
-        f.raw_flags.store(flags, Ordering::Relaxed);
+        f.raw_flags.store(flags, Ordering::Release);
     } else if let Some(s) = inode.private::<super::data::Ext4StatData>() {
         s.publish_flags(flags);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/journal_privilege.rs"]
+mod journal_privilege;

@@ -106,7 +106,7 @@ impl<'a> core::fmt::Write for VecFmt<'a> {
 /// `EINVAL`, not `ENOTTY`.
 /// # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
-pub fn handle_epoll_ioctl(file: &Arc<File>, req: u64, arg: u64) -> Option<i64> {
+pub fn handle_epoll_ioctl(file: &vfs::FileRef, req: u64, arg: u64) -> Option<i64> {
     use core::sync::atomic::Ordering;
     use syscall::errno::Errno;
     use super::policy::{epoll_ioctl, validate_epoll_params, EpollIoctl, EPOLL_PARAMS_BYTES};

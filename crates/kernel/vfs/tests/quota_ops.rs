@@ -146,55 +146,23 @@ fn quota_operations_are_selected_per_quota_type() {
 }
 
 #[test]
-fn dquot_release_usage_dirty_failure_rolls_back_released_classes() {
+fn dquot_release_usage_commits_all_classes_despite_dirty_failures() {
     let sb = sb();
     let ops = Arc::new(DirtySeqOps::default());
     quota_on(&sb, QuotaType::User, vfs::QFMT_VFS_V1, ops.clone()).unwrap();
     quota_on(&sb, QuotaType::Group, vfs::QFMT_VFS_V1, ops.clone()).unwrap();
     let usage = DquotUsage { space: 100, reserved_space: 0, inodes: 1 };
     dquot_charge_usage(&sb, 10, 20, 0, usage).unwrap();
-    ops.fail_a.store(4, Ordering::SeqCst);
+    ops.fail_a.store(3, Ordering::SeqCst);
+    ops.fail_b.store(4, Ordering::SeqCst);
 
-    assert_eq!(dquot_release_usage(&sb, 10, 20, 0, usage), Err(VfsError::Eio));
-    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curspace, 100);
-    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curinodes, 1);
-    assert_eq!(quota_getquota(&sb, Kqid::group(20)).unwrap().dqb_curspace, 100);
-    assert_eq!(quota_getquota(&sb, Kqid::group(20)).unwrap().dqb_curinodes, 1);
-}
+    dquot_release_usage(&sb, 10, 20, 0, usage).unwrap();
 
-#[test]
-fn dquot_release_usage_current_restore_dirty_failure_surfaces_rollback_error() {
-    let sb = sb();
-    let ops = Arc::new(DirtySeqOps::default());
-    quota_on(&sb, QuotaType::User, vfs::QFMT_VFS_V1, ops.clone()).unwrap();
-    let usage = DquotUsage { space: 100, reserved_space: 0, inodes: 1 };
-    dquot_charge_usage(&sb, 10, 20, 0, usage).unwrap();
-    ops.fail_a.store(2, Ordering::SeqCst);
-    ops.fail_b.store(3, Ordering::SeqCst);
-
-    assert_eq!(dquot_release_usage(&sb, 10, 20, 0, usage), Err(VfsError::Euclean));
-
-    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curspace, 100);
-    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curinodes, 1);
-    assert_eq!(ops.calls.load(Ordering::SeqCst), 3);
-}
-
-#[test]
-fn dquot_release_usage_prior_rollback_dirty_failure_surfaces_rollback_error() {
-    let sb = sb();
-    let ops = Arc::new(DirtySeqOps::default());
-    quota_on(&sb, QuotaType::User, vfs::QFMT_VFS_V1, ops.clone()).unwrap();
-    quota_on(&sb, QuotaType::Group, vfs::QFMT_VFS_V1, ops.clone()).unwrap();
-    let usage = DquotUsage { space: 100, reserved_space: 0, inodes: 1 };
-    dquot_charge_usage(&sb, 10, 20, 0, usage).unwrap();
-    ops.fail_a.store(4, Ordering::SeqCst);
-    ops.fail_b.store(5, Ordering::SeqCst);
-
-    assert_eq!(dquot_release_usage(&sb, 10, 20, 0, usage), Err(VfsError::Euclean));
-
-    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curspace, 100);
-    assert_eq!(quota_getquota(&sb, Kqid::group(20)).unwrap().dqb_curspace, 100);
-    assert_eq!(ops.calls.load(Ordering::SeqCst), 6);
+    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curspace, 0);
+    assert_eq!(quota_getquota(&sb, Kqid::user(10)).unwrap().dqb_curinodes, 0);
+    assert_eq!(quota_getquota(&sb, Kqid::group(20)).unwrap().dqb_curspace, 0);
+    assert_eq!(quota_getquota(&sb, Kqid::group(20)).unwrap().dqb_curinodes, 0);
+    assert_eq!(ops.calls.load(Ordering::SeqCst), 4);
 }
 
 #[test]

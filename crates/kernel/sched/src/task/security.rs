@@ -11,11 +11,6 @@ pub struct TaskSecurity {
     /// under running tasks and the handle stays meaningful. Rules in
     /// `crate::selinux_label`.
     pub selinux_label: Spinlock<crate::selinux_label::TaskLabel, TaskListClass>,
-    /// Linux `task_struct::task_works` subset used by Landlock TSYNC.  The
-    /// target thread takes and executes this work on its own return-to-user
-    /// path; a foreign CPU never writes that thread's credentials directly.
-    pub landlock_tsync_work:
-        Spinlock<Option<alloc::sync::Arc<crate::landlock_tsync::Transaction>>, TaskListClass>,
     /// Transaction generation already enrolled on this task.  It remains
     /// stamped after the work starts so the initiator's repeated thread-group
     /// scans cannot enqueue the same task twice.
@@ -28,9 +23,6 @@ pub struct TaskSecurity {
     /// at all — which is why they cannot live on the immutable domain.
     /// Layout and reads live in `landlock::logging`.
     pub landlock_log_state: AtomicU32,
-    /// Linux `TIF_NOTIFY_SIGNAL`: not a real signal, but it breaks
-    /// interruptible waits and forces the shared return-to-user work loop.
-    pub notify_signal: AtomicBool,
     /// Per-arch FPU/SIMD snapshot for PTRACE_GETFPREGS/SETFPREGS.
     pub fpu_state: UnsafeCell<ArchFpuBuf>,
     /// Immutable construction-time raw FP/SIMD-area address. Diagnostic-only:
@@ -93,16 +85,6 @@ pub struct TaskSecurity {
     /// second. Both reset at exec (`reset_thread_features`).
     pub shstk_features: AtomicU64,
     pub shstk_locked: AtomicU64,
-    /// F206 aarch64 per-task SVC-frame ptr; deliver_arm reads here.
-    #[cfg(target_arch = "aarch64")]
-    pub svc_frame: core::sync::atomic::AtomicU64,
-    /// Recoverable x86 fault frame preserved while this task is descheduled.
-    #[cfg(target_arch = "x86_64")]
-    pub fault_frame: AtomicU64,
-    #[cfg(target_arch = "x86_64")]
-    pub fault_rsp: AtomicU64,
-    #[cfg(target_arch = "x86_64")]
-    pub fault_rip: AtomicU64,
     /// Per-task seccomp cBPF chain per `13§5`. Drop on task exit.
     ///
     /// LOCKED, not `UnsafeCell`: `SECCOMP_FILTER_FLAG_TSYNC` publishes the

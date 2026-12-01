@@ -76,8 +76,8 @@ pub fn snapshot_ns_map(from: u64, to: u64) -> KResult<Vec<(u64, u64)>> {
 /// lookup is fine.
 struct FixDirOps;
 impl InodeOps for FixDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> {
-        Ok(make_fixdir(NEXT_INO.fetch_add(1, Ordering::Relaxed)))
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> {
+        Ok(vfs::InodeHold::adopt(make_fixdir(NEXT_INO.fetch_add(1, Ordering::Relaxed))))
     }
 }
 fn make_fixdir(ino: u64) -> InodeRef {
@@ -137,7 +137,7 @@ pub fn install() {
 
 /// Build a test superblock through the same Linux-shaped fields the mount
 /// engine installs: `s_type`, `s_op`, `s_root`, and `s_fs_info`.
-pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_id: String) -> Arc<SuperBlock> {
+pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<vfs::InodeHold>, dev: u64, s_id: String) -> Arc<SuperBlock> {
     let root = root.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| {
         Arc::new(SimpleSuperOps {
@@ -151,6 +151,11 @@ pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeRef>, dev: u64, s_i
     let sb = SuperBlock::from_ops(ty, s_op, root, fs.magic(), dev, fs.block_size(), s_id, Arc::new(()));
     fs.set_sb(Arc::downgrade(&sb)).expect("test fs set_sb");
     sb
+}
+
+/// Construct one active filesystem owner for transfer to a test mount.
+pub fn realize_active_sb(fs: Arc<dyn FileSystem>, root: Option<vfs::InodeHold>, dev: u64, s_id: String) -> vfs::ActiveSuper {
+    vfs::ActiveSuper::from_legacy_mount(|| Ok(realize_sb(fs, root, dev, s_id))).unwrap()
 }
 
 // --- thin string→dentry test wrappers over the dentry-form mount API. These
@@ -177,7 +182,7 @@ pub fn register(p: &str, fs: Arc<dyn FileSystem>) -> KResult<()> {
         return vfs::mount::register_typed(ty, Some(raw_dentry(p)), fs);
     }
     let target = mount_target(p);
-    vfs::mount::register_typed_at(ty, Some(target.mountpoint), fs, Some(target.parent.mnt_id))
+    vfs::mount::register_typed_at(ty, Some(target.mountpoint), fs, Some(target.parent.mnt_id()))
 }
 #[allow(dead_code)]
 pub fn register_bind(p: &str, fs: Arc<dyn FileSystem>, root: InodeRef) -> KResult<()> {
@@ -187,7 +192,7 @@ pub fn register_bind(p: &str, fs: Arc<dyn FileSystem>, root: InodeRef) -> KResul
         return vfs::mount::register_bind_typed(ty, Some(raw_dentry(p)), fs, root);
     }
     let target = mount_target(p);
-    vfs::mount::register_bind_typed_at(ty, Some(target.mountpoint), fs, root, Some(target.parent.mnt_id))
+    vfs::mount::register_bind_typed_at(ty, Some(target.mountpoint), fs, root, Some(target.parent.mnt_id()))
 }
 #[allow(dead_code)]
 pub fn unregister(p: &str) -> usize { vfs::mount::unregister(&dentry(p)) }
@@ -212,12 +217,12 @@ pub fn bind_submounts_rec(src: &str, tgt: &str) -> usize {
         .expect("recursive bind source resolves");
     let target = mount_target(tgt);
     let target_d = target.mountpoint.clone();
-    let target_parent = target.parent.mnt_id;
+    let target_parent = target.parent.mnt_id();
     if vfs::mount::mount_at_path_exact(&target_d).is_none() {
-        vfs::mount::register_bind_clone_under(target_parent, target_d.clone(), source.mnt_id, source.dentry.clone())
+        vfs::mount::register_bind_clone_under(target_parent, target_d.clone(), source.mnt_id(), source.dentry().clone())
             .expect("recursive bind top clone");
     }
-    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id), &source.dentry, &target_d, Some(target_parent))
+    vfs::mount::bind_submounts_rec_at(Some(source.mnt_id()), source.dentry(), &target_d, Some(target_parent))
 }
 #[allow(dead_code)]
 pub fn set_propagation(p: &str, kind: Propagation) -> KResult<()> {
@@ -270,7 +275,7 @@ pub fn mount_at_path_exact(p: &str) -> Option<Arc<vfs::mount::Mount>> {
         return vfs::mount::mount_at_path_exact(&raw_dentry(p));
     }
     let target = mount_target(p);
-    vfs::mount::mount_at_path_exact_under(target.parent.mnt_id, &target.mountpoint)
+    vfs::mount::mount_at_path_exact_under(target.parent.mnt_id(), &target.mountpoint)
 }
 
 // Silence unused-import warnings in test binaries that pull in `common` but

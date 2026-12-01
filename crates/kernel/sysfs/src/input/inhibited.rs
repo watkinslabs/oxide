@@ -87,6 +87,7 @@ mod tests {
             input::install(input::VirtioInputDev::empty_boxed(key)).expect("input model");
         let dev = Arc::new(
             drv::Device::new("input", alloc::format!("event{evdev_id}"), 0, 0, evdev_id)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
                 .with_sysfs_relpath(alloc::format!(
                     "input{input_id}/event{evdev_id}",
                 ))

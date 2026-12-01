@@ -28,6 +28,7 @@ pub const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 /// Feature bits (spec §5.2.3). Only the ones the engine negotiates.
 pub const VIRTIO_BLK_F_SIZE_MAX: u64 = 1 << 1;
 pub const VIRTIO_BLK_F_SEG_MAX:  u64 = 1 << 2;
+pub const VIRTIO_BLK_F_RO: u64 = 1 << 5;
 pub const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 pub const VIRTIO_BLK_F_FLUSH:    u64 = 1 << 9;
 /// Multiqueue: negotiating it is what makes `num_queues` in the device config

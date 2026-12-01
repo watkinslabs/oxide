@@ -19,9 +19,9 @@ fn set_ns(ns: u64) { CUR_NS.store(ns, Ordering::Release); }
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -33,7 +33,7 @@ fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
 static FAC: AtomicU64 = AtomicU64::new(0x9000);
 struct FacOps;
 impl InodeOps for FacOps {
-    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<InodeRef> { Ok(facdir(FAC.fetch_add(1, Ordering::Relaxed))) }
+    fn lookup(&self, _i: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(facdir(FAC.fetch_add(1, Ordering::Relaxed)))) }
 }
 fn facdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(FacOps), default_file_ops()).build()
@@ -41,7 +41,7 @@ fn facdir(ino: u64) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 fn fs_type_for(fs: &Arc<dyn FileSystem>) -> Arc<dyn FileSystemType> {
     vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is mounted explicitly")))
@@ -79,13 +79,13 @@ fn assert_staged_proc_identity(root: &Arc<Dentry>, root_mnt: u64) {
     let proc_vp = vfs::path_lookup_at_root_cred(
         root.clone(), root_mnt, root.clone(), root_mnt, "/run/systemd/mount-rootfs/proc",
         LookupFlags::default(), vfs::Cred::root()).expect("staged proc path");
-    let proc_m = vfs::mount::mount_by_id(proc_vp.mnt_id).expect("staged proc mount");
+    let proc_m = vfs::mount::mount_by_id(proc_vp.mnt_id()).expect("staged proc mount");
     assert_eq!(proc_m.mount_point_str(), "/run/systemd/mount-rootfs/proc",
         "recursive bind clone of /proc must render at the staged root before switch-root");
     let leaf_vp = vfs::path_lookup_at_root_cred(
         root.clone(), root_mnt, root.clone(), root_mnt, "/run/systemd/mount-rootfs/proc/sys/kernel/domainname",
         LookupFlags::default(), vfs::Cred::root()).expect("staged proc leaf path");
-    assert_eq!(vfs::mount::render_path_for_mount(leaf_vp.mnt_id, &leaf_vp.dentry),
+    assert_eq!(vfs::mount::render_path_for_mount(leaf_vp.mnt_id(), leaf_vp.dentry()),
         "/run/systemd/mount-rootfs/proc/sys/kernel/domainname",
         "an fd opened on the staged proc leaf must keep staged mount identity");
 }
@@ -107,8 +107,8 @@ fn systemd_bind_remount_recursive_staged(root: &Arc<Dentry>, root_mnt: u64, pref
             let source = vfs::path_lookup_at_root_cred(
                 root.clone(), root_mnt, root.clone(), root_mnt, prefix,
                 LookupFlags::default(), vfs::Cred::root()).expect("systemd prefix self-bind source");
-            vfs::mount::register_bind_clone_under(target.parent.mnt_id, target.mountpoint.clone(),
-                source.mnt_id, source.dentry.clone()).expect("systemd prefix self-bind");
+            vfs::mount::register_bind_clone_under(target.parent.mnt_id(), target.mountpoint.clone(),
+                source.mnt_id(), source.dentry().clone()).expect("systemd prefix self-bind");
             continue;
         }
         if todo.is_empty() { return; }
@@ -116,7 +116,7 @@ fn systemd_bind_remount_recursive_staged(root: &Arc<Dentry>, root_mnt: u64, pref
             let vp = vfs::path_lookup_at_root_cred(
                 root.clone(), root_mnt, root.clone(), root_mnt, &p,
                 LookupFlags::default(), vfs::Cred::root()).expect("systemd remount target");
-            vfs::mount::remount_flags_by_id(vp.mnt_id, vfs::mount::MS_RDONLY)
+            vfs::mount::remount_flags_by_id(vp.mnt_id(), vfs::mount::MS_RDONLY)
                 .expect("systemd read-only bind remount");
             done.push(p);
         }
@@ -159,11 +159,11 @@ fn staged_proc_leaf_self_bind_is_visible_to_later_path_remounts() {
             root.clone(), source_root, root.clone(), source_root,
             "/run/systemd/mount-rootfs/proc/sys/kernel/domainname",
             LookupFlags::default(), vfs::Cred::root()).expect("staged domainname source");
-        vfs::mount::register_bind_clone_under(target.parent.mnt_id, target.mountpoint.clone(),
-            source.mnt_id, source.dentry.clone()).expect("self bind staged domainname");
-        let stacked = vfs::mount::__lookup_mnt(target.parent.mnt_id, &target.mountpoint)
+        vfs::mount::register_bind_clone_under(target.parent.mnt_id(), target.mountpoint.clone(),
+            source.mnt_id(), source.dentry().clone()).expect("self bind staged domainname");
+        let stacked = vfs::mount::__lookup_mnt(target.parent.mnt_id(), &target.mountpoint)
             .expect("self bind must be visible at the walked parent/dentry");
-        let source_was_ro = vfs::mount::mount_by_id(source.mnt_id)
+        let source_was_ro = vfs::mount::mount_by_id(source.mnt_id())
             .map(|m| (m.flags.load(Ordering::Acquire) & vfs::mount::MNT_RDONLY) != 0)
             .unwrap_or(false);
         if source_was_ro {
@@ -174,21 +174,21 @@ fn staged_proc_leaf_self_bind_is_visible_to_later_path_remounts() {
             root.clone(), source_root, root.clone(), source_root,
             "/run/systemd/mount-rootfs/proc/sys/kernel/domainname",
             LookupFlags::default(), vfs::Cred::root()).expect("path lookup after self bind");
-        assert_eq!(walked.mnt_id, stacked.mnt_id,
+        assert_eq!(walked.mnt_id(), stacked.mnt_id,
             "later path remounts must resolve to the newly stacked self-bind");
         let parent = vfs::path_lookup_at_root_cred(
             root.clone(), source_root, root.clone(), source_root,
             "/run/systemd/mount-rootfs/proc/sys/kernel",
             LookupFlags::default(), vfs::Cred::root()).expect("systemd open_parent parent");
         let child = vfs::path_lookup_at_root_cred(
-            parent.dentry.clone(), parent.mnt_id, root.clone(), source_root, "domainname",
+            parent.dentry().clone(), parent.mnt_id(), root.clone(), source_root, "domainname",
             LookupFlags::default(), vfs::Cred::root()).expect("systemd fd_is_mount_point child");
-        assert_eq!(child.mnt_id, stacked.mnt_id,
+        assert_eq!(child.mnt_id(), stacked.mnt_id,
             "statx(parent_fd,\"domainname\") must see the visible top self-bind");
-        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id).expect("child mount root");
-        assert!(Arc::ptr_eq(&child_root, &child.dentry),
+        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id()).expect("child mount root");
+        assert!(Arc::ptr_eq(&child_root, child.dentry()),
             "statx(parent_fd,\"domainname\") must report STATX_ATTR_MOUNT_ROOT");
-        vfs::mount::remount_flags_by_id(walked.mnt_id, vfs::mount::MS_RDONLY)
+        vfs::mount::remount_flags_by_id(walked.mnt_id(), vfs::mount::MS_RDONLY)
             .expect("path-selected self bind remounts read-only");
         assert_ne!(stacked.flags.load(Ordering::Acquire) & vfs::mount::MNT_RDONLY, 0,
             "remounted bind must read back read-only for systemd convergence");
@@ -236,9 +236,9 @@ fn post_pivot_proc_leaf_bind_remount_loop_converges() {
     let proc_vp = vfs::path_lookup_at_root_cred(
         new_root.clone(), post_root_id, new_root.clone(), post_root_id, "/proc",
         LookupFlags::default(), vfs::Cred::root()).expect("/proc vp");
-    assert_eq!(proc_vp.mnt_id, proc_m.mnt_id,
+    assert_eq!(proc_vp.mnt_id(), proc_m.mnt_id,
         "path walk to /proc crossed into wrong mount; rows={proc_rows:?}");
-    assert_eq!(proc_vp.inode.ino(), 0x740,
+    assert_eq!(proc_vp.inode().ino(), 0x740,
         "path walk to /proc landed on wrong inode; rows={proc_rows:?}");
     assert!(vfs::path_lookup_at_root_cred(
         new_root.clone(), post_root_id, new_root.clone(), post_root_id, "/proc",
@@ -256,11 +256,11 @@ fn post_pivot_proc_leaf_bind_remount_loop_converges() {
             new_root.clone(), post_root_id, new_root.clone(), post_root_id,
             "/proc/sys/kernel/domainname",
             LookupFlags::default(), vfs::Cred::root()).expect("post-pivot domainname source");
-        vfs::mount::register_bind_clone_under(target.parent.mnt_id, target.mountpoint.clone(),
-            source.mnt_id, source.dentry.clone()).expect("self bind post-pivot domainname");
+        vfs::mount::register_bind_clone_under(target.parent.mnt_id(), target.mountpoint.clone(),
+            source.mnt_id(), source.dentry().clone()).expect("self bind post-pivot domainname");
         assert_eq!(vfs::mount::propagate_mount(&target.mountpoint), 0,
             "post-pivot proc leaf self-bind must not originate propagation from an rslave service tree");
-        let stacked = vfs::mount::__lookup_mnt(target.parent.mnt_id, &target.mountpoint)
+        let stacked = vfs::mount::__lookup_mnt(target.parent.mnt_id(), &target.mountpoint)
             .expect("self bind must be visible at the walked parent/dentry");
         assert_eq!(stacked.mount_point_str(), "/proc/sys/kernel/domainname",
             "post-pivot mountinfo target must be visible under /proc, not the old stage path");
@@ -269,13 +269,13 @@ fn post_pivot_proc_leaf_bind_remount_loop_converges() {
             "/proc/sys/kernel", LookupFlags::default(), vfs::Cred::root())
             .expect("systemd open_parent parent after pivot");
         let child = vfs::path_lookup_at_root_cred(
-            parent.dentry.clone(), parent.mnt_id, new_root.clone(), post_root_id, "domainname",
+            parent.dentry().clone(), parent.mnt_id(), new_root.clone(), post_root_id, "domainname",
             LookupFlags::default(), vfs::Cred::root())
             .expect("systemd fd_is_mount_point child after pivot");
-        assert_eq!(child.mnt_id, stacked.mnt_id,
+        assert_eq!(child.mnt_id(), stacked.mnt_id,
             "statx(parent_fd,\"domainname\") must see the visible top post-pivot self-bind");
-        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id).expect("child mount root");
-        assert!(Arc::ptr_eq(&child_root, &child.dentry),
+        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id()).expect("child mount root");
+        assert!(Arc::ptr_eq(&child_root, child.dentry()),
             "post-pivot statx(parent_fd,\"domainname\") must report STATX_ATTR_MOUNT_ROOT");
     }
 
@@ -341,32 +341,32 @@ fn post_ms_move_root_uses_mount_identity_not_stale_dentry_path() {
             "/proc/sys/kernel/domainname",
             LookupFlags::default(), vfs::Cred::root()).expect("post-MS_MOVE domainname source");
         let fd_target = vfs::mount_target_from_resolved_path(source.clone());
-        assert_eq!(fd_target.parent.mnt_id, source.mnt_id,
+        assert_eq!(fd_target.parent.mnt_id(), source.mnt_id(),
             "mount target through /proc/self/fd/N must use the resolved fd vfsmount");
-        assert!(Arc::ptr_eq(&fd_target.mountpoint, &source.dentry),
+        assert!(Arc::ptr_eq(&fd_target.mountpoint, source.dentry()),
             "mount target through /proc/self/fd/N must keep the resolved fd dentry");
-        vfs::mount::register_bind_clone_under(fd_target.parent.mnt_id, fd_target.mountpoint.clone(),
-            source.mnt_id, source.dentry.clone()).expect("self bind post-MS_MOVE domainname");
-        let stacked = vfs::mount::__lookup_mnt(fd_target.parent.mnt_id, &fd_target.mountpoint)
+        vfs::mount::register_bind_clone_under(fd_target.parent.mnt_id(), fd_target.mountpoint.clone(),
+            source.mnt_id(), source.dentry().clone()).expect("self bind post-MS_MOVE domainname");
+        let stacked = vfs::mount::__lookup_mnt(fd_target.parent.mnt_id(), &fd_target.mountpoint)
             .expect("self bind visible after MS_MOVE");
         let rows: Vec<String> = vfs::mount::snapshot().iter()
             .map(|m| format!("{} parent={} mp={}", m.mnt_id, m.parent_id.load(Ordering::Acquire), m.mount_point_str()))
             .collect();
         assert_eq!(stacked.mount_point_str(), "/proc/sys/kernel/domainname",
             "mountinfo target after MS_MOVE must be rooted at /proc, not /run/systemd/mount-rootfs/proc; target_parent={} source_mnt={} stage_id={} source_root={} before={:?} rows={rows:?}",
-            target.parent.mnt_id, source.mnt_id, stage_id, source_root, before_rows);
+            target.parent.mnt_id(), source.mnt_id(), stage_id, source_root, before_rows);
         let parent = vfs::path_lookup_at_root_cred(
             moved_root.clone(), stage_id, moved_root.clone(), stage_id,
             "/proc/sys/kernel", LookupFlags::default(), vfs::Cred::root())
             .expect("systemd open_parent parent after MS_MOVE");
         let child = vfs::path_lookup_at_root_cred(
-            parent.dentry.clone(), parent.mnt_id, moved_root.clone(), stage_id, "domainname",
+            parent.dentry().clone(), parent.mnt_id(), moved_root.clone(), stage_id, "domainname",
             LookupFlags { no_follow_final: true, follow: false, ..Default::default() }, vfs::Cred::root())
             .expect("systemd statx(parent_fd,\"domainname\",AT_SYMLINK_NOFOLLOW) after MS_MOVE");
-        assert_eq!(child.mnt_id, stacked.mnt_id,
+        assert_eq!(child.mnt_id(), stacked.mnt_id,
             "statx(parent_fd,\"domainname\") must resolve to the newest top self-bind after MS_MOVE; rows={rows:?}");
-        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id).expect("child mount root");
-        assert!(Arc::ptr_eq(&child_root, &child.dentry),
+        let child_root = vfs::mount::root_dentry_for_mount_id(child.mnt_id()).expect("child mount root");
+        assert!(Arc::ptr_eq(&child_root, child.dentry()),
             "statx(parent_fd,\"domainname\") must report STATX_ATTR_MOUNT_ROOT after MS_MOVE; rows={rows:?}");
         vfs::mount::mnt_setattr_tree_by_id(stacked.mnt_id, vfs::mount::MNT_RDONLY, 0)
             .expect("recursive mount_setattr on the post-MS_MOVE proc leaf must not EBUSY");
@@ -410,7 +410,7 @@ fn post_ms_move_domainname_reused_procfd_target_converges() {
         "/proc/sys/kernel/domainname", LookupFlags::default(), vfs::Cred::root())
         .expect("open /proc/sys/kernel/domainname before bind loop");
     let fd_target = vfs::mount_target_from_resolved_path(fd_path.clone());
-    assert_eq!(fd_target.parent.mnt_id, fd_path.mnt_id,
+    assert_eq!(fd_target.parent.mnt_id(), fd_path.mnt_id(),
         "pre-bind procfd target for a non-mount-root leaf starts at the fd's vfsmount");
 
     for _ in 0..4 {
@@ -418,22 +418,22 @@ fn post_ms_move_domainname_reused_procfd_target_converges() {
             moved_root.clone(), stage_id, moved_root.clone(), stage_id,
             "/proc/sys/kernel/domainname", LookupFlags::default(), vfs::Cred::root())
             .expect("source through newest visible bind");
-        vfs::mount::register_bind_clone_under(fd_target.parent.mnt_id, fd_target.mountpoint.clone(),
-            source.mnt_id, source.dentry.clone()).expect("self bind through reused procfd target");
-        let stacked = vfs::mount::__lookup_mnt(fd_target.parent.mnt_id, &fd_target.mountpoint)
+        vfs::mount::register_bind_clone_under(fd_target.parent.mnt_id(), fd_target.mountpoint.clone(),
+            source.mnt_id(), source.dentry().clone()).expect("self bind through reused procfd target");
+        let stacked = vfs::mount::__lookup_mnt(fd_target.parent.mnt_id(), &fd_target.mountpoint)
             .expect("reused procfd self bind visible at fd parent/dentry");
         let parent = vfs::path_lookup_at_root_cred(
             moved_root.clone(), stage_id, moved_root.clone(), stage_id,
             "/proc/sys/kernel", LookupFlags::default(), vfs::Cred::root())
             .expect("systemd open_parent parent after reused-procfd bind");
         let child = vfs::path_lookup_at_root_cred(
-            parent.dentry.clone(), parent.mnt_id, moved_root.clone(), stage_id, "domainname",
+            parent.dentry().clone(), parent.mnt_id(), moved_root.clone(), stage_id, "domainname",
             LookupFlags { no_follow_final: true, follow: false, ..Default::default() }, vfs::Cred::root())
             .expect("systemd statx(parent_fd,\"domainname\") after reused-procfd bind");
-        assert_eq!(child.mnt_id, stacked.mnt_id,
+        assert_eq!(child.mnt_id(), stacked.mnt_id,
             "statx(parent_fd,\"domainname\") must see reused-procfd top bind");
-        let root_d = vfs::mount::root_dentry_for_mount_id(child.mnt_id).expect("child mount root");
-        assert!(Arc::ptr_eq(&root_d, &child.dentry),
+        let root_d = vfs::mount::root_dentry_for_mount_id(child.mnt_id()).expect("child mount root");
+        assert!(Arc::ptr_eq(&root_d, child.dentry()),
             "reused-procfd top bind must report STATX_ATTR_MOUNT_ROOT");
     }
 }
@@ -463,7 +463,7 @@ fn ms_move_to_procfd_preserves_staged_target_render_path() {
     let proc_target = vfs::mountpoint_lookup_at_root_cred(
         root.clone(), source_root, root.clone(), source_root,
         "/run/systemd/mount-rootfs/proc", vfs::Cred::root()).expect("staged proc mountpoint");
-    let target_display = vfs::mount::render_path_for_mount(proc_target.parent.mnt_id, &proc_target.mountpoint);
+    let target_display = vfs::mount::render_path_for_mount(proc_target.parent.mnt_id(), &proc_target.mountpoint);
     assert_eq!(target_display, "/run/systemd/mount-rootfs/proc");
     assert_ne!(String::from_utf8(proc_target.mountpoint.absolute_path()).unwrap(), target_display,
         "regression requires a bind-shared dentry whose bare path differs from mount-tree display");
@@ -475,7 +475,7 @@ fn ms_move_to_procfd_preserves_staged_target_render_path() {
     register_test_mount(Some(tmp_proc_d.clone()), Arc::new(NamedFs { n: "procfs", root: facdir(0x761) }))
         .expect("private procfs mount");
     let private_proc_id = vfs::mount::mount_at_path_exact(&tmp_proc_d).expect("private proc mount").mnt_id;
-    vfs::mount::move_mount_by_id_to_rendered(private_proc_id, Some(proc_target.parent.mnt_id),
+    vfs::mount::move_mount_by_id_to_rendered(private_proc_id, Some(proc_target.parent.mnt_id()),
         &proc_target.mountpoint, target_display.clone()).expect("MS_MOVE private proc to staged proc");
     let moved = vfs::mount::mount_by_id(private_proc_id).expect("moved proc mount");
     assert_eq!(moved.mount_point_str(), target_display,

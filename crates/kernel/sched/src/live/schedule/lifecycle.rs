@@ -9,6 +9,25 @@ use super::hooks::RunStats;
 use super::switch::{schedule, schedule_once};
 use crate::live::runqueue::{global, install_global, uninstall_global, Runqueue};
 
+impl AsRef<hal::fault_reentry::FaultState> for Task {
+    fn as_ref(&self) -> &hal::fault_reentry::FaultState { &self.core.fault_reentry }
+}
+
+#[cfg(target_os = "oxide-kernel")]
+fn fault_owner() -> Option<hal::fault_reentry::TaskOwner> {
+    use crate::live::runqueue::RqIrq;
+    // SAFETY: IRQ exclusion stabilizes the local runqueue from CPU lookup
+    // through cloning its current reference. The returned pin survives migration.
+    unsafe {
+        let flags = RqIrq::save_disable();
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        let task = global().map(|rq| rq.current_arc() as hal::fault_reentry::TaskOwner);
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        RqIrq::restore(flags);
+        task
+    }
+}
+
 /// Counters incremented by the schedule paths. Hosted-test access
 /// via the `RunStats` snapshot returned from teardown.
 pub(super) static VOLUNTARY: AtomicU32 = AtomicU32::new(0);
@@ -53,6 +72,8 @@ pub unsafe fn install_default_runqueue() {
         #[cfg(target_arch = "aarch64")]
         { hal_aarch64::ArmCpuOps::current_cpu() as u16 }
     };
+    #[cfg(target_os = "oxide-kernel")]
+    hal::fault_reentry::set_current_owner(fault_owner);
     let idle = build_idle_task(cpu);
     // SAFETY: per fn contract; first writer wins; we just confirmed `global().is_none()`.
     unsafe { build_and_install_runqueue(cpu, idle); }
@@ -176,9 +197,35 @@ mod tests {
 /// (boot phase before `install_default_runqueue`).
 /// # C: O(1)
 pub fn current() -> Option<&'static Task> {
-    let rq = global()?;
-    // SAFETY: borrow is short-lived; current is non-null after install; the underlying Arc strong ref keeps the task alive until the next swap_current.
-    Some(unsafe { rq.current_ref() })
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+    {
+        // SAFETY: the local runqueue publishes its owned Task in the CPU page and
+        // clears it before teardown. This task resumes on its own kernel stack.
+        let task = unsafe { hal_x86_64::linux_current_task().cast::<Task>().as_ref() }?;
+        task.debug_check_canary("current_ref");
+        Some(task)
+    }
+    #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
+    {
+        // CPU selection and its runqueue's current pointer form one snapshot.
+        // Once identified, the executing task stays alive through migration.
+        // SAFETY: no scheduling or sleeping in the local runqueue lookup;
+        // restore the caller's IRQ state even when no runqueue is installed.
+        unsafe {
+            let flags = hal_aarch64::ArmIrqGate::save_disable();
+            core::sync::atomic::compiler_fence(Ordering::SeqCst);
+            let task = global().map(|rq| rq.current_ref());
+            core::sync::atomic::compiler_fence(Ordering::SeqCst);
+            hal_aarch64::ArmIrqGate::restore(flags);
+            task
+        }
+    }
+    #[cfg(not(target_os = "oxide-kernel"))]
+    {
+        let rq = global()?;
+        // SAFETY: the installed local runqueue owns the currently executing task.
+        Some(unsafe { rq.current_ref() })
+    }
 }
 
 /// Current task's mount-namespace id (0 if no current task).
@@ -191,7 +238,7 @@ pub fn current_mount_ns() -> u64 {
 /// # C: O(1) + clone
 pub fn current_chroot_root() -> Option<String> {
     let c = current()?;
-    let r = c.fs_context_snapshot().root();
+    let r = c.fs_context_snapshot()?.root();
     if r == "/" { None } else { Some(r) }
 }
 
@@ -213,12 +260,13 @@ pub fn current_chroot_root() -> Option<String> {
 /// notification because the runqueue holds a reference to the running task,
 /// exactly as `rq->curr` does.
 ///
-/// Ordering: notify BEFORE `Task::mark_done`, which releases the namespaces the
-/// reaper lookup and the orphaned-process-group walk read. The reference has
-/// the same order — `exit_notify` runs while the namespaces are still live.
-/// # C: O(threads in group) + notification
-/// # Ctx: the dying task, on its own stack
+/// Release root and pwd before notifying waiters or publishing terminal state.
+///
+/// # C: O(threads in group) + notification and final-owner teardown
+/// # Ctx: sleepable process or kthread context, IRQs enabled, no caller locks
+/// # Sleeps: yes, final root or pwd dput may evict an inode
 pub fn mark_done(task: &Task) {
+    task.exit_fs();
     exit_notify(task);
     task.mark_done();
 }

@@ -268,7 +268,7 @@ pub trait FileOps: Send + Sync {
     /// Default means no fasync op installed; async-capable stream backends call
     /// [`File::set_fasync_state`] to link/unlink the open description.
     /// # C: backend-dependent
-    fn fasync_file(&self, _fd: i32, _file: &Arc<File>, _on: bool) -> KResult<()> {
+    fn fasync_file(&self, _fd: i32, _file: &crate::FileRef, _on: bool) -> KResult<()> {
         Err(VfsError::Enotty)
     }
 
@@ -311,8 +311,8 @@ pub trait FileOps: Send + Sync {
     /// [`crate::AddressSpaceOps::page_mkwrite`] for what a filesystem on a
     /// medium has to do there and why nothing else can do it.
     /// # Ctx: process # Sleeps: y # C: O(indirection depth) blocks
-    fn mmap_page_mkwrite(&self, inode: &Inode, off: u64) -> KResult<()> {
-        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(off))
+    fn mmap_page_mkwrite(&self, inode: &crate::InodeRef, off: u64) -> KResult<()> {
+        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(inode, off))
     }
 
     /// Byte size of the huge page this file's pages ARE, or 0 for a file made
@@ -335,7 +335,9 @@ pub trait FileOps: Send + Sync {
     /// it to whatever pool it came from. `None` (default) = this file has no
     /// huge pages to copy.
     /// # C: O(huge page)
-    fn huge_cow_frame(&self, _inode: &Inode, _off: u64) -> KResult<Option<crate::SharedFrame>> {
+    /// # Safety
+    /// The caller pins the source huge frame of this backing throughout the copy.
+    unsafe fn huge_cow_frame(&self, _inode: &Inode, _source_pa: u64) -> KResult<Option<crate::SharedFrame>> {
         Ok(None)
     }
 
@@ -379,8 +381,8 @@ pub trait FileOps: Send + Sync {
     /// drops). MUST NOT panic/block (runs from `File` Drop). # C: O(1)
     fn on_release(&self, _inode: &Inode) {}
 
-    /// Last-close hook with access to the open file description.
-    /// # C: O(1)
+    /// Final-description release runs sleepably, outside caller locks.
+    /// # C: backend dependent; # Ctx: process
     fn on_release_file(&self, file: &File) {
         self.on_release(file.inode())
     }

@@ -89,15 +89,12 @@ fn exec(kind: u32, arg: u64) {
         Some(CallKind::CpuFreq) => firmware::acpi::cpufreq::service_remote(arg),
         Some(CallKind::CpuOffline) => request_offline_tail(),
         Some(CallKind::Stop) => {
-            // Publish BEFORE parking: the waiter frees nothing, but it does
-            // proceed to overwrite the pages this CPU was running out of, so
-            // the bit must mean "already stopped", never "about to".
-            hal::smp_call::mark_stopped(this_cpu() as u32);
+            // SAFETY: this target is entering an irreversible ring-zero park state.
+            unsafe { core::arch::asm!("cli", options(nostack)); }
+            cpu::smp::publish_cpu_offline(this_cpu() as u32);
             loop {
-                // SAFETY: terminal park; `hlt` is legal at CPL 0 and this CPU
-                // runs no further kernel code — the machine is on its way to a
-                // different kernel.
-                unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
+                // SAFETY: interrupts stay masked across each terminal halt.
+                unsafe { core::arch::asm!("hlt", options(nomem, nostack)); }
             }
         }
         // A slot that decodes to no kind cannot be executed and must not be
@@ -167,7 +164,7 @@ pub fn service() {
 /// # Ctx: IRQ tail, IRQs masked, hardirq/softirq accounting retired
 pub fn finish_cpu_offline_tail() {
     let cpu = this_cpu();
-    if !::cpu::smp::offline_tail_requested(cpu as u32) { return; }
+    if !crate::offline_tail::ready(cpu as u32) { return; }
     let (curr_idle, nr_running) = match sched::live::runqueue::global() {
         Some(rq) => (rq.curr_is_idle(), rq.nr_running.load(core::sync::atomic::Ordering::Acquire)),
         None => (false, 0),
@@ -177,14 +174,9 @@ pub fn finish_cpu_offline_tail() {
     if !curr_idle || nr_running != 0 || wake.0 || wake.1 != 0 || pending != 0 {
         ::cpu::smp::reject_offline(cpu as u32); return;
     }
-    // SAFETY: the IRQ tail owns this CPU's local timer and no local work
-    // remains admitted after the second idle/pending proof.
+    if !crate::offline_tail::begin_commit(cpu as u32) { return; }
+    // SAFETY: this CPU owns the committed hardware transition with IRQs masked.
     unsafe { crate::lapic::timer_disarm(); }
-    // SAFETY: this CPU is idle, its ordinary IRQ tail has completed, and the
-    // requested hotplug state excludes new scheduler placement.
-    if !unsafe { ::cpu::smp::mark_offline(cpu as u32) } {
-        ::cpu::smp::reject_offline(cpu as u32); return;
-    }
     ::cpu::smp::finish_offline(cpu as u32);
     loop {
         // SAFETY: x86 CPU-hotplug play-dead state. INIT resets this processor

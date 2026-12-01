@@ -32,7 +32,13 @@ Repository text must not name, path-link, or quote external implementation files
 3. **No deferrals — there is no v2**: every spec describes the full Linux-equivalent surface. No "deferred", no "subset" framing.
    - **Syscalls (HARD RULE):** every syscall is `IMPL` (full Linux semantics) per `docs/15`. **Never** stub/`ENOSYS`/strawman citing a "tier" (`V1/V2/NEVER` labels abolished, `15` R06). Only the 17 `docs/15` OBSOLETE numbers return `ENOSYS`. Implement fully or say honestly it's not done.
    - **Kernel = hollow shell (`docs/53`):** `kernel/src/syscalls/` is the ABI shim ONLY — parse/validate/fetch/call-one-work-fn/encode, zero work logic. Real work lives in exactly one subsystem work-fn crate (`crates/kernel/<sub>`).
-   - **No split source of truth (HARD RULE):** behavior lives in the Linux-shaped owner. No parallel registries, fallback paths, shadow state, string-key side channels, or compatibility shortcuts that can disagree with canonical subsystem state.
+   - **One owner for each kernel invariant (HARD RULE).** Trace the production entry points to the state they read or change. Identify the Linux owner, its lifetime and locking contract, and where each caller enters it. Check alternate paths such as buffered I/O and shared mmap, mount and bind, or syscall and background writeback. Verify the call graph in code. Correct stale hot-path comments when they describe a retired implementation.
+   - When two paths decide the same policy or maintain competing authoritative state, **report the divergence**, identify both callers and the observable consequence, then route every affected caller through the canonical owner. Remove the superseded implementation, registry, or fallback after migrating its callers. Audit shadow state, string-key side channels, and compatibility shortcuts for remaining independent decisions. Preserve distinct operations with distinct semantics. For example, bind aliases share a superblock device number and retain separate mount IDs.
+   - For lifetime changes, distinguish allocation references from resource ownership. Trace every producer branch, stored-object callback and weak-cache promotion; never infer ownership from a filesystem or factory name. Express owning handoffs in types and inspect final destruction context, including errors and collision losers, before wiring them into another subsystem.
+   - Final puts inherit their caller's socket/driver locks and IRQ/BH state. Trace publication, notification, pool placement and terminal CPU admission; an IRQ-safe lock is not arbitrary-lock-safe, and a retained pending bit is not a progress proof. Reproduce actual lock edges before repair; preserve one callback owner and close terminal cancellation/interrupt boundaries before hardware changes.
+   - A sleepable worker does not preserve the submitting task's identity. Trace callback admission, notification, owner execution, exit closure and final release before choosing task work or a workqueue. Reserved queue capacity does not prove progress when workers can block awaiting that queue. Migrate private callback dispatchers and shared notification writers through the canonical owner.
+   - Compare hosted and production lifetime decisions explicitly. A hosted synchronous cleanup does not validate a production deferred cleanup. Keep ownership, teardown and notification ordering in shared code; gate platform mechanics, not lifecycle policy. A filter that executes zero tests is not evidence.
+   - Verify hot-path costs with matched workloads. Before adding cache state, trace the existing lookup index and the owners of publication, invalidation and reclamation. Exercise coherence across the affected mutations, then remeasure the same uninstrumented workload on both revisions. Run targeted checks per edit and reserve the full suite for integration. For a syscall performance gap, trace the executed functions from architectural entry through return. Record call counts, exclusive costs, probe overhead and any unmeasured work. Verify comparable permission checks and CPU placement, including SMT siblings. Use repeated uninstrumented runs for the final speed comparison.
 4. **AI-density** (`docs/08`): docs and code optimized for AI re-reading. Drop articles, prose intros, restated titles, redundant doc-comments. Keep invariants, ABI tables, test contracts, OQ at full fidelity.
 5. **MANIFEST authoritative** (`docs/MANIFEST.md`): every spec listed; status matches file.
 6. **Structure contract** (`docs/52`): layout/ownership changes follow `52` and update it in the same PR.
@@ -44,7 +50,11 @@ Form: `<doc>§<sec>` (e.g. `13§4`). Every reference must resolve. When user say
 
 ## Semantic verification (HARD RULE)
 
+Linux sources are behavioral reference material. Write independent native implementations and tests against Oxide APIs from verified observable contracts. Keep upstream source downloads outside this repository. External test suites may provide independent compatibility comparisons.
+
 Verify externally defined behavior (errno values, error ordering, capability checks, layouts, flag masks) against complete primary reference material before claiming it. Never assert from memory or summaries. Repository comments/docs state only the resulting ABI, observable behavior, invariant, or standard section — never name, path-link, quote, or cite external implementation source files. Tests are the durable provenance: encode verified behavior and error ordering so the contract is re-checkable without citing another codebase.
+
+**Validate the kernel from outside the implementation.** For a changed cross-subsystem contract, exercise the actual userspace entry points together. Run the applicable unmodified upstream test on Linux and Oxide with matched inputs. Where no upstream case covers the interaction, use the same focused userspace probe on both. Check the observation the caller depends on, including errors and ordering. For storage and lifetime changes, verify persistence with an independent reader or offline checker. When asynchronous work is involved, cover both queued and in-flight work across teardown and reuse. A hosted test can isolate the cause. Report guest results, skips, and unverified cases separately.
 
 ## Code style hard rules (`docs/07§5`)
 
@@ -148,13 +158,17 @@ PR-time gate: both-arch builds, hosted tests with 10M-op proptests, miri, loom, 
 - Don't move docs to `docs/v1/` — versioning is git tags.
 - Don't claim work needs human-in-the-loop QEMU testing.
 
+## Storage fixture scope
+
+Before running a storage test target, inspect its fixture inputs. A small native target name does not prove small fixtures: `balloc_uninit_e2fsck` copies full desktop root images. Do not select targets or cases that copy retained VM media without explicit user authorization for that qualification. Use checked-in miniature images or bounded synthetic filesystems for focused repair checks; verify ownership and cleanup of any temporary fixture.
+
 ## Boots (HARD RULES — the wall-clock rules)
 
 **NO BOOTS FOR TESTING. A BOOT IS FINAL VERIFICATION ONLY — ONE, AT THE END.** Testing is a harness: a hosted test is milliseconds; a boot is minutes plus a build and serialises against every other lane on the box.
 
 - **Never boot to find something out** — not to see what a parameter does, not to A/B, not to "confirm" a gate that already answered. Extract the decision into an ungated function and test it. If the code is `#![cfg(target_os = "oxide-kernel")]`-gated, that is a defect in where the decision lives (`docs/53`, `Phantom tests`) — moving it is usually faster than the boot.
 - **One boot, at the very end, when everything else is green.** About to run a second boot in a lane? You are testing with boots — stop and write the check. Booted >2 times chasing one bug? Build the harness instead. Capture the log so follow-ups re-read it rather than re-boot.
-- **Gates are cheap — run freely:** `cargo test`, `feature-gate`, `matrix-gate`, `hosted-gate`, `stack-gate`, `lint-ratchet`. Exhaust them before the single boot.
+- **During development, run the smallest relevant harness or named cases.** Reuse recorded results for identical inputs across lanes. Run required integration gates once on the combined candidate. Expand the test scope when a failure or a changed interface gives a specific reason.
 
 | question | answer it with |
 |---|---|
@@ -244,7 +258,11 @@ Any file carrying `#![cfg(target_os = "oxide-kernel")]` (and every module a gate
 
 ## Agent model selection (HARD RULE)
 
-**Investigative agents run on Sonnet** (`model: "sonnet"` on the Agent call — not the default); only genuinely hard work gets Opus.
+**Codex uses `gpt-6-luna` with low reasoning for research and routine agent work.** This includes reading source or specifications, searching, inventorying call sites, collecting logs, running named checks, and summarizing evidence. When delegating these tasks, explicitly set `model="gpt-6-luna"`, `reasoning_effort="low"`, and `fork_turns="none"`. Give the agent one distinct assignment, the necessary paths and a stopping condition. Use a direct local command when it answers the question in one step.
+
+Reserve higher-cost reasoning for a concrete implementation or correctness decision that the inexpensive pass could not resolve. Carry its written findings into that decision so the same investigation runs once.
+
+**Claude investigative agents run on Sonnet** (`model: "sonnet"` on the Agent call — not the default); only genuinely hard work gets Opus.
 
 | Sonnet | Opus |
 |---|---|
@@ -328,6 +346,8 @@ git worktree add -b "$name" ../kernel-${name%%-*} origin/main
 ```
 `--claim` pushes a `claim/<T><NN>` ref so the number is yours atomically; reading (`--dry-run`, `metadata/index.md`) is NOT claiming — three lanes once drew the same number and one implementation was discarded. Never invent or hand-pick a number; git refs are the only source of truth. `make counters` prints next free per type.
 
+**Parallel work has exclusive ownership.** Before fan-out, inspect existing branches, worktrees and active issue claims. Assign one owner to each defect or invariant, name the code and tests each owner may change, and designate who builds and runs the integrated candidate. Coordinate overlap before editing. Share the pinned inputs, reference results, kernel hashes and logs. Repeat a run when a changed input or a specific diagnostic question makes the new result meaningful.
+
 **Worktree reconciliation rule (HARD RULE):** fan-out is allowed for independent lanes, but every linked worktree must be merged, refreshed from current `origin/main`, or explicitly closed before it exceeds 2 hours. No abandoned dirty branches, omnibus branches, or hidden WIP. `tools/worktree-guard.sh` runs on commit, checkout, and push; it rejects any linked worktree older than 2 hours and prints its path, branch, and age. Set the threshold only in the repository policy change, not as a per-lane bypass.
 
 **Phase prefix matches `00§3`;** phases are sequential — no phase-`n+1` work before phase-`n` exit gates; pick the lowest unfinished phase.
@@ -338,7 +358,9 @@ git worktree add -b "$name" ../kernel-${name%%-*} origin/main
 
 **Pre-push gate red on `main` itself:** first prove it is pre-existing (your branch touches none of the failing crates; or the same gate fails on a clean `origin/main`), then file or cite the `KI-NNNN` row for the breakage, then push with ONLY the specific `SKIP_*` flag that gate names (`SKIP_LINT_RATCHET`/`SKIP_HOSTED_GATE`/`SKIP_TEST_BUILD_GATE`/`SKIP_FEATURE_GATE`/`SKIP_STACK_GATE`/`SKIP_SMOKE`) and say so in the PR body. Never blanket-skip gates your change could actually fail, and never skip without the ledger row — a bypass with no row is a hidden disable. **Never pipe a state-changing command when its exit status is the evidence** (`git push | tail` reports `tail`'s status): run it directly or check `${PIPESTATUS[0]}`; before reporting a push landed, fetch and verify the remote ref SHA.
 
-**PRs:** `gh pr create` then `gh pr merge --merge --delete-branch=true`; no local merges to `main`; delete remote + local branch on merge.
+**Canonical integration remote:** `origin` is GitFoundry for this checkout. Local `main` tracks `origin/main`; `github` is a mirror and must not supply integration baselines. Verify remote URLs and refs before choosing a PR client. Use `gf pr create --base main --head <branch> --body-file <file>` and `gf pr merge <number> --merge --delete-branch` for GitFoundry. No local merges to `main`; delete finished remote and local branches after server merge.
+
+**Close the integration cohort before the next branch.** Commit and push the coherent current work, merge its validated PR, fetch the canonical remote, fast-forward local main, and start the next branch from that exact main. Reuse the current working checkout when practical. Audit refs and worktrees before fan-out; an old branch name does not prove missing work. Check ancestry, patch equivalence and current production callers before replaying an older change. Remove merged or proven superseded refs, preserving any genuinely unique unfinished work until reconciled. Agent implementation work has explicit file ownership and no independent merge authority.
 
 **Never (without explicit user confirmation):**
 - Force-push to `main` or anyone else's branch.
@@ -366,6 +388,7 @@ Every issue, breakage, divergence, gap, flake, or thing-worth-noting gets a row 
 - `tools/issues.sh --query [status=..] [class=..] [sev=..] [owner=..] [grep=RE]` — brief matching rows; `--show KI-NNNN` — full row.
 - `--add CLASS SEV OWNER 'issue' 'evidence'` — files a row, prints its id.
 - `--claim KI-NNNN <branch>` — marks it yours (see `Claim work before starting`).
+- `--transfer-claim KI-NNNN <old-branch> <new-branch>` — moves an existing claim after branch reconciliation; expected old status and claim marker must match.
 - `--fix KI-NNNN <sha>` — flips to FIXED and moves the row to `scratch/archive/fixed-issues.md`, id preserved. Run in the fixing PR.
 - `--check` — shape/id/cap validation (CI gate). Evidence cells cap at 2000 chars — park longer detail in `scratch/archive/`.
 
@@ -388,13 +411,15 @@ Read `docs/MANIFEST.md` → the spec your work touches → ask the user before d
 - Changes touching multiple specs: list the specs first, action second.
 - When uncertain, say so. Don't smooth-talk.
 
-## Autonomous-run discipline (HARD RULE)
+## Deliverable and execution control (HARD RULE)
 
-On "continue / keep going / work through everything":
-
-1. **Do not stop until the project is done** — the next phase, and the one after, until `00§3` is exhausted or a hard blocker (unresolvable compile fail, missing external resource, destructive op needing confirmation) appears.
-2. **No intermediate stopping-point announcements** ("natural seam", "clean place to pause") — they cost the user hours of assumed-background wall-clock. Start the next phase.
-3. **No EOD-style summaries between phases** — update docs, push the PR, start the next branch, silently.
-4. A long phase is many small PRs, not an excuse.
-5. Writing "this is a natural stopping point"? Stop that sentence and start the next branch.
-6. Only (a) explicit user instruction, (b) genuine blocker, or (c) red tests/build with root cause unfound after ~3 attempts justifies stopping.
+1. **User scope is the boundary.** “Continue” resumes the current requested deliverable; it does not authorize advancing through the rest of `00§3` or selecting unrelated repairs.
+2. **Pin acceptance before implementation.** Use the existing active plan to name the outcome, owned files/invariants, and focused checks. Keep one plan; do not restart discovery or create competing plans.
+3. **Settle the shared interface before delegation.** Until it exists, one implementation owner. Delegate only concrete independent implementation with exclusive files and one integrator; no speculative discovery fan-out.
+4. **Prove prerequisites.** File new findings in the ledger. Expand implementation only for a demonstrated blocker of current acceptance or reproduced corruption risk. Name the blocking callsite and minimum necessary repair before editing. A potentially useful improvement is not a prerequisite.
+5. **Analysis must lead to a change.** Stop investigating once evidence supports the next concrete implementation. Do not re-audit merged owners without new failing evidence or a changed input. If two work steps produce neither implementation nor evidence changing the next action, report that and correct the approach instead of expanding discovery.
+6. **Verification has a fixed purpose.** Run affected cases during development and integration checks after source stabilizes. Repeat a passing check only for relevant changed inputs or a named unresolved question. No full-suite runs for each patch; no test-only rebuild loops presented as implementation progress.
+7. **Close the deliverable.** Keep coherent changes integrated and remove superseded owners. Do not merge a partial core engine beside unbudgeted legacy callers. Do not replace the central deliverable with a succession of prerequisite-only PRs.
+8. **Report outcomes.** State which acceptance requirements are implemented, validated, failing, or unverified. Test counts, branches, documents and PRs do not establish completion of the requested outcome.
+9. **Cost claims require evidence.** Do not invent run settings, user authorization, billing causes or spending limits. Use only limits the user actually specified. Never blame continuation machinery for implementation choices.
+10. **Latest user steering applies immediately.** A request to explain or correct execution behavior takes precedence over continuing engineering tools in that turn. Preserve work; do not resume code, tests or delegation while answering a different explicit request.

@@ -20,10 +20,13 @@ use crate::timestamp as ts;
 pub mod flags;
 /// Direct-I/O alignment reporting for `STATX_DIOALIGN`.
 pub mod dio;
+mod blocks;
+pub(crate) use blocks::{i_blocks, set_i_blocks};
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) const I_OFF_DTIME: usize = 0x14;
 /// `i_mode` file-type bits (top 4 bits) per ext4 spec.
 pub const S_IFMT:  u16 = 0xF000;
 pub const S_IFREG: u16 = 0x8000;
@@ -84,6 +87,8 @@ pub struct Inode {
     pub mode:        u16,
     pub size:        u64,
     pub links_count: u16,
+    /// Deletion time, or the next inode number while on the persistent orphan chain.
+    pub(crate) dtime: u32,
     /// On-disk `i_blocks` in 512-byte sectors (Linux `i_blocks_lo` @0x1C
     /// merged with `l_i_blocks_high` @0x74). The REAL allocation count —
     /// includes extent-tree metadata blocks and preallocated/`fallocate`d
@@ -91,6 +96,7 @@ pub struct Inode {
     /// preallocated files. Drives `st_blocks` (`getattr`) exactly as Linux
     /// `ext4_getattr`, not the size-derived `blocks_for` estimate.
     pub i_blocks:    u64,
+    pub(crate) fast_symlink: bool,
     /// Owner uid: `i_uid` @0x02 (low u16) merged with `l_i_uid_high` @0x78
     /// (osd2 high u16). fs-domain id (Linux `i_uid`); the mount idmap maps it
     /// out at `getattr`. Drives `st_uid`.
@@ -146,26 +152,8 @@ impl Inode {
         let mode  = u16::from_le_bytes([buf[0x00], buf[0x01]]);
         let size_lo = u32::from_le_bytes([buf[0x04], buf[0x05], buf[0x06], buf[0x07]]) as u64;
         let links = u16::from_le_bytes([buf[0x1A], buf[0x1B]]);
-        // i_blocks interpretation, exactly Linux `ext4_inode_blocks`:
-        //  * huge_file feature CLEAR → 32-bit `i_blocks_lo` in 512-byte sectors;
-        //    `0x74` is `l_i_reserved`, NOT high bits — merging it would corrupt
-        //    the count on any pre-huge_file image.
-        //  * huge_file feature SET → 48-bit `i_blocks_lo | (l_i_blocks_high<<32)`;
-        //    if the inode's EXT4_HUGE_FILE_FL is set the unit is fs-BLOCKS, so
-        //    shift up by `block_bits - 9` to normalise to 512-byte sectors.
-        let i_flags_raw = u32::from_le_bytes([buf[0x20], buf[0x21], buf[0x22], buf[0x23]]);
-        let blocks_lo = u32::from_le_bytes([buf[0x1C], buf[0x1D], buf[0x1E], buf[0x1F]]) as u64;
-        let i_blocks = if sb.has_huge_file() {
-            let blocks_hi = u16::from_le_bytes([buf[0x74], buf[0x75]]) as u64;
-            let raw = blocks_lo | (blocks_hi << 32);
-            if i_flags_raw & EXT4_HUGE_FILE_FL != 0 {
-                raw << (sb.block_size.trailing_zeros().saturating_sub(9))
-            } else {
-                raw
-            }
-        } else {
-            blocks_lo
-        };
+        let i_flags_raw = u32::from_le_bytes(buf[0x20..0x24].try_into().unwrap());
+        let i_blocks = i_blocks(buf, sb)?;
         let mut i_block = [0u8; I_BLOCK_LEN];
         i_block.copy_from_slice(&buf[0x28..0x28 + I_BLOCK_LEN]);
         // i_size_high lives in the EXT4_FEATURE_RO_COMPAT_LARGE_FILE
@@ -193,7 +181,16 @@ impl Inode {
             mode,
             size: size_lo | (size_hi << 32),
             links_count: links,
+            dtime: u32::from_le_bytes(buf[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap()),
             i_blocks,
+            fast_symlink: mode & S_IFMT == S_IFLNK
+                && i_flags_raw & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL) == 0
+                && if sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+                    size_hi == 0 && size_lo > 0 && size_lo < I_BLOCK_LEN as u64
+                } else {
+                    let ea_sectors = if crate::Mount::file_acl_of(buf) == 0 { 0 } else { (sb.block_size / 512) as u64 };
+                    i_blocks == ea_sectors
+                },
             uid,
             gid,
             atime,
@@ -254,10 +251,7 @@ impl Inode {
     /// tree).
     /// # C: O(1)
     pub fn fast_symlink_target(&self) -> Option<&[u8]> {
-        if !self.is_link() { return None; }
-        if self.i_blocks != 0
-            || (self.i_flags & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL)) != 0
-        { return None; }
+        if !self.fast_symlink { return None; }
         let n = self.size as usize;
         if n == 0 || n > I_BLOCK_LEN { return None; }
         Some(&self.i_block[..n])

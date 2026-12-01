@@ -87,6 +87,16 @@ impl ThreadGroup {
         crate::sigqueue::queues_push(&self.shared_sigqueue, rec, Charge::Prealloc)
     }
 
+    /// Bitmap and FIFO of the same process-directed pending set. # C: O(1)
+    pub(crate) fn shared_signal_queue(&self) -> (&crate::sigqueue::SigQueues, &core::sync::atomic::AtomicU64) {
+        (&self.shared_sigqueue, &self.shared_pending)
+    }
+
+    /// Reserve a shared IRQ posting slot for each live timer of this signo. # C: O(queued) on growth
+    pub(crate) fn reserve_timers(&self, signo: u32, count: usize) -> bool {
+        crate::sigqueue::reserve_timers(&self.shared_sigqueue, signo, count)
+    }
+
     /// Reserve the shared record slot for `signo` so an IRQ-context producer
     /// can publish without allocating — Linux `sigqueue_alloc` at
     /// `timer_create` time. # C: O(RT_QUEUE_CAP)
@@ -108,40 +118,13 @@ impl ThreadGroup {
         if bit & !prior != 0 { self.signalfd_poll.notify_mask(vfs::POLL_IN); }
     }
 
-    /// Linux `__dequeue_signal(&tsk->signal->shared_pending, …)`: claim `sig`
-    /// for exactly ONE consumer. `None` means the bit was not set or a
-    /// concurrent consumer won the claim; `Some(None)` is a claimed
-    /// bitmap-only signal with no queued record.
-    ///
-    /// Same two-arm protocol the private set uses (`live::sigpend::claim_from`)
-    /// — popping a record IS the claim, and for a bitmap-only signal the
-    /// `fetch_and` is, so two threads racing one `kill(2)` can never both
-    /// return it.
-    /// # C: O(1)
-    pub fn claim_shared(&self, sig: u32) -> Option<Option<SigInfo>> {
-        let bit = crate::signum::bit_for(sig)?;
-        if self.shared_pending.load(Ordering::Acquire) & bit == 0 { return None; }
-        let (rec, empty) = crate::sigqueue::queues_pop(&self.shared_sigqueue, sig);
-        if rec.is_some() {
-            if empty { self.shared_pending.fetch_and(!bit, Ordering::Release); }
-            return Some(rec);
-        }
-        if self.shared_pending.fetch_and(!bit, Ordering::AcqRel) & bit != 0 { Some(None) } else { None }
-    }
-
     /// Linux `flush_sigqueue_mask` over the shared set: drop `mask`'s signals
     /// and their queued records. `sigaction(2)` installing an ignoring
     /// disposition discards what is already pending (POSIX 3.3.1.3), and
     /// `zap_other_threads`' caller has no use for them either.
     /// # C: O(|mask|)
     pub fn flush_shared_mask(&self, mask: u64) {
-        let cleared = self.shared_pending.fetch_and(!mask, Ordering::AcqRel) & mask;
-        let mut rest = cleared;
-        while rest != 0 {
-            let sig = rest.trailing_zeros() + 1;
-            rest &= rest - 1;
-            crate::sigqueue::queues_clear(&self.shared_sigqueue, sig);
-        }
+        crate::sigqueue::flush_pending_mask(&self.shared_sigqueue, &self.shared_pending, mask);
     }
 }
 

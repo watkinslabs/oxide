@@ -80,14 +80,58 @@ where
     FM: FnMut(u64, MigrationEntry),
     FT: FnMut(u64),
 {
-    // SAFETY: per-fn contract — HHDM maps the root + child tables read/write.
+    let root = hhdm_offset.wrapping_add(root_pa) as *const u64;
+    // SAFETY: this root has never run or has been completely deactivated,
+    // and all subordinate tables remain private until their release callback.
     unsafe {
-        let l0 = (hhdm_offset.wrapping_add(root_pa)) as *const u64;
-        // Only iterate the user half: L0 indices 0..256. The kernel
-        // half (256..512) is shared from the master template and
-        // must not be freed.
-        for i_l0 in 0..(ENTRIES_PER_TABLE / 2) {
-            let e0 = ptr::read_volatile(l0.add(i_l0));
+        free_user_subtrees::<W>(hhdm_offset, |index| ptr::read_volatile(root.add(index)),
+            free_leaf, free_swap, free_migration, free_table);
+    }
+}
+
+/// Unlink the user subtrees of a live root, invalidate all resident
+/// translations and paging-structure caches, then release the private forest.
+/// The root and its kernel half remain installed.
+/// # Safety
+/// The caller owns the dying mm. `lock_tables` excludes software table
+/// modifiers, and `flush_mm` must complete synchronous invalidation for
+/// every CPU which could have observed its old translations. HHDM must cover
+/// the page tables and the release callbacks must own their references.
+/// # C: O(user root slots + populated tables and entries)
+pub unsafe fn retire_user_tree<W: PtWalker, Guard>(
+    root_pa: u64, hhdm_offset: u64, lock_tables: impl FnOnce() -> Guard,
+    flush_mm: impl FnOnce(), free_leaf: &mut impl FnMut(u64, u64, crate::PageSize),
+    free_swap: &mut impl FnMut(u64, SwapEntry), free_migration: &mut impl FnMut(u64, MigrationEntry),
+    free_table: &mut impl FnMut(u64),
+) {
+    let mut detached = [0; ENTRIES_PER_TABLE / 2];
+    let root = hhdm_offset.wrapping_add(root_pa) as *mut u64;
+    {
+        let _tables = lock_tables();
+        for (index, entry) in detached.iter_mut().enumerate() {
+            // SAFETY: root is an aligned, live hardware table. The PT guard
+            // excludes writers and the atomic exchange also covers hardware updates.
+            let slot = unsafe { core::sync::atomic::AtomicU64::from_ptr(root.add(index)) };
+            *entry = slot.swap(0, core::sync::atomic::Ordering::AcqRel);
+        }
+    }
+    flush_mm();
+    // SAFETY: these descriptors now own private, unreachable subtrees.
+    // The synchronous invalidation completed before any frame is recycled.
+    unsafe { free_user_subtrees::<W>(hhdm_offset, |index| detached[index],
+        free_leaf, free_swap, free_migration, free_table); }
+}
+
+unsafe fn free_user_subtrees<W: PtWalker>(
+    hhdm_offset: u64, entry: impl Fn(usize) -> u64,
+    free_leaf: &mut impl FnMut(u64, u64, crate::PageSize), free_swap: &mut impl FnMut(u64, SwapEntry),
+    free_migration: &mut impl FnMut(u64, MigrationEntry), free_table: &mut impl FnMut(u64),
+) {
+    // SAFETY: the caller has excluded all walkers from these tables and
+    // supplies an HHDM mapping for each subordinate page until its release.
+    unsafe {
+        for i_l0 in 0..ENTRIES_PER_TABLE / 2 {
+            let e0 = entry(i_l0);
             if !W::is_valid(e0) || W::is_huge_or_block(e0) { continue; }
             let l1_pa = e0 & W::PHYS_MASK;
             let l1 = (hhdm_offset.wrapping_add(l1_pa)) as *const u64;

@@ -7,8 +7,8 @@ use vfs::PollSubscribers;
 use super::Task;
 use crate::signum::{self, DefaultAction, Signum};
 
-const SIG_DFL: u64 = 0;
-const SIG_IGN: u64 = 1;
+use crate::sigsend::{SIG_DFL, SIG_IGN};
+const SIG_KTHREAD: u64 = 2;
 const SIGACTION_COUNT: usize = 64;
 const SA_NOCLDSTOP: u64 = 0x00000001;
 const SA_NOCLDWAIT: u64 = 0x00000002;
@@ -18,8 +18,12 @@ const SA_ONSTACK:   u64 = 0x08000000;
 const SA_RESTART:   u64 = 0x10000000;
 const SA_NODEFER:   u64 = 0x40000000;
 const SA_RESETHAND: u64 = 0x80000000;
+#[cfg(target_arch = "aarch64")]
+const ARCH_SA_FLAGS: u64 = hal::uregs::aarch64::SA_EXPOSE_TAGBITS;
+#[cfg(not(target_arch = "aarch64"))]
+const ARCH_SA_FLAGS: u64 = 0;
 const UAPI_SA_FLAGS: u64 = SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_RESTORER
-    | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND;
+    | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND | ARCH_SA_FLAGS;
 /// `SA_IMMUTABLE` — KERNEL-INTERNAL, deliberately absent from `UAPI_SA_FLAGS`
 /// so `rt_sigaction` can neither set it nor read it back. The uapi reserves
 /// this bit for exactly this use. A signal forced with `HANDLER_EXIT` marks
@@ -48,6 +52,9 @@ impl SignalPending {
         Self { bits: AtomicU64::new(0), poll }
     }
 
+    /// Backing bitmap for operations serialized by the pending queue. # C: O(1)
+    pub(crate) fn bits(&self) -> &AtomicU64 { &self.bits }
+
     /// Atomic pending-set snapshot. # C: O(1)
     pub fn load(&self, order: Ordering) -> u64 { self.bits.load(order) }
 
@@ -70,7 +77,7 @@ impl SignalPending {
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct SaHandler {
     /// Handler entry. `0` = SIG_DFL (default disposition); `1` =
-    /// SIG_IGN (ignore). Anything else = user fn pointer.
+    /// SIG_IGN (ignore). Workers use SIG_KTHREAD for explicitly accepted signals.
     pub handler:   u64,
     /// `SA_*` flags (Linux: SA_SIGINFO=0x4, SA_RESTART=0x10000000,
     /// SA_NOCLDSTOP, SA_NODEFER, etc.).
@@ -105,22 +112,31 @@ impl SigActions {
     /// Fresh Linux sighand action table. # C: O(1)
     pub fn new() -> Self { Self { table: Spinlock::new([SaHandler::default(); SIGACTION_COUNT]) } }
 
+    /// Dispositions inherited from Linux kthreadd at worker birth. # C: O(64)
+    pub(crate) fn for_kernel_thread() -> Self {
+        let ignored = SaHandler { handler: SIG_IGN, ..SaHandler::default() };
+        Self { table: Spinlock::new([ignored; SIGACTION_COUNT]) }
+    }
+
     /// Deep-copy action table for fork/clone without CLONE_SIGHAND. # C: O(64)
     pub fn fork_clone(&self) -> Self { Self { table: Spinlock::new(*self.table.lock()) } }
+
+    /// Copy while clearing caught actions and action metadata. # C: O(64)
+    pub fn fork_clone_cleared(&self) -> Self {
+        let copy = self.fork_clone(); copy.reset_caught(); copy
+    }
 
     /// Read one action slot for signal delivery. # C: O(1)
     pub fn get(&self, sig: u32) -> SaHandler { self.table.lock()[(sig - 1) as usize] }
 
-    /// Reset caught handlers at execve (`flush_signal_handlers`), which also
-    /// clears `SA_IMMUTABLE` — the new program inherits no forced disposition.
+    /// Reset caught handlers and all action metadata while retaining ignored
+    /// dispositions. The new image inherits no forced disposition.
     /// # C: O(64)
     pub fn reset_caught(&self) {
         let mut t = self.table.lock();
         for slot in t.iter_mut() {
-            if slot.handler != SIG_DFL && slot.handler != SIG_IGN {
-                *slot = SaHandler::default();
-            }
-            slot.flags &= !SA_IMMUTABLE;
+            let handler = if slot.handler == SIG_IGN { SIG_IGN } else { SIG_DFL };
+            *slot = SaHandler { handler, ..SaHandler::default() };
         }
     }
 
@@ -195,11 +211,21 @@ fn apply_sigprocmask(prior: u64, how: u64, set: u64) -> Result<u64, ()> {
 }
 
 fn ignores_signal(sig: usize, act: SaHandler) -> bool {
-    act.handler == SIG_IGN
-        || act.handler == SIG_DFL && signum::default_action(sig as u32) == DefaultAction::Ign
+    crate::sigsend::handler_ignored(act.handler, sig as u32)
 }
 
 impl Task {
+    /// Accept a signal in a kernel worker, including signals ignored by default.
+    /// The worker consumes it from its pending set. # C: O(1)
+    pub fn allow_signal(&self, sig: u32) -> Result<(), ()> {
+        if !self.kernel_thread.load(Ordering::Acquire) || signum::bit_for(sig).is_none() {
+            return Err(());
+        }
+        self.sigactions_ref().table.lock()[(sig - 1) as usize] =
+            SaHandler { handler: SIG_KTHREAD, ..SaHandler::default() };
+        Ok(())
+    }
+
     /// Borrow the shared sighand table. # C: O(1)
     pub fn sigactions_ref(&self) -> &SigActions {
         // SAFETY: the Arc slot is replaced only before a child is scheduled; the shared table behind it is internally locked.
@@ -355,22 +381,23 @@ impl Task {
 
     /// Clear a newly ignored signal from this thread group. # C: O(N_threads)
     pub fn flush_pending_signal_group(&self, sig: usize) {
-        #[cfg(target_os = "oxide-kernel")]
-        {
-            let tgid = self.tgid.load(Ordering::Acquire);
-            for (_vtid, tid) in crate::registry::thread_entries(tgid) {
-                if let Some(t) = crate::registry::lookup(tid) { t.flush_pending_signal(sig); }
-            }
+        self.flush_pending_signal_shared(sig);
+        let tgid = self.tgid.load(Ordering::Acquire);
+        for task in crate::registry::thread_group(tgid) {
+            if task.tid != self.tid { task.flush_pending_signal(sig); }
         }
-        #[cfg(not(target_os = "oxide-kernel"))]
-        self.flush_pending_signal(sig);
+    }
+
+    /// Discard selected thread-directed deliveries. # C: O(mask population + discarded)
+    pub(crate) fn flush_private_mask(&self, mask: u64) {
+        crate::sigqueue::flush_pending_mask(&self.sigqueue, self.sigpending.bits(), mask);
     }
 
     /// Clear one pending signal and its queued payloads. # C: O(1)
     pub fn flush_pending_signal(&self, sig: usize) {
-        if sig == 0 || sig > SIGACTION_COUNT { return; }
-        self.sigpending.fetch_and(!(1u64 << (sig - 1)), Ordering::Release);
-        if let Some(idx) = crate::signum::sigq_index(sig as u32) { self.sigqueue.lock()[idx].clear(); }
+        if let Some(bit) = crate::signum::bit_for(sig as u32) {
+            self.flush_private_mask(bit);
+        }
     }
 
     /// `flush_sigqueue_mask` over BOTH pending sets this thread can see — its

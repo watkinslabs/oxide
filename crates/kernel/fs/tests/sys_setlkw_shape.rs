@@ -82,12 +82,12 @@ fn regular_inode() -> InodeRef {
 }
 
 /// A distinct open file description on `ino` — what a second `open(2)` yields.
-fn open_description(ino: &InodeRef) -> Arc<File> {
+fn open_description(ino: &InodeRef) -> vfs::FileRef {
     File::new(Arc::clone(ino), Dentry::new_root(Arc::clone(ino)), OpenFlags::O_RDWR)
 }
 
 /// A descriptor table holding one open description of `ino` at some fd.
-fn table_with(ino: &InodeRef) -> (Arc<FdTable>, i32, Arc<File>) {
+fn table_with(ino: &InodeRef) -> (Arc<FdTable>, i32, vfs::FileRef) {
     let fdt = Arc::new(FdTable::new());
     let file = open_description(ino);
     let fd = fdt.alloc(Arc::clone(&file)).unwrap();

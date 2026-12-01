@@ -117,6 +117,7 @@ ALIVE_READY_MARKER="${SMOKE_ALIVE_READY_MARKER:-sh-5.2#}"
 # disable only for a deliberately crash-testing profile.
 # Markers that mean "this boot is dead, stop waiting". Extended-regex,
 # matched with grep -aE so binary serial bytes cannot silence it:
+#   [PANIC] halted   panic handler reached its terminal loop
 #   [FAULT]    unrecoverable fault oops
 #   [BADSTACK] exception entry with SP outside the current kernel stack; the
 #              handler PARKS that CPU, so without this the run burns the whole
@@ -128,7 +129,7 @@ ALIVE_READY_MARKER="${SMOKE_ALIVE_READY_MARKER:-sh-5.2#}"
 #              that is never acceptable, and the report names the sleep site
 #              (`wchan=<file>:<line>`), so failing here hands over the
 #              diagnosis rather than a timeout. Nothing else emits this line.
-FAIL_MARKER="${SMOKE_FAIL_MARKER-\[FAULT\]|\[BADSTACK\]|\[BUG\]|segfault at|bus error|systemd\[1\]: segfault|Attempted to kill init|INFO: task .* blocked for more than}"
+FAIL_MARKER="${SMOKE_FAIL_MARKER-\[PANIC\] halted|\[FAULT\]|\[BADSTACK\]|\[BUG\]|segfault at|bus error|systemd\[1\]: segfault|Attempted to kill init|INFO: task .* blocked for more than}"
 # A milestone printed by the guest is not sufficient when the process that
 # printed it can fault on the next return-to-user transition. Profiles that
 # launch a workload may raise this, but every profile gets a short default

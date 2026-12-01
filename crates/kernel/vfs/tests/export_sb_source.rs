@@ -18,7 +18,7 @@ mod common;
 use vfs::export::export_sb;
 use vfs::fs::FileSystem;
 use vfs::superblock::next_anon_dev;
-use vfs::{Ino, InodeRef, KResult, SbStatFs, SuperBlock};
+use vfs::{Ino, KResult, SbStatFs, SuperBlock};
 
 /// Stands in for a kernfs-backed pseudo-filesystem: it overrides the handle
 /// width to the 8 bytes its callers size their buffers to.
@@ -34,7 +34,7 @@ struct NarrowOps;
 impl vfs::SuperOps for NarrowOps {
     fn statfs(&self) -> KResult<SbStatFs> { Ok(SbStatFs::default()) }
     fn export_fid_len(&self, _connectable: bool, _is_dir: bool) -> u32 { NARROW_LEN }
-    fn fh_to_dentry(&self, _sb: &SuperBlock, _ino: Ino, _generation: u32) -> Option<InodeRef> {
+    fn fh_to_dentry(&self, _sb: &SuperBlock, _ino: Ino, _generation: u32) -> Option<vfs::InodeHold> {
         None
     }
 }

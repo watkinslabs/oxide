@@ -119,7 +119,7 @@ fn blocking_inode(sb: &Arc<SuperBlock>, data: Arc<BlockingData>) -> InodeRef {
     InodeBuilder::new(3, mk_mode(FileType::Regular, 0o644), default_inode_ops(), Arc::new(BlockingOps { data }))
         .sb(Arc::downgrade(sb)).nlink(1).build()
 }
-fn rw_file(inode: &InodeRef) -> Arc<File> {
+fn rw_file(inode: &InodeRef) -> vfs::FileRef {
     let d = Dentry::new(None, "f".into(), inode.clone());
     File::new(inode.clone(), d, OpenFlags::O_RDWR)
 }
@@ -236,4 +236,53 @@ fn fifreeze_fithaw_roundtrip_semantics() {
     assert!(sb.is_frozen());
     assert_eq!(sb.thaw_super(), Ok(()), "re-thaw ok");
     assert!(!sb.is_frozen());
+}
+
+#[test]
+fn pagefault_admission_stays_open_while_write_stage_drains() {
+    let _serial = guard();
+    install_wait_hooks();
+    let (sb, ops) = sb_counting();
+    assert!(sb.sb_start_write());
+    let t_sb = sb.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let th = thread::spawn(move || { tx.send(t_sb.freeze_super()).unwrap(); });
+    let (m, cv) = &WAIT;
+    let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+    while !st.parked { st = cv.wait(st).unwrap_or_else(|e| e.into_inner()); }
+    drop(st);
+    assert_eq!(sb.sb_freeze_level(), vfs::superblock::SB_FREEZE_WRITE);
+    assert!(sb.sb_start_pagefault(), "faults must remain admissible while ordinary writes drain");
+    sb.sb_end_write();
+    let early = rx.recv_timeout(Duration::from_millis(30));
+    sb.sb_end_pagefault();
+    assert!(early.is_err(), "filesystem callback must wait for an admitted fault");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+    th.join().unwrap();
+    assert_eq!(ops.freezes.load(Ordering::Acquire), 1);
+    assert_eq!(sb.sb_writers(), 0);
+    assert_eq!(sb.thaw_super(), Ok(()));
+    vfs::superblock::clear_freeze_wait_hooks();
+}
+
+#[test]
+fn shared_fault_waits_for_thaw_and_releases_its_admission() {
+    let _serial = guard();
+    install_wait_hooks();
+    let sb = sb();
+    let ino = reg_inode(&sb);
+    assert_eq!(sb.freeze_super(), Ok(()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let th = thread::spawn(move || { tx.send(ino.mmap_page_mkwrite(0)).unwrap(); });
+    let (m, cv) = &WAIT;
+    let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+    while !st.parked { st = cv.wait(st).unwrap_or_else(|e| e.into_inner()); }
+    drop(st);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(sb.sb_writers(), 0);
+    assert_eq!(sb.thaw_super(), Ok(()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+    th.join().unwrap();
+    assert_eq!(sb.sb_writers(), 0);
+    vfs::superblock::clear_freeze_wait_hooks();
 }

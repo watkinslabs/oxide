@@ -15,7 +15,9 @@ mod data;
 mod dio;
 mod dax;
 mod links;
+mod owner;
 mod fallocate;
+mod truncate;
 mod meta;
 pub(super) mod regular;
 mod rename;
@@ -25,7 +27,7 @@ pub use ids::{EXT4_INO_MARK, EXT4_INO_MASK, ext4_unwrap_ino, ext4_wrap_ino, is_e
 
 #[allow(unused_imports)]
 pub(crate) use data::ext4_state_of;
-pub(crate) use data::Ext4FileData;
+pub(crate) use data::{Ext4FileData, Ext4StatData, publish_size_max};
 pub(crate) use regular::build_file_inode;
-pub(crate) use rename::{RenameSides, rename_sides};
+pub(crate) use rename::{RenameSides, optional_victim, rename_sides};
 pub(crate) use special::build_stat_inode;

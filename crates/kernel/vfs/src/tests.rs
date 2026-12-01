@@ -279,11 +279,11 @@ impl TestDir {
 
 struct TestDirOps;
 impl InodeOps for TestDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<crate::InodeHold> {
         let d = inode.private::<TestDir>().unwrap();
         let key = crate::path::path_into_bytes(name);
         match d.ents.read().get(&key) {
-            Some(&(ino, _, _)) => { let r: InodeRef = MemFile::new(ino); Ok(r) }
+            Some(&(ino, _, _)) => { let r: InodeRef = MemFile::new(ino); Ok(crate::InodeHold::adopt(r)) }
             None => Err(VfsError::Enoent),
         }
     }
@@ -306,7 +306,7 @@ struct TestFs { dir: Arc<TestDir> }
 
 impl crate::fs::FileSystem for TestFs {
     fn name(&self) -> &str { "testfs" }
-    fn root(&self) -> Option<InodeRef> { Some(self.dir.inode()) }
+    fn root(&self) -> Option<crate::InodeHold> { Some(crate::InodeHold::adopt(self.dir.inode())) }
 }
 
 #[test]

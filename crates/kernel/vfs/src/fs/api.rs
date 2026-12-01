@@ -4,8 +4,7 @@ use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 
-use crate::inode::InodeRef;
-use crate::superblock::{FileSystemType, SimpleSuperOps, SuperBlock, SuperOps, next_anon_dev, sget_reused, SB_RDONLY};
+use crate::superblock::{FileSystemType, SimpleSuperOps, SuperBlock, SuperOps, next_anon_dev, sget_checked, SB_RDONLY};
 use crate::types::VfsError;
 
 use super::flags::FsFlags;
@@ -44,7 +43,7 @@ pub trait FileSystem: Send + Sync {
     }
     fn block_size(&self) -> u32 { 4096 }
     fn super_ops(&self) -> Option<Arc<dyn SuperOps>> { None }
-    fn root(&self) -> Option<InodeRef> { None }
+    fn root(&self) -> Option<crate::InodeHold> { None }
     /// Superblock-wide dentry operations selected before the root is built.
     /// Casefolded filesystems use this to install generic hash/compare hooks
     /// on the root so every child inherits the same cache semantics. # C: O(1)
@@ -74,57 +73,53 @@ pub type FsCredentialedConstructor =
 /// [`apply_sb_flags`] that the fs_context/`get_tree` path also uses.
 /// # C: O(N_sb) for device-backed reuse.
 pub fn superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
-    root_inode: Option<InodeRef>, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
-    let root = root_inode.or_else(|| fs.root());
-    let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| {
-        Arc::new(SimpleSuperOps {
-            magic: fs.magic(),
-            block_size: fs.block_size(),
-            options: fs.show_options(),
-        })
-    });
-    let s_magic = fs.magic();
-    let s_blocksize = fs.block_size();
-    let fs_sb_flags = fs.sb_flags();
-    // Linux stamps `s_iflags` inside `fill_super`, before the instance is
-    // published — so it is set on every path that can reach `mount_too_revealing`.
-    let s_iflags = fs.s_iflags();
-    match fs.dev_id() {
-        Some(dev) => {
-            let fs_for_stamp = fs.clone();
-            let (sb, reused) = sget_reused(dev, move || {
-                let sb = SuperBlock::from_ops_with_dentry_ops(s_type, s_op, root, s_magic, dev,
-                    s_blocksize, s_id, Arc::new(()), fs_for_stamp.dentry_ops());
-                sb.set_s_iflags(s_iflags);
-                sb.set_s_flags(fs_sb_flags, 0);
-                apply_sb_flags(&sb, sb_flags, SB_FLAGS_USER_MASK);
-                fs_for_stamp.set_sb(Arc::downgrade(&sb))?;
-                if let Some(name) = fs_for_stamp.sysfs_name() { sb.set_sysfs_name(&name); }
-                Ok(sb)
-            })?;
-            // A second mount of one device must not SUMMARILY change the
-            // read-only state the live instance was created with — every task
-            // already holding a file on that superblock would silently gain or
-            // lose write access it never asked about. The reference refuses the
-            // second mount with EBUSY instead, and only for `SB_RDONLY`: the
-            // remaining flags are per-MOUNT and travel on the mount, not here.
-            if reused && (sb_flags ^ sb.s_flags()) & SB_RDONLY != 0 {
-                sb.deactivate_super();
-                return Err(VfsError::Ebusy);
-            }
-            Ok(sb)
-        }
-        None => {
-            let sb = SuperBlock::from_ops_with_dentry_ops(s_type, s_op, root, s_magic,
-                next_anon_dev(), s_blocksize, s_id, Arc::new(()), fs.dentry_ops());
-            sb.set_s_iflags(s_iflags);
-            sb.set_s_flags(fs_sb_flags, 0);
-            apply_sb_flags(&sb, sb_flags, SB_FLAGS_USER_MASK);
-            fs.set_sb(Arc::downgrade(&sb))?;
-            if let Some(name) = fs.sysfs_name() { sb.set_sysfs_name(&name); }
-            Ok(sb)
-        }
+    root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
+    active_superblock_from_filesystem(s_type, fs, root_inode, s_id, sb_flags)
+        .map(crate::ActiveSuper::into_legacy)
+}
+
+/// Build a filesystem and transfer its single successful active use.
+/// # C: filesystem dependent
+pub fn active_superblock_from_filesystem(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
+    root_inode: Option<crate::InodeHold>, s_id: String, sb_flags: u64) -> KResult<crate::ActiveSuper> {
+    if let Some(dev) = fs.dev_id() {
+        return get_tree_bdev(s_type, dev, s_id, sb_flags, || Ok((fs, root_inode))).map(crate::ActiveSuper::adopt);
     }
+    fill_filesystem_super(s_type, fs, root_inode, next_anon_dev(), s_id, sb_flags).map(crate::ActiveSuper::adopt)
+}
+
+/// Find the mounted filesystem before opening its on-disk journal or changing
+/// its mount state. Different filesystem drivers compete for the same device.
+/// A compatible mount takes a reference to the existing instance and flags.
+/// # C: O(N_sb) plus filesystem I/O on first mount
+pub fn get_tree_bdev(s_type: Arc<dyn FileSystemType>, dev: u64, s_id: String, sb_flags: u64,
+    fill: impl FnOnce() -> KResult<(Arc<dyn FileSystem>, Option<crate::InodeHold>)>) -> KResult<Arc<SuperBlock>> {
+    let (sb, _) = sget_checked(dev, |sb| {
+        if sb.s_type.name() != s_type.name() || (sb.s_flags() ^ sb_flags) & SB_RDONLY != 0 {
+            return Err(VfsError::Ebusy);
+        }
+        Ok(())
+    }, || {
+        let (fs, root) = fill()?;
+        fill_filesystem_super(s_type.clone(), fs, root, dev, s_id, sb_flags)
+    })?;
+    Ok(sb)
+}
+
+fn fill_filesystem_super(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
+    root_inode: Option<crate::InodeHold>, dev: u64, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
+    let root = root_inode.or_else(|| fs.root());
+    let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| Arc::new(SimpleSuperOps {
+        magic: fs.magic(), block_size: fs.block_size(), options: fs.show_options(),
+    }));
+    let sb = SuperBlock::from_ops_with_dentry_ops(s_type, s_op, root, fs.magic(), dev,
+        fs.block_size(), s_id, Arc::new(()), fs.dentry_ops());
+    sb.set_s_iflags(fs.s_iflags());
+    sb.set_s_flags(fs.sb_flags(), 0);
+    apply_sb_flags(&sb, sb_flags, SB_FLAGS_USER_MASK);
+    fs.set_sb(Arc::downgrade(&sb))?;
+    if let Some(name) = fs.sysfs_name() { sb.set_sysfs_name(&name); }
+    Ok(sb)
 }
 
 /// `file_system_type::mount`/`init_fs_context` stand-in: build one superblock
@@ -259,9 +254,9 @@ impl FsType {
             }
         }
         vfs_get_tree(&mut fc)?;
-        let sb = fc.sb().cloned().ok_or(VfsError::Einval)?;
+        let sb = fc.take_active().ok_or(VfsError::Einval)?;
         put_fs_context(fc);
-        Ok(sb)
+        Ok(sb.into_legacy())
     }
     pub fn magic(&self) -> u64 { self.magic }
     pub fn fs_flags(&self) -> FsFlags { self.flags }

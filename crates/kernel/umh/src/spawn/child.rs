@@ -50,10 +50,9 @@ pub fn start(info: &mut SubprocessInfo) -> Result<Arc<sched::Task>, i32> {
     let fdt = Arc::new(vfs::FdTable::new());
     // SAFETY: the task is unpublished and has never been scheduled, so no other holder of its descriptor slot exists.
     unsafe { task.replace_fd_table(Some(Arc::clone(&fdt))); }
-    adopt_initial_namespace(&task);
-    // A helper inherits the initial kernel filesystem context, whose mask is 0;
-    // without this reset every file it creates would be world-writable.
-    task.fs_context().swap_umask(UMH_UMASK);
+    let fs = task.fs_context().ok_or(-(Errno::Esrch.as_i32()))?;
+    initialize_fs(&fs);
+    drop(fs);
     task.exit_signal.store(sched::Signum::Sigchld as u8, core::sync::atomic::Ordering::Release);
     if let Some(worker) = sched::live::current() {
         task.parent_tid.store(worker.tid, core::sync::atomic::Ordering::Release);
@@ -81,10 +80,10 @@ pub fn start(info: &mut SubprocessInfo) -> Result<Arc<sched::Task>, i32> {
 /// A helper resolves paths against the initial namespace's root, not against
 /// whichever process asked for it — a chrooted caller must not be able to
 /// redirect a kernel helper. # C: O(1)
-fn adopt_initial_namespace(task: &sched::Task) {
+fn initialize_fs(fs: &sched::task::FsContext) {
+    fs.swap_umask(UMH_UMASK);
     let ns = vfs::mount::current_ns();
     if let Some(root) = vfs::mount::root_path_for_ns(ns) {
-        let fs = task.fs_context();
         fs.set_root(alloc::string::String::from("/"), root.clone());
         fs.set_cwd(alloc::string::String::from("/"), root);
     }
@@ -156,7 +155,7 @@ fn load_image(mm: &Arc<vmm::AddressSpace>, program: &[u8], info: &SubprocessInfo
         return Err(-(Errno::Enomem.as_i32()));
     }
     stage!(b"stack-prefaulted");
-    let layout = elf_load::stack::build_user_stack(
+    let layout = elf_load::stack::build_user_stack_in(mm,
             stack_plan, &argv_slices, &envp_slices, &img,
             &random16, info.path_bytes(), 0, arch::cpu_hwcap(), arch::cpu_hwcap2(),
             // A helper runs with the full kernel credential set and gains no

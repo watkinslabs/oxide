@@ -1,9 +1,10 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vfs::{default_inode_ops, mk_mode, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, VfsError};
+use vfs::{mk_mode, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, VfsError};
 
-use super::pid_ino;
+use crate::ino::pid_ino;
+use crate::pid_file_policy::ProcPidValueInodeOps;
 use crate::dyn_file::read_at;
 
 const PROC_OOM_SCORE_MODE: u16 = 0o444;
@@ -67,7 +68,7 @@ fn make(tid: u32, adjustment: bool) -> InodeRef {
     let tag = if adjustment { OOM_SCORE_ADJ_TAG } else { OOM_SCORE_TAG };
     let mode = if adjustment { PROC_OOM_SCORE_ADJ_MODE } else { PROC_OOM_SCORE_MODE };
     let ino = pid_ino(tag, tid);
-    InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), default_inode_ops(), Arc::new(OomTaskFileOps))
+    InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), Arc::new(ProcPidValueInodeOps), Arc::new(OomTaskFileOps))
         .private(Arc::new(OomTaskFile { tid, adjustment }))
         .build()
 }
@@ -77,3 +78,18 @@ pub fn make_pid_oom_score(tid: u32) -> InodeRef { make(tid, false) }
 
 /// Live writable `/proc/<pid>/oom_score_adj` source. # C: O(1)
 pub fn make_pid_oom_score_adj(tid: u32) -> InodeRef { make(tid, true) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_redirection_opens_the_oom_adjustment() {
+        let inode = make_pid_oom_score_adj(123);
+        let dentry = vfs::Dentry::new_root(inode.clone());
+        let flags = vfs::OpenFlags::O_WRONLY | vfs::OpenFlags::O_TRUNC;
+        let file = vfs::file::open_file_at(inode, dentry, flags, 0,
+            vfs::FileCred::root(), None);
+        assert!(file.is_ok(), "opening oom_score_adj with O_TRUNC: {:?}", file.err());
+    }
+}

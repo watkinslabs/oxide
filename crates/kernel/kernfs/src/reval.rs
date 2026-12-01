@@ -35,7 +35,7 @@ fn pseudo_dir(inode: &Inode) -> Option<&PseudoDir> { inode.private::<PseudoDir>(
 /// object instead of the evicted one. No-op for a tree with no superblock (the
 /// devtmpfs shape), which caches nothing by inode number. # C: O(N)
 pub(crate) fn forget_detached(dir: &PseudoDir, detached: &[InodeRef]) {
-    let sb = dir.sb.lock().clone();
+    let sb = dir.sb_weak();
     let Some(sb) = sb.upgrade() else { return };
     for inode in detached { sb.iforget(inode.ino()); }
 }
@@ -75,7 +75,7 @@ fn kernfs_revalidate(d: &Arc<Dentry>, _reval: bool) -> bool {
     let Some(parent) = d.parent() else { return true };
     let Some(parent_inode) = parent.inode() else { return false };
     let Some(dir) = pseudo_dir(&parent_inode) else { return true };
-    entry_is_current(dir, d.name(), d.inode().as_ref())
+    entry_is_current(dir, &d.name(), d.inode().as_ref())
 }
 
 #[cfg(test)]
@@ -98,13 +98,13 @@ mod tests {
         ).expect("kernfs test superblock")
     }
 
-    fn leaf(ino: u64) -> InodeRef {
-        vfs::InodeBuilder::new(
+    fn leaf(ino: u64) -> vfs::InodeHold {
+        vfs::InodeHold::adopt(vfs::InodeBuilder::new(
             ino,
             vfs::mk_mode(vfs::FileType::CharDev, 0o600),
             vfs::default_inode_ops(),
             vfs::default_file_ops(),
-        ).build()
+        ).build())
     }
 
     fn root() -> Arc<PseudoDir> { PseudoDir::new_root(dir_ino("/reval"), TEST_FSID) }
@@ -113,7 +113,7 @@ mod tests {
     fn a_published_entry_revalidates_against_its_own_inode() {
         let dir = root();
         let node = leaf(1);
-        dir.insert_path("event0", InodeRef::clone(&node));
+        dir.insert_path("event0", node.clone());
         assert!(entry_is_current(&dir, "event0", Some(&node)));
     }
 
@@ -121,7 +121,7 @@ mod tests {
     fn a_removed_entry_invalidates_the_cached_inode() {
         let dir = root();
         let node = leaf(2);
-        dir.insert_path("event0", InodeRef::clone(&node));
+        dir.insert_path("event0", node.clone());
         assert_eq!(dir.remove_subtree_inodes("event0").len(), 1);
         assert!(!entry_is_current(&dir, "event0", Some(&node)),
             "hot-unplug must invalidate the cached dentry");
@@ -133,10 +133,10 @@ mod tests {
     fn a_republished_entry_invalidates_the_previous_generation() {
         let dir = root();
         let first = leaf(3);
-        dir.insert_path("event0", InodeRef::clone(&first));
+        dir.insert_path("event0", first.clone());
         dir.remove_subtree_inodes("event0");
         let second = leaf(3);
-        dir.insert_path("event0", InodeRef::clone(&second));
+        dir.insert_path("event0", second.clone());
         assert!(!entry_is_current(&dir, "event0", Some(&first)),
             "the previous generation's dentry must not survive a republish");
         assert!(entry_is_current(&dir, "event0", Some(&second)));
@@ -154,7 +154,7 @@ mod tests {
     fn a_renamed_entry_invalidates_the_old_name() {
         let dir = root();
         let node = leaf(5);
-        dir.insert_path("event0", InodeRef::clone(&node));
+        dir.insert_path("event0", node.clone());
         dir.op_rename("event0", &dir, "event1", 0).expect("rename");
         assert!(!entry_is_current(&dir, "event0", Some(&node)));
         assert!(entry_is_current(&dir, "event1", Some(&node)));

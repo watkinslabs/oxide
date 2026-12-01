@@ -34,9 +34,9 @@ fn dir_data(kids: &[(&str, InodeRef)]) -> Arc<DirData> {
 }
 struct DirOps;
 impl InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<DirData>().ok_or(VfsError::Enotdir)?;
-        d.kids.get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -64,7 +64,7 @@ fn relentless_renames_still_terminate_with_correct_result() {
     let stop2 = stop.clone();
     let root2 = root.clone();
     let mover = std::thread::spawn(move || {
-        let mut cur = d_add(&root2, "p", file(0x70));
+        let mut cur = d_add(&root2, "p", vfs::InodeHold::adopt(file(0x70)));
         let mut flip = false;
         while !stop2.load(Ordering::Relaxed) {
             let n = if flip { "q" } else { "p" };
@@ -78,7 +78,7 @@ fn relentless_renames_still_terminate_with_correct_result() {
     for _ in 0..3000u32 {
         let p = vfs::path_lookup_path(root.clone(), root.clone(), "/a/b/c", LookupFlags::default())
             .expect("walk terminates via the bounded-degrade valve");
-        assert_eq!(p.inode.ino(), 0xC, "degraded result is still correct (Arc-walk is mem-safe)");
+        assert_eq!(p.inode().ino(), 0xC, "degraded result is still correct (Arc-walk is mem-safe)");
     }
     stop.store(true, Ordering::Relaxed);
     mover.join().unwrap();

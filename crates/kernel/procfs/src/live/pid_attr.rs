@@ -93,11 +93,11 @@ fn make_attr_file(tid: u32, name: &str, slot: AttrSlot) -> InodeRef {
 struct ProcPidAttrDirOps;
 
 impl InodeOps for ProcPidAttrDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let tid = inode.private::<ProcPidAttrDirInode>().ok_or(VfsError::Einval)?.tid;
-        if name == "apparmor" { return Ok(make_proc_pid_attr_apparmor_dir()); }
+        if name == "apparmor" { return Ok(vfs::InodeHold::adopt(make_proc_pid_attr_apparmor_dir())); }
         let slot = AttrSlot::from_name(name).ok_or(VfsError::Enoent)?;
-        Ok(make_attr_file(tid, name, slot))
+        Ok(vfs::InodeHold::adopt(make_attr_file(tid, name, slot)))
     }
 }
 
@@ -125,10 +125,10 @@ pub fn make_proc_pid_attr_dir(tid: u32) -> InodeRef {
 struct ProcPidAttrApparmorDirOps;
 
 impl InodeOps for ProcPidAttrApparmorDirOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let (_, _, ctor) = APPARMOR_ENTRIES.iter().find(|(n, _, _)| *n == name)
             .ok_or(VfsError::Enoent)?;
-        Ok(ctor())
+        Ok(vfs::InodeHold::adopt(ctor()))
     }
 }
 

@@ -1,0 +1,266 @@
+use core::sync::atomic::Ordering;
+use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, HoleOrData};
+use vfs::{Inode, InodeRef, KResult, VfsError};
+use crate::rootfs::inode::data::Ext4FileData;
+use super::sync_file::{fs_err, ext4_sync_file};
+
+/// `file_operations` for a regular ext4 file: read/write through the
+/// owning mount's device + page cache. Shared (ZST). # C: O(1)
+pub(crate) struct Ext4RegFileOps;
+
+impl FileOps for Ext4RegFileOps {
+    fn mmap_dax_frame(&self, inode: &Inode, off: u64) -> Option<u64> {
+        crate::rootfs::inode::dax::mmap_frame(inode, off)
+    }
+
+    fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
+        if inode.i_flags() & vfs::inode::S_IMMUTABLE != 0 { return Err(VfsError::Eperm); }
+        vfs::inode_times::file_update_time(inode);
+        if inode.i_flags() & vfs::inode::S_DAX != 0 {
+            return crate::rootfs::inode::dax::page_mkwrite(inode, off);
+        }
+        inode.i_mapping().map_or(Ok(()), |m| m.page_mkwrite(inode, off))
+    }
+    /// `FMODE_CAN_ODIRECT`: ordinary extent and legacy-indirect regular files
+    /// share the synchronous mapping owner. Inline data and journal-data files
+    /// remain excluded, matching Linux's `ext4_dio_alignment()` contract.
+    fn can_odirect(&self, inode: &Inode) -> bool {
+        inode.private::<Ext4FileData>().is_some_and(|d| {
+            let flags = d.raw_flags.load(Ordering::Acquire);
+            dio_inode_supported(flags)
+                && !d.st.mount.inode_data_mode(inode.i_mode(), flags).journals_data()
+        })
+    }
+
+    fn direct_io_alignment(&self, file: &vfs::File) -> usize {
+        file.inode().private::<Ext4FileData>().map_or(0, |d| d.st.mount.dev.block_size() as usize)
+    }
+
+    /// Extent/device direct read, after draining overlapping buffered writes.
+    fn direct_read_file(&self, file: &vfs::File, off: u64, buf: &mut [u8])
+        -> Option<KResult<usize>>
+    {
+        let d = file.inode().private_arc::<Ext4FileData>()?;
+        // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
+        let _admit = unsafe { d.dio_admission.read() };
+        if !self.can_odirect(file.inode()) { return None; }
+        let _dio = d.begin_dio();
+        let _inode_lock = if d.st.mount.behaviour().dio_read_nolock_enabled() {
+            None
+        } else {
+            Some(file.inode().inode_lock_shared())
+        };
+        // SAFETY: direct read runs in process context and holds no spinlock;
+        // the Linux-shaped invalidate semaphore may sleep under contention.
+        let end = match off.checked_add(buf.len() as u64) {
+            Some(end) => end,
+            None => return Some(Err(VfsError::Einval)),
+        };
+        let _invalidate = match d.frames.lock_clean_range(off, end) {
+            Ok(mapping) => mapping,
+            Err(()) => return Some(Err(VfsError::Eio)),
+        };
+        let inode = match d.st.mount.read_inode(d.ino) {
+            Ok(inode) => inode,
+            Err(e) => return Some(Err(fs_err(&d.st, e))),
+        };
+        Some(d.st.mount.direct_read(&inode, off, buf).map_err(|e| fs_err(&d.st, e)))
+    }
+
+    /// Flush buffered data, write through ext4 allocation/device ownership,
+    /// then perform Linux's best-effort direct-I/O cache invalidation.
+    fn direct_write_file(&self, file: &vfs::File, off: u64, buf: &[u8])
+        -> Option<KResult<usize>>
+    {
+        let d = file.inode().private_arc::<Ext4FileData>()?;
+        // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
+        let _admit = unsafe { d.dio_admission.read() };
+        if !self.can_odirect(file.inode()) { return None; }
+        let _mutation = match d.begin_swap_mutation(file.inode()) {
+            Ok(m) => m,
+            Err(e) => return Some(Err(e)),
+        };
+        d.wait_dio();
+        let _dio = d.begin_dio();
+        let _inode_lock = file.inode().inode_lock();
+        // SAFETY: direct write runs in process context and holds no spinlock;
+        // the Linux-shaped invalidate semaphore may sleep under contention.
+        if off.checked_add(buf.len() as u64).is_none() { return Some(Err(VfsError::Einval)); }
+        let dev_bs = d.st.mount.dev.block_size() as u64;
+        if dev_bs == 0 || off % dev_bs != 0 || buf.len() as u64 % dev_bs != 0 {
+            return Some(Err(VfsError::Einval));
+        }
+        let write = || -> KResult<usize> {
+            let mut done = 0;
+            while done < buf.len() {
+                let pos = off + done as u64;
+                let limit = (buf.len() - done).min(crate::extent_rw::DATA_WRITE_CLUSTER_BYTES);
+                let finish = pos + limit as u64;
+                let write_chunk = || -> KResult<usize> {
+                    let clean = d.frames.lock_clean_range(pos, finish).map_err(|_| VfsError::Eio)?;
+                    if d.st.mount.direct_overwrite(d.ino, pos, &buf[done..done + limit])
+                        .map_err(|e| fs_err(&d.st, e))? {
+                        invalidate_direct(&d, pos, finish);
+                        return Ok(limit);
+                    }
+                    drop(clean);
+                    let (length, handle, mapping, _activation) = d.frames.lock_write_window(pos, limit)
+                        .map_err(|e| fs_err(&d.st, e))?;
+                    if !d.frames.range_is_clean(pos, pos + length as u64) { return Ok(0); }
+                    let result = d.st.mount.direct_write(d.ino, pos, &buf[done..done + length]);
+                    if result.is_ok() { invalidate_direct(&d, pos, pos + length as u64); }
+                    drop(mapping);
+                    handle.finish(result).map_err(|e| fs_err(&d.st, e))
+                };
+                match write_chunk() {
+                    Ok(n) => done += n,
+                    Err(_) if done > 0 => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            if done > 0 { d.refresh_inode_usage(file.inode()); }
+            Ok(done)
+        };
+        Some(write())
+    }
+
+    /// Linux drops unused inode preallocation when the final writable file
+    /// description closes. `File::Drop` calls this before releasing its own
+    /// write reference, so `i_writecount == 1` identifies the last writer.
+    /// # C: O(PA blocks)
+    fn on_release_file(&self, file: &vfs::File) {
+        if !file.holds_write_ref() || file.inode().writecount() != 1 { return; }
+        let Some(d) = file.inode().private::<Ext4FileData>() else { return; };
+        let _ = d.st.mount.release_inode_prealloc(d.ino);
+    }
+
+    /// `ext4_sync_file` — the `f_op->fsync` slot.
+    /// Commits the journal transaction carrying THIS inode and flushes the
+    /// owning mount's device, so the file's data and the metadata reaching it
+    /// are on disk when `fsync(2)` returns.
+    ///
+    /// Deliberately NOT `super_operations->sync_fs`: that is the whole-mount
+    /// pass behind `sync(2)`/`syncfs(2)` and additionally writes back every
+    /// dirty page on the filesystem. Routing `fsync` through it makes each call
+    /// cost a full `syncfs` — the regression this override exists to close.
+    /// Resolving the mount from the inode's own `i_private` (not the rootfs
+    /// helper) keeps a file on a NON-root ext4 mount genuinely durable.
+    /// # C: O(journal tx)
+    fn fsync(&self, file: &vfs::File, datasync: bool) -> KResult<()> {
+        ext4_sync_file(file.inode(), datasync)
+    }
+
+    fn iopoll(&self, file: &vfs::File) -> Option<usize> { crate::rootfs::inode::dio::poll(file) }
+
+    fn can_iopoll(&self, file: &vfs::File) -> bool { crate::rootfs::inode::dio::can_poll(file) }
+
+    fn submit_direct(&self, file: &vfs::File, io: vfs::file_ops::DirectIo)
+        -> vfs::file_ops::DirectSubmit
+    { crate::rootfs::inode::dio::submit(file, io) }
+
+    fn unlocked_ioctl(
+        &self,
+        file: &vfs::File,
+        idmap: &vfs::idmap::Idmap,
+        cred: &vfs::Cred,
+        cmd: FileIoctlCmd,
+    ) -> KResult<FileIoctlReply> {
+        match cmd {
+            FileIoctlCmd::GetVersion =>
+                Ok(FileIoctlReply::U32(crate::rootfs::inode::meta::ext4_getversion(file.inode())?)),
+            FileIoctlCmd::SetVersionPrepare => {
+                crate::rootfs::inode::meta::ext4_setversion_prepare(file.inode(), idmap, cred)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::SetVersion(gen) => {
+                crate::rootfs::inode::meta::ext4_setversion(file.inode(), gen)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::GetFsLabel =>
+                Ok(FileIoctlReply::Label(crate::rootfs::inode::meta::ext4_getfslabel(file.inode())?)),
+            FileIoctlCmd::SetFsLabelPrepare(cap) => {
+                crate::rootfs::inode::meta::ext4_setfslabel_prepare(cap)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::SetFsLabel(label) => {
+                crate::rootfs::inode::meta::ext4_setfslabel(file.inode(), label)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::FitTrimPrepare(cap) => {
+                crate::rootfs::inode::meta::ext4_fitrim_prepare(cap)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::FitTrim { start, len, minlen } => {
+                crate::rootfs::inode::meta::ext4_fitrim(start, len, minlen)?;
+                Ok(FileIoctlReply::Done)
+            }
+            _ => Err(VfsError::Enotty),
+        }
+    }
+
+    fn read(&self, inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
+        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::read(inode, off, buf); }
+        let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        // SAFETY: buffered reads may sleep here before taking any frame lock.
+        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
+        d.frames.read_framed(off, buf)
+    }
+
+    fn write(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
+        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
+        let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        let _mutation = d.begin_swap_mutation(inode)?;
+        let mut written = 0;
+        while written < buf.len() {
+            let pos = off.checked_add(written as u64).ok_or(VfsError::Efbig)?;
+            let capacity = d.st.mount.delayed_window();
+            let rest = &buf[written..];
+            let (result, length) = if capacity == 0 {
+                let limit = rest.len().min(crate::extent_rw::DATA_WRITE_CLUSTER_BYTES);
+                match d.frames.lock_write_window(pos, limit) {
+                    Ok((length, handle, mapping, activation)) => {
+                        let result = d.frames.write_buffered(inode, pos, &rest[..length], Some(&activation));
+                        if let Ok(raw) = d.st.mount.read_inode(d.ino) { inode.set_blocks(raw.i_blocks); }
+                        drop(mapping);
+                        let published = handle.finish(Ok(())).map_err(|e| fs_err(&d.st, e));
+                        (result.and_then(|n| published.map(|_| n)), length)
+                    }
+                    Err(error) => (Err(fs_err(&d.st, error)), limit),
+                }
+            } else {
+                let length = rest.len().min(capacity.saturating_sub(pos % u64::from(d.st.mount.sb.block_size)) as usize);
+                // SAFETY: delayed writes retain the extent root across page and quota admission.
+                let _mapping = unsafe { d.frames.invalidate_lock.read() };
+                (d.frames.write_buffered(inode, pos, &rest[..length], None), length)
+            };
+            match result {
+                Ok(n) => { written += n; if n < length { break; } }
+                Err(_) if written != 0 => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(written)
+    }
+
+    fn seek_hole_data(&self, inode: &Inode, offset: u64, which: HoleOrData) -> KResult<u64> {
+        let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        d.frames.seek(offset, which)
+    }
+}
+
+fn invalidate_direct(data: &Ext4FileData, start: u64, end: u64) {
+    let first = start / hal::PAGE_SIZE_BYTES;
+    let after = end.div_ceil(hal::PAGE_SIZE_BYTES);
+    if first < after { data.frames.try_invalidate_pages(first, after - 1); }
+}
+
+/// Linux falls back from DIO for layouts whose bytes need a transform or a
+/// verification layer. Ordinary extent and indirect mappings have no such
+/// transform; inline, encrypted, and fs-verity data do not have owners here.
+/// Keep this predicate separate from the mount policy so the format admission
+/// cannot accidentally drift from the DIO mapping owner.
+pub(super) fn dio_inode_supported(flags: u32) -> bool {
+    flags & (crate::inode::EXT4_INLINE_DATA_FL
+        | crate::inode::flags::EXT4_ENCRYPT_FL
+        | crate::inode::flags::EXT4_VERITY_FL) == 0
+}

@@ -4,58 +4,12 @@ mod common;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
-use sync::TaskList;
+use block::BlockDevice;
 use vfs::fs::FileSystem;
 use vfs::{Kqid, MemDqblk, SuperBlock};
 
-const IMAGE: &[u8] = include_bytes!("mini-j.img");
-const SECTOR: u32 = 512;
-const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
-const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
-const EXT4_PRJ_QUOTA_INUM_OFF: usize = EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SB_OFF_PRJ_QUOTA_INUM;
-const EXT4_FEATURE_RO_COMPAT_QUOTA: u32 = 0x0100;
-const EXT4_FEATURE_RO_COMPAT_PROJECT: u32 = ext4::superblock::RO_COMPAT_PROJECT;
-const HELLO_INO: u32 = 12;
-const PRJ_MAGIC: u32 = 0xd9c0_3f14;
-const V2_VERSION_V1: u32 = 1;
-
-fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: image, ..Default::default() };
-    disk.submit_sync(&mut req).expect("seed memdisk");
-    disk
-}
-
-fn patch_u32(disk: &Arc<dyn BlockDevice>, offset: usize, value: u32) {
-    let start_block = (offset / SECTOR as usize) as u64;
-    let in_block = offset % SECTOR as usize;
-    let mut buffer = vec![0u8; SECTOR as usize];
-    let mut req = BlockRequest { op: BlockOp::Read, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("read fixture sector");
-    buffer = req.buffer;
-    buffer[in_block..in_block + 4].copy_from_slice(&value.to_le_bytes());
-    let mut req = BlockRequest { op: BlockOp::Write, start_block, len_blocks: 1, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).expect("write fixture sector");
-}
-
-fn empty_project_quota_file() -> Vec<u8> {
-    let mut q = vec![0u8; 2048];
-    q[0..4].copy_from_slice(&PRJ_MAGIC.to_le_bytes());
-    q[4..8].copy_from_slice(&V2_VERSION_V1.to_le_bytes());
-    q[20..24].copy_from_slice(&2u32.to_le_bytes());
-    q
-}
-
 fn seeded_quota_disk() -> Arc<dyn BlockDevice> {
-    let disk = shared_disk_from(IMAGE.to_vec());
-    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("seed Ext4Mount::open");
-    m.state().mount.write_at(HELLO_INO, 0, &empty_project_quota_file()).expect("seed quota file");
-    drop(m);
-    patch_u32(&disk, EXT4_RO_COMPAT_OFF, EXT4_FEATURE_RO_COMPAT_QUOTA | EXT4_FEATURE_RO_COMPAT_PROJECT);
-    patch_u32(&disk, EXT4_PRJ_QUOTA_INUM_OFF, HELLO_INO);
-    disk
+    common::project_quota::disk()
 }
 
 fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>)> {
@@ -66,57 +20,13 @@ fn mount_result(disk: Arc<dyn BlockDevice>) -> vfs::KResult<(Arc<ext4::rootfs::E
     Ok((m, sb))
 }
 
-fn read_fs_block(disk: &Arc<dyn BlockDevice>, fs_lba: u64, fs_bs: u32) -> std::vec::Vec<u8> {
-    let sectors = fs_bs / SECTOR;
-    let mut req = BlockRequest {
-        op: BlockOp::Read, start_block: fs_lba * sectors as u64,
-        len_blocks: sectors, buffer: std::vec![0u8; fs_bs as usize], ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-    req.buffer
-}
+use common::extent_tree::pin_tree_maxes;
 
-fn write_fs_block(disk: &Arc<dyn BlockDevice>, fs_lba: u64, fs_bs: u32, buffer: std::vec::Vec<u8>) {
-    let sectors = fs_bs / SECTOR;
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: fs_lba * sectors as u64, len_blocks: sectors, buffer, ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-}
 
-fn extent_entries(buf: &[u8]) -> u16 { u16::from_le_bytes([buf[2], buf[3]]) }
-fn extent_depth(buf: &[u8]) -> u16 { u16::from_le_bytes([buf[6], buf[7]]) }
-
-fn idx_lba(buf: &[u8], idx: usize) -> u64 {
-    let off = 12 + idx * 12;
-    let lo = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
-    let hi = u16::from_le_bytes([buf[off + 8], buf[off + 9]]);
-    ((hi as u64) << 32) | lo as u64
-}
-
-fn pin_external_maxes(disk: &Arc<dyn BlockDevice>, sb: &ext4::Superblock,
-                      ino: u32, gen: u32, fs_lba: u64, fs_bs: u32) {
-    let mut buf = read_fs_block(disk, fs_lba, fs_bs);
-    let entries = extent_entries(&buf);
-    let depth = extent_depth(&buf);
-    buf[4..6].copy_from_slice(&entries.to_le_bytes());
-    ext4::csum::stamp_extent_block_csum(sb, ino, gen, &mut buf);
-    write_fs_block(disk, fs_lba, fs_bs, buf.clone());
-    if depth > 0 {
-        for i in 0..entries as usize { pin_external_maxes(disk, sb, ino, gen, idx_lba(&buf, i), fs_bs); }
-    }
-}
-
-fn pin_tree_maxes(disk: &Arc<dyn BlockDevice>, sb: &ext4::Superblock,
-                  ino: u32, gen: u32, i_block: &[u8], fs_bs: u32) {
-    if extent_depth(i_block) == 0 { return; }
-    for i in 0..extent_entries(i_block) as usize {
-        pin_external_maxes(disk, sb, ino, gen, idx_lba(i_block, i), fs_bs);
-    }
-}
-
-fn quota_space_matches_i_blocks(m: &ext4::rootfs::Ext4Mount, sb: &SuperBlock, ino: u32, qid: Kqid) -> u64 {
+fn quota_space_and_i_blocks(m: &ext4::rootfs::Ext4Mount, sb: &SuperBlock, ino: u32, qid: Kqid) -> (u64, u64) {
     let raw = m.state().mount.read_inode(ino).expect("read raw inode");
     let q = vfs::quota_getquota(sb, qid).expect("quota record");
-    assert_eq!(q.dqb_curspace, raw.i_blocks as u64 * 512);
-    q.dqb_curspace
+    (q.dqb_curspace, raw.i_blocks)
 }
 
 #[test]
@@ -160,7 +70,7 @@ fn external_extent_edquot_precharge_does_not_allocate_data_or_meta() {
     }
     let raw = m.state().mount.read_inode(ino).expect("raw after seed");
     assert_eq!(ext4::parse_extent_header(&raw.i_block).expect("extent header").depth, 1);
-    pin_tree_maxes(&disk, &m.state().mount.sb, ino, raw.generation, &raw.i_block, m.state().mount.sb.block_size);
+    pin_tree_maxes(&disk, &m, ino, &raw);
 
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before limit");
     vfs::quota_setquota(&sb, qid, MemDqblk {
@@ -190,14 +100,15 @@ fn truncate_releases_project_block_quota() {
     let bs = m.state().mount.sb.block_size as u64;
 
     m.state().mount.write_at(ino, 0, &vec![0x5a; (bs * 4) as usize]).expect("seed file data");
-    let before = quota_space_matches_i_blocks(&m, &sb, ino, qid);
+    let before = quota_space_and_i_blocks(&m, &sb, ino, qid);
 
     m.state().mount.truncate_inode(ino, bs).expect("truncate releases blocks");
 
     let raw = m.state().mount.read_inode(ino).expect("raw after truncate");
-    let after = quota_space_matches_i_blocks(&m, &sb, ino, qid);
+    let after = quota_space_and_i_blocks(&m, &sb, ino, qid);
     assert_eq!(raw.size, bs);
-    assert!(after < before);
+    assert!(after.0 < before.0);
+    assert_eq!(before.0 - after.0, (before.1 - after.1) * 512);
 }
 
 #[test]
@@ -210,14 +121,15 @@ fn punch_hole_releases_project_block_quota() {
     let bs = m.state().mount.sb.block_size as u64;
 
     m.state().mount.write_at(ino, 0, &vec![0x6b; (bs * 5) as usize]).expect("seed file data");
-    let before = quota_space_matches_i_blocks(&m, &sb, ino, qid);
+    let before = quota_space_and_i_blocks(&m, &sb, ino, qid);
 
     m.state().mount.punch_hole_inode(ino, bs, bs * 2).expect("punch releases blocks");
 
     let raw = m.state().mount.read_inode(ino).expect("raw after punch");
-    let after = quota_space_matches_i_blocks(&m, &sb, ino, qid);
+    let after = quota_space_and_i_blocks(&m, &sb, ino, qid);
     assert_eq!(raw.size, bs * 5);
-    assert!(after < before);
+    assert!(after.0 < before.0);
+    assert_eq!(before.0 - after.0, (before.1 - after.1) * 512);
 }
 
 #[test]

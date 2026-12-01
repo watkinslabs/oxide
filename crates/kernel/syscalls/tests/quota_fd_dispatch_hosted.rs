@@ -176,7 +176,7 @@ fn active_sync_sb(id: &str, ops: Arc<DqOps>) -> Arc<vfs::SuperBlock> {
     sb
 }
 
-fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> Arc<vfs::File> {
+fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) -> vfs::FileRef {
     static CUR_NS: Mutex<Option<vfs::mntns::MntNamespaceRef>> = Mutex::new(None);
     fn cur_ns() -> vfs::mntns::MntNamespaceRef {
         CUR_NS.lock().unwrap().as_ref().expect("current namespace owner").clone()
@@ -187,17 +187,17 @@ fn mounted_file(mount_sb: Arc<vfs::SuperBlock>, inode_sb: Arc<vfs::SuperBlock>) 
     let ns = namespace.id();
     *CUR_NS.lock().unwrap() = Some(namespace);
     vfs::mount::set_current_ns_provider(cur_ns);
-    vfs::mount::attach_sb(None, mount_sb).expect("attach root mount");
+    vfs::mount::attach_sb(None, { let active = vfs::ActiveSuper::acquire(&mount_sb).expect("live fixture superblock"); mount_sb.deactivate_super(); active }).expect("attach root mount");
     let mnt_id = vfs::mount::root_mount_id(ns).expect("root mount id");
     let ino = vfs::InodeBuilder::new(0x443, vfs::mk_mode(vfs::FileType::Regular, 0o644),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(&inode_sb))
         .build();
     let d = vfs::Dentry::new(None, "quota-fd-hosted".into(), Arc::clone(&ino));
-    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root())
+    vfs::File::new_at(ino, d, vfs::OpenFlags::O_RDONLY, mnt_id, vfs::FileCred::root()).unwrap()
 }
 
-fn anon_file() -> Arc<vfs::File> {
+fn anon_file() -> vfs::FileRef {
     let ino = vfs::InodeBuilder::new(0x444, vfs::mk_mode(vfs::FileType::Regular, 0o644),
         vfs::default_inode_ops(), vfs::default_file_ops()).build();
     let d = vfs::Dentry::new(None, "anon-quota-fd-hosted".into(), Arc::clone(&ino));

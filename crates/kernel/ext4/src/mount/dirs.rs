@@ -1,3 +1,10 @@
+// Directory entry publication and lookup share the canonical metadata owner.
+mod replace;
+pub(crate) mod publication;
+mod insert;
+pub(crate) use insert::PreparedDirInsert;
+pub(crate) use replace::{DirReplacement, PreparedDirEdits};
+
 use alloc::vec::Vec;
 
 use crate::dir;
@@ -43,14 +50,8 @@ impl Mount {
     /// Grow directory `dir_ino` by one block, subject to the mount's
     /// `max_dir_size_kb=` ceiling.
     ///
-    /// EVERY directory-growth path goes through here: linear overflow, htree
-    /// conversion, and htree node and leaf splits. A ceiling only some of them
-    /// consulted would be one a growing directory walks straight past by taking
-    /// whichever path skipped it.
-    ///
-    /// `NoSpace` is the refusal, and it is the errno the reference returns from
-    /// the same check: to the caller there is no room for the entry, which is
-    /// exactly what the ceiling means.
+    /// Structural coupled appends share the same `dir_may_grow` policy;
+    /// final name insertion remains with the prepared directory owner.
     /// # C: O(N_extents) + 1 block I/O
     pub(crate) fn append_dir_block(&self, dir_ino: u32, data: &[u8]) -> Result<u32, MountError> {
         let b = self.behaviour();
@@ -69,7 +70,7 @@ impl Mount {
         -> Result<(), MountError>
     {
         crate::csum::stamp_dirent_tail(&self.sb, dir_ino, gen, blk);
-        self.run_journaled(|m| m.write_file_block_meta(dir_node, fb, blk))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.write_file_block_meta(dir_node, fb, blk))
     }
 
     /// Add a `name → child_ino` entry to directory `dir_ino`.
@@ -85,7 +86,11 @@ impl Mount {
     pub fn dir_link(&self, dir_ino: u32, name: &[u8], child_ino: u32, file_type: u8)
         -> Result<(), MountError>
     {
-        self.run_journaled(|m| m.dir_link_inner(dir_ino, name, child_ino, file_type))
+        self.run_journaled_planned(|m| {
+            let mut plan = crate::mount::budgets::CreditPlan::new(m);
+            m.plan_dir_insert(&mut plan, dir_ino)?;
+            plan.finish()
+        }, |m| m.dir_link_inner(dir_ino, name, child_ino, file_type))
     }
 
     /// Link a directory entry inside an already-open journal transaction.
@@ -105,22 +110,44 @@ impl Mount {
     pub(crate) fn dir_link_in_transaction_with_inode(
         &self, dir_node: &Inode, name: &[u8], child_ino: u32, file_type: u8,
     ) -> Result<(), MountError> {
-        self.dir_link_inner_with_inode(dir_node, name, child_ino, file_type)
+        self.dir_link_inner_with_inode(dir_node, name, child_ino, file_type, false)
+    }
+
+    /// Publish mkdir's name and parent link increment under the same metadata
+    /// buffer owner. Capacity growth is independently valid. # C: O(dir blocks)
+    pub(crate) fn dir_link_with_parent_link(&self, dir_node: &Inode, name: &[u8], child_ino: u32)
+        -> Result<(), MountError>
+    {
+        self.dir_link_inner_with_inode(dir_node, name, child_ino, dir::DT_DIR, true)
     }
 
     fn dir_link_inner(&self, dir_ino: u32, name: &[u8], child_ino: u32, file_type: u8)
         -> Result<(), MountError>
     {
         let dir_node = self.read_inode(dir_ino)?;
-        self.dir_link_inner_with_inode(&dir_node, name, child_ino, file_type)
+        self.dir_link_inner_with_inode(&dir_node, name, child_ino, file_type, false)
     }
 
     fn dir_link_inner_with_inode(&self, dir_node: &Inode, name: &[u8],
-                                 child_ino: u32, file_type: u8) -> Result<(), MountError>
+                                 child_ino: u32, file_type: u8, parent_link: bool) -> Result<(), MountError>
+    {
+        let prepared = self.prepare_dir_insert(dir_node, name, child_ino, file_type)?;
+        self.publish_dir_insert(&prepared, parent_link)
+    }
+
+    /// Prepare insertion after any independently valid capacity growth. Caller
+    /// retains the parent namespace lock through final publication. # C: O(dir blocks)
+    pub(crate) fn prepare_dir_insert<'m, 'n>(&'m self, dir_node: &Inode, name: &'n [u8],
+        child_ino: u32, file_type: u8) -> Result<PreparedDirInsert<'m, 'n>, MountError>
     {
         if !dir_node.is_dir() { return Err(MountError::NotDir); }
         if !self.strict_name_valid(&dir_node, name) {
             return Err(MountError::Dir(dir::DirError::BadNameLen));
+        }
+        match self.lookup_in_dir(dir_node, name) {
+            Ok(_) => return Err(MountError::Dir(dir::DirError::Exists)),
+            Err(MountError::NotFound) => {}
+            Err(error) => return Err(error),
         }
         let dir_ino = dir_node.ino;
         let flags = dir_node.i_flags;
@@ -129,20 +156,19 @@ impl Mount {
         let usable = crate::csum::dir_usable_len(&self.sb, bs);
 
         if flags & crate::inode::EXT4_INLINE_DATA_FL != 0 {
-            match super::inline::insert_inline_dir(self, dir_node, child_ino, file_type, name) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
+            match self.prepare_inline_dir_insert(dir_node, child_ino, file_type, name) {
+                Ok(prepared) => return Ok(prepared),
                 Err(MountError::NotExtents) => {
                     self.convert_inline_data(dir_ino, dir_node, 0, &[])?;
                     let converted = self.read_inode(dir_ino)?;
-                    return self.dir_link_inner_with_inode(&converted, name, child_ino, file_type);
+                    return self.prepare_dir_insert(&converted, name, child_ino, file_type);
                 }
                 Err(e) => return Err(e),
             }
         }
 
         if (flags & EXT4_INDEX_FL) != 0 {
-            return self.htree_insert(&dir_node, dir_ino, gen, name, child_ino, file_type);
+            return self.prepare_htree_insert(&dir_node, dir_ino, gen, name, child_ino, file_type);
         }
 
         let total = dir_node.size;
@@ -151,7 +177,7 @@ impl Mount {
             let mut blk = self.read_file_block_meta(&dir_node, fb)?;
             if blk.len() < bs { blk.resize(bs, 0); }
             match dir::insert(&mut blk[..usable], child_ino, file_type, name) {
-                Ok(()) => return self.write_dir_block(&dir_node, dir_ino, gen, fb, &mut blk),
+                Ok(()) => return self.prepare_dir_leaf_insert(dir_node, fb, name, child_ino, file_type),
                 Err(dir::DirError::Full) => continue,
                 Err(e) => return Err(MountError::Dir(e)),
             }
@@ -159,18 +185,17 @@ impl Mount {
         // Block 0 is full and dir_index is enabled → convert to an INDEXED
         // (htree) directory instead of appending a 2nd linear block (Linux
         // `make_indexed_dir` at the 1→2 block boundary; keeps lookup O(log N)).
-        const COMPAT_DIR_INDEX: u32 = 0x0020;
+        use crate::superblock::COMPAT_DIR_INDEX;
         if nblocks == 1 && (self.sb.feature_compat & COMPAT_DIR_INDEX) != 0 {
             return self.htree_create(dir_ino, gen, name, child_ino, file_type);
         }
         let mut newblk = alloc::vec![0u8; bs];
         newblk[0..4].copy_from_slice(&0u32.to_le_bytes());
         newblk[4..6].copy_from_slice(&(usable as u16).to_le_bytes());
-        dir::insert(&mut newblk[..usable], child_ino, file_type, name)
-            .map_err(MountError::Dir)?;
         crate::csum::stamp_dirent_tail(&self.sb, dir_ino, gen, &mut newblk);
-        self.append_dir_block(dir_ino, &newblk)?;
-        Ok(())
+        let logical = self.append_dir_block(dir_ino, &newblk)?;
+        let grown = self.read_inode(dir_ino)?;
+        self.prepare_dir_leaf_insert(&grown, logical, name, child_ino, file_type)
     }
 
     /// Remove `name` from directory `dir_ino`. Returns the inode
@@ -180,7 +205,7 @@ impl Mount {
     /// block.
     /// # C: O(N entries) walk + 2 block I/Os
     pub fn dir_unlink(&self, dir_ino: u32, name: &[u8]) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.dir_unlink_inner(dir_ino, name))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.dir_unlink_inner(dir_ino, name))
     }
 
     /// Remove a directory entry inside an already-open journal transaction.
@@ -224,16 +249,9 @@ impl Mount {
     /// block; the dirent-tail metadata_csum is re-stamped by `write_dir_block`.
     /// Journaled. # C: O(entries in block 0) + 2 block I/Os
     pub fn set_dotdot(&self, dir_ino: u32, new_parent: u32) -> Result<(), MountError> {
-        self.run_journaled(|m| m.set_dotdot_inner(dir_ino, new_parent))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.set_dotdot_inner(dir_ino, new_parent))
     }
 
-    /// Rewrite `..` inside an already-open journal transaction.
-    /// # C: O(entries in block 0) + 2 block I/Os
-    pub(crate) fn set_dotdot_in_transaction(&self, dir_ino: u32, new_parent: u32)
-        -> Result<(), MountError>
-    {
-        self.set_dotdot_inner(dir_ino, new_parent)
-    }
 
     fn set_dotdot_inner(&self, dir_ino: u32, new_parent: u32) -> Result<(), MountError> {
         let dir_node = self.read_inode(dir_ino)?;
@@ -322,11 +340,11 @@ impl Mount {
         for step in 0..nblocks {
             let fb = (start + step) % nblocks;
             // Shadow-aware read (read-your-writes): under cross-op batching a dir
-            // block just written by `dir_link` lives in `MountState.shadow` until
+            // block just written by `dir_link` lives in `MountState.running_buffers` until
             // `commit_batch`. Reading via the plain `read_file_block` returned the
             // stale on-disk block, so a lookup of an entry created earlier in the
             // SAME batch missed it — Linux sees a transaction's own metadata
-            // writes through the buffer cache; our shadow is that buffer.
+            // writes through the buffer cache; our running_buffers is that buffer.
             // The directory parser only borrows these bytes. Keep the Linux
             // buffer-cache ownership through the scan instead of cloning a
             // full filesystem block for every linear lookup.
@@ -402,7 +420,7 @@ impl Mount {
     fn read_symlink_target(&self, _ino: u32, inode: &Inode) -> Result<Vec<u8>, MountError> {
         if let Some(t) = inode.fast_symlink_target() { return Ok(t.to_vec()); }
         // Shadow-aware (read-your-writes): a slow symlink created earlier in the
-        // same batch has its target block staged in the shadow, not yet on disk.
+        // same batch has its target block staged in the running_buffers, not yet on disk.
         let blk = self.read_file_block_meta(inode, 0)?;
         let n = (inode.size as usize).min(blk.len());
         Ok(blk[..n].to_vec())

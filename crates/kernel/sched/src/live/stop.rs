@@ -32,6 +32,8 @@ use crate::TaskState;
 #[track_caller]
 fn enter_stopped(cur: &Task) {
     cur.park_site.set(core::panic::Location::caller());
+    // SAFETY: global_for returns the installed rq, kept stable by task-rq locking.
+    let _owner = super::rq_locate::current_transition_lock_with(&|cpu| unsafe { super::runqueue::global_for(cpu) }, cur);
     cur.set_state(TaskState::Stopped);
 }
 
@@ -74,7 +76,6 @@ pub fn stop_until_cont_code(code: u32, kind: StopKind) {
     // thing SIGKILL is guaranteed against.
     if kind == StopKind::Ptrace && dying(cur) { return; }
     cur.security.stop_code.store(code, Ordering::Release);
-    cur.security.stop_pending.store(true, Ordering::Release);
     // Entering a trap settles the latch that asked for it: any trap clears a
     // pending TRAP_STOP, and a trap REPORTING PTRACE_EVENT_STOP also clears the
     // TRAP_NOTIFY whose event it is announcing.
@@ -85,6 +86,7 @@ pub fn stop_until_cont_code(code: u32, kind: StopKind) {
         StopKind::JobControl => jobctl::STOPPED,
     }, Ordering::Release);
     enter_stopped(cur);
+    cur.security.stop_pending.store(true, Ordering::Release);
     notify_stop(cur, kind, sig as u32);
     loop {
         // SAFETY: process context, preempt-off, single-CPU; same as voluntary `schedule()` per `13§8`.
@@ -100,8 +102,8 @@ pub fn stop_until_cont_code(code: u32, kind: StopKind) {
                 cur.security.jobctl.store(jobctl::trap_entry_clears(jc, true) | jobctl::TRACED,
                                  Ordering::Release);
                 cur.security.stop_code.store(code, Ordering::Release);
-                cur.security.stop_pending.store(true, Ordering::Release);
                 enter_stopped(cur);
+                cur.security.stop_pending.store(true, Ordering::Release);
                 notify_stop(cur, kind, sig as u32);
                 continue;
             }

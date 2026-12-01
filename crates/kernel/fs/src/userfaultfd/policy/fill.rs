@@ -41,9 +41,7 @@ pub struct DstVma {
 ///
 /// Without the first three, a fill installed a fresh writable frame at ANY
 /// page-aligned user address — an arbitrary-address kernel-assisted memory
-/// write reachable from any process holding a uffd fd. The check is for a
-/// context being present, not for a specific one, because registration already
-/// refuses a VMA owned by a different uffd with EBUSY.
+/// write reachable from any process holding a uffd fd. The dispatcher compares the registration with the issuing fd's context.
 ///
 /// `want_wp`'s check runs AFTER the lookup, so a write-protect fill at an
 /// unmapped address reports ENOENT, not EINVAL. That order is observable.

@@ -16,7 +16,7 @@ use alloc::sync::{Arc, Weak};
 use syscall::errno::Errno;
 
 use sectors::BlockSource;
-use vfs::{InodeRef, KResult, VfsError};
+use vfs::{KResult, VfsError};
 
 use crate::opts::Options;
 use crate::volume::Volume;
@@ -89,9 +89,9 @@ impl NtfsFs {
     }
 
     /// The root inode. # C: O(record bytes)
-    pub fn root_inode(self: &Arc<Self>) -> KResult<InodeRef> {
+    pub fn root_inode(self: &Arc<Self>) -> KResult<vfs::InodeHold> {
         let info = self.volume.lock().stat(crate::uapi::MFT_REC_ROOT).map_err(errno_to_vfs)?;
-        Ok(node::node_inode(Arc::clone(self), info))
+        Ok(vfs::InodeHold::adopt(node::node_inode(Arc::clone(self), info)))
     }
 
     /// The volume's name. # C: O(label length)

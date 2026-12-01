@@ -17,7 +17,7 @@ use crate::{PSEUDO_ROOT_INO, PseudoDir, PseudoFs, PseudoSymlink, dir_ino};
 /// which is what puts the fs's inodes into THIS superblock's icache. Without
 /// that link the icache assertions below would pass vacuously against an
 /// unrelated empty cache.
-fn test_sb(fs: &Arc<PseudoFs>, root_inode: vfs::InodeRef) -> Arc<SuperBlock> {
+fn test_sb(fs: &Arc<PseudoFs>, root_inode: vfs::InodeHold) -> Arc<SuperBlock> {
     use vfs::fs::{FileSystem, FsFlags, FsType};
     let ty: Arc<dyn vfs::FileSystemType> = FsType::new(
         "kernfs", 0xBEEF, FsFlags::empty(),
@@ -106,6 +106,24 @@ fn ensure_dir_path_creates_empty_mountpoint() {
 }
 
 #[test]
+fn mounting_a_tree_binds_existing_and_future_children_and_isolates_clones() {
+    let fs = PseudoFs::new("binding-test", 0xBEEF);
+    let tree = fs.root_dir();
+    tree.ensure_dir_path("/old/child");
+    let child = tree.lookup_dir("/old/child").unwrap();
+    let bootstrap = child.as_inode();
+    let copy = tree.deep_clone();
+    let sb = test_sb(&fs, tree.as_inode());
+    tree.ensure_dir_path("/new/child");
+    for dir in [child.clone(), tree.lookup_dir("/new/child").unwrap()] {
+        assert!(Arc::ptr_eq(&dir.as_inode().i_sb().unwrap(), &sb));
+    }
+    assert!(copy.lookup_dir("/old/child").unwrap().as_inode().i_sb().is_none());
+    tree.set_sb(alloc::sync::Weak::new());
+    assert!(!Arc::ptr_eq(&bootstrap, &child.as_inode()));
+}
+
+#[test]
 fn deep_clone_is_independent() {
     let r = root();
     r.insert_path("/dev/null", PseudoSymlink::new(6, 0, b"n"));
@@ -191,6 +209,7 @@ fn leaf_inode_routed_through_icache_dedup() {
 
     let a = fs.root_dir().lookup_path("dir/leaf").expect("leaf");
     assert_eq!(a.ino(), leaf_ino);
+    assert_eq!(a.i_count(), 1, "a stored leaf acquires one lookup reference");
     assert_eq!(a.file_type(), FileType::Symlink);
     let b = fs.root_dir().lookup_path("dir/leaf").expect("leaf again");
     assert!(Arc::ptr_eq(&a, &b));
@@ -203,6 +222,9 @@ fn leaf_inode_routed_through_icache_dedup() {
     assert!(Arc::ptr_eq(&a, &via_ilookup));
     let via_iget = sb.iget(leaf_ino, || panic!("iget must hit the cache, not rebuild"));
     assert!(Arc::ptr_eq(&a, &via_iget));
+    assert_eq!(a.i_count(), 4);
+    drop((a, b, via_lookup, via_iget));
+    assert_eq!(via_ilookup.i_count(), 0, "the tree retains only the allocation");
 }
 
 #[test]

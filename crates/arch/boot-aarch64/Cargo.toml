@@ -23,9 +23,9 @@ sync         = { path = "../../shared/sync" }
 # `debug-watchdog` default-ON — see boot-x86_64's note. Armed in every
 # build so a flaky hang is caught the first time; silent until a stall
 # fires or sysrq is triggered (R06 zero-bytes-when-healthy preserved).
-# `debug-preempt` default-ON — same rationale: a leaked count is silent and
-# permanent, and one-shot reports keep a healthy boot at zero bytes.
-default    = ["debug-watchdog", "debug-preempt"]
+# Count underflows are checked in every build. Enable debug-preempt for the
+# per-acquisition held-lock stack and scheduler handoff tracing.
+default    = ["debug-watchdog"]
 hosted     = []
 # Per `04§4.0` (R06): gates this crate's klog call sites
 # (UART sink install + CPU/MMU dump + pl011 sink swap) so

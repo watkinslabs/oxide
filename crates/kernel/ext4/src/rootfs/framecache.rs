@@ -7,15 +7,10 @@
 // (`Mount::read_file_block`) rather than zeroing, and the inode's `Drop`
 // `dec_ref`s every frame back to the buddy.
 //
-// Persistence: `read`/`write` go write-through to disk via the existing
-// `Mount::write_at` path; a `MAP_SHARED` writable mmap mutates the frame
-// directly (no syscall), so its dirty data only reaches disk at an explicit
-// flush — `writeback`/`writeback_range`, driven by `fsync`/`msync` and the
-// inode `Drop`. Dirty tracking follows Linux's page_mkwrite boundary: a frame
-// handed out by `shared_frame` remains clean until a shared write fault is
-// admitted.
+// Buffered writes and writable shared faults dirty these frames; writeback
+// converts their delayed extents and writes the same cached bytes.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -28,6 +23,9 @@ mod readahead;
 use super::state::RootfsState;
 
 mod cachestat;
+mod extents;
+#[cfg(test)]
+pub(crate) use extents::SeekCursor;
 mod dirty;
 mod invalidate;
 #[cfg(feature = "debug-fillverify")]
@@ -101,6 +99,8 @@ pub(crate) struct Ext4FrameStore {
     pub(crate) st:  Arc<RootfsState>,
     /// ext4 inode number this store backs.
     pub(crate) ino: u32,
+    /// One mapping lock covers buffered, mmap, DIO and queued readahead access.
+    pub(crate) invalidate_lock: sched::rwsem::RwSem<()>,
     /// Authoritative in-memory file size (bytes). A buffered `write(2)` grows
     /// this WITHOUT touching disk (Linux page-cache / delayed writeback); the
     /// on-disk `i_size` catches up only at `writeback`. `writeback_idxs` clamps
@@ -111,17 +111,14 @@ pub(crate) struct Ext4FrameStore {
     size: AtomicU64,
     /// Prevent duplicate asynchronous readahead jobs for one inode store.
     readahead_queued: AtomicBool,
-    /// Parsed on-disk inode reused by page-cache fills. Linux keeps this
-    /// metadata in the inode cache; re-reading the inode-table slot for every
-    /// frame miss adds an uncached metadata I/O to each fill window.
-    disk_inode: Spinlock<Option<crate::Inode>, TaskListClass>,
     /// `page_idx -> frame pa`. Sparse: an absent page is filled from disk on
     /// first touch (a hole reads as zero).
     pages: Spinlock<BTreeMap<u64, FileCachePage>, TaskListClass>,
     /// Dirty page indices (Linux `PAGECACHE_TAG_DIRTY`). Pages are tagged by
     /// `page_mkwrite` immediately before a shared mapping becomes writable;
     /// read-side frame lookup remains clean.
-    dirty: Spinlock<BTreeSet<u64>, TaskListClass>,
+    dirty: Spinlock<BTreeMap<u64, u8>, TaskListClass>,
+    pub(crate) delayed: crate::extent_rw::delalloc::DelayedBlocks,
     /// Per-index writeback references. A page can be dirtied and queued again
     /// while an earlier flush is still copying it, so this is a count rather
     /// than a boolean. It is the authoritative `cachestat` writeback state.
@@ -176,11 +173,12 @@ impl Ext4FrameStore {
     pub(crate) fn new(st: Arc<RootfsState>, ino: u32, size: u64) -> Arc<Ext4FrameStore> {
         let s = Arc::new(Ext4FrameStore {
             st, ino,
+            invalidate_lock: sched::rwsem::RwSem::new(()),
             size: AtomicU64::new(size),
             readahead_queued: AtomicBool::new(false),
-            disk_inode: Spinlock::new(None),
             pages: Spinlock::new(BTreeMap::new()),
-            dirty: Spinlock::new(BTreeSet::new()),
+            dirty: Spinlock::new(BTreeMap::new()),
+            delayed: crate::extent_rw::delalloc::DelayedBlocks::new(),
             writeback: Spinlock::new(BTreeMap::new()),
             me: Spinlock::new(Weak::new()),
             registered: AtomicBool::new(false),
@@ -197,22 +195,6 @@ impl Ext4FrameStore {
         *s.me.lock() = Arc::downgrade(&s);
         dirty::register_store(&s);
         s
-    }
-
-    /// Return the cached parsed inode, loading it once on the first fill. # C: O(1) hit + one inode read
-    fn inode_for_fill(&self) -> Result<crate::Inode, crate::MountError> {
-        if let Some(inode) = self.disk_inode.lock().as_ref().copied() { return Ok(inode); }
-        let inode = self.st.mount.read_inode(self.ino)?;
-        *self.disk_inode.lock() = Some(inode);
-        Ok(inode)
-    }
-
-    /// Invalidate the fill snapshot before an extent or inode mutation. # C: O(1)
-    pub(crate) fn invalidate_inode_cache(&self) { *self.disk_inode.lock() = None; }
-
-    /// Publish a post-mutation inode snapshot for subsequent fills. # C: O(1)
-    pub(crate) fn refresh_inode_cache(&self, inode: crate::Inode) {
-        *self.disk_inode.lock() = Some(inode);
     }
 
     fn finish_fill(&self) {
@@ -253,7 +235,7 @@ impl Ext4FrameStore {
         // nothing is wrong with the file. Reported as a transient so a fault
         // retries rather than taking it for an I/O error and dying.
         let Some(_active_fill) = self.begin_fill() else { return Err(VfsError::Eagain); };
-        let dinode = self.inode_for_fill().map_err(|_e| {
+        let dinode = self.st.mount.read_inode(self.ino).map_err(|_e| {
             // DIAG (debug-fillverify): inode-table errors otherwise collapse
             // to EIO before the range-read diagnostic can identify them.
             #[cfg(feature = "debug-fillverify")]
@@ -261,7 +243,7 @@ impl Ext4FrameStore {
                 klog::write_raw(b"[FILLVERIFY] read-inode failed ino=");
                 klog::write_dec_u64(self.ino as u64);
                 klog::write_raw(b" page="); klog::write_dec_u64(idx);
-                klog::write_raw(b" why="); klog::write_raw(debug::fill_error_label(_e));
+                klog::write_raw(b" why="); klog::write_raw(super::fserror::error_kind(&_e));
                 klog::write_raw(b"\n");
             }
             fill_err(b"read-inode", self.ino, idx);
@@ -290,6 +272,8 @@ impl Ext4FrameStore {
     /// Synchronous worker body for readahead. The public entry queues this
     /// after the foreground read, matching Linux's page-cache workers.
     pub(super) fn readahead_sync(&self, start: u64, nr_pages: u64) {
+        // SAFETY: the executing worker owns no page lock while acquiring the mapping semaphore.
+        let _invalidate = unsafe { self.invalidate_lock.read() };
         if nr_pages == 0 { return; }
         let total = self.size.load(Ordering::Acquire);
         let last_page = (total + PG as u64 - 1) / PG as u64;
@@ -303,7 +287,7 @@ impl Ext4FrameStore {
             (start..end).any(|idx| !pages.contains_key(&idx))
         };
         if !has_miss { return; }
-        let Ok(dinode) = self.inode_for_fill() else { return };
+        let Ok(dinode) = self.st.mount.read_inode(self.ino) else { return };
         if !dinode.is_reg() { return; }
         let mut idx = start;
         while idx < end {
@@ -342,7 +326,7 @@ impl Ext4FrameStore {
                 klog::write_dec_u64(self.ino as u64);
                 klog::write_raw(b" first-blk="); klog::write_dec_u64(first_blk as u64);
                 klog::write_raw(b" n-blks=");    klog::write_dec_u64(n_blks as u64);
-                klog::write_raw(b" why=");       klog::write_raw(debug::fill_error_label(_e));
+                klog::write_raw(b" why=");       klog::write_raw(super::fserror::error_kind(&_e));
                 klog::write_raw(b"\n");
             }
             VfsError::Eio
@@ -440,7 +424,12 @@ impl Ext4FrameStore {
                 // until this transient I/O reference has been acquired.
                 unsafe { pmm::setup::inc_object_ref(pa); }
             }
-            if !pmm::setup::lock_page(pa) { continue; }
+            if !pmm::setup::lock_page(pa) {
+                // SAFETY: page validation failed before taking a lock. Release
+                // exactly the transient reference acquired under pages above.
+                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+                return Err(VfsError::Eio);
+            }
             if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: release the transient non-PTE pin acquired above.
@@ -462,7 +451,7 @@ impl Ext4FrameStore {
         if pmm::setup::frame_mapcount(pa) != 0 { return None; }
         let mut pages = self.pages.lock();
         let idx = pages.iter().find_map(|(&idx, page)| (page.pa == pa).then_some(idx))?;
-        if self.dirty.lock().contains(&idx) || self.writeback.lock().contains_key(&idx) { return None; }
+        if self.dirty.lock().contains_key(&idx) || self.writeback.lock().contains_key(&idx) { return None; }
         let page = pages.remove(&idx)?;
         drop(pages);
         // Reclaim leaves a shadow, stamped with the nonresident age, so a later
@@ -487,50 +476,6 @@ impl Ext4FrameStore {
     /// # C: O(1)
     pub(crate) fn set_size_max(&self, size: u64) { self.size.fetch_max(size, Ordering::AcqRel); }
 
-    /// Prepare a buffered shared-mapping write at `off`. Linux's
-    /// `page_mkwrite` dirties the page before the PTE becomes writable; a
-    /// clean mapping fault must remain clean until this hook is reached.
-    /// # C: O(PG/bs) on miss, O(log N) on hit
-    pub(crate) fn page_mkwrite(&self, off: u64) -> KResult<()> {
-        let idx = off / PG as u64;
-        let pa = self.lock_cache_page(idx)?;
-        self.mark_dirty(idx);
-        self.unlock_cache_page(pa);
-        Ok(())
-    }
-
-    // Range eviction — truncate's unconditional drop (`invalidate_range`) and
-    // the DONTNEED hint's best-effort one (`try_invalidate_pages`) — lives in
-    // the `invalidate` child module.
-
-    // ── internals ────────────────────────────────────────────────────────
-
-    fn mark_dirty(&self, idx: u64) {
-        #[cfg(feature = "debug-fillverify")]
-        self.sums.lock().remove(&idx); // DIAG: page may legitimately change now
-        if self.dirty.lock().insert(idx) { vfs::memory_accounting::account_file_cache_dirty(1); }
-        if !self.registered.swap(true, Ordering::AcqRel) {
-            if let Some(arc) = self.me.lock().upgrade() { dirty::register(&arc); }
-        }
-        // Pin for as long as there is anything to write. Dropped again by
-        // `unpin_if_clean` once the flusher, a sync, or eviction has emptied
-        // the dirty set.
-        let mut pin = self.pin.lock();
-        if pin.is_none() { *pin = self.me.lock().upgrade(); }
-    }
-
-    /// Release the dirty pin once nothing is outstanding.
-    ///
-    /// The caller must hold its own reference to this store: dropping the pin
-    /// can be the release that frees it, and it must not be the one taken while
-    /// a method is running on `&self`. Every caller reached this store by
-    /// upgrading out of a registry, so it does.
-    /// # C: O(1)
-    pub(crate) fn unpin_if_clean(&self) {
-        if !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty() { return; }
-        let released = self.pin.lock().take();
-        drop(released);
-    }
 
 }
 mod io;

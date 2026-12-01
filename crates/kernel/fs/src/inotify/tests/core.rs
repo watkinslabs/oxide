@@ -14,13 +14,14 @@ fn inotify_watch_path_resolution_matches_linux_permission_shape() {
     let root = Dentry::new_root(root_inode);
     let user = cred(1000);
 
+    let base = vfs::VfsPath::new(0, root.clone(), root.inode().unwrap(), None).unwrap();
     assert!(Arc::ptr_eq(
-        &resolve_watch_path_at(root.clone(), 0, root.clone(), 0, "/public", false, false, user.clone()).unwrap(),
+        resolve_watch_path_at(&base, &base, "/public", false, false, user.clone()).unwrap().inode(),
         &public,
     ));
-    assert_eq!(path_err(resolve_watch_path_at(root.clone(), 0, root.clone(), 0, "/private", false, false, user.clone())), errno(syscall::errno::Errno::Eacces));
-    assert_eq!(path_err(resolve_watch_path_at(root.clone(), 0, root.clone(), 0, "/missing", false, false, user.clone())), errno(syscall::errno::Errno::Enoent));
-    assert_eq!(path_err(resolve_watch_path_at(root.clone(), 0, root, 0, "/public", false, true, user.clone())), errno(syscall::errno::Errno::Enotdir));
+    assert_eq!(path_err(resolve_watch_path_at(&base, &base, "/private", false, false, user.clone())), errno(syscall::errno::Errno::Eacces));
+    assert_eq!(path_err(resolve_watch_path_at(&base, &base, "/missing", false, false, user.clone())), errno(syscall::errno::Errno::Enoent));
+    assert_eq!(path_err(resolve_watch_path_at(&base, &base, "/public", false, true, user.clone())), errno(syscall::errno::Errno::Enotdir));
 }
 
 #[test]

@@ -27,7 +27,7 @@ impl AddressSpace {
         M: MmuOps,
         A: FnMut() -> Option<u64>,
         DR: FnMut(u64),
-        SR: FnMut(u64, &Arc<AnonVma>, u32),
+        SR: FnMut(u64, &Arc<AnonVma>, u64),
         CA: FnMut() -> KResult<()>,
         UA: FnMut(),
     {
@@ -56,41 +56,18 @@ impl AddressSpace {
         // 4 KiB frame this task still holds the only reference to, so it owns `pa`
         // until the install wins; on a false return it drops that reference below.
         let installed = unsafe {
-            self.map_if_absent::<M>(Va(va_page), Pa(pa), pte_flags, PageSize::P4K)
+            self.commit_fault_leaf::<M>(vma, Va(va_page), Pa(pa), pte_flags, PageSize::P4K,
+                || true, |live| {
+                    let idx = live.anon_page_index(va).expect("covered fault address");
+                    set_rmap(pa, av, idx);
+                    live.anon_pages.store(true, core::sync::atomic::Ordering::Release);
+                })
         };
-        if !installed {
+        if installed != Ok(true) {
             dec_ref(pa);
             uncharge_anon();
-            return Ok(());
+            return installed.map(|_| ());
         }
-        self.accounting.install_pte(vma);
-        let idx = ((va_page - vma.start.as_u64()) / PAGE_SIZE_BYTES) as u32;
-        set_rmap(pa, av, idx);
-        self.mark_anon_page(va)?;
-        Ok(())
-    }
-
-    /// Return the VMA's anonymous-page owner, creating its canonical rmap
-    /// edge at the first anonymous page install.
-    /// # C: O(log N)
-    pub(super) fn prepare_anon_vma(&self, va: UserVirtAddr) -> KResult<Arc<AnonVma>> {
-        let mut tree = self.vmas.write();
-        let vma = tree.find_containing_mut(va).ok_or(Error::Inval)?;
-        if let Some(anon) = vma.anon_vma.as_ref() { return Ok(Arc::clone(anon)); }
-        let anon = AnonVma::new();
-        anon.attach(self.self_weak.clone(), vma.start.as_u64(), vma.end.as_u64());
-        vma.anon_vma = Some(Arc::clone(&anon));
-        Ok(anon)
-    }
-}
-
-impl AddressSpace {
-    /// Record that the mapping has acquired private anonymous data.
-    /// # C: O(log N)
-    pub(super) fn mark_anon_page(&self, va: UserVirtAddr) -> KResult<()> {
-        let mut tree = self.vmas.write();
-        let vma = tree.find_containing_mut(va).ok_or(Error::Inval)?;
-        vma.anon_pages.store(true, core::sync::atomic::Ordering::Release);
         Ok(())
     }
 }

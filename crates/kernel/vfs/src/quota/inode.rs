@@ -292,6 +292,45 @@ pub fn dquot_charge_usage(sb: &SuperBlock, uid: u32, gid: u32, projid: u32, usag
     Ok(())
 }
 
+/// Adjust allocated and reserved bytes together for every active quota class.
+/// Reservations are in-core. Only a change of allocated bytes dirties the record.
+/// # C: O(MAXQUOTAS log N)+FS
+pub fn dquot_adjust_space(sb: &SuperBlock, ids: [Kqid; MAXQUOTAS], used: i64, reserved: i64, enforce: bool) -> KResult<()> {
+    if used == 0 && reserved == 0 { return Ok(()); }
+    let mut refs: [Option<DquotRef>; MAXQUOTAS] = core::array::from_fn(|_| None);
+    let mut warns = DquotWarns::new();
+    let mut applied = [false; MAXQUOTAS];
+    let result = (|| {
+        for id in ids {
+            if !sb.s_dquot.is_enabled(id.kind) { continue; }
+            let dq = sb.s_dquot.dqget(id)?;
+            let mut ctx = charge_ctx(sb, id.kind);
+            ctx.enforced &= enforce;
+            let outcome = dq.adjust_space(used, reserved, ctx);
+            warns.prepare(id, outcome.warn, sb.s_dev as u32);
+            let slot = id.slot();
+            refs[slot] = Some(dq);
+            outcome.result?;
+            applied[slot] = true;
+            if used != 0 { mark_dirty(sb, refs[slot].as_deref().unwrap())?; }
+        }
+        Ok(())
+    })();
+    let mut result = result;
+    for (slot, dq) in refs.into_iter().enumerate() {
+        let Some(dq) = dq else { continue };
+        if applied[slot] && result.is_err() {
+            let mut ctx = charge_ctx(sb, dq.id().kind);
+            ctx.enforced = false;
+            let undo = dq.adjust_space(-used, -reserved, ctx).result;
+            if let Err(e) = undo.and_then(|_| if used != 0 { mark_dirty(sb, &dq) } else { Ok(()) }) { result = Err(e); }
+        }
+        sb.s_dquot.dqput(dq);
+    }
+    warns.flush(ids[0].id);
+    result
+}
+
 /// Per-class limit-ladder inputs for one charge against `sb`. # C: O(1)
 fn charge_ctx(sb: &SuperBlock, kind: QuotaType) -> ChargeCtx {
     let info = sb.s_dquot.info(kind);
@@ -326,13 +365,10 @@ pub fn dquot_release_usage(sb: &SuperBlock, uid: u32, gid: u32, projid: u32, usa
             if let Err(rb) = rb { return Err(rb); }
             return Err(e);
         }
-        if let Err(e) = mark_dirty(sb, dq.as_ref()) {
-            snap[qid.slot()] = Some((dq, before));
-            let rb = restore_snapshots(sb, &snap);
-            dqput_snapshots(sb, &snap);
-            if let Err(rb) = rb { return Err(rb); }
-            return Err(e);
-        }
+        // Free accounting commits before dirtying. Deletion cannot roll back
+        // after physical owners are released; the dirty dquot remains for a
+        // later sync while every active class is still visited.
+        let _ = mark_dirty(sb, dq.as_ref());
         snap[qid.slot()] = Some((dq, before));
     }
     dqput_snapshots(sb, &snap);
@@ -356,7 +392,7 @@ fn dqput_snapshots(sb: &SuperBlock, snap: &[Option<(DquotRef, DquotUsage)>; MAXQ
 }
 
 fn inode_quota_usage(inode: &Inode) -> DquotUsage {
-    DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: 0, inodes: 1 }
+    DquotUsage { space: inode.blocks().saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 }
 }
 
 fn mark_dirty(sb: &SuperBlock, dq: &Dquot) -> KResult<()> {

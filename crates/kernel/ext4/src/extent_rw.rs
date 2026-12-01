@@ -14,21 +14,28 @@
 // - write: random writes, fallocate, and direct inode size updates.
 // - prealloc: Linux-shaped regular-file reservation sizing.
 // - limits: bounded writeback-cluster sizing shared with the frame cache.
-// - truncate: extent-tree truncation, subtree freeing, and i_blocks accounting.
+// - truncate: size/edge handling through the common range publication owner.
 // - nlink: link-count mutation helper.
-// - punch: fallocate PUNCH_HOLE block removal and extent-tree rebuild.
+// - punch: touched-path range planning, publication and physical retirement.
 // - shift: fallocate COLLAPSE_RANGE / INSERT_RANGE logical-block re-indexing.
 
 mod append;
+mod credits;
 mod collect;
+pub(crate) mod delalloc;
 mod convert;
 mod inode_io;
+mod inode_publish;
 pub(crate) mod meta;
 mod insert;
 mod nlink;
 mod punch;
 mod records;
 mod shift;
+mod replay;
+pub(crate) use replay::LoggedExtent;
+mod zero;
+pub(crate) use zero::ZeroedBytes;
 mod truncate;
 mod write;
 mod prealloc;
@@ -47,16 +54,9 @@ pub const EXTENT_LEN_MAX: u16 = 0x8000;
 struct ExtentInsertResult {
     first_block: u32,
     split: Option<crate::inode::ExtentIdx>,
-    extra_meta_sectors: u32,
+    extra_meta_sectors: u64,
     allocated_meta_blocks: alloc::vec::Vec<u64>,
 }
 
-/// External xattr blocks are inode-owned storage and therefore contribute one
-/// filesystem block to `i_blocks`. Extent-tree rebuilds must preserve that
-/// charge instead of replacing `i_blocks` with the extent-only total.
-pub(super) fn external_xattr_sectors(sb: &crate::Superblock, inode: &[u8]) -> u32 {
-    if inode.len() < 0x78 { return 0; }
-    let lo = u32::from_le_bytes([inode[0x68], inode[0x69], inode[0x6a], inode[0x6b]]);
-    let hi = u16::from_le_bytes([inode[0x76], inode[0x77]]);
-    if lo == 0 && hi == 0 { 0 } else { sb.sectors_per_block() }
-}
+#[cfg(test)]
+mod extent_cases;

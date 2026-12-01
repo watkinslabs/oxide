@@ -195,7 +195,7 @@ impl FileOps for DeviceFileOps {
         }
     }
 
-    fn mmap_page_mkwrite(&self, inode: &Inode, off: u64) -> KResult<()> {
+    fn mmap_page_mkwrite(&self, inode: &crate::InodeRef, off: u64) -> KResult<()> {
         let d = device_data(inode)?;
         match d.ft {
             FileType::CharDev => Ok(()),

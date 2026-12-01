@@ -14,6 +14,7 @@ use crate::fs::FsFlags;
 /// This is what makes a second `fsmount(2)` on the same context fd report EBUSY
 /// instead of minting a second mount object from one superblock. # C: O(1)
 pub fn vfs_clean_context(fc: &mut FsContext) {
+    fc.free_ops();
     fc.fs_private = Arc::new(());
     fc.sb_flags = 0;
     fc.source = None;
@@ -35,6 +36,7 @@ pub fn vfs_clean_context(fc: &mut FsContext) {
 /// disagree about when the promotion happens. # C: O(1)
 pub fn finish_clean_context(fc: &mut FsContext) -> KResult<()> {
     if fc.phase != FsContextPhase::AwaitingReconf { return Ok(()); }
+    if fc.ops.is_none() { fc.init_ops(); }
     fc.phase = FsContextPhase::ReconfParams;
     Ok(())
 }
@@ -74,6 +76,7 @@ pub fn vfs_cmd_reconfigure(fc: &mut FsContext, capable: bool) -> KResult<()> {
     r
 }
 
+/// # C: O(parameter admission)
 pub fn vfs_parse_fs_param(fc: &mut FsContext, param: &FsParameter) -> KResult<()> {
     match fc.phase {
         FsContextPhase::CreateParams | FsContextPhase::AwaitingReconf | FsContextPhase::ReconfParams => {}
@@ -93,7 +96,7 @@ pub fn vfs_parse_fs_param(fc: &mut FsContext, param: &FsParameter) -> KResult<()
             ParamResult::Declined => {}
         }
     }
-    let ops = fc.ops.clone();
+    let ops = fc.ready_ops();
     match ops.parse_param(fc, param)? {
         ParamResult::Consumed => return Ok(()),
         ParamResult::Declined => {}
@@ -136,6 +139,7 @@ pub fn vfs_parse_fs_string(fc: &mut FsContext, key: &str, value: &str) -> KResul
     vfs_parse_fs_param(fc, &FsParameter::string(key, value))
 }
 
+/// # C: O(filesystem construction or reuse)
 pub fn vfs_get_tree(fc: &mut FsContext) -> KResult<()> {
     if fc.root.is_some() { return Err(VfsError::Ebusy); }
     if fc.phase != FsContextPhase::CreateParams { return Err(VfsError::Ebusy); }
@@ -144,7 +148,7 @@ pub fn vfs_get_tree(fc: &mut FsContext) -> KResult<()> {
         return fc.invalf("VFS: Filesystem requires a source device");
     }
     fc.phase = FsContextPhase::Creating;
-    let ops = fc.ops.clone();
+    let ops = fc.ready_ops();
     let sb = match ops.get_tree(fc) {
         Ok(sb) => sb,
         Err(e) => { fc.phase = FsContextPhase::Failed; return Err(e); }
@@ -153,11 +157,13 @@ pub fn vfs_get_tree(fc: &mut FsContext) -> KResult<()> {
         Some(r) => r,
         None => { fc.phase = FsContextPhase::Failed; return Err(VfsError::Einval); }
     };
-    fc.sb = Some(sb.clone());
-    fc.root = Some(root);
+    let metadata = sb.sb().clone();
+    fc.sb = Some(sb);
+    fc.root = Some(crate::dcache::dget(&root));
     if let Some(sec) = fc.security.clone() {
-        if let Err(e) = sec.set_mnt_opts(fc, &sb) {
+        if let Err(e) = sec.set_mnt_opts(fc, &metadata) {
             fc.phase = FsContextPhase::Failed;
+            drop(fc.take_active());
             return Err(e);
         }
     }
@@ -172,25 +178,24 @@ pub fn vfs_get_tree_exclusive(fc: &mut FsContext) -> KResult<()> {
     vfs_get_tree(fc)
 }
 
+/// # C: O(parameters + filesystem reconfiguration)
 pub fn reconfigure_super(fc: &mut FsContext) -> KResult<()> {
     if fc.purpose != FsContextPurpose::Reconfigure { return Err(VfsError::Einval); }
-    let sb = fc.sb.clone().ok_or(VfsError::Einval)?;
+    let sb = fc.sb().cloned().ok_or(VfsError::Einval)?;
     match fc.phase {
         FsContextPhase::AwaitingReconf | FsContextPhase::ReconfParams => {}
         _ => return Err(VfsError::Ebusy),
     }
+    finish_clean_context(fc)?;
     fc.phase = FsContextPhase::Reconfiguring;
-    let ops = fc.ops.clone();
-    if let Err(e) = ops.reconfigure(fc) {
-        fc.phase = FsContextPhase::Failed;
-        return Err(e);
-    }
+    let ops = fc.ready_ops();
     let set = fc.sb_flags & fc.sb_flags_mask;
     let clear = !fc.sb_flags & fc.sb_flags_mask;
     // The backend sees the same option string a classic `mount -o remount`
     // would have handed it, rebuilt from the parameters this context collected.
     let data = fc.classic_mount_options();
-    if let Err(e) = sb.reconfigure_super(set, clear, &data) {
+    let result = sb.with_s_umount_write(|| sb.reconfigure_locked(set, clear, &data, || ops.reconfigure(fc)));
+    if let Err(e) = result {
         fc.phase = FsContextPhase::Failed;
         return Err(e);
     }

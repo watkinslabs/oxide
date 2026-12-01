@@ -18,8 +18,8 @@ use vfs::{Dentry, FileType, InodeRef, LookupFlags, VfsError};
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl vfs::InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<InodeRef> {
-        inode.private::<DirData>().unwrap().kids.get(name).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<vfs::InodeHold> {
+        inode.private::<DirData>().unwrap().kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 fn dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -47,7 +47,7 @@ fn parent() -> LookupFlags { let mut f = LookupFlags::default(); f.parent = true
 /// The (parent_ino, leaf) tuple a create/unlink/rename would act on.
 fn parent_of(root: &Arc<Dentry>, path: &str) -> (u64, String) {
     let p = vfs::path_lookup_path(root.clone(), root.clone(), path, parent()).expect("parent walk");
-    (p.inode.ino(), p.last_component.expect("leaf present"))
+    (p.inode().ino(), p.last_component.clone().expect("leaf present"))
 }
 
 // mkdir/create("/a/new"): parent is /a, leaf is the (not-yet-existing) name.

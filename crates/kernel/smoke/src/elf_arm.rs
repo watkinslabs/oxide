@@ -134,8 +134,9 @@ const USER_RIP_BRK: u64 = 0x400080 + 36;
 /// EL0 abort fault (instruction fetch / data access faults that
 /// hit a registered VMA); on the deliberate `brk` from sys_exit's
 /// eret landing, logs the success line.
-fn elf_smoke_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
-    if pmm::user_as::user_fault_handler(esr, far, elr) {
+fn elf_smoke_fault_handler(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame) -> bool {
+    let elr = regs.elr_el1;
+    if pmm::user_as::user_fault_handler(esr, far, regs) {
         return true;
     }
     let ec = (esr >> 26) & 0x3F;
@@ -151,15 +152,14 @@ fn elf_smoke_fault_handler(esr: u64, far: u64, elr: u64) -> bool {
     false
 }
 
-/// Parse + load + drop to EL0. Diverges. Replaces
-/// `crate::userspace_arm::run` for the aarch64 boot path.
+/// Run the EL0 smoke task, then enqueue the configured PID 1.
 ///
 /// # SAFETY: caller is the boot path; pmm::user_as::init has run; PMM
 /// + MmuOps + VBAR_EL1 + SVC dispatch all initialised; single-
 /// CPU; DAIF.I masked.
 /// # C: O(phdrs) parse + O(1) drop
-/// # Ctx: pre-init, IRQ-off, single-CPU; diverges
-pub unsafe fn run() -> ! {
+/// # Ctx: boot task, IRQ-off
+pub unsafe fn run(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     use vmm::{VmaBacking, VmaFlags, VmaProt};
     use hal::UserVirtAddr;
 
@@ -267,67 +267,24 @@ pub unsafe fn run() -> ! {
     // post-smoke behavior. Without this the arm boot path halted
     // forever right here, leaving the user staring at a kernel-only
     // log with no way to interact (`make qemu-arm` was useless).
-    spawn_init_from_rootfs_arm();
+    spawn_init_from_rootfs_arm(map_vdso);
 
-    // F152-arm: re-arm CNTV periodic timer for the userland phase.
-    // The canary smoke disarmed CNTV; without re-arming, the only
-    // periodic-tick hook on ARM (`tick_poll_combined` →
-    // `rx_drain_softirq`) never fires, so virtio-net rx frames stack
-    // up forever and DHCP/UDP/TCP recv never wake user tasks.
-    // Mirrors the x86 lapic::timer_periodic call in smoke::elf::run_as_task.
-    // SAFETY: GIC INTID 27 was already enabled by canary; enable_intid is idempotent (GICD_ISENABLER* sets the bit; harmless to re-set).
-    unsafe { arch_irq::gic::enable_intid(27); }
-    // SAFETY: CNTV_TVAL_EL0 + CNTV_CTL_EL0 are unprivileged at EL1; canary disarmed CNTV; we re-arm with a 1ms period to drive the userland tick_poll path.
-    unsafe { hal_aarch64::timer::timer_periodic(1_000_000); }
-
-    // Schedule loop with IRQs unmasked so the PL011 RX IRQ (SPI 33)
-    // and the CNTV timer tick (INTID 27) wake us when stdin bytes
-    // arrive or when net-rx softirq needs to drain.
-    loop {
-        // SAFETY: dispatch ctx; runqueue installed; preempt-off.
-        unsafe { sched::live::schedule(); }
-        // SAFETY: daifclr opens DAIF.I so PL011 RX (INTID 33) can wake
-        // wfi; both privileged at EL1.
-        unsafe { core::arch::asm!("msr daifclr, #2; wfi; msr daifset, #2",
-            options(nomem, nostack, preserves_flags)); }
-    }
 }
 
 /// aarch64 mirror of `crate::elf::spawn_user_blob_smoke` for the
-/// init blob. Looks up /sbin/init (then /init) in the mounted ext4
+/// init blob. Selects PID 1 through the common reader on the mounted
 /// rootfs, allocates a fresh per-task L0 page table, builds an
 /// AddressSpace, activates it (TTBR0 swap), loads the static-PIE
 /// init binary, mmaps a user stack, spawns a user task on the
 /// runqueue. Returns when the spawn machinery is done; the task
 /// runs on the next schedule().
-fn spawn_init_from_rootfs_arm() {
+fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     use vmm::{AddressSpace, VmaBacking, VmaProt};
-    use hal::{MmuOps, UserVirtAddr};
+    use hal::UserVirtAddr;
 
-    let init_candidates: &[&[u8]] = &[
-        b"/init",
-        b"/lib/systemd/systemd",
-        b"/sbin/init",
-    ];
-    let mut init_path: &[u8] = b"/init";
-    let mut init_blob_opt = None;
-    // Through the VFS, so init is found on whatever filesystem `rootfstype=`
-    // mounted and through the symlinks `/lib` and `/sbin` are — same reader
-    // the x86 path uses.
-    for path in init_candidates {
-        let Ok(p) = core::str::from_utf8(path) else { continue };
-        if let Ok(bytes) = vfs::read_abs(p) {
-            init_path = path;
-            init_blob_opt = Some(bytes);
-            break;
-        }
-    }
-    let mut init_blob: &'static [u8] = match init_blob_opt {
-        Some(b) => alloc::boxed::Box::leak(b.into_boxed_slice()),
-        None => {
-            debug_irq! { klog::kinfo!("elf-smoke-arm: no /init, /lib/systemd/systemd or /sbin/init in rootfs; halting"); }
-            return;
-        }
+    let Some((init_path, mut init_blob)) = crate::init_image::from_rootfs() else {
+        debug_irq! { klog::kinfo!("elf-smoke-arm: no init executable in rootfs; halting"); }
+        return;
     };
 
     // SAFETY: PMM + MmuOps up; new_user_l0 returns a fresh frame zeroed and populated with the kernel half.
@@ -339,9 +296,6 @@ fn spawn_init_from_rootfs_arm() {
         Ok(a)  => a,
         Err(_) => { debug_irq! { klog::kerror!("init-arm: AS::new failed"); } return; }
     };
-
-    // SAFETY: per-AS L0 was constructed with kernel-half shared from master so kernel mappings remain valid; TTBR0 swap legal at EL1 IRQ-off.
-    unsafe { <hal_aarch64::mmu_ops::ArmMmu as MmuOps>::activate(root_pa); }
 
     // Same as the x86 PID 1 path: Linux randomises init like any other exec,
     // and the arena must be armed before a PT_LOAD is placed because the
@@ -375,13 +329,12 @@ fn spawn_init_from_rootfs_arm() {
     let mut argv: [&[u8]; 3] = [init_path, b"", b""];
     let mut argc = 1usize;
     if let Some(sb) = elf_load::shebang::parse(init_blob) {
-        let interp = core::str::from_utf8(sb.interp).ok().and_then(|p| vfs::read_abs(p).ok());
-        match interp {
-            Some(bytes) => {
+        match crate::init_image::lookup_blob_by_path(sb.interp) {
+            Some(interp_blob) => {
                 argv[0] = sb.interp;
                 if let Some(a) = sb.arg { argv[argc] = a; argc += 1; }
                 argv[argc] = init_path; argc += 1;
-                init_blob = alloc::boxed::Box::leak(bytes.into_boxed_slice());
+                init_blob = interp_blob;
             }
             None => {
                 debug_irq! { klog::kinfo!("elf-smoke-arm: init script interpreter not in rootfs; halting"); }
@@ -413,13 +366,17 @@ fn spawn_init_from_rootfs_arm() {
         debug_irq! { klog::kerror!("init-arm: stack populate failed"); }
         return;
     }
-    let layout = match elf_load::stack::build_user_stack(
+    let Some(vdso_ehdr) = map_vdso(&mm) else {
+        klog::write_primary_raw(b"[BOOT] init vDSO mapping failed\n");
+        return;
+    };
+    let layout = match elf_load::stack::build_user_stack_in(&mm,
             stack_plan,
             argv0, &[b"TERM=vt100" as &[u8]],
             &img,
             &random16,
             init_path,
-            0, // smoke: no vDSO mapped
+            vdso_ehdr,
             <hal_aarch64::ArmCpuOps as hal::CpuOps>::cpu_hwcap(),
             <hal_aarch64::ArmCpuOps as hal::CpuOps>::cpu_hwcap2(),
             // The smoke loader runs before any credential exists: uid 0,
@@ -483,10 +440,6 @@ fn spawn_init_from_rootfs_arm() {
     debug_irq! { klog::kinfo!("init-arm: spawned"); }
 }
 
-/// arm-side init lookup helper. Tries /sbin/init first, then /init,
-/// falling back to the embedded INIT_REAL_BLOB which is x86-only —
-/// so on aarch64 if the rootfs has no init we return None and
-/// caller halts.
 fn halt_forever() -> ! {
     loop {
         // SAFETY: msr daifset masks IRQs; wfi parks the core; no wake — terminal halt.

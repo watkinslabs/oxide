@@ -246,7 +246,7 @@ impl vfs::fs::FileSystem for SysfsFs {
     /// crosses into the sysfs mount and resolves `/sys/*` per-component via
     /// `PseudoDir::lookup` + the dynamic `SysClassNetOps::lookup`.
     /// # C: O(1)
-    fn root(&self) -> Option<InodeRef> { sys_root().lookup_path("") }
+    fn root(&self) -> Option<vfs::InodeHold> { sys_root().lookup_path("") }
     fn set_sb(&self, sb: alloc::sync::Weak<vfs::SuperBlock>) -> vfs::KResult<()> {
         sys_root().set_sb(sb.clone());
         root::record_super(sb);

@@ -1,4 +1,5 @@
 extern crate alloc;
+use alloc::sync::Arc;
 
 use crate::inode::InodeRef;
 use crate::types::{OpenFlags, VfsError};
@@ -24,9 +25,16 @@ pub fn install_open_at(
     limit: usize,
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
 ) -> Result<i32, VfsError> {
+    let path = crate::VfsPath::new(mnt_id, dentry, inode, None)?;
+    install_open_path(fdt, &path, flags, cred, limit, fop_override)
+}
+
+/// Install an opened description using its retained path. # C: O(fd allocation + backend open)
+pub fn install_open_path(fdt: &crate::FdTable, path: &crate::VfsPath, flags: OpenFlags,
+    cred: FileCred, limit: usize, fop_override: Option<Arc<dyn crate::FileOps>>) -> crate::KResult<i32> {
     let fd = fdt.get_unused_fd_flags(flags, limit).map_err(|_| VfsError::Emfile)?;
     let result = (|| {
-        let file = open_file_at(inode, dentry, flags, mnt_id, cred, fop_override)?;
+        let file = open_file_path(path, flags, cred, fop_override)?;
         fdt.fd_install(fd, file);
         Ok(fd)
     })();
@@ -49,7 +57,16 @@ pub fn open_file_at(
     mnt_id: u64,
     cred: FileCred,
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
-) -> Result<alloc::sync::Arc<File>, VfsError> {
+) -> Result<super::FileRef, VfsError> {
+    let path = crate::VfsPath::new(mnt_id, dentry, inode, None)?;
+    open_file_path(&path, flags, cred, fop_override)
+}
+
+/// Apply canonical open policy to an already-owned path, including detached mounts. # C: O(backend open)
+pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
+    fop_override: Option<Arc<dyn crate::FileOps>>) -> crate::KResult<super::FileRef> {
+    let inode = path.inode();
+    let mnt_id = path.mnt_id();
     {
         if flags.contains(OpenFlags::O_DIRECTORY)
             && !flags.contains(OpenFlags::O_TMPFILE)
@@ -63,7 +80,8 @@ pub fn open_file_at(
         // mounted read-only.
         let needs_trunc = flags.contains(OpenFlags::O_TRUNC);
         let truncate = needs_trunc && matches!(inode.file_type(), crate::types::FileType::Regular);
-        if truncate && mnt_write_readonly(mnt_id) { return Err(VfsError::Erofs); }
+        if truncate && path.readonly() { return Err(VfsError::Erofs); }
+        let _write = if truncate { Some(path.write_guard()?) } else { None };
         let file_flags = flags - OpenFlags::O_CLOEXEC;
         // Write admission for the DESCRIPTION, in the fixed order: the inode
         // writer counter first (`ETXTBSY` against a running executable), then
@@ -81,33 +99,26 @@ pub fn open_file_at(
         let write_ref = wants_write_ref(file_flags, mnt_id, inode.file_type());
         if write_ref {
             inode.get_write_access()?;
-            if mnt_write_readonly(mnt_id) {
+            if path.readonly() {
                 inode.put_write_access();
                 return Err(VfsError::Erofs);
             }
         }
-        let file = match fop_override {
-            Some(fop) => File::new_at_fop(inode, dentry, file_flags, mnt_id, cred, fop),
-            None      => File::new_at(inode, dentry, file_flags, mnt_id, cred),
+        let mut file = match fop_override {
+            Some(fop) => File::new_path_fop(path, file_flags, cred, fop),
+            None      => File::new_path(path, file_flags, cred),
         };
+        if write_ref {
+            // The description has not been published or passed to its open hook.
+            let desc = Arc::get_mut(&mut file).and_then(super::FileHandle::unpublished_mut).ok_or(VfsError::Ebusy)?;
+            if let Some(m) = desc.vfsmount() {
+                crate::mount::mnt_get_write_access(&m)?;
+                desc.f_mode |= super::Fmode::WRITER;
+            }
+        }
         if !file_flags.contains(OpenFlags::O_PATH) { file.open_hook()?; }
-        // `O_DIRECT` set without `FMODE_CAN_ODIRECT` is `EINVAL` at open time.
-        //
-        // `FMODE_CAN_ODIRECT` is set only by backends that install an
-        // `a_ops->direct_IO`, plus block devices
-        // and shmem. We have no
-        // direct-I/O path for ext4 regular files — no cache bypass, no
-        // alignment gate, no `invalidate_inode_pages2_range` for coherency —
-        // so the honest answer is Linux's own answer for a filesystem without
-        // one: EINVAL at open. Silently buffering an `O_DIRECT` open is the
-        // one outcome that is not acceptable, because callers use the flag for
-        // correctness (a database's "this write is not in the page cache"
-        // assumption), not just for speed, and they discover the truth only by
-        // being told at open.
-        //
-        // Scoped to regular files: `O_DIRECT` means packet-mode on a pipe
-        // (`pipe2(2)`), and block devices already do unbuffered I/O — neither
-        // is the buffered-behind-your-back case this gate exists to catch.
+        // Direct opens require the backend's real cache-bypass capability.
+        // Pipe packet mode and non-regular device I/O keep their own policy.
         if file_flags.contains(OpenFlags::O_DIRECT)
             && matches!(file.inode().file_type(), crate::types::FileType::Regular)
             && !file.f_op().can_odirect(file.inode())
@@ -189,25 +200,17 @@ impl File {
     }
 }
 
-/// True when a write through `mnt_id` must be refused `EROFS` because the mount
-/// or its backing superblock is read-only. An anonymous file (`mnt_id == 0`) has
-/// no mount to admit against and is never blocked here. # C: O(log N_mounts)
-fn mnt_write_readonly(mnt_id: u64) -> bool {
-    if mnt_id == 0 { return false; }
-    match crate::mount::mount_by_id(mnt_id) {
-        Some(m) => (m.flags() & crate::mount::MNT_RDONLY) != 0 || m.sb().is_readonly(),
-        None    => false,
-    }
-}
-
 /// Build the opened leaf from an already-resolved parent dentry. This is the
 /// non-string entry used by `openat` create paths whose authority is a
 /// `VfsPath`, not a rendered pathname. # C: O(1)
 pub fn open_dentry_at(parent: &alloc::sync::Arc<crate::dentry::Dentry>, name: &str, inode: &InodeRef) -> alloc::sync::Arc<crate::dentry::Dentry> {
-    use alloc::sync::Arc;
+    publish_open_dentry(parent, name, crate::InodeHold::acquire(inode))
+}
+
+pub(crate) fn publish_open_dentry(parent: &Arc<crate::Dentry>, name: &str, inode: crate::InodeHold) -> Arc<crate::Dentry> {
     match crate::dcache::d_lookup(parent, name) {
-        Some(d) if d.is_negative() => crate::dcache::d_splice_alias(Arc::clone(inode), &d),
+        Some(d) if d.is_negative() => crate::dcache::d_splice_alias(inode, &d),
         Some(d) => d,
-        None    => crate::dcache::d_add(parent, name, Arc::clone(inode)),
+        None => crate::dcache::d_add(parent, name, inode),
     }
 }

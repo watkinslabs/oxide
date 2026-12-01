@@ -58,14 +58,14 @@ fn boot_hosted_pmm() {
 struct Ext4DirData { kids: BTreeMap<String, InodeRef> }
 struct Ext4DirOps;
 impl InodeOps for Ext4DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         inode.private::<Ext4DirData>().ok_or(VfsError::Enotdir)?
-            .kids.get(name).cloned().ok_or(VfsError::Enoent)
+            .kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
-    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn create(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
-    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<InodeRef> {
+    fn mkdir(&self, _inode: &Inode, _name: &str, _mode: u32, _ctx: &CreateCtx) -> KResult<vfs::InodeHold> {
         Err(VfsError::Eio)
     }
     fn symlink(&self, _inode: &Inode, _name: &str, _target: &[u8], _ctx: &CreateCtx) -> KResult<()> {
@@ -83,7 +83,7 @@ fn ext4_dir(ino: u64, kids: &[(&str, InodeRef)]) -> InodeRef {
 struct NamedFs { n: &'static str, root: InodeRef }
 impl FileSystem for NamedFs {
     fn name(&self) -> &str { self.n }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct NamedType(&'static str);
 impl FileSystemType for NamedType {
@@ -117,7 +117,7 @@ fn setup_host(host: &vfs::mntns::MntNamespaceRef) -> (Arc<Dentry>, Arc<TmpfsFs>,
     vfs::mount::register_typed(fs_type("ext4"), None, Arc::new(NamedFs { n: "ext4", root: root_inode })).expect("root mount");
 
     let root_id = vfs::mount::root_mount_id(host.id()).expect("root id");
-    let run_mp = lookup_root(root.clone(), root_id, "/run").dentry;
+    let run_mp = lookup_root(root.clone(), root_id, "/run").dentry().clone();
     let run_fs = TmpfsFs::new(String::from("run"));
     vfs::mount::register_typed(fs_type("tmpfs"), Some(run_mp), run_fs.clone()).expect("mount /run tmpfs");
     let run_root = run_fs.root_inode();
@@ -125,7 +125,7 @@ fn setup_host(host: &vfs::mntns::MntNamespaceRef) -> (Arc<Dentry>, Arc<TmpfsFs>,
     systemd.mkdir("mount-rootfs", 0o755, &CreateCtx::root()).expect("mkdir mount-rootfs");
     run_root.mkdir("udev", 0o755, &CreateCtx::root()).expect("mkdir /run/udev");
 
-    let dev_mp = lookup_root(root.clone(), root_id, "/dev").dentry;
+    let dev_mp = lookup_root(root.clone(), root_id, "/dev").dentry().clone();
     let dev_fs = TmpfsFs::new(String::from("dev"));
     vfs::mount::register_typed(fs_type("tmpfs"), Some(dev_mp), dev_fs.clone()).expect("mount /dev tmpfs");
     let dev_root = dev_fs.root_inode();
@@ -150,10 +150,10 @@ fn switch_prepared_host_root(root: Arc<Dentry>, host: &vfs::mntns::MntNamespaceR
 
     let source_root = vfs::mount::root_mount_id(sandbox.id()).expect("source root id");
     let stage = lookup_root(root.clone(), source_root, "/run/systemd/mount-rootfs");
-    vfs::mount::register_bind_clone_at(Some(stage.dentry.clone()), source_root, root.clone(), Some(stage.mnt_id))
+    vfs::mount::register_bind_clone_at(Some(stage.dentry().clone()), source_root, root.clone(), Some(stage.mnt_id()))
         .expect("bind-clone / to stage");
-    let stage_id = vfs::mount::mount_at_path_exact(&stage.dentry).expect("stage mount").mnt_id;
-    vfs::mount::bind_submounts_rec_at(Some(source_root), &root, &stage.dentry, Some(stage.mnt_id));
+    let stage_id = vfs::mount::mount_at_path_exact(stage.dentry()).expect("stage mount").mnt_id;
+    vfs::mount::bind_submounts_rec_at(Some(source_root), &root, stage.dentry(), Some(stage.mnt_id()));
     vfs::mount::move_mount_by_id(stage_id, &root).expect("MS_MOVE stage to /");
     (root, stage_id)
 }
@@ -161,7 +161,7 @@ fn switch_prepared_host_root(root: Arc<Dentry>, host: &vfs::mntns::MntNamespaceR
 fn read_abs(root: Arc<Dentry>, root_mnt: u64, path: &str) -> Vec<u8> {
     let p = lookup_root(root, root_mnt, path);
     let mut body = [0u8; 512];
-    let n = p.inode.read(0, &mut body).expect(path);
+    let n = p.inode().read(0, &mut body).expect(path);
     body[..n].to_vec()
 }
 
@@ -176,25 +176,25 @@ fn user_cred(uid: u32, gid: u32) -> Cred {
 
 fn mkdir_abs(root: Arc<Dentry>, root_mnt: u64, path: &str) {
     let parent = lookup_parent(root, root_mnt, path);
-    parent.inode.mkdir(parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
+    parent.inode().mkdir(parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
         .expect(path);
 }
 
-fn mkdir_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> InodeRef {
+fn mkdir_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
-    parent.inode.mkdir(parent.last_component.as_deref().unwrap(), mode, ctx)
+    parent.inode().mkdir(parent.last_component.as_deref().unwrap(), mode, ctx)
         .expect(path)
 }
 
-fn create_abs(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32) -> InodeRef {
+fn create_abs(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
-    parent.inode.create_child(parent.last_component.as_deref().unwrap(), mode, &CreateCtx::root())
+    parent.inode().create_child(parent.last_component.as_deref().unwrap(), mode, &CreateCtx::root())
         .expect(path)
 }
 
-fn create_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> InodeRef {
+fn create_abs_ctx(root: Arc<Dentry>, root_mnt: u64, path: &str, mode: u32, ctx: &CreateCtx) -> vfs::InodeHold {
     let parent = lookup_parent(root, root_mnt, path);
-    parent.inode.create_child(parent.last_component.as_deref().unwrap(), mode, ctx)
+    parent.inode().create_child(parent.last_component.as_deref().unwrap(), mode, ctx)
         .expect(path)
 }
 
@@ -215,39 +215,39 @@ fn udev_runtime_creates_after_service_root_switch_use_tmpfs_mounts() {
         LookupFlags { no_follow_final: true, follow: false, ..Default::default() },
         Cred::root(),
     ).expect("fstatat-style /run lookup after MS_MOVE");
-    assert_eq!(fs_name_for(stat_run.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(stat_run.mnt_id()), "tmpfs",
         "fstatat /run must agree with mkdirat EEXIST on tmpfs /run");
 
     let run = lookup_root(new_root.clone(), new_root_id, "/run");
-    assert_eq!(fs_name_for(run.mnt_id), "tmpfs", "post-MS_MOVE /run must cross into tmpfs");
+    assert_eq!(fs_name_for(run.mnt_id()), "tmpfs", "post-MS_MOVE /run must cross into tmpfs");
 
     let queue_parent = lookup_parent(new_root.clone(), new_root_id, "/run/udev/queue");
-    assert_eq!(fs_name_for(queue_parent.mnt_id), "tmpfs", "openat-create /run/udev/queue must stay on tmpfs");
-    queue_parent.inode.create_child(queue_parent.last_component.as_deref().unwrap(), 0o644, &CreateCtx::root())
+    assert_eq!(fs_name_for(queue_parent.mnt_id()), "tmpfs", "openat-create /run/udev/queue must stay on tmpfs");
+    queue_parent.inode().create_child(queue_parent.last_component.as_deref().unwrap(), 0o644, &CreateCtx::root())
         .expect("tmpfs create /run/udev/queue");
 
     let data_parent = lookup_parent(new_root.clone(), new_root_id, "/run/udev/data");
-    assert_eq!(fs_name_for(data_parent.mnt_id), "tmpfs", "mkdirat /run/udev/data must stay on tmpfs");
-    data_parent.inode.mkdir(data_parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
+    assert_eq!(fs_name_for(data_parent.mnt_id()), "tmpfs", "mkdirat /run/udev/data must stay on tmpfs");
+    data_parent.inode().mkdir(data_parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
         .expect("tmpfs mkdir /run/udev/data");
 
     let journal_parent = lookup_parent(new_root.clone(), new_root_id, "/run/systemd/journal");
-    assert_eq!(fs_name_for(journal_parent.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(journal_parent.mnt_id()), "tmpfs",
         "RuntimeDirectory=systemd/journal parent must resolve on tmpfs /run after MS_MOVE");
-    journal_parent.inode.mkdir(journal_parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
+    journal_parent.inode().mkdir(journal_parent.last_component.as_deref().unwrap(), 0o755, &CreateCtx::root())
         .expect("tmpfs mkdir /run/systemd/journal");
     let journal = lookup_root(new_root.clone(), new_root_id, "/run/systemd/journal");
-    assert_eq!(fs_name_for(journal.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(journal.mnt_id()), "tmpfs",
         "fstatat /run/systemd/journal must see the tmpfs RuntimeDirectory target");
 
     let char_parent = lookup_parent(new_root.clone(), new_root_id, "/dev/char/.#c226:0");
-    assert_eq!(fs_name_for(char_parent.mnt_id), "tmpfs", "symlink /dev/char temp must stay on tmpfs");
-    char_parent.inode.symlink_child(char_parent.last_component.as_deref().unwrap(), b"../dri/card0", &CreateCtx::root())
+    assert_eq!(fs_name_for(char_parent.mnt_id()), "tmpfs", "symlink /dev/char temp must stay on tmpfs");
+    char_parent.inode().symlink_child(char_parent.last_component.as_deref().unwrap(), b"../dri/card0", &CreateCtx::root())
         .expect("tmpfs symlink /dev/char temp");
 
     let block_parent = lookup_parent(new_root.clone(), new_root_id, "/dev/block/.#b253:0");
-    assert_eq!(fs_name_for(block_parent.mnt_id), "tmpfs", "symlink /dev/block temp must stay on tmpfs");
-    block_parent.inode.symlink_child(block_parent.last_component.as_deref().unwrap(), b"../vda", &CreateCtx::root())
+    assert_eq!(fs_name_for(block_parent.mnt_id()), "tmpfs", "symlink /dev/block temp must stay on tmpfs");
+    block_parent.inode().symlink_child(block_parent.last_component.as_deref().unwrap(), b"../vda", &CreateCtx::root())
         .expect("tmpfs symlink /dev/block temp");
 }
 
@@ -268,17 +268,17 @@ fn udev_db_and_seat_tag_materialize_after_service_root_switch() {
     inode.set_perm(0o644).expect("chmod udev db temp");
     let old_parent = lookup_parent(root.clone(), root_mnt, tmp);
     let new_parent = lookup_parent(root.clone(), root_mnt, final_db);
-    old_parent.inode.rename_child(
+    old_parent.inode().rename_child(
         old_parent.last_component.as_deref().unwrap(),
-        &new_parent.inode,
+        new_parent.inode(),
         new_parent.last_component.as_deref().unwrap(),
         0,
         &CreateCtx::root(),
     ).expect("rename temp db to final db");
     let db = lookup_root(root.clone(), root_mnt, final_db);
-    assert_eq!(fs_name_for(db.mnt_id), "tmpfs", "udev db final name must live on tmpfs /run");
+    assert_eq!(fs_name_for(db.mnt_id()), "tmpfs", "udev db final name must live on tmpfs /run");
     let mut body = [0u8; 64];
-    let n = db.inode.read(0, &mut body).expect("read final udev db");
+    let n = db.inode().read(0, &mut body).expect("read final udev db");
     assert_eq!(&body[..n], db_body);
     assert!(vfs::path_lookup_at_root_cred(
         root.clone(), root_mnt, root.clone(), root_mnt, tmp,
@@ -290,7 +290,7 @@ fn udev_db_and_seat_tag_materialize_after_service_root_switch() {
     let tag = create_abs(root.clone(), root_mnt, "/run/udev/tags/master-of-seat/c226:0", 0o444);
     assert_eq!(tag.file_type(), FileType::Regular);
     let tag_path = lookup_root(root.clone(), root_mnt, "/run/udev/tags/master-of-seat/c226:0");
-    assert_eq!(fs_name_for(tag_path.mnt_id), "tmpfs", "udev seat tag must live on tmpfs /run");
+    assert_eq!(fs_name_for(tag_path.mnt_id()), "tmpfs", "udev seat tag must live on tmpfs /run");
 }
 
 #[test]
@@ -323,9 +323,9 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
     tmp_inode.set_perm(0o644).expect("chmod temp udev db");
     let old_parent = lookup_parent(udev_root.clone(), udev_root_mnt, tmp);
     let new_parent = lookup_parent(udev_root.clone(), udev_root_mnt, final_db);
-    old_parent.inode.rename_child(
+    old_parent.inode().rename_child(
         old_parent.last_component.as_deref().unwrap(),
-        &new_parent.inode,
+        new_parent.inode(),
         new_parent.last_component.as_deref().unwrap(),
         0,
         &CreateCtx::root(),
@@ -333,10 +333,10 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
 
     let db = lookup_root(udev_root.clone(), udev_root_mnt, final_db);
     let hard_parent = lookup_parent(udev_root.clone(), udev_root_mnt, "/run/udev/data/by-card0");
-    hard_parent.inode.link_child(&db.inode, hard_parent.last_component.as_deref().unwrap(), &CreateCtx::root())
+    hard_parent.inode().link_child(db.inode(), hard_parent.last_component.as_deref().unwrap(), &CreateCtx::root())
         .expect("hardlink db alias in tmpfs");
     let link_parent = lookup_parent(udev_root.clone(), udev_root_mnt, "/run/udev/card0-db");
-    link_parent.inode.symlink_child(link_parent.last_component.as_deref().unwrap(), b"data/c226:0", &CreateCtx::root())
+    link_parent.inode().symlink_child(link_parent.last_component.as_deref().unwrap(), b"data/c226:0", &CreateCtx::root())
         .expect("relative symlink into /run/udev/data");
     create_abs(udev_root.clone(), udev_root_mnt, "/run/udev/tags/seat/c226:0", 0o444);
     create_abs(udev_root.clone(), udev_root_mnt, "/run/udev/tags/uaccess/c226:0", 0o444);
@@ -349,11 +349,11 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
     assert_eq!(read_abs(udev_root.clone(), udev_root_mnt, final_db), db_body);
     assert_eq!(read_abs(udev_root.clone(), udev_root_mnt, "/run/udev/data/by-card0"), db_body);
     assert_eq!(read_abs(udev_root.clone(), udev_root_mnt, "/run/udev/card0-db"), db_body);
-    assert_eq!(db.inode.nlink(), 2, "hardlink alias must share and bump the tmpfs inode link count");
+    assert_eq!(db.inode().nlink(), 2, "hardlink alias must share and bump the tmpfs inode link count");
 
     set_ns(&logind_ns);
     let logind_db = lookup_root(logind_root.clone(), logind_root_mnt, final_db);
-    assert_eq!(fs_name_for(logind_db.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(logind_db.mnt_id()), "tmpfs",
         "logind namespace must resolve /run/udev/data through the shared tmpfs, not ext4 underlay");
     assert_eq!(read_abs(logind_root.clone(), logind_root_mnt, final_db), db_body,
         "logind namespace must see the udev worker's renamed device database");
@@ -362,7 +362,7 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
     assert_eq!(read_abs(logind_root.clone(), logind_root_mnt, "/run/udev/card0-db"), db_body,
         "relative symlink must resolve from another namespace without losing mount identity");
     let logind_tag = lookup_root(logind_root.clone(), logind_root_mnt, "/run/udev/tags/master-of-seat/c226:0");
-    assert_eq!(fs_name_for(logind_tag.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(logind_tag.mnt_id()), "tmpfs",
         "logind namespace must see the master-of-seat tag on tmpfs /run");
 
     let service_uid = user_cred(1000, 1000);
@@ -397,18 +397,18 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
 
     set_ns(&logind_ns);
     let logind_user_dir = lookup_root(logind_root.clone(), logind_root_mnt, "/run/user/1000");
-    assert_eq!((logind_user_dir.inode.uid(), logind_user_dir.inode.gid(), logind_user_dir.inode.perm()),
+    assert_eq!((logind_user_dir.inode().uid(), logind_user_dir.inode().gid(), logind_user_dir.inode().perm()),
         (Some(1000), Some(1000), Some(0o700)),
         "service runtime directory ownership/mode must be visible from another namespace");
     let logind_secret = lookup_root(logind_root.clone(), logind_root_mnt, "/run/user/1000/secret");
-    assert_eq!((logind_secret.inode.uid(), logind_secret.inode.gid(), logind_secret.inode.perm()),
+    assert_eq!((logind_secret.inode().uid(), logind_secret.inode().gid(), logind_secret.inode().perm()),
         (Some(1000), Some(1000), Some(0o600)),
         "user-owned file metadata must survive cross-namespace lookup");
-    assert!(matches!(vfs::may_open(&logind_secret.inode, true, false, &other_uid), Err(VfsError::Eacces)),
+    assert!(matches!(vfs::may_open(logind_secret.inode(), true, false, &other_uid), Err(VfsError::Eacces)),
         "cross-namespace lookup must not bypass mode/owner permissions");
     let logind_sticky = lookup_root(logind_root.clone(), logind_root_mnt, "/run/sticky");
     let logind_victim = lookup_root(logind_root.clone(), logind_root_mnt, "/run/sticky/user-owned");
-    assert!(matches!(vfs::namei::may_delete(&logind_sticky.inode, &logind_victim.inode, false, &other_uid),
+    assert!(matches!(vfs::namei::may_delete(logind_sticky.inode(), logind_victim.inode(), false, &other_uid),
         Err(VfsError::Eperm)),
         "sticky deletion decision must be identical from the peer namespace");
 
@@ -422,6 +422,6 @@ fn udev_db_written_in_one_service_namespace_is_visible_to_another() {
     assert_eq!(read_abs(late_root.clone(), late_root_mnt, final_db), db_body,
         "a namespace copied after udev processing must inherit the same visible tmpfs contents");
     let late_tag = lookup_root(late_root, late_root_mnt, "/run/udev/tags/master-of-seat/c226:0");
-    assert_eq!(fs_name_for(late_tag.mnt_id), "tmpfs",
+    assert_eq!(fs_name_for(late_tag.mnt_id()), "tmpfs",
         "late service namespace must inherit the master-of-seat tag mount identity");
 }

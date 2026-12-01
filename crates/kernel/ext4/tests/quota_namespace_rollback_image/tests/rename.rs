@@ -4,9 +4,9 @@ use super::*;
 /// decrements its link count and defers quota release until eviction.
 
 #[test]
-fn rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
+fn rename_overwrite_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let src = m.state().create_at(b"/rename-quota-src.txt", 0o644).expect("create source");
     let dst = m.state().create_at(b"/rename-quota-dst.txt", 0o644).expect("create dest");
@@ -35,48 +35,32 @@ fn rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
     assert_eq!(m.state().mount.state_free_inodes(), before_free_inodes + 1,
         "the victim's inode slot came back at eviction");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace - victim_space);
+    check_media(&sb, &disk, "path-rename-release-retry");
 }
 
-/// The path that genuinely still pre-releases and rolls back: a DIRECTORY
-/// victim. `Mount::rmdir` frees a directory outright (a directory has no
-/// open-fd data to preserve), so its charge is released up front — and a
-/// failure there aborts the rename with the namespace and the quota intact,
-/// exactly like `Ext4StatInodeOps::rmdir`. Contrast with the regular-file
-/// victim above, which is merely orphaned.
 #[test]
-fn rename_overwrite_directory_victim_quota_release_failure_rolls_back() {
+fn rename_replacement_keeps_directory_quota_until_final_iput() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
-    let qid = Kqid::project(0);
-    m.state().mkdir_at(b"/rename-quota-dir-src", 0o755).expect("mkdir source");
-    m.state().mkdir_at(b"/rename-quota-dir-dst", 0o755).expect("mkdir dest");
-    let src_ino = m.state().lookup_path(b"/rename-quota-dir-src").expect("source ino");
-    let dst_ino = m.state().lookup_path(b"/rename-quota-dir-dst").expect("dest ino");
-    let before_dst_raw = m.state().mount.read_inode(dst_ino).expect("raw dest before");
-    let before_root = m.state().mount.read_inode(2).expect("root before");
-    let before_free_blocks = m.state().mount.state_free_blocks();
-    let before_free_inodes = m.state().mount.state_free_inodes();
-    let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
-
+    let (m, sb, disk) = mount_result(quota_disk()).unwrap();
+    let id = Kqid::project(0);
+    let root = sb.s_root_inode().unwrap();
+    let source = root.mkdir("source", 0o755, &CreateCtx::root()).unwrap();
+    let initial = vfs::quota_getquota(&sb, id).unwrap();
+    let dest = root.mkdir("dest", 0o755, &CreateCtx::root()).unwrap();
+    let charged = vfs::quota_getquota(&sb, id).unwrap();
     m.state().mount.fail_next_quota_mark_dirty_for_tests();
-    let err = m.state().rename_at(b"/rename-quota-dir-src", b"/rename-quota-dir-dst")
-        .expect_err("up-front directory-victim release failure aborts the rename");
-
-    assert_eq!(err, VfsError::Eio);
-    assert_eq!(m.state().lookup_path(b"/rename-quota-dir-src"), Some(src_ino));
-    assert_eq!(m.state().lookup_path(b"/rename-quota-dir-dst"), Some(dst_ino));
-    assert_eq!(m.state().mount.state_free_blocks(), before_free_blocks);
-    assert_eq!(m.state().mount.state_free_inodes(), before_free_inodes);
-    let after_dst_raw = m.state().mount.read_inode(dst_ino).expect("raw dest after");
-    assert_eq!(after_dst_raw.links_count, before_dst_raw.links_count);
-    assert_eq!(after_dst_raw.size, before_dst_raw.size);
-    assert_eq!(after_dst_raw.i_blocks, before_dst_raw.i_blocks);
-    assert_eq!(m.state().mount.read_inode(2).expect("root after").links_count, before_root.links_count);
-    let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
-    assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    m.state().rename_at(b"/source", b"/dest").unwrap();
+    assert_eq!(m.state().lookup_path(b"/dest"), Some(source.ino() as u32));
+    assert_eq!(m.state().lookup_path(b"/source"), None);
+    assert_eq!(dest.nlink(), 0);
+    let held = vfs::quota_getquota(&sb, id).unwrap();
+    assert_eq!((held.dqb_curinodes, held.dqb_curspace), (charged.dqb_curinodes, charged.dqb_curspace));
+    drop(dest);
+    let final_quota = vfs::quota_getquota(&sb, id).unwrap();
+    assert_eq!((final_quota.dqb_curinodes, final_quota.dqb_curspace), (initial.dqb_curinodes, initial.dqb_curspace));
+    check_media(&sb, &disk, "directory-rename-held");
 }
 
 /// `i_op->rename` over a REGULAR-file victim that the test still HOLDS. Same
@@ -85,11 +69,11 @@ fn rename_overwrite_directory_victim_quota_release_failure_rolls_back() {
 /// — plus the deferral: with `dst` alive the victim's blocks and charge outlive
 /// the rename, and the armed `mark_dirty` failure only reaches
 /// inode-free at the eviction the last `iput` triggers,
-/// where `release_existing_inode_retry` absorbs it.
+/// without undoing the committed release.
 #[test]
-fn vfs_rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
+fn vfs_rename_overwrite_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let src = root.create_child("iop-rename-quota-src.txt", 0o644, &CreateCtx::root()).expect("create source");
@@ -118,14 +102,15 @@ fn vfs_rename_overwrite_quota_release_failure_is_retried_at_victim_eviction() {
     assert_eq!(held_q.dqb_curinodes, before_q.dqb_curinodes, "the victim stays charged while held");
     assert_eq!(held_q.dqb_curspace, before_q.dqb_curspace);
 
-    vfs::file::iput(dst);
+    drop(dst);
 
     assert_eq!(m.state().mount.state_free_blocks(), before_free_blocks + (victim_space / bs),
         "eviction gave the victim's blocks back");
     assert_eq!(m.state().mount.state_free_inodes(), before_free_inodes + 1,
         "eviction gave the victim's inode slot back");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after eviction");
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes - 1, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace - victim_space);
     drop(src);
+    check_media(&sb, &disk, "vfs-rename-release-retry");
 }

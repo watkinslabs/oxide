@@ -77,14 +77,14 @@ fn reset() {
     userbuf::reset();
 }
 
-fn mk_queue_file(ops: Arc<QueueOps>) -> Arc<File> {
+fn mk_queue_file(ops: Arc<QueueOps>) -> vfs::FileRef {
     let f_op: Arc<dyn FileOps> = ops;
     let ino = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(FileType::Socket, 0o600), default_inode_ops(), f_op).build();
     File::new(Arc::clone(&ino), Dentry::new_root(ino), OpenFlags::O_RDWR)
 }
 
-fn mk_default_socket_file() -> Arc<File> {
+fn mk_default_socket_file() -> vfs::FileRef {
     let ino = InodeBuilder::new(NEXT_INO.fetch_add(1, Ordering::Relaxed),
         mk_mode(FileType::Socket, 0o600), default_inode_ops(), default_file_ops()).build();
     File::new(Arc::clone(&ino), Dentry::new_root(ino), OpenFlags::O_RDWR)

@@ -121,6 +121,13 @@ run_smoke init-fatal MOCK_QEMU_LOG='systemd[1]: segfault at deadbeef' MOCK_QEMU_
 grep -q 'KERNEL FAULT' "$RUN_OUT"
 grep -q 'systemd\[1\]: segfault' "$RUN_LOG"
 
+# A terminal panic can leave QEMU alive indefinitely. Its serial marker must
+# end the attempt as a fault while the launcher is still running.
+run_smoke panic-halted MOCK_QEMU_LOG='[PANIC] halted' MOCK_QEMU_SLEEP=7
+[ "$RUN_STATUS" -eq 1 ]
+grep -q 'KERNEL FAULT' "$RUN_OUT"
+grep -Fq '[PANIC] halted' "$RUN_LOG"
+
 # The default command must ask PID 1's manager, not merely echo from the
 # debug shell. An override remains available for profiles without systemd.
 # The command is a shell assignment in boot-smoke.sh, so the embedded quotes

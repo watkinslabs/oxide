@@ -15,8 +15,8 @@ use vfs::{Dentry, FileType, InodeRef, LookupFlags, VfsError};
 struct DirData { kids: BTreeMap<String, InodeRef> }
 struct DirOps;
 impl vfs::InodeOps for DirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<InodeRef> {
-        inode.private::<DirData>().unwrap().kids.get(name).cloned().ok_or(VfsError::Enoent)
+    fn lookup(&self, inode: &Inode, name: &str) -> vfs::KResult<vfs::InodeHold> {
+        inode.private::<DirData>().unwrap().kids.get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -24,7 +24,7 @@ impl vfs::InodeOps for DirOps {
 // Enotdir) — proving the WALKER enforces ENOTDIR itself, not the fs op.
 struct FOps;
 impl vfs::InodeOps for FOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> vfs::KResult<InodeRef> { Err(VfsError::Enoent) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> vfs::KResult<vfs::InodeHold> { Err(VfsError::Enoent) }
 }
 
 fn dir(ino: u64, perm: Option<u16>, kids: &[(&str, InodeRef)]) -> InodeRef {
@@ -95,6 +95,6 @@ fn parent_requires_search_permission() {
 fn valid_parent_still_resolves() {
     let root = build();
     let p = vfs::path_lookup_path(root.clone(), root, "/dir/newfile", parent_flags()).expect("parent walk");
-    assert_eq!(p.inode.ino(), 10, "parent is /dir");
+    assert_eq!(p.inode().ino(), 10, "parent is /dir");
     assert_eq!(p.last_component.as_deref(), Some("newfile"), "leaf carried out");
 }

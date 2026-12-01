@@ -28,8 +28,7 @@ pub(crate) struct UsbDeviceState {
     pub(crate) device: Box<AddressDeviceDma>,
     pub(crate) slot: u8,
     pub(crate) decoder: Option<Box<crate::hid_report::ReportDecoder>>,
-    pub(crate) evdev: Option<u32>,
-    pub(crate) input_platform: Option<u32>,
+    pub(crate) input: Option<input::DeviceHandle>,
     pub(crate) storage_names: Vec<block::ScsiDiskName>,
 }
 
@@ -49,7 +48,7 @@ impl UsbDevice {
         Arc::new(Self {
             _controller: Arc::downgrade(controller),
             transfer: sched::live::Mutex::new(()),
-            state: Spinlock::new(UsbDeviceState { device, slot, decoder: layout.map(|layout| Box::new(crate::hid_report::ReportDecoder::new(layout))), evdev: None, input_platform: None, storage_names: Vec::new() }),
+            state: Spinlock::new(UsbDeviceState { device, slot, decoder: layout.map(|layout| Box::new(crate::hid_report::ReportDecoder::new(layout))), input: None, storage_names: Vec::new() }),
         })
     }
 
@@ -108,9 +107,11 @@ fn input_bottom_half() {
                 if let Some(pending) = state.device.hid_pending() {
                     if let Some(completion) = irq.take_transfer_completion(pending) {
                         if let Some(report) = state.device.take_hid_report(completion) {
-                            crate::probe_input::publish_report(state, &report);
-                            let slot = state.slot;
-                            let _ = state.device.submit_hid_report(mmio, slot);
+                            if state.input.is_some() {
+                                crate::probe_input::publish_report(state, &report);
+                                let slot = state.slot;
+                                let _ = state.device.submit_hid_report(mmio, slot);
+                            }
                         }
                     }
                 }
@@ -156,7 +157,7 @@ fn remove(bdf: pci::Bdf) {
             let names = core::mem::take(&mut usb.storage_names);
             usb.storage_names = names.into_iter().filter(|name| !block::unregister(name.as_str())).collect();
             drop(usb);
-            crate::probe_input::remove_hid_input(&device.state.lock_bh::<XhciBh>());
+            crate::probe_input::remove_hid_input(&mut device.state.lock_bh::<XhciBh>());
         }
         restore_bus_master(controller.bdf, controller.command_orig);
     }

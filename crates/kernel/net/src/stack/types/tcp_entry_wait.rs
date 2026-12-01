@@ -122,12 +122,12 @@ impl TcpEntry {
     /// Register the owning open file description (Linux `sk->sk_socket->file`),
     /// so urgent arrival on the receive path can signal its `f_owner`.
     /// # C: O(1)
-    pub fn register_file(&self, file: &alloc::sync::Arc<vfs::File>) {
+    pub fn register_file(&self, file: &vfs::FileRef) {
         self.poll_subs.set_owner_file(file);
     }
 
     /// The owning open file description, while a descriptor is bound. # C: O(1)
-    pub fn owner_file(&self) -> Option<alloc::sync::Arc<vfs::File>> {
+    pub fn owner_file(&self) -> Option<vfs::FileRef> {
         self.poll_subs.owner_file()
     }
 

@@ -22,7 +22,7 @@ fn namespace_root() -> KResult<VfsPath> {
     let (mnt_id, dentry) = vfs::mount::namespace_root_path(ns, &dentry)
         .unwrap_or((vfs::mount::MNT_ID_NONE, dentry));
     let inode = dentry.inode().ok_or(VfsError::Enoent)?;
-    Ok(VfsPath { mnt_id, dentry, inode, last_component: None })
+    VfsPath::new(mnt_id, dentry, inode, None)
 }
 
 /// Snapshot the writer's live cwd/root `struct path` pair.  sysfs calls this
@@ -40,16 +40,14 @@ fn writer_paths() -> KResult<(VfsPath, VfsPath)> {
 pub(super) fn read_dictionary(path: &str) -> KResult<Vec<u8>> {
     let (start, root) = writer_paths()?;
     let cred = sched::cred::current_vfs_cred();
-    let resolved = vfs::path_lookup_at_root_cred(
-        start.dentry, start.mnt_id, root.dentry, root.mnt_id, path,
+    let resolved = vfs::path_lookup_owned_cred(&start, &root, path,
         LookupFlags::default(), cred.clone(),
     )?;
-    if resolved.inode.file_type() != FileType::Regular { return Err(VfsError::Einval); }
-    vfs::inode_permission(&resolved.inode, vfs::MAY_READ, &cred)?;
-    let length = usize::try_from(resolved.inode.size()).map_err(|_| VfsError::Einval)?;
+    if resolved.inode().file_type() != FileType::Regular { return Err(VfsError::Einval); }
+    vfs::inode_permission(resolved.inode(), vfs::MAY_READ, &cred)?;
+    let length = usize::try_from(resolved.inode().size()).map_err(|_| VfsError::Einval)?;
     if length > MAX_DICTIONARY_BYTES { return Err(VfsError::Einval); }
-    let file = File::new_at(
-        resolved.inode, resolved.dentry, OpenFlags::O_RDONLY, resolved.mnt_id,
+    let file = File::new_path(&resolved, OpenFlags::O_RDONLY,
         sched::cred::current_vfs_file_cred(),
     );
     file.open_hook()?;

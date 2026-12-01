@@ -24,12 +24,14 @@ use std::thread;
 use std::time::Duration;
 
 #[test]
-fn a_core_dump_wait_stops_for_a_kill_or_freezer_but_not_its_delivered_signal() {
-    assert!(!write_wait_aborted(WriteAbort::OnFatalKill, true, false, false),
-        "the signal being dumped must not discard its own core");
-    assert!(write_wait_aborted(WriteAbort::OnFatalKill, false, true, false));
-    assert!(write_wait_aborted(WriteAbort::OnFatalKill, false, false, true));
-    assert!(write_wait_aborted(WriteAbort::OnDeliverableSignal, true, false, false));
+fn core_dump_wait_observes_the_requested_system_freeze_before_acknowledgement() {
+    use crate::coredump::limits::interrupted;
+    use sched::freeze_reason::{CGROUP, SLEEP};
+    assert!(!interrupted(false, 0));
+    assert!(!interrupted(false, CGROUP));
+    assert!(interrupted(false, SLEEP));
+    assert!(interrupted(false, SLEEP | CGROUP));
+    assert!(interrupted(true, 0));
 }
 
 /// Lossy hosted wait-list stand-in: `wake` is a no-op unless a reader is

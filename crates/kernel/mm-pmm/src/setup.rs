@@ -32,6 +32,8 @@ mod refs;
 mod metadata;
 mod page_lock;
 mod rmap;
+mod file_writeback;
+pub use file_writeback::clean_file_page_mappings;
 mod contig;
 mod direct_map;
 mod page_tables;
@@ -48,11 +50,15 @@ pub use fwmap::{firmware_regions, FirmwareRegion, MAX_FIRMWARE_REGIONS};
 pub use topology::{memory_topology, MemoryRegion, MAX_MEMORY_REGIONS};
 pub use frame_alloc::{acquire_mapping_ref, alloc_one_frame, alloc_one_frame_below, alloc_object_frame, alloc_movable_object_frame, alloc_raw_frame, alloc_raw_frame_below, alloc_raw_frame_nowait, copy_frame_from, frame_ptr, migrate_movable_object_frame, release_movable_object_frame, release_object_frame, zero_frame};
 pub use refs::{can_reuse_anon_exclusive, dec_and_maybe_free_frame, dec_object_ref_and_maybe_free_frame, dec_ref_no_free, frame_refcount, inc_object_ref, inc_ref};
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use metadata::isolate_anon_pfn_with_pin;
 pub use metadata::{admit_anon_lru, admit_file_lru, admit_shmem_lru, classify_file_page, classify_shmem_page, clear_anon_exclusive, frame_mapcount, init_page_meta, init_page_meta_from_storage, init_page_meta_with_native_storage, isolate_anon_lru_pfn, isolate_inactive_anon_lru, isolate_inactive_anon_lru_memcg, isolate_inactive_file_lru, mark_lru_referenced, memcg_for_pa, native_page_base, native_page_for_pa, native_page_pa, page_index_for_pa, pfn_max_from_boot_info, putback_isolated_lru, reclaim_snapshot, release_isolated_lru, rmap_aware_dec_and_maybe_free, set_lru_unevictable, set_memcg_for_pa, unlink_lru_for_final_free};
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use metadata::age_anon_for_hibernate;
 pub use page_lock::{lock_page, try_lock_page, unlock_page};
 pub use pagecache_frames::install_page_cache_frames;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use rmap::anon_owner_and_index;
 pub use rmap::{anon_vma_for_pa, clear_anon_rmap_for_pa, clear_file_rmap_for_pa, file_rmap_for_pa, set_anon_rmap_for_pa, set_file_rmap_for_pa};
 // free-while-mapped peer-scan repair: opt-in DIAG only. The always-on
 // never-free-a-mapped-page invariant lives in `refs::release_frame_on_zero`

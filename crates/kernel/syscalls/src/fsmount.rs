@@ -6,7 +6,6 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-pub use crate::fsmount_common::{FsContextInode, MountObjectInode};
 pub use crate::s428_open_tree::sys_open_tree;
 pub use crate::s429_move_mount::sys_move_mount;
 pub use crate::s430_fsopen::sys_fsopen;

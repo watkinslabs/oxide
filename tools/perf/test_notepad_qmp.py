@@ -100,6 +100,17 @@ class QmpTests(unittest.TestCase):
                          ["qmp_capabilities", "send-key", "qmp_capabilities", "query-status"])
         self.assertEqual(self.server.commands[1]["arguments"], args)
 
+    def test_screendump_tracks_native_gpu_across_firmware_handoff(self):
+        for devices, selector in [([], {}), ([{"name": "gpu0", "type": "child<virtio-gpu-pci>"}],
+                                               {"device": "gpu0"})]:
+            with self.subTest(devices=devices):
+                client = QmpTransactions(self.server.connect)
+                with patch.object(client, "execute", side_effect=[{"return": devices}, {}, {}]) as execute:
+                    for filename in ["first.ppm", "second.ppm"]:
+                        client.screendump({"filename": filename})
+                        execute.assert_called_with("screendump", {"filename": filename, **selector})
+                    self.assertEqual(execute.call_count, 3)
+
     def test_errors_close_connection_without_replaying(self):
         for command, error in [("fail", QmpError), ("disconnect", QmpError),
                                ("malformed", ValueError)]:

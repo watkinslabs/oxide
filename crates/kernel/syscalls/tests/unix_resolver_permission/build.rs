@@ -8,7 +8,7 @@ fn main() {
     let start=text.find("pub(crate) fn resolve_unix_addr(").expect("resolver missing");
     let end=start+text[start..].find("\n}\n").expect("resolver end missing")+3;
     let mut body=text[start..end].to_owned();
-    let hook="    vfs::inode_permission(&p.inode, vfs::MAY_WRITE, &crate::pathresolve::current_cred())\n        .map_err(errno_from_vfs)?;\n";
+    let hook="    vfs::inode_permission(p.inode(), vfs::MAY_WRITE, &crate::pathresolve::current_cred())\n        .map_err(errno_from_vfs)?;\n";
     assert_eq!(body.matches(hook).count(),1,"production DAC hook changed");
     match env::var("REMOVE_UNIX_DAC_HOOK").as_deref() {
         Ok("1")=>body=body.replacen(hook,"",1),

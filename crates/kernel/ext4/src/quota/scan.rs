@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use crate::inode::Inode;
 use crate::mount::Mount;
@@ -95,41 +94,6 @@ fn find_in_leaf(m: &Mount, inode: &Inode, qi: &Qinfo, blk: u32, id: u32) -> vfs:
         }
     }
     Ok(None)
-}
-
-/// Collect every active quota record from the persistent qtree. # C: O(quota-file)
-pub(super) fn collect_tree(m: &Mount, inode: &Inode, qi: &Qinfo, kind: vfs::QuotaType, blk: u32, depth: usize, base: u32, out: &mut Vec<(vfs::Kqid, u64, vfs::MemDqblk)>)
-    -> vfs::KResult<()>
-{
-    if depth >= super::backend::MAX_QTREE_DEPTH || blk >= qi.blocks { return Err(vfs::VfsError::Eio); }
-    let buf = read_qblk(m, inode, blk)?;
-    let epb = QBLK_SIZE / 4;
-    for i in 0..epb {
-        let next = le32(&buf, i * 4);
-        if next == 0 { continue; }
-        if next <= QT_TREEOFF || next >= qi.blocks { return Err(vfs::VfsError::Eio); }
-        let id_base = base.wrapping_add((i as u32).wrapping_mul(level_inc(qi, depth)));
-        if depth + 1 == qi.depth {
-            collect_leaf(m, inode, kind, qi, next, id_base, out)?;
-        } else {
-            collect_tree(m, inode, qi, kind, next, depth + 1, id_base, out)?;
-        }
-    }
-    Ok(())
-}
-
-fn collect_leaf(m: &Mount, inode: &Inode, kind: vfs::QuotaType, qi: &Qinfo, blk: u32, _base: u32, out: &mut Vec<(vfs::Kqid, u64, vfs::MemDqblk)>) -> vfs::KResult<()> {
-    let buf = read_qblk(m, inode, blk)?;
-    let entries = (QBLK_SIZE - QT_DQDBHEADER) / qi.entry_size;
-    if le16(&buf, 8) as usize > entries { return Err(vfs::VfsError::Eio); }
-    for n in 0..entries {
-        let off = QT_DQDBHEADER + n * qi.entry_size;
-        let rec = &buf[off..off + qi.entry_size];
-        if entry_unused(rec) { continue; }
-        let id = le32(rec, 0);
-        out.push((vfs::Kqid { kind, id }, ((blk as u64) << QBLK_BITS) + off as u64, disk_to_mem(rec)));
-    }
-    Ok(())
 }
 
 fn level_inc(qi: &Qinfo, depth: usize) -> u32 {

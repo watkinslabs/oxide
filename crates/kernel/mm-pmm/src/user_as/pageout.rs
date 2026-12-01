@@ -9,13 +9,29 @@ const PAGE_MASK: u64 = PAGE_BYTES - 1;
 const FIRST_RECLAIM_MAPPING: usize = 1;
 const NO_RECLAIMED_MAPPINGS: usize = 0;
 
-/// One pinned source PTE in a page-out transaction.
-struct ReclaimPte {
-    mm: Arc<AddressSpace>,
-    va: u64,
-    original_flags: hal::PageFlags,
-    protected: bool,
-    replaced: bool,
+mod window;
+use window::{with_frozen_page, ReclaimPte};
+
+/// The LRU took a non-PTE reference under its queue lock. Last unmap may
+/// retire the rmap while I/O runs, but cannot recycle this physical page.
+struct IsolationPin(u64);
+impl Drop for IsolationPin {
+    fn drop(&mut self) {
+        // SAFETY: this reference was transferred from the pinned isolation path.
+        unsafe { crate::setup::dec_object_ref_and_maybe_free_frame(self.0); }
+    }
+}
+
+struct ReclaimContext(&'static core::sync::atomic::AtomicBool);
+impl ReclaimContext {
+    fn enter() -> Option<Self> {
+        let flag = &sched::live::current()?.reclaim_active;
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        Some(Self(flag))
+    }
+}
+impl Drop for ReclaimContext {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
 }
 
 /// Reclaim one inactive anonymous LRU page when the buddy allocator is empty.
@@ -26,6 +42,7 @@ struct ReclaimPte {
 /// direct reclaim out of the PMM-wide PFN scan and prevents an allocator
 /// retry from observing a partially reclaimed page. # C: O(rmap mappings + one page I/O)
 pub(crate) fn reclaim_one_anon_page() -> bool {
+    let Some(_context) = ReclaimContext::enter() else { return false; };
     if !crate::swap::has_writable_area() { return false; }
     let isolated = match crate::setup::isolate_inactive_anon_lru() {
         Ok(Some(isolated)) => isolated,
@@ -39,6 +56,7 @@ pub(crate) fn reclaim_one_anon_page() -> bool {
 /// exact rmap-verified pageout path with global direct reclaim.
 /// # C: O(N_inactive_anon + rmap mappings + one page I/O)
 pub(crate) fn reclaim_one_anon_page_memcg(memcg: u64) -> bool {
+    let Some(_context) = ReclaimContext::enter() else { return false; };
     if !crate::swap::has_writable_area() { return false; }
     let isolated = match crate::setup::isolate_inactive_anon_lru_memcg(memcg) {
         Ok(Some(isolated)) => isolated,
@@ -52,6 +70,7 @@ pub(crate) fn reclaim_one_anon_page_memcg(memcg: u64) -> bool {
 /// page-table locks, preserving the PMM lock order.
 fn reclaim_isolated_anon_page(isolated: crate::reclaim::Isolation) -> bool {
     let pa = isolated.pfn().0 * PAGE_BYTES;
+    let _pin = IsolationPin(pa);
     if !crate::setup::try_lock_page(pa) {
         let _ = crate::setup::putback_isolated_lru(isolated);
         return false;
@@ -81,201 +100,57 @@ fn reclaim_isolated_anon_page(isolated: crate::reclaim::Isolation) -> bool {
 /// allocator direct reclaim; an absent, shared, locked, or already-swapped
 /// page is a permitted best-effort skip. # C: O(pages · rmap mappings)
 pub fn pageout_anon_range(as_: &AddressSpace, start: u64, len: u64) -> i64 {
+    let Some(_context) = ReclaimContext::enter() else { return 0; };
     let Some(end) = start.checked_add(len) else { return 0; };
     let mut va = start;
     while va < end {
-        let pa = {
-            // SAFETY: `as_` owns this live page-table root; the walker reads
-            // one aligned user leaf through the established HHDM mapping.
-            unsafe { super::foreign::read_foreign_leaf_pa(as_.root_pa(), va, hhdm_offset()) }
-        };
-        if let Some(pa) = pa {
-            let pa = pa & !PAGE_MASK;
-            if let Ok(Some(isolated)) = crate::setup::isolate_anon_lru_pfn(pa) {
-                let _ = reclaim_isolated_anon_page(isolated);
-            }
-        }
+        let isolated = (|| {
+            let layout = as_.try_read_reclaim_vmas()?;
+            let vma = layout.find_containing(UserVirtAddr::new(va)?)?;
+            if !matches!(vma.backing, VmaBacking::Anonymous) { return None; }
+            let _pt = as_.try_reclaim_pt()?;
+            // SAFETY: the layout and PTE guards keep this exact resident mapping
+            // live until isolation takes its physical reference under the LRU lock.
+            let pa = unsafe { super::foreign::read_foreign_leaf_pa(as_.root_pa(), va, hhdm_offset()) }?;
+            crate::setup::isolate_anon_pfn_with_pin(pa & !PAGE_MASK, true).ok().flatten()
+        })();
+        if let Some(isolated) = isolated { let _ = reclaim_isolated_anon_page(isolated); }
         va = match va.checked_add(PAGE_BYTES) { Some(next) => next, None => break };
     }
     0
 }
 
 fn reclaim_locked_anon_page(pa: u64) -> usize {
-    let mut ptes = Vec::<ReclaimPte>::new();
-    let mut allocation_failed = false;
-    let mapped = super::foreign::rmap_walk_anon_pa_with_mm(pa, |mm, va| {
-        if allocation_failed { return; }
-        if ptes.try_reserve(FIRST_RECLAIM_MAPPING).is_err() {
-            allocation_failed = true;
-            return;
-        }
-        let Some(uva) = UserVirtAddr::new(va) else { return; };
-        let Some(vma) = mm.find_vma(uva) else { return; };
-        if !matches!(vma.backing, VmaBacking::Anonymous) { return; }
-        ptes.push(ReclaimPte {
-            mm: Arc::clone(mm), va, original_flags: vma.page_flags(),
-            protected: false, replaced: false,
-        });
+    let Some((family, index)) = crate::setup::anon_owner_and_index(pa) else { return 0; };
+    let count = crate::setup::frame_mapcount(pa) as usize;
+    if count == 0 { return 0; }
+    let mut ptes = Vec::new();
+    if ptes.try_reserve_exact(count).is_err() { return 0; }
+    let mapped = super::foreign::walk_anon_mappers(pa, &family, index, |mm, va| {
+        if ptes.len() == count { return; }
+        if let Some(va) = UserVirtAddr::new(va) { ptes.push(ReclaimPte { mm: Arc::clone(mm), va }); }
     });
-    // Reclaim is opportunistic. It must not mutate permissions unless it has
-    // retained the exact original flags required to roll an aborted
-    // transaction back. Under allocator pressure, defer this candidate.
-    if allocation_failed { return NO_RECLAIMED_MAPPINGS; }
-    if mapped != ptes.len() || ptes.is_empty() {
-        return NO_RECLAIMED_MAPPINGS;
-    }
-    for pte in ptes.iter_mut() {
-        let mut write_protected_flags = pte.original_flags;
-        write_protected_flags.remove(hal::PageFlags::WRITE);
-        pte.protected = {
-            let _pt = pte.mm.lock_page_table();
-        // SAFETY: the PTE lock is held; exact-PA validation closes the rmap
-        // snapshot race before the permission downgrade.
-        unsafe {
-            #[cfg(target_arch = "x86_64")]
-            { hal::pt_walker::replace_present_4k_flags_if_pa_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, pa, write_protected_flags, hhdm_offset()) }
-            #[cfg(target_arch = "aarch64")]
-            { hal::pt_walker::replace_present_4k_flags_if_pa_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, pa, write_protected_flags, hhdm_offset()) }
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-            { false }
-        }
-        };
-        if !pte.protected {
-            restore_unreplaced_mappings(&ptes, pa);
-            return NO_RECLAIMED_MAPPINGS;
-        }
-        flush_reclaim_mapping(&pte.mm, pte.va);
-    }
+    if mapped != count || ptes.len() != count { return 0; }
+    ptes.sort_unstable_by_key(|pte| (pte.mm.root_pa(), pte.va.as_u64()));
+    ptes.dedup_by_key(|pte| (pte.mm.root_pa(), pte.va.as_u64()));
+    if ptes.len() != count { return 0; }
+    let mut image = Vec::new();
+    if image.try_reserve_exact(PAGE_BYTES as usize).is_err() { return 0; }
+    image.resize(PAGE_BYTES as usize, 0);
+    if !with_frozen_page(&family, index, pa, &ptes, &mut image, None) { return 0; }
 
-    // SAFETY: every source mapping is now read-only and its TLB invalidated,
-    // so copying through the HHDM cannot race a user-space writer.
-    let page = unsafe {
-        core::slice::from_raw_parts((hhdm_offset() + pa) as *const u8, PAGE_BYTES as usize)
-    };
+    // All mm and PT guards have been released and original permissions restored.
     let memcg = crate::setup::memcg_for_pa(pa);
-    if memcg == cgroup::NO_MEMCG {
-        // An anonymous rmap page is created with PageMeta memcg ownership.
-        // Reassigning a missing owner to root would create a second truth, so
-        // leave this candidate resident and retain a diagnosable invariant.
-        #[cfg(feature = "debug-pmm")]
-        {
-            klog::write_raw(b"[PMM-RECLAIM] unowned anonymous page pa=");
-            klog::write_hex_u64(pa);
-            klog::write_raw(b"\n");
-        }
-        restore_unreplaced_mappings(&ptes, pa);
-        return NO_RECLAIMED_MAPPINGS;
-    }
-    if !cgroup::try_charge_swap(memcg, PAGE_BYTES) {
-        restore_unreplaced_mappings(&ptes, pa);
-        return NO_RECLAIMED_MAPPINGS;
-    }
-    let entry = match crate::swap::store_page(page, memcg) {
+    if memcg == cgroup::NO_MEMCG || !cgroup::try_charge_swap(memcg, PAGE_BYTES) { return 0; }
+    let (entry, mut image) = match crate::swap::store_owned_page(image, memcg) {
         Ok(entry) => entry,
-        Err(_) => {
-            cgroup::uncharge_swap(memcg, PAGE_BYTES);
-            restore_unreplaced_mappings(&ptes, pa);
-            return NO_RECLAIMED_MAPPINGS;
-        }
+        Err(_) => { cgroup::uncharge_swap(memcg, PAGE_BYTES); return 0; }
     };
-    // Allocate every eventual PTE reference before touching the first leaf.
-    // A retain failure therefore leaves all mappings resident and permits an
-    // ordinary permission rollback instead of a partial swap conversion.
-    let mut slot_refs = FIRST_RECLAIM_MAPPING;
-    for _ in FIRST_RECLAIM_MAPPING..ptes.len() {
-        if crate::swap::retain_page(entry).is_err() {
-            for _ in NO_RECLAIMED_MAPPINGS..slot_refs {
-                let _ = crate::swap::free_page(entry);
-            }
-            restore_unreplaced_mappings(&ptes, pa);
-            return NO_RECLAIMED_MAPPINGS;
-        }
-        slot_refs += FIRST_RECLAIM_MAPPING;
-    }
-    for pte in ptes.iter_mut() {
-        pte.replaced = replace_mapping_with_swap(pte, pa, entry);
-        if pte.replaced {
-            let uva = UserVirtAddr::new(pte.va).expect("reclaim pte va invariant");
-            pte.mm.account_present_to_swap_at(uva);
-            flush_reclaim_mapping(&pte.mm, pte.va);
-            continue;
-        }
-        rollback_replaced_mappings(&ptes, pa, entry);
-        for _ in NO_RECLAIMED_MAPPINGS..ptes.len() {
-            let _ = crate::swap::free_page(entry);
-        }
-        restore_unreplaced_mappings(&ptes, pa);
-        return NO_RECLAIMED_MAPPINGS;
-    }
-    let reclaimed = ptes.len();
-    #[cfg(feature = "debug-pmm")]
-    {
-        klog::write_raw(b"[PMM-RECLAIM] pa=");
-        klog::write_hex_u64(pa);
-        klog::write_raw(b" mappings=");
-        klog::write_dec_u64(reclaimed as u64);
-        klog::write_raw(b" swap-kind=");
-        klog::write_dec_u64(entry.kind() as u64);
-        klog::write_raw(b" slot=");
-        klog::write_dec_u64(entry.offset());
-        klog::write_raw(b"\n");
-    }
-    reclaimed
-}
-
-fn replace_mapping_with_swap(pte: &ReclaimPte, pa: u64, entry: hal::pt_walker::SwapEntry) -> bool {
-    let _pt = pte.mm.lock_page_table();
-    // SAFETY: the PTE lock is held; replacement requires the exact source
-    // frame that was write-protected before I/O.
-    unsafe {
-        #[cfg(target_arch = "x86_64")]
-        { hal::pt_walker::replace_present_4k_with_swap_if_pa_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, pa, entry, hhdm_offset()).is_some() }
-        #[cfg(target_arch = "aarch64")]
-        { hal::pt_walker::replace_present_4k_with_swap_if_pa_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, pa, entry, hhdm_offset()).is_some() }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        { false }
-    }
-}
-
-fn restore_unreplaced_mappings(ptes: &[ReclaimPte], pa: u64) {
-    for pte in ptes.iter().filter(|pte| pte.protected && !pte.replaced) {
-        let _pt = pte.mm.lock_page_table();
-    // SAFETY: the PTE lock is held.  Exact-PA validation avoids restoring
-    // permissions on a page installed by a concurrent fault or remap.
-    unsafe {
-        #[cfg(target_arch = "x86_64")]
-        { let _ = hal::pt_walker::replace_present_4k_flags_if_pa_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, pa, pte.original_flags, hhdm_offset()); }
-        #[cfg(target_arch = "aarch64")]
-        { let _ = hal::pt_walker::replace_present_4k_flags_if_pa_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, pa, pte.original_flags, hhdm_offset()); }
-    }
-        flush_reclaim_mapping(&pte.mm, pte.va);
-    }
-}
-
-/// Restore every swap leaf written by an aborted transaction. A replacement
-/// failure is recoverable only while every already-published leaf still names
-/// this exact entry; otherwise a concurrent owner violated the page-lock
-/// transaction and continuing would leave split resident/swap truth.
-fn rollback_replaced_mappings(ptes: &[ReclaimPte], pa: u64, entry: hal::pt_walker::SwapEntry) {
-    for pte in ptes.iter().filter(|pte| pte.replaced) {
-        let _pt = pte.mm.lock_page_table();
-        // SAFETY: the PTE lock is held for the whole replacement and this
-        // transaction itself installed the exact swap entry after
-        // write-protecting the original PA, so the leaf it rewrites is the one
-        // it owns; HHDM covers every table page the walker dereferences.
-        let restored = unsafe {
-            #[cfg(target_arch = "x86_64")]
-            { hal::pt_walker::replace_swap_4k_with_present_at_root::<hal_x86_64::vmm::PtWalkerX86>(pte.mm.root_pa(), pte.va, entry, pa, pte.original_flags, hhdm_offset()) }
-            #[cfg(target_arch = "aarch64")]
-            { hal::pt_walker::replace_swap_4k_with_present_at_root::<hal_aarch64::vmm::PtWalkerArm>(pte.mm.root_pa(), pte.va, entry, pa, pte.original_flags, hhdm_offset()) }
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-            { false }
-        };
-        crate::kassert!(restored, "reclaim swap rollback invariant");
-        let uva = UserVirtAddr::new(pte.va).expect("reclaim rollback va invariant");
-        pte.mm.account_swap_to_present_at(uva);
-        flush_reclaim_mapping(&pte.mm, pte.va);
-    }
+    let mut refs = FIRST_RECLAIM_MAPPING;
+    while refs < count && crate::swap::retain_page(entry).is_ok() { refs += 1; }
+    if refs == count && with_frozen_page(&family, index, pa, &ptes, &mut image, Some(entry)) { return count; }
+    for _ in 0..refs { let _ = crate::swap::free_page(entry); }
+    0
 }
 
 /// Invalidate one PTE transition on every CPU currently running `mm`.

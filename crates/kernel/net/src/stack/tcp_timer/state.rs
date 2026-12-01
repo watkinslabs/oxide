@@ -10,7 +10,7 @@ pub(crate) struct TcpAsyncState {
     /// urgent arrival signals through its `f_owner`. Weak, and published by
     /// the same bind that publishes `subscribers`, so the two notification
     /// targets of one socket cannot name different descriptions.
-    owner_file: Spinlock<alloc::sync::Weak<vfs::File>, StackLockClass>,
+    owner_file: Spinlock<vfs::WeakFile, StackLockClass>,
 }
 
 impl TcpAsyncState {
@@ -25,12 +25,12 @@ impl TcpAsyncState {
     pub(crate) fn sleep(&self) -> &crate::sock_wait::SockWaitQueue { &self.sleep }
 
     /// The owning description, while a descriptor is bound. # C: O(1)
-    pub(crate) fn owner_file(&self) -> Option<alloc::sync::Arc<vfs::File>> {
+    pub(crate) fn owner_file(&self) -> Option<vfs::FileRef> {
         self.owner_file.lock().upgrade()
     }
 
     /// Publish the owning description. # C: O(1)
-    pub(crate) fn set_owner_file(&self, file: &alloc::sync::Arc<vfs::File>) {
+    pub(crate) fn set_owner_file(&self, file: &vfs::FileRef) {
         *self.owner_file.lock() = alloc::sync::Arc::downgrade(file);
     }
 }

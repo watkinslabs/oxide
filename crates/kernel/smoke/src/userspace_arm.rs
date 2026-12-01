@@ -44,12 +44,13 @@ const USER_RIP_POST_SVC: u64 = USER_CODE_VA + 8;  // brk lives here
 /// ESR.EC = 0b111100 (0x3C) = "BRK instruction execution in AArch64".
 const EC_BRK_AARCH64: u64 = 0x3C;
 
-fn user_brk_handler(esr: u64, far: u64, elr: u64) -> bool {
+fn user_brk_handler(esr: u64, far: u64, regs: &hal_aarch64::SvcFrame) -> bool {
+    let elr = regs.elr_el1;
     // Delegate demand-paging first per `11§5`. user_as routes any
     // EL0 abort whose FAR is in a registered VMA through the AS
     // page-fault path; if it resolves the fault we retry. Only
     // unhandled aborts fall through to the smoke landmark.
-    if pmm::user_as::user_fault_handler(esr, far, elr) {
+    if pmm::user_as::user_fault_handler(esr, far, regs) {
         return true;
     }
     let ec = (esr >> 26) & 0x3F;

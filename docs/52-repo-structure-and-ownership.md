@@ -17,10 +17,14 @@ drift between `kernel/src`, ad-hoc `crates/*`, and one-off folders.
 
 ## 3
 
+Input topology retains one handle per installation. Driver-model nodes and producers retain that installation. Sysfs reads its immutable capabilities. Its IRQ-save event lock serializes mutable input state, packet delivery, output admission and native input enqueue. Hook publication locks release before invocation. The native worker alone enters foreground GUI state.
+
+Virtio retires and recycles DMA buffers under transport exclusion, then reports the copied values after unlock. Evdev owns endpoint membership and one unread queue per open file description. Readers wake after the client buffer unlocks. The timer queue releases its lock before firing an owned repeat callback, which validates both the device generation and armed timer identity. Lock construction preserves declaration-site keys for dependency tracking.
+
 1. `kernel/` is the integration crate, not the primary home of
    subsystem implementation.
 2. Subsystem behavior lives in domain crates under `crates/`.
-3. Arch-specific behavior lives in arch crates only.
+3. Hardware-specific behavior lives in arch crates. Architecture-selected ABI encodings live at the owning subsystem's UAPI boundary. VFS `open_flags` owns the typed open word and its architecture values; syscall decoding, handle decoding and file status updates consume that owner.
 4. Native GUI state remains in `ipc::win32_window`: `class` owns registration
    and class-bound creation, `extra` owns per-HWND extra/scalar storage inside
    the canonical window vector, `state` owns window/message work, and
@@ -71,6 +75,8 @@ drift between `kernel/src`, ad-hoc `crates/*`, and one-off folders.
 6. Kernel smoke probes, the separately-targeted Windows launcher and its desktop-independent compositor bridge (`31gd`) live under `userspace/`; compositor `x11/position.rs` owns stacking projection and window-manager requests, `x11/requests.rs` completes checked image batches, `x11/retention.rs` keeps existing descendant images coherent with parent drawing; `tools/xtask/src/rootfs_disks/probe_artifact.rs` resolves Cargo-owned target directories through `tools/probe-target-directory.py`. `rootfs_disks/windows_notepad/payload.rs` invokes read-only `tools/windows-rootfs-payload-check.py` after runtime staging. The boot userspace image is composed by the sibling `../images` repo,
    never in kernel subsystem crates. This repo contains no general userspace runtime code — no libc, loader, NSS, PAM,
    package manager, or service manager (`29a§2`).
+
+Kernel helper child-wait admission lives in `umh::child_wait`. The pending-child token retains that signal policy until collection; spawn callers cannot invoke a separate unguarded reaper. Signal dispositions and private/shared pending queues remain owned by sched.
 
 ## 4
 
@@ -160,6 +166,179 @@ must use grouped paths from day one.
    `crates/kernel/cgroup` owns cgroup identity and file ABI;
    scheduler task-group execution state is keyed by that identity and owned by
    `sched` per `13a§7` and `26§4.2`.
+9c. `crates/kernel/vfs` owns device-keyed superblock identity and mount attachment.
+   Boot root, boot home, and userspace ext4 mounts enter the same superblock
+   lookup. Mount IDs identify attachments independently of shared device state.
+   Open file descriptions retain one mount lifetime pin through final inode
+   release. Mount IDs are reporting identity, never a substitute for that pin.
+   Resolved paths retain mount and logical dentry ownership; task contexts,
+   lookup, file open and mutations share that path. IDs derive from the owner.
+   Namespace destruction and explicit unmount share the same detach owner.
+   `vfs::mntns::accounting` owns serialized live/pending mount counts. Typed
+   reservations retain the exact namespace until commit or abort; no numeric
+   reservation writer or public atomic count fields remain. Admission, transfer,
+   abort, initial anonymous root and detach share its arithmetic leaf lock.
+   Publication commits charges under MOUNT_WRITE with structural insertion.
+   The accounting leaf uses existing IRQ-safe VFS locking, retains full internal
+   count width, and performs no allocation, callback, owner release or nested
+   acquisition. Count readers take a coherent snapshot; namespace pins outlive
+   writer-locked publication. Detached resource release remains outside it.
+   Move-only active-superblock owners keep filesystem resources live; metadata
+   allocation references do not. Realized contexts and mounts own independent
+   active uses. Open descriptions own configuration contexts; inode observers
+   and reopened descriptions do not inherit them. Walked-root clones prepare
+   real mounts in an independent anonymous namespace, then transfer dissolution
+   to the ordinary O_PATH File description. No inode-private clone registry or
+   source-namespace lifetime pin remains. Clone and fsmount graft share whole-tree
+   admission before source changes; failure retains the original tree and errno.
+   Final queued File cleanup dissolves every ungrafted child outside the mount
+   writer; metadata observers and reopened descriptions inherit no dissolution.
+   FileRef owns logical file lifetime; one private description allocation keeps
+   backend/OFD identity stable through deferred final release. Logical weak
+   observers cannot resurrect pending cleanup. Final file and mount publication
+   uses the same intrusive atomic batch queue; scheduler owns callback execution.
+   The same superblock owns separate WRITE, PAGEFAULT and FS freeze admission.
+   Mount mutation guards enter before inode locks; shared faults enter before
+   filesystem fault dispatch. Optional atime and lazy inode-table writes use
+   nonblocking admission. Ext4 final orphan cleanup enters FS admission before
+   journal ownership unless its current transaction already protects it.
+   `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
+   orphan membership, journal recovery, and transaction-owned ordered-data
+   dependencies. `journal::JournalFormat` owns immutable mounted geometry,
+   record width, checksum and async semantics, resolved once from the validated
+   initial journal/filesystem headers and mount request. First configuration enables
+   wide records for a wide filesystem and preserves an already-wide journal. Configuration follows retained-format replay and
+   precedes actual orphan recovery writes, including read-only mounts on writable
+   media. A failed configuration flush must complete on retry even if cached bytes
+   already match. Ordinary emitters validate this owner and use loaded features;
+   remount requests never renegotiate checksum layout. Clean fast-log suppression
+   and next-anchor re-arming retain the same reserved tail. No cached journal byte
+   image, extent map or parallel admission owner is introduced. The existing
+   handle map alone owns active context membership; sealing tests its emptiness
+   directly rather than maintaining a second active count. Ordinary transaction
+   sizing consumes the mounted format and the existing record emitter footprint;
+   retained-format recovery remains separate.
+   Unwritten initialization uses bounded physical I/O only for unaliased blocks.
+   Canonical running/checkpoint buffer membership retains zero replacement in
+   redo for aliased blocks; no live-block free/revoke is invented. Transient
+   writer identities retire after each bounded cluster, including failed I/O.
+   The running transaction owns completed ordered-data flush dependency until
+   successful retirement. Common physical submission, unwritten initialization
+   and completed polled conversion enter this owner. The journal publisher seals
+   actual handles and never dispatches future allocation-capable dirty writeback.
+   Named-file sync writes its mapping; filesystem sync writes selected stores
+   then enters one journal completion owner. A named sync without a new relevant
+   commit still fences completed physical overwrites when barriers are enabled.
+   Writeback completion holds its own store reference, retires active ownership
+   and releases the self-pin only when dirty and writeback tags are empty. Failed
+   retry tags retain the pin; final eviction discards under existing exclusion.
+   Generic freeze/remount sync owns data writeback before FS admission closes;
+   final shutdown retries writeback before quota shutdown. With barriers enabled, publication satisfies it before
+   any commit record, including async and later-anchor transactions. Typed range
+   plans preserve distinct initialization and logical-zero data-mode semantics.
+   Unwritten-state conversion, hole removal and mapping shifts
+   share the existing affected-path extent editor and prepared publication owner;
+   full-map reconstruction is reserved for replay.
+   Conversion split failure
+   retires unpublished metadata before an allocation-free leaf plan, including
+   metadata quota denial. Zeroing precedes initialized flags; failed fallback
+   preserves the original split error. Untouched branches keep their owners.
+   Running forget/revoke membership uses disjoint sets; the revoke set length
+   owns capacity demand, rewrite cancellation removes either kind, and checkpoint
+   retirement visits their union. No parallel mutable count is introduced.
+   Canonical dquot cache publication acquires its logical user before backend IO;
+   quota-off tests those users under the same cache lock. Allocation hooks run
+   outside that lock and recheck class admission before publication. Failed
+   acquisition releases its pin. Record IO exclusion uses the existing VFS
+   sleeping-lock wait owner. Filesystem journal admission precedes dquot IO,
+   which precedes shared quota-file IO and short offset/tree metadata locks.
+   Acquisition owns record provisioning; established accounting updates do not
+   grow qtrees. Insertion owns only acquired quota blocks and touched after-images;
+   path, record-header and free-entry-neighbor fragments publish together through
+   the canonical filesystem-block range owner. Failed preparation returns acquired
+   blocks to the existing quota-file free list and persists current qinfo. Allocated
+   reusable file capacity remains owned; cleanup failure enters Cleanup/Abort.
+   Class activation inherits existing s_umount exclusion, or an unpublished
+   superblock. Hidden preparation uses the same pinned dquot cache and backend IO;
+   format, hooks, info, resident reservations and visible-file protections precede
+   final enabled-bit publication. Original protection flags are an optional owned
+   snapshot captured before mutation; None differs from original flags zero.
+   Suspended cache lifetimes retire before reservation hydration. Failed cleanup
+   with active users retains closing state and hooks for final-user/off cleanup.
+   Ordinary inode creation and whiteout retain the existing filesystem activation
+   read guard before journal admission through publication and cleanup. No second
+   transition mutex, quota-record seed table or full-file scan is introduced.
+   The running transaction owns dirty metadata; nested handles
+   retain admission depth without operation-local whole-block undo. Buffer
+   writers prepare canonical ranges and compose same-block edits before one
+   publication. Each metadata entry owns one immutable current image; running
+   transactions retain block membership, committed transactions retain frozen
+   checkpoint versions and pin current entries until durable checkpoint retirement.
+   Clean reclamation and prefetch never replace transaction-pinned images.
+   Failed publication retains running ownership behind the abort gate.
+   Allocation bitmap bytes live only in canonical metadata buffers; prefetch
+   and allocation share that owner. Allocator group indexes are derived scan
+   summaries, updated under group ownership and invalidated only for changed
+   reservation masks; normal handle stop/commit does not clear every group.
+   Regular aligned append and ordinary writes enter the same loaded-inode layout,
+   PA selection and mapping-publication owner. Block append for directories and
+   partial EOF retains distinct semantics. Raw slot decoding shares checksum and
+   inode-identity validation with inode reads. No append-only PA allocator remains.
+   An advisory claim retires after mapping publication; failed insertion retains
+   the exact reservation after unpublished bitmap cleanup. Locality claim commit
+   and abort partition existing PA ranges, preserving other busy physical claims
+   across out-of-order completion; no second busy registry or callback owner.
+   Allocation/free owns bitmap and descriptor counters, including
+   directory counts. The freeing transaction retains physical intervals until
+   commit; allocator scans mask those intervals without copying the interval
+   table. Its commit owner drains discard before reopening allocation admission.
+   Orphan finalization adds deletion stamp and recovery splice
+   to that publication. New inode creation owns pre-publication cleanup.
+   The ext4 per-inode xattr mutex owns lazy load, complete mutation and cache
+   publication; failed decoding never marks an empty cache loaded. First xattr
+   publication advertises its compatible feature in the same prepared metadata
+   set, reading current superblock bytes without a parallel feature cache. Shared xattr
+   indexes retain lease identities, not duplicate bytes or refcounts. Candidate
+   drain waits run after allocator, orphan and buffer ownership is released.
+   Single-block and multiblock requests share grant/reclaim admission; normalized
+   PAs reserve disk-free tails under that group owner, and retained PA leases
+   exclude pressure reclaim until their original allocation context retires.
+   Physical mapping removal owns block-quota release; final inode deletion owns
+   inode-quota release. Final inode-slot release encodes zero allocation sectors
+   through the same count codec as mapping and xattr publication, including
+   high count words and huge-file units. The journal superblock defines full and fast-log boundaries.
+   A sealed checkpoint pass retains one journal mapping/header through home
+   writes and tail retirement; failure restores pending ownership without reclamation.
+   Checkpoint target selection borrows newest retained block images; the shared
+   request coalescer copies only selected payloads into bounded device runs.
+   Owned runs transfer into the canonical journal request builder without a
+   second payload copy; synchronous body submission returns its buffer for reuse.
+   Mount recovery validates the logical prefix before applying the full log.
+   Ext4 resolves its committed inode, directory and extent records through
+   the allocation and metadata owners before retiring the recovery anchor.
+   Read-only remount retains recovery markers when orphan slots remain and
+   reports failed recovery qualification without reopening writer admission.
+   Frozen snapshots may retain orphan slots with a checkpointed clean journal.
+   VFS `InodeHold` owns counted inode acquisition and transfer across lookup,
+   creation, root, device factory and dentry publication. Physical Arc/Weak
+   observations are distinct. Last-put and checked acquisition share per-inode
+   state exclusion; recycled cache/writeback entries retire by allocation identity.
+   File-backed mappings retain their original File; MM retires removed VMAs and
+   failed incoming backings after write-lock, page-table and TLB work completes.
+   CPU-mask publication owns writer IRQ exclusion through the common HAL
+   local interrupt primitives; architecture IRQ gates use those same primitives.
+   Every writable ext4 superblock starts its running transaction
+   through the same mount lifecycle. Commit pins its data dependencies and
+   releases journal admission before waiting for mapping I/O. The block layer
+   owns media read-only capability and durability barriers. Device poll callbacks
+   run outside epoll interest and item spinlocks.
+9d. Architecture exception entry passes its stack-owned frame through fault
+    resolution; syscall user frames are derived from the task's kernel stack.
+    `sched::Task` owns kernel-fault recursion across sleep and migration.
+    MM prepares page-table allocations before taking the installation lock;
+    failed installation and fork retain no unpublished frame ownership.
+    Per-CPU clockevent bringup precedes sleepable boot work. The idle owner
+    masks interrupts before its final reschedule test and architecture park.
 10. `crates/drivers/drv-simplefb` owns firmware-framebuffer validation after
     handoff, WC mapping, format conversion, and fbdev/fbcon lifetime. Boot
     parsers only populate `BootInfo.framebuffer`; `kmain` only sequences the
@@ -348,8 +527,9 @@ must use grouped paths from day one.
     other crate keeps heap block state.
 
 26. `exec::vdso` owns complete auxiliary ELF image publication through `vmm`;
-    `syscalls::vdso` supplies the current address space, native image and data
-    page. `elf` owns parsing; syscall tests inspect both shipped image backings.
+    it publishes the ARM signal restorer in the target mm. PID 1 and execve
+    pass their new mm to the same native image/data-page adapter.
+    `elf` owns dynamic symbol resolution. Mapping tests cover both images.
 
 27. `sched::live::ptrace_attach` owns authorized trace relationship publication
     and initial attach signal routing through the canonical signal sender;
@@ -556,3 +736,7 @@ Temporary exceptions are allowed only with:
    crates first and old crates later?
 3. CI heuristic for adapter scope: LOC cap only, or AST-based rule
    (stateful type definitions + public mutating functions)?
+
+Per-task deferred callbacks and notification reasons belong to `sched::task_work` (`13§20`). Landlock and I/O own their payloads and cancellation receipts; both use the same task-work dispatcher. General workqueues own arbitrary process-context work and cannot substitute a worker identity for a live submitting task. Final resource cleanup uses task work or the shared pool through preallocated admission. Atomic producers stage reserved worker admission for the existing process-only handoff; that handoff never executes filesystem callbacks. Bounded queue refusal must never cause inline teardown under caller locks.
+
+Scheduler group publication, logical task/child uses and physical retirement belong to `sched::task_group` (`13§21`). Cgroup namespace visibility remains in `cgroup`; its membership writer spans scheduler assignment. Plain descriptor observers cannot destroy runqueue resources. Cold-CPU publication revalidates the private hierarchy under the same registry exclusion.

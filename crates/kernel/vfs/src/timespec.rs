@@ -2,8 +2,9 @@
 //! timestamp representation.
 //!
 //! File times are `time64_t tv_sec` (a SIGNED 64-bit second count)
-//! plus an unsigned sub-second `tv_nsec` in `[0, NSEC_PER_SEC)`, and the inode
-//! keeps them as the `i_atime_sec`/`i_atime_nsec` field pair.
+//! plus an unsigned nanosecond field. User-supplied instants have a normalized
+//! nanosecond field. Inode metadata retains the fields supplied by the filesystem
+//! for stat and writeback, including noncanonical subsecond values.
 //! Pre-epoch times are ordinary and legal: timestamp validation
 //! checks only `tv_nsec`, never `tv_sec`, so
 //! `utimensat(..., {.tv_sec = -1000000})` succeeds — `tar`/`rsync`/`cp -p`
@@ -16,7 +17,7 @@
 //!
 //! Field order is `sec` then `nsec` so the derived `Ord` IS
 //! `timespec64_compare` — seconds first (signed), then the sub-second field
-//! (which the [`Timespec64::new`] normalization keeps in range).
+//! (compared as stored).
 
 /// Nanoseconds per second as the sub-second field's own type. # C: O(1)
 pub const NSEC_PER_SEC: u32 = 1_000_000_000;
@@ -38,8 +39,8 @@ pub const NSEC_PER_USEC: i64 = 1_000;
 pub const SECS_PER_DAY: i64 = 24 * 60 * 60;
 
 /// `struct timespec64` — a wall-clock instant relative to the Unix epoch.
-/// `sec` is signed (pre-1970 is legal); `nsec` is always in
-/// `[0, NSEC_PER_SEC)`.
+/// Clock and arithmetic constructors produce normalized instants. Filesystem
+/// timestamps may retain the original on-disk nanosecond field.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
 pub struct Timespec64 {
     pub sec: i64,
@@ -56,9 +57,8 @@ impl Timespec64 {
     /// See [`Self::MIN`]. # C: O(1)
     pub const MAX: Self = Self { sec: i64::MAX, nsec: NSEC_PER_SEC - 1 };
 
-    /// Construct from an already-normalized pair. `nsec` at or above
-    /// `NSEC_PER_SEC` would break the derived ordering, so it is folded into
-    /// `sec` here rather than trusted. # C: O(1)
+    /// Normalize an instant by carrying whole seconds from the nanosecond field.
+    /// # C: O(1)
     pub const fn new(sec: i64, nsec: u32) -> Self {
         if nsec < NSEC_PER_SEC { return Self { sec, nsec }; }
         let carry = (nsec / NSEC_PER_SEC) as i64;

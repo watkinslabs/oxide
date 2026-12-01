@@ -4,9 +4,10 @@
 // static atomics initialised by the boot path. v1 scope: 4 KiB
 // leaves only; huge-leaf walker support is a follow-up.
 
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use hal::{kassert, pt_walker, MmuOps, Pa, PageFlags, PageSize, Va};
 use hal::pt_walker::PtWalker;
+use hal::table_frames::alloc_frame;
 use sync::{PageTable, Spinlock};
 use crate::vmm::PtWalkerArm;
 
@@ -19,7 +20,6 @@ const PAGE_BYTES_2M: u64 = 2 * 1024 * 1024;
 const PAGE_BYTES_1G: u64 = 1024 * 1024 * 1024;
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
-static FRAME_ALLOC: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 // TTBR1_EL1 is one shared kernel page-table tree on every CPU.  A table walk
 // can allocate and link intermediate tables, so two CPUs must not walk it
@@ -43,28 +43,6 @@ pub unsafe fn set_hhdm_offset(offset: u64) {
 /// # C: O(1)
 pub fn hhdm_offset() -> u64 {
     HHDM_OFFSET.load(Ordering::Acquire)
-}
-
-/// Set the typed page-table allocator. `root_pa == 0` creates a root;
-/// otherwise the argument names the exact owning address-space root for an
-/// intermediate table frame.
-/// # SAFETY: caller is the boot path; `f` lives for the rest of
-/// the kernel's lifetime; single-CPU; no concurrent MmuOps users.
-/// # C: O(1)
-pub unsafe fn set_frame_alloc(f: fn(u64) -> Option<u64>) {
-    let p = f as *const () as *mut ();
-    let prev = FRAME_ALLOC.swap(p, Ordering::Release);
-    kassert!(prev.is_null() || prev == p, "MmuOps frame alloc double-init mismatch");
-}
-
-fn alloc_frame(root_pa: u64) -> Option<u64> {
-    let p = FRAME_ALLOC.load(Ordering::Acquire);
-    if p.is_null() { return None; }
-    // SAFETY: only `set_frame_alloc` writes this slot, and it only
-    // accepts `fn(u64) -> Option<u64>` values. The transmute back to
-    // the same type is sound.
-    let f: fn(u64) -> Option<u64> = unsafe { core::mem::transmute(p) };
-    f(root_pa)
 }
 
 /// Captured kernel-half page-table base — TTBR1_EL1 at boot. arm
@@ -267,7 +245,7 @@ impl MmuOps for ArmMmu {
     /// instead of the active TTBR0/TTBR1. Used by `AddressSpace::fork`
     /// per docs/11§7 for child PT population.
     /// # SAFETY: per trait contract.
-    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa> {
+    unsafe fn map_at(root_pa: u64, va: Va, pa: Pa, flags: PageFlags, size: PageSize, spare: &mut Option<u64>) -> Result<(), hal::pt_walker::WalkErr> {
         // Child TTBR0 roots are distinct from TTBR1, but a global guard is
         // still required here: a root may be inspected by fault/teardown
         // paths while it is populated, and this keeps all Arm walkers under
@@ -282,18 +260,13 @@ impl MmuOps for ArmMmu {
         };
         kassert!(va.0 % page_bytes == 0, "MmuOps::map_at va misaligned");
         kassert!(pa.0 % page_bytes == 0, "MmuOps::map_at pa misaligned");
-        let mut alloc = || alloc_frame(root_pa);
+        let mut alloc = || spare.take();
         // SAFETY: per trait contract — caller asserts root_pa is a kernel-owned PT root + holds the per-AS PT lock; HHDM covers PT memory; alloc_frame returns kernel-owned frames.
-        let r = unsafe {
+        unsafe {
             pt_walker::map_at_level_with_root::<PtWalkerArm, _>(
                 root_pa, va.0, leaf_level, leaf, hhdm, &mut alloc,
             )
-        };
-        // Fork builds a FRESH child root → slot always empty → never displaces
-        // (a present leaf trips the kassert). Return `None`; the `Option<Pa>`
-        // only keeps `map_at` symmetric with `map`. Mirrors x86.
-        kassert!(r.is_ok(), "MmuOps::map_at walker failure");
-        None
+        }
     }
 
     unsafe fn move_leaf_4k_at(root_pa: u64, old: Va, new: Va)
@@ -326,6 +299,12 @@ impl MmuOps for ArmMmu {
                 root_pa, va.0, hhdm, || alloc_frame(root_pa),
             )
         }
+    }
+
+    unsafe fn fault_slot_available(root: u64, va: Va, size: PageSize, protected: bool) -> bool {
+        let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
+        // SAFETY: the caller holds the target root stable under its page-table lock.
+        hhdm != 0 && unsafe { pt_walker::fault_slot_available::<PtWalkerArm>(root, va.0, hhdm, size, protected) }
     }
 
     fn swap_entry_at(root_pa: u64, va: Va) -> Option<hal::pt_walker::SwapEntry> {

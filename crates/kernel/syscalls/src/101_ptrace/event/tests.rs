@@ -91,9 +91,15 @@ fn an_unreported_clone_leaves_the_child_untraced() {
 fn an_auto_attached_child_rests_at_sigstop_or_event_stop_by_seize_mode() {
     let classic = InheritedTrace { tracer: 1, opts: 0, seized: false };
     let seized  = InheritedTrace { tracer: 1, opts: 0, seized: true };
-    assert_eq!(classic.child_stop_code(), SIGSTOP);
-    assert_eq!(seized.child_stop_code(), uapi::event_stop_code(uapi::EVENT_STOP));
-    assert_eq!(uapi::event_of_stop_code(seized.child_stop_code()), uapi::EVENT_STOP);
+    use core::sync::atomic::Ordering;
+    for trace in [classic, seized] {
+        let child = sched::Task::new(40, "child", sched::SchedClass::Normal { weight: 1024 });
+        trace.arm_child_stop(&child);
+        assert_eq!(child.security.jobctl.load(Ordering::Acquire) & sched::jobctl::TRAP_STOP != 0, trace.seized);
+        assert_eq!(child.sigpending.load(Ordering::Acquire) & sched::Signum::Sigstop.bit() != 0, !trace.seized);
+        assert!(!child.security.stop_pending.load(Ordering::Acquire));
+        assert_eq!(child.security.stop_code.load(Ordering::Acquire), 0);
+    }
 }
 
 #[test]

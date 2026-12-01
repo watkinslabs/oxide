@@ -131,18 +131,7 @@ core::arch::global_asm!(
     "    stp  x27, x28, [sp, #0x110]",
     "    mrs  x0,  esr_el1",
     "    mrs  x1,  far_el1",
-    "    mrs  x2,  elr_el1",
-    // The default handler only returns for a fault that was resolved. Save
-    // x30 before using it as an ABI argument; the handled path restores every
-    // user register from this frame before eret (docs/54§1.6).
-    "    ldr  x3,  [sp, #160]",
-    "    mrs  x4,  sp_el0",
-    "    mov  x5,  x8",
-    "    mov  x6,  x26",
-    // 8th arg = this frame's base. A handler that redirects the post-eret PC
-    // (the exception-table fixup) patches the frame's ELR slot, since the
-    // `kernel_exit` restore below would discard a live-register write.
-    "    mov  x7,  sp",
+    "    mov  x2,  sp",                    // interrupted frame, valid through eret
     // Linux `el0_da` restores DAIF_PROCCTX, while `el1_abort` inherits the
     // interrupted kernel state. Do the same for instruction/data aborts whose
     // saved SPSR had IRQ unmasked; every other synchronous exception remains

@@ -17,9 +17,9 @@ const INO_MODULE_ATTR: Ino = crate::ids::MODULE_ATTR;
 
 struct ModuleRootOps;
 impl InodeOps for ModuleRootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let snap = find_module(name).ok_or(VfsError::Enoent)?;
-        Ok(make_module_dir(snap))
+        Ok(vfs::InodeHold::adopt(make_module_dir(snap)))
     }
 }
 impl FileOps for ModuleRootOps {
@@ -33,15 +33,15 @@ impl FileOps for ModuleRootOps {
 struct ModuleDirData { snap: ModuleSnapshot }
 struct ModuleDirOps;
 impl InodeOps for ModuleDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ModuleDirData>().ok_or(VfsError::Einval)?;
         match name {
-            "parameters" => Ok(make_param_dir(d.snap.clone())),
-            "initstate"  => Ok(attr(initstate_body(&d.snap))),
-            "refcnt"     => Ok(attr(line_usize(d.snap.refcnt))),
-            "taint"      => Ok(attr(line_u64_hex(d.snap.taints))),
-            "license"    => Ok(attr(line_str(d.snap.license.as_deref().ok_or(VfsError::Enoent)?))),
-            "vermagic"   => Ok(attr(line_str(d.snap.vermagic.as_deref().ok_or(VfsError::Enoent)?))),
+            "parameters" => Ok(vfs::InodeHold::adopt(make_param_dir(d.snap.clone()))),
+            "initstate"  => Ok(vfs::InodeHold::adopt(attr(initstate_body(&d.snap)))),
+            "refcnt"     => Ok(vfs::InodeHold::adopt(attr(line_usize(d.snap.refcnt)))),
+            "taint"      => Ok(vfs::InodeHold::adopt(attr(line_u64_hex(d.snap.taints)))),
+            "license"    => Ok(vfs::InodeHold::adopt(attr(line_str(d.snap.license.as_deref().ok_or(VfsError::Enoent)?)))),
+            "vermagic"   => Ok(vfs::InodeHold::adopt(attr(line_str(d.snap.vermagic.as_deref().ok_or(VfsError::Enoent)?)))),
             _ => Err(VfsError::Enoent),
         }
     }
@@ -71,10 +71,10 @@ fn module_entries(s: &ModuleSnapshot) -> Vec<(&'static str, FileType)> {
 struct ParamDirData { snap: ModuleSnapshot }
 struct ParamDirOps;
 impl InodeOps for ParamDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<ParamDirData>().ok_or(VfsError::Einval)?;
         let p = d.snap.params.iter().find(|p| p.name == name).ok_or(VfsError::Enoent)?;
-        Ok(make_body_inode(param_body(p), attr_ino(name)))
+        Ok(vfs::InodeHold::adopt(make_body_inode(param_body(p), attr_ino(name))))
     }
 }
 impl FileOps for ParamDirOps {

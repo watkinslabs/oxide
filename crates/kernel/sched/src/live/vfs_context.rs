@@ -13,11 +13,11 @@ pub struct VfsLookupContext {
 /// been installed. # C: O(1)
 pub fn current_vfs_lookup_context() -> Option<VfsLookupContext> {
     let task = super::current()?;
-    let snapshot = task.fs_context_snapshot();
-    let root = snapshot.root_vfs()?;
-    if root.mnt_id == vfs::mount::MNT_ID_NONE { return None; }
-    let start = snapshot.cwd_vfs()
-        .filter(|path| path.mnt_id != vfs::mount::MNT_ID_NONE)
+    let (root, cwd) = task.fs_context()?.path_pair();
+    let root = root?;
+    if root.mnt_id() == vfs::mount::MNT_ID_NONE { return None; }
+    let start = cwd
+        .filter(|path| path.mnt_id() != vfs::mount::MNT_ID_NONE)
         .unwrap_or_else(|| root.clone());
     Some(VfsLookupContext { start, root, beneath: true })
 }

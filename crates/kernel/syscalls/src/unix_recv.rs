@@ -64,7 +64,7 @@ fn wait_nonblock_after(sock: &Arc<InetSocket>, nonblock: bool, flags: u64, deadl
     } else { Ok(WaitOutcome::Retry) }
 }
 
-fn finish(sock: &Arc<InetSocket>, user: &RecvUser, files: alloc::vec::Vec<Arc<vfs::File>>,
+fn finish(sock: &Arc<InetSocket>, user: &RecvUser, files: alloc::vec::Vec<vfs::FileRef>,
     carried: Option<net::unix_sock::MsgCred>, flags: u64, out_flags: u32, name: &[u8])
     -> Result<(), i64>
 {
@@ -73,7 +73,7 @@ fn finish(sock: &Arc<InetSocket>, user: &RecvUser, files: alloc::vec::Vec<Arc<vf
 
 /// `SO_INQ` is an AF_UNIX stream option, so only the stream arm can publish a
 /// remaining-bytes control message. # C: O(files + faults)
-fn finish_inq(sock: &Arc<InetSocket>, user: &RecvUser, files: alloc::vec::Vec<Arc<vfs::File>>,
+fn finish_inq(sock: &Arc<InetSocket>, user: &RecvUser, files: alloc::vec::Vec<vfs::FileRef>,
     carried: Option<net::unix_sock::MsgCred>,
     inq: Option<net::sock_opts::inq::InqCmsg>, flags: u64, out_flags: u32, name: &[u8])
     -> Result<(), i64> {

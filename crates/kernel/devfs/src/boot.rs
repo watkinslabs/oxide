@@ -6,7 +6,6 @@
 //! rootfs ext4 files (`tools/xtask/src/rootfs_etc.rs`), so devfs owns
 //! `/dev` only and the directory-overlay machinery is gone.
 use alloc::sync::Arc;
-use vfs::InodeRef;
 use crate::register;
 use crate::uapi;
 
@@ -87,16 +86,16 @@ pub fn try_populate_defaults() -> drv::KResult<()> {
     // f_op; this covers the mknod'd-node path (Linux `chr_dev_init`). Idempotent
     // (register_chrdev overwrites the major's regions).
     vfs::register_chrdev(uapi::MEM_MAJOR, Arc::new(crate::misc::MemCharDevOps));
-    add_pseudo_dev("mem", "null", uapi::MEM_NULL,  Arc::new(|| crate::misc::make_null_inode()))?;
-    add_pseudo_dev("mem", "kmsg", uapi::MEM_KMSG, Arc::new(|| crate::misc::make_kmsg_inode()))?;
-    add_pseudo_dev("mem", "zero", uapi::MEM_ZERO,  Arc::new(|| crate::misc::make_zero_inode()))?;
-    add_pseudo_dev("mem", "full", uapi::MEM_FULL,  Arc::new(|| crate::misc::make_full_inode()))?;
-    add_pseudo_dev("mem", "random",  uapi::MEM_RANDOM, Arc::new(|| crate::misc::make_random_inode()))?;
-    add_pseudo_dev("mem", "urandom", uapi::MEM_URANDOM, Arc::new(|| crate::misc::make_urandom_inode()))?;
-    add_pseudo_dev("misc", "autofs", uapi::MISC_AUTOFS, Arc::new(|| crate::misc::make_autofs_inode()))?;
-    add_pseudo_dev("misc", "loop-control", uapi::MISC_LOOP_CONTROL, Arc::new(|| crate::misc::make_loop_control_inode()))?;
-    let sym = |target: &'static [u8], ino: u64| -> InodeRef {
-        crate::misc::make_symlink_inode(target, ino)
+    add_pseudo_dev("mem", "null", uapi::MEM_NULL,  Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_null_inode())))?;
+    add_pseudo_dev("mem", "kmsg", uapi::MEM_KMSG, Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_kmsg_inode())))?;
+    add_pseudo_dev("mem", "zero", uapi::MEM_ZERO,  Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_zero_inode())))?;
+    add_pseudo_dev("mem", "full", uapi::MEM_FULL,  Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_full_inode())))?;
+    add_pseudo_dev("mem", "random",  uapi::MEM_RANDOM, Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_random_inode())))?;
+    add_pseudo_dev("mem", "urandom", uapi::MEM_URANDOM, Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_urandom_inode())))?;
+    add_pseudo_dev("misc", "autofs", uapi::MISC_AUTOFS, Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_autofs_inode())))?;
+    add_pseudo_dev("misc", "loop-control", uapi::MISC_LOOP_CONTROL, Arc::new(|| vfs::InodeHold::adopt(crate::misc::make_loop_control_inode())))?;
+    let sym = |target: &'static [u8], ino: u64| -> vfs::InodeHold {
+        vfs::InodeHold::adopt(crate::misc::make_symlink_inode(target, ino))
     };
     register("/dev/stdin",  sym(b"/proc/self/fd/0", uapi::INO_STDIN));
     register("/dev/stdout", sym(b"/proc/self/fd/1", uapi::INO_STDOUT));

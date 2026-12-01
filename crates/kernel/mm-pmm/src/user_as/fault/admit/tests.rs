@@ -36,3 +36,10 @@ fn a_protection_fault_never_grows_the_stack() {
     assert_eq!(admitted.err(), Some(Error::Inval));
     assert!(!grew.get());
 }
+
+#[test]
+fn a_dump_hole_never_grows_the_stack() {
+    let admitted = fault_vma(FaultKind::NotPresent { access: FaultAccess::Dump },
+        || false, || panic!("dump lookup must not expand a VMA"));
+    assert_eq!(admitted.err(), Some(Error::Inval));
+}

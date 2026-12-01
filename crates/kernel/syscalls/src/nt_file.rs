@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec;
 use syscall::errno::Errno;
 use syscall::nt::{NtCall, NtCreateFileRequest, NtFileCall, NtFileIoRequest, NtOpenFileRequest, NtService};
-use crate::nt_file_policy::CreateDisposition;
+use crate::nt_file_policy::{CreateDisposition, FILE_OBJECTID_BUFFER_SIZE};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
@@ -70,10 +70,6 @@ const FSCTL_PIPE_LISTEN: u32 = 0x0011_0008;
 const FSCTL_PIPE_PEEK: u32 = 0x0011_000c;
 const FSCTL_PIPE_TRANSCEIVE: u32 = 0x0011_0014;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
-/// `FILE_OBJECTID_BUFFER`: four sixteen-byte identifiers. Only the first is
-/// derived from anything; a loader compares whole buffers to decide whether
-/// two names it opened are the same file.
-const FILE_OBJECTID_BUFFER_SIZE: usize = 64;
 const STATUS_PENDING: u64 = 0x0000_0103;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const STATUS_PIPE_CONNECTED: u64 = 0xc000_00b2;
@@ -142,13 +138,12 @@ pub(crate) fn read_registry_hive(cur: &sched::Task, attributes: u64) -> Result<a
     let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
         crate::nt_path::windows_lookup_flags())
         .map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
-    if lookup.inode.file_type() != vfs::FileType::Regular { return Err(STATUS_INVALID_PARAMETER); }
-    let stat = vfs::generic_fillattr(&lookup.inode, &vfs::IDENTITY);
+    if lookup.inode().file_type() != vfs::FileType::Regular { return Err(STATUS_INVALID_PARAMETER); }
+    let stat = vfs::generic_fillattr(lookup.inode(), &vfs::IDENTITY);
     let length = usize::try_from(stat.size).map_err(|_| STATUS_INVALID_PARAMETER)?;
     if length == 0 || length > REGISTRY_HIVE_MAX_BYTES { return Err(STATUS_INVALID_PARAMETER); }
     let Some(cred) = crate::pathresolve::file_cred_for(cur) else { return Err(STATUS_ACCESS_DENIED); };
-    let file = vfs::file::open_file_at(lookup.inode, lookup.dentry, vfs::OpenFlags::O_RDONLY,
-        lookup.mnt_id, cred, None).map_err(|_| STATUS_ACCESS_DENIED)?;
+    let file = vfs::file::open_file_path(&lookup, vfs::OpenFlags::O_RDONLY, cred, None).map_err(|_| STATUS_ACCESS_DENIED)?;
     let mut bytes = alloc::vec![0; length];
     let mut at = 0;
     while at < bytes.len() {
@@ -259,9 +254,7 @@ fn file_object_id(object: &alloc::sync::Arc<sched::nt_object::NtObject>, io_stat
     if (output_length as usize) < FILE_OBJECTID_BUFFER_SIZE { return STATUS_BUFFER_TOO_SMALL; }
     if output == 0 { return STATUS_INVALID_PARAMETER; }
     let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-    let mut out = [0u8; FILE_OBJECTID_BUFFER_SIZE];
-    out[0..8].copy_from_slice(&stat.fsid.to_le_bytes());
-    out[8..16].copy_from_slice(&stat.ino.to_le_bytes());
+    let out = crate::nt_file_policy::object_id_buffer(&stat);
     if uaccess::copy_to_user(output, &out).is_err() { return STATUS_ACCESS_VIOLATION; }
     if uaccess::put_user_u64(io_status, STATUS_SUCCESS).is_err()
         || put_io_status_information(io_status, FILE_OBJECTID_BUFFER_SIZE as u64).is_err() {
@@ -513,15 +506,15 @@ fn query_attributes(cur: &sched::Task, attributes: u64, information: u64) -> u64
     let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
         crate::nt_path::windows_lookup_flags());
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
-    let file_type = vp.inode.file_type();
+    let file_type = vp.inode().file_type();
     if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let stat = vfs::generic_fillattr(vp.inode.as_ref(), &vfs::IDENTITY);
+    let stat = vfs::generic_fillattr(vp.inode().as_ref(), &vfs::IDENTITY);
     let mut out = [0u8; 40];
     put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
     put_i64(&mut out, 8, filetime(stat.atime));
     put_i64(&mut out, 16, filetime(stat.mtime));
     put_i64(&mut out, 24, filetime(stat.ctime));
-    let file_attributes = vp.inode.windows_attributes().raw();
+    let file_attributes = vp.inode().windows_attributes().raw();
     out[32..36].copy_from_slice(&file_attributes.to_ne_bytes());
     if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
@@ -533,9 +526,9 @@ fn query_full_attributes(cur: &sched::Task, attributes: u64, information: u64) -
     let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
         crate::nt_path::windows_lookup_flags());
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
-    let file_type = vp.inode.file_type();
+    let file_type = vp.inode().file_type();
     if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let stat = vfs::generic_fillattr(vp.inode.as_ref(), &vfs::IDENTITY);
+    let stat = vfs::generic_fillattr(vp.inode().as_ref(), &vfs::IDENTITY);
     let mut out = [0u8; 56];
     put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
     put_i64(&mut out, 8, filetime(stat.atime));
@@ -543,7 +536,7 @@ fn query_full_attributes(cur: &sched::Task, attributes: u64, information: u64) -
     put_i64(&mut out, 24, filetime(stat.ctime));
     put_i64(&mut out, 32, stat.size as i64);
     put_i64(&mut out, 40, stat.size as i64);
-    let file_attributes = vp.inode.windows_attributes().raw();
+    let file_attributes = vp.inode().windows_attributes().raw();
     out[48..52].copy_from_slice(&file_attributes.to_ne_bytes());
     if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
@@ -724,9 +717,9 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     if options & FILE_NON_DIRECTORY_FILE != 0 && path.ends_with('/') { return STATUS_INVALID_PARAMETER; }
     let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path,
         crate::nt_path::windows_lookup_flags());
-    let (inode, dentry, mnt_id, created) = match lookup {
+    let (resolved, created) = match lookup {
         Ok(_vp) if disposition.rejects_existing() => return STATUS_OBJECT_NAME_COLLISION,
-        Ok(vp) => (vp.inode, vp.dentry, vp.mnt_id, false),
+        Ok(vp) => (vp, false),
         Err(rv) if disposition.allows_missing() && rv == -(Errno::Enoent.as_i32() as i64) => {
             let mut parent_flags = crate::nt_path::windows_lookup_flags();
             parent_flags.parent = true;
@@ -737,8 +730,12 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &crate::pathresolve::current_cred(), umask: cur.umask() as u16 };
             let mode = crate::nt_file_policy::creation_mode(file_attributes,
                 options & FILE_DIRECTORY_FILE != 0);
-            match vfs::vfs_create_at(&parent, &name, mode, &ctx) {
-                Ok((inode, dentry)) => (inode, dentry, parent.mnt_id, true),
+            match vfs::vfs_open_create_at(
+                &parent, &name, mode, &ctx, disposition.rejects_existing(),
+            ) {
+                Ok((inode, dentry, was_created)) => {
+                    (parent.with_dentry(dentry, inode, None), was_created)
+                }
                 Err(error) => return crate::nt_file_policy::status_from_errno(-(error as i64)),
             }
         }
@@ -747,7 +744,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     // A name that turns out to be a directory is opened read-only even when
     // write access was asked for; the reference reaches the same result by
     // retrying the failed writable open.
-    let is_directory = inode.file_type() == vfs::FileType::Directory;
+    let is_directory = resolved.inode().file_type() == vfs::FileType::Directory;
     // The directory options are answered from what the name turned out to be,
     // never from its spelling.
     if let Some(status) = crate::nt_file_status::directory_option_status(options, is_directory) { return status; }
@@ -757,11 +754,11 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             flags = vfs::OpenFlags::O_RDONLY | directory;
         }
     }
-    if let Some(rv) = crate::open_common::enforce_open_perm(&inode, mnt_id, flags.bits(), created) {
+    if let Some(rv) = crate::open_common::enforce_open_perm(&resolved, flags.bits(), created) {
         return crate::nt_file_policy::status_from_errno(rv);
     }
     let Some(cred) = crate::pathresolve::file_cred_for(cur) else { return STATUS_ACCESS_DENIED; };
-    let Ok(file) = vfs::file::open_file_at(inode, dentry, flags, mnt_id, cred, None) else {
+    let Ok(file) = vfs::file::open_file_path(&resolved, flags, cred, None) else {
         return STATUS_ACCESS_DENIED;
     };
     let rollback = if created {
@@ -1087,7 +1084,7 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         }
         if ia.valid != 0 {
             let cred = crate::pathresolve::current_cred();
-            if vfs::notify_change_mnt(file.inode(), file.mnt_id(), &mut ia, &cred,
+            if vfs::notify_change_path(&vfs::VfsPath::from_file(&file), &mut ia, &cred,
                                       vfs::inode_times::realtime_now_ns()).is_err() {
                 return STATUS_ACCESS_DENIED;
             }

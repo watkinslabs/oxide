@@ -58,7 +58,7 @@ fn regular_inode() -> InodeRef {
 }
 
 /// A distinct open file description on `ino` — what a second `open(2)` yields.
-fn open_description(ino: &InodeRef, flags: OpenFlags) -> Arc<File> {
+fn open_description(ino: &InodeRef, flags: OpenFlags) -> vfs::FileRef {
     File::new(Arc::clone(ino), Dentry::new_root(Arc::clone(ino)), flags)
 }
 
@@ -98,7 +98,7 @@ fn shared_locks_stack_and_upgrade_release_is_non_atomic() {
     // Linux `flock_lock_inode` deletes the caller's lock BEFORE conflict
     // detection, so a failed upgrade leaves the caller holding nothing.
     assert_eq!(flock(&first, LOCK_EX | LOCK_NB), eagain());
-    assert_eq!(ino.file_lock_context().flock_kind(Arc::as_ptr(&first) as *const u8 as usize), None,
+    assert_eq!(ino.file_lock_context().flock_kind(first.identity()), None,
         "a blocked upgrade must not leave the old shared lock behind");
     assert_eq!(flock(&second, LOCK_UN), 0);
     assert_eq!(flock(&first, LOCK_EX | LOCK_NB), 0);
@@ -156,7 +156,12 @@ fn last_reference_drop_releases_the_lock() {
 
     assert_eq!(flock(&holder, LOCK_EX), 0);
     assert_eq!(flock(&contender, LOCK_EX | LOCK_NB), eagain());
-    drop(holder); // Linux `__fput` → `locks_remove_file`
+    let owner = holder.identity();
+    drop(holder);
+    assert_eq!(ino.file_lock_context().flock_kind(owner), Some(vfs::FlockKind::Exclusive));
+    assert_eq!(flock(&contender, LOCK_EX | LOCK_NB), eagain());
+    vfs::file::drain_delayed_files();
+    assert_eq!(ino.file_lock_context().flock_kind(owner), None);
     assert_eq!(flock(&contender, LOCK_EX | LOCK_NB), 0,
         "the final close of a description must release its BSD lock");
 }
@@ -176,16 +181,17 @@ fn last_reference_drop_wakes_parked_contenders() {
     assert_eq!(flock(&holder, LOCK_EX), 0);
 
     let expected = ino.file_lock_context().wait_key() as u64;
+    vfs::file::drain_delayed_files();
     WOKEN_KEY.store(0, Ordering::Release);
     vfs::set_file_lock_wait_hooks(noop_park, noop_schedule, record_wake, never_interrupted);
     drop(holder);
+    let before_release = WOKEN_KEY.load(Ordering::Acquire);
+    vfs::file::drain_delayed_files();
     vfs::clear_file_lock_wait_hooks();
 
-    // Linux `locks_delete_lock_ctx` → `locks_wake_up_blocks`: releasing a lock
-    // at final close MUST wake blocked flock(2) callers, or they sleep forever
-    // waiting on a holder that no longer exists.
+    assert_eq!(before_release, 0, "contenders wait for the deferred unlock");
     assert_eq!(WOKEN_KEY.load(Ordering::Acquire), expected,
-        "File::Drop must wake the inode's file-lock wait key after releasing the flock");
+        "releasing the flock wakes the inode lock context's waiters");
 }
 
 #[test]

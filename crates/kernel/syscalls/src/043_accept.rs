@@ -64,7 +64,7 @@ fn accept_common(args: &SyscallArgs, flags: u64) -> i64 {
     let acc_flags = match parsed {
         Ok(f) => f, Err(e) => { fdt.put_unused_fd(slot); return -(e.as_i32() as i64); }
     };
-    let publish = |file: Arc<vfs::File>| { fdt.fd_install(slot, file); slot as i64 };
+    let publish = |file: vfs::FileRef| { fdt.fd_install(slot, file); slot as i64 };
     let (file, sock) = match target {
         // `accept_route` refuses a netlink accept before this point.
         Routed::Netlink(_) => { fdt.put_unused_fd(slot); return -(Errno::Eopnotsupp.as_i32() as i64); }
@@ -167,7 +167,7 @@ fn accept_common(args: &SyscallArgs, flags: u64) -> i64 {
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
         Some(cred) => cred, None => refuse!(-(Errno::Esrch.as_i32() as i64)),
     };
-    let file = vfs::File::new_at(inode, dentry, fl, 0, file_cred);
+    let file = vfs::File::new_anonymous(inode, dentry, fl, file_cred);
     if let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) {
         net::bind_file(&file, &sock);
     }
@@ -199,7 +199,7 @@ fn accepted_peer_sockaddr(sock: &net::sock::InetSocket) -> EncodedSockaddr {
 /// will occupy is already reserved by the caller.
 /// # C: O(1) per accept
 fn vsock_accept_file(vs: &Arc<net::vsock_socket::VsockSocket>, addr_p: u64, len_p: u64,
-                     nonblock: bool, acc_flags: AcceptFlags) -> Result<Arc<vfs::File>, i64> {
+                     nonblock: bool, acc_flags: AcceptFlags) -> Result<vfs::FileRef, i64> {
     let listener = vs.listener_for_accept()
         .map_err(crate::net_errno::errno_from_neterr)?;
     let conn = loop {

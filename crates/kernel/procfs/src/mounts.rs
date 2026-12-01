@@ -61,12 +61,12 @@ fn task_mount_context(tid_opt: Option<u32>) -> Option<(vfs::mntns::MntNamespaceR
     match tid_opt {
         None => sched::live::current().and_then(|task| {
             let namespace = task.mount_namespace_snapshot()?;
-            Some((namespace, root_prefix_for_task(task)))
+            Some((namespace, root_prefix(&task.fs_context_snapshot()?)))
         }),
         Some(tid) => sched::live::registry::lookup(tid)
             .and_then(|task| {
                 let namespace = task.mount_namespace_snapshot()?;
-                Some((namespace, root_prefix_for_task(task.as_ref())))
+                Some((namespace, root_prefix(&task.fs_context_snapshot()?)))
             }),
     }
 }
@@ -94,12 +94,11 @@ fn build_mounts(namespace: &vfs::mntns::MntNamespaceRef, root_prefix: Option<&st
     s.into_bytes()
 }
 
-fn root_prefix_for_task(cur: &sched::Task) -> Option<String> {
-    let snapshot = cur.fs_context_snapshot();
+fn root_prefix(snapshot: &sched::task::FsContextSnapshot) -> Option<String> {
     let root_s = snapshot.root();
     if root_s == "/" { return None; }
     let rv = snapshot.root_vfs()?;
-    let prefix = vfs::mount::render_path_for_mount(rv.mnt_id, &rv.dentry);
+    let prefix = vfs::mount::render_path_for_mount(rv.mnt_id(), rv.dentry());
     if prefix == "/" { None } else { Some(prefix) }
 }
 
@@ -178,9 +177,10 @@ fn build_mountinfo(namespace: &vfs::mntns::MntNamespaceRef, root_prefix: Option<
             census.opts += t_src - t_opts;
             census.src  += t_fmt - t_src;
         }
+        let (major, minor) = m.sb().device_number();
         let _ = write!(s,
-            "{} {} 0:{} {} {} {}{} - {} {} {}\n",
-            id, parent, id, root, mp, opts, opt, name, src, sb_opts,
+            "{} {} {}:{} {} {} {}{} - {} {} {}\n",
+            id, parent, major, minor, root, mp, opts, opt, name, src, sb_opts,
         );
         #[cfg(feature = "debug-mntcost")]
         { census.fmt += crate::mnt_cost::now_ns() - t_fmt; }

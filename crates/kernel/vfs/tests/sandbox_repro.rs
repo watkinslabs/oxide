@@ -25,7 +25,7 @@ fn guard() -> MutexGuard<'static, ()> {
 /// resolve before the mount operation runs.
 struct TDirOps;
 impl InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<InodeRef> { Ok(tdir(0x7777)) }
+    fn lookup(&self, _inode: &Inode, _name: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0x7777))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), Arc::new(TDirOps), default_file_ops()).build()
@@ -34,7 +34,7 @@ fn tdir(ino: u64) -> InodeRef {
 struct TestFs { root_ino: u64 }
 impl FileSystem for TestFs {
     fn name(&self) -> &str { "testfs" }
-    fn root(&self) -> Option<InodeRef> { Some(tdir(self.root_ino)) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::adopt(tdir(self.root_ino))) }
 }
 
 // systemd setup_namespace for a no-RootDirectory service:

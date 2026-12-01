@@ -52,15 +52,16 @@ pub struct ReserveFlags {
     /// needs — an extent tree being rewritten cannot answer ENOSPC halfway and
     /// leave a half-built tree behind.
     pub use_reserved: bool,
+    pub(crate) delayed: u32,
 }
 
 impl ReserveFlags {
     /// An ordinary file-data allocation: no claim on the reserve of its own.
-    pub const DATA: Self = Self { use_root_blocks: false, use_reserved: false };
+    pub const DATA: Self = Self { use_root_blocks: false, use_reserved: false, delayed: 0 };
     /// A quota file's own blocks.
-    pub const QUOTA_FILE: Self = Self { use_root_blocks: true, use_reserved: false };
+    pub const QUOTA_FILE: Self = Self { use_root_blocks: true, use_reserved: false, delayed: 0 };
     /// Metadata whose caller cannot back out.
-    pub const METADATA_NOFAIL: Self = Self { use_root_blocks: false, use_reserved: true };
+    pub const METADATA_NOFAIL: Self = Self { use_root_blocks: false, use_reserved: true, delayed: 0 };
 }
 
 /// Whether this allocation may be satisfied out of the reserved blocks.
@@ -106,3 +107,17 @@ pub fn current_alloc_cred() -> AllocCred {
 
 #[cfg(test)]
 mod tests;
+
+impl crate::Mount {
+    /// Backing blocks kept available to extent-tree operations that must complete.
+    /// # C: O(1)
+    pub fn metadata_reserve(&self) -> u64 {
+        const FRACTION: u64 = 50;
+        const MAX_BLOCKS: u64 = 4096;
+        if self.sb.has_extents() { (self.sb.blocks_count() / FRACTION).min(MAX_BLOCKS) } else { 0 }
+    }
+
+    pub(crate) fn metadata_floor(&self, flags: ReserveFlags) -> u64 {
+        if flags.use_reserved { 0 } else { self.metadata_reserve() }
+    }
+}

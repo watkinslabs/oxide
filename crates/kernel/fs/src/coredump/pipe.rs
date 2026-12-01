@@ -17,21 +17,19 @@ use vfs::{File, OpenFlags};
 
 use super::limits::claim_pipe_slot;
 use super::pattern::{CoreContext, COREDUMP_PIDFD_NUMBER};
-use super::stream::{deliver, Chunk};
+use super::stream::{Chunk, Delivery, Sink};
 
 /// Standard input, where the helper reads the dump from.
 const STDIN_FD: i32 = 0;
 
-/// Bytes offered to the pipe per write. Matching the ring's atomic-write size
-/// keeps each attempt one all-or-nothing operation, so a partially drained ring
-/// never splits a chunk.
-const PIPE_DUMP_CHUNK: usize = crate::pipe::limits::PIPE_BUF;
+// Each emitted page fits in one atomic pipe write.
+const _: () = assert!(super::elf::CORE_PAGE_SIZE as usize <= crate::pipe::limits::PIPE_BUF);
 
 /// Context the helper's setup callback needs, handed across as the request's
 /// opaque data.
 struct PipeSetup {
     /// Read end, installed as the helper's standard input.
-    read_end: Arc<File>,
+    read_end: vfs::FileRef,
     /// Namespace-visible id of the dying process, for the `%F` descriptor.
     vpid: u32,
     /// Whether the pattern asked for a process descriptor.
@@ -44,7 +42,9 @@ struct PipeSetup {
 /// executable, the helper gate is closed, or the pattern names nothing runnable.
 /// The caller must treat that as "no dump", never as success.
 /// # C: O(dump size) + O(helper start)
-pub fn dump_to_program(pattern: &[u8], cx: &CoreContext, body: &[u8]) -> bool {
+pub fn dump_to_program(pattern: &[u8], cx: &CoreContext,
+    emit: impl FnOnce(&mut dyn Sink) -> Delivery) -> bool {
+    if !sched::rlimit::dump::pipe_dump_enabled(cx.rlimit_core) { return false }
     let Some((argv, wants_pidfd)) = super::pattern::pipe_argv(pattern, cx) else { return false };
     // The slot is claimed before anything is started and released when this
     // returns, so the count reflects helpers that are actually running.
@@ -68,17 +68,20 @@ pub fn dump_to_program(pattern: &[u8], cx: &CoreContext, body: &[u8]) -> bool {
     let rc = umh::call_usermodehelper_exec(info, umh::UMH_WAIT_EXEC);
     if rc != 0 { return false; }
 
-    let delivered = write_all(&write_end, body);
+    let delivered = emit(&mut |bytes: &[u8]| match crate::pipe::write_dump(&inode, bytes) {
+        Ok(n) => Chunk::Took(n),
+        Err(_) => Chunk::Refused,
+    });
     // Dropping the write end is the helper's end-of-input. Without it the
     // helper blocks on a read that never returns and never writes the dump out.
     drop(write_end);
     if slot.waits_for_helper() {
         if let Some(pd) = crate::pipe::pipe_data(&inode) { pd.wait_for_readers_gone(); }
     }
-    delivered
+    delivered.complete
 }
 
-fn make_pipe() -> Option<(Arc<File>, Arc<File>)> {
+fn make_pipe() -> Option<(vfs::FileRef, vfs::FileRef)> {
     let inode = crate::pipe::make_pipe_inode().ok()?;
     let pd = crate::pipe::pipe_data(&inode)?;
     pd.readers.store(1, core::sync::atomic::Ordering::Release);
@@ -94,6 +97,8 @@ fn make_pipe() -> Option<(Arc<File>, Arc<File>)> {
 fn install_stdin(info: &mut umh::SubprocessInfo, ctx: &umh::HelperCtx) -> i32 {
     // SAFETY: `data` is the raw form of the Box created in dump_to_program and is released only by release_setup, which cannot run before the helper is finished with it.
     let setup = unsafe { &*(info.data as *const PipeSetup) };
+    let sentinel = sched::rlimit::dump::PIPE_HELPER_LIMIT;
+    ctx.task.set_rlimit(sched::rlimit::rlim::CORE, (sentinel, sentinel));
     if let Err(e) = ctx.fdt.try_fd_install(STDIN_FD, Arc::clone(&setup.read_end)) {
         return -(e as i32);
     }
@@ -118,19 +123,4 @@ fn release_setup(info: &mut umh::SubprocessInfo) {
     // SAFETY: `data` is the raw form of the Box created in dump_to_program; the request is released exactly once, so this is its single reclaim.
     drop(unsafe { Box::from_raw(info.data as *mut PipeSetup) });
     info.data = 0;
-}
-
-/// Push the whole dump into the pipe. The helper drains it as we write, so a
-/// dump larger than the pipe's buffer is delivered across many writes — which
-/// is the normal case, since a dump is measured in megabytes and a pipe in
-/// pages. The wait for room uses the dumper's rule: the fatal signal being
-/// delivered to this very thread is not a reason to abandon the dump, or no
-/// dump would ever survive its first full ring.
-fn write_all(write_end: &Arc<File>, body: &[u8]) -> bool {
-    let inode = write_end.inode();
-    let d = deliver(body, PIPE_DUMP_CHUNK, &mut |c| match crate::pipe::write_dump(inode, c) {
-        Ok(0) | Err(_) => Chunk::Refused,
-        Ok(n) => Chunk::Took(n),
-    });
-    d.complete
 }

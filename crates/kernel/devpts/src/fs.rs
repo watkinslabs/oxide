@@ -5,7 +5,7 @@ use alloc::sync::{Arc, Weak};
 
 use kernfs::PseudoDir;
 use sync::{Spinlock, TaskList};
-use vfs::{InodeRef, SuperBlock};
+use vfs::SuperBlock;
 
 use crate::ids::{DEVPTS_FSID, DEVPTS_MAGIC};
 use crate::index::PtsIndices;
@@ -25,7 +25,7 @@ impl DevptsFs {
     pub fn new(opts: PtsMountOpts) -> Arc<Self> {
         Arc::new_cyclic(|me| {
             let root = PseudoDir::new_root(kernfs::dir_ino("/dev/pts"), DEVPTS_FSID);
-            root.insert_path("ptmx", crate::inodes::make_pts_ptmx_inode(opts.ptmxmode));
+            root.insert_path("ptmx", vfs::InodeHold::adopt(crate::inodes::make_pts_ptmx_inode(opts.ptmxmode)));
             Self { root, opts, indices: Spinlock::new(PtsIndices::new()), self_ref: me.clone() }
         })
     }
@@ -48,7 +48,7 @@ impl DevptsFs {
     }
 
     /// The already-created slave inode for `idx`. # C: O(log N)
-    pub fn slave_inode(&self, idx: u32) -> Option<InodeRef> {
+    pub fn slave_inode(&self, idx: u32) -> Option<vfs::InodeHold> {
         self.root.lookup_path(&idx.to_string())
     }
 }
@@ -56,7 +56,7 @@ impl DevptsFs {
 impl vfs::fs::FileSystem for DevptsFs {
     fn name(&self) -> &str { "devpts" }
     fn magic(&self) -> u64 { DEVPTS_MAGIC }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.as_inode()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(self.root.as_inode()) }
     fn set_sb(&self, sb: Weak<SuperBlock>) -> vfs::KResult<()> {
         self.root.set_sb(sb.clone());
         if let (Some(sb), Some(me)) = (sb.upgrade(), self.self_ref.upgrade()) {

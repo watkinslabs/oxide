@@ -109,7 +109,7 @@ pub fn register() -> Result<(), drv::Error> {
         drv::Device::new("misc", alloc::string::String::from("vhci"), 0, 0, 0)
             .with_devnode("misc", alloc::string::String::from("vhci"),
                 Some((VHCI_MAJOR, VHCI_MINOR)))
-            .with_node_factory(Arc::new(|| make_vhci_inode(INO_VHCI))),
+            .with_node_factory(Arc::new(|| vfs::InodeHold::adopt(make_vhci_inode(INO_VHCI)))),
     );
     drv::try_device_add(dev).map(|_| ())
 }

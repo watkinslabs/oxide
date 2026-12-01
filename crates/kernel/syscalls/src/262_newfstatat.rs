@@ -7,8 +7,7 @@
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
-use crate::stat_common::{STAT_BYTES, new_stat_from_kstat, write_new_stat_user};
-use crate::userbuf::validate_user_buf_writable;
+use crate::stat_common::{new_stat_from_kstat, write_new_stat_user};
 
 const AT_EMPTY_PATH: u32       = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -38,14 +37,20 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
         empty: (flags & AT_EMPTY_PATH) != 0,
         no_follow_final: nofollow,
         follow: !nofollow,
-        // Keep the proven reference walk until the Arc-backed dcache has a
-        // complete RCU lifetime handoff at the final component.
         ..Default::default()
     };
     #[cfg(feature = "debug-syscost")]
-    let __ph_resolve = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE);
-    let (inode, mnt_id) = match crate::pathresolve::resolve_at_lookup_maybe_null(dirfd, path_ptr, lf) {
-        Ok(p)  => (p.inode, p.mnt_id),
+    let __ph_resolve = core::cell::Cell::new(Some(crate::syscost_phase::Phase::start(crate::syscost_phase::PH_RESOLVE)));
+    let st = match crate::pathresolve::with_stat_target_at(dirfd, path_ptr, lf, |dentry, inode, mount| {
+        #[cfg(feature = "debug-syscost")]
+        drop(__ph_resolve.take());
+        #[cfg(feature = "debug-syscost")]
+        let _attr = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_GETATTR);
+        let idmap = mount.map(|pin| pin.mount().idmap());
+        vfs::vfs_getattr(dentry, inode, idmap.as_deref().unwrap_or(&vfs::IDENTITY))
+    }) {
+        Ok(Ok(st)) => st,
+        Ok(Err(e)) => return -(e as i64),
         Err(rv) => {
             #[cfg(feature = "debug-mount")]
             if let Ok(path) = crate::namei_common::read_user_path(path_ptr) {
@@ -58,22 +63,14 @@ pub fn sys_newfstatat(args: &SyscallArgs) -> i64 {
     };
 
     #[cfg(feature = "debug-syscost")]
-    drop(__ph_resolve);
-    #[cfg(feature = "debug-syscost")]
-    let __ph_attr = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_GETATTR);
-    // vfs_getattr → i_op->getattr: S_IF* mapping + native metadata + idmap-out.
-    let idmap = vfs::mount::idmap_for(mnt_id);
-    let st = vfs::vfs_getattr(&inode, &idmap);
-    #[cfg(feature = "debug-syscost")]
     let __ph_out = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_STAT_OUT);
-    let dev = crate::namei_common::fsid_to_dev(st.fsid);
+    let dev = u64::from(st.dev.raw());
     let out = match new_stat_from_kstat(&st, dev) {
         Ok(o) => o,
         Err(rv) => return rv,
     };
 
     // Linux vfs_fstatat and cp_new_stat conversion run before the output buffer fault.
-    if let Err(rv) = validate_user_buf_writable(buf, STAT_BYTES, 1) { return rv; }
 
     if let Err(rv) = write_new_stat_user(buf, &out) { return rv; }
     #[cfg(feature = "debug-syscost")]

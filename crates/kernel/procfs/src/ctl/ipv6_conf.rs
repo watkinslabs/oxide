@@ -112,16 +112,16 @@ impl ProcHandler for DevIntHandler {
 struct ConfDirOps;
 
 impl InodeOps for ConfDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let Some(data) = inode.private::<ConfDirData>() else { return Err(VfsError::Enoent) };
         match &data.kind {
             ConfDirKind::All | ConfDirKind::Default => special_leaf(&data.kind, name)
-                .map(|leaf| make_leaf(&leaf)).ok_or(VfsError::Enoent),
+                .map(|leaf| make_leaf(&leaf)).map(vfs::InodeHold::adopt).ok_or(VfsError::Enoent),
             ConfDirKind::Iface { conf, .. } => DEV_LEAVES.iter()
                 .find(|(leaf, _)| *leaf == name)
                 .map(|(_, key)| bound_sysctl_inode(Arc::new(DevIntHandler {
                     conf: Arc::clone(conf), key: *key,
-                }))).ok_or(VfsError::Enoent),
+                }))).map(vfs::InodeHold::adopt).ok_or(VfsError::Enoent),
         }
     }
 
@@ -148,7 +148,7 @@ impl FileOps for ConfDirOps {
 struct ConfRootOps;
 
 impl InodeOps for ConfRootOps {
-    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, _inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let kind = match name {
             "all" => ConfDirKind::All,
             "default" => ConfDirKind::Default,
@@ -159,7 +159,7 @@ impl InodeOps for ConfRootOps {
                 ConfDirKind::Iface { owner, name: name.to_string(), conf }
             }
         };
-        Ok(dir_inode(&alloc::format!("{ROOT_PATH}/{name}"), kind))
+        Ok(vfs::InodeHold::adopt(dir_inode(&alloc::format!("{ROOT_PATH}/{name}"), kind)))
     }
 
     fn child_d_op(&self, _inode: &Inode, _name: &str) -> Option<&'static DentryOps> {
@@ -181,7 +181,7 @@ impl FileOps for ConfRootOps {
 
 fn revalidate(dentry: &Arc<Dentry>, _reval: bool) -> bool {
     if dentry.inode().is_none() { return false; }
-    let mut current = Some(dentry.as_ref());
+    let mut current = Some(dentry.clone());
     while let Some(node) = current {
         if let Some(inode) = node.inode() {
             if let Some(data) = inode.private::<ConfDirData>() {
@@ -192,7 +192,7 @@ fn revalidate(dentry: &Arc<Dentry>, _reval: bool) -> bool {
                     .is_some_and(|live| Arc::ptr_eq(&live, conf));
             }
         }
-        current = node.parent().map(|parent| parent.as_ref());
+        current = node.parent();
     }
     true
 }

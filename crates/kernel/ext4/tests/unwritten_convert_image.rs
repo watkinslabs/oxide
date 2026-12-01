@@ -169,3 +169,77 @@ fn a_partial_write_zeros_the_rest_of_its_block() {
     assert!(blk[0..4].iter().all(|&b| b == 0) && blk[8..].iter().all(|&b| b == 0),
         "the rest of a partially-written preallocated block must read as zeros");
 }
+
+#[test]
+fn writeback_preserves_small_keep_size_preallocation_beyond_eof() {
+    common::boot_hosted_pmm();
+    let fs = ext4::rootfs::Ext4Mount::open(build()).unwrap();
+    let vfs: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(vfs.clone(), vfs.root(), 0x5348_4654, String::from("ext4"));
+    let inode = fs.state().create_at(b"/small-reservation", 0o644).unwrap();
+    let bs = u64::from(fs.state().mount.sb.block_size);
+    inode.fallocate(vfs::uapi::FALLOC_FL_KEEP_SIZE, 0, 10 * bs).unwrap();
+    let mount = &fs.state().mount;
+    let ino = inode.ino() as u32;
+    let allocated_sectors = mount.read_inode(ino).unwrap().i_blocks;
+    let bytes = vec![0x67; (5 * bs) as usize];
+    assert_eq!(inode.write(0, &bytes), Ok(bytes.len()));
+    inode.i_mapping().unwrap().writeback().unwrap();
+    let raw = mount.read_inode(ino).unwrap();
+    assert_eq!(raw.size, 5 * bs);
+
+    let mut next = 0;
+    inode.fiemap(0, u64::MAX, &mut |extent| {
+        assert_eq!(extent.logical, next);
+        let unwritten = extent.flags & vfs::inode::FIEMAP_EXTENT_UNWRITTEN != 0;
+        next += extent.length;
+        if unwritten {
+            assert!(extent.logical >= 5 * bs, "unwritten blocks inside written prefix");
+        } else {
+            assert!(next <= 5 * bs, "initialized through {next} bytes at EOF {}", 5 * bs);
+        }
+        true
+    }).unwrap();
+    assert_eq!(next, 10 * bs);
+    assert_eq!(raw.i_blocks, allocated_sectors, "contiguous prefix and unwritten tail fit inline");
+}
+
+#[test]
+fn test_fallocate_modes_and_prealloc() {
+    common::boot_hosted_pmm();
+    let fs = ext4::rootfs::Ext4Mount::open(build()).unwrap();
+    let vfs: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(vfs.clone(), vfs.root(), 0x5348_4654, String::from("ext4"));
+    let inode = fs.state().create_at(b"/prealloc-modes", 0o644).unwrap();
+    let mount = &fs.state().mount;
+    let ino = inode.ino() as u32;
+    let bs = u64::from(mount.sb.block_size);
+    let keep = vfs::uapi::FALLOC_FL_KEEP_SIZE;
+    assert_eq!(inode.fallocate(0x40000000, 0, bs), Err(vfs::VfsError::Eopnotsupp));
+    inode.fallocate(keep, 0, 4 * bs).unwrap();
+    let allocated = || {
+        let mut blocks = Vec::new();
+        inode.fiemap(0, u64::MAX, &mut |extent| {
+            assert_ne!(extent.flags & vfs::inode::FIEMAP_EXTENT_UNWRITTEN, 0);
+            for i in 0..extent.length / bs {
+                blocks.push((extent.logical / bs + i, extent.physical / bs + i));
+            }
+            true
+        }).unwrap();
+        blocks
+    };
+    let first = allocated();
+    assert_eq!(first.iter().map(|&(lb,_)| lb).collect::<Vec<_>>(), [0,1,2,3]);
+    assert_eq!((inode.size(),mount.read_inode(ino).unwrap().size), (0,0));
+    inode.fallocate(0, 2 * bs, 4 * bs).unwrap();
+    let all = allocated();
+    assert_eq!(all.len(), 6);
+    assert_eq!(&all[..4], first);
+    assert_eq!((all[4].0,all[5].0), (4,5));
+    assert_eq!((inode.size(),mount.read_inode(ino).unwrap().size), (6*bs,6*bs));
+    let free = mount.state_free_blocks();
+    inode.fallocate(keep | vfs::uapi::FALLOC_FL_PUNCH_HOLE, 2 * bs, 2 * bs).unwrap();
+    assert_eq!(allocated(), [all[0],all[1],all[4],all[5]]);
+    assert_eq!(inode.size(), 6 * bs);
+    assert_eq!(mount.state_free_blocks(), free + 2);
+}

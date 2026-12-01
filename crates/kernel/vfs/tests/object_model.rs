@@ -38,10 +38,10 @@ struct RamDirData {
 /// `i_op->lookup` over the per-component `RamDirData` child table.
 struct RamDirOps;
 impl InodeOps for RamDirOps {
-    fn lookup(&self, inode: &Inode, name: &str) -> KResult<InodeRef> {
+    fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let d = inode.private::<RamDirData>().ok_or(VfsError::Enotdir)?;
         d.lookups.fetch_add(1, Ordering::SeqCst);
-        d.kids.lock().unwrap().get(name).cloned().ok_or(VfsError::Enoent)
+        d.kids.lock().unwrap().get(name).map(vfs::InodeHold::acquire).ok_or(VfsError::Enoent)
     }
 }
 
@@ -69,7 +69,7 @@ fn mount_ramfs(s_dev: u64) -> Arc<SuperBlock> {
     );
     let lookups = Arc::new(AtomicUsize::new(0));
     let root_inode = dir(&sb, 2, &lookups);
-    vfs::d_make_root(root_inode, &sb); // sets sb.s_root
+    vfs::d_make_root(vfs::InodeHold::adopt(root_inode), &sb); // sets sb.s_root
     sb
 }
 
@@ -147,8 +147,8 @@ fn t4_per_sb_hashing_same_name_two_sbs() {
     let sb_b = mount_ramfs(0xb);
     let ra = sb_a.s_root().unwrap();
     let rb = sb_b.s_root().unwrap();
-    let da = vfs::d_add(&ra, "etc", file(&sb_a, 100));
-    let db = vfs::d_add(&rb, "etc", file(&sb_b, 200));
+    let da = vfs::d_add(&ra, "etc", vfs::InodeHold::adopt(file(&sb_a, 100)));
+    let db = vfs::d_add(&rb, "etc", vfs::InodeHold::adopt(file(&sb_b, 200)));
     assert!(!Arc::ptr_eq(&da, &db), "same name in two SBs = two distinct dentries");
     let sa = da.d_sb().expect("d_sb A");
     let sb = db.d_sb().expect("d_sb B");
@@ -164,7 +164,7 @@ fn t4_per_sb_hashing_same_name_two_sbs() {
 fn t5_dget_dput_refcount() {
     let sb = mount_ramfs(1);
     let root = sb.s_root().unwrap();
-    let d = vfs::d_add(&root, "f", file(&sb, 11));
+    let d = vfs::d_add(&root, "f", vfs::InodeHold::adopt(file(&sb, 11)));
     let before = Arc::strong_count(&d);
     let g = vfs::dget(&d);
     assert_eq!(Arc::strong_count(&d), before + 1, "dget increments refcount");
@@ -176,18 +176,37 @@ fn t5_dget_dput_refcount() {
 fn t6_d_move_rehomes_by_parent_name() {
     let sb = mount_ramfs(1);
     let root = sb.s_root().unwrap();
-    let a = vfs::d_add(&root, "a", dir(&sb, 3, &Arc::new(AtomicUsize::new(0))));
-    let b = vfs::d_add(&root, "b", dir(&sb, 4, &Arc::new(AtomicUsize::new(0))));
-    let old = vfs::d_add(&a, "old", file(&sb, 11));
+    let a = vfs::d_add(&root, "a", vfs::InodeHold::adopt(dir(&sb, 3, &Arc::new(AtomicUsize::new(0)))));
+    let b = vfs::d_add(&root, "b", vfs::InodeHold::adopt(dir(&sb, 4, &Arc::new(AtomicUsize::new(0)))));
+    let old = vfs::d_add(&a, "old", vfs::InodeHold::adopt(file(&sb, 11)));
     assert!(vfs::d_lookup(&a, "old").is_some());
 
     let moved = vfs::d_move(&old, &b, "new");
+    assert!(Arc::ptr_eq(&old, &moved), "rename must keep the original dentry");
     assert!(vfs::d_lookup(&a, "old").is_none(), "unhashed from old parent");
     let got = vfs::d_lookup(&b, "new").expect("hashed under new parent");
     assert!(Arc::ptr_eq(&got, &moved));
     assert_eq!(moved.name(), "new", "name updated");
-    assert!(Arc::ptr_eq(moved.parent().unwrap(), &b), "parent reparented");
+    assert!(Arc::ptr_eq(&moved.parent().unwrap(), &b), "parent reparented");
     assert_eq!(moved.inode().unwrap().ino(), 11, "inode carried across");
+}
+
+#[test]
+fn exchanging_directories_keeps_their_open_children_and_parent_links() {
+    let sb = mount_ramfs(1);
+    let root = sb.s_root().unwrap();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let left = vfs::d_add(&root, "left", vfs::InodeHold::adopt(dir(&sb, 3, &lookups)));
+    let right = vfs::d_add(&root, "right", vfs::InodeHold::adopt(dir(&sb, 4, &lookups)));
+    let a = vfs::d_add(&left, "a", vfs::InodeHold::adopt(dir(&sb, 5, &lookups)));
+    let b = vfs::d_add(&right, "b", vfs::InodeHold::adopt(dir(&sb, 6, &lookups)));
+    let child = vfs::d_add(&a, "child", vfs::InodeHold::adopt(file(&sb, 11)));
+    vfs::dcache::d_exchange(&a, &b);
+    assert!(Arc::ptr_eq(&vfs::d_lookup(&left, "a").unwrap(), &b));
+    assert!(Arc::ptr_eq(&vfs::d_lookup(&right, "b").unwrap(), &a));
+    assert!(Arc::ptr_eq(&child.parent().unwrap(), &a));
+    assert_eq!(child.absolute_path(), b"/right/b/child");
+    assert!(vfs::d_lookup(&b, "child").is_none());
 }
 
 #[test]
@@ -233,14 +252,14 @@ fn t10_iget_returns_same_arc_builds_once() {
     let sb = mount_ramfs(1);
     let builds = Arc::new(AtomicUsize::new(0));
     let b = builds.clone();
-    let i1 = sb.iget(11, || { b.fetch_add(1, Ordering::SeqCst); file(&sb, 11) });
+    let i1 = sb.iget(11, || vfs::InodeHold::adopt({ b.fetch_add(1, Ordering::SeqCst); file(&sb, 11) }));
     let b2 = builds.clone();
-    let i2 = sb.iget(11, || { b2.fetch_add(1, Ordering::SeqCst); file(&sb, 11) });
+    let i2 = sb.iget(11, || vfs::InodeHold::adopt({ b2.fetch_add(1, Ordering::SeqCst); file(&sb, 11) }));
     assert!(Arc::ptr_eq(&i1, &i2), "iget(same ino) → same Arc");
     assert_eq!(builds.load(Ordering::SeqCst), 1, "build ran exactly once");
     assert_eq!(sb.ilookup(11).map(|i| i.ino()), Some(11), "ilookup hits");
     // Distinct ino → distinct Arc.
-    let i3 = sb.iget(12, || file(&sb, 12));
+    let i3 = sb.iget(12, || vfs::InodeHold::adopt(file(&sb, 12)));
     assert!(!Arc::ptr_eq(&i1, &i3), "different ino → different inode");
 }
 
@@ -261,14 +280,14 @@ fn t12_d_instantiate_adds_to_inode_alias_list() {
     // alias list; a hardlink adds a second alias; d_drop removes one.
     let sb = mount_ramfs(1);
     let root = sb.s_root().unwrap();
-    let inode = sb.iget(11, || file(&sb, 11)); // one shared inode
+    let inode = sb.iget(11, || vfs::InodeHold::adopt(file(&sb, 11))); // one shared inode
     assert_eq!(sb.i_aliases(11).len(), 0, "no aliases before instantiate");
 
-    let d1 = vfs::d_add(&root, "a", inode.clone());
+    let d1 = vfs::d_add(&root, "a", vfs::InodeHold::acquire(&inode));
     assert_eq!(sb.i_aliases(11).len(), 1, "d_add recorded one alias");
 
     // Hardlink: a second dentry for the SAME inode.
-    let d2 = vfs::d_add(&root, "b", inode.clone());
+    let d2 = vfs::d_add(&root, "b", vfs::InodeHold::acquire(&inode));
     let aliases = sb.i_aliases(11);
     assert_eq!(aliases.len(), 2, "hardlink → two aliases for one inode");
     assert!(aliases.iter().any(|d| Arc::ptr_eq(d, &d1)));
@@ -279,7 +298,7 @@ fn t12_d_instantiate_adds_to_inode_alias_list() {
     assert_eq!(sb.i_aliases(11).len(), 1, "d_drop removed one alias");
 
     // Idempotent: re-instantiating the same (dentry,inode) does not double-add.
-    vfs::d_instantiate(&d2, inode.clone());
+    vfs::d_instantiate(&d2, vfs::InodeHold::acquire(&inode));
     assert_eq!(sb.i_aliases(11).len(), 1, "no duplicate alias on re-instantiate");
 }
 
@@ -289,7 +308,7 @@ fn t13_iget_clears_i_new() {
     // (Linux unlock_new_inode), so a post-iget state read has I_NEW clear.
     let sb = mount_ramfs(1);
     assert_eq!(sb.i_state(11) & vfs::I_NEW, 0, "uncached: no state");
-    let _i = sb.iget(11, || file(&sb, 11));
+    let _i = sb.iget(11, || vfs::InodeHold::adopt(file(&sb, 11)));
     assert_eq!(sb.i_state(11) & vfs::I_NEW, 0, "I_NEW cleared after iget");
     sb.i_set_state(11, vfs::I_DIRTY, 0);
     assert_ne!(sb.i_state(11) & vfs::I_DIRTY, 0, "i_set_state sets bits");
@@ -299,10 +318,10 @@ fn t13_iget_clears_i_new() {
 fn t9_unlink_flips_positive_to_negative() {
     let sb = mount_ramfs(1);
     let root = sb.s_root().unwrap();
-    let d = vfs::d_add(&root, "f", file(&sb, 11));
+    let d = vfs::d_add(&root, "f", vfs::InodeHold::adopt(file(&sb, 11)));
     assert!(!d.is_negative(), "created positive");
     // unlink: drop the inode (Linux d_delete → negative).
-    vfs::d_instantiate(&d, file(&sb, 11)); // sanity: instantiate keeps positive
+    vfs::d_instantiate(&d, vfs::InodeHold::adopt(file(&sb, 11))); // sanity: instantiate keeps positive
     assert!(!d.is_negative());
     d.set_inode(None);                      // the unlink transition
     assert!(d.is_negative(), "post-unlink: negative dentry");

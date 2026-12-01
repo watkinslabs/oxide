@@ -210,6 +210,18 @@ pub fn flush_local_all() {
     }
 }
 
+/// Complete invalidation of non-global TTBR0 translations for the supplied
+/// ASID across the inner-shareable domain. # C: one broadcast invalidation
+pub fn flush_user_asid(asid: u16) {
+    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+    // SAFETY: kernel EL1 operation. The leading barrier publishes changed
+    // descriptors before TLBI; the trailing barriers complete it on all PEs.
+    unsafe { core::arch::asm!("dsb ishst", "tlbi aside1is, {asid}", "dsb ish", "isb",
+        asid = in(reg) u64::from(asid) << 48, options(nostack, preserves_flags)); }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "oxide-kernel")))]
+    let _ = asid;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -124,6 +124,7 @@ fn fs_timeout(timeout: vfs::FsTimeout) {
 /// install (WP2 deleted `FileSystem::lookup`).
 /// # C: O(1)
 pub fn install_vfs_hooks() {
+    sched::task_work::install_vfs_cleanup();
     vfs::mount::set_current_ns_provider(current_mount_ns);
     vfs::superblock::set_freeze_wait_hooks(
         sched::live::sb_freeze::park,

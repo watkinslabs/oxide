@@ -15,7 +15,7 @@ fn cred(uid:u32,gid:u32)->vfs::Cred {
 fn setup(mode:u32,cred:vfs::Cred) {
     let inode=vfs::inode::InodeBuilder::new(92001,mode,Arc::new(InodeOps),Arc::new(FileOps)).owner(OWNER,GROUP).build();
     let dentry=vfs::Dentry::new_root(inode.clone());
-    PATH.with(|p|*p.borrow_mut()=Some(vfs::VfsPath{mnt_id:0,dentry,inode,last_component:None}));
+    PATH.with(|p|*p.borrow_mut()=Some(vfs::VfsPath::new(0, dentry, inode, None).unwrap()));
     CRED.with(|c|*c.borrow_mut()=Some(cred));LOOKUPS.set(0);CREDENTIALS.set(0);
 }
 fn resolve()->Result<net::UnixAddr,i64>{resolve_unix_addr(b"/endpoint".to_vec())}

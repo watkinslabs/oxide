@@ -1,5 +1,5 @@
 extern crate alloc;
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -44,19 +44,19 @@ impl sync::LockClass for NotifyReg { fn rank() -> u16 { 34 } fn name() -> &'stat
 static LEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Descriptions holding an active lease (`Weak` so close self-prunes), the
 /// `i_op->lease` analogue of the per-inode lease list. # C: O(N) leased fds
-static LEASE_HOLDERS: Spinlock<Vec<Weak<File>>, NotifyReg> = Spinlock::new(Vec::new());
+static LEASE_HOLDERS: Spinlock<Vec<super::WeakFile>, NotifyReg> = Spinlock::new(Vec::new());
 
 /// Fast-path gate: number of directory fds with an armed `F_NOTIFY` watch.
 /// Dir-mutation emit early-outs at zero. # C: O(1)
 static DNOTIFY_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Directory fds with an `F_NOTIFY` watch (Linux per-inode `i_dnotify` list).
 /// # C: O(N) watched dirs
-static DNOTIFY_WATCHERS: Spinlock<Vec<Weak<File>>, NotifyReg> = Spinlock::new(Vec::new());
+static DNOTIFY_WATCHERS: Spinlock<Vec<super::WeakFile>, NotifyReg> = Spinlock::new(Vec::new());
 
 /// Register an open description as a lease holder (Linux `generic_add_lease`
 /// linking the `file_lock` onto `i_flctx`). Idempotent; called from
 /// `F_SETLEASE` after `File::set_lease` records a non-`F_UNLCK` type. # C: O(N)
-pub fn lease_register(file: &Arc<File>) {
+pub fn lease_register(file: &super::FileRef) {
     let mut l = LEASE_HOLDERS.lock();
     let p = Arc::as_ptr(file);
     l.retain(|w| w.upgrade().is_some());
@@ -71,8 +71,8 @@ pub fn lease_register(file: &Arc<File>) {
 /// `File::drop`. # C: O(N) leased fds
 pub fn lease_unregister(file: &File) {
     let mut l = LEASE_HOLDERS.lock();
-    let p = file as *const File;
-    l.retain(|w| w.upgrade().is_some_and(|f| Arc::as_ptr(&f) != p));
+    let p = file.identity();
+    l.retain(|w| w.upgrade().is_some_and(|f| f.identity() != p));
     LEASE_COUNT.store(l.len(), Ordering::Release);
 }
 
@@ -103,7 +103,7 @@ pub fn lease_conflict(inode: &InodeRef, breaker_flavour: i32, breaker_writes: bo
 /// Would adding a lease of `ty` on `file` collide with another description's
 /// lease on the same file? An exclusive lease demands sole tenancy, and no
 /// lease may be added while a break is outstanding. # C: O(N) leased fds
-pub fn add_lease_conflict(file: &Arc<File>, ty: i32) -> bool {
+pub fn add_lease_conflict(file: &super::FileRef, ty: i32) -> bool {
     if LEASE_COUNT.load(Ordering::Acquire) == 0 { return false; }
     let p = Arc::as_ptr(file);
     let l = LEASE_HOLDERS.lock();
@@ -121,7 +121,7 @@ pub fn add_lease_conflict(file: &Arc<File>, ty: i32) -> bool {
 /// # C: O(N) leased fds
 pub fn lease_break_signal(inode: &InodeRef, breaker_flavour: i32, breaker_writes: bool) {
     if LEASE_COUNT.load(Ordering::Acquire) == 0 { return; }
-    let snapshot: Vec<Arc<File>> = {
+    let snapshot: Vec<super::FileRef> = {
         let l = LEASE_HOLDERS.lock();
         l.iter().filter_map(|w| w.upgrade())
             .filter(|f| Arc::ptr_eq(&f.inode, inode)
@@ -155,7 +155,7 @@ pub fn lease_force_break(inode: &InodeRef, breaker_flavour: i32, breaker_writes:
 
 /// Register a directory fd's `F_NOTIFY` watch (Linux `fcntl_dirnotify` →
 /// `dnotify_struct`). Idempotent; called when a non-zero mask is armed. # C: O(N)
-pub fn dnotify_register(file: &Arc<File>) {
+pub fn dnotify_register(file: &super::FileRef) {
     let mut l = DNOTIFY_WATCHERS.lock();
     let p = Arc::as_ptr(file);
     l.retain(|w| w.upgrade().is_some());
@@ -169,8 +169,8 @@ pub fn dnotify_register(file: &Arc<File>) {
 /// / `File::drop`). # C: O(N) watched dirs
 pub fn dnotify_unregister(file: &File) {
     let mut l = DNOTIFY_WATCHERS.lock();
-    let p = file as *const File;
-    l.retain(|w| w.upgrade().is_some_and(|f| Arc::as_ptr(&f) != p));
+    let p = file.identity();
+    l.retain(|w| w.upgrade().is_some_and(|f| f.identity() != p));
     DNOTIFY_COUNT.store(l.len(), Ordering::Release);
 }
 
@@ -193,7 +193,7 @@ pub fn dnotify_registered() -> usize {
 /// # C: O(1) common, O(N) when a watch exists
 pub fn dnotify_emit(dir_inode: &InodeRef, events: u32) {
     if DNOTIFY_COUNT.load(Ordering::Acquire) == 0 { return; }
-    let snapshot: Vec<Arc<File>> = {
+    let snapshot: Vec<super::FileRef> = {
         let l = DNOTIFY_WATCHERS.lock();
         l.iter().filter_map(|w| w.upgrade())
             .filter(|f| Arc::ptr_eq(&f.inode, dir_inode) && (f.dnotify() & events) != 0)

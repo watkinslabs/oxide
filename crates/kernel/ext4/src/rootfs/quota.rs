@@ -56,26 +56,11 @@ pub(crate) fn release_existing_inode_retry(st: &RootfsState, ino: u32, raw: &cra
     }
 }
 
-/// Release complete inode quota usage without detaching cached dquots. # C: O(1)+VFS quota
+/// Release the inode charge after physical owners released their space. # C: O(1)+VFS quota
 pub(crate) fn release_existing_inode_usage(st: &RootfsState, raw: &crate::Inode) -> vfs::KResult<()> {
     let Some(sb) = st.i_sb() else { return Ok(()); };
-    let usage = vfs::DquotUsage { space: raw.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
+    let usage = vfs::DquotUsage::inode(0, 0);
     vfs::dquot_free_inode(&sb, raw.uid, raw.gid, raw.i_projid, usage)
-}
-
-/// Roll back a pre-release of complete existing inode usage. # C: O(1)+VFS quota
-pub(crate) fn recharge_existing_inode_usage(st: &RootfsState, raw: &crate::Inode) -> vfs::KResult<()> {
-    let Some(sb) = st.i_sb() else { return Ok(()); };
-    let usage = vfs::DquotUsage { space: raw.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
-    vfs::dquot_alloc_inode(&sb, raw.uid, raw.gid, raw.i_projid, usage)
-}
-
-/// Roll back a pre-release and retry once if quota dirtying failed. # C: O(1)+VFS quota
-pub(crate) fn rollback_existing_inode_release(st: &RootfsState, raw: &crate::Inode) -> vfs::KResult<()> {
-    match recharge_existing_inode_usage(st, raw) {
-        Ok(()) => Ok(()),
-        Err(_) => recharge_existing_inode_usage(st, raw),
-    }
 }
 
 /// Drop cached dquot attachments after final deletion commits. # C: O(1)
@@ -86,7 +71,7 @@ pub(crate) fn drop_existing_inode_dquots(st: &RootfsState, ino: u32) {
 
 /// Transfer existing inode usage to a new project quota id. # C: O(1)+VFS quota
 pub(crate) fn transfer_project_inode(_st: &RootfsState, inode: &vfs::Inode, raw: &crate::Inode, projid: u32) -> vfs::KResult<()> {
-    let usage = vfs::DquotUsage { space: raw.i_blocks.saturating_mul(512), reserved_space: 0, inodes: 1 };
+    let usage = vfs::DquotUsage { space: raw.i_blocks.saturating_mul(512), reserved_space: inode.i_mapping().map_or(0, |m| m.reserved_bytes()), inodes: 1 };
     vfs::dquot_transfer_inode(inode, usage, vfs::DquotTransferIds { uid: None, gid: None, projid: Some(projid) })
 }
 

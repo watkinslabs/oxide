@@ -66,6 +66,7 @@ fn retained_input_inodes_reject_reused_event_identity() {
     let old_event_name = alloc::format!("event{old_evdev_id}");
     let old_device = Arc::new(
         drv::Device::new("input", old_event_name.clone(), 0, 0, 0)
+            .with_owner(input::device_handle(old_evdev_id).expect("installed input device"))
             .with_sysfs_relpath(alloc::format!(
                 "input{old_input_id}/{old_event_name}",
             ))
@@ -98,6 +99,7 @@ fn retained_input_inodes_reject_reused_event_identity() {
     let new_event_name = alloc::format!("event{new_evdev_id}");
     let new_device = Arc::new(
         drv::Device::new("input", new_event_name.clone(), 0, 0, 0)
+            .with_owner(input::device_handle(new_evdev_id).expect("installed input device"))
             .with_sysfs_relpath(alloc::format!(
                 "input{new_input_id}/{new_event_name}",
             ))
@@ -162,6 +164,7 @@ fn input_class_device_links_to_model_parent_when_present() {
     let (key, input_id, evdev_id) = install_model(PARENTED_DEVICE_KEY_RAW);
     let input = Arc::new(
         drv::Device::new("input", alloc::format!("event{evdev_id}"), 0, 0, 0)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
             .with_parent("virtio", String::from("virtio-input-parent0"))
             .with_sysfs_relpath(alloc::format!(
                 "input/input{input_id}/event{evdev_id}",
@@ -218,6 +221,7 @@ fn input_class_device_without_parent_has_no_device_link() {
     let (key, input_id, evdev_id) = install_model(PARENTLESS_DEVICE_KEY_RAW);
     let input = Arc::new(
         drv::Device::new("input", alloc::format!("event{evdev_id}"), 0, 0, 0)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
             .with_sysfs_relpath(alloc::format!(
                 "input{input_id}/event{evdev_id}",
             ))
@@ -251,6 +255,7 @@ fn input_uevent_write_reemits_model_event() {
         install_named_model(UEVENT_DEVICE_KEY_RAW, raw_name);
     let input = Arc::new(
         drv::Device::new("input", alloc::format!("event{evdev_id}"), 0, 0, 0)
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
             .with_sysfs_relpath(alloc::format!(
                 "input{input_id}/event{evdev_id}",
             ))

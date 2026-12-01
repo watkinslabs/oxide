@@ -20,9 +20,7 @@ mod send;
 mod trace;
 mod types;
 
-pub use lifecycle::ArmStreamRead;
-#[cfg(target_os = "oxide-kernel")]
-pub use lifecycle::ArmStreamWrite;
+pub use lifecycle::{ArmStreamRead, ArmStreamWrite};
 pub use read::ReadOutcome;
 pub use oob::{at_mark, limit, step, OobStep};
 pub use recv::{stream_recv_continues, StreamFiles};

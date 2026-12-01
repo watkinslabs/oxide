@@ -41,7 +41,7 @@ pub fn register(full_path: &str, inode: InodeRef) {
     // superblock. Leaves come from many producer crates, so the filesystem
     // states that ownership fact here, at its one publication funnel.
     inode.declare_xattr_store();
-    sys_root().insert_path(rel(full_path), inode);
+    sys_root().insert_path(rel(full_path), vfs::InodeHold::adopt(inode));
 }
 
 /// Create an empty `/sys/...` directory chain (mount points without leaves,

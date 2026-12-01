@@ -136,7 +136,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     __openlat.resolved();
     // O_TMPFILE short-circuits to anonymous inode creation. Each branch also
     // yields the mount identity the file was opened through.
-    let (inode, mnt_id, dentry, created, _path_display) = if (flags & O_TMPFILE) != 0 {
+    let (path, created, _path_display) = if (flags & O_TMPFILE) != 0 {
         let cur = match sched::live::current() {
             Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
         };
@@ -149,19 +149,23 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         // for tmpfs paths, which made journald (O_TMPFILE on /run/log/journal)
         // abort and cascaded to udevd/device units.
         let Some(dir) = lookup_resolved.clone() else { return -(Errno::Enoent.as_i32() as i64); };
-        let Some(mnt) = vfs::mount::mount_by_id(dir.mnt_id) else { return -(Errno::Enoent.as_i32() as i64); };
+        let Some(mnt) = dir.mount_pin().map(|pin| pin.mount()) else { return -(Errno::Enoent.as_i32() as i64); };
         if (mnt.flags.load(core::sync::atomic::Ordering::Acquire) & vfs::mount::MNT_RDONLY) != 0 {
             return -(Errno::Erofs.as_i32() as i64);
         }
         if let Err(rv) = crate::landlock::check_parent(&dir, create_op) { return rv; }
-        let display = crate::open_display::render(dir.mnt_id, &dir.dentry);
+        let display = crate::open_display::render(dir.mnt_id(), dir.dentry());
         let cred = crate::pathresolve::current_cred();
         let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: umask as u16 };
-        match dir.inode.tmpfile(req_mode, &ctx) {
+        let _write = match dir.write_guard() {
+            Ok(g) => g, Err(e) => return crate::namei_common::errno_from_vfs(e),
+        };
+        match dir.inode().tmpfile(req_mode, &ctx) {
             Ok(i)  => {
                 i.set_state(vfs::I_LINKABLE, 0);
-                let d = dir.dentry;
-                (i, mnt.mnt_id, d, true, display)
+                let inode = i.inode().clone();
+                let d = vfs::d_tmpfile(dir.dentry(), i);
+                (dir.with_dentry(d, inode, None), true, display)
             }
             Err(e) => return crate::namei_common::errno_from_vfs(e),
         }
@@ -173,24 +177,24 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             return -(Errno::Eexist.as_i32() as i64);
         }
         if (flags & O_CREAT) != 0 {
-            if vp.inode.file_type() == vfs::FileType::Directory {
+            if vp.inode().file_type() == vfs::FileType::Directory {
                 return -(Errno::Eisdir.as_i32() as i64);
             }
-            if let Some(parent) = vp.dentry.parent().and_then(|d| d.inode()) {
+            if let Some(parent) = vp.dentry().parent().and_then(|d| d.inode()) {
                 let cred = crate::pathresolve::current_cred();
-                if let Err(e) = vfs::may_create_in_sticky(&parent, &vp.inode, &cred) {
+                if let Err(e) = vfs::may_create_in_sticky(&parent, vp.inode(), &cred) {
                     return crate::namei_common::errno_from_vfs(e);
                 }
             }
         }
-        if regular_only && vp.inode.file_type() != vfs::FileType::Regular {
+        if regular_only && vp.inode().file_type() != vfs::FileType::Regular {
             return -(Errno::Eftype.as_i32() as i64);
         }
-        let display = crate::open_display::render(vp.mnt_id, &vp.dentry);
+        let display = crate::open_display::render(vp.mnt_id(), vp.dentry());
         // Device identity, not path text, selects ptmx and /dev/tty.
-        if (flags & O_PATH) == 0 && is_chr_rdev(&vp.inode, DEV_PTMX_RDEV) {
+        if (flags & O_PATH) == 0 && is_chr_rdev(vp.inode(), DEV_PTMX_RDEV) {
             let opener = crate::pathresolve::current_cred();
-            let binding = match devpts::devpts_for_ptmx(vp.mnt_id, &vp.dentry) {
+            let binding = match devpts::devpts_for_ptmx(vp.mnt_id(), vp.dentry()) {
                 Ok(v) => v,
                 Err(e) => return crate::namei_common::errno_from_vfs(e),
             };
@@ -200,12 +204,12 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             };
             let master = allocation.master();
             pty_allocation = Some(allocation);
-            (master, vp.mnt_id, vp.dentry, false, display)
-        } else if (flags & O_PATH) == 0 && is_chr_rdev(&vp.inode, DEV_TTY_RDEV) {
+            (vp.with_dentry(vp.dentry().clone(), master.inode().clone(), None), false, display)
+        } else if (flags & O_PATH) == 0 && is_chr_rdev(vp.inode(), DEV_TTY_RDEV) {
             // F200: caller's controlling terminal; ENXIO when none.
             match sched::live::current() {
                 Some(t) => match t.ctty() {
-                    Some(i) => (i, vp.mnt_id, vp.dentry, false, display),
+                    Some(i) => (vp.with_dentry(vp.dentry().clone(), i, None), false, display),
                     None    => return -(Errno::Enxio.as_i32() as i64),
                 },
                 None => return -(Errno::Enxio.as_i32() as i64),
@@ -224,7 +228,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
                 }
                 klog::write_raw(b"]\n");
             }
-            (vp.inode, vp.mnt_id, vp.dentry, false, display)
+            (vp, false, display)
         }
     } else if (flags & O_CREAT) != 0 {
         let cur = match sched::live::current() {
@@ -264,7 +268,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             Some(n) => n,
             None    => return -(Errno::Einval.as_i32() as i64),
         };
-        let Some(mnt) = vfs::mount::mount_by_id(parent.mnt_id) else { return -(Errno::Enoent.as_i32() as i64); };
+        let Some(mnt) = parent.mount_pin().map(|pin| pin.mount()) else { return -(Errno::Enoent.as_i32() as i64); };
         if (mnt.flags.load(core::sync::atomic::Ordering::Acquire) & vfs::mount::MNT_RDONLY) != 0 {
             return -(Errno::Erofs.as_i32() as i64);
         }
@@ -279,13 +283,15 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         // under, and the cache publication are ONE operation, shared with every
         // other in-kernel creator (`vfs::vfs_create_at`). Open-coding them here
         // is what let a second creator publish an object without its name.
-        let r = vfs::vfs_create_at(&parent, &name, final_mode, &ctx);
+        let r = vfs::vfs_open_create_at(
+            &parent, &name, final_mode, &ctx, (flags & O_EXCL) != 0,
+        );
         match r {
-            Ok((i, d)) => (i, mnt.mnt_id, d, true, crate::open_display::from_string(create_path)),
+            Ok((i, d, was_created)) => (parent.with_dentry(d, i, None), was_created, crate::open_display::from_string(create_path)),
             Err(e) => {
                 #[cfg(feature = "debug-eacces")]
                 if e == vfs::VfsError::Eacces {
-                    crate::namei_common::trace_create_eacces(b"openat-create", &create_path, &parent.inode, &cred);
+                    crate::namei_common::trace_create_eacces(b"openat-create", &create_path, parent.inode(), &cred);
                 }
                 crate::namei_common::trace_run_vfs_error(b"openat-create", &create_path, e);
                 // D7: surface the real VfsError→errno (EACCES/EROFS/
@@ -313,6 +319,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         }
         return -(Errno::Enoent.as_i32() as i64);
     };
+    let inode = path.inode();
     #[cfg(any(feature = "debug-atexit", feature = "debug-eacces"))]
     let path_str = _path_display.as_str();
     #[cfg(feature = "debug-atexit")]
@@ -327,7 +334,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     // Linux `do_dentry_open` runs `f_op->open` once. `install_open_at` owns it so O_PATH can
     // skip it and backends that need `file->private_data` see the final `File`.
     // DAC + EROFS enforcement (Linux `may_open`), before the O_TRUNC truncate.
-    if let Some(rv) = enforce_open_perm(&inode, mnt_id, flags, created) {
+    if let Some(rv) = enforce_open_perm(&path, flags, created) {
         #[cfg(feature = "debug-eacces")]
         if rv == -(Errno::Eacces.as_i32() as i64) {
             klog::write_raw(b"[EACCES] openat(may_open) path=\"");
@@ -355,8 +362,6 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     // outright; truncation and device control are decided here too and recorded
     // on the description, because an fd must keep the rights it was opened with
     // even after it is handed to another process.
-    let ll_final = vfs::VfsPath { mnt_id, dentry: dentry.clone(), inode: inode.clone(),
-                                  last_component: None };
     let ll_ftype = inode.file_type();
     let ll_acc = flags & 0o3;
     let ll_path_only = (flags & O_PATH) != 0;
@@ -365,24 +370,24 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         !ll_path_only && (ll_acc == 1 || ll_acc == 2),
         false,
         ll_ftype == vfs::FileType::Directory);
-    let ll_access = match ::security::lsm::open(&ll_final, &inode, ll_req, flags as u64,
+    let ll_access = match ::security::lsm::open(&path, inode, ll_req, flags as u64,
         ::landlock::access::is_device(ll_ftype)) { Ok(a) => a, Err(rv) => return rv };
     // Lease-break (Linux `break_lease` in `do_open`): conflicting open signals
     // the lease holder + waits before proceeding. Zero-cost without a lease;
     // skip for a just-created file (cannot hold a pre-existing lease).
-    if !created { if let Some(rv) = break_lease_for_open(&inode, flags) { return rv; } }
+    if !created { if let Some(rv) = break_lease_for_open(inode, flags) { return rv; } }
     // fanotify FAN_OPEN_PERM (fast no-op without perm marks). A denial reports
     // the errno the verdict named — EPERM unless a pre-content daemon chose one.
-    if let Err(e) = ::fs::inotify::check_open_perm(&inode) { return -(e.as_i32() as i64); }
+    if let Err(e) = ::fs::inotify::check_open_perm(inode) { return -(e.as_i32() as i64); }
     // D23: controlling-terminal acquisition on open (Linux `tty_open`). A
     // session leader opening a console/serial/VT tty WITHOUT O_NOCTTY, when
     // the tty is unclaimed, makes it the session's controlling terminal.
-    console::acquire_ctty_on_open(&inode, flags);
+    console::acquire_ctty_on_open(inode, flags);
     // Same rule for the pty slave half (Linux's `tty_open` folds
     // only the MASTER into `noctty`). devpts owns those inodes, so it makes the
     // call; without it no pty is ever a controlling terminal and job control on
     // `/dev/pts/<n>` is inert.
-    devpts::acquire_ctty_on_open(&inode, flags);
+    devpts::acquire_ctty_on_open(inode, flags);
     let cur = match sched::live::current() {
         Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
     };
@@ -399,20 +404,14 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     // (tmpfs `TmpfsErrFileOps` → EIO), which is the systemd-initctl failure.
     // O_PATH is a pure fd-reference and never runs the open hook.
     let fifo_fop: Option<alloc::sync::Arc<dyn vfs::FileOps>> =
-        if (flags & O_PATH) == 0 && ::fs::pipe::is_named_fifo(&inode) {
-            match ::fs::pipe::fifo_open(&inode, flags) {
+        if (flags & O_PATH) == 0 && ::fs::pipe::is_named_fifo(inode) {
+            match ::fs::pipe::fifo_open(inode, flags) {
                 Ok(fop) => Some(fop),
                 Err(e)  => return -(e as i64),
             }
         } else { None };
-    // D3/D37: a freshly CREATED inode (incl. O_TMPFILE) carries the build/born
-    // `i_count` reference. The resolved dentry binding holds the dcache ref and
-    // `File::new_at` takes the open file's `igrab`; release the born ref once the
-    // File's hold is in place (Linux `do_last`/`d_instantiate` consumes the iget
-    // ref). Cloned (pointer-only) BEFORE the move into `File::new_at`; iput AFTER
-    // → `i_count` never reaches 0 on the live inode. For an O_TMPFILE (nlink==0)
-    // the File's hold is then the SOLE holder, so close → 1→0 → evict.
-    let created_ref = if created { Some(inode.clone()) } else { None };
+    // Creation transferred its counted inode hold to the published or
+    // anonymous dentry. File construction acquires its own open lifetime.
     // DIAG (debug-atexit): capture ino before the move so a .so open can be
     // logged — the same path resolving to different inos across calls = lookup race.
     #[cfg(feature = "debug-atexit")]
@@ -424,7 +423,7 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
         Some(cred) => cred, None => return -(Errno::Esrch.as_i32() as i64),
     };
-    match vfs::file::install_open_at(&fdt, inode, dentry, oflags, mnt_id,
+    match vfs::file::install_open_path(&fdt, &path, oflags,
         file_cred, nofile, fifo_fop)
     {
         Ok(fd)  => {
@@ -434,7 +433,6 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             // before this the bit was defined but never set by any path.
             if let Ok(f) = fdt.get(fd) { f.set_landlock_access(ll_access); }
             if created { if let Ok(f) = fdt.get(fd) { f.set_created(); } }
-            if let Some(i) = created_ref { vfs::file::iput(i); }
             #[cfg(feature = "debug-atexit")]
             if let Some(pino) = probe_ino {
                 let tail = if path_str.len() > 28 { &path_str[path_str.len() - 28..] } else { path_str };
@@ -451,7 +449,6 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
             fd as i64
         }
         Err(e)  => {
-            if let Some(i) = created_ref { vfs::file::iput(i); }
             -(e as i64)
         }
     }

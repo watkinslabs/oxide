@@ -1,8 +1,17 @@
-use super::{dio_inode_supported, HoleOrData, seek_in_runs};
+use super::file_ops::dio_inode_supported;
+use vfs::file_ops::HoleOrData;
 use crate::inode::{self, flags};
 use vfs::VfsError;
 
 const BS: u64 = 4096;
+
+fn seek_in_runs(runs: &[(u32,u32)], bs: u64, size: u64, offset: u64, which: HoleOrData) -> vfs::KResult<u64> {
+    let mut seek = crate::rootfs::framecache::SeekCursor::new(offset, size, which);
+    for &(block,len) in runs {
+        if let Some(hit) = seek.visit(u64::from(block)*bs, (u64::from(block)+u64::from(len))*bs) { return Ok(hit); }
+    }
+    seek.finish()
+}
 
 #[test]
 fn dio_admits_plain_extent_and_indirect_layouts() {

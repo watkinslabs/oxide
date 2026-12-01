@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::dentry::Dentry;
 use crate::types::{FileType, KResult, VfsError};
 
-use super::{follow_mount_down, may_lookup, LinkTarget, Nameidata, VfsPath, WalkFrame,
+use super::{may_lookup, LinkTarget, Nameidata, WalkFrame,
     WalkOutcome, MAX_NESTED_LINKS, MAX_SYMLINK_DEPTH};
 
 impl Nameidata {
@@ -116,7 +116,7 @@ impl Nameidata {
             // itself rather than trusting `i_op->lookup` to reject a non-dir, so
             // a non-directory prefix (`/a/file/b`) and a non-dir LOOKUP_PARENT
             // parent (`mknod("/a/file/leaf")`) both fail.
-            if !matches!(self.cur_inode.file_type(), FileType::Directory) {
+            if !matches!(self.current.inode().file_type(), FileType::Directory) {
                 return Err(VfsError::Enotdir);
             }
 
@@ -153,7 +153,7 @@ impl Nameidata {
             let follow_leaf = is_final && self.flags.parent && !trailing_dot
                 && self.flags.follow && comp != "..";
             if is_final && self.flags.parent && !trailing_dot && !follow_leaf {
-                if let Err(e) = may_lookup(&self.cur_inode, &self.cred, self.rcu) {
+                if let Err(e) = may_lookup(&self.current.idmap(), &self.current.inode(), &self.cred, self.rcu) {
                     if self.rcu && matches!(e, VfsError::Echild | VfsError::Eagain) {
                         self.rcu = false;
                         frame.rewind(component_start);
@@ -173,20 +173,20 @@ impl Nameidata {
             // `.` and empty segments are already dropped by `components`
             // (single splitter in `path.rs`); only `..` and names reach here.
             if comp == ".." {
-                let from_mnt = self.cur_mnt_id;
-                let escaped = self.handle_dotdot();
+                let from_mnt = self.current.mnt_id();
+                let escaped = self.handle_dotdot()?;
                 // RESOLVE_BENEATH: a `..` at the scoped root is an escape above
                 // the dirfd → EXDEV (Linux), not a silent clamp.
                 if self.flags.beneath_exdev && escaped { return Err(VfsError::Exdev); }
                 // RESOLVE_NO_XDEV: a `..` that ascends OUT of the current mount
                 // (back to the mountpoint in the parent mount) is rejected.
-                if self.flags.no_xdev && self.cur_mnt_id != from_mnt { return Err(VfsError::Exdev); }
+                if self.flags.no_xdev && self.current.mnt_id() != from_mnt { return Err(VfsError::Exdev); }
                 continue;
             }
 
             // `may_lookup`: search permission (MAY_EXEC) on the current
             // directory before resolving a child within it (Linux).
-            if let Err(e) = may_lookup(&self.cur_inode, &self.cred, self.rcu) {
+            if let Err(e) = may_lookup(&self.current.idmap(), &self.current.inode(), &self.cred, self.rcu) {
                 if self.rcu && matches!(e, VfsError::Echild | VfsError::Eagain) {
                     self.rcu = false;
                     frame.rewind(component_start);
@@ -218,10 +218,6 @@ impl Nameidata {
             // rehomed it under us, so the result would be torn: restart the walk.
             let cseq = child.read_seqbegin();
 
-            // The dcache probe returned the owned inode snapshot alongside the
-            // dentry while its existing RCU read-side section was active,
-            // matching Linux's direct `d_inode_rcu()` read.
-
             // Symlink handling — use the child's OWN inode (a mountpoint is a
             // directory, never a symlink, so this precedes mount crossing).
             if child_inode.file_type() == FileType::Symlink {
@@ -245,7 +241,7 @@ impl Nameidata {
                     // validate the rename seqcounts before returning the link.
                     if !self.unlazy_walk(&child, cseq, m_seq) { return Ok(WalkOutcome::Restart); }
                     if renamed(&child, cseq) { return Ok(WalkOutcome::Restart); }
-                    return Ok(WalkOutcome::Done(VfsPath { mnt_id: self.cur_mnt_id, dentry: child, inode: child_inode, last_component: None }));
+                    return Ok(WalkOutcome::Done(self.current.with_dentry(child, child_inode, None)));
                 }
                 // About to FOLLOW the link (a blocking `get_link` + jump): leave
                 // LOOKUP_RCU first (Linux `try_to_unlazy` before `get_link`).
@@ -270,7 +266,7 @@ impl Nameidata {
                 // A symlink traversed by the walk
                 // has ITS atime bumped before the body is read, so `relatime`
                 // sees a followed symlink as an access.
-                crate::atime::touch_atime(self.cur_mnt_id, &child_inode);
+                crate::atime::touch_atime(self.current.mnt_id(), &child_inode);
                 match child_inode.follow_link()? {
                     LinkTarget::Jump(vp) => {
                         // RESOLVE_NO_MAGICLINKS (Linux `nd_jump_link` under
@@ -285,9 +281,7 @@ impl Nameidata {
                         // no frame push, no string splice, no nesting bump. The
                         // jump target is an already-resolved path (an open file's
                         // `(mnt,dentry)`), so no mount-crossing follow is needed.
-                        self.cur_mnt_id = vp.mnt_id;
-                        self.cur_dentry = vp.dentry;
-                        self.cur_inode  = vp.inode;
+                        self.current = vp;
                         // D22: a `d_move` of the magic-link dentry under us taints
                         // the jump read, so restart.
                         if renamed(&child, cseq) { return Ok(WalkOutcome::Restart); }
@@ -354,7 +348,7 @@ impl Nameidata {
             // crosses it through the same generic mount path as explicit mounts.
             if !self.flags.no_automount && child_inode.i_op().is_automount(&child_inode) {
                 if self.rcu && !self.unlazy_walk(&child, cseq, m_seq) { return Ok(WalkOutcome::Restart); }
-                child_inode.i_op().automount(&child_inode, &child, self.cur_mnt_id)?;
+                child_inode.i_op().automount(&child_inode, &child, self.current.mnt_id())?;
             }
 
             // Mount crossing / final component are complications: legitimize
@@ -363,23 +357,18 @@ impl Nameidata {
             if self.rcu && (is_final || child.is_mounted())
                 && !self.unlazy_walk(&child, cseq, m_seq) { return Ok(WalkOutcome::Restart); }
 
-            // KEYSTONE — mount crossing (Linux `__follow_mount`): switch the
-            // current dentry to the mounted fs's `s_root`, looping for stacked
-            // overmounts. `VfsPath.dentry` thus becomes the mounted-fs dentry.
-            let (nd, ni, nm) = follow_mount_down(child.clone(), self.cur_mnt_id)?;
-            // RESOLVE_NO_XDEV: a component that descends INTO a mount (the
-            // crossed mount id differs) is rejected (Linux `LOOKUP_NO_XDEV`).
-            if self.flags.no_xdev && nm != self.cur_mnt_id { return Err(VfsError::Exdev); }
-            // D22: validate the child's binding survived our use (name read +
-            // mount crossing) before committing it as the new walk position.
-            if renamed(&child, cseq) { return Ok(WalkOutcome::Restart); }
-            self.cur_dentry = nd;
-            self.cur_inode = ni;
-            self.cur_mnt_id = nm;
+            // Ordinary children already carry a pinned inode from lookup.
+            // A managed or rebound child needs the current mount and inode.
+            let from_mount = self.current.mnt_id();
+            let child_inode = if child.references_inode(&child_inode) { child_inode }
+                else { child.inode().ok_or(VfsError::Enoent)? };
+            self.current.set_dentry(child, child_inode);
+            self.current.follow_mounts()?;
+            if self.flags.no_xdev && self.current.mnt_id() != from_mount { return Err(VfsError::Exdev); }
         }
 
         // LOOKUP_DIRECTORY: the resolved target must be a directory.
-        if self.flags.directory && !matches!(self.cur_inode.file_type(), FileType::Directory) {
+        if self.flags.directory && !matches!(self.current.inode().file_type(), FileType::Directory) {
             return Err(VfsError::Enotdir);
         }
 
@@ -394,11 +383,8 @@ impl Nameidata {
         // resolved path during the walk taints the result; restart.
         if validate && crate::dcache::rename_lock_retry(m_seq) { return Ok(WalkOutcome::Restart); }
 
-        Ok(WalkOutcome::Done(VfsPath {
-            mnt_id: self.cur_mnt_id,
-            dentry: self.cur_dentry.clone(),
-            inode: self.cur_inode.clone(),
-            last_component,
-        }))
+        let mut result = core::mem::replace(&mut self.current, self.root.clone());
+        result.last_component = last_component;
+        Ok(WalkOutcome::Done(result))
     }
 }

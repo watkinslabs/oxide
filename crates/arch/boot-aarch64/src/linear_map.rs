@@ -45,8 +45,7 @@ pub const L1_ENTRIES: usize = 512;
 /// First L1 slot the platform's RAM starts in. Below it is the MMIO aperture
 /// holding the interrupt controller and the UART.
 pub const RAM_FIRST_L1_SLOT: usize = 1;
-/// L1 slots RAM can occupy. The map describes RAM up to the point where the
-/// platform's high MMIO windows begin, and every slot above is device space.
+/// RAM slots accessible before the firmware-derived linear map is installed.
 pub const RAM_L1_SLOTS: usize = 3;
 
 /// First L1 slot above RAM. Every slot from here up is device space.
@@ -124,6 +123,8 @@ pub const fn linear_map_is_page_granular() -> bool {
 // does not compile, rather than silently making the claim false.
 const _: () = assert!(
     linear_map_is_page_granular() == hal_aarch64::vmm::linear::LINEAR_MAP_RAM_PAGE_GRANULAR);
+
+pub(crate) mod extend;
 
 #[cfg(test)]
 mod tests;

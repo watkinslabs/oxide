@@ -44,33 +44,55 @@ fn admit_frame(pa: u64, cgid: u64) -> KResult<()> {
     Ok(())
 }
 
-fn publish_new(f: &TmpfsFileData, idx: u64) -> KResult<()> {
+/// Initialize a private frame before competing for the inode index. A UFFD
+/// fill receives one retained mapping reference only when its insertion wins.
+pub(super) fn publish_new(f: &TmpfsFileData, idx: u64, mut contents: Option<(&[u8], &mut dyn FnMut(u64) -> bool)>)
+    -> KResult<bool> {
+    if contents.as_ref().is_some_and(|(bytes, _)| bytes.len() != PG) { return Err(VfsError::Einval); }
     f.acct_one_block()?;
     let cgid = allocating_memcg();
     let pa = match alloc_frame(cgid) {
         Ok(pa) => pa,
         Err(error) => { f.unacct_one_block(); return Err(error); }
     };
+    if let Some((bytes, _)) = contents.as_ref() {
+        let ptr = pmm::setup::frame_ptr(pa).expect("allocated tmpfs frame");
+        // SAFETY: private frame and fully initialized, non-overlapping kernel slice.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, PG); }
+    }
     if let Err(error) = admit_frame(pa, cgid) {
         release_frame(pa, cgid);
         f.unacct_one_block();
         return Err(error);
     }
-    let won = {
-        let mut pages = f.pages.lock();
-        if pages.contains_key(&idx) { false }
-        else {
-            pages.insert(idx, ShmemPage::Resident { pa, cgid });
-            true
-        }
-    };
+    let won = insert_hole(f, idx, ShmemPage::Resident { pa, cgid }, || {
+        let Some((_, commit)) = contents.as_mut() else { return true };
+        if idx >= f.len.load(core::sync::atomic::Ordering::Acquire).div_ceil(PG as u64) { return false; }
+        // SAFETY: the private object reference pins the frame throughout the commit.
+        unsafe { pmm::setup::inc_ref(pa); }
+        if commit(pa) { return true; }
+        // SAFETY: the rejected PTE didn't consume its prospective mapping reference.
+        unsafe { pmm::setup::rmap_aware_dec_and_maybe_free(pa); }
+        false
+    });
     if won {
         vfs::memory_accounting::account_shmem_publish(1);
     } else {
         release_frame(pa, cgid);
         f.unacct_one_block();
     }
-    Ok(())
+    Ok(won)
+}
+
+/// Only a vacant shmem index may be published. Keep the index lock through
+/// the PTE decision so a failed fill never becomes visible to another mapper.
+pub(super) fn insert_hole(f: &TmpfsFileData, idx: u64, new: ShmemPage, commit: impl FnOnce() -> bool) -> bool {
+    use alloc::collections::btree_map::Entry;
+    let mut pages = f.pages.lock();
+    let Entry::Vacant(slot) = pages.entry(idx) else { return false };
+    if !commit() { return false; }
+    slot.insert(new);
+    true
 }
 
 fn publish_swapin(f: &TmpfsFileData, idx: u64, entry: hal::pt_walker::SwapEntry,
@@ -126,7 +148,7 @@ fn resolve_work(f: &TmpfsFileData, idx: u64, work: Work) -> KResult<()> {
     match work {
         Work::Wait(token) => super::migration::wait_and_restart(token),
         Work::Swap { entry, cgid, shadow } => publish_swapin(f, idx, entry, cgid, shadow)?,
-        Work::Allocate => publish_new(f, idx)?,
+        Work::Allocate => { publish_new(f, idx, None)?; }
     }
     Ok(())
 }

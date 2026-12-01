@@ -65,7 +65,7 @@ fn connect_gates_pathname_unix_resolution_after_the_socket_type_check() {
     let hook = body.find("net::landlock_addr::check_unix_resolve(&p, &addr)")
         .expect("UNIX resolve gate");
     // A name that is not a socket keeps ECONNREFUSED.
-    assert!(body.find("p.inode.file_type() != vfs::FileType::Socket").expect("type check")
+    assert!(body.find("p.inode().file_type() != vfs::FileType::Socket").expect("type check")
         < hook);
     // Abstract names return before the path lookup and never reach the gate.
     assert!(body.find("net::unix_path_is_abstract(&path)").expect("abstract split") < hook);

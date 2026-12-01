@@ -19,7 +19,7 @@
 // target-gated module would compile its tests away silently.
 
 extern crate alloc;
-use alloc::sync::{Arc, Weak};
+
 
 /// Notify the receiving description that urgent data arrived (Linux
 /// `sk_send_sigurg`). `file` is the receiver's open file description, absent
@@ -28,13 +28,13 @@ use alloc::sync::{Arc, Weak};
 ///
 /// Reports whether an owner was recorded, which is what gates the fasync half
 /// at its own owner. # C: O(1)
-pub fn sk_send_sigurg(file: Option<Arc<vfs::File>>) -> bool {
+pub fn sk_send_sigurg(file: Option<vfs::FileRef>) -> bool {
     match file { Some(file) => file.send_sigurg(), None => false }
 }
 
 /// [`sk_send_sigurg`] against a weak description reference — the form every
 /// socket holds, so a closed fd simply resolves to no owner. # C: O(1)
-pub fn sk_send_sigurg_weak(file: &Weak<vfs::File>) -> bool {
+pub fn sk_send_sigurg_weak(file: &vfs::WeakFile) -> bool {
     sk_send_sigurg(file.upgrade())
 }
 
@@ -83,6 +83,6 @@ mod tests {
     #[test]
     fn a_socket_with_no_description_has_no_owner_to_signal() {
         assert!(!sk_send_sigurg(None));
-        assert!(!sk_send_sigurg_weak(&Weak::<vfs::File>::new()));
+        assert!(!sk_send_sigurg_weak(&vfs::WeakFile::new()));
     }
 }

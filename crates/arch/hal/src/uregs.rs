@@ -192,6 +192,20 @@ pub mod x86_64 {
 /// layout used by Linux's ptrace ABI (plus IL and SS = `DBG_SPSR_SS`, the
 /// software-step status bit).
 pub mod aarch64 {
+    pub const SA_EXPOSE_TAGBITS: u64 = 0x0000_0800;
+
+    /// Fault address delivered to an AArch64 signal handler. # C: O(1)
+    pub fn handler_payload(mut payload: crate::SigPayload, sig: u32, flags: u64) -> crate::SigPayload {
+        use crate::siginfo::{code::TRAP_BRKPT, signo::SIGTRAP};
+        if flags & SA_EXPOSE_TAGBITS == 0 && (sig, payload.code) != (SIGTRAP, TRAP_BRKPT) {
+            if let Some(fault) = payload.fault.as_mut() { fault.addr = untagged_addr(fault.addr); }
+        }
+        payload
+    }
+
+    /// Strip a TTBR0 address tag, preserving high-half address bits. # C: O(1)
+    pub const fn untagged_addr(addr: u64) -> u64 { addr & (((addr as i64) << 8 >> 8) as u64) }
+
     /// `struct user_pt_regs` (arm64) — `regs[31]`, then the three named
     /// words. Same ownership rule as the x86_64 sibling.
     pub mod user_pt_regs {

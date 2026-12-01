@@ -45,7 +45,7 @@ impl DirEmit for Sink {
 }
 
 /// `/fixture` with one child of each type the dirent ABI can name.
-fn fixture() -> (Arc<TmpfsFs>, vfs::InodeRef, vfs::InodeRef) {
+fn fixture() -> (Arc<TmpfsFs>, vfs::InodeHold, vfs::InodeHold) {
     let fs = TmpfsFs::new(String::from("fixture"));
     let root = fs.root_inode();
     let dir = root.mkdir("dir", 0o755, &CreateCtx::root()).expect("mkdir dir");
@@ -65,7 +65,7 @@ fn fixture() -> (Arc<TmpfsFs>, vfs::InodeRef, vfs::InodeRef) {
 /// The open description a `getdents` call carries. `readdir_dots` takes the
 /// `struct file`, not the inode, because Linux `iterate_shared` does — a
 /// backend with per-open cursor state (FUSE) needs it.
-fn dirfile(inode: &vfs::InodeRef) -> std::sync::Arc<vfs::File> {
+fn dirfile(inode: &vfs::InodeRef) -> vfs::FileRef {
     vfs::File::new(inode.clone(), vfs::Dentry::new_root(inode.clone()), vfs::OpenFlags::O_RDONLY)
 }
 
@@ -205,4 +205,48 @@ fn tmpfs_inodes_carry_a_creation_time() {
         let ino = dir.lookup(name).expect(name);
         assert!(ino.btime().is_some(), "{name}: tmpfs must supply stx_btime");
     }
+}
+
+fn assert_removed_dir(file: &vfs::File) {
+    let dir = file.inode();
+    for cookie in [0, 1, 2, 19] {
+        let mut sink = Sink::new();
+        assert_eq!(vfs::readdir_dots(file, dir.ino(), dir.ino(), cookie, &mut sink),
+                   (Err(vfs::VfsError::Enoent), cookie));
+        assert!(sink.recs.is_empty());
+    }
+    let path = vfs::VfsPath::from_file(&file);
+    assert_eq!(vfs::vfs_create_at(&path, "child", 0o644, &CreateCtx::root()).err(),
+               Some(vfs::VfsError::Enoent));
+}
+
+#[test]
+fn removed_open_directory_rejects_raw_getdents_and_relative_create() {
+    let fs = TmpfsFs::new("dead-directory".into());
+    let root = fs.root_inode();
+    let empty = root.mkdir("empty", 0o755, &CreateCtx::root()).unwrap();
+    let held = dirfile(&empty);
+    root.rmdir_with_victim("empty", &empty).unwrap();
+    assert_removed_dir(&held);
+}
+
+#[test]
+fn only_successful_rename_replacement_kills_the_open_directory() {
+    let fs = TmpfsFs::new("rename-directory".into());
+    let root = fs.root_inode();
+    let ctx = CreateCtx::root();
+    let a = root.mkdir("a", 0o755, &ctx).unwrap();
+    let b = root.mkdir("b", 0o755, &ctx).unwrap();
+    let held = dirfile(&b);
+    b.mkdir("child", 0o755, &ctx).unwrap();
+    assert_eq!(root.rmdir_with_victim("b", &b), Err(vfs::VfsError::Enotempty));
+    assert_eq!(root.rename_over("a", &root, "b", 0, &ctx, Some(&b)), Err(vfs::VfsError::Enotempty));
+    root.rename_over("a", &root, "b", vfs::namei::RENAME_EXCHANGE, &ctx, Some(&b)).unwrap();
+    for dir in [&a, &b] {
+        assert!(vfs::readdir_dots(&dirfile(dir), dir.ino(), root.ino(), 0, &mut Sink::new()).0.is_ok());
+    }
+    let child = b.lookup("child").unwrap();
+    b.rmdir_with_victim("child", &child).unwrap();
+    root.rename_over("b", &root, "a", 0, &ctx, Some(&b)).unwrap();
+    assert_removed_dir(&held);
 }

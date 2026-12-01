@@ -325,7 +325,7 @@ fn owner_exists(id: i32, ty: i32) -> bool {
 fn handle_record_lock(
     cur: &sched::Task,
     fdt: &alloc::sync::Arc<vfs::FdTable>,
-    file: &alloc::sync::Arc<vfs::File>,
+    file: &vfs::FileRef,
     cmd: u64,
     arg: u64,
 ) -> i64 {

@@ -285,7 +285,7 @@ impl FileOps for HwRngFileOps {
     fn write(&self, _i: &Inode, _o: u64, b: &[u8]) -> KResult<usize> { Ok(b.len()) }
 }
 /// `/dev/hwrng` inode (10:183 misc/hw_random, `0o644`). # C: O(1)
-pub fn make_hwrng_inode() -> InodeRef { char_inode(crate::uapi::INO_HWRNG, 0o644, crate::uapi::DEV_MISC_HWRNG, Arc::new(HwRngFileOps)) }
+pub fn make_hwrng_inode() -> vfs::InodeHold { vfs::InodeHold::adopt(char_inode(crate::uapi::INO_HWRNG, 0o644, crate::uapi::DEV_MISC_HWRNG, Arc::new(HwRngFileOps))) }
 
 /// `/dev/autofs` — misc char device for the built-in autofs control ABI.
 /// No data path (default `f_op` → `EINVAL` on a CharDev read/write).

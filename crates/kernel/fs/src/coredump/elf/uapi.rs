@@ -46,9 +46,11 @@ pub const NT_FILE:        u32 = 0x4649_4c45;
 pub const NT_X86_XSTATE:  u32 = 0x0202;
 
 /// Owner string of every note the core format defines for a process.
-pub const NOTE_NAME_CORE: &[u8] = b"CORE";
+pub const NOTE_NAME_CORE_Z: &[u8] = b"CORE\0";
+pub const NOTE_NAME_CORE: &[u8] = NOTE_NAME_CORE_Z.split_at(NOTE_NAME_CORE_Z.len() - 1).0;
 /// Owner string of the arch-extended state notes.
-pub const NOTE_NAME_LINUX: &[u8] = b"LINUX";
+pub const NOTE_NAME_LINUX_Z: &[u8] = b"LINUX\0";
+pub const NOTE_NAME_LINUX: &[u8] = NOTE_NAME_LINUX_Z.split_at(NOTE_NAME_LINUX_Z.len() - 1).0;
 
 /// Note headers, names and descriptors each round up to this.
 pub const NOTE_ALIGN: usize = 4;

@@ -17,7 +17,7 @@ use alloc::sync::Arc;
 
 use sync::{Spinlock, TaskList as LockClass};
 use vfs::fs::{FsContext, FsContextOps, FsParameter, ParamResult};
-use vfs::{SuperBlock, VfsError};
+use vfs::{ActiveSuper, VfsError};
 
 use kernfs::mount_opts::RootAttrOpts;
 
@@ -55,10 +55,10 @@ impl FsContextOps for DebugfsContextOps {
     }
 
     /// # C: O(1)
-    fn get_tree(&self, fc: &mut FsContext) -> Result<Arc<SuperBlock>, VfsError> {
+    fn get_tree(&self, fc: &mut FsContext) -> Result<ActiveSuper, VfsError> {
         let opts = *state(fc).lock();
         stamp_debugfs(&opts);
-        debugfs_superblock(fc.fs_type().clone(), fc.sb_flags())
+        ActiveSuper::from_legacy_mount(|| debugfs_superblock(fc.fs_type().clone(), fc.sb_flags()))
     }
 
     /// A remount re-applies only what this reconfigure named, so a field the

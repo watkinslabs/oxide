@@ -33,7 +33,7 @@ fn build_disk() -> Arc<dyn BlockDevice> {
 
 /// A mounted image plus one fully-written, page-aligned regular file wrapped as
 /// a live VFS inode — the shape `swapon` hands to the backing builder.
-fn swap_candidate() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>, vfs::InodeRef) {
+fn swap_candidate() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>, vfs::InodeHold) {
     common::boot_hosted_pmm();
     let m = ext4::rootfs::Ext4Mount::open(build_disk()).unwrap();
     let fs: Arc<dyn FileSystem> = m.clone();

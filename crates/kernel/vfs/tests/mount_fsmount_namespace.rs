@@ -41,11 +41,11 @@ fn guard() -> MutexGuard<'static, ()> {
 struct TFs { root: InodeRef }
 impl FileSystem for TFs {
     fn name(&self) -> &str { "nsfs-test" }
-    fn root(&self) -> Option<InodeRef> { Some(self.root.clone()) }
+    fn root(&self) -> Option<vfs::InodeHold> { Some(vfs::InodeHold::acquire(&self.root)) }
 }
 struct TDirOps;
 impl vfs::InodeOps for TDirOps {
-    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<InodeRef> { Ok(tdir(0xB01)) }
+    fn lookup(&self, _inode: &Inode, _n: &str) -> KResult<vfs::InodeHold> { Ok(vfs::InodeHold::adopt(tdir(0xB01))) }
 }
 fn tdir(ino: u64) -> InodeRef {
     vfs::InodeBuilder::new(ino, vfs::mk_mode(FileType::Directory, 0o755),
@@ -56,10 +56,10 @@ fn tfile(ino: u64) -> InodeRef {
         vfs::default_inode_ops(), vfs::default_file_ops()).build()
 }
 
-fn realized_sb(root: InodeRef, dev: u64) -> Arc<vfs::SuperBlock> {
+fn realized_sb(root: InodeRef, dev: u64) -> vfs::ActiveSuper {
     let f: Arc<dyn FileSystem> = Arc::new(TFs { root: root.clone() });
     common::ensure_fs_type(&f);
-    common::realize_sb(f, Some(root), dev, String::from("nsfs-test"))
+    common::realize_active_sb(f, Some(vfs::InodeHold::acquire(&root)), dev, String::from("nsfs-test"))
 }
 
 /// A fresh caller mount namespace with a root filesystem in it — the state every
@@ -87,7 +87,7 @@ fn ns_root(ns: u64) -> Arc<Mount> {
     vfs::mount::mount_by_id(id).expect("and it is a live mount")
 }
 
-fn nr_mounts(ns: &vfs::mntns::MntNamespaceRef) -> u64 { ns.nr_mounts.load(Ordering::Acquire) }
+fn nr_mounts(ns: &vfs::mntns::MntNamespaceRef) -> u64 { ns.mount_counts().0 }
 
 // ---------------------------------------------------------------------------
 // 1. The shape: root copy underneath, new mount on top.

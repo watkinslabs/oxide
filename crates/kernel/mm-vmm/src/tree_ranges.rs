@@ -24,18 +24,24 @@ impl VmaTree {
     /// # C: O(K + log N), K = #intersecting VMAs
     pub fn remove_range_raw_end(&mut self, start: UserVirtAddr, end: u64) -> Vec<Vma> {
         let mut removed = Vec::new();
-        if start.as_u64() >= end { return removed; }
-        let Some(end_key) = raw_end_key(end) else { return removed };
+        self.remove_range_into(start, end, &mut removed);
+        removed
+    }
+
+    /// Append detached intervals to their outer mutation's retirement list. # C: O(K + log N)
+    pub(crate) fn remove_range_into(&mut self, start: UserVirtAddr, end: u64, removed: &mut Vec<Vma>) {
+        if start.as_u64() >= end { return; }
+        let Some(end_key) = raw_end_key(end) else { return };
 
         let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end_key) {
+        for (k, v) in self.overlapping(start, end_key) {
             if v.end.as_u64() > start.as_u64() {
                 keys.push(*k);
             }
         }
 
         for k in keys {
-            let v = self.map_take(&k).expect("collected key");
+            let Some(v) = self.map_take(&k) else { continue };
             let v_start = v.start.as_u64();
             let v_end   = v.end.as_u64();
             let s = start.as_u64().max(v_start);
@@ -60,7 +66,7 @@ impl VmaTree {
             }
             crate::vm_ops::vma_closed(&v);
         }
-        removed
+        self.publish();
     }
 
     /// Apply `new_prot` over `[start, end)`, splitting VMAs at the
@@ -97,7 +103,7 @@ impl VmaTree {
         // and ensure consecutive VMAs cover [start, end) without holes
         // and allow every requested access bit (`VM_MAY*`).
         let mut cursor = start.as_u64();
-        for (_, v) in self.map.range(..end) {
+        for (_, v) in self.overlapping(start, end) {
             if v.end.as_u64() <= cursor { continue; }
             if v.start.as_u64() > cursor { return Err(Error::Inval); }
             if !v.may_prot.contains(new_prot) { return Err(Error::Access); }
@@ -106,10 +112,22 @@ impl VmaTree {
         }
         if cursor < end.as_u64() { return Err(Error::Inval); }
 
+        // Changing permissions on a whole VMA preserves its reverse edges and
+        // vm_ops lifetime. Only a successful neighbor merge changes geometry.
+        if let Some(v) = self.map.get_mut(&start) {
+            if v.end == end {
+                v.prot = new_prot;
+                if let Some(key) = pkey { v.pkey = key; }
+                self.merge_neighbors(start);
+                self.publish();
+                return Ok(());
+            }
+        }
+
         // Second pass: collect overlapping keys, split at boundaries,
         // change prot, re-merge.
         let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end) {
+        for (k, v) in self.overlapping(start, end) {
             if v.end.as_u64() > start.as_u64() {
                 keys.push(*k);
             }
@@ -150,14 +168,9 @@ impl VmaTree {
             // back together with their original other halves only if
             // we've split a different VMA there earlier — `mergeable`
             // handles the prot check.
-            self.try_merge_left(mid_key);
-            let after_left = if self.map.contains_key(&mid_key) {
-                mid_key
-            } else {
-                self.map.range(..mid_key).next_back().map(|(k, _)| *k).unwrap_or(mid_key)
-            };
-            self.try_merge_right(after_left);
+            self.merge_neighbors(mid_key);
         }
+        self.publish();
         Ok(())
     }
 
@@ -175,11 +188,11 @@ impl VmaTree {
     ) {
         if start.as_u64() >= end.as_u64() { return; }
         let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end) {
+        for (k, v) in self.overlapping(start, end) {
             if v.end.as_u64() > start.as_u64() { keys.push(*k); }
         }
         for k in keys {
-            let v = self.map_take(&k).expect("collected key");
+            let Some(v) = self.map_take(&k) else { continue };
             let v_start = v.start.as_u64();
             let v_end   = v.end.as_u64();
             let s = start.as_u64().max(v_start);
@@ -212,14 +225,9 @@ impl VmaTree {
             // still live and frees it afterwards; closing first would take a
             // single-attachment SHM_DEST segment to zero mid-split.
             crate::vm_ops::vma_closed(&v);
-            self.try_merge_left(mid_key);
-            let after_left = if self.map.contains_key(&mid_key) {
-                mid_key
-            } else {
-                self.map.range(..mid_key).next_back().map(|(k, _)| *k).unwrap_or(mid_key)
-            };
-            self.try_merge_right(after_left);
+            self.merge_neighbors(mid_key);
         }
+        self.publish();
     }
 
     /// userfaultfd(2): set (`Some(ctx)`) or clear (`None`) the uffd
@@ -240,11 +248,11 @@ impl VmaTree {
     ) {
         if start.as_u64() >= end.as_u64() { return; }
         let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end) {
+        for (k, v) in self.overlapping(start, end) {
             if v.end.as_u64() > start.as_u64() { keys.push(*k); }
         }
         for k in keys {
-            let v = self.map_take(&k).expect("collected key");
+            let Some(v) = self.map_take(&k) else { continue };
             let v_start = v.start.as_u64();
             let v_end   = v.end.as_u64();
             let s = start.as_u64().max(v_start);
@@ -279,14 +287,9 @@ impl VmaTree {
             // still live and frees it afterwards; closing first would take a
             // single-attachment SHM_DEST segment to zero mid-split.
             crate::vm_ops::vma_closed(&v);
-            self.try_merge_left(mid_key);
-            let after_left = if self.map.contains_key(&mid_key) {
-                mid_key
-            } else {
-                self.map.range(..mid_key).next_back().map(|(k, _)| *k).unwrap_or(mid_key)
-            };
-            self.try_merge_right(after_left);
+            self.merge_neighbors(mid_key);
         }
+        self.publish();
     }
 
     /// Audit hook: verify invariant 1 (non-overlap, `11§2`) over the
@@ -312,42 +315,14 @@ impl VmaTree {
     pub fn seal_range(&mut self, start: UserVirtAddr, end: UserVirtAddr) -> Result<(), Error> {
         if start.as_u64() >= end.as_u64() { return Err(Error::Inval); }
         let mut cursor = start.as_u64();
-        for (_, v) in self.map.range(..end) {
+        for (_, v) in self.overlapping(start, end) {
             if v.end.as_u64() <= cursor { continue; }
             if v.start.as_u64() > cursor { return Err(Error::Inval); }
             cursor = v.end.as_u64();
             if cursor >= end.as_u64() { break; }
         }
         if cursor < end.as_u64() { return Err(Error::Inval); }
-        let mut keys: Vec<UserVirtAddr> = Vec::new();
-        for (k, v) in self.map.range(..end) {
-            if v.end.as_u64() > start.as_u64() { keys.push(*k); }
-        }
-        for k in keys {
-            let v = self.map_take(&k).expect("collected key");
-            let (v_start, v_end) = (v.start.as_u64(), v.end.as_u64());
-            let s = start.as_u64().max(v_start);
-            let e = end.as_u64().min(v_end);
-            if v_start < s {
-                let lend = UserVirtAddr::new(s).expect("UVA in range");
-                let left = v.clone_subrange(v.start, lend);
-                self.map_put(left.start, left);
-            }
-            let ms = UserVirtAddr::new(s).expect("UVA in range");
-            let me = UserVirtAddr::new(e).expect("UVA in range");
-            let mut mid = v.clone_subrange(ms, me);
-            mid.flags |= crate::vma::VmaFlags::SEALED;
-            self.map_put(mid.start, mid);
-            if e < v_end {
-                let rstart = UserVirtAddr::new(e).expect("UVA in range");
-                let right = v.clone_subrange(rstart, v.end);
-                self.map_put(right.start, right);
-            }
-            // Linux `__split_vma` opens the new VMAs while the original is
-            // still live and frees it afterwards; closing first would take a
-            // single-attachment SHM_DEST segment to zero mid-split.
-            crate::vm_ops::vma_closed(&v);
-        }
+        self.update_flags_range(start, end, crate::VmaFlags::SEALED, crate::VmaFlags::empty());
         Ok(())
     }
 
@@ -369,7 +344,7 @@ impl VmaTree {
     {
         let Some(end_key) = raw_end_key(end) else { return false };
         let mut cursor = start.as_u64();
-        for (_, v) in self.map.range(..end_key) {
+        for (_, v) in self.overlapping(start, end_key) {
             if v.end.as_u64() <= cursor { continue; }
             if v.start.as_u64() > cursor { return false; }
             if !v.may_prot.contains(prot) { return false; }
@@ -387,7 +362,7 @@ impl VmaTree {
     pub fn refuses_split_raw_end(&self, start: UserVirtAddr, end: u64) -> bool {
         let Some(end_key) = raw_end_key(end) else { return false };
         let s = start.as_u64();
-        self.map.range(..end_key).any(|(_, v)| {
+        self.overlapping(start, end_key).any(|(_, v)| {
             let (vs, ve) = (v.start.as_u64(), v.end.as_u64());
             ve > s && (vs < s || end < ve) && !crate::vm_ops::vma_may_split(v)
         })
@@ -401,7 +376,7 @@ impl VmaTree {
     /// # C: O(N_vma in range)
     pub fn any_sealed_raw_end(&self, start: UserVirtAddr, end: u64) -> bool {
         let Some(end_key) = raw_end_key(end) else { return false };
-        self.map.range(..end_key).any(|(_, v)|
+        self.overlapping(start, end_key).any(|(_, v)|
             v.end.as_u64() > start.as_u64()
                 && v.flags.contains(crate::vma::VmaFlags::SEALED))
     }

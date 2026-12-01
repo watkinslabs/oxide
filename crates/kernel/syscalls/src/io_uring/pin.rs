@@ -83,7 +83,6 @@ fn page_count(base: u64, len: u64) -> u64 {
 /// Fault a user range in and take a reference on each of its frames.
 /// # C: O(len / PAGE)
 fn pin_pages(base: u64, len: u64) -> Result<Vec<u64>, Errno> {
-    use vmm::vma::VmaProt;
     let first = base & !(PAGE - 1);
     let last  = (base + len - 1) & !(PAGE - 1);
     let count = page_count(base, len) as usize;
@@ -93,24 +92,12 @@ fn pin_pages(base: u64, len: u64) -> Result<Vec<u64>, Errno> {
     let Some(cur) = sched::live::current() else { return Err(Errno::Efault) };
     // SAFETY: running task on this CPU; single-mutator mm slot; the address space outlives this call.
     let Some(mm) = (unsafe { cur.mm_ref() }) else { return Err(Errno::Efault) };
-    let hhdm = pmm::user_as::hhdm_offset();
-    let root = mm.root_pa();
 
     let mut va = first;
     while va <= last {
-        let Some(uva) = hal::UserVirtAddr::new(va) else { return Err(Errno::Efault) };
-        // Registration pins for both directions, so the page must be present
-        // and writable before the reference is taken.
-        if pmm::user_as::populate_current_range(uva, PAGE as usize, VmaProt::READ | VmaProt::WRITE).is_err() {
-            unpin_pages(&pages);
-            return Err(Errno::Efault);
-        }
-        let pa = match translate(root, va, hhdm) {
-            Some(pa) => pa,
-            None => { unpin_pages(&pages); return Err(Errno::Efault); }
-        };
-        // SAFETY: pa is a live user frame just faulted in; this takes the buffer's own object reference, released in unpin_pages.
-        unsafe { pmm::setup::inc_object_ref(pa); }
+        let pa = hal::UserVirtAddr::new(va)
+            .and_then(|uva| pmm::user_as::pin_writable_user_page(mm, uva).ok());
+        let Some(pa) = pa else { unpin_pages(&pages); return Err(Errno::Efault); };
         pages.push(pa);
         va += PAGE;
     }
@@ -138,18 +125,6 @@ fn native_table(pages: &[u64]) -> Result<(Vec<NativeBioVec>, NativeBvecPin<'stat
     // native_pin is declared before native and therefore drops first.
     let pin = unsafe { core::mem::transmute::<NativeBvecPin<'_>, NativeBvecPin<'static>>(pin) };
     Ok((native, pin))
-}
-
-#[cfg(target_arch = "x86_64")]
-fn translate(root: u64, va: u64, hhdm: u64) -> Option<u64> {
-    // SAFETY: root is the running task's live top-level table and HHDM covers page-table memory; the walk only reads entries.
-    unsafe { hal::pt_walker::translate_4k_at_root::<hal_x86_64::vmm::PtWalkerX86>(root, va, hhdm).map(|(pa, _)| pa) }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn translate(root: u64, va: u64, hhdm: u64) -> Option<u64> {
-    // SAFETY: root is the running task's live top-level table and HHDM covers page-table memory; the walk only reads entries.
-    unsafe { hal::pt_walker::translate_4k_at_root::<hal_aarch64::vmm::PtWalkerArm>(root, va, hhdm).map(|(pa, _)| pa) }
 }
 
 impl PinnedRange {
