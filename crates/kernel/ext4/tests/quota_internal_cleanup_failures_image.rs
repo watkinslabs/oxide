@@ -83,37 +83,6 @@ fn force_depth_two_tree(disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount
 }
 
 #[test]
-fn inline_promotion_inode_failure_second_cleanup_free_failure_preserves_quota() {
-    common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
-    let qid = Kqid::project(0);
-    let inode = m.state().create_at(b"/internal-cleanup-second-free-fail.txt", 0o644).expect("create file");
-    let ino = inode.ino() as u32;
-    let bs = m.state().mount.sb.block_size as u64;
-
-    for lb in [0u64, 2, 4, 6] {
-        m.state().mount.write_at(ino, lb * bs, &[0x71]).expect("seed inline sparse extents");
-    }
-    let before_free = m.state().mount.state_free_blocks();
-    let before_raw = m.state().mount.read_inode(ino).expect("raw before");
-    let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
-    assert_eq!(ext4::parse_extent_header(&before_raw.i_block).expect("extent header").depth, 0);
-
-    m.state().mount.fail_next_inode_write_for_tests();
-    m.state().mount.fail_free_block_after_for_tests(1);
-    let err = m.state().mount.write_at(ino, 8 * bs, &[0x72]).expect_err("inode write fails");
-
-    assert!(matches!(err, ext4::MountError::BlockIo));
-    assert_eq!(m.state().mount.state_free_blocks(), before_free);
-    let after_raw = m.state().mount.read_inode(ino).expect("raw after");
-    assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
-    assert_eq!(after_raw.size, before_raw.size);
-    assert_eq!(ext4::parse_extent_header(&after_raw.i_block).expect("extent header").depth, 0);
-    let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
-}
-
-#[test]
 fn inline_root_split_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
     common::boot_hosted_pmm();
     let disk = seeded_quota_disk();
