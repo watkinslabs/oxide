@@ -178,6 +178,10 @@ inode still intersects that cluster, then clears one allocation-bitmap bit and
 increments the group descriptor by one cluster while expanding the
 superblock/pending-free accounting back to filesystem blocks. This preserves
 Linux's partial-cluster rule without introducing a second ownership map.
+Fast-commit and extent-bitmap replay use that same geometry: assignment rounds
+out to every intersected cluster, reports the complete physical ownership to
+recovery, and release clears only clusters wholly covered by its range. Group
+descriptor deltas remain clusters while superblock deltas remain blocks.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
