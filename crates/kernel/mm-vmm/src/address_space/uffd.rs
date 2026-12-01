@@ -53,6 +53,8 @@ pub struct UffdVma {
     /// Backing file object and its offset at `start`, for the minor-fault and
     /// continue paths.
     pub file: Option<(Arc<dyn FileBacking>, u64)>,
+    /// Snapshot of Linux `vm_file`, independent of the page-backing arm.
+    pub vm_file: Option<crate::vma::VmaFileRef>,
     /// The anonymous-page owner, when one has been established.
     pub anon_vma: Option<Arc<crate::anon_vma::AnonVma>>,
 }
@@ -94,9 +96,14 @@ impl UffdVma {
             (None, VmaBacking::Anonymous) => self.anonymous,
             _ => false,
         };
+        let same_file = match (&self.vm_file, &live.vm_file) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.start == live.start.as_u64() && self.end == live.end.as_u64() &&
             self.flags == live.flags && self.prot == live.prot && self.pkey == live.pkey &&
-            crate::uffd::uffd_ptr_eq(&self.ctx, &live.uffd) && same_backing
+            crate::uffd::uffd_ptr_eq(&self.ctx, &live.uffd) && same_backing && same_file
     }
 }
 
@@ -313,6 +320,7 @@ fn project(v: &crate::vma::Vma) -> UffdVma {
         modes: v.flags & VmaFlags::UFFD_MASK,
         ctx: v.uffd.clone(),
         file,
+        vm_file: v.vm_file.as_ref().map(Arc::clone),
         anon_vma: v.anon_vma.as_ref().map(Arc::clone),
     }
 }

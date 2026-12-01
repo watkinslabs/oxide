@@ -76,7 +76,7 @@ use debug::dump_arm_vmas;
 pub use fault::user_fault_handler;
 pub use swapoff::drain_swap_area;
 pub use swap_in::restore_swap_for_fork;
-pub use mmap::glue_mmap;
+pub use mmap::{glue_mmap, glue_mmap_with_file};
 pub use mmap::populate_current_range;
 pub use pageout::{flush_reclaim_mapping, pageout_anon_range};
 pub use crate::munmap_range::validate_munmap_range;

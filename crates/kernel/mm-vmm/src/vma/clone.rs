@@ -10,6 +10,7 @@ impl Clone for Vma {
             anon_pgoff: self.anon_pgoff,
             flags: self.flags,
             backing: self.backing.clone(),
+            vm_file: self.vm_file.as_ref().map(Arc::clone),
             rss: AtomicU64::new(self.rss.load(Ordering::Relaxed)),
             anon_pages: AtomicBool::new(self.anon_pages.load(Ordering::Relaxed)),
             // VmaTree::insert clones VMAs into the destination tree at fork;
@@ -65,6 +66,7 @@ impl Vma {
             pkey: self.pkey,
             flags: self.flags,
             backing,
+            vm_file: self.vm_file.as_ref().map(Arc::clone),
             rss: AtomicU64::new(0),
             anon_pages: AtomicBool::new(self.anon_pages.load(Ordering::Relaxed)),
             // Sub-range stays in the same anon_vma family — Linux
