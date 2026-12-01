@@ -6,8 +6,8 @@ The ext4 final-unmount implementation was not the retained owner. A full ARM
 GNOME shutdown released every task mount-namespace reference, but the cached
 `/proc/<pid>/ns/mnt` inode still contained an owning `NsInode`. Following that
 proc magic link created a second owning nsfs inode. This split lifetime model
-did not match Linux: `fs/proc/namespaces.c` retains task/PID identity in the
-proc inode and acquires the namespace only while `proc_ns_get_link` resolves
+did not match the pinned Linux implementation: the proc inode retains task/PID
+identity and acquires the namespace only while `proc_ns_get_link` resolves
 the link; the resulting nsfs inode owns the namespace until its own eviction.
 
 Oxide now has the same division. `ProcNsLink` contains a weak task identity and
