@@ -105,3 +105,11 @@ fn combined_child_popup_bits_allow_top_level_ownership_for_both_ends(){
     s.set_window_styles(owner,WS_CHILD|WS_POPUP,0).unwrap();s.set_window_styles(popup,WS_CHILD|WS_POPUP,0).unwrap();
     assert_eq!(s.set_popup_owner(popup,Some(owner)),Ok(()));assert_eq!(s.get(popup).unwrap().owner,Some(owner));
 }
+#[test]
+fn the_owner_link_answers_the_previous_owner_and_refuses_a_cycle(){
+    let mut s=WindowManager::new();let a=s.create(TID,None,0).unwrap();let b=s.create(TID,None,0).unwrap();
+    assert_eq!(s.set_window_owner(b,Some(a)),Ok(None));
+    assert_eq!(s.set_window_owner(a,Some(b)),Err(WindowError::InvalidParameter));assert_eq!(s.get(a).unwrap().owner,None);
+    assert_eq!(s.set_window_owner(a,Some(a)),Err(WindowError::InvalidParameter));
+    assert_eq!(s.set_window_owner(b,None),Ok(Some(a)));assert_eq!(s.get(b).unwrap().owner,None);
+}

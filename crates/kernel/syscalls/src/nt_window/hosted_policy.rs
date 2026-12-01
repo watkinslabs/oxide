@@ -20,3 +20,5 @@ pub(crate) mod position;
 pub(crate) mod show_window;
 #[path = "internal_message.rs"]
 pub(crate) mod internal_message;
+#[path = "style_long.rs"]
+pub(crate) mod style_long;

@@ -26,7 +26,7 @@ mod control;
 pub use control::{is_effective_child, menu_of};
 #[path = "win32_window/extra.rs"]
 mod extra;
-pub use extra::{GWLP_HINSTANCE, GWLP_ID, GWLP_WNDPROC};
+pub use extra::{GWLP_HINSTANCE, GWLP_HWNDPARENT, GWLP_ID, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE};
 #[path = "win32_window/property.rs"]
 mod property;
 #[path = "win32_window/scroll.rs"]
@@ -90,7 +90,7 @@ pub use defer::{DeferBatches, DeferError, DeferredPosition, SWP_FRAMECHANGED, SW
     SWP_NOZORDER, SWP_SHOWWINDOW};
 #[path = "win32_window/attributes.rs"]
 mod attributes;
-pub use attributes::{title_bar_state, EnableOutcome, LayeredAttributes, WindowAttributes,
+pub use attributes::{ex_style_long_value, fix_ex_style, style_long_value, title_bar_state, EnableOutcome, LayeredAttributes, WindowAttributes,
     LWA_ALPHA, LWA_COLORKEY, STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_UNAVAILABLE,
     TITLE_BAR_ELEMENTS, ULW_ALPHA, ULW_COLORKEY, ULW_EX_NORESIZE, ULW_OPAQUE, WDA_NONE};
 #[path = "win32_window/clipboard.rs"]

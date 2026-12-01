@@ -104,3 +104,32 @@ fn the_help_button_appears_only_with_its_extended_style_and_close_follows_the_cl
     let state = title_bar_state(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WS_EX_CONTEXTHELP, CS_NOCLOSE);
     assert_eq!(state[5], STATE_SYSTEM_UNAVAILABLE);
 }
+
+#[test]
+fn a_style_long_keeps_clipsiblings_on_top_level_and_minimize_always() {
+    assert_eq!(style_long_value(WS_CAPTION, 0, true), WS_CAPTION | WS_CLIPSIBLINGS);
+    assert_eq!(style_long_value(WS_CAPTION, 0, false), WS_CAPTION);
+    assert_eq!(style_long_value(0, WS_MINIMIZE | WS_VISIBLE, false), WS_MINIMIZE);
+}
+
+#[test]
+fn an_ex_style_long_keeps_topmost_and_refits_the_window_edge() {
+    assert_eq!(ex_style_long_value(WS_EX_TOPMOST, 0, 0), 0);
+    assert_eq!(ex_style_long_value(0, WS_EX_TOPMOST, 0), WS_EX_TOPMOST);
+    assert_eq!(ex_style_long_value(WS_EX_DLGMODALFRAME, 0, 0), WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE);
+    assert_eq!(ex_style_long_value(WS_EX_WINDOWEDGE, 0, WS_THICKFRAME), WS_EX_WINDOWEDGE);
+    assert_eq!(ex_style_long_value(WS_EX_STATICEDGE | WS_EX_WINDOWEDGE, 0, WS_THICKFRAME), WS_EX_STATICEDGE);
+    assert_eq!(ex_style_long_value(WS_EX_WINDOWEDGE, 0, 0), 0);
+}
+
+#[test]
+fn a_style_commit_answers_the_old_value_and_refits_the_edge() {
+    let (mut windows, id) = one();
+    assert_eq!(windows.commit_style_long(id, false, WS_THICKFRAME), Ok(0));
+    assert_eq!(windows.get(id).unwrap().ex_style, WS_EX_WINDOWEDGE);
+    assert_eq!(windows.commit_style_long(id, false, 0), Ok(WS_THICKFRAME));
+    assert_eq!(windows.get(id).unwrap().ex_style, 0);
+    assert_eq!(windows.commit_style_long(id, true, WS_EX_TOOLWINDOW), Ok(0));
+    assert_eq!(windows.get(id).unwrap().ex_style, WS_EX_TOOLWINDOW);
+    assert_eq!(windows.get(id).unwrap().style, 0);
+}

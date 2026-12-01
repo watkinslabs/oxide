@@ -43,14 +43,25 @@ impl WindowManager {
         if record.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
         let mut cursor=owner;
         for _ in 0..=self.windows.len(){
-            let Some(next)=cursor else{break;};if next==id{return Err(WindowError::InvalidParent);}
+            let Some(next)=cursor else{break;};
             let r=self.get(next).ok_or(WindowError::NoSuchWindow)?;
             if r.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
             cursor=r.owner;
         }
-        if cursor.is_some(){return Err(WindowError::InvalidParent);}
-        self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1.owner=owner;
-        Ok(())
+        self.set_window_owner(id,owner).map(|_|()).map_err(|error|if error==WindowError::InvalidParameter{WindowError::InvalidParent}else{error})
+    }
+    /// The owner link itself: refused when `id` is in the new owner's own
+    /// owner chain. Answers the previous owner. # C: O(windows²)
+    pub fn set_window_owner(&mut self,id:WindowId,owner:Option<WindowId>)->Result<Option<WindowId>,WindowError> {
+        self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        let mut cursor=owner;
+        for _ in 0..=self.windows.len(){
+            let Some(next)=cursor else{break;};if next==id{return Err(WindowError::InvalidParameter);}
+            cursor=self.get(next).ok_or(WindowError::NoSuchWindow)?.owner;
+        }
+        if cursor.is_some(){return Err(WindowError::InvalidParameter);}
+        let entry=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
+        Ok(core::mem::replace(&mut entry.owner,owner))
     }
     /// Enumerate canonical siblings bottom-to-top; no secondary order registry. # C: O(windows)
     /// `None` names the desktop's top-level windows; message-only windows are

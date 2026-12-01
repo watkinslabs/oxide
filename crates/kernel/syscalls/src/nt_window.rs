@@ -50,6 +50,9 @@ mod default_paint;
 use owner::new_entry;
 #[path = "nt_window/control.rs"]
 mod control;
+// SetWindowLong's style and parent-slot owner transaction.
+#[path = "nt_window/style_long.rs"]
+mod style_long;
 pub(crate) mod control_color;
 pub(crate) mod paint;
 // Window-procedure calls through the synchronous callback (`31fd`).
