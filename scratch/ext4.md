@@ -140,6 +140,25 @@ All 30 live program IDs have exactly one primary group below. Branch labels in t
 
 ## Feature and coverage matrix
 
+### C1601 BIGALLOC migration boundary
+
+KI-0938 owns the cluster-granular allocator migration. The current branch has
+one canonical `Superblock` geometry authority for the on-disk block size,
+cluster size, cluster ratio and blocks/clusters per group. Parsing follows
+Linux `ext4_handle_clustersize`: clusters cannot be smaller than blocks,
+non-BIGALLOC geometry is 1:1, the bitmap is bounded by one filesystem block,
+and blocks per group must equal clusters per group times the ratio.
+
+BIGALLOC remains outside `SUPPORTED_RO_COMPAT` until every writer consumes
+that authority. The remaining dependency order is: cluster-indexed block
+bitmaps and descriptor free-cluster counters; block-valued superblock/statfs
+counters; allocation/preallocation grants; partial-cluster ownership in extent
+insert, punch and truncate; implied-cluster allocation; quota and `i_blocks`
+charging; journal/revoke credit sizing; then independently formatted media,
+debugfs/e2fsck and adapted mballoc/extent cases. Enabling the feature before
+those owners migrate is prohibited because it would reinterpret cluster bits
+as blocks and corrupt media.
+
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
 | PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |

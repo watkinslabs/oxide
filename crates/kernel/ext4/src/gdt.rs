@@ -290,6 +290,7 @@ mod tests {
     fn make_sb(incompat: u32, inodes_count: u32, ipg: u32, isize: u16) -> Superblock {
         let mut b = [0u8; SUPERBLOCK_LEN];
         b[0x18..0x1C].copy_from_slice(&2u32.to_le_bytes());
+        b[0x1C..0x20].copy_from_slice(&2u32.to_le_bytes());
         b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes());
         b[0x00..0x04].copy_from_slice(&inodes_count.to_le_bytes());
         b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());

@@ -10,7 +10,9 @@ fn test_sb(blocks: u32, bpg: u32, ipg: u32, reserved_gdt: u16) -> Superblock {
     b[0x04..0x08].copy_from_slice(&blocks.to_le_bytes());
     b[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
     b[0x18..0x1C].copy_from_slice(&0u32.to_le_bytes());
+    b[0x1C..0x20].copy_from_slice(&0u32.to_le_bytes());
     b[0x20..0x24].copy_from_slice(&bpg.to_le_bytes());
+    b[0x24..0x28].copy_from_slice(&bpg.to_le_bytes());
     b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());
     b[0x38..0x3A].copy_from_slice(&crate::superblock::EXT4_SUPER_MAGIC.to_le_bytes());
     b[0x58..0x5A].copy_from_slice(&256u16.to_le_bytes());

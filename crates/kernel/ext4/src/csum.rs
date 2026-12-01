@@ -459,7 +459,9 @@ mod tests {
     fn mini_sb() -> Superblock {
         let mut b = [0u8; SUPERBLOCK_LEN];
         b[0x18..0x1C].copy_from_slice(&0u32.to_le_bytes());      // log_block_size 0 → 1 KiB
+        b[0x1C..0x20].copy_from_slice(&0u32.to_le_bytes());      // log_cluster_size 0 → 1 KiB
         b[0x20..0x24].copy_from_slice(&8192u32.to_le_bytes());   // blocks_per_group
+        b[0x24..0x28].copy_from_slice(&8192u32.to_le_bytes());   // clusters_per_group
         b[0x28..0x2C].copy_from_slice(&128u32.to_le_bytes());    // inodes_per_group
         b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes()); // magic
         b[0x58..0x5A].copy_from_slice(&256u16.to_le_bytes());    // inode_size

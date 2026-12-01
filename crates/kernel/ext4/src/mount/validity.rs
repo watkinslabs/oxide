@@ -72,7 +72,9 @@ mod tests {
         bytes[0x04..0x08].copy_from_slice(&65536u32.to_le_bytes());
         bytes[0x14..0x18].copy_from_slice(&0u32.to_le_bytes());
         bytes[0x18..0x1c].copy_from_slice(&2u32.to_le_bytes());
+        bytes[0x1c..0x20].copy_from_slice(&2u32.to_le_bytes());
         bytes[0x20..0x24].copy_from_slice(&32768u32.to_le_bytes());
+        bytes[0x24..0x28].copy_from_slice(&32768u32.to_le_bytes());
         bytes[0x28..0x2c].copy_from_slice(&1024u32.to_le_bytes());
         bytes[0x38..0x3a].copy_from_slice(&EXT4_SUPER_MAGIC.to_le_bytes());
         bytes[0x58..0x5a].copy_from_slice(&256u16.to_le_bytes());
