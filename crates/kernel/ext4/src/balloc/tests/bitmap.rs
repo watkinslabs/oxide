@@ -150,6 +150,30 @@ fn block_uninit_bitmap_marks_last_group_tail_used() {
 }
 
 #[test]
+fn bigalloc_uninit_bitmap_indexes_clusters_not_blocks() {
+    let mut bytes = [0u8; crate::superblock::SUPERBLOCK_LEN];
+    bytes[0x04..0x08].copy_from_slice(&32768u32.to_le_bytes());
+    bytes[0x18..0x1c].copy_from_slice(&2u32.to_le_bytes());
+    bytes[0x1c..0x20].copy_from_slice(&5u32.to_le_bytes());
+    bytes[0x20..0x24].copy_from_slice(&32768u32.to_le_bytes());
+    bytes[0x24..0x28].copy_from_slice(&4096u32.to_le_bytes());
+    bytes[0x28..0x2c].copy_from_slice(&64u32.to_le_bytes());
+    bytes[0x38..0x3a].copy_from_slice(&crate::superblock::EXT4_SUPER_MAGIC.to_le_bytes());
+    bytes[0x58..0x5a].copy_from_slice(&256u16.to_le_bytes());
+    bytes[0x60..0x64].copy_from_slice(&crate::superblock::INCOMPAT_EXTENTS.to_le_bytes());
+    bytes[0x64..0x68].copy_from_slice(&crate::superblock::RO_COMPAT_BIGALLOC.to_le_bytes());
+    let sb = Superblock::parse(&bytes).unwrap();
+    let mut gdt_buf = alloc::vec![0u8; 32];
+    put_desc(&mut gdt_buf, 0, 80, 88, 96, gdt::EXT4_BG_BLOCK_UNINIT);
+    let bm = init_block_bitmap_for_group(&sb, &gdt_buf, 0).unwrap();
+    assert!(bit_set(&bm, 10), "block bitmap block 80 belongs to cluster 10");
+    assert!(bit_set(&bm, 11), "inode bitmap block 88 belongs to cluster 11");
+    assert!(bit_set(&bm, 12), "inode table block 96 belongs to cluster 12");
+    assert!(!bit_set(&bm, 80), "physical block numbers are not bitmap indexes");
+    assert!(bit_set(&bm, 4096), "tail after clusters_per_group is unavailable");
+}
+
+#[test]
 fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 
