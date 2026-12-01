@@ -1,11 +1,76 @@
-# Windows NT callback return boundary
+# Windows NT user-mode callbacks
 
-FROZEN 2026-09-01. Dep: 01,02,31fc,52,53. Exposes the native `NtCallbackReturn` status boundary.
+FROZEN 2026-12-01. Dep: 01,02,06,14,20,21,31b,31d,52,53,54. Synchronous kernel→user callbacks (`KeUserModeCallback`) and `NtCallbackReturn`, both arches.
 
-The NT entry path owns a bounded callback-continuation stack per executing
-thread. Callback-producing services push the suspended instruction and stack
-pointers before redirecting to user code; `NtCallbackReturn` pops the newest
-continuation, copies the eight-byte LRESULT, and restores that frame. An empty
-stack or invalid return length returns `STATUS_NO_CALLBACK_ACTIVE`. The stack
-is independent of process-wide loader and window state, so nested WndProc
-dispatches cannot overwrite a sibling continuation.
+## 1 Model
+
+| Property | Contract |
+|---|---|
+| Caller | Kernel work fn on an NT-personality thread, inside a syscall, no spinlock or GUI lock held, IRQs on |
+| Call | `user_mode_callback(id: u32, args: &[u8]) -> Result<Reply, Status>`; returns when user code calls `NtCallbackReturn` |
+| `Reply` | `{ status: u32, ret_ptr: u64, ret_len: u32 }` exactly as user code passed them; `ret_ptr` names user memory of the calling thread |
+| Waiting frame | Stays on its kernel stack, untouched, until the matching return; resumes as an ordinary function return |
+| Nesting | User code in a callback may make any syscall, including one that issues a further callback; returns pop strictly LIFO |
+| Ownership | One per-task callback chain in `sched::nt_callback`; no other module saves, rewrites or restores a user frame to run user code |
+| Callback ids | The runtime's user32 `KernelCallbackTable` index space (`PEB+0x58` on 64-bit); the kernel issues only ids that table defines, with that table's argument layout |
+
+## 2 Kernel stacks
+
+| Item | Contract |
+|---|---|
+| Per level | Each active callback owns one guarded kernel stack from the task-stack allocator (`KSTACK_BYTES`), tagged with the owning tid |
+| Entry top | Per-task `entry_top`: the top of the newest stack in the chain (the base stack when the chain is empty). Every publication that today reads `task.kernel_stack` reads `entry_top`: x86 TSS RSP0 and the syscall-entry per-CPU slot; aarch64 EL0 entry SP and the EL1 bad-stack bound |
+| Frame location | The user-register frame (`PtRegs` / `SvcFrame`) of the current entry is derived from `entry_top`; the waiting frame below an older top stays addressable through its chain entry |
+| Depth | At most `NT_CALLBACK_DEPTH = 64` levels; a call past it, or a failed stack allocation, returns `STATUS_STACK_OVERFLOW` without entering user mode |
+| Release | A level's stack is freed after control is back on the older stack; a thread that exits with levels active frees every chain stack with the task, after it is off-CPU |
+
+## 3 User entry (per arch)
+
+User stack pointer `usp` is derived from the interrupted user frame's SP; layout is written by the kernel, then the thread enters `KiUserCallbackDispatcher` (ntdll export) through the normal return-to-user path, exit-work loop included (`54§1`).
+
+| Field | x86-64 offset | aarch64 offset |
+|---|---|---|
+| shadow space (zero) | 0x00, 32 B | — |
+| `args` pointer (→ copied data) | 0x20 | 0x00 |
+| `len` (u32) | 0x28 | 0x08 |
+| `id` (u32) | 0x2c | 0x0c |
+| reserved (zero) | — | 0x10 |
+| machine frame: interrupted `rip`, `rsp` / `lr`, `sp`, `pc` | 0x30 rip, 0x48 rsp | 0x18 lr, 0x20 sp, 0x28 pc |
+| copied argument data | 0x58 | 0x30 |
+| `usp` | `(sp − (0x58 + len)) & !15` | `(sp − (0x30 + len) − 16) & !15` |
+
+| Register on entry | x86-64 | aarch64 |
+|---|---|---|
+| PC | `KiUserCallbackDispatcher` | `KiUserCallbackDispatcher` |
+| SP | `usp` | `usp` |
+| Callee-saved GPRs | rbx, r12–r15 zero; rbp = interrupted rbp | x19–x28 zero; x29 = interrupted x29 |
+| TEB register | gs base unchanged | x18 = TEB |
+
+Kernel-side state carried by the level and restored on return: x86 MXCSR and x87 control word; aarch64 FPCR/FPSR; TEB `ExceptionList` (TEB+0). User registers of the waiting syscall are never copied: its frame is not reused.
+
+## 4 NtCallbackReturn
+
+| Input | Result |
+|---|---|
+| `(ret_ptr, ret_len, status)`, chain non-empty | Newest level popped; `entry_top` and its publications restored; waiting call returns `Ok(Reply)`; this syscall does not return to its caller |
+| Chain empty | `STATUS_NO_CALLBACK_ACTIVE`, returns to caller |
+| `ret_ptr`/`ret_len` | Not read by the return path; the waiting work fn copies what it needs and validates the length it expects |
+
+## 5 Termination and signals
+
+| Event during a callback | Contract |
+|---|---|
+| Thread or process exit | Runs on the newest stack; waiting levels never resume; no lock is held by them (§1 caller rule); stacks freed per §2 |
+| Linux signal / APC delivery | Targets the current entry's frame (`entry_top`); waiting frames unaffected |
+| Context switch | Saves/restores kernel SP as today; publishes `entry_top` of the incoming task |
+
+## 6 Test contract
+
+| Check | Oracle |
+|---|---|
+| Layout | Hosted test on the ungated layout fn: offsets/`usp` of §3 for len ∈ {0,1,8,0x58,4096}, alignment `usp % 16 == 0`, args copied at the documented offset, both arches |
+| Depth | Hosted: level 64 admitted, 65 → `STATUS_STACK_OVERFLOW`; allocation failure → `STATUS_STACK_OVERFLOW`, chain unchanged |
+| Return | Hosted: empty chain → `STATUS_NO_CALLBACK_ACTIVE`; LIFO pop restores the previous `entry_top` |
+| Entry top | Hosted: switch publication reads `entry_top`, not the base stack (positive control: base-stack read fails the test) |
+| Guest | Notepad acceptance runs ≥3 nested callback levels (create → WM_NCCREATE → DefWindowProc → send) on x86-64; `make smoke` both arches |
+| Coverage | Zero `STATUS_PENDING` continuation control flow and zero completion kinds remain in window/GDI/hook callback producers (grep gate) |
