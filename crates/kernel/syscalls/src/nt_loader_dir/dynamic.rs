@@ -169,13 +169,10 @@ pub(super) fn load_unixlib(name_descriptor: u64, module_output: u64) -> u64 {
     if name.is_empty() || name.iter().any(|byte| *byte == b'/' || *byte == b'\\' || *byte == 0) { return STATUS_INVALID_PARAMETER; }
     // SAFETY: the current task owns this address-space reference for the
     // duration of the loader transaction and the cloned Arc keeps it alive.
-    // The launcher admits the complete native source catalog before the NT
-    // personality begins. Do not reopen the host filesystem here: that would
-    // split admission from consumption and let a later path replacement alter
-    // the image being loaded.
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
+    // The process search order resolves the object on demand; each file is
+    // read once and those same bytes are admitted and mapped.
     let Some(as_) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-    let mapped = match elf_load::unixlib::load_named(&catalog, &object_name, &as_) {
+    let mapped = match crate::nt_wine_unixlib_source::load(&cur, &object_name, &as_) {
         Ok(value) => value, Err(elf_load::LoadError::Enomem) => return 0xc000_0017,
         Err(elf_load::LoadError::Enoexec) => return STATUS_DLL_NOT_FOUND,
         Err(elf_load::LoadError::Einval) => return STATUS_INVALID_PARAMETER };

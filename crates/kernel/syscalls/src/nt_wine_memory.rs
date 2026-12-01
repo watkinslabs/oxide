@@ -64,8 +64,7 @@ fn register_user_module(info: u64, info_size: u64, return_length: Option<u64>) -
     let mut name = Vec::with_capacity(name_len as usize);
     name.resize(name_len as usize, 0);
     if uaccess::copy_from_user(&mut name, name_ptr).is_err() || name.iter().any(|byte| *byte == 0 || *byte > 0x7f) { return STATUS_INVALID_PARAMETER; }
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
-    if catalog.load(&name).is_none() { return STATUS_DLL_NOT_FOUND; }
+    if !crate::nt_wine_unixlib_source::exists(&cur, &name) { return STATUS_DLL_NOT_FOUND; }
     // SAFETY: the live NT task owns its current address space for this syscall;
     // cloning the reference pins the VMA tree while registration validates it.
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
@@ -109,28 +108,27 @@ fn load_by_name(process: u64, descriptor: u64, info: u64, info_size: u64, return
 
 fn load_named(name: &[u8], info: u64, info_size: u64, requested: u64, return_length: Option<u64>) -> u64 {
     if info == 0 || info_size < 8 { return STATUS_INFO_LENGTH_MISMATCH; }
-    let mut object_name = name.rsplit(|byte| *byte == b'/' || *byte == b'\\').next().unwrap_or(name).to_vec();
-    if object_name.ends_with(b".dll") {
-        object_name.truncate(object_name.len() - 4);
-    }
-    if !object_name.ends_with(b".so") { object_name.extend_from_slice(b".so"); }
+    let Some(object_name) = elf::unix_object_name(name) else { return STATUS_DLL_NOT_FOUND; };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
     // SAFETY: the live NT task owns its current address space for this
     // syscall; cloning the reference keeps it alive through the load.
     let Some(as_) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
     klog::write_raw(b"[WINDOWS-NT-UNIXLIB] query=");
     klog::write_raw(&object_name);
     klog::write_raw(b"\n");
-    use crate::nt_wine_unixlib_status::UnixlibOutcome;
-    let mapped = match elf_load::unixlib::load_named(&catalog, &object_name, &as_) {
+    let mapped = match crate::nt_wine_unixlib_source::load(&cur, &object_name, &as_) {
         Ok(mapped) => mapped,
-        Err(elf_load::LoadError::Enomem) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=enomem\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NoMemory); }
-        Err(elf_load::LoadError::Enoexec) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=enoexec\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NotLoadable); }
-        Err(elf_load::LoadError::Einval) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=einval\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NotLoadable); }
+        Err(error) => {
+            klog::write_raw(match error {
+                elf_load::LoadError::Enomem => b"[WINDOWS-NT-UNIXLIB] load=enomem\n".as_slice(),
+                elf_load::LoadError::Enoexec => b"[WINDOWS-NT-UNIXLIB] load=enoexec\n".as_slice(),
+                elf_load::LoadError::Einval => b"[WINDOWS-NT-UNIXLIB] load=einval\n".as_slice(),
+            });
+            return crate::nt_wine_unixlib_status::status(crate::nt_wine_unixlib_status::load_outcome(error));
+        }
     };
-    let Some(table) = mapped.callable_table else { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=no-table\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NoCallableTable); };
+    let Some(table) = mapped.callable_table else { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=no-table\n"); return crate::nt_wine_unixlib_status::status(crate::nt_wine_unixlib_status::UnixlibOutcome::NoCallableTable); };
     // Wine's two query forms have different ownership semantics.  The
     // builtin-module form returns `unixlib_handle_t`, which is the callable
     // table identity consumed by `__wine_unix_call`; the by-name form returns

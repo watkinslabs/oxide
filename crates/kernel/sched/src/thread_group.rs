@@ -82,8 +82,9 @@ pub struct ThreadGroup {
     /// Canonical mutable PE module catalog shared by the process's NT threads.
     /// The lock permits loader publication without a shadow module registry.
     pub nt_module_catalog: Spinlock<Option<Arc<Spinlock<pe::catalog::ModuleCatalog, TaskListClass>>>, TaskListClass>,
-    /// Canonical process-owned source catalog for Wine builtin ELF modules.
-    pub nt_unixlib_catalog: Spinlock<Option<Arc<Spinlock<elf::UnixlibCatalog, TaskListClass>>>, TaskListClass>,
+    /// Search order for Wine builtin ELF modules, recorded at the NT launch
+    /// and inherited by NT children; libraries are read on demand at load.
+    pub nt_unixlib_search: Spinlock<Option<Arc<elf::UnixlibSearch>>, TaskListClass>,
     /// Immutable ELF bootstrap admitted with the NT launch request. Child NT
     /// processes reuse this exact image instead of reopening a host path.
     pub nt_bootstrap: Spinlock<Option<Arc<[u8]>>, TaskListClass>,
@@ -301,7 +302,7 @@ impl ThreadGroup {
             nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),
             nt_module_refs: Spinlock::new(Vec::new()),
             nt_module_catalog: Spinlock::new(None),
-            nt_unixlib_catalog: Spinlock::new(None),
+            nt_unixlib_search: Spinlock::new(None),
             nt_bootstrap: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),
             nt_registry_lock: crate::nt_object::NtMutant::new(None),
@@ -369,14 +370,10 @@ impl ThreadGroup {
     pub fn set_nt_module_catalog(&self, catalog: Arc<pe::catalog::ModuleCatalog>) {
         *self.nt_module_catalog.lock() = Some(Arc::new(Spinlock::new((*catalog).clone())));
     }
-    /// Return the process-owned Wine ELF source catalog. # C: O(1)
-    pub fn nt_unixlib_catalog(&self) -> Option<Arc<elf::UnixlibCatalog>> {
-        self.nt_unixlib_catalog.lock().as_ref().map(|store| Arc::new(store.lock().clone()))
-    }
-    /// Install the source catalog retained across native loader calls. # C: O(1)
-    pub fn set_nt_unixlib_catalog(&self, catalog: Arc<elf::UnixlibCatalog>) {
-        *self.nt_unixlib_catalog.lock() = Some(Arc::new(Spinlock::new((*catalog).clone())));
-    }
+    /// Return the process's Wine ELF module search order. # C: O(1)
+    pub fn nt_unixlib_search(&self) -> Option<Arc<elf::UnixlibSearch>> { self.nt_unixlib_search.lock().clone() }
+    /// Install or clear the search order used by later native loader calls. # C: O(1)
+    pub fn set_nt_unixlib_search(&self, search: Option<Arc<elf::UnixlibSearch>>) { *self.nt_unixlib_search.lock() = search; }
     /// Return the immutable bootstrap admitted for this NT process. # C: O(1)
     pub fn nt_bootstrap(&self) -> Option<Arc<[u8]>> { self.nt_bootstrap.lock().clone() }
     /// Install or clear the immutable bootstrap used by later NT children. # C: O(bytes)

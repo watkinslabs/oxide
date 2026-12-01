@@ -17,10 +17,11 @@ use crate::{ARCH_MACHINE, LoadError, PAGE};
 
 mod context;
 mod loader;
-pub use context::{build_load_context, UnixlibLoadContext, UnixlibSourceObject};
+pub use context::{build_load_context, resolve_load_context, UnixlibLoadContext, UnixlibSourceObject};
 pub use loader::{map_load_context, MappedUnixlibObject, MappedUnixlibTable};
 
 #[cfg(test)] #[path = "unixlib/tests/staged_catalog.rs"] mod staged_catalog_tests;
+#[cfg(test)] #[path = "unixlib/tests/on_demand.rs"] mod on_demand_tests;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct MappedUnixlib {
@@ -28,12 +29,14 @@ pub struct MappedUnixlib {
     pub end: u64,
 }
 
-/// Admit and map one runtime-owned Wine Unixlib with its complete DT_NEEDED
-/// closure. The source catalog is the only lookup provider at this boundary.
-/// # C: O(objects * (phdrs + bytes + relocations + symbols))
-pub fn load_named(catalog: &elf::UnixlibCatalog, name: &[u8], as_: &AddressSpace)
-    -> Result<MappedUnixlibObject, LoadError> {
-    let source = catalog.load(name).ok_or(LoadError::Enoexec)?;
+/// Admit and map one Wine Unixlib, resolved on demand by object name through
+/// the process search order, with its complete DT_NEEDED closure. `read` is
+/// the VFS reader for one absolute path. An object already published in this
+/// address space returns its existing table identity without a reread.
+/// # C: O(objects * (dirs + phdrs + bytes + relocations + symbols))
+pub fn load_named<F>(search: &elf::UnixlibSearch, name: &[u8], as_: &AddressSpace, read: F)
+    -> Result<MappedUnixlibObject, LoadError>
+where F: FnMut(&[u8]) -> Option<Vec<u8>> {
     if let Some(descriptor) = crate::elf_modules::unixlib_descriptor_for_name(as_.root_pa(), name) {
         let table = MappedUnixlibTable {
             table_address: descriptor.table_address,
@@ -41,14 +44,12 @@ pub fn load_named(catalog: &elf::UnixlibCatalog, name: &[u8], as_: &AddressSpace
             executable_ranges: descriptor.executable_ranges,
         };
         return Ok(MappedUnixlibObject {
-            name: name.to_vec(), path: source.path.clone(),
+            name: name.to_vec(), path: search.module_path(name).unwrap_or_default(),
             image: MappedUnixlib { base: descriptor.module_base, end: descriptor.module_end },
             callable_table: Some(table), relocation_kinds: Vec::new(), mapped_start: descriptor.module_base,
         });
     }
-    let context = build_load_context(&source.name, &source.path, &source.image, |dependency| {
-        catalog.load(dependency).map(|object| (object.path.clone(), object.image.clone()))
-    })?;
+    let context = resolve_load_context(search, name, read)?;
     let mapped = map_load_context(&context, as_)?;
     mapped.into_iter().find(|object| object.name == name).ok_or(LoadError::Enoexec)
 }

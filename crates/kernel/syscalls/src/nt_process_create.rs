@@ -71,11 +71,11 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
     let catalog = cur.thread_group.nt_module_catalog();
     let bootstrap = cur.thread_group.nt_bootstrap();
-    let unixlib_catalog = cur.thread_group.nt_unixlib_catalog();
+    let unixlib_search = cur.thread_group.nt_unixlib_search();
     let mut child_environment = environment;
     if bootstrap.is_some() && !child_environment.iter().any(|(name, _)| name == "OXIDE_WINE_UNIXLIB_PATH") {
-        if let Some(source) = unixlib_catalog.as_ref().and_then(|catalog| catalog.load(b"win32u.so")) {
-            if let Ok(path) = String::from_utf8(source.path.clone()) {
+        if let Some(path) = unixlib_search.as_ref().and_then(|search| search.module_path(b"win32u.so")) {
+            if let Ok(path) = String::from_utf8(path) {
                 child_environment.push(("OXIDE_WINE_UNIXLIB_PATH".into(), path));
             }
         }
@@ -118,7 +118,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     identity::publish(&child, crate::nt_process_naming::comm_of(&image_path), host_path, command.as_str());
     if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
     child.thread_group.set_nt_bootstrap(bootstrap.as_deref());
-    if let Some(unixlib_catalog) = unixlib_catalog { child.thread_group.set_nt_unixlib_catalog(unixlib_catalog); }
+    child.thread_group.set_nt_unixlib_search(unixlib_search);
     child.thread_group.set_nt_registry_endpoint(cur.thread_group.nt_registry_endpoint());
     // The child joins its parent's station and desktop before publication. A
     // child without membership could create no window that resolves against

@@ -35,6 +35,16 @@ pub(crate) fn status(outcome: UnixlibOutcome) -> u64 {
     }
 }
 
+/// Classify a failed on-demand load. A library or dependency the search order
+/// does not find, or one that will not admit, is missing to the caller.
+/// # C: O(1)
+pub(crate) fn load_outcome(error: elf_load::LoadError) -> UnixlibOutcome {
+    match error {
+        elf_load::LoadError::Enomem => UnixlibOutcome::NoMemory,
+        elf_load::LoadError::Enoexec | elf_load::LoadError::Einval => UnixlibOutcome::NotLoadable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +56,13 @@ mod tests {
         // told the caller its own request was wrong, which it was not.
         assert_eq!(status(UnixlibOutcome::NotLoadable), STATUS_DLL_NOT_FOUND);
         assert_ne!(status(UnixlibOutcome::NotLoadable), 0xc000_000d);
+    }
+
+    #[test]
+    fn a_library_the_search_order_does_not_find_reports_dll_not_found() {
+        assert_eq!(status(load_outcome(elf_load::LoadError::Enoexec)), STATUS_DLL_NOT_FOUND);
+        assert_eq!(status(load_outcome(elf_load::LoadError::Einval)), STATUS_DLL_NOT_FOUND);
+        assert_eq!(status(load_outcome(elf_load::LoadError::Enomem)), STATUS_NO_MEMORY);
     }
 
     #[test]

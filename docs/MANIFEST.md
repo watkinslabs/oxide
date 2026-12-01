@@ -70,7 +70,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31v-windows-nt-unwind.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`06`,`13`,`31d`,`31h`,`52`,`53` |
 | `31w-windows-nt-semaphores.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`52`,`53` |
 | `31x-windows-nt-paths.md` | FROZEN | 2026-08-31 | `01`,`02`,`16`,`31d`,`31h`,`52`,`53` |
-| `31y-windows-runtime-exec-handoff.md` | FROZEN | 2026-08-31 | `01`,`02`,`31a`,`31e`,`31h`,`31p`,`52`,`53` |
+| `31y-windows-runtime-exec-handoff.md` | FROZEN | 2026-12-01 | `01`,`02`,`31a`,`31e`,`31h`,`31p`,`52`,`53` |
 | `31z-windows-nt-mutants.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
 | `31aa-windows-nt-completion-ports.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
 | `31ad-windows-nt-tokens.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31h`,`52`,`53` |

@@ -46,3 +46,21 @@ where F: FnMut(&[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     context.validate()?;
     Ok(context)
 }
+
+/// Resolve `object` on demand through the process search order and build its
+/// load context. The library comes from the module directory only; each
+/// `DT_NEEDED` and interpreter name takes the first readable candidate in
+/// library-directory order. `read` is the caller's VFS reader for one absolute
+/// path; the bytes it returns are the bytes admitted and later mapped.
+/// A missing library or dependency is `Enoexec` (the module reports it as not
+/// found); malformed metadata keeps its own error.
+/// # C: O(objects * (dirs + dynamic entries + symbols))
+pub fn resolve_load_context<F>(search: &elf::UnixlibSearch, object: &[u8], mut read: F)
+    -> Result<UnixlibLoadContext, LoadError>
+where F: FnMut(&[u8]) -> Option<Vec<u8>> {
+    let root_path = search.module_path(object).ok_or(LoadError::Enoexec)?;
+    let root_file = read(&root_path).ok_or(LoadError::Enoexec)?;
+    build_load_context(object, &root_path, &root_file, |needed| {
+        search.dependency_paths(needed).into_iter().find_map(|path| read(&path).map(|file| (path, file)))
+    })
+}
