@@ -123,6 +123,21 @@ fn test_handle_unwritten_init() {
 }
 
 #[test]
+fn dax_style_cached_conversion_opens_its_own_handle() {
+    let f = Image::new(&[(10, 100, 3, true)], 23);
+    let raw = f.mount.read_inode(f.ino).unwrap();
+
+    assert!(!f.mount.current_handle());
+    assert_eq!(f.mount.convert_unwritten_at_cached(f.ino, 11, &raw), Ok(true));
+    assert!(!f.mount.current_handle());
+    f.expect(&[(10, 100, 3, false)]);
+
+    let bs = usize::try_from(f.mount.sb.block_size).unwrap();
+    let disk = crate::mount::read_byte_range_pub(&*f.mount.dev, 100 * bs as u64, 3 * bs).unwrap();
+    assert!(disk.iter().all(|&byte| byte == 0), "DAX conversion must initialize stale media before publication");
+}
+
+#[test]
 fn test_convert_unwritten_extents_and_io_end() {
     let f = Image::new(&[(0,200,6,true)], 23);
     f.mount.convert_unwritten_range(f.ino, &[(2,2)]).unwrap();
