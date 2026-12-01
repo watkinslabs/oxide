@@ -237,17 +237,21 @@ fn inline_root_split_right_metadata_failure_cleanup_free_failure_preserves_quota
     );
 }
 
-#[test]
-fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+enum DepthTwoParentFault {
+    Allocation { successful_allocations: u32 },
+    Metadata { successful_writes: u32 },
+}
+
+fn depth_two_parent_cleanup_failure(path: &[u8], payload: u8, fault: DepthTwoParentFault) {
     common::boot_hosted_pmm();
     let disk = seeded_quota_disk();
     let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
-    let inode = m.state().create_at(b"/depth-two-parent-right-write-cleanup-free-fail.txt", 0o644).expect("create file");
+    let inode = m.state().create_at(path, 0o644).expect("create file");
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
 
-    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2);
+    let next = tree::fill_parent_and_rightmost_leaf(&disk, &m, ino);
     sb.sync_fs(true).expect("checkpoint valid baseline");
     let before_free = m.state().mount.state_free_blocks();
     let before_raw = m.state().mount.read_inode(ino).expect("raw before");
@@ -256,9 +260,15 @@ fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_
     let baseline = abort::snapshot(&disk);
     abort::check_media(&baseline, ino);
 
-    m.state().mount.fail_extent_block_write_after_for_tests(2);
+    match fault {
+        DepthTwoParentFault::Allocation { successful_allocations } =>
+            m.state().mount.fail_alloc_block_after_for_tests(successful_allocations),
+        DepthTwoParentFault::Metadata { successful_writes } =>
+            m.state().mount.fail_extent_block_write_after_for_tests(successful_writes),
+    }
     m.state().mount.fail_next_free_block_for_tests();
-    let err = m.state().mount.write_at(ino, next * bs, &[0xB3]).expect_err("depth-two parent right metadata write fails");
+    let err = m.state().mount.write_at(ino, next * bs, &[payload])
+        .expect_err("depth-two parent operation fails");
 
     assert!(matches!(err, ext4::MountError::BlockIo));
     let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb,
@@ -268,4 +278,31 @@ fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_
     assert_eq!(recovered.fs.state().mount.extent_map(ino).unwrap(), before_map);
     assert_eq!(ext4::parse_extent_header(&recovered.fs.state().mount.read_inode(ino).unwrap().i_block)
         .unwrap().depth, 2);
+}
+
+#[test]
+fn depth_two_parent_alloc_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    depth_two_parent_cleanup_failure(
+        b"/depth-two-parent-alloc-cleanup-free-fail.txt",
+        0xA4,
+        DepthTwoParentFault::Allocation { successful_allocations: 2 },
+    );
+}
+
+#[test]
+fn depth_two_parent_left_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    depth_two_parent_cleanup_failure(
+        b"/depth-two-parent-left-write-cleanup-free-fail.txt",
+        0xA5,
+        DepthTwoParentFault::Metadata { successful_writes: 3 },
+    );
+}
+
+#[test]
+fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    depth_two_parent_cleanup_failure(
+        b"/depth-two-parent-right-write-cleanup-free-fail.txt",
+        0xB3,
+        DepthTwoParentFault::Metadata { successful_writes: 2 },
+    );
 }
