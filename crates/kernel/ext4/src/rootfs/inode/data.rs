@@ -390,7 +390,8 @@ pub(crate) fn remove_inode_xattr(inode: &Inode, name: &str) -> Result<(), XattrE
 
 pub(crate) fn list_inode_xattrs(inode: &Inode) -> Result<Vec<String>, XattrError> {
     let _xattrs = xattr_guard(inode)?;
-    inode.simple_xattrs().map(|store| store.list_names()).ok_or(XattrError::NotSup)
+    inode.simple_xattrs().map(|store| store.list_names().into_iter()
+        .filter(|name| !name.starts_with('\0')).collect()).ok_or(XattrError::NotSup)
 }
 
 /// Publish one file size to every reader that answers a question with it.

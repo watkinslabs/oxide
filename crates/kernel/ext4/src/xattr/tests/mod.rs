@@ -21,6 +21,13 @@ fn name_split_join_roundtrip() {
 }
 
 #[test]
+fn private_index_split_join_roundtrip() {
+    let key = join_name(XATTR_NS_ENCRYPTION, "c").expect("private key");
+    assert_eq!(key, ENCRYPTION_CONTEXT_KEY);
+    assert_eq!(split_name(&key), Some((XATTR_NS_ENCRYPTION, "c")));
+}
+
+#[test]
 fn ibody_encode_decode_roundtrip() {
     let mut b = blank_inode();
     let entries = alloc::vec![
@@ -48,6 +55,24 @@ fn ibody_xattr_name_preserves_non_utf8_suffix_bytes() {
     let name_start = HDR + 4 + ENTRY_HDR_LEN;
     assert_eq!(b[HDR + 4] as usize, raw_suffix.len());
     assert_eq!(&b[name_start..name_start + raw_suffix.len()], raw_suffix);
+    assert_eq!(decode_ibody(&b, HDR, ISIZE).unwrap(), entries);
+}
+
+#[test]
+fn ibody_preserves_private_encryption_context() {
+    let mut b = blank_inode();
+    let entries = alloc::vec![(ENCRYPTION_CONTEXT_KEY.to_string(), alloc::vec![2u8; 40])];
+    encode_ibody(&mut b, HDR, ISIZE, &entries).expect("encode private xattr");
+    let got = decode_ibody(&b, HDR, ISIZE).expect("decode private xattr");
+    assert!(got.contains(&entries[0]));
+}
+
+#[test]
+fn unknown_private_index_is_not_dropped() {
+    let mut b = blank_inode();
+    let key = join_name(0x2a, "future").expect("private key");
+    let entries = alloc::vec![(key, b"opaque".to_vec())];
+    encode_ibody(&mut b, HDR, ISIZE, &entries).expect("encode private xattr");
     assert_eq!(decode_ibody(&b, HDR, ISIZE).unwrap(), entries);
 }
 
