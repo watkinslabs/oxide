@@ -11,6 +11,8 @@
 // Split out of rootfs.rs for the 1000-line cap (08§7).
 //
 // Module manifest:
+// - cached_media: cached root/home ext4 admission before QEMU can open them.
+mod cached_media;
 // - af_packet_diff: GNU glibc probe build and opt-in systemd injection.
 mod af_packet_diff;
 // - wait_diff: interruptible-wait / restart-semantics glibc differential probe.
@@ -42,7 +44,6 @@ mod hardware_audit;
 // - windows_notepad: x86_64 PE handoff runtime using the host Wine fixture;
 //   the standard x86 Make targets enable it by default.
 mod windows_notepad;
-pub(crate) use windows_notepad::verify_cached_windows;
 // - probe_artifact: Cargo-owned build/output directory resolution.
 mod probe_artifact;
 // - windows_ui: opt-in native window/message/GDI service smoke.
@@ -53,6 +54,12 @@ mod windows_vulkan;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use crate::cmds::run;
+
+/// Reject cached disks that cannot provide the boot filesystem durability contract. # C: O(1)
+pub(crate) fn verify_cached_rootfs(root: &Path) -> Result<(), u8> {
+    cached_media::verify(root)?;
+    windows_notepad::verify_cached_windows(root)
+}
 
 /// Fedora's aarch64 cross sysroot. Was duplicated verbatim in three probe
 /// modules; a fourth and fifth copy arrived with the `vendor/cross` removal,
