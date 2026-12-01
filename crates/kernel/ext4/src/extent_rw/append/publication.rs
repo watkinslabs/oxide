@@ -13,7 +13,7 @@ impl Mount {
         let bs = u64::from(self.sb.block_size);
         if data.len() != bs as usize { return Err(MountError::BadBlock); }
         let (mut raw, offset) = self.read_inode_bytes(ino)?;
-        let mut inode = crate::Inode::parse(&raw, &self.sb)?;
+        let mut inode = self.parse_inode(&raw)?;
         inode.ino = ino;
         if !inode.is_dir() { return Err(MountError::NotDir); }
         if !self.behaviour().dir_may_grow(inode.size) { return Err(MountError::NoSpace); }

@@ -67,7 +67,7 @@ impl Mount {
         live: &mut Option<&mut inode::Inode>, ino: u32, bytes: &[u8],
     ) -> Result<(), MountError> {
         let Some(live) = live.as_deref_mut() else { return Ok(()); };
-        let mut updated = inode::Inode::parse(bytes, &self.sb)?;
+        let mut updated = self.parse_inode(bytes)?;
         updated.ino = ino;
         *live = updated;
         Ok(())

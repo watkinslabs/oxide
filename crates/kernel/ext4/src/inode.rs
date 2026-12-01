@@ -81,6 +81,20 @@ pub enum InodeError {
     TooManyExtents,
 }
 
+/// Encode an inode owner using the mount's one owner-width policy. `nouid32`
+/// stores an out-of-range id as the filesystem overflow id and clears the
+/// high words; the normal format preserves all 32 bits. # C: O(1)
+pub(crate) fn stamp_owner(buf: &mut [u8], uid: u32, gid: u32, no_uid32: bool) {
+    let uid = if no_uid32 && uid > u16::MAX as u32 { vfs::idmap::OVERFLOW_UID } else { uid };
+    let gid = if no_uid32 && gid > u16::MAX as u32 { vfs::idmap::OVERFLOW_GID } else { gid };
+    buf[0x02..0x04].copy_from_slice(&(uid as u16).to_le_bytes());
+    buf[0x18..0x1A].copy_from_slice(&(gid as u16).to_le_bytes());
+    let uid_high = if no_uid32 { 0 } else { (uid >> 16) as u16 };
+    let gid_high = if no_uid32 { 0 } else { (gid >> 16) as u16 };
+    buf[0x78..0x7A].copy_from_slice(&uid_high.to_le_bytes());
+    buf[0x7A..0x7C].copy_from_slice(&gid_high.to_le_bytes());
+}
+
 /// Decoded subset of an ext4 inode used by the read path.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Inode {
@@ -147,6 +161,19 @@ impl Inode {
     /// table → inode_size * (ino - 1) within the group).
     /// # C: O(1)
     pub fn parse(buf: &[u8], sb: &Superblock) -> Result<Self, InodeError> {
+        Self::parse_owner_mode(buf, sb, false)
+    }
+
+    /// Decode an inode using this mount's legacy owner-width policy.
+    pub(crate) fn parse_nouid32(
+        buf: &[u8], sb: &Superblock, no_uid32: bool,
+    ) -> Result<Self, InodeError> {
+        Self::parse_owner_mode(buf, sb, no_uid32)
+    }
+
+    fn parse_owner_mode(
+        buf: &[u8], sb: &Superblock, no_uid32: bool,
+    ) -> Result<Self, InodeError> {
         let isize = sb.inode_size as usize;
         if buf.len() < isize { return Err(InodeError::BadLen); }
         let mode  = u16::from_le_bytes([buf[0x00], buf[0x01]]);
@@ -164,9 +191,9 @@ impl Inode {
         // Owner ids: low u16 (0x02/0x18) merged with osd2 high u16 (0x78/0x7A).
         // 0x7A..0x7C lies inside even a 128-byte inode, so always in range.
         let uid = u16::from_le_bytes([buf[0x02], buf[0x03]]) as u32
-                | ((u16::from_le_bytes([buf[0x78], buf[0x79]]) as u32) << 16);
+                | if no_uid32 { 0 } else { (u16::from_le_bytes([buf[0x78], buf[0x79]]) as u32) << 16 };
         let gid = u16::from_le_bytes([buf[0x18], buf[0x19]]) as u32
-                | ((u16::from_le_bytes([buf[0x7A], buf[0x7B]]) as u32) << 16);
+                | if no_uid32 { 0 } else { (u16::from_le_bytes([buf[0x7A], buf[0x7B]]) as u32) << 16 };
         // `EXT4_INODE_GET_{A,C,M}TIME` + `EXT4_EINODE_GET_XTIME(i_crtime)`.
         // Signed seconds: a pre-1970 base word
         // sign-extends rather than reading back as year 2106.

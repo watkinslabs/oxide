@@ -46,8 +46,6 @@ impl Ext4MountOpts {
             // A behavioural option is acted on, not collected: a key that
             // reaches `other` is a key nothing in this filesystem reads.
             if o.behaviour.parse_one(key, val)? {
-                if matches!(key, "grpid" | "bsdgroups" | "nogrpid" | "sysvgroups") { o.grpid_specified = true; }
-                if key == "errors" { o.errors_specified = true; }
                 if key == "data" { o.data_specified = true; }
                 if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
                 continue;
@@ -172,7 +170,7 @@ fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
 /// refused so a caller cannot mistake admission for applied policy.
 fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "nouid32" | "debug" |
+        "debug" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
         "test_dummy_encryption" | "inlinecrypt")
 }
