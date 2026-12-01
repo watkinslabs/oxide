@@ -17,6 +17,9 @@ pub(crate) fn build_system_zones(
     let bs = u64::from(sb.block_size);
     add(superblock_offset / bs, 1);
     let gdt_blocks = (gdt_buf.len() as u64 + bs - 1) / bs;
+    if sb.feature_incompat & crate::superblock::INCOMPAT_MMP != 0 {
+        add(sb.mmp_block, 1);
+    }
     if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
         let gdt_start = superblock_offset / bs + 1;
         add(gdt_start, gdt_blocks);

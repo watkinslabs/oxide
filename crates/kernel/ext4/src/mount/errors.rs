@@ -26,6 +26,7 @@ pub(crate) fn is_inconsistency(error: &MountError) -> bool {
     use crate::dir::DirError;
     use crate::InodeError;
     matches!(error, MountError::CorruptExtentTree | MountError::BadChecksum
+        | MountError::MmpBadMagic | MountError::MmpBadChecksum | MountError::MmpInvalidBlock
         | MountError::Inode(InodeError::BadExtentMagic | InodeError::TooManyExtents)
         | MountError::Superblock(_) | MountError::Gdt(_)
         | MountError::Dir(DirError::Short | DirError::BadRecLen | DirError::Overrun | DirError::BadNameLen)
@@ -39,6 +40,12 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
         MountError::NoSpace | MountError::DirFull => V::Enospc,
         MountError::Dir(crate::dir::DirError::Exists) => V::Eexist,
         MountError::ReadOnly | MountError::JournalAborted => V::Erofs,
+        MountError::MultipleMount => V::Ebusy,
+        MountError::MountInterrupted => V::Etimedout,
+        MountError::MmpBadMagic => V::Euclean,
+        MountError::MmpBadChecksum => V::Ebadmsg,
+        MountError::MmpInvalidBlock => V::Einval,
+        MountError::NoMemory => V::Enomem,
         MountError::NotDir => V::Enotdir,
         MountError::Inode(crate::InodeError::BadLen) | MountError::UnsupportedFeature => V::Einval,
         MountError::Fscrypt(error) => V::from_posix_errno(error.errno().as_i32()),
