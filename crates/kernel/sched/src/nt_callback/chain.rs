@@ -25,8 +25,9 @@ pub struct Level<S> {
     pub stack: S,
     pub saved_sp: u64,
     pub reply: Option<Reply>,
-    /// x86-64 MXCSR | x87 CW << 32; aarch64 FPCR | FPSR << 32 (`31fd§3`).
-    pub fp_control: u64,
+    /// Callee-saved SIMD/FP set of the waiting frame, in the layout the arch
+    /// FP image owner defines (`31fd§3`).
+    pub fp: [u8; super::FP_BYTES],
     /// TEB `ExceptionList` of the waiting frame (`31fd§3`).
     pub exception_list: u64,
 }

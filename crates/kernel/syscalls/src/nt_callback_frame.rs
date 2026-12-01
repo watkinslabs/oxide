@@ -34,6 +34,17 @@ pub(crate) fn restore(regs: &mut UserRegs, task: &Task, saved: &Frame) {
     with_fpu_image(task, |image| patch(image, &saved.preserved.fp));
 }
 
+/// Save the callee-saved FP set of the live user state. # C: O(FPU image)
+pub(crate) fn save_fp(task: &Task, out: &mut [u8; sched::nt_callback::FP_BYTES]) {
+    with_fpu_image(task, |image| { extract(image, out); false });
+}
+
+/// Put a saved callee-saved FP set back into the live user state.
+/// # C: O(FPU image)
+pub(crate) fn restore_fp(task: &Task, saved: &[u8; sched::nt_callback::FP_BYTES]) {
+    with_fpu_image(task, |image| patch(image, saved));
+}
+
 fn extract(image: &[u8], out: &mut [u8; sched::nt_callback::FP_BYTES]) -> bool {
     #[cfg(target_arch = "x86_64")] { layout::x86_extract(image, out) }
     #[cfg(target_arch = "aarch64")] { layout::arm_extract(image, out) }

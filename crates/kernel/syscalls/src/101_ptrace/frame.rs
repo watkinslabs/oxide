@@ -37,7 +37,9 @@ pub const ARCH: crate::s101_ptrace_decide::Arch = crate::s101_ptrace_decide::Arc
 pub const ARCH: crate::s101_ptrace_decide::Arch = crate::s101_ptrace_decide::Arch::Aarch64;
 
 fn base(t: &Task) -> Option<*mut Frame> {
-    let top = t.kernel_stack.load(Ordering::Acquire);
+    // The tracee's current entry frame: inside an NT user callback that is
+    // the callback level's stack (`31fd§2`).
+    let top = t.entry_top.load(Ordering::Acquire);
     #[cfg(target_arch = "aarch64")]
     { Frame::at_stack_top(top) }
     #[cfg(target_arch = "x86_64")]

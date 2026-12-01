@@ -220,7 +220,6 @@ pub fn find_exported_routine(module: u64, name_address: u64) -> u64 {
 
 /// Resolve one export by its already validated byte name for kernel-owned
 /// return-to-user dispatchers. # C: O(export table)
-#[cfg(target_arch = "x86_64")]
 pub(crate) fn resolve_exported_routine_by_name(cur: &sched::Task, module: u64, name: &[u8]) -> Option<u64> {
     let (module_size, is_ntdll) = module_info(cur, module)?;
     let synthetic = is_ntdll && support_root(cur)

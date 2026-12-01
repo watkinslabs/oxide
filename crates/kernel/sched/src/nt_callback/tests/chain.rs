@@ -3,7 +3,7 @@ use super::*;
 struct Fake(usize);
 impl StackTop for Fake { fn top(&self) -> *mut u8 { self.0 as *mut u8 } }
 
-fn level(top: usize) -> Level<Fake> { Level { stack: Fake(top), saved_sp: 0, reply: None, fp_control: 0, exception_list: 0 } }
+fn level(top: usize) -> Level<Fake> { Level { stack: Fake(top), saved_sp: 0, reply: None, fp: [0; crate::nt_callback::FP_BYTES], exception_list: 0 } }
 
 const BASE: usize = 0x1000;
 

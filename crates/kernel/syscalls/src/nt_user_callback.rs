@@ -45,6 +45,12 @@ pub(crate) const fn entry_pointer(table: u64, index: u32) -> Option<u64> {
 #[path = "nt_user_callback/tests.rs"]
 mod tests;
 
+// Synchronous callback user-stack images (`31fd§3`).
+#[path = "nt_user_callback/sync_layout.rs"]
+pub(crate) mod sync_layout;
+#[path = "nt_user_callback/sync.rs"]
+pub(crate) mod sync;
+
 /// Callback input either already belongs to the client or must be copied below
 /// its saved stack pointer before the callback is admitted.
 #[derive(Clone, Copy)]

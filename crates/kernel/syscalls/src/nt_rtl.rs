@@ -825,6 +825,10 @@ pub(crate) fn begin_wndproc_create_callback(_: u64, _: u64, _: u64, _: crate::nt
 /// Complete a synchronous callback and restore the syscall frame that
 /// initiated it. Wine passes a pointer to one eight-byte LRESULT.
 pub(crate) fn callback_return(call: NtCall) -> u64 {
+    // A synchronous level completes first: it never returns here (`31fd§4`).
+    if sched::live::current().is_some_and(|task| task.nt_user_callbacks.lock().depth() != 0) {
+        return crate::nt_user_callback::sync::callback_return(call.args.a0, call.args.a1 as u32, call.args.a2 as u32);
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let regs = hal_x86_64::current_pt_regs();
