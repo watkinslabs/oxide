@@ -65,7 +65,7 @@ impl Mount {
         let bs_us = bs as usize;
         let cur_size = inode.size;
         let end = off + data.len() as u64;
-        let new_size = core::cmp::max(cur_size, end);
+        let new_size = conversion.map_or(core::cmp::max(cur_size, end), |c| c.visible_size(cur_size));
         let cur_blocks = (cur_size + bs - 1) / bs;
         let new_blocks = (new_size + bs - 1) / bs;
         // NO eager zero-extend: the gap between the old EOF and the write offset
@@ -182,7 +182,8 @@ impl Mount {
                     // Allocate + map THIS logical block as a WRITTEN extent (leaving
                     // the gap holes) WITHOUT writing the data now — deferred to the
                     // coalesced flush below. `extent_vec_contains` guards a re-map.
-                    let vis = core::cmp::max(inode.size, blk_end_byte);
+                    let vis = conversion.map_or(core::cmp::max(inode.size, blk_end_byte),
+                        |c| c.visible_size(inode.size));
                     let (mut ib, ioff) = self.read_inode_bytes(ino)?;
                     let mut physical = take_reserved(&reserved, &mut reserved_at, lb);
                     let charge_blocks = physical.map_or(self.sb.cluster_ratio,

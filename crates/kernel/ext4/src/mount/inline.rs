@@ -91,7 +91,12 @@ pub(crate) fn write_inline_data_claimed(
 ) -> Result<bool, MountError> {
     if inode.i_flags & EXT4_INLINE_DATA_FL == 0 { return Ok(false); }
     let off = usize::try_from(off).map_err(|_| MountError::BlockIo)?;
-    let end = off.checked_add(data.len()).ok_or(MountError::BlockIo)?;
+    let data_end = off.checked_add(data.len()).ok_or(MountError::BlockIo)?;
+    let end = conversion.map_or(data_end, |c| {
+        usize::try_from(c.visible_size(inode.size)).unwrap_or(usize::MAX).min(data_end)
+    });
+    if end <= off { return Ok(true); }
+    let data = &data[..end.saturating_sub(off)];
     let size = usize::try_from(inode.size).unwrap_or(usize::MAX);
     let new_size = size.max(end);
     if new_size > mount.sb.inode_size as usize {

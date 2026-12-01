@@ -6,7 +6,7 @@ Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem
 
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 12 adapted, 15 partial | 0 in the mapped hosted cases | 309 unmapped; allocator conformance now exercises one-block and eight-block allocation units at all three mapped block sizes |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 11 adapted, 15 partial | 0 in the mapped hosted cases | 310 unmapped; allocator conformance now exercises one-block and eight-block allocation units at all three mapped block sizes |
 | ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
@@ -112,7 +112,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. 14 have direct mappings, 11 have adapted coverage, 12 have partial coverage and 313 await comparison. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. The authoritative CSV records 14 direct mappings, 11 adapted mappings, 15 partial mappings and 310 unmapped registrations. An unmapped case can overlap existing hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
@@ -537,6 +537,7 @@ KI-1074 repaired by B3667 source591fd5291: named UNIX datagram receive snapshots
 
 | Status | Branch | Contract | Evidence | Remaining scope |
 |---|---|---|---|---|
+| IMPLEMENTED | B3726-ext4-remount-lifecycle | One VFS dirty-inode owner and one final superblock teardown owner | Source `292921e55`; private ext4 dirty registry/self-pin and Drop finalizers removed. `s_wb` retains canonical inodes through mapping writeback; zero logical-count eviction reaches linked page-cache discard or unlinked block/inode release before ext4 `put_super`. Focused VFS teardown4/4, mount callback17/17, freeze/failure6/6, ordinary reuse6/6, unlink12/12, coherency16/16, persistence2/2, generic nojournal sync1/1 and both kernel checks pass. Arc-based positive control fails. Final ARM/x86 smoke reached responsive userspace on attempt1. | Full hosted suite, clean guest shutdown and independent retained-media qualification remain open; smoke harness terminated both guests after their PASS markers when ACPI power-button shutdown was ignored. Upstream coverage totals unchanged; no performance claim. |
 | NATIVE-PASS | C1595-ext4-shutdown-media | Final VFS superblock deactivation cleans journalled/orphan-file and nonjournalled media | Sourcefe3436423; two named cases on fresh32MiB images, real get_tree_bdev reuse, buffered writes, unlink-while-open, synchronous final fd close and last active-reference teardown; independent e2fsck -fn returns0 and debugfs reads persisted payload | Desktop owner teardown remains KI-1036/1037; no guest, power-cut, concurrent teardown or general performance qualification |
 | GUEST-PASS | F1647-ext4-arm-shutdown-persistence | Retained root and home data survive an orderly ARM shutdown | Normal-feature SMP=2 guest reached graphical.target, wrote distinct root/home markers, synced, unmounted home, reached final block sync and virtio-blk shutdown, then QEMU exited naturally. Independent debugfs reads both markers and e2fsck -fn returns0 for both images. [Evidence](F1647-arm-shutdown-persistence.md) | The retained final owner exposed here is repaired and qualified by F1648. The non-reproducible atomic-schedule warning remains KI-1130. |
 | GUEST-PASS | F1648-ext4-home-final-deactivation | Linux-shaped proc magic-link/nsfs ownership and final home deactivation | The proc inode now retains weak task identity; only the followed nsfs object owns the concrete namespace. The focused mount-tree regression failed with the former strong proc owner and passed after repair. A normal ARM GNOME boot reached graphical.target, unmounted home, completed shutdown and exited QEMU0. Offline home e2fsck returns0 with clean state and both needs_recovery/orphan_present clear. [Evidence](F1648-ext4-home-final-deactivation.md) | KI-1037 closed. Crash/power-cut coverage and performance remain separate matrix work. |

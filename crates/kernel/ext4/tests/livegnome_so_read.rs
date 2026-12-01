@@ -169,7 +169,9 @@ fn configured_root_dconf_write_survives_remount() {
     let new_file = vfs::File::new(Arc::clone(&new_inode), new_dentry, vfs::OpenFlags::O_WRONLY);
     let payload = b"GVariant\0oxide-ext4";
     assert_eq!(new_file.write(payload).expect("write allocated dconf database"), payload.len());
-    ext4::rootfs::flush_all_dirty().expect("flush dconf database");
+    inode.i_mapping().expect("existing dconf mapping").writeback().expect("write dconf database");
+    new_inode.i_mapping().expect("new dconf mapping").writeback().expect("write new database");
+    state.mount.commit_batch().expect("commit dconf databases");
     drop(file);
     drop(new_file);
     drop(mount);

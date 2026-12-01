@@ -17,7 +17,6 @@ pub use inode::{EXT4_INO_MARK, EXT4_INO_MASK,
     ext4_wrap_ino, is_ext4_ino, ext4_unwrap_ino};
 pub use ops::Ext4Mount;
 pub use params::EXT4_PARAMS;
-pub use framecache::{flush_all_dirty, flush_pass};
 pub use swapfile::{SwapFileBacking, swapfile_backing, swapfile_name};
 
 use alloc::sync::Arc;
@@ -70,8 +69,8 @@ pub fn set_test_mount(mount: crate::Mount) {
 /// former `vfs::file::set_close_hook(close_hook_free_orphan)` fast path is
 /// gone: it fired BEFORE `File::drop`'s `dput`/`iput`, so with eviction also
 /// wired the same inode could be freed twice (the second `free_inode` hitting
-/// an already-clear bitmap bit). Umount (`Ext4Mount::drop`) and mount-time
-/// `orphan_cleanup` remain the backstops, exactly as in Linux.
+/// an already-clear bitmap bit). VFS `generic_shutdown_super` eviction and
+/// mount-time `orphan_cleanup` remain the backstops, exactly as in Linux.
 /// (hits, misses) for the root mount's canonical frame store.
 /// # C: O(1)
 pub fn cache_stats() -> (u64, u64) { root().map(|s| s.cache_stats()).unwrap_or((0, 0)) }

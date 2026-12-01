@@ -185,7 +185,7 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
     // before the rename transaction, so recovery cannot publish the new name
     // while the source inode's data is still only in the page cache.
     if s.dest_victim.is_some() && mount.behaviour().auto_da_alloc
-        && crate::rootfs::framecache::writeback_inode(mount, s.target).is_err() {
+        && crate::rootfs::framecache::writeback_inode(&s.st, s.target).is_err() {
         return Err(VfsError::Eio);
     }
 

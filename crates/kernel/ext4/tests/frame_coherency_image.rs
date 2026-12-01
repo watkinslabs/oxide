@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
 use vfs::fs::FileSystem;
-use vfs::{Dentry, File, OpenFlags, SuperBlock};
+use vfs::{ActiveSuper, Dentry, File, OpenFlags};
 
 const IMAGE: &[u8] = include_bytes!("mini.img");
 const SECTOR: u32 = 512;
@@ -41,11 +41,12 @@ fn fresh_disk() -> Arc<MemDisk<TaskList>> {
 /// Open `disk` as an ext4 mount with a back-stamped SuperBlock so `wrap_file`
 /// returns the SAME inode `Arc` across calls (Linux `iget`). The returned
 /// `Arc<SuperBlock>` MUST be kept alive (the mount holds only a `Weak`).
-fn open_with_sb(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
+fn open_with_sb(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, ActiveSuper) {
     let m = ext4::rootfs::Ext4Mount::open(disk).unwrap();
     let fs: Arc<dyn FileSystem> = m.clone();
     let root = fs.root();
-    let sb = common::realize_sb(fs.clone(), root, 0x1234_5678, String::from("ext4"));
+    let sb = ActiveSuper::from_legacy_mount(||
+        Ok(common::realize_sb(fs.clone(), root, 0x1234_5678, String::from("ext4")))).unwrap();
     (m, sb)
 }
 
@@ -68,7 +69,7 @@ fn one_inode_two_handles_share_frame_store() {
 #[test]
 fn a_read_mapping_does_not_dirty_until_page_mkwrite() {
     common::boot_hosted_pmm();
-    let (m, _sb) = open_with_sb(fresh_disk());
+    let (m, sb) = open_with_sb(fresh_disk());
     let ino = m.state().lookup_path(b"/hello.txt").expect("hello.txt");
     let f = m.state().wrap_file(ino).expect("wrap");
     let mapping = f.i_mapping().expect("mapping");
@@ -81,6 +82,7 @@ fn a_read_mapping_does_not_dirty_until_page_mkwrite() {
     f.mmap_page_mkwrite(0).expect("shared write fault admission");
     assert_eq!(mapping.cachestat(range).nr_dirty, 1,
         "page_mkwrite is the Linux dirtying boundary");
+    assert_eq!(sb.nr_dirty_inodes(), 1, "VFS pins the dirty mapping's inode");
 }
 
 #[test]
@@ -229,8 +231,8 @@ fn buffered_growing_write_persists_full_extent_across_remount() {
     // The size-authority path: a buffered write(2) grows the file WELL past its
     // on-disk i_size across several pages. Writeback must flush the whole new
     // extent (clamped to the in-memory size, not the stale on-disk size) or the
-    // tail is silently truncated. Flush is driven by inode/mount Drop only (no
-    // explicit writeback) — proves the durability-on-eviction path too.
+    // tail is silently truncated. Final ActiveSuper release drives VFS
+    // writeback with no explicit per-mapping flush.
     common::boot_hosted_pmm();
     let disk = fresh_disk();
     let dev: Arc<dyn BlockDevice> = disk.clone();
@@ -245,12 +247,11 @@ fn buffered_growing_write_persists_full_extent_across_remount() {
         let root = st.lookup_path(b"/").expect("root");
         let ino = st.mount.create_file(root, b"grow.bin", 0o644, 0, 0).expect("create grow.bin");
         let f = st.wrap_file(ino).expect("wrap grow.bin");
-        // One buffered write extends 0 -> total across pages. No writeback call:
-        // rely on Drop flushing dirty pages at eviction.
+        // One buffered write extends 0 -> total across pages.
         let n = f.write(0, &pat).expect("buffered write");
         assert_eq!(n, total, "write returns full length");
         assert_eq!(f.size(), total as u64, "i_size reflects the buffered growth immediately");
-        // mount + sb + inode drop here → Drop flushes dirty frames.
+        // Final VFS deactivation flushes the dirty inode here.
     }
 
     let (m2, _sb2) = open_with_sb(dev.clone());
@@ -264,12 +265,12 @@ fn buffered_growing_write_persists_full_extent_across_remount() {
 }
 
 #[test]
-fn directly_owned_mount_flushes_dirty_frames_before_release() {
+fn final_active_super_release_flushes_dirty_frames() {
     common::boot_hosted_pmm();
     let disk = fresh_disk();
     const BYTES: &[u8] = b"data held in a dirty frame";
     {
-        let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
+        let (fs, _active) = open_with_sb(disk.clone());
         let st = fs.state();
         let ino = st.mount.create_file(2, b"direct", 0o644, 0, 0).unwrap();
         let file = st.wrap_file(ino).unwrap();
@@ -349,7 +350,6 @@ fn writeback_persists_across_remount() {
     let mut buf = [0u8; 6];
     f2.read(0, &mut buf).expect("read after remount");
     assert_eq!(buf, pat, "writeback persisted the frame mutation across remount");
-    let _ = PG; // silence if unused in some cfg
 }
 
 #[test]
@@ -456,11 +456,9 @@ fn shared_mapping_over_unwritten_extent_persists_across_batched_remount() {
     assert_eq!(second, [0x5A; 16], "mapped second page persisted");
 }
 
-/// A store with dirty pages is pinned by its own dirty state, so dropping every
-/// outward reference cannot be the moment its data is written.
+/// A dirty inode remains pinned until VFS writeback.
 ///
-/// This is the property that lets the final drop write nothing. Before it, a
-/// refcount reaching zero ran writeback — and therefore a journal transaction,
+/// Final drop writes nothing. Previously refcount zero ran a journal transaction,
 /// a block allocation and an extent-tree rewrite — on whichever stack happened
 /// to release the last reference, including a kernel helper reading its own ELF
 /// image. Here the file is written, every handle to it is dropped WITHOUT an
@@ -474,7 +472,7 @@ fn a_dropped_dirty_mapping_is_written_by_the_flusher_not_by_the_drop() {
     let payload = *b"PINNED-UNTIL-THE-FLUSHER-RUNS";
 
     {
-        let (m, _sb) = open_with_sb(dev.clone());
+        let (m, sb) = open_with_sb(dev.clone());
         let st = m.state();
         let root = st.lookup_path(b"/").expect("root");
         let ino = st.mount.create_file(root, b"pinned.bin", 0o644, 0, 0).expect("create pinned.bin");
@@ -482,8 +480,8 @@ fn a_dropped_dirty_mapping_is_written_by_the_flusher_not_by_the_drop() {
         f.write(0, &payload).expect("buffered write");
         // Every handle goes away with the page still dirty and no flush.
         drop(f);
-        // The flusher's visit, on its own stack — what `kflushd` calls.
-        ext4::rootfs::flush_pass();
+        // The generic VFS dirty-inode owner drives the mapping writeback.
+        sb.sync_filesystem().expect("background-equivalent writeback pass");
     }
 
     let (m2, _sb2) = open_with_sb(dev.clone());

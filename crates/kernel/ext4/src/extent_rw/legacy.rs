@@ -94,7 +94,7 @@ impl Mount {
                     physical * bs, logical64 * bs, &block, crypt)?; }
                 written += len;
             }
-            let new_size = inode.size.max(end);
+            let new_size = conversion.map_or(inode.size.max(end), |c| c.visible_size(inode.size));
             raw[0x04..0x08].copy_from_slice(&(new_size as u32).to_le_bytes());
             raw[0x6C..0x70].copy_from_slice(&((new_size >> 32) as u32).to_le_bytes());
             let sectors = old_sectors.checked_add(u64::from(extra_blocks).checked_mul(u64::from(self.sb.sectors_per_block()))

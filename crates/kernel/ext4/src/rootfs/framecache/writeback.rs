@@ -17,10 +17,7 @@ use super::{Ext4FrameStore, PG};
 struct WritebackGuard { store: Arc<Ext4FrameStore> }
 
 impl Drop for WritebackGuard {
-    fn drop(&mut self) {
-        self.store.finish_writeback();
-        self.store.unpin_if_clean();
-    }
+    fn drop(&mut self) { self.store.finish_writeback(); }
 }
 
 fn finish_writeback(writeback: &mut BTreeMap<u64, u32>, idxs: &[(u64,u8)]) {
@@ -120,6 +117,12 @@ impl Ext4FrameStore {
         let range = start / PG as u64..end.div_ceil(PG as u64);
         self.dirty.lock().range(range.clone()).next().is_none() &&
             self.writeback.lock().range(range).next().is_none()
+    }
+
+    /// Dirty or in-flight page-cache state still owned by this mapping.
+    /// # C: O(1)
+    pub(crate) fn has_dirty_pages(&self) -> bool {
+        !self.dirty.lock().is_empty() || !self.writeback.lock().is_empty()
     }
 
     /// Return mapping exclusion only after all previously claimed pages in
@@ -347,6 +350,7 @@ impl Ext4FrameStore {
 #[cfg(test)]
 mod tests {
     use alloc::sync::Arc;
+    use core::sync::atomic::Ordering;
     use super::{Ext4FrameStore, PG};
 
     fn store() -> Arc<Ext4FrameStore> {
@@ -373,11 +377,10 @@ mod tests {
         assert_eq!(store.writeback.lock().get(&7), Some(&1));
         store.finish_pages(&second, Default::default());
         assert!(store.writeback.lock().is_empty());
-        store.unpin_if_clean();
     }
 
     #[test]
-    fn completion_releases_clean_pin_but_preserves_retry_and_other_writeback() {
+    fn completion_preserves_retry_and_other_writeback_state() {
         let store = store();
         let weak = Arc::downgrade(&store);
         store.mark_dirty(7, 1);
@@ -388,17 +391,17 @@ mod tests {
         let retry = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
         store.finish_pages(&pages, Default::default());
         drop(first);
-        assert!(store.pin.lock().is_some(), "other writeback retains resource ownership");
+        assert_eq!(store.active_writebacks.load(Ordering::Acquire), 1);
         store.finish_pages(&retry, [(7, 1)].into_iter().collect());
         drop(second);
-        assert!(store.pin.lock().is_some(), "failed pages retain retry ownership");
+        assert!(!store.dirty.lock().is_empty(), "failed pages retain retry state");
         let last = store.begin_writeback().unwrap();
         let pages = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
         store.finish_pages(&pages, Default::default());
         drop(last);
-        assert!(store.pin.lock().is_none(), "completion releases clean self-pin without journal dispatch");
+        assert_eq!(store.active_writebacks.load(Ordering::Acquire), 0);
         drop(store);
-        assert!(weak.upgrade().is_none(), "no clean store cycle survives completion");
+        assert!(weak.upgrade().is_none(), "clean store has no private ownership cycle");
     }
 
 }

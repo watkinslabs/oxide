@@ -399,16 +399,6 @@ pub struct Mount {
     pub(crate) test_cred: Spinlock<Option<crate::balloc::reserve::AllocCred>, SuperblockLockClass>,
 }
 
-impl Drop for Mount {
-    fn drop(&mut self) {
-        // Linux drops inode preallocation while the superblock is being put;
-        // otherwise bitmap-reserved tails would outlive their in-memory owner.
-        let _ = self.release_all_inode_prealloc();
-        let _ = self.release_all_group_prealloc();
-        let _ = self.commit_batch();
-    }
-}
-
 impl Mount {
     /// Back-stamp the mount after it has been placed in its owning `Arc`.
     /// # C: O(1)

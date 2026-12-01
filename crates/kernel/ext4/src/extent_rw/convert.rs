@@ -69,7 +69,7 @@ impl Mount {
             write_dir_entries(&entries, &mut block, usable)?;
             crate::csum::stamp_dirent_tail(&self.sb, ino, inode.generation, &mut block);
             bs as u64
-        } else { inode.size.max(end as u64) };
+        } else { conversion.map_or(inode.size.max(end as u64), |c| c.visible_size(inode.size)) };
         let (mut bytes, inode_byte_off) = self.read_inode_bytes(ino)?;
         let isize = self.sb.inode_size as usize;
         let extra = ibody_extra_isize(&bytes, isize);
