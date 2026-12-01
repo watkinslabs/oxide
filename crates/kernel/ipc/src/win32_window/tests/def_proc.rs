@@ -31,7 +31,7 @@ const REFERENCE: &[u32] = &[
 /// Reference messages whose answer here is still the generic 0 although the
 /// reference does something. Shrinks as each is implemented; never grows.
 const UNDECIDED: &[u32] = &[
-    0x00a4, 0x00a3, 0x00a0, 0x02a2, 0x00ac, 0x0313, 0x0046, 0x0047, 0x0026, 0x0080, 0x007f, 0x0018,
+    0x00a4, 0x00a3, 0x00a0, 0x02a2, 0x00ac, 0x0313, 0x0046, 0x0026, 0x0080, 0x007f, 0x0018,
     0x0201, 0x0204, 0x0207, 0x004d, 0x0317, 0x0037, 0x007d, 0x0050, 0x0051, 0x0281, 0x0282, 0x010d,
     0x010f, 0x010e,
 ];
@@ -127,4 +127,43 @@ fn legacy_control_colour_names_its_kind_in_the_high_word() {
     let (w, top, _) = scene();
     assert_eq!(w.default_action(top, uapi::WM_CTLCOLOR, 0, 1 << 16), Some(ControlColor { message: 0x0133 }));
     assert_eq!(w.default_action(top, 0x0137, 0, 0), Some(ControlColor { message: 0x0137 }));
+}
+
+#[test]
+fn window_pos_changed_reports_client_geometry_in_parent_coordinates() {
+    use crate::win32_window::styles::WS_MAXIMIZE;
+    let (mut w, top, child) = scene();
+    w.set_client_rect(child, WindowRect { left: 12, top: 24, right: 92, bottom: 64 }).unwrap();
+    let restored = crate::win32_window::SizeMessages { size_wparam: 0, size_lparam: 80 | (40 << 16), move_lparam: 12 | (24 << 16) };
+    assert_eq!(w.default_action(child, 0x0047, 0, 0), Some(WindowPosChanged(restored)));
+    w.set_window_styles(top, WS_MAXIMIZE, 0).unwrap();
+    let Some(WindowPosChanged(maximized)) = w.default_action(top, 0x0047, 0, 0) else { panic!("decided") };
+    assert_eq!((maximized.size_wparam, maximized.size_lparam), (2, 100 | (100 << 16)));
+    w.set_window_styles(top, WS_MINIMIZE, 0).unwrap();
+    let Some(WindowPosChanged(minimized)) = w.default_action(top, 0x0047, 0, 0) else { panic!("decided") };
+    assert_eq!((minimized.size_wparam, minimized.size_lparam, minimized.move_lparam), (1, 0, 10 | (20 << 16)));
+}
+
+#[test]
+fn window_pos_changed_flags_pick_move_and_size() {
+    use crate::win32_window::SizeMessages;
+    assert_eq!(SizeMessages::for_flags(0), (true, true));
+    assert_eq!(SizeMessages::for_flags(0x1000), (false, true));
+    assert_eq!(SizeMessages::for_flags(0x0800), (true, false));
+    assert_eq!(SizeMessages::for_flags(0x1800), (false, false));
+    assert_eq!(SizeMessages::for_flags(0x9800), (false, true));
+}
+
+#[test]
+fn only_an_overlapped_window_is_owed_its_size_until_shown() {
+    use crate::win32_window::styles::WS_POPUP;
+    let (mut w, top, child) = scene();
+    let popup = w.create(TID, None, 0x1000).unwrap();
+    w.set_window_styles(popup, WS_POPUP, 0).unwrap();
+    assert!(w.mark_need_size(top));
+    assert!(!w.mark_need_size(child));
+    assert!(!w.mark_need_size(popup));
+    assert!(w.take_need_size(top));
+    assert!(!w.take_need_size(top));
+    assert!(!w.take_need_size(child));
 }

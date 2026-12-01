@@ -8,14 +8,15 @@ fn setup()->(WindowManager,WindowId,WindowId,WindowId) {
 }
 fn request(id:WindowId)->WindowPosition {
     WindowPosition {window:id,rect:WindowRect {left:0,top:0,right:100,bottom:50},client:None,
-        order:None,visible:None,flags:NOACTIVATE,notify_geometry:true}
+        order:None,visible:None,flags:NOACTIVATE}
 }
 #[test]
 fn geometry_visibility_and_messages_are_canonical() {
     let(mut s,_,a,_)=setup();let mut p=request(a);p.visible=Some(true);
     s.apply_position(TID,p).unwrap();assert_eq!(s.rect(a),Some(p.rect));assert!(s.get(a).unwrap().visible);
-    let filter=MessageFilter {hwnd:Some(a),first:WM_SIZE,last:WM_SIZE};
-    assert_eq!(s.peek_for_thread(TID,filter,true).unwrap().lparam,mouse_lparam(100,50));
+    // WM_MOVE/WM_SIZE are sent by the default WM_WINDOWPOSCHANGED, never posted here.
+    let filter=MessageFilter {hwnd:Some(a),first:WM_MOVE,last:WM_SIZE};
+    assert!(s.peek_for_thread(TID,filter,true).is_none());
 }
 #[test]
 fn sibling_order_and_topmost_are_in_the_canonical_vector() {

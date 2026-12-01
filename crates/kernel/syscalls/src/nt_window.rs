@@ -115,12 +115,11 @@ pub(crate) use keyboard::{get_key_state_current, get_async_key_state_current,
     get_keyboard_state_current, set_keyboard_state_current, async_keyboard_state_current};
 pub(crate) use bridge::handle_event as compositor_event;
 pub(crate) use create_lifecycle::{CreateReturnConvention, CreateStructArgs};
-// nt_rtl::begin_wndproc_create_callback (x86-64 real impl) is the sole
-// consumer; the non-x86_64 stub never touches the create-callback frame.
-#[cfg(target_arch = "x86_64")]
-pub(crate) use create_lifecycle::{callback_layout, serialize_create_struct, CALLBACK_FRAME_BYTES};
-pub(crate) use create::begin_create_lifecycle_for_current;
-#[cfg(target_arch = "x86_64")]
+pub(crate) use create::create_window_for_current;
+#[path = "nt_window/destroy.rs"]
+mod destroy;
+#[path = "nt_window/release.rs"]
+mod release;
 #[cfg(target_arch = "x86_64")]
 #[path = "nt_window/callbacks.rs"]
 mod callbacks;
@@ -135,27 +134,11 @@ const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 const STATUS_QUOTA_EXCEEDED: u64 = 0xc000_0044;
 const STATUS_ALERTED: u64 = 0x0000_0101;
 const STATUS_PENDING: u64 = 0x0000_0103;
-const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
-const WM_DESTROY: u64 = 0x0002;
 
-pub(crate) const CALLBACK_DESTROY: u64 = 1;
-pub(crate) const CALLBACK_NCDESTROY: u64 = 2;
-pub(crate) const CALLBACK_CREATE_NCCREATE: u64 = 3;
-pub(crate) const CALLBACK_CREATE: u64 = 4;
-pub(crate) const CALLBACK_CREATE_NCCALCSIZE: u64 = 7;
-
-fn callback_argument(root: u64, index: usize) -> u64 { (root << 32) | index as u64 }
-fn callback_root(argument: u64) -> u64 { argument >> 32 }
-fn callback_index(argument: u64) -> usize { argument as u32 as usize }
-
-#[derive(Clone, Copy)]
-struct PendingCreate { token: u64, hwnd: u64, wndproc: u64, params: CreateStructArgs, convention: CreateReturnConvention,
-    /// User address of the rectangle the creation-time WM_NCCALCSIZE is
-    /// computing into; zero until that callback is outstanding, and the
-    /// window rectangle that calculation was handed, which its reply states
-    /// its insets against.
-    nccalc: u64, nccalc_handed: ipc::win32_window::WindowRect }
-struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool, next_create: u64, pending_creates: Vec<PendingCreate>, pending_positions: Vec<position::PendingPosition>, remote_positions: Vec<position::RemotePosition>, retrievals: Vec<retrieval::Retrieval>, sent: send::Queue, redraw: redraw::Queue, scroll_pending: scroll::pending::Queue, paint_callbacks: paint_callbacks::Queue,
+struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
+    /// Position transactions running on this process's threads that a nested
+    /// position on the same window must see (`position::live`).
+    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, retrievals: Vec<retrieval::Retrieval>, sent: send::Queue, redraw: redraw::Queue, scroll_pending: scroll::pending::Queue, paint_callbacks: paint_callbacks::Queue,
     /// Client procedure array user32 published, and whether the builtin
     /// classes it names have already been registered for this process.
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
@@ -299,56 +282,6 @@ pub(crate) use pump_trace as pump_profile;
 #[cfg(not(feature = "debug-winpump"))]
 pub(crate) use pump_trace_off as pump_profile;
 pub use dispatch::dispatch;
-
-#[cfg(target_os = "oxide-kernel")]
-fn destroy_window_for_current(hwnd: u64) {
-    let Some(cur) = sched::live::current() else { return; };
-    if !cur.is_nt_personality() || hwnd > u32::MAX as u64 { return; }
-    let group = Arc::clone(&cur.thread_group);
-    let (cleanup, atoms, paint_dcs) = {
-        let mut entries = GUI.lock();
-        entries.retain(|entry| entry.group.upgrade().is_some());
-        let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return; };
-        let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return; };
-        let windows = entries[index].state.destruction_order(window).unwrap_or_default();
-        let paint_dcs = windows.iter().filter_map(|window| entries[index].state.paint_session(*window).ok().map(|session| session.dc).filter(|dc| *dc != 0 && !entries[index].paint_callbacks.holds_dc(*dc))).collect::<Vec<_>>();
-        let Ok((_, atoms)) = entries[index].state.destroy_with_property_atoms(window) else { return; };
-        for window in &windows { entries[index].paint_callbacks.cancel_window(window.raw() as u64); }
-        for window in &windows { entries[index].redraw.cancel_window(*window); }
-        for window in &windows { entries[index].scroll_pending.cancel_root(window.raw() as u64); }
-        (windows.into_iter().rev().map(|window| window.raw()).collect::<Vec<_>>(), atoms, paint_dcs)
-    };
-    { let mut owner = USER_ATOMS.lock(); for atom in atoms { owner.release_property_atom(atom); } }
-    for dc in paint_dcs { let _ = crate::nt_gdi::delete_paint_dc_current(dc); }
-    for hwnd in cleanup {
-        paint_cleanup::window_for_current(hwnd as u64);
-        // Drain and dispose any preparation still retained for this window;
-        // the inline `cancel_window` above only marks the queue entry
-        // cancelled, it does not free a preparation an active WndProc holds.
-        paint_callbacks::cancel_window_current(hwnd as u64);
-        send::cancel_window(&group, hwnd as u64);
-        position::cancel_position_window(&group, hwnd as u64);
-        let _ = bridge::publish_destroy_current(hwnd as u64);
-        crate::nt_gdi::destroy_window_dc_for_current(hwnd);
-    }
-}
-
-#[cfg(target_os = "oxide-kernel")]
-fn destruction_order_for_current(hwnd: u64) -> Option<alloc::vec::Vec<u64>> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() || hwnd > u32::MAX as u64 { return None; }
-    let group = Arc::clone(&cur.thread_group);
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    Some(entries[index].state.destruction_order(ipc::win32_window::WindowId::from_raw(hwnd as u32)?)?.into_iter().map(|window| window.raw() as u64).collect())
-}
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn destruction_order_for_current(_: u64) -> Option<alloc::vec::Vec<u64>> { None }
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn destroy_window_for_current(_: u64) {}
 
 fn copy_message(destination: syscall::UserPtr<NtWindowMessage>, message: ipc::win32_window::WinMessage) -> Result<(), syscall::Errno> {
     let mut bytes = [0u8; core::mem::size_of::<NtWindowMessage>()];

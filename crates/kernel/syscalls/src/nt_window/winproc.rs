@@ -50,6 +50,13 @@ pub(crate) struct CallKind {
     pub ansi_dst: bool,
 }
 
+impl CallKind {
+    /// A message the window manager itself sends a window of the calling
+    /// thread: Unicode, same thread, the send mapping.
+    pub(crate) const SENT: Self = Self { message: MessageType::Unicode, same_thread: true,
+        mapping: CharMapping::SendMessage, ansi_dst: false };
+}
+
 #[cfg(test)]
 #[path = "winproc/tests.rs"]
 mod tests;

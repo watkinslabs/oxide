@@ -73,7 +73,7 @@ fn setup()->(u32,u32){
     let mut state=WindowManager::new();let id=state.create(7,None,1).unwrap();
     state.set_visible(id,true).unwrap();state.set_window_styles(id,0x10000000,0).unwrap();state.set_rect(id,WindowRect{left:10,top:20,right:18,bottom:28}).unwrap();
     let position=win32_window::WindowPosition{rect:WindowRect{left:10,top:20,right:18,bottom:28},client:Some(WindowRect{left:12,top:22,right:16,bottom:26}),
-        window:id,order:None,visible:None,flags:0x18,notify_geometry:false};
+        window:id,order:None,visible:None,flags:0x18};
     // The fixture installs the same canonical client geometry through position commit.
     state.apply_position(7,position).unwrap();
     let region=PaintRegion::from_rects(&[WindowRect{left:0,top:0,right:1,bottom:1},WindowRect{left:3,top:3,right:4,bottom:4}]).unwrap();

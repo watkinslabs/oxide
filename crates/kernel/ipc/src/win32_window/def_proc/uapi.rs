@@ -10,6 +10,7 @@ pub const WM_QUERYOPEN: u32 = 0x0013;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_CANCELMODE: u32 = 0x001f;
 pub const WM_ICONERASEBKGND: u32 = 0x0027;
+pub const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 pub const WM_VKEYTOITEM: u32 = 0x002e;
 pub const WM_CHARTOITEM: u32 = 0x002f;
 pub const WM_ISACTIVEICON: u32 = 0x0035;

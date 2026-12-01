@@ -1,17 +1,12 @@
+//! WINDOWPOS and NCCALCSIZE_PARAMS records the position messages carry.
 use super::{Order,Request};
 use ipc::win32_window::WindowRect;
-pub(super) const CHANGING:u64=0x30;
-pub(super) const NCCALC:u64=0x31;
-pub(super) const CHANGED:u64=0x32;
 pub(super) const NOSIZE:u32=0x0001;
 pub(super) const NOSENDCHANGING:u32=0x0400;
 pub(super) const WINDOWPOS_BYTES:usize=40;
 pub(super) const NCCALC_BYTES:usize=96;
 pub(super) const NCCALC_POINTER:u64=48;
 pub(super) const NCCALC_WINPOS:u64=56;
-
-/// Position completion ownership; router must not duplicate callback kind values. # C: O(1)
-pub(crate) fn handles_callback(kind:u64)->bool {matches!(kind,CHANGING|NCCALC|CHANGED)}
 
 pub(super) fn after(order:Option<Order>)->u64 {
     match order {None|Some(Order::Top)=>0,Some(Order::Bottom)=>1,Some(Order::Topmost)=>u64::MAX,

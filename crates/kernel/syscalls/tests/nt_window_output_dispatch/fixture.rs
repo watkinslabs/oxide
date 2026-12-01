@@ -40,6 +40,7 @@ mod input{
 mod uaccess{
     pub fn copy_to_user(_:u64,_:&[u8])->Result<(),syscall::Errno>{panic!("unexpected output copy")}
     pub fn copy_from_user(_:&mut[u8],_:u64)->Result<(),syscall::Errno>{panic!("unexpected input copy")}
+    pub fn get_user_u32(_:u64)->Result<u32,syscall::Errno>{panic!("unexpected input read")}
 }
 mod nt_compositor{
     pub fn monitors_current()->Option<()>{Some(())}
@@ -114,7 +115,7 @@ mod nt_window{
     const STATUS_SUCCESS:u64=0;pub(super) const STATUS_INVALID_PARAMETER:u64=0xc000000d;const STATUS_INVALID_HANDLE:u64=0xc0000008;
     const STATUS_ACCESS_DENIED:u64=0xc0000022;pub const STATUS_NO_MORE_ENTRIES:u64=0x8000001a;
     const STATUS_QUOTA_EXCEEDED:u64=0xc0000044;pub const STATUS_ALERTED:u64=0x101;
-    const STATUS_PENDING:u64=0x103;const STATUS_NOT_SUPPORTED:u64=0xc00000bb;const WM_DESTROY:u64=2;const CALLBACK_DESTROY:u64=1;
+    const STATUS_PENDING:u64=0x103;
     struct Cleanup;
     impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn cancel_root(&mut self,_:u64){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
     struct Remote;impl Remote{fn targets(&self,_:u64)->bool{false}}
@@ -132,7 +133,6 @@ mod nt_window{
             if let Some(index)=entries.iter().position(|entry|entry.group.upgrade().is_some_and(|candidate|Arc::ptr_eq(&candidate,group))){return index;}
             entries.push(new_entry(group));entries.len()-1}}
     mod native_input { pub(super) fn install() {} }
-    fn callback_argument(_:u64,_:usize)->u64{0}
     fn valid_window(hwnd:u64)->Option<WindowId>{u32::try_from(hwnd).ok().and_then(WindowId::from_raw)}
     fn message_filter(state:&WindowManager,hwnd:u64,first:u32,last:u32)->Option<MessageFilter>{
         let hwnd=u32::try_from(hwnd).ok().and_then(WindowId::from_raw);state.validate_message_filter(hwnd).ok()?;Some(MessageFilter{hwnd,first,last})}
@@ -141,7 +141,16 @@ mod nt_window{
     fn read_rect(_:syscall::UserPtr<nt::NtWindowRect>)->Option<ipc::win32_window::WindowRect>{panic!("unexpected rect input")}
     struct CreateStructArgs;impl CreateStructArgs{fn empty(_:u64)->Self{Self}}
     enum CreateReturnConvention{NativeStatus}
-    mod create{use super::*;pub(super) fn begin_create_lifecycle_for_current(_:u64,_:CreateStructArgs,_:CreateReturnConvention)->u64{panic!("unexpected create")}}
+    mod create{use super::*;pub(super) fn create_window_for_current(_:u64,_:CreateStructArgs,_:CreateReturnConvention)->u64{panic!("unexpected create")}
+        pub(super) fn send_size_messages(_:u64){panic!("no window here is owed its size")}}
+    // The one destruction owner and the canonical release, compiled from
+    // production; this fixture's windows have no procedure to call.
+    mod winproc{pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}pub struct CallKind;impl CallKind{pub const SENT:Self=Self;}
+        pub fn call_window_proc(_:u64,_:u32,_:u64,_:LParam<'_>,_:CallKind)->u64{panic!("no procedure in this fixture")}}
+    mod destroy{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/destroy.rs"));}
+    mod release{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/release.rs"));}
+    mod paint_callbacks{pub fn cancel_window_current(_:u64){}}
+    fn clipboard_forget_window(_:WindowId){}
     mod control_color{pub fn for_current(_:u32,_:u64)->Option<u64>{None}}
     mod erase_background{pub mod kernel{pub fn for_current(_:u32,_:u64,_:u64)->Option<u64>{None}}}
     mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}}

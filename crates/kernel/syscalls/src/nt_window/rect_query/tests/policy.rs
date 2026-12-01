@@ -10,7 +10,7 @@ fn committed_client_origin_is_not_added_to_window_origin_twice() {
     state.apply_position(7, WindowPosition { window: parent,
         rect: WindowRect { left: 100, top: 40, right: 500, bottom: 340 },
         client: Some(WindowRect { left: 105, top: 50, right: 495, bottom: 335 }),
-        order: None, visible: None, flags: NOACTIVATE, notify_geometry: false }).unwrap();
+        order: None, visible: None, flags: NOACTIVATE }).unwrap();
     state.set_rect(child, WindowRect { left: 12, top: 18, right: 212, bottom: 118 }).unwrap();
     assert_eq!(query_state(&state, child, RectKind::Window, 96, 96),
         Some(WindowRect { left: 117, top: 68, right: 317, bottom: 168 }));
