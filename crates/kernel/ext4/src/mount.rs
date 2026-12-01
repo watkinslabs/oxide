@@ -311,6 +311,9 @@ pub struct Mount {
     /// Mount-time geometry/format snapshot; live mutable fields are owned by
     /// canonical superblock metadata, including feature advertisement/counters.
     pub sb: Superblock,
+    /// Last known valid filesystem wall time, used only until the VFS clock
+    /// provider is seeded. One mount-wide fallback feeds every timestamp.
+    pub(crate) wall_time_floor: u32,
     /// First-mount negotiated geometry/record format, without cached journal bytes.
     /// Recovery retains its input format; ordinary emission uses this owner.
     pub(crate) journal_format: Option<crate::journal::JournalFormat>,

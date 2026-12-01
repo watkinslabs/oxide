@@ -26,13 +26,15 @@ pub(crate) fn log_alloc_no_space(site: &'static [u8], want: u64, free: u64, rese
 }
 
 impl Mount {
-    /// Allocate a contiguous run of previously-free filesystem blocks.
+    /// Allocate up to `count` contiguous previously-free filesystem blocks.
     ///
     /// This is the small request-shaped part of Linux ext4's multiblock
     /// allocator.  A full-stripe request prefers a stripe-aligned run, then
     /// falls back to the first contiguous run when fragmentation makes the
-    /// preferred placement unavailable.  The returned physical addresses are
-    /// the blocks reserved by this call, in request order.
+    /// preferred placement unavailable. If no full run exists, it returns the
+    /// largest available shorter run; only finding no block is ENOSPC. The
+    /// caller owns the actual returned length, matching ext4 mballoc's single
+    /// allocation-result contract.
     /// # C: O(N_groups * block_size * count)
     pub(crate) fn alloc_blocks_flags(&self, hint: u32, count: u32, flags: ReserveFlags)
         -> Result<Vec<u64>, MountError>
@@ -49,32 +51,7 @@ impl Mount {
         goal_phys: Option<u64>, logical_start: Option<u32>,
     ) -> Result<Vec<u64>, MountError>
     {
-        self.alloc_blocks_goal_sized(ino, hint, count, flags, goal_phys, logical_start, false)
-    }
-
-    /// Allocate up to `count` blocks, accepting a shorter run.
-    ///
-    /// Opt-in, and only for a caller that maps what it gets and comes back for
-    /// the rest. Most callers need the exact count and check the length they
-    /// were handed: the extent-tree split asks for its two metadata blocks as
-    /// one request and treats anything shorter as out of space, so making the
-    /// short grant the default for everyone turned a data-allocation refusal
-    /// into a metadata one and fixed nothing.
-    /// # C: as `alloc_blocks_for_inode_goal`, plus one best-effort group pass
-    pub(crate) fn alloc_data_blocks_best_effort(
-        &self, ino: Option<u32>, hint: u32, count: u32, flags: ReserveFlags,
-        goal_phys: Option<u64>, logical_start: u32,
-    ) -> Result<Vec<u64>, MountError>
-    {
-        self.alloc_blocks_goal_sized(ino, hint, count, flags, goal_phys, Some(logical_start), true)
-    }
-
-    fn alloc_blocks_goal_sized(
-        &self, ino: Option<u32>, hint: u32, count: u32, flags: ReserveFlags,
-        goal_phys: Option<u64>, logical_start: Option<u32>, best_effort: bool,
-    ) -> Result<Vec<u64>, MountError>
-    {
-        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal_phys, logical_start, best_effort, None)
+        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal_phys, logical_start, None)
     }
 
     /// Publish only requested blocks while reserving a normalized buddy range.
@@ -83,13 +60,12 @@ impl Mount {
         flags: ReserveFlags, goal: Option<u64>, pa: prealloc::PreallocRequest) -> Result<Vec<u64>, MountError>
     {
         let logical_start = pa.logical.checked_sub(pa.offset).ok_or(MountError::BadBlock)?;
-        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal, Some(logical_start), true, Some(pa))
+        self.alloc_blocks_goal_reserved(ino, hint, count, flags, goal, Some(logical_start), Some(pa))
     }
 
     fn alloc_blocks_goal_reserved(
         &self, ino: Option<u32>, hint: u32, count: u32, flags: ReserveFlags,
-        goal_phys: Option<u64>, logical_start: Option<u32>, best_effort: bool,
-        pa: Option<prealloc::PreallocRequest>,
+        goal_phys: Option<u64>, logical_start: Option<u32>, pa: Option<prealloc::PreallocRequest>,
     ) -> Result<Vec<u64>, MountError>
     {
         if count == 0 { return Ok(Vec::new()); }
@@ -163,9 +139,7 @@ impl Mount {
                 if retries == 3 || !m.has_prealloc() {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.sb.r_blocks_count);
-                    if let Some(run) = if best_effort {
-                        m.alloc_best_effort_run(count, logical_start, pa)?
-                    } else { None } {
+                    if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
                         if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                         return Ok(run);
                     }
@@ -175,9 +149,7 @@ impl Mount {
                 if freed == 0 {
                     freed = m.discard_inode_preallocations(count)?;
                     if freed == 0 {
-                        if let Some(run) = if best_effort {
-                            m.alloc_best_effort_run(count, logical_start, pa)?
-                        } else { None } {
+                        if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
                             if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                             return Ok(run);
                         }

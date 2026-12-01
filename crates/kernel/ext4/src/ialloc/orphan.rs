@@ -356,7 +356,10 @@ impl Mount {
     /// are prepared. Final publication frees the slot and splices the record
     /// together; a preparation failure leaves the allocated inode recoverable.
     fn finish_orphan_deletion(&self, ino: u32, directory: bool, recovering: bool) -> Result<(), MountError> {
-        let deleted_dtime = self.current_time().sec as u32;
+        // Zero means "allocated/live" to e2fsck, so even an epoch-zero hosted
+        // clock must publish a nonzero deletion timestamp when the inode bit
+        // is cleared. Linux normally gets that invariant from wall time.
+        let deleted_dtime = (self.current_time().sec as u32).max(1);
         // SAFETY: final inode deletion owns no spinlock and may wait for the chain.
         let _chain = unsafe { self.orphan_lock.lock() };
         let record = self.has_data_journal() || recovering;
