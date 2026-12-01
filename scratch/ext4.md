@@ -59,6 +59,10 @@ KI-1093 was fixed in 757051311. Focused validation across the repair includes 20
 
 Range operations close direct-IO admission and wait for submitted completions before taking mapping exclusion. A producer that prices a write and encounters mapping contention releases its journal handle before waiting. DIO reserves one worker entry at submission. The last block callback publishes it to the existing scheduler handoff, including when ordinary worker slots are full. The worker converts unwritten extents, releases the inode DIO token and calls the VFS completion with its spinlocks released. Aggregate detached reservations leave room for a live operation. Journal publication and checkpointing never initiate dirty-file writeback.
 
+The guest regression is `crates/kernel/ext4/tests/guest/polled_dio.py`. Run it inside the guest with `/var/tmp` on ext4. Both 4 GiB, single-vCPU release guests reached active GDM and passed the filesystem and IOPOLL controls on snapshot disks. The IOPOLL control preallocates a file, submits an aligned O_DIRECT write and read through an IOPOLL ring, checks both completion results, fsyncs and checks the data through a buffered reopen.
+
+Static stack qualification remains open under KI-0019 and KI-1127. With the same 13,000-byte task-path threshold, main and the candidate report 237 and 156 over-budget x86-64 paths, and 156 and 70 arm64 paths. The estimated ext4 mount path fell from 20,296 to 18,744 bytes on x86-64 and from 20,080 to 18,512 on arm64. The checker now emits a separate fast-commit apply symbol on that path. The x86-64 xattr release estimate rose from 13,320 to 13,456 bytes. Its selected chain follows nested allocation admission into a checkpoint while the range handle is live. Nested admission returns at the existing handle before reaching checkpoint. These static estimates do not measure guest stack high-water marks.
+
 ## Ownership map and lock obligations
 
 | Status | Branch | Invariant | Canonical owner / participating paths | Required reconciliation |
@@ -117,7 +121,7 @@ Order is dependency-driven. Independent read-only analysis may overlap; implemen
 
 ## Complete live-work routing
 
-All32 live program IDs (31 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
+All 31 live program IDs (30 ext4/VFS-owner rows plus legacy branch-owned KI0974) have exactly one primary group below. Branch labels in this routing table are audit provenance; current execution ownership is the branch boundary and guarded issue claims. These are work items, not a claim that all historical defects remain reproducible. Kernel dependencies stay with their canonical subsystem; filesystem symptoms do not establish ext4 causality.
 
 | Status | Branch | Primary group | Ledger IDs | Route / remaining reconciliation |
 |---|---|---|---|---|
