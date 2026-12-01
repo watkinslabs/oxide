@@ -93,9 +93,8 @@ pub(crate) fn pump_current()->bool{
     };
     let result=if work.reply.result().is_some(){None}else if work.event.is_some(){deliver_event(&work);None}
         else if owned{let m=work.message;
-            // Window-manager internal work runs here, on the owning thread.
-            super::super::show_window::run_internal(m.hwnd,m.message,m.wparam)
-                .or_else(||Some(winproc::call_window_proc(m.hwnd,m.message,m.wparam,LParam::Value(m.lparam),RECEIVED)))}else{None};
+            // Internal work too: the procedure-call owner hands it to its own owner.
+            Some(winproc::call_window_proc(m.hwnd,m.message,m.wparam,LParam::Value(m.lparam),RECEIVED))}else{None};
     finish(work.token,result);true
 }
 fn deliver_event(work:&Work){

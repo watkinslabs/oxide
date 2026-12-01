@@ -145,7 +145,7 @@ pub(crate) fn call_timer_proc(hwnd: u64, func: u64, wparam: u64, tick: u64) -> u
     let Some(proc) = proc_kind(func) else { return 0; };
     let mut params = Params { func, hwnd, msg: WM_TIMER, wparam, lparam: tick, mapping: CharMapping::DispatchMessage as u32, ..Params::default() };
     params::resolve_procs(&mut params, proc, true);
-    params.dpi_context = crate::nt_window::thread_dpi_context_for_current();
+    params.dpi_context = window_dpi_context(hwnd);
     params::payload(&params, &[]).map_or(0, |payload| dispatch(&payload, 0).0)
 }
 
@@ -166,8 +166,33 @@ fn window_params(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapp
     // A dialog keeps its window's own encoding; any other window takes the
     // flavour matching the caller's.
     params::resolve_procs(&mut params, proc, record.dlg_info == 0);
-    params.dpi_context = crate::nt_window::thread_dpi_context_for_current();
+    params.dpi_context = record.dpi_context;
     Some(params)
+}
+
+/// The awareness context of a window of the calling process, zero for none.
+/// # C: O(processes + windows)
+fn window_dpi_context(hwnd: u64) -> u32 {
+    let Some(current) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
+    let Some(window) = super::super::valid_window(hwnd) else { return 0; };
+    let entries = super::super::GUI.lock();
+    entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))
+        .and_then(|entry| entry.state.window_dpi_context(window)).unwrap_or(0)
+}
+
+/// `NtUserGetDispatchParams` and a same-thread `NtUserSendMessage`: the header
+/// the client dispatches itself, for a window of the calling thread.
+/// # C: O(processes + windows)
+pub(crate) fn window_call_header(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapping: CharMapping) -> Option<[u8; WIN_PROC_BYTES]> {
+    window_params(hwnd, msg, wparam, lparam, ansi, mapping).map(|params| params::encode(&params))
+}
+
+/// `NtUserCallWindowProc`: the header for a procedure word the caller holds,
+/// resolved through the process procedure table. # C: O(processes + windows)
+pub(crate) fn call_window_proc_header(func: u64, hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool) -> Option<[u8; WIN_PROC_BYTES]> {
+    let proc = proc_kind(func)?;
+    let full = super::super::valid_window(hwnd).map_or(hwnd, |window| window.raw() as u64);
+    params::call_window_proc_header(func, full, msg, wparam, lparam, ansi, proc, window_dpi_context(full)).map(|params| params::encode(&params))
 }
 
 /// Enter the procedure callback and answer the result with the client's
@@ -190,9 +215,12 @@ fn dispatch(payload: &[u8], reply_size: usize) -> (u64, Vec<u8>) {
 /// # C: O(message record) plus the procedure; # Sleeps: yes
 /// # Ctx: NT syscall work fn, IRQs on, no GUI lock held
 pub(crate) fn call_window_proc(hwnd: u64, msg: u32, wparam: u64, lparam: LParam<'_>, how: CallKind) -> u64 {
-    // Window-manager internal messages have no procedure; their work belongs
-    // to the owner that posts them.
-    if msg & INTERNAL_MESSAGE != 0 { return 0; }
+    // Window-manager internal messages have no procedure: each is handed to
+    // the owner of the work it names, on this, the window's own thread.
+    if msg & INTERNAL_MESSAGE != 0 {
+        let lparam = match lparam { LParam::Value(value) => value, LParam::Kernel(_) => 0 };
+        return super::super::internal_message::handle(hwnd, msg, wparam, lparam);
+    }
     let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
     if window_params(hwnd, msg, wparam, 0, false, how.mapping).is_none() { return 0; }
     let Some(source) = task.nt_teb().checked_add(TEB_CLIENT_INFO).filter(|_| task.nt_teb() != 0) else { return 0; };

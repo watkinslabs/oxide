@@ -28,12 +28,12 @@ impl WindowManager {
         let mut cursor = self.windows.iter().rev().find(|(_, r)| r.parent.is_none()).map(|(id, _)| *id);
         for _ in 0..self.windows.len() {
             let id = cursor?; let record = self.get(id)?;
-            if record.visible && record.owner_tid == tid && self.damage_pending(id) {
+            if record.is_visible() && record.owner_tid == tid && self.damage_pending(id) {
                 let mut target = id;
                 if record.ex_style & WS_EX_TRANSPARENT != 0 {
                     let index = self.windows.iter().position(|(candidate, _)| *candidate == id)?;
                     if let Some((sibling, _)) = self.windows[..index].iter().rev().find(|(sibling, r)|
-                        r.parent == record.parent && r.visible && r.owner_tid == tid
+                        r.parent == record.parent && r.is_visible() && r.owner_tid == tid
                         && r.ex_style & WS_EX_TRANSPARENT == 0 && self.damage_pending(*sibling)) { target = *sibling; }
                 }
                 return Some(WinMessage { hwnd: Some(target), message: WM_PAINT, wparam: 0, lparam: 0 });
@@ -62,7 +62,7 @@ impl WindowManager {
     fn damage_pending(&self, id: WindowId) -> bool { self.dirty.iter().any(|(window, damage)| *window == id && damage.pending()) }
     fn next_repaint_node(&self, mut id: WindowId) -> Option<WindowId> {
         let record = self.get(id)?;
-        if record.visible && record.style & WS_MINIMIZE == 0 {
+        if record.is_visible() && record.style & WS_MINIMIZE == 0 {
             if let Some((child, _)) = self.windows.iter().rev().find(|(_, r)| r.parent == Some(id)) { return Some(*child); }
         }
         for _ in 0..self.windows.len() {

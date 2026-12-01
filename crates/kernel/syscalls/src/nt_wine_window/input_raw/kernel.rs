@@ -61,13 +61,20 @@ fn track_mouse_event(pointer: u64) -> u64 {
     let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
     let hwnd = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     let hover = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    track_mouse_event_for(flags, hwnd, hover, |record| write_tracking(pointer, record))
+}
+
+/// TrackMouseEvent's work once its record is read; `report` answers a query
+/// with the tracking in force. The one owner both the call and the window
+/// manager's own tracking request reach. # C: O(N_windows + N_queues)
+pub(crate) fn track_mouse_event_for(flags: u32, hwnd: u64, hover: u32, report: impl FnOnce(MouseTracking) -> u64) -> u64 {
     let Some(stored) = owner::mouse_tracking_for_current() else { return FALSE; };
-    if flags & ipc::win32_window::TME_QUERY != 0 { return write_tracking(pointer, stored); }
+    if flags & ipc::win32_window::TME_QUERY != 0 { return report(stored); }
     let Some(window) = owner::window_id(hwnd) else { return FALSE; };
     if owner::window_is_current_thread(window) != Some(true) { return FALSE; }
     let system = crate::nt_window::settings::mouse_hover_time_for_current().unwrap_or(ipc::win32_window::DEFAULT_HOVER_TIME);
     match ipc::win32_window::track_action(stored, window, flags, hover, owner::pointer_inside_for_current(window), system) {
-        TrackAction::Query(record) => write_tracking(pointer, record),
+        TrackAction::Query(record) => report(record),
         TrackAction::PostLeave { hwnd, nonclient } => {
             let message = if nonclient { WM_NCMOUSELEAVE } else { WM_MOUSELEAVE };
             owner::post_message_for_current(hwnd.raw() as u64, message, 0, 0) as u64

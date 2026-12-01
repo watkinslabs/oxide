@@ -23,6 +23,8 @@ pub const NB_BUILTIN_PROCS: usize = 17;
 /// The answer a handle outside the table's range carries: a 16-bit procedure
 /// the caller thunks itself rather than a procedure address.
 pub const WINPROC_PROC16: u64 = 1;
+/// The builtin slot of the edit control's procedure.
+pub const WNDPROC_EDIT: usize = 11;
 const HANDLE_TAG: u64 = 0xffff_0000;
 const INDEX_MASK: u64 = 0xffff;
 
@@ -114,6 +116,18 @@ impl WinProcs {
         make_winproc(index)
     }
 
+    /// The procedure word one flavour of caller is handed back: a word that is
+    /// not a handle, and a 16-bit handle, are their own answer; a live entry
+    /// answers the asked-for flavour, or the handle itself when that flavour is
+    /// absent, so the caller still holds something that calls the procedure.
+    /// # C: O(1)
+    pub fn get(&self, proc: u64, ansi: bool) -> u64 {
+        let WinProcSlot::Index(index) = self.slot(proc) else { return proc; };
+        let entry = self.entries[index];
+        let flavour = if ansi { entry.ansi } else { entry.unicode };
+        if flavour != 0 { flavour } else { proc }
+    }
+
     /// The dialog procedure one word names. A word that is not a handle is its
     /// own answer; a 16-bit handle answers the thunk placeholder; a live entry
     /// answers the asked-for flavour, which may legitimately be absent.
@@ -136,8 +150,30 @@ impl WindowManager {
     pub fn dialog_proc(&self, proc: u64, ansi: bool) -> u64 { self.winprocs.dialog_proc(proc, ansi) }
     /// What one procedure word names in this process's table. # C: O(1)
     pub fn winproc_slot(&self, proc: u64) -> WinProcSlot { self.winprocs.slot(proc) }
+    /// Fix a new window's encoding from its creation's: a window whose class
+    /// procedure is a builtin handle takes the creating call's flavour, any
+    /// other keeps its class's. # C: O(N_windows)
+    pub fn set_creation_encoding(&mut self, window: super::WindowId, ansi: bool) -> Result<(), super::WindowError> {
+        let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(super::WindowError::NoSuchWindow)?.1;
+        let index = (entry.record.wndproc & 0xffff) as usize;
+        if entry.record.wndproc == make_winproc(index) && index < NB_BUILTIN_PROCS { entry.record.unicode = !ansi; }
+        Ok(())
+    }
+    /// The procedure word a caller of one flavour is handed for a stored one. # C: O(1)
+    pub fn get_winproc(&self, proc: u64, ansi: bool) -> u64 { self.winprocs.get(proc, ansi) }
+    /// A window's procedure as `GetWindowLongPtr(GWLP_WNDPROC)` of one flavour
+    /// answers it. The edit control's builtin handle is answered unresolved to
+    /// a caller of the other flavour than the window's, so the control keeps
+    /// receiving messages in its own encoding. # C: O(1)
+    pub fn window_proc_for(&self, wndproc: u64, window_ansi: bool, ansi: bool) -> u64 {
+        if wndproc == make_winproc(WNDPROC_EDIT) && window_ansi != ansi { return wndproc; }
+        self.winprocs.get(wndproc, ansi)
+    }
 }
 
 #[cfg(test)]
 #[path = "tests/winproc.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/winproc_owner.rs"]
+mod owner_tests;

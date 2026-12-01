@@ -348,8 +348,11 @@ fn creation_snapshot_publishes_canonical_styles_before_backend_readiness() {
     let child = state.create(17, Some(main), 43).unwrap();
     let value = create_snapshot(&mut state, child.raw() as u64, 0x5000_0000, 0x200).unwrap();
     assert!(!value.ready);
-    assert_eq!(state.window_styles(child), Some((0x5000_0000, 0x200)));
-    assert_eq!((state.get(child).unwrap().style, state.get(child).unwrap().ex_style), (0x5000_0000, 0x200));
+    // The requested WS_VISIBLE waits for the creation show: until then the
+    // window is hidden, and the style bit is what says so.
+    assert!(!value.visible);
+    assert_eq!(state.window_styles(child), Some((0x4000_0000, 0x200)));
+    assert_eq!((state.get(child).unwrap().style, state.get(child).unwrap().ex_style), (0x4000_0000, 0x200));
     assert_eq!((value.rect.width, value.rect.height), (0, 0));
 }
 

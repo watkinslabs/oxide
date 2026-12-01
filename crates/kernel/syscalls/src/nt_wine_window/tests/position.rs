@@ -96,7 +96,7 @@ fn notepad_statusbar_sequence_applies_to_canonical_window_manager() {
         fn context(&mut self, hwnd:u64) -> Option<Context> {
             let id=WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
             let record=self.windows.get(id)?;
-            Some(Context {rect:self.windows.rect(id)?,parent:record.parent.map(|p|p.raw() as u64),style:WS_CHILD,visible:record.visible})
+            Some(Context {rect:self.windows.rect(id)?,parent:record.parent.map(|p|p.raw() as u64),style:WS_CHILD,visible:record.is_visible()})
         }
         fn commit(&mut self,r:Request) -> bool {
             let id=WindowId::from_raw(r.hwnd as u32).unwrap();
@@ -109,7 +109,7 @@ fn notepad_statusbar_sequence_applies_to_canonical_window_manager() {
     let child=e.windows.create(e.tid,Some(parent),0).unwrap();
     let a=[child.raw() as u64,0,0,0,0,0,(NOZORDER|SHOW) as u64];
     assert_eq!(policy::set(&mut e,&a),1);
-    assert!(e.windows.get(child).unwrap().visible);
+    assert!(e.windows.get(child).unwrap().is_visible());
     assert_eq!(e.windows.client_rect(child).unwrap(),WindowRect {left:0,top:0,right:0,bottom:0});
     let a=[child.raw() as u64,0,0,480,640,20,NOZORDER as u64];
     assert_eq!(policy::set(&mut e,&a),1);

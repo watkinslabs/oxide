@@ -30,6 +30,9 @@ pub(crate) fn hook_remove_by_proc(thread: u64, id: i32, proc_address: u64) -> Re
     HOOKS.lock().registry.remove_by_proc(thread, id, proc_address).map(|_| ())
 }
 
+/// One installed hook by its handle. # C: O(N_threads + N_hooks)
+pub(crate) fn hook_by_handle(handle: u32) -> Option<Hook> { HOOKS.lock().registry.get(handle).cloned() }
+
 /// Count of hooks one thread would run in a chain. # C: O(N_threads + N_hooks)
 pub(crate) fn hook_chain_count(id: i32, caller: HookThread) -> usize { HOOKS.lock().registry.chain_count(id, caller) }
 

@@ -11,9 +11,9 @@ fn one() -> (WindowManager, WindowId) {
 fn a_style_edit_answers_the_previous_style_and_keeps_visibility_in_step() {
     let (mut windows, id) = one();
     assert_eq!(windows.set_style_bits(id, WS_VISIBLE | WS_CAPTION, 0), Ok(0));
-    assert!(windows.get(id).unwrap().visible);
+    assert!(windows.get(id).unwrap().is_visible());
     assert_eq!(windows.set_style_bits(id, 0, WS_VISIBLE), Ok(WS_VISIBLE | WS_CAPTION));
-    assert!(!windows.get(id).unwrap().visible);
+    assert!(!windows.get(id).unwrap().is_visible());
     assert_eq!(windows.get(id).unwrap().style, WS_CAPTION);
 }
 

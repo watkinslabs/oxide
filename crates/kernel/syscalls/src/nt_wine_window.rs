@@ -29,6 +29,8 @@ mod class_raw;
 pub(crate) mod cursor_raw;
 mod cursor_icon_raw;
 mod input_raw;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use input_raw::kernel::track_mouse_event_for;
 pub(crate) mod drag_raw;
 pub(crate) mod draw_icon_raw;
 mod keyboard_raw;
@@ -136,60 +138,20 @@ const WINE_ENABLE_MENU_ITEM: u64 = 0x13a7;
 const WINE_SET_MENU: u64 = 0x1569;
 const WINE_THUNKED_MENU_ITEM_INFO: u64 = 0x15d0;
 const WM_TIMER: u32 = 0x0113;
-// `struct win_proc_params` from Wine's ntuser.h.  The layout is stable for
-// the x86-64 client ABI used by the image: pointers are eight bytes, followed
-// by the 32-bit message/flag fields.
-const WIN_PROC_HWND: u64 = 8;
-const WIN_PROC_MSG: u64 = 16;
-const WIN_PROC_WPARAM: u64 = 24;
-const WIN_PROC_LPARAM: u64 = 32;
-const WIN_PROC_ANSI: u64 = 40;
-const WIN_PROC_ANSI_DST: u64 = 44;
-const WIN_PROC_MAPPING: u64 = 48;
-const WIN_PROC_DPI_CONTEXT: u64 = 52;
-const WIN_PROC_PROCA: u64 = 56;
-const WIN_PROC_PROCW: u64 = 64;
-const WIN_PROC_CALLWINDOWPROC_MAPPING: u32 = 5;
-
 fn message_field(base: u64, offset: u64) -> Option<u64> { base.checked_add(offset) }
 
-/// Fill Wine's `win_proc_params` record for `NtUserCallWindowProc`.
-///
-/// Wine deliberately separates this operation from the later client-side
-/// callback: `NtUserMessageCall` initializes the record and returns TRUE;
-/// user32 then dispatches the procedure using the populated record. Keeping
-/// that boundary intact prevents the kernel from invoking a WndProc once here
-/// and once again in the client.
+/// `NtUserCallWindowProc`: fill the caller's `win_proc_params` from the
+/// procedure word it already holds, through the one window-procedure header
+/// owner; the client then dispatches the procedure itself. FALSE for a null
+/// procedure or a record that cannot be read or written, which the client
+/// takes as "nothing to call". # C: O(processes + windows) plus usercopy
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn initialize_window_proc_params(pointer: u64, hwnd: u64, message: u64,
                                              wparam: u64, lparam: u64, ansi: u64) -> u64 {
-    if pointer == 0 || !uaccess::access_ok(pointer, (WIN_PROC_PROCW + 8) as usize) {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let Some(func) = uaccess::get_user_u64(pointer).ok().filter(|value| *value != 0) else {
-        return STATUS_INVALID_PARAMETER;
-    };
-    let writes = [
-        (WIN_PROC_HWND, hwnd), (WIN_PROC_WPARAM, wparam),
-        (WIN_PROC_LPARAM, lparam), (WIN_PROC_PROCA, func),
-        (WIN_PROC_PROCW, func),
-    ];
-    for (offset, value) in writes {
-        if uaccess::put_user_u64(pointer.saturating_add(offset), value).is_err() {
-            return STATUS_INVALID_PARAMETER;
-        }
-    }
-    for (offset, value) in [
-        (WIN_PROC_MSG, message as u32), (WIN_PROC_ANSI, (ansi != 0) as u32),
-        (WIN_PROC_ANSI_DST, (ansi != 0) as u32),
-        (WIN_PROC_MAPPING, WIN_PROC_CALLWINDOWPROC_MAPPING),
-        (WIN_PROC_DPI_CONTEXT, crate::nt_window::thread_dpi_context_for_current()),
-    ] {
-        if uaccess::put_user_u32(pointer.saturating_add(offset), value).is_err() {
-            return STATUS_INVALID_PARAMETER;
-        }
-    }
-    1
+    let Ok(func) = uaccess::get_user_u64(pointer) else { return 0; };
+    let Some(header) = crate::nt_window::winproc::call_window_proc_header(func, hwnd, message as u32, wparam, lparam, ansi != 0)
+        else { return 0; };
+    u64::from(uaccess::copy_to_user(pointer, &header).is_ok())
 }
 
 /// Keep the raw ordinal admission decision independent of the kernel entry
@@ -258,7 +220,7 @@ fn read_optional_unicode_string(pointer: u64) -> Option<alloc::vec::Vec<u16>> {
 /// # C: O(N_process_gui_states + N_classes)
 #[cfg(target_os = "oxide-kernel")]
 fn class_menu_name(name: &[u16], instance: u64) -> u64 {
-    let Some((atom, ..)) = crate::nt_window::class_info_for_current(name, instance) else { return 0; };
+    let Some((atom, ..)) = crate::nt_window::class_info_for_current(name, instance, false) else { return 0; };
     crate::nt_window::class_description_by_atom_for_current(atom).map_or(0, |class| class.menu_name)
 }
 
@@ -324,10 +286,10 @@ fn unicode_string_buffer(pointer: u64) -> u64 {
 #[cfg(target_os = "oxide-kernel")]
 fn get_class_info_ex(args: &[u64; 17]) -> u64 {
     let info = if args[1] <= u16::MAX as u64 {
-        crate::nt_window::class_info_by_atom_for_current(args[1] as u16)
+        crate::nt_window::class_info_by_atom_for_current(args[1] as u16, args[4] as u32 != 0)
     } else {
         let Some(name) = read_unicode_string(args[1]) else { return 0; };
-        crate::nt_window::class_info_for_current(&name, args[0])
+        crate::nt_window::class_info_for_current(&name, args[0], args[4] as u32 != 0)
     };
     let Some((atom, wndproc, _, extra)) = info else { return 0; };
     let Some(class) = crate::nt_window::class_description_by_atom_for_current(atom) else { return 0; };
@@ -430,22 +392,6 @@ mod tests {
         assert_eq!(message_field(u64::MAX, 0), Some(u64::MAX));
         assert_eq!(message_field(u64::MAX, 8), None);
         assert_eq!(message_field(u64::MAX - 24, 24), Some(u64::MAX));
-    }
-
-    #[test]
-    fn win_proc_params_layout_matches_wine_ntuser_header() {
-        assert_eq!(WIN_PROC_HWND, 8);
-        assert_eq!(WIN_PROC_MSG, 16);
-        assert_eq!(WIN_PROC_WPARAM, 24);
-        assert_eq!(WIN_PROC_LPARAM, 32);
-        assert_eq!(WIN_PROC_ANSI, 40);
-        assert_eq!(WIN_PROC_ANSI_DST, 44);
-        assert_eq!(WIN_PROC_MAPPING, 48);
-        assert_eq!(WIN_PROC_DPI_CONTEXT, 52);
-        assert_eq!(WIN_PROC_PROCA, 56);
-        assert_eq!(WIN_PROC_PROCW, 64);
-        assert_eq!(WIN_PROC_PROCW + 8, 72);
-        assert_eq!(WIN_PROC_CALLWINDOWPROC_MAPPING, 5);
     }
 
     #[test]

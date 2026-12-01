@@ -46,3 +46,29 @@ fn the_context_is_set_once() {
     assert_eq!(stored, 0x6011);
     assert_eq!(get(stored, CURRENT_PROCESS), 0x6011);
 }
+
+#[test]
+fn a_thread_runs_under_its_override_then_the_process_then_unaware() {
+    assert_eq!(thread_context(0, 0), UNAWARE);
+    assert_eq!(thread_context(0, 0x6011), 0x6011);
+    assert_eq!(thread_context(0x22, 0x6011), 0x22);
+    assert_eq!(previous_thread_context(0, 0), UNAWARE | FLAG_PROCESS);
+    assert_eq!(previous_thread_context(0, 0x6011), 0x6011 | FLAG_PROCESS);
+    assert_eq!(previous_thread_context(0x22, 0x6011), 0x22);
+}
+
+#[test]
+fn creation_narrows_per_monitor_v2_to_v1_and_keeps_the_rest() {
+    assert_eq!(creation_context(make(2, 2, 0, 0)), PER_MONITOR_AWARE);
+    assert_eq!(creation_context(PER_MONITOR_AWARE), PER_MONITOR_AWARE);
+    assert_eq!(creation_context(UNAWARE), UNAWARE);
+    assert_eq!(creation_context(make(1, 1, 144, 0)), make(1, 1, 144, 0));
+}
+
+#[test]
+fn a_window_reports_its_context_dpi_unless_per_monitor() {
+    assert_eq!(window_dpi(UNAWARE, 144), 96);
+    assert_eq!(window_dpi(make(1, 1, 120, 0), 144), 120);
+    assert_eq!(window_dpi(PER_MONITOR_AWARE, 144), 144);
+    assert_eq!(window_dpi(0, 144), 0);
+}

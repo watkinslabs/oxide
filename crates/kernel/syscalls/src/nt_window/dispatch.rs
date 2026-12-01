@@ -51,6 +51,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
             }
         }
+        // A new top-level window takes the creating thread's DPI awareness,
+        // read before the lock its owner takes.
+        let creation_dpi = matches!(operation, NtWindowCall::Create { .. }).then(super::creation_dpi_context_for_current);
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
@@ -68,7 +71,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     // parented to it is a window with no parent here.
                     let parent = if parent == 0 || ipc::win32_window::handle_space::is_server_handle(parent as u32) { None }
                         else { match ipc::win32_window::WindowId::from_raw(parent as u32) { Some(parent) => Some(parent), None => return Some(STATUS_INVALID_HANDLE) } };
-                    let result = match state.create(cur.tid as u64, parent, wndproc) { Ok(window) => window.raw() as u64, Err(_) => STATUS_INVALID_PARAMETER };
+                    let result = match state.create(cur.tid as u64, parent, wndproc) {
+                        Ok(window) => { let _ = state.set_creation_dpi_context(window, creation_dpi.unwrap_or(0)); window.raw() as u64 }
+                        Err(_) => STATUS_INVALID_PARAMETER };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
                     (Some(result), None, None)
                 }
@@ -291,7 +296,7 @@ fn trace_idle(state: &ipc::win32_window::WindowManager, tid: u64) {
     for window in dirty {
         klog::write_raw(b" hwnd="); klog::write_hex_u64(window.raw() as u64);
         klog::write_raw(b"/owner="); klog::write_hex_u64(state.get(window).map(|record| record.owner_tid).unwrap_or(0));
-        klog::write_raw(b"/visible="); klog::write_hex_u64(state.get(window).is_some_and(|record| record.visible) as u64);
+        klog::write_raw(b"/visible="); klog::write_hex_u64(state.get(window).is_some_and(|record| record.is_visible()) as u64);
     }
     klog::write_raw(b"\n");
 }

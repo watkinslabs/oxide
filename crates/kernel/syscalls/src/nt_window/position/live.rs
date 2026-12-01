@@ -54,7 +54,7 @@ pub(crate) fn position_context_for_current(hwnd:u64)->Option<Context> {
     let id=WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
     let record=entry.state.get(id)?;
-    Some(Context {rect:entry.state.rect(id)?,parent:record.parent.map(|id|id.raw() as u64),style:record.style,visible:record.visible})
+    Some(Context {rect:entry.state.rect(id)?,parent:record.parent.map(|id|id.raw() as u64),style:record.style,visible:record.is_visible()})
 }
 
 /// SetWindowPos on a window of the calling thread; answers the BOOL.

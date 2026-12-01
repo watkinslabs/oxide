@@ -4,10 +4,10 @@ use super::*;
 use ipc::win32_window::LongPtrError;
 use super::owner::{with_state, with_state_mut};
 
-/// # C: O(processes + windows + classes)
-pub(crate) fn class_long_for_current(hwnd: u64, offset: i32, width: usize) -> Result<u64, LongPtrError> {
+/// As a caller of one flavour. # C: O(processes + windows + classes)
+pub(crate) fn class_long_for_current(hwnd: u64, offset: i32, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
     let Some(id) = valid_window(hwnd) else { return Err(LongPtrError::InvalidWindow); };
-    with_state(|state| state.class_long_for(id, offset, width)).unwrap_or(Err(LongPtrError::InvalidWindow))
+    with_state(|state| state.class_long_as(id, offset, width, ansi)).unwrap_or(Err(LongPtrError::InvalidWindow))
 }
 
 /// Exchange the client menu-name handle of a window the calling process owns.
@@ -17,10 +17,10 @@ pub(crate) fn exchange_class_menu_name_for_current(hwnd: u64, menu_name: u64) ->
     with_state_mut(|state| state.exchange_class_menu_name(id, menu_name)).unwrap_or(Err(LongPtrError::InvalidWindow))
 }
 
-/// # C: O(processes + windows + classes)
-pub(crate) fn set_class_long_for_current(hwnd: u64, offset: i32, value: u64, width: usize) -> Result<u64, LongPtrError> {
+/// As a caller of one flavour. # C: O(processes + windows + classes)
+pub(crate) fn set_class_long_for_current(hwnd: u64, offset: i32, value: u64, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
     let Some(id) = valid_window(hwnd) else { return Err(LongPtrError::InvalidWindow); };
-    with_state_mut(|state| state.set_class_long(id, offset, value, width)).unwrap_or(Err(LongPtrError::InvalidWindow))
+    with_state_mut(|state| state.set_class_long_as(id, offset, value, width, ansi)).unwrap_or(Err(LongPtrError::InvalidWindow))
 }
 
 /// Class cursor of a window the calling process owns. # C: O(processes + windows + classes)
