@@ -302,7 +302,13 @@ impl InodeOps for OvlOps {
         if ia.valid & vfs::ATTR_GID != 0 { actual.gid = idmap.map_in_gid(ia.gid); }
         if (ia.valid & vfs::ATTR_UID != 0 && map.map_in_uid(actual.uid) == u32::MAX)
             || (ia.valid & vfs::ATTR_GID != 0 && map.map_in_gid(actual.gid) == u32::MAX) { return Err(VfsError::Eoverflow); }
-        real.setattr(&map, &actual)?;
+        // The writable layer owns its setattr/ACL contract. Enter its normal
+        // VFS boundary under the overlay access credential, rather than
+        // bypassing it through the raw inode callback. The upper inode lock
+        // serializes the attribute and ACL publication as one operation.
+        let _real_lock = real.inode_lock();
+        this.stack.with_access_ctx(|ctx|
+            vfs::notify_change(ctx.idmap, &real, &mut actual, ctx.cred))?;
         refresh(inode);
         Ok(())
     }
