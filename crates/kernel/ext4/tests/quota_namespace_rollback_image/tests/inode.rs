@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn same_path_rename_noops_without_releasing_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let file = m.state().create_at(b"/same-rename.txt", 0o644).expect("create file");
     let ino = file.ino() as u32;
@@ -29,8 +29,9 @@ fn same_path_rename_noops_without_releasing_project_quota() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after direct rename");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "path-same-rename");
 
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota for vfs rename");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota for vfs rename");
     let root = sb.s_root_inode().expect("root inode");
     let file = root.create_child("iop-same-rename.txt", 0o644, &CreateCtx::root()).expect("create vfs file");
     let ino = file.ino() as u32;
@@ -58,13 +59,15 @@ fn same_path_rename_noops_without_releasing_project_quota() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after vfs rename");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-same-rename");
 }
 
 #[test]
 fn final_unlink_inode_write_failure_preserves_namespace_and_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
+    let base_q = vfs::quota_getquota(&sb, qid).expect("quota before create");
     let inode = m.state().create_at(b"/unlink-rollback-quota.txt", 0o644).expect("create file");
     let ino = inode.ino() as u32;
     let bs = m.state().mount.sb.block_size as u64;
@@ -75,8 +78,8 @@ fn final_unlink_inode_write_failure_preserves_namespace_and_project_quota() {
     let before_free_blocks = m.state().mount.state_free_blocks();
     let before_free_inodes = m.state().mount.state_free_inodes();
     let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
-    assert_eq!(before_q.dqb_curinodes, 1);
-    assert_eq!(before_q.dqb_curspace, before_raw.i_blocks as u64 * 512);
+    assert_eq!(before_q.dqb_curinodes, base_q.dqb_curinodes + 1);
+    assert_eq!(before_q.dqb_curspace, base_q.dqb_curspace + before_raw.i_blocks as u64 * 512);
     drop(inode);
 
     m.state().mount.fail_next_inode_write_for_tests();
@@ -94,6 +97,7 @@ fn final_unlink_inode_write_failure_preserves_namespace_and_project_quota() {
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "path-unlink-rollback");
 }
 
 /// A failed quota release CANNOT roll an unlink back, and this test used to
@@ -105,14 +109,12 @@ fn final_unlink_inode_write_failure_preserves_namespace_and_project_quota() {
 /// name is long gone and there is nothing to undo.
 ///
 /// The real contract: the unlink succeeds, and because nothing holds this
-/// inode the eviction runs inline, where `RootfsState::free_orphan_inode`
-/// releases through `release_existing_inode_retry` — which absorbs exactly one
-/// failed `mark_dirty`. So the accounting still lands and the blocks and the
-/// inode slot both come back.
+/// inode the eviction runs inline. Free accounting commits before dirtying, so
+/// a failed `mark_dirty` cannot restore the charge or retain physical owners.
 #[test]
-fn final_unlink_quota_release_failure_is_retried_at_eviction() {
+fn final_unlink_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let base_free_inodes = m.state().mount.state_free_inodes();
     let base_q = vfs::quota_getquota(&sb, qid).expect("quota before create");
@@ -137,14 +139,15 @@ fn final_unlink_quota_release_failure_is_retried_at_eviction() {
     assert_eq!(m.state().mount.state_free_blocks(), free_blocks_before_data, "eviction gave the blocks back");
     assert_eq!(m.state().mount.state_free_inodes(), base_free_inodes, "eviction gave the inode slot back");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curinodes, base_q.dqb_curinodes, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, base_q.dqb_curinodes, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, base_q.dqb_curspace);
+    check_media(&sb, &disk, "path-unlink-release-retry");
 }
 
 #[test]
 fn vfs_final_unlink_inode_write_failure_preserves_namespace_and_project_quota() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let file = root.create_child("iop-unlink-rollback-quota.txt", 0o644, &CreateCtx::root()).expect("create file");
@@ -175,19 +178,19 @@ fn vfs_final_unlink_inode_write_failure_preserves_namespace_and_project_quota() 
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
     assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-unlink-rollback");
 }
 
-/// Same correction as [`final_unlink_quota_release_failure_is_retried_at_eviction`]
+/// Same correction as [`final_unlink_commits_release_despite_dirty_failure`]
 /// through `i_op->unlink`, and one step further: the test holds `file`, so the
 /// eviction is DEFERRED. Unlink removes the name
 /// and orphans the inode without touching quota; the armed `mark_dirty`
 /// failure therefore cannot reach the unlink at all, and only fires later,
-/// during eviction's inode-free/quota-release step, where
-/// `release_existing_inode_retry` absorbs it.
+/// during eviction's inode-free/quota-release step without undoing the release.
 #[test]
-fn vfs_final_unlink_quota_release_failure_is_retried_at_eviction() {
+fn vfs_final_unlink_commits_release_despite_dirty_failure() {
     common::boot_hosted_pmm();
-    let (m, sb) = mount_result(seeded_quota_disk()).expect("rw mount with hidden quota");
+    let (m, sb, disk) = mount_result(quota_disk()).expect("rw mount with hidden quota");
     let qid = Kqid::project(0);
     let root = sb.s_root_inode().expect("root inode");
     let base_free_inodes = m.state().mount.state_free_inodes();
@@ -222,7 +225,8 @@ fn vfs_final_unlink_quota_release_failure_is_retried_at_eviction() {
     assert_eq!(m.state().mount.state_free_blocks(), free_blocks_before_data, "eviction gave the blocks back");
     assert_eq!(m.state().mount.state_free_inodes(), base_free_inodes, "eviction gave the inode slot back");
     let after_q = vfs::quota_getquota(&sb, qid).expect("quota after eviction");
-    assert_eq!(after_q.dqb_curinodes, base_q.dqb_curinodes, "the retried release still lands");
+    assert_eq!(after_q.dqb_curinodes, base_q.dqb_curinodes, "the committed release still lands");
     assert_eq!(after_q.dqb_curspace, base_q.dqb_curspace);
+    check_media(&sb, &disk, "vfs-unlink-release-retry");
 }
 

@@ -365,13 +365,10 @@ pub fn dquot_release_usage(sb: &SuperBlock, uid: u32, gid: u32, projid: u32, usa
             if let Err(rb) = rb { return Err(rb); }
             return Err(e);
         }
-        if let Err(e) = mark_dirty(sb, dq.as_ref()) {
-            snap[qid.slot()] = Some((dq, before));
-            let rb = restore_snapshots(sb, &snap);
-            dqput_snapshots(sb, &snap);
-            if let Err(rb) = rb { return Err(rb); }
-            return Err(e);
-        }
+        // Free accounting commits before dirtying. Deletion cannot roll back
+        // after physical owners are released; the dirty dquot remains for a
+        // later sync while every active class is still visited.
+        let _ = mark_dirty(sb, dq.as_ref());
         snap[qid.slot()] = Some((dq, before));
     }
     dqput_snapshots(sb, &snap);
