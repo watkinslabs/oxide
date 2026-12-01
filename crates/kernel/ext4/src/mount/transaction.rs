@@ -289,8 +289,9 @@ impl Mount {
     /// # C: O(1) cached metadata read
     pub fn state_free_blocks(&self) -> u64 {
         let bs = u64::from(self.sb.block_size);
-        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
-        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let superblock_offset = self.superblock_offset();
+        let lba = superblock_offset / bs;
+        let offset = (superblock_offset % bs) as usize;
         let decode = |bytes: &[u8]| {
             let sb = &bytes[offset..];
             let read = |off: usize| u32::from_le_bytes(sb[off..off+4].try_into().unwrap()) as u64;
@@ -309,7 +310,7 @@ impl Mount {
     /// # C: O(1) cached metadata read
     pub fn state_free_inodes(&self) -> u32 {
         let Ok(sb) = self.read_meta_byte_range(
-            crate::superblock::SUPERBLOCK_OFFSET,
+            self.superblock_offset(),
             crate::superblock::SUPERBLOCK_LEN) else { return self.sb.free_inodes_count; };
         u32::from_le_bytes(sb[crate::superblock::SB_OFF_FREE_INODES..crate::superblock::SB_OFF_FREE_INODES + 4].try_into().unwrap())
     }

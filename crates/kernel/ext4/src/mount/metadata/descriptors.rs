@@ -1,14 +1,16 @@
 use alloc::{vec, vec::Vec};
 use crate::gdt;
 use crate::mount::{GroupDesc, Mount, MountError};
-use crate::mount::core::{gdt_block_byte_offset_for, gdt_byte_offset_for};
+use crate::mount::core::gdt_byte_offset_for;
 
 impl Mount {
     /// Byte offset of the GDT on disk. Block 2 for 1 KiB-block
     /// images (block 0 = boot, block 1 = sb), block 1 otherwise
     /// (block 0 contains pad + sb at offset 1024).
     /// # C: O(1)
-    pub fn gdt_byte_offset(&self) -> u64 { gdt_byte_offset_for(&self.sb) }
+    pub fn gdt_byte_offset(&self) -> u64 {
+        gdt_byte_offset_for(&self.sb, self.superblock_offset())
+    }
 
     /// Look up the `n`-th group descriptor.
     /// # C: O(1)
@@ -30,7 +32,7 @@ impl Mount {
         }
         let block = u32::try_from(offset / bs).map_err(|_| gdt::GdtError::BadLen)?;
         let start = (offset % bs) as usize;
-        let physical = gdt_block_byte_offset_for(&self.sb, block);
+        let physical = self.gdt_block_byte_offset(block);
         let bytes = self.read_metadata_block_shared(physical / bs)?;
         let slot = bytes.get(start..start + size).ok_or(gdt::GdtError::BadLen)?;
         Ok((gdt::parse_descriptor_slot(slot, &self.sb)?, gdt::itable_unused_slot(slot, &self.sb)?))
@@ -48,11 +50,11 @@ impl Mount {
         let bs = u64::from(self.sb.block_size);
         let blocks = (len as u64).div_ceil(bs);
         if self.sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
-            return self.read_meta_byte_range(gdt_byte_offset_for(&self.sb), len);
+            return self.read_meta_byte_range(self.gdt_byte_offset(), len);
         }
         let mut out = vec![0u8; len];
         for block in 0..blocks {
-            let off = gdt_block_byte_offset_for(&self.sb, block as u32);
+            let off = self.gdt_block_byte_offset(block as u32);
             let bytes = self.read_meta_byte_range(off, bs as usize)?;
             let lo = (block * bs) as usize;
             let hi = core::cmp::min(lo + bs as usize, len);

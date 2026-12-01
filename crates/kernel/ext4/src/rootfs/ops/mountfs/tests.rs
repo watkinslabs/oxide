@@ -36,6 +36,22 @@ fn fresh_dev() -> Arc<CountingDev> {
     Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
 }
 
+fn dev_with_superblock_copy(block: usize) -> Arc<CountingDev> {
+    const BLOCK: usize = 1024;
+    let mut image = Vec::from(IMAGE);
+    image[block * BLOCK..(block + 1) * BLOCK]
+        .copy_from_slice(&IMAGE[BLOCK..2 * BLOCK]);
+    image[(block + 1) * BLOCK..(block + 2) * BLOCK]
+        .copy_from_slice(&IMAGE[2 * BLOCK..3 * BLOCK]);
+    let cap = (image.len() as u64) / u64::from(SECTOR);
+    let inner: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
+    inner.submit_sync(&mut BlockRequest {
+        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
+        buffer: image, ..Default::default()
+    }).unwrap();
+    Arc::new(CountingDev { inner, flushes: AtomicUsize::new(0) })
+}
+
 #[test]
 fn statfs_df_modes_count_the_internal_journal_and_group_metadata() {
     // dumpe2fs on mini-j.img reports 2048 blocks and 1108 overhead clusters.
@@ -254,4 +270,30 @@ fn wanted_inode_tail_is_validated_and_written_by_the_canonical_mount_owner() {
     assert!(Ext4Mount::open_with_data(
         fresh_dev() as Arc<dyn BlockDevice>, None, "debug_want_extra_isize=130",
     ).is_err(), "an inode tail cannot exceed the inode geometry");
+}
+
+#[test]
+fn sb_selects_one_superblock_and_gdt_layout_for_all_mount_consumers() {
+    const COPY_1K: u32 = 1000;
+    let fs = Ext4Mount::open_with_data(
+        dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
+        None, "sb=1000,noload",
+    ).expect("mount from selected superblock copy");
+    let mount = &fs.state().mount;
+    assert_eq!(mount.superblock_offset(), u64::from(COPY_1K) * 1024);
+    assert_eq!(mount.gdt_byte_offset(), u64::from(COPY_1K + 1) * 1024);
+    assert_eq!(mount.group_desc(0).expect("selected GDT").inode_table, 50);
+
+    let label = *b"selected-copy\0\0\0";
+    mount.persist_fs_label(&label).expect("write selected superblock");
+    let selected = mount.read_meta_byte_range(
+        mount.superblock_offset() + crate::superblock::SB_OFF_VOLUME_NAME as u64,
+        crate::superblock::EXT4_LABEL_MAX,
+    ).expect("selected label");
+    let primary = mount.read_meta_byte_range(
+        crate::superblock::SUPERBLOCK_OFFSET + crate::superblock::SB_OFF_VOLUME_NAME as u64,
+        crate::superblock::EXT4_LABEL_MAX,
+    ).expect("primary label");
+    assert_eq!(selected, label);
+    assert_eq!(primary, b"oxide-j\0\0\0\0\0\0\0\0\0", "primary copy is not a second owner");
 }

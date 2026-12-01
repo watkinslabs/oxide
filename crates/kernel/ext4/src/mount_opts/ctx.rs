@@ -25,6 +25,9 @@ pub struct FsQuotaFeatures {
 /// what distinguishes "quota unmentioned" from "quota explicitly turned off".
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ext4MountOpts {
+    /// `sb=` location in 1-KiB units. `None` selects Linux's default block 1.
+    /// This is construction state, not mutable filesystem behavior.
+    pub(crate) superblock_1k: Option<u32>,
     pub vals: u32,
     pub mask: u32,
     /// Journalled quota file names, indexed by quota-class slot.
@@ -52,6 +55,10 @@ pub struct Ext4MountOpts {
 }
 
 impl Ext4MountOpts {
+    /// Selected superblock byte offset. # C: O(1)
+    pub(crate) fn superblock_offset(&self) -> u64 {
+        u64::from(self.superblock_1k.unwrap_or(1)) * 1024
+    }
     /// Set quota mount-opt bits (option-table SET). # C: O(1)
     pub fn set_opt(&mut self, bits: u32) { self.mask |= bits; self.vals |= bits; }
     /// Clear quota mount-opt bits (option-table CLEAR). # C: O(1)

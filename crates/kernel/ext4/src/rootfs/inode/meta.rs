@@ -4,7 +4,7 @@ use vfs::{FileAttr, Iattr, Inode, KResult, Timespec64, VfsError};
 
 use super::data::{Ext4FileData, ext4_state_of};
 use crate::extent_rw::meta::InodeMetaUpdate;
-use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_OFFSET};
+use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME};
 
 // ext4 on-disk `i_flags` (@0x20) bits — IDENTICAL to the `FS_*_FL` chattr view.
 use crate::inode::flags::{EXT4_APPEND_FL, EXT4_IMMUTABLE_FL, EXT4_NOATIME_FL, EXT4_SYNC_FL};
@@ -71,7 +71,7 @@ pub(crate) fn ext4_getfslabel(inode: &Inode) -> KResult<[u8; EXT4_LABEL_MAX + 1]
     let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
     let mut out = [0u8; EXT4_LABEL_MAX + 1];
     let label = st.mount.read_meta_byte_range(
-        SUPERBLOCK_OFFSET + SB_OFF_VOLUME_NAME as u64,
+        st.mount.superblock_offset() + SB_OFF_VOLUME_NAME as u64,
         EXT4_LABEL_MAX,
     ).map_err(|_| VfsError::Eio)?;
     out[..EXT4_LABEL_MAX].copy_from_slice(&label);

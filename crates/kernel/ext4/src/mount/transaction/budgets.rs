@@ -44,7 +44,7 @@ impl<'a> CreditPlan<'a> {
             self.add_range(descriptor.block_bitmap * u64::from(self.mount.sb.block_size), self.mount.sb.block_size as usize)?;
             let logical = u64::from(group) * u64::from(self.mount.sb.desc_size);
             let block = u32::try_from(logical / u64::from(self.mount.sb.block_size)).map_err(|_| MountError::NoSpace)?;
-            self.add_range(crate::mount::gdt_block_byte_offset_for(&self.mount.sb, block), self.mount.sb.block_size as usize)?;
+            self.add_range(self.mount.gdt_block_byte_offset(block), self.mount.sb.block_size as usize)?;
             any = true;
         }
         if any { self.add_superblock()?; }
@@ -52,7 +52,7 @@ impl<'a> CreditPlan<'a> {
     }
     /// # C: O(log planned homes)
     pub(crate) fn add_superblock(&mut self) -> Result<(), MountError> {
-        self.add_range(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)
+        self.add_range(self.mount.superblock_offset(), crate::superblock::SUPERBLOCK_LEN)
     }
     /// Each unknown allocation group modifies its bitmap and descriptor block;
     /// all of them share the already identified filesystem superblock range.

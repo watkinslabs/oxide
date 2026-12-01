@@ -8,19 +8,23 @@ use crate::superblock::Superblock;
 /// Build the immutable reserved-system-block ranges Linux keeps in its
 /// `system_blks` tree. Ranges are half-open filesystem-block intervals.
 /// # C: O(groups)
-pub(crate) fn build_system_zones(sb: &Superblock, gdt_buf: &[u8]) -> Vec<(u64, u64)> {
+pub(crate) fn build_system_zones(
+    sb: &Superblock, superblock_offset: u64, gdt_buf: &[u8],
+) -> Vec<(u64, u64)> {
     let mut zones = Vec::new();
     let mut add = |start: u64, len: u64| { if len != 0 { zones.push((start, start.saturating_add(len))); } };
     add(0, sb.first_data_block as u64);
     let bs = u64::from(sb.block_size);
-    add(1024 / bs, 1);
+    add(superblock_offset / bs, 1);
     let gdt_blocks = (gdt_buf.len() as u64 + bs - 1) / bs;
     if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
-        let gdt_start = if sb.block_size == 1024 { 2 } else { 1 };
+        let gdt_start = superblock_offset / bs + 1;
         add(gdt_start, gdt_blocks);
     } else {
         for block in 0..gdt_blocks {
-            let byte = crate::mount::gdt_block_byte_offset_for(sb, block as u32);
+            let byte = crate::mount::gdt_block_byte_offset_for(
+                sb, superblock_offset, block as u32,
+            );
             add(byte / bs, 1);
         }
     }
@@ -99,8 +103,13 @@ mod tests {
     #[test]
     fn meta_bg_descriptor_blocks_follow_their_group_geometry() {
         let sb = meta_sb();
-        assert_eq!(crate::mount::gdt_block_byte_offset_for(&sb, 0), 4096);
-        assert_eq!(crate::mount::gdt_block_byte_offset_for(&sb, 1), 32768u64 * 64 * 4096);
+        assert_eq!(crate::mount::gdt_block_byte_offset_for(
+            &sb, crate::superblock::SUPERBLOCK_OFFSET, 0), 4096);
+        assert_eq!(crate::mount::gdt_block_byte_offset_for(
+            &sb, crate::superblock::SUPERBLOCK_OFFSET, 1), 32768u64 * 64 * 4096);
+        let backup = 32768u64 * 1024;
+        assert_eq!(crate::mount::gdt_block_byte_offset_for(&sb, backup, 0),
+            backup + u64::from(sb.block_size));
     }
 }
 

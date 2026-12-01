@@ -37,6 +37,11 @@ impl Ext4MountOpts {
                 Some(i) => (&tok[..i], Some(&tok[i + OPT_ASSIGN.len_utf8()..])),
                 None => (tok, None),
             };
+            if key == "sb" {
+                let raw = val.ok_or(VfsError::Einval)?;
+                self::parse_superblock_1k(raw).map(|block| o.superblock_1k = Some(block))?;
+                continue;
+            }
             if o.parse_one(key, val)? { continue; }
             // A behavioural option is acted on, not collected: a key that
             // reaches `other` is a key nothing in this filesystem reads.
@@ -167,7 +172,12 @@ fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
 /// refused so a caller cannot mistake admission for applied policy.
 fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "sb" | "nouid32" | "debug" |
+        "nouid32" | "debug" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
         "test_dummy_encryption" | "inlinecrypt")
+}
+
+/// Legacy mount data is text even though fsconfig presents `sb=` as u32.
+fn parse_superblock_1k(value: &str) -> KResult<u32> {
+    value.parse::<u32>().map_err(|_| VfsError::Einval)
 }

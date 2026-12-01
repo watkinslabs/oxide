@@ -214,6 +214,17 @@ fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
 }
 
 #[test]
+fn alternate_superblock_is_construction_state_in_linux_1k_units() {
+    let o = Ext4MountOpts::parse("sb=32768").expect("backup superblock selector");
+    assert_eq!(o.superblock_1k, Some(32768));
+    assert_eq!(o.superblock_offset(), 32768 * 1024);
+    assert_eq!(Ext4MountOpts::default().superblock_offset(), 1024);
+    for bad in ["sb", "sb=", "sb=-1", "sb=4294967296"] {
+        assert_eq!(Ext4MountOpts::parse(bad).err(), Some(VfsError::Einval), "{bad}");
+    }
+}
+
+#[test]
 fn note_qf_name_is_slot_addressed_by_quota_class() {
     let mut o = Ext4MountOpts::default();
     o.note_qf_name(QuotaType::Group, "aquota.group").expect("group name");

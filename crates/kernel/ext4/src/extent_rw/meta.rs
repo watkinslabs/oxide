@@ -2,7 +2,7 @@ use vfs::Timespec64;
 
 use crate::inode::InodeError;
 use crate::mount::{Mount, MountError};
-use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME, SUPERBLOCK_LEN};
 use crate::timestamp::{I_ATIME, I_ATIME_EXTRA, I_CTIME, I_CTIME_EXTRA, I_MTIME, I_MTIME_EXTRA,
                        set_crtime, set_xtime};
 
@@ -42,10 +42,11 @@ impl Mount {
     /// copies exactly `EXT4_LABEL_MAX` zero-padded bytes. # C: O(SB rw)
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {
         self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
-            let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
             sb[SB_OFF_VOLUME_NAME..SB_OFF_VOLUME_NAME + EXT4_LABEL_MAX].copy_from_slice(label);
             crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
-            m.metadata_write(SUPERBLOCK_OFFSET, &sb)
+            m.metadata_write(offset, &sb)
         })
     }
 
