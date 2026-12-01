@@ -156,36 +156,26 @@ fn deferring_a_paint_to_the_default_handler_still_clears_the_damage() {
 
 #[test]
 fn a_created_window_is_told_the_size_it_was_created_with() {
-    // Measured in the guest: Notepad received WM_CREATE, WM_MOVE, WM_PAINT,
-    // WM_SHOWWINDOW and WM_NCCREATE, but never WM_SIZE, so the EDIT control it
-    // lays out from that size stayed 0x0 and the window drew nothing.
+    // Measured in the guest: Notepad never received WM_SIZE, so the EDIT
+    // control it lays out from that size stayed 0x0. Creation sends the pair
+    // this decision names; nothing is posted to the queue.
     let mut state = WindowManager::new();
     let id = state.create(7, None, 0x1000).unwrap();
-    state.set_rect(id, WindowRect { left: 0, top: 0, right: 729, bottom: 546 }).unwrap();
-    state.notify_created_geometry(id).unwrap();
-    let filter = MessageFilter { hwnd: None, first: 0, last: 0 };
-    let msg = state.take_for_thread(7, filter);
-    match msg {
-        QueueResult::Message(m) => {
-            assert_eq!(m.message, crate::win32_window::WM_SIZE);
-            assert_eq!(m.hwnd, Some(id));
-            // The low and high halves carry the client width and height.
-            assert_eq!(m.lparam & 0xffff, 729);
-            assert_eq!((m.lparam >> 16) & 0xffff, 546);
-        }
-        other => panic!("a created window must be told its size, got {other:?}"),
-    }
+    state.set_rect(id, WindowRect { left: 3, top: 4, right: 732, bottom: 550 }).unwrap();
+    let sizes = state.size_messages(id).unwrap();
+    assert_eq!(sizes.size_wparam, 0);
+    assert_eq!(sizes.size_lparam & 0xffff, 729);
+    assert_eq!((sizes.size_lparam >> 16) & 0xffff, 546);
+    assert_eq!(sizes.move_lparam, 3 | (4 << 16));
+    assert!(matches!(state.take_for_thread(7, MessageFilter { hwnd: None, first: 0, last: 0 }), QueueResult::Empty));
 }
 
 #[test]
-fn a_window_with_no_extent_is_told_nothing() {
-    // A zero-sized window has no size to report, and inventing one would make
-    // a control lay itself out against a size the window does not have.
+fn a_window_with_no_extent_is_told_its_empty_size() {
+    // The reference sends WM_SIZE for an empty client too; its extent is 0x0.
     let mut state = WindowManager::new();
     let id = state.create(7, None, 0x1000).unwrap();
-    state.notify_created_geometry(id).unwrap();
-    let filter = MessageFilter { hwnd: None, first: 0, last: 0 };
-    assert!(matches!(state.take_for_thread(7, filter), QueueResult::Empty));
+    assert_eq!(state.size_messages(id).map(|sizes| sizes.size_lparam), Some(0));
 }
 
 #[test]
@@ -213,7 +203,7 @@ fn a_child_sized_to_fill_its_parent_becomes_paintable() {
         window: child,
         rect: WindowRect { left: 0, top: 0, right: 729, bottom: 546 },
         client: None, order: Some(PositionOrder::Top), visible: Some(true),
-        flags: 0, notify_geometry: true,
+        flags: 0,
     }).unwrap();
     let _ = WS_CHILD;
 

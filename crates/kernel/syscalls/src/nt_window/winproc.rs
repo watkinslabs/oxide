@@ -32,7 +32,7 @@ pub(crate) mod hook;
 #[path = "winproc/kernel.rs"]
 mod kernel;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use kernel::{call_hook, call_window_proc};
+pub(crate) use kernel::{call_hook, call_timer_proc, call_window_proc, dispatch_message};
 
 pub(crate) use memory::LParam;
 #[cfg(test)]
@@ -50,6 +50,13 @@ pub(crate) struct CallKind {
     pub mapping: CharMapping,
     /// The message is ANSI for the destination.
     pub ansi_dst: bool,
+}
+
+impl CallKind {
+    /// A message the window manager itself sends a window of the calling
+    /// thread: Unicode, same thread, the send mapping.
+    pub(crate) const SENT: Self = Self { message: MessageType::Unicode, same_thread: true,
+        mapping: CharMapping::SendMessage, ansi_dst: false };
 }
 
 #[cfg(test)]

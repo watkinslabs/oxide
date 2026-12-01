@@ -216,6 +216,8 @@ use alloc::vec;
         let second = manager.create(9, Some(parent), 0x3).unwrap();
         let grandchild = manager.create(9, Some(first), 0x4).unwrap();
         assert_eq!(manager.destruction_order(parent), Some(vec![parent, first, grandchild, second]));
+        // WM_NCDESTROY goes to each window after its own children.
+        assert_eq!(manager.destruction_post_order(parent), Some(vec![grandchild, first, second, parent]));
     }
 
     #[test]

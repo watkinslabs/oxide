@@ -238,7 +238,6 @@ impl Task {
             },
             registered_rings: Spinlock::new(None),
             io_uring_work: Spinlock::new(None),
-            nt_callback_stack: Spinlock::new(crate::nt_callback::Stack::new()),
             nt_user_callbacks: Spinlock::new(crate::nt_callback::chain::Chain::new()),
             entry_top: AtomicPtr::new(core::ptr::null_mut()),
             nt_apc_queue: crate::nt_apc::Queue::new(),

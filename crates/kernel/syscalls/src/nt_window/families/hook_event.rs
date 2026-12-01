@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use ipc::win32_hook::Hook;
 
 /// Client callback-table ordinal for accessibility hook delivery.
-const CALL_WIN_EVENT_HOOK: u32 = 3;
+use crate::nt_user_callback::NT_USER_CALL_WIN_EVENT_HOOK as CALL_WIN_EVENT_HOOK;
 /// Fixed AMD64 callback record offsets; path includes a terminating UTF-16 zero.
 const EVENT: usize = 0;
 const HWND: usize = 8;

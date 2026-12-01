@@ -1,7 +1,7 @@
 //! Scrollbar procedure and drawing callback ABI.
 use ipc::win32_gdi::{Rect, ScrollLayout};
 pub(crate) const WNDPROC_SELECTOR: u64 = 0x029a;
-pub(crate) const DRAW_CALLBACK: u32 = 8;
+pub(crate) use crate::nt_user_callback::NT_USER_DRAW_SCROLL_BAR as DRAW_CALLBACK;
 pub(crate) const WM_ENABLE: u32 = 0xa;
 pub(crate) const DRAW_BYTES: usize = 104;
 pub(crate) const SBS_VERT: u32 = 1;

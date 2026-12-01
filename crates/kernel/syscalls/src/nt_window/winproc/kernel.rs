@@ -115,23 +115,51 @@ fn call_message_hooks(id: i32, same_thread: bool, record: &[u8], mem: &mut impl 
     crate::nt_window::hook_finish_chain(lease);
 }
 
+/// How the client resolves `func`: a raw address, a 16-bit thunk, or a table
+/// entry with its two flavours. # C: O(processes)
+const WM_TIMER: u32 = 0x0113;
+
+fn proc_kind(func: u64) -> Option<Proc> {
+    let current = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let entries = super::super::GUI.lock();
+    let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
+    Some(match entry.state.winproc_slot(func) {
+        WinProcSlot::NotAHandle => Proc::Address,
+        WinProcSlot::Proc16 => Proc::Proc16,
+        WinProcSlot::Index(_) => Proc::Entry { ansi: entry.state.dialog_proc(func, true), unicode: entry.state.dialog_proc(func, false) },
+    })
+}
+
+/// DispatchMessage of one retrieved message: the procedure entered with the
+/// message as posted, without procedure hooks or packing. `None` when the
+/// window is not the calling thread's. # C: O(processes + windows) plus the procedure; # Sleeps: yes
+pub(crate) fn dispatch_message(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> Option<u64> {
+    let params = window_params(hwnd, msg, wparam, lparam, false, CharMapping::DispatchMessage)?;
+    let payload = params::payload(&params, &[])?;
+    Some(dispatch(&payload, 0).0)
+}
+
+/// A WM_TIMER whose lParam names a timer procedure: that procedure is called
+/// with the tick count in place of the lParam. # C: O(processes) plus the procedure; # Sleeps: yes
+pub(crate) fn call_timer_proc(hwnd: u64, func: u64, wparam: u64, tick: u64) -> u64 {
+    let Some(proc) = proc_kind(func) else { return 0; };
+    let mut params = Params { func, hwnd, msg: WM_TIMER, wparam, lparam: tick, mapping: CharMapping::DispatchMessage as u32, ..Params::default() };
+    params::resolve_procs(&mut params, proc, true);
+    params.dpi_context = crate::nt_window::thread_dpi_context_for_current();
+    params::payload(&params, &[]).map_or(0, |payload| dispatch(&payload, 0).0)
+}
+
 /// The call header for a window of the calling thread, or `None` when the
 /// window is unknown or another thread's. # C: O(processes + windows)
 fn window_params(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapping: CharMapping) -> Option<Params> {
     let current = sched::live::current().filter(|task| task.is_nt_personality())?;
     let window = super::super::valid_window(hwnd)?;
-    let (record, proc) = {
+    let record = {
         let entries = super::super::GUI.lock();
         let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-        let record = entry.state.get(window)?;
-        let proc = match entry.state.winproc_slot(record.wndproc) {
-            WinProcSlot::NotAHandle => Proc::Address,
-            WinProcSlot::Proc16 => Proc::Proc16,
-            WinProcSlot::Index(_) => Proc::Entry { ansi: entry.state.dialog_proc(record.wndproc, true),
-                unicode: entry.state.dialog_proc(record.wndproc, false) },
-        };
-        (record, proc)
+        *entry.state.get(window)?
     };
+    let proc = proc_kind(record.wndproc)?;
     if record.owner_tid != current.tid as u64 { return None; }
     let mut params = Params { func: record.wndproc, hwnd: window.raw() as u64, msg, wparam, lparam, ansi,
         ansi_dst: !record.unicode, mapping: mapping as u32, ..Params::default() };

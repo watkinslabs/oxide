@@ -88,16 +88,17 @@ fn close_queues_request_without_destroy_or_quit() {
 }
 
 #[test]
-fn configure_mutates_canonical_geometry_and_posts_move_size_paint() {
+fn configure_mutates_canonical_geometry_and_posts_only_paint() {
+    // A window with no procedure has nothing to send WM_MOVE/WM_SIZE to; the
+    // default WM_WINDOWPOSCHANGED pair is decided, never queued.
     let (mut state, id) = state();
     state.show(17, id, true).unwrap();
     state.begin_paint(id).unwrap(); state.end_paint(id).unwrap();
     let event = event(Opcode::Configure, id, words(&[40, 50, 300, 200]));
     assert!(deliver(&mut state, &event));
     assert_eq!(state.rect(id), Some(WindowRect { left: 40, top: 50, right: 340, bottom: 250 }));
-    assert_eq!(next(&mut state).unwrap().message, WM_MOVE);
-    let size = next(&mut state).unwrap();
-    assert_eq!((size.message, size.lparam), (WM_SIZE, gui::mouse_lparam(300, 200)));
+    let sizes = state.size_messages(id).unwrap();
+    assert_eq!((sizes.move_lparam, sizes.size_lparam), (gui::mouse_lparam(40, 50), gui::mouse_lparam(300, 200)));
     assert_eq!(next(&mut state).unwrap().message, gui::WM_PAINT);
     state.begin_paint(id).unwrap(); state.end_paint(id).unwrap();
     assert!(deliver(&mut state, &event));
@@ -261,11 +262,9 @@ fn configure_to_zero_updates_size_without_empty_region_paint_or_backing_size_ech
     state.set_rect(statusbar, WindowRect { left: 0, top: 0, right: 200, bottom: 20 }).unwrap();
     assert!(deliver(&mut state, &event(Opcode::Configure, statusbar, words(&[0, 0, 0, 0]))));
     assert_eq!(state.rect(statusbar), Some(WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
-    let size = next(&mut state).unwrap();
-    assert_eq!((size.hwnd, size.message, size.lparam), (Some(statusbar), WM_SIZE, 0));
+    assert_eq!(state.size_messages(statusbar).map(|sizes| sizes.size_lparam), Some(0));
     assert_eq!(next(&mut state), None);
     assert!(deliver(&mut state, &event(Opcode::Configure, statusbar, words(&[0, 0, 200, 20]))));
-    assert_eq!(next(&mut state).unwrap().message, WM_SIZE);
     assert_eq!(next(&mut state).unwrap().message, gui::WM_PAINT);
 }
 
@@ -302,32 +301,24 @@ fn full_queue_text_rejects_entire_surrogate_pair_on_focused_child_owner() {
 }
 
 #[test]
-fn full_queue_configure_rejects_geometry_and_notifications_together() {
+fn a_full_queue_does_not_refuse_display_geometry() {
     let (mut state, id) = state();
-    let original = state.rect(id);
-    fill_queue(&mut state, id, 1);
+    fill_queue(&mut state, id, 0);
     let configure = event(Opcode::Configure, id, words(&[40, 50, 300, 200]));
-    assert!(!deliver(&mut state, &configure));
-    assert_eq!(state.rect(id), original);
-    let filter = gui::MessageFilter { hwnd: None, first: WM_MOVE, last: WM_SIZE };
-    assert_eq!(state.peek_for_thread(17, filter, true), None);
-    assert!(state.check_message_capacity(id, 1).is_ok());
-    assert!(state.check_message_capacity(id, 2).is_err());
-    next(&mut state).unwrap();
     assert!(deliver(&mut state, &configure));
     assert_eq!(state.rect(id), Some(WindowRect { left: 40, top: 50, right: 340, bottom: 250 }));
+    let filter = gui::MessageFilter { hwnd: None, first: WM_MOVE, last: WM_SIZE };
+    assert_eq!(state.peek_for_thread(17, filter, true), None);
 }
 
 #[test]
-fn configure_admission_counts_coalesced_paint_once() {
+fn configure_coalesces_existing_paint_and_queues_no_geometry() {
     let (mut state, id) = state();
     state.invalidate(id, None).unwrap();
-    fill_queue(&mut state, id, 2);
-    // Existing dirty state coalesces the repaint; only MOVE and SIZE require space.
+    fill_queue(&mut state, id, 0);
     assert!(deliver(&mut state, &event(Opcode::Configure, id, words(&[40, 50, 300, 200]))));
     let filter = gui::MessageFilter { hwnd: None, first: WM_MOVE, last: WM_SIZE };
-    assert_eq!(state.peek_for_thread(17, filter, true).unwrap().message, WM_MOVE);
-    assert_eq!(state.peek_for_thread(17, filter, true).unwrap().message, WM_SIZE);
+    assert_eq!(state.peek_for_thread(17, filter, true), None);
 }
 
 #[test]
@@ -405,27 +396,27 @@ fn utf16_batch_rejects_entire_prefix_and_multiple_pairs_then_accepts_exact_capac
 }
 
 #[test]
-fn configure_move_only_uses_one_slot_and_unchanged_event_uses_none() {
+fn configure_move_only_and_unchanged_event_use_no_queue_slot() {
     let (mut state, id) = state();
     fill_queue(&mut state, id, 1);
     let record = event(Opcode::Configure, id, words(&[40, 50, 200, 100]));
     assert!(deliver(&mut state, &record));
-    assert!(state.check_message_capacity(id, 1).is_err());
+    assert!(state.check_message_capacity(id, 1).is_ok());
     assert!(deliver(&mut state, &record));
-    let notifications = gui::MessageFilter { hwnd: None, first: WM_MOVE, last: WM_SIZE };
-    let moved = state.peek_for_thread(17, notifications, true).unwrap();
-    assert_eq!((moved.message, moved.lparam), (WM_MOVE, gui::mouse_lparam(40, 50)));
-    assert_eq!(state.peek_for_thread(17, notifications, true), None);
+    assert!(state.check_message_capacity(id, 1).is_ok());
+    assert_eq!(state.size_messages(id).unwrap().move_lparam, gui::mouse_lparam(40, 50));
 }
 
 #[test]
 fn configure_failure_preserves_existing_damage_as_well_as_rect_and_queue() {
+    // A frame whose band cannot fit the configured height refuses it.
     let (mut state, id) = state();
+    state.set_client_rect(id, WindowRect { left: 20, top: 49, right: 220, bottom: 130 }).unwrap();
     let damage = WindowRect { left: 1, top: 2, right: 10, bottom: 20 };
     state.invalidate(id, Some(damage)).unwrap();
     let old = state.rect(id);
     fill_queue(&mut state, id, 1);
-    assert!(!deliver(&mut state, &event(Opcode::Configure, id, words(&[40, 50, 300, 200]))));
+    assert!(!deliver(&mut state, &event(Opcode::Configure, id, words(&[40, 50, 300, 1]))));
     assert_eq!(state.rect(id), old);
     assert_eq!(state.begin_paint(id), Ok(Some(damage)));
     assert!(state.check_message_capacity(id, 1).is_ok());
