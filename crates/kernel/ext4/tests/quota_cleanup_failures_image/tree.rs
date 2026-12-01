@@ -5,6 +5,23 @@ use super::*;
 pub(super) fn fill_rightmost_leaf(
     disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32, depth: u16,
 ) -> u64 {
+    fill_until(disk, m, ino, depth,
+        |root, leaf| root.depth == depth && leaf.entries == leaf.max)
+}
+
+/// Grow the valid depth-one tree to the state immediately before root growth:
+/// both the root index and its rightmost leaf have no free entry.
+pub(super) fn fill_root_and_rightmost_leaf(
+    disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32,
+) -> u64 {
+    fill_until(disk, m, ino, 1, |root, leaf|
+        root.depth == 1 && root.entries == root.max && leaf.entries == leaf.max)
+}
+
+fn fill_until(
+    disk: &Arc<dyn BlockDevice>, m: &ext4::rootfs::Ext4Mount, ino: u32,
+    max_depth: u16, ready: impl Fn(ext4::ExtentHeader, ext4::ExtentHeader) -> bool,
+) -> u64 {
     let bs = m.state().mount.sb.block_size;
     let mut next = 0u64;
     // A root holds four indexes. Each full-leaf insertion splits or promotes;
@@ -13,7 +30,7 @@ pub(super) fn fill_rightmost_leaf(
         m.state().i_sb().unwrap().sync_fs(true).expect("checkpoint tree for inspection");
         let raw = m.state().mount.read_inode(ino).unwrap();
         let root = ext4::parse_extent_header(&raw.i_block).unwrap();
-        assert!(root.depth <= depth, "overshot required tree depth");
+        assert!(root.depth <= max_depth, "overshot required tree depth");
         let mut node = raw.i_block.to_vec();
         let mut header = root;
         while header.depth != 0 {
@@ -28,12 +45,12 @@ pub(super) fn fill_rightmost_leaf(
             node = request.buffer;
             header = ext4::inode::parse_extent_header_slice(&node).unwrap();
         }
-        if root.depth == depth && header.entries == header.max { return next; }
+        if ready(root, header) { return next; }
         let count = if header.entries == header.max { 1 } else { header.max - header.entries };
         for _ in 0..count {
             m.state().mount.write_at(ino, next * u64::from(bs), &[0xA1]).expect("grow real sparse tree");
             next += 2;
         }
     }
-    panic!("real extent tree did not reach a full leaf at required depth");
+    panic!("real extent tree did not reach the required full state");
 }

@@ -152,6 +152,91 @@ fn depth_two_child_left_metadata_failure_cleanup_free_failure_preserves_quota_an
     );
 }
 
+enum RootSplitFault {
+    Metadata { successful_writes: u32, successful_frees: u32 },
+    Allocation { successful_allocations: u32 },
+}
+
+fn root_split_cleanup_failure(path: &[u8], payload: u8, fault: RootSplitFault) {
+    common::boot_hosted_pmm();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
+    let qid = Kqid::project(0);
+    let inode = m.state().create_at(path, 0o644).expect("create file");
+    let ino = inode.ino() as u32;
+    let bs = m.state().mount.sb.block_size as u64;
+
+    let next = tree::fill_root_and_rightmost_leaf(&disk, &m, ino);
+    sb.sync_fs(true).expect("checkpoint valid baseline");
+    let before_free = m.state().mount.state_free_blocks();
+    let before_raw = m.state().mount.read_inode(ino).expect("raw before");
+    let before_map = m.state().mount.extent_map(ino).expect("extent map before");
+    let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
+    let baseline = abort::snapshot(&disk);
+    abort::check_media(&baseline, ino);
+    let root = ext4::parse_extent_header(&before_raw.i_block).expect("extent header");
+    assert_eq!(root.depth, 1);
+    assert_eq!(root.entries, root.max);
+
+    match fault {
+        RootSplitFault::Metadata { successful_writes, successful_frees } => {
+            m.state().mount.fail_extent_block_write_after_for_tests(successful_writes);
+            m.state().mount.fail_free_block_after_for_tests(successful_frees);
+        }
+        RootSplitFault::Allocation { successful_allocations } => {
+            m.state().mount.fail_alloc_block_after_for_tests(successful_allocations);
+            m.state().mount.fail_next_free_block_for_tests();
+        }
+    }
+    let err = m.state().mount.write_at(ino, next * bs, &[payload])
+        .expect_err("root split operation fails");
+
+    assert!(matches!(err, ext4::MountError::BlockIo));
+    let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb,
+        qid, ino, before_free, &before_raw, before_q.dqb_curspace);
+    assert_eq!(recovered.fs.state().mount.extent_map(ino).unwrap(), before_map);
+    let root = recovered.fs.state().mount.read_inode(ino).unwrap();
+    let root = ext4::parse_extent_header(&root.i_block).unwrap();
+    assert_eq!(root.depth, 1);
+    assert_eq!(root.entries, root.max);
+}
+
+#[test]
+fn inline_root_split_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    root_split_cleanup_failure(
+        b"/internal-root-split-cleanup-free-fail.txt",
+        0x83,
+        RootSplitFault::Metadata { successful_writes: 2, successful_frees: 2 },
+    );
+}
+
+#[test]
+fn inline_root_split_right_alloc_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    root_split_cleanup_failure(
+        b"/internal-root-split-alloc-cleanup-free-fail.txt",
+        0x86,
+        RootSplitFault::Allocation { successful_allocations: 1 },
+    );
+}
+
+#[test]
+fn inline_root_split_second_root_alloc_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    root_split_cleanup_failure(
+        b"/internal-root-split-second-alloc-cleanup-free-fail.txt",
+        0x8C,
+        RootSplitFault::Allocation { successful_allocations: 2 },
+    );
+}
+
+#[test]
+fn inline_root_split_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    root_split_cleanup_failure(
+        b"/internal-root-split-right-write-cleanup-free-fail.txt",
+        0x89,
+        RootSplitFault::Metadata { successful_writes: 3, successful_frees: 0 },
+    );
+}
+
 #[test]
 fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
     common::boot_hosted_pmm();
