@@ -23,6 +23,8 @@ pub mod user_paths;
 mod preflight;
 mod dxvk;
 mod steam;
+pub mod environment;
+pub use environment::{Environment, LaunchEnvironment};
 pub use preflight::{BootArtifactReport, NotepadGuiReadiness, NotepadRuntimeHandoff, PreflightError};
 pub use dxvk::DxvkRuntimeAdmission;
 pub use steam::{ProtonCompatibilityHandoff, SteamLaunchRecord};
@@ -311,7 +313,12 @@ impl RuntimeRequest {
             ("LD_LIBRARY_PATH".into(), unixlib.to_string_lossy().into_owned()),
             ("OXIDE_NT_PERSONALITY".into(), "native".into()),
         ];
-        Self::from_paths_with_environment_and_unixlib(image_path, windows_path, command_line, dll_catalog, unixlib, environment)
+        // The launch's own registry session supplies the registry layer before
+        // the kernel adopts it: one session per launch.
+        let mut client = windows_registry::Client::from_stream(registry);
+        let environment = LaunchEnvironment::new(environment).build(Some(&mut client))?;
+        let registry = client.into_stream();
+        Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_catalog, Some(unixlib), &[], &[], environment)
             .and_then(RuntimeRequest::attach_bootstrap)
             .map(|request| request.attach_registry(registry))
     }
@@ -320,7 +327,7 @@ impl RuntimeRequest {
     /// # C: O(PE + DLL catalog bytes)
     pub fn from_launch_config(image_path: &Path, windows_path: &[u8], command_line: &[u8], config: &ProtonLaunchConfig) -> Result<Self, BuildError> {
         let dxvk = config.validate_and_admit_dxvk()?;
-        Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, &config.dll_catalog, Some(&config.unixlib), dxvk.modules(), dxvk.module_images(), config.profile().environment())
+        Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, &config.dll_catalog, Some(&config.unixlib), dxvk.modules(), dxvk.module_images(), LaunchEnvironment::new(config.profile().environment()).build_with_registry_at(&config.registry_socket)?)
     }
 
     /// Read a PE32+ root and every non-native DLL in `dll_dir` using the Linux personality.
@@ -341,27 +348,31 @@ impl RuntimeRequest {
     /// # C: O(root + DLL directory bytes + environment bytes)
     pub fn from_paths_with_environment<I>(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, environment: I) -> Result<Self, BuildError>
     where I: IntoIterator<Item = (String, String)> {
-        Self::from_paths_with_environment_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, &[], &[], environment)
+        Self::from_paths_with_environment_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, &[], &[], LaunchEnvironment::new(environment).build(None)?)
     }
 
     /// Build a handoff with a runtime-owned Unixlib source directory.
     /// # C: O(root + PE/ELF catalog bytes + environment bytes)
     pub fn from_paths_with_environment_and_unixlib<I>(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, unixlib_dir: &Path, environment: I) -> Result<Self, BuildError>
     where I: IntoIterator<Item = (String, String)> {
-        Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, Some(unixlib_dir), &[], &[], environment)
+        Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, Some(unixlib_dir), &[], &[], LaunchEnvironment::new(environment).build(None)?)
     }
 
     /// Build the catalog from explicitly admitted component bytes. The
     /// snapshots close the admission-to-handoff window; a later replacement
     /// at an admitted path cannot change the bytes sent to the kernel.
     /// # C: O(root + component paths + component bytes + DLL catalog bytes)
-    fn from_paths_with_environment_and_paths_and_snapshots<I>(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, component_paths: &[PathBuf], component_images: &[Box<[u8]>], environment: I) -> Result<Self, BuildError>
-    where I: IntoIterator<Item = (String, String)> {
+    fn from_paths_with_environment_and_paths_and_snapshots(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, component_paths: &[PathBuf], component_images: &[Box<[u8]>], environment: Environment) -> Result<Self, BuildError> {
         Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, None, component_paths, component_images, environment)
     }
 
-    fn from_paths_with_environment_and_unixlib_and_paths_and_snapshots<I>(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, unixlib_dir: Option<&Path>, component_paths: &[PathBuf], component_images: &[Box<[u8]>], environment: I) -> Result<Self, BuildError>
-    where I: IntoIterator<Item = (String, String)> {
+    /// Build a handoff whose environment carries the launch's registry layer.
+    /// # C: O(root + DLL directory bytes + environment bytes)
+    pub fn from_paths_with_launch_environment(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, environment: Environment) -> Result<Self, BuildError> {
+        Self::from_paths_with_environment_and_paths_and_snapshots(image_path, windows_path, command_line, dll_dir, &[], &[], environment)
+    }
+
+    fn from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path: &Path, windows_path: &[u8], command_line: &[u8], dll_dir: &Path, unixlib_dir: Option<&Path>, component_paths: &[PathBuf], component_images: &[Box<[u8]>], environment: Environment) -> Result<Self, BuildError> {
         if component_paths.len() != component_images.len() && !component_images.is_empty() { return Err(BuildError::InvalidLaunchConfiguration { field: "dxvk" }); }
         if windows_path.is_empty() || windows_path.len() > u32::MAX as usize || windows_path.contains(&0) { return Err(BuildError::InvalidUtf8Path); }
         if command_line.is_empty() || command_line.len() > u32::MAX as usize || command_line.contains(&0) { return Err(BuildError::InvalidUtf8Path); }
@@ -416,7 +427,7 @@ impl RuntimeRequest {
         let unixlibs = unixlib_dir.map(stage_unixlibs).transpose()?.unwrap_or_default();
         let image_path = windows_path.to_vec().into_boxed_slice();
         let command_line = command_line.to_vec().into_boxed_slice();
-        let environment = environment_block(environment)?;
+        let environment = environment.block()?;
         let bootstrap = Box::<[u8]>::default();
         let mut records = Vec::with_capacity(modules.len().max(1));
         for module in &modules {
@@ -470,6 +481,13 @@ impl RuntimeRequest {
         self.request.registry_socket = registry.as_raw_fd();
         self.registry = Some(registry);
         self
+    }
+
+    /// `NAME=value` strings of the handed-off environment block.
+    #[cfg(test)]
+    fn environment_entries(&self) -> Vec<String> {
+        let units: Vec<u16> = self.environment.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        units.split(|unit| *unit == 0).filter(|entry| !entry.is_empty()).map(|entry| String::from_utf16_lossy(entry)).collect()
     }
 
     /// The registry descriptor this launch admits, or `NO_REGISTRY_ENDPOINT`.
@@ -529,58 +547,6 @@ fn user_ptr<T>(address: *const T) -> Result<UserPtr<T>, BuildError> {
 
 fn validate_size(size: u64) -> Result<(), BuildError> {
     if size == 0 || size > MAX_IMAGE_BYTES { Err(BuildError::TooLarge) } else { Ok(()) }
-}
-
-const PROTON_ENVIRONMENT_KEYS: &[&str] = &[
-    "WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINEDEBUG", "WINEESYNC", "WINEFSYNC", "FAUDIO_PATH", "OXIDE_NT_PERSONALITY", "OXIDE_WINE_UNIXLIB_PATH", "LD_LIBRARY_PATH",
-    "STEAM_COMPAT_CLIENT_INSTALL_PATH", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_INSTALL_PATH",
-    "STEAM_COMPAT_TOOL_PATHS", "STEAM_COMPAT_MOUNTS", "STEAM_COMPAT_LIBRARY_PATHS",
-    "PROTON_LOG", "PROTON_DUMP_DEBUG_COMMANDS", "PROTON_USE_WINED3D",
-    "DXVK_LOG_LEVEL", "DXVK_LOG_PATH", "DXVK_CONFIG_FILE", "DXVK_ASYNC", "VKD3D_CONFIG",
-    "VKD3D_DEBUG", "VKD3D_LOG_FILE", "SteamAppId", "SteamGameId",
-];
-
-fn environment_block<I>(environment: I) -> Result<Box<[u8]>, BuildError>
-where I: IntoIterator<Item = (String, String)> {
-    let defaults = [("SystemRoot", "C:\\Windows"), ("PROCESSOR_ARCHITECTURE", "AMD64"),
-        ("TEMP", "C:\\Windows\\Temp"),
-        ("TMP", "C:\\Windows\\Temp"), ("PATH", "C:\\Windows\\System32;C:\\Windows")];
-    let mut entries = defaults.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect::<Vec<_>>();
-    for (name, value) in environment {
-        if !is_proton_environment_key(&name) { continue; }
-        if name.is_empty() || name.contains('=') || name.contains('\0') || value.contains('\0') { return Err(BuildError::InvalidEnvironment); }
-        if let Some(existing) = entries.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(&name)) {
-            existing.1 = value;
-        } else {
-            entries.push((name, value));
-        }
-    }
-    let mut units = Vec::new();
-    for (name, value) in entries {
-        units.extend(format!("{name}={value}").encode_utf16());
-        units.push(0);
-    }
-    units.push(0);
-    let mut bytes = Vec::with_capacity(units.len() * 2);
-    for unit in units { bytes.extend_from_slice(&unit.to_le_bytes()); }
-    Ok(bytes.into_boxed_slice())
-}
-
-fn is_proton_environment_key(name: &str) -> bool {
-    PROTON_ENVIRONMENT_KEYS.iter().any(|key| name.eq_ignore_ascii_case(key))
-        || ["STEAM_COMPAT_", "PROTON_", "DXVK_", "VKD3D_"].iter().any(|prefix| name.len() > prefix.len() && name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
-}
-
-#[cfg(test)]
-fn environment_entries(block: &[u8]) -> Option<Vec<String>> {
-    if block.len() % 2 != 0 { return None; }
-    let units = block.chunks_exact(2).map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]])).collect::<Vec<_>>();
-    if units.last().copied() != Some(0) || units.len() < 2 || units[units.len() - 2] != 0 { return None; }
-    let mut entries = Vec::new();
-    for value in units[..units.len() - 1].split(|unit| *unit == 0) {
-        entries.push(String::from_utf16(value).ok()?);
-    }
-    Some(entries)
 }
 
 fn is_dll(path: &Path) -> bool {
@@ -735,67 +701,20 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
-    fn environment_text(bytes: &[u8]) -> String {
-        let units = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>();
-        String::from_utf16(&units).unwrap()
+    /// Serve one real registry session on `socket` until the client closes it.
+    fn serve_one_registry_session(socket: &Path, database: PathBuf) -> std::thread::JoinHandle<()> {
+        let listener = UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut store = windows_registry::RegistryStore::open(&database).unwrap();
+            let _ = windows_registry::serve_connection(&mut stream, &mut store);
+        })
     }
 
-    #[test]
-    fn proton_launch_configuration_is_preserved_in_the_windows_block() {
-        let block = environment_block([
-            ("STEAM_COMPAT_DATA_PATH".to_string(), "/games/compatdata/123".to_string()),
-            ("WINEPREFIX".to_string(), "/games/prefix".to_string()),
-            ("DXVK_LOG_LEVEL".to_string(), "none".to_string()),
-        ]).unwrap();
-        let text = environment_text(&block);
-        assert!(text.contains("STEAM_COMPAT_DATA_PATH=/games/compatdata/123\0"));
-        assert!(text.contains("WINEPREFIX=/games/prefix\0"));
-        assert!(text.contains("DXVK_LOG_LEVEL=none\0"));
-        assert!(text.contains("SystemRoot=C:\\Windows\0"));
-    }
 
-    #[test]
-    fn launch_configuration_overrides_defaults_without_duplicate_names() {
-        let block = environment_block([
-            ("WINEPREFIX".to_string(), "/games/first".to_string()),
-            ("wineprefix".to_string(), "/games/second".to_string()),
-            ("UNRELATED_HOST_SETTING".to_string(), "must-not-cross".to_string()),
-        ]).unwrap();
-        let text = environment_text(&block);
-        assert_eq!(text.to_ascii_uppercase().matches("WINEPREFIX=").count(), 1);
-        assert!(!text.contains("UNRELATED_HOST_SETTING"));
-        assert!(text.contains("WINEPREFIX=/games/second\0"));
-    }
 
-    #[test]
-    fn malformed_launch_configuration_is_rejected_before_handoff() {
-        assert!(matches!(environment_block([(String::from("DXVK_LOG_LEVEL"), String::from("bad\0value"))]), Err(BuildError::InvalidEnvironment)));
-        assert!(matches!(environment_block([(String::from("DXVK_=NAME"), String::from("value"))]), Err(BuildError::InvalidEnvironment)));
-    }
 
-    #[test]
-    fn profile_composes_one_prefix_with_all_proton_components() {
-        let profile = RuntimeProfile {
-            prefix: PathBuf::from("/games/compatdata/123/pfx"),
-            wine_runtime: PathBuf::from("/opt/proton/files"),
-            dxvk: PathBuf::from("/opt/proton/files/lib64/dxvk"),
-            vkd3d: PathBuf::from("/opt/proton/files/lib64/vkd3d-proton"),
-            faudio: PathBuf::from("/opt/proton/files/lib64/faudio"),
-        };
-        let block = environment_block(profile.environment()).unwrap();
-        let entries = environment_entries(&block).unwrap();
-        for expected in [
-            "WINEPREFIX=/games/compatdata/123/pfx",
-            "WINEARCH=win64",
-            "STEAM_COMPAT_DATA_PATH=/games/compatdata/123/pfx",
-            "STEAM_COMPAT_TOOL_PATHS=/opt/proton/files",
-            "DXVK_PATH=/opt/proton/files/lib64/dxvk",
-            "VKD3D_PROTON_PATH=/opt/proton/files/lib64/vkd3d-proton",
-            "FAUDIO_PATH=/opt/proton/files/lib64/faudio",
-            "WINEDLLOVERRIDES=d3d9,d3d10core,d3d11,dxgi=n;d3d12=n",
-            "OXIDE_NT_PERSONALITY=native",
-        ] { assert!(entries.iter().any(|entry| entry == expected), "missing {expected}"); }
-    }
+
 
     #[test]
     fn profile_rejects_nul_in_a_component_path() {
@@ -882,14 +801,15 @@ mod tests {
         fs::write(base.join("locale.nls"), [1]).unwrap();
         fs::write(base.join("registry.db"), [1]).unwrap();
         let socket = base.join("registry.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let server = serve_one_registry_session(&socket, base.join("served.db"));
         let request = RuntimeRequest::from_windows_launch(
             &root.join("notepad.exe"), b"C:\\notepad.exe", b"C:\\notepad.exe",
             &base.join("prefix"), &base.join("runtime"), root, &base.join("unix"),
             &base.join("locale.nls"), &socket, &base.join("registry.db"),
         ).unwrap();
         assert!(request.module_count() >= 8);
-        drop(listener);
+        drop(request);
+        server.join().unwrap();
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -941,12 +861,12 @@ mod tests {
         let socket = base.join("registry.sock"); let database = base.join("registry.db");
         fs::write(&database, [1]).unwrap();
         let nls = base.join("locale.nls"); fs::write(&nls, [1]).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
-        let server = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        // A real registry session: the launch reads its registry environment
+        // over this connection before handing the same descriptor on.
+        let server = serve_one_registry_session(&socket, base.join("served.db"));
         let request = RuntimeRequest::from_windows_launch(
             &root.join("notepad.exe"), b"C:\\notepad.exe", b"C:\\notepad.exe",
             &base, &base, root, unixlib_root, &nls, &socket, &database).unwrap();
-        let accepted = server.join().unwrap().unwrap();
         // The descriptor in the ABI record must be this launch's live
         // connection, not a sentinel and not a stale number: the kernel adopts
         // exactly this open file instead of reopening the pathname as root.
@@ -959,16 +879,19 @@ mod tests {
         let queried = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut kind).cast(), &raw mut length) };
         assert_eq!(queried, 0, "handoff descriptor must be an open socket");
         assert_eq!(kind, libc::SOCK_STREAM);
-        // Writing through the record's descriptor must reach the server that
-        // accepted this launch's connection.
-        let mut through = unsafe { <UnixStream as std::os::unix::io::FromRawFd>::from_raw_fd(libc::dup(fd)) };
-        use std::io::{Read, Write};
-        through.write_all(b"oxide").unwrap();
-        let mut seen = [0u8; 5]; { let mut accepted = accepted; accepted.read_exact(&mut seen).unwrap(); }
-        assert_eq!(&seen, b"oxide");
-        drop(through);
+        // A request through the record's descriptor must be answered by the
+        // session that served this launch's registry environment.
+        // SAFETY: dup of the live descriptor `request` owns; the copy is owned by `through`.
+        let through = unsafe { <UnixStream as std::os::unix::io::FromRawFd>::from_raw_fd(libc::dup(fd)) };
+        let mut through = windows_registry::Client::from_stream(through);
+        let opened = through.execute(windows_registry::Request::Open { root: windows_registry::Root::LocalMachine,
+            subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into() }).unwrap();
+        assert!(matches!(opened, windows_registry::Response::Handle(_)));
+        assert!(request.environment_entries().iter().any(|entry| entry == "OS=Windows_NT"), "registry layer must reach the block");
         assert_eq!(request.registry.as_ref().map(|stream| stream.as_raw_fd()), Some(fd),
             "the request must still own the connection whose descriptor it published");
+        drop(through); drop(request);
+        server.join().unwrap();
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -1157,13 +1080,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<NtExecModule>(), 32);
     }
 
-    #[test]
-    fn x64_environment_publishes_native_processor_architecture() {
-        let block = environment_block(core::iter::empty()).unwrap();
-        let entries = environment_entries(&block).expect("environment must be UTF-16 and double-NUL terminated");
-        assert!(entries.iter().any(|entry| entry == "PROCESSOR_ARCHITECTURE=AMD64"));
-        assert!(!entries.iter().any(|entry| entry.starts_with("PROCESSOR_ARCHITEW6432=")));
-    }
 
     #[test]
     fn selector_is_not_a_linux_syscall_number() {

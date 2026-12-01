@@ -115,7 +115,7 @@ impl SteamLaunchRecord {
         environment.push(("STEAM_COMPAT_TOOL_PATHS".to_owned(), handoff.tool_path.to_string_lossy().into_owned()));
         environment.push(("SteamAppId".to_owned(), self.appid.to_string()));
         environment.push(("SteamGameId".to_owned(), self.appid.to_string()));
-        RuntimeRequest::from_paths_with_environment(&self.image, &self.windows_path, &self.command_line, &self.config.dll_catalog, environment)
+        RuntimeRequest::from_paths_with_launch_environment(&self.image, &self.windows_path, &self.command_line, &self.config.dll_catalog, crate::LaunchEnvironment::new(environment).build_with_registry_at(&self.config.registry_socket)?)
     }
 }
 
