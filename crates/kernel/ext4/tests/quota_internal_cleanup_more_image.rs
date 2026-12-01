@@ -102,6 +102,56 @@ fn external_leaf_first_metadata_failure_cleanup_free_failure_preserves_quota_and
         .unwrap().depth, 1);
 }
 
+fn depth_two_child_metadata_cleanup_failure(successful_writes: u32, path: &[u8], payload: u8) {
+    common::boot_hosted_pmm();
+    let disk = seeded_quota_disk();
+    let (m, sb) = mount_result(disk.clone()).expect("rw mount with hidden quota");
+    let qid = Kqid::project(0);
+    let inode = m.state().create_at(path, 0o644).expect("create file");
+    let ino = inode.ino() as u32;
+    let bs = m.state().mount.sb.block_size as u64;
+
+    let next = tree::fill_rightmost_leaf(&disk, &m, ino, 2);
+    sb.sync_fs(true).expect("checkpoint valid baseline");
+    let before_free = m.state().mount.state_free_blocks();
+    let before_raw = m.state().mount.read_inode(ino).expect("raw before");
+    let before_map = m.state().mount.extent_map(ino).expect("extent map before");
+    let before_q = vfs::quota_getquota(&sb, qid).expect("quota before");
+    let baseline = abort::snapshot(&disk);
+    abort::check_media(&baseline, ino);
+    assert_eq!(ext4::parse_extent_header(&before_raw.i_block).expect("extent header").depth, 2);
+
+    m.state().mount.fail_extent_block_write_after_for_tests(successful_writes);
+    m.state().mount.fail_next_free_block_for_tests();
+    let err = m.state().mount.write_at(ino, next * bs, &[payload])
+        .expect_err("depth-two child metadata write fails");
+
+    assert!(matches!(err, ext4::MountError::BlockIo));
+    let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb,
+        qid, ino, before_free, &before_raw, before_q.dqb_curspace);
+    assert_eq!(recovered.fs.state().mount.extent_map(ino).unwrap(), before_map);
+    assert_eq!(ext4::parse_extent_header(&recovered.fs.state().mount.read_inode(ino).unwrap().i_block)
+        .unwrap().depth, 2);
+}
+
+#[test]
+fn depth_two_child_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    depth_two_child_metadata_cleanup_failure(
+        0,
+        b"/depth-two-child-right-write-cleanup-free-fail.txt",
+        0xA7,
+    );
+}
+
+#[test]
+fn depth_two_child_left_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
+    depth_two_child_metadata_cleanup_failure(
+        1,
+        b"/depth-two-child-left-write-cleanup-free-fail.txt",
+        0xA6,
+    );
+}
+
 #[test]
 fn depth_two_parent_right_metadata_failure_cleanup_free_failure_preserves_quota_and_tree() {
     common::boot_hosted_pmm();
