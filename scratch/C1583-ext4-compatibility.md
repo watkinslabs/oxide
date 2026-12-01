@@ -144,7 +144,7 @@ The ordinary repeated-mount control failed on C1583. The merged B3633 repair now
 
 B3639 verified the data path for an already-flagged inode on a writeback mount. Its disk staging and replay controls distinguish it from an unflagged neighbour before and after commit.
 
-B3642 switched a live inode between journal and writeback modes on x86. The original C1589 kernel on the same input returned EOPNOTSUPP at the first `chattr +j`. B3642 completed twelve 4-MiB transitions and created `file.4` for the first full-disk write. The guest OOM killer ran, and its watchdog recorded zero context switches for 40 seconds. The run ended before producing xUnit results. Linux completed all 24 transitions. The matrix records **partial** for Oxide pending KI-0961. KI-0957 tracks the outstanding guest coverage.
+B3642 switched a live inode between journal and writeback modes on x86. The original C1589 kernel on the same input returned EOPNOTSUPP at the first `chattr +j`. B3642 completed twelve 4-MiB transitions and created `file.4` for the first full-disk write. The guest OOM killer ran, and its watchdog recorded zero context switches for 40 seconds. The run ended before producing xUnit results. Linux completed all 24 transitions. Delayed-allocation overcommit is fixed by 4628f94dd and its bounded 16-case reservation harness passes; KI-0957 retains the required guest rerun.
 
 | B3642 evidence | Observation |
 |---|---|
