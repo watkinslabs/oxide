@@ -47,7 +47,7 @@ pub use flags::{MAX_LFS_FILESIZE, NSEC_PER_SEC, SB_ACTIVE, SB_BORN, SB_DIRSYNC, 
 pub use encoding::{encoding_errno, SB_ENC_STRICT_MODE};
 pub use fscrypt::{FscryptFacts, FscryptOperations};
 pub use ops::{FileSystemType, SbStatFs, SimpleSuperOps, SuperOps};
-pub(crate) use registry::sget_checked;
+pub(crate) use registry::{discard_anon_dev, register_anon_super, sget_checked, sget_keyed_checked};
 pub use registry::{fs_supers, iterate_supers, next_anon_dev, register_super, sb_by_dev, sb_iterable, sget, sget_result, sget_reused};
 pub use userns::{clear_current_user_ns_hook, set_current_user_ns_hook};
 pub(crate) use registry::alloc_anon_minor;

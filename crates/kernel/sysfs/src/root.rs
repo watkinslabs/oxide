@@ -154,6 +154,9 @@ mod tests {
         let first = realize("sysfs-multi-first");
         let second = realize("sysfs-multi-second");
         assert!(Arc::ptr_eq(&first, &second), "one kernfs tree owns one superblock");
+        assert_ne!(first.s_dev, crate::SYSFS_MAGIC, "s_dev is not the statfs magic");
+        assert_ne!(first.s_dev, crate::SYSFS_FSID, "s_dev is not detached-inode identity");
+        assert_eq!(vfs::kdev_major(first.s_dev as u32), 0, "sysfs owns one anonymous device");
         let first_parent = cache_leaf(&first, "/drop-cache-multi", "/drop-cache-multi/leaf");
         let second_parent = cache_leaf(&second, "/drop-cache-multi", "/drop-cache-multi/leaf");
 
