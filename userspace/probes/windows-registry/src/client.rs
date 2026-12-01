@@ -12,6 +12,12 @@ impl Client {
     /// Connect to a registryd Unix endpoint. # C: O(1)
     pub fn connect(path: &Path) -> io::Result<Self> { Ok(Self { stream: UnixStream::connect(path)? }) }
 
+    /// Speak the registry protocol over an already-connected session. # C: O(1)
+    pub fn from_stream(stream: UnixStream) -> Self { Self { stream } }
+
+    /// Release the session's stream with no request outstanding. # C: O(1)
+    pub fn into_stream(self) -> UnixStream { self.stream }
+
     /// Send one request and receive exactly one response. # C: O(request bytes)
     pub fn execute(&mut self, request: Request) -> io::Result<Response> {
         let frame = encode_request(&request).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid registry request"))?;

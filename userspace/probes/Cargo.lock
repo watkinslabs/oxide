@@ -306,6 +306,7 @@ dependencies = [
  "sync",
  "timekeeper",
  "timer",
+ "utf8",
  "vfs",
 ]
 
@@ -993,6 +994,8 @@ dependencies = [
 name = "timer"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
 ]
 
@@ -1215,6 +1218,7 @@ dependencies = [
  "pe",
  "syscall",
  "windows-gdi",
+ "windows-registry",
 ]
 
 [[package]]

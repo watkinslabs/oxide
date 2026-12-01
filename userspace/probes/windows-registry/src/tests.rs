@@ -17,15 +17,25 @@ fn registry_store_persists_case_insensitive_keys_and_values() {
 
 #[test]
 fn first_run_materializes_canonical_windows_startup_environment() {
+    let text = |value: Value| String::from_utf16(&value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
     let registry = Registry::new_with_startup_state().unwrap();
     let machine = registry.open_key(Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").unwrap();
-    let value = registry.query_value(&machine, "systemroot").unwrap();
-    assert_eq!(value.kind, ValueType::String);
-    assert_eq!(String::from_utf16(&value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap(), "C:\\Windows\0");
+    let path = registry.query_value(&machine, "path").unwrap();
+    assert_eq!(path.kind, ValueType::ExpandString);
+    assert!(text(path).starts_with("%SystemRoot%\\system32;%SystemRoot%;"));
+    assert_eq!(registry.query_value(&machine, "TEMP").unwrap().kind, ValueType::ExpandString);
+    assert_eq!(text(registry.query_value(&machine, "OS").unwrap()), "Windows_NT\0");
+    assert!(registry.query_value(&machine, "PROCESSOR_ARCHITECTURE").is_ok());
+    // Loader-owned dynamic variables have no registry copy.
+    assert!(registry.query_value(&machine, "SystemRoot").is_err());
+    assert!(registry.query_value(&machine, "SystemDrive").is_err());
     assert!(registry.open_key(Root::CurrentUser, "Environment").is_ok());
     assert!(registry.open_key(Root::CurrentUser, "Volatile Environment").is_ok());
-    let current_version = registry.open_key(Root::LocalMachine, r"Software\Microsoft\Windows NT\CurrentVersion").unwrap();
-    assert!(registry.query_value(&current_version, "ProgramFilesDir").is_ok());
+    let current_version = registry.open_key(Root::LocalMachine, r"Software\Microsoft\Windows\CurrentVersion").unwrap();
+    assert_eq!(text(registry.query_value(&current_version, "ProgramFilesDir").unwrap()), "C:\\Program Files\0");
+    assert!(registry.query_value(&current_version, "ProgramFilesDir (x86)").is_ok());
+    let nt = registry.open_key(Root::LocalMachine, r"Software\Microsoft\Windows NT\CurrentVersion");
+    assert!(nt.map_or(true, |key| registry.query_value(&key, "ProgramFilesDir").is_err()));
 }
 
 #[test]

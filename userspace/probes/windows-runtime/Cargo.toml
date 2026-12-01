@@ -17,6 +17,7 @@ elf = { path = "../../../crates/shared/elf" }
 pe = { path = "../../../crates/shared/pe" }
 syscall = { path = "../../../crates/kernel/syscall" }
 windows-gdi = { path = "../windows-gdi" }
+windows-registry = { path = "../windows-registry" }
 
 [dev-dependencies]
 ipc = { path = "../../../crates/kernel/ipc" }
