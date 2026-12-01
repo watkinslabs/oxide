@@ -125,7 +125,7 @@ pub fn sys_shmdt(args: &syscall::SyscallArgs) -> i64 {
     for i in plan.victims {
         let v = &vmas[i];
         let len = (v.end.as_u64() - v.start.as_u64()) as usize;
-        if let Some(u) = UserVirtAddr::new(v.start.as_u64()) { let _ = pmm::user_as::munmap_in(&mm, u, len); }
+        if let Some(u) = UserVirtAddr::new(v.start.as_u64()) { super::unmap::unmap(&mm, u, len); }
     }
     0
 }
