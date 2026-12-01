@@ -70,3 +70,12 @@ fn setup_process_runs_in_bootstrap_mode_and_its_end_is_awaited() {
     assert!(matches!(run_setup(&dir.join("absent"), &args, Duration::from_secs(1)), SetupOutcome::SpawnFailed(_)));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_a_completed_setup_records_the_session() {
+    use super::SetupOutcome::*;
+    assert!(records_session(&Exited(Some(0))));
+    for outcome in [Exited(Some(1)), Exited(None), TimedOut, SpawnFailed(std::io::ErrorKind::NotFound)] {
+        assert!(!records_session(&outcome), "{outcome:?} must leave the setup to run again");
+    }
+}

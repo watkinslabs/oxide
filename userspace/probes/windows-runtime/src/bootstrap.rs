@@ -37,6 +37,10 @@ const POLL: Duration = Duration::from_millis(20);
 pub enum Step { RunSetup, AlreadyBooted }
 
 /// Setup runs unless this session already completed it. # C: O(1)
+/// Only a setup that completed records the session: a failed or interrupted
+/// setup leaves the prefix unchanged, so the next launch runs it again.
+pub const fn records_session(outcome: &SetupOutcome) -> bool { matches!(outcome, SetupOutcome::Exited(Some(0))) }
+
 pub const fn decide(done: bool) -> Step { if done { Step::AlreadyBooted } else { Step::RunSetup } }
 
 /// How the setup process ended.

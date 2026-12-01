@@ -99,26 +99,31 @@ fn validate_artifacts(image_path: &Path, dll_dir: &Path, unixlib_dir: &Path, nls
 }
 
 fn validate_request(request: &RuntimeRequest, dll_dir: &Path, unixlib_dir: &Path, failures: &mut Vec<String>) -> Option<NotepadGuiReadiness> {
-    let image = match pe::parse(&request.image) {
-        Ok(image) => image,
-        Err(error) => { failures.push(format!("PE32+ startup image rejected: {error:?}")); return None; }
-    };
-    if image.entry_rva == 0 || !image.sections.iter().any(|section| section.characteristics.contains(pe::SectionFlags::MEM_EXECUTE)
-        && image.entry_rva >= section.virtual_address
-        && image.entry_rva < section.virtual_address.saturating_add(section.virtual_size.max(section.raw_size))) {
-        failures.push("PE32+ startup entry is not inside an executable section".into());
-    }
-    let imports = image.imports().ok();
-    for required in [b"user32.dll".as_slice(), b"gdi32.dll".as_slice()] {
-        if !imports.as_ref().is_some_and(|items| items.iter().any(|item| item.name.eq_ignore_ascii_case(required))) { failures.push(format!("Notepad PE does not import required GUI module {}", String::from_utf8_lossy(required))); }
-        if !request.modules.iter().any(|module| module.name.eq_ignore_ascii_case(required)) { failures.push(format!("GUI module {} is absent from the same PE launch catalog", String::from_utf8_lossy(required))); }
-    }
+    let image_failures = image_admission(&request.image);
+    let entry_rva = pe::parse(&request.image).map(|image| image.entry_rva).ok();
+    if !image_failures.is_empty() { failures.extend(image_failures); return None; }
+    let entry_rva = entry_rva?;
     let resource = |path: &Path| fs::metadata(path).ok().filter(|metadata| metadata.is_file() && metadata.len() > 0).map(|metadata| metadata.len());
     let user32_bytes = resource(&dll_dir.join("user32.dll"));
     let gdi32_bytes = resource(&dll_dir.join("gdi32.dll"));
     let win32u_bytes = resource(&unixlib_dir.join("win32u.so"));
     if user32_bytes.is_none() || gdi32_bytes.is_none() || win32u_bytes.is_none() { return None; }
-    Some(NotepadGuiReadiness { image_entry_rva: image.entry_rva, user32_bytes: user32_bytes.unwrap(), gdi32_bytes: gdi32_bytes.unwrap(), win32u_bytes: win32u_bytes.unwrap() })
+    Some(NotepadGuiReadiness { image_entry_rva: entry_rva, user32_bytes: user32_bytes.unwrap(), gdi32_bytes: gdi32_bytes.unwrap(), win32u_bytes: win32u_bytes.unwrap() })
+}
+
+/// What every startup image must be for the loader to run it: a PE32+ whose
+/// entry lies in an executable section. Which modules it imports is the
+/// image's own business — a console program such as the prefix setup imports
+/// no GUI module, and the loader resolves whatever it does import.
+pub(crate) fn image_admission(raw: &[u8]) -> Vec<String> {
+    let image = match pe::parse(raw) {
+        Ok(image) => image,
+        Err(error) => return vec![format!("PE32+ startup image rejected: {error:?}")],
+    };
+    let entry_in_code = image.entry_rva != 0 && image.sections.iter().any(|section| section.characteristics.contains(pe::SectionFlags::MEM_EXECUTE)
+        && image.entry_rva >= section.virtual_address
+        && image.entry_rva < section.virtual_address.saturating_add(section.virtual_size.max(section.raw_size)));
+    if entry_in_code { Vec::new() } else { vec!["PE32+ startup entry is not inside an executable section".into()] }
 }
 
 fn require_regular_nonempty(label: &str, path: &Path, failures: &mut Vec<String>) {
@@ -189,3 +194,7 @@ mod tests {
         assert!(error.failures.iter().any(|failure| failure.contains("InvalidUtf8Path"))); server.join().unwrap(); fs::remove_dir_all(base).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "tests/preflight.rs"]
+mod admission_tests;

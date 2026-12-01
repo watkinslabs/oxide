@@ -202,7 +202,7 @@ fn boot_session(values: &[std::ffi::OsString]) -> Result<(), ExitCode> {
     };
     let outcome = bootstrap::run_setup(&launcher, &args, bootstrap::SETUP_WAIT);
     eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome={outcome:?}");
-    if matches!(outcome, bootstrap::SetupOutcome::Exited(_)) {
+    if bootstrap::records_session(&outcome) {
         if let Err(error) = boot.mark_done() { eprintln!("windows-runtime phase=bootstrap operation=session_record outcome=fail error={error}"); }
     }
     Ok(())
