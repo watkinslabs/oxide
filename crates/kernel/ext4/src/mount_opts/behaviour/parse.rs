@@ -48,7 +48,6 @@ pub const OPT_DEBUG_WANT_EXTRA_ISIZE: &str = "debug_want_extra_isize";
 pub const OPT_DIOREAD_NOLOCK: &str = "dioread_nolock";
 pub const OPT_DIOREAD_LOCK: &str = "dioread_lock";
 pub const OPT_NODIOREAD_NOLOCK: &str = "nodioread_nolock";
-pub const OPT_PREFETCH_BLOCK_BITMAPS: &str = "prefetch_block_bitmaps";
 pub const OPT_NO_PREFETCH_BLOCK_BITMAPS: &str = "no_prefetch_block_bitmaps";
 pub const OPT_NOMBCACHE: &str = "nombcache";
 pub const OPT_NO_MBCACHE: &str = "no_mbcache";
@@ -138,7 +137,6 @@ impl Ext4Behaviour {
             OPT_DIOREAD_LOCK | OPT_NODIOREAD_NOLOCK => {
                 flag(val)?; self.dio_read_nolock = false;
             }
-            OPT_PREFETCH_BLOCK_BITMAPS => { flag(val)?; self.prefetch_block_bitmaps = true; }
             OPT_NO_PREFETCH_BLOCK_BITMAPS => { flag(val)?; self.prefetch_block_bitmaps = false; }
             OPT_NOMBCACHE | OPT_NO_MBCACHE => { flag(val)?; self.mbcache = false; }
             OPT_STRIPE => self.stripe = number(value(val)?)?,

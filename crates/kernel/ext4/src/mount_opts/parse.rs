@@ -141,7 +141,7 @@ impl Ext4MountOpts {
 fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
     let removed = match key {
         "oldalloc" | "orlov" | "bh" | "nobh" | "i_version" |
-        "mblk_io_submit" | "nomblk_io_submit" | "nocheck" |
+        "mblk_io_submit" | "nomblk_io_submit" | "prefetch_block_bitmaps" | "nocheck" |
         "reservation" | "noreservation" => {
             if val.is_some() { return Err(VfsError::Einval); }
             true

@@ -190,7 +190,7 @@ fn group_inheritance_flags_take_no_value_and_last_alias_wins() {
 #[test]
 fn linux_removed_options_are_accepted_as_compatibility_noops() {
     let o = Ext4MountOpts::parse(
-        "oldalloc,orlov,bh,nobh,i_version,mblk_io_submit,nomblk_io_submit,\
+        "oldalloc,orlov,bh,nobh,i_version,mblk_io_submit,nomblk_io_submit,prefetch_block_bitmaps,\
          check=none,nocheck,reservation,noreservation,journal=1",
     ).expect("Linux Opt_removed names must not break an old fstab");
     assert!(o.other.is_empty(), "removed ext4 names are known, not generic VFS options");
