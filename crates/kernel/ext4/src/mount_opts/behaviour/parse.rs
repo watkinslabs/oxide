@@ -44,6 +44,7 @@ pub const OPT_USER_XATTR: &str = "user_xattr";
 pub const OPT_AUTO_DA_ALLOC: &str = "auto_da_alloc";
 pub const OPT_NOAUTO_DA_ALLOC: &str = "noauto_da_alloc";
 pub const OPT_INODE_READAHEAD_BLKS: &str = "inode_readahead_blks";
+pub const OPT_DEBUG_WANT_EXTRA_ISIZE: &str = "debug_want_extra_isize";
 pub const OPT_DIOREAD_NOLOCK: &str = "dioread_nolock";
 pub const OPT_DIOREAD_LOCK: &str = "dioread_lock";
 pub const OPT_NODIOREAD_NOLOCK: &str = "nodioread_nolock";
@@ -124,6 +125,14 @@ impl Ext4Behaviour {
                     return Err(VfsError::Einval);
                 }
                 self.inode_readahead_blks = n;
+            }
+            OPT_DEBUG_WANT_EXTRA_ISIZE => {
+                let n = number(value(val)?)?;
+                // Linux requires room for a field of at least four bytes and
+                // keeps the inode tail naturally two-byte aligned. The inode
+                // size supplies the upper bound during mount admission.
+                if n < 4 || n & 1 != 0 { return Err(VfsError::Einval); }
+                self.want_extra_isize = n;
             }
             OPT_DIOREAD_NOLOCK => { flag(val)?; self.dio_read_nolock = true; }
             OPT_DIOREAD_LOCK | OPT_NODIOREAD_NOLOCK => {

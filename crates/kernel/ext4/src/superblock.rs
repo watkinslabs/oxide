@@ -167,6 +167,10 @@ pub struct Superblock {
     pub feature_incompat: u32,
     pub feature_ro_compat: u32,
     pub inode_size:      u16,
+    /// Minimum extra inode bytes required by the filesystem image.
+    pub min_extra_isize: u16,
+    /// Extra inode bytes preferred for newly allocated inodes.
+    pub want_extra_isize: u16,
     /// `s_first_data_block`. 1 for 1 KiB-block FS (block 0 = boot
     /// sector pad), 0 otherwise. Drives group→physical-block math.
     pub first_data_block: u32,
@@ -224,6 +228,9 @@ pub const SB_OFF_R_BLOCKS_HI:    usize = 0x154;
 pub const SB_OFF_FREE_BLOCKS_HI: usize = 0x158;
 /// `EXT4_NAME_LEN` — longest directory-entry name, reported as statfs `f_namelen`.
 pub const EXT4_NAME_LEN: u64 = 255;
+/// On-disk `s_min_extra_isize` / `s_want_extra_isize` offsets.
+pub const SB_OFF_MIN_EXTRA_ISIZE: usize = 0x15C;
+pub const SB_OFF_WANT_EXTRA_ISIZE: usize = 0x15E;
 
 /// Linux `uuid_to_fsid`: fold the 16-byte on-disk
 /// `s_uuid` to the 64-bit `statfs` `f_fsid` by XOR-ing its two little-endian
@@ -320,6 +327,14 @@ impl Superblock {
         if inode_size < 128 || inode_size as u32 > block_size {
             return Err(SuperblockError::BadInodeSize);
         }
+        let min_extra_isize = rd_u16(buf, SB_OFF_MIN_EXTRA_ISIZE);
+        let want_extra_isize = rd_u16(buf, SB_OFF_WANT_EXTRA_ISIZE);
+        let max_extra_isize = inode_size - 128;
+        if feature_ro_compat & RO_COMPAT_EXTRA_ISIZE != 0
+            && (min_extra_isize > max_extra_isize || want_extra_isize > max_extra_isize)
+        {
+            return Err(SuperblockError::BadInodeSize);
+        }
         let free_blocks_lo = rd_u32(buf, SB_OFF_FREE_BLOCKS_LO) as u64;
         let free_blocks_hi = rd_u32(buf, SB_OFF_FREE_BLOCKS_HI) as u64;
         let is_64bit = (rd_u32(buf, 0x60) & INCOMPAT_64BIT) != 0;
@@ -352,6 +367,8 @@ impl Superblock {
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
             feature_ro_compat,
             inode_size,
+            min_extra_isize,
+            want_extra_isize,
             first_data_block:  rd_u32(buf, 0x14),
             free_blocks_count: free_blocks_lo | (free_blocks_hi << 32),
             free_inodes_count: rd_u32(buf, SB_OFF_FREE_INODES),

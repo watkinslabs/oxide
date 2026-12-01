@@ -398,12 +398,12 @@ impl Mount {
         bytes[0x00..0x02].copy_from_slice(&mode.to_le_bytes());
         bytes[0x1A..0x1C].copy_from_slice(&nlink.to_le_bytes());
         stamp_owner(&mut bytes, uid, gid);
-        // i_extra_isize: required when inode_size > 128 (the fs advertises
-        // EXTRA_ISIZE). 32 is the universal value for 256-byte inodes and
-        // is what mke2fs writes; it also makes i_checksum_hi covered.
+        // Linux seeds this from the filesystem's min/want-extra-isize fields
+        // and permits `debug_want_extra_isize=` to override it for future
+        // inodes. Mount admission already bounded it to this inode geometry.
         if self.sb.inode_size as usize > crate::csum::EXT4_GOOD_OLD_INODE_SIZE {
             let offset = crate::layout::I_EXTRA_ISIZE;
-            let extra = crate::timestamp::EXT4_INODE_EXTRA_ISIZE_DEFAULT as u16;
+            let extra = self.behaviour().want_extra_isize as u16;
             bytes[offset..offset + 2].copy_from_slice(&extra.to_le_bytes());
         }
         stamp_new_inode_generation(&mut bytes);

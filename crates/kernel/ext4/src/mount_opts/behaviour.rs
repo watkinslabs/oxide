@@ -22,6 +22,7 @@ pub use parse::{OPT_BARRIER, OPT_BLOCK_VALIDITY, OPT_COMMIT, OPT_DATA, OPT_DAX, 
                 OPT_NOBLOCK_VALIDITY, OPT_NODELALLOC, OPT_NODISCARD, OPT_NOINIT_ITABLE,
                 OPT_NOLOAD, OPT_NORECOVERY, OPT_NOWARN_ON_ERROR, OPT_RESGID, OPT_RESUID,
                 OPT_STRIPE, OPT_WARN_ON_ERROR, OPT_INODE_READAHEAD_BLKS,
+                OPT_DEBUG_WANT_EXTRA_ISIZE,
                 OPT_DIOREAD_NOLOCK, OPT_DIOREAD_LOCK, OPT_NODIOREAD_NOLOCK,
                 OPT_PREFETCH_BLOCK_BITMAPS, OPT_NO_PREFETCH_BLOCK_BITMAPS,
                 OPT_NOMBCACHE, OPT_NO_MBCACHE};
@@ -109,6 +110,8 @@ pub const DEFAULT_RESGID: u32 = 0;
 pub const NO_STRIPE: u32 = 0;
 /// Linux's default inode-table read-ahead window, in filesystem blocks.
 pub const DEFAULT_INODE_READAHEAD_BLKS: u32 = 32;
+/// Size of the current Linux ext4 inode tail beyond the legacy 128 bytes.
+pub const DEFAULT_WANT_EXTRA_ISIZE: u32 = 32;
 
 impl ErrorsPolicy {
     /// Written `errors=` value → policy. # C: O(1)
@@ -237,6 +240,9 @@ pub struct Ext4Behaviour {
     /// `inode_readahead_blks` — power-of-two metadata blocks to warm around
     /// an inode-table read; zero disables the window.
     pub inode_readahead_blks: u32,
+    /// Extra bytes reserved in each newly allocated inode. The superblock
+    /// seeds this value; `debug_want_extra_isize=` may override it.
+    pub want_extra_isize: u32,
     /// `dioread_nolock` selects ext4's lockless direct-read protocol. Linux
     /// disables its effective use for `data=journal` mounts.
     pub dio_read_nolock: bool,
@@ -281,6 +287,7 @@ impl Default for Ext4Behaviour {
             user_xattr: true,
             auto_da_alloc: true,
             inode_readahead_blks: DEFAULT_INODE_READAHEAD_BLKS,
+            want_extra_isize: DEFAULT_WANT_EXTRA_ISIZE,
             dio_read_nolock: false,
             prefetch_block_bitmaps: false,
             mbcache: true,
