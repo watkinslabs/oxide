@@ -4,7 +4,7 @@ use super::super::GUI;
 use ipc::win32_window::WindowId;
 use super::work;
 const ASYNCWINDOWPOS:u32=0x4000;
-/// Retrieval readiness before saving a continuation; acquires GUI itself. # C: O(processes + requests)
+/// Queued position work waits for this thread; acquires GUI itself. # C: O(processes + requests)
 pub(crate) fn has_remote_for_current()->bool {
     let Some(cur)=sched::live::current()else{return false;};
     let entries=GUI.lock();
@@ -31,10 +31,6 @@ pub(crate) fn queue_position_for_current(args:&[u64;7])->Option<u64> {
 /// means nothing was queued for this thread.
 /// # C: O(processes + queued requests + windows) plus the procedures; # Sleeps: yes
 pub(crate) fn pump_position_current()->Option<u64> {pump()}
-/// The same work, run while a send waits for its reply; the reply needs no
-/// preserving because the work completes before this returns.
-/// # C: as `pump_position_current`
-pub(crate) fn pump_for_reply(_waiting:Arc<work::Reply>)->Option<u64>{pump()}
 enum Prepared {
     Complete(u64),
     Position{request:crate::nt_wine_window::position::Request,reply:Option<Arc<work::Reply>>,compositor:bool},

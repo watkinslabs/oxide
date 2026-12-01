@@ -1,4 +1,4 @@
-//! Send outcomes: failure versus every LRESULT, cancellation, and waits a position callback interrupts.
+//! Send outcomes: failure versus every LRESULT, cancellation, and position work run inside the wait.
 use super::*;
 #[test]
 fn failure_and_zero_lresult_have_distinct_channels(){
@@ -34,30 +34,28 @@ fn destination_exit_ends_the_wait_with_failure(){
     assert_eq!(sender.join().unwrap(),Err(()));
 }
 #[test]
-fn position_callback_suspends_send_and_resumed_wait_returns_all_result_bits(){
+fn position_work_runs_inside_the_send_wait_which_then_returns_all_result_bits(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     for value in [0,0x103,u64::MAX]{
-        let (ready_tx,ready_rx)=std::sync::mpsc::channel();
+        let before=position::RUNS.load(std::sync::atomic::Ordering::SeqCst);
         let sender_group=group.clone();let sender=std::thread::spawn(move||{
             current(&sender_group,1);position::ready();
-            assert_eq!(send::send_for_current(7,0x30,0,0),STATUS_PENDING);
-            let saved=position::take();ready_tx.send(()).unwrap();send::wait_reply(saved)
+            let result=send::send_for_current(7,0x30,0,0);
+            assert!(!position::has_remote_for_current(),"the wait ran the queued position work");result
         });
-        ready_rx.recv().unwrap();procedure(move|_|value);assert!(send::pump_current());
-        assert_eq!(sender.join().unwrap(),value);
+        until(||position::RUNS.load(std::sync::atomic::Ordering::SeqCst)==before+1);
+        until(send::has_current);procedure(move|_|value);assert!(send::pump_current());
+        assert_eq!(sender.join().unwrap(),value,"position work does not replace the LRESULT");
+        assert_eq!(position::RUNS.load(std::sync::atomic::Ordering::SeqCst),before+1);
     }
 }
 #[test]
-fn position_suspended_send_then_destination_exit_resumes_failure(){
+fn position_work_inside_the_wait_then_destination_exit_fails_the_send(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
-    let (ready_tx,ready_rx)=std::sync::mpsc::channel();let sender_group=group.clone();
-    let sender=std::thread::spawn(move||{
-        current(&sender_group,1);position::ready();
-        assert_eq!(send::send_current(7,0x30,0,0),Err(()),"suspension is no LRESULT");
-        let saved=position::take();ready_tx.send(()).unwrap();send::wait_reply(saved)
-    });
-    ready_rx.recv().unwrap();GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
-    assert_eq!(sender.join().unwrap(),0);assert!(CALLS.lock().unwrap().is_empty());
+    let before=position::RUNS.load(std::sync::atomic::Ordering::SeqCst);let sender_group=group.clone();
+    let sender=std::thread::spawn(move||{current(&sender_group,1);position::ready();send::send_current(7,0x30,0,0)});
+    until(||position::RUNS.load(std::sync::atomic::Ordering::SeqCst)==before+1);until(send::has_current);GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
+    assert_eq!(sender.join().unwrap(),Err(()),"a cancelled reply is no LRESULT");assert!(CALLS.lock().unwrap().is_empty());
 }
 #[test]
 fn sent_message_inside_position_wait_does_not_replace_its_boolean(){
@@ -70,17 +68,19 @@ fn sent_message_inside_position_wait_does_not_replace_its_boolean(){
 #[test]
 fn active_destroy_cannot_publish_reply_to_waiting_sender_before_receiver_returns(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
-    let (ready_tx,ready_rx)=std::sync::mpsc::channel();let (continue_tx,continue_rx)=std::sync::mpsc::channel();
     let sender_group=group.clone();let sender=std::thread::spawn(move||{
-        current(&sender_group,1);position::ready();
-        assert_eq!(send::send_for_current(7,0x14,0x10040,0),STATUS_PENDING);
-        let saved=position::take();ready_tx.send(saved.clone()).unwrap();continue_rx.recv().unwrap();send::wait_reply(saved)
+        current(&sender_group,1);position::ready();send::send_for_current(7,0x14,0x10040,0)
     });
-    let reply=ready_rx.recv().unwrap();let seen=reply.clone();let receiver_group=group.clone();
+    until(send::has_current);
+    let seen:Arc<Mutex<Option<Arc<send::Reply>>>>=Arc::new(Mutex::new(None));
+    let kept=seen.clone();let receiver_group=group.clone();
     procedure(move|_|{
+        let reply=GUI.lock()[0].sent.active_reply(2).expect("the running send owns its reply");
         GUI.lock()[0].state.0.clear();send::cancel_window(&receiver_group,7);
-        assert_eq!(seen.outcome(),None,"active recipient still owns the message's HDC lease");u64::MAX
+        assert_eq!(reply.outcome(),None,"active recipient still owns the message's HDC lease");
+        *kept.lock().unwrap()=Some(reply);u64::MAX
     });
-    assert!(send::pump_current());assert_eq!(reply.outcome(),Some(Err(())));
-    continue_tx.send(()).unwrap();assert_eq!(sender.join().unwrap(),0);
+    assert!(send::pump_current());
+    assert_eq!(seen.lock().unwrap().as_ref().unwrap().outcome(),Some(Err(())));
+    assert_eq!(sender.join().unwrap(),0);
 }

@@ -35,7 +35,7 @@ mod kernel;
 pub(crate) use kernel::{call_hook, call_timer_proc, call_window_proc, dispatch_message};
 
 pub(crate) use memory::LParam;
-#[cfg(test)]
+#[cfg(any(test, target_os = "oxide-kernel"))]
 pub(crate) use memory::KERNEL_LPARAM;
 pub(crate) use uapi::{CharMapping, MessageType};
 

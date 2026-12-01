@@ -47,7 +47,10 @@ pub mod win32_window {
 #[path="../../../../../ipc/src/win32_hook.rs"]pub mod win32_hook;
 #[path="../../families/hook_event.rs"]mod hook_event;
 use hook_event::Notification as HookNotification;
-mod nt_user_callback {pub mod sync {
+mod nt_user_callback {
+    /// The client callback-table ids the code under test issues.
+    pub(crate) const NT_USER_CALL_WIN_EVENT_HOOK:u32=3;
+    pub mod sync {
     pub enum Entry{Dispatcher{id:u32}}
     pub struct Reply;
     /// The client WinEvent callback: record it on the calling thread, run its body.
@@ -90,27 +93,28 @@ impl<T> Drop for Guard<'_,T>{fn drop(&mut self){GUI_DEPTH.with(|d|d.set(d.get()-
 impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{let guard=self.0.lock().unwrap();GUI_DEPTH.with(|d|d.set(d.get()+1));Guard(guard)}}
 mod nt_window {
     use super::*;
-    pub const STATUS_PENDING:u64=0x103;
     pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::Manager,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }
-use nt_window::{GUI,STATUS_PENDING};
+use nt_window::GUI;
 #[path="../../send.rs"]mod send;
 mod paint_callbacks {
     pub fn reap_retired_current(){super::GUI_DEPTH.with(|d|assert_eq!(d.get(),0));}
 }
 mod position {
-    use std::{cell::{Cell,RefCell},sync::Arc};
-    thread_local!{static READY:Cell<bool>=const{Cell::new(false)};static SAVED:RefCell<Option<Arc<crate::send::Reply>>>=const{RefCell::new(None)};}
-    // Instrumented position installation boundary; production send wait supplies
-    // the same owned reply retained by pending-position callbacks.
-    pub fn pump_for_reply(reply:Arc<crate::send::Reply>)->Option<u64>{
+    use std::{cell::Cell,sync::atomic::{AtomicUsize,Ordering}};
+    thread_local!{static READY:Cell<bool>=const{Cell::new(false)};}
+    /// Queued position work run, on any thread.
+    pub static RUNS:AtomicUsize=AtomicUsize::new(0);
+    /// Instrumented position queue: work queued for the calling thread runs to
+    /// completion here, with no GUI lock held, and answers its BOOL (`31fd`).
+    pub fn pump_position_current()->Option<u64>{
         if !READY.with(|r|r.replace(false)){return None;}
-        SAVED.with(|s|{assert!(s.borrow().is_none());*s.borrow_mut()=Some(reply);});Some(0x103)
+        crate::GUI_DEPTH.with(|d|assert_eq!(d.get(),0,"GUI held across position work"));
+        RUNS.fetch_add(1,Ordering::SeqCst);Some(1)
     }
     pub fn has_remote_for_current()->bool{READY.with(|r|r.get())}
     pub fn ready(){READY.with(|r|r.set(true));}
-    pub fn take()->Arc<crate::send::Reply>{SAVED.with(|s|s.borrow_mut().take().unwrap())}
 }
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{

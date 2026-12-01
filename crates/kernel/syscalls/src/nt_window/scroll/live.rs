@@ -9,7 +9,6 @@ use alloc::sync::Arc;
 
 use super::{consume_actions, ScrollActionSink, SCROLLINFO_BYTES};
 use super::sink::ScrollSink;
-use super::pending::Outcome;
 use ipc::win32_window::{self, WindowId};
 use ipc::win32_window::ScrollInfo;
 use crate::nt_window::{GUI, STATUS_INVALID_PARAMETER};
@@ -98,45 +97,8 @@ pub(crate) fn set_scroll_info_for_current(
         return hooks.send_scrollbar_message(hwnd, super::SBM_SETSCROLLINFO, redraw as u64, info_address).unwrap_or(0);
     }
     let Some(outcome) = outcome else { return 0; };
-    let result = outcome.result;
-    let token = if outcome.action.show || outcome.action.hide {
-        let Some(current) = sched::live::current() else { return 0; };
-        let tid = current.tid as u64;
-        let mut entries = GUI.lock();
-        let Some(index) = entry_index(&entries, &group) else { return 0; };
-        entries[index].scroll_pending.admit(tid, hwnd, bar, result, redraw, outcome.action.hide)
-    } else { None };
-    let consumed = consume_actions(hooks, hwnd, bar, info_address, redraw, outcome, token);
-    if let Some(token) = token {
-        let current = sched::live::current();
-        let tid = current.map_or(0, |current| current.tid as u64);
-        let mut entries = GUI.lock();
-        if let Some(index) = entry_index(&entries, &group) {
-            match consumed {
-                Outcome::Pending => return super::super::STATUS_PENDING,
-                Outcome::Complete(_) => { let _ = entries[index].scroll_pending.complete(tid, token, Outcome::Complete(1)); }
-                Outcome::Failed => { let _ = entries[index].scroll_pending.complete(tid, token, Outcome::Failed); return 0; }
-            }
-        } else { return 0; }
-    } else if consumed == Outcome::Pending { return super::super::STATUS_PENDING; }
-    if consumed == Outcome::Failed { return 0; }
-    result as i64 as u64
-}
-
-/// Curie calls this after the frame-change continuation reaches a terminal
-/// result. Raster publication and the saved SetScrollInfo position return are
-/// deliberately after queue removal and outside GUI.
-pub(crate) fn complete_pending_for_current(token: u64, outcome: Outcome, hooks: &mut ScrollSink) -> u64 {
-    let Some(current) = sched::live::current() else { return 0; };
-    let group = Arc::clone(&current.thread_group);
-    let tid = current.tid as u64;
-    if outcome == Outcome::Pending { return super::super::STATUS_PENDING; }
-    let Some(pending) = ({
-        let mut entries = GUI.lock();
-        let Some(index) = entry_index(&entries, &group) else { return 0; };
-        entries[index].scroll_pending.complete(tid, token, outcome)
-    }) else { return 0; };
-    if outcome == Outcome::Failed { return 0; }
-    if pending.should_repaint() && !hooks.repaint_scrollbar(pending.root, pending.bar, true) { return 0; }
-    pending.result as i64 as u64
+    // A bar moving into or out of the frame changes the frame first; the
+    // interior repaint and the saved result follow it inline (`31fd`).
+    if !consume_actions(hooks, hwnd, bar, info_address, redraw, outcome) { return 0; }
+    outcome.result as i64 as u64
 }

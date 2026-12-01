@@ -7,7 +7,6 @@ use crate::nt_window::{GUI, position};
 use super::proc_abi::*;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc0000002;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000000d;
-const STATUS_PENDING: u64 = 0x103;
 const MOVE_FLAGS: u32 = 0x0004 | 0x0008 | 0x0010;
 const CREATE_PREFIX_BYTES: usize = 52;
 
@@ -62,12 +61,10 @@ fn create(hwnd: u64, pointer: u64) -> u64 {
     let Some(cy) = ipc::win32_gdi::system_metric_default(SM_CYHSCROLL).and_then(|value| value.checked_add(1)) else { return STATUS_INVALID_PARAMETER; };
     let Some(rect) = aligned_creation(WindowRect { left: x, top: y, right, bottom }, style, cx, cy) else { return 0; };
     let request = crate::nt_wine_window::position::Request { hwnd, rect, order: None, visible: None, flags: MOVE_FLAGS };
-    match position::position_apply_resumable_for_current(request, Some(position::Continuation { token: 0, resume: created })) {
-        position::Outcome::Pending => STATUS_PENDING,
-        _ => 0,
-    }
+    // WM_CREATE answers 0 whether or not the aligning position succeeded.
+    let _ = position::position_apply_for_current(request);
+    0
 }
-fn created(_: u64, _: position::Outcome) -> u64 { 0 }
 fn trace_missing(hwnd: u64, message: u32) {
     use core::sync::atomic::{AtomicU32, Ordering};
     static LEFT: AtomicU32 = AtomicU32::new(16);

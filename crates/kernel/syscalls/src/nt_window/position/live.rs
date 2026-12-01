@@ -62,12 +62,6 @@ pub(crate) fn position_context_for_current(hwnd:u64)->Option<Context> {
 /// # Ctx: NT syscall work fn, no GUI lock held
 pub(crate) fn position_apply_for_current(request:Request)->u64 {run(request,false)}
 
-/// The scroll-bar frame seam: the BOOL as an outcome. The transaction never
-/// suspends, so the continuation is never invoked. # C: as `position_apply_for_current`
-pub(crate) fn position_apply_resumable_for_current(request:Request,_caller:Option<super::Continuation>)->super::Outcome {
-    super::continuation::outcome(position_apply_for_current(request))
-}
-
 /// Queued work (another thread's request, or display geometry) run on the
 /// owning thread. # C: as `position_apply_for_current`
 pub(super) fn start_queued(request:Request,compositor:bool)->u64 {run(request,compositor)}

@@ -6,10 +6,6 @@ use super::*;
 /// not a window service and lets the main NT dispatcher continue its ladder.
 /// # C: O(N_process_gui_states + N_windows + N_wakeups)
 pub fn dispatch(call: NtCall) -> Option<u64> {
-    dispatch_mode(call, false)
-}
-
-pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
     let operation = nt::decode_window(call).ok()?;
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
@@ -29,7 +25,7 @@ pub(super) fn dispatch_mode(call: NtCall, raw: bool) -> Option<u64> {
         if matches!(operation, NtWindowCall::Peek { .. } | NtWindowCall::Get { .. }) {
             crate::nt_gdi::flush_pending_for_current(false);
             let _ = caret::blink::expire_for_current(timekeeper::monotonic_ns());
-            if let Some(result) = retrieval::pump(call, raw) { return Some(result); }
+            retrieval::pump();
             let acknowledged = match operation {
                 NtWindowCall::Peek { hwnd, first, last, remove, .. } => retrieval_status::acknowledge(hwnd, first, last, remove),
                 NtWindowCall::Get { hwnd, first, last, .. } => retrieval_status::acknowledge(hwnd, first, last, 0),

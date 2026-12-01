@@ -66,7 +66,7 @@ impl Queue {
             inter_thread:w.sender!=w.target,replied:matches!(w.reply.outcome(),Some(Ok(_)))})
     }
     /// The reply of the message this thread is currently receiving. # C: O(sends)
-    #[cfg(target_os = "oxide-kernel")]
+    #[cfg(any(test, target_os = "oxide-kernel"))]
     pub(crate) fn active_reply(&self,tid:u64)->Option<Arc<Reply>>{
         self.work.iter().find(|w|w.target==tid&&w.active&&w.event.is_none()).map(|w|Arc::clone(&w.reply))
     }
