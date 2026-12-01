@@ -33,6 +33,16 @@ fn process_handle_count_tracks_every_live_duplicate_and_close() {
 }
 
 #[test]
+fn live_handles_lists_exactly_the_open_handle_values() {
+    let table = NtHandleTable::new();
+    let first = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
+    let second = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
+    assert_eq!(table.live_handles(), alloc::vec![first, second]);
+    assert_eq!(table.close_with_last(first), Some(true));
+    assert_eq!(table.live_handles(), alloc::vec![second]);
+}
+
+#[test]
 fn duplicate_keeps_source_lifetime_transactional() {
     let table = NtHandleTable::new();
     let source = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();

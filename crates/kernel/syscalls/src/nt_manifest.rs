@@ -1,5 +1,5 @@
 // Module manifest: NT personality adapters and shared hosted ABI contracts.
-mod nt_system_info;
+mod nt_info;
 mod nt_process_parameters;
 mod nt_process_policy;
 mod nt_thread_lifecycle;
@@ -92,7 +92,6 @@ mod nt_duplicate;
 mod nt_process_handles;
 mod nt_process_vm_counters;
 mod nt_process_image_policy;
-mod nt_process_info_policy;
 mod nt_process_command_line;
 mod nt_handle_close_policy;
 mod nt_window_policy;
@@ -133,9 +132,6 @@ mod nt_completion;
 mod nt_signal_wait;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_token;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_priority;
-mod nt_thread_info_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_registry;
 #[cfg(target_os = "oxide-kernel")]

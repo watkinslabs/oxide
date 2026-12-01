@@ -150,7 +150,6 @@ const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
-pub(crate) const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const GENERIC_READ: u32 = 0x8000_0000;
 const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
 const FILE_MAPPING_ACCESS: u32 = 0x2000_0000;
@@ -229,20 +228,6 @@ const JOB_OBJECT_ALL_ACCESS: u32 = 0x001f_001f;
 const JOB_OBJECT_ASSIGN_PROCESS: u32 = 0x0001;
 #[cfg(target_os = "oxide-kernel")]
 const JOB_OBJECT_TERMINATE: u32 = 0x0008;
-const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
-const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
-const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
-const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
-const THREAD_AFFINITY_MASK_CLASS: u32 = 4;
-const THREAD_AFFINITY_MASK_BYTES: usize = 8;
-const THREAD_GROUP_INFORMATION_CLASS: u32 = 30;
-const THREAD_GROUP_INFORMATION_BYTES: usize = 16;
-const THREAD_IS_IO_PENDING_CLASS: u32 = 16;
-const THREAD_IS_TERMINATED_CLASS: u32 = 20;
-const THREAD_SUSPEND_COUNT_CLASS: u32 = 35;
-const THREAD_START_ADDRESS_CLASS: u32 = 9;
-const THREAD_BOOLEAN_BYTES: usize = 4;
-const THREAD_START_ADDRESS_BYTES: usize = 8;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
 const STATUS_WAIT_0: u64 = 0x0000_0100;
 const WAIT_MULTIPLE_LIMIT: u32 = 64;
@@ -393,8 +378,9 @@ fn dispatch_service(call: NtCall) -> u64 {
         cur.nt_apc_queue.request_delivery();
         return STATUS_SUCCESS;
     }
-    // Process/thread opens must precede the legacy unsupported-service guards
-    // below; this adapter owns the current-process NT identity path.
+    // The information-class services have one owner each; process/thread
+    // opens must precede the legacy unsupported-service guards below.
+    if let Some(result) = crate::nt_info::dispatch(call) { return result; }
     if let Some(result) = crate::nt_process_handles::dispatch(call) { return result; }
     if let Some(result) = crate::nt_process_memory::dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::WineSyscall { return crate::nt_wine_window::dispatch(call); }
@@ -439,7 +425,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         // this operation as a successful no-op on x86/x86_64.
         return STATUS_SUCCESS;
     }
-    if let Some(result) = crate::nt_tls::dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::NtGetContextThread {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -645,15 +630,6 @@ fn dispatch_service(call: NtCall) -> u64 {
             if let Some(status) = crate::nt_memory_args::range_entry_refusal(bytes) { return status; }
             index += 1;
         }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtSetSystemInformation {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 != 28 || call.args.a1 == 0 || call.args.a2 != 8 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        // Wine treats this as a compatibility no-op. The real clock/time
-        // adjustment owner remains the kernel timekeeper and privilege layer.
         return STATUS_SUCCESS;
     }
     if call.service == syscall::nt::NtService::NtSetSystemTime {
@@ -932,53 +908,6 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
     if let Some(result) = crate::nt_format::dispatch(call) { return result; }
     if let Some(result) = crate::nt_oem::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_system_info::dispatch(call) { return result; }
-    if let Ok(system) = nt::decode_system_information_ex(call) {
-        const SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES: u32 = 181;
-        const ARCHITECTURE_RECORD_BYTES: u32 = 4;
-        const ARCHITECTURE_RECORDS: u32 = 2;
-        const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || system.class != SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES || system.query == 0 || system.query_len < 8 { return STATUS_INVALID_PARAMETER; }
-        if uaccess::get_user_u64(system.query).is_err() { return STATUS_INVALID_PARAMETER; }
-        let required = ARCHITECTURE_RECORD_BYTES * ARCHITECTURE_RECORDS;
-        if let Some(return_length) = system.return_length {
-            if uaccess::put_user_u32(return_length.as_u64(), required).is_err() { return STATUS_INVALID_PARAMETER; }
-        }
-        if system.length < required { return STATUS_BUFFER_TOO_SMALL; }
-        let mut out = [0u8; 8];
-        out[0..4].copy_from_slice(&0x0007_8664u32.to_ne_bytes());
-        if uaccess::copy_to_user(system.info.as_u64(), &out).is_err() { return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if let Ok(system) = nt::decode_system(call) {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        const SYSTEM_BASIC_INFORMATION_CLASS: u32 = 0;
-        const SYSTEM_BASIC_INFORMATION_BYTES: u32 = 64;
-        if system.class != SYSTEM_BASIC_INFORMATION_CLASS { return STATUS_INVALID_INFO_CLASS; }
-        if system.length != SYSTEM_BASIC_INFORMATION_BYTES {
-            if let Some(return_length) = system.return_length {
-                if uaccess::put_user_u32(return_length.as_u64(), SYSTEM_BASIC_INFORMATION_BYTES).is_err() { return STATUS_INVALID_PARAMETER; }
-            }
-            return STATUS_INFO_LENGTH_MISMATCH;
-        }
-        let processors = cpu::count().max(1);
-        let affinity = if processors >= 64 { u64::MAX } else { (1u64 << processors) - 1 };
-        let mut out = [0u8; SYSTEM_BASIC_INFORMATION_BYTES as usize];
-        out[8..12].copy_from_slice(&(hal::PAGE_SIZE_BYTES as u32).to_le_bytes());
-        out[24..32].copy_from_slice(&0x1_0000u64.to_le_bytes());
-        out[32..40].copy_from_slice(&0x1_0000u64.to_le_bytes());
-        out[40..48].copy_from_slice(&hal::USER_VA_END.saturating_sub(1).to_le_bytes());
-        out[48..56].copy_from_slice(&affinity.to_le_bytes());
-        out[56] = processors.min(u8::MAX as u32) as u8;
-        if uaccess::copy_to_user(system.info.as_u64(), &out).is_err() { return STATUS_INVALID_PARAMETER; }
-        if let Some(return_length) = system.return_length {
-            if uaccess::put_user_u32(return_length.as_u64(), SYSTEM_BASIC_INFORMATION_BYTES).is_err() { return STATUS_INVALID_PARAMETER; }
-        }
-        return STATUS_SUCCESS;
-    }
-    if let Some(result) = crate::nt_priority::dispatch(call) { return result; }
     if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile | nt::NtService::OpenJobObject | nt::NtService::SetInformationDebugObject) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -1522,108 +1451,6 @@ fn dispatch_service(call: NtCall) -> u64 {
                     if uaccess::put_user_u64(return_length.as_u64(), bytes as u64).is_err() {
                         return STATUS_INVALID_PARAMETER;
                     }
-                }
-                STATUS_SUCCESS
-            }
-            NtObjectCall::QueryProcess { process, class, info, length, return_length } => {
-                if process != CURRENT_PROCESS || class != PROCESS_BASIC_INFORMATION_CLASS { return STATUS_INVALID_PARAMETER; }
-                if (length as usize) < PROCESS_BASIC_INFORMATION_BYTES { return STATUS_INVALID_PARAMETER; }
-                let mut out = [0u8; PROCESS_BASIC_INFORMATION_BYTES];
-                out[8..16].copy_from_slice(&cur.nt_peb().to_ne_bytes());
-                out[32..40].copy_from_slice(&(cur.tgid.load(core::sync::atomic::Ordering::Acquire) as u64).to_ne_bytes());
-                out[40..48].copy_from_slice(&(cur.parent_tid.load(core::sync::atomic::Ordering::Acquire) as u64).to_ne_bytes());
-                if uaccess::copy_to_user(info.as_u64(), &out).is_err() { return STATUS_INVALID_PARAMETER; }
-                if let Some(return_length) = return_length {
-                    if uaccess::put_user_u32(return_length.as_u64(), PROCESS_BASIC_INFORMATION_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                }
-                STATUS_SUCCESS
-            }
-            NtObjectCall::QueryThread { thread, class, info, length, return_length } => {
-                if class == THREAD_IS_IO_PENDING_CLASS {
-                    if (length as usize) != THREAD_BOOLEAN_BYTES || info.as_u64() == 0 { return STATUS_INFO_LENGTH_MISMATCH; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    let pending = if target.core.in_iowait.load(core::sync::atomic::Ordering::Acquire) { 1u32 } else { 0 };
-                    if uaccess::put_user_u32(info.as_u64(), pending).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_BOOLEAN_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class == THREAD_IS_TERMINATED_CLASS {
-                    if (length as usize) != THREAD_BOOLEAN_BYTES || info.as_u64() == 0 { return STATUS_INFO_LENGTH_MISMATCH; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    let terminated = if matches!(target.state(), sched::TaskState::Zombie) { 1u32 } else { 0 };
-                    if uaccess::put_user_u32(info.as_u64(), terminated).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_BOOLEAN_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class == THREAD_SUSPEND_COUNT_CLASS {
-                    if (length as usize) != THREAD_BOOLEAN_BYTES || info.as_u64() == 0 { return STATUS_INFO_LENGTH_MISMATCH; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    if uaccess::put_user_u32(info.as_u64(), target.nt_suspend_count.load(core::sync::atomic::Ordering::Acquire)).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_BOOLEAN_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class == THREAD_START_ADDRESS_CLASS {
-                    if (length as usize) < THREAD_START_ADDRESS_BYTES || info.as_u64() == 0 { return STATUS_INFO_LENGTH_MISMATCH; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    if uaccess::put_user_u64(info.as_u64(), target.nt_start_address()).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_START_ADDRESS_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class == THREAD_GROUP_INFORMATION_CLASS {
-                    if (length as usize) < THREAD_GROUP_INFORMATION_BYTES { return STATUS_INFO_LENGTH_MISMATCH; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    let mask = target.affinity_snapshot().low_word();
-                    let mut out = [0u8; THREAD_GROUP_INFORMATION_BYTES];
-                    out[..8].copy_from_slice(&mask.to_ne_bytes());
-                    if uaccess::copy_to_user(info.as_u64(), &out).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_GROUP_INFORMATION_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class == THREAD_AFFINITY_MASK_CLASS {
-                    if (length as usize) < THREAD_AFFINITY_MASK_BYTES || uaccess::put_user_u64(info.as_u64(), 0).is_err() { return STATUS_INVALID_PARAMETER; }
-                    let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                        Ok(target) => target, Err(error) => return error,
-                    };
-                    let affinity = target.affinity_snapshot().low_word();
-                    if uaccess::put_user_u64(info.as_u64(), affinity).is_err() { return STATUS_INVALID_PARAMETER; }
-                    if let Some(return_length) = return_length {
-                        if uaccess::put_user_u32(return_length.as_u64(), THREAD_AFFINITY_MASK_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-                    }
-                    return STATUS_SUCCESS;
-                }
-                if class != THREAD_BASIC_INFORMATION_CLASS || (length as usize) < THREAD_BASIC_INFORMATION_BYTES { return STATUS_INVALID_PARAMETER; }
-                let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-                    Ok(target) => target, Err(error) => return error,
-                };
-                if !target.is_nt_personality() { return STATUS_INVALID_HANDLE; }
-                let mut out = [0u8; THREAD_BASIC_INFORMATION_BYTES];
-                if let Some(status) = target.nt_native_thread.lock().result { out[..4].copy_from_slice(&status.to_ne_bytes()); }
-                out[8..16].copy_from_slice(&target.nt_teb().to_ne_bytes());
-                out[16..24].copy_from_slice(&(target.tgid.load(core::sync::atomic::Ordering::Acquire) as u64).to_ne_bytes());
-                out[24..32].copy_from_slice(&(target.tid as u64).to_ne_bytes());
-                if uaccess::copy_to_user(info.as_u64(), &out).is_err() { return STATUS_INVALID_PARAMETER; }
-                if let Some(return_length) = return_length {
-                    if uaccess::put_user_u32(return_length.as_u64(), THREAD_BASIC_INFORMATION_BYTES as u32).is_err() { return STATUS_INVALID_PARAMETER; }
                 }
                 STATUS_SUCCESS
             }
