@@ -1,4 +1,9 @@
 //! Per-thread native NT user-callback continuation stack.
+//!
+//! Module manifest: `chain.rs` is the synchronous callback chain (`31fd`).
+
+#[path = "nt_callback/chain.rs"]
+pub mod chain;
 
 use alloc::vec::Vec;
 
