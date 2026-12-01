@@ -140,12 +140,8 @@ impl ShowHost for Live {
     fn win_event(&mut self, event: u32, hwnd: u64) { crate::nt_wine_window::hook_raw::kernel::notify_window_event(event, hwnd); }
     fn active(&mut self) -> Option<u64> { with_entry(|e| e.state.active_window()).flatten().map(|w| w.raw() as u64) }
     fn activate_other(&mut self, hwnd: u64) {
-        let Some(next) = with_entry(|e| {
-            let next = e.state.activation_successor(id(hwnd)?)?;
-            e.state.compositor_focus(next, true).ok()?;
-            e.foreground = e.state.active_window().is_some();
-            Some(next)
-        }).flatten() else { return; };
+        let Some(next) = with_entry(|e| e.state.activation_successor(id(hwnd)?)).flatten() else { return; };
+        if !super::super::activation::activate_for_current(next, false) { return; }
         let _ = bridge::publish_position_current(next.raw() as u64, None, true);
     }
     fn take_need_size(&mut self, hwnd: u64) -> bool { with_window(hwnd, |s, w| Some(s.take_need_size(w))).unwrap_or(false) }

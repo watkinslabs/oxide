@@ -135,7 +135,7 @@ pub(super) fn is_key_repeat(state: &WindowManager, record: &Record) -> bool {
 }
 
 pub(super) fn apply_event(
-    state: &mut WindowManager, keys: &mut SysKeyLatch, positions: &mut Vec<crate::nt_window::position::RemotePosition>, record: &Record,
+    state: &mut WindowManager, keys: &mut SysKeyLatch, sent: &mut crate::nt_window::send::Queue, record: &Record,
     pointer: impl FnOnce(&mut WindowManager, WindowId, i32, i32, u32, i32, i32) -> bool,
 ) -> bool {
     if record.validate().is_err() { return false; }
@@ -147,7 +147,7 @@ pub(super) fn apply_event(
             let Ok(rect) = wire::Rect::decode_window(p) else { return false; };
             let next = WindowRect { left: rect.x, top: rect.y,
                 right: rect.x + rect.width as i32, bottom: rect.y + rect.height as i32 };
-            crate::nt_window::position::queue_compositor(state, positions, id, next)
+            crate::nt_window::position::queue_compositor(state, sent, id, next)
         }
         // The display has lost pixels it cannot restore from what it retains.
         // The rectangle is stated in the window's own coordinates and becomes
@@ -322,18 +322,20 @@ mod live {
     pub(crate) fn handle_event(group: &Arc<ThreadGroup>, record: &Record) -> bool {
         let (accepted, wait) = {
             let mut entries = super::super::GUI.lock();
-            let Some(entry) = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
+            let Some(index) = entries.iter().position(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
+            let entry = &mut entries[index];
             // A held key that repeats is a repeat only while the session wants
             // repeats; the first press and every release are never dropped.
             if is_key_repeat(&entry.state, record) && !super::super::keyboard_auto_repeat() { return false; }
-            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.remote_positions, record, |state, id, x, y, buttons, wheel, hwheel| {
+            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, |state, id, x, y, buttons, wheel, hwheel| {
                 state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
             });
-            if accepted && record.header.opcode == Opcode::Focus { entry.foreground = entry.state.active_window().is_some(); }
+            let wait = Arc::clone(&entry.wait);
+            if accepted && record.header.opcode == Opcode::Focus { crate::nt_window::activation::sync_locked(&mut entries, index); }
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
             if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Text | Opcode::Pointer) { super::super::note_user_input(); }
-            (accepted, Arc::clone(&entry.wait))
+            (accepted, wait)
         };
         // The display is short of pixels it asked for, not waiting on an
         // application that chose to draw: the coalescing window that batches an

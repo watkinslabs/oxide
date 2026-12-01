@@ -23,6 +23,9 @@ pub(crate) const WM_WINE_TRACKMOUSEEVENT: u32 = 0x8000_000c;
 pub(crate) const WM_WINE_SETPIXELFORMAT: u32 = 0x8000_000d;
 /// Range reserved for the display driver's own messages.
 pub(crate) const WM_WINE_FIRST_DRIVER_MSG: u32 = 0x8000_1000;
+/// The display driver's configure: geometry the compositor gave a window,
+/// applied by the window's own thread. Carries a `WINDOWPOS` record.
+pub(crate) const WM_WINE_DISPLAY_CONFIGURE: u32 = WM_WINE_FIRST_DRIVER_MSG;
 pub(crate) const WM_WINE_CLIPCURSOR: u32 = 0x8000_1ff0;
 pub(crate) const WM_WINE_SETCURSOR: u32 = 0x8000_1ff1;
 pub(crate) const WM_WINE_LAST_DRIVER_MSG: u32 = 0x8000_1fff;
@@ -38,6 +41,8 @@ pub(crate) enum Internal {
     Destroy,
     /// `lParam` is the sender's `WINDOWPOS`.
     SetWindowPos,
+    /// The `WINDOWPOS` record is the compositor's geometry for the window.
+    DisplayConfigure,
     Show { command: u32 },
     SetParent { parent: u64 },
     /// SetWindowLongPtr as a Unicode caller, the offset and width packed in wParam.
@@ -72,6 +77,7 @@ pub(crate) const fn classify(msg: u32, wparam: u64, lparam: u64) -> Internal {
         // Pixel formats are held per device context; no window carries one
         // for this message to record, and its answer is 0.
         WM_WINE_SETPIXELFORMAT => Internal::Answer(0),
+        WM_WINE_DISPLAY_CONFIGURE => Internal::DisplayConfigure,
         // No host reports window-state changes; the message answers 0 once
         // there is nothing to apply.
         WM_WINE_WINDOW_STATE_CHANGED => Internal::Answer(0),
@@ -80,7 +86,7 @@ pub(crate) const fn classify(msg: u32, wparam: u64, lparam: u64) -> Internal {
         WM_WINE_CLIPCURSOR => Internal::Answer(1),
         // A cursor change is never queued as an ordinary message.
         WM_WINE_SETCURSOR => Internal::Answer(0),
-        // Driver messages go to a driver; none sits behind this display.
+        // The display's other driver messages have no work behind them.
         WM_WINE_FIRST_DRIVER_MSG..=WM_WINE_LAST_DRIVER_MSG => Internal::Answer(0),
         // An unknown internal message answers 0.
         _ => Internal::Answer(0),
@@ -109,6 +115,17 @@ pub(crate) fn windowpos_args(bytes: &[u8; WINDOWPOS_BYTES]) -> [u64; 7] {
     let quad = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
     let word = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes")));
     [quad(0), quad(8), word(16), word(20), word(24), word(28), word(32)]
+}
+
+/// Encode the position owner's arguments as the `WINDOWPOS` record a
+/// cross-thread WM_WINE_SETWINDOWPOS carries; `windowpos_args` inverts it.
+/// # C: O(1)
+pub(crate) fn windowpos_bytes(args: &[u64; 7]) -> [u8; WINDOWPOS_BYTES] {
+    let mut bytes = [0u8; WINDOWPOS_BYTES];
+    bytes[..8].copy_from_slice(&args[0].to_le_bytes());
+    bytes[8..16].copy_from_slice(&args[1].to_le_bytes());
+    for (index, at) in [16, 20, 24, 28, 32].into_iter().enumerate() { bytes[at..at + 4].copy_from_slice(&(args[index + 2] as u32).to_le_bytes()); }
+    bytes
 }
 
 /// Decode the low-level hook record: the hook handle and the lParam it is

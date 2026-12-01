@@ -2,6 +2,7 @@
 //! failure answers zero and names a LastError, success keeps the caller's.
 use ipc::win32_window::LongPtrError;
 
+pub(crate) const ERROR_ACCESS_DENIED: u32 = 5;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
 pub(crate) const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 pub(crate) const ERROR_INVALID_INDEX: u32 = 1413;
@@ -16,6 +17,8 @@ pub(crate) const fn win32_error(error: LongPtrError) -> u32 {
         LongPtrError::InvalidSize => ERROR_INVALID_PARAMETER,
         LongPtrError::NoMemory => ERROR_NOT_ENOUGH_MEMORY,
         LongPtrError::OwnerTransaction => ERROR_CALL_NOT_IMPLEMENTED,
+        LongPtrError::AccessDenied => ERROR_ACCESS_DENIED,
+        LongPtrError::InvalidParameter => ERROR_INVALID_PARAMETER,
     }
 }
 

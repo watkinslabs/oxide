@@ -2,11 +2,14 @@
 use super::*;
 use ipc::win32_window::LongPtrError;
 
-/// Atomically replace a procedure and its A/W encoding under the canonical GUI lock.
-/// # C: O(N_process_gui_states + N_windows)
-/// # Lk: GUI; # Ctx: task; # Sleeps: no
+/// The one SetWindowLong entry: style and parent-slot offsets go to their
+/// owner transaction (`style_long`); every other field, a procedure and its
+/// A/W encoding included, is replaced under the canonical GUI lock.
+/// # C: O(N_process_gui_states + N_windows), plus procedure calls for a style
+/// # Lk: GUI; # Ctx: task; # Sleeps: for a style or parent-slot offset
 pub(crate) fn set_window_long_with_encoding_for_current(hwnd: u64, offset: i32, width: usize,
     value: u64, unicode: bool) -> Result<u64, LongPtrError> {
+    if super::style_long::claims(offset) { return super::style_long::set_for_current(hwnd, offset, width, value); }
     let current = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(LongPtrError::InvalidWindow)?;
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
     let mut entries = GUI.lock();

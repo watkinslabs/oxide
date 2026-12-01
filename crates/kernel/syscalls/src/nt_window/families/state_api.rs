@@ -116,15 +116,7 @@ pub(crate) fn foreground_window() -> u64 {
 
 /// Make one window's process the foreground one and activate the window.
 /// # C: O(N_processes + N_windows)
-pub(crate) fn set_foreground_window(hwnd: u64) -> bool {
-    let Some(window) = id(hwnd) else { return false; };
-    let tid = sched::live::current().map_or(0, |task| task.tid as u64);
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let Some(index) = entries.iter().position(|entry| entry.state.get(window).is_some()) else { return false; };
-    for (position, entry) in entries.iter_mut().enumerate() { entry.foreground = position == index; }
-    entries[index].state.set_focus(tid, Some(window)).is_ok()
-}
+pub(crate) fn set_foreground_window(hwnd: u64) -> bool { super::super::activation::set_foreground_window(hwnd) }
 
 /// The windows a thread-information query reports for the calling thread.
 /// # C: O(N_processes + N_windows)

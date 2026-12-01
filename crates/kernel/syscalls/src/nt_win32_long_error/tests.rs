@@ -7,6 +7,8 @@ fn every_owner_error_names_one_win32_error() {
     assert_eq!(win32_error(LongPtrError::InvalidSize), 87);
     assert_eq!(win32_error(LongPtrError::NoMemory), 8);
     assert_eq!(win32_error(LongPtrError::OwnerTransaction), 120);
+    assert_eq!(win32_error(LongPtrError::AccessDenied), 5);
+    assert_eq!(win32_error(LongPtrError::InvalidParameter), 87);
 }
 
 #[test]

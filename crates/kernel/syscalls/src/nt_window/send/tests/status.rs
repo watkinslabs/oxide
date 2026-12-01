@@ -1,7 +1,7 @@
 //! Sent-class status remains set until all queued work for that target drains.
 use super::*;
 use ipc::win32_window::queue_status::{QS_SENDMESSAGE,QS_KEY};
-fn message(hwnd:u64)->Message{Message{hwnd,message:0x400,wparam:0,lparam:0}}
+fn message(hwnd:u64)->Message{Message{hwnd,message:0x400,wparam:0,lparam:0,record:None}}
 #[test]
 fn status_is_per_target_and_queries_clear_only_requested_changes(){
     let mut queue=Queue::new();queue.admit(1,2,message(7)).unwrap();queue.admit(1,3,message(8)).unwrap();

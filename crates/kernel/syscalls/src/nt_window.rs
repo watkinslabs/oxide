@@ -50,6 +50,12 @@ mod default_paint;
 use owner::new_entry;
 #[path = "nt_window/control.rs"]
 mod control;
+// The one activation owner: active window and foreground process.
+#[path = "nt_window/activation.rs"]
+pub(crate) mod activation;
+// SetWindowLong's style and parent-slot owner transaction.
+#[path = "nt_window/style_long.rs"]
+mod style_long;
 pub(crate) mod control_color;
 pub(crate) mod paint;
 // Window-procedure calls through the synchronous callback (`31fd`).
@@ -131,7 +137,7 @@ const STATUS_ALERTED: u64 = 0x0000_0101;
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
-    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
+    positions: Vec<position::InFlight>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
     /// Client procedure array user32 published, and whether the builtin
     /// classes it names have already been registered for this process.
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
@@ -173,7 +179,7 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win
     last_click: Option<ipc::win32_window::hardware::ClickRecord>,
     /// The 16-bit thunk-lock callback the client registered, and the
     /// per-thread DPI awareness contexts overriding the process one.
-    thunk_lock: u64, thread_dpi: Vec<(u64, u32)> }
+    thunk_lock: u64 }
 static GUI: Spinlock<Vec<GuiEntry>, GuiLockClass> = Spinlock::new(Vec::new());
 #[cfg(target_os = "oxide-kernel")]
 static USER_ATOMS: Spinlock<ipc::win32_window::UserAtomTable, GuiLockClass> = Spinlock::new(ipc::win32_window::UserAtomTable::new());

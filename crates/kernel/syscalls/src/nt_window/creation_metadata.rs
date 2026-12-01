@@ -14,7 +14,7 @@ pub(crate) fn window_call_context_current(hwnd: u64) -> Option<(ipc::win32_windo
 
 /// Record the creation styles, DPI awareness context, encoding, instance and owner. A window is created
 /// hidden: WS_VISIBLE stays out of the record until the creation show sets it.
-/// # C: O(processes + windows); # Sleeps: no
+/// # C: O(processes + windows); # Sleeps: usercopy (thread DPI word)
 pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
     let style = style & !ipc::win32_window::styles::WS_VISIBLE;
     let dpi_context = super::creation_dpi_context_for_current();
