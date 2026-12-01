@@ -304,7 +304,7 @@ fn persist_xattr_entries(inode: &Inode, entries: &[(alloc::string::String, Vec<u
 {
     if let Some((st, ino)) = ext4_state_of(inode) {
         let ctime = vfs::inode_times::current_time(inode, vfs::inode_times::realtime_now_ns());
-        let update = crate::xattr::XattrUpdate { mode: None, ctime };
+        let update = crate::xattr::XattrUpdate { mode: None, flags: None, ctime };
         st.mount.store_xattrs_with_update(ino, entries, Some(update), || {
             inode.set_times(None, None, ctime).map_err(|_| crate::MountError::BadBlock)
         }).map_err(xattr_error_from_mount)?;

@@ -1,6 +1,7 @@
 // Module manifest:
 // - `ids`: ext4<->VFS inode id tagging helpers.
 // - `data`: per-inode private state shared across inode kinds.
+// - `state_flags`: the one ext4 i_flags -> VFS inode-state translation.
 // - `regular`: regular-file inode/file/mapping ops + builder + seek tests.
 // - `fallocate`: `ext4_fallocate` mode dispatch + ext4's `inode_newsize_ok` policy.
 // - `special`: directory/symlink/device inode/file ops + builder.
@@ -12,6 +13,7 @@
 
 mod ids;
 mod data;
+mod state_flags;
 mod dio;
 mod dax;
 mod links;

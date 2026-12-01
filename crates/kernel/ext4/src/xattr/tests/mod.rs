@@ -136,3 +136,39 @@ fn external_xattr_name_preserves_non_utf8_suffix_bytes() {
     assert_eq!(&blk[name_start..name_start + raw_suffix.len()], raw_suffix);
     assert_eq!(decode_block(&blk).unwrap(), entries);
 }
+
+#[test]
+fn encryption_context_and_inode_flag_publish_together() {
+    use alloc::sync::Arc;
+    use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+    use sync::TaskList;
+
+    const IMAGE: &[u8] = include_bytes!("../../../tests/mini.img");
+    const SECTOR: u32 = 512;
+    let blocks = (IMAGE.len() / SECTOR as usize) as u64;
+    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
+    let mut write = BlockRequest {
+        op: BlockOp::Write,
+        start_block: 0,
+        len_blocks: blocks as u32,
+        buffer: IMAGE.to_vec(),
+        ..Default::default()
+    };
+    disk.submit_sync(&mut write).unwrap();
+    let device: Arc<dyn BlockDevice> = disk;
+    let mount = Mount::open(device).unwrap();
+    let ino = mount.create_file(2, b"encrypted", 0o600, 0, 0).unwrap();
+    let old = mount.read_inode(ino).unwrap().i_flags;
+    let entries = alloc::vec![(ENCRYPTION_CONTEXT_KEY.to_string(), alloc::vec![2u8; 40])];
+    let update = XattrUpdate {
+        mode: None,
+        flags: Some(old | crate::inode::flags::EXT4_ENCRYPT_FL),
+        ctime: vfs::Timespec64::ZERO,
+    };
+    mount.store_xattrs_with_update(ino, &entries, Some(update), || Ok(())).unwrap();
+
+    assert_ne!(mount.read_inode(ino).unwrap().i_flags & crate::inode::flags::EXT4_ENCRYPT_FL, 0);
+    let stored = vfs::SimpleXattrs::new();
+    mount.load_xattrs(ino, &stored).unwrap();
+    assert_eq!(stored.get(ENCRYPTION_CONTEXT_KEY), Some(alloc::vec![2u8; 40]));
+}

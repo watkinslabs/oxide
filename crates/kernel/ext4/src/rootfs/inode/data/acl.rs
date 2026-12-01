@@ -24,7 +24,7 @@ pub(crate) fn set_inode_acl(inode: &Inode, ty: AclType, acl: Option<Vec<AclEntry
         entries.push((ty.xattr_name().into(), value));
     }
     let ctime = vfs::inode_times::current_time(inode, vfs::inode_times::realtime_now_ns());
-    let projection = crate::xattr::XattrUpdate { mode: update.mode, ctime };
+    let projection = crate::xattr::XattrUpdate { mode: update.mode, flags: None, ctime };
     let result = state.mount.store_xattrs_with_update(ino, &entries, Some(projection), || {
         if let Some(mode) = update.mode { inode.set_perm(mode).map_err(|_| crate::MountError::BadBlock)?; }
         inode.set_times(None, None, ctime).map_err(|_| crate::MountError::BadBlock)?;

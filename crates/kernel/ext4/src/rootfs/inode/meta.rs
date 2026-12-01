@@ -7,11 +7,9 @@ use crate::extent_rw::meta::InodeMetaUpdate;
 use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME};
 
 // ext4 on-disk `i_flags` (@0x20) bits — IDENTICAL to the `FS_*_FL` chattr view.
-use crate::inode::flags::{EXT4_APPEND_FL, EXT4_IMMUTABLE_FL, EXT4_NOATIME_FL, EXT4_SYNC_FL};
-use crate::inode::flags::EXT4_JOURNAL_DATA_FL;
+use crate::inode::flags::{EXT4_ENCRYPT_FL, EXT4_IMMUTABLE_FL,
+    EXT4_JOURNAL_DATA_FL, EXT4_VERITY_FL};
 const EXT4_EXTENTS_FL:   u32 = 0x0008_0000;
-const EXT4_ENCRYPT_FL:   u32 = 0x0000_0800;
-const EXT4_VERITY_FL:    u32 = 0x0010_0000;
 const EXT4_INLINE_DATA_FL: u32 = 0x1000_0000;
 const EXT4_DAX_FL:       u32 = vfs::inode::FS_DAX_FL;
 const EXT4_PROJINHERIT_FL: u32 = FS_PROJINHERIT_FL;
@@ -183,14 +181,8 @@ pub(crate) fn ext4_fileattr_set(inode: &Inode, fa: &FileAttr) -> KResult<()> {
     set_cached_raw_flags(inode, new);
     vfs::inode::inode_inc_iversion(inode);
     inode.set_times(None, None, ctime)?;
-    let mut s = inode.i_flags()
-        & !(vfs::S_IMMUTABLE | vfs::S_APPEND | vfs::S_NOATIME | vfs::S_SYNC | vfs::inode::S_DAX);
-    if new & EXT4_IMMUTABLE_FL != 0 { s |= vfs::S_IMMUTABLE; }
-    if new & EXT4_APPEND_FL    != 0 { s |= vfs::S_APPEND; }
-    if new & EXT4_NOATIME_FL   != 0 { s |= vfs::S_NOATIME; }
-    if new & EXT4_SYNC_FL      != 0 { s |= vfs::S_SYNC; }
-    if st.mount.inode_dax_enabled(inode.i_mode(), new) { s |= vfs::inode::S_DAX; }
-    inode.set_i_flags(s);
+    let dax = st.mount.inode_dax_enabled(inode.i_mode(), new);
+    inode.set_i_flags(super::state_flags::merge(inode.i_flags(), new, dax));
     ext4_fileattr_setproject(&st, inode, ino, fa.fsx_projid)?;
     Ok(())
 }

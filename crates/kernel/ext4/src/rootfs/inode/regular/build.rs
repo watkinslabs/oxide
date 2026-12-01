@@ -41,7 +41,7 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
         .nlink(nlink)
         .owner(uid, gid)
         .projid(projid)
-        .i_flags(if dax { vfs::inode::S_DAX } else { 0 })
+        .i_flags(crate::rootfs::inode::state_flags::from_raw(_raw_flags, dax))
         .generation(generation)
         .times(times.atime, times.mtime, times.ctime)
         .mapping(mapping)
