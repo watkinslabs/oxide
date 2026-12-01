@@ -43,7 +43,6 @@ pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lpara
             0
         }
         PopupProcAction::ReportMenu => menu_of_window(hwnd),
-        PopupProcAction::Default => crate::nt_window::dispatch(syscall::nt::NtCall { service: syscall::nt::NtService::DefaultWindowProc,
-            args: syscall::SyscallArgs { a0: hwnd, a1: message as u64, a2: wparam, a3: lparam, a4: 0, a5: 0 } }).unwrap_or(0),
+        PopupProcAction::Default => crate::nt_window::def_window_proc_for_current(hwnd, message, wparam, lparam as i64),
     }
 }

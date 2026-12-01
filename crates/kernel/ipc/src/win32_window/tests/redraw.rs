@@ -146,8 +146,7 @@ fn deferring_a_paint_to_the_default_handler_still_clears_the_damage() {
     assert!(matches!(first, QueueResult::Message(m) if m.message == WM_PAINT));
 
     // What default handling asks for, and what the kernel then performs.
-    assert_eq!(crate::win32_window::default_window_proc(WM_PAINT),
-        crate::win32_window::DefaultWindowResult::ValidatePaint);
+    assert_eq!(state.default_action(id, WM_PAINT, 0, 0), Some(crate::win32_window::DefaultAction::Paint));
     state.begin_paint(id).unwrap();
     state.end_paint(id).unwrap();
 

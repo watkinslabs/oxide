@@ -88,10 +88,12 @@ use alloc::vec;
 
     #[test]
     fn default_window_proc_exposes_close_and_client_hit_test_policy() {
-        assert_eq!(default_window_proc(WM_CLOSE), DefaultWindowResult::RequestDestroy);
-        assert_eq!(default_window_proc(WM_NCHITTEST), DefaultWindowResult::Return(HTCLIENT as i64));
-        assert_eq!(default_window_proc(WM_DESTROY), DefaultWindowResult::Return(0));
-        assert_eq!(default_window_proc(WM_NCACTIVATE), DefaultWindowResult::Return(1));
+        let mut manager = WindowManager::new();
+        let id = manager.create(7, None, 0x1000).unwrap();
+        manager.set_rect(id, WindowRect { left: 10, top: 20, right: 110, bottom: 120 }).unwrap();
+        assert_eq!(manager.default_action(id, WM_CLOSE, 0, 0), Some(DefaultAction::Destroy));
+        assert_eq!(manager.default_action(id, WM_DESTROY, 0, 0), None);
+        assert_eq!(manager.default_action(id, WM_NCACTIVATE, 1, 0), Some(DefaultAction::NonclientActivate { active: true }));
     }
 
     #[test]
@@ -103,11 +105,13 @@ use alloc::vec;
 
     #[test]
     fn default_hit_test_uses_canonical_window_bounds() {
-        let rect = WindowRect { left: 10, top: 20, right: 110, bottom: 120 };
+        let mut manager = WindowManager::new();
+        let id = manager.create(7, None, 0x1000).unwrap();
+        manager.set_rect(id, WindowRect { left: 10, top: 20, right: 110, bottom: 120 }).unwrap();
         let inside = ((40u16 as u64) | ((60u16 as u64) << 16)) as i64;
         let outside = ((9u16 as u64) | ((60u16 as u64) << 16)) as i64;
-        assert_eq!(default_window_proc_for_rect(WM_NCHITTEST, rect, inside), DefaultWindowResult::Return(HTCLIENT as i64));
-        assert_eq!(default_window_proc_for_rect(WM_NCHITTEST, rect, outside), DefaultWindowResult::Return(HTNOWHERE as i64));
+        assert_eq!(manager.default_action(id, WM_NCHITTEST, 0, inside), Some(DefaultAction::NonclientHitTest { fallback: HTCLIENT as i64 }));
+        assert_eq!(manager.default_action(id, WM_NCHITTEST, 0, outside), Some(DefaultAction::NonclientHitTest { fallback: HTNOWHERE as i64 }));
     }
 
     #[test]

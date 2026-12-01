@@ -23,7 +23,7 @@ Each stage makes one owner for a responsibility, implements that owner's whole r
 
 | Status | Stage | Owner after stage | Replaces | Coverage gate |
 |---|---|---|---|---|
-| IN-PROGRESS | R1 default window procedure | ipc `win32_window/def_proc.rs` decision + syscalls `nt_window/def_window_proc.rs` executor | raw_callback DefWindowProc special cases, dispatch DefaultProc preamble + lock arm, rect_query `default_proc_state`, ipc `default_window_proc`/`_for_rect`, menu bar default entry | every message of the reference default procedure decided explicitly |
+| DONE (B3717) | R1 default window procedure | ipc `win32_window/def_proc.rs` decision + syscalls `nt_window/def_window_proc.rs` executor | raw_callback DefWindowProc special cases, dispatch DefaultProc preamble + lock arm, rect_query `default_proc_state`, ipc `default_window_proc`/`_for_rect`, menu bar default entry | every message of the reference default procedure decided explicitly |
 | OPEN | R2 message layer (send/post/dispatch/retrieval, hooks) | per ownership map | trap vs raw duplicate paths | |
 | OPEN | R3 painting / update regions / RedrawWindow | | | |
 | OPEN | R4 NT information services (process, thread, system query/set) | one class table per service | partial per-class arms in nt_process_handles, nt_process_info_policy, nt_dispatch, nt_priority, nt_system_info | every reference class decided (implemented, or the reference's own NOT_IMPLEMENTED/INVALID_INFO_CLASS) |

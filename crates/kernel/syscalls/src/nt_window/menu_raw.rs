@@ -49,3 +49,5 @@ pub(crate) use live::get_menu_info;
 mod live;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use live::route;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use live::cancel_mode as cancel_mode_for_current;

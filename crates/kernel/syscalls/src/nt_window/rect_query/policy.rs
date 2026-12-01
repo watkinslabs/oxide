@@ -47,20 +47,6 @@ fn offset(rect: ipc::win32_window::WindowRect, dx: i32, dy: i32) -> ipc::win32_w
     }
 }
 
-/// WM_NCHITTEST carries a screen point even for a child. Use the screen
-/// rectangle query so every ancestor contributes its client origin once.
-/// # C: O(N_windows)
-pub(crate) fn default_proc_state(state: &ipc::win32_window::WindowManager, hwnd: u32,
-    message: u32, lparam: i64) -> ipc::win32_window::DefaultWindowResult {
-    use ipc::win32_window::{default_window_proc, default_window_proc_for_rect, WindowId};
-    if message == ipc::win32_window::WM_NOTIFYFORMAT {
-        let unicode = WindowId::from_raw(hwnd).and_then(|window| state.get(window)).is_none_or(|record| record.unicode);
-        return ipc::win32_window::DefaultWindowResult::Return(ipc::win32_window::default_notify_format(unicode));
-    }
-    let rect = WindowId::from_raw(hwnd).and_then(|window| query_state(state, window, RectKind::Window, 0, 0));
-    rect.map_or_else(|| default_window_proc(message), |rect| default_window_proc_for_rect(message, rect, lparam))
-}
-
 /// Child rectangles are parent-client-relative, so a screen result adds the
 /// parent chain's client origin from the canonical mapping owner. A client
 /// result stays local `[0,width]x[0,height]` unless the screen form is asked

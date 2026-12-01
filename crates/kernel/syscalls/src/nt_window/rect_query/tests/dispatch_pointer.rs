@@ -1,6 +1,6 @@
 //! Desktop input, default hit testing and retrieval must agree on coordinates.
 use super::*;
-use ipc::win32_window::{DefaultWindowResult, MessageFilter, WindowManager, WindowRect, WindowPosition,
+use ipc::win32_window::{DefaultAction, MessageFilter, WindowManager, WindowRect, WindowPosition,
     WS_VISIBLE, SWP_NOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, HTCLIENT, HTNOWHERE};
 use ipc::win32_window::styles::WS_CHILD;
 use ipc::win32_window::hardware::{self, MouseContext, MouseOutcome};
@@ -26,7 +26,7 @@ fn child_click_survives_default_hit_test_and_retrieval_after_ancestor_moves() {
             let filter = MessageFilter { hwnd: Some(button), first: expected, last: expected };
             let queued = state.peek_for_thread(7, MessageFilter { hwnd: None, ..filter }, true).unwrap();
             assert_eq!(queued.hwnd, Some(dialog));
-            let DefaultWindowResult::Return(hit) = default_proc_state(&state, button.raw(), WM_NCHITTEST, queued.lparam)
+            let Some(DefaultAction::NonclientHitTest { fallback: hit }) = state.default_action(button, WM_NCHITTEST, 0, queued.lparam)
                 else { panic!("hit test must return a code") };
             assert_eq!(hit, HTCLIENT as i64, "screen click must hit a child after ancestor movement");
             let context = MouseContext { hit_test: hit as i32, client_origin: state.client_origin(button).unwrap(),
@@ -42,8 +42,8 @@ fn child_click_survives_default_hit_test_and_retrieval_after_ancestor_moves() {
         let screen = query_state(&state, button, RectKind::Window, 0, 0).unwrap();
         for (x, y) in [(screen.right, screen.top), (screen.left, screen.bottom), (screen.left - 1, screen.top)] {
             let point = ((y as u16 as u32) << 16 | x as u16 as u32) as i64;
-            assert_eq!(default_proc_state(&state, button.raw(), WM_NCHITTEST, point),
-                DefaultWindowResult::Return(HTNOWHERE as i64));
+            assert_eq!(state.default_action(button, WM_NCHITTEST, 0, point),
+                Some(DefaultAction::NonclientHitTest { fallback: HTNOWHERE as i64 }));
         }
     }
 }

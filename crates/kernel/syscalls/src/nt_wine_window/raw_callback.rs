@@ -84,26 +84,9 @@ pub(super) fn message_call(a: &[u64; 17]) -> u64 {
         callback_type = WINE_DEF_WINDOW_PROC;
     }
     if callback_type == WINE_DEF_WINDOW_PROC {
-        if message == WM_NCCREATE { return (lparam != 0) as u64; }
-        if message == WM_NCDESTROY { return STATUS_SUCCESS; }
-        // WM_NCHITTEST is not answered here: the canonical default window
-        // procedure answers it, and it is the only one that knows about the
-        // menu bar's band of the nonclient area.
-        if message == WM_NCACTIVATE { return 1; }
-        if message == WM_SETTEXT {
-            return win_bool(native(NtService::SetWindowText, SyscallArgs { a0: hwnd, a1: lparam, a2: 0, a3: 0, a4: 0, a5: 0 }));
-        }
-        if message == WM_GETTEXT {
-            return native(NtService::GetWindowText, SyscallArgs { a0: hwnd, a1: lparam, a2: wparam, a3: 0, a4: 0, a5: 0 });
-        }
-        if message == WM_GETTEXTLENGTH { return crate::nt_window::window_text_length_for_current(hwnd).unwrap_or(STATUS_INVALID_PARAMETER); }
-        return native(NtService::DefaultWindowProc, SyscallArgs { a0: hwnd, a1: message, a2: wparam, a3: lparam, a4: 0, a5: 0 });
+        return crate::nt_window::def_window_proc_for_current(hwnd, message as u32, wparam, lparam as i64);
     }
     if callback_type != WINE_CALL_WINDOW_PROC { return STATUS_NOT_IMPLEMENTED; }
     super::initialize_window_proc_params(a[4], hwnd, message, wparam, lparam,
                                          ansi as u64)
-}
-
-fn native(service: NtService, args: SyscallArgs) -> u64 {
-    crate::nt_window::dispatch(NtCall { service, args }).unwrap_or(STATUS_INVALID_PARAMETER)
 }
