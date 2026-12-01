@@ -250,9 +250,22 @@ impl Mount {
         ]))
     }
 
+    pub(crate) fn clear_legacy_orphan_head(&self) -> Result<(), MountError> {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
+            let offset = m.superblock_offset();
+            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
+            if sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4] == [0; 4] {
+                return Ok(());
+            }
+            sb[SB_OFF_LAST_ORPHAN..SB_OFF_LAST_ORPHAN + 4].fill(0);
+            crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
+            m.metadata_write(offset, &sb)
+        })
+    }
+
     /// Reclaim every inode left on the orphan list by an interrupted update.
     /// # C: O(N_orphans × N_extents)
-    pub fn orphan_cleanup(&self) -> Result<(), MountError> {
+    pub(crate) fn orphan_cleanup(&self) -> Result<(), MountError> {
         let mut remaining = self.sb.inodes_count;
         let mut configured = false;
         loop {
