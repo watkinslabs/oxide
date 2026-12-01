@@ -90,6 +90,26 @@ pub(super) fn consume_inode_pa_block(pa: &Arc<InodePrealloc>, logical: u32, want
 }
 
 impl Mount {
+    /// Trim a normalized request to the live inode PAs immediately beside the
+    /// caller's original logical start. Closed PAs are no longer lookup
+    /// candidates and therefore do not bound a new logical reservation.
+    /// # C: O(N inode PAs)
+    pub(crate) fn adjust_inode_prealloc_range(&self, ino: u32, logical: u32,
+        start: u64, end: u64) -> (u64, u64) {
+        let mut state = self.state.lock();
+        prune(&mut state.inode_prealloc);
+        let mut left = start;
+        let mut right = end;
+        for pa in state.inode_prealloc.get(&ino).into_iter().flatten() {
+            if pa.closed.load(Ordering::Acquire) { continue; }
+            let pa_start = u64::from(pa.logical_start);
+            let pa_end = pa_start.saturating_add(pa.blocks.len() as u64);
+            if pa_end <= u64::from(logical) { left = left.max(pa_end); }
+            if pa_start > u64::from(logical) { right = right.min(pa_start); }
+        }
+        (left.min(u64::from(logical)), right.max(u64::from(logical) + 1))
+    }
+
     /// Retain the exact PA identity before releasing the lookup index. Pressure
     /// cannot reclaim its mask until this allocation context ends. # C: O(N PAs + request)
     pub(crate) fn peek_inode_prealloc(&self, ino: u32, logical: u32, want: u32) -> Option<InodePaLease> {

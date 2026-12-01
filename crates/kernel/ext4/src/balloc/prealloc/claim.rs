@@ -1,6 +1,18 @@
 use crate::{Mount, MountError};
 
 impl Mount {
+    /// Count blocks hidden by the canonical inode and locality PA indexes.
+    /// # C: O(N PA blocks)
+    pub fn prealloc_free_blocks(&self) -> u32 {
+        let mut s = self.state.lock();
+        super::inode::prune(&mut s.inode_prealloc);
+        let inode = s.inode_prealloc.values().flat_map(|pas| pas.iter())
+            .map(|pa| pa.unused_blocks().len() as u32).sum::<u32>();
+        let group = s.group_prealloc.values().flat_map(|pas| pas.iter())
+            .map(|pa| pa.blocks.len() as u32).sum::<u32>();
+        inode.saturating_add(group)
+    }
+
     /// Whether an in-memory PA can hide free blocks from a new allocation. # C: O(1)
     pub(crate) fn has_prealloc(&self) -> bool {
         let mut s = self.state.lock();
