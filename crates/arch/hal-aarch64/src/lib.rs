@@ -41,6 +41,8 @@ pub mod hibernate;
 pub mod por;
 pub mod hw_breakpoint;
 mod mmu;
+// Synchronous NT user-callback stack switch (`31fd`).
+mod nt_callback;
 mod machine;
 pub mod mmu_ops;
 pub mod pci;
@@ -81,6 +83,9 @@ pub use regs::{TCR_EL1_BASE, TCR_EL1_KERNEL, TCR_EL1_TBI0,
 };
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub use badstack::{install_probe as install_badstack_probe, BadStackProbe};
+pub use nt_callback::publish_entry_stack;
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub use nt_callback::{nt_callback_enter, nt_callback_resume};
 pub use vbar::{arm_overflow_stack, call_on_irq_stack, install_default as install_default_vbar, current_stack_pointer, on_irq_stack, set_current_kstack_top, set_irq_stack_top, SvcFrame, VECTOR_ENTRY_BYTES, VECTOR_TABLE_SIZE};
 pub use signal::{build_signal_frame, min_sigstksz, sigframe_base, sigframe_range, restart_ignored_syscall, restart_via_restart_syscall, restore_signal_frame, rt_sigreturn_frame_range, svc_frame_user_sp};
 pub use fault::{fault_key, install_ctx_dump, install_fault_handler, CtxDumpFn, FaultHandler};

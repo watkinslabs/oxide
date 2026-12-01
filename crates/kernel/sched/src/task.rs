@@ -121,8 +121,12 @@ pub struct Task {
     pub core: TaskCore,
     pub(crate) task_work: crate::task_work::Queue,
 
-    /// Per-thread nested native NT callback continuations.
-    pub nt_callback_stack: Spinlock<crate::nt_callback::Stack, TaskListClass>,
+    /// Synchronous NT user-mode callbacks in progress, newest last (`31fd`).
+    pub nt_user_callbacks: Spinlock<crate::nt_callback::chain::Chain<crate::kstack::GuardedStack>, TaskListClass>,
+    /// Top of the stack the next user→kernel entry lands on: the newest
+    /// callback level's stack, else `kernel_stack` (`31fd§2`). Every entry-stack
+    /// publication and user-frame lookup reads this, never `kernel_stack`.
+    pub entry_top: AtomicPtr<u8>,
 
     /// Per-thread native NT APC records, retained until user APC delivery.
     pub nt_apc_queue: crate::nt_apc::Queue,

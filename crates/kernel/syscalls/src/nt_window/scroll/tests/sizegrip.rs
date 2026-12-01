@@ -33,11 +33,10 @@ fn sizegrip_click_sends_parent_size_command_and_discards_its_result(){
             assert_eq!(control_proc::for_current(hwnd,message,0,point),Some(0));
             SEND_CALLS.with(|calls|assert_eq!(calls.borrow().last(),Some(&(parent,win32_window::nonclient_menu::WM_SYSCOMMAND,if rtl{0xf007}else{0xf008},point))));
         }
-        SEND_PENDING.with(|pending|pending.set(true));
-        assert_eq!(control_proc::for_current(hwnd,win32_window::WM_LBUTTONDOWN,0,point),Some(nt_window::STATUS_PENDING));
-        let caller=SEND_CONT.with(|pending|pending.borrow_mut().take().unwrap());
-        assert_eq!((caller.resume)(caller.token,Ok(u64::MAX)),0);
-        assert_eq!((caller.resume)(caller.token,Err(())),0);
+        for answer in [0,0x103,u64::MAX] {
+            SEND_RESULT.with(|result|result.set(answer));
+            assert_eq!(control_proc::for_current(hwnd,win32_window::WM_LBUTTONDOWN,0,point),Some(0),"the parent's answer is discarded");
+        }
     }
 }
 

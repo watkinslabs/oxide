@@ -1,4 +1,5 @@
-//! Canonical synchronous Win32 create-message transaction.
+//! Create-message records and results: the `CREATESTRUCTW` the creation
+//! messages carry and the two answers that reject a window.
 
 /// x86-64 `CREATESTRUCTW` values supplied to a WndProc callback. Pointer and
 /// handle fields stay 64-bit; the five scalar fields retain Windows widths.
@@ -19,12 +20,13 @@ pub(crate) struct CreateStructArgs {
 }
 
 /// The caller-specific return ABI is deliberately separate from the borrowed
-/// CREATESTRUCT payload. Raw NtUserCreateWindowEx returns HWND/NULL; the
-/// native route returns a status while suspended and receives HWND/NTSTATUS.
+/// CREATESTRUCT payload. Raw NtUserCreateWindowEx answers HWND/NULL; the
+/// native route answers HWND or an NTSTATUS.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CreateReturnConvention { RawHandle, NativeStatus }
 
 impl CreateReturnConvention {
+    /// The failure answer in this convention. # C: O(1)
     pub(crate) fn failure(self, native_status: u64) -> u64 {
         match self {
             Self::RawHandle => 0,
@@ -33,27 +35,10 @@ impl CreateReturnConvention {
     }
 }
 
-pub(crate) const CALLBACK_FRAME_BYTES: u64 = 144;
-pub(crate) const CREATE_STRUCT_OFFSET: u64 = 48;
 pub(crate) const CREATE_STRUCT_BYTES: usize = 80;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CreateCallbackLayout { pub callback_rsp: u64, pub create_struct: u64 }
-
-/// Validate and locate the callback-owned user stack storage. The layout keeps
-/// the continuation/shadow area, CREATESTRUCTW, and the remaining frame
-/// disjoint, while checked arithmetic rejects malformed user stack addresses.
-pub(crate) fn callback_layout(callback_rsp: u64) -> Option<CreateCallbackLayout> {
-    if callback_rsp == 0 || callback_rsp & 0xf != 8 { return None; }
-    let create_struct = callback_rsp.checked_add(CREATE_STRUCT_OFFSET)?;
-    let end = create_struct.checked_add(CREATE_STRUCT_BYTES as u64)?;
-    let frame_end = callback_rsp.checked_add(CALLBACK_FRAME_BYTES)?;
-    (end <= frame_end && callback_rsp.checked_add(40)? <= create_struct).then_some(CreateCallbackLayout { callback_rsp, create_struct })
-}
-
-/// Serialize the exact x86-64 CREATESTRUCTW layout used as WM_CREATE's
-/// lParam. This is deliberately independent of user-memory access so its ABI
-/// can be tested on the host; nt_rtl copies these bytes to the validated stack.
+/// Serialize the exact x86-64 CREATESTRUCTW layout used as WM_NCCREATE's and
+/// WM_CREATE's lParam: the kernel record the window-procedure call packs.
 pub(crate) fn serialize_create_struct(params: CreateStructArgs) -> [u8; CREATE_STRUCT_BYTES] {
     let mut bytes = [0u8; CREATE_STRUCT_BYTES];
     let pointer = |bytes: &mut [u8; CREATE_STRUCT_BYTES], offset: usize, value: u64| { bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes()); };
@@ -82,8 +67,8 @@ impl CreateStructArgs {
     }
 }
 
-/// The completion owner accepts only the two legal WndProc outcomes during
-/// creation: zero rejects `WM_NCCREATE`; signed -1 rejects `WM_CREATE`.
+/// The two procedure answers that reject a window: zero to `WM_NCCREATE`,
+/// signed -1 to `WM_CREATE`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CreateTransition {
     Continue,
@@ -121,21 +106,6 @@ mod tests {
     fn rejection_preserves_caller_return_convention() {
         assert_eq!(CreateReturnConvention::RawHandle.failure(0xc000_000d), 0);
         assert_eq!(CreateReturnConvention::NativeStatus.failure(0xc000_000d), 0xc000_000d);
-    }
-
-    #[test]
-    fn callback_layout_rejects_bad_alignment_and_overflow() {
-        assert_eq!(callback_layout(0), None);
-        assert_eq!(callback_layout(0x100), None);
-        assert_eq!(callback_layout(u64::MAX - 7), None);
-        assert_eq!(callback_layout(0x108), Some(CreateCallbackLayout { callback_rsp: 0x108, create_struct: 0x138 }));
-    }
-
-    #[test]
-    fn callback_layout_has_no_continuation_shadow_overlap() {
-        let layout = callback_layout(0x108).unwrap();
-        assert!(layout.callback_rsp + 40 <= layout.create_struct);
-        assert!(layout.create_struct + CREATE_STRUCT_BYTES as u64 <= layout.callback_rsp + CALLBACK_FRAME_BYTES);
     }
 
     #[test]

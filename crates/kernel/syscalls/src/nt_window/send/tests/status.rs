@@ -14,7 +14,7 @@ fn status_is_per_target_and_queries_clear_only_requested_changes(){
 #[test]
 fn starting_last_work_clears_wake_and_unreported_changes_before_callback_finishes(){
     let mut queue=Queue::new();queue.admit(1,2,message(7)).unwrap();
-    let active=queue.start(2,Resume::Retrieval,None).unwrap();
+    let active=queue.start(2,None).unwrap();
     assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
     assert!(active.reply.outcome().is_none());assert_eq!(queue.work.len(),1);
     queue.finish(2,active.token,Some(1)).unwrap();assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
@@ -23,9 +23,9 @@ fn starting_last_work_clears_wake_and_unreported_changes_before_callback_finishe
 fn consuming_new_arrival_preserves_changed_while_older_work_remains(){
     let mut queue=Queue::new();queue.admit(1,2,message(7)).unwrap();
     assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0x00400040);
-    let (new,_)=queue.admit(1,2,message(8)).unwrap();queue.start(2,Resume::Retrieval,Some(new)).unwrap();
+    let (new,_)=queue.admit(1,2,message(8)).unwrap();queue.start(2,Some(new)).unwrap();
     assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0x00400040);
-    queue.start(2,Resume::Retrieval,None).unwrap();assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
+    queue.start(2,None).unwrap();assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
 }
 #[test]
 fn cancelling_partial_queue_preserves_changed_and_last_cancellation_clears_it(){
@@ -45,7 +45,7 @@ fn rejected_send_does_not_mark_existing_queue_changed(){
 fn status_queries_and_drain_preserve_retiring_thread_admission_guard(){
     let mut queue=Queue::new();queue.admit(1,2,message(7)).unwrap();queue.mark_exiting(2);
     assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0x00400040);assert!(queue.admit(1,2,message(8)).is_none());
-    queue.start(2,Resume::Retrieval,None).unwrap();assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
+    queue.start(2,None).unwrap();assert_eq!(queue.queue_status(2,QS_SENDMESSAGE),0);
     assert!(queue.admit(1,2,message(8)).is_none());
     queue.cancel_thread(2);assert!(queue.admit(1,2,message(8)).is_some());
 }

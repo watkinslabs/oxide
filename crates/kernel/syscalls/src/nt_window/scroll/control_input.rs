@@ -1,4 +1,4 @@
-//! Sizegrip input forwards through existing cursor and resumable Send owners.
+//! Sizegrip input forwards through the cursor and sent-message owners.
 use ipc::win32_window::{WindowId, IDC_SIZENESW, IDC_SIZENWSE};
 use ipc::win32_window::styles::WS_EX_LAYOUTRTL;
 use ipc::win32_window::nonclient_menu::WM_SYSCOMMAND;
@@ -14,9 +14,7 @@ pub(crate) fn key_down(hwnd:u64,parent:Option<WindowId>,style:u32,key:u64,lparam
     let Some(code)=key_scroll(key)else{return 0;};
     let Some(parent)=parent else{return 0;};
     let message=if style&SBS_VERT!=0{WM_VSCROLL}else{WM_HSCROLL};
-    match send::send_resumable_current(parent.raw()as u64,message,code,hwnd,send::Continuation{token:0,resume:clicked}){
-        send::SendOutcome::Pending=>crate::nt_window::STATUS_PENDING,_=>0,
-    }
+    let _=send::send_for_current(parent.raw()as u64,message,code,hwnd);0
 }
 /// Keyup restores the current queue's caret. # C: O(caret owner work); # Sleeps: yes
 pub(crate) fn key_up(hwnd:u64)->u64{let _=caret::live::show_caret_for_current(hwnd,&mut caret::publish::Current);0}
@@ -32,10 +30,5 @@ pub(crate) fn sizegrip_cursor(ex_style:u32)->u64 {
 pub(crate) fn sizegrip_click(parent:Option<WindowId>,ex_style:u32,lparam:u64)->u64 {
     let Some(parent)=parent else{return 0;};
     let edge=if ex_style&WS_EX_LAYOUTRTL!=0 {WMSZ_BOTTOMLEFT}else{WMSZ_BOTTOMRIGHT};
-    match send::send_resumable_current(parent.raw() as u64,WM_SYSCOMMAND,SC_SIZE+edge,lparam,
-        send::Continuation{token:0,resume:clicked}) {
-        send::SendOutcome::Pending=>crate::nt_window::STATUS_PENDING,
-        _=>0,
-    }
+    let _=send::send_for_current(parent.raw() as u64,WM_SYSCOMMAND,SC_SIZE+edge,lparam);0
 }
-fn clicked(_:u64,_:Result<u64,()>)->u64 {0}

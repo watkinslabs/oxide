@@ -2,13 +2,15 @@
 
 pub use ::fs::sig_dispatch::UserRegs;
 
-/// Outer user frame on the running task’s own kernel stack.
+/// User frame of the current entry, at the task's entry top.
 /// # C: O(1)
 pub fn current_user_regs() -> *mut UserRegs {
     #[cfg(target_arch = "aarch64")]
     {
+        // The frame of the current entry: inside an NT user callback that is
+        // the callback level's stack, not the base stack (`31fd§2`).
         sched::current().and_then(|task| hal_aarch64::SvcFrame::at_stack_top(
-            task.kernel_stack.load(core::sync::atomic::Ordering::Acquire),
+            task.entry_top.load(core::sync::atomic::Ordering::Acquire),
         )).unwrap_or(core::ptr::null_mut())
     }
     #[cfg(target_arch = "x86_64")]

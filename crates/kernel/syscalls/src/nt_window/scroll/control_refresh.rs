@@ -1,8 +1,9 @@
-//! Cached-DC control redraw retains the original API result through the drawing callback.
+//! Cached-DC control redraw keeps the original API result across the drawing callback.
 use alloc::sync::Arc;
 use ipc::win32_window::{WindowId,SB_CTL,ESB_ENABLE_BOTH,ESB_DISABLE_BOTH};
-use crate::nt_window::{GUI,paint_callbacks,STATUS_PENDING};
-use super::proc_abi::{DRAW_CALLBACK,REFRESH_COMPLETION};
+use crate::nt_window::{GUI,paint_callbacks};
+use crate::nt_user_callback::sync::{self,Entry};
+use super::proc_abi::DRAW_CALLBACK;
 
 /// WM_ENABLE synchronizes arrow state and redraws without changing window visibility.
 /// # C: O(owner work + callback); # Sleeps: yes
@@ -20,11 +21,8 @@ pub(crate) fn for_current(hwnd:u64,arrows:bool,interior:bool,result:u64)->u64{
     if dc==0{trace_failure(hwnd,0,b"dc");return result;}
     let Some(bytes)=super::control_draw::record(hwnd as u64,dc as u64,arrows,interior)else{discard(dc);return result;};
     let Some(token)=hold(hwnd,dc,result)else{discard(dc);trace_failure(hwnd,0,b"hold");return result;};
-    let completion=sched::nt_callback::Completion{kind:REFRESH_COMPLETION,argument:token};
-    let status=crate::nt_rtl::begin_user_callback(DRAW_CALLBACK,crate::nt_user_callback::Input::Record(&bytes),completion);
-    if status==STATUS_PENDING{return status;}
-    trace_failure(hwnd,status,b"callback");
-    complete_callback(completion,status)
+    if let Err(status)=sync::call(Entry::Dispatcher{id:DRAW_CALLBACK},&bytes){trace_failure(hwnd,status,b"callback");}
+    release(token)
 }
 
 fn hold(hwnd:u32,dc:u32,result:u64)->Option<u64>{
@@ -37,13 +35,13 @@ fn hold(hwnd:u32,dc:u32,result:u64)->Option<u64>{
     entry.paint_callbacks.hold(cur.tid as u64,resources,paint_callbacks::Completion::ControlRefresh{dc,result})
 }
 
-/// Callback return consumes only its sender-owned queue token, then releases DC outside GUI.
-/// # C: O(processes + callbacks + DCs); # Sleeps: usercopy
-pub(crate) fn complete_callback(completion:sched::nt_callback::Completion,_:u64)->u64{
+/// End the lease and release the DC outside GUI; the answer is the API result
+/// the redraw carried. # C: O(processes + callbacks + DCs)
+fn release(token:u64)->u64{
     let Some(cur)=sched::live::current()else{return 0;};
     let held={let mut entries=GUI.lock();
         entries.iter_mut().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .and_then(|entry|entry.paint_callbacks.release_held(cur.tid as u64,completion.argument))};
+            .and_then(|entry|entry.paint_callbacks.release_held(cur.tid as u64,token))};
     let Some((paint_callbacks::Completion::ControlRefresh{dc,result,..},_))=held else{return 0;};
     discard(dc);result
 }

@@ -7,7 +7,7 @@ fn setup()->(u64,u64){
     let group=Arc::new(crate::thread_group::ThreadGroup);
     ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:1,thread_group:group.clone(),nt:true}),..Default::default()});
     let mut state=WindowManager::new();let first=state.create(1,None,0).unwrap();let second=state.create(1,None,0).unwrap();
-    state.apply_position(1,WindowPosition{window:first,rect:WindowRect{left:100,top:200,right:400,bottom:500},client:Some(WindowRect{left:105,top:220,right:395,bottom:495}),order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+    state.apply_position(1,WindowPosition{window:first,rect:WindowRect{left:100,top:200,right:400,bottom:500},client:Some(WindowRect{left:105,top:220,right:395,bottom:495}),order:None,visible:None,flags:0x10}).unwrap();
     *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),state}];(first.raw() as u64,second.raw() as u64)
 }
 #[test]fn client_origin_and_old_hwnd_transition_reach_owned_wire_pixels(){

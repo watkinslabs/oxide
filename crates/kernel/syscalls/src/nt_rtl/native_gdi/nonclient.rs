@@ -32,9 +32,5 @@ fn begin(output: u64, size: u32, metric: Option<u32>, dpi: u32) -> u64 {
     let mut copy = Vec::new();
     if copy.try_reserve_exact(head + profile.len()).is_err() { return 0; }
     copy.resize(head, 0); copy.extend_from_slice(&profile);
-    super::context::launch(&mut copy, |payload, copy| {
-        request.input = payload + head as u64;
-        // SAFETY: fixed repr(C) request is fully initialized integer fields without padding.
-        copy[..head].copy_from_slice(unsafe { core::slice::from_raw_parts((&request as *const abi::QueryRequest).cast(), head) });
-    })
+    super::query::run(request, &mut copy, head).unwrap_or(0)
 }

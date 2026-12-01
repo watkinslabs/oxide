@@ -17,9 +17,6 @@ pub(crate) fn dispatch(call: NtCall) -> Option<u64> {
     if !task.is_nt_personality() { return Some(abi::INVALID); }
     Some(match call.args.a0 {
         abi::REGISTER => register(task, call.args.a1, call.args.a3, call.args.a4),
-        abi::COMPLETE => super::context::complete(task, call.args.a1),
-        abi::MEASURE_COPY => super::measure::copy_result(task, call.args.a1, call.args.a3),
-        abi::QUERY_COPY => super::query::copy_result(task, call.args.a1, call.args.a3),
         abi::ALPHA_UPLOAD => crate::nt_gdi::blend_surface_for_current(call.args.a1, call.args.a3,
             call.args.a5 as u32 as i32, (call.args.a5 >> 32) as u32 as i32,
             call.args.a4 as u32, (call.args.a4 >> 32) as u32),

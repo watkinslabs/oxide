@@ -38,8 +38,6 @@ pub(crate) mod live;
 #[cfg(target_os = "oxide-kernel")]
 #[path = "scroll/sink.rs"]
 pub(crate) mod sink;
-#[path = "scroll/pending.rs"]
-pub(crate) mod pending;
 
 #[path = "scroll/proc_abi.rs"]
 pub(crate) mod proc_abi;

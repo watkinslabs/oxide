@@ -1,14 +1,11 @@
-//! Actual default-procedure dispatch; sent-message suspension is an explicit seam.
+//! Actual default-procedure dispatch; the parent's synchronous send is an explicit seam.
 use super::*;
 use ipc::win32_window::hardware::{WM_MOUSEACTIVATE, MA_ACTIVATE, MA_NOACTIVATE};
-#[derive(Clone,Copy)]
-pub(super) struct Continuation { pub token:u64, pub resume:fn(u64,Result<u64,()>)->u64 }
-#[derive(Clone,Copy)]
-pub(super) enum SendOutcome { Complete(u64), Failed, Pending }
-pub(super) static SEND:Mutex<(SendOutcome,Option<Continuation>,Vec<(u64,u32,u64,u64)>)> = Mutex::new((SendOutcome::Failed,None,Vec::new()));
-pub(super) fn send_resumable_current(hwnd:u64,message:u32,wparam:u64,lparam:u64,c:Continuation)->SendOutcome {
+/// The parent's answer (`Err` = refused or cancelled) and every send made.
+pub(super) static SEND:Mutex<(Result<u64,()>,Vec<(u64,u32,u64,u64)>)> = Mutex::new((Err(()),Vec::new()));
+pub(super) fn send_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()> {
     assert!(nt_window::GUI.unlocked(), "parent procedure runs outside GUI lock");
-    let mut state=SEND.lock().unwrap();state.1=Some(c);state.2.push((hwnd,message,wparam,lparam));state.0
+    let mut state=SEND.lock().unwrap();state.1.push((hwnd,message,wparam,lparam));state.0
 }
 fn run(hwnd:u64,hit:u16,message:u32)->Option<u64> {
     nt_window::production::dispatch(NtCall{service:nt::NtService::DefaultWindowProc,
@@ -22,7 +19,7 @@ pub(super) fn windows(child_style:bool)->(u64,u64){
     let child=state.create(41,Some(root),0x5678).unwrap();
     state.set_style_bits(child,if child_style{ipc::win32_window::styles::WS_CHILD}else{0},
         if child_style{0}else{ipc::win32_window::styles::WS_CHILD}).unwrap();
-    *SEND.lock().unwrap()=(SendOutcome::Failed,None,Vec::new());(root.raw() as u64,child.raw() as u64)
+    *SEND.lock().unwrap()=(Err(()),Vec::new());(root.raw() as u64,child.raw() as u64)
 }
 #[test]
 fn caption_left_down_defers_activation_but_client_and_other_buttons_activate(){
@@ -30,38 +27,36 @@ fn caption_left_down_defers_activation_but_client_and_other_buttons_activate(){
     assert_eq!(run(root,2,ipc::win32_window::WM_LBUTTONDOWN),Some(MA_NOACTIVATE));
     assert_eq!(run(root,1,ipc::win32_window::WM_LBUTTONDOWN),Some(MA_ACTIVATE));
     assert_eq!(run(root,2,0x0204),Some(MA_ACTIVATE));
-    assert!(SEND.lock().unwrap().2.is_empty());
+    assert!(SEND.lock().unwrap().1.is_empty());
 }
 #[test]
 fn child_parent_result_preserves_veto_eat_and_all_lresult_bits(){
     let _serial=SERIAL.lock().unwrap();let(parent,child)=windows(true);
     for result in [1,2,3,4,u64::MAX] {
-        SEND.lock().unwrap().0=SendOutcome::Complete(result);
+        SEND.lock().unwrap().0=Ok(result);
         assert_eq!(run(child,1,ipc::win32_window::WM_LBUTTONDOWN),Some(result));
     }
-    let state=SEND.lock().unwrap();assert_eq!(state.2.len(),5);
-    for call in &state.2 {assert_eq!(*call,(parent,WM_MOUSEACTIVATE,0xabc,0x0201_0001));}
+    let state=SEND.lock().unwrap();assert_eq!(state.1.len(),5);
+    for call in &state.1 {assert_eq!(*call,(parent,WM_MOUSEACTIVATE,0xabc,0x0201_0001));}
 }
 #[test]
 fn zero_or_failed_parent_uses_child_fallback_and_owned_nonchild_does_not_forward(){
     let _serial=SERIAL.lock().unwrap();let(_,child)=windows(true);
-    for outcome in [SendOutcome::Complete(0),SendOutcome::Failed] {
+    for outcome in [Ok(0),Err(())] {
         SEND.lock().unwrap().0=outcome;
         assert_eq!(run(child,2,ipc::win32_window::WM_LBUTTONDOWN),Some(MA_NOACTIVATE));
     }
     let(_,owned)=windows(false);assert_eq!(run(owned,1,ipc::win32_window::WM_LBUTTONDOWN),Some(MA_ACTIVATE));
-    assert!(SEND.lock().unwrap().2.is_empty());
+    assert!(SEND.lock().unwrap().1.is_empty());
 }
 #[test]
-fn pending_parent_resumes_with_saved_fallback_without_a_second_send(){
+fn parent_answer_decides_with_the_caption_fallback_one_send_per_request(){
     let _serial=SERIAL.lock().unwrap();let(_,child)=windows(true);
-    SEND.lock().unwrap().0=SendOutcome::Pending;
-    assert_eq!(run(child,2,ipc::win32_window::WM_LBUTTONDOWN),Some(0x103));
-    let continuation=SEND.lock().unwrap().1.unwrap();
-    for(result,expected)in[(Ok(0),MA_NOACTIVATE),(Err(()),MA_NOACTIVATE),(Ok(4),4)] {
-        assert_eq!((continuation.resume)(continuation.token,result),expected);
+    for(result,expected)in[(Ok(0),MA_NOACTIVATE),(Err(()),MA_NOACTIVATE),(Ok(4),4),(Ok(0x103),0x103)] {
+        SEND.lock().unwrap().0=result;
+        assert_eq!(run(child,2,ipc::win32_window::WM_LBUTTONDOWN),Some(expected));
     }
-    assert_eq!(SEND.lock().unwrap().2.len(),1);
+    assert_eq!(SEND.lock().unwrap().1.len(),4);
 }
 
 #[test]
@@ -71,7 +66,7 @@ fn combined_child_popup_style_uses_owner_as_the_parent_query_result(){
         let id=WindowId::from_raw(child as u32).unwrap();
         state.set_style_bits(id,ipc::win32_window::styles::WS_POPUP,0).unwrap();
         let owner=state.create(41,None,0x9876).unwrap();state.set_popup_owner(id,Some(owner)).unwrap();owner.raw() as u64};
-    SEND.lock().unwrap().0=SendOutcome::Complete(4);
+    SEND.lock().unwrap().0=Ok(4);
     assert_eq!(run(child,1,ipc::win32_window::WM_LBUTTONDOWN),Some(4));
-    let state=SEND.lock().unwrap();assert_ne!(parent,owner);assert_eq!(state.2[0].0,owner);
+    let state=SEND.lock().unwrap();assert_ne!(parent,owner);assert_eq!(state.1[0].0,owner);
 }

@@ -1,11 +1,14 @@
-//! Callback installation seam; DC acquisition/release uses real canonical GUI/GDI owners.
+//! Drawing-callback seam; DC acquisition/release uses real canonical GUI/GDI owners.
 use super::*;
 use win32_gdi::{GdiManager,DcLeaseRequest};
-#[derive(Clone)] pub(crate) struct Call {pub bytes:Vec<u8>,pub completion:nt_callback::Completion}
-pub(crate) struct State {pub gdi:GdiManager,pub calls:Vec<Call>,pub released:Vec<u32>,pub acquired:Vec<(u32,u32,u32)>,pub fail_dc:bool,pub fail_callback:bool}
+type Draw=Box<dyn FnMut(&[u8])>;
+pub(crate) struct State {pub gdi:GdiManager,pub calls:Vec<Vec<u8>>,pub released:Vec<u32>,pub acquired:Vec<(u32,u32,u32)>,pub fail_dc:bool,pub fail_callback:bool}
 impl Default for State {fn default()->Self{Self{gdi:GdiManager::new(),calls:Vec::new(),released:Vec::new(),acquired:Vec::new(),fail_dc:false,fail_callback:false}}}
-thread_local!{pub(crate) static STATE:RefCell<State>=RefCell::new(State::default());}
-pub(crate) fn reset(){STATE.with(|s|*s.borrow_mut()=State::default());}
+thread_local!{pub(crate) static STATE:RefCell<State>=RefCell::new(State::default());
+    static DRAW:RefCell<Option<Draw>>=const{RefCell::new(None)};}
+pub(crate) fn reset(){STATE.with(|s|*s.borrow_mut()=State::default());DRAW.with(|d|*d.borrow_mut()=None);}
+/// What the client's drawing callback does with its record while the DC is held.
+pub(crate) fn on_draw(body:impl FnMut(&[u8])+'static){DRAW.with(|d|*d.borrow_mut()=Some(Box::new(body)));}
 pub(crate) fn get_dc_ex_for_current(hwnd:u32,region:u32,flags:u32)->u64{
     assert!(nt_window::GUI.0.try_lock().is_ok());
     STATE.with(|s|s.borrow_mut().acquired.push((hwnd,region,flags)));
@@ -22,11 +25,13 @@ pub(crate) fn release_dc_lease_for_current(dc:u32)->bool{
     assert!(nt_window::GUI.0.try_lock().is_ok());
     STATE.with(|s|{let mut s=s.borrow_mut();s.released.push(dc);s.gdi.release_dc_lease(dc).is_ok()})
 }
-pub(crate) fn begin_user_callback(id:u32,input:nt_user_callback::Input<'_>,completion:nt_callback::Completion)->u64{
-    assert!(nt_window::GUI.0.try_lock().is_ok());assert_eq!(id,8);
-    let nt_user_callback::Input::Record(bytes)=input;
-    STATE.with(|s|{let mut s=s.borrow_mut();s.calls.push(Call{bytes:bytes.to_vec(),completion});
-        if s.fail_callback{0xc000000d}else{nt_window::STATUS_PENDING}})
+/// The synchronous client callback: record it, run the drawing body, return.
+pub(crate) fn call(entry:nt_user_callback::sync::Entry,bytes:&[u8])->Result<nt_user_callback::sync::Reply,u64>{
+    assert!(nt_window::GUI.0.try_lock().is_ok());let nt_user_callback::sync::Entry::Dispatcher{id}=entry;assert_eq!(id,8);
+    let fail=STATE.with(|s|{let mut s=s.borrow_mut();s.calls.push(bytes.to_vec());s.fail_callback});
+    if fail{return Err(0xc000000d);}
+    let body=DRAW.with(|d|d.borrow_mut().take());
+    if let Some(mut body)=body{body(bytes);DRAW.with(|d|{let mut d=d.borrow_mut();if d.is_none(){*d=Some(body);}});}
+    Ok(nt_user_callback::sync::Reply)
 }
-pub(crate) fn latest()->Call{STATE.with(|s|s.borrow().calls.last().unwrap().clone())}
-pub(crate) fn complete(result:u64)->u64{nt_window::complete_callback(latest().completion,result)}
+pub(crate) fn latest()->Vec<u8>{STATE.with(|s|s.borrow().calls.last().unwrap().clone())}

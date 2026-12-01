@@ -6,11 +6,13 @@ pub(super) unsafe extern "win64" fn factory(request: *const abi::FactoryRequest)
     unsafe { super::super::native::factory(request) }
 }
 
+/// The factory's return leg: hands its result to the waiting kernel call
+/// through `NtCallbackReturn(&result, 8, 0)`.
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn factory_return() -> ! {
-    core::arch::naked_asm!("mov rsi, rax", "mov rdi, {op}", "mov rdx, {class}",
+    core::arch::naked_asm!("sub rsp, 8", "mov [rsp], rax", "mov rdi, rsp", "mov esi, 8", "xor edx, edx",
         "xor r10d, r10d", "xor r8d, r8d", "xor r9d, r9d", "mov rax, {nr}", "syscall", "ud2",
-        op = const abi::COMPLETE, class = const abi::INFO_CLASS, nr = const NtService::QueryVirtualMemory.entry());
+        nr = const NtService::CallbackReturn.entry());
 }
 
 #[unsafe(naked)]

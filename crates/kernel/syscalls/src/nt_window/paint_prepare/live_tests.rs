@@ -1,9 +1,9 @@
 use super::*;
 use ipc::win32_window::{WindowId,WindowRect,WindowPosition,RDW_INVALIDATE,RDW_ERASE,RDW_FRAME,RDW_VALIDATE,RDW_NOFRAME};
 fn setup(flags:u32)->(u32,u32){
-    let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});
+    let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});send::reset();
     let mut state=WindowManager::new();let id=state.create(7,None,0).unwrap();
-    state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+    state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:None,flags:0x10}).unwrap();
     if flags!=0{let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();state.redraw_damage(id,Some(&region),flags,false).unwrap();}
     state.begin_paint(id).unwrap();let mut gdi=GdiManager::new();let dc=gdi.create_dc(10,10).unwrap();state.bind_paint_dc(id,dc).unwrap();
     *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];(id.raw(),dc)
@@ -30,29 +30,31 @@ fn setup(flags:u32)->(u32,u32){
     assert_eq!(paint_prepare::begin_for_current(hwnd,dc,4096,1,run),0);
     assert!(ENV.with(|e|e.borrow().pending.is_none()));assert!(delete_paint_dc_current(dc).is_err());
 }
-fn return_send(result:Result<u64,()>)->u64{
-    send::return_callback(result)
-}
+fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
 #[test]fn factory_partial_nc_uses_real_region_then_erase_and_terminal_milestone(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE|RDW_FRAME);
-    assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),STATUS_PENDING);
-    let region=ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,0);assert!(e.bytes.is_empty());assert_eq!(e.messages[0].1,0x85);e.messages[0].2 as u32});
-    assert!(region>1);assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(region).unwrap().bounds(),Some(WindowRect{left:0,top:0,right:2,bottom:2}));
-    assert_eq!(return_send(Ok(u64::MAX)),STATUS_PENDING);ENV.with(|e|assert_eq!(e.borrow().messages[1].1,0x14));
-    assert_eq!(return_send(Ok(STATUS_PENDING)),dc as u64);
+    send::procedure(|message,wparam|{
+        if message==0x85{
+            ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,0);assert!(e.bytes.is_empty());});
+            assert!(wparam>1);assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(wparam as u32).unwrap().bounds(),Some(WindowRect{left:0,top:0,right:2,bottom:2}));
+            u64::MAX
+        }else{LRESULT_0X103}
+    });
+    assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),dc as u64);
+    let region=ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages.iter().map(|m|m.1).collect::<Vec<_>>(),[0x85,0x14]);e.messages[0].2 as u32});
     ENV.with(|e|assert_eq!(e.borrow().milestones,1));assert!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(region).is_err());
 }
-#[test]fn foreign_destroy_keeps_active_resources_until_callback_returns_failed(){
+#[test]fn foreign_destroy_inside_the_procedure_keeps_active_resources_until_it_returns_failed(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE|RDW_FRAME);
-    assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),STATUS_PENDING);
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=8);
-    {let mut entries=GUI.lock();entries[0].state.destroy(WindowId::from_raw(hwnd).unwrap()).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
-    paint_callbacks::cancel_window_current(hwnd as u64);
-    send::cancel_window(hwnd as u64);assert!(send::reply_pending());
-    assert!(GUI.lock()[0].paint_callbacks.holds_dc(dc));
-    assert!(GUI.lock()[0].paint_callbacks.take_window(hwnd as u64).is_none());
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=7);
-    assert_eq!(return_send(Ok(1)),0);assert!(delete_paint_dc_current(dc).is_err());
+    send::procedure(move|_,_|{
+        tid(8);
+        {let mut entries=GUI.lock();entries[0].state.destroy(WindowId::from_raw(hwnd).unwrap()).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
+        paint_callbacks::cancel_window_current(hwnd as u64);send::cancel_window(hwnd as u64);
+        assert!(GUI.lock()[0].paint_callbacks.holds_dc(dc));
+        assert!(GUI.lock()[0].paint_callbacks.take_window(hwnd as u64).is_none());
+        tid(7);1
+    });
+    assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),0);assert!(delete_paint_dc_current(dc).is_err());
     ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages.len(),1);assert_eq!(e.milestones,0);assert!(e.bytes.is_empty());});
 }
 #[test]fn erase_foreign_destroy_and_recipient_exit_do_not_release_active_nc_resources_early(){
@@ -61,70 +63,75 @@ fn return_send(result:Result<u64,()>)->u64{
         let(hwnd,_)=setup(0);let id=WindowId::from_raw(hwnd).unwrap();
         let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
         GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE|RDW_FRAME,false).unwrap();
-        ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=8);
-        assert_eq!(redraw::erase::begin_for_current(hwnd,73),STATUS_PENDING);
+        tid(8);
+        send::procedure(move|_,nc|{
+            {let mut entries=GUI.lock();entries[0].state.destroy(id).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
+            paint_callbacks::cancel_window_current(hwnd as u64);send::cancel_window(hwnd as u64);
+            assert!(send::reply_pending());assert!(GDI.lock().unwrap().as_ref().unwrap().contains_object(nc as u32));
+            if recipient_exit{send::cancel_sender(7);assert!(!send::reply_pending());}
+            u64::MAX
+        });
+        assert_eq!(redraw::erase::begin_for_current(hwnd),0,"a cancelled reply fails the erase");
         let nc=ENV.with(|e|e.borrow().messages[0].2 as u32);
-        {let mut entries=GUI.lock();entries[0].state.destroy(id).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
-        paint_callbacks::cancel_window_current(hwnd as u64);send::cancel_window(hwnd as u64);
-        assert!(send::reply_pending());assert!(GDI.lock().unwrap().as_ref().unwrap().contains_object(nc));
-        if recipient_exit{send::cancel_sender(7);assert!(!send::reply_pending());}
-        assert_eq!(return_send(Ok(u64::MAX)),73);
         assert!(!GDI.lock().unwrap().as_ref().unwrap().contains_object(nc));
         paint_callbacks::cancel_window_current(hwnd as u64);
-        ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages.len(),1);assert_eq!(e.erase_finished,vec![(73,Err(()))]);
-            assert_eq!(e.deletions.iter().filter(|h|**h==nc).count(),1);});
+        ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages.len(),1);assert_eq!(e.deletions.iter().filter(|h|**h==nc).count(),1);});
     }
 }
-#[test]fn factory_install_failure_and_thread_exit_release_owned_payloads(){
+#[test]fn factory_send_failure_and_thread_exit_release_owned_payloads(){
     let _serial=SERIAL.lock().unwrap();
     for fail in [false,true]{let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
         ENV.with(|e|e.borrow_mut().fail_send=fail);
-        assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),if fail{0}else{STATUS_PENDING});
-        if !fail{paint_callbacks::cancel_current_thread();assert_eq!(return_send(Ok(0)),0);}
+        send::procedure(|_,_|{paint_callbacks::cancel_current_thread();0});
+        assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),0);
         assert!(delete_paint_dc_current(dc).is_err());ENV.with(|e|assert_eq!(e.borrow().milestones,0));
     }
 }
 #[test]fn immediate_erase_lresult_103_is_completion_not_pending_and_zero_retains_erase(){
     let _serial=SERIAL.lock().unwrap();
-    for value in [0,STATUS_PENDING,u64::MAX]{let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
+    for value in [0,LRESULT_0X103,u64::MAX]{let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
         ENV.with(|e|e.borrow_mut().immediate=Some(value));
         assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),dc as u64);
-        ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,1);assert!(e.send.is_none());
+        ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,1);
             assert_eq!(u32::from_le_bytes(e.bytes[8..12].try_into().unwrap()),u32::from(value==0));});
     }
 }
 #[test]fn nested_child_nc_region_uses_canonical_screen_client_origin(){
     let _serial=SERIAL.lock().unwrap();let(parent,_)=setup(0);
     let child={let mut entries=GUI.lock();let state=&mut entries[0].state;
-        state.apply_position(7,WindowPosition{window:WindowId::from_raw(parent).unwrap(),rect:WindowRect{left:100,top:200,right:140,bottom:240},client:Some(WindowRect{left:105,top:210,right:135,bottom:235}),order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+        state.apply_position(7,WindowPosition{window:WindowId::from_raw(parent).unwrap(),rect:WindowRect{left:100,top:200,right:140,bottom:240},client:Some(WindowRect{left:105,top:210,right:135,bottom:235}),order:None,visible:None,flags:0x10}).unwrap();
         let child=state.create(7,WindowId::from_raw(parent),0).unwrap();
-        state.apply_position(7,WindowPosition{window:child,rect:WindowRect{left:5,top:6,right:15,bottom:16},client:Some(WindowRect{left:7,top:9,right:14,bottom:15}),order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+        state.apply_position(7,WindowPosition{window:child,rect:WindowRect{left:5,top:6,right:15,bottom:16},client:Some(WindowRect{left:7,top:9,right:14,bottom:15}),order:None,visible:None,flags:0x10}).unwrap();
         let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
         state.redraw_damage(child,Some(&region),RDW_INVALIDATE|RDW_FRAME,false).unwrap();state.begin_paint(child).unwrap();child
     };
     let dc=GDI.lock().unwrap().as_mut().unwrap().create_dc(10,10).unwrap();GUI.lock()[0].state.bind_paint_dc(child,dc).unwrap();
-    assert_eq!(paint_prepare::prepare_for_current(child.raw(),dc,4096),STATUS_PENDING);
-    let region=ENV.with(|e|e.borrow().messages[0].2 as u32);
-    assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(region).unwrap().bounds(),Some(WindowRect{left:112,top:219,right:114,bottom:221}));
-    paint_callbacks::cancel_current_thread();
+    send::procedure(|message,region|{
+        if message==0x85{assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(region as u32).unwrap().bounds(),Some(WindowRect{left:112,top:219,right:114,bottom:221}));}
+        1
+    });
+    let _=paint_prepare::prepare_for_current(child.raw(),dc,4096);
+    ENV.with(|e|assert_eq!(e.borrow().messages[0].1,0x85));
 }
 #[test]fn erase_payload_terminal_disposal_and_cross_thread_admission_use_erase_owner(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,_)=setup(0);
     let id=WindowId::from_raw(hwnd).unwrap();let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
     GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=8);
-    assert_eq!(redraw::erase::begin_for_current(hwnd,71),STATUS_PENDING);
-    assert_eq!(return_send(Ok(0)),71);ENV.with(|e|assert_eq!(e.borrow().erase_finished,vec![(71,Ok(0))]));
+    tid(8);
+    send::procedure(|_,_|0);
+    assert_eq!(redraw::erase::begin_for_current(hwnd),1);
     GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
-    assert_eq!(redraw::erase::begin_for_current(hwnd,72),STATUS_PENDING);
+    send::procedure(|_,dc|{
+        paint_callbacks::cancel_current_thread();send::cancel_sender(8);
+        assert!(send::reply_pending(),"a retiring sender does not end the recipient's call");
+        assert!(GUI.lock()[0].paint_callbacks.holds_dc(dc as u32));
+        assert!(GDI.lock().unwrap().as_ref().unwrap().contains_object(dc as u32));1
+    });
+    assert_eq!(redraw::erase::begin_for_current(hwnd),0);
     let dc=ENV.with(|e|e.borrow().messages.last().unwrap().2 as u32);
-    paint_callbacks::cancel_current_thread();send::cancel_sender(8);
-    assert!(send::reply_pending());assert!(GUI.lock()[0].paint_callbacks.holds_dc(dc));
-    assert!(GDI.lock().unwrap().as_ref().unwrap().contains_object(dc));
-    ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=7);
-    assert_eq!(return_send(Ok(1)),0);assert!(!GDI.lock().unwrap().as_ref().unwrap().contains_object(dc));
-    paint_callbacks::reap_retired_current();paint_callbacks::cancel_window_current(hwnd as u64);
-    ENV.with(|e|{let e=e.borrow();assert_eq!(e.erase_finished.len(),1);assert_eq!(e.deletions.iter().filter(|h|**h==dc).count(),1);});
+    assert!(!GDI.lock().unwrap().as_ref().unwrap().contains_object(dc));
+    tid(7);paint_callbacks::reap_retired_current();paint_callbacks::cancel_window_current(hwnd as u64);
+    ENV.with(|e|{let e=e.borrow();assert_eq!(e.deletions.iter().filter(|h|**h==dc).count(),1);});
 }
 // The application shape the guest measured: a window whose menu bar reserves a
 // band off the top of the client area, made visible, then painted. Its whole
@@ -134,10 +141,10 @@ fn return_send(result:Result<u64,()>)->u64{
 // band stays unpainted.
 #[test]fn a_shown_window_with_a_menu_band_paints_nonclient_before_erase(){
     let _serial=SERIAL.lock().unwrap();
-    let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});
+    let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});send::reset();
     let mut state=WindowManager::new();let id=state.create(7,None,0).unwrap();
     state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:729,bottom:546},
-        client:Some(WindowRect{left:0,top:19,right:729,bottom:546}),order:None,visible:None,flags:0x10,notify_geometry:false}).unwrap();
+        client:Some(WindowRect{left:0,top:19,right:729,bottom:546}),order:None,visible:None,flags:0x10}).unwrap();
     // Nothing but the show transition may account for the damage under test.
     state.redraw_damage(id,None,RDW_VALIDATE|RDW_NOFRAME,false).unwrap();
     assert!(!state.erase_damage(id).unwrap().nonclient);
@@ -145,11 +152,10 @@ fn return_send(result:Result<u64,()>)->u64{
     state.begin_paint(id).unwrap();
     let mut gdi=GdiManager::new();let dc=gdi.create_dc(729,546).unwrap();state.bind_paint_dc(id,dc).unwrap();
     *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];
-    assert_eq!(paint_prepare::prepare_for_current(id.raw(),dc,4096),STATUS_PENDING);
+    send::procedure(|message,_|if message==0x85{u64::MAX}else{LRESULT_0X103});
+    assert_eq!(paint_prepare::prepare_for_current(id.raw(),dc,4096),dc as u64);
     ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages[0].1,0x85,"the first message of the paint is WM_NCPAINT");
-        assert_eq!(e.messages[0].2,1,"a whole covered frame uses the whole-window sentinel");});
-    assert_eq!(return_send(Ok(u64::MAX)),STATUS_PENDING);
-    ENV.with(|e|assert_eq!(e.borrow().messages[1].1,0x14,"WM_ERASEBKGND follows WM_NCPAINT"));
-    assert_eq!(return_send(Ok(STATUS_PENDING)),dc as u64);
+        assert_eq!(e.messages[0].2,1,"a whole covered frame uses the whole-window sentinel");
+        assert_eq!(e.messages[1].1,0x14,"WM_ERASEBKGND follows WM_NCPAINT");});
     ENV.with(|e|assert_eq!(e.borrow().milestones,1));
 }

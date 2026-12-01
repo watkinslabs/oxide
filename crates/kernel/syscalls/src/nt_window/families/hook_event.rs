@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use ipc::win32_hook::Hook;
 
 /// Client callback-table ordinal for accessibility hook delivery.
-const CALL_WIN_EVENT_HOOK: u32 = 3;
+use crate::nt_user_callback::NT_USER_CALL_WIN_EVENT_HOOK as CALL_WIN_EVENT_HOOK;
 /// Fixed AMD64 callback record offsets; path includes a terminating UTF-16 zero.
 const EVENT: usize = 0;
 const HWND: usize = 8;
@@ -24,7 +24,7 @@ pub(crate) struct Notification {
 
 /// Pass the relative procedure and module together; the client resolves them.
 /// # C: O(module path); # Sleeps: usercopy
-pub(super) fn begin(hook: &Hook, event: Notification, completion: sched::nt_callback::Completion) -> u64 {
+pub(super) fn call(hook: &Hook, event: Notification) -> u64 {
     let length = hook.module.iter().position(|unit| *unit == 0).unwrap_or(hook.module.len()).min(MAX_PATH_UNITS - 1);
     let size = MODULE + (length + 1) * 2;
     let mut bytes = Vec::new();
@@ -42,5 +42,8 @@ pub(super) fn begin(hook: &Hook, event: Notification, completion: sched::nt_call
         let at = MODULE + index * 2;
         bytes[at..at + 2].copy_from_slice(&unit.to_le_bytes());
     }
-    crate::nt_rtl::begin_user_callback(CALL_WIN_EVENT_HOOK, crate::nt_user_callback::Input::Record(&bytes), completion)
+    use crate::nt_user_callback::sync::{self, Entry};
+    // The procedure's own answer is not part of the event protocol.
+    let _ = sync::call(Entry::Dispatcher { id: CALL_WIN_EVENT_HOOK }, &bytes);
+    0
 }

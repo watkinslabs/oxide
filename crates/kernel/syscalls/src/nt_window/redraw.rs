@@ -1,4 +1,4 @@
-//! Synchronous UpdateWindow scan and per-GUI-entry continuation ownership.
+//! Synchronous UpdateWindow scan; per-GUI-entry scan state that window destruction cancels.
 use alloc::vec::Vec;
 use ipc::win32_window::{PaintChildren, WindowId};
 
@@ -9,7 +9,7 @@ pub(crate) const ORDINAL: u64 = 0x14e9;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Scan { pub root: WindowId, pub after: Option<WindowId>, pub mode: PaintChildren, pub erase: bool }
-struct Pending { token: u64, tid: u64, scan: Scan, driving: bool, completed: Option<Result<u64, ()>> }
+struct Pending { token: u64, tid: u64, scan: Scan }
 pub(crate) struct Queue { next: u64, pending: Vec<Pending> }
 impl Queue {
     pub(crate) fn new() -> Self { Self { next: 1, pending: Vec::new() } }
@@ -18,7 +18,7 @@ impl Queue {
         let next = self.next.checked_add(1)?;
         self.pending.try_reserve(1).ok()?;
         let token = self.next;
-        self.pending.push(Pending { token, tid, scan: Scan { root, after: None, mode, erase: false }, driving: false, completed: None });
+        self.pending.push(Pending { token, tid, scan: Scan { root, after: None, mode, erase: false } });
         self.next = next;
         Some(token)
     }
@@ -27,17 +27,6 @@ impl Queue {
     }
     pub(crate) fn set_erase(&mut self, tid: u64, token: u64) {
         if let Some(p) = self.pending.iter_mut().find(|p| p.tid == tid && p.token == token) { p.scan.erase = true; }
-    }
-    pub(crate) fn defer_if_driving(&mut self, tid: u64, token: u64, result: Result<u64, ()>) -> bool {
-        let Some(p) = self.pending.iter_mut().find(|p| p.tid == tid && p.token == token && p.driving) else { return false; };
-        p.completed = Some(result); true
-    }
-    pub(crate) fn drive_erase(&mut self, tid: u64, token: u64) {
-        if let Some(p) = self.pending.iter_mut().find(|p| p.tid == tid && p.token == token) { p.driving = true; }
-    }
-    pub(crate) fn end_drive(&mut self, tid: u64, token: u64) -> Option<Result<u64, ()>> {
-        let p = self.pending.iter_mut().find(|p| p.tid == tid && p.token == token)?;
-        p.driving = false; p.completed.take()
     }
     pub(crate) fn advance(&mut self, tid: u64, token: u64, window: WindowId) -> bool {
         let Some(entry) = self.pending.iter_mut().find(|entry| entry.tid == tid && entry.token == token) else { return false; };
@@ -70,7 +59,7 @@ pub(crate) mod erase;
 #[path = "redraw/live.rs"]
 mod live;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::{for_current, resume};
+pub(crate) use live::for_current;
 
 #[cfg(test)]
 #[path = "redraw/tests.rs"]

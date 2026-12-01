@@ -1,9 +1,4 @@
 use super::*;
-#[test]
-fn callback_router_accepts_only_position_completion_kinds() {
-    for kind in [CHANGING,NCCALC,CHANGED] {assert!(handles_callback(kind));}
-    for kind in [0,1,2,3,4,5,CHANGING-1,CHANGED+1,u64::MAX] {assert!(!handles_callback(kind));}
-}
 fn request()->Request {Request {hwnd:7,rect:WindowRect {left:-3,top:4,right:97,bottom:54},order:Some(Order::NotTopmost),visible:None,flags:NOSIZE|NOSENDCHANGING}}
 #[test]
 fn windowpos_is_40_bytes_with_64bit_handles_and_flags_at32() {

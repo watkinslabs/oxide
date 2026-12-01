@@ -309,6 +309,11 @@ core::arch::global_asm!(
     // "restore the GPRs, drop to the image, iretq", the same shape as
     // `oxide_irq_resume_user`.
     "3:",
+    // Also the return leg of a synchronous NT user callback entering user
+    // mode from a frame on its own level stack (`31fd§3`): rsp = frame,
+    // rax = value for user rax, kernel GS base live.
+    ".globl oxide_syscall_iret_tail",
+    "oxide_syscall_iret_tail:",
     "    mov  r15, [rsp + 0x00]",
     "    mov  r14, [rsp + 0x08]",
     "    mov  r13, [rsp + 0x10]",

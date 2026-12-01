@@ -1,4 +1,4 @@
-//! Joined canonical paint, redraw and Send execution; only scheduler/PE installation are hosted.
+//! Joined canonical paint, redraw and Send execution; only the scheduler and the window procedure are hosted.
 #![allow(dead_code, unused_imports, unexpected_cfgs)]
 extern crate alloc;
 extern crate self as sched;
@@ -52,9 +52,18 @@ use std::cell::Cell;
 pub mod thread_group {pub struct ThreadGroup;}
 pub struct Task {pub tid:u64,pub thread_group:Arc<thread_group::ThreadGroup>}
 impl Task {pub fn is_nt_personality(&self)->bool{true}}
-pub mod nt_callback {#[derive(Clone,Copy)]pub struct Completion{pub kind:u64,pub argument:u64}}
-thread_local!{static CURRENT:Cell<Option<&'static Task>>=const{Cell::new(None)};static CALLBACK:Cell<Option<nt_callback::Completion>>=const{Cell::new(None)};}
-thread_local!{static INSTALL_FAIL:Cell<bool>=const{Cell::new(false)};}
+thread_local!{static CURRENT:Cell<Option<&'static Task>>=const{Cell::new(None)};}
+type Body=Box<dyn FnMut(u64,u32,u64)->u64>;
+// The window procedure this thread runs; `None` validates a WM_PAINT window and answers 0, anything else 1.
+thread_local!{static PROC:std::cell::RefCell<Option<Body>>=const{std::cell::RefCell::new(None)};}
+fn procedure(body:impl FnMut(u64,u32,u64)->u64+'static){PROC.with(|p|*p.borrow_mut()=Some(Box::new(body)));}
+const WM_PAINT:u32=15;
+/// What a WM_PAINT handler's BeginPaint/EndPaint does to its window.
+fn validate(hwnd:u64){
+    let mut entries=GUI.lock();let state=&mut entries[0].state;
+    let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
+    state.begin_paint(id).unwrap();state.end_paint(id).unwrap();
+}
 thread_local!{static DEADLINE:Cell<Option<std::time::Instant>>=const{Cell::new(None)};}
 pub mod live {
     use super::*;
@@ -70,17 +79,30 @@ pub mod live {
 static CALLS:Mutex<Vec<(u64,u64,u64,u64,u64)>>=Mutex::new(Vec::new());
 #[path="../families/hook_event.rs"]mod hook_event;
 use hook_event::Notification as HookNotification;
-mod nt_user_callback {pub enum Input<'a>{Record(&'a[u8])}}
-fn hook_deliver_queued(_: &ipc::win32_hook::Hook,_:HookNotification,_:nt_callback::Completion)->u64{panic!("queued hooks belong to the send boundary fixture")}
-mod nt_rtl {
-    pub fn begin_user_callback(_:u32,_:crate::nt_user_callback::Input<'_>,_:crate::nt_callback::Completion)->u64{panic!("queued hooks belong to the send boundary fixture")}
-
-    pub fn begin_wndproc_callback_with_completion(hwnd:u64,msg:u64,wp:u64,lp:u64,_proc:u64,c:crate::nt_callback::Completion)->u64{
-        assert!(!crate::GUI_HELD.with(|v|v.get()), "GUI held at PE callback installation");
-        if crate::INSTALL_FAIL.with(|f|f.get()){return 0xc000000d;}
+mod nt_user_callback {
+    /// The client callback-table ids the code under test issues.
+    pub(crate) const NT_USER_CALL_WIN_EVENT_HOOK:u32=3;
+    pub mod sync {
+    pub enum Entry{Dispatcher{id:u32}}
+    pub struct Reply;
+    pub fn call(_:Entry,_:&[u8])->Result<Reply,u64>{panic!("queued hooks belong to the send boundary fixture")}
+}}
+fn hook_deliver_queued(_: &ipc::win32_hook::Hook,_:HookNotification)->u64{panic!("queued hooks belong to the send boundary fixture")}
+mod winproc {
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode}
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum CharMapping{SendMessage,RecvMessage}
+    pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct CallKind{pub message:MessageType,pub same_thread:bool,pub mapping:CharMapping,pub ansi_dst:bool}
+    /// The window procedure, run synchronously on its owner thread with no GUI lock held.
+    pub fn call_window_proc(hwnd:u64,msg:u32,wparam:u64,lparam:LParam<'_>,_:CallKind)->u64{
+        assert!(!crate::GUI_HELD.with(|v|v.get()),"GUI held across a window procedure");
+        let LParam::Value(lparam)=lparam else{panic!("sends carry a value lParam")};
         let tid=crate::live::current().unwrap().tid;
-        crate::CALLS.lock().unwrap().push((tid,hwnd,msg,wp,lp));
-        crate::CALLBACK.with(|saved|{assert!(saved.get().is_none());saved.set(Some(c));});0x103
+        crate::CALLS.lock().unwrap().push((tid,hwnd,msg as u64,wparam,lparam));
+        let body=crate::PROC.with(|p|p.borrow_mut().take());
+        let Some(mut body)=body else{if msg==crate::WM_PAINT{crate::validate(hwnd);return 0;}return 1;};
+        let result=body(hwnd,msg,wparam);
+        crate::PROC.with(|p|{let mut p=p.borrow_mut();if p.is_none(){*p=Some(body);}});result
     }
 }
 thread_local!{static GUI_HELD:Cell<bool>=const{Cell::new(false)};}
@@ -96,12 +118,10 @@ impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{
 mod nt_window {
     use super::*;
     pub(crate) use crate::{paint_callbacks,paint_prepare};
-    pub const STATUS_PENDING:u64=0x103;
     pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::WindowManager,pub redraw:redraw::Queue,pub sent:send::Queue,pub wait:Arc<live::WaitList>,pub paint_callbacks:paint_callbacks::Queue}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
-    pub fn resume_position_message_current()->u64{0x777}
 }
-use nt_window::{GUI,STATUS_PENDING,resume_position_message_current};
+use nt_window::GUI;
 #[path="../send.rs"]mod send;
 #[path="../paint_prepare"] mod paint_prepare {
     #[path="policy.rs"] mod policy;
@@ -121,14 +141,14 @@ mod default_paint{pub(crate) fn finish_for_current(_:crate::paint_prepare::Prepa
     #[path="../paint_callbacks.rs"] mod policy;
     pub(crate) use policy::*;
     #[path="live.rs"] mod live;
-    pub(crate) use live::{for_current,resume,dispose_for_current,cancel_window_current,reap_retired_current};
+    pub(crate) use live::{for_current,dispose_for_current,cancel_window_current,reap_retired_current};
 }
 #[path="."] mod redraw {
     use ipc::win32_window::WindowId;
     #[path="../redraw.rs"] mod policy;
     pub(crate) use policy::*;
     #[path="live.rs"] mod live;
-    pub(crate) use live::{for_current,resume};
+    pub(crate) use live::for_current;
     #[path="."] pub(crate) mod erase {
         pub(crate) use super::policy::erase::ErasePrepared;
         #[path="erase_live.rs"] mod live;
@@ -136,17 +156,9 @@ mod default_paint{pub(crate) fn finish_for_current(_:crate::paint_prepare::Prepa
     }
 }
 mod position {
-    use std::{cell::{Cell,RefCell},sync::Arc};
-    thread_local!{static READY:Cell<bool>=const{Cell::new(false)};static SAVED:RefCell<Option<Arc<crate::send::Reply>>>=const{RefCell::new(None)};}
-    // Instrumented position installation boundary; production send wait supplies
-    // the same owned reply retained by pending-position callbacks.
-    pub fn pump_for_reply(reply:Arc<crate::send::Reply>)->Option<u64>{
-        if !READY.with(|r|r.replace(false)){return None;}
-        SAVED.with(|s|{assert!(s.borrow().is_none());*s.borrow_mut()=Some(reply);});Some(0x103)
-    }
-    pub fn has_remote_for_current()->bool{READY.with(|r|r.get())}
-    pub fn ready(){READY.with(|r|r.set(true));}
-    pub fn take()->Arc<crate::send::Reply>{SAVED.with(|s|s.borrow_mut().take().unwrap())}
+    // No position work is queued in this fixture; the send wait finds none.
+    pub fn pump_position_current()->Option<u64>{None}
+    pub fn has_remote_for_current()->bool{false}
 }
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
@@ -170,8 +182,7 @@ fn setup()->Arc<thread_group::ThreadGroup>{
 #[path="joined_erase_tests.rs"] mod joined_erase_tests;
 fn current(group:&Arc<thread_group::ThreadGroup>,tid:u64){
     CURRENT.with(|c|c.set(Some(Box::leak(Box::new(Task{tid,thread_group:group.clone()})))));
-    CALLBACK.with(|c|c.set(None));
-    INSTALL_FAIL.with(|f|f.set(false));
+    PROC.with(|p|*p.borrow_mut()=None);
     DEADLINE.with(|d|d.set(Some(std::time::Instant::now()+std::time::Duration::from_secs(5))));
 }
 fn until(ready:impl Fn()->bool){
@@ -179,47 +190,42 @@ fn until(ready:impl Fn()->bool){
     while !ready(){assert!(std::time::Instant::now()<end,"hosted receiver never became ready");std::thread::yield_now();}
 }
 
-fn complete_paint(hwnd:u32,value:u64)->u64 {
-    let callback=CALLBACK.with(|c|c.take().unwrap());
-    {
-        let mut entries=GUI.lock();let state=&mut entries[0].state;
-        let id=win32_window::WindowId::from_raw(hwnd).unwrap();
-        state.begin_paint(id).unwrap();state.end_paint(id).unwrap();
-    }
-    send::complete_callback(callback,value)
-}
 #[test]
 fn joined_same_thread_paints_children_before_returning_bool() {
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
-    assert_eq!(redraw::for_current(1,0,0,0x180),STATUS_PENDING);
-    assert_eq!(complete_paint(1,0),STATUS_PENDING);
-    assert_eq!(complete_paint(2,u64::MAX),1);
+    procedure(|hwnd,_,_|{validate(hwnd);if hwnd==1{0}else{u64::MAX}});
+    assert_eq!(redraw::for_current(1,0,0,0x180),1);
     assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,15,0,0),(2,2,15,0,0)]);
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
+    assert_eq!(CALLS.lock().unwrap().len(),2,"validated windows are not painted again");
 }
 #[test]
 fn joined_cross_thread_executes_on_owner_and_returns_bool_to_sender() {
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
+    procedure(|hwnd,_,_|{validate(hwnd);0x103});
     let other=group.clone();
     let sender=std::thread::spawn(move||{current(&other,1);redraw::for_current(1,0,0,0x180)});
-    for hwnd in [1,2] {
+    for count in [1,2] {
         until(send::has_current);
-        assert_eq!(send::pump_current(),Some(send::Outcome::Pending));
-        assert_eq!(complete_paint(hwnd,0x103),0x777);
+        assert!(send::pump_current());assert_eq!(CALLS.lock().unwrap().len(),count);
     }
     assert_eq!(sender.join().unwrap(),1);
     assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,15,0,0),(2,2,15,0,0)]);
 }
 #[test]
-fn joined_install_failure_and_revoked_callback_cannot_report_success() {
+fn joined_revoked_window_and_exited_owner_cannot_report_success() {
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
-    INSTALL_FAIL.with(|v|v.set(true));
+    let revoking=group.clone();
+    procedure(move|hwnd,_,_|{
+        GUI.lock()[0].redraw.cancel_window(win32_window::WindowId::from_raw(hwnd as u32).unwrap());send::cancel_window(&revoking,hwnd);0
+    });
     assert_eq!(redraw::for_current(1,0,0,0x180),0);
-    INSTALL_FAIL.with(|v|v.set(false));
-    assert_eq!(redraw::for_current(1,0,0,0x180),STATUS_PENDING);
-    send::cancel_window(&group,1);
-    let callback=CALLBACK.with(|c|c.take().unwrap());
-    assert_eq!(send::complete_callback(callback,0),0);
+    assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,15,0,0)],"the walk stops at the destroyed root");
+    CALLS.lock().unwrap().clear();
+    let other=group.clone();
+    let sender=std::thread::spawn(move||{current(&other,1);redraw::for_current(1,0,0,0x180)});
+    until(send::has_current);send::cancel_thread(&group,2);
+    assert_eq!(sender.join().unwrap(),0);assert!(CALLS.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -232,20 +238,15 @@ fn joined_nonclient_then_erase_completion_preserves_zero_and_cleanup_error() {
     }};
     for (erase_result,expected) in [(0,9),(u64::MAX,8),(0x103,8)] {
         CALLS.lock().unwrap().clear();
-        assert_eq!(paint_callbacks::for_current(resources,completion),STATUS_PENDING);
-        let nc=CALLBACK.with(|c|c.take().unwrap());
-        assert_eq!(send::complete_callback(nc,0),STATUS_PENDING);
-        let erase=CALLBACK.with(|c|c.take().unwrap());
-        assert_eq!(send::complete_callback(erase,erase_result),expected);
+        procedure(move|_,msg,_|if msg==0x14{erase_result}else{0});
+        assert_eq!(paint_callbacks::for_current(resources,completion),expected);
         assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,0x85,33,0),(2,1,0x14,22,0)]);
     }
-    INSTALL_FAIL.with(|v|v.set(true));
-    assert_eq!(paint_callbacks::for_current(resources,completion),7);
-    INSTALL_FAIL.with(|v|v.set(false));
-    assert_eq!(paint_callbacks::for_current(resources,completion),STATUS_PENDING);
-    send::cancel_window(&group,1);
-    let callback=CALLBACK.with(|c|c.take().unwrap());
-    assert_eq!(send::complete_callback(callback,1),7);
+    assert_eq!(paint_callbacks::for_current(paint_callbacks::Resources{hwnd:9,..resources},completion),7,"an unknown window is refused");
+    CALLS.lock().unwrap().clear();
+    procedure(|hwnd,_,_|{GUI.lock()[0].paint_callbacks.cancel_window(hwnd);1});
+    assert_eq!(paint_callbacks::for_current(resources,completion),7,"destroyed during WM_NCPAINT");
+    assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,0x85,33,0)]);
 }
 
 #[test]
@@ -255,18 +256,19 @@ fn joined_raw_redraw_mutates_exact_region_before_synchronous_send() {
     assert_eq!(redraw::for_current(1,0,0,0x488),1);
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
     assert!(CALLS.lock().unwrap().is_empty());
-    assert_eq!(redraw::for_current(1,0x10000,0,0x1c5),STATUS_PENDING);
-    let id=win32_window::WindowId::from_raw(1).unwrap();
-    {
+    procedure(|hwnd,_,_|{
+        let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
         let mut entries=GUI.lock();let state=&mut entries[0].state;
         assert_eq!(state.begin_paint(id).unwrap(),Some(win32_window::WindowRect{left:3,top:3,right:7,bottom:7}));
-        assert!(state.paint_session(id).unwrap().erase);state.end_paint(id).unwrap();
-    }
-    let callback=CALLBACK.with(|c|c.take().unwrap());assert_eq!(send::complete_callback(callback,0),1);
+        assert!(state.paint_session(id).unwrap().erase);state.end_paint(id).unwrap();0
+    });
+    assert_eq!(redraw::for_current(1,0x10000,0,0x1c5),1);
+    assert_eq!(CALLS.lock().unwrap().len(),1);
+    PROC.with(|p|*p.borrow_mut()=None);
     assert_eq!(redraw::for_current(1,0xdead,0,0x81),0);
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
-    assert_eq!(redraw::for_current(1,0,0,0x142),STATUS_PENDING);
-    assert_eq!(complete_paint(1,0),1);
+    assert_eq!(redraw::for_current(1,0,0,0x142),1);
+    assert_eq!(CALLS.lock().unwrap().len(),2);
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
 }
 
@@ -277,13 +279,13 @@ fn joined_raw_hrgn_preserves_holes_and_never_reads_ignored_rect() {
     let r=|l,t,r,b|win32_window::WindowRect{left:l,top:t,right:r,bottom:b};
     let region=win32_window::PaintRegion::from_rects(&[r(0,0,2,2),r(8,8,10,10)]).unwrap();
     let handle=GDI.lock().unwrap().create_region(region).unwrap();
-    assert_eq!(redraw::for_current(1,u64::MAX,handle as u64,0x141),STATUS_PENDING);
-    {
-        let mut entries=GUI.lock();let state=&mut entries[0].state;let id=win32_window::WindowId::from_raw(1).unwrap();
+    procedure(move|hwnd,_,_|{
+        let mut entries=GUI.lock();let state=&mut entries[0].state;let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
         state.begin_paint(id).unwrap();let exact=state.paint_region(id).unwrap();
-        assert_eq!(exact.rects().len(),2);assert_eq!(exact.bounds(),Some(r(0,0,10,10)));state.end_paint(id).unwrap();
-    }
-    let callback=CALLBACK.with(|c|c.take().unwrap());assert_eq!(send::complete_callback(callback,0),1);
+        assert_eq!(exact.rects().len(),2);assert_eq!(exact.bounds(),Some(r(0,0,10,10)));state.end_paint(id).unwrap();0
+    });
+    assert_eq!(redraw::for_current(1,u64::MAX,handle as u64,0x141),1);
+    assert_eq!(CALLS.lock().unwrap().len(),1);
     assert_eq!(redraw::for_current(1,0,u64::MAX,0x41),0);
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
     GDI.lock().unwrap().delete_region(handle).unwrap();

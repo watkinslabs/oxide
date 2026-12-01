@@ -1,6 +1,6 @@
 use super::*;
 use nt_window::scroll::{control_refresh as refresh,control_proc,bar_live,bar_raw};
-use refresh_hosted::{STATE,latest,complete};
+use refresh_hosted::{STATE,latest,on_draw};
 use win32_window::{WindowId,SB_CTL,ESB_DISABLE_BOTH,ESB_ENABLE_BOTH};
 
 fn control(visible:bool)->u64{
@@ -8,34 +8,40 @@ fn control(visible:bool)->u64{
     entries[0].state.initialize_scroll_control(id).unwrap();entries[0].state.show(7,id,visible).unwrap();hwnd
 }
 fn word(bytes:&[u8],offset:usize)->u32{u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap())}
-fn dc(call:&refresh_hosted::Call)->u32{u64::from_le_bytes(call.bytes[8..16].try_into().unwrap())as u32}
+fn dc(bytes:&[u8])->u32{u64::from_le_bytes(bytes[8..16].try_into().unwrap())as u32}
+fn holds(dc:u32)->bool{nt_window::GUI.lock()[0].paint_callbacks.holds_dc(dc)}
 
 #[test]
 fn actual_enable_route_retains_dc_through_drawing_and_returns_original_bool(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);
-    assert_eq!(bar_live::route(bar_raw::ENABLE_SCROLL_BAR,[hwnd,SB_CTL as u64,ESB_DISABLE_BOTH as u64,0]),Some(nt_window::STATUS_PENDING));
-    let call=latest();let dc=dc(&call);assert_eq!(call.bytes.len(),104);
-    assert_eq!(u64::from_le_bytes(call.bytes[..8].try_into().unwrap()),hwnd);
-    assert_eq!((word(&call.bytes,16),word(&call.bytes,56),word(&call.bytes,60),word(&call.bytes,80)),(2,1,1,ESB_DISABLE_BOTH));
-    STATE.with(|s|{let mut s=s.borrow_mut();assert_eq!(s.acquired,vec![(hwnd as u32,0,win32_gdi::DCX_CACHE)]);assert!(s.released.is_empty());
-        s.gdi.write_dc_pixel(dc,3,4,0x123456).unwrap();});
-    assert!(nt_window::GUI.lock()[0].paint_callbacks.holds_dc(dc));assert!(RASTER.with(|r|r.borrow().is_empty()));
-    assert_eq!(complete(u64::MAX),1);assert!(!nt_window::GUI.lock()[0].paint_callbacks.holds_dc(dc));
-    STATE.with(|s|{let mut s=s.borrow_mut();assert_eq!(s.released,vec![dc]);let backing=s.gdi.window_dc(hwnd as u32).unwrap();
+    on_draw(move|bytes|{
+        let dc=dc(bytes);assert_eq!(bytes.len(),104);
+        assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()),hwnd);
+        assert_eq!((word(bytes,16),word(bytes,56),word(bytes,60),word(bytes,80)),(2,1,1,ESB_DISABLE_BOTH));
+        STATE.with(|s|{let mut s=s.borrow_mut();assert_eq!(s.acquired,vec![(hwnd as u32,0,win32_gdi::DCX_CACHE)]);assert!(s.released.is_empty());
+            s.gdi.write_dc_pixel(dc,3,4,0x123456).unwrap();});
+        assert!(holds(dc),"the DC stays leased while the client draws");assert!(RASTER.with(|r|r.borrow().is_empty()));
+    });
+    assert_eq!(bar_live::route(bar_raw::ENABLE_SCROLL_BAR,[hwnd,SB_CTL as u64,ESB_DISABLE_BOTH as u64,0]),Some(1));
+    let dc=dc(&latest());assert!(!holds(dc));
+    STATE.with(|s|{let mut s=s.borrow_mut();assert_eq!(s.calls.len(),1);assert_eq!(s.released,vec![dc]);let backing=s.gdi.window_dc(hwnd as u32).unwrap();
         assert_eq!(s.gdi.pixels(backing).unwrap()[4*640+3],0x123456);assert!(s.gdi.write_dc_pixel(dc,3,4,0).is_err());});
-    assert_eq!(complete(0),0);STATE.with(|s|assert_eq!(s.borrow().released,vec![dc]));
 }
 
 #[test]
 fn refresh_parts_and_nested_callback_results_survive_without_a_second_registry(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);
-    assert_eq!(refresh::for_current(hwnd,true,false,u64::MAX),nt_window::STATUS_PENDING);let outer=latest();
-    assert_eq!(refresh::for_current(hwnd,false,true,0x103),nt_window::STATUS_PENDING);let inner=latest();
-    assert_ne!(outer.completion.argument,inner.completion.argument);assert_ne!(dc(&outer),dc(&inner));
-    assert_eq!((word(&outer.bytes,56),word(&outer.bytes,60)),(1,0));assert_eq!((word(&inner.bytes,56),word(&inner.bytes,60)),(0,1));
-    assert_eq!(nt_window::complete_callback(inner.completion,0),0x103);
-    assert!(nt_window::GUI.lock()[0].paint_callbacks.holds_dc(dc(&outer)));
-    assert_eq!(nt_window::complete_callback(outer.completion,123),u64::MAX);
+    on_draw(move|outer|{
+        let outer_dc=dc(outer);assert_eq!((word(outer,56),word(outer,60)),(1,0));
+        on_draw(move|inner|{
+            assert_ne!(dc(inner),outer_dc);assert_eq!((word(inner,56),word(inner,60)),(0,1));
+            assert!(holds(outer_dc)&&holds(dc(inner)),"both nested refreshes hold their own DC");
+        });
+        assert_eq!(refresh::for_current(hwnd,false,true,0x103),0x103);
+        assert!(holds(outer_dc),"the inner refresh released only its own DC");
+    });
+    assert_eq!(refresh::for_current(hwnd,true,false,u64::MAX),u64::MAX);
+    STATE.with(|s|{let s=s.borrow();assert_eq!(s.calls.len(),2);assert_eq!(s.released,vec![dc(&s.calls[1]),dc(&s.calls[0])]);});
 }
 
 #[test]
@@ -45,7 +51,7 @@ fn dc_and_callback_installation_failure_preserve_api_result_and_release_resource
     STATE.with(|s|{let mut s=s.borrow_mut();assert!(s.calls.is_empty());assert!(s.released.is_empty());s.fail_dc=false;s.fail_callback=true;});
     assert_eq!(refresh::for_current(hwnd,true,true,92),92);let call=latest();
     STATE.with(|s|assert_eq!(s.borrow().released,vec![dc(&call)]));
-    assert!(!nt_window::GUI.lock()[0].paint_callbacks.holds_dc(dc(&call)));
+    assert!(!holds(dc(&call)));
 }
 
 #[test]
@@ -60,29 +66,30 @@ fn hidden_control_and_hidden_or_minimized_parent_do_not_invoke_drawing(){
     assert_eq!(refresh::for_current(child.raw()as u64,true,true,46),46);STATE.with(|s|assert!(s.borrow().calls.is_empty()));
     let hwnd=control(true);let id=WindowId::from_raw(hwnd as u32).unwrap();
     nt_window::GUI.lock()[0].state.set_style_bits(id,0x20000000,0).unwrap();
-    assert_eq!(refresh::for_current(hwnd,true,true,47),nt_window::STATUS_PENDING);assert_eq!(complete(0),47);
+    assert_eq!(refresh::for_current(hwnd,true,true,47),47);STATE.with(|s|assert_eq!(s.borrow().calls.len(),1));
 }
 
 #[test]
 fn wm_enable_changes_arrows_and_waits_for_refresh_without_mutating_visibility(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);let id=WindowId::from_raw(hwnd as u32).unwrap();
-    assert_eq!(control_proc::for_current(hwnd,0xa,0,0),Some(nt_window::STATUS_PENDING));
-    {let entries=nt_window::GUI.lock();assert!(entries[0].state.is_enabled(id));assert!(entries[0].state.get(id).unwrap().visible);
-        assert_eq!(entries[0].state.scroll_control_state(id).unwrap().flags,ESB_DISABLE_BOTH);}
-    assert_eq!(complete(234),0);
-    assert_eq!(control_proc::for_current(hwnd,0xa,1,0),Some(nt_window::STATUS_PENDING));
-    assert_eq!(word(&latest().bytes,80),ESB_ENABLE_BOTH);assert_eq!(complete(u64::MAX),0);
+    on_draw(move|_|{let entries=nt_window::GUI.lock();assert!(entries[0].state.is_enabled(id));assert!(entries[0].state.get(id).unwrap().visible);
+        assert_eq!(entries[0].state.scroll_control_state(id).unwrap().flags,ESB_DISABLE_BOTH);});
+    assert_eq!(control_proc::for_current(hwnd,0xa,0,0),Some(0));
+    STATE.with(|s|assert_eq!(s.borrow().calls.len(),1));
+    on_draw(|bytes|assert_eq!(word(bytes,80),ESB_ENABLE_BOTH));
+    assert_eq!(control_proc::for_current(hwnd,0xa,1,0),Some(0));
+    STATE.with(|s|assert_eq!(s.borrow().calls.len(),2));
 }
 
 #[test]
-fn cancellation_and_foreign_thread_cannot_consume_another_refresh(){
+fn destruction_during_drawing_keeps_the_held_dc_until_the_callback_returns(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);
-    assert_eq!(refresh::for_current(hwnd,true,true,77),nt_window::STATUS_PENDING);let call=latest();
-    let original=live::current().unwrap();let foreign=Box::leak(Box::new(Task{tid:8,thread_group:original.thread_group.clone()}));
-    CURRENT.with(|c|*c.borrow_mut()=Some(foreign));assert_eq!(nt_window::complete_callback(call.completion,0),0);
-    STATE.with(|s|assert!(s.borrow().released.is_empty()));CURRENT.with(|c|*c.borrow_mut()=Some(original));
-    nt_window::GUI.lock()[0].paint_callbacks.cancel_window(hwnd);
-    assert!(nt_window::GUI.lock()[0].paint_callbacks.take_window(hwnd).is_none());
-    STATE.with(|s|s.borrow_mut().gdi.revoke_window_leases(hwnd as u32));
-    assert_eq!(complete(999),77);assert_eq!(complete(999),0);STATE.with(|s|assert_eq!(s.borrow().released,vec![dc(&call)]));
+    on_draw(move|bytes|{
+        nt_window::GUI.lock()[0].paint_callbacks.cancel_window(hwnd);
+        assert!(nt_window::GUI.lock()[0].paint_callbacks.take_window(hwnd).is_none(),"an in-flight refresh is not taken by destruction");
+        STATE.with(|s|{let mut s=s.borrow_mut();s.gdi.revoke_window_leases(hwnd as u32);assert!(s.released.is_empty());});
+        assert!(holds(dc(bytes)));
+    });
+    assert_eq!(refresh::for_current(hwnd,true,true,77),77);
+    STATE.with(|s|assert_eq!(s.borrow().released,vec![dc(&latest())]));
 }

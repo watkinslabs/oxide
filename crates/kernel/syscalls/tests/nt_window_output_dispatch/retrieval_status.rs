@@ -11,9 +11,11 @@ fn post(bits:u32)->WinMessage{
 pub(super) fn copy(message:WinMessage)->bool{
     let Some(expected)=COPY.lock().unwrap().take() else{return false;};assert_eq!(message,expected);true
 }
-pub(super) fn pump()->Option<u64>{
-    if !SENT_PENDING.swap(false,Ordering::SeqCst){return None;}
-    assert_eq!(status(QS_POSTED),0x01080108,"sent callback must run before retrieval acknowledges arrivals");Some(0x103)
+/// Sent work runs to completion inside the retrieval, before it acknowledges.
+/// Its probe reads the queue status, which itself consumes the change bits.
+pub(super) fn pump(){
+    if !SENT_PENDING.swap(false,Ordering::SeqCst){return;}
+    assert_eq!(status(QS_POSTED),0x01080108,"sent callback must run before retrieval acknowledges arrivals");
 }
 fn status(mask:u32)->u32{nt_window::GUI.lock()[0].state.queue_status(41,mask).unwrap()}
 fn empty_scan(flags:u32)->NtCall{let mut request=call(nt::NtService::PeekMessage);request.args.a2=0x401;request.args.a3=0x401;request.args.a4=flags as u64;request}
@@ -43,7 +45,10 @@ fn invalid_window_filter_preserves_arrivals(){
 #[test]
 fn pending_sent_callback_runs_before_acknowledgement(){
     let _serial=SERIAL.lock().unwrap();setup();post(QS_POSTED);SENT_PENDING.store(true,Ordering::SeqCst);
-    assert_eq!(nt_window::production::dispatch(empty_scan(0)),Some(0x103));
+    // The callback completes inside the retrieval, which then scans and
+    // acknowledges as it would have without it.
+    assert_eq!(nt_window::production::dispatch(empty_scan(0)),Some(nt_window::STATUS_NO_MORE_ENTRIES));
+    assert!(!SENT_PENDING.load(Ordering::SeqCst),"the sent callback ran");
 }
 #[test]
 fn actual_peek_acknowledges_pending_paint_without_consuming_region(){

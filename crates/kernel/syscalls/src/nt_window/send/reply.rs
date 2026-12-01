@@ -4,16 +4,10 @@ const PENDING:u8=0;
 const WRITING:u8=1;
 const COMPLETE:u8=2;
 const CANCELLED:u8=3;
-#[derive(Clone,Copy)]
-pub(crate) struct Continuation {pub token:u64,pub resume:fn(u64,Result<u64,()>)->u64}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum SendOutcome {Complete(u64),Failed,Pending}
-pub(crate) struct Reply {state:AtomicU8,value:AtomicU64,pub(crate) continuation:Option<Continuation>}
+pub(crate) struct Reply {state:AtomicU8,value:AtomicU64}
 impl Reply {
     /// # C: O(1)
-    pub(crate) fn new()->Self{Self::with_continuation(None)}
-    /// # C: O(1)
-    pub(crate) fn with_continuation(continuation:Option<Continuation>)->Self{Self{state:AtomicU8::new(PENDING),value:AtomicU64::new(0),continuation}}
+    pub(crate) fn new()->Self{Self{state:AtomicU8::new(PENDING),value:AtomicU64::new(0)}}
     /// # C: O(1)
     pub(crate) fn result(&self)->Option<u64>{self.outcome().map(|r|r.unwrap_or(0))}
     /// # C: O(1)

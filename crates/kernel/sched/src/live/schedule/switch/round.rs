@@ -204,7 +204,9 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
         // `set_rsp0`/`set_syscall_kstack` below; aarch64 had no per-CPU record of
         // the current stack, so no entry-time check was possible.
         // SAFETY: rq.current was just set to the incoming task by swap_current.
-        let ktop = unsafe { rq.current_ref() }.kernel_stack.load(Ordering::Acquire);
+        // The entry top, not the base stack: inside an NT user callback the
+        // next EL0 entry lands on the callback level's stack (`31fd§2`).
+        let ktop = unsafe { rq.current_ref() }.entry_top.load(Ordering::Acquire);
         hal_aarch64::set_current_kstack_top(ktop as u64);
     }
     // Linux `__switch_to_xtra`'s hardware-breakpoint arm: the incoming task's
@@ -313,7 +315,9 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     {
         // SAFETY: rq.current was just updated to the new Arc<Task> by swap_current; its strong ref is held in the AtomicPtr.
         let now = unsafe { rq.current_ref() };
-        let top = now.kernel_stack.load(Ordering::Acquire);
+        // Entry top: the newest NT user-callback level's stack while one is
+        // active, else the base stack (`31fd§2`).
+        let top = now.entry_top.load(Ordering::Acquire);
         if !top.is_null() {
             // SAFETY: top is the next task's top-of-stack; set_rsp0 writes the RSP0 field of the live TSS used by ring-3->ring-0 transitions per `14§3`; set_syscall_kstack updates the per-task syscall scratch stack so the next `syscall` instruction lands here.
             unsafe {

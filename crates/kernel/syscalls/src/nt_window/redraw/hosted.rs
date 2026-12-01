@@ -1,4 +1,4 @@
-//! Hosted execution of the actual redraw continuation with canonical paint state.
+//! Hosted execution of the actual synchronous redraw walk with canonical paint state.
 #![allow(dead_code, unused_imports, unexpected_cfgs)]
 extern crate alloc;
 pub use ipc::{win32_sysparams,win32_gdi,win32_imc,win32_window};
@@ -7,7 +7,6 @@ extern crate self as uaccess;
 pub fn copy_from_user(_: &mut [u8], _: u64) -> Result<(), ()> { Err(()) }
 mod nt_gdi { pub fn region_snapshot_for_current(_: u64) -> Result<crate::win32_window::PaintRegion, ()> { Err(()) } }
 use std::sync::{Arc, Weak, Mutex, MutexGuard};
-const STATUS_PENDING: u64 = 0x103;
 pub struct Task { tid: u32, thread_group: Arc<()> }
 impl Task { fn is_nt_personality(&self) -> bool { true } }
 thread_local! { static TASK: Arc<Task> = Arc::new(Task { tid: 7, thread_group: Arc::new(()) }); }
@@ -25,42 +24,36 @@ mod redraw {
     pub(crate) use policy::*;
     #[path = "live.rs"]
     mod live;
-    pub(crate) use live::{for_current, resume};
+    pub(crate) use live::for_current;
     pub(crate) mod erase {
-        pub(crate) fn begin_for_current(_:u32,_:u64)->u64 { unreachable!("ERASENOW executes in joined_hosted") }
+        pub(crate) fn begin_for_current(_:u32)->u64 { unreachable!("ERASENOW executes in joined_hosted") }
     }
 }
 
 mod send {
     use super::*;
-    #[derive(Clone, Copy)]
-    pub struct Continuation { pub token: u64, pub resume: fn(u64, Result<u64, ()>) -> u64 }
-    pub enum SendOutcome { Pending, Complete(u64), Failed }
     thread_local! {
         pub static CALLS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
-        pub static PENDING: std::cell::RefCell<Option<(u64, Continuation)>> = const { std::cell::RefCell::new(None) };
+        /// Each WM_PAINT's answer in order; `Ok(0)` once the script runs out.
+        pub static RESULTS: std::cell::RefCell<Vec<Result<u64, ()>>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// What the first procedure call does before it paints.
+        pub static BODY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
         pub static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        pub static IMMEDIATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    pub fn send_resumable_current(hwnd: u64, message: u32, wparam: u64, lparam: u64, continuation: Continuation) -> SendOutcome {
+    /// The window procedure runs synchronously; a successful one validates its window.
+    pub fn send_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> Result<u64, ()> {
         assert_eq!((message, wparam, lparam), (15, 0, 0));
         assert!(GUI.0.try_lock().is_ok(), "GUI held across Send");
-        if FAIL.with(|v| v.get()) { return SendOutcome::Failed; }
+        if FAIL.with(|v| v.get()) { return Err(()); }
         CALLS.with(|v| v.borrow_mut().push(hwnd));
-        if IMMEDIATE.with(|v| v.get()) {
-            with_entry(|e| { let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap(); e.state.begin_paint(id).unwrap(); e.state.end_paint(id).unwrap(); });
-            return SendOutcome::Complete(0);
-        }
-        PENDING.with(|v| { assert!(v.borrow().is_none()); *v.borrow_mut() = Some((hwnd, continuation)); });
-        SendOutcome::Pending
-    }
-    pub fn complete(result: Result<u64, ()>) -> u64 {
-        let (hwnd, continuation) = PENDING.with(|v| v.borrow_mut().take().unwrap());
+        if let Some(body) = BODY.with(|b| b.borrow_mut().take()) { body(); }
+        let result = RESULTS.with(|v| { let mut v = v.borrow_mut(); if v.is_empty() { Ok(0) } else { v.remove(0) } });
         if result.is_ok() {
-            with_entry(|e| { let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap(); e.state.begin_paint(id).unwrap(); e.state.end_paint(id).unwrap(); });
+            with_entry(|e| { let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap(); if e.state.begin_paint(id).is_ok() { e.state.end_paint(id).unwrap(); } });
         }
-        (continuation.resume)(continuation.token, result)
+        result
     }
+    pub fn script(results: &[Result<u64, ()>]) { RESULTS.with(|v| *v.borrow_mut() = results.to_vec()); }
 }
 fn with_entry<R>(f: impl FnOnce(&mut Entry) -> R) -> R {
     let task = live::current().unwrap(); let mut entries = GUI.lock();
@@ -80,16 +73,18 @@ fn prepare() -> (u64, u64) {
     (root.raw() as u64, child.raw() as u64)
 }
 
+fn pending_scans() -> usize { with_entry(|e| (1..16).filter(|token| e.redraw.scan(7, *token).is_some()).count()) }
+
 #[test]
 fn redraw_live_completes_root_and_child_before_bool_success() {
     let _serial = TEST_LOCK.lock().unwrap();
     let (root, child) = prepare();
-    assert_eq!(redraw::for_current(root, 0, 0, 0x180), STATUS_PENDING);
-    assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root]);
-    assert_eq!(send::complete(Ok(0)), STATUS_PENDING);
-    assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root, child]);
-    assert_eq!(send::complete(Ok(u64::MAX)), 1);
+    send::script(&[Ok(0), Ok(u64::MAX)]);
     assert_eq!(redraw::for_current(root, 0, 0, 0x180), 1);
+    assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root, child]);
+    assert_eq!(redraw::for_current(root, 0, 0, 0x180), 1);
+    assert_eq!(send::CALLS.with(|v| v.borrow().len()), 2, "nothing left to paint");
+    assert_eq!(pending_scans(), 0);
 }
 
 #[test]
@@ -99,31 +94,32 @@ fn redraw_live_send_failure_and_callback_cancellation_are_false() {
     send::FAIL.with(|v| v.set(true));
     assert_eq!(redraw::for_current(root, 0, 0, 0x180), 0);
     send::FAIL.with(|v| v.set(false));
-    assert_eq!(redraw::for_current(root, 0, 0, 0x180), STATUS_PENDING);
-    assert_eq!(send::complete(Err(())), 0);
-    assert_eq!(redraw::for_current(root, 0, 0, 0x140), STATUS_PENDING);
-    assert_eq!(send::complete(Ok(0)), 1);
+    send::script(&[Err(())]);
+    assert_eq!(redraw::for_current(root, 0, 0, 0x180), 0);
+    assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root], "a cancelled reply stops the walk");
+    send::script(&[Ok(0)]);
+    assert_eq!(redraw::for_current(root, 0, 0, 0x140), 1);
+    assert_eq!(pending_scans(), 0);
 }
 
 #[test]
 fn redraw_live_immediate_zero_result_is_success_not_failure() {
     let _serial = TEST_LOCK.lock().unwrap();
     let (root, child) = prepare();
-    send::IMMEDIATE.with(|v| v.set(true));
     assert_eq!(redraw::for_current(root, 0, 0, 0x180), 1);
     assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root, child]);
 }
 
 #[test]
-fn redraw_live_nested_update_retains_outer_continuation() {
+fn redraw_live_nested_update_inside_a_procedure_keeps_the_outer_walk() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let (root, _) = prepare();
-    assert_eq!(redraw::for_current(root, 0, 0, 0x180), STATUS_PENDING);
+    let (root, child) = prepare();
     // The outer WndProc is executing and invokes another UpdateWindow.
-    let (_, outer) = send::PENDING.with(|v| v.borrow_mut().take().unwrap());
-    assert_eq!(redraw::for_current(root, 0, 0, 0x180), STATUS_PENDING);
-    assert_eq!(send::complete(Ok(0)), STATUS_PENDING);
-    assert_eq!(send::complete(Ok(0)), 1);
-    assert_eq!((outer.resume)(outer.token, Ok(0)), 1);
-    assert_eq!((outer.resume)(outer.token, Ok(0)), 0);
+    send::BODY.with(|b| *b.borrow_mut() = Some(Box::new(move || {
+        assert_eq!(pending_scans(), 1);
+        assert_eq!(redraw::for_current(root, 0, 0, 0x180), 1);
+    })));
+    assert_eq!(redraw::for_current(root, 0, 0, 0x180), 1);
+    assert_eq!(send::CALLS.with(|v| v.borrow().clone()), [root, root, child], "outer resumes past what the inner walk painted");
+    assert_eq!(pending_scans(), 0);
 }

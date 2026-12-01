@@ -1,12 +1,8 @@
-// Module manifest: bounded sent work/replies; canonical owner execution and cancellation.
+// Module manifest: bounded sent work/replies (`work.rs`, `reply.rs`); synchronous
+// delivery, owner-thread servicing and cancellation (`live.rs`).
 #[path="send/work.rs"] mod work;
 #[path="send/live.rs"] mod live;
-use work::Resume;
-pub(crate) use work::{Queue,Reply,Outcome,Continuation,SendOutcome};
+pub(crate) use work::{Queue,Reply};
 #[cfg(test)]
-pub(crate) use live::context_current;
-pub(crate) use live::{post_event,send_for_current,send_resumable_current,has_current,pump_current,wait_reply,cancel_thread,cancel_window};
-// callbacks.rs (sole non-test consumer) is x86-64-only (NtCallbackReturn has
-// no AArch64 continuation yet, KI-0703/KI-0704-class).
-#[cfg(any(test, target_arch = "x86_64"))]
-pub(crate) use live::{complete_callback,handles_callback};
+pub(crate) use live::{context_current,has_current};
+pub(crate) use live::{post_event,send_for_current,send_current,pump_current,wait_reply,cancel_thread,cancel_window};

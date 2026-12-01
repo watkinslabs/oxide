@@ -1,4 +1,4 @@
-//! Module manifest: bounded paint preparation state and live Send continuation.
+//! Module manifest: bounded paint preparation state (`work.rs`) and its live send sequence (`live.rs`).
 #[path="paint_callbacks/work.rs"] mod work;
 pub(crate) use work::*;
 

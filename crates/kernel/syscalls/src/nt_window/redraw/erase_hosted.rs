@@ -22,17 +22,17 @@ mod nt_window{
         pub enum Completion{Erase(crate::redraw::erase::ErasePrepared)}
         pub fn for_current(r:Resources,c:Completion)->u64{
             assert!(GUI.0.try_lock().is_ok());let Completion::Erase(p)=c;
-            *PENDING.lock().unwrap()=Some((r,p));0x103
+            *PENDING.lock().unwrap()=Some((r,p));PARKED
         }
     }
 }
 static SERIAL:Mutex<()>=Mutex::new(());
 static GDI:LazyLock<Mutex<GdiManager>>=LazyLock::new(||Mutex::new(GdiManager::new()));
 static PENDING:Mutex<Option<(nt_window::paint_callbacks::Resources,redraw::erase::ErasePrepared)>>=Mutex::new(None);
-static REPLIES:Mutex<Vec<(u64,Result<u64,()>)>>=Mutex::new(Vec::new());
+/// What the paint-callback stub answers after parking the prepared erase; `begin_for_current` returns it.
+const PARKED:u64=0x55;
 static FAIL_CREATE:Mutex<bool>=Mutex::new(false);
 #[path="."] mod redraw{
-    pub fn resume(token:u64,result:Result<u64,()>)->u64{super::REPLIES.lock().unwrap().push((token,result));u64::from(result.is_ok())}
     #[path="."] pub mod erase{
         #[path="erase.rs"] mod policy;
         pub(crate) use policy::ErasePrepared;
@@ -69,11 +69,11 @@ mod nt_gdi{
     pub fn delete_region_for_current(h:u64)->Result<(),()>{GDI.lock().unwrap().delete_region(h as u32).map_err(|_|())}
 }
 fn setup()->(u32,u32){
-    *GDI.lock().unwrap()=GdiManager::new();*PENDING.lock().unwrap()=None;REPLIES.lock().unwrap().clear();*FAIL_CREATE.lock().unwrap()=false;
+    *GDI.lock().unwrap()=GdiManager::new();*PENDING.lock().unwrap()=None;*FAIL_CREATE.lock().unwrap()=false;
     let mut state=WindowManager::new();let id=state.create(7,None,1).unwrap();
     state.set_visible(id,true).unwrap();state.set_window_styles(id,0x10000000,0).unwrap();state.set_rect(id,WindowRect{left:10,top:20,right:18,bottom:28}).unwrap();
     let position=win32_window::WindowPosition{rect:WindowRect{left:10,top:20,right:18,bottom:28},client:Some(WindowRect{left:12,top:22,right:16,bottom:26}),
-        window:id,order:None,visible:None,flags:0x18,notify_geometry:false};
+        window:id,order:None,visible:None,flags:0x18};
     // The fixture installs the same canonical client geometry through position commit.
     state.apply_position(7,position).unwrap();
     let region=PaintRegion::from_rects(&[WindowRect{left:0,top:0,right:1,bottom:1},WindowRect{left:3,top:3,right:4,bottom:4}]).unwrap();
@@ -86,7 +86,7 @@ fn setup()->(u32,u32){
 #[test]
 fn erase_live_retains_only_exact_pixels_keeps_damage_and_releases_resources(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,backing)=setup();
-    assert_eq!(redraw::erase::begin_for_current(hwnd,71),0x103);
+    assert_eq!(redraw::erase::begin_for_current(hwnd),PARKED);
     let(r,p)=PENDING.lock().unwrap().take().unwrap();assert!(r.erase);assert!(!r.empty_clip);
     {
         let mut g=GDI.lock().unwrap();let nc=g.region_snapshot(p.nc_region).unwrap();
@@ -105,9 +105,9 @@ fn erase_live_retains_only_exact_pixels_keeps_damage_and_releases_resources(){
 #[test]
 fn erase_live_failed_preparation_preserves_flags_and_cancel_releases_owned_handles(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,_)=setup();*FAIL_CREATE.lock().unwrap()=true;
-    assert_eq!(redraw::erase::begin_for_current(hwnd,71),0);
+    assert_eq!(redraw::erase::begin_for_current(hwnd),0);
     assert!(nt_window::GUI.lock()[0].state.erase_damage(WindowId::from_raw(hwnd).unwrap()).unwrap().erase);
-    *FAIL_CREATE.lock().unwrap()=false;assert_eq!(redraw::erase::begin_for_current(hwnd,72),0x103);
+    *FAIL_CREATE.lock().unwrap()=false;assert_eq!(redraw::erase::begin_for_current(hwnd),PARKED);
     let(_,p)=PENDING.lock().unwrap().take().unwrap();assert_eq!(redraw::erase::finish_for_current(p,Err(())),0);
     let g=GDI.lock().unwrap();assert!(g.validate_dc(p.dc).is_err());for h in [p.nc_region,p.client_region]{assert!(!g.contains_object(h));}
 }

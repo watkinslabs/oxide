@@ -28,7 +28,7 @@ fn scene() -> (WindowManager, WindowId, WindowId) {
 }
 
 fn moved(child: WindowId, r: WindowRect, flags: u32) -> WindowPosition {
-    WindowPosition { window: child, rect: r, client: None, order: None, visible: None, flags, notify_geometry: false }
+    WindowPosition { window: child, rect: r, client: None, order: None, visible: None, flags }
 }
 
 #[test]

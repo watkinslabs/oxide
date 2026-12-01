@@ -54,7 +54,7 @@ fn apply_for_current(id: WindowId, projection: ShowProjection) -> Option<Vec<(u6
     let rect = entry.state.rect(id)?;
     let change = WindowPosition { window: id, rect, client: None,
         order: projection.raise.then_some(PositionOrder::Top), visible: None,
-        flags: if projection.activate { 0 } else { NOACTIVATE }, notify_geometry: false };
+        flags: if projection.activate { 0 } else { NOACTIVATE } };
     entry.state.apply_position(cur.tid as u64, change).ok()?;
     entry.foreground = entry.state.active_window().is_some();
     if !projection.raise { return Some(Vec::new()); }
