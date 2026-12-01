@@ -4,7 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-C1599 reconciles and closes stale critical KI-0017 against verified main `47673f886`. Its 2026-08-31 journal/EIO premise predates the journalled-image, allocation-recovery, checkpoint, credit-admission, and namespace repairs. C1598 final smoke reached userspace on x86 in 11s and ARM in 23s, with all four forced-stop root/home images clean after journal replay. C1599's separate x86 confirmation reached the marker in 11s on a `has_journal` root; root and home again required no structural repair and passed read-only e2fsck. No new source patch was warranted.
+C1600 closes KI-0023 as an older duplicate of resolved KI-0017 against verified main `47673f886`. Current journaled media boots on both architectures, repeated x86 confirmation passes, and forced-stop recovery leaves checked root/home images structurally clean. No new test or source patch was warranted.
 
 | Owner | Repaired path | Focused evidence |
 |---|---|---|
