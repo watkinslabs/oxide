@@ -109,7 +109,11 @@ revalidates allocation, fault rollback and failed-fork cleanup. Broad guest,
 durability and format qualification remain separate exit gates. B3693
 attributes KI-1010's per-CPU ARM clockevent admission and idle wake closure to
 d8d54f634; both focused controls and the retained current SMP2 graphical boot
-pass.
+pass. B3694 found that critical KI-0975 had been omitted from the prior live
+routing count; its Linux-matched constant-stack htree sort is fixed by
+7d9065450 and now passes the focused image cases plus a 5,000-entry SMP2 guest
+split/enumeration/checker probe. Because the omitted row is archived in the
+same reconciliation, the corrected live routing remains 20.
 
 | Status | Branch | Reconciled original mechanism | Fixing source / retained evidence |
 |---|---|---|---|
@@ -121,6 +125,7 @@ pass.
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1081/1085 pending frees/discard and retained PA admission | 0b9d7e648; pending_frees_image durability/refusal plus PA pressure/lease identity/mask and allocation-publication controls. Credit pressure controls are recorded under KI-1093. |
 | FIXED / MERGED | B3675-ext4-bitmap-state-owner | KI1082/1083/1084 EA cleanup, create charge and xattr serialization | fe6b2b957 completes0b9d7e648; xattr_publication_image failure/reopen/concurrency and quota_create_rollback_image owned-charge cleanup. |
 | FIXED / FOCUSED-PASS | B3676-ext4-wide-count-finalization | KI1086 wide sector writers | bb2256c62/fe6b2b957 established codec/live migration; source8c6d18483 completes terminal zero encoding and actual mutation/xattr/quota rollover controls. Synthetic encoded states are not multi-terabyte media qualification. |
+| FIXED / RUNTIME-PASS | B3694-ext4-dir-sort-stack | KI0975 recursive directory-split sort exhausted the task stack | 7d9065450 replaces the generic recursive sort with ext4's constant-stack comb-sort/bubble-finish contract. Three disk-backed htree cases pass. An x86 SMP2 GNOME guest created, synced and enumerated 5,000 entries; clean shutdown and independent e2fsck passed with no fault/watchdog marker. |
 
 
 | FIXED / MERGED | B3677-ext4-quota-cleanup-evidence | KI0983 epoll/input callback inversion | Original source d4698b889 releases epitem/interest locks before device poll and deadline callbacks. Fresh callback recursion regression:1PASS, all three sweeps; B3677-epoll-reconciliation.log. Historical repair, not a new source fix or fresh guest-hang qualification. |
