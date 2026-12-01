@@ -71,14 +71,6 @@ pub(crate) fn stamp_new_inode_generation(bytes: &mut [u8]) {
 extern crate alloc;
 use alloc::vec;
 
-/// `i_dtime` stamped on a freed inode. e2fsck requires a deleted
-/// (links_count==0) inode to carry a deletion time that looks like a
-/// timestamp — specifically `>= s_inodes_count`, otherwise it is
-/// mistaken for an orphan-list "next inode" pointer. Without an
-/// in-crate wall clock we use a fixed plausible Unix time (2023-11-14);
-/// the exact value is immaterial to validity as long as it is large.
-const DELETED_DTIME: u32 = 1_700_000_000;
-
 /// What [`Mount::unlink`] did, so the caller can finish the Linux sequence.
 /// `links == 0` means the name that just went was the last one and the inode
 /// is now on the on-disk orphan list awaiting eviction — NOT that it was
