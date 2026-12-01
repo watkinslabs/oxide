@@ -234,3 +234,24 @@ fn the_behavioural_options_land_where_their_consumers_read_them() {
     assert!(b.barrier, "an option the string did not name keeps its default");
     assert_eq!(b.data, crate::mount_opts::DataMode::Writeback, "noload has no active data journal");
 }
+
+#[test]
+fn wanted_inode_tail_is_validated_and_written_by_the_canonical_mount_owner() {
+    let fs = Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "debug_want_extra_isize=64",
+    ).expect("64 extra bytes fit a 256-byte inode");
+    assert_eq!(fs.state().opts().behaviour.want_extra_isize, 64);
+
+    let mount = &fs.state().mount;
+    let ino = mount.alloc_inode(2).expect("free inode");
+    mount.init_inode(2, ino, crate::inode::S_IFREG | 0o600, 1, 0, 0)
+        .expect("initialize inode");
+    let raw = mount.read_inode_bytes(ino).expect("read new inode").0;
+    assert_eq!(u16::from_le_bytes([
+        raw[crate::layout::I_EXTRA_ISIZE], raw[crate::layout::I_EXTRA_ISIZE + 1],
+    ]), 64);
+
+    assert!(Ext4Mount::open_with_data(
+        fresh_dev() as Arc<dyn BlockDevice>, None, "debug_want_extra_isize=130",
+    ).is_err(), "an inode tail cannot exceed the inode geometry");
+}

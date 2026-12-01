@@ -169,5 +169,5 @@ fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
         "sb" | "nouid32" | "debug" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
-        "debug_want_extra_isize" | "test_dummy_encryption" | "inlinecrypt")
+        "test_dummy_encryption" | "inlinecrypt")
 }

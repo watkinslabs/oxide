@@ -29,6 +29,16 @@ fn the_defaults_are_the_ones_a_root_filesystem_expects() {
     assert!(!d.noload);
     assert!(!d.warn_on_error);
     assert_eq!(d.inode_readahead_blks, DEFAULT_INODE_READAHEAD_BLKS);
+    assert_eq!(d.want_extra_isize, DEFAULT_WANT_EXTRA_ISIZE);
+}
+
+#[test]
+fn wanted_inode_tail_has_the_linux_value_contract() {
+    assert_eq!(b("debug_want_extra_isize=4").unwrap().want_extra_isize, 4);
+    assert_eq!(b("debug_want_extra_isize=64").unwrap().want_extra_isize, 64);
+    assert!(refused("debug_want_extra_isize=3"));
+    assert!(refused("debug_want_extra_isize=5"));
+    assert!(refused("debug_want_extra_isize"));
 }
 
 #[test]

@@ -205,7 +205,7 @@ fn linux_removed_options_are_accepted_as_compatibility_noops() {
 fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
     for token in [
         "min_batch_time=1", "journal_dev=1", "journal_path=/dev/sda",
-        "nouid32", "debug", "debug_want_extra_isize=32",
+        "nouid32", "debug",
         "test_dummy_encryption", "inlinecrypt",
     ] {
         assert_eq!(Ext4MountOpts::parse(token).err(), Some(VfsError::Einval), "{token}");

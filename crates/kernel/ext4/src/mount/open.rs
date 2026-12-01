@@ -59,8 +59,17 @@ impl Mount {
             && sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE == 0 {
             return Err(MountError::UnsupportedFeature);
         }
+        let want_extra_isize = if sb.inode_size > crate::csum::EXT4_GOOD_OLD_INODE_SIZE as u16 {
+            let mut wanted = crate::mount_opts::behaviour::DEFAULT_WANT_EXTRA_ISIZE;
+            if sb.feature_ro_compat & crate::superblock::RO_COMPAT_EXTRA_ISIZE != 0 {
+                wanted = wanted.max(u32::from(sb.min_extra_isize))
+                    .max(u32::from(sb.want_extra_isize));
+            }
+            wanted
+        } else { 0 };
         Ok(crate::mount_opts::Ext4Behaviour {
             grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
+            want_extra_isize,
             ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
         })
     }
@@ -102,6 +111,11 @@ impl Mount {
                 || sb.block_size as u64 != hal::PAGE_SIZE_BYTES
                 || mappable_dax_region(&*dev).is_none())
         { return Err(MountError::UnsupportedFeature); }
+        let max_extra_isize = u32::from(sb.inode_size)
+            .saturating_sub(crate::csum::EXT4_GOOD_OLD_INODE_SIZE as u32);
+        if behaviour.want_extra_isize > max_extra_isize {
+            return Err(MountError::UnsupportedFeature);
+        }
         // Feature gating (Linux EXT4_FEATURE_{INCOMPAT,RO_COMPAT}_SUPP): refuse a
         // fs whose INCOMPAT bits we don't implement (layout would be misread) or
         // whose RO_COMPAT bits we can't safely write (no RO-mount path yet).

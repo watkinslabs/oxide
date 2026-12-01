@@ -73,6 +73,26 @@
     }
 
     #[test]
+    fn extra_inode_size_preferences_are_parsed_and_geometry_bounded() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_EXTRA_ISIZE.to_le_bytes());
+        b[SB_OFF_MIN_EXTRA_ISIZE..SB_OFF_MIN_EXTRA_ISIZE + 2]
+            .copy_from_slice(&48u16.to_le_bytes());
+        b[SB_OFF_WANT_EXTRA_ISIZE..SB_OFF_WANT_EXTRA_ISIZE + 2]
+            .copy_from_slice(&64u16.to_le_bytes());
+        let sb = Superblock::parse(&b).expect("valid inode tail preferences");
+        assert_eq!(sb.min_extra_isize, 48);
+        assert_eq!(sb.want_extra_isize, 64);
+
+        b[SB_OFF_WANT_EXTRA_ISIZE..SB_OFF_WANT_EXTRA_ISIZE + 2]
+            .copy_from_slice(&130u16.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadInodeSize));
+    }
+
+    #[test]
     fn rejects_bad_len() {
         let short = [0u8; 100];
         assert_eq!(Superblock::parse(&short), Err(SuperblockError::BadLen));
