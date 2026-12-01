@@ -41,28 +41,6 @@ pub(crate) fn rollback_new_inode_charge_with_projid(st: &RootfsState, projid: u3
     }
 }
 
-/// Release existing inode quota after committed deletion, retrying dirty failure once. # C: O(1)+VFS quota
-pub(crate) fn release_existing_inode_retry(st: &RootfsState, ino: u32, raw: &crate::Inode) -> vfs::KResult<()> {
-    match release_existing_inode_usage(st, raw) {
-        Ok(()) => {
-            drop_existing_inode_dquots(st, ino);
-            Ok(())
-        }
-        Err(_) => {
-            release_existing_inode_usage(st, raw)?;
-            drop_existing_inode_dquots(st, ino);
-            Ok(())
-        }
-    }
-}
-
-/// Release the inode charge after physical owners released their space. # C: O(1)+VFS quota
-pub(crate) fn release_existing_inode_usage(st: &RootfsState, raw: &crate::Inode) -> vfs::KResult<()> {
-    let Some(sb) = st.i_sb() else { return Ok(()); };
-    let usage = vfs::DquotUsage::inode(0, 0);
-    vfs::dquot_free_inode(&sb, raw.uid, raw.gid, raw.i_projid, usage)
-}
-
 /// Drop cached dquot attachments after final deletion commits. # C: O(1)
 pub(crate) fn drop_existing_inode_dquots(st: &RootfsState, ino: u32) {
     let Some(sb) = st.i_sb() else { return; };

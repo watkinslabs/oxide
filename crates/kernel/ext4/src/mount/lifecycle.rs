@@ -7,6 +7,11 @@ use crate::superblock::{
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Transition { Mount, Freeze, Thaw, ReadOnly, Unmount, RecoveryComplete }
 
+pub(crate) trait OrphanRecoveryScope {
+    fn begin(&mut self);
+    fn finish(&mut self) -> Result<(), MountError>;
+}
+
 impl Mount {
     #[inline(never)]
     fn orphan_recovery_blocked_by_error(&self, read_only: bool) -> Result<bool, MountError> {
@@ -17,6 +22,24 @@ impl Mount {
             self.clear_legacy_orphan_head()?;
         }
         Ok(true)
+    }
+
+    #[inline(always)]
+    fn orphan_recovery_eligible(&self, read_only: bool) -> Result<bool, MountError> {
+        if self.dev.is_read_only() || (read_only && self.behaviour().noload) { return Ok(false); }
+        if read_only && self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0 {
+            return Ok(false);
+        }
+        Ok(!self.orphan_recovery_blocked_by_error(read_only)?)
+    }
+
+    #[inline(always)]
+    fn finish_orphan_recovery_marker(&self, read_only: bool) -> Result<(), MountError> {
+        if read_only && self.has_data_journal() &&
+            (self.sb.feature_incompat & INCOMPAT_RECOVER != 0 || self.sb.feature_ro_compat & RO_COMPAT_ORPHAN_PRESENT != 0) {
+            self.write_state(Transition::RecoveryComplete)?;
+        }
+        Ok(())
     }
 
     /// Current mount writeback phase. # C: O(1)
@@ -99,19 +122,36 @@ impl Mount {
     /// Orphans may need disk writes even when the resulting mount is RO.
     /// Unknown RO-compatible layouts suppress orphan manipulation. # C: O(orphans)
     pub(crate) fn finish_orphan_recovery(&self, read_only: bool) -> Result<(), MountError> {
-        if self.dev.is_read_only() || (read_only && self.behaviour().noload) { return Ok(()); }
-        if read_only && self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0 {
-            return Ok(());
+        if !self.orphan_recovery_eligible(read_only)? { return Ok(()); }
+        self.orphan_cleanup(None)?;
+        self.finish_orphan_recovery_marker(read_only)
+    }
+
+    /// Run eligible orphan recovery inside one caller-owned accounting scope.
+    /// The scope is entered only when persistent records require processing.
+    /// # C: O(orphans)
+    pub(crate) fn finish_orphan_recovery_scoped<S: OrphanRecoveryScope>(&self, read_only: bool,
+        scope: &mut S) -> Result<(), MountError>
+    {
+        if !self.orphan_recovery_eligible(read_only)? { return Ok(()); }
+        let entries = if self.sb.feature_compat & COMPAT_ORPHAN_FILE != 0 {
+            self.orphan_file_entries()?
+        } else {
+            alloc::vec::Vec::new()
+        };
+        if self.read_sb_last_orphan()? != 0 || !entries.is_empty() {
+            scope.begin();
+            let recovery = self.orphan_cleanup(Some(&entries));
+            let teardown = scope.finish();
+            if let Err(error) = recovery {
+                if let Err(teardown_error) = teardown {
+                    crate::rootfs::fserror::report_mount(self, teardown_error);
+                }
+                return Err(error);
+            }
+            teardown?;
         }
-        if self.orphan_recovery_blocked_by_error(read_only)? { return Ok(()); }
-        self.orphan_cleanup()?;
-        if read_only && self.has_data_journal() &&
-            (self.sb.feature_incompat & INCOMPAT_RECOVER != 0 || self.sb.feature_ro_compat & RO_COMPAT_ORPHAN_PRESENT != 0) {
-            // The frozen image can carry orphan slots even with a clean journal.
-            // Finish their recovery before clearing either disk marker.
-            self.write_state(Transition::RecoveryComplete)?;
-        }
-        Ok(())
+        self.finish_orphan_recovery_marker(read_only)
     }
 
     /// Recheck the medium and live filesystem before publishing a writable remount.

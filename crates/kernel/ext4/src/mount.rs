@@ -53,6 +53,7 @@ mod io;
 mod indirect;
 pub(crate) mod inline;
 mod lifecycle;
+pub(crate) use lifecycle::OrphanRecoveryScope;
 mod mmp;
 mod ownership;
 mod quota;

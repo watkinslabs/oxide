@@ -26,6 +26,17 @@ impl Mount {
         Some(sb)
     }
 
+    /// Release the inode-count charge at the final ext4 inode-free boundary.
+    /// The caller owns the deletion transaction and has already prepared the
+    /// inode bitmap publication, so every eviction and recovery path uses the
+    /// same accounting owner. # C: O(MAXQUOTAS log N)+FS
+    pub(crate) fn release_inode_quota(&self, ino: u32, raw: &crate::Inode) -> Result<(), MountError> {
+        let Some(sb) = self.active_data_quota(ino) else { return Ok(()) };
+        if !owns_data_quota(raw) { return Ok(()); }
+        vfs::dquot_free_inode(&sb, raw.uid, raw.gid, raw.i_projid,
+            vfs::DquotUsage::inode(0, 0)).map_err(MountError::Quota)
+    }
+
     pub(crate) fn adjust_data_quota(&self, ino: u32, raw: Option<&crate::Inode>, used: i64, reserved: i64, enforce: bool)
         -> Result<(), MountError>
     {
