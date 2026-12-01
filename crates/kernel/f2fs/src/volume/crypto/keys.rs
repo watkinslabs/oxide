@@ -66,6 +66,10 @@ impl<S: SectorSource> Volume<S> {
             max_file_bytes: crate::node::path::max_block(inode.addrs_per_inode())
                 * BLKSIZE as u64,
             blkbits: BLKSIZE_BITS as u8,
+            max_name_len: crate::uapi::NAME_LEN,
+            stable_inodes: true,
+            inodes_32bit: true,
+            subblock_data_units: true,
         }
     }
 

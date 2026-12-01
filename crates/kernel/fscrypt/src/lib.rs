@@ -1,3 +1,6 @@
+#![no_std]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
 //! File-name and file-contents encryption.
 //!
 //! An encrypted file's bytes and an encrypted directory's names are never
@@ -48,7 +51,15 @@
 //! - `inherit`:  what a new file takes, and what an existing one may be.
 //! - `inline`:   choosing the block layer to encrypt file contents instead.
 
+extern crate alloc;
+
 use syscall::errno::Errno;
+
+/// Names that have namespace meaning and therefore are never encrypted.
+/// # C: O(1)
+pub(crate) fn is_dot_or_dotdot(name: &[u8]) -> bool {
+    name == b"." || name == b".."
+}
 
 pub mod uapi;
 pub mod mode;
@@ -165,7 +176,3 @@ impl FscryptError {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/crypto.rs"]
-mod tests;

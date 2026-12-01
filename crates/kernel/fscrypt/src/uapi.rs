@@ -120,18 +120,12 @@ pub const NOKEY_NAME_MAX_ENCODED: usize = (NOKEY_NAME_MAX * 4).div_ceil(3);
 
 const _: () = assert!(NOKEY_NAME_MAX == 189);
 const _: () = assert!(NOKEY_NAME_MAX_ENCODED == 252);
-const _: () = assert!(NOKEY_NAME_MAX_ENCODED <= crate::uapi::NAME_LEN);
+/// Largest filename supported by the fscrypt userspace encoding.
+pub const NAME_MAX: usize = 255;
+const _: () = assert!(NOKEY_NAME_MAX_ENCODED <= NAME_MAX);
 
 /// Widest IV any mode uses.
 pub const MAX_IV_SIZE: usize = 32;
 
-// --------------------------------------------------------- volume-level facts
-
-/// This format's inode numbers fit in 32 bits and are never renumbered, which
-/// is what the two inode-in-the-IV policies require of a volume.
-pub const HAS_32BIT_INODES: bool = true;
-pub const HAS_STABLE_INODES: bool = true;
-/// A data unit may be smaller than a block on this format.
-pub const SUPPORTS_SUBBLOCK_DATA_UNITS: bool = true;
 /// Smallest log2 data-unit size a policy may name.
 pub const MIN_LOG2_DATA_UNIT_SIZE: u8 = 9;

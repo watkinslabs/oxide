@@ -48,7 +48,16 @@ pub const IDENTIFIER: &str = "db8e98d43245f645e5b16a209bb2752b";
 
 /// A volume with 4 KiB blocks and a file ceiling wide enough for the
 /// inode-in-the-IV policies.
-pub fn fs() -> FsFacts { FsFacts { max_file_bytes: 1 << 42, blkbits: 12 } }
+pub fn fs() -> FsFacts {
+    FsFacts {
+        max_file_bytes: 1 << 42,
+        blkbits: 12,
+        max_name_len: crate::uapi::NAME_LEN,
+        stable_inodes: true,
+        inodes_32bit: true,
+        subblock_data_units: true,
+    }
+}
 
 pub fn reg() -> InodeFacts {
     InodeFacts { is_dir: false, is_reg: true, is_symlink: false, casefolded: false }
