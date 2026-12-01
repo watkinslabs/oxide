@@ -9,6 +9,9 @@ pub(crate) mod nt_native_thread;
 #[cfg(target_os = "oxide-kernel")]
 #[path = "nt_rtl/native_gdi/mod.rs"]
 pub(crate) mod nt_native_gdi;
+#[cfg(target_os = "oxide-kernel")]
+#[path = "nt_rtl/native_loader/mod.rs"]
+pub(crate) mod nt_native_loader;
 mod nt_directory_abi;
 pub(crate) mod nt_callback_fp_layout;
 pub(crate) mod nt_callback_frame;

@@ -370,6 +370,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     }
     if let Some(result) = crate::nt_native_thread::dispatch(call) { return result; }
     if let Some(result) = crate::nt_native_gdi::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_native_loader::dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::NtTestAlert {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }

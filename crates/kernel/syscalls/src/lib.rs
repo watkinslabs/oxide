@@ -48,7 +48,6 @@ include!("nt_manifest.rs");
 mod nt_wine_unix;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_wine_memory;
-mod nt_wine_unixlib_status;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_wine_unixlib_source;
 mod nt_wine_unwind;

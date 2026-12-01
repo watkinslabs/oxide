@@ -1,17 +1,15 @@
-//! On-demand source for Wine Unix library loads: the process search order
-//! plus VFS reads at load time. Both query routes enter here.
+//! Unix library resolution for the Wine queries: the process search order
+//! names the path the process dynamic loader opens (`31y§1`).
 
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::vec::Vec;
 
-/// Resolve and map `object` (a normalized `<name>.so`) and its closure for
-/// the current NT process. No recorded search order means no Unix library.
-/// # C: O(native dependency closure * search dirs)
-pub(crate) fn load(cur: &sched::Task, object: &[u8], as_: &vmm::AddressSpace)
-    -> Result<elf_load::unixlib::MappedUnixlibObject, elf_load::LoadError> {
-    let search = cur.thread_group.nt_unixlib_search().ok_or(elf_load::LoadError::Enoexec)?;
-    elf_load::unixlib::load_named(&search, object, as_, read_library)
+/// Absolute path of `object` (a normalized `<name>.so`) in the module
+/// directory of the process search order; `None` without a recorded order.
+/// # C: O(path components)
+pub(crate) fn module_path(cur: &sched::Task, object: &[u8]) -> Option<Vec<u8>> {
+    cur.thread_group.nt_unixlib_search()?.module_path(object)
 }
 
 /// Whether `object` is a library the process search order resolves.
@@ -33,9 +31,4 @@ fn open_library(path: &[u8]) -> Option<vfs::VfsPath> {
         if mount.is_noexec() || mount.sb().is_noexec() || mount.sb().is_sb_i_noexec() { return None; }
     }
     Some(vp)
-}
-
-fn read_library(path: &[u8]) -> Option<Vec<u8>> {
-    let vp = open_library(path)?;
-    crate::pathresolve::read_exec_inode(vp.inode())
 }

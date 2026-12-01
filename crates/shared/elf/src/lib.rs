@@ -31,9 +31,9 @@ pub use relocatable::{
 
 pub mod dynamic;
 pub mod shared_object;
-pub use shared_object::{needed_names, parse_dependency_object, parse_shared_object, soname, SharedObject};
-pub mod runtime_reloc;
-pub use runtime_reloc::{apply_runtime_relocations, collect_dynamic_symbols, read_dynamic_symbol, runtime_relocation_kinds, DynamicSymbol};
+pub use shared_object::{parse_shared_object, SharedObject};
+pub mod dynsym;
+pub use dynsym::{collect_dynamic_symbols, read_dynamic_symbol, DynamicSymbol};
 pub mod hash;
 pub mod dwarf;
 pub mod cfa;
