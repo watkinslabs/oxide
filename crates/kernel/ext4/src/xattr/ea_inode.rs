@@ -122,9 +122,8 @@ impl Mount {
     /// # C: O(1) inode read
     pub(crate) fn ea_inode_sectors(&self, ino: u32) -> Result<u32, MountError> {
         let size = self.read_inode(ino)?.size;
-        let blocks = size.div_ceil(self.sb.block_size as u64);
-        Ok(blocks.saturating_mul(self.sb.sectors_per_block() as u64)
-            .min(u32::MAX as u64) as u32)
+        let sectors = self.sb.cluster_sectors_for_bytes(size).ok_or(MountError::BadBlock)?;
+        u32::try_from(sectors).map_err(|_| MountError::BadBlock)
     }
 
     /// Failed reclaim is recoverable only with a persistent orphan owner.

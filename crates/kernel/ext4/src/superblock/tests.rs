@@ -133,6 +133,10 @@
         assert_eq!(sb.request_clusters(1, 8), Some(2));
         assert_eq!(sb.blocks_in_cluster_grant(1, 2), Some(15));
         assert_eq!(sb.request_clusters(8, 1), None);
+        assert_eq!(sb.sectors_per_cluster(), 64);
+        assert_eq!(sb.cluster_sectors_for_bytes(1), Some(64));
+        assert_eq!(sb.cluster_sectors_for_bytes(32768), Some(64));
+        assert_eq!(sb.cluster_sectors_for_bytes(32769), Some(128));
     }
 
     #[test]

@@ -105,4 +105,11 @@ impl Superblock {
     pub fn sectors_per_cluster(&self) -> u64 {
         u64::from(self.cluster_ratio) * u64::from(self.sectors_per_block())
     }
+
+    /// `i_blocks` sectors covering `bytes`, rounded to allocation clusters. # C: O(1)
+    pub fn cluster_sectors_for_bytes(&self, bytes: u64) -> Option<u64> {
+        let size = u64::from(self.cluster_size);
+        let clusters = bytes.checked_add(size - 1)? / size;
+        clusters.checked_mul(self.sectors_per_cluster())
+    }
 }

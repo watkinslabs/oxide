@@ -112,6 +112,10 @@ impl Mount {
         &self, ino: u32, raw: &mut Vec<u8>, logical: u32, allocated: &mut Vec<u64>,
         tables: &mut BTreeMap<u64, Vec<u8>>, conversion: Option<&super::delalloc::Conversion>,
     ) -> Result<(u64, u32), MountError> {
+        // Linux's ext4_ind_map_blocks treats allocation for a non-extent inode
+        // on BIGALLOC as filesystem corruption. Existing legacy mappings may
+        // still be read or overwritten; only a missing branch reaches here.
+        if self.sb.has_bigalloc() { return Err(MountError::BadBlock); }
         let ptrs = self.sb.block_size / 4;
         let (depth, indexes) = Self::legacy_path(logical, ptrs)?;
         let alloc_data = |hint| match conversion {

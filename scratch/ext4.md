@@ -192,8 +192,8 @@ complete unclaimed clusters in an inode/locality PA. Selection reserves every
 cluster touched by a group request, consumption retires the complete cluster,
 and edge fragments stay with the caller's implied-cluster mapping. This removes
 the block-split PA boundary without adding a second allocation map. Writable
-BIGALLOC admission is still closed for the remaining `i_blocks`/quota,
-extent-metadata and journal-credit migrations and independent media proof.
+BIGALLOC admission remains closed while the consumer audit and independent
+media proof are incomplete.
 
 Data extent insertion now carries the allocator's cluster charge and cleanup
 ownership with the physical result. The first mapped block in a newly claimed
@@ -207,8 +207,15 @@ separately retired sibling. Insert, range-edit, rollback, contraction and replay
 charge one cluster per metadata node while data-release accounting deduplicates
 physical clusters. Journal homes and extent-node writes remain block-based;
 BIGALLOC does not multiply those credits by the cluster ratio. Writable
-admission remains closed for legacy mapping, xattr/external-value accounting,
-remaining feature consumers and independent media proof.
+admission remains closed for the remaining feature-consumer audit and
+independent media proof. Linux does not create
+missing indirect mappings on BIGALLOC; Oxide now preserves readable/existing
+legacy mappings but rejects a missing-branch allocation as corruption at the
+same boundary. External xattr references charge one cluster, EA-inode values
+round quota to cluster size, and replay reconstructs `i_blocks` from distinct
+data clusters plus independently owned metadata-node clusters. Admission stays
+closed until independent BIGALLOC media exercises mutation, recovery, xattrs,
+quota and partial-cluster range operations.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|

@@ -82,7 +82,7 @@ impl Mount {
         let block = Self::file_acl_of(raw);
         let mut sectors = 0u32;
         if block != 0 {
-            sectors = self.sb.sectors_per_block();
+            sectors = u32::try_from(self.sb.sectors_per_cluster()).map_err(|_| MountError::BadBlock)?;
             let image = self.read_metadata_block(block)?;
             collect_ea_inode_refs(&image, BLOCK_HDR_LEN, image.len(), &mut refs);
         }
@@ -109,7 +109,8 @@ impl Mount {
             let Some((entry, ea, size)) = first_ea_reference(&image, first, image.len())? else { return Ok(()); };
             let (raw, parent_off) = self.read_inode_bytes(parent)?;
             let old = crate::inode::i_blocks(&raw, &self.sb)?;
-            let value_sectors = size.div_ceil(self.sb.block_size).checked_mul(self.sb.sectors_per_block()).ok_or(MountError::BadBlock)?;
+            let value_sectors = self.sb.cluster_sectors_for_bytes(u64::from(size))
+                .and_then(|sectors| u32::try_from(sectors).ok()).ok_or(MountError::BadBlock)?;
             let sectors = old.checked_sub(u64::from(value_sectors)).ok_or(MountError::BadBlock)?;
             self.account_i_blocks_delta64(parent, old, sectors)?;
             let mut ranges = alloc::vec![(offset, image.len())];
