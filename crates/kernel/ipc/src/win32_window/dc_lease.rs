@@ -87,7 +87,23 @@ impl WindowManager {
             origin, screen_origin, logical_width, logical_height, flags, owner, visible })
     }
 
-    fn client_screen_origin(&self, id: WindowId) -> Result<(i32, i32), WindowError> {
+    /// Whole-window (DCX_WINDOW) visible region in screen coordinates, with the
+    /// window rectangle's screen origin; empty when it or an ancestor is hidden.
+    /// Siblings clip only under WS_CLIPSIBLINGS, children never. # C: O(windows² + regions²)
+    pub(super) fn window_visible_screen(&self, id: WindowId) -> Result<(PaintRegion, (i32, i32)), WindowError> {
+        let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        let outer = self.rect(id).ok_or(WindowError::NoSuchWindow)?;
+        let client = record.client_rect.unwrap_or(outer);
+        let client_screen = self.client_screen_origin(id)?;
+        let window_screen = self.window_screen_origin(id, client, outer, client_screen)?;
+        let mut visible = self.base_region(id, DCX_WINDOW, window_screen, client_screen, outer, client)?;
+        if visible.is_empty() { return Ok((visible, window_screen)); }
+        self.subtract_ancestor_siblings(id, &mut visible)?;
+        self.clip_ancestors(id, &mut visible)?;
+        Ok((visible, window_screen))
+    }
+
+    pub(super) fn client_screen_origin(&self, id: WindowId) -> Result<(i32, i32), WindowError> {
         let marker = PaintRegion::from_rect(WindowRect { left: 0, top: 0, right: 1, bottom: 1 })?;
         let mapped = self.paint_region_to_screen(id, &marker)?;
         let rect = mapped.bounds().ok_or(WindowError::InvalidParent)?;

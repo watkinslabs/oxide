@@ -48,6 +48,8 @@ mod dc_lease;
 pub use dc_lease::DcLeaseContext;
 #[path = "win32_window/redraw.rs"]
 mod redraw;
+#[path = "win32_window/expose.rs"]
+mod expose;
 #[path = "win32_window/pump_profile.rs"]
 pub mod pump_profile;
 #[path = "win32_window/hung.rs"]

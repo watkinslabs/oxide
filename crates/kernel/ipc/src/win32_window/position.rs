@@ -85,8 +85,10 @@ impl WindowManager {
             p.rect.top.checked_sub(old.top).ok_or(WindowError::InvalidParent)?);
         let carried=match record.client_rect { Some(c)=>Some(offset_rect(c,delta).ok_or(WindowError::InvalidParent)?), None=>None };
         let client=p.client.or(carried).unwrap_or(p.rect);
+        // The client changed only if it did not follow the window's own move.
+        let followed=match carried { Some(c)=>c, None=>offset_rect(old,delta).ok_or(WindowError::InvalidParent)? };
         let repaint=p.flags&NOREDRAW==0&&visible&&width>0&&height>0&&client.right>client.left&&client.bottom>client.top
-            &&(resized||client!=record.client_rect.unwrap_or(old)||p.flags&FRAMECHANGED!=0||!record.visible||p.flags&NOCOPYBITS!=0);
+            &&(resized||client!=followed||p.flags&FRAMECHANGED!=0||!record.visible||p.flags&NOCOPYBITS!=0);
         let damage=if repaint{Some(self.position_damage(id,p,valid)?)}else{None};
         if repaint&&!self.dirty.iter().any(|(window,_)|*window==id){self.dirty.try_reserve(1).map_err(|_|WindowError::NoMemory)?;}
         let paint_message=damage.as_ref().is_some_and(|d|d.pending())&&!self.dirty.iter().any(|(window,_)|*window==id);
@@ -102,6 +104,7 @@ impl WindowManager {
                 if !self.queue_has_capacity(*owner,needed) {return Err(WindowError::QueueFull);}
             }
         }
+        let exposure=if p.flags&NOREDRAW==0 {Some(self.visible_snapshot(id)?)}else{None};
         if let Some(order)=p.order {self.position_reorder(id,record.parent,order)?;}
         self.set_rect(id,p.rect)?;
         let target=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
@@ -117,6 +120,8 @@ impl WindowManager {
             }else if damage.pending(){self.dirty.push((id,damage));}
             self.note_paint_change(id,before);
         }
+        // Committed geometry stands even if exposure cannot allocate.
+        if let Some(old)=exposure {let _=self.expose_window(id,&old,true);}
         if activate {
             if child {self.post_to_window(id,WinMessage {hwnd:Some(id),message:WM_CHILDACTIVATE,wparam:0,lparam:0})?;}
             else {self.compositor_focus(id,true)?;}
