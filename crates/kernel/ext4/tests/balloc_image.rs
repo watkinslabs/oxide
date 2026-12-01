@@ -70,7 +70,7 @@ fn counters_persist_across_remount() {
     assert_eq!(m2.sb.free_blocks_count, initial - 3,
                "superblock free count survived close+reopen");
     let gd = m2.group_desc(0).unwrap();
-    assert!(gd.free_blocks_count <= (initial as u32) - 3);
+    assert!(gd.free_clusters_count <= (initial as u32) - 3);
 }
 
 #[test]

@@ -45,8 +45,8 @@ impl Mount {
             }
             let used = changed_bits.len() as u32;
             if used != 0 {
-                gd.free_blocks_count = if assigned { gd.free_blocks_count.checked_sub(used) }
-                    else { gd.free_blocks_count.checked_add(used) }.ok_or(MountError::BadBlock)?;
+                gd.free_clusters_count = if assigned { gd.free_clusters_count.checked_sub(used) }
+                    else { gd.free_clusters_count.checked_add(used) }.ok_or(MountError::BadBlock)?;
                 gdt::write_descriptor_counters(&mut descriptors, group, &self.sb, &gd)?;
                 crate::csum::set_block_bitmap_csum(&self.sb, &mut descriptors, group, &disk);
                 gdt::on_block_allocated(&mut descriptors, group, &self.sb);

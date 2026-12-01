@@ -106,7 +106,8 @@ impl Mount {
                 if bitmap[index >> 3] & mask == 0 { return Err(MountError::DoubleFree); }
                 bitmap[index >> 3] &= !mask;
             }
-            gd.free_blocks_count = gd.free_blocks_count.checked_add(bits.len() as u32).ok_or(MountError::BadBlock)?;
+            gd.free_clusters_count = gd.free_clusters_count.checked_add(bits.len() as u32)
+                .ok_or(MountError::BadBlock)?;
             gdt::write_descriptor_counters(&mut descriptors, group, &self.sb, &gd)?;
             crate::csum::set_block_bitmap_csum(&self.sb, &mut descriptors, group, &bitmap);
             crate::csum::stamp_group_desc_csum(&self.sb, &mut descriptors, group);

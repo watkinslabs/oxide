@@ -260,7 +260,7 @@ impl Mount {
         let mut best: Option<(u32, u64)> = None;
         for g in 0..groups {
             let Ok(d) = gdt::parse_descriptor(&gdt, g, &self.sb) else { continue };
-            let free = d.free_blocks_count as u64;
+            let free = d.free_clusters_count as u64;
             let score = s.group_free_order.get(&g).copied()
                 .map(|order| 1u64 << u32::from(order)).unwrap_or(free);
             if best.is_none_or(|(_, b)| score > b) { best = Some((g, score)); }
@@ -332,7 +332,7 @@ impl Mount {
         let mut ranked: Vec<(u32, u32)> = Vec::new();
         for group in 0..groups {
             let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
-            let free = u32::from(gd.free_blocks_count);
+            let free = gd.free_clusters_count;
             if free != 0 { ranked.push((free, group)); }
         }
         ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0));

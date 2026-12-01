@@ -18,7 +18,7 @@ impl Mount {
         let mut gdt_bytes = self.read_gdt_bytes()?;
         let gd_orig = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
         let floor = if best_effort { 1 } else { count };
-        if u32::from(gd_orig.free_blocks_count) < floor { return Ok(None); }
+        if gd_orig.free_clusters_count < floor { return Ok(None); }
         let bbm_byte_off = gd_orig.block_bitmap * (self.sb.block_size as u64);
         let uninit = gdt::block_uninit(&gdt_bytes, group, &self.sb);
         let mut bitmap = if uninit {
@@ -72,7 +72,7 @@ impl Mount {
         };
         for bit in start + offset..start + offset + used { disk_bitmap[bit as usize >> 3] |= 1u8 << (bit & 7); }
         let mut gd = gd_orig;
-        gd.free_blocks_count = gd.free_blocks_count.saturating_sub(used);
+        gd.free_clusters_count = gd.free_clusters_count.saturating_sub(used);
         gdt::write_descriptor_counters(&mut gdt_bytes, group, &self.sb, &gd)?;
         crate::csum::set_block_bitmap_csum(&self.sb, &mut gdt_bytes, group, &disk_bitmap);
         gdt::on_block_allocated(&mut gdt_bytes, group, &self.sb);

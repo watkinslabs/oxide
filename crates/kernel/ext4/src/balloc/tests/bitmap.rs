@@ -162,7 +162,7 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     let mount = Mount::open(disk.clone()).unwrap();
     let group = mount.group_desc(0).unwrap();
     let bitmap = |m: &Mount| m.read_metadata_block(group.block_bitmap).unwrap();
-    let snapshot = |m: &Mount| (m.state_free_blocks(), m.group_desc(0).unwrap().free_blocks_count, bitmap(m));
+    let snapshot = |m: &Mount| (m.state_free_blocks(), m.group_desc(0).unwrap().free_clusters_count, bitmap(m));
     let original = snapshot(&mount);
     let inode_snapshot = |m: &Mount| {
         (m.state_free_inodes(), m.group_desc(0).unwrap().free_inodes_count,
