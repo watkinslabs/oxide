@@ -199,8 +199,10 @@ fn commit(t:&mut Transaction)->bool {
                 stack.push((sibling.raw() as u64,insertion));previous=Some(sibling.raw() as u64);
             }
         }
-        entry.foreground=entry.state.active_window().is_some();Some((Arc::clone(&entry.wait),activate,stack))
+        Some((Arc::clone(&entry.wait),activate,stack))
     })else{return false;};
+    // Activation or a hide changed the active window inside the commit.
+    super::super::activation::sync_current();
     super::trace::position(b"commit",&t.request,t.token,t.client.as_ref().unwrap_or(&t.request.rect),1);
     wait.wake_all();
     // The position is committed: the display must learn the new geometry

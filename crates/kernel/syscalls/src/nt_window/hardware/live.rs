@@ -317,14 +317,7 @@ fn drive() -> Stage {
 /// Make one window the foreground window, which is what an accepted
 /// `WM_MOUSEACTIVATE` asks for. # C: O(N_windows + N_queued)
 fn activate(root: u32) -> bool {
-    let Some(window) = WindowId::from_raw(root) else { return false; };
-    let Some((activated, wait)) = with_entry(|entry| {
-        let activated = entry.state.compositor_focus(window, true).is_ok();
-        if activated { entry.foreground = true; }
-        (activated, Arc::clone(&entry.wait))
-    }) else { return false; };
-    wait.wake_all();
-    activated
+    WindowId::from_raw(root).is_some_and(|window| super::super::activation::activate_for_current(window, true))
 }
 
 /// Enter one window procedure and record its answer in the parked ladder.

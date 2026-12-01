@@ -24,3 +24,5 @@ pub(crate) mod show_window;
 pub(crate) mod internal_message;
 #[path = "style_long.rs"]
 pub(crate) mod style_long;
+#[path = "activation.rs"]
+pub(crate) mod activation;

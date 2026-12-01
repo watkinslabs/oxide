@@ -24,6 +24,14 @@ pub(crate) fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::Wind
     let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
 }
 #[path="../internal_message.rs"] pub(crate) mod internal_message;
+#[path="../activation.rs"] mod activation_owner;
+/// The activation owner's foreground rule, settled after a commit.
+pub(crate) mod activation {
+    pub fn sync_current(){
+        let mut entries=super::GUI.lock();let holds=entries[0].state.active_window().is_some();
+        super::activation_owner::foreground(entries.iter_mut().map(|entry|&mut entry.foreground),0,holds);
+    }
+}
 /// The send owner's real queue; the cross-thread send itself is recorded, and
 /// `pump_current` runs the calling thread's queued display work through the
 /// internal-message selection to its position owner.

@@ -322,18 +322,20 @@ mod live {
     pub(crate) fn handle_event(group: &Arc<ThreadGroup>, record: &Record) -> bool {
         let (accepted, wait) = {
             let mut entries = super::super::GUI.lock();
-            let Some(entry) = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
+            let Some(index) = entries.iter().position(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
+            let entry = &mut entries[index];
             // A held key that repeats is a repeat only while the session wants
             // repeats; the first press and every release are never dropped.
             if is_key_repeat(&entry.state, record) && !super::super::keyboard_auto_repeat() { return false; }
             let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, |state, id, x, y, buttons, wheel, hwheel| {
                 state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
             });
-            if accepted && record.header.opcode == Opcode::Focus { entry.foreground = entry.state.active_window().is_some(); }
+            let wait = Arc::clone(&entry.wait);
+            if accepted && record.header.opcode == Opcode::Focus { crate::nt_window::activation::sync_locked(&mut entries, index); }
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
             if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Text | Opcode::Pointer) { super::super::note_user_input(); }
-            (accepted, Arc::clone(&entry.wait))
+            (accepted, wait)
         };
         // The display is short of pixels it asked for, not waiting on an
         // application that chose to draw: the coalescing window that batches an

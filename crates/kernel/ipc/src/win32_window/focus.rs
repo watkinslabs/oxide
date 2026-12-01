@@ -4,6 +4,7 @@ const WM_ACTIVATE: u32 = 0x0006;
 const WM_ACTIVATEAPP: u32 = 0x001c;
 const WA_INACTIVE: u64 = 0;
 const WA_ACTIVE: u64 = 1;
+const WA_CLICKACTIVE: u64 = 2;
 use super::styles::{WS_CHILD, WS_MINIMIZE};
 const ACTIVATE_MINIMIZED: u64 = 0x0020_0000;
 
@@ -25,10 +26,15 @@ impl WindowManager {
         false
     }
 
-    /// Top-level activation preserves live descendant focus; loss remembers it.
-    /// All affected thread queues are checked before publishing any mutation.
+    /// The display's activation of `root`: as `activate`, never by a click.
     /// # C: O(windows² + queues * notifications); # Sleeps: no
-    pub fn compositor_focus(&mut self, root: WindowId, active: bool) -> Result<(), WindowError> {
+    pub fn compositor_focus(&mut self, root: WindowId, active: bool) -> Result<(), WindowError> { self.activate(root, active, false) }
+
+    /// Top-level activation preserves live descendant focus; loss remembers it.
+    /// A mouse activation reports WA_CLICKACTIVE. All affected thread queues
+    /// are checked before publishing any mutation.
+    /// # C: O(windows² + queues * notifications); # Sleeps: no
+    pub fn activate(&mut self, root: WindowId, active: bool, mouse: bool) -> Result<(), WindowError> {
         let record = self.get(root).ok_or(WindowError::NoSuchWindow)?;
         if record.style & WS_CHILD != 0 { return Err(WindowError::InvalidParent); }
         if active && self.active == Some(root) || !active && self.active != Some(root) { return Ok(()); }
@@ -65,7 +71,7 @@ impl WindowManager {
         if let Some(new) = next {
             append(new, WM_NCACTIVATE, 1, previous.map_or(0, |id| id.raw() as i64));
             let minimized = self.get(new).is_some_and(|record| record.style & WS_MINIMIZE != 0);
-            append(new, WM_ACTIVATE, WA_ACTIVE | if minimized { ACTIVATE_MINIMIZED } else { 0 }, previous.map_or(0, |id| id.raw() as i64));
+            append(new, WM_ACTIVATE, if mouse { WA_CLICKACTIVE } else { WA_ACTIVE } | if minimized { ACTIVATE_MINIMIZED } else { 0 }, previous.map_or(0, |id| id.raw() as i64));
         }
         if old_focus != new_focus {
             if let Some(old) = old_focus { append(old, WM_KILLFOCUS, new_focus.map_or(0, |id| id.raw() as u64), 0); }

@@ -1,7 +1,6 @@
 //! Live hand-off: each internal message enters the owner of its work, on the
 //! window's own thread, with no GUI lock held by this module.
 use super::*;
-use syscall::{nt::{NtCall, NtService}, SyscallArgs};
 use crate::nt_window::winproc::{call_hook, hook::HookCall, uapi::HC_ACTION, LParam};
 
 /// The `WINDOWPOS` a message carries: the record a cross-thread send owns, or
@@ -34,8 +33,7 @@ pub(crate) fn handle(hwnd: u64, msg: u32, wparam: u64, record: LParam<'_>) -> u6
         Internal::SetStyle { set, clear } => u64::from(crate::nt_window::show_window::set_style_bits_for_current(hwnd, set, clear)),
         Internal::SetActiveWindow { window } => {
             if set_active_dropped(hwnd, window, crate::nt_window::foreground_window()) { return 0; }
-            let args = SyscallArgs { a0: window, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 };
-            crate::nt_window::dispatch(NtCall { service: NtService::SetFocusWindow, args }).unwrap_or(0)
+            crate::nt_window::activation::set_active_window_for_current(window)
         }
         Internal::LowLevelHook => {
             let mut bytes = [0u8; HOOK_EXTRA_BYTES];

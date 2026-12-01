@@ -20,6 +20,9 @@ pub(crate) mod position_fixture;
 pub(crate) mod send;
 #[path="../src/nt_window/internal_message.rs"]
 pub(crate) mod internal_message;
+// SetFocus's activation and the foreground rule, from the one activation owner.
+#[path="../src/nt_window/activation.rs"]
+pub(crate) mod activation;
 #[path="nt_window_output_dispatch/presentation.rs"]
 mod presentation_fixture;
 #[path="nt_window_output_dispatch/protocol.rs"]

@@ -50,6 +50,9 @@ mod default_paint;
 use owner::new_entry;
 #[path = "nt_window/control.rs"]
 mod control;
+// The one activation owner: active window and foreground process.
+#[path = "nt_window/activation.rs"]
+pub(crate) mod activation;
 // SetWindowLong's style and parent-slot owner transaction.
 #[path = "nt_window/style_long.rs"]
 mod style_long;

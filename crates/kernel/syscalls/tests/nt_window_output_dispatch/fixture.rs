@@ -165,6 +165,7 @@ mod nt_window{
     // The pump profile reports to the console, which this fixture has none of.
     mod pump_profile{pub fn note_retrieval(){}}
     pub(crate) use crate::position_fixture as position;
+    pub(crate) use crate::activation;
     pub(crate) mod send{pub(crate) use crate::send::Queue;pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::send_current;
         pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     mod nonclient_frame {
