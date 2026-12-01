@@ -18,7 +18,7 @@ impl WindowManager {
         if self.next == 0 || self.next >= self.next_end { return Err(WindowError::NoMemory); }
         let id = WindowId(self.next);
         self.next += 1;
-        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, visible: false, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, last_focus: None, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false }, 0, 0).map_err(|_| WindowError::NoMemory)?));
+        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, visible: false, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, last_focus: None, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
         if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, MessageQueue::default())); }
@@ -104,31 +104,6 @@ impl WindowManager {
     }
     /// Return the live pointer-capture window. # C: O(1)
     pub const fn captured(&self) -> Option<WindowId> { self.capture }
-    /// Change visibility and return the previous state. # C: O(N_windows)
-    pub fn show(&mut self, tid: u64, id: WindowId, visible: bool) -> Result<bool, WindowError> {
-        let Some(record) = self.get(id) else { return Err(WindowError::NoSuchWindow); };
-        if record.owner_tid != tid { return Err(WindowError::WrongThread); }
-        let previous = record.visible;
-        let previous_style = record.style;
-        // Hiding reveals what the window covered: capture it while still shown.
-        let exposure = if previous && !visible { Some(self.visible_snapshot(id)?) } else { None };
-        let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
-        if visible { record.style |= WS_VISIBLE; } else { record.style &= !WS_VISIBLE; }
-        if previous == visible { return Ok(previous); }
-        record.visible = visible;
-        // Committed visibility stands even if exposure cannot allocate.
-        if let Some(old) = exposure { let _ = self.expose_window(id, &old, false); }
-        if visible {
-            let area = self.rect(id);
-            if area.is_some_and(|rect| rect.right > rect.left && rect.bottom > rect.top) {
-                if let Err(error) = self.redraw_tree(id, None, FRAME_REDRAW, |_, _, region| region.try_copy()) {
-                    if let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) { record.visible = previous; record.style = previous_style; }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(previous)
-    }
     /// Read geometry from the canonical HWND record. # C: O(N_windows)
     pub fn rect(&self, id: WindowId) -> Option<WindowRect> { self.rects.iter().find(|(window, _)| *window == id).map(|(_, rect)| *rect) }
     /// Update geometry in the canonical HWND record. A move carries the client

@@ -9,7 +9,7 @@ pub(crate) mod hwnd_call;
 mod msg_filter;
 pub(crate) mod no_param;
 pub(crate) mod one_param;
-mod two_param;
+pub(crate) mod two_param;
 pub(crate) mod accel_raw;
 pub(crate) mod dpi_context;
 pub(crate) mod builtin_classes;

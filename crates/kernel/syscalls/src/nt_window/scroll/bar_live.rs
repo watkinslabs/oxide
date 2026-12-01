@@ -1,15 +1,13 @@
 //! Live scrollbar visibility, arrow enabling and accessibility snapshot.
 use crate::nt_window::{send, GUI};
-use syscall::nt::{NtCall, NtService};
-use syscall::SyscallArgs;
 use super::bar_raw::*;
 use super::{sink, ScrollActionSink};
 use alloc::sync::Arc;
 use ipc::win32_window::{SB_CTL, SB_HORZ, SB_VERT};
 use ipc::win32_window::scroll_owner::{scrollbar_states, SCROLLBARINFO_BYTES};
 
-const SW_HIDE: u64 = 0;
-const SW_SHOW: u64 = 5;
+const SW_HIDE: u32 = 0;
+const SW_SHOW: u32 = 5;
 
 /// Route one scrollbar ordinal. # C: O(1) plus the arm's own cost; # Sleeps: yes
 pub(crate) fn route(ordinal: u64, args: [u64; 4]) -> Option<u64> {
@@ -22,8 +20,7 @@ pub(crate) fn route(ordinal: u64, args: [u64; 4]) -> Option<u64> {
 }
 
 fn show_window(hwnd: u64, visible: bool) {
-    let _ = crate::nt_window::dispatch(NtCall { service: NtService::ShowWindow,
-        args: SyscallArgs { a0: hwnd, a1: if visible { SW_SHOW } else { SW_HIDE }, a2: 0, a3: 0, a4: 0, a5: 0 } });
+    let _ = crate::nt_window::show_window::show_for_current(hwnd, if visible { SW_SHOW } else { SW_HIDE });
 }
 
 fn production() -> sink::ScrollSink { sink::production(send_message) }

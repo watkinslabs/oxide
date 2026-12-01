@@ -31,7 +31,7 @@ const REFERENCE: &[u32] = &[
 /// Reference messages whose answer here is still the generic 0 although the
 /// reference does something. Shrinks as each is implemented; never grows.
 const UNDECIDED: &[u32] = &[
-    0x00a4, 0x00a3, 0x00a0, 0x02a2, 0x00ac, 0x0313, 0x0046, 0x0026, 0x0080, 0x007f, 0x0018,
+    0x00a4, 0x00a3, 0x00a0, 0x02a2, 0x00ac, 0x0313, 0x0026, 0x0080, 0x007f,
     0x0201, 0x0204, 0x0207, 0x004d, 0x0317, 0x0037, 0x007d, 0x0050, 0x0051, 0x0281, 0x0282, 0x010d,
     0x010f, 0x010e,
 ];
@@ -166,4 +166,36 @@ fn only_an_overlapped_window_is_owed_its_size_until_shown() {
     assert!(w.take_need_size(top));
     assert!(!w.take_need_size(top));
     assert!(!w.take_need_size(child));
+}
+
+#[test]
+fn window_pos_changing_clamps_a_sizable_or_overlapped_window_only() {
+    use crate::win32_window::styles::{WS_POPUP, WS_THICKFRAME};
+    let (mut w, top, child) = scene();
+    assert_eq!(w.default_action(top, uapi::WM_WINDOWPOSCHANGING, 0, 0), Some(WindowPosChanging { minimized: false }));
+    assert_eq!(w.default_action(child, uapi::WM_WINDOWPOSCHANGING, 0, 0), Some(Return(0)), "a fixed child");
+    w.set_window_styles(child, WS_CHILD | WS_THICKFRAME, 0).unwrap();
+    assert_eq!(w.default_action(child, uapi::WM_WINDOWPOSCHANGING, 0, 0), Some(WindowPosChanging { minimized: false }));
+    w.set_window_styles(top, WS_POPUP, 0).unwrap();
+    assert_eq!(w.default_action(top, uapi::WM_WINDOWPOSCHANGING, 0, 0), Some(Return(0)), "a fixed popup");
+    w.set_window_styles(top, WS_MINIMIZE, 0).unwrap();
+    assert_eq!(w.default_action(top, uapi::WM_WINDOWPOSCHANGING, 0, 0), Some(WindowPosChanging { minimized: true }));
+}
+
+#[test]
+fn show_window_acts_only_on_an_owners_notice_that_changes_an_owned_popups_visibility() {
+    use crate::win32_window::styles::{WS_POPUP, WS_VISIBLE};
+    let (mut w, top, _) = scene();
+    let popup = w.create(TID, None, 0x1000).unwrap();
+    w.set_window_styles(popup, WS_POPUP | WS_VISIBLE, 0).unwrap();
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 0, 1), Some(Return(0)), "no owner");
+    w.set_popup_owner(popup, Some(top)).unwrap();
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 0, 0), Some(Return(0)), "sent by ShowWindow itself");
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 1, 3), Some(Return(0)), "already visible");
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 0, 1), Some(ShowOwnedPopup { show: false }));
+    w.set_window_styles(popup, WS_POPUP, 0).unwrap();
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 1, 3), Some(Return(0)), "never hidden by its owner");
+    w.set_needs_show_owned_popup(popup, true).unwrap();
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 1, 3), Some(ShowOwnedPopup { show: true }));
+    assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 0, 1), Some(Return(0)), "already hidden");
 }

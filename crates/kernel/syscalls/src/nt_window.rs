@@ -141,6 +141,9 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win
     /// Process startup-info flags the window manager mirrors, and the default
     /// display layout new device contexts inherit.
     startup_info_flags: u32, process_layout: u32,
+    /// The startup show command, and whether both startup words have been
+    /// read from the process parameters yet (`show_window`).
+    startup_show_window: u32, startup_info_loaded: bool,
     /// The menu-tracking session this thread is running, if any.
     menu_tracking: Option<menu_raw::session::MenuCancel>,
     /// The resumable tracking loop of the thread running a modal menu, parked
@@ -256,11 +259,11 @@ mod dispatch;
 #[path = "nt_window/def_window_proc.rs"]
 mod def_window_proc;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use def_window_proc::{for_current as def_window_proc_for_current, show_owned_popups};
-// A show projects a stack and an activation beside the visibility it changes.
-#[cfg(target_os = "oxide-kernel")]
-#[path = "nt_window/show_order.rs"]
-mod show_order;
+pub(crate) use def_window_proc::for_current as def_window_proc_for_current;
+// The one ShowWindow owner: every show, MINMAXINFO and default
+// WM_WINDOWPOSCHANGING enters here.
+#[path = "nt_window/show_window.rs"]
+pub(crate) mod show_window;
 // The pump profile is a diagnostic: `debug-winpump` selects the reporting
 // implementation, and its absence selects the empty one, so no call site
 // carries the feature test.

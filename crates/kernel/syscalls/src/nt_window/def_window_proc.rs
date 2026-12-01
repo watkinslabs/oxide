@@ -16,8 +16,6 @@ const RDW_ERASE: u32 = 0x0004;
 const RDW_VALIDATE: u32 = 0x0008;
 const RDW_ALLCHILDREN: u32 = 0x0080;
 const RDW_ERASENOW: u32 = 0x0200;
-const SW_HIDE: u64 = 0;
-const SW_SHOWNORMAL: u64 = 1;
 /// `WINDOWPOS.flags` on the 64-bit ABI.
 const WINDOWPOS_FLAGS: u64 = 32;
 
@@ -73,7 +71,9 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::CancelMode => { cancel_mode(window); 0 }
         DefaultAction::SetRedraw(on) => { set_redraw(window, hwnd, on); 0 }
         DefaultAction::SyncPaint => { let _ = redraw::for_current(hwnd, 0, 0, RDW_ERASENOW | RDW_ERASE | RDW_ALLCHILDREN); 0 }
-        DefaultAction::Show { command, popups } => { show(hwnd, command as u64, popups); 0 }
+        DefaultAction::Show { command, popups } => { show(hwnd, command, popups); 0 }
+        DefaultAction::ShowOwnedPopup { show } => { show_window::owned_popup_default_for_current(hwnd, show); 0 }
+        DefaultAction::WindowPosChanging { minimized } => show_window::window_pos_changing_for_current(hwnd, lparam as u64, minimized),
         DefaultAction::WindowPosChanged(sizes) => {
             if let Some(flags) = (lparam as u64).checked_add(WINDOWPOS_FLAGS).and_then(|at| uaccess::get_user_u32(at).ok()) {
                 send_geometry(hwnd, sizes, flags);
@@ -117,16 +117,9 @@ fn set_redraw(window: WindowId, hwnd: u64, on: bool) {
 }
 
 /// SC_MINIMIZE hides owned popups after the show; SC_MAXIMIZE and SC_RESTORE
-/// of a minimized window show them before it. # C: O(N_windows²)
-fn show(hwnd: u64, command: u64, popups: Option<bool>) {
-    if popups == Some(true) { show_owned_popups(hwnd, true); }
-    let _ = crate::nt_wine_window::placement::show(hwnd, command);
-    if popups == Some(false) { show_owned_popups(hwnd, false); }
-}
-
-/// ShowOwnedPopups through the canonical show path. # C: O(N_windows²)
-pub(crate) fn show_owned_popups(owner: u64, show: bool) {
-    for popup in owned_popups_for_current(owner, show) {
-        let _ = crate::nt_wine_window::placement::show(popup as u64, if show { SW_SHOWNORMAL } else { SW_HIDE });
-    }
+/// of a minimized window show them before it. # C: O(N_windows²) plus the sends
+fn show(hwnd: u64, command: u32, popups: Option<bool>) {
+    if popups == Some(true) { show_window::show_owned_popups_for_current(hwnd, true); }
+    let _ = show_window::show_for_current(hwnd, command);
+    if popups == Some(false) { show_window::show_owned_popups_for_current(hwnd, false); }
 }

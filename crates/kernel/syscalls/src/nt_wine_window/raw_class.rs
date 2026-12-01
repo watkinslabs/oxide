@@ -58,7 +58,7 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         (read_arg(11), read_arg(12), read_arg(14), read_arg(15)) else { return 0; };
     let coordinates = geometry::Coordinates { x: x as i32, y: y as i32,
         width: width as i32, height: height as i32 };
-    let (coordinates, _show_command) = match geometry::fix(style as u32, coordinates, create_context::defaults) {
+    let (coordinates, show_command) = match geometry::fix(style as u32, coordinates, create_context::defaults) {
         Ok(placement) => placement,
         Err(geometry::Error::MissingWorkArea) => {
             klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] reject=missing-work-area\n"); return 0;
@@ -140,7 +140,7 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
             lp_create_params: create_params, instance: if instance != 0 { instance } else { class_instance },
             menu, parent, cy: coordinates.height, cx: coordinates.width, y: coordinates.y, x: coordinates.x,
             style: style as i32, name: title_buffer, class: class_pointer, ex_style: args.a0 as u32,
-        }, crate::nt_window::CreateReturnConvention::RawHandle)
+        }, crate::nt_window::CreateReturnConvention::RawHandle, show_command as u32)
     } else {
         let _ = destroy_window(hwnd);
         wine_window_diag! { klog::write_raw(b"[WINDOWS-PE-WINE-WINDOW] reject-rect hwnd="); klog::write_hex_u64(hwnd); klog::write_raw(b" status="); klog::write_hex_u64(status); klog::write_raw(b"\n"); }

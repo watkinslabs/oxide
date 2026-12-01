@@ -7,7 +7,6 @@ use std::cell::RefCell;
 #[path = "../geometry.rs"] mod geometry;
 #[path = "../metrics.rs"] mod metrics;
 #[path = "../create_context.rs"] mod create_context_contract;
-#[path = "../../nt_window_policy.rs"] mod nt_window_policy;
 #[path = "../../nt_window/create_lifecycle.rs"] mod create_lifecycle;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000000d;
 const STATUS_SUCCESS: u64 = 0;
@@ -98,7 +97,7 @@ mod nt_window {
     pub fn set_message_only_current(_: u64) -> Result<(), ()> { panic!("message-only creation not covered by this fixture") }
     pub(crate) use create_lifecycle::CreateStructArgs;
     pub enum CreateReturnConvention { RawHandle }
-    pub fn create_window_for_current(hwnd: u64, params: CreateStructArgs, _: CreateReturnConvention) -> u64 {
+    pub fn create_window_for_current(hwnd: u64, params: CreateStructArgs, _: CreateReturnConvention, _show: u32) -> u64 {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.lifecycle_calls += 1;

@@ -1,38 +1,25 @@
 use alloc::vec::Vec;
-use ipc::win32_window::WindowRect;
+use ipc::win32_window::{WindowPlacement, WindowRect};
 use syscall::{nt::{NtCall, NtService}, nt_compositor::Monitor, SyscallArgs};
 use super::{codec::Context, policy::{self, Owner}};
 
-const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const PEB_PARAMETERS: u64 = 0x20;
-const PARAMETERS_FLAGS: u64 = 0xa4;
-const PARAMETERS_SHOW: u64 = 0xa8;
-const STARTF_USESHOWWINDOW: u32 = 1;
 const ERROR_INVALID_PARAMETER: u64 = 87;
 
 struct Current;
-fn native(service: NtService, args: SyscallArgs) -> u64 {
-    crate::nt_window::dispatch(NtCall { service, args }).unwrap_or(STATUS_INVALID_PARAMETER)
-}
 impl Owner for Current {
     fn context(&mut self, hwnd: u64) -> Option<Context> { crate::nt_window::placement_context_for_current(hwnd) }
+    fn placement(&mut self, hwnd: u64) -> Option<WindowPlacement> { crate::nt_window::show_window::refreshed_placement(hwnd) }
+    fn store(&mut self, hwnd: u64, min: Option<(i32, i32)>, max: Option<(i32, i32)>, normal: Option<WindowRect>) -> bool {
+        crate::nt_window::show_window::store_placement_for_current(hwnd, min, max, normal)
+    }
     fn desktop(&mut self) -> Option<Vec<Monitor>> { crate::nt_compositor::monitors_current() }
-    fn startup_show(&mut self) -> Result<Option<u32>, ()> {
-        let cur = sched::live::current().ok_or(())?;
-        let address = cur.nt_peb().checked_add(PEB_PARAMETERS).ok_or(())?;
-        let parameters = uaccess::get_user_u64(address).map_err(|_| ())?;
-        if parameters == 0 { return Err(()); }
-        let flags = uaccess::get_user_u32(parameters.checked_add(PARAMETERS_FLAGS).ok_or(())?).map_err(|_| ())?;
-        if flags & STARTF_USESHOWWINDOW == 0 { return Ok(None); }
-        uaccess::get_user_u32(parameters.checked_add(PARAMETERS_SHOW).ok_or(())?).map(Some).map_err(|_| ())
+    fn set_window_pos(&mut self, hwnd: u64, r: WindowRect, flags: u32) {
+        let _ = crate::nt_wine_window::position::set(&[hwnd, 0, r.left as u32 as u64, r.top as u32 as u64,
+            r.right.wrapping_sub(r.left) as u32 as u64, r.bottom.wrapping_sub(r.top) as u32 as u64, flags as u64]);
     }
-    fn set_rect(&mut self, hwnd: u64, rect: WindowRect) -> u64 {
-        native(NtService::SetWindowRectValues, SyscallArgs { a0: hwnd, a1: rect.left as u64,
-            a2: rect.top as u64, a3: rect.right as u64, a4: rect.bottom as u64, a5: 0 })
-    }
-    fn show(&mut self, hwnd: u64, command: u32) -> u64 {
-        native(NtService::ShowWindow, SyscallArgs { a0: hwnd, a1: command as u64, a2: 0, a3: 0, a4: 0, a5: 0 })
-    }
+    fn show(&mut self, hwnd: u64, command: u32) { let _ = crate::nt_window::show_window::show_for_current(hwnd, command); }
+    fn iconic(&mut self, hwnd: u64) -> bool { self.context(hwnd).is_some_and(|c| c.style & super::codec::WS_MINIMIZE != 0) }
+    fn set_restore_max(&mut self, hwnd: u64) { crate::nt_window::show_window::set_restore_max_for_current(hwnd); }
     fn invalid_parameter(&mut self) {
         let _ = crate::nt_rtl::dispatch(NtCall { service: NtService::RtlSetLastWin32Error,
             args: SyscallArgs { a0: ERROR_INVALID_PARAMETER, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 } });
@@ -51,29 +38,13 @@ pub(crate) fn get(hwnd: u64, pointer: u64) -> u64 {
         |address, bytes| uaccess::copy_to_user(address, bytes).is_ok())
 }
 
-/// Raw ShowWindow keeps previous-visibility BOOL and converts owner failures to FALSE. # C: O(GUI operations)
-pub(crate) fn show(hwnd: u64, command: u64) -> u64 { policy::show(&mut Current, hwnd, command as u32) }
+/// The placement behind the internal-position query, in screen coordinates:
+/// it answers the show command and carries the normal rectangle and
+/// minimized point. # C: O(monitors)
+pub(crate) fn record(hwnd: u64) -> Option<super::codec::Placement> { policy::window_placement(&mut Current, hwnd) }
 
-/// The placement record behind the internal-position query: it answers the
-/// show command and carries the normal rectangle and minimized point.
-/// # C: O(monitors)
-pub(crate) fn record(hwnd: u64) -> Option<super::codec::Placement> {
-    super::codec::Placement::decode(&policy::query(&mut Current, hwnd)?)
-}
-
-/// Apply a placement built from a show command with an optional normal
-/// rectangle and minimized point, leaving the rest as the window already has
-/// it. # C: O(monitors + GUI operations)
-pub(crate) fn apply_internal(hwnd: u64, command: u32, rect: Option<WindowRect>, min: Option<(i32, i32)>) -> u64 {
-    const WPF_SETMINPOSITION: u32 = 1;
-    let mut placement = match record(hwnd) {
-        Some(placement) => placement,
-        None => return 0,
-    };
-    placement.show = command;
-    placement.flags = 0;
-    if let Some(rect) = rect { placement.normal = rect; }
-    if let Some(min) = min { placement.min = min; placement.flags |= WPF_SETMINPOSITION; }
-    let bytes = placement.encode();
-    policy::read_apply(&mut Current, hwnd, 1, |out, _| { out.copy_from_slice(&bytes); true })
+/// SetInternalWindowPos: the show command with an optional normal rectangle
+/// and minimized point. # C: O(monitors + GUI operations)
+pub(crate) fn apply_internal(hwnd: u64, command: u32, rect: Option<WindowRect>, min: Option<(i32, i32)>) {
+    policy::set_internal(&mut Current, hwnd, command, rect, min)
 }

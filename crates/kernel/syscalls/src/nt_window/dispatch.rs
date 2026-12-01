@@ -16,6 +16,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
     // Destruction sends its messages with no GUI lock held (`destroy.rs`).
     if let NtWindowCall::Destroy { hwnd } = operation { return Some(destroy::destroy_for_current(hwnd)); }
+    // Every show has one owner, which sends its messages with no GUI lock held.
+    if let NtWindowCall::Show { hwnd, command } = operation {
+        if valid_window(hwnd).is_none() { return Some(STATUS_INVALID_HANDLE); }
+        return Some(show_window::show_for_current(hwnd, command));
+    }
     if crate::nt_compositor::monitors_current().is_none() {
         native_input::install();
     }
@@ -46,7 +51,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
             }
         }
-        let mut owed_size = None;
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
@@ -220,48 +224,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     let Some(record) = state.get(window) else { return Some(STATUS_INVALID_HANDLE); };
                     (Some(record.parent.map(|parent| parent.raw() as u64).unwrap_or(0)), None, None)
                 }
-                NtWindowCall::Show { hwnd, command } => {
-                    // An application that has created its windows and entered
-                    // its message loop shows nothing until this runs, so
-                    // whether it is reached at all is the first question when
-                    // no window appears.
-                    klog::write_raw(b"[WINDOWS-WINDOW-SHOW] hwnd=");
-                    klog::write_hex_u64(hwnd);
-                    klog::write_raw(b" command=");
-                    klog::write_hex_u64(command as u64);
-                    klog::write_raw(b"\n");
-                    let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
-                    let Some(visible) = crate::nt_window_policy::show_command_visibility(command as u64) else { return Some(state.get(window).map(|record| record.visible as u64).unwrap_or(STATUS_INVALID_HANDLE)); };
-                    let shown = state.show(cur.tid as u64, window, visible);
-                    // Showing a window with real geometry must leave it needing
-                    // paint; the hosted model does exactly that. Report what the
-                    // live state actually holds, so a window that shows and
-                    // never paints says whether it had geometry to damage.
-                    klog::write_raw(b"[WINDOWS-WINDOW-SHOW] result-rect=");
-                    match state.client_rect(window) {
-                        Some(rect) => { klog::write_hex_u64(rect.right as u64); klog::write_raw(b"x"); klog::write_hex_u64(rect.bottom as u64); }
-                        None => klog::write_raw(b"none"),
-                    }
-                    klog::write_raw(b" pending-paint=");
-                    klog::write_hex_u64(matches!(state.next_pending_paint(window, None, ipc::win32_window::PaintChildren::All), Ok(Some(_))) as u64);
-                    klog::write_raw(b"\n");
-                    // A window still owed its size learns it from the show
-                    // that changes its visibility, after that show.
-                    if shown.as_ref().is_ok_and(|previous| *previous != visible) && state.take_need_size(window) { owed_size = Some(hwnd); }
-                    (Some(match shown {
-                        Ok(previous) => {
-                            if let Some(wparam) = crate::nt_window_policy::visibility_transition_message(previous, visible) {
-                                match state.post_to_window(window, ipc::win32_window::WinMessage { hwnd: Some(window), message: crate::nt_window_policy::WM_SHOWWINDOW, wparam, lparam: 0 }) {
-                                    Ok(()) => previous as u64,
-                                    Err(ipc::win32_window::WindowError::QueueFull) => STATUS_QUOTA_EXCEEDED,
-                                    Err(_) => STATUS_INVALID_HANDLE,
-                                }
-                            } else { previous as u64 }
-                        }
-                        Err(ipc::win32_window::WindowError::WrongThread) => STATUS_INVALID_PARAMETER,
-                        Err(_) => STATUS_INVALID_HANDLE,
-                    }), None, None)
-                }
+                // Answered before the lock by the one show owner.
+                NtWindowCall::Show { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Invalidate { hwnd, rect } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let requested = rect.and_then(|pointer| read_rect(pointer));
@@ -280,22 +244,17 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         };
         if let (NtWindowCall::Create { parent, .. }, Some(&hwnd)) = (&operation, result.as_ref()) {
             if hwnd != STATUS_INVALID_PARAMETER && hwnd != STATUS_INVALID_HANDLE {
-                return Some(create::create_window_for_current(hwnd, CreateStructArgs::empty(*parent), CreateReturnConvention::NativeStatus));
+                return Some(create::create_window_for_current(hwnd, CreateStructArgs::empty(*parent), CreateReturnConvention::NativeStatus, show_window::policy::SW_SHOW));
             }
         }
         if let Some(wait) = wake { wait.wake_all(); }
         let published = if result.is_some_and(|status| status <= 1) {
             match operation {
-                // A show is not only a visibility change: the reference
-                // finishes it by placing the window at the top of its band and
-                // activating it, and `result` is the visibility it replaced.
-                NtWindowCall::Show { hwnd, command } => show_order::publish_for_current(hwnd, command as u64, result == Some(1)),
                 NtWindowCall::SetText { hwnd, .. } => bridge::publish_title_current(hwnd),
                 NtWindowCall::SetRect { hwnd, .. } | NtWindowCall::SetRectValues { hwnd, .. } => bridge::publish_geometry_current(hwnd),
                 _ => Ok(()),
             }
         } else { Ok(()) };
-        if let Some(hwnd) = owed_size { create::send_size_messages(hwnd); }
         if published.is_err() { return Some(STATUS_INVALID_PARAMETER); }
         if matches!(operation, NtWindowCall::Peek { .. }) && result == Some(STATUS_NO_MORE_ENTRIES) {
             crate::nt_gdi::flush_pending_for_current(true);
