@@ -72,6 +72,12 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::CorruptExtentTree => b"corrupt-extent-tree",
         MountError::BadChecksum => b"bad-checksum",
         MountError::UnsupportedFeature => b"unsupported-feature",
+        MountError::MultipleMount => b"multiple-mount",
+        MountError::MountInterrupted => b"mount-interrupted",
+        MountError::MmpBadMagic => b"mmp-bad-magic",
+        MountError::MmpBadChecksum => b"mmp-bad-checksum",
+        MountError::MmpInvalidBlock => b"mmp-invalid-block",
+        MountError::NoMemory => b"no-memory",
         MountError::Quota(_) => b"quota",
         MountError::Fscrypt(_) => b"fscrypt",
     }

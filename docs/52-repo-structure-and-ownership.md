@@ -238,6 +238,12 @@ must use grouped paths from day one.
    barriers use the journal device; replay, checkpoint and ordered-data home I/O
    use the filesystem device. Unmount and failed construction release the same
    claim by mount ownership; no ext4-private device registry or release path exists.
+   `mount::mmp::MmpOwner` is the sole writable-mount claim for an MMP-enabled
+   ext4 superblock. It owns forced device reads, sequence/checksum publication,
+   takeover failure and clean release. Mount admission starts it before journal
+   loading; its per-superblock updater advances only successfully durable state;
+   remount and final teardown stop and join it before release. MMP has no mount
+   registry, timer-walk alias, fallback claim or second lifecycle owner.
    Unwritten initialization uses bounded physical I/O only for unaliased blocks.
    Canonical running/checkpoint buffer membership retains zero replacement in
    redo for aliased blocks; no live-block free/revoke is invented. Transient

@@ -157,12 +157,16 @@ Position opcode 7 carries 16 bytes: insertion HWND u64, flags u32, reserved
 u32=0. Flag 1 supplies insertion ordering, flag 2 requests activation; no other
 bits are valid. Without ordering, insertion is zero. Insertion values 0/1/-1/-2
 mean top/bottom/topmost/not-topmost; other values identify a canonical sibling.
-Kernel commits canonical ordering before sending; backend resolves only mapped
-XIDs and places the window below its preceding sibling, or applies EWMH
-top-level state/activation. A top-level stacking BadMatch after decoration
-sends the original ConfigureRequest to the root window manager; other X11
-errors remain refusals. Backend diagnostics retain sequence/HWND/error,
-and stacking errors include XID/sibling/mode. Request handling lives in
+Kernel commits canonical ordering before sending. A child XID is placed below
+its preceding sibling inside its parent XID. Top-level order is the window
+manager's: a top-level becoming top/topmost/not-topmost requests a raise with
+no sibling, a top-level sibling or bottom insertion sends no stacking request,
+and topmost travels as EWMH state. X11 stacking errors remain refusals.
+Backend diagnostics retain sequence/HWND/error, and stacking errors include
+XID/HWND/sibling/mode. Each create/map/unmap/configure/reparent/destroy
+request and each map/unmap/reparent/destroy/configure notification writes one
+`windows-compositor: present` stderr line naming HWND and XID; a reparent
+away from root names the frame's geometry; configure lines are bounded. Request handling lives in
 `windows-compositor/src/x11/position.rs`.
 Acknowledgement means request submission succeeded, not that the window manager
 granted focus. Actual focus remains an incoming Focus event.

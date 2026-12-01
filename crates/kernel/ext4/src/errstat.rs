@@ -84,6 +84,10 @@ pub fn code_for(e: &MountError) -> u8 {
         | MountError::DoubleFree
         | MountError::BadBlock => code::EFSCORRUPTED,
         MountError::NoSpace => code::ENOSPC,
+        MountError::MultipleMount => code::EBUSY,
+        MountError::MmpBadMagic | MountError::MmpBadChecksum
+        | MountError::MmpInvalidBlock => code::EFSCORRUPTED,
+        MountError::NoMemory => code::ENOMEM,
         _ => code::EFSCORRUPTED,
     }
 }

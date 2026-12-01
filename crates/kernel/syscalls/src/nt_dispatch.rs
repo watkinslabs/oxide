@@ -1345,7 +1345,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     };
                     if uaccess::put_user_u64(base.as_u64(), mapped.as_u64()).is_err()
                         || uaccess::put_user_u64(size.as_u64(), len as u64).is_err() {
-                        let _ = mm.munmap(mapped, len);
+                        let _ = pmm::user_as::munmap_in(&mm, mapped, len);
                         return STATUS_INVALID_PARAMETER;
                     }
                     return status;

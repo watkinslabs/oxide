@@ -10,6 +10,9 @@ const TYPE_PEN: u32 = 0x30_0000;
 const TYPE_PALETTE: u32 = 0x08_0000;
 pub const DEFAULT_PALETTE: u32 = 15;
 pub const DEFAULT_PALETTE_HANDLE: u32 = STOCK_BIT | TYPE_PALETTE | (FIRST_STOCK_SLOT + DEFAULT_PALETTE);
+/// The 1x1 monochrome bitmap every new memory DC holds; the slot after the last public stock index.
+pub const DEFAULT_BITMAP: u32 = 20;
+pub const DEFAULT_BITMAP_HANDLE: u32 = STOCK_BIT | super::TYPE_BITMAP | (FIRST_STOCK_SLOT + DEFAULT_BITMAP);
 const ANSI_CHARSET: u8 = 0;
 const OEM_CHARSET: u8 = 255;
 const FIXED_MODERN: u8 = 0x31;
@@ -31,7 +34,7 @@ pub struct StockBrush { pub style: StockStyle, pub color: u32, pub dc_color: boo
 pub struct StockPen { pub style: StockStyle, pub width: i32, pub color: u32, pub dc_color: bool }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StockDescription { Font(StockFont), Brush(StockBrush), Pen(StockPen), Palette }
+pub enum StockDescription { Font(StockFont), Brush(StockBrush), Pen(StockPen), Palette, Bitmap }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StockObject { pub index: u32, pub handle: u32, pub description: StockDescription }
@@ -60,10 +63,11 @@ pub fn stock_object(index: u32) -> Option<StockObject> {
         16 => font(16, 0, 400, "Courier", ANSI_CHARSET, FIXED_MODERN),
         17 => font(-11, 0, 400, "MS Shell Dlg", ANSI_CHARSET, VARIABLE_SWISS),
         DEFAULT_PALETTE => StockDescription::Palette,
+        DEFAULT_BITMAP => StockDescription::Bitmap,
         _ => return None,
     };
     let kind = match description { StockDescription::Font(_) => TYPE_FONT, StockDescription::Brush(_) => TYPE_BRUSH, StockDescription::Pen(_) => TYPE_PEN,
-        StockDescription::Palette => TYPE_PALETTE };
+        StockDescription::Palette => TYPE_PALETTE, StockDescription::Bitmap => super::TYPE_BITMAP };
     Some(StockObject { index, handle: STOCK_BIT | kind | (FIRST_STOCK_SLOT + index), description })
 }
 

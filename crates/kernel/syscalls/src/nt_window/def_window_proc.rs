@@ -42,7 +42,7 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::Destroy => { let _ = native(NtService::DestroyWindow, hwnd, 0, 0); 0 }
         DefaultAction::Paint => default_paint::for_current(hwnd),
         DefaultAction::EraseBackground => erase_background::kernel::for_current(message, hwnd, wparam).unwrap_or(0),
-        DefaultAction::ControlColor { message } => control_color::for_current(message, wparam).unwrap_or(0),
+        DefaultAction::ControlColor { message } => control_color::for_current(hwnd, message, wparam).unwrap_or(0),
         DefaultAction::SetCursor => set_cursor::for_current(hwnd, wparam, lparam),
         DefaultAction::MouseActivate => mouse_activate::for_current(hwnd, wparam, lparam),
         DefaultAction::NonclientPaint => {

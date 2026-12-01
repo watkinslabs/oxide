@@ -28,8 +28,7 @@ impl Mount {
             let mut vacant = Vec::new();
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
                 let file = m.orphan_file_inode()?;
-                for logical in 0..file.size.div_ceil(u64::from(m.sb.block_size)) {
-                    let logical = u32::try_from(logical).map_err(|_| MountError::BadBlock)?;
+                for logical in 0..orphan_file_blocks(file.size, m.sb.block_size)? {
                     let physical = m.resolve_pblock(&file, logical)?;
                     let data = m.read_metadata_block_shared(physical)?;
                     let capacity = m.orphan_file_capacity(&file, physical, &data)?;

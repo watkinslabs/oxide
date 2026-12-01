@@ -1,5 +1,6 @@
 //! Binding a bitmap to a memory device context.
 use super::super::{GdiManager, GdiError};
+use crate::win32_gdi::DEFAULT_BITMAP_HANDLE;
 
 #[test]
 fn only_a_memory_context_selects_a_bitmap_and_it_takes_the_bitmaps_extent() {
@@ -8,8 +9,8 @@ fn only_a_memory_context_selects_a_bitmap_and_it_takes_the_bitmaps_extent() {
     let display = gdi.create_display_dc(2, 2).unwrap();
     let bitmap = gdi.create_bitmap(6, 5, 1, 32, None).unwrap();
     assert_eq!(gdi.select_bitmap(display, bitmap), Err(GdiError::NoSuchObject));
-    // The first selection replaces the context's stock bitmap, reported as none.
-    assert_eq!(gdi.select_bitmap(memory, bitmap), Ok(0));
+    // The first selection replaces the context's stock bitmap and reports it.
+    assert_eq!(gdi.select_bitmap(memory, bitmap), Ok(DEFAULT_BITMAP_HANDLE));
     assert_eq!(gdi.dc_bitmap(memory), Some(bitmap));
     assert_eq!(gdi.text_state(memory).map(|state| (state.width, state.height)), Ok((6, 5)));
 }
@@ -64,4 +65,54 @@ fn a_selected_bitmap_survives_deletion_until_its_context_releases_it() {
     assert!(gdi.contains_object(bitmap));
     assert_eq!(gdi.select_bitmap(dc, other), Ok(bitmap));
     assert!(!gdi.contains_object(bitmap));
+}
+
+#[test]
+fn selecting_the_stock_bitmap_releases_the_callers_bitmap_and_restores_one_pixel() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(4, 4).unwrap();
+    let bitmap = gdi.create_bitmap(3, 2, 1, 1, None).unwrap();
+    assert_eq!(gdi.select_bitmap(dc, DEFAULT_BITMAP_HANDLE), Ok(DEFAULT_BITMAP_HANDLE));
+    assert_eq!(gdi.select_bitmap(dc, bitmap), Ok(DEFAULT_BITMAP_HANDLE));
+    assert_eq!(gdi.select_bitmap(dc, DEFAULT_BITMAP_HANDLE), Ok(bitmap));
+    assert_eq!(gdi.dc_bitmap(dc), None);
+    assert_eq!(gdi.text_state(dc).map(|state| (state.width, state.height)), Ok((1, 1)));
+    assert_eq!(gdi.pixels(dc).map(|pixels| pixels.len()), Some(1));
+    // Released, the bitmap is deleted at once rather than deferred.
+    assert_eq!(gdi.delete_object(bitmap), Ok(()));
+    assert!(!gdi.contains_object(bitmap));
+    let display = gdi.create_display_dc(2, 2).unwrap();
+    assert_eq!(gdi.select_bitmap(display, DEFAULT_BITMAP_HANDLE), Err(GdiError::NoSuchObject));
+}
+
+/// The disabled-label sequence: render the label into a monochrome memory
+/// context, then blend it onto the target through the shadow brush with
+/// ternary code 0xB8 wherever the mask is black. Every step that reports a
+/// previous object must report a non-null one, since a null answer is the
+/// failure the caller checks for.
+#[test]
+fn disabled_label_mask_sequence_selects_draws_blends_and_restores() {
+    use crate::win32_gdi::{SharedDcColors, Rect, TextAttribute};
+    const MASK_ROP: u32 = 0x00b8_074a;
+    const FACE: u32 = 0x00d4_d0c8;
+    const SHADOW: u32 = 0x0080_8080;
+    let mut gdi = GdiManager::new();
+    let target = gdi.create_dc(4, 2).unwrap();
+    gdi.fill_rect(target, Rect { left: 0, top: 0, right: 4, bottom: 2 }, FACE).unwrap();
+    let memdc = gdi.create_dc(4, 2).unwrap();
+    let mask = gdi.create_bitmap(4, 2, 1, 1, None).unwrap();
+    let saved = gdi.select_bitmap(memdc, mask).unwrap();
+    assert_ne!(saved, 0);
+    gdi.fill_rect(memdc, Rect { left: 0, top: 0, right: 4, bottom: 2 }, 0x00ff_ffff).unwrap();
+    gdi.fill_rect(memdc, Rect { left: 1, top: 0, right: 3, bottom: 1 }, 0).unwrap();
+    let shadow = gdi.create_solid_brush(SHADOW).unwrap();
+    gdi.select_brush(target, shadow).unwrap();
+    gdi.set_text_attribute(target, TextAttribute::Foreground, 0).unwrap();
+    gdi.set_text_attribute(target, TextAttribute::Background, 0x00ff_ffff).unwrap();
+    let colors = SharedDcColors { brush: SHADOW, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    gdi.bit_blt(target, 0, 0, 4, 2, memdc, 0, 0, MASK_ROP, colors).unwrap();
+    assert_eq!(gdi.pixels(target).unwrap(), &[FACE, SHADOW, SHADOW, FACE, FACE, FACE, FACE, FACE]);
+    assert_eq!(gdi.select_bitmap(memdc, saved), Ok(mask));
+    assert_eq!(gdi.delete_object(mask), Ok(()));
+    assert!(!gdi.contains_object(mask));
 }

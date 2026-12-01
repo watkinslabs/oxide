@@ -1,7 +1,6 @@
 # Windows user32 paint invalidation
 
-Status: FROZEN  
-Frozen: 2026-09-01
+FROZEN 2026-12-01. Dep:`01`,`02`,`29a`,`31h`,`31fl`,`52`,`53`.
 
 The native window owner tracks dirty client regions and the user32 façade
 exposes invalidation and paint-region consumption. Display-driver scanout stays
@@ -9,9 +8,10 @@ owned by the existing Linux DRM/framebuffer stack.
 
 ## 1
 
-- `InvalidateRect` records a supplied client rectangle or the full client area.
-- Repeated invalidation for one window coalesces into one bounding region and
-  one `WM_PAINT` notification.
+- `InvalidateRect` records a supplied client rectangle or the full client area
+  through the redraw descent of `31fl§5`.
+- Repeated invalidation for one window unions into one exact region (`31fl§5`)
+  and one `WM_PAINT` notification.
 - `BeginPaint` consumes the pending region and copies it to the caller.
 - `BeginPaint` opens one canonical per-window paint transaction, including
   when no update region is pending; a second begin is rejected until `EndPaint`.

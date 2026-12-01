@@ -20,13 +20,18 @@ fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowI
         ENV.with(|e|assert_eq!(e.borrow().preservation.len(),1));
     }
 }
-#[test]fn validrects_map_pending_invalid_pixels_instead_of_validating_them(){
+/// Pending coverage keeps its client position across a bits copy; the part
+/// of it inside the valid destination is not made valid by the copy.
+#[test]fn validrects_keep_pending_invalid_pixels_invalid_instead_of_validating_them(){
     let _serial=SERIAL.lock().unwrap();let request=window(0,120,60);let id=WindowId::from_raw(request.hwnd as u32).unwrap();
-    GUI.lock()[0].state.redraw_damage(id,Some(&PaintRegion::from_rect(r(12,12,2,2)).unwrap()),RDW_INVALIDATE,false).unwrap();
+    GUI.lock()[0].state.redraw_damage(id,Some(&PaintRegion::from_rect(r(25,25,2,2)).unwrap()),RDW_INVALIDATE,false).unwrap();
     respond(|_,call,record|if call.message==0x83{put_rect(record,16,r(20,20,40,20));put_rect(record,32,r(10,10,40,20));0x400}else{0});
     assert_eq!(apply(request),1);
     let mut expected=PaintRegion::from_rect(request.rect).unwrap();expected.subtract(&PaintRegion::from_rect(r(20,20,40,20)).unwrap()).unwrap();
-    expected.union(&PaintRegion::from_rect(r(22,22,2,2)).unwrap()).unwrap();assert_eq!(region(request),expected);
+    expected.union(&PaintRegion::from_rect(r(25,25,2,2)).unwrap()).unwrap();
+    let actual=region(request);let mut missing=expected.try_copy().unwrap();missing.subtract(&actual).unwrap();
+    let mut extra=actual.try_copy().unwrap();extra.subtract(&expected).unwrap();
+    assert!(missing.is_empty()&&extra.is_empty(),"{actual:?}");
     ENV.with(|e|assert_eq!(e.borrow().preservation[0].3,Some([r(20,20,40,20),r(10,10,40,20)])));
 }
 #[test]fn noredraw_keeps_existing_damage_and_does_not_invent_preservation(){
