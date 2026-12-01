@@ -4,6 +4,7 @@
 // Only intersecting paths are prepared; mapping and bitmap retirement publish together.
 
 mod cursor;
+mod clusters;
 mod plan;
 mod publish;
 mod tree;

@@ -9,6 +9,7 @@ pub(super) struct TreeEdit<'a> {
     generation: u32,
     pub(super) writes: Vec<StagedBlock>,
     pub(super) freed: Vec<u64>,
+    data_freed: Vec<u64>,
     pub(super) fresh: Vec<u64>,
     pub(super) conversion_fallback: Option<(MountError, u64)>,
     pub(super) zeroes: Vec<crate::extent_rw::convert::ZeroRange>,
@@ -34,7 +35,9 @@ impl Entries {
 
 impl<'a> TreeEdit<'a> {
     pub(super) fn new(mount: &'a Mount, ino: u32, generation: u32) -> Self {
-        Self { mount, ino, generation, writes: Vec::new(), freed: Vec::new(), fresh: Vec::new(), conversion_fallback: None, zeroes: Vec::new() }
+        Self { mount, ino, generation, writes: Vec::new(), freed: Vec::new(),
+            data_freed: Vec::new(), fresh: Vec::new(), conversion_fallback: None,
+            zeroes: Vec::new() }
     }
 
     fn read(&self, block: u64, depth: u16) -> Result<Vec<u8>, MountError> {
@@ -81,7 +84,7 @@ impl<'a> TreeEdit<'a> {
             old.push(inode::parse_inline_extent_slice(bytes, &h, index).ok_or(MountError::CorruptExtentTree)?);
         }
         validate_extent_records(self.mount, old.iter().copied().map(Ok))?;
-        let result = change.leaf(&old, &mut self.freed)?;
+        let result = change.leaf(&old, &mut self.data_freed)?;
         if let Some((error, eof)) = self.conversion_fallback {
             let mut retained = bytes.to_vec();
             self.mount.plan_unsplit_leaf(&mut retained, &result, eof, error, &mut self.zeroes)?;
@@ -195,6 +198,24 @@ impl<'a> TreeEdit<'a> {
         for entry in &mut self.writes {
             self.mount.prepare_extent_block(self.ino, self.generation, &mut entry.data)?;
         }
+        Ok(())
+    }
+
+    /// Convert detached data blocks to the allocation clusters that have no
+    /// retained mapping in this inode. Extent-tree metadata remains in
+    /// `freed` and is handled by its own allocation owner. # C: O(extents + detached blocks)
+    pub(super) fn finish_data_frees(&mut self, change: Change<'_>) -> Result<(), MountError> {
+        if self.data_freed.is_empty() { return Ok(()); }
+        if !self.mount.sb.has_bigalloc() {
+            self.freed.append(&mut self.data_freed);
+            return Ok(());
+        }
+        let Change::Punch { first, end } = change else { return Err(MountError::BadBlock); };
+        let inode = self.mount.read_inode(self.ino)?;
+        let extents = self.mount.collect_inode_phys_extents(&inode)?;
+        let detached = core::mem::take(&mut self.data_freed);
+        self.freed.extend(super::clusters::releasable_cluster_blocks(
+            &self.mount.sb, &extents, first..end, &detached)?);
         Ok(())
     }
 

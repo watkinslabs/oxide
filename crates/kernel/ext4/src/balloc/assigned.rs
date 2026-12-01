@@ -12,7 +12,7 @@ impl Mount {
         let mut changed = 0;
         let indexed = self.optimize_scan();
         while count != 0 {
-            let (group, first) = self.locate_block(start)?;
+            let (group, first) = self.locate_block_offset(start)?;
             let len = count.min(self.sb.blocks_per_group - first);
             let lock = self.group_lock(group);
             // SAFETY: the allocation-group lock precedes the descriptor lock in process context.

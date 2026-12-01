@@ -172,6 +172,13 @@ mapping from a left or right neighbouring extent, bounded by the cluster edge
 and the next mapped block. Because the bitmap already owns that cluster, this
 path performs no second allocation or counter change.
 
+Extent punch/truncate now has a distinct data-cluster retirement stage. It
+releases a candidate physical cluster only when no retained mapping in the
+inode still intersects that cluster, then clears one allocation-bitmap bit and
+increments the group descriptor by one cluster while expanding the
+superblock/pending-free accounting back to filesystem blocks. This preserves
+Linux's partial-cluster rule without introducing a second ownership map.
+
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
 | PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |

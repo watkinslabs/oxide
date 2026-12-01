@@ -8,6 +8,7 @@ impl TreeEdit<'_> {
         -> Result<([u8; I_BLOCK_LEN], u64), MountError>
     {
         let root = self.apply(root, change)?;
+        self.finish_data_frees(change)?;
         let spb = u64::from(self.mount.sb.sectors_per_block());
         let added = (self.fresh.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;
         let removed = (self.freed.len() as u64).checked_mul(spb).ok_or(MountError::BadBlock)?;

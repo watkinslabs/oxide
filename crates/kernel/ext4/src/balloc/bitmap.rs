@@ -30,7 +30,7 @@ impl Mount {
         Ok(())
     }
 
-    pub(super) fn locate_block(&self, phys: u64) -> Result<(u32, u32), MountError> {
+    pub(super) fn locate_block_offset(&self, phys: u64) -> Result<(u32, u32), MountError> {
         let bpg = self.sb.blocks_per_group as u64;
         if bpg == 0 || phys < self.sb.first_data_block as u64 {
             return Err(MountError::BadBlock);
@@ -41,6 +41,15 @@ impl Mount {
         if group >= self.sb.group_count() { return Err(MountError::BadBlock); }
         if bit >= self.blocks_in_group(group) { return Err(MountError::BadBlock); }
         Ok((group, bit))
+    }
+
+    /// Locate the allocation-bitmap bit containing a physical block.
+    /// Descriptor counters and block bitmaps use this cluster unit. # C: O(1)
+    pub(super) fn locate_allocation_cluster(&self, phys: u64) -> Result<(u32, u32), MountError> {
+        let (group, block) = self.locate_block_offset(phys)?;
+        let cluster = block / self.sb.cluster_ratio;
+        if cluster >= self.sb.clusters_in_group(group) { return Err(MountError::BadBlock); }
+        Ok((group, cluster))
     }
 
     pub(super) fn blocks_in_group(&self, group: u32) -> u32 {

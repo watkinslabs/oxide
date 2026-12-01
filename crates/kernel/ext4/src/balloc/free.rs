@@ -76,12 +76,12 @@ impl Mount {
         if blocks.is_empty() {
             return self.metadata_modify_ranges_if(extra, modify, || should_free().is_some());
         }
-        let mut by_group: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut by_group: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         for &block in blocks {
             #[cfg(not(target_os = "oxide-kernel"))]
             self.check_block_free_for_tests()?;
-            let (group, bit) = self.locate_block(block)?;
-            by_group.entry(group).or_default().push(bit);
+            let (group, cluster) = self.locate_allocation_cluster(block)?;
+            by_group.entry(group).or_default().insert(cluster);
         }
         let locks: Vec<_> = by_group.keys().map(|&group| self.group_lock(group)).collect();
         // SAFETY: block-free preparation acquires group owners in ascending
@@ -100,8 +100,8 @@ impl Mount {
             if !crate::csum::verify_block_bitmap_csum_at(&self.sb, &descriptors, group, &bitmap) {
                 return Err(MountError::BadChecksum);
             }
-            for &bit in bits {
-                let index = bit as usize;
+            for &cluster in bits {
+                let index = cluster as usize;
                 let mask = 1 << (index & 7);
                 if bitmap[index >> 3] & mask == 0 { return Err(MountError::DoubleFree); }
                 bitmap[index >> 3] &= !mask;
@@ -122,12 +122,21 @@ impl Mount {
         let mut ranges = extra.to_vec();
         ranges.extend(writes.iter().map(|(off, bytes)| (*off, bytes.len())));
         ranges.push((crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN));
+        let mut freed_blocks = Vec::new();
+        for (&group, clusters) in &by_group {
+            let first = super::group_first_block(&self.sb, group);
+            let group_end = first + u64::from(self.blocks_in_group(group));
+            for &cluster in clusters {
+                let start = first + u64::from(cluster) * u64::from(self.sb.cluster_ratio);
+                freed_blocks.extend(start..(start + u64::from(self.sb.cluster_ratio)).min(group_end));
+            }
+        }
         let published = self.metadata_modify_ranges_seeded_if(&ranges, &[], |index, slot| {
             if index < extra.len() { return modify(index, slot); }
             if should_free() != Some(true) { return Ok(()); }
             if let Some((_, bytes)) = writes.get(index - extra.len()) { slot.copy_from_slice(bytes); Ok(()) }
-            else { self.adjust_free_count(slot, super::FreeCount::Blocks(blocks.len() as i64)) }
-        }, || should_free().map(|free| if free { blocks } else { &[] }))?;
+            else { self.adjust_free_count(slot, super::FreeCount::Blocks(freed_blocks.len() as i64)) }
+        }, || should_free().map(|free| if free { freed_blocks.as_slice() } else { &[] }))?;
         if published && should_free() == Some(true) && self.optimize_scan() {
             for (group, _, bitmap) in bitmaps { self.update_group_summary(group, &bitmap); }
         }
