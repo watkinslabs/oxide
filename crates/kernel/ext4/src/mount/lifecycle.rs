@@ -90,7 +90,7 @@ impl Mount {
     pub(crate) fn finish_orphan_recovery(&self, read_only: bool) -> Result<(), MountError> {
         if self.dev.is_read_only() || (read_only && self.behaviour().noload) { return Ok(()); }
         if !read_only || self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT == 0 {
-            self.orphan_cleanup()?;
+            self.orphan_cleanup(read_only)?;
         }
         if read_only && self.has_data_journal() &&
             (self.sb.feature_incompat & INCOMPAT_RECOVER != 0 || self.sb.feature_ro_compat & RO_COMPAT_ORPHAN_PRESENT != 0) {

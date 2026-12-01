@@ -270,6 +270,53 @@ fn set_orphan_head(m: &ext4::Mount, ino: u32) {
     m.metadata_write(SUPERBLOCK_OFFSET, &sb).unwrap();
 }
 
+fn set_filesystem_error(m: &ext4::Mount) {
+    use ext4::superblock::{EXT4_ERROR_FS, SB_OFF_STATE, SUPERBLOCK_LEN, SUPERBLOCK_OFFSET};
+    let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN).unwrap();
+    let state = u16::from_le_bytes(sb[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
+    sb[SB_OFF_STATE..SB_OFF_STATE + 2].copy_from_slice(&(state | EXT4_ERROR_FS).to_le_bytes());
+    ext4::csum::stamp_superblock_csum(&m.sb, &mut sb);
+    m.metadata_write(SUPERBLOCK_OFFSET, &sb).unwrap();
+}
+
+#[test]
+fn error_marked_writable_mount_clears_only_the_legacy_orphan_head() {
+    let disk = build_disk();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let free_inodes = m.state_free_inodes();
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    m.append_block(ino, &std::vec![0x5a; m.sb.block_size as usize]).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+    set_filesystem_error(&m);
+    drop(m);
+
+    let reopened = ext4::Mount::open(disk).unwrap();
+    assert_eq!(reopened.read_sb_last_orphan().unwrap(), 0);
+    assert_eq!(reopened.state_free_inodes(), free_inodes - 1,
+        "an error-marked filesystem must not reclaim the orphan inode");
+    assert_eq!(reopened.read_inode(ino).unwrap().links_count, 0);
+    assert!(!reopened.extent_map(ino).unwrap().is_empty());
+}
+
+#[test]
+fn error_marked_readonly_mount_retains_the_legacy_orphan_head() {
+    use ext4::superblock::{SB_OFF_LAST_ORPHAN, SUPERBLOCK_OFFSET};
+    let disk = build_disk();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let ino = m.create_anonymous(2, 0o600).unwrap();
+    set_filesystem_error(&m);
+    drop(m);
+
+    common::boot_hosted_pmm();
+    let ty = vfs::fs::FsType::new("ext4", ext4::EXT4_SUPER_MAGIC.into(),
+        vfs::fs::FsFlags::FS_REQUIRES_DEV, Box::new(|_, _, _, _, _, _| unreachable!()));
+    let sb = ext4::rootfs::Ext4Mount::get_tree_bdev(ty, disk.clone(),
+        vfs::new_encode_dev(vfs::mkdev(244, 92)).into(), "/dev/error-ro".into(), "",
+        vfs::superblock::SB_RDONLY).unwrap();
+    assert_eq!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_LAST_ORPHAN as u64), ino);
+    assert!(sb.deactivate_super());
+}
+
 #[test]
 fn malformed_orphan_heads_preserve_reserved_inodes_and_their_allocation_bits() {
     let initial = ext4::Mount::open(build_disk()).unwrap();
