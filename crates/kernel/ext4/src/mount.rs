@@ -14,6 +14,7 @@
 //   unmount = clean), the Linux ext4_setup_super / ext4_put_super half.
 // - quota: VFS quota backref and exact i_blocks delta charging.
 // - validity: Linux system-block ownership and block-validity checks.
+// - debug: diagnostics selected by the filesystem's `debug` mount policy.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -34,6 +35,7 @@ pub(crate) use commit_owner::JournalCommit;
 mod core;
 pub(crate) use core::{ctx_id, gdt_block_byte_offset_for};
 mod csum_trace;
+mod debug;
 /// Register the current-context id source for the transaction gate (kernel).
 #[cfg(target_os = "oxide-kernel")]
 pub use core::set_ctx_id_hook;

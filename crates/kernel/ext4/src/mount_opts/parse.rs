@@ -170,7 +170,6 @@ fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
 /// refused so a caller cannot mistake admission for applied policy.
 fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "debug" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
         "test_dummy_encryption" | "inlinecrypt")
 }

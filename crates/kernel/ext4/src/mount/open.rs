@@ -277,6 +277,7 @@ impl Mount {
         m.opts.lock().behaviour = ctx.behaviour;
         m.journal_format = journal_header.map(|(header, bytes)| crate::journal::JournalFormat::resolve(
             &header, &bytes, ctx.behaviour, &m.sb)).transpose()?;
+        m.debug_mount_state();
         let needs_recovery = m.sb.feature_incompat & crate::superblock::INCOMPAT_RECOVER != 0;
         match crate::mount_opts::recovery_action(behaviour.noload, read_only, needs_recovery) {
             Err(_) => return Err(MountError::UnsupportedFeature),

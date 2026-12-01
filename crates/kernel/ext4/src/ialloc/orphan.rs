@@ -304,6 +304,7 @@ impl Mount {
             let (raw, _) = self.read_inode_bytes(ino)?;
             if !inode.is_reg() || inode.links_count != 0 || Self::ea_inode_refcount(&raw) != 0 { return Ok(false); }
         }
+        self.debug_orphan_recovery(&inode);
         if inode.links_count == 0 {
             self.free_orphan_inode_inner(ino, true)?;
         } else {

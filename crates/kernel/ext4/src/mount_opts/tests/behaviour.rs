@@ -31,12 +31,19 @@ fn the_defaults_are_the_ones_a_root_filesystem_expects() {
     assert_eq!(d.inode_readahead_blks, DEFAULT_INODE_READAHEAD_BLKS);
     assert_eq!(d.want_extra_isize, DEFAULT_WANT_EXTRA_ISIZE);
     assert!(!d.no_uid32);
+    assert!(!d.debug);
 }
 
 #[test]
 fn nouid32_selects_the_legacy_owner_codec() {
     assert!(b("nouid32").unwrap().no_uid32);
     assert!(refused("nouid32=1"));
+}
+
+#[test]
+fn debug_selects_filesystem_diagnostics() {
+    assert!(b("debug").unwrap().debug);
+    assert!(refused("debug=1"));
 }
 
 #[test]
@@ -201,12 +208,13 @@ fn acl_is_a_live_linux_superblock_policy() {
 /// off, which is a durability change nobody asked for.
 #[test]
 fn a_remount_keeps_the_options_it_does_not_name() {
-    let first = b("nobarrier,errors=panic,commit=30").unwrap();
+    let first = b("nobarrier,errors=panic,commit=30,debug").unwrap();
     let second = Ext4MountOpts::parse_from("discard", first).unwrap().behaviour;
     assert!(second.discard, "the option the remount named");
     assert!(!second.barrier, "and the ones it did not");
     assert_eq!(second.errors, ErrorsPolicy::Panic);
     assert_eq!(second.commit_secs, 30);
+    assert!(second.debug);
 }
 
 /// The ext4 user-xattr policy has the same default as Linux and is still owned
