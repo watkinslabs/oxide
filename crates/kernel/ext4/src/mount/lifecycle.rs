@@ -8,6 +8,17 @@ use crate::superblock::{
 enum Transition { Mount, Freeze, Thaw, ReadOnly, Unmount, RecoveryComplete }
 
 impl Mount {
+    #[inline(never)]
+    fn orphan_recovery_blocked_by_error(&self, read_only: bool) -> Result<bool, MountError> {
+        if self.sb.mount_state & EXT4_ERROR_FS == 0 {
+            return Ok(false);
+        }
+        if !read_only && self.read_sb_last_orphan()? != 0 {
+            self.clear_legacy_orphan_head()?;
+        }
+        Ok(true)
+    }
+
     /// Current mount writeback phase. # C: O(1)
     pub(crate) fn writeback_state(&self) -> crate::mount::WritebackState {
         // SAFETY: mount lifecycle callers run in sleepable task context.
@@ -89,9 +100,11 @@ impl Mount {
     /// Unknown RO-compatible layouts suppress orphan manipulation. # C: O(orphans)
     pub(crate) fn finish_orphan_recovery(&self, read_only: bool) -> Result<(), MountError> {
         if self.dev.is_read_only() || (read_only && self.behaviour().noload) { return Ok(()); }
-        if !read_only || self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT == 0 {
-            self.orphan_cleanup(read_only)?;
+        if read_only && self.sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0 {
+            return Ok(());
         }
+        if self.orphan_recovery_blocked_by_error(read_only)? { return Ok(()); }
+        self.orphan_cleanup()?;
         if read_only && self.has_data_journal() &&
             (self.sb.feature_incompat & INCOMPAT_RECOVER != 0 || self.sb.feature_ro_compat & RO_COMPAT_ORPHAN_PRESENT != 0) {
             // The frozen image can carry orphan slots even with a clean journal.
