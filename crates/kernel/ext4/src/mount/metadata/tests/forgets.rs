@@ -1,4 +1,5 @@
 use super::*;
+use crate::Mount;
 use alloc::{vec, vec::Vec};
 use block::{BlockDevice, BlockRequest, MemDisk};
 
@@ -39,7 +40,7 @@ fn canonical_metadata_rewrite_cancels_either_retirement_kind() {
     for kind in [JournalForget::Forget, JournalForget::Revoke] {
         let bytes = mount.read_metadata_block(2).unwrap();
         mount.state.lock().running_forgets.insert(2, kind);
-        mount.run_journaled(|m| m.publish_prepared_metadata(vec![crate::jbd2::StagedBlock {
+        mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.publish_prepared_metadata(vec![crate::jbd2::StagedBlock {
             target_lba: 2, data: bytes,
         }])).unwrap();
         let state = mount.state.lock();
@@ -54,7 +55,7 @@ fn checkpoint_retirement_visits_the_union_of_forget_and_revoke() {
     let mount = mount();
     let first = mount.read_metadata_block(2).unwrap();
     let second = mount.read_metadata_block(3).unwrap();
-    mount.run_journaled(|m| m.publish_prepared_metadata(vec![
+    mount.run_journaled(crate::JournalCredits::new(2, 0), |m| m.publish_prepared_metadata(vec![
         crate::jbd2::StagedBlock { target_lba: 2, data: first },
         crate::jbd2::StagedBlock { target_lba: 3, data: second },
     ])).unwrap();

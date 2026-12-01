@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -21,16 +20,12 @@ pub(super) struct InputDevInfo {
     pub(super) addr: String,
     pub(super) dev_t: (u32, u32),
     pub(super) devname: String,
-    pub(super) model: Box<input::VirtioInputDev>,
+    pub(super) model: input::DeviceHandle,
 }
 
 #[derive(Clone)]
 pub(super) struct InputIdentity {
     device: Arc<drv::Device>,
-    addr: String,
-    device_key: input::InputDeviceKey,
-    input_id: u32,
-    evdev_id: u32,
 }
 
 impl InputDevInfo {
@@ -38,10 +33,6 @@ impl InputDevInfo {
     pub(super) fn identity(&self) -> InputIdentity {
         InputIdentity {
             device: Arc::clone(&self.device),
-            addr: self.addr.clone(),
-            device_key: self.model.device_key,
-            input_id: self.model.input_id,
-            evdev_id: self.model.evdev_id,
         }
     }
 
@@ -84,7 +75,7 @@ pub(super) fn input_devs() -> Vec<InputDevInfo> {
 }
 
 /// Validate and join one driver-model input node to its canonical record.
-/// # C: O(N_devices + cloned device state)
+/// # C: O(N_devices)
 fn project_device(device: Arc<drv::Device>) -> Option<InputDevInfo> {
     let dev_t @ (major, minor) = device.dev_t?;
     if major != input::INPUT_MAJOR {
@@ -98,7 +89,7 @@ fn project_device(device: Arc<drv::Device>) -> Option<InputDevInfo> {
     {
         return None;
     }
-    let model = input::device(evdev_id)?;
+    let model = device.owner::<input::DeviceHandle>()?.clone();
     if model.evdev_id != evdev_id {
         return None;
     }
@@ -115,21 +106,14 @@ fn project_device(device: Arc<drv::Device>) -> Option<InputDevInfo> {
 
 /// Canonical model join by eventN address. # C: O(N_devices²)
 pub(super) fn input_by_addr(addr: &str) -> Option<InputDevInfo> {
-    input_devs().into_iter().find(|dev| dev.addr == addr)
+    let device = drv::device_by_addr("input", addr)?;
+    project_device(device)
 }
 
 /// Revalidate a retained sysfs inode against its original Linux input object.
 /// # C: O(N_devices²)
 pub(super) fn input_by_identity(identity: &InputIdentity) -> Option<InputDevInfo> {
-    let info = input_by_addr(&identity.addr)?;
-    if !Arc::ptr_eq(&info.device, &identity.device)
-        || info.model.device_key != identity.device_key
-        || info.model.input_id != identity.input_id
-        || info.model.evdev_id != identity.evdev_id
-    {
-        return None;
-    }
-    Some(info)
+    project_device(identity.device.clone())
 }
 
 pub(super) fn parent_name(info: &InputDevInfo) -> String {

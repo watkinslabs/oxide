@@ -14,6 +14,8 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[path = "dispatch.rs"]
 mod dispatch;
+mod locking;
+use locking::OneShotLock;
 use sync::{Spinlock, Timer as TimerLock};
 
 /// Periodic callback. Receives the current monotonic time (ns).
@@ -63,7 +65,7 @@ static TIMERS: Spinlock<Vec<Entry>, TimerLock> = Spinlock::new(Vec::new());
 /// Active one-shots owned by preallocated nodes. The timer lock only links or
 /// unlinks a node; node allocation and destruction stay outside the IRQ-masking
 /// critical section, matching Linux's preallocated timer-list ownership.
-static ONESHOTS: Spinlock<OneShotRegistry, TimerLock> = Spinlock::new(OneShotRegistry::new());
+static ONESHOTS: OneShotLock<OneShotRegistry> = OneShotLock::new(OneShotRegistry::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Bound on retained straggler cancelled-ids (ids monotonic, never reused, so
 /// dropping an old straggler can never mis-skip a future one-shot).
@@ -75,8 +77,8 @@ const CANCELLED_CAP: usize = 1024;
 /// stale-pointer write. `run_due` consults this set right before each fire and
 /// SKIPS a cancelled one-shot, so the freed-object write never happens.
 struct CancelledOneshots { ids: [u64; CANCELLED_CAP], len: usize }
-static CANCELLED_ONESHOTS: Spinlock<CancelledOneshots, TimerLock> =
-    Spinlock::new(CancelledOneshots { ids: [0; CANCELLED_CAP], len: 0 });
+static CANCELLED_ONESHOTS: OneShotLock<CancelledOneshots> =
+    OneShotLock::new(CancelledOneshots { ids: [0; CANCELLED_CAP], len: 0 });
 /// The timer worker deliberately drains in bounded batches.  Keep the batch
 /// on its stack so the timer spinlocks are never held across an allocator
 /// call.  This is the same ownership boundary as Linux's preallocated
@@ -222,6 +224,7 @@ extern crate std;
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod locking;
     use super::*;
     use core::sync::atomic::{AtomicU64, Ordering};
 

@@ -337,7 +337,18 @@ impl Mount {
     /// Caller invalidates any page cache.
     /// # C: O(file growth + N_blocks_in_range) I/O
     pub fn write_at(&self, ino: u32, off: u64, data: &[u8]) -> Result<(), MountError> {
-        self.run_journaled(|m| m.write_at_inner(ino, off, data, None))
+        if self.current_handle() {
+            return self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None));
+        }
+        let mut written = 0;
+        while written < data.len() {
+            let start = off.checked_add(written as u64).ok_or(MountError::BadBlock)?;
+            let limit = (data.len() - written).min(super::DATA_WRITE_CLUSTER_BYTES);
+            let (len, credits) = self.write_credit_window(ino, start, limit)?;
+            self.run_journaled(credits, |m| m.write_at_inner(ino, start, &data[written..written + len], None))?;
+            written += len;
+        }
+        Ok(())
     }
 
     /// Write a page-cache cluster inside the active writeback transaction.
@@ -368,21 +379,33 @@ impl Mount {
         let first = off / bs;
         let last = (end - 1) / bs;
         if last > u32::MAX as u64 { return Err(MountError::Inode(inode::InodeError::BadLen)); }
-        self.run_journaled(|m| {
+        self.run_journaled_joined(|m| {
             let (mut inode_bytes, inode_byte_off) = m.read_inode_bytes(ino)?;
-            for logical in first..=last {
-                let inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
-                let mapped = m.collect_phys_extents(&inode.i_block)?.iter().any(|run|
-                    logical >= u64::from(run.logical)
-                        && logical < u64::from(run.logical) + u64::from(run.len));
-                if !mapped {
+            let mut allocated = Vec::new();
+            let result = (|| {
+                for logical in first..=last {
+                    // This working image carries each published extent edit. Its
+                    // inode checksum is stamped on the journalled copy; the
+                    // external extent nodes still verify against the real ino.
+                    let mut inode = inode::Inode::parse(&inode_bytes, &m.sb)?;
+                    inode.ino = ino;
                     let logical = logical as u32;
+                    match m.lookup_block_run(&inode, logical, true) {
+                        Ok(_) => continue,
+                        Err(MountError::NotFound) => {},
+                        Err(e) => return Err(e),
+                    }
                     let physical = if transfer.credit(logical, 1) == 0 { None } else { Some(transfer.alloc_data(ino, logical, 0)?) };
                     m.map_unwritten_block_inner_with_inode_bytes(
-                        ino, &mut inode_bytes, inode_byte_off, logical, core::cmp::max(inode.size, end), physical)?;
+                        ino, &mut inode_bytes, inode_byte_off, logical, inode.size, physical)?;
+                    allocated.push(logical);
                 }
+                Ok(())
+            })();
+            if result.is_err() && !allocated.is_empty() {
+                m.rollback_allocated_logical_blocks(ino, raw.size, &allocated)?;
             }
-            Ok(())
+            result
         })
     }
 

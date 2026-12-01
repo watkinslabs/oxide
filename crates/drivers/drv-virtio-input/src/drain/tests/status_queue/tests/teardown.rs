@@ -13,15 +13,17 @@ fn exact_device_send_and_teardown_retain_both_owned_frames() {
     let device_key = key(DEVICE_KEY_RAW);
     let mut fixture = Fixture::new();
     let ctx = fixture.context(device_key, QUEUE_SIZE);
+    let handle = ctx.input.clone();
     let expected_frames = [ctx.buf_pa, ctx.status_buf_pa];
     CTXS.lock()[EVENT_QUEUE_SLOT] = Some(ctx);
 
-    assert_eq!(
-        send_status(key(UNKNOWN_DEVICE_KEY_RAW), event(INITIAL_EVENT_VALUE)),
-        Err(StatusError::NoDevice),
-    );
+    let unknown = super::super::input_device(key(UNKNOWN_DEVICE_KEY_RAW));
+    let output = input::OutputBatch { events: alloc::vec![input::OutputEvent {
+        ev_type: crate::EV_LED, code: TEST_LED_CODE, value: SENT_VALUE as i32,
+    }] };
+    assert_eq!(send_output_batch(&unknown, &output), Err(StatusError::NoDevice));
     assert_eq!(fixture.notify, 0);
-    assert_eq!(send_status(device_key, event(SENT_VALUE)), Ok(()));
+    assert_eq!(send_output_batch(&handle, &output), Ok(()));
     assert_eq!(fixture.notify, STATUS_QUEUE_INDEX);
 
     let (removed, last) = take_eventq(device_key).expect("exact queue");

@@ -149,11 +149,8 @@ impl MetadataEntry {
     }
 }
 
-/// Nested users retain the same handle; dirty bytes belong to the running
-/// transaction, never to an operation-local before-image.
-pub(crate) struct JournalHandle {
-    pub(crate) depth: usize,
-}
+pub use core::JournalCredits;
+pub(crate) use core::{JournalHandles, JournalScope, JournalReservation, budgets};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JournalForget { Forget, Revoke }
@@ -264,7 +261,7 @@ pub struct MountState {
     /// Active journal handles in immediate and batch modes, keyed by execution context.
     /// Each context retains one nested handle; the running transaction owns
     /// all published metadata regardless of an individual operation result.
-    pub(crate) handles: alloc::collections::BTreeMap<u64, JournalHandle>,
+    pub(crate) handles: JournalHandles,
     /// Close new top-level handles while the commit owner drains admitted updates.
     pub(crate) sealing_handles: bool,
     pub(crate) next_generation: u64,
@@ -354,14 +351,6 @@ pub struct Mount {
     /// Waiters blocked by the running transaction's hard credit ceiling.
     /// The periodic committer wakes them after retiring the transaction.
     pub(crate) batch_wait: sched::live::WaitList,
-    /// True while a create op holds `op_lock`. The size-triggered batch commit
-    /// (`maybe_commit_batch` → `dev.flush`, which SLEEPS on the virtio
-    /// completion) must NOT fire while `op_lock` is held: `op_lock` is a
-    /// busy-wait spinlock, so a holder that yields for I/O while a contender
-    /// spins the lock livelocks (hard hang). The commit is deferred to AFTER the
-    /// creator releases `op_lock`; it still drains the running_buffers atomically under
-    /// `state.lock`, so it stays serialized. # Lk: none (atomic).
-    pub(crate) creating: ::core::sync::atomic::AtomicBool,
     /// The mount options in force. SOLE owner of this mount's option truth:
     /// Linux keeps them in the per-superblock info every ext4 function reaches
     /// through its inode's superblock, which is why every layer can read them.

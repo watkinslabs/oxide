@@ -202,20 +202,21 @@ impl EvdevMasks {
 /// Values of one packet this client's masks admit. A report whose values were
 /// all withheld is withheld with them, so masking never delivers empty packets.
 /// # C: O(packet values)
-pub fn admit_values(masks: &EvdevMasks, values: &[input::InputValue]) -> Vec<input::InputValue> {
-    let mut out = Vec::with_capacity(values.len());
-    let mut since_report = 0usize;
-    for value in values {
-        if masks.is_filtered(value.ev_type, value.code) { continue; }
+pub fn admit_values<'a>(
+    masks: &'a EvdevMasks,
+    values: &'a [input::InputValue],
+) -> impl Iterator<Item = &'a input::InputValue> + Clone {
+    let masked = masks.any();
+    let mut since_report = false;
+    values.iter().filter(move |value| {
+        if !masked { return true; }
+        if masks.is_filtered(value.ev_type, value.code) { return false; }
         if value.ev_type == EV_SYN && value.code == input::SYN_REPORT {
-            if since_report == 0 { continue; }
-            since_report = 0;
-        } else {
-            since_report += 1;
+            return core::mem::take(&mut since_report);
         }
-        out.push(*value);
-    }
-    out
+        since_report = true;
+        true
+    })
 }
 
 /// Test one bit of a little-endian mask buffer.

@@ -131,7 +131,7 @@ pub fn install_device(
         return None;
     }
     let mut cfg = MmioInputConfig { cfg_va };
-    install_device_with_config(device_key, &mut cfg, None)
+    install_device_with_config(device_key, &mut cfg, None).map(|device| device.evdev_id)
 }
 
 /// Prepare canonical input state without publishing an externally openable
@@ -141,7 +141,7 @@ pub fn prepare_device_with_parent(
     device_key: virtio::VirtioChildDeviceKey,
     resources: virtio::VirtioResources,
     parent: Option<&Arc<drv::Device>>,
-) -> Option<u32> {
+) -> Option<input::DeviceHandle> {
     let cfg_va = resources.device_cfg_va;
     if cfg_va == 0 {
         return None;
@@ -155,7 +155,7 @@ pub(crate) fn install_device_with_config_for_tests<C: InputConfigAccess>(
     device_key: virtio::VirtioChildDeviceKey,
     cfg: &mut C,
 ) -> Option<u32> {
-    install_device_with_config(device_key, cfg, None)
+    install_device_with_config(device_key, cfg, None).map(|device| device.evdev_id)
 }
 
 #[cfg(test)]
@@ -163,7 +163,7 @@ pub(crate) fn prepare_device_with_config_and_parent_for_tests<C: InputConfigAcce
     device_key: virtio::VirtioChildDeviceKey,
     cfg: &mut C,
     parent: Option<&Arc<drv::Device>>,
-) -> Option<u32> {
+) -> Option<input::DeviceHandle> {
     prepare_device_with_config_and_parent(device_key, cfg, parent)
 }
 
@@ -172,7 +172,7 @@ fn prepare_device_with_config_and_parent<C: InputConfigAccess>(
     device_key: virtio::VirtioChildDeviceKey,
     cfg: &mut C,
     parent: Option<&Arc<drv::Device>>,
-) -> Option<u32> {
+) -> Option<input::DeviceHandle> {
     let phys = parent
         .filter(|dev| dev.bus == VIRTIO_BUS_NAME)
         .map(|dev| alloc::format!("{}/{INPUT_PHYS_FUNCTION}", dev.addr));
@@ -182,17 +182,17 @@ fn prepare_device_with_config_and_parent<C: InputConfigAccess>(
 /// Publish the prepared event node against the exact live transport parent.
 #[cfg(any(target_os = "oxide-kernel", test))]
 pub fn publish_device_node(
-    evdev_id: u32,
+    device: &input::DeviceHandle,
     parent: Option<&Arc<drv::Device>>,
 ) -> bool {
-    crate::devfs::register_node(evdev_id, parent)
+    crate::devfs::register_device(device, parent)
 }
 
 fn install_device_with_config<C: InputConfigAccess>(
     device_key: virtio::VirtioChildDeviceKey,
     cfg: &mut C,
     phys: Option<&str>,
-) -> Option<u32> {
+) -> Option<input::DeviceHandle> {
     if input::evdev_id_for_device(device_key).is_some() { return None; }
     let mut dev = VirtioInputDev::empty_boxed(device_key);
     dev.name_present = true;
@@ -203,7 +203,8 @@ fn install_device_with_config<C: InputConfigAccess>(
     dev.ids.bustype = BUS_VIRTUAL;
     if let Some(phys) = phys {
         dev.phys_len = phys.len().min(dev.phys.len());
-        dev.phys[..dev.phys_len].copy_from_slice(&phys.as_bytes()[..dev.phys_len]);
+        let len = dev.phys_len;
+        dev.phys[..len].copy_from_slice(&phys.as_bytes()[..len]);
     }
     {
         let _ = cfg.select(VIRTIO_INPUT_CFG_ID_NAME, 0);
@@ -303,21 +304,16 @@ fn install_device_with_config<C: InputConfigAccess>(
         dev.is_pointer = cap_bit_is_set(&dev.ev_bits, EV_REL)
             || cap_bit_is_set(&dev.ev_bits, EV_ABS);
     }
-    let (_, evdev_id) = input::install(dev)?;
-    Some(evdev_id)
+    input::install_handle(dev)
 }
 
 /// # C: remove the owned input model node and clear virtio-input state
 #[cfg(any(target_os = "oxide-kernel", test))]
 pub fn remove_device_with_node(device_key: virtio::VirtioChildDeviceKey) -> Option<u32> {
-    let evdev_id = input::evdev_id_for_device(device_key)?;
-    // Linux order: release tracked state through the live handler, tear the
-    // driver-model objects down (which emits the remove uevents and drops the
-    // cached `inputN`/`eventN`/class paths), and only then drop the canonical
-    // record those teardown steps read.
-    input::disconnect_device(device_key)?;
-    let _ = crate::devfs::unregister_node(evdev_id);
-    input::remove_device(device_key)
+    let device = input::device_handle_for_key(device_key)?;
+    device.disconnect();
+    let _ = crate::devfs::unregister_device(&device);
+    device.remove()
 }
 
 #[cfg(test)]

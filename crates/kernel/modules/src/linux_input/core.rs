@@ -5,17 +5,20 @@ use alloc::boxed::Box;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering};
-use input::MAX_INPUT_DEVICES;
 use input::VirtioChildDeviceKey;
+use sync::{Spinlock, TaskList};
+
+#[cfg(target_arch = "x86_64")]
+type InputIrq = hal_x86_64::X86IrqGate;
+#[cfg(target_arch = "aarch64")]
+type InputIrq = hal_aarch64::ArmIrqGate;
 
 static NEXT_SYNTHETIC_KEY: AtomicU32 = AtomicU32::new(1);
 
 #[repr(C)]
 struct InputOwned {
     dev: LinuxInputDev,
-    evdev_id: u32,
-    oxide_key: u32,
-    registered: bool,
+    handle: Spinlock<Option<input::DeviceHandle>, TaskList>,
 }
 
 unsafe fn owned(dev: *mut LinuxInputDev) -> *mut InputOwned { dev.cast() }
@@ -56,7 +59,7 @@ extern "C" fn input_allocate_device() -> *mut LinuxInputDev {
     let dev = {
         // SAFETY: LinuxInputDev is a C POD mirror; zero initialization matches kzalloc.
         let linux_dev = unsafe { core::mem::zeroed() };
-        InputOwned { dev: linux_dev, evdev_id: MAX_INPUT_DEVICES as u32, oxide_key: 0, registered: false }
+        InputOwned { dev: linux_dev, handle: Spinlock::new(None) }
     };
     let owned = Box::into_raw(Box::new(dev));
     // SAFETY: InputOwned is repr(C) with LinuxInputDev as its first member.
@@ -65,11 +68,8 @@ extern "C" fn input_allocate_device() -> *mut LinuxInputDev {
 
 unsafe extern "C" fn input_free_device(dev: *mut LinuxInputDev) {
     if dev.is_null() { return; }
-    // SAFETY: dev was just null-checked, and this KPI entry's contract is that it is an input_allocate_device result the module has not yet freed; registered is an inline u32 of that allocation.
-    if unsafe { (*owned(dev)).registered } {
-        // SAFETY: unregister_live's precondition is a device that completed input_register_device, which is the only writer of registered != 0 and sets oxide_key/evdev_id before doing so.
-        unsafe { unregister_live(dev); }
-    }
+    // SAFETY: the caller owns the live wrapper and is releasing it exactly once.
+    unsafe { unregister_live(dev); }
     // SAFETY: dev was allocated by input_allocate_device and is no longer registered.
     // SAFETY: this releases the owned wrapper allocated by input_allocate_device.
     unsafe { free_absinfo(dev); drop(Box::from_raw(owned(dev))); }
@@ -77,8 +77,9 @@ unsafe extern "C" fn input_free_device(dev: *mut LinuxInputDev) {
 
 unsafe extern "C" fn input_register_device(dev: *mut LinuxInputDev) -> i32 {
     if dev.is_null() { return -LINUX_EINVAL; }
-    // SAFETY: dev was null-checked on the previous line; registering a device the module has already freed is outside this KPI's contract, so the allocation is live and registered readable.
-    if unsafe { (*owned(dev)).registered } { return -LINUX_EBUSY; }
+    // SAFETY: the module owns this wrapper through registration and final release.
+    let binding = unsafe { &(*owned(dev)).handle };
+    if binding.lock_irqsave::<InputIrq>().is_some() { return -LINUX_EBUSY; }
     // This KPI does not yet expose input_ff_create()/ff_device callbacks.
     // Reject an incomplete FF device instead of publishing capabilities that
     // EVIOCSFF cannot service.
@@ -87,37 +88,21 @@ unsafe extern "C" fn input_register_device(dev: *mut LinuxInputDev) -> i32 {
         return -LINUX_EINVAL;
     }
     let key = next_device_key();
-    // SAFETY: input_register_device exclusively initializes the unregistered device.
-    unsafe {
-        (*owned(dev)).oxide_key = key.raw();
-    }
-    // SAFETY: input_to_model requires a live LinuxInputDev plus name/phys/uniq that are either null or NUL-terminated; the null test above covers the former and the input KPI requires the module's identity strings to outlive registration. It only copies out of dev, so the &mut aliasing below is unaffected.
-    let model = unsafe { input_to_model(dev, (*owned(dev)).oxide_key) };
-    let Some((_input_id, evdev_id)) = input::install(model) else {
-        // SAFETY: registration still owns the live unregistered LinuxInputDev.
-        unsafe { (*owned(dev)).oxide_key = 0; }
-        return -LINUX_ENOSPC;
-    };
-    // SAFETY: successful canonical install assigned this device's evdev identity.
-    unsafe { (*owned(dev)).evdev_id = evdev_id; }
-    if !input::publish_evdev(evdev_id) {
-        let _ = input::remove_device(key);
-        // SAFETY: publication failed before the device became registered, so the private wrapper remains caller-owned.
-        unsafe { (*owned(dev)).evdev_id = MAX_INPUT_DEVICES as u32; (*owned(dev)).oxide_key = 0; }
+    // SAFETY: the module supplies a live device with identity strings valid through registration.
+    let model = unsafe { input_to_model(dev, key.raw()) };
+    let Some(handle) = input::install_handle(model) else { return -LINUX_ENOSPC; };
+    if !handle.publish_evdev() {
+        let _ = handle.remove();
         return -LINUX_ENOMEM;
     }
-    // SAFETY: dev is the same live allocation validated at fn entry, and install plus publish_evdev have both succeeded, so flipping registered last matches the state unregister_live expects to find.
-    unsafe { (*owned(dev)).registered = true; }
+    *binding.lock_irqsave::<InputIrq>() = Some(handle);
     LINUX_OK
 }
 
 unsafe extern "C" fn input_unregister_device(dev: *mut LinuxInputDev) {
     if dev.is_null() { return; }
-    // SAFETY: dev was just null-checked; per the Linux input KPI it is the input_allocate_device result the module registered, still owned by the module at unregister time.
-    if unsafe { (*owned(dev)).registered } {
-        // SAFETY: registered != 0 is written only by a completed input_register_device, so the oxide_key and evdev_id that unregister_live tears down are the ones install/publish_evdev handed out.
-        unsafe { unregister_live(dev); }
-    }
+    // SAFETY: the caller owns the live wrapper and is unregistering it exactly once.
+    unsafe { unregister_live(dev); }
     // SAFETY: Linux input unregister consumes the final device reference from input_allocate_device.
     // SAFETY: this releases the owned wrapper allocated by input_allocate_device.
     unsafe { free_absinfo(dev); drop(Box::from_raw(owned(dev))); }
@@ -157,15 +142,15 @@ unsafe extern "C" fn input_set_abs_params(
 
 unsafe extern "C" fn input_event(dev: *mut LinuxInputDev, ev_type: u16, code: u16, value: i32) {
     if dev.is_null() { return; }
-    // SAFETY: dev was null-checked on the previous line; input_event's KPI contract is that the module reports events only on a device it still owns.
-    if !unsafe { (*owned(dev)).registered } {
-        // SAFETY: same non-null dev; the unregistered branch means no evdev model exists yet, so this &mut to the local state bitmaps is the only live reference. update_state consults the capability bits before touching any array.
+    // SAFETY: the module owns the live wrapper for the duration of this event.
+    let binding = unsafe { &(*owned(dev)).handle }.lock_irqsave::<InputIrq>();
+    let Some(handle) = binding.clone() else {
+        // SAFETY: event seeding accesses the live device fields under its binding lock.
         unsafe { update_state(&mut *dev, ev_type, code, value); }
         return;
-    }
-    // SAFETY: registered != 0, so input_register_device stored the evdev_id that install returned into this still-live device.
-    let id = unsafe { (*owned(dev)).evdev_id };
-    let _ = input::push_evdev_event(id, ev_type, code, value);
+    };
+    drop(binding);
+    let _ = handle.report(ev_type, code, value);
 }
 
 unsafe extern "C" fn input_report_key(dev: *mut LinuxInputDev, code: u16, value: i32) {
@@ -200,19 +185,13 @@ unsafe extern "C" fn input_get_drvdata(dev: *const LinuxInputDev) -> *mut c_void
     unsafe { (*dev).dev.driver_data }
 }
 
-// Precondition: dev is a live LinuxInputDev whose registered field is non-zero, i.e. input_register_device
-// completed and stored the oxide_key/evdev_id read below. No null check here — the two callers do it.
 unsafe fn unregister_live(dev: *mut LinuxInputDev) {
-    // SAFETY: the precondition above makes dev live and registered, so oxide_key holds the key next_device_key minted for the install that is being torn down.
-    let key = VirtioChildDeviceKey::from_raw(unsafe { (*owned(dev)).oxide_key });
-    // SAFETY: same live registered device; evdev_id is the identity publish_evdev consumed, so unpublish here undoes exactly that publish.
-    let _ = input::unpublish_evdev(unsafe { (*owned(dev)).evdev_id });
-    let _ = input::remove_device(key);
-    // SAFETY: dev is still the caller's live allocation — remove_device only dropped the canonical input model, not this KPI mirror — so resetting it to the unregistered state is a plain field write.
-    unsafe {
-        (*owned(dev)).registered = false;
-        (*owned(dev)).evdev_id = MAX_INPUT_DEVICES as u32;
-        (*owned(dev)).oxide_key = 0;
+    // SAFETY: both release entries pass a live, exclusively owned allocation.
+    let handle = unsafe { &(*owned(dev)).handle }.lock_irqsave::<InputIrq>().take();
+    if let Some(handle) = handle {
+        handle.disconnect();
+        let _ = handle.unpublish_evdev();
+        let _ = handle.remove();
     }
 }
 

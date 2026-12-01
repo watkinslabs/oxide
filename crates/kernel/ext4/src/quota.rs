@@ -7,6 +7,7 @@
 // - enable: quotactl quota-on path and hidden-inode enable flow.
 
 mod backend;
+mod credits;
 mod blocks;
 mod ids;
 mod cleanup;

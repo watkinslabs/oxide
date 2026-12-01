@@ -240,7 +240,7 @@ fn test_insert_extent_grow_and_merge_up() {
 
 
 fn insert_written(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::MountError> {
-    f.mount.run_journaled(|_| insert_on_handle(f, logical, physical))
+    f.mount.run_journaled(crate::JournalCredits::ZERO, |_| insert_on_handle(f, logical, physical))
 }
 
 fn insert_on_handle(f: &Image, logical: u32, physical: u64) -> Result<u32, crate::MountError> {
@@ -262,7 +262,7 @@ fn failed_merge_up_keeps_original_leaf_and_allocation_counts() {
     let free = f.mount.state_free_blocks();
 
     for fail in [Mount::fail_next_inode_write_for_tests, Mount::fail_next_free_block_for_tests] {
-        f.mount.run_journaled(|_| {
+        f.mount.run_journaled(crate::JournalCredits::ZERO, |_| {
             fail(&f.mount);
             assert_eq!(insert_on_handle(&f, 13, 103), Err(crate::MountError::BlockIo));
             f.expect(&runs);
@@ -285,7 +285,7 @@ fn failed_inode_publication_never_leaves_a_freed_data_block_in_a_reachable_leaf(
     let f = Image::new(&runs, 20);
     let free = f.mount.state_free_blocks();
     f.mount.begin_batch();
-    f.mount.run_journaled(|m| {
+    f.mount.run_journaled(crate::JournalCredits::ZERO, |m| {
         let (mut raw, offset) = m.read_inode_bytes(f.ino)?;
         let size = m.read_inode(f.ino)?.size;
         assert!(m.claim_prealloc_block(120)?);

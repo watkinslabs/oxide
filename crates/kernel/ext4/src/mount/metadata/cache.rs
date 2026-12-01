@@ -4,7 +4,7 @@ use crate::{Mount, MountError};
 use crate::mount::MountState;
 use crate::jbd2::StagedBlock;
 
-const META_CACHE_MAX_BLOCKS: usize = 8192;
+pub(in crate::mount) const META_CACHE_MAX_BLOCKS: usize = 8192;
 
 impl MountState {
     /// Borrow current bytes without copying the block. # C: O(log N)

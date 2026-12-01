@@ -126,9 +126,8 @@ impl RootfsState {
         let Some(inode) = sb.ilookup(super::ext4_wrap_ino(ino)) else { return Ok(()); };
         let _inode_guard = inode.inode_lock();
         let data = inode.private::<super::inode::Ext4FileData>().ok_or(vfs::VfsError::Eio)?;
+        let _invalidate = data.frames.lock_writeback_idle(0, u64::MAX);
         let raw = self.mount.read_inode(ino).map_err(|_| vfs::VfsError::Eio)?;
-        // SAFETY: Q_SYNC runs in process context and retains no spinlock.
-        let _invalidate = unsafe { data.frames.invalidate_lock.write() };
         data.frames.truncate_pages(&inode, 0)?;
         super::inode::publish_size_max(&inode, raw.size);
         inode.set_blocks(raw.i_blocks);

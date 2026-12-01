@@ -65,14 +65,14 @@ fn parent_device(addr: &str) -> alloc::sync::Arc<drv::Device> {
 
 fn bind(parent: &alloc::sync::Arc<drv::Device>) -> u32 {
     let mut cfg = FakeInputConfig::new();
-    let evdev_id = crate::registry::prepare_device_with_config_and_parent_for_tests(
+    let device = crate::registry::prepare_device_with_config_and_parent_for_tests(
         key(TEST_DEVICE_KEY_RAW),
         &mut cfg,
         Some(parent),
     )
     .expect("canonical input preparation");
-    assert!(crate::publish_device_node(evdev_id, Some(parent)));
-    evdev_id
+    assert!(crate::publish_device_node(&device, Some(parent)));
+    device.evdev_id
 }
 
 #[test]

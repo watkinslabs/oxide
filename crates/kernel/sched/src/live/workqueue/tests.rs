@@ -280,3 +280,32 @@ fn socket_bh_final_work_reaches_pool_only_after_process_handoff() {
     unsafe { drain(CPU); }
     assert_eq!(HITS.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn one_shot_work_survives_a_full_pool_and_evacuation() {
+    const SRC: usize = 13;
+    const DST: usize = 14;
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    let _serial = crate::tests::common::hosted_global_test_lock();
+    reset(SRC);
+    reset(DST);
+    for _ in 0..WORK_CAPACITY {
+        assert!(queue_work_on(SRC, noop, 0));
+        assert!(queue_work_on(DST, noop, 0));
+    }
+    let job = OneShotWork::new(|arg| { HITS.fetch_add(arg, Ordering::AcqRel); });
+    super::incoming::install();
+    job.schedule_on(SRC, 7);
+    assert_eq!(pending_on(SRC), WORK_CAPACITY);
+    run_handoff();
+    assert_eq!(HITS.load(Ordering::Acquire), 0);
+    // A pool slot at the head cannot move to the full target. Restore it.
+    assert!(!evacuate_offline_with(SRC, |work| super::pool::enqueue_placed(DST, work)));
+    // SAFETY: this test owns both hosted process-context pools.
+    unsafe { drain(DST); }
+    assert!(evacuate_offline_with(SRC, |work| super::pool::enqueue_placed(DST, work)));
+    assert_eq!(pending_on(DST), WORK_CAPACITY + 1);
+    // SAFETY: the target pool is exclusive to this hosted fixture.
+    unsafe { drain(DST); }
+    assert_eq!(HITS.swap(0, Ordering::AcqRel), 7);
+}

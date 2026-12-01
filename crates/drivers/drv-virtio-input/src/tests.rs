@@ -363,16 +363,17 @@ fn prepared_device_is_published_only_after_explicit_commit() {
     ));
     drv::try_device_add(alloc::sync::Arc::clone(&parent))
         .expect("virtio parent registration");
-    let evdev_id = crate::registry::prepare_device_with_config_and_parent_for_tests(
+    let handle = crate::registry::prepare_device_with_config_and_parent_for_tests(
         key(TEST_DEVICE_KEY_RAW),
         &mut cfg,
         Some(&parent),
     )
     .expect("canonical input preparation succeeds");
+    let evdev_id = handle.evdev_id;
     assert!(drv::devices().iter().all(|device| {
         !(device.bus == "input" && device.addr == alloc::format!("event{evdev_id}"))
     }));
-    assert!(crate::publish_device_node(evdev_id, Some(&parent)));
+    assert!(crate::publish_device_node(&handle, Some(&parent)));
     let dev = drv::devices()
         .into_iter()
         .find(|d| d.bus == "input" && d.addr == alloc::format!("event{evdev_id}"))

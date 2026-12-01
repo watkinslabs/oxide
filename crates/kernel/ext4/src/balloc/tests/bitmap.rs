@@ -169,7 +169,7 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
     let original_inodes = inode_snapshot(&mount);
     let ino = (mount.sb.first_ino..=mount.sb.inodes_count).find(|&n| !mount.inode_allocated(n).unwrap()).unwrap();
     mount.begin_batch();
-    mount.run_journaled(|handle| {
+    mount.run_journaled(crate::JournalCredits::new(4, 0), |handle| {
         for index in 0..3 {
             handle.fail_metadata_write_after_for_tests(index);
             assert_eq!(handle.try_alloc_run_in_group_reserved(0, 1, None, false, None, false), Err(MountError::BlockIo));
@@ -231,7 +231,7 @@ fn metadata_only_commit_preserves_loaded_allocation_indexes_in_both_modes() {
             let before = snapshot();
             assert!(!before.0.is_empty());
             if batch { mount.begin_batch(); }
-            mount.run_journaled(|mount| {
+            mount.run_journaled(crate::JournalCredits::new(1, 0), |mount| {
                 let (mut bytes, _) = mount.read_inode_bytes(2)?;
                 bytes[2..4].copy_from_slice(&319u16.to_le_bytes());
                 mount.write_inode_bytes(2, &bytes)

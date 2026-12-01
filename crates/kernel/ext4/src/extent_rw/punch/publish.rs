@@ -77,6 +77,12 @@ impl Mount {
     pub(in crate::extent_rw) fn mutate_extent_range(&self, ino: u32, change: Change<'_>,
         size: Option<u64>, meta: Option<InodeMetaUpdate>, account_quota: bool) -> Result<(u64, u64), MountError>
     {
+        self.mutate_extent_range_if(ino, change, size, meta, account_quota, || Ok(true))
+    }
+
+    pub(in crate::extent_rw) fn mutate_extent_range_if(&self, ino: u32, change: Change<'_>,
+        size: Option<u64>, meta: Option<InodeMetaUpdate>, account_quota: bool,
+        may_zeroout: impl FnOnce() -> Result<bool, MountError>) -> Result<(u64, u64), MountError> {
         let (mut raw, _) = self.read_inode_bytes(ino)?;
         let result = self.apply_extent_range(ino, &mut raw, change, size, meta, account_quota, None);
         if matches!(change, Change::State { .. }) {
@@ -84,6 +90,7 @@ impl Mount {
                 // The failed plan/publication has released its unpublished
                 // split nodes. Prepare a no-allocation state edit from the
                 // original root, including quota-denied metadata splits.
+                if !may_zeroout()? { return Err(error); }
                 return self.apply_extent_range(ino, &mut raw, change, size, meta, account_quota, Some(error));
             }
         }

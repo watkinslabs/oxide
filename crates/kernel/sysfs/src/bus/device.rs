@@ -384,7 +384,7 @@ pub(super) fn make_device_dir_inode(device: Arc<drv::Device>) -> InodeRef {
 }
 
 pub(super) fn find_dev(bus: &str, addr: &str) -> Option<Arc<drv::Device>> {
-    drv::devices().into_iter().find(|d| d.bus == bus && d.addr == addr)
+    drv::device_by_addr(bus, addr)
 }
 
 /// Buses whose devices live in the dynamic `/sys/devices/{pci0000:00,virtio,

@@ -124,16 +124,40 @@ fn suffix_shift_keeps_prefix_leaf_and_publishes_eof_with_mapping() {
 }
 
 #[test]
-fn preparation_failure_during_suffix_shift_preserves_all_old_nodes_and_eof() {
-    let (_disk, m, ino) = sparse(150);
-    let before = m.read_inode_bytes(ino).unwrap().0;
-    let mapping = m.extent_map(ino).unwrap();
-    let free = m.state_free_blocks();
-    m.fail_extent_block_write_after_for_tests(1);
-    assert_eq!(m.insert_range_inode(ino, 0, u64::from(m.sb.block_size)), Err(ext4::MountError::BlockIo));
-    assert_eq!(m.read_inode_bytes(ino).unwrap().0, before);
-    assert_eq!(m.extent_map(ino).unwrap(), mapping);
-    assert_eq!(m.state_free_blocks(), free);
+fn failed_initial_insert_eof_publication_keeps_every_mapping() {
+    let (_disk, mount, ino) = sparse(150);
+    let before = mount.read_inode_bytes(ino).unwrap().0;
+    let mapping = mount.extent_map(ino).unwrap();
+    let free = mount.state_free_blocks();
+    mount.fail_inode_write_for_tests(ino, 0);
+    assert_eq!(mount.insert_range_inode(ino, 0, u64::from(mount.sb.block_size)), Err(ext4::MountError::BlockIo));
+    assert_eq!(mount.read_inode_bytes(ino).unwrap().0, before);
+    assert_eq!(mount.extent_map(ino).unwrap(), mapping);
+    assert_eq!(mount.state_free_blocks(), free);
+}
+
+#[test]
+fn failed_second_insert_leaf_keeps_enlarged_eof_and_exact_moved_suffix() {
+    let (disk, mount, ino) = sparse(150);
+    let raw = mount.read_inode(ino).unwrap();
+    let h = ext4::parse_extent_header(&raw.i_block).unwrap();
+    assert_eq!(h.depth, 1);
+    assert!(h.entries > 1);
+    let cutoff = ext4::inode::parse_extent_idx(&raw.i_block, &h, h.entries - 1).unwrap().block;
+    let expected: Vec<_> = mount.extent_map(ino).unwrap().into_iter().map(|(key, physical, blocks, unwritten)|
+        (if key >= cutoff { key + 1 } else { key }, physical, blocks, unwritten)).collect();
+    let free = mount.state_free_blocks();
+    let bs = u64::from(mount.sb.block_size);
+    mount.fail_extent_block_write_after_for_tests(1);
+    assert_eq!(mount.insert_range_inode(ino, 0, bs), Err(ext4::MountError::BlockIo));
+    mount.commit_batch().unwrap();
+    drop(mount);
+    let reader = ext4::Mount::open(disk.clone()).unwrap();
+    assert_eq!(reader.read_inode(ino).unwrap().size, raw.size + bs);
+    assert_eq!(reader.extent_map(ino).unwrap(), expected);
+    assert_eq!(reader.state_free_blocks(), free);
+    drop(reader);
+    assert_ne!(common::fsck::e2fsck_clean(&disk.inner.snapshot()), Some(false));
 }
 
 #[test]
@@ -148,7 +172,7 @@ fn middle_punch_splits_only_the_full_leaf_and_releases_unpublished_new_nodes_on_
     let entries = u16::from_le_bytes(bytes[2..4].try_into().unwrap());
     bytes[4..6].copy_from_slice(&entries.to_le_bytes());
     ext4::csum::stamp_extent_block_csum(&m.sb, ino, m.read_inode(ino).unwrap().generation, &mut bytes);
-    m.run_journaled(|m| m.metadata_write(leaf * bs, &bytes)).unwrap();
+    m.run_journaled(ext4::JournalCredits::new(1, 0), |m| m.metadata_write(leaf * bs, &bytes)).unwrap();
     let before = m.read_inode_bytes(ino).unwrap().0;
     let mapping = m.extent_map(ino).unwrap();
     let free = m.state_free_blocks();
@@ -206,4 +230,51 @@ fn punch_reaching_partial_eof_frees_the_last_block_without_changing_size() {
         assert!(m.extent_map(ino).unwrap().is_empty());
         assert_eq!(m.state_free_blocks(), free + 1);
     }
+}
+
+#[test]
+fn multi_leaf_shift_round_trip_preserves_every_mapping_and_durable_eof() {
+    let (disk, mount, ino) = sparse(150);
+    let bs = u64::from(mount.sb.block_size);
+    let original = mount.extent_map(ino).unwrap();
+    let size = mount.read_inode(ino).unwrap().size;
+    let moved = original.iter().filter(|e| e.0 >= 4).count();
+    assert!(moved > 100);
+    mount.insert_range_inode(ino, 4 * bs, 5 * bs).unwrap();
+    let after = mount.extent_map(ino).unwrap();
+    let expected: Vec<_> = original.iter().map(|&(key, p, n, u)| (if key >= 4 { key + 5 } else { key }, p, n, u)).collect();
+    assert_eq!(after, expected);
+    mount.collapse_range_inode(ino, 4 * bs, 5 * bs).unwrap();
+    mount.commit_batch().unwrap();
+    drop(mount);
+    let reader = ext4::Mount::open(disk).unwrap();
+    assert_eq!(reader.read_inode(ino).unwrap().size, size);
+    assert_eq!(reader.extent_map(ino).unwrap(), original);
+}
+
+#[test]
+fn interrupted_multi_leaf_truncate_recovers_the_durable_eof() {
+    let (disk, mount, ino) = sparse(150);
+    let bs = u64::from(mount.sb.block_size);
+    let old = mount.read_inode(ino).unwrap();
+    let header = ext4::parse_extent_header(&old.i_block).unwrap();
+    assert_eq!(header.depth, 1);
+    let cutoff = ext4::inode::parse_extent_idx(&old.i_block, &header, header.entries - 1).unwrap().block;
+    let mapping = mount.extent_map(ino).unwrap();
+    let last_leaf_blocks: u32 = mapping.iter().filter(|e| e.0 >= cutoff).map(|e| e.2).sum();
+    // Retire all blocks and the external leaf in the first window. Fail the
+    // next window before its mapping or allocation-bitmap update publishes.
+    mount.fail_free_block_after_for_tests(last_leaf_blocks + 1);
+    assert_eq!(mount.truncate_inode(ino, bs), Err(ext4::MountError::BlockIo));
+    assert_eq!(mount.read_sb_last_orphan().unwrap(), ino);
+    assert_eq!(mount.read_inode(ino).unwrap().size, bs);
+    assert_eq!(mount.extent_map(ino).unwrap(), mapping.iter().copied().filter(|e| e.0 < cutoff).collect::<Vec<_>>());
+    mount.commit_batch().unwrap();
+    drop(mount);
+    let reader = ext4::Mount::open(disk.clone()).unwrap();
+    assert_eq!(reader.extent_map(ino).unwrap(), vec![mapping[0]]);
+    assert_eq!(reader.read_inode(ino).unwrap().size, bs);
+    assert_eq!(reader.read_sb_last_orphan().unwrap(), 0);
+    drop(reader);
+    assert_ne!(common::fsck::e2fsck_clean(&disk.inner.snapshot()), Some(false));
 }

@@ -226,7 +226,7 @@ fn range_replacement_preserves_a_tree_with_more_than_four_external_leaves() {
     let leaf = (m.sb.block_size as usize-12)/12;
     let nr = 4*leaf+3;
     let ino = m.create_file(2,b"fragmented",0o600,0,0).unwrap();
-    m.run_journaled(|m| {
+    m.run_journaled(ext4::JournalCredits::new(nr + 8, 0), |m| {
         for i in 0..nr { m.write_at(ino,2*i as u64*bs,&[(i%251) as u8])?; }
         Ok(())
     }).unwrap();
@@ -324,7 +324,7 @@ fn first_revoke_capability_keeps_clean_fast_marker_suppressed() {
     let mounted = Mount::open(disk.clone()).unwrap();
     let block = mounted.alloc_block(0).unwrap();
     disk.arm(journal * BS as u64 / u64::from(SECTOR), CrashPoint::AfterCheckpoint);
-    let _interrupted = mounted.run_journaled(|mounted| {
+    let _interrupted = mounted.run_journaled(ext4::JournalCredits::new(4, 1), |mounted| {
         mounted.metadata_write(block * BS as u64, &vec![0xA7; BS])?;
         mounted.free_block(block)?;
         Ok(())

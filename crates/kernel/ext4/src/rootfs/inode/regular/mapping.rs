@@ -27,14 +27,28 @@ impl AddressSpaceOps for Ext4FileMapping {
         // Linux dirties a medium-backed page in page_mkwrite, not in the
         // read-side shared-frame lookup. This is the sole owner for a
         // buffered MAP_SHARED write fault.
-        if self.data.st.mount.delayed_window() == 0 {
-            // SAFETY: allocating a previously sparse range may replace the extent root.
-            let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
-            return self.data.frames.page_mkwrite(inode, off, true);
+        while self.data.st.mount.delayed_window() == 0 {
+            let page = off / hal::PAGE_SIZE_BYTES * hal::PAGE_SIZE_BYTES;
+            let len = self.size().saturating_sub(page).min(hal::PAGE_SIZE_BYTES) as usize;
+            if len == 0 { return Err(vfs::VfsError::Eio); }
+            let (admitted, handle, mapping, activation) = self.data.frames.lock_write_window(page, len)
+                .map_err(|e| super::sync_file::fs_err(&self.data.st, e))?;
+            let valid = self.size().saturating_sub(page).min(hal::PAGE_SIZE_BYTES) as usize;
+            if valid > len {
+                drop(mapping);
+                drop(handle);
+                drop(activation);
+                continue;
+            }
+            if admitted < valid { return Err(vfs::VfsError::Enospc); }
+            let result = self.data.frames.page_mkwrite(inode, off, Some(&activation));
+            drop(mapping);
+            let published = handle.finish(Ok(())).map_err(|e| super::sync_file::fs_err(&self.data.st, e));
+            return result.and(published);
         }
         // SAFETY: delayed faults only reserve space while retaining their inode mapping.
         let _invalidate = unsafe { self.data.frames.invalidate_lock.read() };
-        self.data.frames.page_mkwrite(inode, off, false)
+        self.data.frames.page_mkwrite(inode, off, None)
     }
 
     fn read_at(&self, off: u64, dst: &mut [u8]) -> KResult<usize> {
@@ -75,7 +89,7 @@ impl AddressSpaceOps for Ext4FileMapping {
     fn invalidate_range(&self, start: u64, end: u64) -> usize {
         // SAFETY: truncate invalidation runs in process context and holds no
         // spinlock while taking the sleeping exclusive semaphore.
-        let _invalidate = unsafe { self.data.frames.invalidate_lock.write() };
+        let _invalidate = self.data.frames.lock_writeback_idle(start, end);
         self.data.frames.invalidate_range(start, end)
     }
 

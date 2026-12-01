@@ -57,15 +57,17 @@ impl Mount {
         }
         if fast.present() {
             let mut checkpointed = false;
-            self.txn_acquire();
-            let result = self.run_journaled_inner(|m| fast.apply(m, &log, &jsb), |m, blocks| {
+            // Mount is private throughout replay. An incomplete application
+            // must leave the existing recovery anchor for the next mount.
+            let handle = self.begin_recovery_journal(&jsb)?;
+            fast.apply(self, &log, &jsb)?;
+            drop(handle);
+            self.commit_running_with(|m, blocks| {
                 let seq = m.publish_metadata(blocks, Some(end))?;
                 m.checkpoint_pending()?;
                 checkpointed = true;
                 Ok(seq)
-            });
-            self.txn_release();
-            result?;
+            })?;
             if checkpointed { return Ok(Some(stats)); }
         }
         if jsb.needs_recovery() {

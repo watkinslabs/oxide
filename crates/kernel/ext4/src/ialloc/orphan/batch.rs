@@ -16,33 +16,36 @@ impl Mount {
         publish: impl FnOnce(&[(u64, usize)], &mut dyn FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<bool, MountError>,
     ) -> Result<bool, MountError> {
         if inos.is_empty() || !self.has_data_journal() { return publish(extra, &mut modify); }
-        self.run_journaled(|m| {
+        self.run_journaled_planned(|m| m.orphan_metadata_credits(inos, extra), |m| {
             // SAFETY: metadata mutation runs in sleepable process context.
             let _chain = unsafe { m.orphan_lock.lock() };
             let head = m.read_sb_last_orphan()?;
-            let mut existing = Vec::new();
+            let mut candidates: alloc::collections::BTreeSet<_> = inos.iter().copied().collect();
+            if candidates.iter().any(|&ino| ino == 0 || ino > m.sb.inodes_count) {
+                return Err(MountError::BadBlock);
+            }
+            let mut existing = alloc::collections::BTreeSet::new();
             let mut vacant = Vec::new();
             if m.sb.feature_compat & crate::superblock::COMPAT_ORPHAN_FILE != 0 {
                 let file = m.orphan_file_inode()?;
                 for logical in 0..file.size.div_ceil(u64::from(m.sb.block_size)) {
                     let logical = u32::try_from(logical).map_err(|_| MountError::BadBlock)?;
                     let physical = m.resolve_pblock(&file, logical)?;
-                    let data = m.read_file_block_meta(&file, logical)?;
+                    let data = m.read_metadata_block_shared(physical)?;
                     let capacity = m.orphan_file_capacity(&file, physical, &data)?;
                     for slot in 0..capacity {
                         let off = slot * 4;
                         let ino = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-                        if ino == 0 { vacant.push((file, physical, off)); } else { existing.push(ino); }
+                        if ino == 0 {
+                            if vacant.len() < candidates.len() { vacant.push((file, physical, off)); }
+                        } else if candidates.contains(&ino) { existing.insert(ino); }
                     }
                 }
             }
             let mut destinations = Vec::new();
-            let mut seen = Vec::new();
             let mut ranges = extra.to_vec();
             for &ino in inos {
-                if ino == 0 || ino > m.sb.inodes_count { return Err(MountError::BadBlock); }
-                if seen.contains(&ino) { continue; }
-                seen.push(ino);
+                if !candidates.remove(&ino) { continue; }
                 if existing.contains(&ino) || m.orphan_predecessor(head, ino)?.is_some() { continue; }
                 if let Some((file, physical, off)) = vacant.pop() {
                     ranges.push((physical * u64::from(m.sb.block_size), m.sb.block_size as usize));

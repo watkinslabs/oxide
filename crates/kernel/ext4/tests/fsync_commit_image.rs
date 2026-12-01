@@ -278,7 +278,7 @@ fn directory_fsync_waits_for_an_active_metadata_handle() {
     let fs = m.state().mount.clone();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let handle = std::thread::spawn(move || fs.run_journaled(|_| {
+    let handle = std::thread::spawn(move || fs.run_journaled(ext4::JournalCredits::ZERO, |_| {
         entered_tx.send(()).unwrap();
         release_rx.recv_timeout(WAIT_BOUND).unwrap();
         Ok(())

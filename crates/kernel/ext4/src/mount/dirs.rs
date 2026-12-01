@@ -70,7 +70,7 @@ impl Mount {
         -> Result<(), MountError>
     {
         crate::csum::stamp_dirent_tail(&self.sb, dir_ino, gen, blk);
-        self.run_journaled(|m| m.write_file_block_meta(dir_node, fb, blk))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.write_file_block_meta(dir_node, fb, blk))
     }
 
     /// Add a `name → child_ino` entry to directory `dir_ino`.
@@ -86,7 +86,11 @@ impl Mount {
     pub fn dir_link(&self, dir_ino: u32, name: &[u8], child_ino: u32, file_type: u8)
         -> Result<(), MountError>
     {
-        self.run_journaled(|m| m.dir_link_inner(dir_ino, name, child_ino, file_type))
+        self.run_journaled_planned(|m| {
+            let mut plan = crate::mount::budgets::CreditPlan::new(m);
+            m.plan_dir_insert(&mut plan, dir_ino)?;
+            plan.finish()
+        }, |m| m.dir_link_inner(dir_ino, name, child_ino, file_type))
     }
 
     /// Link a directory entry inside an already-open journal transaction.
@@ -196,7 +200,7 @@ impl Mount {
     /// block.
     /// # C: O(N entries) walk + 2 block I/Os
     pub fn dir_unlink(&self, dir_ino: u32, name: &[u8]) -> Result<u32, MountError> {
-        self.run_journaled(|m| m.dir_unlink_inner(dir_ino, name))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.dir_unlink_inner(dir_ino, name))
     }
 
     /// Remove a directory entry inside an already-open journal transaction.
@@ -240,7 +244,7 @@ impl Mount {
     /// block; the dirent-tail metadata_csum is re-stamped by `write_dir_block`.
     /// Journaled. # C: O(entries in block 0) + 2 block I/Os
     pub fn set_dotdot(&self, dir_ino: u32, new_parent: u32) -> Result<(), MountError> {
-        self.run_journaled(|m| m.set_dotdot_inner(dir_ino, new_parent))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.set_dotdot_inner(dir_ino, new_parent))
     }
 
 

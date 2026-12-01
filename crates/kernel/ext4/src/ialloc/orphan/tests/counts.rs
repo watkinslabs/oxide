@@ -21,7 +21,7 @@ fn orphan_final_publication_clears_both_count_words_and_huge_units() {
             if huge { flags |= crate::inode::EXT4_HUGE_FILE_FL; }
             raw[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
             mount.write_inode_bytes(ino, &raw).unwrap();
-            mount.run_journaled(|mount| mount.finish_orphan_deletion(ino, false, false)).unwrap();
+            mount.run_journaled(crate::JournalCredits::new(5, 0), |mount| mount.finish_orphan_deletion(ino, false, false)).unwrap();
             assert!(!mount.inode_allocated(ino).unwrap());
             drop(mount);
             let reopened = Mount::open(disk).unwrap();

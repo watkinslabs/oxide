@@ -1,6 +1,6 @@
 //! Running forget/revoke records retire earlier checkpoint versions at commit.
 use alloc::collections::BTreeSet;
-use crate::mount::{JournalForget, Mount, MountState};
+use crate::mount::{JournalForget, MountState};
 
 /// One transaction owns disjoint forget and revoke membership. Set length is
 /// the authoritative revoke count; no mutable count mirrors membership.
@@ -39,26 +39,29 @@ impl RunningForgets {
     pub(crate) fn clear(&mut self) { self.forgotten.clear(); self.revoked.clear(); }
 }
 
-impl Mount {
-    /// Mapping/bitmap publication has completed under allocation ownership.
-    /// Reuse remains excluded until these forgets are durably committed.
+impl MountState {
+    pub(super) fn needs_new_revoke(&self, lba: u64) -> bool {
+        !self.running_forgets.revoked.contains(&lba) &&
+            (self.running_buffers.as_ref().is_some_and(|dirty| dirty.contains(&lba))
+             || self.metadata_buffers.get(&lba).is_some_and(|entry| entry.checkpoint_refs != 0))
+    }
+
+    /// Install retirement and pending reuse in the same publication as the bitmap.
     /// # C: O(N freed * log N metadata)
-    pub(crate) fn record_freed_metadata(&self, blocks: &[u64]) {
-        let kind = if !self.has_data_journal() { None }
-            else if self.behaviour().data.journals_data() { Some(JournalForget::Forget) }
-            else { Some(JournalForget::Revoke) };
-        let mut state = self.state.lock();
-        state.metadata_epoch = state.metadata_epoch.wrapping_add(1);
+    pub(super) fn record_freed_metadata(&mut self, blocks: &[u64], kind: Option<JournalForget>) -> usize {
+        let mut released = 0;
         for &lba in blocks {
-            let running = state.running_buffers.as_mut().is_some_and(|dirty| dirty.remove(&lba));
-            let checkpointed = state.metadata_buffers.get(&lba).is_some_and(|entry| entry.checkpoint_refs != 0);
+            let running = self.running_buffers.as_mut().is_some_and(|dirty| dirty.remove(&lba));
+            released += usize::from(running);
+            let checkpointed = self.metadata_buffers.get(&lba).is_some_and(|entry| entry.checkpoint_refs != 0);
             if running || checkpointed {
-                if let Some(kind) = kind { state.running_forgets.insert(lba, kind); }
+                if let Some(kind) = kind { self.running_forgets.insert(lba, kind); }
             }
-            if let Some(entry) = state.metadata_buffers.get_mut(&lba) { entry.current = None; }
-            state.classify_metadata(lba);
-            if state.running_buffers.is_some() { state.pending_frees.insert(lba..lba + 1); }
+            if let Some(entry) = self.metadata_buffers.get_mut(&lba) { entry.current = None; }
+            self.classify_metadata(lba);
+            if self.running_buffers.is_some() { self.pending_frees.insert(lba..lba + 1); }
         }
+        released
     }
 }
 

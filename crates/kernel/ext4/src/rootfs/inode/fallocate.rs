@@ -37,27 +37,27 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     if mode & !EXT4_SUPPORTED_MODES != 0 { return Err(VfsError::Eopnotsupp); }
     let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
     let _mutation = d.begin_swap_mutation(inode)?;
+    let operation = mode & FALLOC_FL_MODE_MASK;
     let _admission = d.exclude_dio();
-    // SAFETY: range changes replace extent roots and may wait for old readers.
-    let _invalidate = unsafe { d.frames.invalidate_lock.write() };
     let keep_size = mode & FALLOC_FL_KEEP_SIZE != 0;
-    match mode & FALLOC_FL_MODE_MASK {
+    match operation {
         // Preallocation: map the range as UNWRITTEN extents (no data I/O).
         FALLOC_FL_ALLOCATE_RANGE => {
+            // SAFETY: reserving storage preserves buffered bytes; DIO has drained.
+            let _invalidate = unsafe { d.frames.invalidate_lock.write() };
+            // SAFETY: DIO has drained, so queued quota activation cannot prevent
+            // an older completion from taking its own quota read and releasing DIO.
+            let activation = unsafe { d.st.mount.quota_activation.read() };
             let raw = d.st.mount.preallocation_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;
             grow_check(inode, d, keep_size, off, len)?;
-            let transfer = crate::extent_rw::delalloc::Conversion::new(&d.st.mount, &d.frames);
-            let result = d.st.mount.run_journaled(|m| {
-                m.preallocate_extents(raw, off, len, keep_size, Some(&transfer))?;
-                transfer.finish_quota()
-            });
-            result.map_err(|e| fs_err(&d.st, e))?;
+            let result = d.st.mount.preallocate_extents(raw, off, len, keep_size,
+                Some((d.frames.as_ref(), &activation)));
             // Reserving storage leaves buffered bytes and mapped folios live.
             // The persistent size can still lag a previous delayed write.
             let raw = d.st.mount.read_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;
             inode.set_blocks(raw.i_blocks);
             super::data::publish_size_max(inode, raw.size);
-            return Ok(());
+            return result.map_err(|e| fs_err(&d.st, e));
         }
         // Deallocate the range → holes, which read as zeros. Size unchanged
         // (the VFS ladder already required KEEP_SIZE for this mode).
@@ -65,15 +65,23 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             let punch = mode & FALLOC_FL_PUNCH_HOLE != 0;
             if !punch { grow_check(inode, d, keep_size, off, len)?; }
             let end = off.checked_add(len).ok_or(VfsError::Einval)?;
-            d.frames.writeback_locked().map_err(|_| VfsError::Eio)?;
-            if punch {
-                d.st.mount.punch_hole_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
+            // A dirty delayed extension can be the only owner of the live EOF
+            // passed to punch. Settle that EOF before reading the disk inode.
+            let _invalidate = d.frames.lock_clean_range(0, u64::MAX).map_err(|_| VfsError::Eio)?;
+            let mut done = crate::extent_rw::ZeroedBytes::default();
+            let result = if punch {
+                d.st.mount.punch_hole_progress(d.ino, off, len, &mut done)
             } else {
-                let write_zeroes = mode & FALLOC_FL_WRITE_ZEROES != 0;
-                d.st.mount.zero_range_inode(d.ino, off, len, keep_size, write_zeroes)
-                    .map_err(|e| fs_err(&d.st, e))?;
-            }
+                d.st.mount.zero_range_progress(d.ino, off, len, keep_size,
+                    mode & FALLOC_FL_WRITE_ZEROES != 0, &mut done)
+            };
             d.refresh_inode_usage(inode);
+            if let Err(error) = result {
+                for r in [done.head, done.blocks, done.tail] {
+                    if !r.is_empty() { d.frames.zero_cached_range(r.start, r.end)?; }
+                }
+                return Err(fs_err(&d.st, error));
+            }
             d.frames.zero_cached_range(off, end)?;
             if punch {
                 let first = off.div_ceil(hal::PAGE_SIZE_BYTES);
@@ -86,21 +94,25 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         FALLOC_FL_COLLAPSE_RANGE => {
             let bs = d.st.mount.sb.block_size as u64;
             range::collapse_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs)?;
-            flush_before_shift(inode, d, off)?;
-            d.st.mount.collapse_range_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
+            let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
+            d.frames.truncate_pages(inode, off & PAGE_MASK)?;
+            let result = d.st.mount.collapse_range_inode(d.ino, off, len);
+            d.refresh_inode_usage(inode);
+            return result.map_err(|e| fs_err(&d.st, e));
         }
         // Open a hole at the offset and push the tail up; `i_size` grows by `len`.
         FALLOC_FL_INSERT_RANGE => {
             let bs = d.st.mount.sb.block_size as u64;
             let maxbytes = inode.i_sb().map_or(u64::MAX, |sb| sb.s_maxbytes());
             range::insert_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs, maxbytes)?;
-            flush_before_shift(inode, d, off)?;
-            d.st.mount.insert_range_inode(d.ino, off, len).map_err(|e| fs_err(&d.st, e))?;
+            let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
+            d.frames.truncate_pages(inode, off & PAGE_MASK)?;
+            let result = d.st.mount.insert_range_inode(d.ino, off, len);
+            d.refresh_inode_usage(inode);
+            return result.map_err(|e| fs_err(&d.st, e));
         }
         _ => return Err(VfsError::Eopnotsupp),
     }
-    d.refresh_inode_usage(inode);
-    Ok(())
 }
 
 /// `inode_newsize_ok` exactly where `ext4_do_fallocate`/`ext4_zero_range` place
@@ -113,14 +125,4 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
     let end = off.checked_add(len).ok_or(VfsError::Einval)?;
     if end <= d.size_hint.load(Ordering::Acquire) { return Ok(()); }
     vfs::inode_newsize_ok(inode, end)
-}
-
-/// Drain dirty cached pages before a range shift re-indexes the extents.
-/// The cache is keyed by file offset, so writeback after the shift would land
-/// buffered bytes at the offsets they occupied BEFORE the move. Once the data
-/// is on disk, revoke old mappings and cache pages before any mapping change.
-/// # C: O(dirty pages) I/O
-fn flush_before_shift(inode: &Inode, d: &Ext4FileData, offset: u64) -> KResult<()> {
-    d.frames.writeback_locked().map_err(|_| VfsError::Eio)?;
-    d.frames.truncate_pages(inode, offset & PAGE_MASK)
 }

@@ -1389,6 +1389,8 @@ dependencies = [
 name = "input"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
  "timekeeper",
  "timer",
@@ -2941,6 +2943,8 @@ dependencies = [
 name = "timer"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
 ]
 

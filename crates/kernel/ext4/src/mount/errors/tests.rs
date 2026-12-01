@@ -27,7 +27,7 @@ fn recoverable_preparation_and_data_failures_leave_publication_open() {
 fn unanchored_cleanup_stops_publication_before_enclosing_handle_returns() {
     let (disk, m) = mount(ErrorsPolicy::Continue);
     let free = m.state_free_blocks();
-    let result: Result<(), _> = m.run_journaled(|m| {
+    let result: Result<(), _> = m.run_journaled(crate::JournalCredits::new(3, 0), |m| {
         m.alloc_block(0)?;
         Err(m.filesystem_error(MountError::BlockIo, ErrorPhase::Cleanup, ErrorDisposition::Abort))
     });

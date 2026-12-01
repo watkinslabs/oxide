@@ -12,7 +12,7 @@ mod read;
 #[path = "metadata/write.rs"]
 mod write;
 
-pub(super) use cache::publish_metadata;
+pub(super) use cache::{publish_metadata, META_CACHE_MAX_BLOCKS};
 pub(crate) use forget::RunningForgets;
 
 #[cfg(test)]

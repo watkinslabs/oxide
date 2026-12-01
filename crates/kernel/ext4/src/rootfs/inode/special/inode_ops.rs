@@ -120,7 +120,7 @@ impl Ext4StatInodeOps {
         let i = mount.read_inode(target).map_err(|_| VfsError::Eio)?;
         if !i.is_dir() { return Err(VfsError::Enotdir); }
         if !crate::rootfs::inode::rename::ext4_empty_dir(mount, &i) { return Err(VfsError::Enotempty); }
-        let out = mount.run_journaled_deferred(|m| m.rmdir(d.ino, name.as_bytes()))
+        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.rmdir(d.ino, name.as_bytes()))
             .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         if let Some(victim) = d.st.i_sb().and_then(|sb| sb.ilookup(ext4_wrap_ino(out.ino))) {
             victim.set_size(0);
@@ -146,7 +146,7 @@ impl Ext4StatInodeOps {
             // Direct name-only callers have no resolved victim to trust.
             return Err(VfsError::Eisdir);
         }
-        let out = mount.run_journaled_deferred(|m| m.unlink(d.ino, name.as_bytes()))
+        let out = mount.run_journaled_deferred(mount.namespace_removal_credits(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?, |m| m.unlink(d.ino, name.as_bytes()))
             .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
         d.st.after_unlink(out)?;
         // Removing a name changes contents, not the directory inode fields

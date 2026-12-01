@@ -17,6 +17,10 @@ drift between `kernel/src`, ad-hoc `crates/*`, and one-off folders.
 
 ## 3
 
+Input topology retains one handle per installation. Driver-model nodes and producers retain that installation. Sysfs reads its immutable capabilities. Its IRQ-save event lock serializes mutable input state, packet delivery, output admission and native input enqueue. Hook publication locks release before invocation. The native worker alone enters foreground GUI state.
+
+Virtio retires and recycles DMA buffers under transport exclusion, then reports the copied values after unlock. Evdev owns endpoint membership and one unread queue per open file description. Readers wake after the client buffer unlocks. The timer queue releases its lock before firing an owned repeat callback, which validates both the device generation and armed timer identity. Lock construction preserves declaration-site keys for dependency tracking.
+
 1. `kernel/` is the integration crate, not the primary home of
    subsystem implementation.
 2. Subsystem behavior lives in domain crates under `crates/`.

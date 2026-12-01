@@ -53,11 +53,12 @@ fn check_media(bytes: &[u8]) {
     assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
 }
 
-fn preparation_failures(kind: Growth) {
-    let baseline = baseline(kind);
+fn preparation_failures(kind: Growth) { verify_fault_cuts(baseline(kind)); }
+
+fn verify_fault_cuts(baseline: Baseline) {
     let mut failures = 0;
     let mut completed = false;
-    for writes in 0..20 {
+    for writes in 0..48 {
         let disk = common::crash::CrashDisk::new(&baseline.image, 512);
         let m = ext4::Mount::open(disk.clone()).unwrap();
         let before = m.read_inode(baseline.directory).unwrap();
@@ -95,3 +96,75 @@ fn leaf_split_preparation_failure_preserves_all_names() { preparation_failures(G
 
 #[test]
 fn root_growth_preparation_failure_preserves_all_names() { preparation_failures(Growth::Root); }
+
+/// A legal sparse index topology needs only one branch at each interior
+/// level. Promote a populated, one-level index by wrapping its root child
+/// in a real allocated interior block, then let ordinary insertion fill it.
+#[test]
+fn largedir_interior_split_updates_its_immediate_parent_and_survives_faults() {
+    common::boot_hosted_pmm();
+    let mut image = include_bytes!("mini-j.img").to_vec();
+    let features = u32::from_le_bytes(image[1120..1124].try_into().unwrap());
+    image[1120..1124].copy_from_slice(&(features | ext4::superblock::INCOMPAT_LARGEDIR).to_le_bytes());
+    let disk = common::crash::CrashDisk::new(&image, 512);
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let directory = m.create_dir(2, b"deep", 0o755, 0, 0).unwrap();
+    let target = m.create_file(2, b"target", 0o600, 0, 0).unwrap();
+    let mut names = Vec::new();
+    let mut middle = None;
+    m.begin_batch();
+    for i in 0..2048 {
+        let width = [25, 160, 238][i % 3];
+        let pending = format!("deep-{i:04}-{}", "x".repeat(width)).into_bytes();
+        let raw = m.read_inode(directory).unwrap();
+        let mut root = m.read_file_block_meta(&raw, 0).unwrap();
+        if raw.i_flags & ext4::EXT4_INDEX_FL != 0 && root[0x1e] == 1 && middle.is_none() {
+            let mut node = vec![0; m.sb.block_size as usize];
+            node[4..6].copy_from_slice(&(m.sb.block_size as u16).to_le_bytes());
+            node[8..10].copy_from_slice(&((m.sb.block_size as u16 - 8) / 8).to_le_bytes());
+            node[10..12].copy_from_slice(&1u16.to_le_bytes());
+            node[12..16].copy_from_slice(&root[36..40]);
+            let at = m.append_block(directory, &node).unwrap();
+            root[0x1e] = 2;
+            root[36..40].copy_from_slice(&at.to_le_bytes());
+            m.write_file_block_meta(&raw, 0, &root).unwrap();
+            middle = Some(at);
+            m.commit_batch().unwrap();
+            check_media(&disk.snapshot());
+            m.begin_batch();
+        }
+        let cut = middle.and_then(|at| {
+            let raw = m.read_inode(directory).unwrap();
+            let parent = m.read_file_block_meta(&raw, at).unwrap();
+            let bottom = u32::from_le_bytes(parent[12..16].try_into().unwrap());
+            let node = m.read_file_block_meta(&raw, bottom).unwrap();
+            if node[8..10] != node[10..12] { return None; }
+            m.commit_batch().unwrap();
+            let snapshot = disk.snapshot();
+            m.begin_batch();
+            Some((at, snapshot))
+        });
+        m.dir_link(directory, &pending, target, ext4::dir::DT_REG).unwrap();
+        m.adjust_nlink(target, 1).unwrap();
+        if let Some((at, image)) = cut {
+            let current = m.read_inode(directory).unwrap();
+            let root = m.read_file_block_meta(&current, 0).unwrap();
+            assert_eq!(u16::from_le_bytes(root[34..36].try_into().unwrap()), 1,
+                "root must continue pointing only at the intermediate index");
+            let parent = m.read_file_block_meta(&current, at).unwrap();
+            if u16::from_le_bytes(parent[10..12].try_into().unwrap()) == 2 {
+                m.commit_batch().unwrap();
+                let after = disk.snapshot();
+                check_media(&after);
+                let reopened = ext4::Mount::open(common::crash::CrashDisk::new(&after, 512)).unwrap();
+                let dir = reopened.read_inode(directory).unwrap();
+                for name in names.iter().chain(core::iter::once(&pending)) {
+                    assert_eq!(reopened.lookup_in_dir(&dir, name), Ok(target));
+                }
+                return verify_fault_cuts(Baseline { image, directory, target, names, pending });
+            }
+        }
+        names.push(pending);
+    }
+    panic!("fixture did not split the deepest interior node");
+}

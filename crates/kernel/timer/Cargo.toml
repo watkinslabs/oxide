@@ -8,5 +8,11 @@ path = "src/lib.rs"
 [dependencies]
 sync = { path = "../../shared/sync" }
 
+[target.'cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))'.dependencies]
+hal-x86_64 = { path = "../../arch/hal-x86_64" }
+
+[target.'cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))'.dependencies]
+hal-aarch64 = { path = "../../arch/hal-aarch64" }
+
 [lints]
 workspace = true

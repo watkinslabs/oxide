@@ -246,6 +246,7 @@ mod tests {
                 0,
                 TEST_DEVICE_CLASS,
             )
+            .with_owner(input::device_handle(evdev_id).expect("installed input device"))
                 .with_sysfs_relpath(alloc::format!(
                     "input{input_id}/event{evdev_id}",
                 ))

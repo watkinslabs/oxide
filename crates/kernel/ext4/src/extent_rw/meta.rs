@@ -41,7 +41,7 @@ impl Mount {
     /// Persist `s_volume_name` through the journal. Linux `FS_IOC_SETFSLABEL`
     /// copies exactly `EXT4_LABEL_MAX` zero-padded bytes. # C: O(SB rw)
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let mut sb = m.read_meta_byte_range(SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
             sb[SB_OFF_VOLUME_NAME..SB_OFF_VOLUME_NAME + EXT4_LABEL_MAX].copy_from_slice(label);
             crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
@@ -52,7 +52,7 @@ impl Mount {
     /// Persist `i_flags` (@0x20) plus ctime to `ino`'s on-disk inode, journaled
     /// — the ext4 half of `FS_IOC_SETFLAGS`. # C: O(1) I/O, 1 txn
     pub fn persist_inode_flags(&self, ino: u32, flags: u32, ctime: Timespec64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.stage_inode_flags(ino, flags, ctime))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.stage_inode_flags(ino, flags, ctime))
     }
 
     pub(crate) fn stage_inode_flags(&self, ino: u32, flags: u32, ctime: Timespec64) -> Result<(), MountError> {
@@ -66,7 +66,7 @@ impl Mount {
     /// quota-on dirties the inode after setting protection flags without
     /// changing mtime/ctime. # C: O(1) I/O, 1 txn
     pub fn persist_inode_flags_only(&self, ino: u32, flags: u32) -> Result<(), MountError> {
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let (mut b, _off) = m.read_inode_bytes(ino)?;
             b[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.to_le_bytes());
             m.write_inode_bytes(ino, &b)
@@ -78,7 +78,7 @@ impl Mount {
     /// clears the quota-file protection flags. # C: O(1) I/O, 1 txn
     pub fn persist_inode_flags_mctime(&self, ino: u32, flags: u32, mtime: Timespec64, ctime: Timespec64) -> Result<(), MountError> {
         let isize = self.sb.inode_size as usize;
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let (mut b, _off) = m.read_inode_bytes(ino)?;
             b[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.to_le_bytes());
             set_xtime(&mut b, isize, I_CTIME, I_CTIME_EXTRA, ctime);
@@ -92,7 +92,7 @@ impl Mount {
     /// directory it edited (Linux `add_dirent_to_buf`, `ext4_rename`).
     /// # C: O(1) I/O, 1 txn
     pub fn touch_inode_mtime_ctime(&self, ino: u32, now: Timespec64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.touch_inode_mtime_ctime_in_transaction(ino, now))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.touch_inode_mtime_ctime_in_transaction(ino, now))
     }
 
     /// Stamp directory mtime and ctime inside an existing transaction. # C: O(1) I/O
@@ -107,7 +107,7 @@ impl Mount {
     /// `inode_set_ctime_current(inode)` — the change-time stamp a renamed or
     /// link-count-adjusted inode gets (Linux `ext4_rename`). # C: O(1) I/O, 1 txn
     pub fn touch_inode_ctime(&self, ino: u32, now: Timespec64) -> Result<(), MountError> {
-        self.run_journaled(|m| m.touch_inode_ctime_in_transaction(ino, now))
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.touch_inode_ctime_in_transaction(ino, now))
     }
 
     /// Stamp inode ctime inside an existing transaction. # C: O(1) I/O
@@ -123,7 +123,7 @@ impl Mount {
     /// room for the field; callers enforce feature policy. # C: O(1) I/O, 1 txn
     pub fn persist_inode_project(&self, ino: u32, projid: u32, ctime: Timespec64) -> Result<(), MountError> {
         let isize = self.sb.inode_size as usize;
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let (mut b, _off) = m.read_inode_bytes(ino)?;
             if b.len() < OFF_PROJID + 4 { return Err(MountError::Inode(InodeError::BadLen)); }
             b[OFF_PROJID..OFF_PROJID + 4].copy_from_slice(&projid.to_le_bytes());
@@ -137,7 +137,7 @@ impl Mount {
     /// # C: O(1) I/O, 1 txn
     pub fn persist_inode_generation(&self, ino: u32, gen: u32, ctime: Timespec64) -> Result<(), MountError> {
         let isize = self.sb.inode_size as usize;
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let (mut b, _off) = m.read_inode_bytes(ino)?;
             b[OFF_GENERATION..OFF_GENERATION + 4].copy_from_slice(&gen.to_le_bytes());
             set_xtime(&mut b, isize, I_CTIME, I_CTIME_EXTRA, ctime);
@@ -181,7 +181,7 @@ impl Mount {
     pub fn persist_inode_meta(&self, ino: u32, mode: u16, uid: u32, gid: u32,
         atime: Timespec64, mtime: Timespec64, ctime: Timespec64) -> Result<(), MountError>
     {
-        self.run_journaled(|m| {
+        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
             let (mut b, _off) = match m.read_inode_bytes(ino) {
                 Ok(v) => v,
                 Err(e) => {

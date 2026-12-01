@@ -40,7 +40,7 @@ fn failed_operation_keeps_published_bitmap_claim_visible_to_the_next_handle() {
     mount.begin_batch();
     let initial = mount.state_free_blocks();
     let first = std::cell::Cell::new(0);
-    let error: Result<(), _> = mount.run_journaled(|mount| {
+    let error: Result<(), _> = mount.run_journaled(ext4::JournalCredits::new(3, 0), |mount| {
         first.set(mount.alloc_block(0)?);
         Err(ext4::MountError::NoSpace)
     });

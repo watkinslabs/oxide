@@ -1,4 +1,4 @@
-use crate::registry::{VirtioInputDev, DEVICES};
+use crate::registry::VirtioInputDev;
 use crate::uapi::*;
 
 pub const XINPUT_MAX_CONTROLLERS: u32 = 4;
@@ -92,9 +92,11 @@ fn snapshot(dev: &VirtioInputDev) -> Option<XInputState> {
 /// # C: O(N_devices)
 pub fn controller_state(index: u32) -> Result<XInputState, ControllerError> {
     if index >= XINPUT_MAX_CONTROLLERS { return Err(ControllerError::InvalidIndex); }
-    let devices = DEVICES.lock();
+    let devices = crate::live_device::handles();
     let mut slot = 0;
-    for dev in devices.iter() {
+    for handle in devices.iter().flatten() {
+        let state = handle.state();
+        let dev = &**state;
         if !is_controller(dev) { continue; }
         if slot == index {
             return snapshot(dev).ok_or(ControllerError::DeviceNotConnected);

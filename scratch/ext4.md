@@ -4,7 +4,23 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-PR7749 merged prepared quota insertion/hidden activation into main15a291eac. Finished B3686 local/remote refs deleted. Active checkout kernel-B3657 on B3687-ext4-credit-admission-owner from exact main. KI1093 transferred; full credit reservation/restart remains open. No new worktree or guest disk copy.
+B3687 implements journal credit admission and restart in the existing kernel-B3657 checkout. Its integration base includes main 624c6f3bb. The table below records the filesystem checks for this cohort.
+
+B3688 owns the input deadlock observed during early userspace boot. B3687 retains the unfinished ext4 journal-credit work. The live input stack identified a sysfs projection interrupted on the same CPU while holding the input registry; virtio softirq tried to acquire that registry from the interrupt tail. Both stacks and the matching ELF are recorded under KI-1124.
+
+| Owner | Repaired path | Focused evidence |
+|---|---|---|
+| Topology and sysfs | One retained input installation per device. Driver-model lookup retains one match. Sysfs reads capabilities from its model owner. | Real VFS resolution and removal; same-minor replacement; IRQ injection while reading mutable input state. |
+| Input event order | Each device serializes state, ordered packet delivery, native enqueue and output admission under IRQ-save. Producers and timers retain the installation. | Stale hardware report, stale queued output, rejected output state, nested IRQ mask restoration, synthetic release. |
+| Virtio rings | Retire/recycle under transport exclusion; submit the copied batch after unlock. A concurrent drainer leaves pending work with the same queue. | Completion during delivery; replacement between two reports; corrupt completions. |
+| Evdev | One published endpoint per minor. Readers retain that endpoint and their own unread buffer. One immutable membership snapshot serves a packet. | Concurrent client close/open, grab at last close, filter/overflow, disconnect/rebind. |
+| Repeat and native delivery | Timer mutation saves IRQ state and expiry releases the queue before calling input. Native handlers enqueue to one ordered worker before returning to the producer. | Timer cancellation and release; keyboard and button release capacity under saturation. |
+| Generic asynchronous poll | KI-1126 tracks per-request wake attribution and synchronous completion under a source subscriber lock. | Independent code finding outside the captured boot stack. |
+
+Verified f3c82cdff input behavior on x86_64/KVM and aarch64/TCG with one vCPU and 4 GiB each. Both guests read event0's uevent, completed an input-subsystem change trigger and settle, reached active GDM, and delivered QEMU Right Ctrl press/release in order to two separately opened evdev readers. The x86 framebuffer rendered the GNOME desktop. ARM started Mutter/Wayland; its visible desktop was not confirmed. Both entered userspace shutdown when requested from the guest; the boot harness terminated QEMU before clean power-off. KI-0674/0675 retain the power-button investigation. Boot proof does not measure filesystem durability or syscall latency. Evidence: B3688-x86-physical-input.log, B3688-arm-boot.log and B3688-x86-display.png in the retained ext4-current evidence directory.
+
+The keyboard regression uses the production evdev hook, two independent file descriptions and a counting native consumer. Reintroducing the former packet callback delivered two native presses where one was expected. The repaired path delivered one press and one release to each consumer.
+
 
 ## Completed work — retained evidence
 
@@ -30,22 +46,16 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 | FIXED / MERGED | B3670-ext4-truncate-lifecycle | Prepared truncate/setattr, cache EOF retirement; KI1098/1099 | 27bf9b6e3.29 focused passes, both kernel checks, growth and postpublication-preparation negative controls. |
 | FIXED / MERGED | B3669-shared-metadata-rollback | Current metadata visibility, revoke/reuse, prepared publication, cache errors, ACL identity | PR7732. KI1087/1088→01ee7c70d;1089/1094→fe6b2b957;1090→43ae27eb9;1091→ec6f1c589;1095/1097→29d47b671. Broader qualification and KI1092 performance remain open. |
 
-## Current journal credit admission
+## Journal credit admission and restart
 
-| Status | Branch | Item | Canonical owner / remaining contract |
+| Status | Branch | Operation | Implementation and evidence |
 |---|---|---|---|
-| IN-PROGRESS | B3687-ext4-credit-admission-owner | KI1093 admission and exact capacity | Mounted format is implemented; existing handles map must own unspent metadata/revoke budgets. Running buffer/forget membership owns consumption; journal_used/pending checkpoints own occupancy. Exact descriptor/data/revoke/commit footprint replaces fixed batch watermarks. |
-| OPEN | B3687-ext4-credit-admission-owner | Producer/completion lock ordering | Admit writeback before invalidation/dirty transfer; immediate write/mmap before page/mapping locks; DIO reserves conversion at submission; truncate/fallocate before DIO drain. Reserved async capacity differs from active handles; ordered commit cannot wait for itself. |
-| OPEN | B3687-ext4-credit-admission-owner | Atomic operations and coherent restart | Include quota qtree/index/allocator/ACL/orphan and failure cleanup costs before allocation. Nested operations retain one handle; extension nonblocking, restart stops/unlocks/revalidates at explicit cursor boundaries. No closure replay or unanchored inode/EA restart. |
-| OPEN | B3687-ext4-credit-admission-owner | Bounded producer migration before engine activation | Writeback claims one bounded dirty-mask window only after admission; current whole-dirty-set handle is unbounded despite128KiB IO clusters. DIO transfers unattached conversion reserve before dispatch. No refill from process completion under mapping lock/outstanding token. |
-| OPEN | B3687-ext4-credit-admission-owner | Restartable range mutation | Truncate/punch retire right-to-left with new EOF/orphan anchored first. Insert grows EOF then moves right-to-left; collapse punches once, moves left-to-right then shrinks EOF. Replace current whole-suffix shift edit with leaf/path publication and saved logical cursor; never replay high-level shift. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | KI-1093 capacity and publication | The mounted journal format prices homes, descriptor blocks, revokes and the commit record. The handle map owns unspent grants and detached reservations. Running homes and revokes own consumption. Insufficient credit refuses the entire prepared metadata update before any byte changes. Pressure tests exercise checkpoint and retry. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Buffered IO, mmap and direct IO | Writeback transfers a bounded dirty range after admission and mapping revalidation. Direct IO reserves conversion before dispatch. Completion consumes its reservation and releases mapping exclusion before immediate publication. Buffered-space and polled-IO image cases cover block sizes above and below page size, failed admissions, fsync and polling. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Range changes and orphan recovery | Truncate and punch retire logical windows from the right. Insert extends EOF before shifting to the right. Collapse removes the gap, shifts left, then shrinks EOF. Reopen and independent filesystem checks cover published prefixes, quota accounting and orphan cleanup. |
+| FOCUSED PASS | B3687-ext4-credit-admission-owner | Namespace, quota and inode-table initialization | Operation budgets cover directory growth, inode and block bitmaps, quota records, xattrs, and cleanup. The deep indexed-directory case forces a split below an interior parent. Inode allocation stays excluded while lazy initialization zeroes the table and fences the device. |
 
-
-Producer budget: reserve the union of inode-table and mapping paths, allocation/free bitmaps and GDT/superblocks, journalled payload+zeroout, quota index/record/free-list/qinfo and quota-file mapping/growth/undo; revokes cover all eligible retired/aborted physical blocks. Quota self-exemption terminates growth recursion. Reserve before dirty transfer/mapping/page/DIO locks, stop only at a completed mapping boundary, release and revalidate before the next admission.
-
-KI1112 is repaired by332e322d8: unaliased initialization uses bounded physical I/O with transaction-owned pre-commit durability; running/checkpoint aliases retain canonical journalled zero replacement. Logical-zero writes retain the inode data mode, and original split failure semantics remain. Credit demand must include actual redo aliases and completion/cleanup costs; this is not a full admission engine or a claim that existing512/2048batch pressure is sufficient.
-
-Final namespace publication bounds (unlink/rmdir4, hardlink4, existing-destination rename8, exchange8, absent-destination rename6; whiteout adds one inode) exclude growth, quota, retirement and cleanup. They are not complete admission budgets. Existing postmutation size refusal and512/2048batch thresholds remain until the complete producer contract is wired; no partial credit engine is claimed.
+Range operations close direct-IO admission and wait for submitted completions before taking mapping exclusion. A producer that prices a write and encounters mapping contention releases its journal handle before waiting. Aggregate detached reservations leave room for a live operation. Journal publication and checkpointing never initiate dirty-file writeback.
 
 ## Ownership map and lock obligations
 

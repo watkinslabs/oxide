@@ -43,7 +43,14 @@ impl Mount {
     /// # C: O(N log N + touched blocks * block_size)
     pub(crate) fn publish_allocation_with_ranges(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
         bitmap: &[u8], delta: FreeCount, extra: &[(u64, usize)],
-        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.publish_allocation_change(group, gdt, bitmap_offset, bitmap, delta, extra, modify, &[])
+    }
+
+    pub(super) fn publish_allocation_change(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
+        bitmap: &[u8], delta: FreeCount, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64]) -> Result<(), MountError>
     {
         let (gd_off, gd) = self.gdt_slot(group, gdt);
         let sb_off = crate::superblock::SUPERBLOCK_OFFSET;
@@ -56,14 +63,14 @@ impl Mount {
             (sb_off, crate::superblock::SUPERBLOCK_LEN)]);
         ranges.extend_from_slice(extra);
         let seeds = [(bitmap_offset, bitmap), (gd_off, gd)];
-        self.metadata_modify_ranges_seeded(&ranges, &seeds, |index, slot| {
+        self.metadata_modify_ranges_seeded_if(&ranges, &seeds, |index, slot| {
             match index {
                 0 => { if bitmap.len() as u64 != bs { slot.copy_from_slice(bitmap); } Ok(()) },
                 1 => { if gd.len() as u64 != bs { slot.copy_from_slice(gd); } Ok(()) },
                 2 => self.adjust_free_count(slot, delta),
                 _ => modify(index - 3, slot),
             }
-        })
+        }, || Some(freed)).map(|_| ())
     }
 
     pub(super) fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {

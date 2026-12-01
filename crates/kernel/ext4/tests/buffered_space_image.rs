@@ -400,7 +400,7 @@ fn overlapping_handles_charge_each_logical_block_once_on_error() {
     first.write(0, &[0x21]).unwrap();
     second.write(0, &[0x42]).unwrap();
     m.begin_batch();
-    let result: Result<(), _> = m.run_journaled(|_| {
+    let result: Result<(), _> = m.run_journaled(ext4::JournalCredits::new(8, 1), |_| {
         first.i_mapping().unwrap().writeback().unwrap();
         std::thread::scope(|threads| {
             threads.spawn(|| second.i_mapping().unwrap().writeback().unwrap()).join().unwrap();
@@ -440,7 +440,7 @@ fn legacy_indirect_holes_stay_disconnected_until_data_and_inode_are_ready() {
     let original = m.extent_map(ino).unwrap();
     let free = m.state_free_blocks();
     for fail in [ext4::Mount::fail_next_data_write_for_tests, ext4::Mount::fail_next_inode_write_for_tests] {
-        m.run_journaled(|m| {
+        m.run_journaled(ext4::JournalCredits::new(16, 2), |m| {
             fail(m);
             assert_eq!(m.write_at(ino, 13 * bs + 5, &[0x32]), Err(ext4::MountError::BlockIo));
             assert_eq!(m.extent_map(ino).unwrap(), original);
@@ -458,4 +458,27 @@ fn legacy_indirect_holes_stay_disconnected_until_data_and_inode_are_ready() {
     let bytes = m.read_file_block(&inode, 13).unwrap();
     assert_eq!(bytes[5], 0x32);
     assert!(bytes[..5].iter().chain(&bytes[6..]).all(|&byte| byte == 0));
+}
+
+#[test]
+fn journaled_writeback_drains_a_dirty_run_across_credit_windows() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(include_bytes!("mini-j.img"), 512);
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk, None, "delalloc").unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, "ext4".into());
+    let m = &fs.state().mount;
+    let file = fs.state().create_at(b"/bounded-writeback", 0o600).unwrap();
+    let block = m.sb.block_size as usize;
+    let payload: Vec<u8> = (0..192 * block).map(|i| (i / block) as u8).collect();
+    assert_eq!(file.write(0, &payload), Ok(payload.len()));
+    let mapping = file.i_mapping().unwrap();
+    mapping.writeback().unwrap();
+    assert_eq!(mapping.reserved_bytes(), 0);
+    let stat = mapping.cachestat(vfs::CachestatRange { first: 0, last: u64::MAX });
+    assert_eq!((stat.nr_dirty, stat.nr_writeback), (0, 0));
+    let ino = m.read_inode(file.ino() as u32).unwrap();
+    for i in 0..192 {
+        assert_eq!(m.read_file_block(&ino, i).unwrap(), vec![i as u8; block]);
+    }
 }

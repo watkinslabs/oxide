@@ -157,3 +157,36 @@ fn the_option_decides_whether_the_job_runs_at_all() {
     assert_eq!(mount("noinit_itable").behaviour().li_wait_mult, None);
     assert_eq!(mount("init_itable=20").behaviour().li_wait_mult, Some(20));
 }
+
+#[test]
+fn table_zero_barrier_excludes_allocator_and_preserves_flag_for_retry() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    struct Media {
+        inner: Arc<dyn BlockDevice>,
+        fail_flush: AtomicBool,
+        allocator: std::sync::Mutex<Option<Arc<sched::live::Mutex<()>>>>,
+    }
+    impl BlockDevice for Media {
+        fn block_size(&self) -> u32 { self.inner.block_size() }
+        fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+        fn submit_sync(&self, req: &mut BlockRequest) -> block::KResult<()> { self.inner.submit_sync(req) }
+        fn flush(&self) -> block::KResult<()> {
+            if self.fail_flush.swap(false, Ordering::AcqRel) {
+                let owner = self.allocator.lock().unwrap();
+                assert!(owner.as_ref().unwrap().try_lock().is_none(), "allocator could claim an inode while its table is being zeroed");
+                return Err(block::BlockError::Eio);
+            }
+            self.inner.flush()
+        }
+    }
+    let _no_walk = no_walk();
+    let dev = Arc::new(Media { inner: fresh_dev(), fail_flush: AtomicBool::new(false),
+        allocator: std::sync::Mutex::new(None) });
+    let m = Ext4Mount::open_with_data(dev.clone(), None, "").unwrap().state().mount.clone();
+    dirty_the_table(&m, FIRST_GROUP);
+    *dev.allocator.lock().unwrap() = Some(m.group_lock(FIRST_GROUP));
+    dev.fail_flush.store(true, Ordering::Release);
+    assert_eq!(m.init_inode_table(FIRST_GROUP), Err(crate::MountError::BlockIo));
+    assert!(!gdt::inode_zeroed(&m.read_gdt_bytes().unwrap(), FIRST_GROUP, &m.sb));
+    assert_eq!(m.init_inode_table(FIRST_GROUP), Ok(true));
+}

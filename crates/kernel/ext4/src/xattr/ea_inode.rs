@@ -161,7 +161,7 @@ impl Mount {
     pub(super) fn detach_ea_inode_reference(&self, ino: u32, extra: &[(u64, usize)],
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<bool, MountError>
     {
-        self.run_journaled(|m| {
+        self.run_journaled(self.orphan_metadata_credits(&[ino], extra)?, |m| {
             let off = m.inode_byte_offset(ino)?;
             let last = core::cell::Cell::new(false);
             let waiting = core::cell::RefCell::new(None);

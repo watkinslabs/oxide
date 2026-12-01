@@ -175,15 +175,30 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
     let now = mount.current_time();
     // SAFETY: whiteout owns a new inode lifetime; admission follows this guard.
     let _quota_activation = if whiteout { Some(unsafe { mount.quota_activation.read() }) } else { None };
-    let rename = mount.run_journaled_deferred(|m| {
-        if whiteout {
-            let parent = s.st.wrap_any_ino(s.from_p).ok_or(crate::MountError::BlockIo)?;
-            let root_ctx = vfs::CreateCtx::root();
-            let ctx = s.ctx.as_ref().unwrap_or(&root_ctx);
-            let (uid, gid, mode) = vfs::prepare_create_owner_mode(ctx.idmap, &parent, WHITEOUT_MODE,
-                0o7777, crate::inode::S_IFCHR, ctx.cred, 0);
-            let acl = crate::acl::inherit(&parent, mode, 0, vfs::posix_acl::NewKind::Other)
-                .map_err(crate::MountError::Quota)?;
+    let marker = if whiteout {
+        let parent = s.st.wrap_any_ino(s.from_p).ok_or(VfsError::Eio)?;
+        let root_ctx = vfs::CreateCtx::root();
+        let ctx = s.ctx.as_ref().unwrap_or(&root_ctx);
+        let (uid, gid, mode) = vfs::prepare_create_owner_mode(ctx.idmap, &parent, WHITEOUT_MODE,
+            0o7777, crate::inode::S_IFCHR, ctx.cred, 0);
+        let acl = crate::acl::inherit(&parent, mode, 0, vfs::posix_acl::NewKind::Other)?;
+        Some((uid, gid, acl))
+    } else { None };
+    let credits = (|| {
+        let mut plan = crate::mount::budgets::CreditPlan::new(mount);
+        for ino in [s.from_p, s.to_p, s.target] { plan.add_inode(ino)?; }
+        // Source leaf and, on a cross-parent directory move, its dotdot leaf.
+        plan.add_unknown_metadata(1 + usize::from(src_is_dir && s.from_p != s.to_p))?;
+        if let Some(victim) = s.dest_victim {
+            plan.add_inode(victim)?;
+            plan.add_unknown_metadata(2)?; // Destination leaf and orphan slot.
+            plan.add_superblock()?;
+        } else { mount.plan_dir_insert(&mut plan, s.to_p)?; }
+        if let Some((_, _, acl)) = &marker { mount.plan_new_namespace_inode(&mut plan, 0, Some(acl))?; }
+        plan.finish()
+    })().map_err(super::regular::vfs_error_from_mount)?;
+    let rename = mount.run_journaled_deferred(credits, |m| {
+        if let Some((uid, gid, acl)) = marker {
             let group = (s.from_p - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(group, false, |new| {
                 m.init_inode(s.from_p, new.ino, acl.mode, 1, uid, gid)?;
@@ -274,7 +289,16 @@ fn cross_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], src: &cra
             return Err(VfsError::Emlink);
         }
     }
-    mount.run_journaled_deferred(|m| {
+    let mut plan = crate::mount::budgets::CreditPlan::new(mount);
+    for ino in [s.from_p, s.to_p, s.target, bino] {
+        plan.add_inode(ino).map_err(super::regular::vfs_error_from_mount)?;
+    }
+    // Two selected name leaves and the dotdot leaves of directories crossing
+    // parents. Inline entries alias already counted inode-table slots.
+    plan.add_unknown_metadata(2 + usize::from(cross && src_is_dir) + usize::from(cross && dst_is_dir))
+        .map_err(super::regular::vfs_error_from_mount)?;
+    let credits = plan.finish().map_err(super::regular::vfs_error_from_mount)?;
+    mount.run_journaled_deferred(credits, |m| {
         let mut edits = alloc::vec![
             crate::mount::DirReplacement { parent: s.from_p, name: from_name, expected: s.target,
                 inode: bino, file_type: dirent_dt(dst) },

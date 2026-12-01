@@ -8,6 +8,7 @@ mod abi;
 mod disposition;
 mod identity;
 mod lifecycle;
+pub(crate) mod locking;
 mod native;
 mod semantics;
 
@@ -56,8 +57,8 @@ fn record_packet(id: u32, _is_pointer: bool, values: &[InputValue]) {
             && value.value == NORMAL_SYNC_VALUE
     }) {
         assert!(
-            crate::device(id).is_some(),
-            "packet sink runs after the canonical device lock is released",
+            crate::device_handle(id).is_some(),
+            "packet sink sees the retained installation during delivery",
         );
     }
     PACKET_LENGTHS.lock().unwrap_or_else(|err| err.into_inner()).push(values.len());
@@ -65,7 +66,8 @@ fn record_packet(id: u32, _is_pointer: bool, values: &[InputValue]) {
         .extend(values.iter().map(|value| (id, value.ev_type, value.code, value.value)));
 }
 
-fn record_output(key: virtio::VirtioChildDeviceKey, batch: &crate::OutputBatch) {
+fn record_output(handle: &crate::DeviceHandle, batch: &crate::OutputBatch) -> bool {
+    let key = handle.device_key().virtio().unwrap();
     assert!(
         crate::evdev_id_for_device(key).is_some(),
         "output sink runs after the canonical device lock is released",
@@ -75,6 +77,7 @@ fn record_output(key: virtio::VirtioChildDeviceKey, batch: &crate::OutputBatch) 
         .collect();
     OUTPUT_BATCHES.lock().unwrap_or_else(|err| err.into_inner())
         .push((key.raw(), events));
+    true
 }
 
 /// One device record must never be cheap to put on a kernel stack: it is
@@ -84,7 +87,7 @@ fn record_output(key: virtio::VirtioChildDeviceKey, batch: &crate::OutputBatch) 
 #[test]
 fn a_device_record_is_far_too_wide_for_a_kernel_stack_frame() {
     const KERNEL_STACK_BYTES: usize = 16 * 1024;
-    let width = core::mem::size_of::<VirtioInputDev>();
+    let width = core::mem::size_of::<crate::InputMetadata>();
     assert!(
         width > KERNEL_STACK_BYTES / 8,
         "record width {width} no longer justifies the heap-only rule",

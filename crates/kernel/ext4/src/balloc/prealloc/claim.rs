@@ -65,7 +65,11 @@ impl Mount {
 
     pub(crate) fn claim_prealloc_block_with_flags(&self, phys: u64, flags: crate::balloc::reserve::ReserveFlags)
         -> Result<bool, MountError> {
-        let _claim = self.claim_physical(1, flags)?;
-        self.run_journaled(|m| m.set_assigned_blocks(phys, 1, true)).map(|new| new != 0)
+        let mut plan = crate::mount::budgets::CreditPlan::new(self);
+        plan.add_block_groups([self.group_of_block(phys)])?;
+        self.run_journaled(plan.finish()?, |m| {
+            let _claim = m.claim_physical(1, flags)?;
+            m.set_assigned_blocks(phys, 1, true)
+        }).map(|new| new != 0)
     }
 }

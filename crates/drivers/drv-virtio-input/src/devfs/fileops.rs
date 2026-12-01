@@ -13,14 +13,8 @@ use crate::devfs::shared::{
     EVDEV_INO_BASE,
 };
 #[cfg(test)]
-use crate::devfs::shared::current_endpoint;
+use crate::devfs::current_endpoint;
 use crate::evdev_queue::{output_value_from_bytes, INPUT_EVENT_BYTES};
-
-#[cfg(target_os = "oxide-kernel")]
-fn refresh_events() { crate::drain::poll_all(); }
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn refresh_events() {}
 
 /// Does the reader carry an unblocked pending signal? A blocking evdev read
 /// that ignores this is unkillable — it survives even SIGKILL, because the
@@ -65,7 +59,6 @@ impl FileOps for EvdevFileOps {
             if !opened.is_live() {
                 return Err(VfsError::Enodev);
             }
-            refresh_events();
             if let Some(len) = opened.try_pop_bytes(buf) { return Ok(len); }
             if signal_pending() { return Err(VfsError::Eintr); }
             // SAFETY: process-context evdev read publishes the current task before scheduling.
@@ -90,7 +83,6 @@ impl FileOps for EvdevFileOps {
         let opened = self.live_open(file)?;
         if buf.is_empty() { return Ok(0); }
         if buf.len() < INPUT_EVENT_BYTES { return Err(VfsError::Einval); }
-        refresh_events();
         if !opened.is_live() {
             return Err(VfsError::Enodev);
         }
@@ -134,7 +126,6 @@ impl FileOps for EvdevFileOps {
 
     fn poll_open_file(&self, file: &File) -> u32 {
         let Some(opened) = evdev_open(file) else { return POLL_ERR | POLL_HUP; };
-        refresh_events();
         let pending = opened.has_pending();
         if !opened.is_live() {
             return POLL_ERR | POLL_HUP | if pending { POLL_IN } else { 0 };
@@ -176,7 +167,7 @@ pub(crate) fn make_evdev_inode_for(endpoint: Arc<EvdevEndpoint>) -> InodeRef {
 /// Build one test inode for the current or synthesized endpoint generation.
 /// # C: O(1)
 pub fn make_evdev_inode(id: u32) -> InodeRef {
-    let model = input::device(id);
+    let model = input::device_handle(id);
     if let Some(endpoint) = current_endpoint(id) {
         let identity = endpoint.identity();
         let matches = model.as_ref().is_some_and(|dev| {
@@ -187,12 +178,12 @@ pub fn make_evdev_inode(id: u32) -> InodeRef {
         if matches || model.is_none() {
             return make_evdev_inode_for(endpoint);
         }
-        let _ = super::shared::unpublish_endpoint(id);
+        let _ = super::unregister_node(id);
     }
     let endpoint = match model {
-        Some(dev) => EvdevEndpoint::new(dev.device_key, dev.input_id, dev.evdev_id),
+        Some(dev) => EvdevEndpoint::from_device(dev),
         None => super::shared::test_endpoint(id, u32::MAX - id),
     };
-    assert!(super::shared::publish_endpoint(Arc::clone(&endpoint)));
+    assert!(super::publication::publish_endpoint(Arc::clone(&endpoint)));
     make_evdev_inode_for(endpoint)
 }

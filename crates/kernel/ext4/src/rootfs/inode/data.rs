@@ -53,10 +53,6 @@ pub(crate) struct Ext4FileData {
     /// The count is lifetime state, not another mapping or cache.
     pub(crate) dio_count: AtomicU64,
     pub(crate) dio_wait: WaitList,
-    /// One canonical completion list for this inode's polled direct reads.
-    /// The block device owns request completion; this list only lets the
-    /// filesystem's `iopoll` find its completed transfer.
-    pub(crate) dio_queue: sync::Spinlock<Vec<Arc<super::dio::DioState>>, sync::Inode>,
     /// Xattrs are loaded on first xattr/ACL access, not during pathname lookup.
     pub(crate) xattrs: Ext4XattrState,
 }
@@ -441,4 +437,22 @@ pub(crate) fn publish_size_max(inode: &Inode, size: u64) {
     }
     inode.i_size_fetch_max(published);
     d.frames.set_size(published);
+}
+
+#[cfg(not(target_os = "oxide-kernel"))]
+impl crate::rootfs::RootfsState {
+    /// Hosted observation of an actual outstanding transfer and exclusive
+    /// range admission. Neither observation changes the transfer count.
+    /// # C: O(1)
+    pub fn draining_dio_for_tests(&self, inode: &vfs::Inode) -> bool {
+        inode.private::<Ext4FileData>().is_some_and(|d| d.dio_count.load(Ordering::Acquire) != 0
+            && d.dio_admission.try_read().is_none())
+    }
+
+    /// Observe exclusive mapping ownership while the poll worker waits on quota.
+    /// # C: O(1)
+    pub fn mapping_excluded_for_tests(&self, inode: &vfs::Inode) -> bool {
+        inode.private::<Ext4FileData>().is_some_and(|d| d.frames.invalidate_lock.try_read().is_none())
+    }
+
 }

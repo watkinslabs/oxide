@@ -14,7 +14,7 @@ impl Mount {
 
 
     pub(crate) fn has_data_journal(&self) -> bool {
-        !self.behaviour().noload && self.sb.journal_inum != 0 && self.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0
+        self.journal_format.is_some()
     }
 
     /// Select the effective data mode for this inode. # C: O(1)

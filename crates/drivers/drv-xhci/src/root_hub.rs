@@ -93,7 +93,7 @@ fn service_port_change(controller: &Arc<Controller>, port: u8) -> Option<Arc<Usb
     let device = UsbDevice::new(controller, Box::new(address_port_device(controller.bdf, &mmio, &command, &dcbaa, irq, port)?));
     let mut state = controller.state.lock_bh::<XhciBh>();
     if state.devices.iter().any(|existing| existing.state.lock_bh::<XhciBh>().device.port() == port) {
-        crate::probe_input::remove_hid_input(&device.state.lock_bh::<XhciBh>());
+        crate::probe_input::remove_hid_input(&mut device.state.lock_bh::<XhciBh>());
         return None;
     }
     Some(add_usb_device(&mut state, device))

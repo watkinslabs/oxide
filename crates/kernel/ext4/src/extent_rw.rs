@@ -20,6 +20,7 @@
 // - shift: fallocate COLLAPSE_RANGE / INSERT_RANGE logical-block re-indexing.
 
 mod append;
+mod credits;
 mod collect;
 pub(crate) mod delalloc;
 mod convert;
@@ -34,6 +35,7 @@ mod shift;
 mod replay;
 pub(crate) use replay::LoggedExtent;
 mod zero;
+pub(crate) use zero::ZeroedBytes;
 mod truncate;
 mod write;
 mod prealloc;

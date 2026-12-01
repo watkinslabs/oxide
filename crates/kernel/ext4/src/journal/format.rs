@@ -45,6 +45,9 @@ impl JournalFormat {
         u32::try_from(blocks).map_err(|_| MountError::NoSpace)
     }
 
+    /// Physical full-log slots; fast-commit tail is excluded. # C: O(1)
+    pub(crate) fn usable_blocks(&self) -> u32 { self.maxlen.saturating_sub(self.fc_blocks).saturating_sub(self.first) }
+
     /// Apply first-mount negotiation after recovery; never change log geometry.
     /// # C: O(1)
     pub(super) fn configure(&self, header: &mut JournalSuperblock, raw: &mut [u8]) -> Result<bool, MountError> {

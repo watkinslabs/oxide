@@ -61,13 +61,23 @@ impl Mount {
     /// - `BlockIo` propagated from device errors
     /// # C: O(N staged) journal I/O; checkpoint I/O is owner-dependent
     pub fn commit_metadata(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
-        self.txn_acquire();
-        let result = match self.commit_metadata_deferred(staged) {
-            Ok(seq) => self.checkpoint_pending().map(|_| seq),
-            Err(error) => Err(error),
-        };
-        self.txn_release();
-        result
+        let _owner = self.begin_journal_commit().ok_or(MountError::BadBlock)?;
+        let _gate = self.lock_journal_updates();
+        self.check_journal_writable()?;
+        self.commit_batch_inner()?;
+        self.checkpoint_pending()?;
+        let credits = crate::JournalCredits::new(staged.len(), 0);
+        let scope = self.begin_sealed_journal(credits)?;
+        let result = self.publish_prepared_metadata(staged);
+        drop(scope);
+        result?;
+        let mut sequence = 0;
+        self.commit_running_with(|mount, blocks| {
+            sequence = mount.commit_metadata_deferred(blocks)?;
+            Ok(sequence)
+        })?;
+        self.checkpoint_pending()?;
+        Ok(sequence)
     }
 
     /// Write and durably publish a transaction while retaining its home
@@ -122,7 +132,7 @@ impl Mount {
         let bit64 = jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_64BIT != 0;
         let checksum_mode = jsb.checksum_mode();
         let async_commit = jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_ASYNC_COMMIT != 0;
-        let behaviour = self.opts().behaviour;
+        let behaviour = self.behaviour();
         if !revokes.is_empty() && jsb.feature_incompat & crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE == 0 {
             if jsb.block_type != 4 { return Err(MountError::UnsupportedFeature); }
             jsb.feature_incompat |= crate::jbd2::superblock::JBD2_INCOMPAT_REVOKE;

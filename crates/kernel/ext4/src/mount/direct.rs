@@ -50,6 +50,13 @@ impl Mount {
         if dev_bs == 0 || off % dev_bs != 0 || (src.len() as u64) % dev_bs != 0 {
             return Err(MountError::Inode(InodeError::BadLen));
         }
+        if !self.direct_overwrite(ino, off, src)? { self.write_at(ino, off, src)?; }
+        Ok(src.len())
+    }
+
+    /// # C: O(mapped runs + data I/O)
+    pub(crate) fn direct_overwrite(&self, ino: u32, off: u64, src: &[u8])
+        -> Result<bool, MountError> {
         let end = off.checked_add(src.len() as u64)
             .ok_or(MountError::Inode(InodeError::BadLen))?;
         let inode = self.read_inode(ino)?;
@@ -71,10 +78,9 @@ impl Mount {
                     .ok_or(MountError::Inode(InodeError::BadLen))?;
                 self.write_data_byte_range(self.inode_data_mode(inode.mode, inode.i_flags), byte_off, &src[source .. source + length])?;
             }
-            return Ok(src.len());
+            return Ok(true);
         }
-        self.write_at(ino, off, src)?;
-        Ok(src.len())
+        Ok(false)
     }
 }
 

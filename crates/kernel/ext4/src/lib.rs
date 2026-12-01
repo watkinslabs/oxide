@@ -111,3 +111,5 @@ impl WriteSource {
 impl Drop for WriteSource {
     fn drop(&mut self) { pmm::faultcost::restore_write_source(self.0); }
 }
+
+pub use mount::JournalCredits;

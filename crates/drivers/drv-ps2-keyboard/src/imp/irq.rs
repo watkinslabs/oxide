@@ -3,8 +3,6 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::scancode::decode_byte;
-
 use super::bringup::{
     set_controller_aux_irq, set_controller_irq, take_and_free_aux_vector,
     take_and_free_vector, take_and_mask_aux_pin, take_and_mask_pin,
@@ -21,6 +19,8 @@ pub(super) unsafe fn drain_irq() -> bool {
     if !present() || (!irq_enabled() && !AUX_IRQ_ENABLED.load(Ordering::Acquire)) {
         return false;
     }
+    let keyboard = super::keyboard::handle();
+    let mouse = super::mouse::handle();
     let mut n = 0u32;
     loop {
         // SAFETY: reading the i8042 status register (0x64) at CPL=0 has no side effect.
@@ -32,12 +32,10 @@ pub(super) unsafe fn drain_irq() -> bool {
         let byte = unsafe { inb(DATA) };
         if status & STS_AUX_DATA == 0 {
             if irq_enabled() {
-                if let Some((keycode, pressed)) = decode_byte(byte) {
-                    super::keyboard::report_key(keycode, pressed);
-                }
+                if let Some(handle) = &keyboard { super::keyboard::handle_byte(handle, byte); }
             }
         } else if AUX_IRQ_ENABLED.load(Ordering::Acquire) {
-            super::mouse::handle_aux_byte(byte);
+            if let Some(handle) = &mouse { super::mouse::handle_aux_byte(handle, byte); }
         }
         n += 1;
         if n >= DRAIN_MAX_BYTES {

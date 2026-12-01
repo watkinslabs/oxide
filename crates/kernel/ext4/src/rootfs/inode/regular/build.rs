@@ -1,5 +1,4 @@
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::AtomicU64;
 use vfs::inode::InodeBuilder;
 use vfs::inode_ops::mk_mode;
@@ -30,7 +29,6 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
         timestamp_staged: core::sync::atomic::AtomicBool::new(false), frames,
         swap_mutations: Arc::new(AtomicU64::new(0)), swap_wait: sched::live::WaitList::new(),
         dio_count: AtomicU64::new(0), dio_wait: sched::live::WaitList::new(),
-        dio_queue: sync::Spinlock::new(Vec::new()),
         xattrs: crate::rootfs::inode::data::Ext4XattrState::new() });
     let mapping: Arc<dyn AddressSpaceOps> = Arc::new(Ext4FileMapping { data: data.clone() });
     let weak_sb = data.st.sb.lock().clone();
