@@ -161,6 +161,15 @@ fn insert_full_when_no_slack() {
 }
 
 #[test]
+fn insert_refuses_an_existing_name_before_using_slack() {
+    let mut b = std::vec::Vec::new();
+    put(&mut b, 11, DT_DIR, b".", 0);
+    put(&mut b, 2, DT_DIR, b"..", 0);
+    put(&mut b, 12, DT_REG, b"fontconfig", 256 - 12 - 12);
+    assert_eq!(insert(&mut b, 13, DT_DIR, b"fontconfig"), Err(DirError::Exists));
+}
+
+#[test]
 fn insert_into_deleted_slot() {
     // Delete-marker entry (inode=0) with a wide rec_len that
     // suffices for the new entry verbatim.

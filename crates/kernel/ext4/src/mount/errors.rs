@@ -37,6 +37,7 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
     use vfs::VfsError as V;
     match error {
         MountError::NoSpace | MountError::DirFull => V::Enospc,
+        MountError::Dir(crate::dir::DirError::Exists) => V::Eexist,
         MountError::ReadOnly | MountError::JournalAborted => V::Erofs,
         MountError::NotDir => V::Enotdir,
         MountError::Inode(crate::InodeError::BadLen) | MountError::UnsupportedFeature => V::Einval,

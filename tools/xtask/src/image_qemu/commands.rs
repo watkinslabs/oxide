@@ -57,7 +57,7 @@ fn prepare_rootfs(rest: &[String], arch: &str) -> Result<std::path::PathBuf, u8>
     let id = parse_arg(rest, "--id");
     if let Some(ref id) = id { crate::buildns::validate(id)?; }
     let root = crate::buildns::blobs_dir(&repo, id.as_deref()).join(format!("root-{arch}.img"));
-    prepare_rootfs_in(skip, || crate::cmd_rootfs(rest), || crate::rootfs_disks::verify_cached_windows(&root))?;
+    prepare_rootfs_in(skip, || crate::cmd_rootfs(rest), || crate::rootfs_disks::verify_cached_rootfs(&root))?;
     Ok(repo)
 }
 
@@ -123,7 +123,7 @@ fn cmd_run_existing(rest: &[String], arch: &str) -> Result<(), u8> {
     let smp: u32 = parse_arg(rest, "--smp").and_then(|s| s.parse().ok()).unwrap_or(1);
     let repo = repo_root();
     let root = crate::buildns::blobs_dir(&repo, Some(&id)).join(format!("root-{arch}.img"));
-    crate::rootfs_disks::verify_cached_windows(&root)?;
+    crate::rootfs_disks::verify_cached_rootfs(&root)?;
     let iso = crate::buildns::iso_path(&repo, Some(&id), arch);
     if !iso.is_file() {
         eprintln!("xtask grub: prebuilt ISO not found at {}; run xtask image first", iso.display());

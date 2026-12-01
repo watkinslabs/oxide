@@ -30,7 +30,8 @@ impl PreparedDirInsert<'_, '_> {
                 return Err(MountError::BadChecksum);
             }
             let usable = crate::csum::dir_usable_len(&self.mount.sb, bytes.len());
-            dir::insert(&mut bytes[..usable], self.child, self.file_type, self.name).map_err(MountError::Dir)?;
+            dir::insert_matching(&mut bytes[..usable], self.child, self.file_type, self.name,
+                |entry| self.mount.names_equal(&self.parent, entry, self.name)).map_err(MountError::Dir)?;
             crate::csum::stamp_dirent_tail(&self.mount.sb, self.parent.ino, self.parent.generation, bytes);
         }
         Ok(())

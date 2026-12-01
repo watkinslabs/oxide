@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 
 use crate::dentry::Dentry;
 use crate::inode_ops::CreateCtx;
-use crate::namei::{path_lookup_owned_cred, vfs_create_at, Cred, LookupFlags, VfsPath};
+use crate::namei::{path_lookup_owned_cred, vfs_open_create_at, Cred, LookupFlags, VfsPath};
 use crate::types::{FileType, KResult, OpenFlags, VfsError};
 
 use super::FileCred;
@@ -73,7 +73,10 @@ pub fn kernel_open_at_root(
         Err(e) => {
             if !flags.contains(OpenFlags::O_CREAT) { return Err(e); }
             let ctx = CreateCtx { idmap: &crate::idmap::IDENTITY, cred: &cred, umask: 0 };
-            vfs_create_at(&parent, name, mode, &ctx)?
+            let (inode, dentry, _) = vfs_open_create_at(
+                &parent, name, mode, &ctx, flags.contains(OpenFlags::O_EXCL),
+            )?;
+            (inode, dentry)
         }
     };
 

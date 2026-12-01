@@ -6,7 +6,7 @@ use syscall::SyscallArgs;
 use syscall::errno::Errno;
 use crate::namei_common::{
     read_user_path, errno_from_vfs, strip_trailing_slash, resolve_create_parent_at,
-    render_child_path, parent_mount_readonly, drop_child_cache,
+    render_child_path, parent_mount_readonly,
 };
 
 #[cfg(feature = "debug-mount")]
@@ -80,32 +80,15 @@ pub fn sys_mkdirat(args: &SyscallArgs) -> i64 {
     if let Err(rv) = crate::landlock::check_parent(&parent,
         ::landlock::uapi::ACCESS_FS_MAKE_DIR) { return rv; }
     let cred = crate::pathresolve::current_cred();
-    if let Err(e) = vfs::may_create(parent.inode(), &cred) {
-        #[cfg(feature = "debug-eacces")]
-        if e == vfs::VfsError::Eacces {
-            crate::namei_common::trace_create_eacces(b"mkdirat", &p, parent.inode(), &cred);
-        }
-        let rv = errno_from_vfs(e);
-        #[cfg(feature = "debug-udevdb")]
-        crate::namei_common::trace_udevdb_path(b"mkdirat", &p, rv);
-        #[cfg(feature = "debug-mount")]
-        trace_runtime_dir("mkdirat_create_perm", raw, Some(&p), rv);
-        return rv;
-    }
     // Thread the mount idmap + caller cred + umask for the new dir's owner.
     let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: umask as u16 };
-    // D29: parent dir `i_rwsem` EXCLUSIVE across the backend mkdir (Linux
-    // `filename_create` → `->mkdir`); dropped before the dcache update below.
-    let r = { let _g = parent.inode().inode_lock(); parent.inode().mkdir_unchecked(&name, mode, &ctx) };
+    let r = vfs::vfs_mkdir_at(&parent, &name, mode, &ctx);
     match r {
-        Ok(inode) => {
+        Ok(_) => {
             #[cfg(feature = "debug-udevdb")]
             crate::namei_common::trace_udevdb_path(b"mkdirat", &p, 0);
             #[cfg(feature = "debug-mount")]
             trace_runtime_dir("mkdirat", raw, Some(&p), 0);
-            drop_child_cache(&parent, &name);
-            vfs::inode_created(parent.inode(), inode.inode(), &name);
-            vfs::fire_dirent_create(parent.inode(), &name, true);
             0
         }
         Err(e) => {

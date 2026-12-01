@@ -38,7 +38,7 @@ mod walk;
 mod tests;
 
 pub use lookup::{mount_target_from_resolved_path, mountpoint_lookup_at_root_cred, path_lookup, path_lookup_at_cred, path_lookup_owned_cred, mountpoint_lookup_owned_cred, path_lookup_at_root_cred, path_lookup_cred, path_lookup_path};
-pub use create::vfs_create_at;
+pub use create::{vfs_create_at, vfs_mkdir_at, vfs_open_create_at};
 pub use device_permission::{device_permission, may_open_dev_mount, may_open_dev, set_device_permission_hook, DevicePermissionHook};
 pub use permission::{generic_permission, generic_permission_idmapped, inode_permission, inode_permission_idmapped, may_open, may_open_at, may_open_idmapped,
                      set_inode_mac_hook, set_inode_create_hook, set_inode_instantiated_hook,

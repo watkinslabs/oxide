@@ -21,6 +21,8 @@ pub enum DirError {
     /// entry of the requested size; caller must allocate a new
     /// directory data block.
     Full,
+    /// `insert`: an active entry already has the requested name.
+    Exists,
     /// `remove`: target name was not in the block.
     NotFound,
 }
