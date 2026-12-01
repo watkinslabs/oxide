@@ -54,6 +54,20 @@ pub(crate) const fn previous_thread_context(thread: u32, process: u32) -> u32 {
     if thread != 0 { thread } else { get(process, CURRENT_PROCESS) | FLAG_PROCESS }
 }
 
+/// Thread override's offset in the TEB client-info block user32 shares:
+/// `{ msg_source: 8 bytes, recursion_count: u16 + pad, dpi_context: u32 }`.
+/// That word is the one owner of the thread context; zero means none.
+pub(crate) const THREAD_INFO_DPI_CONTEXT: u64 = 12;
+
+/// SetThreadDpiAwarenessContext against the thread's client-info word: the
+/// word to store and the previous context answered. A context carrying the
+/// process flag clears the override. Err carries the Win32 error. # C: O(1)
+pub(crate) const fn set_thread(thread: u32, process: u32, ctx: u32, system_dpi: u32) -> Result<(u32, u32), u32> {
+    if !is_valid(ctx, system_dpi) { return Err(ERROR_INVALID_PARAMETER); }
+    let word = if ctx & FLAG_PROCESS != 0 { 0 } else { ctx };
+    Ok((word, previous_thread_context(thread, process)))
+}
+
 /// The context a new top-level window is given from its creating thread's:
 /// a per-monitor context of any other version becomes per-monitor v1.
 /// # C: O(1)

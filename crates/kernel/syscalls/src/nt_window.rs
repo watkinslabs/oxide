@@ -173,7 +173,7 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win
     last_click: Option<ipc::win32_window::hardware::ClickRecord>,
     /// The 16-bit thunk-lock callback the client registered, and the
     /// per-thread DPI awareness contexts overriding the process one.
-    thunk_lock: u64, thread_dpi: Vec<(u64, u32)> }
+    thunk_lock: u64 }
 static GUI: Spinlock<Vec<GuiEntry>, GuiLockClass> = Spinlock::new(Vec::new());
 #[cfg(target_os = "oxide-kernel")]
 static USER_ATOMS: Spinlock<ipc::win32_window::UserAtomTable, GuiLockClass> = Spinlock::new(ipc::win32_window::UserAtomTable::new());
