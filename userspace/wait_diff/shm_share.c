@@ -420,6 +420,36 @@ static void anon_shared_drop(const char *test, int advice) {
     munmap(p, MEMFD_LARGE);
 }
 
+/* A pool replaced in place: the first segment is written (its pages are
+ * faulted in), detached, and a new segment is attached at the same address.
+ * The detach must take the old translations with it, so the writer's bytes
+ * reach the new segment and a reader of the new segment sees them. */
+static void sv_reattach_same_address(void) {
+    struct sv s = { .len = IMG_A_BYTES, .seed = 13 };
+    struct peer pr;
+    int old = shmget(IPC_PRIVATE, s.len, IPC_CREAT | SHARE_MODE);
+    unsigned char *p = old < 0 ? (void *)-1 : shmat(old, NULL, 0);
+    if (p == (void *)-1) { out("shm_share", "sysv_reattach_same_address", "seen=setup_failed"); if (old >= 0) shmctl(old, IPC_RMID, NULL); return; }
+    fill(p, s.len, 11);
+    shmdt(p);
+    shmctl(old, IPC_RMID, NULL);
+    s.id = shmget(IPC_PRIVATE, s.len, IPC_CREAT | SHARE_MODE);
+    unsigned char *q = s.id < 0 ? (void *)-1 : shmat(s.id, p, 0);
+    if (q == (void *)-1 || q != p) {
+        out("shm_share", "sysv_reattach_same_address", "seen=setup_failed");
+        if (q != (void *)-1) shmdt(q);
+        if (s.id >= 0) shmctl(s.id, IPC_RMID, NULL);
+        return;
+    }
+    fill(q, s.len, s.seed);
+    if (!spawn(&pr, sv_reader, &s)) { out("shm_share", "sysv_reattach_same_address", "seen=setup_failed"); shmdt(q); shmctl(s.id, IPC_RMID, NULL); return; }
+    get1(pr.from_child);
+    put1(pr.to_child);
+    out("shm_share", "sysv_reattach_same_address", "seen=%s", finish(&pr));
+    shmdt(q);
+    shmctl(s.id, IPC_RMID, NULL);
+}
+
 void probe_shm_share(void) {
     long ps = sysconf(_SC_PAGESIZE);
     if (ps <= 0) { out("shm_share", "setup", "pagesize=none"); return; }
@@ -430,6 +460,7 @@ void probe_shm_share(void) {
     sv_suballoc();
     sv_fork_mprotect();
     sv_resize();
+    sv_reattach_same_address();
     memfd_scm();
 #ifdef MADV_PAGEOUT
     anon_shared_drop("anon_shared_pageout", MADV_PAGEOUT);
