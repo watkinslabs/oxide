@@ -7,7 +7,8 @@ mod common;
 use alloc::string::String;
 use common::{crash::{CrashDisk, CrashPoint}, fsck::e2fsck_clean};
 use ext4::Mount;
-use std::{fs, process::Command, sync::atomic::{AtomicU32, Ordering}};
+use std::{fs, process::Command, sync::{Arc, atomic::{AtomicU32, Ordering}}};
+use vfs::fs::FileSystem;
 
 const SECTOR: u32 = 512;
 const IMAGE_BYTES: u64 = 32 * 1024 * 1024;
@@ -19,6 +20,10 @@ impl Drop for TempImage {
 }
 
 fn format_bigalloc() -> Vec<u8> {
+    format_bigalloc_with_quota(false)
+}
+
+fn format_bigalloc_with_quota(quota: bool) -> Vec<u8> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let path = std::env::temp_dir().join(format!("oxide-bigalloc-{}-{}.img",
         std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
@@ -26,14 +31,52 @@ fn format_bigalloc() -> Vec<u8> {
     let file = fs::File::create_new(&image.0).expect("create private BIGALLOC image");
     file.set_len(IMAGE_BYTES).expect("size BIGALLOC image");
     drop(file);
+    let features = if quota {
+        "none,extent,64bit,filetype,bigalloc,metadata_csum,has_journal,extra_isize,quota,project"
+    } else { "none,extent,64bit,filetype,bigalloc,metadata_csum,has_journal" };
+    let extended = if quota {
+        "quotatype=prjquota,lazy_itable_init=0,lazy_journal_init=0"
+    } else { "lazy_itable_init=0,lazy_journal_init=0" };
     let output = Command::new("mke2fs").args([
         "-q", "-F", "-t", "ext4", "-b", "4096", "-C", "16384",
-        "-g", "4096", "-N", "256", "-m", "0", "-O",
-        "none,extent,64bit,filetype,bigalloc,metadata_csum,has_journal", "-E",
-        "lazy_itable_init=0,lazy_journal_init=0",
+        "-g", "4096", "-N", "256", "-I", "256", "-m", "0", "-O",
+        features, "-E", extended,
     ]).arg(&image.0).output().expect("mke2fs required for BIGALLOC fixture");
     assert!(output.status.success(), "mke2fs: {}", String::from_utf8_lossy(&output.stderr));
     fs::read(&image.0).expect("read BIGALLOC fixture")
+}
+
+#[test]
+fn bigalloc_hidden_project_quota_charges_and_releases_one_cluster() {
+    common::boot_hosted_pmm();
+    let disk = CrashDisk::new(&format_bigalloc_with_quota(true), SECTOR);
+    let mount = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("open quota BIGALLOC image");
+    let fs: Arc<dyn FileSystem> = mount.clone();
+    let root = fs.root();
+    let sb = common::realize_sb_result(fs, root, 0xE471_B1A0, String::from("ext4"))
+        .expect("realize quota BIGALLOC superblock");
+    let kind = vfs::QuotaType::Project;
+    assert!(sb.s_dquot.is_enabled(kind));
+    let qid = vfs::Kqid::project(0);
+    let inode = mount.state().create_at(b"/quota-cluster", 0o644).unwrap();
+    let ino = inode.ino() as u32;
+    let before = vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace;
+    let bs = mount.state().mount.sb.block_size as usize;
+    let cluster_bytes = u64::from(mount.state().mount.sb.cluster_size);
+    let file = mount.state().wrap_file(ino).unwrap();
+    assert_eq!(file.write(0, &vec![0x63; bs]).unwrap(), bs);
+    file.i_mapping().unwrap().writeback().unwrap();
+    let raw = mount.state().mount.read_inode(ino).unwrap();
+    assert_eq!(raw.i_blocks as u64 * 512, cluster_bytes);
+    assert_eq!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace - before, cluster_bytes);
+
+    mount.state().mount.punch_hole_inode(ino, 0, bs as u64).unwrap();
+    assert_eq!(mount.state().mount.read_inode(ino).unwrap().i_blocks, 0);
+    assert_eq!(vfs::quota_getquota(&sb, qid).unwrap().dqb_curspace, before);
+    drop(file);
+    drop(sb);
+    drop(mount);
+    assert_eq!(e2fsck_clean(&disk.snapshot()), Some(true));
 }
 
 #[test]

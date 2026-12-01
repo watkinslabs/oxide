@@ -6,7 +6,7 @@ Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem
 
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 11 adapted, 15 partial | 0 in the mapped hosted cases | 310 unmapped; 2 adapted allocation geometries need eight-block-cluster qualification on the admitted BIGALLOC path |
+| Linux ext4 KUnit registrations | 350 across 23 objects | 14 direct, 12 adapted, 15 partial | 0 in the mapped hosted cases | 309 unmapped; allocator conformance now exercises one-block and eight-block allocation units at all three mapped block sizes |
 | ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
@@ -73,7 +73,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Open | C1583 | inline | 11 | Unmapped. |
 | Active | C1583 | inode | 26 | Three mapped cases cover timestamp codecs and inode checksum fields on multiple slot formats. Special-file and hard-link timestamp semantics have separate image tests. |
 | Open | C1583 | ioctl | 6 | Unmapped. |
-| Active | C1583 | mballoc | 32 | Two adapted allocation/free cases at 1, 4 and 64 KiB blocks. BIGALLOC mutation/recovery is present; exact eight-block-cluster case mapping remains KI-0938. |
+| Focused pass | F1623 | mballoc | 32 | Independently authored allocation/free cases pass at 1, 4 and 64 KiB blocks with one-block and eight-block allocation units; four-group wraparound, exhaustion, disjoint release, reopen, counters and e2fsck agree. |
 | Open | C1583 | migrate | 11 | Unmapped. |
 | Open | C1583 | mmp | 6 | Unmapped. |
 | Open | C1583 | move_extent | 6 | Unmapped. |
@@ -100,7 +100,7 @@ The full-image cleanup cases also verify that failed allocation across a preexis
 |---|---|
 | Root search, multilevel navigation, extent precaching, hole/last-leaf queries, FIEMAP and ES cache | The block lookup API returns physical mappings or a hole. The Linux cases also inspect the nearest path, cached holes and delayed ranges, index traversal, FIEMAP cache flags and xattr extents. |
 | Leaf split, index split | Check the exact parent keys, leaf partition sizes and metadata block counts after the specified insertion sequence. Oxide currently splits overflowing record vectors at their midpoint. |
-| Partial-cluster removal, implied-cluster allocation, cluster mapping | Admitted BIGALLOC media now covers implied mapping and partial-cluster retention/release. Exact upstream case parameters and both-guest qualification remain. |
+| Partial-cluster removal, implied-cluster allocation, cluster mapping | Admitted BIGALLOC media covers implied mapping and partial-cluster retention/release. Exact eight-block allocator parameters pass; both-guest qualification remains. |
 | Abutting-neighbor conversion | Transfer just the written edge to its initialized neighbor. The upstream case also disables small-range zeroout through the superblock setting. |
 | Extent shift | Check overlap rejection and logical-overflow rejection at the raw directional-shift entry. Successful user-visible shifts have separate coverage. |
 | Extent swap | Atomically exchange both inodes’ physical subranges and set the donor unwritten state. |
@@ -165,7 +165,7 @@ Linux and B3641 both kept the calling process in a renamed directory. Before B36
 | Discover and mount a block device | Current x86 guest stat reports root 253:0 and home 253:16, agreeing with mountinfo and /dev/vda and /dev/vdb. Boot and normal mounts use backing-device identity. KI-0945 verified on merged 749e9383d; external B3661-root-home-devices.log. | Audit pseudo superblock keys separately (KI-0946). |
 | Mount an already-mounted device | Shared superblock registry serializes device construction. Fifteen focused tests and the paired detach/reuse guest case passed; aliases retain independent mount identities. | Repeat failure/concurrent teardown with queued and in-flight I/O. |
 | Read-only mount, remount and options | Source inspection found a writable default in first-time disk construction. Existing mount parameter gaps are recorded in KI-0094. | Compare disk writes on clean and dirty first-time read-only mounts, then RO/RW transitions, conflicting aliases and rejected options. |
-| Allocate, grow, punch and reclaim | Regressions cover unwritten ranges, sparse growth, short symlink eviction, empty extent roots, obsolete extent-tree blocks, and independent four-block-cluster BIGALLOC mutation/replay. | Match the upstream eight-block-cluster parameters, fragmented short allocation and boot-time block accounting (KI-0938, KI-0007, KI-0100, KI-0024). |
+| Allocate, grow, punch and reclaim | Regressions cover unwritten ranges, sparse growth, short symlink eviction, empty extent roots, obsolete extent-tree blocks, independent four-block-cluster mutation/replay/quota, and eight-block allocator geometries. | Fragmented short allocation and boot-time block accounting remain (KI-0007, KI-0100, KI-0024). |
 | Create, link, rename and unlink | Guest checks cover statx, times and symlink cleanup. Hosted tests cover signed and folded hashes. New directory block reuse was repaired on main. | Port directory, namei and orphan registrations. Verify open-unlinked files, rename and orphan recovery across forced restart. |
 | Share buffered and mapped data | Reads could see stale bytes after disk zeroing. A read-first shared mapping could admit writes without recording modification time. Corrected paths pass zero-range and both mapped cases. Regular ext4 files attach the inode mapping. | Exercise truncate, concurrent writers, fsync and independent mappings. The separate fallback for files lacking an inode mapping has no observed double ownership on regular ext4. DAX still needs live validation (KI-0111). |
 | File and filesystem sync | Regular-file `ext4_sync_file` drains the inode mapping and calls `Mount::commit_batch_for` with that inode’s dirty generation. `Ext4SuperOps::sync_fs` selects this mount’s dirty frames, starts the batch on the first pass, and waits for checkpoint and the configured barrier on the second. `commit_timer::tick` shares the mount transaction owner. Hosted controls include [file fsync](../crates/kernel/ext4/tests/fsync_commit_image.rs) and [syncfs persistence](../crates/kernel/ext4/tests/batch_syncfs_persists_image.rs). | Compare syscall return, durable bytes and barrier errors on the same device model. Journal throughput remains in KI-0303. |
@@ -452,7 +452,7 @@ The external scripts specify observable behavior. The table assigns each numbere
 | ext4/ cases | Native assertion and production owner | Rust test fixture or missing capability |
 |---|---|---|
 | 001 | Exercise ZERO_RANGE on holes, unwritten and written extents. Check bytes at the edges, extent state and EOF via the mounted file. | `zero_range_image`, `unwritten_convert_image`, VFS fallocate |
-| 003, 058 | Exercise multi-block allocator normalization on BIGALLOC and allocation pressure in groups of 256 blocks respectively. Remount and verify allocated blocks and counters. | `mballoc_conformance`, `balloc_image`. Cluster-aware allocation is present; 003 still needs its exact independently authored eight-block-cluster mapping. |
+| 003, 058 | Exercise multi-block allocator normalization on BIGALLOC and allocation pressure in groups of 256 allocation units respectively. Remount and verify allocated blocks and counters. | `mballoc_conformance`, `balloc_image`. Independently authored one-block/eight-block cases pass all three mapped block sizes with reopen, counters and e2fsck. |
 | 004, 023 | Restore a stream dump of a populated filesystem and compare both namespaces. Separately verify that a metadata-rich populated image can be saved, checked and reopened. | Mounted-file creation, attributes, read and readdir plus external dump/restore and e2fsprogs oracles. |
 | 005 | Request extent-to-indirect migration of a file with an initial hole. Verify the map and file contents across success or refusal. | `fs_ioc_flags_image`, VFS fileattr, `extent_rw/legacy` |
 | 006 | Populate a checksummed disk, apply reproducible corruptions, exercise mount and file operations, then check repair convergence and exercise the repaired image. | `csum_image`, `e2fsck_image`. Retain mutation locations and expected outcomes per input. |

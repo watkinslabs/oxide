@@ -212,9 +212,13 @@ Independent 32 MiB media formatted by stock `mke2fs` with 4 KiB blocks,
 write/punch/release, external xattr allocation/removal, external extent-leaf
 allocation/collapse, reopen and stock `e2fsck`. A separate power cut after
 journal publication proves replay of the mapped cluster and absence of orphaned
-PA tails. Focused evidence is 27/27 PA tests and 2/2 BIGALLOC image tests.
-Remaining qualification is quota-enabled BIGALLOC media, broader feature
-combinations, malformed/large geometries and both production guests; those are
+PA tails. Focused evidence is 27/27 PA tests, 3/3 BIGALLOC image tests and 2/2
+allocator-conformance tests. The latter exercises four groups at 1 KiB, 4 KiB
+and 64 KiB block sizes with both one-block and eight-block allocation units,
+exhaustion, wraparound, disjoint release, reopen and stock e2fsck. Hidden
+project quota charges and releases exactly one physical cluster on independent
+BIGALLOC media. Remaining qualification is broader feature combinations,
+malformed/large geometries and both production guests; those are
 qualification gaps, not alternate ownership implementations.
 
 | Status | Branch | Surface | Present / gap / required proof |
@@ -225,7 +229,7 @@ qualification gaps, not alternate ownership implementations.
 | PARTIAL | B3669-shared-metadata-rollback | Fast-commit recovery/emission, external journal | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission/owner must be fully classified, not inferred from recovery code |
 | PARTIAL | B3669-shared-metadata-rollback | Xattrs/EA inode, ACL, user/group/project quota, orphan chain/file | Readers and owners exist; operation-level publication/cleanup/accounting and cache coherence remain incomplete |
 | PARTIAL | B3669-shared-metadata-rollback | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist; host tests are not production DMA/IRQ/lifetime proof; DAX SMP=2 and ARM final runtime gaps remain |
-| FOCUSED PASS / QUALIFICATION OPEN | C1601-ext4-bigalloc-cluster-geometry | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata and journal replay pass independent mke2fs/e2fsck media; quota-enabled media, broader combinations, large/malformed geometry and both guests remain |
+| FOCUSED PASS / QUALIFICATION OPEN | F1623-ext4-bigalloc-case-parity | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata, hidden project quota, journal replay and exact eight-block allocator geometries pass independent mke2fs/e2fsck media; broader combinations, large/malformed geometry and both guests remain |
 | MISSING | B3669-shared-metadata-rollback | Encryption, verity, MMP | Absent from supported writable feature surface; require encryption / verified-data / multiple-mount-protection owners. Explicit refusal prevents false support but does not meet full compatibility |
 | UNCLASSIFIED | B3669-shared-metadata-rollback | Resize, atomic writes, remaining ioctl/mount-option combinations | Inventory actual user entrypoints and feature/config-dependent Linux behavior; name backend and proof or retain missing status. Do not claim absent merely from a keyword scan |
 
