@@ -99,10 +99,14 @@ impl WindowManager {
         if record.owner_tid != tid { return Err(WindowError::WrongThread); }
         let previous = record.visible;
         let previous_style = record.style;
+        // Hiding reveals what the window covered: capture it while still shown.
+        let exposure = if previous && !visible { Some(self.visible_snapshot(id)?) } else { None };
         let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
         if visible { record.style |= WS_VISIBLE; } else { record.style &= !WS_VISIBLE; }
         if previous == visible { return Ok(previous); }
         record.visible = visible;
+        // Committed visibility stands even if exposure cannot allocate.
+        if let Some(old) = exposure { let _ = self.expose_window(id, &old, false); }
         if visible {
             let area = self.rect(id);
             if area.is_some_and(|rect| rect.right > rect.left && rect.bottom > rect.top) {
@@ -179,7 +183,14 @@ impl WindowManager {
     /// Destroy a window subtree, children before their parent, as required by
     /// the Win32 window lifetime contract. # C: O(N_windows²)
     pub fn destroy(&mut self, id: WindowId) -> Result<WindowRecord, WindowError> {
-        if self.get(id).is_none() { return Err(WindowError::NoSuchWindow); }
+        let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        // Hide before destroying children: the parent repaints what the window
+        // covered, and descendants of a hidden window expose nothing.
+        if record.visible {
+            let old = self.visible_snapshot(id)?;
+            if let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) { record.visible = false; record.style &= !WS_VISIBLE; }
+            let _ = self.expose_window(id, &old, false);
+        }
         let children: Vec<WindowId> = self.windows.iter().filter_map(|(window, record)| (record.parent == Some(id)).then_some(*window)).collect();
         for child in children { let _ = self.destroy(child); }
         self.remove_window(id)
