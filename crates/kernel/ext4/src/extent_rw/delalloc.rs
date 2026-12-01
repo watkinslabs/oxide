@@ -118,7 +118,7 @@ impl<'a> Conversion<'a> {
     pub(crate) fn alloc_data(&self, ino: u32, logical: u32, hint: u32) -> Result<u64, MountError> {
         let mut flags = self.mount.data_reserve_flags(ino);
         flags.delayed = self.credit(logical, 1);
-        let block = self.mount.alloc_block_flags(hint, flags)?;
+        let block = self.mount.alloc_extent_data_block_flags(ino, logical, hint, flags)?;
         self.planned(logical, 1);
         Ok(block)
     }

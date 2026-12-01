@@ -31,7 +31,8 @@ impl Mount {
         let flags = inode.i_flags | add_flags;
         raw[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
         let new_size = inode.size.checked_add(bs).ok_or(MountError::BadBlock)?;
-        let physical = self.alloc_block_flags(self.group_of_block(self.resolve_pblock(&inode, 0)?),
+        let physical = self.alloc_extent_data_block_flags(
+            ino, logical, self.group_of_block(self.resolve_pblock(&inode, 0)?),
             self.data_reserve_flags(ino))?;
         prepared.push(StagedBlock { target_lba: physical, data: data.to_vec() });
         self.insert_logical_block_with_metadata(ino, &mut raw, offset, logical, &[],

@@ -122,7 +122,10 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 m.alloc_data_with_prealloc(stream_ino, hint, reserve_count, flags, goal_phys,
                     crate::balloc::prealloc::PreallocRequest { owner, logical: start as u32,
                         offset, requested: count })
-            } else { m.alloc_data_blocks_best_effort(stream_ino, hint, reserve_count, flags, goal_phys) }
+            } else {
+                m.alloc_data_blocks_best_effort(
+                    stream_ino, hint, reserve_count, flags, goal_phys, allocation_start as u32)
+            }
         };
         let mut allocated = allocation(reserve_count, normalized_prefix as u32);
         if matches!(&allocated, Err(MountError::NoSpace)) && group_prealloc {

@@ -159,6 +159,15 @@ debugfs/e2fsck and adapted mballoc/extent cases. Enabling the feature before
 those owners migrate is prohibited because it would reinterpret cluster bits
 as blocks and corrupt media.
 
+Linux mballoc marks the complete normalized cluster grant in the durable
+bitmap and makes its inode/locality PA the owner of already-allocated space.
+The inherited Oxide PA model instead leaves unused PA blocks clear on disk and
+hides them only with an in-memory reservation mask. That is an identified
+semantic divergence, not a second mode to preserve. C1601 keeps clustered PA
+admission closed while migrating the PA claim/discard lifecycle to Linux's
+allocated-cluster ownership; the ordinary allocator now carries the logical
+cluster offset and converts bitmap/counter changes in cluster units.
+
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
 | PARTIAL | B3669-shared-metadata-rollback | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |

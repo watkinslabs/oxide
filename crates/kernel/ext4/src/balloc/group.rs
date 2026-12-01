@@ -7,9 +7,19 @@ impl Mount {
     /// A normalized grant reserves its unused tail in the allocator view while
     /// publishing only the requested prefix in the disk bitmap.
     /// # C: O(blocks in group + grant)
-    pub(super) fn try_alloc_run_in_group_reserved(&self, group: u32, count: u32, goal_phys: Option<u64>,
-        best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool) -> Result<Option<Vec<u64>>, MountError>
+    pub(super) fn try_alloc_run_in_group_reserved(
+        &self, group: u32, count: u32, goal_phys: Option<u64>, logical_start: Option<u32>,
+        best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool,
+    ) -> Result<Option<Vec<u64>>, MountError>
     {
+        // Cluster-backed preallocation needs a distinct owner: its bitmap bit
+        // is already allocated, unlike the current free-bitmap PA contract.
+        // Keep admission closed until that owner is installed.
+        if self.sb.has_bigalloc() && pa.is_some() { return Err(MountError::UnsupportedFeature); }
+        let logical_offset = logical_start.map_or(0, |logical|
+            self.sb.block_cluster_offset(u64::from(logical)));
+        let wanted_clusters = self.sb.request_clusters(logical_offset, count)
+            .ok_or(MountError::BadBlock)?;
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
         let _group_guard = unsafe { group_lock.lock() };
@@ -17,7 +27,7 @@ impl Mount {
         let _gdt_guard = unsafe { self.gdt_lock.lock() };
         let mut gdt_bytes = self.read_gdt_bytes()?;
         let gd_orig = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
-        let floor = if best_effort { 1 } else { count };
+        let floor = if best_effort { 1 } else { wanted_clusters };
         if gd_orig.free_clusters_count < floor { return Ok(None); }
         let bbm_byte_off = gd_orig.block_bitmap * (self.sb.block_size as u64);
         let uninit = gdt::block_uninit(&gdt_bytes, group, &self.sb);
@@ -35,27 +45,32 @@ impl Mount {
         // The bitmap contains durable claims, including a data PA currently
         // being inserted. Only the scan copy needs the reservation mask.
         self.mask_allocation_reservations(group, &mut bitmap);
-        let blocks = self.blocks_in_group(group);
-        let stripe = self.behaviour().stripe;
+        let clusters = self.sb.clusters_in_group(group);
+        let stripe = self.sb.blocks_to_clusters_ceil(u64::from(self.behaviour().stripe)) as u32;
         let first_phys = group_first_block(&self.sb, group);
+        let first_cluster = self.sb.block_to_cluster(first_phys);
         let goal_bit = goal_phys.and_then(|phys| {
-            let bit = phys.checked_sub(first_phys)?;
-            (bit < u64::from(blocks)).then_some(bit as u32)
+            let cluster = self.sb.block_to_cluster(phys);
+            let bit = cluster.checked_sub(first_cluster)?;
+            (bit < u64::from(clusters)).then_some(bit as u32)
         });
         let goal = goal_bit.and_then(|bit| find_goal_run(
-            &bitmap, blocks, count, first_phys, bit, stripe));
-        let aligned = if goal.is_none() && count >= stripe && stripe > 1 {
-            find_contiguous_run(&bitmap, blocks, count, first_phys, Some(stripe))
+            &bitmap, clusters, wanted_clusters, first_cluster, bit, stripe));
+        let aligned = if goal.is_none() && wanted_clusters >= stripe && stripe > 1 {
+            find_contiguous_run(&bitmap, clusters, wanted_clusters, first_cluster, Some(stripe))
         } else { None };
-        let start = goal.or(aligned).or_else(|| find_contiguous_run(&bitmap, blocks, count, first_phys, None));
-        let (start, count) = match start {
-            Some(start) => (start, count),
-            None if best_effort => match find_longest_run(&bitmap, blocks, count) {
+        let start = goal.or(aligned).or_else(||
+            find_contiguous_run(&bitmap, clusters, wanted_clusters, first_cluster, None));
+        let (start, allocated_clusters) = match start {
+            Some(start) => (start, wanted_clusters),
+            None if best_effort => match find_longest_run(&bitmap, clusters, wanted_clusters) {
                 Some(found) => found,
                 None => return Ok(None),
             },
             None => return Ok(None),
         };
+        let count = self.sb.blocks_in_cluster_grant(logical_offset, allocated_clusters)
+            .ok_or(MountError::BadBlock)?.min(count);
         let offset = pa.map_or(0, |request| {
             if count >= request.offset.saturating_add(request.requested) { request.offset } else { 0 }
         });
@@ -70,14 +85,22 @@ impl Mount {
             )),
             _ => None,
         };
-        for bit in start + offset..start + offset + used { disk_bitmap[bit as usize >> 3] |= 1u8 << (bit & 7); }
+        let bitmap_used = if self.sb.has_bigalloc() { allocated_clusters } else { used };
+        let bitmap_start = if self.sb.has_bigalloc() { start } else { start + offset };
+        for bit in bitmap_start..bitmap_start + bitmap_used {
+            disk_bitmap[bit as usize >> 3] |= 1u8 << (bit & 7);
+        }
         let mut gd = gd_orig;
-        gd.free_clusters_count = gd.free_clusters_count.saturating_sub(used);
+        gd.free_clusters_count = gd.free_clusters_count.checked_sub(bitmap_used)
+            .ok_or(MountError::BadBlock)?;
         gdt::write_descriptor_counters(&mut gdt_bytes, group, &self.sb, &gd)?;
         crate::csum::set_block_bitmap_csum(&self.sb, &mut gdt_bytes, group, &disk_bitmap);
         gdt::on_block_allocated(&mut gdt_bytes, group, &self.sb);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap, FreeCount::Blocks(-i64::from(used)), None)?;
+        let allocated_blocks = bitmap_used.checked_mul(self.sb.cluster_ratio)
+            .ok_or(MountError::BadBlock)?;
+        self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
+            FreeCount::Blocks(-i64::from(allocated_blocks)), None)?;
         if let Some(request) = pa {
             use super::prealloc::{PreallocOwner, InodePrealloc, GroupPrealloc};
             let prefix: Vec<_> = (0..offset).map(|n| first_phys + u64::from(start + n)).collect();
@@ -101,6 +124,10 @@ impl Mount {
         }
         self.flush_pending_tx()?;
         if indexed { self.update_group_summary(group, &disk_bitmap); }
-        Ok(Some((0..count).map(|n| first_phys + u64::from(start + n)).collect()))
+        let grant_start = first_phys
+            .checked_add(u64::from(start) * u64::from(self.sb.cluster_ratio))
+            .and_then(|block| block.checked_add(u64::from(logical_offset)))
+            .ok_or(MountError::BadBlock)?;
+        Ok(Some((0..count).map(|n| grant_start + u64::from(n)).collect()))
     }
 }

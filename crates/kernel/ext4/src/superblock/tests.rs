@@ -128,7 +128,11 @@
         assert_eq!(sb.block_to_cluster(17), 2);
         assert_eq!(sb.cluster_to_block(2), 16);
         assert_eq!(sb.block_cluster_offset(17), 1);
+        assert_eq!(sb.cluster_start_block(17), 16);
         assert_eq!(sb.blocks_to_clusters_ceil(17), 3);
+        assert_eq!(sb.request_clusters(1, 8), Some(2));
+        assert_eq!(sb.blocks_in_cluster_grant(1, 2), Some(15));
+        assert_eq!(sb.request_clusters(8, 1), None);
     }
 
     #[test]

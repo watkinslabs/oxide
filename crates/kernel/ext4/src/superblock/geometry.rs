@@ -40,6 +40,27 @@ impl Superblock {
         (block as u32) & (self.cluster_ratio - 1)
     }
 
+    /// First block of the allocation cluster containing `block`. # C: O(1)
+    pub fn cluster_start_block(&self, block: u64) -> u64 {
+        block & !u64::from(self.cluster_ratio - 1)
+    }
+
+    /// Allocation clusters required for a block request beginning `offset`
+    /// blocks into a cluster. This is Linux's `EXT4_NUM_B2C(offset + len)`
+    /// request normalization. # C: O(1)
+    pub fn request_clusters(&self, offset: u32, blocks: u32) -> Option<u32> {
+        if offset >= self.cluster_ratio { return None; }
+        offset.checked_add(blocks)
+            .map(|span| span.div_ceil(self.cluster_ratio))
+    }
+
+    /// Usable requested blocks in a cluster grant after its leading logical
+    /// offset. # C: O(1)
+    pub fn blocks_in_cluster_grant(&self, offset: u32, clusters: u32) -> Option<u32> {
+        if offset >= self.cluster_ratio { return None; }
+        clusters.checked_mul(self.cluster_ratio)?.checked_sub(offset)
+    }
+
     /// Number of allocation clusters represented by one group's bitmap.
     /// The last group may be partial. # C: O(1)
     pub fn clusters_in_group(&self, group: u32) -> u32 {

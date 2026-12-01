@@ -205,7 +205,8 @@ impl Mount {
 
         let phys = match *data_block {
             Some(phys) => phys,
-            None => match self.alloc_block_flags(hint_group, self.data_reserve_flags(ino)) {
+            None => match self.alloc_extent_data_block_flags(
+                ino, logical, hint_group, self.data_reserve_flags(ino)) {
                 Ok(phys) => { *data_block = Some(phys); phys },
                 Err(e) => {
                     return Err(self.rollback_i_blocks_delta64(ino, data_charged, prev_i_blocks, e));
