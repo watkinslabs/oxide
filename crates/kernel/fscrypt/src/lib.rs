@@ -50,6 +50,7 @@
 //! - `symlink`:  an encrypted link's stored target.
 //! - `inherit`:  what a new file takes, and what an existing one may be.
 //! - `inline`:   choosing the block layer to encrypt file contents instead.
+//! - `mount`:    shared dummy-policy parsing and its per-boot test key.
 
 extern crate alloc;
 
@@ -76,6 +77,7 @@ pub mod name;
 pub mod symlink;
 pub mod inherit;
 pub mod inline;
+pub mod mount;
 
 pub use inode::Info;
 pub use key::MasterKey;

@@ -17,12 +17,12 @@ pub(crate) enum JournalTarget {
     Path(String),
 }
 
-/// On-disk quota-relevant feature bits of the filesystem being mounted.
-/// `quota` = kernel-owned hidden quota inodes; `project` = project id field.
+/// On-disk feature bits consulted by mount-option admission.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FsQuotaFeatures {
+pub struct Ext4Features {
     pub quota: bool,
     pub project: bool,
+    pub encrypt: bool,
 }
 
 /// Quota-family options parsed out of one mount/remount data string.
@@ -58,6 +58,13 @@ pub struct Ext4MountOpts {
     pub(crate) data_specified: bool,
     pub(crate) delalloc_specified: bool,
     pub(crate) journal_target: Option<JournalTarget>,
+    /// Shared fscrypt dummy policy requested by this mount operation.
+    pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
+    /// Route encrypted file contents through blk-crypto when supported.
+    pub inlinecrypt: bool,
+    /// This context belongs to a remount, where Linux only permits an
+    /// identical dummy policy to be restated.
+    pub(crate) reconfigure: bool,
 }
 
 impl Ext4MountOpts {
@@ -102,6 +109,10 @@ pub struct Ext4SbOpts {
     /// consumer reads them from the mounted filesystem's option state, so a
     /// remount cannot leave two copies disagreeing.
     pub behaviour: Ext4Behaviour,
+    /// Canonical mount-wide dummy policy; inode contexts merely inherit it.
+    pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
+    /// Canonical choice of contents-encryption implementation.
+    pub inlinecrypt: bool,
 }
 
 impl Ext4SbOpts {

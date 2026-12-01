@@ -84,17 +84,13 @@ impl<S: SectorSource> Volume<S> {
     }
     /// A nonce for a newly encrypted inode.
     ///
-    /// Derived from the volume's own identity and the inode number rather
-    /// than from a generator this crate does not have, so two inodes on one
-    /// volume never share one and two volumes never produce the same pair.
+    /// Linux requires fresh randomness, not a merely unique deterministic
+    /// value: revealing one nonce must not reveal another.
     /// # C: O(1)
     pub(crate) fn fresh_nonce(&self, ino: u32) -> [u8; crypto::uapi::FILE_NONCE_SIZE] {
+        let _ = ino;
         let mut n = [0u8; crypto::uapi::FILE_NONCE_SIZE];
-        for (i, b) in n.iter_mut().enumerate() {
-            *b = self.sb.uuid.get(i).copied().unwrap_or(0)
-                ^ (ino.rotate_left(i as u32 * 5) as u8)
-                ^ (self.cp.version as u8);
-        }
+        crng::fill(&mut n);
         n
     }
 

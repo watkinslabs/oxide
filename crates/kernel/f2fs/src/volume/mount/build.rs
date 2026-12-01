@@ -83,6 +83,10 @@ impl<S: SectorSource> Volume<S> {
         let lifetime_write_kbytes = crate::summary::lifetime_kbytes(
             &curseg[crate::uapi::CURSEG_HOT_NODE].sum).ok_or(Errno::Einval)?;
         let inode_seed = checksum::inode_seed(&sb.uuid);
+        let mut fscrypt_keys = alloc::collections::BTreeMap::new();
+        if let Some(dummy) = opts.dummy_policy {
+            fscrypt_keys.insert(dummy.policy().key, fscrypt::mount::dummy_master_key());
+        }
         // Refused above unless it loads, so a folding volume always has one.
         let casefold = if features::has_casefold(sb.feature) {
             crate::casefold::Casefold::load(sb.s_encoding, sb.s_encoding_flags).ok()
@@ -163,7 +167,7 @@ impl<S: SectorSource> Volume<S> {
         init_field!(sit_journal: sit_journal);
         init_field!(inode_seed: inode_seed);
         init_field!(casefold: casefold);
-        init_field!(fscrypt_keys: alloc::collections::BTreeMap::new());
+        init_field!(fscrypt_keys: fscrypt_keys);
         init_field!(crypt_cache: core::cell::RefCell::new(alloc::collections::BTreeMap::new()));
         init_field!(opts: opts);
         init_field!(access: access);

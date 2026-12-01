@@ -3,7 +3,7 @@
 
 use crate::mount_opts::{Ext4SbOpts, configure};
 use crate::mount_opts::flags::*;
-use super::{hidden, live, plain, project};
+use super::{encrypted, hidden, live, plain, project};
 
 use vfs::{QuotaType, VfsError};
 
@@ -121,4 +121,52 @@ fn remount_restating_the_current_options_is_a_no_op() {
     configure("usrjquota=aquota.user,jqfmt=vfsv1", &plain(), &mut sb, LOADED)
         .expect("restating the live options");
     assert_eq!(sb, before);
+}
+
+#[test]
+fn dummy_encryption_requires_the_ext4_encrypt_feature() {
+    let mut sb = Ext4SbOpts::default();
+    assert_eq!(
+        configure("test_dummy_encryption", &plain(), &mut sb, FRESH).err(),
+        Some(VfsError::Einval),
+    );
+    configure("test_dummy_encryption,inlinecrypt", &encrypted(), &mut sb, FRESH)
+        .expect("encrypt feature admits shared fscrypt policy");
+    assert_eq!(sb.dummy_policy.unwrap().version(), fscrypt::mount::PolicyVersion::V2);
+    assert!(sb.inlinecrypt);
+}
+
+#[test]
+fn remount_may_only_restate_the_live_dummy_policy() {
+    let mut sb = Ext4SbOpts::default();
+    configure("test_dummy_encryption=v2", &encrypted(), &mut sb, FRESH).unwrap();
+
+    let mut same = crate::mount_opts::parse_data(
+        "test_dummy_encryption=v2", sb.behaviour,
+    ).unwrap();
+    same.admit_remount(&sb).unwrap();
+    crate::mount_opts::configure_parsed(&mut same, &encrypted(), &mut sb, FRESH).unwrap();
+
+    let before = sb.clone();
+    let mut changed = crate::mount_opts::parse_data(
+        "test_dummy_encryption=v1", sb.behaviour,
+    ).unwrap();
+    changed.admit_remount(&sb).unwrap();
+    assert_eq!(
+        crate::mount_opts::configure_parsed(&mut changed, &encrypted(), &mut sb, FRESH).err(),
+        Some(VfsError::Einval),
+    );
+    assert_eq!(sb, before);
+
+    let mut introducing = Ext4SbOpts::default();
+    let mut request = crate::mount_opts::parse_data(
+        "test_dummy_encryption", introducing.behaviour,
+    ).unwrap();
+    request.admit_remount(&introducing).unwrap();
+    assert_eq!(
+        crate::mount_opts::configure_parsed(
+            &mut request, &encrypted(), &mut introducing, FRESH,
+        ).err(),
+        Some(VfsError::Einval),
+    );
 }

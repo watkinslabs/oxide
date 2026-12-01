@@ -4,7 +4,7 @@
 //! - `parse`:  one `-o` string into an option set.
 //! - `show`:   an option set back into the string the mount table carries.
 //! - `bounds`: the range each valued option's argument must fall in.
-//! - `crypt`:  the dummy policy, and where encryption happens.
+//! - `crypt`:  the shared fscrypt mount-policy owner.
 //! - `jquota`: quota files named on the mount line, and their format.
 //! - `spec`:   which keys the line actually named, as against their values.
 //! - `facts`:  the defaults the volume's own shape dictates.
@@ -13,7 +13,7 @@
 pub mod parse;
 pub mod show;
 pub mod bounds;
-pub mod crypt;
+pub mod crypt { pub use fscrypt::mount::*; }
 pub mod jquota;
 pub mod spec;
 pub mod facts;
@@ -195,7 +195,7 @@ pub struct Options {
     /// How often, and at which sites, an operation is failed on purpose.
     pub fault: crate::fault::Cfg,
     /// The policy every new file is created under when the mount asked for the
-    /// well-known test key.
+    /// shared per-boot test key.
     pub dummy_policy: Option<DummyPolicy>,
     /// Whether encryption is asked to happen on the way to the device rather
     /// than in the filesystem. Same ciphertext either way; different place.

@@ -56,6 +56,16 @@ impl Ext4MountOpts {
                 o.journal_target = Some(JournalTarget::Path(path.into()));
                 continue;
             }
+            if key == "test_dummy_encryption" {
+                o.dummy_policy = Some(fscrypt::mount::parse_dummy(o.dummy_policy, val)
+                    .map_err(|_| VfsError::Einval)?);
+                continue;
+            }
+            if key == "inlinecrypt" {
+                if val.is_some() { return Err(VfsError::Einval); }
+                o.inlinecrypt = true;
+                continue;
+            }
             if o.parse_one(key, val)? { continue; }
             // A behavioural option is acted on, not collected: a key that
             // reaches `other` is a key nothing in this filesystem reads.
@@ -184,8 +194,7 @@ fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
 /// refused so a caller cannot mistake admission for applied policy.
 fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "min_batch_time" | "max_batch_time" |
-        "test_dummy_encryption" | "inlinecrypt")
+        "min_batch_time" | "max_batch_time")
 }
 
 /// Legacy mount data is text even though fsconfig presents `sb=` as u32.

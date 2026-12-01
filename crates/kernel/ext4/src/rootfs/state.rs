@@ -68,11 +68,12 @@ impl RootfsState {
         st
     }
 
-    /// On-disk quota feature bits of this mount. # C: O(1)
-    pub fn quota_features(&self) -> crate::mount_opts::FsQuotaFeatures {
-        crate::mount_opts::FsQuotaFeatures {
+    /// On-disk feature bits used by mount-option admission. # C: O(1)
+    pub fn fs_features(&self) -> crate::mount_opts::Ext4Features {
+        crate::mount_opts::Ext4Features {
             quota: self.mount.sb.has_quota(),
             project: self.mount.sb.has_project(),
+            encrypt: self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0,
         }
     }
 
@@ -111,10 +112,10 @@ impl RootfsState {
     /// path, the deepest chain the stack-depth gate measures.
     #[inline(never)]
     pub fn configure_mount_opts(&self, data: &str, quota_loaded: bool) -> vfs::KResult<()> {
-        let feat = self.quota_features();
+        let feat = self.fs_features();
         let mut next = alloc::boxed::Box::new(self.opts());
         let mut ctx = crate::mount_opts::parse_data(data, next.behaviour)?;
-        ctx.admit_remount(next.behaviour)?;
+        ctx.admit_remount(&next)?;
         crate::mount_opts::configure_parsed(&mut ctx, &feat, &mut next, quota_loaded)?;
         self.mount.set_opts(*next);
         Ok(())
@@ -127,7 +128,7 @@ impl RootfsState {
     pub fn apply_parsed_mount_opts(&self, ctx: &mut crate::mount_opts::Ext4MountOpts)
         -> vfs::KResult<()>
     {
-        let feat = self.quota_features();
+        let feat = self.fs_features();
         let mut next = alloc::boxed::Box::new(self.opts());
         // Nothing has loaded quota yet on a fresh open, so this is the
         // first-mount half of the option contract, not the remount half.

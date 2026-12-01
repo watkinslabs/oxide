@@ -1067,6 +1067,7 @@ dependencies = [
  "cgroup",
  "crc",
  "fs",
+ "fscrypt",
  "hal",
  "hal-aarch64",
  "hal-x86_64",
@@ -1261,9 +1262,11 @@ dependencies = [
  "aes",
  "block",
  "blockcipher",
+ "crng",
  "crypt",
  "siphash",
  "sm4",
+ "sync",
  "syscall",
 ]
 

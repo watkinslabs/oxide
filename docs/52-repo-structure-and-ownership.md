@@ -204,9 +204,11 @@ must use grouped paths from day one.
    journal ownership unless its current transaction already protects it.
    `crates/kernel/fscrypt` owns filesystem-independent encryption policy,
    context codecs, key derivation, filename/content transformations, no-key
-   presentation and inline-crypto selection. Filesystems provide explicit
-   format facts and own their context xattr, inode flags and namespace/data-I/O
-   adapters; they cannot retain or copy a private fscrypt policy engine.
+   presentation, inline-crypto selection, mount-option grammar, and the single
+   per-boot dummy-encryption key. Filesystems provide explicit format facts
+   and own on-disk feature/remount admission, context xattrs, inode flags and
+   namespace/data-I/O adapters; they cannot retain or copy a private fscrypt
+   policy, key, or option engine.
    `crates/kernel/ext4` owns the inode mapping semaphore, extent publication,
    orphan membership, journal recovery, and transaction-owned ordered-data
    dependencies. `journal::JournalFormat` owns immutable mounted geometry,

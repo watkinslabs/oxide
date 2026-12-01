@@ -191,7 +191,7 @@ fn one(o: &mut Options, key: &str, val: Option<&str>) -> Result<(), Errno> {
         // Accepted whether or not the path to the device can encrypt: it moves
         // WHERE the same encryption happens, so a build without it encrypts in
         // the filesystem instead and the caller gets what it asked for.
-        "inlinecrypt" => { flag(val)?; o.inlinecrypt = crypt::INLINE_CRYPT; }
+        "inlinecrypt" => { flag(val)?; o.inlinecrypt = true; }
         // The compression group. Every one of these is checked for shape here
         // and honoured or dropped later, against the volume: a value out of
         // range is refused even on a volume that could not record it, because
