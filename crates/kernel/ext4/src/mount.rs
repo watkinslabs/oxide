@@ -275,6 +275,8 @@ pub type MountStateGuard<'a> = Guard<'a, MountState, SuperblockLockClass>;
 /// Mounted ext4 filesystem.
 pub struct Mount {
     pub(crate) dev: Arc<dyn BlockDevice>,
+    /// The mounted superblock copy selected by `sb=`, in device bytes.
+    superblock_offset: u64,
     /// Weak self-reference used only to hand deferred metadata work a
     /// lifetime-owned mount without creating a reference cycle. It is
     /// installed when the VFS-facing `RootfsState` takes ownership of the

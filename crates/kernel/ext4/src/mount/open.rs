@@ -31,17 +31,19 @@ impl Mount {
     pub(crate) fn behaviour_from_device(dev: &dyn block::BlockDevice)
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
-        Self::mount_defaults(dev, None)
+        Self::mount_defaults(dev, None, SUPERBLOCK_OFFSET)
     }
 
     /// The ext3 mount type accepts journaled legacy feature sets. Validate
     /// these before any journal recovery or mount-time writes. # C: O(1) I/O
-    pub(crate) fn mount_defaults(dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>)
+    pub(crate) fn mount_defaults(
+        dev: &dyn block::BlockDevice, ext3_readonly: Option<bool>, superblock_offset: u64,
+    )
         -> Result<crate::mount_opts::Ext4Behaviour, MountError>
     {
         use crate::superblock::{COMPAT_HAS_JOURNAL, INCOMPAT_FILETYPE, INCOMPAT_META_BG,
             INCOMPAT_RECOVER, RO_COMPAT_BTREE_DIR, RO_COMPAT_LARGE_FILE, RO_COMPAT_SPARSE_SUPER};
-        let sb_bytes = read_byte_range(dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+        let sb_bytes = read_byte_range(dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
         if let Some(readonly) = ext3_readonly {
             let incompat = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG;
@@ -102,7 +104,8 @@ impl Mount {
         ctx: &mut crate::Ext4MountOpts, read_only: bool,
     ) -> Result<Self, MountError> {
         let behaviour = ctx.behaviour;
-        let sb_bytes = read_byte_range(&*dev, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)?;
+        let superblock_offset = ctx.superblock_offset();
+        let sb_bytes = read_byte_range(&*dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
         let read_only = read_only || sb.feature_ro_compat & crate::superblock::RO_COMPAT_READONLY != 0;
         if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
@@ -145,12 +148,12 @@ impl Mount {
         // s_checksum does not match (Linux ext4_superblock_csum_verify → EFSBADCRC).
         // No-op without metadata_csum.
         if !crate::csum::verify_superblock_csum(&sb, &sb_bytes) {
-            super::super::first_csum_failure(b"superblock", SUPERBLOCK_OFFSET, 0);
+            super::super::first_csum_failure(b"superblock", superblock_offset, 0);
             return Err(MountError::BadChecksum);
         }
         let groups = sb.group_count() as usize;
         let dsize = gdt::desc_size_for(&sb) as usize;
-        let gdt_byte_offset = gdt_byte_offset_for(&sb);
+        let gdt_byte_offset = gdt_byte_offset_for(&sb, superblock_offset);
         let gdt_len = groups * dsize;
         let gdt_buf = if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
             read_byte_range(&*dev, gdt_byte_offset, gdt_len)?
@@ -159,7 +162,7 @@ impl Mount {
             let blocks = (gdt_len as u64).div_ceil(bs);
             let mut packed = alloc::vec![0u8; gdt_len];
             for block in 0..blocks {
-                let off = gdt_block_byte_offset_for(&sb, block as u32);
+                let off = gdt_block_byte_offset_for(&sb, superblock_offset, block as u32);
                 let bytes = read_byte_range(&*dev, off, bs as usize)?;
                 let lo = (block * bs) as usize;
                 let hi = core::cmp::min(lo + bs as usize, gdt_len);
@@ -176,13 +179,15 @@ impl Mount {
                 if off + dsize > gdt_buf.len()
                     || !crate::csum::verify_group_desc_csum(&sb, n as u32, &gdt_buf[off..off + dsize]) {
                     let desc_block = (off / sb.block_size as usize) as u32;
-                    let desc_off = gdt_block_byte_offset_for(&sb, desc_block);
+                    let desc_off = gdt_block_byte_offset_for(&sb, superblock_offset, desc_block);
                     super::super::first_csum_failure(b"group-desc", n as u64, desc_off);
                     return Err(MountError::BadChecksum);
                 }
             }
         }
-        let system_zones = super::super::validity::build_system_zones(&sb, &gdt_buf);
+        let system_zones = super::super::validity::build_system_zones(
+            &sb, superblock_offset, &gdt_buf,
+        );
         let state = MountState {
             gdt_len,
             running_buffers: None,
@@ -217,7 +222,7 @@ impl Mount {
         };
         let err = sync::Spinlock::new(crate::errstat::ErrRecord::parse(&sb_bytes));
         let overhead_blocks = sb.group_metadata_overhead();
-        let mut m = Self { overhead_blocks, dev, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+        let mut m = Self { overhead_blocks, dev, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        orphan_lock: sched::live::Mutex::new(()),
                        background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]

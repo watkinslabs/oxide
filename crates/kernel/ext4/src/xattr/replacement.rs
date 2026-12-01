@@ -3,7 +3,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::cell::{Cell, RefCell};
 use crate::{Mount, MountError};
 use super::lifecycle::NewXattrBlock;
-use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_OFFSET, SUPERBLOCK_LEN};
+use crate::superblock::{COMPAT_EXT_ATTR, SB_OFF_FEATURE_COMPAT, SUPERBLOCK_LEN};
 
 #[derive(Clone, Copy)]
 pub(crate) struct XattrUpdate {
@@ -40,13 +40,13 @@ impl Mount {
             // Inspect current bytes without copying a superblock or adding a
             // mutable feature cache. The guarded publisher below composes a
             // first advertisement with the parent and any orphan/free updates.
-            let feature_byte = SUPERBLOCK_OFFSET + SB_OFF_FEATURE_COMPAT as u64;
+            let feature_byte = self.superblock_offset() + SB_OFF_FEATURE_COMPAT as u64;
             let bs = u64::from(self.sb.block_size);
             let current = self.read_metadata_block_shared(feature_byte / bs)?;
             let off = (feature_byte % bs) as usize;
             let advertise = u32::from_le_bytes(current[off..off + 4].try_into().unwrap()) & COMPAT_EXT_ATTR == 0;
             let feature_index = ranges.len();
-            if advertise { ranges.push((SUPERBLOCK_OFFSET, SUPERBLOCK_LEN)); }
+            if advertise { ranges.push((self.superblock_offset(), SUPERBLOCK_LEN)); }
             self.account_i_blocks_delta64(ino, old, new)?;
             let result = self.with_prepared_orphan_add_many(&candidates, &ranges, |index, bytes| {
                 if !waiting.borrow().is_empty() { return Ok(()); }

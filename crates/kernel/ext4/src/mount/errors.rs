@@ -133,7 +133,7 @@ impl Mount {
                 self.commit_batch_inner()?;
                 self.checkpoint_pending()?;
                 let handle = self.begin_sealed_journal(crate::JournalCredits::new(1, 0))?;
-                let stamped = self.metadata_modify_ranges(&[(crate::superblock::SUPERBLOCK_OFFSET, crate::superblock::SUPERBLOCK_LEN)],
+                let stamped = self.metadata_modify_ranges(&[(self.superblock_offset(), crate::superblock::SUPERBLOCK_LEN)],
                     |_, bytes| self.stamp_error_history(bytes, record));
                 drop(handle);
                 stamped?;
@@ -158,8 +158,9 @@ impl Mount {
     /// keep every recovery/state field other than the error bit intact.
     fn persist_error_history_direct(&self, record: ErrRecord) -> Result<(), MountError> {
         let bs = u64::from(self.sb.block_size);
-        let lba = crate::superblock::SUPERBLOCK_OFFSET / bs;
-        let offset = (crate::superblock::SUPERBLOCK_OFFSET % bs) as usize;
+        let superblock_offset = self.superblock_offset();
+        let lba = superblock_offset / bs;
+        let offset = (superblock_offset % bs) as usize;
         let _buffers = self.metadata_write_guards_for_lbas(&[lba]);
         let mut bytes = super::io::read_byte_range(&*self.dev, lba * bs, bs as usize)?;
         self.stamp_error_history(&mut bytes[offset..offset + crate::superblock::SUPERBLOCK_LEN], record)?;

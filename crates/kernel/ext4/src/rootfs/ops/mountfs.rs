@@ -313,7 +313,9 @@ impl Ext4Mount {
 
     fn open_parsed(dev: Arc<dyn block::BlockDevice>, dev_t: Option<u64>,
         mut ctx: alloc::boxed::Box<crate::Ext4MountOpts>, ext3_readonly: Option<bool>, read_only: bool) -> vfs::KResult<Arc<Self>> {
-        let defaults = crate::Mount::mount_defaults(&*dev, ext3_readonly)
+        let defaults = crate::Mount::mount_defaults(
+            &*dev, ext3_readonly, ctx.superblock_offset(),
+        )
             .map_err(|_| vfs::VfsError::Einval)?;
         if !ctx.grpid_specified { ctx.behaviour.grpid = defaults.grpid; }
         if !ctx.errors_specified { ctx.behaviour.errors = defaults.errors; }
