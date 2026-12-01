@@ -155,6 +155,10 @@ mod default_paint{pub(crate) fn finish_for_current(_:crate::paint_prepare::Prepa
         pub(crate) use live::{begin_for_current,finish_for_current,discard_for_current};
     }
 }
+mod show_window {
+    // No cross-thread show is queued in this fixture.
+    pub fn run_internal(_:u64,_:u32,_:u64)->Option<u64>{None}
+}
 mod position {
     // No position work is queued in this fixture; the send wait finds none.
     pub fn pump_position_current()->Option<u64>{None}

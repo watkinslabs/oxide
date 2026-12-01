@@ -14,6 +14,10 @@ pub(crate) const POPUP_MENU_CLASS: [u16; 6] = [b'#' as u16, b'3' as u16, b'2' as
 /// The popup-menu class stores its `HMENU` in the first window word.
 pub(crate) const POPUP_MENU_EXTRA_OFFSET: i32 = 0;
 const WS_POPUP: u32 = 0x8000_0000;
+/// SetWindowPos insert-after value naming the top of the topmost band.
+const HWND_TOPMOST: u64 = u64::MAX;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_SHOWWINDOW: u32 = 0x0040;
 
 /// The cell metrics one menu is measured, drawn and hit-tested with.
 fn metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
@@ -69,7 +73,7 @@ fn reject(stage: &'static [u8], hwnd: u64) {
 #[inline(never)]
 pub(crate) fn show_popup(session: &mut MenuSession, menu: u32, flags: u32, x: i32, y: i32, xanchor: i32, yanchor: i32) -> Option<u64> {
     let id = MenuId::from_raw(menu)?;
-    let tid = current_tid()?;
+    current_tid()?;
     // Measured and placed first: the window is created at the rectangle it
     // will occupy, never at an empty one.
     let Some(layout) = with_entry(|entry| {
@@ -81,15 +85,11 @@ pub(crate) fn show_popup(session: &mut MenuSession, menu: u32, flags: u32, x: i3
     let rect = WindowRect { left: x, top: y, right: x + layout.width, bottom: y + layout.height };
     let hwnd = match session.window_of(menu) { Some(hwnd) => hwnd, None => { let hwnd = create_popup_window(session.owner, menu, rect)?; session.opened(menu, hwnd); hwnd } };
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-    with_entry(|entry| {
-        let _ = entry.state.set_rect(window, rect);
-        let _ = entry.state.show(tid, window, true);
-        let _ = entry.state.invalidate(window, None);
-    });
-    // Placement and visibility are projected outside the GUI lock, as every
-    // other geometry and show mutation is.
-    let _ = crate::nt_window::bridge::publish_geometry_current(hwnd);
-    let _ = crate::nt_window::bridge::publish_visibility_current(hwnd);
+    // Placed topmost and shown without activation by the one position
+    // transaction, which publishes geometry, stack and visibility.
+    let _ = crate::nt_wine_window::position::set(&[hwnd, HWND_TOPMOST, x as u32 as u64, y as u32 as u64,
+        layout.width as u32 as u64, layout.height as u32 as u64, (SWP_SHOWWINDOW | SWP_NOACTIVATE) as u64]);
+    let _ = with_entry(|entry| entry.state.invalidate(window, None));
     Some(hwnd)
 }
 

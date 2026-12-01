@@ -17,7 +17,7 @@ fn system_metrics_return_real_normalized_font_height_without_user_output() {
     let normalized = super::nonclient::normalize(&input, 504).unwrap();
     let font = super::native::selected_font(-30, 400, 0).unwrap();
     let bytes = super::native::selected_bytes(400, 0).unwrap();
-    for (index, offset, extra) in [(4,20,1), (15,220,1), (31,20,0), (51,120,1), (53,120,0), (55,220,0), (57,20,6)] {
+    for (index, offset, extra) in [(4,20,1), (15,220,1), (31,20,0), (51,120,1), (53,120,0), (55,220,0), (58,20,6)] {
         let req = abi::QueryRequest { version: abi::VERSION, size: std::mem::size_of::<abi::QueryRequest>() as u32, dc: 0, kind: abi::QUERY_SYSTEM_METRIC,
             flags: 0, height: 0, width: 0, weight: 0, italic: 0, first: index, count: 252, input: 0x1000,
             output: 0, table: 0, offset: 0, capacity: 0, reserved: 0, aux: 0, value: 0, aux_bytes: 0, reserved2: 0 };
@@ -38,6 +38,20 @@ fn system_metrics_return_real_normalized_font_height_without_user_output() {
     }
     assert!(super::nonclient::system_metric(&profile(504, i32::MIN), 31).is_none());
     assert!(super::nonclient::system_metric(&input, 2).is_none());
+}
+#[test]
+fn minimum_width_is_three_buttons_caption_four_average_letters_and_two_frames() {
+    super::native::prepare_fonts().unwrap();
+    let input = profile(504, -30);
+    let normalized = super::nonclient::normalize(&input, 504).unwrap();
+    let font = super::native::selected_font(-30, 400, 0).unwrap();
+    let letters: Vec<u16> = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".encode_utf16().collect();
+    let average = (font.measure_utf16(&letters, i32::MAX).unwrap().width / 26 + 1) / 2;
+    assert!(average > 0);
+    let frame = 3 + integer(&normalized, 4).max(1);
+    let expected = 3 * integer(&normalized, 16) + integer(&normalized, 20) + 4 * average + 2 * frame + 4;
+    assert_eq!(super::nonclient::system_metric(&input, 28), Some(expected as u32));
+    assert!(super::nonclient::system_metric(&input, 57).is_none(), "the minimized width is a settings metric");
 }
 #[test]
 fn nonclient_heights_use_real_native_font_and_legacy_copy_bound() {

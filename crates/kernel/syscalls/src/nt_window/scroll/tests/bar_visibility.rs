@@ -1,4 +1,5 @@
 //! Actual scrollbar enable route: window enabled state and visibility are independent.
+use crate::nt_window::show_window::commit::CommitShow;
 use super::*;
 use nt_window::scroll::{bar_live,bar_raw};
 use win32_window::{SB_CTL,ESB_DISABLE_BOTH,ESB_ENABLE_BOTH,ESB_DISABLE_LTUP,WindowId};

@@ -35,10 +35,11 @@ fn wrong_thread_and_wrong_parent_cannot_mutate() {
     p.order=Some(PositionOrder::After(root));assert_eq!(s.apply_position(TID,p),Err(WindowError::InvalidParent));assert_eq!(s.rect(a),before);
 }
 #[test]
-fn full_queue_rejects_before_geometry_visibility_or_order_changes() {
+fn full_queue_rejects_a_posted_child_activation_before_geometry_visibility_or_order_changes() {
     let(mut s,root,a,b)=setup();let before=s.rect(a);
     for _ in 0..MESSAGE_QUEUE_LIMIT {s.post_to_window(a,WinMessage {hwnd:Some(a),message:WM_PAINT,wparam:0,lparam:0}).unwrap();}
-    let mut p=request(a);p.visible=Some(true);p.order=Some(PositionOrder::Top);
+    // WM_PAINT takes no queue slot; the posted WM_CHILDACTIVATE does.
+    let mut p=request(a);p.visible=Some(true);p.order=Some(PositionOrder::Top);p.flags=0;
     assert_eq!(s.apply_position(TID,p),Err(WindowError::QueueFull));assert_eq!(s.rect(a),before);
     assert!(!s.get(a).unwrap().visible);assert_eq!(s.position_siblings(Some(root)),[a,b]);
 }

@@ -2,19 +2,9 @@ use ipc::win32_window::WindowRect;
 use syscall::nt_compositor::Rect;
 
 pub(super) const BYTES: usize = 44;
-pub(super) const SW_HIDE: u32 = 0;
 pub(super) const SW_SHOWNORMAL: u32 = 1;
-pub(super) const SW_SHOWNOACTIVATE: u32 = 4;
-pub(super) const SW_SHOW: u32 = 5;
-pub(super) const SW_SHOWNA: u32 = 8;
-pub(super) const SW_RESTORE: u32 = 9;
-pub(super) const SW_SHOWDEFAULT: u32 = 10;
-#[cfg(test)]
-pub(super) const WS_CHILD: u32 = 0x4000_0000;
 pub(super) const WS_MINIMIZE: u32 = 0x2000_0000;
 pub(super) const WS_MAXIMIZE: u32 = 0x0100_0000;
-#[cfg(test)]
-pub(super) const WS_EX_TOOLWINDOW: u32 = 0x80;
 pub(super) const WPF_SETMINPOSITION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

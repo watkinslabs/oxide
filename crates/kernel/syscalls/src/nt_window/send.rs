@@ -5,4 +5,4 @@
 pub(crate) use work::{Queue,Reply};
 #[cfg(test)]
 pub(crate) use live::{context_current,has_current};
-pub(crate) use live::{post_event,send_for_current,send_current,pump_current,wait_reply,cancel_thread,cancel_window};
+pub(crate) use live::{post_event,notify_current,send_for_current,send_current,pump_current,wait_reply,cancel_thread,cancel_window};

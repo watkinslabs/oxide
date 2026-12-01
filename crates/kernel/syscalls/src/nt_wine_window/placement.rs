@@ -1,5 +1,6 @@
-//! Module manifest: codec owns WINDOWPLACEMENT; policy owns validated normal
-//! placement transactions; kernel binds canonical GUI and process parameters.
+//! Module manifest: codec owns WINDOWPLACEMENT; policy owns Get/SetWindowPlacement
+//! and SetInternalWindowPos; kernel binds the window record, the show owner and
+//! the position transaction.
 #[path = "placement/codec.rs"]
 mod codec;
 #[path = "placement/policy.rs"]
@@ -9,7 +10,7 @@ pub(crate) use codec::Context;
 #[path = "placement/kernel.rs"]
 mod kernel;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use kernel::{set, get, show, record, apply_internal};
+pub(crate) use kernel::{set, get, record, apply_internal};
 #[cfg(test)]
 #[path = "tests/placement.rs"]
 mod tests;
