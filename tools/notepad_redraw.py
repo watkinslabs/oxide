@@ -195,6 +195,13 @@ class RedrawChecks:
         print(f"windows-notepad-acceptance: R2 PASS (Find dragged to {find}, vacated area repainted)")
         # R3: a modal dialog over the first one, then closed; both what it
         # covered of the document and of the Find dialog must come back.
+        # The menu belongs to Notepad: activate it by clicking its document
+        # away from the dialog (an owned dialog stays above its owner).
+        width, height = r.image_size(path)
+        r.click(self.conn, self.area[0] + 40, self.area[3] - 40, width, height)
+        time.sleep(0.3)
+        r.pointer_to(self.conn, 2, height - 2, width, height)
+        time.sleep(0.3)
         self.key("alt", "h")
         self.wait("redraw-help-menu", lambda frame: "about" in r.ocr_raw(frame).lower())
         self.key("a")
