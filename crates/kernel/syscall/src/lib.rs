@@ -40,6 +40,7 @@ pub mod nt_exec;
 pub mod nt_compositor;
 pub mod nt_native_thread;
 pub mod nt_native_gdi;
+pub mod nt_native_loader;
 pub mod nt_gdi_client;
 pub mod nt_loader_name;
 pub mod nt_registry;
