@@ -115,13 +115,12 @@ mod nt_window{
     const STATUS_QUOTA_EXCEEDED:u64=0xc0000044;pub const STATUS_ALERTED:u64=0x101;
     struct Cleanup;
     impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
-    struct Remote;impl Remote{fn targets(&self,_:u64)->bool{false}}
     pub(super) struct Entry{pub(super) group:Weak<sched::thread_group::ThreadGroup>,pub(super) state:WindowManager,wait:Arc<Wait>,foreground:bool,
-        redraw:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec<Remote>,sent:Cleanup}
+        redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup}
     pub(super) static GUI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     static USER_ATOMS:Lock<Cleanup>=Lock::new(Cleanup);
     fn new_entry(group:&Arc<sched::thread_group::ThreadGroup>)->Entry{Entry{group:Arc::downgrade(group),state:WindowManager::new(),
-        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec::new(),sent:Cleanup}}
+        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup}}
     mod owner{use super::*;
         /// The production entry lookup, which keeps the whole `GuiEntry`
         /// temporary out of the dispatcher's own frame.
@@ -165,9 +164,9 @@ mod nt_window{
     mod paint_cleanup{pub fn window_for_current(_:u64){}}
     // The pump profile reports to the console, which this fixture has none of.
     mod pump_profile{pub fn note_retrieval(){}}
-    mod send{pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::send_current;
-        pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     pub(crate) use crate::position_fixture as position;
+    pub(crate) mod send{pub(crate) use crate::send::Queue;pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::send_current;
+        pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     mod nonclient_frame {
         pub fn nc_paint_for_current(_:u64)->Option<u64>{panic!("nonclient paint not covered by this fixture")}
         pub fn nc_calc_size_for_current(_:u64,_:u64)->Option<u64>{panic!("nonclient layout not covered by this fixture")}

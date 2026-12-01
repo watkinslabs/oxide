@@ -10,5 +10,3 @@ pub(crate) use kernel::{set,plan_current};
 #[path = "tests/position.rs"] mod tests;
 #[cfg(all(test,not(target_os="oxide-kernel")))]
 #[path = "../nt_window/position/layout.rs"] mod callback_layout;
-#[cfg(all(test,not(target_os="oxide-kernel")))]
-#[path = "../nt_window/position/work.rs"] mod remote_work;

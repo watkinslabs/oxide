@@ -62,9 +62,24 @@ pub(crate) fn position_context_for_current(hwnd:u64)->Option<Context> {
 /// # Ctx: NT syscall work fn, no GUI lock held
 pub(crate) fn position_apply_for_current(request:Request)->u64 {run(request,false)}
 
-/// Queued work (another thread's request, or display geometry) run on the
-/// owning thread. # C: as `position_apply_for_current`
-pub(super) fn start_queued(request:Request,compositor:bool)->u64 {run(request,compositor)}
+/// Display geometry run on the owning thread. # C: as `position_apply_for_current`
+fn start_queued(request:Request,compositor:bool)->u64 {run(request,compositor)}
+
+/// Run one display configure on the window's thread: an unchanged geometry
+/// answers TRUE untouched, an invalid one FALSE. # C: as the position transaction; # Sleeps: yes
+pub(crate) fn apply_display_for_current(args:[u64;7])->u64 {
+    match prepare(args){Ok(request)=>start_queued(request,true),Err(result)=>result}
+}
+
+// The context snapshot and planning temporaries end before the callback chain
+// begins; they must not occupy its stack frame.
+#[inline(never)]
+fn prepare(mut args:[u64;7])->Result<Request,u64>{
+    let context=position_context_for_current(args[0]).ok_or(0u64)?;
+    if !super::compositor::plan(&mut args,context.rect){return Err(1);}
+    match crate::nt_wine_window::position::plan_current(&args){Err(())=>Err(0),Ok(None)=>Err(1),Ok(Some(request))=>Ok(request)}
+}
+
 
 /// Run one closure on the calling process's GUI entry. # C: O(processes)
 fn with_entry<T>(f:impl FnOnce(&mut super::super::GuiEntry)->T)->Option<T> {

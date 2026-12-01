@@ -274,8 +274,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             entries.retain(|entry| entry.group.upgrade().is_some());
             entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
                 .is_some_and(|entry| {
-                    entry.remote_positions.iter().any(|work| work.targets(cur.tid as u64))
-                        || entry.sent.has_for_tid(cur.tid as u64)
+                    entry.sent.has_for_tid(cur.tid as u64)
                         || entry.state.has_message_since(cur.tid as u64, filter, Some(scanned))
                         || entry.state.quit_pending(cur.tid as u64)
                 })

@@ -14,6 +14,8 @@ pub(crate) mod paint_prepare;
 pub(crate) use crate::nt_redraw_contract as redraw;
 #[path = "paint_callbacks.rs"]
 pub(crate) mod paint_callbacks;
+/// The display queues its geometry through the send owner's queue.
+pub(crate) use crate::nt_window_send_contract as send;
 #[path = "position/hosted_policy.rs"]
 pub(crate) mod position;
 #[path = "show_window.rs"]

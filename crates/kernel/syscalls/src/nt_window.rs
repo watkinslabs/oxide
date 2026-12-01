@@ -134,7 +134,7 @@ const STATUS_ALERTED: u64 = 0x0000_0101;
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
-    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
+    positions: Vec<position::InFlight>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
     /// Client procedure array user32 published, and whether the builtin
     /// classes it names have already been registered for this process.
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,

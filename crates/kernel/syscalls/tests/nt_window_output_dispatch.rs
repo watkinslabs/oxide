@@ -15,6 +15,11 @@ mod rect_query;
 mod hit_test_fixture;
 #[path="nt_window_output_dispatch/position.rs"]
 pub(crate) mod position_fixture;
+// The display queues its geometry into the send owner's real queue.
+#[path="../src/nt_window/send/work.rs"]
+pub(crate) mod send;
+#[path="../src/nt_window/internal_message.rs"]
+pub(crate) mod internal_message;
 #[path="nt_window_output_dispatch/presentation.rs"]
 mod presentation_fixture;
 #[path="nt_window_output_dispatch/protocol.rs"]

@@ -3,7 +3,7 @@
 //! this thread's own incoming sends meanwhile. No GUI lock across a procedure
 //! call, a usercopy or a wait.
 use alloc::sync::Arc;
-use super::{work::{Message,Work},Queue,Reply};
+use super::{work::{Message,Work,RECORD_BYTES},Queue,Reply};
 use super::super::GUI;
 use super::super::winproc::{self,CallKind,CharMapping,LParam,MessageType};
 use ipc::win32_window::WindowId;
@@ -24,37 +24,46 @@ pub(crate) fn context_current(hwnd:u64)->Option<Context>{
 /// The procedure's LRESULT; 0 when the send is refused or cancelled.
 /// # C: O(sends + windows) plus the procedure; # Sleeps: yes
 pub(crate) fn send_for_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->u64{
-    send(hwnd,message,wparam,lparam).unwrap_or(0)
+    send(hwnd,message,wparam,lparam,None).unwrap_or(0)
 }
 /// The procedure's LRESULT, or `Err` when the send was refused or its reply cancelled.
 /// # C: O(sends + windows) plus the procedure; # Sleeps: yes
 pub(crate) fn send_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
-    send(hwnd,message,wparam,lparam)
+    send(hwnd,message,wparam,lparam,None)
 }
-fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
+/// A send whose lParam is a record the send owns, copied to the receiver
+/// (a cross-thread WM_WINE_SETWINDOWPOS carries its `WINDOWPOS` so).
+/// # C: O(sends + windows) plus the procedure; # Sleeps: yes
+pub(crate) fn send_record_current(hwnd:u64,message:u32,wparam:u64,record:[u8;RECORD_BYTES])->Result<u64,()>{
+    send(hwnd,message,wparam,0,Some(record))
+}
+fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BYTES]>)->Result<u64,()>{
     let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return Err(());};
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return Err(());};
     let queued={
         let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(());};
         let Some(r)=e.state.get(id)else{return Err(());};let target=r.owner_tid;
         if target==cur.tid as u64{None}else{
-            let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam})else{return Err(());};
+            let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record})else{return Err(());};
             Some((reply,Arc::clone(&e.wait)))
         }
     };
-    let Some((reply,wait))=queued else{return Ok(winproc::call_window_proc(hwnd,message,wparam,LParam::Value(lparam),SENT_HERE));};
+    let Some((reply,wait))=queued else{return Ok(deliver(hwnd,message,wparam,lparam,record,SENT_HERE));};
     wait.wake_all();wait_for(reply)
 }
 /// SendNotifyMessage to another thread's window: queue the work and return
 /// without waiting. `false` when it cannot be queued.
 /// # C: O(processes + sends + windows); # Sleeps: no
-pub(crate) fn notify_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
+pub(crate) fn notify_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{notify(hwnd,message,wparam,lparam,None)}
+/// SendNotifyMessage with a record the queued work owns. # C: O(processes + sends + windows); # Sleeps: no
+pub(crate) fn notify_record_current(hwnd:u64,message:u32,wparam:u64,record:[u8;RECORD_BYTES])->bool{notify(hwnd,message,wparam,0,Some(record))}
+fn notify(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BYTES]>)->bool{
     let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return false;};
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
     let wait={
         let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
         let Some(r)=e.state.get(id)else{return false;};let target=r.owner_tid;
-        if e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam}).is_none(){return false;}
+        if e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record}).is_none(){return false;}
         Arc::clone(&e.wait)
     };
     wait.wake_all();true
@@ -68,7 +77,7 @@ pub(crate) fn post_event(hook:ipc::win32_hook::Hook,event:super::super::HookNoti
         let window=u32::try_from(event.hwnd).ok().and_then(WindowId::from_raw);
         let window_thread=window.and_then(|id|entries.iter().find_map(|entry|entry.state.get(id).map(|record|record.owner_tid)));
         let Some(entry)=entries.iter_mut().find(|entry|entry.group.upgrade().is_some()&&entry.state.has_thread_queue(target))else{return false;};
-        let message=Message{hwnd:event.hwnd,message:event.event,wparam:event.object_id as u32 as u64,lparam:event.child_id as u32 as u64};
+        let message=Message{hwnd:event.hwnd,message:event.event,wparam:event.object_id as u32 as u64,lparam:event.child_id as u32 as u64,record:None};
         let payload=super::work::Event{hook,thread:event.thread,time:event.time,cancel_on_destroy:window_thread==Some(target)};
         if entry.sent.admit_event(target,message,payload).is_none(){return false;}
         Arc::clone(&entry.wait)
@@ -94,8 +103,15 @@ pub(crate) fn pump_current()->bool{
     let result=if work.reply.result().is_some(){None}else if work.event.is_some(){deliver_event(&work);None}
         else if owned{let m=work.message;
             // Internal work too: the procedure-call owner hands it to its own owner.
-            Some(winproc::call_window_proc(m.hwnd,m.message,m.wparam,LParam::Value(m.lparam),RECEIVED))}else{None};
+            Some(deliver(m.hwnd,m.message,m.wparam,m.lparam,m.record,RECEIVED))}else{None};
     finish(work.token,result);true
+}
+/// The procedure call, handed an owned record in place of the lParam value.
+fn deliver(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BYTES]>,how:CallKind)->u64{
+    match record{
+        Some(mut record)=>winproc::call_window_proc(hwnd,message,wparam,LParam::Kernel(&mut record),how),
+        None=>winproc::call_window_proc(hwnd,message,wparam,LParam::Value(lparam),how),
+    }
 }
 fn deliver_event(work:&Work){
     let Some(event)=&work.event else{return;};let message=work.message;
@@ -109,20 +125,21 @@ fn finish(token:u64,result:Option<u64>){
         let _=e.sent.finish(cur.tid as u64,token,result);Arc::clone(&e.wait)};
     wait.wake_all();super::super::paint_callbacks::reap_retired_current();
 }
-/// Wait for one reply, servicing incoming sends and position work meanwhile;
-/// 0 when the reply was cancelled.
+/// Wait for one reply, servicing incoming sends meanwhile; 0 when the reply
+/// was cancelled. The wait loop's contract, driven directly by its tests.
 /// # C: O(sends) per wake plus the procedures; # Sleeps: yes
+#[cfg(test)]
 pub(crate) fn wait_reply(reply:Arc<Reply>)->u64{wait_for(reply).unwrap_or(0)}
+/// Wait for one reply, servicing incoming sends meanwhile. # Sleeps: yes
 fn wait_for(reply:Arc<Reply>)->Result<u64,()>{
     let Some(cur)=sched::live::current()else{return Err(());};
     let wait={let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(());};Arc::clone(&e.wait)};
     loop{
         if let Some(value)=reply.outcome(){return value;}
         if pump_current(){continue;}
-        if super::super::position::pump_position_current().is_some(){continue;}
         // SAFETY: wait_for retains owned reply/wait references and rechecks
         // completion plus canonical sent readiness without holding the GUI lock.
-        unsafe{sched::live::wait_event_uninterruptible(&wait,||reply.result().is_some()||has_current()||super::super::position::has_remote_for_current());}
+        unsafe{sched::live::wait_event_uninterruptible(&wait,||reply.result().is_some()||has_current());}
     }
 }
 fn cancel(group:&Arc<sched::thread_group::ThreadGroup>,f:impl FnOnce(&mut Queue)){
