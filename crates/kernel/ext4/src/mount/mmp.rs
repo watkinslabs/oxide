@@ -139,6 +139,7 @@ fn admission_wait(seq: u32, check: u32) -> Result<u32, MountError> {
 }
 
 impl MmpOwner {
+    /// Build the sole claim owner without touching the medium. # C: O(1)
     pub(crate) fn new(dev: Arc<dyn block::BlockDevice>, sb: &crate::Superblock,
         journal_aborted: Arc<AtomicBool>) -> Arc<Self>
     {
@@ -163,6 +164,7 @@ impl MmpOwner {
         })
     }
 
+    /// Attach filesystem-error reporting after mount allocation. # C: O(1)
     pub(crate) fn install_mount(&self, mount: &Arc<Mount>) {
         *self.mount.lock() = Arc::downgrade(mount);
     }
@@ -208,6 +210,7 @@ impl MmpOwner {
         state.failed = Some(error);
     }
 
+    /// Return the updater's first terminal failure, if any. # C: O(1)
     pub(crate) fn status(&self) -> Result<(), MountError> {
         // SAFETY: mount construction checks from process context with no MMP lock held.
         unsafe { self.state.lock() }.failed.map_or(Ok(()), Err)
@@ -374,6 +377,8 @@ impl MmpOwner {
         Ok(())
     }
 
+    /// Join the updater and optionally publish a verified clean record.
+    /// # C: O(1) + updater join + one durable block write
     pub(crate) fn stop(&self, clean: bool) -> Result<(), MountError> {
         if !self.cfg.enabled { return Ok(()); }
         self.clean_stop.store(clean, Ordering::Release);
@@ -431,15 +436,19 @@ extern "C" fn mmp_worker(raw: usize) -> ! {
 }
 
 impl Mount {
+    /// Claim this writable superblock before journal admission. # C: MMP admission I/O + waits
     pub(crate) fn start_mmp(&self) -> Result<(), MountError> { self.mmp.start() }
     #[cfg(test)]
+    /// Drive one updater iteration in hosted lifecycle tests. # C: O(1) block I/O
     pub(crate) fn update_mmp(&self, now_ns: u64) {
         self.mmp.update(now_ns);
         if let Err(error) = self.mmp.status() {
             self.filesystem_error(error, ErrorPhase::Metadata, ErrorDisposition::Abort);
         }
     }
+    /// Retire the sole claim owner at remount or teardown. # C: updater join + one block write
     pub(crate) fn stop_mmp(&self, clean: bool) -> Result<(), MountError> { self.mmp.stop(clean) }
+    /// Observe updater failure before publishing the mount. # C: O(1)
     pub(crate) fn mmp_status(&self) -> Result<(), MountError> { self.mmp.status() }
     #[cfg(test)]
     fn read_mmp_block(&self) -> Result<Vec<u8>, MountError> { self.mmp.read_mmp_block() }
