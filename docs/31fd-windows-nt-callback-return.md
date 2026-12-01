@@ -49,7 +49,7 @@ User stack pointer `usp` is derived from the interrupted user frame's SP; layout
 
 `Routine` entries: payload of `len` bytes copied to `p = (sp − 128 − len) & !15` (128 B below the interrupted SP is never written); x86-64 — `usp = p − 40`, `[usp]` = `return_leg`, `[usp+8, usp+40)` zero shadow space, `rcx, rdx, r8, r9` = `args`; aarch64 — `usp = p`, `x30` = `return_leg`, `x0..x3` = `args`, x18 as in the waiting frame. `return_leg` issues `NtCallbackReturn(&result, 8, 0)` with the routine's return value: the runtime's PE leg for PE routines, the helper's own leg for native helpers. Callee-saved GPRs are zero on entry, as for `Dispatcher`.
 
-Kernel-side state carried by the level and restored on return: x86 MXCSR and x87 control word; aarch64 FPCR/FPSR; TEB `ExceptionList` (TEB+0). User registers of the waiting syscall are never copied: its frame is not reused.
+Kernel-side state carried by the level and restored on return: the waiting thread's callee-saved SIMD/FP set — x86-64 xmm6–xmm15, MXCSR and x87 control word; aarch64 v8–v15, FPCR and FPSR — since a native helper entered by `Routine` follows a C ABI that does not preserve all of it; TEB `ExceptionList` (TEB+0). User registers of the waiting syscall are never copied: its frame is not reused.
 
 ## 4 NtCallbackReturn
 
