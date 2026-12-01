@@ -1,7 +1,7 @@
 //! Hook registry access. The registry is the canonical owner; this module
 //! resolves the caller and enters the procedure the walk names.
 use super::super::*;
-use ipc::win32_hook::{Hook, HookError, HookRequest, HookScope, HookThread};
+use ipc::win32_hook::{ChainLease, Hook, HookError, HookRequest, HookScope, HookThread, EVENT_MIN};
 
 /// Desktop-wide hook registry, one per launch as the desktop is.
 static HOOKS: Spinlock<super::hook_state::State, GuiLockClass> =
@@ -43,6 +43,20 @@ pub(crate) fn hook_next(current: u32, caller: HookThread) -> Option<Hook> {
     let next = registry.next_hook(id, Some(current), caller, event)?;
     registry.get(next.handle).cloned()
 }
+
+/// Open one window-hook chain walk: the first hook the caller runs for `id`,
+/// with the chain retained so a hook removed mid-walk stays a valid cursor
+/// until `hook_finish_chain`. `None` when no hook runs. # C: O(N_threads + N_hooks)
+pub(crate) fn hook_start_chain(id: i32, caller: HookThread) -> Option<(Hook, ChainLease)> {
+    let mut state = HOOKS.lock();
+    let first = state.registry.next_hook(id, None, caller, EVENT_MIN)?;
+    let hook = state.registry.get(first.handle)?.clone();
+    let lease = state.registry.hold_chain(id, caller).ok()?;
+    Some((hook, lease))
+}
+
+/// Close a walk `hook_start_chain` opened. # C: O(N_threads + N_hooks)
+pub(crate) fn hook_finish_chain(lease: ChainLease) { HOOKS.lock().registry.release_chain(lease); }
 
 /// Enter one hook procedure. The stored address is relative to the hook's
 /// module, which the client resolves; a hook with a module carries its base in

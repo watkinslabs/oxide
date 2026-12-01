@@ -1,0 +1,23 @@
+use super::support::*;
+use super::super::size::{kind, Kind};
+
+/// Every message the reference packed-size switch names, by number.
+const REFERENCE: &[u32] = &[
+    0x0081, 0x0001, 0x0083, 0x000d, 0x030c, 0x001a, 0x000c, 0x001b, 0x0145, 0x018d, 0x0196, 0x00c2,
+    0x0143, 0x014a, 0x014c, 0x0158, 0x014d, 0x0180, 0x0181, 0x018f, 0x01a2, 0x018c, 0x0024, 0x002b,
+    0x002c, 0x002d, 0x0039, 0x0046, 0x0047, 0x004a, 0x0053, 0x007c, 0x007d, 0x0087, 0x00e9, 0x00ea,
+    0x00eb, 0x00b0, 0x00e3, 0x0140, 0x0214, 0x0216, 0x00b2, 0x0198, 0x0152, 0x00b3, 0x00b4, 0x00c4,
+    0x00cb, 0x0192, 0x0148, 0x0189, 0x0191, 0x0213, 0x0220, 0x0164, 0x0229, 0x0219,
+];
+
+#[test]
+fn every_reference_message_is_classified() {
+    let missing: Vec<u32> = REFERENCE.iter().copied().filter(|message| kind(*message) == Kind::Plain).collect();
+    assert!(missing.is_empty(), "unhandled reference messages: {missing:x?}");
+}
+
+#[test]
+fn nothing_outside_the_reference_is_packed() {
+    let extra: Vec<u32> = (0..0x1_0000u32).filter(|message| kind(*message) != Kind::Plain && !REFERENCE.contains(message)).collect();
+    assert!(extra.is_empty(), "messages packed without a reference entry: {extra:x?}");
+}

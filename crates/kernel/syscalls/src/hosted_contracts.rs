@@ -48,6 +48,8 @@ pub(crate) mod nt_window_display_contract;
 pub(crate) mod nt_window_devmode_contract;
 #[path = "nt_window/send/work.rs"]
 pub(crate) mod nt_window_send_contract;
+#[path = "nt_window/winproc.rs"]
+pub(crate) mod nt_window_winproc_contract;
 #[path = "nt_wine_window/bitmap_raw.rs"]
 pub(crate) mod nt_wine_bitmap_contract;
 #[path = "nt_wine_window/device_caps.rs"]

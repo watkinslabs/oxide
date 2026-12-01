@@ -1,0 +1,202 @@
+//! Live procedure call: snapshot the window, run `WH_CALLWNDPROC`, enter the
+//! client's window-procedure callback, copy the reply back, run
+//! `WH_CALLWNDPROCRET`. No GUI lock is held across a callback.
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
+use ipc::win32_hook::HookThread;
+use ipc::win32_window::WinProcSlot;
+use crate::nt_user_callback::{sync, NT_USER_CALL_WIN_PROC, NT_USER_CALL_WINDOWS_HOOK};
+use super::hook::{self, HookCall};
+use super::memory::{LParam, Memory, View};
+use super::pack::{self, Extra, Packed};
+use super::params::{self, Params, Proc};
+use super::size::message_size;
+use super::uapi::*;
+use super::CallKind;
+
+/// The client's own memory, through the usercopy primitives.
+struct User;
+
+impl Memory for User {
+    fn read(&mut self, address: u64, out: &mut [u8]) -> bool { uaccess::copy_from_user(out, address).is_ok() }
+    fn write(&mut self, address: u64, bytes: &[u8]) -> bool { uaccess::copy_to_user(address, bytes).is_ok() }
+}
+
+/// One admitted nesting level; released on every return path.
+struct Depth<'a>(&'a AtomicU32);
+
+impl<'a> Depth<'a> {
+    fn enter(counter: &'a AtomicU32, admit: fn(u32) -> bool) -> Option<Self> {
+        let depth = counter.load(Ordering::Relaxed);
+        if !admit(depth) { return None; }
+        counter.store(depth + 1, Ordering::Relaxed);
+        Some(Self(counter))
+    }
+}
+
+impl Drop for Depth<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed); }
+}
+
+const PAGE_READWRITE: u32 = 0x04;
+const COPY_CHUNK: usize = 4096;
+
+/// A client allocation holding one large `WM_COPYDATA` payload.
+struct ExtraCopy { mm: Arc<vmm::AddressSpace>, allocation: elf_load::nt_memory::NtAllocation }
+
+impl Drop for ExtraCopy {
+    fn drop(&mut self) { let _ = elf_load::nt_memory::free(&self.mm, self.allocation); }
+}
+
+/// Copy one large payload to a fresh client allocation. # C: O(len); # Sleeps: usercopy
+fn copy_extra(mem: &mut impl Memory, extra: Extra) -> Option<ExtraCopy> {
+    let task = sched::live::current()?;
+    // SAFETY: the running task is the sole mm mutator during its syscall;
+    // the clone pins the address space for the allocation's lifetime.
+    let mm = (unsafe { task.mm_ref() })?.clone();
+    let (base, size) = elf_load::nt_memory::normalize_allocation_range(None, extra.len as u64, true).ok()?;
+    let protection = elf_load::nt_memory::windows_protection(PAGE_READWRITE).ok()?;
+    let allocation = elf_load::nt_memory::allocate(&mm, base, size, protection, true).ok()?;
+    let copy = ExtraCopy { mm, allocation };
+    // Bounce buffer on the heap: this frame sits below nested callback levels.
+    let mut chunk = Vec::new();
+    chunk.try_reserve_exact(COPY_CHUNK).ok()?;
+    chunk.resize(COPY_CHUNK, 0);
+    let mut done = 0;
+    while done < extra.len {
+        let len = COPY_CHUNK.min(extra.len - done);
+        let (from, to) = (extra.source.checked_add(done as u64)?, copy.allocation.base.as_u64().checked_add(done as u64)?);
+        if !mem.read(from, &mut chunk[..len]) || uaccess::copy_to_user(to, &chunk[..len]).is_err() { return None; }
+        done += len;
+    }
+    Some(copy)
+}
+
+/// Pack, placing a large `WM_COPYDATA` payload in a client allocation that
+/// lives until the returned copy drops. # C: O(size)
+fn pack_message(mem: &mut impl Memory, size: usize, message: u32, wparam: u64, lparam: u64, ansi: bool) -> Option<(Packed, Option<ExtraCopy>)> {
+    let mut packed = pack::pack(mem, size, message, wparam, lparam, ansi)?;
+    let Some(extra) = packed.extra else { return Some((packed, None)); };
+    let copy = copy_extra(mem, extra);
+    pack::place_extra(&mut packed, copy.as_ref().map(|copy| copy.allocation.base.as_u64()));
+    Some((packed, copy))
+}
+
+fn caller(task: &sched::Task) -> HookThread {
+    HookThread { thread: task.tid as u64, process: task.thread_group.leader_pid().tid as u64 }
+}
+
+/// Run one hook through the client's hook callback and answer its result.
+/// `record` and `message` travel after the module name (`hook::payload`).
+/// # C: O(payload) plus the callback; # Sleeps: yes
+/// # Ctx: NT syscall work fn, no GUI lock held
+pub(crate) fn call_hook(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> u64 {
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
+    let Some(_depth) = Depth::enter(task.nt_thread_info.hook_depth(), hook::admit_hook) else { return 0; };
+    let Some(payload) = hook::payload(call, record, message) else { return 0; };
+    let Ok(reply) = sync::call(sync::Entry::Dispatcher { id: NT_USER_CALL_WINDOWS_HOOK }, &payload) else { return 0; };
+    sync::read_reply(&reply, LRESULT_BYTES).map_or(0, |bytes| params::split_reply(reply.status, &bytes).0)
+}
+
+/// One procedure hook (`WH_CALLWNDPROC`/`RET`): the first hook of the
+/// chain, with the record and, when the message packs, its packed copy.
+/// # C: O(N_hooks + payload) plus the callback; # Sleeps: yes
+fn call_message_hooks(id: i32, same_thread: bool, record: &[u8], mem: &mut impl Memory,
+    message: (u32, u64, u64), packed_size: usize, ansi: bool) {
+    let Some(task) = sched::live::current() else { return; };
+    let Some((first, lease)) = crate::nt_window::hook_start_chain(id, caller(&task)) else { return; };
+    let (msg, wparam, lparam) = message;
+    if let Some((packed, _copy)) = pack_message(mem, packed_size, msg, wparam, lparam, ansi) {
+        let call = HookCall { proc: first.proc_address, handle: first.handle as u64, id, code: HC_ACTION,
+            wparam: same_thread as u64, prev_unicode: true, next_unicode: first.unicode, module: &first.module };
+        let _ = call_hook(&call, record, &packed.bytes);
+    }
+    crate::nt_window::hook_finish_chain(lease);
+}
+
+/// The call header for a window of the calling thread, or `None` when the
+/// window is unknown or another thread's. # C: O(processes + windows)
+fn window_params(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapping: CharMapping) -> Option<Params> {
+    let current = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let window = super::super::valid_window(hwnd)?;
+    let (record, proc) = {
+        let entries = super::super::GUI.lock();
+        let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
+        let record = entry.state.get(window)?;
+        let proc = match entry.state.winproc_slot(record.wndproc) {
+            WinProcSlot::NotAHandle => Proc::Address,
+            WinProcSlot::Proc16 => Proc::Proc16,
+            WinProcSlot::Index(_) => Proc::Entry { ansi: entry.state.dialog_proc(record.wndproc, true),
+                unicode: entry.state.dialog_proc(record.wndproc, false) },
+        };
+        (record, proc)
+    };
+    if record.owner_tid != current.tid as u64 { return None; }
+    let mut params = Params { func: record.wndproc, hwnd: window.raw() as u64, msg, wparam, lparam, ansi,
+        ansi_dst: !record.unicode, mapping: mapping as u32, ..Params::default() };
+    // A dialog keeps its window's own encoding; any other window takes the
+    // flavour matching the caller's.
+    params::resolve_procs(&mut params, proc, record.dlg_info == 0);
+    params.dpi_context = crate::nt_window::thread_dpi_context_for_current();
+    Some(params)
+}
+
+/// Enter the procedure callback and answer the result with the client's
+/// copy of the packed record, at most `reply_size` bytes of it.
+/// # C: O(payload + reply) plus the callback; # Sleeps: yes
+fn dispatch(payload: &[u8], reply_size: usize) -> (u64, Vec<u8>) {
+    let Some(task) = sched::live::current() else { return (0, Vec::new()); };
+    let Some(_depth) = Depth::enter(task.nt_thread_info.winproc_depth(), params::admit_winproc) else { return (0, Vec::new()); };
+    let Ok(reply) = sync::call(sync::Entry::Dispatcher { id: NT_USER_CALL_WIN_PROC }, payload) else { return (0, Vec::new()); };
+    let Some(mut bytes) = sync::read_reply(&reply, LRESULT_BYTES.saturating_add(reply_size)) else { return (0, Vec::new()); };
+    let (result, rest) = { let (result, rest) = params::split_reply(reply.status, &bytes); (result, rest.len()) };
+    let start = bytes.len() - rest;
+    bytes.drain(..start);
+    (result, bytes)
+}
+
+/// Call `hwnd`'s procedure with one message, as the window manager does for
+/// a sent or dispatched message. Answers the procedure's result, or 0 when
+/// the window is not the calling thread's or the call cannot be made.
+/// # C: O(message record) plus the procedure; # Sleeps: yes
+/// # Ctx: NT syscall work fn, IRQs on, no GUI lock held
+pub(crate) fn call_window_proc(hwnd: u64, msg: u32, wparam: u64, lparam: LParam<'_>, how: CallKind) -> u64 {
+    // Window-manager internal messages have no procedure; their work belongs
+    // to the owner that posts them.
+    if msg & INTERNAL_MESSAGE != 0 { return 0; }
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
+    if window_params(hwnd, msg, wparam, 0, false, how.mapping).is_none() { return 0; }
+    let Some(source) = task.nt_teb().checked_add(TEB_CLIENT_INFO).filter(|_| task.nt_teb() != 0) else { return 0; };
+    let mut previous = [0u8; MSG_SOURCE_BYTES];
+    if uaccess::copy_from_user(&mut previous, source).is_err() { return 0; }
+    let _ = uaccess::copy_to_user(source, &[0u8; MSG_SOURCE_BYTES]);
+    let result = call_with_source_unavailable(hwnd, msg, wparam, lparam, how);
+    let _ = uaccess::copy_to_user(source, &previous);
+    result
+}
+
+fn call_with_source_unavailable(hwnd: u64, msg: u32, wparam: u64, lparam: LParam<'_>, how: CallKind) -> u64 {
+    let ansi = params::pack_ansi(&how);
+    let other_process = how.message == MessageType::OtherProcess;
+    let (mut mem, lparam) = View::new(User, lparam);
+    let measure = |len_msg: u32| {
+        let kind = CallKind { message: if ansi { MessageType::Ascii } else { MessageType::Unicode },
+            same_thread: true, mapping: CharMapping::SendMessageTimeout, ansi_dst: ansi };
+        call_window_proc(hwnd, len_msg, wparam, LParam::Value(0), kind)
+    };
+    let Some(sizes) = message_size(&mut mem, msg, wparam, lparam, other_process, ansi, measure) else { return 0; };
+    let full = super::super::valid_window(hwnd).map_or(hwnd, |window| window.raw() as u64);
+    call_message_hooks(WH_CALLWNDPROC, how.same_thread, &hook::cwp(full, msg, wparam, lparam), &mut mem,
+        (msg, wparam, lparam), sizes.packed, ansi);
+    let Some(mut params) = window_params(full, msg, wparam, lparam, how.ansi_dst, how.mapping) else { return 0; };
+    if other_process { params.ansi = false; }
+    let Some((packed, copy)) = pack_message(&mut mem, sizes.packed, msg, wparam, lparam, ansi) else { return 0; };
+    let Some(payload) = params::payload(&params, &packed.bytes) else { return 0; };
+    let (result, mut reply) = dispatch(&payload, sizes.reply);
+    drop(copy);
+    let _ = super::result::copy_result(&mut mem, &mut reply, result, msg, wparam, lparam, ansi);
+    call_message_hooks(WH_CALLWNDPROCRET, how.same_thread, &hook::cwpret(result, full, msg, wparam, lparam), &mut mem,
+        (msg, wparam, lparam), sizes.packed, ansi);
+    result
+}

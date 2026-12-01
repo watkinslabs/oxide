@@ -34,3 +34,19 @@ Each stage makes one owner for a responsibility, implements that owner's whole r
 Measured inputs: default procedure answers ~7 of the reference's ~60 messages (rest return 0); NtQueryInformationProcess handles 13 of ~45 classes (handle count at the wrong class number 51 instead of 20), NtSetInformationProcess 3 (ProcessDefaultHardErrorMode missing breaks SetErrorMode), NtQuerySystemInformation 2 of ~40 (SystemCpuInformation missing breaks GetSystemInfo).
 
 R0 evidence (2026-12-01): ShowWindow, min/max, WM_SIZE/MOVE are missing or posted because each nested callback needs a hand-written state machine: 15 completion kinds, 21 files with continuations, ~1,600 lines in send/position/create/paint/redraw callback modules, 90 `STATUS_PENDING` sites. Reference (NT and the shipped runtime): kernel frame waits on its own stack; user frame `{shadow[4],args,len,id,machine_frame}` 0x58 (x86-64) / `{args,len,id,unknown,lr,sp,pc}` 0x30 (arm64) + copied args; entry `KiUserCallbackDispatcher`; ≥0x2000 kernel stack left else `STATUS_STACK_OVERFLOW`; `NtCallbackReturn(ret_ptr,ret_len,status)`; no active frame → `STATUS_NO_CALLBACK_ACTIVE`. Spec: revise `31fd`.
+
+R0 progress on F1654 (2026-12-01):
+
+| Status | Item | Notes |
+|---|---|---|
+| DONE | primitive: chain + entry_top + arch enter/resume (x86, arm) + call/call_with/NtCallbackReturn + layout tests | sync.rs, sync_layout.rs, hal nt_callback.rs |
+| DONE | Routine producers: delay-load hook, native thread factory, native GDI (text/measure/query/nonclient/menu cells); private COMPLETE/COPY ops deleted; nt_text_order deleted | helper return legs → NtCallbackReturn |
+| DONE | Dispatcher producers: InitBuiltinClasses, WinEvent chain, DrawScrollBar paint/refresh | hook_chain fixture rewritten (9 cases, positive control) |
+| IN-PROGRESS (lane W) | call_window_proc via NtUserCallWinProc + message packing + WH_CALLWNDPROC(RET) | worktree kernel-F1654w |
+| OPEN | send pump + send_for_current/send_resumable + Continuation type → straight-line on call_window_proc | send/live.rs, send/work.rs, reply.rs |
+| OPEN | create (NCCREATE/NCCALCSIZE/CREATE/REJECT) and destroy (DESTROY/NCDESTROY) straight-line | create.rs, dispatch.rs, nt_window.rs |
+| OPEN | position (CHANGING/NCCALC/CHANGED) straight-line; remote/compositor queues | position/live.rs, work.rs, remote.rs |
+| OPEN | paint_prepare / redraw / paint_callbacks continuations; mouse_activate / set_cursor continuations; window hooks (hook_callback.rs) | |
+| OPEN | delete: nt_callback::Stack/Frame/Completion/Preserved, nt_callback_frame capture/restore, callbacks.rs, wndproc_payload, kernel_callback::begin, begin_wndproc_*; grep gate (no STATUS_PENDING control flow) | |
+| OPEN | fixtures: scroll/redraw joined_hosted, output_dispatch, paint_prepare, position tests | |
+| OPEN | spec 31fd§3: level carries the full callee-saved FP set (not only control words) | revise branch |

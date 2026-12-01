@@ -3,6 +3,8 @@
 //! frame and answers through NtCallbackReturn.
 
 /// Callback ordinals, in the order the client's callback table declares them.
+pub(crate) const NT_USER_CALL_WIN_PROC: u32 = 4;
+pub(crate) const NT_USER_CALL_WINDOWS_HOOK: u32 = 5;
 pub(crate) const NT_USER_INIT_BUILTIN_CLASSES: u32 = 13;
 /// Highest ordinal the table can hold.
 // Only x86_64's `nt_rtl::kernel_callback::begin` walks the PEB/TEB chain below;
