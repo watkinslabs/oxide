@@ -47,7 +47,8 @@ impl Ext4MountOpts {
                 if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
                 continue;
             }
-            if unsupported_ext4_option(key) { return Err(VfsError::Einval); }
+            if parse_removed_ext4_option(key, val)? { continue; }
+            if unavailable_ext4_option(key) { return Err(VfsError::Einval); }
             o.other.push(tok.to_string());
         }
         Ok(o)
@@ -127,15 +128,46 @@ impl Ext4MountOpts {
     }
 }
 
-/// Known ext4 options whose Linux behavior has no owner in this tree. Generic
-/// VFS tokens (`rw`, `relatime`, …) remain in `other`; these are refused so a
-/// caller cannot mistake admission for an applied filesystem policy.
-fn unsupported_ext4_option(key: &str) -> bool {
+/// Linux's `Opt_removed` compatibility surface. These names intentionally
+/// change no state: current Linux accepts them, warns, and continues so old
+/// fstab entries do not make a filesystem unmountable. Keep the value-shape
+/// checks here as well because the legacy `mount(2)` data-string path does not
+/// pass through the fs-parameter table first. # C: O(len(value))
+fn parse_removed_ext4_option(key: &str, val: Option<&str>) -> KResult<bool> {
+    let removed = match key {
+        "oldalloc" | "orlov" | "bh" | "nobh" | "i_version" |
+        "mblk_io_submit" | "nomblk_io_submit" | "nocheck" |
+        "reservation" | "noreservation" => {
+            if val.is_some() { return Err(VfsError::Einval); }
+            true
+        }
+        "check" => {
+            if val.is_none() { return Err(VfsError::Einval); }
+            true
+        }
+        "journal" => {
+            let _ = val.ok_or(VfsError::Einval)?.parse::<u32>().map_err(|_| VfsError::Einval)?;
+            true
+        }
+        _ => false,
+    };
+    if removed {
+        #[cfg(target_os = "oxide-kernel")]
+        {
+            klog::write_raw(b"ext4: ignoring removed mount option ");
+            klog::write_raw(key.as_bytes());
+            klog::write_raw(b"\n");
+        }
+    }
+    Ok(removed)
+}
+
+/// Known live ext4 options whose Linux behavior has no owner in this tree.
+/// Generic VFS tokens (`rw`, `relatime`, …) remain in `other`; these are
+/// refused so a caller cannot mistake admission for applied policy.
+fn unavailable_ext4_option(key: &str) -> bool {
     matches!(key,
-        "sb" | "nouid32" | "debug" | "oldalloc" | "orlov" | "bh" | "nobh" |
+        "sb" | "nouid32" | "debug" |
         "min_batch_time" | "max_batch_time" | "journal_dev" | "journal_path" |
-        "i_version" | "debug_want_extra_isize" |
-        "mblk_io_submit" | "nomblk_io_submit" | "test_dummy_encryption" |
-        "inlinecrypt" | "check" | "nocheck" | "reservation" | "noreservation" |
-        "journal")
+        "debug_want_extra_isize" | "test_dummy_encryption" | "inlinecrypt")
 }

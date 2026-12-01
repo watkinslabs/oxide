@@ -13,9 +13,10 @@
 // word and with a value — and the lookup resolves whichever the caller wrote.
 //
 // Which of these this implementation ACTS on is a separate question from which
-// it accepts; the quota family is honoured (`Ext4Mount::open_with_data`), the
-// rest are accepted and recorded as known issues. Silence here would be a
-// worse answer than either.
+// parameter shapes the VFS admits. The mount-data parser owns the semantic
+// verdict: Linux's `Opt_removed` names are compatibility no-ops, implemented
+// options update the one canonical mount owner, and unavailable live features
+// are refused rather than falsely reported as active.
 
 use vfs::fs::{FsParamSpec, FsParamType};
 

@@ -188,12 +188,25 @@ fn group_inheritance_flags_take_no_value_and_last_alias_wins() {
 }
 
 #[test]
-fn known_unowned_ext4_options_are_refused_instead_of_collected() {
+fn linux_removed_options_are_accepted_as_compatibility_noops() {
+    let o = Ext4MountOpts::parse(
+        "oldalloc,orlov,bh,nobh,i_version,mblk_io_submit,nomblk_io_submit,\
+         check=none,nocheck,reservation,noreservation,journal=1",
+    ).expect("Linux Opt_removed names must not break an old fstab");
+    assert!(o.other.is_empty(), "removed ext4 names are known, not generic VFS options");
+    assert_eq!(o.behaviour, crate::mount_opts::Ext4Behaviour::default());
+
+    for malformed in ["oldalloc=1", "check", "journal", "journal=not-a-number"] {
+        assert_eq!(Ext4MountOpts::parse(malformed).err(), Some(VfsError::Einval), "{malformed}");
+    }
+}
+
+#[test]
+fn known_unavailable_live_ext4_options_are_refused_instead_of_collected() {
     for token in [
-        "oldalloc", "orlov", "bh", "min_batch_time=1",
-        "journal_dev=1", "journal_path=/dev/sda",
-        "i_version", "mblk_io_submit", "test_dummy_encryption", "inlinecrypt",
-        "check=none", "reservation", "journal=1",
+        "min_batch_time=1", "journal_dev=1", "journal_path=/dev/sda",
+        "nouid32", "debug", "debug_want_extra_isize=32",
+        "test_dummy_encryption", "inlinecrypt",
     ] {
         assert_eq!(Ext4MountOpts::parse(token).err(), Some(VfsError::Einval), "{token}");
     }
