@@ -98,7 +98,10 @@ fn message_beep() -> u64 {
     1
 }
 
+/// The startup words are read first, so an edit lands on the process's own.
+/// # C: O(processes); # Sleeps: usercopy
 fn modify_startup_info_flags(mask: u32, flags: u32) -> u64 {
+    super::super::show_window::load_startup_info_for_current();
     let _ = with_entry(|entry, _| entry.startup_info_flags = startup::modify(entry.startup_info_flags, mask, flags));
     1
 }

@@ -11,7 +11,7 @@ pub const QUERY_SYSTEM_METRIC: u32 = 7;
 mod font;
 pub use font::*;
 /// Indices requiring measured nonclient fonts, not a scalar default. # C: O(1)
-pub fn system_metric_needs_font(index: u32) -> bool { matches!(index, 4 | 15 | 31 | 51 | 53 | 55 | 57) }
+pub fn system_metric_needs_font(index: u32) -> bool { matches!(index, 4 | 15 | 28 | 31 | 51 | 53 | 55 | 58) }
 pub const NONCLIENT_BYTES: u32 = 504;
 pub const NONCLIENT_LEGACY_BYTES: u32 = 500;
 pub const GDI_ERROR: u32 = u32::MAX;

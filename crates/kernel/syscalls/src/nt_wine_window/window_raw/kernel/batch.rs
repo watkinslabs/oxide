@@ -11,7 +11,7 @@ pub(super) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         END_DEFER_WINDOW_POS_EX => end(args[0]),
         ARRANGE_ICONIC_WINDOWS => owner::iconic_children_for_current(args[0]).len() as u64,
         SHOW_OWNED_POPUPS => show_owned_popups(args[0], args[1] != 0),
-        SHOW_WINDOW_ASYNC => crate::nt_wine_window::placement::show(args[0], args[1]),
+        SHOW_WINDOW_ASYNC => crate::nt_window::show_window::show_async_for_current(args[0], args[1] as u32),
         GET_INTERNAL_WINDOW_POS => internal_window_pos(args[0], args[1], args[2]),
         SET_INTERNAL_WINDOW_POS => set_internal_window_pos(args),
         GET_WINDOW_DC => crate::nt_gdi::get_dc_ex_for_current(args[0] as u32, 0, DCX_WINDOW_DC),
@@ -49,10 +49,10 @@ fn end(handle: u64) -> u64 {
     win_bool(true)
 }
 
-/// ShowOwnedPopups: the default procedure's owner shows or hides each one.
-/// # C: O(N_windows²)
+/// ShowOwnedPopups: each owned popup's default procedure shows or hides it.
+/// # C: O(N_windows²) plus the sends
 fn show_owned_popups(owner_window: u64, show: bool) -> u64 {
-    crate::nt_window::show_owned_popups(owner_window, show);
+    crate::nt_window::show_window::show_owned_popups_for_current(owner_window, show);
     win_bool(true)
 }
 

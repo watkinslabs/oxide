@@ -11,22 +11,84 @@ const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
 const SM_CMONITORS: i32 = 80;
 
+const SM_CYCAPTION: i32 = 4;
+const SM_CXMIN: i32 = 28;
+const SM_CYMIN: i32 = 29;
+const SM_CXFRAME: i32 = 32;
+const SM_CYFRAME: i32 = 33;
+const SM_CXMINTRACK: i32 = 34;
+const SM_CYMINTRACK: i32 = 35;
+const SM_CXMINSPACING: i32 = 47;
+const SM_CYMINSPACING: i32 = 48;
+const SM_ARRANGE: i32 = 56;
+const SM_CXMINIMIZED: i32 = 57;
+const SM_CYMINIMIZED: i32 = 58;
+const SM_CXMAXTRACK: i32 = 59;
+const SM_CYMAXTRACK: i32 = 60;
+const SM_CXMAXIMIZED: i32 = 61;
+const SM_CYMAXIMIZED: i32 = 62;
+/// Extra width and height a minimized window has beyond its icon width or caption.
+const MINIMIZED_PAD: i32 = 6;
+/// Slack the maximum tracking size allows beyond the virtual screen and two frames.
+const MAX_TRACK_PAD: i32 = 4;
+
+/// Minimized-window settings in pixels, as the minimized-metrics parameter quotes them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Minimized { pub width: i32, pub horz_gap: i32, pub vert_gap: i32, pub arrange: i32 }
+
 /// Settings and desktop geometry retain their separate canonical owners.
 /// # C: O(bindings + monitors)
 #[cfg(target_os = "oxide-kernel")]
-pub(super) fn get(index: u64) -> u64 {
+pub(crate) fn get(index: u64) -> u64 {
     route(index, ipc::win32_gdi::system_metric_default, crate::nt_native_gdi::begin_system_metric,
-        crate::nt_compositor::monitors_current)
+        crate::nt_compositor::monitors_current, minimized)
+}
+
+/// The live minimized-metrics settings at the profile resolution. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn minimized() -> Minimized {
+    use ipc::win32_sysparams::table::slot;
+    const DPI: u32 = 96;
+    let p = ipc::win32_sysparams::parameters().lock();
+    Minimized { width: p.pixels(slot::MIN_WIDTH, DPI), horz_gap: p.pixels(slot::MIN_HORZ_GAP, DPI),
+        vert_gap: p.pixels(slot::MIN_VERT_GAP, DPI), arrange: p.pixels(slot::MIN_ARRANGE, DPI) }
 }
 
 /// Preserve callback return registers; never require a monitor for non-display settings.
-/// # C: O(monitors) plus one canonical owner query
-pub(super) fn route(index: u64, defaults: impl FnOnce(i32) -> Option<i32>,
-    native: impl FnOnce(u32) -> u64, snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Monitor>>) -> u64 {
-    let index = index as i32;
+/// Composite metrics resolve their operands through this same route.
+/// # C: O(monitors) plus at most four canonical owner queries
+pub(crate) fn route(index: u64, defaults: impl Fn(i32) -> Option<i32>, mut native: impl FnMut(u32) -> u64,
+    mut snapshot: impl FnMut() -> Option<alloc::vec::Vec<Monitor>>, minimized: impl Fn() -> Minimized) -> u64 {
+    resolve(index as i32, &defaults, &mut native, &mut snapshot, &minimized)
+}
+
+fn resolve(index: i32, defaults: &dyn Fn(i32) -> Option<i32>, native: &mut dyn FnMut(u32) -> u64,
+    snapshot: &mut dyn FnMut() -> Option<alloc::vec::Vec<Monitor>>, minimized: &dyn Fn() -> Minimized) -> u64 {
     if let Some(value) = defaults(index) { return value as i64 as u64; }
     if syscall::nt_native_gdi::system_metric_needs_font(index as u32) { return native(index as u32); }
-    query(index as i64 as u64, snapshot)
+    let mut operand = |i: i32| resolve(i, defaults, native, snapshot, minimized) as i32;
+    if let Some(value) = derived(index, &mut operand, minimized) { return value as i64 as u64; }
+    query(index as i64 as u64, || snapshot())
+}
+
+/// Metrics composed from other metrics and the minimized-window settings.
+/// # C: O(1) plus the operand queries
+pub(crate) fn derived(index: i32, metric: &mut dyn FnMut(i32) -> i32, minimized: &dyn Fn() -> Minimized) -> Option<i32> {
+    let twice = |value: i32| value.saturating_mul(2);
+    Some(match index {
+        SM_CYMIN => metric(SM_CYCAPTION).saturating_add(twice(metric(SM_CYFRAME))),
+        SM_CXMINTRACK => metric(SM_CXMIN),
+        SM_CYMINTRACK => metric(SM_CYMIN),
+        SM_CXMAXTRACK => metric(SM_CXVIRTUALSCREEN).saturating_add(MAX_TRACK_PAD).saturating_add(twice(metric(SM_CXFRAME))),
+        SM_CYMAXTRACK => metric(SM_CYVIRTUALSCREEN).saturating_add(MAX_TRACK_PAD).saturating_add(twice(metric(SM_CYFRAME))),
+        SM_CXMAXIMIZED => metric(SM_CXSCREEN).saturating_add(twice(metric(SM_CXFRAME))),
+        SM_CYMAXIMIZED => metric(SM_CYSCREEN).saturating_add(twice(metric(SM_CYCAPTION))),
+        SM_CXMINIMIZED => minimized().width.saturating_add(MINIMIZED_PAD),
+        SM_CXMINSPACING => metric(SM_CXMINIMIZED).saturating_add(minimized().horz_gap),
+        SM_CYMINSPACING => metric(SM_CYMINIMIZED).saturating_add(minimized().vert_gap),
+        SM_ARRANGE => minimized().arrange,
+        _ => return None,
+    })
 }
 
 /// The current backend publishes one connected X screen. Multiple monitor
@@ -58,7 +120,7 @@ pub(super) fn virtual_screen_size(snapshot: impl FnOnce() -> Option<alloc::vec::
 
 /// Fetch on every call, including after desktop changes and disconnection.
 /// # C: O(monitors) plus one snapshot query
-pub(super) fn query(index: u64, snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Monitor>>) -> u64 {
+pub(crate) fn query(index: u64, snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Monitor>>) -> u64 {
     let Some(monitors) = snapshot() else { return 0; };
     from_snapshot(index, primary(&monitors), &monitors)
 }

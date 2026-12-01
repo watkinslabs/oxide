@@ -47,7 +47,6 @@ fn actual_set_parent_publishes_changed_canonical_parent_only(){
     let mut text = Vec::new();
     let _ = fixture::internal_window_text_for_current(child.raw() as u64, &mut text);
     let _ = fixture::window_from_dc_for_current(0);
-    let _ = fixture::owned_popups_for_current(child.raw() as u64, true);
     let _ = fixture::iconic_children_for_current(parent.raw() as u64);
     let _ = fixture::property_list_for_current(child.raw() as u64);
 }

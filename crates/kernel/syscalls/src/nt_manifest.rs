@@ -95,7 +95,6 @@ mod nt_process_image_policy;
 mod nt_process_info_policy;
 mod nt_process_command_line;
 mod nt_handle_close_policy;
-mod nt_window_policy;
 #[cfg(any(test, target_os = "oxide-kernel"))]
 #[path = "nt_gdi/frame.rs"]
 mod nt_gdi_frame;

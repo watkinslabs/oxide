@@ -12,7 +12,11 @@ pub(crate) fn window_call_context_current(hwnd: u64) -> Option<(ipc::win32_windo
     Some((record, record.owner_tid == current.tid as u64))
 }
 
+/// Record the creation styles, instance and owner. A window is created
+/// hidden: WS_VISIBLE stays out of the record until the creation show sets it.
+/// # C: O(processes + windows); # Sleeps: no
 pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64) -> Result<(), ()> {
+    let style = style & !ipc::win32_window::styles::WS_VISIBLE;
     let current = sched::live::current().ok_or(())?;
     let window = valid_window(hwnd).ok_or(())?;
     let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(())?) };

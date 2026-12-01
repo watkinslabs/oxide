@@ -104,10 +104,18 @@ pub mod nt_window {
 
     pub(crate) static GUI: Lock<Vec<GuiEntry>> = Lock(Mutex::new(Vec::new()));
 
-    pub fn dispatch(call:syscall::nt::NtCall)->Option<u64> {
-        assert_eq!(call.service,syscall::nt::NtService::ShowWindow);
-        let id=win32_window::WindowId::from_raw(call.args.a0 as u32)?;
-        GUI.lock()[0].state.show(7,id,call.args.a1!=0).ok()?;Some(0)
+    #[path="../show_window/tests/commit.rs"] pub(crate) mod show_window_commit;
+    /// The show owner seam: the visibility change its position commit makes.
+    pub mod show_window {
+        pub(crate) use super::show_window_commit as commit;
+        pub fn show_for_current(hwnd:u64,cmd:u32)->u64 {
+            let Some(id)=super::win32_window::WindowId::from_raw(hwnd as u32) else{return 0;};
+            let mut entries=super::GUI.lock();let state=&mut entries[0].state;
+            let (Some(record),Some(rect))=(state.get(id),state.rect(id)) else{return 0;};
+            let visible=cmd!=0;let flags=0x0017|if visible{0x0040}else{0x0080};
+            let change=super::win32_window::WindowPosition{window:id,rect,client:None,order:None,visible:Some(visible),flags};
+            state.apply_position(7,change).map_or(0,|()|record.visible as u64)
+        }
     }
     pub fn enable_window_for_current(hwnd:u64,enabled:bool)->Option<win32_window::EnableOutcome> {
         let id=win32_window::WindowId::from_raw(hwnd as u32)?;

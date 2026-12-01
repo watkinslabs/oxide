@@ -138,6 +138,9 @@ pub mod msg_pos;
 pub use msg_pos::{pack_pos, pos_x, pos_y};
 #[path = "win32_window/pointer.rs"]
 pub mod pointer;
+#[path = "win32_window/placement.rs"]
+pub mod placement;
+pub use placement::{WindowPlacement, NO_POINT};
 pub use pointer::{Pointer, PointerInfo, POINTER_INFO_BYTES, POINTER_PEN_INFO_BYTES, POINTER_TOUCH_INFO_BYTES,
     PT_POINTER, PT_TOUCH, PT_PEN, PT_MOUSE, PT_TOUCHPAD, MOUSE_POINTER_ID};
 #[path = "win32_window/in_send.rs"]
@@ -314,7 +317,11 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     pub nc_active: bool,
     /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
     /// window, taken by the first show.
-    pub need_size: bool }
+    pub need_size: bool,
+    /// Normal rectangle, minimized and maximized points and restore-to-maximized.
+    pub placement: WindowPlacement,
+    /// Hidden by its owner's ShowOwnedPopups(FALSE); the next ShowOwnedPopups(TRUE) re-shows it.
+    pub needs_show_owned_popup: bool }
 
 
 const USER_ATOM_BASE: u16 = 0xc000;

@@ -16,7 +16,13 @@ mod nccalcsize;
 const WM_NCCREATE: u32 = 0x0081;
 const WM_CREATE: u32 = 0x0001;
 const WS_VISIBLE: u32 = 0x1000_0000;
-const SW_SHOWNORMAL: u64 = 1;
+const WS_MINIMIZE: u32 = 0x2000_0000;
+const WS_MAXIMIZE: u32 = 0x0100_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_POPUP: u32 = 0x8000_0000;
+const SW_SHOWMINIMIZED: u32 = 2;
+const SW_SHOW: u32 = 5;
 
 /// Name a create rejection that would otherwise return NULL in silence. An
 /// application whose main window is NULL exits at once, so an unnamed
@@ -65,12 +71,28 @@ pub(super) fn send_size_messages(hwnd: u64) {
     let _ = send::send_for_current(hwnd, ipc::win32_window::WM_MOVE, 0, sizes.move_lparam as u64);
 }
 
+/// Record the requested rectangle as the normal placement and clamp a
+/// sizable or overlapped window to its tracking limits.
+/// # C: O(processes + windows) plus WM_GETMINMAXINFO; # Sleeps: yes
+fn size_to_min_max(hwnd: u64, params: CreateStructArgs) {
+    let Some(window) = valid_window(hwnd) else { return; };
+    let (x, y) = (params.x, params.y);
+    let requested = ipc::win32_window::WindowRect { left: x, top: y, right: x.saturating_add(params.cx), bottom: y.saturating_add(params.cy) };
+    let _ = with_state(|state| state.placement(window).map(|mut p| { p.normal = requested; state.set_placement(window, p) }));
+    let style = params.style as u32;
+    if style & WS_THICKFRAME == 0 && style & (WS_POPUP | WS_CHILD) != 0 { return; }
+    let Some(info) = super::show_window::min_max_info_for_current(hwnd) else { return; };
+    let (cx, cy) = super::show_window::minmax::clamp_track((params.cx, params.cy), &info, false);
+    let rect = ipc::win32_window::WindowRect { left: x, top: y, right: x.saturating_add(cx.max(0)), bottom: y.saturating_add(cy.max(0)) };
+    let _ = with_state(|state| state.set_rect(window, rect));
+}
+
 /// Create `hwnd`'s window: the reference sequence on an existing record.
 /// Answers the HWND, or `convention`'s failure once a rejected window is
 /// destroyed (`WM_NCDESTROY` included).
 /// # C: O(processes + windows) plus the procedure calls; # Sleeps: yes
 /// # Ctx: NT syscall work fn, no GUI lock held
-pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, convention: CreateReturnConvention) -> u64 {
+pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, convention: CreateReturnConvention, show: u32) -> u64 {
     let failure = convention.failure(STATUS_INVALID_PARAMETER);
     if !sched::live::current().is_some_and(|cur| cur.is_nt_personality()) || hwnd == 0 || hwnd > u32::MAX as u64 {
         reject(b"caller", hwnd, 0);
@@ -80,6 +102,11 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     // A class registered without a window procedure has nothing to run the
     // creation messages on, so the window can never be completed.
     if wndproc == 0 { reject(b"no-wndproc", hwnd, 0); destroy::abandon_for_current(hwnd); return failure; }
+    // The placement's normal rectangle starts as the requested one; a sizable
+    // or overlapped window's size is clamped to its WM_GETMINMAXINFO tracking
+    // limits, the first message it receives.
+    size_to_min_max(hwnd, params);
+    if !alive(hwnd) { return failure; }
     // The display window exists before WM_NCCREATE: the application can paint
     // from inside either creation message.
     if let Err(error) = bridge::publish_create_current(hwnd, params.style as u32, params.ex_style) {
@@ -132,14 +159,14 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     }
     if !need_size { send_size_messages(hwnd); }
     if !alive(hwnd) { return failure; }
-    if params.style as u32 & WS_VISIBLE != 0 {
-        let shown = super::dispatch(NtCall { service: nt::NtService::ShowWindow,
-            args: syscall::SyscallArgs { a0: hwnd, a1: SW_SHOWNORMAL, a2: 0, a3: 0, a4: 0, a5: 0 } });
-        if !shown.is_some_and(|result| result <= 1) {
-            reject(b"show", hwnd, shown.unwrap_or(0));
-            destroy::abandon_for_current(hwnd);
-            return failure;
-        }
+    // A window created minimized or maximized enters that state now.
+    super::show_window::create_min_max_for_current(hwnd);
+    if !alive(hwnd) { return failure; }
+    let style = params.style as u32;
+    if style & WS_VISIBLE != 0 {
+        let show = if style & WS_MAXIMIZE != 0 { SW_SHOW } else if style & WS_MINIMIZE != 0 { SW_SHOWMINIMIZED } else { show };
+        let _ = super::show_window::show_for_current(hwnd, show);
+        if !alive(hwnd) { return failure; }
     }
     crate::nt_milestone::window_create();
     hwnd

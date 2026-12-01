@@ -129,6 +129,10 @@ fn call_next(handle: u64, code: i32, wparam: u64, lparam: u64) -> u64 {
     owner::winproc::call_hook(&call, &[], &[])
 }
 
+/// Announce one window-manager accessibility event about `hwnd` itself
+/// (`OBJID_WINDOW`, no child). # C: O(hook owner work)
+pub(crate) fn notify_window_event(event: u32, hwnd: u64) { let _ = notify(event, hwnd, 0, 0); }
+
 /// Announce one accessibility event. A chain with no hook for it is skipped
 /// entirely, and a zero window is a parameter error. # C: O(hook owner work)
 fn notify(event: u32, hwnd: u64, object_id: i32, child_id: i32) -> u64 {

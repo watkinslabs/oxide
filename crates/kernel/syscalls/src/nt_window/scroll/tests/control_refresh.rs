@@ -1,4 +1,5 @@
 use super::*;
+use crate::nt_window::show_window::commit::CommitShow;
 use nt_window::scroll::{control_refresh as refresh,control_proc,bar_live,bar_raw};
 use refresh_hosted::{STATE,latest,on_draw};
 use win32_window::{WindowId,SB_CTL,ESB_DISABLE_BOTH,ESB_ENABLE_BOTH};

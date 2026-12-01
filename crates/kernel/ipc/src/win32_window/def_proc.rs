@@ -5,7 +5,7 @@
 //! Module manifest: `uapi.rs` holds the message, command and result numbers
 //! this table decides that no other owner defines.
 use super::*;
-use super::styles::{WS_CHILD, WS_DISABLED, WS_MINIMIZE};
+use super::styles::{WS_CHILD, WS_DISABLED, WS_MINIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE};
 use super::hardware::{WM_APPCOMMAND, WM_CONTEXTMENU, WM_MOUSEACTIVATE};
 use super::nonclient_menu as nc;
 
@@ -53,6 +53,13 @@ pub enum DefaultAction {
     /// WM_SYSCOMMAND minimize/maximize/restore: ShowWindow with this command,
     /// owned popups following.
     Show { command: u32, popups: Option<bool> },
+    /// WM_WINDOWPOSCHANGING of a sizable or overlapped window: unless the
+    /// position keeps its size, clamp the size to the WM_GETMINMAXINFO
+    /// tracking limits, the minimum only when not `minimized`.
+    WindowPosChanging { minimized: bool },
+    /// WM_SHOWWINDOW from ShowOwnedPopups: mark the popup and hide it
+    /// (`show` false), or clear the mark and show it without activation.
+    ShowOwnedPopup { show: bool },
     /// WM_WINDOWPOSCHANGED: send `WM_MOVE` and `WM_SIZE` with the client
     /// geometry, as the committed position's flags call for
     /// (`SizeMessages::for_flags`).
@@ -117,6 +124,9 @@ impl WindowManager {
             WM_CANCELMODE => CancelMode,
             WM_SETREDRAW => SetRedraw(wparam != 0),
             WM_SYNCPAINT => SyncPaint,
+            WM_WINDOWPOSCHANGING => if record.style & WS_THICKFRAME != 0 || record.style & (WS_POPUP | WS_CHILD) == 0 {
+                WindowPosChanging { minimized: record.style & WS_MINIMIZE != 0 } } else { Return(0) },
+            WM_SHOWWINDOW => show_window_default(&record, wparam, lparam),
             WM_WINDOWPOSCHANGED => WindowPosChanged(self.size_messages(id)?),
             _ => return None,
         })
@@ -164,6 +174,16 @@ impl WindowManager {
 /// query, so a control sends its notifications in the form its parent reads.
 /// # C: O(1)
 pub const fn default_notify_format(unicode: bool) -> i64 { if unicode { NFR_UNICODE } else { NFR_ANSI } }
+
+/// WM_SHOWWINDOW: only a ShowOwnedPopups notice (nonzero lParam) to an owned
+/// window whose visibility it would change acts; a re-show needs the mark the
+/// hide left. # C: O(1)
+fn show_window_default(record: &WindowRecord, wparam: u64, lparam: i64) -> DefaultAction {
+    let (visible, show) = (record.style & WS_VISIBLE != 0, wparam != 0);
+    if lparam == 0 || visible == show || record.owner.is_none() { return DefaultAction::Return(0); }
+    if show && !record.needs_show_owned_popup { return DefaultAction::Return(0); }
+    DefaultAction::ShowOwnedPopup { show }
+}
 
 fn make_lparam(x: i32, y: i32) -> i64 { ((x as u16 as u64) | ((y as u16 as u64) << 16)) as i64 }
 
