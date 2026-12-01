@@ -266,6 +266,8 @@ pub const SB_OFF_LAST_ORPHAN:    usize = 0xE8;
 pub const SB_OFF_MTIME:          usize = 0x2C;
 /// `s_wtime` (__le32 @0x30): last-write (superblock touch) wall-clock (secs).
 pub const SB_OFF_WTIME:          usize = 0x30;
+/// `s_mkfs_time` (__le32 @0x108): filesystem creation wall-clock.
+pub const SB_OFF_MKFS_TIME:      usize = 0x108;
 /// `s_mnt_count` (__le16 @0x34): mounts since last fsck.
 pub const SB_OFF_MNT_COUNT:      usize = 0x34;
 /// `s_state` (__le16 @0x3A): filesystem state bitmask.

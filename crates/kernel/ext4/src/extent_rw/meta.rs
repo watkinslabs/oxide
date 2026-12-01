@@ -56,7 +56,12 @@ impl Mount {
 
     /// Namespace mutation time at the precision this filesystem can store. # C: O(1)
     pub(crate) fn current_time(&self) -> Timespec64 {
-        let now = Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns());
+        let realtime = vfs::inode_times::realtime_now_ns();
+        let now = if realtime == 0 {
+            Timespec64::from_secs(i64::from(self.wall_time_floor))
+        } else {
+            Timespec64::from_clock_ns(realtime)
+        };
         let (gran, min, max) = crate::timestamp::time_range_for_inode_size(self.sb.inode_size as usize);
         now.clamp_secs(min, max).floor_gran(gran)
     }

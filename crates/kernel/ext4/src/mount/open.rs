@@ -241,7 +241,11 @@ impl Mount {
                 && matches!(journal_backing, super::super::JournalBacking::None)) {
             return Err(MountError::UnsupportedFeature);
         }
-        let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
+        let wall_time_floor = [crate::superblock::SB_OFF_MTIME,
+            crate::superblock::SB_OFF_WTIME, crate::superblock::SB_OFF_MKFS_TIME]
+            .into_iter().map(|off| u32::from_le_bytes(sb_bytes[off..off + 4].try_into().unwrap()))
+            .max().unwrap_or(0);
+        let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, wall_time_floor, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
                        orphan_lock: sched::live::Mutex::new(()),
                        background_active: sched::live::Mutex::new(if read_only { crate::mount::WritebackState::ReadOnly } else { crate::mount::WritebackState::Writable }), gdt_lock: sched::live::Mutex::new(()),
                        #[cfg(not(target_os = "oxide-kernel"))]

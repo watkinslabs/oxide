@@ -159,8 +159,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     crate::balloc::prealloc::PreallocRequest { owner, logical: start as u32,
                         offset, requested: count })
             } else {
-                m.alloc_data_blocks_best_effort(
-                    stream_ino, hint, reserve_count, flags, goal_phys, allocation_start as u32)
+                m.alloc_blocks_for_inode_goal(
+                    stream_ino, hint, reserve_count, flags, goal_phys, Some(allocation_start as u32))
             }
         };
         let mut allocated = allocation(reserve_count, normalized_prefix as u32);
@@ -205,7 +205,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     crate::balloc::log_alloc_no_space(b"reserve-zero-grant",
                         u64::from(count), blocks.len() as u64, prefix_len as u64);
-                    for &block in blocks.iter() { let _ = m.free_block(block); }
+                    m.free_unpublished_blocks(&blocks)?;
                     return Err(MountError::NoSpace);
                 }
                 if let Some(c) = conversion { c.planned(start as u32, requested as u32); }
@@ -221,14 +221,16 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
                 if (requested as u32) < count { cursor = start + requested as u64; }
             }
             Err(e) => {
+                let mut unpublished = Vec::new();
                 for run in &runs {
                     if !run.from_inode_pa && !run.from_group_pa && !run.implied_cluster {
-                        for &block in &run.blocks {
-                            let _ = m.free_block(block);
-                        }
+                        unpublished.extend_from_slice(&run.blocks);
                     }
                 }
                 restore_group_reservations(m, &runs);
+                if let Err(cleanup) = m.free_unpublished_blocks(&unpublished) {
+                    return Err(cleanup);
+                }
                 return Err(e);
             }
         }
