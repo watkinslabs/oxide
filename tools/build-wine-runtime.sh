@@ -18,6 +18,7 @@
 #   <out>/x86_64-windows/*.dll,*.exe   PE modules (the guest's Windows side)
 #   <out>/x86_64-unix/*.so             Unixlibs (ntdll.so / win32u.so included)
 #   <out>/nls/*.nls                    NLS catalog
+#   <out>/wine.inf                     prefix setup install script
 #   <out>/wine-version                 the single version stamp staging verifies
 
 set -euo pipefail
@@ -104,6 +105,9 @@ mkdir -p "$OUT/x86_64-windows" "$OUT/x86_64-unix" "$OUT/nls"
 cp -a "$PREFIX/lib/wine/x86_64-windows/." "$OUT/x86_64-windows/"
 cp -a "$PREFIX/lib/wine/x86_64-unix/." "$OUT/x86_64-unix/"
 cp -a "$PREFIX/share/wine/nls/." "$OUT/nls/"
+# The prefix setup's install script lives beside nls/ in the runtime data
+# directory that WINEDATADIR names (docs/31ab§3).
+cp "$PREFIX/share/wine/wine.inf" "$OUT/wine.inf"
 printf '%s\n' "$WINE_VERSION" > "$OUT/wine-version"
 printf '%s\n' "$WINE_PROFILE" > "$OUT/wine-profile"
 printf '%s\n' "${INPUT_KEY%% *}" > "$OUT/wine-build-id"
@@ -119,6 +123,8 @@ unixlibs=$(find "$OUT/x86_64-unix" -maxdepth 1 -type f -name '*.so' | wc -l)
 # the audit gate reads the same image out of this tree.
 [ -f "$OUT/x86_64-windows/ntdll.dll" ] || die "ntdll.dll absent from the PE catalog"
 [ -f "$OUT/x86_64-unix/win32u.so" ] || die "win32u.so absent from the unixlib catalog"
+[ -f "$OUT/wine.inf" ] || die "wine.inf absent: the prefix setup has no install script"
+[ -f "$OUT/x86_64-windows/wineboot.exe" ] || die "wineboot.exe absent from the PE catalog"
 grep -q wine_oxide_attach_thread <(nm -D --defined-only "$OUT/x86_64-unix/ntdll.so") \
     || die "ntdll.so does not export the Oxide attach entry — the patch set did not reach the build"
 echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE modules=$modules unixlibs=$unixlibs out=$OUT"

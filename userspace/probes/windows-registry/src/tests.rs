@@ -16,26 +16,21 @@ fn registry_store_persists_case_insensitive_keys_and_values() {
 }
 
 #[test]
-fn first_run_materializes_canonical_windows_startup_environment() {
-    let text = |value: Value| String::from_utf16(&value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
-    let registry = Registry::new_with_startup_state().unwrap();
-    let machine = registry.open_key(Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").unwrap();
-    let path = registry.query_value(&machine, "path").unwrap();
-    assert_eq!(path.kind, ValueType::ExpandString);
-    assert!(text(path).starts_with("%SystemRoot%\\system32;%SystemRoot%;"));
-    assert_eq!(registry.query_value(&machine, "TEMP").unwrap().kind, ValueType::ExpandString);
-    assert_eq!(text(registry.query_value(&machine, "OS").unwrap()), "Windows_NT\0");
-    assert!(registry.query_value(&machine, "PROCESSOR_ARCHITECTURE").is_ok());
-    // Loader-owned dynamic variables have no registry copy.
-    assert!(registry.query_value(&machine, "SystemRoot").is_err());
-    assert!(registry.query_value(&machine, "SystemDrive").is_err());
-    assert!(registry.open_key(Root::CurrentUser, "Environment").is_ok());
-    assert!(registry.open_key(Root::CurrentUser, "Volatile Environment").is_ok());
-    let current_version = registry.open_key(Root::LocalMachine, r"Software\Microsoft\Windows\CurrentVersion").unwrap();
-    assert_eq!(text(registry.query_value(&current_version, "ProgramFilesDir").unwrap()), "C:\\Program Files\0");
-    assert!(registry.query_value(&current_version, "ProgramFilesDir (x86)").is_ok());
-    let nt = registry.open_key(Root::LocalMachine, r"Software\Microsoft\Windows NT\CurrentVersion");
-    assert!(nt.map_or(true, |key| registry.query_value(&key, "ProgramFilesDir").is_err()));
+fn first_run_database_holds_only_the_predefined_roots() {
+    // Every first-run value is the prefix setup's to write (`31ab`). A seeded
+    // subset here would be a second owner of what that setup produces.
+    let path = std::env::temp_dir().join(format!("oxide-registry-first-run-{}.db", std::process::id()));
+    let _ = fs::remove_file(&path); let _ = fs::remove_file(path.with_extension("oxide-registry.lock"));
+    let store = RegistryStore::open(&path).unwrap();
+    let registry = store.registry();
+    for root in [Root::LocalMachine, Root::CurrentUser] {
+        assert!(registry.subkeys(root.name()).unwrap().is_empty(), "{:?} must start empty", root);
+        assert!(registry.values_handle(Registry::root_handle(root)).unwrap().is_empty());
+    }
+    assert!(registry.open_key(Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").is_err());
+    assert!(registry.open_key(Root::CurrentUser, "Volatile Environment").is_err());
+    drop(store);
+    let _ = fs::remove_file(&path); let _ = fs::remove_file(path.with_extension("oxide-registry.lock"));
 }
 
 #[test]

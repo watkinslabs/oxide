@@ -15,8 +15,7 @@ const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
-const STATUS_DLL_NOT_FOUND: u64 = crate::nt_wine_unixlib_status::STATUS_DLL_NOT_FOUND;
-const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
+const STATUS_DLL_NOT_FOUND: u64 = syscall::nt_native_loader::STATUS_DLL_NOT_FOUND;
 const TEB_PEB_OFFSET: u64 = 0x60;
 const PEB_LDR_OFFSET: u64 = 0x18;
 const LDR_LOAD_LIST_OFFSET: u64 = 0x10;
@@ -28,20 +27,18 @@ const MAX_UNICODE_NAME: usize = 260;
 
 /// Route only Wine's private information classes; ordinary virtual-memory
 /// classes stay with the Linux-shaped memory owner.
-/// # C: O(module scan + native dependency closure)
+/// # C: O(module scan) plus the process dynamic loader
 pub fn dispatch(
     process: u64, address: u64, info_class: u32, info: u64, info_size: u64,
     return_length: Option<u64>,
 ) -> Option<u64> {
     if !(MEMORY_WINE_LOAD_UNIXLIB..=MEMORY_WINE_REGISTER_UNIXLIB).contains(&info_class) { return None; }
     Some(match info_class {
-        MEMORY_WINE_LOAD_UNIXLIB | MEMORY_WINE_LOAD_UNIXLIB_WOW64 => {
-            load_for_module(process, address, info, info_size, return_length)
-        }
-        MEMORY_WINE_LOAD_UNIXLIB_BY_NAME | MEMORY_WINE_LOAD_UNIXLIB_BY_NAME_WOW64 => {
-            load_by_name(process, address, info, info_size, return_length)
-        }
-        MEMORY_WINE_UNLOAD_UNIXLIB => STATUS_NOT_SUPPORTED,
+        MEMORY_WINE_LOAD_UNIXLIB | MEMORY_WINE_LOAD_UNIXLIB_WOW64 => load_for_module(process, address,
+            info_class == MEMORY_WINE_LOAD_UNIXLIB_WOW64, info, info_size, return_length),
+        MEMORY_WINE_LOAD_UNIXLIB_BY_NAME | MEMORY_WINE_LOAD_UNIXLIB_BY_NAME_WOW64 => load_by_name(process, address,
+            info_class == MEMORY_WINE_LOAD_UNIXLIB_BY_NAME_WOW64, info, info_size, return_length),
+        MEMORY_WINE_UNLOAD_UNIXLIB => unload(process, address),
         MEMORY_WINE_REGISTER_UNIXLIB => register_user_module(info, info_size, return_length),
         _ => STATUS_INVALID_PARAMETER,
     })
@@ -64,8 +61,7 @@ fn register_user_module(info: u64, info_size: u64, return_length: Option<u64>) -
     let mut name = Vec::with_capacity(name_len as usize);
     name.resize(name_len as usize, 0);
     if uaccess::copy_from_user(&mut name, name_ptr).is_err() || name.iter().any(|byte| *byte == 0 || *byte > 0x7f) { return STATUS_INVALID_PARAMETER; }
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
-    if catalog.load(&name).is_none() { return STATUS_DLL_NOT_FOUND; }
+    if !crate::nt_wine_unixlib_source::exists(&cur, &name) { return STATUS_DLL_NOT_FOUND; }
     // SAFETY: the live NT task owns its current address space for this syscall;
     // cloning the reference pins the VMA tree while registration validates it.
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
@@ -95,57 +91,59 @@ fn register_user_module(info: u64, info_size: u64, return_length: Option<u64>) -
     STATUS_SUCCESS
 }
 
-fn load_for_module(process: u64, module: u64, info: u64, info_size: u64, return_length: Option<u64>) -> u64 {
-    if process != CURRENT_PROCESS || module == 0 { return STATUS_INVALID_HANDLE; }
-    let Some(name) = module_name(module) else { return STATUS_INVALID_PARAMETER; };
-    load_named(&name, info, info_size, 8, return_length)
+fn load_for_module(process: u64, module: u64, wow64: bool, info: u64, info_size: u64, return_length: Option<u64>) -> u64 {
+    if info_size != 8 { return STATUS_INFO_LENGTH_MISMATCH; }
+    if process != CURRENT_PROCESS { return STATUS_INVALID_HANDLE; }
+    let Some(name) = module_name(module) else { return STATUS_DLL_NOT_FOUND; };
+    load_named(&name, info, info_size, false, wow64, return_length)
 }
 
-fn load_by_name(process: u64, descriptor: u64, info: u64, info_size: u64, return_length: Option<u64>) -> u64 {
+fn load_by_name(process: u64, descriptor: u64, wow64: bool, info: u64, info_size: u64, return_length: Option<u64>) -> u64 {
     if process != CURRENT_PROCESS || descriptor == 0 { return STATUS_INVALID_HANDLE; }
-    let Some(name) = read_unicode_name(descriptor) else { return STATUS_INVALID_PARAMETER; };
-    load_named(&name, info, info_size, 16, return_length)
+    let Some(name) = read_unicode_name(descriptor) else { return STATUS_DLL_NOT_FOUND; };
+    load_named(&name, info, info_size, true, wow64, return_length)
 }
 
-fn load_named(name: &[u8], info: u64, info_size: u64, requested: u64, return_length: Option<u64>) -> u64 {
-    if info == 0 || info_size < 8 { return STATUS_INFO_LENGTH_MISMATCH; }
-    let mut object_name = name.rsplit(|byte| *byte == b'/' || *byte == b'\\').next().unwrap_or(name).to_vec();
-    if object_name.ends_with(b".dll") {
-        object_name.truncate(object_name.len() - 4);
-    }
-    if !object_name.ends_with(b".so") { object_name.extend_from_slice(b".so"); }
+/// Resolve the module's Unix library through the process search order and
+/// have the process's own dynamic loader open it (`31y§2`); the answer is
+/// the table that loader published. The builtin form answers the table
+/// handle; the by-name form answers `{ module handle, table handle }`.
+fn load_named(name: &[u8], info: u64, info_size: u64, by_name: bool, wow64: bool, return_length: Option<u64>) -> u64 {
+    use syscall::nt_native_loader as abi;
+    if info == 0 { return STATUS_INVALID_PARAMETER; }
+    let Some(object_name) = elf::unix_object_name(name) else { return STATUS_DLL_NOT_FOUND; };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let Some(catalog) = cur.thread_group.nt_unixlib_catalog() else { return STATUS_DLL_NOT_FOUND; };
-    // SAFETY: the live NT task owns its current address space for this
-    // syscall; cloning the reference keeps it alive through the load.
-    let Some(as_) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
     klog::write_raw(b"[WINDOWS-NT-UNIXLIB] query=");
     klog::write_raw(&object_name);
     klog::write_raw(b"\n");
-    use crate::nt_wine_unixlib_status::UnixlibOutcome;
-    let mapped = match elf_load::unixlib::load_named(&catalog, &object_name, &as_) {
-        Ok(mapped) => mapped,
-        Err(elf_load::LoadError::Enomem) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=enomem\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NoMemory); }
-        Err(elf_load::LoadError::Enoexec) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=enoexec\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NotLoadable); }
-        Err(elf_load::LoadError::Einval) => { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=einval\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NotLoadable); }
+    let Some(path) = crate::nt_wine_unixlib_source::module_path(&cur, &object_name) else {
+        klog::write_raw(b"[WINDOWS-NT-UNIXLIB] path=none\n");
+        return STATUS_DLL_NOT_FOUND;
     };
-    let Some(table) = mapped.callable_table else { klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=no-table\n"); return crate::nt_wine_unixlib_status::status(UnixlibOutcome::NoCallableTable); };
-    // Wine's two query forms have different ownership semantics.  The
-    // builtin-module form returns `unixlib_handle_t`, which is the callable
-    // table identity consumed by `__wine_unix_call`; the by-name form returns
-    // `{ unixlib_module_t, unixlib_handle_t }`.  Returning the ELF image base
-    // for the first form lets initialization appear successful while every
-    // subsequent Unix call is routed through a non-table handle.
-    let bytes = if requested == 16 && info_size >= 16 { 16 } else { 8 };
-    let mut output = Vec::with_capacity(bytes as usize);
-    if bytes == 8 {
-        output.extend_from_slice(&table.table_address.to_ne_bytes());
-    } else {
-        output.extend_from_slice(&mapped.image.base.to_ne_bytes());
-        output.extend_from_slice(&table.table_address.to_ne_bytes());
+    let flags = if wow64 { abi::FLAG_WOW64 } else { 0 } | if by_name { abi::FLAG_BY_NAME } else { 0 };
+    let (module, funcs) = match crate::nt_native_loader::load(&path, &object_name, flags) {
+        Ok(loaded) => loaded,
+        Err(status) => {
+            klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load status=");
+            klog::write_hex_u64(status);
+            klog::write_raw(b"\n");
+            return status;
+        }
+    };
+    // A library that installed itself through its init entry has no table:
+    // its handle is zero. A table the helper named must be the one published.
+    // SAFETY: the live NT task owns its current address space for this syscall.
+    let Some(root) = (unsafe { cur.mm_ref() }).map(|mm| mm.root_pa()) else { return STATUS_INVALID_PARAMETER; };
+    if funcs != 0 && elf_load::elf_modules::unixlib_descriptor_for_table(root, funcs).is_none() {
+        klog::write_raw(b"[WINDOWS-NT-UNIXLIB] load=unpublished-table\n");
+        return abi::STATUS_ENTRYPOINT_NOT_FOUND;
     }
-    if uaccess::copy_to_user(info, &output).is_err() {
+    let mut output = [0u8; 16];
+    output[..8].copy_from_slice(&(if by_name { module } else { funcs }).to_ne_bytes());
+    output[8..].copy_from_slice(&funcs.to_ne_bytes());
+    let bytes = if by_name { (info_size as usize).min(16) } else { 8 };
+    if uaccess::copy_to_user(info, &output[..bytes]).is_err() {
         klog::write_raw(b"[WINDOWS-NT-UNIXLIB] output=bad-user-buffer\n");
         return STATUS_INVALID_PARAMETER;
     }
@@ -153,8 +151,24 @@ fn load_named(name: &[u8], info: u64, info_size: u64, requested: u64, return_len
         if uaccess::put_user_u64(return_length, bytes as u64).is_err() { return STATUS_INVALID_PARAMETER; }
     }
     klog::write_raw(b"[WINDOWS-NT-UNIXLIB] published table=");
-    klog::write_hex_u64(table.table_address);
+    klog::write_hex_u64(funcs);
     klog::write_raw(b"\n");
+    STATUS_SUCCESS
+}
+
+/// Drop one reference on a by-name module handle; a close that unloads the
+/// object retires its tables. Reference status: unknown handle →
+/// `STATUS_INVALID_HANDLE`.
+fn unload(process: u64, handle: u64) -> u64 {
+    if process != CURRENT_PROCESS || handle == 0 { return STATUS_INVALID_HANDLE; }
+    let Ok(module) = uaccess::get_user_u64(handle) else { return STATUS_INVALID_HANDLE; };
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let Ok((funcs, wow64)) = crate::nt_native_loader::unload(module) else { return STATUS_INVALID_HANDLE; };
+    // SAFETY: the live NT task owns its current address space for this syscall.
+    if let Some(root) = (unsafe { cur.mm_ref() }).map(|mm| mm.root_pa()) {
+        for table in [funcs, wow64] { if table != 0 { elf_load::elf_modules::unregister_unixlib_table(root, table); } }
+    }
     STATUS_SUCCESS
 }
 

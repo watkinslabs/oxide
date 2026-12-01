@@ -11,6 +11,10 @@ path = "src/lib.rs"
 name = "windows-runtime"
 path = "src/main.rs"
 
+[[bin]]
+name = "windows-profile"
+path = "src/profile_main.rs"
+
 [dependencies]
 libc = { workspace = true }
 elf = { path = "../../../crates/shared/elf" }

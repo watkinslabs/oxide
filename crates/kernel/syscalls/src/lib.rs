@@ -30,6 +30,8 @@ pub mod msg_layout;
 // Where one menu item's glyphs start and what record the run carries.
 mod nt_menu_text;
 pub mod nt_dispatch;
+// Handle-array slots and admitted kinds shared by the multi-object waits.
+mod nt_wait_handles;
 // Which personality owns a raw syscall word. An NT process runs PE service
 // stubs and native ELF text in one address space and the two numberings
 // overlap, so the routing rule is the caller's ORIGIN, not the personality.
@@ -48,7 +50,8 @@ include!("nt_manifest.rs");
 mod nt_wine_unix;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_wine_memory;
-mod nt_wine_unixlib_status;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_wine_unixlib_source;
 mod nt_wine_unwind;
 mod nt_continue_policy;
 #[cfg(any(test, target_arch = "x86_64"))]

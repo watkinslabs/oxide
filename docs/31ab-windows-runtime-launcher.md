@@ -1,6 +1,6 @@
 # Windows Linux-personality launcher
 
-FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31y`,`52`,`53`. Provides: the runtime-owned launcher that submits a 64-bit PE image and DLL catalog.
+FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. Provides: the runtime-owned launcher that submits a 64-bit PE image and DLL catalog.
 
 ## 1 Contract
 
@@ -39,3 +39,40 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31y`,`52`,`53`. Provid
   handoff and reports Linux-host unavailability honestly.
 - a valid compatibility root canonicalizes into one handoff, while a prefix
   outside that root fails before PE/catalog reads.
+- `unix_to_nt_name` maps the data directory, home and prefix to their drive
+  names; an unreachable directory withdraws its variable; a first-run
+  database holds no setup value; a setup launch names `wineboot.exe --init`
+  with the parentless launch's session inputs and `WINEBOOTSTRAPMODE=1`; one
+  setup per session, concurrent launchers wait then skip; exit, timeout and
+  spawn failure are reported distinctly.
+
+## 3 Session bootstrap
+
+- Loader directories enter the dynamic layer as NT names: `WINEDATADIR`
+  (runtime data directory, parent of `nls/`, holding `wine.inf`),
+  `WINEHOMEDIR` (`HOME`), `WINECONFIGDIR` (the prefix). The name is
+  `\??\X:\rest` through the deepest ancestor whose device/inode equals a drive
+  root `/windows/<x>` (`31x`), drives tried `a`..`z`; with `Z:` linked to `/`
+  every absolute directory maps. No drive: the variable is removed.
+- A parentless `--launch` runs the shipped `wineboot.exe --init` before its own
+  handoff: the launcher re-executes itself with `--boot`, the setup image,
+  Windows path `C:\windows\system32\wineboot.exe`, command line
+  `"C:\windows\system32\wineboot.exe" --init`, the same session inputs and
+  `WINEBOOTSTRAPMODE=1`, and waits up to 5 minutes. `--boot` itself runs no
+  setup.
+- Once per session: `wineboot.lock` beside the registry socket is held
+  exclusively across check, run and record; `wineboot.done` records a setup
+  that exited. Concurrent launchers block on the lock and then skip. A
+  timed-out setup is left running and not recorded.
+- The application's environment is built after setup returns, so its registry
+  layer reads what setup wrote: machine environment, `Volatile Environment`
+  (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`,
+  `USERNAME`), computer name, processor values, profile list.
+- Whether the prefix-wide install runs is `wineboot.exe`'s decision from
+  `WINECONFIGDIR\.update-timestamp` against `wine.inf`; the launcher never
+  writes registry values or profile folders itself. The install runs with the
+  account's authority: system-drive files it cannot write are skipped by the
+  installer, registry and per-account folder creation proceed.
+- A setup that fails to start or exits non-zero is reported
+  (`phase=bootstrap`) and the application launch continues.
+

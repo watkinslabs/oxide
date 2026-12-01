@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use sched::nt_native_thread::Phase;
 use syscall::nt_native_gdi as abi;
 
 /// Draw one PE text call through the font backend after all bounded usercopies
@@ -57,11 +56,7 @@ pub(super) fn launch_checked(copy: &mut [u8], patch: impl FnOnce(u64, &mut [u8])
     use crate::nt_user_callback::sync::{self, Entry, PAYLOAD};
     let task = sched::live::current()?;
     if !task.is_nt_personality() || task.nt_teb() == 0 { return None; }
-    let native_ready = match task.nt_native_thread.lock().child {
-        Some(child) => child.phase == Phase::Running,
-        None => task.tid == task.tgid.load(core::sync::atomic::Ordering::Acquire),
-    };
-    if !native_ready || crate::nt_native_thread::factory(&task).is_none() { return None; }
+    if !crate::nt_native_thread::native_ready(&task) { return None; }
     let (entry, return_leg) = super::service::registration(&task)?;
     let reply = sync::call_with(Entry::Routine { entry, args: [PAYLOAD, 0, 0, 0], return_leg }, copy, patch).ok()?;
     sync::read_reply(&reply, 8).and_then(|bytes| bytes.try_into().ok()).map(u64::from_le_bytes)

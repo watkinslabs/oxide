@@ -30,6 +30,10 @@ pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32) -> 
         let signaled = objects.iter().map(|object| object.is_signaled_at(tid, now));
         if let Some(status) = wait::step_result(wait::step(signaled, ready, expired), count) { return status; }
         let park = sched::nt_object::merge_wait_deadline(deadline.unwrap_or(0), queue_deadline);
+        // A process or thread terminates outside this process and cannot
+        // wake its list; register the list on each one for this park.
+        let _watches: Vec<_> = objects.iter()
+            .filter_map(|object| sched::nt_termination::watch_object(object, &wait_list)).collect();
         // SAFETY: msg_wait holds owned wait-list and object references and rechecks
         // queue status plus object state after every wake, before answering.
         let outcome = unsafe { sched::live::wait_event_interruptible_until(&wait_list, park, timekeeper::monotonic_ns, || {

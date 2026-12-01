@@ -39,6 +39,7 @@ const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00a0;
 const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
+const SYNCHRONIZE: u32 = 0x0010_0000;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const GENERIC_EXECUTE: u32 = 0x2000_0000;
@@ -133,6 +134,13 @@ pub(crate) const fn map_generic_access(desired: u32) -> u32 {
     if desired & GENERIC_EXECUTE != 0 { specific |= FILE_GENERIC_EXECUTE; }
     if desired & GENERIC_ALL != 0 { specific |= FILE_ALL_ACCESS; }
     specific
+}
+
+/// Rights a new file or pipe-end handle is granted: the file generic mapping
+/// applied to the request, plus SYNCHRONIZE. Storing an unmapped generic bit
+/// would refuse every data access the caller asked for. # C: O(1)
+pub(crate) const fn granted_access(desired: u32) -> u32 {
+    map_generic_access(desired) | SYNCHRONIZE
 }
 
 /// The mode one NT open resolves to.
@@ -299,6 +307,18 @@ mod tests {
         assert_eq!(map_generic_access(GENERIC_READ) & NT_WRITE_ACCESS, 0);
         assert_eq!(open_mode(FILE_GENERIC_READ, 0, false), NtOpenMode::ReadOnly);
         assert_eq!(open_mode(FILE_GENERIC_EXECUTE, 0, false), NtOpenMode::ReadOnly);
+    }
+
+    #[test]
+    fn a_generic_write_open_grants_the_data_write_right() {
+        // CreateFileW(GENERIC_WRITE) as a CRT write-only open issues it; the
+        // handle must then admit NtWriteFile and NtSetInformationFile.
+        let granted = granted_access(GENERIC_WRITE | SYNCHRONIZE | FILE_READ_ATTRIBUTES);
+        assert_eq!(granted & FILE_WRITE_DATA, FILE_WRITE_DATA);
+        assert_eq!(granted & FILE_WRITE_ATTRIBUTES, FILE_WRITE_ATTRIBUTES);
+        assert_eq!(granted & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL), 0);
+        assert_eq!(granted_access(GENERIC_READ) & (FILE_READ_DATA | SYNCHRONIZE), FILE_READ_DATA | SYNCHRONIZE);
+        assert_eq!(granted_access(FILE_READ_DATA), FILE_READ_DATA | SYNCHRONIZE);
     }
 
     #[test]

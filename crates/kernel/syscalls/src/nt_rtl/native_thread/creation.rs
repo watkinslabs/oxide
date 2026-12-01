@@ -23,6 +23,16 @@ pub(crate) fn factory(task: &Task) -> Option<(u64, u64, u64)> {
     })
 }
 
+/// Whether native helpers may run on `task`: a Running native attachment,
+/// or the initial Task once the factory is registered. # C: O(registrations)
+pub(crate) fn native_ready(task: &Task) -> bool {
+    let attached = match task.nt_native_thread.lock().child {
+        Some(child) => child.phase == sched::nt_native_thread::Phase::Running,
+        None => task.tid == task.tgid.load(core::sync::atomic::Ordering::Acquire),
+    };
+    attached && factory(task).is_some()
+}
+
 pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_size: u64, suspended: bool) -> u64 {
     let Some((entry, return_entry, _)) = factory(task) else { return abi::NOT_READY; };
     let generation = {

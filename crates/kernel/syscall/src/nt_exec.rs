@@ -17,18 +17,6 @@ pub struct NtExecModule {
     pub image_len: u64,
 }
 
-/// One runtime-supplied native Wine ELF source record.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct NtExecUnixlib {
-    pub name: UserPtr<u8>,
-    pub name_len: u32,
-    pub path: UserPtr<u8>,
-    pub path_len: u32,
-    pub image: UserPtr<u8>,
-    pub image_len: u64,
-}
-
 /// User-space dynamic-loader registration for one already mapped Wine ELF
 /// module. The kernel validates the table and publishes only its identity;
 /// relocation, TLS, constructors, and loader lifetime stay in user space.
@@ -63,9 +51,11 @@ pub struct NtExecRequest {
     pub modules: UserPtr<NtExecModule>,
     pub module_count: u32,
     pub _modules_padding: u32,
-    pub unixlibs: UserPtr<NtExecUnixlib>,
-    pub unixlib_count: u32,
-    pub _unixlibs_padding: u32,
+    /// Wine Unix module search order: NUL-separated absolute directories,
+    /// module directory first. Libraries are read on demand at load time.
+    pub unixlib_dirs: UserPtr<u8>,
+    pub unixlib_dirs_len: u32,
+    pub _unixlib_dirs_padding: u32,
     /// Optional dynamically linked ELF bootstrap entered before the PE image.
     /// Its loader owns native relocation, TLS, constructors, and registration.
     pub bootstrap: UserPtr<u8>,
@@ -87,10 +77,11 @@ mod tests {
     #[test]
     fn handoff_records_are_fixed_x86_64_layouts() {
         assert_eq!(core::mem::size_of::<NtExecModule>(), 32);
-        assert_eq!(core::mem::size_of::<NtExecUnixlib>(), 48);
         assert_eq!(core::mem::size_of::<NtWineUnixlibRegistration>(), 48);
         assert_eq!(core::mem::align_of::<NtExecModule>(), 8);
         assert_eq!(core::mem::size_of::<NtExecRequest>(), 120);
+        assert_eq!(core::mem::offset_of!(NtExecRequest, unixlib_dirs), 80);
+        assert_eq!(core::mem::offset_of!(NtExecRequest, unixlib_dirs_len), 88);
         assert_eq!(core::mem::align_of::<NtExecRequest>(), 8);
     }
 }

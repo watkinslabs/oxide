@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use windows_runtime::RuntimeRequest;
+use windows_runtime::{bootstrap, RuntimeRequest};
 mod compositor;
 
 fn main() -> ExitCode {
@@ -23,7 +23,8 @@ fn main() -> ExitCode {
             user_paths()
         }
         Some(flag) if flag == std::ffi::OsStr::new("--preflight") => preflight(&mut args),
-        Some(flag) if flag == std::ffi::OsStr::new("--launch") => launch(&mut args),
+        Some(flag) if flag == std::ffi::OsStr::new("--launch") => launch(&mut args, true),
+        Some(flag) if flag == std::ffi::OsStr::new(bootstrap::BOOT_FLAG) => launch(&mut args, false),
         _ => { usage(); ExitCode::from(2) }
     }
 }
@@ -54,12 +55,13 @@ fn native_bootstrap() -> ExitCode {
         eprintln!("windows-runtime bootstrap: native text registration failed: {error}");
         return ExitCode::from(1);
     }
-    // No Unix-side object is loaded here. The runtime module's own Unix calls
-    // name the kernel's function table, which the kernel serves itself; and the
-    // window/graphics services the shipped win32u module asks for arrive as
-    // system service calls on the kernel's own service table, not as Unix
-    // calls into a second implementation of them. Loading one would publish a
-    // stranger's function list beside the services the kernel already owns.
+    if let Err(status) = windows_runtime::native_loader::install() {
+        eprintln!("windows-runtime bootstrap: native loader registration failed: {status:#x}");
+        return ExitCode::from(1);
+    }
+    // No Unix-side object is loaded here: a module's Unix library is opened on
+    // demand, when the module asks for it, by the kernel entering the loader
+    // helper just registered (`31y§2`).
     let entry = match env::var("OXIDE_PE_ENTRY").ok().and_then(|value| parse_hex(&value)) {
         Some(value) => value,
         None => { eprintln!("windows-runtime bootstrap: missing OXIDE_PE_ENTRY"); return ExitCode::from(1); }
@@ -148,9 +150,12 @@ fn user_paths() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+/// A parentless launch (`session_boot`) first runs the session's prefix setup;
+/// the setup process itself (`--boot`) does not.
+fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>, session_boot: bool) -> ExitCode {
     let values = args.collect::<Vec<_>>();
     if !valid_launch_args(&values) { usage(); return ExitCode::from(2); }
+    if session_boot { if let Err(code) = boot_session(&values) { return code; } }
     let image = PathBuf::from(&values[0]);
     let windows_path = values[1].as_os_str().as_bytes();
     let command_line = values[2].as_os_str().as_bytes();
@@ -180,6 +185,28 @@ fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             eprintln!("windows-runtime phase=handoff operation=execute_with_catalog outcome=error selector=0x{selector:016x} errno={errno}"); ExitCode::from(1)
         }
     }
+}
+
+/// Run the prefix setup before this launch reads its registry environment,
+/// once per session (`31ab§3`). The session directory is the one holding the
+/// registry socket. A setup that fails is reported and the launch proceeds,
+/// as a failed setup start does not stop the application it precedes.
+fn boot_session(values: &[std::ffi::OsString]) -> Result<(), ExitCode> {
+    let Some(session) = PathBuf::from(&values[9]).parent().map(PathBuf::from) else { usage(); return Err(ExitCode::from(2)); };
+    let boot = match bootstrap::SessionBoot::acquire(&session) {
+        Ok(boot) => boot,
+        Err(error) => { eprintln!("windows-runtime phase=bootstrap operation=session_lock outcome=fail error={error}"); return Err(ExitCode::from(1)); }
+    };
+    if boot.step() == bootstrap::Step::AlreadyBooted { eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=already_booted"); return Ok(()); }
+    let (Ok(launcher), Some(args)) = (env::current_exe(), bootstrap::setup_arguments(values)) else {
+        eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=fail error=launcher_unresolved"); return Ok(());
+    };
+    let outcome = bootstrap::run_setup(&launcher, &args, bootstrap::SETUP_WAIT);
+    eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome={outcome:?}");
+    if bootstrap::records_session(&outcome) {
+        if let Err(error) = boot.mark_done() { eprintln!("windows-runtime phase=bootstrap operation=session_record outcome=fail error={error}"); }
+    }
+    Ok(())
 }
 
 fn valid_launch_args(values: &[std::ffi::OsString]) -> bool {
@@ -212,7 +239,7 @@ fn preflight(args: &mut impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 }
 
 fn usage() {
-    eprintln!("usage: windows-runtime --user-paths | --steam-launch <record> | --preflight <image> <dll-directory> <unixlib-directory> <nls-file> <registry-socket> <registry-database> | --launch <image> <windows-path> <command-line> x86_64 <prefix> <runtime> <dll-catalog> <unixlib> <nls-file> <registry-socket> <registry-database>");
+    eprintln!("usage: windows-runtime --user-paths | --steam-launch <record> | --preflight <image> <dll-directory> <unixlib-directory> <nls-file> <registry-socket> <registry-database> | --launch|--boot <image> <windows-path> <command-line> x86_64 <prefix> <runtime> <dll-catalog> <unixlib> <nls-file> <registry-socket> <registry-database>");
 }
 
 #[cfg(test)]
