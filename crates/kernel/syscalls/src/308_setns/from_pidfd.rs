@@ -40,7 +40,7 @@ fn kind_for(bit: u64) -> Option<nscg::NsKind> {
 pub fn install(target: &sched::Task, nstype: u64, cur: &sched::Task) -> i64 {
     if let Err(e) = check_setns_flags(nstype) { return err(e); }
     if crate::s101_ptrace_perm::may_access(cur, target).is_err() { return err(Errno::Eperm); }
-    // Snapshot first: `ns_inode_for` retains the target's exact owner, so a
+    // Snapshot first: `ns_fd_inode_for` retains the target's exact owner, so a
     // target that exits mid-install cannot swap what we are about to enter.
     // The counted hold keeps each borrowed `NsInode` — and the
     // namespace owner behind it — alive across both phases.
@@ -48,7 +48,7 @@ pub fn install(target: &sched::Task, nstype: u64, cur: &sched::Task) -> i64 {
     for bit in INSTALL_ORDER {
         if nstype & bit == 0 { continue; }
         let Some(kind) = kind_for(bit) else { continue };
-        match nscg::ns_inode_for(target, kind) {
+        match nscg::proc_ns::ns_fd_inode_for(target, kind) {
             Ok(i) => planned.push((kind, i)),
             Err(_) => return err(Errno::Esrch),
         }

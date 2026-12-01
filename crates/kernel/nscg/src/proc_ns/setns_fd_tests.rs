@@ -22,9 +22,7 @@ fn task(tid: u32, name: &'static str) -> sched::Task {
 }
 
 fn proc_ns_file(source: &sched::Task, kind: NsKind) -> vfs::FileRef {
-    let link = ns_inode_for(source, kind).unwrap();
-    let captured = link.private::<NsInode>().unwrap();
-    inode_file(ns_node(captured))
+    inode_file(ns_fd_inode_for(source, kind).unwrap())
 }
 
 fn identity_owner(ns: &NsInode) -> &NamespaceRef {
@@ -211,7 +209,10 @@ fn nsfd_only_owner_retains_uts_state_until_close() {
     drop(retained);
     assert!(isolation.uts_state(id));
 
-    fdt.close(fd).unwrap();
+    // This assertion is specifically about final object destruction. Normal
+    // close may defer the last fput, just as Linux does, so use the explicit
+    // synchronous close test hook before checking the weak owner/finalizer.
+    fdt.close_sync(fd).unwrap();
     assert!(weak.upgrade().is_none());
     assert!(!isolation.uts_state(id));
 }
