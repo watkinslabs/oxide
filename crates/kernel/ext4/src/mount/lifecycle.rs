@@ -48,7 +48,7 @@ impl Mount {
                 set_feature(sb, SB_OFF_FEATURE_RO_COMPAT, RO_COMPAT_ORPHAN_PRESENT, present);
             }
         }
-        let now = now_secs().to_le_bytes();
+        let now = (self.current_time().sec as u32).to_le_bytes();
         if transition == Transition::Mount {
             if self.sb.feature_compat & COMPAT_DIR_INDEX != 0 {
                 let flags = &mut sb[SB_OFF_FLAGS..SB_OFF_FLAGS + 4];
@@ -138,10 +138,4 @@ fn set_feature(sb: &mut [u8], offset: usize, flag: u32, enabled: bool) {
     let field = &mut sb[offset..offset + 4];
     let old = u32::from_le_bytes((&*field).try_into().unwrap());
     field.copy_from_slice(&(if enabled { old | flag } else { old & !flag }).to_le_bytes());
-}
-
-/// Wall-clock seconds since the Unix epoch via the VFS-installed provider, or 0
-/// when unset (early boot, pre-timesync). # C: O(1)
-fn now_secs() -> u32 {
-    (vfs::inode_times::realtime_now_ns() / 1_000_000_000) as u32
 }
