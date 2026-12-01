@@ -1,5 +1,5 @@
 use super::*;
-use super::super::{WindowManager, WindowId};
+use super::super::{WindowManager, WindowId, WS_VISIBLE};
 fn rect(l: i32, t: i32, r: i32, b: i32) -> WindowRect { WindowRect { left:l, top:t, right:r, bottom:b } }
 fn covered(region: &PaintRegion, x: i32, y: i32) -> usize {
     region.rects().iter().filter(|r| r.left <= x && x < r.right && r.top <= y && y < r.bottom).count()
@@ -89,7 +89,7 @@ fn tree_invalidation_maps_child_origin_and_uses_opposite_clipchildren_rule() {
     assert_eq!(state.begin_paint(child),Ok(Some(rect(2,2,4,4))));
     assert!(state.painting.iter().find(|(id,_)|*id==child).unwrap().1.erase);
     state.end_paint(child).unwrap();
-    state.set_window_styles(root,0x0200_0000,0).unwrap();
+    state.set_window_styles(root,WS_VISIBLE|0x0200_0000,0).unwrap();
     state.redraw_tree(root,None,RDW_INVALIDATE,|_,_,r|r.try_copy()).unwrap();
     assert_eq!(state.begin_paint(child),Ok(None)); state.end_paint(child).unwrap();
     state.redraw_tree(root,None,RDW_INVALIDATE|RDW_ALLCHILDREN,|_,_,r|r.try_copy()).unwrap();
@@ -102,7 +102,7 @@ fn tree_invalidation_maps_child_origin_and_uses_opposite_clipchildren_rule() {
 fn paint_selection_orders_parent_and_transparent_siblings_and_consumes_internal() {
     let (mut state,root)=window(); let low=state.create(7,Some(root),1).unwrap(); let high=state.create(7,Some(root),1).unwrap();
     for id in [low,high] { state.set_visible(id,true).unwrap();state.set_rect(id,rect(0,0,4,4)).unwrap();state.invalidate(id,None).unwrap(); }
-    state.set_window_styles(high,0,0x20).unwrap();
+    state.set_window_styles(high,WS_VISIBLE,0x20).unwrap();
     assert_eq!(state.pending_paint_message(7).unwrap().hwnd,Some(low));
     state.invalidate(root,None).unwrap();
     let child_filter=super::super::MessageFilter{hwnd:Some(high),first:0,last:0};

@@ -14,13 +14,14 @@ pub(crate) fn set_window_long_with_encoding_for_current(hwnd: u64, offset: i32, 
     entry.state.set_window_long_with_encoding(window, offset, width, value, unicode)
 }
 
-/// Query a WORD/DWORD/pointer field through its canonical owner. # C: O(N_process_gui_states + N_windows)
-pub(crate) fn get_window_long_for_current(hwnd: u64, offset: i32, width: usize) -> Result<u64, LongPtrError> {
+/// Query a WORD/DWORD/pointer field through its canonical owner, as a caller
+/// of one flavour. # C: O(N_process_gui_states + N_windows)
+pub(crate) fn get_window_long_for_current(hwnd: u64, offset: i32, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
     let current = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(LongPtrError::InvalidWindow)?;
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(LongPtrError::InvalidWindow)?;
-    entry.state.get_window_long(window, offset, width)
+    entry.state.get_window_long_as(window, offset, width, ansi)
 }
 
 /// Store a full-width child ID; do not resolve it through the HMENU owner.

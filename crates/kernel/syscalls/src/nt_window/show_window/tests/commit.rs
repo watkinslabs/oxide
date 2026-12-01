@@ -14,7 +14,7 @@ pub(crate) trait CommitShow {
 
 impl CommitShow for WindowManager {
     fn show(&mut self, tid: u64, id: WindowId, visible: bool) -> Result<bool, WindowError> {
-        let previous = self.get(id).ok_or(WindowError::NoSuchWindow)?.visible;
+        let previous = self.get(id).ok_or(WindowError::NoSuchWindow)?.is_visible();
         let rect = self.rect(id).ok_or(WindowError::NoSuchWindow)?;
         let flags = KEEP | if visible { SHOWWINDOW } else { HIDEWINDOW };
         self.apply_position(tid, WindowPosition { window: id, rect, client: None, order: None, visible: Some(visible), flags })?;

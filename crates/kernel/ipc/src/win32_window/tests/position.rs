@@ -13,7 +13,7 @@ fn request(id:WindowId)->WindowPosition {
 #[test]
 fn geometry_visibility_and_messages_are_canonical() {
     let(mut s,_,a,_)=setup();let mut p=request(a);p.visible=Some(true);
-    s.apply_position(TID,p).unwrap();assert_eq!(s.rect(a),Some(p.rect));assert!(s.get(a).unwrap().visible);
+    s.apply_position(TID,p).unwrap();assert_eq!(s.rect(a),Some(p.rect));assert!(s.get(a).unwrap().is_visible());
     // WM_MOVE/WM_SIZE are sent by the default WM_WINDOWPOSCHANGED, never posted here.
     let filter=MessageFilter {hwnd:Some(a),first:WM_MOVE,last:WM_SIZE};
     assert!(s.peek_for_thread(TID,filter,true).is_none());
@@ -41,7 +41,7 @@ fn full_queue_rejects_a_posted_child_activation_before_geometry_visibility_or_or
     // WM_PAINT takes no queue slot; the posted WM_CHILDACTIVATE does.
     let mut p=request(a);p.visible=Some(true);p.order=Some(PositionOrder::Top);p.flags=0;
     assert_eq!(s.apply_position(TID,p),Err(WindowError::QueueFull));assert_eq!(s.rect(a),before);
-    assert!(!s.get(a).unwrap().visible);assert_eq!(s.position_siblings(Some(root)),[a,b]);
+    assert!(!s.get(a).unwrap().is_visible());assert_eq!(s.position_siblings(Some(root)),[a,b]);
 }
 #[test]
 fn activation_and_hide_update_canonical_active_window() {
@@ -52,14 +52,14 @@ fn activation_and_hide_update_canonical_active_window() {
 #[test]
 fn zero_statusbar_is_visible_without_empty_paint_and_client_bounds_are_owned() {
     let(mut s,_,a,_)=setup();let mut p=request(a);p.rect.right=0;p.rect.bottom=0;p.visible=Some(true);p.client=Some(p.rect);
-    s.apply_position(TID,p).unwrap();assert!(s.get(a).unwrap().visible);
+    s.apply_position(TID,p).unwrap();assert!(s.get(a).unwrap().is_visible());
     assert_eq!(s.get(a).unwrap().client_rect,Some(p.rect));assert!(!s.dirty.iter().any(|(id,_)|*id==a));
 }
 
 #[test]
 fn noredraw_updates_geometry_without_dirty_or_paint_notification() {
     let(mut s,_,a,_)=setup();let mut p=request(a);p.visible=Some(true);p.flags|=NOREDRAW;
-    s.apply_position(TID,p).unwrap();assert_eq!(s.rect(a),Some(p.rect));assert!(s.get(a).unwrap().visible);
+    s.apply_position(TID,p).unwrap();assert_eq!(s.rect(a),Some(p.rect));assert!(s.get(a).unwrap().is_visible());
     assert!(!s.dirty.iter().any(|(id,_)|*id==a));
     assert!(s.peek_for_thread(TID,MessageFilter {hwnd:Some(a),first:WM_PAINT,last:WM_PAINT},false).is_none());
 }

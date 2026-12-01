@@ -1,5 +1,5 @@
 use super::*;
-use crate::win32_window::{WindowRect, MessageFilter, QueueResult, WM_PAINT};
+use crate::win32_window::{WindowRect, MessageFilter, QueueResult, WM_PAINT, WS_VISIBLE};
 
 fn window(state: &mut WindowManager, parent: Option<WindowId>) -> WindowId {
     let id = state.create(7, parent, 0x1000).unwrap();
@@ -31,11 +31,11 @@ fn redraw_visibility_minimized_and_clipchildren_control_descent() {
     let child = window(&mut state, Some(root));
     assert_eq!(state.next_pending_paint(root, Some(root), PaintChildren::None), Ok(None));
     assert_eq!(state.next_pending_paint(root, Some(root), PaintChildren::Default), Ok(None));
-    state.set_window_styles(root, WS_CLIPCHILDREN, 0).unwrap();
+    state.set_window_styles(root, WS_VISIBLE | WS_CLIPCHILDREN, 0).unwrap();
     assert_eq!(state.next_pending_paint(root, Some(root), PaintChildren::Default), Ok(Some(child)));
-    state.set_window_styles(root, WS_MINIMIZE | WS_CLIPCHILDREN, 0).unwrap();
+    state.set_window_styles(root, WS_VISIBLE | WS_MINIMIZE | WS_CLIPCHILDREN, 0).unwrap();
     assert_eq!(state.next_pending_paint(root, Some(root), PaintChildren::All), Ok(None));
-    state.set_window_styles(root, 0, 0).unwrap();
+    state.set_window_styles(root, WS_VISIBLE, 0).unwrap();
     state.set_visible(child, false).unwrap();
     assert_eq!(state.next_pending_paint(root, Some(root), PaintChildren::All), Ok(None));
     state.set_visible(root, false).unwrap();
@@ -73,7 +73,7 @@ fn erase_allchildren_bypasses_in_tree_dirty_parent_but_not_external_ancestor() {
     assert_eq!(state.next_pending_erase(root,Some(root),PaintChildren::All),Ok(Some(child)));
     assert_eq!(state.next_pending_erase(root,Some(root),PaintChildren::Default),Ok(None));
     assert_eq!(state.next_pending_erase(child,None,PaintChildren::All),Ok(None));
-    state.set_window_styles(root,WS_CLIPCHILDREN,0).unwrap();
+    state.set_window_styles(root,WS_VISIBLE|WS_CLIPCHILDREN,0).unwrap();
     assert_eq!(state.next_pending_erase(child,None,PaintChildren::All),Ok(Some(child)));
 }
 

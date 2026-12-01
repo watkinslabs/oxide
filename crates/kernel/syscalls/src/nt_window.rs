@@ -13,7 +13,7 @@ use syscall::nt::{self, NtCall, NtWindowCall, NtWindowMessage};
 pub(crate) mod owner;
 #[path = "nt_window/class_background.rs"]
 mod class_background;
-pub(crate) use class_background::{register_class_desc_for_current, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, thread_dpi_context_for_current, set_thread_dpi_context_for_current};
+pub(crate) use class_background::{register_class_desc_for_current, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
 #[path = "nt_window/client_procs.rs"]
 mod client_procs;
 pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtin_registration_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
@@ -54,6 +54,8 @@ pub(crate) mod control_color;
 pub(crate) mod paint;
 // Window-procedure calls through the synchronous callback (`31fd`).
 pub(crate) mod winproc;
+// Window-manager internal messages, each handed to the owner of its work.
+pub(crate) mod internal_message;
 pub(crate) mod paintlease;
 pub(crate) mod property;
 pub(crate) mod redraw;
@@ -232,7 +234,7 @@ pub fn window_rect_for_current(hwnd: u32) -> Option<(ipc::win32_window::WindowRe
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let state = &entries[index].state;
     let record = state.get(window)?;
-    Some((state.rect(window)?, record.visible))
+    Some((state.rect(window)?, record.is_visible()))
 }
 
 /// Placement reads only the canonical record and rectangle. # C: O(processes + windows)
@@ -430,10 +432,11 @@ pub(crate) fn window_class_name_for_current(hwnd: u64) -> Option<Vec<u16>> {
     entries[index].state.class_name(window).map(|name| name.to_vec())
 }
 
-/// Resolve canonical class metadata for Wine's class-information query.
+/// Resolve canonical class metadata for Wine's class-information query, the
+/// procedure in the caller's flavour.
 /// # C: O(N_process_gui_states + N_classes)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn class_info_for_current(name: &[u16], instance: u64) -> Option<(u16, u64, Vec<u16>, u32)> {
+pub(crate) fn class_info_for_current(name: &[u16], instance: u64, ansi: bool) -> Option<(u16, u64, Vec<u16>, u32)> {
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
     let group = Arc::clone(&cur.thread_group);
@@ -441,13 +444,13 @@ pub(crate) fn class_info_for_current(name: &[u16], instance: u64) -> Option<(u16
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let (atom, wndproc, class_name) = entries[index].state.class_info_from(name, instance)?;
-    Some((atom, wndproc, class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
 }
 
 /// Resolve canonical class metadata for an integer-resource class atom.
 /// # C: O(N_process_gui_states + N_classes)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn class_info_by_atom_for_current(atom: u16) -> Option<(u16, u64, Vec<u16>, u32)> {
+pub(crate) fn class_info_by_atom_for_current(atom: u16, ansi: bool) -> Option<(u16, u64, Vec<u16>, u32)> {
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
     let group = Arc::clone(&cur.thread_group);
@@ -455,7 +458,7 @@ pub(crate) fn class_info_by_atom_for_current(atom: u16) -> Option<(u16, u64, Vec
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     let (atom, wndproc, class_name) = entries[index].state.class_info_by_atom(atom)?;
-    Some((atom, wndproc, class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
 }
 
 /// Replace text while keeping the mutation inside the canonical window owner.

@@ -1,7 +1,7 @@
 use super::*;
 
-const TOP: Snapshot = Snapshot { hwnd: 1, parent: 0, owner: 0, style: WS_VISIBLE, unicode: true, ancestors_visible: true, current_thread: true, dlg_info: 0, mdi_client_info: 0, text_length: 7, dpi: 96 };
-const CHILD: Snapshot = Snapshot { hwnd: 2, parent: 1, owner: 0, style: WS_CHILD | WS_VISIBLE, unicode: false, ancestors_visible: true, current_thread: false, dlg_info: 0, mdi_client_info: 0, text_length: 0, dpi: 96 };
+const TOP: Snapshot = Snapshot { hwnd: 1, parent: 0, owner: 0, style: WS_VISIBLE, unicode: true, ancestors_visible: true, current_thread: true, dlg_info: 0, mdi_client_info: 0, text_length: 7, monitor_dpi: 144, dpi_context: 0x6010 };
+const CHILD: Snapshot = Snapshot { hwnd: 2, parent: 1, owner: 0, style: WS_CHILD | WS_VISIBLE, unicode: false, ancestors_visible: true, current_thread: false, dlg_info: 0, mdi_client_info: 0, text_length: 0, monitor_dpi: 144, dpi_context: 0x6010 };
 
 #[test]
 fn a_null_handle_is_not_a_window_even_when_a_record_is_offered() {
@@ -55,4 +55,18 @@ fn the_dialog_state_and_mdi_client_info_are_reported_from_the_window() {
     assert_eq!(answer(GET_DIALOG_INFO, 1, Some(TOP)), Answer::Value(0));
     assert_eq!(answer(GET_MDI_CLIENT_INFO, 1, Some(TOP)), Answer::Value(0));
     assert_eq!(answer(GET_DIALOG_INFO, 0, None), Answer::Value(0));
+}
+
+#[test]
+fn the_window_dpi_queries_read_the_window_context() {
+    // An unaware window reports its context's 96 whatever its monitor runs at;
+    // a per-monitor aware one reports the monitor's.
+    assert_eq!(answer(GET_WINDOW_DPI_AWARENESS_CONTEXT, 1, Some(TOP)), Answer::Value(0x6010));
+    let system = Snapshot { dpi_context: 0x7811, ..TOP };
+    assert_eq!(answer(GET_WINDOW_DPI_AWARENESS_CONTEXT, 1, Some(system)), Answer::Value(0x7811));
+    assert_eq!(answer(GET_DPI_FOR_WINDOW, 1, Some(system)), Answer::Value(120));
+    let per_monitor = Snapshot { dpi_context: 0x12, ..TOP };
+    assert_eq!(answer(GET_WINDOW_DPI_AWARENESS_CONTEXT, 1, Some(per_monitor)), Answer::Value(0x12));
+    assert_eq!(answer(GET_DPI_FOR_WINDOW, 1, Some(per_monitor)), Answer::Value(144));
+    assert_eq!(answer(GET_WINDOW_DPI_AWARENESS_CONTEXT, 0, None), Answer::Value(0));
 }

@@ -15,7 +15,7 @@ pub(crate) fn dispatch_set(ordinal: u64, args: [u64; 4]) -> Option<u64> {
     // A menu name is exchanged rather than assigned: the caller hands over its
     // own handle and takes back the one the class held, which it then frees.
     if request.offset == ipc::win32_window::GCLP_MENUNAME { return Some(exchange_menu_name(request, value)); }
-    Some(access_with(request, |request| crate::nt_window::set_class_long_for_current(request.hwnd, request.offset, value, request.width), last_error))
+    Some(access_with(request, |request| crate::nt_window::set_class_long_for_current(request.hwnd, request.offset, value, request.width, request.ansi), last_error))
 }
 
 /// Swap the caller's client menu-name handle with the class's and answer the
@@ -28,5 +28,5 @@ fn exchange_menu_name(request: ClassLong, handed: u64) -> u64 {
 
 /// # C: O(N_process_gui_states + N_windows + N_classes)
 pub(crate) fn get(request: ClassLong) -> u64 {
-    access_with(request, |request| crate::nt_window::class_long_for_current(request.hwnd, request.offset, request.width), last_error)
+    access_with(request, |request| crate::nt_window::class_long_for_current(request.hwnd, request.offset, request.width, request.ansi), last_error)
 }

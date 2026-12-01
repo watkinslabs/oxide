@@ -52,7 +52,7 @@ fn metric(index: i32) -> i32 { ipc::win32_gdi::system_metric_default(index).unwr
 /// # C: O(N_windows)
 pub(super) fn key_context(state: &WindowManager, window: WindowId, menu_active: bool, remove: bool,
     filter: MessageFilter) -> KeyContext {
-    KeyContext { remove, desktop: state.get(window).is_some_and(|record| record.parent.is_none() && !record.visible),
+    KeyContext { remove, desktop: state.get(window).is_some_and(|record| record.parent.is_none() && !record.is_visible()),
         menu_active, filter }
 }
 
@@ -85,7 +85,7 @@ fn parent_notify(state: &WindowManager, window: WindowId, origin: u32, screen: i
         if record.style & hardware::WS_CHILD == 0 { break; }
         if record.ex_style & WS_EX_NOPARENTNOTIFY != 0 { break; }
         let Some(parent) = record.parent else { break; };
-        if state.get(parent).map_or(true, |parent| parent.parent.is_none() && !parent.visible) { break; }
+        if state.get(parent).map_or(true, |parent| parent.parent.is_none() && !parent.is_visible()) { break; }
         cursor = parent;
         if calls.try_reserve(1).is_err() { break; }
         let (left, top) = client_origin(state, cursor);

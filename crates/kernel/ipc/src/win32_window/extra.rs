@@ -80,13 +80,25 @@ impl WindowManager {
     /// Commit the replacement procedure and its encoding in one owner mutation. # C: O(N_windows)
     pub fn set_window_long_with_encoding(&mut self, window: WindowId, offset: i32, width: usize,
         value: u64, unicode: bool) -> Result<u64, LongPtrError> {
-        let previous = self.set_window_long(window, offset, width, value)?;
-        let nonzero = if width == 4 { value as u32 != 0 } else { value != 0 };
-        if offset == GWLP_WNDPROC && nonzero {
-            let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(LongPtrError::InvalidWindow)?.1;
-            entry.unicode = unicode;
-        }
-        Ok(previous)
+        if offset == GWLP_WNDPROC { return self.set_window_proc(window, width, value, unicode); }
+        self.set_window_long(window, offset, width, value)
+    }
+    /// SetWindowLongPtr(GWLP_WNDPROC): store the procedure's handle (the
+    /// class procedure for a null one), take the caller's flavour as the
+    /// window's, and answer the previous procedure as that caller sees it.
+    /// # C: O(N_windows + N_classes + N_winprocs)
+    fn set_window_proc(&mut self, window: WindowId, width: usize, value: u64, unicode: bool) -> Result<u64, LongPtrError> {
+        let record = self.get(window).ok_or(LongPtrError::InvalidWindow)?;
+        let mask = width_mask(width)?;
+        if width == 2 { return Err(LongPtrError::InvalidIndex); }
+        let value = if width == 4 { value as u32 as i32 as i64 as u64 } else { value & mask };
+        let class_proc = record.class_atom.and_then(|atom| self.classes.iter().find(|class| class.atom == atom)).map_or(0, |class| class.wndproc);
+        let handle = match self.alloc_winproc(value, !unicode) { 0 => class_proc, handle => handle };
+        let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(LongPtrError::InvalidWindow)?.1;
+        let (previous, previous_unicode) = (entry.record.wndproc, entry.record.unicode);
+        entry.record.wndproc = handle;
+        entry.record.unicode = unicode;
+        Ok(self.window_proc_for(previous, !previous_unicode, !unicode) & mask)
     }
     /// Query canonical scalar state without copying the owned extra buffer. # C: O(N_windows)
     pub fn get_window_long_ptr(&self, window: WindowId, offset: i32) -> Result<u64, LongPtrError> {
@@ -95,7 +107,7 @@ impl WindowManager {
     /// Read past the private region, as a builtin control's own state access
     /// does. # C: O(N_windows)
     pub fn get_window_long_internal(&self, window: WindowId, offset: i32, width: usize) -> Result<u64, LongPtrError> {
-        self.window_long(window, offset, width, true)
+        self.window_long(window, offset, width, true, false)
     }
     /// Write past the private region, as a builtin control's own state access
     /// does. # C: O(N_windows)
@@ -104,16 +116,21 @@ impl WindowManager {
     }
     /// Width describes extra-byte access and truncates scalar query results. # C: O(N_windows)
     pub fn get_window_long(&self, window: WindowId, offset: i32, width: usize) -> Result<u64, LongPtrError> {
-        self.window_long(window, offset, width, false)
+        self.window_long(window, offset, width, false, false)
     }
-    fn window_long(&self, window: WindowId, offset: i32, width: usize, internal: bool) -> Result<u64, LongPtrError> {
+    /// Read as a caller of one flavour: GWLP_WNDPROC answers that flavour of
+    /// the window procedure. # C: O(N_windows)
+    pub fn get_window_long_as(&self, window: WindowId, offset: i32, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
+        self.window_long(window, offset, width, false, ansi)
+    }
+    fn window_long(&self, window: WindowId, offset: i32, width: usize, internal: bool, ansi: bool) -> Result<u64, LongPtrError> {
         let entry = &self.windows.iter().find(|(id, _)| *id == window).ok_or(LongPtrError::InvalidWindow)?.1;
         let mask = width_mask(width)?;
         if width == 2 && offset < 0 && offset != GWLP_USERDATA { return Err(LongPtrError::InvalidIndex); }
         let value = match offset {
             GWLP_USERDATA => Ok(entry.extra.userdata),
             GWLP_HINSTANCE => Ok(entry.extra.instance),
-            GWLP_WNDPROC => Ok(entry.record.wndproc),
+            GWLP_WNDPROC => Ok(self.window_proc_for(entry.record.wndproc, !entry.record.unicode, ansi)),
             GWL_STYLE => Ok(entry.record.style as u64),
             GWL_EXSTYLE => Ok(entry.record.ex_style as u64),
             GWLP_HWNDPARENT => Ok(entry.record.parent.or(entry.record.owner).map_or(0, |id| id.raw() as u64)),
@@ -124,7 +141,6 @@ impl WindowManager {
         Ok(value & mask)
     }
     /// Update local scalar state; callback-capable mutations require their owning transaction.
-    /// WNDPROC values must already have passed the caller's A/W procedure resolution.
     /// # C: O(N_windows)
     pub fn set_window_long_ptr(&mut self, window: WindowId, offset: i32, value: u64) -> Result<u64, LongPtrError> {
         self.set_window_long(window, offset, 8, value)
@@ -135,6 +151,7 @@ impl WindowManager {
         self.window_long_set(window, offset, width, value, false)
     }
     fn window_long_set(&mut self, window: WindowId, offset: i32, width: usize, value: u64, internal: bool) -> Result<u64, LongPtrError> {
+        if offset == GWLP_WNDPROC { return self.set_window_proc(window, width, value, true); }
         let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(LongPtrError::InvalidWindow)?.1;
         let mask = width_mask(width)?;
         let value = if width == 4 { value as u32 as i32 as i64 as u64 } else { value & mask };
@@ -142,20 +159,17 @@ impl WindowManager {
         let slot = match offset {
             GWLP_USERDATA => &mut entry.extra.userdata,
             GWLP_HINSTANCE => &mut entry.extra.instance,
-            GWLP_WNDPROC => &mut entry.record.wndproc,
             GWLP_ID => &mut entry.record.id_menu,
             GWLP_HWNDPARENT | GWL_STYLE | GWL_EXSTYLE => return Err(LongPtrError::OwnerTransaction),
             index if index >= 0 => return entry.extra.write(index, width, value, internal),
             _ => return Err(LongPtrError::InvalidIndex),
         };
         let previous = *slot;
-        if offset != GWLP_WNDPROC || value != 0 {
-            *slot = match width {
-                2 => (previous & 0xffff_0000) | (value & mask),
-                4 => value as u32 as i32 as i64 as u64,
-                _ => value,
-            };
-        }
+        *slot = match width {
+            2 => (previous & 0xffff_0000) | (value & mask),
+            4 => value as u32 as i32 as i64 as u64,
+            _ => value,
+        };
         Ok(previous & mask)
     }
 }

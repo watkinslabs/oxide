@@ -87,7 +87,7 @@ fn scrollbar_style_does_not_hide_parent_or_edit_window() {
     assert_eq!(parent_after, parent_before);
     assert_eq!(edit_after.0 & !0x0020_0000, edit_before.0);
     assert_eq!(edit_after.1, edit_before.1);
-    assert!(manager.get(edit).unwrap().visible == manager.get(parent).unwrap().visible);
+    assert!(manager.get(edit).unwrap().is_visible() == manager.get(parent).unwrap().is_visible());
 }
 
 #[test]

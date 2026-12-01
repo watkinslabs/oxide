@@ -73,7 +73,7 @@ fn hidden_control_and_hidden_or_minimized_parent_do_not_invoke_drawing(){
 #[test]
 fn wm_enable_changes_arrows_and_waits_for_refresh_without_mutating_visibility(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);let id=WindowId::from_raw(hwnd as u32).unwrap();
-    on_draw(move|_|{let entries=nt_window::GUI.lock();assert!(entries[0].state.is_enabled(id));assert!(entries[0].state.get(id).unwrap().visible);
+    on_draw(move|_|{let entries=nt_window::GUI.lock();assert!(entries[0].state.is_enabled(id));assert!(entries[0].state.get(id).unwrap().is_visible());
         assert_eq!(entries[0].state.scroll_control_state(id).unwrap().flags,ESB_DISABLE_BOTH);});
     assert_eq!(control_proc::for_current(hwnd,0xa,0,0),Some(0));
     STATE.with(|s|assert_eq!(s.borrow().calls.len(),1));

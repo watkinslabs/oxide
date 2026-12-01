@@ -16,12 +16,12 @@ impl WindowManager {
     /// Drawing eligibility without clipping: own visibility and visible, non-minimized ancestors.
     /// The target's minimized state does not exclude ordinary non-icon drawing. # C: O(windows²)
     pub fn drawable(&self, id: WindowId) -> bool {
-        let Some(record) = self.get(id).filter(|record| record.visible) else { return false; };
+        let Some(record) = self.get(id).filter(|record| record.is_visible()) else { return false; };
         let mut parent = record.parent;
         for _ in 0..=self.windows.len() {
             let Some(id) = parent else { return true; };
             let Some(record) = self.get(id) else { return false; };
-            if !record.visible || record.style & WS_MINIMIZE != 0 { return false; }
+            if !record.is_visible() || record.style & WS_MINIMIZE != 0 { return false; }
             parent = record.parent;
         }
         false
@@ -37,7 +37,7 @@ impl WindowManager {
     /// further. # C: O(N_windows²)
     pub fn visible_paint_rect(&self, id: WindowId, frame: bool) -> Option<WindowRect> {
         let record = self.get(id)?;
-        if !record.visible { return None; }
+        if !record.is_visible() { return None; }
         let origin = self.client_rect_raw(id)?;
         // A window's client area is part of the window: a client rectangle
         // left behind by an earlier layout cannot expose area the window
@@ -50,7 +50,7 @@ impl WindowManager {
                 return offset(rect, dx.checked_neg()?.checked_sub(origin.left)?, dy.checked_neg()?.checked_sub(origin.top)?);
             };
             let ancestor = self.get(parent)?;
-            if !ancestor.visible || ancestor.style & WS_MINIMIZE != 0 { return None; }
+            if !ancestor.is_visible() || ancestor.style & WS_MINIMIZE != 0 { return None; }
             let client = self.client_rect_raw(parent)?;
             let window = self.rect(parent)?;
             rect = offset(rect, client.left, client.top)?;

@@ -1,4 +1,7 @@
 //! `NtUserCallHwnd` multiplexer: one-window queries selected by a code.
+// The DPI arithmetic's owner: the kernel module, or its hosted contract copy.
+#[cfg(target_os = "oxide-kernel")] use crate::nt_wine_window::dpi_context;
+#[cfg(not(target_os = "oxide-kernel"))] use crate::nt_wine_dpi_context_contract as dpi_context;
 pub(crate) const ORDINAL: u64 = 0x1332;
 pub(crate) const ACTIVATE_OTHER_WINDOW: u32 = 0;
 pub(crate) const GET_DIALOG_INFO: u32 = 1;
@@ -18,7 +21,6 @@ pub(crate) const SET_FOREGROUND_WINDOW_INTERNAL: u32 = 14;
 pub(crate) const GET_FULL_WINDOW_HANDLE: u32 = 15;
 pub(crate) const IS_CURRENT_PROCESS_WINDOW: u32 = 16;
 pub(crate) const IS_CURRENT_THREAD_WINDOW: u32 = 17;
-const DPI_AWARENESS_CONTEXT_UNAWARE: u64 = 0x6010;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -36,7 +38,10 @@ pub(crate) struct Snapshot {
     pub ancestors_visible: bool,
     pub current_thread: bool,
     pub text_length: u32,
-    pub dpi: u32,
+    /// DPI of the monitor the window is on.
+    pub monitor_dpi: u32,
+    /// The window's own awareness context, fixed at creation.
+    pub dpi_context: u32,
     /// The dialog's own state pointer, zero for a window that is not a dialog.
     pub dlg_info: u64,
     /// MDI client info, which only a window marked an MDI client reports.
@@ -68,8 +73,8 @@ pub(crate) fn answer(code: u32, hwnd: u64, window: Option<Snapshot>) -> Answer {
         IS_WINDOW_VISIBLE => u64::from(w.style & WS_VISIBLE != 0 && w.ancestors_visible),
         GET_PARENT => if w.style & WS_POPUP != 0 { u64::from(w.owner) } else if w.style & WS_CHILD != 0 { u64::from(w.parent) } else { 0 },
         GET_WINDOW_TEXT_LENGTH => u64::from(w.text_length),
-        GET_DPI_FOR_WINDOW => u64::from(w.dpi),
-        GET_WINDOW_DPI_AWARENESS_CONTEXT => DPI_AWARENESS_CONTEXT_UNAWARE,
+        GET_DPI_FOR_WINDOW => u64::from(dpi_context::window_dpi(w.dpi_context, w.monitor_dpi)),
+        GET_WINDOW_DPI_AWARENESS_CONTEXT => u64::from(w.dpi_context),
         GET_FULL_WINDOW_HANDLE => u64::from(w.hwnd),
         IS_CURRENT_PROCESS_WINDOW => u64::from(w.hwnd),
         IS_CURRENT_THREAD_WINDOW => if w.current_thread { u64::from(w.hwnd) } else { 0 },
