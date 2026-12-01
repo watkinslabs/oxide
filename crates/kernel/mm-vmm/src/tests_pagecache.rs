@@ -212,6 +212,7 @@ const RD: FaultKind = FaultKind::NotPresent { access: FaultAccess::Read };
 const WR: FaultKind = FaultKind::Protection { access: FaultAccess::Write };
 
 mod sharing;
+mod sysv_attach;
 
 /// A failed memcg admission is not a missing cache page.  In particular it
 /// must not fall through to the MAP_PRIVATE copy path, which would create an

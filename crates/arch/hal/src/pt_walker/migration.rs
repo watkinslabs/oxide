@@ -51,6 +51,25 @@ pub unsafe fn replace_migration_4k_with_swap_at_root<W: PtWalker>(root: u64, va:
     true
 }
 
+/// Commit an exact marker to an EMPTY leaf: the unmap a file/shmem page takes
+/// when it leaves memory. Such a page's swap slot lives in the object's own
+/// index and every mapper refaults through the object, so no user PTE may
+/// carry the slot. A userfaultfd write-protect barrier survives as the bare
+/// marker leaf, the same leaf an untouched protected address carries.
+/// # C: O(walk depth)
+pub unsafe fn replace_migration_4k_with_none_at_root<W: PtWalker>(root: u64, va: u64, expected: MigrationEntry, hhdm: u64) -> bool {
+    // SAFETY: caller owns PTE serialization and marker lifetime.
+    let Some(slot) = (unsafe { leaf_slot::<W>(root, va, hhdm) }) else { return false; };
+    // SAFETY: leaf_slot returned the protected L3 slot.
+    unsafe {
+        let old = ptr::read_volatile(slot);
+        if W::unpack_migration_entry(old) != Some(expected) { return false; }
+        let empty = if W::nonpresent_is_uffd_wp(old) { W::pack_uffd_wp_marker() } else { 0 };
+        ptr::write_volatile(slot, empty);
+    }
+    true
+}
+
 /// Roll an exact marker back to its original resident frame. # C: O(walk depth)
 pub unsafe fn replace_migration_4k_with_present_at_root<W: PtWalker>(root: u64, va: u64, expected: MigrationEntry, pa: u64, flags: crate::PageFlags, hhdm: u64) -> bool {
     // SAFETY: caller owns PTE serialization and original frame lifetime.

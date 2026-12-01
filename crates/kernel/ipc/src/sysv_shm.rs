@@ -24,6 +24,7 @@ pub mod rmid_forced;
 pub mod rules;
 mod shmctl;
 mod shmdt;
+mod unmap;
 pub use self::creator::exit_shm;
 pub use self::huge::{hugetlb_shm_group, set_hugetlb_shm_group};
 pub use self::rmid_forced::{set_shm_rmid_forced, shm_rmid_forced, RMID_FORCED_BOUNDS};
