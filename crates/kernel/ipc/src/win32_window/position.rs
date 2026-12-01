@@ -78,12 +78,18 @@ impl WindowManager {
     /// Apply admitted state and notification changes under the canonical owner's exclusive lock.
     /// Callback-capable callers deliver WINDOWPOSCHANGED themselves after publication.
     /// # C: O(windows² + queues); # Sleeps: no
+    /// The preserved bits are the reference default: the client extent both
+    /// rectangles share, anchored top-left.
     pub fn apply_position(&mut self,tid:u64,p:WindowPosition)->Result<(),WindowError> {
-        self.apply_position_preserving(tid,p,None)
+        self.commit_position(tid,p,None)
     }
     /// Apply caller-computed NCCALCSIZE destination/source preservation without losing pending damage.
-    /// # C: O(windows² + queues + region operations); # Sleeps: no
+    /// Absent `valid` preserves no bits. # C: O(windows² + queues + region operations); # Sleeps: no
     pub fn apply_position_preserving(&mut self,tid:u64,p:WindowPosition,valid:Option<[WindowRect;2]>)->Result<(),WindowError> {
+        self.commit_position(tid,p,Some(valid.map(|[destination,_]|destination)))
+    }
+    /// `valid` absent derives the default preserved destination. # C: as `apply_position_preserving`
+    fn commit_position(&mut self,tid:u64,p:WindowPosition,valid:Option<Option<WindowRect>>)->Result<(),WindowError> {
         let id=p.window;
         let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
         if record.owner_tid!=tid {return Err(WindowError::WrongThread);}
@@ -109,7 +115,7 @@ impl WindowManager {
         let old_client=record.client_rect.unwrap_or(old);
         let carried=match record.client_rect { Some(c)=>Some(offset_rect(c,delta).ok_or(WindowError::InvalidParent)?), None=>None };
         let client=p.client.or(carried).unwrap_or(p.rect);
-        let valid=match valid { Some([destination,_])=>Some(destination), None=>expose::default_valid(old_client,client,p.flags) };
+        let valid=match valid { Some(given)=>given, None=>expose::default_valid(old_client,client,p.flags) };
         // WM_PAINT is synthesized from the dirty set and takes no queue slot:
         // only the posted WM_CHILDACTIVATE needs room.
         let messages=usize::from(activate&&child);

@@ -6,7 +6,7 @@ use ipc::win32_window::{WindowId,WindowRect,WindowPosition,RDW_INVALIDATE,RDW_ER
 fn setup(flags:u32)->(u32,u32){
     let group=Arc::new(thread_group::ThreadGroup);ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:7,thread_group:group.clone()}),..Default::default()});send::reset();
     let mut state=WindowManager::new();let id=state.create(7,None,0).unwrap();
-    state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:None,flags:0x10}).unwrap();
+    state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:Some(true),flags:0x18}).unwrap();
     if flags!=0{let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();state.redraw_damage(id,Some(&region),flags,false).unwrap();}
     state.begin_paint(id).unwrap();let mut gdi=GdiManager::new();let dc=gdi.create_dc(10,10).unwrap();state.bind_paint_dc(id,dc).unwrap();
     *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];(id.raw(),dc)
@@ -104,7 +104,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
     let child={let mut entries=GUI.lock();let state=&mut entries[0].state;
         state.apply_position(7,WindowPosition{window:WindowId::from_raw(parent).unwrap(),rect:WindowRect{left:100,top:200,right:140,bottom:240},client:Some(WindowRect{left:105,top:210,right:135,bottom:235}),order:None,visible:None,flags:0x10}).unwrap();
         let child=state.create(7,WindowId::from_raw(parent),0).unwrap();
-        state.apply_position(7,WindowPosition{window:child,rect:WindowRect{left:5,top:6,right:15,bottom:16},client:Some(WindowRect{left:7,top:9,right:14,bottom:15}),order:None,visible:None,flags:0x10}).unwrap();
+        state.apply_position(7,WindowPosition{window:child,rect:WindowRect{left:5,top:6,right:15,bottom:16},client:Some(WindowRect{left:7,top:9,right:14,bottom:15}),order:None,visible:Some(true),flags:0x18}).unwrap();
         let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
         state.redraw_damage(child,Some(&region),RDW_INVALIDATE|RDW_FRAME,false).unwrap();state.begin_paint(child).unwrap();child
     };

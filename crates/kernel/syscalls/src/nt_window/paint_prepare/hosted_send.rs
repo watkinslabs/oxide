@@ -23,7 +23,7 @@ pub fn send_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
     let target=super::GUI.lock()[0].state.get(ipc::win32_window::WindowId::from_raw(hwnd as u32).unwrap()).unwrap().owner_tid;
     if sender==target{return Ok(run(message,wparam));}
     let(token,reply)={let mut entries=super::GUI.lock();let entry=&mut entries[0];
-        let(token,reply)=entry.sent.admit(sender,target,work::Message{hwnd,message,wparam,lparam}).unwrap();
+        let(token,reply)=entry.sent.admit(sender,target,work::Message{hwnd,message,wparam,lparam,record:None}).unwrap();
         entry.sent.start(target,Some(token)).unwrap();(token,reply)};
     ACTIVE.with(|a|*a.borrow_mut()=Some((target,token,reply.clone())));
     let result=run(message,wparam);

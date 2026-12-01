@@ -76,8 +76,9 @@ impl WindowManager {
                 if let Some((_, damage)) = self.dirty.iter().find(|(window, _)| *window == id) { kept.subtract(&damage.region)?; }
                 whole.subtract(&kept.translated(client.left, client.top)?)?;
             }
-            let whole = whole.translated(neg(client.left)?, neg(client.top)?)?;
-            match exposed.as_mut() { Some(region) => region.union(&whole)?, None => exposed = Some(whole) }
+            let mut whole = whole.translated(neg(client.left)?, neg(client.top)?)?;
+            if let Some(shown) = exposed { whole.union(&shown)?; }
+            exposed = Some(whole);
         }
         match exposed {
             Some(region) if !region.is_empty() => self.redraw_tree(id, Some(&region), FRAME_REDRAW, |_, _, region| region.try_copy()),
