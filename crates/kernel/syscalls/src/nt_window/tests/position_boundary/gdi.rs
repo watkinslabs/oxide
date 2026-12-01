@@ -17,6 +17,7 @@ mod lifecycle{
 }
 #[path="../../../nt_gdi/position_preserve.rs"]mod live;
 pub fn position_preserve_for_current(hwnd:u32,old:WindowRect,new:WindowRect,valid:Option<[WindowRect;2]>,flags:u32)->Result<(),u64>{
+    if super::ENV.with(|e|e.borrow().fail_preserve){return Err(STATUS_INVALID_PARAMETER);}
     live::position_preserve_for_current(hwnd,old,new,valid,flags)?;
     super::ENV.with(|e|e.borrow_mut().preservation.push((hwnd,old,new,valid)));Ok(())
 }
@@ -25,6 +26,7 @@ pub fn seed(hwnd:u32,w:i32,h:i32,color:u32)->u32{
     let mut entries=GDI.lock();let state=&mut entries[0].state;let dc=state.acquire_window_dc(hwnd,w,h).unwrap();
     state.fill_rect(dc,ipc::win32_gdi::Rect{left:0,top:0,right:w,bottom:h},color).unwrap();dc
 }
+pub fn extent(dc:u32)->(i32,i32){let e=GDI.lock();let (w,h,_)=e[0].state.surface(dc).unwrap();(w,h)}
 pub fn pixels(dc:u32)->Vec<u32>{GDI.lock()[0].state.pixels(dc).unwrap().to_vec()}
 pub fn pending(hwnd:u32,dc:u32)->Option<ipc::win32_gdi::OutputToken>{GDI.lock()[0].state.pending_output(hwnd,dc)}
 pub fn ack(token:ipc::win32_gdi::OutputToken)->bool{GDI.lock()[0].state.acknowledge_output(token)}
