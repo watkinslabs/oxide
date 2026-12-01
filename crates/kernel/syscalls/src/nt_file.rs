@@ -55,7 +55,6 @@ const FILE_ATTRIBUTE_TAG_INFORMATION: u32 = 35;
 const FILE_PIPE_INFORMATION: u32 = 23;
 const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const NT_FILETIME_EPOCH_SECONDS: i64 = 11_644_473_600;
-const STATUS_NO_MORE_FILES: u64 = 0x8000_0006;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
@@ -494,8 +493,19 @@ fn native_query_directory(call: NtCall) -> u64 {
         index += 1;
     }
     let Some(request) = crate::nt_file_sig::directory_enumeration(native_args(call), tail) else { return STATUS_INVALID_PARAMETER; };
+    let Some(mask) = search_mask(request.mask) else { return STATUS_ACCESS_VIOLATION; };
     query_directory_values(cur, request.directory, request.io_status, request.buffer,
-        request.length, request.class)
+        request.length, request.class, (mask, request.single_entry, request.restart))
+}
+
+/// Copy the optional `FileName` filter (`UNICODE_STRING`). `None` = unreadable.
+fn search_mask(name: u64) -> Option<Option<alloc::vec::Vec<u16>>> {
+    use crate::nt_object_name as record;
+    if name == 0 { return Some(None); }
+    let len = read_u16_at(name, record::NAME_LENGTH).ok()? as usize & !1;
+    let mut bytes = vec![0u8; len];
+    if len != 0 { uaccess::copy_from_user(&mut bytes, read_u64_at(name, record::NAME_BUFFER).ok()?).ok()?; }
+    Some(Some(bytes.chunks_exact(2).map(|p| u16::from_ne_bytes([p[0], p[1]])).collect()))
 }
 
 fn query_attributes(cur: &sched::Task, attributes: u64, information: u64) -> u64 {
@@ -643,7 +653,7 @@ const MAX_REPORTED_OPEN_FAILURES: u32 = 512;
 /// reason; a second was spent on a trace that a machine-wide cap had already
 /// silenced before the process being chased ever ran.
 /// # C: O(path length)
-fn report_open_failure(owner: u64, path: &str, status: u64) {
+pub(crate) fn report_open_failure(owner: u64, path: &str, status: u64) {
     use core::sync::atomic::Ordering::Relaxed;
     let budget = crate::nt_file_trace::charge(REPORTED_OPEN_FAILURES_OWNER.load(Relaxed),
         REPORTED_OPEN_FAILURES.load(Relaxed), owner, MAX_REPORTED_OPEN_FAILURES);
@@ -1144,10 +1154,13 @@ fn query_directory(cur: &sched::Task, addr: u64) -> u64 {
             (handle, io_status, information, length, class),
         _ => return STATUS_INVALID_PARAMETER,
     };
-    query_directory_values(cur, handle, io_status, information, length, class)
+    query_directory_values(cur, handle, io_status, information, length, class, (None, false, false))
 }
 
-fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
+/// `search` = (`FileName` filter, `ReturnSingleEntry`, `RestartScan`); the
+/// filter's lifetime is decided by `nt_dir_query::plan`.
+fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32,
+                          search: (Option<alloc::vec::Vec<u16>>, bool, bool)) -> u64 {
     if io_status == 0 || information == 0 {
         return STATUS_INVALID_PARAMETER;
     }
@@ -1169,7 +1182,10 @@ fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     if file.inode().file_type() != vfs::FileType::Directory { return STATUS_INVALID_PARAMETER; }
     let parent_ino = file.dentry().parent().and_then(|d| d.inode()).map(|i| i.ino())
         .unwrap_or_else(|| file.inode().ino());
-    let mut emitter = NameEmitter::new(length as usize, layout);
+    let plan = crate::nt_dir_query::plan(object.dir_query_mask(), search.0, search.2);
+    object.set_dir_query_mask(plan.mask.clone());
+    if plan.rewind { file.set_pos(0); }
+    let mut emitter = NameEmitter::new(length as usize, layout, plan.mask, search.1);
     let (result, next_pos) = vfs::readdir_dots(file.as_ref(), file.inode().ino(), parent_ino,
         file.pos(), &mut emitter);
     if result.is_err() { return STATUS_INVALID_PARAMETER; }
@@ -1182,8 +1198,11 @@ fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             write_io_status(io_status, STATUS_BUFFER_TOO_SMALL, 0);
             return STATUS_BUFFER_TOO_SMALL;
         }
-        write_io_status(io_status, STATUS_NO_MORE_FILES, 0);
-        return STATUS_NO_MORE_FILES;
+        // Entries the filter rejected were consumed: the cursor moves past them.
+        file.set_pos(next_pos);
+        let status = crate::nt_dir_query::empty_status(plan.fresh);
+        write_io_status(io_status, status, 0);
+        return status;
     }
     file.set_pos(next_pos);
     if uaccess::copy_to_user(information, &emitter.bytes).is_err() {
@@ -1199,16 +1218,23 @@ struct NameEmitter {
     last: Option<usize>,
     attempted: bool,
     layout: crate::nt_file_policy::DirectoryInfoLayout,
+    mask: Option<alloc::vec::Vec<u16>>,
+    single: bool,
 }
 
 impl NameEmitter {
-    fn new(capacity: usize, layout: crate::nt_file_policy::DirectoryInfoLayout) -> Self {
-        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout }
+    fn new(capacity: usize, layout: crate::nt_file_policy::DirectoryInfoLayout,
+           mask: Option<alloc::vec::Vec<u16>>, single: bool) -> Self {
+        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout, mask, single }
     }
 }
 
 impl vfs::DirEmit for NameEmitter {
     fn emit(&mut self, name: &str, ino: u64, kind: vfs::FileType, _next_pos: u64) -> bool {
+        // A filtered-out entry is consumed; after a single requested entry the
+        // next one stays for the following query.
+        if !crate::nt_dir_query::admits(self.mask.as_deref(), name) { return true; }
+        if self.single && self.last.is_some() { return false; }
         self.attempted = true;
         let utf16: alloc::vec::Vec<u16> = name.encode_utf16().collect();
         let Some(name_bytes) = utf16.len().checked_mul(2) else { return false; };

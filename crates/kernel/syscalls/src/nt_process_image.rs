@@ -10,7 +10,13 @@ use vfs::OpenFlags;
 /// NTSTATUS a failed file open reports for the same name.
 /// # C: O(components) + O(size/PAGE); # Sleeps: yes
 /// # Ctx: NT syscall work fn, IRQs on, no lock held
-pub(crate) fn open_for_read(path: &str) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), u64> {
+pub(crate) fn open_for_read(cur: &sched::Task, path: &str) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), u64> {
+    // A failed image open reports like every other failed NT file open.
+    open(path).inspect_err(|status|
+        crate::nt_file::report_open_failure(cur.thread_group.leader_pid().tid as u64, path, *status))
+}
+
+fn open(path: &str) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), u64> {
     let vp = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path,
         crate::nt_path::windows_lookup_flags()).map_err(|rv| crate::nt_file::lookup_failure_status(path, rv))?;
     if let Some(rv) = crate::open_common::enforce_open_perm(&vp, OpenFlags::O_RDONLY.bits(), false) {

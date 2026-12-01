@@ -86,7 +86,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         current_directory: current_directory.as_str(), current_directory_handle,
         console_handle, standard_handles,
     };
-    let (blob, vp) = match crate::nt_process_image::open_for_read(&image) { Ok(v) => v, Err(status) => return status };
+    let (blob, vp) = match crate::nt_process_image::open_for_read(&cur, &image) { Ok(v) => v, Err(status) => return status };
     let vp = Some(vp);
     let tid = sched::live::next_tid();
     let Ok(prepared) = crate::pe_exec::prepare_pe_process(&cur, image_path.as_bytes(), &blob,
