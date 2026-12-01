@@ -114,7 +114,7 @@ fn info(hwnd: u64, id: i32, output: u64) -> u64 {
         let Ok(state) = entry.state.owned_scroll_state(window, bar) else { return 0; };
         let Some(record) = entry.state.get(window) else { return 0; };
         let Some(rect) = entry.state.rect(window) else { return 0; };
-        (state, state.visible, record.visible, rect)
+        (state, state.visible, record.is_visible(), rect)
     };
     let vertical = bar == SB_VERT;
     let length = if vertical { bounds.bottom - bounds.top } else { bounds.right - bounds.left };

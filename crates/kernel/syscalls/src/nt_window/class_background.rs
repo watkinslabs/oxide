@@ -46,19 +46,25 @@ pub(crate) fn set_dpi_context_for_current(ctx: u32, system_dpi: u32) -> Result<(
 /// Retain the caller's 16-bit thunk-lock callback. # C: O(processes)
 pub(crate) fn set_thunk_lock_for_current(callback: u64) { with_entry(|entry| entry.thunk_lock = callback); }
 
-/// The awareness context in force for the calling thread: its own override if
-/// it set one, otherwise the process context marked as the process's.
-/// # C: O(processes + threads)
-pub(crate) fn thread_dpi_context_for_current() -> u32 {
+/// The calling thread's own override (zero for none) and the stored process
+/// context (zero when never set). # C: O(threads)
+fn thread_dpi_words(entry: &GuiEntry, tid: u64) -> (u32, u32) {
+    (entry.thread_dpi.iter().find(|(thread, _)| *thread == tid).map_or(0, |(_, ctx)| *ctx), entry.dpi_context)
+}
+
+/// The awareness context the calling thread runs under, as a new top-level
+/// window takes it. # C: O(processes + threads)
+fn thread_dpi_context_for_current() -> u32 {
     let Some(cur) = sched::live::current() else { return crate::nt_wine_window::dpi_context::UNAWARE; };
     let tid = cur.tid as u64;
-    with_entry(|entry| {
-        match entry.thread_dpi.iter().find(|(thread, _)| *thread == tid).map(|(_, ctx)| *ctx).filter(|ctx| *ctx != 0) {
-            Some(ctx) => ctx,
-            None => crate::nt_wine_window::dpi_context::get(entry.dpi_context, crate::nt_wine_window::dpi_context::CURRENT_PROCESS)
-                | crate::nt_wine_window::dpi_context::FLAG_PROCESS,
-        }
-    }).unwrap_or(crate::nt_wine_window::dpi_context::UNAWARE)
+    with_entry(|entry| { let (thread, process) = thread_dpi_words(entry, tid); crate::nt_wine_window::dpi_context::thread_context(thread, process) })
+        .unwrap_or(crate::nt_wine_window::dpi_context::UNAWARE)
+}
+
+/// The context a top-level window the calling thread creates is given.
+/// # C: O(processes + threads)
+pub(crate) fn creation_dpi_context_for_current() -> u32 {
+    crate::nt_wine_window::dpi_context::creation_context(thread_dpi_context_for_current())
 }
 
 /// Install the calling thread's awareness context, answering the one it
@@ -69,15 +75,16 @@ pub(crate) fn thread_dpi_context_for_current() -> u32 {
 pub(crate) fn set_thread_dpi_context_for_current(ctx: u32) -> u32 {
     let system_dpi = drm::primary_system_dpi();
     if !crate::nt_wine_window::dpi_context::is_valid(ctx, system_dpi) { return 0; }
-    let previous = thread_dpi_context_for_current();
     let Some(cur) = sched::live::current() else { return 0; };
     let tid = cur.tid as u64;
     let stored = if ctx & crate::nt_wine_window::dpi_context::FLAG_PROCESS != 0 { 0 } else { ctx };
     with_entry(|entry| {
+        let (thread, process) = thread_dpi_words(entry, tid);
+        let previous = crate::nt_wine_window::dpi_context::previous_thread_context(thread, process);
         match entry.thread_dpi.iter_mut().find(|(thread, _)| *thread == tid) {
             Some(slot) => slot.1 = stored,
             None => if entry.thread_dpi.try_reserve(1).is_ok() { entry.thread_dpi.push((tid, stored)); },
         }
-    });
-    previous
+        previous
+    }).unwrap_or(0)
 }

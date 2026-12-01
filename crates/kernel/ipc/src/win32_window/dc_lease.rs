@@ -129,12 +129,12 @@ impl WindowManager {
     }
 
     fn ancestors_visible(&self, mut id: WindowId) -> Result<bool, WindowError> {
-        for _ in 0..=self.windows.len() { let record = self.get(id).ok_or(WindowError::NoSuchWindow)?; if !record.visible || record.style & WS_VISIBLE == 0 { return Ok(false); } let Some(parent) = record.parent else { return Ok(true); }; id = parent; }
+        for _ in 0..=self.windows.len() { let record = self.get(id).ok_or(WindowError::NoSuchWindow)?; if !record.is_visible() { return Ok(false); } let Some(parent) = record.parent else { return Ok(true); }; id = parent; }
         Err(WindowError::InvalidParent)
     }
 
     fn subtract_children(&self, id: WindowId, region: &mut PaintRegion) -> Result<(), WindowError> {
-        for (child, child_record) in &self.windows { if child_record.parent == Some(id) && child_record.visible && child_record.style & WS_VISIBLE != 0 { let cut = self.window_screen_region(*child)?; region.subtract(&cut)?; } }
+        for (child, child_record) in &self.windows { if child_record.parent == Some(id) && child_record.is_visible() { let cut = self.window_screen_region(*child)?; region.subtract(&cut)?; } }
         Ok(())
     }
 
@@ -150,7 +150,7 @@ impl WindowManager {
                 let Some(index) = siblings.iter().position(|candidate| *candidate == id) else { return Err(WindowError::NoSuchWindow); };
                 for sibling in siblings.into_iter().skip(index + 1) {
                     let sibling_record = self.get(sibling).ok_or(WindowError::NoSuchWindow)?;
-                    if sibling_record.visible && sibling_record.style & WS_VISIBLE != 0 { region.subtract(&self.window_screen_region(sibling)?)?; }
+                    if sibling_record.is_visible() { region.subtract(&self.window_screen_region(sibling)?)?; }
                 }
             }
             id = parent;
@@ -163,7 +163,7 @@ impl WindowManager {
             let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
             let Some(parent_id) = record.parent else { return Ok(()); };
             let parent = self.get(parent_id).ok_or(WindowError::NoSuchWindow)?;
-            if !parent.visible || parent.style & WS_VISIBLE == 0 { *region = PaintRegion::default(); return Ok(()); }
+            if !parent.is_visible() { *region = PaintRegion::default(); return Ok(()); }
             let parent_client = parent.client_rect.or_else(|| self.rect(parent_id)).ok_or(WindowError::NoSuchWindow)?;
             let parent_client_origin = self.client_screen_origin(parent_id)?;
             let clip = PaintRegion::from_rect(WindowRect {

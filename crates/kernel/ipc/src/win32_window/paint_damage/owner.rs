@@ -119,7 +119,7 @@ impl WindowManager {
     /// # C: O(windows + painting)
     pub fn present_record(&self, id: WindowId) -> Result<WindowPresentRecord, WindowError> {
         let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
-        if !record.visible { return Err(WindowError::NotVisible); }
+        if !record.is_visible() { return Err(WindowError::NotVisible); }
         let bounds = self.rect(id).ok_or(WindowError::NoSuchWindow)?;
         if bounds.right <= bounds.left || bounds.bottom <= bounds.top { return Err(WindowError::NoSuchWindow); }
         let damage = self.painting.iter().find(|(window, _)| *window == id).map(|(_, session)| session.damage).ok_or(WindowError::PaintNotActive)?;

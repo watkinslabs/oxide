@@ -27,7 +27,7 @@ fn rect_of(hwnd: u64, kind: rect_query::RectKind) -> Option<Rect> {
 /// GetWindowWord. A negative index other than the user-data slot names no
 /// word, which the window-long owner already refuses.
 /// # C: O(N_processes + N_windows)
-pub(super) fn window_word(hwnd: u64, offset: i32) -> u64 { long_raw::get(hwnd, offset, 2) }
+pub(super) fn window_word(hwnd: u64, offset: i32) -> u64 { long_raw::get(hwnd, offset, 2, false) }
 
 /// GetWindowInfo. Both rectangles are screen-relative, and the border widths
 /// follow from them. # C: O(N_processes + N_windows)

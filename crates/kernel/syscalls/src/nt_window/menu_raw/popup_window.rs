@@ -45,7 +45,7 @@ pub(crate) fn create_popup_window(owner: u64, menu: u32, rect: WindowRect) -> Op
         Some(window.raw() as u64)
     }).flatten();
     let Some(hwnd) = hwnd else { reject(b"class", 0); return None; };
-    let _ = crate::nt_window::set_creation_metadata_current(hwnd, WS_POPUP, 0, owner, 0);
+    let _ = crate::nt_window::set_creation_metadata_current(hwnd, WS_POPUP, 0, owner, 0, false);
     // The desktop has to learn about the window before anything is drawn into
     // it, the same way it learns about an application's own: a window the
     // compositor never heard of is a menu nobody can see.

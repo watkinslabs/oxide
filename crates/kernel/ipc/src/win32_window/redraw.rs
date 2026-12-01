@@ -81,7 +81,7 @@ impl WindowManager {
         let mut reached_root = false;
         for _ in 0..=self.windows.len() {
             let Some(record) = self.get(window) else { return false; };
-            if !record.visible { return false; }
+            if !record.is_visible() { return false; }
             if window == root { reached_root = true; }
             let Some(parent) = record.parent else { return reached_root; };
             if !reached_root {

@@ -40,7 +40,10 @@ impl WindowManager {
         owned_name.try_reserve_exact(desc.name.len()).map_err(|_| WindowError::NoMemory)?;
         owned_name.extend_from_slice(desc.name);
         self.classes.try_reserve(1).map_err(|_| WindowError::NoMemory)?;
-        let class = WindowClass { name: owned_name, wndproc: desc.wndproc, atom, cb_wnd_extra, unicode: desc.unicode,
+        // The class keeps the procedure's handle, never the raw address: both
+        // flavours of the procedure are answered from the table.
+        let wndproc = self.alloc_winproc(desc.wndproc, !desc.unicode);
+        let class = WindowClass { name: owned_name, wndproc, atom, cb_wnd_extra, unicode: desc.unicode,
             style: desc.style, background: desc.background, cursor: desc.cursor, icon: desc.icon, icon_sm: desc.icon_sm,
             module: desc.module, menu_name: desc.menu_name, extra: class_extra, local };
         // A local class precedes every global one of the same name, so a
@@ -49,15 +52,15 @@ impl WindowManager {
         self.next_atom = next;
         Ok(atom)
     }
-    /// Resolve a registered class for native Wine window creation. # C: O(N_classes)
+    /// The class procedure in the class's own flavour. # C: O(N_classes)
     pub fn class_wndproc(&self, name: &[u16]) -> Option<u64> { self.class_wndproc_from(name, 0) }
-    /// Resolve the procedure of the class one module names. # C: O(N_classes)
+    /// The procedure of the class one module names, in the class's own flavour. # C: O(N_classes)
     pub fn class_wndproc_from(&self, name: &[u16], instance: u64) -> Option<u64> {
-        self.find_class(name, instance).map(|class| class.wndproc)
+        self.find_class(name, instance).map(|class| self.get_winproc(class.wndproc, !class.unicode))
     }
-    /// Resolve a registered class atom without leaving the canonical owner. # C: O(N_classes)
+    /// The procedure of one class atom, in the class's own flavour. # C: O(N_classes)
     pub fn class_wndproc_by_atom(&self, atom: u16) -> Option<u64> {
-        self.classes.iter().find(|class| class.atom == atom).map(|class| class.wndproc)
+        self.classes.iter().find(|class| class.atom == atom).map(|class| self.get_winproc(class.wndproc, !class.unicode))
     }
     /// Query the registered per-window byte extent without creating a window. # C: O(N_classes)
     pub fn class_extra_by_atom(&self, atom: u16) -> Option<u32> {

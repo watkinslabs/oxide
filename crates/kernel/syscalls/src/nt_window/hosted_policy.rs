@@ -18,3 +18,5 @@ pub(crate) mod paint_callbacks;
 pub(crate) mod position;
 #[path = "show_window.rs"]
 pub(crate) mod show_window;
+#[path = "internal_message.rs"]
+pub(crate) mod internal_message;

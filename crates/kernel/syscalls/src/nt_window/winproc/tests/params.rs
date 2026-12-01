@@ -73,3 +73,18 @@ fn records_pack_ansi_only_for_ansi_sends_to_ansi_windows() {
     assert!(!pack_ansi(&kind(MessageType::Ascii, false)));
     assert!(!pack_ansi(&kind(MessageType::OtherProcess, true)));
 }
+
+#[test]
+fn call_window_proc_resolves_a_handle_and_carries_the_window_context() {
+    // A table handle hands the client both flavours and the caller's flavour
+    // as destination; the context is the window's, not the calling thread's.
+    let handle = ipc::win32_window::make_winproc(20);
+    let params = call_window_proc_header(handle, 7, 0x0f, 1, 2, true, Proc::Entry { ansi: 0xa, unicode: 0xb }, 0x12).unwrap();
+    assert_eq!((params.proc_a, params.proc_w, params.ansi, params.ansi_dst), (0xa, 0xb, true, true));
+    assert_eq!((params.mapping, params.dpi_context), (CharMapping::CallWindowProc as u32, 0x12));
+    let unicode_only = call_window_proc_header(handle, 7, 0x0f, 1, 2, true, Proc::Entry { ansi: 0, unicode: 0xb }, 0).unwrap();
+    assert_eq!((unicode_only.proc_a, unicode_only.proc_w, unicode_only.ansi_dst), (handle, 0xb, false));
+    let address = call_window_proc_header(0x1000, 7, 0x0f, 1, 2, false, Proc::Address, 0x6010).unwrap();
+    assert_eq!((address.proc_a, address.proc_w), (0x1000, 0x1000));
+    assert_eq!(call_window_proc_header(0, 7, 0x0f, 1, 2, false, Proc::Address, 0x6010), None, "a null procedure fills nothing");
+}

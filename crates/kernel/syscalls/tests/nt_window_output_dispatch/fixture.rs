@@ -207,6 +207,7 @@ mod nt_window{
     mod redraw{pub fn for_current(_:u64,_:u64,_:u64,_:u32)->u64{panic!("redraw not covered by this fixture")}}
     mod user_input{pub fn release_capture_for_current()->bool{panic!("capture not covered by this fixture")}}
     fn window_text_length_for_current(_:u64)->Option<u64>{panic!("text not covered by this fixture")}
+    fn creation_dpi_context_for_current()->u32{panic!("window creation not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
         let hwnd=entry.state.create(task.tid as u64,None,0).unwrap();
         entry.state.set_rect(hwnd,ipc::win32_window::WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
@@ -214,7 +215,7 @@ mod nt_window{
         let mut entries=GUI.lock();entries.clear();entries.push(entry);hwnd.raw()}
     pub fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::WindowRect,bool)>{
         let task=sched::live::current()?;let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&task.thread_group)))?;
-        let hwnd=WindowId::from_raw(hwnd)?;Some((entry.state.rect(hwnd)?,entry.state.get(hwnd)?.visible))}
+        let hwnd=WindowId::from_raw(hwnd)?;Some((entry.state.rect(hwnd)?,entry.state.get(hwnd)?.is_visible()))}
     pub(super) fn deliver_test_event(hwnd:u32){
         let mut entries=GUI.lock();
         crate::protocol_fixture::deliver_gui_event(&mut entries[0].state,hwnd);

@@ -12,13 +12,16 @@ impl WindowManager {
     pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), next_atom: 1, classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new() } }
     pub fn create(&mut self, owner_tid: u64, parent: Option<WindowId>, wndproc: u64) -> Result<WindowId, WindowError> {
         if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
+        // A child shares its parent's DPI awareness from the start; a top-level
+        // window's is the creating thread's, fixed by `set_creation_dpi_context`.
+        let dpi_context = parent.and_then(|parent| self.get(parent)).map_or(0, |record| record.dpi_context);
         // A handle owner that has spent its block of the system-wide handle
         // space has no handle left to hand out: taking one from the next
         // block would name another owner's window.
         if self.next == 0 || self.next >= self.next_end { return Err(WindowError::NoMemory); }
         let id = WindowId(self.next);
         self.next += 1;
-        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, visible: false, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, last_focus: None, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false }, 0, 0).map_err(|_| WindowError::NoMemory)?));
+        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, last_focus: None, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
         if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, MessageQueue::default())); }
@@ -38,10 +41,11 @@ impl WindowManager {
         if record.parent.is_some() { return Err(WindowError::InvalidParent); }
         record.message_only = true; Ok(())
     }
+    /// Set or clear WS_VISIBLE alone, with none of the show work: the bare
+    /// state edit fixtures and owner transactions build on. # C: O(N_windows)
     pub fn set_visible(&mut self, id: WindowId, visible: bool) -> Result<(), WindowError> {
-        let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
-        record.visible = visible;
-        Ok(())
+        let (set, clear) = if visible { (WS_VISIBLE, 0) } else { (0, WS_VISIBLE) };
+        self.set_style_bits(id, set, clear).map(|_| ())
     }
     /// Associate one canonical HMENU with a window and return the prior one.
     /// An effective child owns a control identifier in this slot, not a menu,
@@ -172,10 +176,12 @@ impl WindowManager {
         let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
         // Hide before destroying children: the parent repaints what the window
         // covered, and descendants of a hidden window expose nothing.
-        if record.visible {
-            let old = self.visible_snapshot(id)?;
-            if let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) { record.visible = false; record.style &= !WS_VISIBLE; }
-            let _ = self.expose_window(id, &old, false);
+        // A window whose area cannot be computed still hides and goes; it
+        // only has nothing to expose.
+        if record.is_visible() {
+            let old = self.visible_snapshot(id).ok();
+            if let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) { record.style &= !WS_VISIBLE; }
+            if let Some(old) = old { let _ = self.expose_window(id, &old, false); }
         }
         let children: Vec<WindowId> = self.windows.iter().filter_map(|(window, record)| (record.parent == Some(id)).then_some(*window)).collect();
         for child in children { let _ = self.destroy(child); }
@@ -294,7 +300,7 @@ impl WindowManager {
     pub(super) fn post_pointer(&mut self, message: u32) -> Result<(), WindowError> { self.post_pointer_with(message, self.buttons as u32) }
     pub(super) fn post_pointer_with(&mut self, message: u32, wparam: u32) -> Result<(), WindowError> {
         let window = self.capture.or_else(|| self.windows.iter().rev().find_map(|(id, record)| {
-            if !record.visible { return None; }
+            if !record.is_visible() { return None; }
             let rect = self.rect(*id)?;
             (self.cursor.0 >= rect.left && self.cursor.0 < rect.right && self.cursor.1 >= rect.top && self.cursor.1 < rect.bottom).then_some(*id)
         }));

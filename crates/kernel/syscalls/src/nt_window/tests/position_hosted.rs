@@ -21,7 +21,7 @@ pub(crate) mod bridge {
     pub fn publish_position_current(_:u64,_:Option<u64>,_:bool)->Result<(),()>{crate::environment::publish()}
 }
 pub(crate) fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::WindowRect,bool)>{
-    let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.visible))
+    let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
 }
 pub(crate) mod send {
     pub fn wait_reply<T>(_:std::sync::Arc<T>)->u64{panic!("unexpected cross-thread reply boundary")}

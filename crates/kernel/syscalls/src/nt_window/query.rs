@@ -33,7 +33,8 @@ pub(crate) fn hwnd_snapshot_for_current(hwnd: u64) -> Option<Snapshot> {
         ancestors_visible,
         current_thread: record.owner_tid == cur.tid as u64,
         text_length: state.text(id).map(|t| t.len() as u32).unwrap_or(0),
-        dpi: drm::primary_system_dpi(),
+        monitor_dpi: drm::primary_system_dpi(),
+        dpi_context: record.dpi_context,
         dlg_info: record.dlg_info,
         // The client info lives at the pointer slot of the extra area, and
         // only a window marked an MDI client reports it.

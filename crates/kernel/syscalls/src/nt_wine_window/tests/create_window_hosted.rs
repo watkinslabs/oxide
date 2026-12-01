@@ -27,7 +27,7 @@ struct State {
     lifecycle_calls: usize,
     metadata: Option<(u64, u32, u32, u64)>, control_id: Option<(u64, u64)>,
     registered: Option<(Vec<u16>, u64, i32)>, wndclass: u64, extra: i32,
-    registered_unicode: Option<bool>, instance: Option<u64>,
+    registered_unicode: Option<bool>, instance: Option<u64>, creation_ansi: Option<bool>,
     class_style: u32, class_extra: i32, class_module: u64, class_icon: u64, class_icon_sm: u64,
     class_cursor: u64, class_background: u64, registered_style: Option<u32>, registered_background: Option<u64>,
     /// Every remaining WNDCLASSEXW field the registration entry hands over.
@@ -125,8 +125,9 @@ mod nt_window {
         });
         Some(21)
     }
-    pub fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64) -> Result<(), ()> {
+    pub fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
         STATE.with(|s| s.borrow_mut().instance = Some(instance));
+        STATE.with(|s| s.borrow_mut().creation_ansi = Some(ansi));
         STATE.with(|s| s.borrow_mut().metadata = Some((hwnd, style, ex_style, owner))); Ok(())
     }
     pub fn set_control_id_for_current(hwnd: u64, id: u64) -> Result<(), ()> {
@@ -302,7 +303,17 @@ fn atom_and_full_width_parent_reach_the_canonical_owner() {
         assert_eq!(s.class, Some((21, 0)));
         assert_eq!(s.metadata, Some((42, args.a4 as u32, 0, u64::MAX)));
         assert_eq!(s.creation.unwrap().parent, u64::MAX);
+        assert_eq!(s.creation_ansi, Some(false));
     });
+}
+
+#[test]
+fn the_creating_calls_flavour_reaches_the_creation_metadata() {
+    // The last argument says whether the call came through the ANSI entry; a
+    // window of a builtin class takes that flavour from it.
+    let args = input(); STATE.with(|s| s.borrow_mut().stack[16] = 1);
+    assert_eq!(create_window(args), 42);
+    STATE.with(|s| assert_eq!(s.borrow().creation_ansi, Some(true)));
 }
 
 #[test]

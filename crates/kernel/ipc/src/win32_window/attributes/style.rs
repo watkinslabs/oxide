@@ -9,7 +9,6 @@ impl WindowManager {
         let entry = self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?;
         let old = entry.1.record.style;
         entry.1.record.style = (old & !clear) | set;
-        entry.1.record.visible = entry.1.record.style & WS_VISIBLE != 0;
         Ok(old)
     }
 
