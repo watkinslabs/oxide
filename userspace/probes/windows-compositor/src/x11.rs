@@ -303,8 +303,11 @@ impl Backend {
                 return Err(BackendError::InvalidCommand);
             };
             if window.width != frame.width || window.height != frame.height {
-                eprintln!("windows-compositor: frame-refused hwnd={hwnd:#x} step=extent frame={}x{} window={}x{} damage={:?}", frame.width, frame.height, window.width, window.height, frame.damage);
-                return Err(BackendError::InvalidCommand);
+                let (width, height) = (window.width, window.height);
+                eprintln!("windows-compositor: frame-clipped hwnd={hwnd:#x} frame={}x{} window={width}x{height} damage={:?}", frame.width, frame.height, frame.damage);
+                // The window changed extent after this frame was captured;
+                // the overlap is presented and the next frame carries the rest.
+                return match crate::extent::fit(frame, width, height) { Some(fitted) => self.present(hwnd, &fitted), None => Ok(()) };
             }
         }
         self.retain_frame(hwnd,frame)?;

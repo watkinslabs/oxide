@@ -143,7 +143,10 @@ fn commit(mut p:PendingPosition)->u64 {
     };
     super::trace::position(b"commit",&p.request,p.token,p.client.as_ref().unwrap_or(&p.request.rect),1);
     wait.wake_all();
-    if crate::nt_gdi::position_preserve_for_current(id.raw(),p.old,p.request.rect,p.valid,p.request.flags).is_err(){return 0;}
+    // The position is committed: the display must learn the new geometry
+    // even if the surface could not follow, or the two disagree on the
+    // window's extent and the display refuses every later frame.
+    let _=crate::nt_gdi::position_preserve_for_current(id.raw(),p.old,p.request.rect,p.valid,p.request.flags);
     if p.origin!=Origin::Compositor&&bridge::publish_geometry_current(p.request.hwnd).is_err(){return 0;}
     if p.request.visible.is_some()&&bridge::publish_visibility_current(p.request.hwnd).is_err(){return 0;}
     for (hwnd,insertion) in stack {if bridge::publish_position_current(hwnd,Some(insertion),false).is_err(){return 0;}}

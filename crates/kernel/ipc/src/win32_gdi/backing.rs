@@ -37,14 +37,14 @@ impl GdiManager {
 
     /// Merge admitted client-origin damage without applying destination drawing clips.
     /// Caller snapshots authoritative window/client geometry before taking GDI.
-    /// # C: O(DCs + damage pixels + resized surface pixels)
+    /// # C: O(DCs + damage pixels)
     pub fn retain_paint(&mut self, hwnd: u32, paint_dc: u32, damage: Rect, layout: PaintBacking) -> Result<u32, GdiError> {
         self.retain_paint_rects(hwnd, paint_dc, &[WindowRect { left: damage.left, top: damage.top,
             right: damage.right, bottom: damage.bottom }], layout)
     }
 
-    /// Validate complete admitted coverage before resize or writes; holes remain untouched.
-    /// # C: O(DCs + region rectangles + damage pixels + resized surface pixels)
+    /// Validate complete admitted coverage before writes; holes remain untouched.
+    /// # C: O(DCs + region rectangles + damage pixels)
     pub fn retain_paint_region(&mut self, hwnd: u32, paint_dc: u32, region: &PaintRegion, layout: PaintBacking) -> Result<u32, GdiError> {
         self.retain_paint_rects(hwnd, paint_dc, region.rects(), layout)
     }
@@ -76,8 +76,8 @@ impl GdiManager {
             if r.left < 0 || r.top < 0 || r.right <= r.left || r.bottom <= r.top || r.right > cw || r.bottom > ch
                 || r.right > self.dcs[src].1.width || r.bottom > self.dcs[src].1.height { return Err(GdiError::InvalidDimensions); }
         }
-        // resize_dc validates and allocates before mutation; source is a distinct DC.
-        self.resize_dc(backing, layout.width, layout.height)?;
+        // The window surface's extent belongs to the window rectangle; a paint
+        // begun before a resize lands only where the current surface reaches.
         let dst = self.dcs.iter().position(|(dc, _)| *dc == backing).ok_or(GdiError::NoSuchObject)?;
         let (source, target) = if src < dst {
             let (first, last) = self.dcs.split_at_mut(dst); (&first[src].1, &mut last[0].1)
@@ -86,8 +86,10 @@ impl GdiManager {
         };
         let mut changed=None;
         for r in damage {
-            let count = (r.right - r.left) as usize;
-            for y in r.top..r.bottom {
+            let room = target.width - (r.left + client.left);
+            if room <= 0 { continue; }
+            let count = ((r.right - r.left).min(room)) as usize;
+            for y in r.top..r.bottom.min(target.height - client.top) {
                 let start = y as usize * source.width as usize + r.left as usize;
                 let out = (y + client.top) as usize * target.width as usize + (r.left + client.left) as usize;
                 for column in 0..count{

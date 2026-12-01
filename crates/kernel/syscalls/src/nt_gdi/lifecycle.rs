@@ -169,7 +169,13 @@ pub fn select_font_for_current(dc: u32, font: u32) -> Result<u32, LifecycleError
     Ok(previous)
 }
 
-pub fn acquire_window_dc_for_current(hwnd: u32, width: i32, height: i32) -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
+/// The surface's extent is derived from the window's own rectangle, the one
+/// authority for it; no caller supplies an extent, so a DC or a band rectangle
+/// can never resize the surface away from the window the display holds.
+pub fn acquire_window_dc_for_current(hwnd: u32) -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
+    let (rect, _) = crate::nt_window::window_rect_for_current(hwnd).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::NoSuchObject))?;
+    let width = rect.right.checked_sub(rect.left).filter(|n| *n >= 0).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions))?;
+    let height = rect.bottom.checked_sub(rect.top).filter(|n| *n >= 0).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions))?;
     let gate = ClientGate::acquire_current().map_err(LifecycleError::Client)?;
     let current = sched::live::current().ok_or(LifecycleError::Client(ClientError::NoCurrentProcess))?;
     let group = Arc::clone(&current.thread_group);

@@ -10,6 +10,7 @@
 //! already had, which on screen is an application that stopped drawing.
 
 use syscall::nt_compositor::MAX_DIMENSION;
+use crate::{protocol::Frame, Rect};
 
 /// Smallest drawable dimension accepted by the display protocol.
 const MIN_DRAWABLE: u32 = 1;
@@ -50,6 +51,23 @@ pub fn notified(held: (u32, u32), reported: (u32, u32)) -> Option<(u32, u32)> {
 ///
 /// # C: O(1)
 pub fn surface_survives(held: (u32, u32), extent: (u32, u32)) -> bool { held == extent }
+
+/// A frame captured for a different extent than the window holds now (the
+/// window was resized between capture and delivery) is clipped to the window,
+/// as a surface flush onto a native window is: the overlap is presented and
+/// the rest dropped. `None` when no damaged pixel lies inside the window.
+/// # C: O(damage pixels)
+pub(crate) fn fit(frame: &Frame, width: u32, height: u32) -> Option<Frame> {
+    let right = frame.damage.right.min(i32::try_from(width).ok()?);
+    let bottom = frame.damage.bottom.min(i32::try_from(height).ok()?);
+    if right <= frame.damage.left || bottom <= frame.damage.top { return None; }
+    let row = usize::try_from(right - frame.damage.left).ok()?;
+    let rows = usize::try_from(bottom - frame.damage.top).ok()?;
+    let mut pixels = Vec::with_capacity(row.checked_mul(rows)?);
+    for index in 0..rows { pixels.extend_from_slice(frame.row(index)?.get(..row)?); }
+    let damage = Rect { left: frame.damage.left, top: frame.damage.top, right, bottom };
+    Frame::new(width, height, u32::try_from(row).ok()?, pixels, damage).ok()
+}
 
 #[cfg(test)]
 #[path = "tests/extent.rs"]

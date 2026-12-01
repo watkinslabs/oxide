@@ -99,3 +99,23 @@ fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowI
     assert_eq!(env::nt_gdi::pending(hwnd,dc),pending);assert_eq!(env::nt_gdi::pixels(dc),vec![0x123456;100*50]);
     assert_eq!(complete(cb(1),0),1);
 }
+#[test]fn a_surface_that_lags_the_old_rectangle_still_follows_the_commit_and_geometry_is_published(){
+    // The surface was last sized by a geometry path that did not commit
+    // through the position transaction, so it disagrees with the old rectangle.
+    let _serial=SERIAL.lock().unwrap();let request=window(0,110,60);
+    let dc=env::nt_gdi::seed(request.hwnd as u32,90,40,0x112233);
+    assert_eq!(apply(request,None),Outcome::Pending);
+    assert_eq!(complete(cb(0),0),STATUS_PENDING);
+    let published=ENV.with(|e|e.borrow().publications);
+    assert!(published>0,"committed geometry must reach the display");
+    assert_eq!(env::nt_gdi::extent(dc),(110,60),"surface must follow the committed rectangle");
+    assert_eq!(complete(cb(1),0),1);
+}
+#[test]fn a_surface_that_cannot_follow_does_not_withhold_committed_geometry_from_the_display(){
+    let _serial=SERIAL.lock().unwrap();let request=window(0,110,60);
+    ENV.with(|e|e.borrow_mut().fail_preserve=true);
+    assert_eq!(apply(request,None),Outcome::Pending);
+    assert_eq!(complete(cb(0),0),STATUS_PENDING);
+    assert!(ENV.with(|e|e.borrow().publications)>0,"committed geometry must reach the display");
+    assert_eq!(complete(cb(1),0),1);
+}

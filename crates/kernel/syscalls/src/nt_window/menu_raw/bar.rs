@@ -78,7 +78,7 @@ pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<u64> {
     let window = u32::try_from(hwnd).ok()?;
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
     if width <= 0 || height <= 0 { return None; }
-    let dc = crate::nt_gdi::acquire_window_dc_for_current(window, width, height);
+    let dc = crate::nt_gdi::acquire_window_dc_for_current(window);
     let handle = u32::try_from(dc).ok()?;
     if handle == 0 { return None; }
     let origin = MenuRect { left: 0, top: 0, right: width, bottom: height };

@@ -116,13 +116,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     };
     if let NtGdiCall::PresentWindow { hwnd, dc } = operation {
         if present.is_none() { return Some(STATUS_INVALID_HANDLE); }
-        let dimensions = {
+        let known = {
             let entries = GDI.lock();
             entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-                .and_then(|entry| entry.state.surface(dc).map(|(width, height, _)| (width, height)))
+                .is_some_and(|entry| entry.state.surface(dc).is_some())
         };
-        let Some((width, height)) = dimensions else { return Some(STATUS_INVALID_HANDLE); };
-        if lifecycle::acquire_window_dc_for_current(hwnd, width, height).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+        if !known { return Some(STATUS_INVALID_HANDLE); }
+        if lifecycle::acquire_window_dc_for_current(hwnd).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     }
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GDI.lock();
@@ -181,8 +181,8 @@ pub fn dialog_base_units() -> Option<(i32, i32)> {
 }
 
 /// Acquire the canonical per-window DC owned by the current NT process. # C: O(N_process_gdi_states + N_windows)
-pub fn acquire_window_dc_for_current(hwnd: u32, width: i32, height: i32) -> u64 {
-    lifecycle::acquire_window_dc_for_current(hwnd, width, height).map(u64::from).unwrap_or(STATUS_INVALID_PARAMETER)
+pub fn acquire_window_dc_for_current(hwnd: u32) -> u64 {
+    lifecycle::acquire_window_dc_for_current(hwnd).map(u64::from).unwrap_or(STATUS_INVALID_PARAMETER)
 }
 
 /// Validate one ReleaseDC lease against the canonical window owner. # C: O(N_process_gdi_states + N_windows)

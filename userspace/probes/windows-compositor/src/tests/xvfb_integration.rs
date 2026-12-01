@@ -356,6 +356,31 @@ fn xvfb_a_server_resize_is_adopted_so_the_next_frame_still_reaches_the_window() 
     unsafe { libc::free(reply as *mut _); ffi::xcb_disconnect(conn); }
 }
 
+/// The window changes extent between a frame's capture and its delivery
+/// (the display adopted a resize first): the stale frame is presented clipped
+/// to the window rather than refused, so the overlap is not lost.
+#[test]
+fn xvfb_a_frame_captured_before_a_resize_is_presented_clipped() {
+    let server = xvfb();
+    let mut backend = Backend::connect(Some(&server.display)).unwrap();
+    let hwnd = 0x62u32;
+    backend.handle_command(BridgeCommand::Create { hwnd, title: Vec::new(), rect: Rect { left: 0, top: 0, right: 64, bottom: 64 }, parent: 0, style: 0, ex_style: 0 }).unwrap();
+    backend.handle_command(BridgeCommand::Show { hwnd }).unwrap();
+    backend.handle_command(BridgeCommand::Configure { hwnd, rect: Rect { left: 0, top: 0, right: 64, bottom: 60 } }).unwrap();
+    let stale = crate::Frame::new(64, 64, 64, vec![0x0077_8899u32; 64 * 64], Rect { left: 0, top: 0, right: 64, bottom: 64 }).unwrap();
+    backend.handle_command(BridgeCommand::Frame { hwnd, frame: stale }).expect("a frame captured before the resize must not be refused");
+    let xid = backend.xid_for(hwnd).unwrap();
+    let (conn, _) = unsafe { connect(&server.display) };
+    let cookie = unsafe { ffi::xcb_get_image(conn, ffi::IMAGE_FORMAT_Z_PIXMAP, xid, 0, 56, 4, 4, u32::MAX) };
+    let mut err = ptr::null_mut();
+    let reply = unsafe { ffi::xcb_get_image_reply(conn, cookie, &mut err) };
+    assert!(!reply.is_null());
+    let len = unsafe { ffi::xcb_get_image_data_length(reply) };
+    let data = unsafe { std::slice::from_raw_parts(ffi::xcb_get_image_data(reply), len as usize) };
+    assert_eq!(&data[..4], &[0x99, 0x88, 0x77, 0x00], "the overlap of the stale frame must reach the window");
+    unsafe { libc::free(reply as *mut _); ffi::xcb_disconnect(conn); }
+}
+
 /// A dialog is a top-level window of its own, and so is its owner. Each one
 /// holds its own retained surface and each frame lands in the window it was
 /// captured for: the server itself is asked for both windows' pixels after the

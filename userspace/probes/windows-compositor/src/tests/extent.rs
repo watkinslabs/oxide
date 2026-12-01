@@ -1,4 +1,5 @@
-use super::{notified, surface_survives};
+use super::{fit, notified, surface_survives};
+use crate::{protocol::Frame, Rect};
 use syscall::nt_compositor::MAX_DIMENSION;
 
 #[test]
@@ -36,4 +37,32 @@ fn configure_serial_order_survives_request_counter_wrap() {
     assert!(!obsolete_configure(11, 10));
     assert!(obsolete_configure(u32::MAX, 0));
     assert!(!obsolete_configure(0, u32::MAX));
+}
+
+#[test]
+fn a_frame_taller_than_the_window_is_clipped_to_the_window() {
+    // Captured at 3x3 with full damage; the window is now 3x2.
+    let frame = Frame::new(3, 3, 3, (1..=9).collect(), Rect { left: 0, top: 0, right: 3, bottom: 3 }).unwrap();
+    let fitted = fit(&frame, 3, 2).unwrap();
+    assert_eq!((fitted.width, fitted.height), (3, 2));
+    assert_eq!(fitted.damage, Rect { left: 0, top: 0, right: 3, bottom: 2 });
+    assert_eq!(fitted.pixels, vec![1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn a_padded_partial_frame_is_clipped_per_row_and_a_frame_smaller_than_the_window_keeps_its_damage() {
+    // 4-wide surface, damage columns 1..4 of rows 1..3, stride 4 (one pad unit).
+    let frame = Frame::new(4, 3, 4, vec![10, 11, 12, 0xdead, 20, 21, 22, 0xbeef], Rect { left: 1, top: 1, right: 4, bottom: 3 }).unwrap();
+    let narrower = fit(&frame, 3, 3).unwrap();
+    assert_eq!(narrower.damage, Rect { left: 1, top: 1, right: 3, bottom: 3 });
+    assert_eq!(narrower.pixels, vec![10, 11, 20, 21]);
+    let wider = fit(&frame, 6, 5).unwrap();
+    assert_eq!((wider.width, wider.height, wider.damage), (6, 5, frame.damage));
+    assert_eq!(wider.pixels, vec![10, 11, 12, 20, 21, 22]);
+}
+
+#[test]
+fn a_frame_whose_damage_lies_outside_the_window_presents_nothing() {
+    let frame = Frame::new(4, 4, 1, vec![7], Rect { left: 3, top: 3, right: 4, bottom: 4 }).unwrap();
+    assert!(fit(&frame, 3, 3).is_none());
 }

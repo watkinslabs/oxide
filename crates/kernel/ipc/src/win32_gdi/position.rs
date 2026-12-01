@@ -20,12 +20,18 @@ impl GdiManager {
         }).transpose()?;
         let Some(dc)=self.window_dc(hwnd)else{return Ok(());};
         let (_,state)=self.dcs.iter_mut().find(|(handle,_)|*handle==dc).ok_or(GdiError::NoSuchObject)?;
-        if state.lease.is_some()||(state.width,state.height)!=(ow,oh){return Err(GdiError::InvalidDimensions);}
-        if (ow,oh)==(nw,nh)&&pair.as_ref().is_none_or(|(dst,src,_,_)|dst==src){return Ok(());}
+        if state.lease.is_some(){return Err(GdiError::InvalidDimensions);}
+        // The surface follows the new window rectangle even when it lags the
+        // old one (a geometry path that did not commit through here): valid
+        // bits are copied only from pixels the surface actually holds.
+        let (bw,bh)=(state.width,state.height);
+        if (bw,bh)==(nw,nh)&&pair.as_ref().is_none_or(|(dst,src,_,_)|dst==src){return Ok(());}
         let mut pixels=Vec::new();pixels.try_reserve_exact(count).map_err(|_|GdiError::InvalidDimensions)?;pixels.resize(count,0);
         if let Some((dst,src,width,height))=pair{
+            let width=width.min(usize::try_from(bw-src.left).unwrap_or(0));
+            let height=height.min(usize::try_from(bh-src.top).unwrap_or(0));
             for y in 0..height{
-                let source=(src.top as usize+y)*ow as usize+src.left as usize;
+                let source=(src.top as usize+y)*bw as usize+src.left as usize;
                 let destination=(dst.top as usize+y)*nw as usize+dst.left as usize;
                 pixels[destination..destination+width].copy_from_slice(&state.pixels[source..source+width]);
             }

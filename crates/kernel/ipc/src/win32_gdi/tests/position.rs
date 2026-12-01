@@ -22,3 +22,17 @@ fn r(x:i32,y:i32,w:i32,h:i32)->WindowRect{WindowRect{left:x,top:y,right:x+w,bott
     let dc=g.acquire_window_dc(7,2,2).unwrap();g.preserve_window_position(7,r(0,0,2,2),r(0,0,0,2),None,0).unwrap();
     assert_eq!(g.surface(dc).map(|(w,h,p)|(w,h,p.len())),Some((0,2,0)));
 }
+#[test]fn surface_lagging_the_old_rectangle_follows_the_new_one_copying_only_held_pixels(){
+    let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,2,2).unwrap();
+    for y in 0..2{for x in 0..2{g.fill_rect(dc,Rect{left:x,top:y,right:x+1,bottom:y+1},(y*2+x+1)as u32).unwrap();}}
+    // Old rectangle 4x3 but the surface holds only 2x2: the valid pair names
+    // a 3x2 source, of which the surface can supply 2x2.
+    g.preserve_window_position(7,r(0,0,4,3),r(0,0,4,3),Some([r(1,1,3,2),r(0,0,3,2)]),0).unwrap();
+    assert_eq!(g.surface(dc).map(|(w,h,_)|(w,h)),Some((4,3)));
+    assert_eq!(g.pixels(dc).unwrap(),&[0,0,0,0, 0,1,2,0, 0,3,4,0]);
+}
+#[test]fn surface_lagging_with_no_valid_pair_is_resized_to_the_new_rectangle(){
+    let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,3,3).unwrap();
+    g.preserve_window_position(7,r(0,0,5,5),r(0,0,5,5),None,0).unwrap();
+    assert_eq!(g.surface(dc).map(|(w,h,_)|(w,h)),Some((5,5)));
+}
