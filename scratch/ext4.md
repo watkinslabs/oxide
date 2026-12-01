@@ -46,6 +46,10 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 | FIXED / MERGED | B3670-ext4-truncate-lifecycle | Prepared truncate/setattr, cache EOF retirement; KI1098/1099 | 27bf9b6e3.29 focused passes, both kernel checks, growth and postpublication-preparation negative controls. |
 | FIXED / MERGED | B3669-shared-metadata-rollback | Current metadata visibility, revoke/reuse, prepared publication, cache errors, ACL identity | PR7732. KI1087/1088→01ee7c70d;1089/1094→fe6b2b957;1090→43ae27eb9;1091→ec6f1c589;1095/1097→29d47b671. Broader qualification and KI1092 performance remain open. |
 
+## Parent group inheritance
+
+The group inheritance part of KI-0094 is complete in bc88012c9. A native idmapped creation case verifies the raw on-disk GID and the child directory's setgid bit. Linux 6.19.14, x86-64 Oxide and arm64 Oxide passed the same creation and remount probe on independent 16 MiB images. Each image passed read-only e2fsck and debugfs reported GID 313 for the renamed file created with the formatted default. The broader mount-option issue remains open.
+
 ## Extent-root reuse
 
 KI-0974 is closed. On a 1 MiB image the native test converts a preallocation, verifies that the tree shrinks into the inode and that another file now owns the former leaf as written data. Reading through the saved obsolete root fails. A cold buffered read through the retained VFS inode returns the expected byte and independent e2fsck passes. The guest probe checks a retained descriptor, a shared mapping and a reopen against a 2 MiB payload. It passed on Linux 6.19.14 and both Oxide desktop guests with GNOME Shell live. Physical block reuse is asserted in the native fixture.
