@@ -133,7 +133,7 @@ All 30 live program IDs have exactly one primary group below. Branch labels in t
 |---|---|---|---|---|
 | RECONCILE | B3669-shared-metadata-rollback | Historical boot/damage symptoms | KI-0005, KI-0017, KI-0022, KI-0023, KI-0024 | Keep original observations; correlate current root/home media and boot failures before assigning mechanism. Steps2,5,6,9. |
 | OPEN | B3669-shared-metadata-rollback | Metadata, recovery and lifecycle | KI-1036, KI-1037 | Steps1,2,6. Existing code may already repair historical mechanisms; current faults/media establish closure. |
-| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0938, KI-0961, KI-0999 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. |
+| OPEN | B3669-shared-metadata-rollback | Allocation, accounting and restart | KI-0007, KI-0100, KI-0961, KI-0999 | Steps2,3,4. Include zero-space, fragmentation, large counts, quota and partial cleanup. KI-0938's cluster geometry is fixed in 252eb47f2. |
 | OPEN | B3669-shared-metadata-rollback | Measured performance | KI-0033, KI-0035, KI-0039, KI-0303, KI-0993, KI-0994, KI-1068, KI-1092 | Step10 after correctness, compatibility and integration. Historical ratios are not current measurements. |
 | OPEN | B3669-shared-metadata-rollback | Feature and compatibility surfaces | KI-0094, KI-0111, KI-0957, KI-1096 | Steps7,8. Consumer/admission/runtime proof, including DAX and the incomplete ext4/039 run. |
 | DEPENDENCY | B3669-shared-metadata-rollback | VFS and other kernel owners | KI-0003, KI-0066, KI-0946, KI-1029, KI-1033, KI-1076 | Steps1,5,6,9. Pathname races, overlay ACL rewrite, device identity, alias uniqueness, VMA vm_file ownership, failed-open versus fully-open release. Repair in canonical subsystem, not ext4. |
@@ -142,7 +142,8 @@ All 30 live program IDs have exactly one primary group below. Branch labels in t
 
 ### C1601 BIGALLOC migration boundary
 
-KI-0938 owns the cluster-granular allocator migration. The current branch has
+KI-0938's cluster-granular allocator migration is fixed by 252eb47f2 on top of
+the C1601 implementation cohort. The merged implementation has
 one canonical `Superblock` geometry authority for the on-disk block size,
 cluster size, cluster ratio and blocks/clusters per group. Parsing follows
 Linux `ext4_handle_clustersize`: clusters cannot be smaller than blocks,
@@ -212,9 +213,13 @@ Independent 32 MiB media formatted by stock `mke2fs` with 4 KiB blocks,
 write/punch/release, external xattr allocation/removal, external extent-leaf
 allocation/collapse, reopen and stock `e2fsck`. A separate power cut after
 journal publication proves replay of the mapped cluster and absence of orphaned
-PA tails. Focused evidence is 27/27 PA tests and 2/2 BIGALLOC image tests.
-Remaining qualification is quota-enabled BIGALLOC media, broader feature
-combinations, malformed/large geometries and both production guests; those are
+PA tails. Focused evidence is 27/27 PA tests, 3/3 BIGALLOC image tests and 2/2
+allocator-conformance tests. The latter exercises four groups at 1 KiB, 4 KiB
+and 64 KiB block sizes with both one-block and eight-block allocation units,
+exhaustion, wraparound, disjoint release, reopen and stock e2fsck. Hidden
+project quota charges and releases exactly one physical cluster on independent
+BIGALLOC media. Remaining qualification is broader feature combinations,
+malformed/large geometries and both production guests; those are
 qualification gaps, not alternate ownership implementations.
 
 | Status | Branch | Surface | Present / gap / required proof |
@@ -225,7 +230,7 @@ qualification gaps, not alternate ownership implementations.
 | PARTIAL | B3669-shared-metadata-rollback | Fast-commit recovery/emission, external journal | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission/owner must be fully classified, not inferred from recovery code |
 | PARTIAL | B3669-shared-metadata-rollback | Xattrs/EA inode, ACL, user/group/project quota, orphan chain/file | Readers and owners exist; operation-level publication/cleanup/accounting and cache coherence remain incomplete |
 | PARTIAL | B3669-shared-metadata-rollback | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist; host tests are not production DMA/IRQ/lifetime proof; DAX SMP=2 and ARM final runtime gaps remain |
-| FOCUSED PASS / QUALIFICATION OPEN | C1601-ext4-bigalloc-cluster-geometry | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata and journal replay pass independent mke2fs/e2fsck media; quota-enabled media, broader combinations, large/malformed geometry and both guests remain |
+| FOCUSED PASS / QUALIFICATION OPEN | F1623-ext4-bigalloc-case-parity | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata, hidden project quota, journal replay and exact eight-block allocator geometries pass independent mke2fs/e2fsck media; broader combinations, large/malformed geometry and both guests remain |
 | MISSING | B3669-shared-metadata-rollback | Encryption, verity, MMP | Absent from supported writable feature surface; require encryption / verified-data / multiple-mount-protection owners. Explicit refusal prevents false support but does not meet full compatibility |
 | UNCLASSIFIED | B3669-shared-metadata-rollback | Resize, atomic writes, remaining ioctl/mount-option combinations | Inventory actual user entrypoints and feature/config-dependent Linux behavior; name backend and proof or retain missing status. Do not claim absent merely from a keyword scan |
 
