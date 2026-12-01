@@ -2,18 +2,12 @@ use super::*;
 use alloc::format;
 use namespace_identity::NamespaceRef;
 
-fn task(pid: u32, name: &'static str) -> sched::Task {
-    sched::Task::new(pid, name, sched::SchedClass::Normal { weight: 1024 })
+fn task(pid: u32, name: &'static str) -> Arc<sched::Task> {
+    Arc::new(sched::Task::new(pid, name, sched::SchedClass::Normal { weight: 1024 }))
 }
 
 fn allocate(kind: NamespaceKind, owner: &NamespaceRef) -> NamespaceRef {
     namespace_identity::allocate(kind, owner.clone(), None).unwrap()
-}
-
-fn symlink(kind: NsKind, owner: NsOwner) -> InodeHold {
-    let ns = NsInode::new(kind, owner);
-    InodeHold::adopt(InodeBuilder::new(ns.ino(), mk_mode(FileType::Symlink, 0o777),
-        Arc::new(NsLinkOps), default_file_ops()).private(Arc::new(ns)).build())
 }
 
 fn followed(link: &vfs::InodeRef) -> InodeHold {
@@ -27,7 +21,9 @@ fn followed(link: &vfs::InodeRef) -> InodeHold {
 fn readlink_and_node_inode_come_from_exact_owner() {
     let user = namespace_identity::initial(NamespaceKind::User);
     let uts = allocate(NamespaceKind::Uts, &user);
-    let link = symlink(NsKind::Uts, NsOwner::Uts(uts.clone()));
+    let source = task(76, "source");
+    assert!(source.replace_namespace(uts.clone()).is_ok());
+    let link = proc_ns_inode_for(&source, NsKind::Uts).unwrap();
 
     assert_eq!(link.ino(), uts.nsfs_ino());
     assert_eq!(link.readlink().unwrap(),
@@ -39,22 +35,37 @@ fn readlink_and_node_inode_come_from_exact_owner() {
 }
 
 #[test]
-fn proc_link_retains_exact_owner_after_task_namespace_release() {
+fn proc_link_does_not_retain_owner_after_task_namespace_release() {
     let user = namespace_identity::initial(NamespaceKind::User);
     let uts = allocate(NamespaceKind::Uts, &user);
     let weak = NamespaceRef::downgrade(&uts);
     let source = task(77, "source");
     assert!(source.replace_namespace(uts.clone()).is_ok());
-    let link = ns_inode_for(&source, NsKind::Uts).unwrap();
+    let link = proc_ns_inode_for(&source, NsKind::Uts).unwrap();
     drop(uts);
     source.release_namespaces();
-    assert!(matches!(ns_inode_for(&source, NsKind::Uts), Err(VfsError::Enoent)));
+    assert!(matches!(proc_ns_inode_for(&source, NsKind::Uts), Err(VfsError::Enoent)));
+    assert!(weak.upgrade().is_none(), "cached proc link must not pin namespace owner");
+    assert!(matches!(link.follow_link(), Err(VfsError::Enoent)),
+        "following a cached link after task namespace release must fail");
+}
 
-    let node = followed(&link);
-    let retained = weak.upgrade().expect("proc link retains exact owner");
-    let ns = node.private::<NsInode>().unwrap();
-    assert!(matches!(&ns.owner, NsOwner::Uts(owner) if
-        namespace_identity::NamespacePin::ptr_eq(&owner.pin(), &retained)));
+#[test]
+fn mount_proc_link_does_not_retain_mount_tree_after_task_exit() {
+    let user = namespace_identity::initial(NamespaceKind::User);
+    let mount = vfs::mntns::allocate(user).unwrap();
+    let weak = Arc::downgrade(&mount);
+    let source = task(771, "mount-source");
+    assert!(source.replace_mount_namespace(mount.clone()).is_ok());
+    let link = proc_ns_inode_for(&source, NsKind::Mnt).unwrap();
+    drop(mount);
+
+    source.release_namespaces();
+
+    assert!(weak.upgrade().is_none(),
+        "cached proc namespace link must not retain the mount namespace");
+    assert!(matches!(link.follow_link(), Err(VfsError::Enoent)),
+        "a dead task cannot mint a new nsfs owner from its cached proc link");
 }
 
 #[test]
@@ -88,8 +99,8 @@ fn pid_for_children_leaf_and_time_kind_snapshot_exact_slots() {
     assert!(source.replace_pid_namespace_for_children(pid.clone()).is_ok());
     assert!(source.replace_namespace(time.clone()).is_ok());
 
-    let pid_link = ns_inode_for(&source, NsKind::PidForChildren).unwrap();
-    let time_link = ns_inode_for(&source, NsKind::Time).unwrap();
+    let pid_link = proc_ns_inode_for(&source, NsKind::PidForChildren).unwrap();
+    let time_link = proc_ns_inode_for(&source, NsKind::Time).unwrap();
     let pid_ns = followed(&pid_link);
     let time_ns = followed(&time_link);
     assert!(matches!(&pid_ns.private::<NsInode>().unwrap().owner,
@@ -152,14 +163,15 @@ fn setns_rejects_nonexact_mask_and_released_destination() {
 }
 
 #[test]
-fn network_proc_link_retains_exact_owner_after_task_exit() {
+fn network_proc_link_does_not_retain_owner_after_task_exit() {
     let source = task(83, "source");
     let retained = source.network_namespace_snapshot().unwrap();
-    let link = ns_inode_for(&source, NsKind::Net).unwrap();
+    let refs = Arc::strong_count(&retained);
+    let link = proc_ns_inode_for(&source, NsKind::Net).unwrap();
+    assert_eq!(Arc::strong_count(&retained), refs,
+        "constructing the proc link must not retain the network namespace");
+    drop(retained);
     source.release_network_namespace();
-    assert!(matches!(ns_inode_for(&source, NsKind::Net), Err(VfsError::Enoent)));
-
-    let node = followed(&link);
-    let ns = node.private::<NsInode>().unwrap();
-    assert!(matches!(&ns.owner, NsOwner::Net(owner) if Arc::ptr_eq(owner, &retained)));
+    assert!(matches!(proc_ns_inode_for(&source, NsKind::Net), Err(VfsError::Enoent)));
+    assert!(matches!(link.follow_link(), Err(VfsError::Enoent)));
 }

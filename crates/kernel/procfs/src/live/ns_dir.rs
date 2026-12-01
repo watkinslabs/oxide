@@ -26,7 +26,7 @@ impl InodeOps for ProcPidNsDirOps {
             Some(t) => t,
             None => return Err(VfsError::Enoent),
         };
-        nscg::proc_ns::ns_inode_for(&task, kind)
+        nscg::proc_ns::proc_ns_inode_for(&task, kind)
     }
 }
 
