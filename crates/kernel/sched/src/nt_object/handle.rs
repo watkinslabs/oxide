@@ -290,6 +290,15 @@ impl NtHandleTable {
         self.get(handle, 0).is_some()
     }
 
+    /// Return every live handle value, in table order, from one
+    /// lock-consistent snapshot. # C: O(N)
+    pub fn live_handles(&self) -> Vec<NtHandle> {
+        self.entries.lock().iter().enumerate()
+            .filter(|(_, entry)| entry.object.is_some())
+            .filter_map(|(index, entry)| NtHandle::new(index + FIRST_INDEX, entry.generation))
+            .collect()
+    }
+
     /// Return the number of live handles in this process table from one
     /// lock-consistent snapshot. # C: O(N)
     pub fn live_handle_count(&self) -> u32 {

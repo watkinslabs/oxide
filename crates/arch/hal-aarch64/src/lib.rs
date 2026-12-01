@@ -312,6 +312,10 @@ pub fn set_cntfrq_khz(freq: u32) {
     CNTFRQ_KHZ.store(freq, Ordering::Relaxed);
 }
 
+/// Generic-timer counter frequency in kHz; zero before calibration.
+/// # C: O(1)
+pub fn cntfrq_khz() -> u32 { CNTFRQ_KHZ.load(Ordering::Relaxed) }
+
 /// Read CNTVCT_EL0 — virtual count register, monotonic since reset.
 fn read_cntvct() -> u64 {
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
