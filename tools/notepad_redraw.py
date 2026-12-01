@@ -122,9 +122,16 @@ class RedrawChecks:
                                    y + DRAG_DY * step // DRAG_STEPS, width, height)
         time.sleep(0.2)
         self.runner.button(self.conn, False)
+        self.runner.pointer_to(self.conn, 2, height - 2, width, height)
 
     def run(self):
         r = self.runner
+        # Park the pointer off every window: a pointer over a title hides the
+        # word the dialog is found by, and over the client it is a changed pixel.
+        probe, _ = r.screenshot(self.conn, "redraw-pointer")
+        width, height = r.image_size(probe)
+        r.pointer_to(self.conn, 2, height - 2, width, height)
+        time.sleep(0.3)
         self.base, _ = r.screenshot(self.conn, "redraw-base")
         self.area = client_rect(r, self.base)
         if self.area is None:
@@ -167,3 +174,5 @@ class RedrawChecks:
             self.runner.die(f"redraw: {caption} caption absent inside dialog {rect}")
         width, height = self.runner.image_size(path)
         self.runner.click(self.conn, *point, width, height)
+        time.sleep(0.2)
+        self.runner.pointer_to(self.conn, 2, height - 2, width, height)
