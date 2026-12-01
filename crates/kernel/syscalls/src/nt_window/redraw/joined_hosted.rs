@@ -79,7 +79,10 @@ pub mod live {
 static CALLS:Mutex<Vec<(u64,u64,u64,u64,u64)>>=Mutex::new(Vec::new());
 #[path="../families/hook_event.rs"]mod hook_event;
 use hook_event::Notification as HookNotification;
-mod nt_user_callback {pub mod sync {
+mod nt_user_callback {
+    /// The client callback-table ids the code under test issues.
+    pub(crate) const NT_USER_CALL_WIN_EVENT_HOOK:u32=3;
+    pub mod sync {
     pub enum Entry{Dispatcher{id:u32}}
     pub struct Reply;
     pub fn call(_:Entry,_:&[u8])->Result<Reply,u64>{panic!("queued hooks belong to the send boundary fixture")}
@@ -115,11 +118,10 @@ impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{
 mod nt_window {
     use super::*;
     pub(crate) use crate::{paint_callbacks,paint_prepare};
-    pub const STATUS_PENDING:u64=0x103;
     pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::WindowManager,pub redraw:redraw::Queue,pub sent:send::Queue,pub wait:Arc<live::WaitList>,pub paint_callbacks:paint_callbacks::Queue}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }
-use nt_window::{GUI,STATUS_PENDING};
+use nt_window::GUI;
 #[path="../send.rs"]mod send;
 #[path="../paint_prepare"] mod paint_prepare {
     #[path="policy.rs"] mod policy;
@@ -154,17 +156,9 @@ mod default_paint{pub(crate) fn finish_for_current(_:crate::paint_prepare::Prepa
     }
 }
 mod position {
-    use std::{cell::{Cell,RefCell},sync::Arc};
-    thread_local!{static READY:Cell<bool>=const{Cell::new(false)};static SAVED:RefCell<Option<Arc<crate::send::Reply>>>=const{RefCell::new(None)};}
-    // Instrumented position installation boundary; production send wait supplies
-    // the same owned reply retained by pending-position callbacks.
-    pub fn pump_for_reply(reply:Arc<crate::send::Reply>)->Option<u64>{
-        if !READY.with(|r|r.replace(false)){return None;}
-        SAVED.with(|s|{assert!(s.borrow().is_none());*s.borrow_mut()=Some(reply);});Some(0x103)
-    }
-    pub fn has_remote_for_current()->bool{READY.with(|r|r.get())}
-    pub fn ready(){READY.with(|r|r.set(true));}
-    pub fn take()->Arc<crate::send::Reply>{SAVED.with(|s|s.borrow_mut().take().unwrap())}
+    // No position work is queued in this fixture; the send wait finds none.
+    pub fn pump_position_current()->Option<u64>{None}
+    pub fn has_remote_for_current()->bool{false}
 }
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{

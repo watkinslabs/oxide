@@ -7,7 +7,6 @@ extern crate self as uaccess;
 pub fn copy_from_user(_: &mut [u8], _: u64) -> Result<(), ()> { Err(()) }
 mod nt_gdi { pub fn region_snapshot_for_current(_: u64) -> Result<crate::win32_window::PaintRegion, ()> { Err(()) } }
 use std::sync::{Arc, Weak, Mutex, MutexGuard};
-const STATUS_PENDING: u64 = 0x103;
 pub struct Task { tid: u32, thread_group: Arc<()> }
 impl Task { fn is_nt_personality(&self) -> bool { true } }
 thread_local! { static TASK: Arc<Task> = Arc::new(Task { tid: 7, thread_group: Arc::new(()) }); }

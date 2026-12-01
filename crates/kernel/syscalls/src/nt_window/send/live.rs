@@ -4,17 +4,13 @@
 //! call, a usercopy or a wait.
 use alloc::sync::Arc;
 use super::{work::{Message,Work},Queue,Reply};
-use super::super::{GUI,STATUS_PENDING};
+use super::super::GUI;
 use super::super::winproc::{self,CallKind,CharMapping,LParam,MessageType};
 use ipc::win32_window::WindowId;
 /// A send the calling thread makes to its own window.
 const SENT_HERE:CallKind=CallKind{message:MessageType::Unicode,same_thread:true,mapping:CharMapping::SendMessage,ansi_dst:false};
 /// A send another thread queued for this one.
 const RECEIVED:CallKind=CallKind{message:MessageType::Unicode,same_thread:false,mapping:CharMapping::RecvMessage,ansi_dst:false};
-/// How a wait for one reply ended.
-enum Waited {Reply(Result<u64,()>),
-    /// A position callback still on the asynchronous model armed a client callback; its completion resumes the wait.
-    Suspended}
 #[cfg(test)]
 pub(crate) struct Context {pub tid:u64,pub wndproc:u64}
 /// Same-process canonical lookup, shared with raw client-param publication. # C: O(processes + windows)
@@ -28,25 +24,25 @@ pub(crate) fn context_current(hwnd:u64)->Option<Context>{
 /// The procedure's LRESULT; 0 when the send is refused or cancelled.
 /// # C: O(sends + windows) plus the procedure; # Sleeps: yes
 pub(crate) fn send_for_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->u64{
-    match send(hwnd,message,wparam,lparam){Waited::Reply(result)=>result.unwrap_or(0),Waited::Suspended=>STATUS_PENDING}
+    send(hwnd,message,wparam,lparam).unwrap_or(0)
 }
 /// The procedure's LRESULT, or `Err` when the send was refused or its reply cancelled.
 /// # C: O(sends + windows) plus the procedure; # Sleeps: yes
 pub(crate) fn send_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
-    match send(hwnd,message,wparam,lparam){Waited::Reply(result)=>result,Waited::Suspended=>Err(())}
+    send(hwnd,message,wparam,lparam)
 }
-fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Waited{
-    let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return Waited::Reply(Err(()));};
-    let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return Waited::Reply(Err(()));};
+fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Result<u64,()>{
+    let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return Err(());};
+    let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return Err(());};
     let queued={
-        let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Waited::Reply(Err(()));};
-        let Some(r)=e.state.get(id)else{return Waited::Reply(Err(()));};let target=r.owner_tid;
+        let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(());};
+        let Some(r)=e.state.get(id)else{return Err(());};let target=r.owner_tid;
         if target==cur.tid as u64{None}else{
-            let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam})else{return Waited::Reply(Err(()));};
+            let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam})else{return Err(());};
             Some((reply,Arc::clone(&e.wait)))
         }
     };
-    let Some((reply,wait))=queued else{return Waited::Reply(Ok(winproc::call_window_proc(hwnd,message,wparam,LParam::Value(lparam),SENT_HERE)));};
+    let Some((reply,wait))=queued else{return Ok(winproc::call_window_proc(hwnd,message,wparam,LParam::Value(lparam),SENT_HERE));};
     wait.wake_all();wait_for(reply)
 }
 /// Post onto the hook owner's existing queue, including another process's queue.
@@ -97,19 +93,17 @@ fn finish(token:u64,result:Option<u64>){
         let _=e.sent.finish(cur.tid as u64,token,result);Arc::clone(&e.wait)};
     wait.wake_all();super::super::paint_callbacks::reap_retired_current();
 }
-/// Wait for one reply, servicing incoming sends and position work meanwhile.
-/// STATUS_PENDING only when a position callback suspended the wait.
+/// Wait for one reply, servicing incoming sends and position work meanwhile;
+/// 0 when the reply was cancelled.
 /// # C: O(sends) per wake plus the procedures; # Sleeps: yes
-pub(crate) fn wait_reply(reply:Arc<Reply>)->u64{
-    match wait_for(reply){Waited::Reply(result)=>result.unwrap_or(0),Waited::Suspended=>STATUS_PENDING}
-}
-fn wait_for(reply:Arc<Reply>)->Waited{
-    let Some(cur)=sched::live::current()else{return Waited::Reply(Err(()));};
-    let wait={let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Waited::Reply(Err(()));};Arc::clone(&e.wait)};
+pub(crate) fn wait_reply(reply:Arc<Reply>)->u64{wait_for(reply).unwrap_or(0)}
+fn wait_for(reply:Arc<Reply>)->Result<u64,()>{
+    let Some(cur)=sched::live::current()else{return Err(());};
+    let wait={let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(());};Arc::clone(&e.wait)};
     loop{
-        if let Some(value)=reply.outcome(){return Waited::Reply(value);}
+        if let Some(value)=reply.outcome(){return value;}
         if pump_current(){continue;}
-        if let Some(result)=super::super::position::pump_for_reply(reply.clone()){if result==STATUS_PENDING{return Waited::Suspended;}continue;}
+        if super::super::position::pump_position_current().is_some(){continue;}
         // SAFETY: wait_for retains owned reply/wait references and rechecks
         // completion plus canonical sent readiness without holding the GUI lock.
         unsafe{sched::live::wait_event_uninterruptible(&wait,||reply.result().is_some()||has_current()||super::super::position::has_remote_for_current());}

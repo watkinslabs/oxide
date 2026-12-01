@@ -157,7 +157,7 @@ fn window_params(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapp
     let record = {
         let entries = super::super::GUI.lock();
         let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-        *entry.state.get(window)?
+        entry.state.get(window)?
     };
     let proc = proc_kind(record.wndproc)?;
     if record.owner_tid != current.tid as u64 { return None; }

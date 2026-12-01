@@ -1,7 +1,7 @@
 use super::*;
 use std::rc::Rc;
 use crate::environment::{self as env,ENV,SERIAL,Call,winproc::KERNEL_LPARAM};
-use position::{Outcome,position_apply_for_current as apply,position_apply_resumable_for_current as apply_outcome};
+use position::position_apply_for_current as apply;
 use crate::nt_wine_window::position::Request;
 use ipc::win32_window::{WindowId,WindowRect};
 const FRAME_FLAGS:u32=0x0437;
@@ -33,7 +33,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     ENV.with(|e|{let e=e.borrow();assert_eq!(e.defaults.len(),1);let (hwnd,flags)=e.defaults[0];
         assert_eq!(hwnd,request.hwnd);assert_eq!(flags&(NOCLIENTMOVE|NOCLIENTSIZE),NOCLIENTMOVE,"resized, not moved");});
     let mut invalid=request;invalid.hwnd=u64::MAX;assert_eq!(apply(invalid),0);
-    assert_eq!(apply_outcome(invalid,None),Outcome::Failed);assert_eq!(apply_outcome(request,None),Outcome::Complete(true));
+    assert_eq!(apply(invalid),0);assert_eq!(apply(request),1);
     ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=2);assert_eq!(apply(request),0);
     assert!(messages().is_empty());assert!(idle());
 }
@@ -69,7 +69,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
 #[test]fn publication_failure_answers_false_before_changed(){
     let _serial=SERIAL.lock().unwrap();let request=setup(5);
     ENV.with(|e|e.borrow_mut().fail_publish=true);
-    assert_eq!(apply(request),0);assert_eq!(apply_outcome(request,None),Outcome::Failed);
+    assert_eq!(apply(request),0);assert_eq!(apply(request),0);
     assert_eq!(messages(),[0x83,0x83]);assert!(idle());
 }
 #[test]fn a_nested_position_completes_inside_the_outer_procedure_call(){
@@ -88,7 +88,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
         let id=WindowId::from_raw(request.hwnd as u32).unwrap();
         GUI.lock()[0].state.apply_position(1,ipc::win32_window::WindowPosition{window:id,rect:request.rect,client:None,order:None,visible:None,flags:0x10}).unwrap();
         respond(move|_,call,record|{if call.message==0x83 {put_rect(record,0,WindowRect{left:2,top:3,right:90,bottom:40});0}else{result}});
-        assert_eq!(apply_outcome(request,None),Outcome::Complete(true));
+        assert_eq!(apply(request),1);
         assert_eq!(messages(),[0x46,0x83,0x47]);
         assert_eq!(GUI.lock()[0].state.get(id).unwrap().client_rect,Some(WindowRect{left:2,top:3,right:90,bottom:40}));
     }

@@ -5,7 +5,13 @@
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Arch { X86_64, Aarch64 }
+pub(crate) enum Arch {
+    // A kernel build constructs only its own arch; hosted tests build both.
+    #[cfg_attr(not(any(test, target_arch = "x86_64")), allow(dead_code))]
+    X86_64,
+    #[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
+    Aarch64,
+}
 
 /// Interrupted user context the dispatcher frame records (its machine frame).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

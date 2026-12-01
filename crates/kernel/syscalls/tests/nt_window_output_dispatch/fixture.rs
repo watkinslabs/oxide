@@ -19,7 +19,6 @@ mod sched{
     impl Task{pub fn is_nt_personality(&self)->bool{true}}
     thread_local!{pub static CURRENT:RefCell<Option<Arc<Task>>>=const{RefCell::new(None)};}
     pub mod task{#[derive(Eq,PartialEq)]pub enum WaitOutcome{Ready,TimedOut,Interrupted}}
-    pub mod nt_callback{pub struct Completion{pub kind:u64,pub argument:u64}}
     pub mod live{
         use super::*;
         pub fn current()->Option<Arc<Task>>{CURRENT.with(|c|c.borrow().clone())}
@@ -48,7 +47,6 @@ mod nt_compositor{
 }
 mod nt_milestone{pub fn desktop_ack(){crate::EVENTS.lock().unwrap().push("ack");}
     pub fn paint_present(){crate::EVENTS.lock().unwrap().push("present");}}
-mod nt_rtl{pub fn begin_wndproc_callback_with_completion(_:u64,_:u64,_:u64,_:u64,_:u64,_:crate::sched::nt_callback::Completion)->u64{panic!("unexpected callback")}}
 mod nt_gdi{
     use super::*;
     const STATUS_SUCCESS:u64=0;const STATUS_INVALID_HANDLE:u64=0xc0000008;
@@ -115,16 +113,15 @@ mod nt_window{
     const STATUS_SUCCESS:u64=0;pub(super) const STATUS_INVALID_PARAMETER:u64=0xc000000d;const STATUS_INVALID_HANDLE:u64=0xc0000008;
     const STATUS_ACCESS_DENIED:u64=0xc0000022;pub const STATUS_NO_MORE_ENTRIES:u64=0x8000001a;
     const STATUS_QUOTA_EXCEEDED:u64=0xc0000044;pub const STATUS_ALERTED:u64=0x101;
-    const STATUS_PENDING:u64=0x103;
     struct Cleanup;
-    impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn cancel_root(&mut self,_:u64){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
+    impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
     struct Remote;impl Remote{fn targets(&self,_:u64)->bool{false}}
     pub(super) struct Entry{pub(super) group:Weak<sched::thread_group::ThreadGroup>,pub(super) state:WindowManager,wait:Arc<Wait>,foreground:bool,
-        redraw:Cleanup,scroll_pending:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec<Remote>,sent:Cleanup}
+        redraw:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec<Remote>,sent:Cleanup}
     pub(super) static GUI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     static USER_ATOMS:Lock<Cleanup>=Lock::new(Cleanup);
     fn new_entry(group:&Arc<sched::thread_group::ThreadGroup>)->Entry{Entry{group:Arc::downgrade(group),state:WindowManager::new(),
-        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,scroll_pending:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec::new(),sent:Cleanup}}
+        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,remote_positions:Vec::new(),sent:Cleanup}}
     mod owner{use super::*;
         /// The production entry lookup, which keeps the whole `GuiEntry`
         /// temporary out of the dispatcher's own frame.
@@ -155,7 +152,7 @@ mod nt_window{
     mod erase_background{pub mod kernel{pub fn for_current(_:u32,_:u64,_:u64)->Option<u64>{None}}}
     mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}}
     mod default_paint{pub fn for_current(_:u64)->u64{0}}
-    mod retrieval{pub fn pump(_:super::NtCall,_:bool)->Option<u64>{crate::retrieval_status_fixture::pump()}}
+    mod retrieval{pub fn pump(){crate::retrieval_status_fixture::pump()}}
     pub(super) mod paint{
         pub fn begin(_:u64,_:syscall::UserPtr<syscall::nt::NtWindowRect>)->u64{panic!("unexpected paint")}
         pub fn backing_for_current(hwnd:u32)->Option<ipc::win32_gdi::PaintBacking>{

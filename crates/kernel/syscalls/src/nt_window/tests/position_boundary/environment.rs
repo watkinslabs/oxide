@@ -2,7 +2,6 @@ use std::sync::{Arc,Mutex};
 use std::cell::RefCell;
 use std::rc::Rc;
 pub mod thread_group {pub struct ThreadGroup;}
-pub mod nt_callback {#[derive(Clone,Copy,Debug)]pub struct Completion{pub kind:u64,pub argument:u64}}
 #[derive(Clone)]pub struct Task{pub tid:usize,pub thread_group:Arc<thread_group::ThreadGroup>}
 impl Task {pub fn is_nt_personality(&self)->bool{true}}
 pub mod live {pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}}

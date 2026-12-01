@@ -9,7 +9,6 @@ use ipc::win32_window::WindowId;
 pub(super) fn cancel_queued(entry: &mut GuiEntry, removed: &[WindowId], paint_dcs: &mut Vec<u32>) {
     for window in removed { entry.paint_callbacks.cancel_window(window.raw() as u64); }
     for window in removed { entry.redraw.cancel_window(*window); }
-    for window in removed { entry.scroll_pending.cancel_root(window.raw() as u64); }
     paint_dcs.retain(|dc| !entry.paint_callbacks.holds_dc(*dc));
 }
 

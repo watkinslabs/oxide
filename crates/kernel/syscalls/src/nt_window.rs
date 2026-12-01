@@ -82,7 +82,7 @@ pub(crate) use creation_metadata::{set_creation_metadata_current, set_message_on
 mod retrieval;
 #[path = "nt_window/hardware.rs"]
 mod hardware;
-pub(crate) use retrieval::{resume_position_message_current, retrieve_raw};
+pub(crate) use retrieval::retrieve_raw;
 #[path = "nt_window/position.rs"]
 pub(crate) mod position;
 #[path = "nt_window/send.rs"]
@@ -118,9 +118,6 @@ pub(crate) use create::create_window_for_current;
 mod destroy;
 #[path = "nt_window/release.rs"]
 mod release;
-#[cfg(target_arch = "x86_64")]
-#[cfg(target_arch = "x86_64")]
-
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -128,12 +125,11 @@ const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 const STATUS_QUOTA_EXCEEDED: u64 = 0xc000_0044;
 const STATUS_ALERTED: u64 = 0x0000_0101;
-const STATUS_PENDING: u64 = 0x0000_0103;
 
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
-    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, retrievals: Vec<retrieval::Retrieval>, sent: send::Queue, redraw: redraw::Queue, scroll_pending: scroll::pending::Queue, paint_callbacks: paint_callbacks::Queue,
+    positions: Vec<position::InFlight>, remote_positions: Vec<position::RemotePosition>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
     /// Client procedure array user32 published, and whether the builtin
     /// classes it names have already been registered for this process.
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
@@ -486,16 +482,3 @@ pub(crate) fn window_text_length_for_current(hwnd: u64) -> Option<u64> {
     Some(entries[index].state.text(window)?.len() as u64)
 }
 
-/// Resolve the WndProc stored in the current process's canonical HWND state.
-/// # C: O(N_process_gui_states + N_windows)
-#[cfg(target_os = "oxide-kernel")]
-pub(crate) fn window_wndproc_for_current(hwnd: u64) -> Option<u64> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() || hwnd > u32::MAX as u64 { return None; }
-    let group = Arc::clone(&cur.thread_group);
-    let window = ipc::win32_window::WindowId::from_raw(hwnd as u32)?;
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    entries[index].state.get(window).map(|record| record.wndproc)
-}

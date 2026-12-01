@@ -36,12 +36,14 @@ impl Group { pub fn leader_pid(&self) -> Pid { Pid { tid: 1 } } }
 impl Task { pub fn is_nt_personality(&self) -> bool { true } }
 static TASK: Task = Task { tid: 1, thread_group: Group };
 pub mod sched {
-    pub use ::sched::nt_callback;
     pub mod live { pub fn current() -> Option<&'static super::super::Task> { Some(&super::super::TASK) } }
     pub mod registry { pub fn lookup(_: u32) -> Option<&'static super::super::Task> { Some(&super::super::TASK) } }
 }
 pub mod timekeeper { pub fn monotonic_ns() -> u64 { 123_000_000 } }
-pub mod nt_user_callback { pub mod sync {
+pub mod nt_user_callback { 
+    /// The client callback-table ids the code under test issues.
+    pub(crate) const NT_USER_CALL_WIN_EVENT_HOOK:u32=3;
+    pub mod sync {
     use std::sync::atomic::Ordering;
     pub enum Entry { Dispatcher { id: u32 } }
     pub struct Reply;

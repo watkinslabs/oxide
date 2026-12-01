@@ -19,7 +19,8 @@ static GUI:Lock<Vec<Entry>>=Lock(Mutex::new(Vec::new()));
 static GDI:Mutex<Option<GdiManager>>=Mutex::new(None);
 static SERIAL:Mutex<()>=Mutex::new(());
 pub(crate) fn milestone(){ENV.with(|e|e.borrow_mut().milestones+=1);}
-const STATUS_PENDING:u64=0x103;
+/// An LRESULT with the NTSTATUS pending bit pattern: a value, never a suspension.
+const LRESULT_0X103:u64=0x103;
 #[path="hosted_send.rs"]mod send;
 #[path="../paint_trace.rs"]mod paint_trace;
 mod scroll {

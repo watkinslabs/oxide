@@ -38,7 +38,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
             ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,0);assert!(e.bytes.is_empty());});
             assert!(wparam>1);assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(wparam as u32).unwrap().bounds(),Some(WindowRect{left:0,top:0,right:2,bottom:2}));
             u64::MAX
-        }else{STATUS_PENDING}
+        }else{LRESULT_0X103}
     });
     assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),dc as u64);
     let region=ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages.iter().map(|m|m.1).collect::<Vec<_>>(),[0x85,0x14]);e.messages[0].2 as u32});
@@ -89,7 +89,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
 }
 #[test]fn immediate_erase_lresult_103_is_completion_not_pending_and_zero_retains_erase(){
     let _serial=SERIAL.lock().unwrap();
-    for value in [0,STATUS_PENDING,u64::MAX]{let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
+    for value in [0,LRESULT_0X103,u64::MAX]{let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
         ENV.with(|e|e.borrow_mut().immediate=Some(value));
         assert_eq!(paint_prepare::prepare_for_current(hwnd,dc,4096),dc as u64);
         ENV.with(|e|{let e=e.borrow();assert_eq!(e.milestones,1);
@@ -152,7 +152,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
     state.begin_paint(id).unwrap();
     let mut gdi=GdiManager::new();let dc=gdi.create_dc(729,546).unwrap();state.bind_paint_dc(id,dc).unwrap();
     *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];
-    send::procedure(|message,_|if message==0x85{u64::MAX}else{STATUS_PENDING});
+    send::procedure(|message,_|if message==0x85{u64::MAX}else{LRESULT_0X103});
     assert_eq!(paint_prepare::prepare_for_current(id.raw(),dc,4096),dc as u64);
     ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages[0].1,0x85,"the first message of the paint is WM_NCPAINT");
         assert_eq!(e.messages[0].2,1,"a whole covered frame uses the whole-window sentinel");

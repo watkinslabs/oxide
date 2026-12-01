@@ -1,43 +1,19 @@
-//! Retrieval-time servicing of sent work; nested retrieval survives internal position callbacks on its owner Task.
+//! Retrieval-time servicing of sent work and queued position work (`31fd`).
 use super::*;
 use crate::nt_retrieval_policy as policy;
-pub(super) use policy::Retrieval;
 
 /// Run every send queued for this thread, then any queued position work,
-/// before the retrieval looks at its queue. `Some` is a status the retrieval
-/// returns. # C: O(N_sends + N_positions) plus the procedures; # Sleeps: yes
-pub(super) fn pump(call: NtCall, raw: bool) -> Option<u64> {
+/// before the retrieval looks at its queue. Each runs to completion here.
+/// # C: O(N_sends + N_positions) plus the procedures; # Sleeps: yes
+pub(super) fn pump() {
     loop {
         if send::pump_current() { continue; }
-        if !position::has_remote_for_current() { return None; }
-        let cur = sched::live::current()?;
-        {
-            let mut entries = GUI.lock();
-            let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-            if !policy::push(&mut entry.retrievals, Retrieval { tid: cur.tid as u64, call, raw }) { return Some(STATUS_QUOTA_EXCEEDED); }
-        }
-        let result = position::pump_position_current();
-        if result == Some(STATUS_PENDING) { return result; }
-        let _ = take();
-        if result.is_none() { return None; }
+        if position::pump_position_current().is_none() { return; }
     }
 }
 
-fn take() -> Option<Retrieval> {
-    let cur = sched::live::current()?;
-    let mut entries = GUI.lock();
-    let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    policy::pop(&mut entry.retrievals, cur.tid as u64)
-}
-
-pub(crate) fn resume_position_message_current() -> u64 {
-    let Some(saved) = take() else { return STATUS_INVALID_PARAMETER; };
-    let status = dispatch::dispatch_mode(saved.call, saved.raw).unwrap_or(STATUS_INVALID_PARAMETER);
-    if saved.raw { raw_result(saved.call, status) } else { status }
-}
-
 pub(crate) fn retrieve_raw(call: NtCall) -> u64 {
-    let status = dispatch::dispatch_mode(call, true).unwrap_or(STATUS_INVALID_PARAMETER);
+    let status = dispatch::dispatch(call).unwrap_or(STATUS_INVALID_PARAMETER);
     raw_result(call, status)
 }
 

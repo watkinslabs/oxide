@@ -18,3 +18,7 @@ pub(crate) const NT_USER_INIT_BUILTIN_CLASSES: u32 = 13;
 pub(crate) mod sync_layout;
 #[path = "nt_user_callback/sync.rs"]
 pub(crate) mod sync;
+
+#[cfg(test)]
+#[path = "nt_user_callback/tests.rs"]
+mod tests;
