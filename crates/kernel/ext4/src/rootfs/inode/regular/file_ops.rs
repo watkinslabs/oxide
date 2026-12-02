@@ -16,6 +16,10 @@ impl FileOps for Ext4RegFileOps {
         crate::rootfs::fsmap::getfsmap(file, request, emit)
     }
 
+    fn move_extents(&self, orig: &vfs::File, donor: &vfs::File,
+        request: vfs::MoveExtentRequest) -> vfs::MoveExtentOutcome
+    { crate::rootfs::inode::move_extent::move_extents(orig, donor, request) }
+
     /// Require the data key and enforce the parent/child policy boundary. # C: xattr I/O + key setup
     fn on_open_file(&self, file: &vfs::File) -> KResult<()> {
         crate::rootfs::inode::crypt::require_key(file.inode())?;
