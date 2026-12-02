@@ -16,6 +16,14 @@ pub(crate) fn colors(bytes: &[u8; abi::DC_ATTR_SIZE]) -> Result<ipc::win32_gdi::
         background_mode: u32::from(u16::from_le_bytes([bytes[offset], bytes[offset + 1]])) })
 }
 
+/// Colours and MM_TEXT translation of one pattern fill; the record decode owns
+/// which transforms are admitted. # C: O(1)
+pub(crate) fn fill(bytes: &[u8; abi::DC_ATTR_SIZE], dc: u32) -> Result<(ipc::win32_gdi::SharedDcColors, (i64, i64)), abi::Error> {
+    let (text, brush, origin) = abi::decode_fill(bytes, dc)?;
+    Ok((ipc::win32_gdi::SharedDcColors { brush, text: text.foreground, background: text.background,
+        background_mode: text.background_mode }, origin))
+}
+
 /// The stretch mode a client keeps in its own device-context record. # C: O(1)
 pub(crate) fn stretch_mode(bytes: &[u8; abi::DC_ATTR_SIZE]) -> u32 {
     let offset = abi::dc::STRETCH_BLT_MODE;

@@ -71,17 +71,19 @@ pub(crate) fn pat_blt_for_current(dc: u64, x: i32, y: i32, width: i32, height: i
     let (_, binding) = text::snapshot_binding(dc)?;
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     // Usercopy may fault; only copied mapping identity survives the owner lock.
-    let colors = match binding {
+    // A bound record may carry an MM_TEXT window/viewport origin; the fill
+    // lands under it as text does.
+    let fill = match binding {
         Some(binding) => {
-            let bytes = binding.read_dc_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
-            Some(shared::colors(&bytes).map_err(|_| STATUS_INVALID_PARAMETER)?)
+            let bytes = binding.read_text_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
+            Some(shared::fill(&bytes, dc).map_err(|_| STATUS_INVALID_PARAMETER)?)
         }
         None => None,
     };
     with_owner(|state| {
-        fill_trace(state, dc, x, y, width, height, rop, colors.map(|colors| colors.brush));
-        match colors {
-            Some(colors) => state.pat_blt_shared_colors(dc, x, y, width, height, rop, colors),
+        fill_trace(state, dc, x, y, width, height, rop, fill.map(|(colors, _)| colors.brush));
+        match fill {
+            Some((colors, origin)) => state.pat_blt_translated(dc, x, y, width, height, rop, colors, origin),
             None => state.pat_blt(dc, x, y, width, height, rop),
         }
     })
@@ -122,7 +124,8 @@ pub(crate) fn set_dc_brush_color_for_current(dc: u64, color: u32) -> Result<u32,
     let (_, binding) = text::snapshot_binding(dc)?;
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     if let Some(binding) = binding {
-        let bytes = binding.read_dc_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        // Only BRUSH_COLOR is written, so a translated record is admitted.
+        let bytes = binding.read_text_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
         let (old, encoded) = shared::replacement(&bytes, color).map_err(|_| STATUS_INVALID_PARAMETER)?;
         let address = binding.dc_attr_address(dc).map_err(|_| STATUS_INVALID_PARAMETER)?
             .checked_add(syscall::nt_gdi_client::dc::BRUSH_COLOR as u64).ok_or(STATUS_INVALID_PARAMETER)?;
