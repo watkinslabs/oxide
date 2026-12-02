@@ -26,9 +26,11 @@ VERSIONED_MODULES = ("user32.dll", "gdi32.dll", "kernel32.dll", "comctl32.dll",
                      "shell32.dll", "advapi32.dll")
 MIN_AGREEING_MODULES = 4
 # The native DOS drive namespace. A drive letter directory under the DOS root
-# is the drive; the system drive's windows/system32 is where the loader and
-# every native file open resolve a module named by a DOS path.
+# is the drive; the system drive's windows/system32 is the root-owned machine
+# directory (31x§2) holding a copy of every runtime module, which the kernel
+# loads as the runtime module of the same name.
 DOS_SYSTEM32 = "/windows/c/windows/system32"
+SYSTEM32_MODE = "0755"
 DOS_DRIVE_Z = "/windows/z"
 UNIX_ROOT = "/"
 # Modules no launch-time catalog supplies: user32 loads imm32 from its DllMain
@@ -59,7 +61,6 @@ REQUIRED_FILES = (
 REQUIRED_LINKS = {
     "/usr/lib/wine/x86_64-windows": WINDOWS_CATALOG,
     "/usr/lib64/wine/x86_64-windows": WINDOWS_CATALOG,
-    DOS_SYSTEM32: WINDOWS_CATALOG,
     DOS_DRIVE_Z: UNIX_ROOT,
 }
 
@@ -82,6 +83,23 @@ def missing_runtime_modules(catalog):
     """Return runtime-loaded modules the DOS system directory cannot resolve."""
     present = {name.lower() for name in catalog}
     return tuple(name for name in RUNTIME_LOADED_MODULES if name not in present)
+
+
+def missing_system32_copies(catalog, system32):
+    """Return runtime modules the machine system directory holds no copy of."""
+    present = {name.lower() for name in system32}
+    return tuple(name for name in catalog if name.lower() not in present)
+
+
+def system32_problem(stat_text):
+    """Return why a debugfs stat of system32 is not the machine directory."""
+    if "Type: directory" not in stat_text:
+        return "is not a directory (a link would let setup rewrite the runtime modules)"
+    mode = re.search(r"Mode:\s+(\d+)", stat_text)
+    owner = re.search(r"User:\s+(\d+)\s+Group:\s+(\d+)", stat_text)
+    if not mode or mode[1] != SYSTEM32_MODE or not owner or owner[1] != "0" or owner[2] != "0":
+        return f"is not root-owned mode {SYSTEM32_MODE}"
+    return None
 
 
 class Image:
@@ -227,9 +245,16 @@ def check_image(path, expected_wine_version, expected_wine_profile="release"):
         raise Failure("PE catalog has no structural DLL payload")
     if not any(name.lower().endswith(".so") for name in unix_catalog):
         raise Failure("Unixlib catalog has no structural Unixlib payload")
-    absent = missing_runtime_modules(pe_catalog)
+    try:
+        problem = system32_problem(image.stat(DOS_SYSTEM32))
+    except Failure:
+        problem = "is absent"
+    if problem:
+        raise Failure(f"{DOS_SYSTEM32} {problem}")
+    system32 = image.entries(DOS_SYSTEM32)
+    absent = missing_runtime_modules(system32) + missing_system32_copies(pe_catalog, system32)
     if absent:
-        raise Failure(f"{DOS_SYSTEM32} resolves no " + ", ".join(absent))
+        raise Failure(f"{DOS_SYSTEM32} resolves no " + ", ".join(sorted(set(absent))))
 
     check_native_elf(image, f"{UNIX_CATALOG}/ntdll.so", require_attach=True)
     check_native_elf(image, f"{UNIX_CATALOG}/win32u.so", require_attach=False)

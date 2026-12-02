@@ -92,7 +92,7 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
 | NT path | Unix path | Owner, mode | Created by, when |
 |---|---|---|---|
 | `C:\windows` | `/windows/c/windows` | root, 0755 | image staging |
-| `C:\windows\system32` | `/windows/c/windows/system32` | root, 0755, real directory | image staging; populated by machine setup |
+| `C:\windows\system32` | `/windows/c/windows/system32` | root, 0755, real directory | image staging, with a root-owned copy of every runtime module; machine setup refreshes |
 | `C:\windows\inf`, `Fonts`, `globalization\sorting`, `system32\drivers\etc`, `system32\spool\...`, `system32\winmetadata`, NLS tables, module placeholders | below `C:\windows` | root | machine setup (`wine.inf` install) |
 | `C:\Program Files`, `C:\Program Files\Common Files`, common shell folders | `/windows/c/...` | root | machine setup |
 | machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
@@ -108,7 +108,7 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   directory. The installer rewrites any existing file carrying the
   builtin-module signature, so an install through a link would truncate the
   shared runtime modules. A `system32` file carrying that signature loads the
-  runtime catalog module of the same name (`31p`); the installer never writes
+  runtime module of the same name (`31p§3`); the installer never writes
   the runtime directory.
 - No account process writes the machine tree: an account session reads the
   record but cannot open it for writing, which the installer treats as
