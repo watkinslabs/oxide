@@ -180,6 +180,10 @@ hal-aarch64 = { path = "../../arch/hal-aarch64" }
 workspace = true
 
 [[test]]
+name = "nt-wintrace"
+path = "src/wintrace_hosted.rs"
+
+[[test]]
 name = "nt-wine-class-register"
 path = "src/nt_wine_window/tests/class_register_hosted.rs"
 

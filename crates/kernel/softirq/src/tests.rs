@@ -94,8 +94,8 @@ fn dispatched_work_is_counted_in_its_linux_visible_class() {
 #[test]
 fn unset_slot_no_handler_no_call() {
     let _state = own_softirq_state();
-    HANDLERS[Slot::InputDrain as usize].store(core::ptr::null_mut(), Ordering::Relaxed);
-    raise(Slot::InputDrain);
+    HANDLERS[Slot::UsbInput as usize].store(core::ptr::null_mut(), Ordering::Relaxed);
+    raise(Slot::UsbInput);
     // SAFETY: hosted unit test; no IRQs to coordinate with; sole caller of run_pending in this thread.
     unsafe { run_pending(); }
     assert!(!pending());

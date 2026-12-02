@@ -129,7 +129,7 @@ fn withdrawn_output_cannot_enter_queue_rebound_to_same_child_and_minor() {
     }] };
     assert_eq!(send_output_batch(&old, &output), Ok(()));
     assert_eq!(send_output_batch(&old, &output), Ok(()));
-    let (detached, _) = take_eventq(key).expect("first transport");
+    let detached = take_eventq(key).expect("first transport");
     assert_eq!(detached.pending_output.len(), 1);
     assert_eq!(send_output_batch(&old, &output), Err(StatusError::NoDevice));
     assert_eq!(input::remove_device(key), Some(old.evdev_id));
