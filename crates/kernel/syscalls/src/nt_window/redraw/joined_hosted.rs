@@ -289,3 +289,22 @@ fn joined_raw_hrgn_preserves_holes_and_never_reads_ignored_rect() {
     assert_eq!(redraw::for_current(1,0,0,0x180),1);
     GDI.lock().unwrap().delete_region(handle).unwrap();
 }
+
+#[test]
+fn joined_nonclient_paint_unmarks_each_styled_standard_bar_before_the_send() {
+    let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
+    let id=win32_window::WindowId::from_raw(1).unwrap();
+    {let mut entries=GUI.lock();let state=&mut entries[0].state;
+        let (_,ex)=state.window_styles(id).unwrap();state.set_window_styles(id,0x0020_0000,ex).unwrap();
+        for bar in [win32_window::SB_HORZ,win32_window::SB_VERT]{state.set_standard_scroll_painted(id,bar,true);}}
+    procedure(move|_,msg,_|{
+        if msg==0x85 {let entries=GUI.lock();let state=&entries[0].state;
+            assert!(!state.owned_scroll_state(id,win32_window::SB_VERT).unwrap().painted,"the styled bar is unpainted when WM_NCPAINT runs");
+            assert!(state.owned_scroll_state(id,win32_window::SB_HORZ).unwrap().painted,"an unstyled bar keeps its record");}
+        0
+    });
+    let resources=paint_callbacks::Resources{hwnd:1,dc:22,nc_region:33,erase:false,delayed:false,empty_clip:false};
+    let completion=paint_callbacks::Completion::Callback{token:72,finish:|_,_|5};
+    assert_eq!(paint_callbacks::for_current(resources,completion),5);
+    assert_eq!(*CALLS.lock().unwrap(),vec![(2,1,0x85,33,0)]);
+}

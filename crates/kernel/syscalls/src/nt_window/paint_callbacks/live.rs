@@ -37,7 +37,7 @@ fn run(token: u64) -> u64 {
                 Err(()) => entry.paint_callbacks.fail(cur.tid as u64, token).map(Err),
             }.inspect(|step| if let Ok(Step::Send { hwnd, message: WM_NCPAINT, .. }) = step {
                 // Each styled standard bar is unpainted until this paint draws it.
-                if let Some(window) = super::super::valid_window(*hwnd) { entry.state.clear_standard_scroll_painted(window); }
+                if let Some(window) = u32::try_from(*hwnd).ok().and_then(ipc::win32_window::WindowId::from_raw) { entry.state.clear_standard_scroll_painted(window); }
             })
         };
         match step {

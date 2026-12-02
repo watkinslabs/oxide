@@ -317,6 +317,7 @@ fn joined_visible_scroll_runs_raw_state_frame_change_then_raster_and_saved_resul
     assert!(POSITION_BODY.with(|b| b.borrow().is_none()), "the frame change ran its procedures");
     RASTER.with(|r| { let calls = r.borrow(); assert_eq!(calls.len(), 1);
         assert_eq!((calls[0].0, calls[0].1), (hwnd, win32_window::SB_VERT)); assert!(calls[0].3, "interior repaint"); });
+    assert!(EVENTS.with(|e| e.borrow().is_empty()), "a bar the frame change showed announces nothing");
 }
 
 #[test]
@@ -397,6 +398,8 @@ fn unchanged_redraw_and_arrow_only_refresh_reach_the_real_action_sink() {
     RASTER.with(|r| { let calls = r.borrow(); assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].2.flags, win32_window::ESB_ENABLE_BOTH); assert!(!calls[0].3); });
     assert_eq!(POSITION_CALLS.with(|c| c.get()), 0);
+    // Only the redrawn call announced a value change, for the vertical bar.
+    assert_eq!(EVENTS.with(|e| e.borrow().clone()), vec![(0x800e, hwnd, -5)]);
 }
 
 #[path="tests/bar_visibility.rs"] mod bar_visibility;

@@ -227,6 +227,8 @@ fn decide(entry: &mut super::super::GuiEntry, tid: u64, probe: HitProbe, hit_tes
         return (Stage::Again, None);
     }
     super::trace::hit(id, queued, window, hit_test, remove);
+    // The hover timer reads the last pointer message's window and hit test.
+    entry.state.note_mouse_window(tid, window, hit_test, hardware::split_point(queued.lparam));
     let target = WinMessage { hwnd: Some(window), ..queued };
     if !entry.state.matches_message(MessageFilter { first: 0, last: 0, ..filter }, target) {
         super::trace::filtered(id, target, filter);
