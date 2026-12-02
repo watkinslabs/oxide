@@ -10,13 +10,11 @@ use vmm::AddressSpace;
 use super::spawn::{arm_user_entry, new_user_task_unpublished, inherit, SpawnError};
 
 /// Build an unpublished NT thread sharing the caller's process group/address space.
-/// It enters user mode at `entry_va` on `user_sp` with `argument` in the first
-/// argument register; `start_address` is the start routine the thread reports.
 /// Publication remains with the caller so output-handle faults can discard it safely.
 /// # SAFETY: caller is the running NT task; mm, entry, and stack belong to it.
 /// # C: O(N_seccomp_filters + N_landlock_rules)
 pub unsafe fn new_nt_thread_unpublished(
-    tid: u32, entry_va: u64, user_sp: u64, argument: u64, start_address: u64, teb: u64, mm: Arc<AddressSpace>,
+    tid: u32, entry_va: u64, user_sp: u64, parameter: u64, teb: u64, mm: Arc<AddressSpace>,
     group: Arc<crate::thread_group::ThreadGroup>,
 ) -> Result<Arc<Task>, SpawnError> {
     // SAFETY: caller guarantees allocator/HAL state and keeps the task unpublished.
@@ -32,7 +30,7 @@ pub unsafe fn new_nt_thread_unpublished(
     }
     crate::nt::initialize_new_thread(child);
     child.set_nt_teb(teb);
-    child.set_nt_start_address(start_address);
+    child.set_nt_start_address(entry_va);
     // SAFETY: task remains unpublished and entry/stack belong to its mm.
     unsafe { arm_user_entry(child, entry_va, user_sp); }
     // SAFETY: synthetic user frame was just created on this unpublished kernel stack.
@@ -40,7 +38,7 @@ pub unsafe fn new_nt_thread_unpublished(
     unsafe {
         let ctx = child.arch_ctx_ptr::<hal_x86_64::ContextX86_64>();
         let regs = ((*ctx).rsp + core::mem::size_of::<u64>() as u64) as *mut hal_x86_64::PtRegs;
-        (*regs).rcx = argument;
+        (*regs).rcx = parameter;
         (*ctx).gs_base = teb;
         #[cfg(feature = "debug-faultdiag")]
         {
@@ -62,8 +60,8 @@ pub unsafe fn new_nt_thread_unpublished(
     unsafe {
         let ctx = child.arch_ctx_ptr::<hal_aarch64::ContextAArch64>();
         let regs = (*ctx).sp as *mut hal_aarch64::SvcFrame;
-        (*regs).gp[0] = argument;
-        (*regs).retval = argument;
+        (*regs).gp[0] = parameter;
+        (*regs).retval = parameter;
         (*regs).x18_x29[0] = teb;
     }
     Ok(task)

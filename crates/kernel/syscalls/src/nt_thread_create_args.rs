@@ -98,7 +98,7 @@ pub const fn teb_loader_flags(flags: u32) -> u16 {
 }
 
 /// Every thread right, the access a creation that names none is granted.
-pub use crate::nt_access::THREAD_ALL_ACCESS;
+pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
 /// Generic rights and the thread rights each one means.
 pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;

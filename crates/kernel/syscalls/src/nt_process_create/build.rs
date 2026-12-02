@@ -75,7 +75,6 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     sched::initialize_new_thread(&child);
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());
-    child.thread_group.set_nt_thread_start(prepared.process.thread_start);
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
     // name no file a reader could open.
