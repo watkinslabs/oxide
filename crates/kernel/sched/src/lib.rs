@@ -135,12 +135,12 @@ pub use runqueue::RunqueueInner;
 pub use sched_enc::{SchedUpdate, SchedUpdateResult};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use nt::{apply_nt_process, apply_nt_thread, initialize_current_process};
-pub use nt::{class_relative_priority, initialize_new_thread,
-    NtAdjustReason, NtPriorityClass, NtProcessSchedConfig, NtProcessSchedRequest,
-    NtQuantumPolicy, NtRelativePriority, NtSchedError, NtSchedSnapshot,
+pub use nt::{effective_priority as nt_effective_priority, initialize_new_thread,
+    nice_for as nt_nice_for, nice_limit as nt_nice_limit, NtPriorityClass,
+    NtProcessSchedConfig, NtProcessSchedRequest, NtSchedError, NtSchedSnapshot,
     NtThreadSchedRequest};
 pub use task::{cap, securebits, ArchFpuBuf, Creds, FairPriority, GroupList, LoadWeight,
-    NtFixedPriority, PosixRtPriority, PosixTimer, PrioritySnapshot, SaHandler, SchedUclamp,
+    PosixRtPriority, PosixTimer, PrioritySnapshot, SaHandler, SchedUclamp,
     SchedClassId, SchedEntity, SchedPriority, SchedRtEntity, TaskPolicy,
     SigActions, SignalPending, SchedClass, SchedPolicy, SigInfo,
     SyscallSnapshot, interruptible_work_pending, SleepWake, WaitOutcome, WaitState,

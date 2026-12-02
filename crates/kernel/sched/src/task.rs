@@ -92,7 +92,7 @@ pub use pi::{PiBlockedOn, TaskPiState};
 pub use restart::RestartBlock;
 pub use signals::{SaHandler, SigActions, SignalPending, SA_IMMUTABLE, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK};
 pub use sched_priority::{DEFAULT_PRIO, FairPriority, MAX_DL_PRIO, MAX_NICE, MAX_PRIO,
-    MAX_RT_PRIO, MIN_NICE, NtFixedPriority, PosixRtPriority, SchedPriority,
+    MAX_RT_PRIO, MIN_NICE, PosixRtPriority, SchedPriority,
     nice_to_prio, normal_prio_to_rt_priority, prio_to_nice, rt_priority_to_normal_prio};
 pub use sched_entity::{LoadWeight, SchedEntity, SchedRtEntity};
 pub(crate) use run_node::{RtRunNode, TreeRunNode};

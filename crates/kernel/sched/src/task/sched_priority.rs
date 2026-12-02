@@ -12,8 +12,6 @@ pub const DEFAULT_PRIO: i32 = MAX_RT_PRIO + NICE_WIDTH / 2;
 
 pub const MIN_RT_PRIORITY: u8 = 1;
 pub const MAX_RT_PRIORITY: u8 = (MAX_RT_PRIO - 1) as u8;
-pub const MIN_NT_PRIORITY: u8 = 1;
-pub const MAX_NT_PRIORITY: u8 = 31;
 pub const DEADLINE_NORMAL_PRIO: i32 = MAX_DL_PRIO - 1;
 
 /// Convert a nice value to its fair-class static priority. # C: O(1)
@@ -84,34 +82,17 @@ impl FairPriority {
     pub const fn nice(self) -> i32 { prio_to_nice(self.0 as i32) }
 }
 
-/// Valid native fixed dispatcher priority `1..=31`.
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
-pub struct NtFixedPriority(u8);
-
-impl NtFixedPriority {
-    /// Construct from native dispatcher level `1..=31`. # C: O(1)
-    pub const fn new(level: u8) -> Option<Self> {
-        if level < MIN_NT_PRIORITY || level > MAX_NT_PRIORITY { None }
-        else { Some(Self(level)) }
-    }
-
-    /// Native dispatcher level `1..=31`. # C: O(1)
-    pub const fn level(self) -> u8 { self.0 }
-}
-
 /// Total scheduler priority; greater values under [`Ord`] outrank lesser ones.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SchedPriority {
     Deadline,
     PosixRt(PosixRtPriority),
-    NtFixed(NtFixedPriority),
     Fair(FairPriority),
     Idle,
 }
 
 impl SchedPriority {
     const RAW_FAIR_BASE: u8 = 1;
-    const RAW_NT_BASE: u8 = 64;
     const RAW_RT_BASE: u8 = 128;
     const RAW_DEADLINE: u8 = u8::MAX;
 
@@ -127,14 +108,6 @@ impl SchedPriority {
     pub const fn fair(nice: i32) -> Option<Self> {
         match FairPriority::from_nice(nice) {
             Some(prio) => Some(Self::Fair(prio)),
-            None => None,
-        }
-    }
-
-    /// Construct a native fixed priority from dispatcher level. # C: O(1)
-    pub const fn nt_fixed(level: u8) -> Option<Self> {
-        match NtFixedPriority::new(level) {
-            Some(prio) => Some(Self::NtFixed(prio)),
             None => None,
         }
     }
@@ -158,7 +131,7 @@ impl SchedPriority {
             Self::Deadline => Some(DEADLINE_NORMAL_PRIO),
             Self::PosixRt(prio) => Some(prio.normal_prio()),
             Self::Fair(prio) => Some(prio.normal_prio()),
-            Self::NtFixed(_) | Self::Idle => None,
+            Self::Idle => None,
         }
     }
 
@@ -172,17 +145,11 @@ impl SchedPriority {
         match self { Self::Fair(prio) => Some(prio.nice()), _ => None }
     }
 
-    /// Native dispatcher level when this is a native fixed value. # C: O(1)
-    pub const fn nt_level(self) -> Option<u8> {
-        match self { Self::NtFixed(prio) => Some(prio.level()), _ => None }
-    }
-
     /// Encode for task-owned atomic storage; larger values always outrank. # C: O(1)
     pub const fn raw(self) -> u8 {
         match self {
             Self::Idle => 0,
             Self::Fair(prio) => Self::RAW_FAIR_BASE + (MAX_NICE - prio.nice()) as u8,
-            Self::NtFixed(prio) => Self::RAW_NT_BASE + prio.level(),
             Self::PosixRt(prio) => Self::RAW_RT_BASE + prio.rt_priority(),
             Self::Deadline => Self::RAW_DEADLINE,
         }
@@ -194,9 +161,6 @@ impl SchedPriority {
         if raw >= Self::RAW_FAIR_BASE && raw < Self::RAW_FAIR_BASE + NICE_WIDTH as u8 {
             return Self::fair(MAX_NICE - (raw - Self::RAW_FAIR_BASE) as i32);
         }
-        if raw > Self::RAW_NT_BASE && raw <= Self::RAW_NT_BASE + MAX_NT_PRIORITY {
-            return Self::nt_fixed(raw - Self::RAW_NT_BASE);
-        }
         if raw > Self::RAW_RT_BASE && raw <= Self::RAW_RT_BASE + MAX_RT_PRIORITY {
             return Self::posix_rt(raw - Self::RAW_RT_BASE);
         }
@@ -206,9 +170,8 @@ impl SchedPriority {
 
     const fn class_rank(self) -> u8 {
         match self {
-            Self::Deadline => 4,
-            Self::PosixRt(_) => 3,
-            Self::NtFixed(_) => 2,
+            Self::Deadline => 3,
+            Self::PosixRt(_) => 2,
             Self::Fair(_) => 1,
             Self::Idle => 0,
         }
@@ -221,7 +184,6 @@ impl Ord for SchedPriority {
         if class != Ordering::Equal { return class; }
         match (*self, *other) {
             (Self::PosixRt(a), Self::PosixRt(b)) => b.0.cmp(&a.0),
-            (Self::NtFixed(a), Self::NtFixed(b)) => a.0.cmp(&b.0),
             (Self::Fair(a), Self::Fair(b)) => b.0.cmp(&a.0),
             _ => Ordering::Equal,
         }
@@ -287,27 +249,14 @@ mod tests {
         for prio in [-2, 140, i32::MIN, i32::MAX] { assert_eq!(SchedPriority::from_linux_prio(prio), None); }
         assert_eq!(SchedPriority::Deadline.linux_prio(), Some(-1));
         assert_eq!(SchedPriority::Idle.linux_prio(), None);
-        assert_eq!(SchedPriority::nt_fixed(1).unwrap().linux_prio(), None);
-    }
-
-    #[test]
-    fn nt_fixed_range_is_exact_and_roundtrips() {
-        for level in MIN_NT_PRIORITY..=MAX_NT_PRIORITY {
-            let value = SchedPriority::nt_fixed(level).unwrap();
-            assert_eq!(value.nt_level(), Some(level));
-        }
-        assert_eq!(SchedPriority::nt_fixed(0), None);
-        assert_eq!(SchedPriority::nt_fixed(MAX_NT_PRIORITY + 1), None);
     }
 
     #[test]
     fn class_order_has_positive_controls() {
         let rt_low = SchedPriority::posix_rt(MIN_RT_PRIORITY).unwrap();
-        let nt_high = SchedPriority::nt_fixed(MAX_NT_PRIORITY).unwrap();
         let fair_high = SchedPriority::fair(MIN_NICE).unwrap();
         assert!(SchedPriority::Deadline > SchedPriority::posix_rt(MAX_RT_PRIORITY).unwrap());
-        assert!(rt_low > nt_high);
-        assert!(nt_high > fair_high);
+        assert!(rt_low > fair_high);
         assert!(fair_high > SchedPriority::Idle);
     }
 
@@ -316,9 +265,6 @@ mod tests {
         for p in MIN_RT_PRIORITY..MAX_RT_PRIORITY {
             assert!(SchedPriority::posix_rt(p + 1).unwrap() > SchedPriority::posix_rt(p).unwrap());
         }
-        for p in MIN_NT_PRIORITY..MAX_NT_PRIORITY {
-            assert!(SchedPriority::nt_fixed(p + 1).unwrap() > SchedPriority::nt_fixed(p).unwrap());
-        }
         for nice in MIN_NICE..MAX_NICE {
             assert!(SchedPriority::fair(nice).unwrap() > SchedPriority::fair(nice + 1).unwrap());
         }
@@ -326,11 +272,10 @@ mod tests {
 
     #[test]
     fn order_is_total_and_antisymmetric() {
-        let mut values = [SchedPriority::Idle; 172];
+        let mut values = [SchedPriority::Idle; 141];
         let mut n = 0;
         values[n] = SchedPriority::Deadline; n += 1;
         for p in MIN_RT_PRIORITY..=MAX_RT_PRIORITY { values[n] = SchedPriority::posix_rt(p).unwrap(); n += 1; }
-        for p in MIN_NT_PRIORITY..=MAX_NT_PRIORITY { values[n] = SchedPriority::nt_fixed(p).unwrap(); n += 1; }
         for nice in MIN_NICE..=MAX_NICE { values[n] = SchedPriority::fair(nice).unwrap(); n += 1; }
         values[n] = SchedPriority::Idle; n += 1;
         assert_eq!(n, values.len());
