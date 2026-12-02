@@ -13,6 +13,12 @@ pub(crate) enum Operation {
     NoDriverDc,
 }
 
+/// A display open builds a display context, never a memory one: user32 sizes
+/// every colour icon and loaded colour bitmap with a bitmap compatible with
+/// this context, which must take the device depth rather than the monochrome
+/// stock bitmap a memory context holds.
+pub(crate) const OPEN_DISPLAY_DC: ipc::win32_gdi::DcConstructor = ipc::win32_gdi::GdiManager::create_display_dc;
+
 /// Windows scalars are 32 bits wide; the register halves above them belong to
 /// the caller and are never read. # C: O(1)
 pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Operation> {

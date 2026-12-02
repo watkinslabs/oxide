@@ -63,7 +63,17 @@ pub(super) fn entry_for_current(entries: &mut Vec<super::GdiEntry>, group: &Arc<
     Ok(entries.len() - 1)
 }
 
+/// A memory device context: the compatible-DC and paint-scratch constructor.
+/// # C: O(processes + surface pixels)
 pub fn create_dc_for_current(width: i32, height: i32) -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
+    create_dc_with_for_current(width, height, ipc::win32_gdi::GdiManager::create_dc)
+}
+
+/// Create one device context through the canonical constructor the caller's
+/// call names, publish its state, and roll back on a failed publication.
+/// # C: O(processes + surface pixels)
+pub fn create_dc_with_for_current(width: i32, height: i32, construct: ipc::win32_gdi::DcConstructor)
+    -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
     let gate = ClientGate::acquire_current().map_err(LifecycleError::Client)?;
     let current = sched::live::current().ok_or(LifecycleError::Client(ClientError::NoCurrentProcess))?;
     let group = Arc::clone(&current.thread_group);
@@ -77,7 +87,7 @@ pub fn create_dc_for_current(width: i32, height: i32) -> Result<u32, LifecycleEr
         let mut entries = super::GDI.lock();
         let index = entry_for_current(&mut entries, &group).map_err(LifecycleError::Client)?;
         let binding = entries[index].client;
-        let handle = entries[index].state.create_dc(width, height).map_err(LifecycleError::Canonical)?;
+        let handle = construct(&mut entries[index].state, width, height).map_err(LifecycleError::Canonical)?;
         let state = entries[index].state.text_state(handle).map_err(LifecycleError::Canonical)?;
         (binding, handle, state)
     };
