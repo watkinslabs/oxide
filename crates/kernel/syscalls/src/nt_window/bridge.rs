@@ -328,10 +328,19 @@ mod live {
         publish(&cur.thread_group, Opcode::Destroy, hwnd, Vec::new())
     }
 
-    /// Register with transport before binding. Process identity precedes HWND lookup.
+    /// Register with transport before binding. `owner` bound the connection;
+    /// the record goes to the process holding its window when that connection
+    /// serves the holder's desktop (`membership::event_target`).
     /// Wake executes after GUI unlock, including partial queue-full delivery.
     /// # C: O(processes + windows + payload); # Sleeps: no
-    pub(crate) fn handle_event(group: &Arc<ThreadGroup>, record: &Record) -> bool {
+    pub(crate) fn handle_event(owner: &Arc<ThreadGroup>, record: &Record) -> bool {
+        let holder = window(record.header.hwnd).and_then(|id| {
+            let entries = super::super::GUI.lock();
+            entries.iter().find(|e| e.state.get(id).is_some()).and_then(|e| e.group.upgrade())
+        });
+        let Some(group) = crate::nt_compositor::membership::event_target(owner, holder,
+            |holder| crate::nt_compositor::serves(owner, holder)) else { return false; };
+        let group = &group;
         let (accepted, wait) = {
             let mut entries = super::super::GUI.lock();
             let Some(index) = entries.iter().position(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };

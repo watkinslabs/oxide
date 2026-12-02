@@ -47,8 +47,24 @@ impl Binding {
     }
 }
 
+/// The connection serving `group`'s desktop (`membership::serving`). A process
+/// created by a connected NT process reaches its parent's desktop connection.
 fn lookup(group: &Arc<ThreadGroup>) -> Result<Arc<Binding>, TransportError> {
-    BINDINGS.lock().iter().find(|b| b.belongs_to(group)).cloned().ok_or(TransportError::Disconnected)
+    let snapshot = {
+        let bindings = BINDINGS.lock();
+        // The binder itself is the first answer `serving` gives; taken here
+        // without the snapshot because it is every frame of every binder.
+        if let Some(own) = bindings.iter().find(|b| b.belongs_to(group)) { return Ok(own.clone()); }
+        let mut snapshot = Vec::new();
+        snapshot.try_reserve(bindings.len()).map_err(|_| TransportError::NoMemory)?;
+        snapshot.extend(bindings.iter().cloned()); snapshot
+    };
+    super::membership::serving(&snapshot, group, |b| b.group.upgrade()).cloned().ok_or(TransportError::Disconnected)
+}
+
+/// Whether `owner`'s connection is the one serving `group`. # C: O(bindings)
+pub fn serves(owner: &Arc<ThreadGroup>, group: &Arc<ThreadGroup>) -> bool {
+    lookup(group).is_ok_and(|b| b.belongs_to(owner))
 }
 
 /// Install the canonical GUI event consumer before binding launchers. # C: O(1)
