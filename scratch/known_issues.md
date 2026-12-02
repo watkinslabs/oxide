@@ -1,19 +1,7 @@
 # Known issues
 
 **Live issue count: 664** — 654 `OPEN`, 10 `IN-PROGRESS`.
-**Live issue count: 711** — 692 `OPEN`, 19 `IN-PROGRESS`.
-**Live issue count: 710** — 691 `OPEN`, 19 `IN-PROGRESS`.
-**Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
-**Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
-**Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
-**Live issue count: 594** — 592 `OPEN`, 2 `IN-PROGRESS`.
-**Live issue count: 566** — 565 `OPEN`, 1 `IN-PROGRESS`.
-**Live issue count: 567** — 566 `OPEN`, 1 `IN-PROGRESS`.
-**Live issue count: 568** — 567 `OPEN`, 1 `IN-PROGRESS`.
-**Live issue count: 540** — 539 `OPEN`, 1 `IN-PROGRESS`.
-**Live issue count: 539** — 538 `OPEN`, 1 `IN-PROGRESS`.
 
-**Live issue count: 494** — 492 `OPEN`, 2 `IN-PROGRESS`.
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
 |---|---|---|---|---|---|---|
