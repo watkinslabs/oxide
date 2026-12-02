@@ -76,3 +76,17 @@ fn parent_notify_gone_window_tells_nobody() {
     manager.destroy(edit).unwrap();
     assert_eq!(manager.parent_notify(edit, Lifetime::Destroy), None);
 }
+
+/// The desktop window has no owning thread here (no desktop process runs its
+/// procedure), so a post to it — the WM_PARENTNOTIFY desktop notifications —
+/// fails like the reference's thread-less desktop: refused, nothing queued.
+#[test]
+fn desktop_window_post_is_refused_and_queues_nothing() {
+    use crate::win32_window::{handle_space::{desktop_handle, owner_block}, MessageFilter, QueueResult, WinMessage, WindowError};
+    let mut manager = WindowManager::new_in_block(owner_block(0));
+    let top = manager.create(7, None, 0x1000).unwrap();
+    let desktop = WindowId::from_raw(desktop_handle(0)).unwrap();
+    let message = WinMessage { hwnd: Some(desktop), message: 0x0210, wparam: 1, lparam: i64::from(top.raw()) };
+    assert_eq!(manager.post_to_window(desktop, message), Err(WindowError::NoSuchWindow));
+    assert!(matches!(manager.take_posted_for_thread(7, MessageFilter { hwnd: None, first: 0, last: 0 }), QueueResult::Empty));
+}
