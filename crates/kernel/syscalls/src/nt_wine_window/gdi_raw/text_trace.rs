@@ -13,22 +13,26 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// desktop costs nothing.
 const BUDGET: u32 = 64;
 
+#[cfg(feature = "debug-wintrace")]
 static ADMITTED: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 
 fn spend(cell: &AtomicU32) -> bool { cell.fetch_add(1, Ordering::Relaxed) < BUDGET }
 
 /// One admitted run and the redirect status its issue returned. # C: O(1)
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 pub(crate) fn admitted(dc: u64, flags: u32, count: u32, x: i32, y: i32, advances: u64, status: u64) {
-    if !spend(&ADMITTED) { return; }
-    klog::write_raw(b"[WINDOWS-TEXTOUT] dc="); klog::write_hex_u64(dc);
-    klog::write_raw(b" flags="); klog::write_hex_u64(flags as u64);
-    klog::write_raw(b" count="); klog::write_hex_u64(count as u64);
-    klog::write_raw(b" x="); klog::write_hex_u64(x as i64 as u64);
-    klog::write_raw(b" y="); klog::write_hex_u64(y as i64 as u64);
-    klog::write_raw(b" adv="); klog::write_hex_u64((advances != 0) as u64);
-    klog::write_raw(b" status="); klog::write_hex_u64(status);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        if !spend(&ADMITTED) { return; }
+        klog::write_raw(b"[WINDOWS-TEXTOUT] dc="); klog::write_hex_u64(dc);
+        klog::write_raw(b" flags="); klog::write_hex_u64(flags as u64);
+        klog::write_raw(b" count="); klog::write_hex_u64(count as u64);
+        klog::write_raw(b" x="); klog::write_hex_u64(x as i64 as u64);
+        klog::write_raw(b" y="); klog::write_hex_u64(y as i64 as u64);
+        klog::write_raw(b" adv="); klog::write_hex_u64((advances != 0) as u64);
+        klog::write_raw(b" status="); klog::write_hex_u64(status);
+        klog::write_raw(b"\n");
+    }
 }
 
 /// The step that refused a run before any glyph could be rasterized. # C: O(1)

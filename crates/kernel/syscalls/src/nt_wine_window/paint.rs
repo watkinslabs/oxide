@@ -23,14 +23,17 @@ fn trace_open_failure(hwnd: u64, step: &'static [u8]) {
 /// window: a budget spent by whichever windows painted first goes silent
 /// exactly when a new dialog appears, and that silence reads as a window
 /// that never painted at all.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_end(hwnd: u64, hdc: u64, submitted: bool, present: u64, status: u64) {
-    if !u32::try_from(hwnd).is_ok_and(crate::nt_window::paint_trace::take) { return; }
-    klog::write_raw(b"[WINDOWS-PAINT-END] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" dc="); klog::write_hex_u64(hdc);
-    klog::write_raw(b" submitted="); klog::write_hex_u64(submitted as u64);
-    klog::write_raw(b" present="); klog::write_hex_u64(present);
-    klog::write_raw(b" status="); klog::write_hex_u64(status);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        if !u32::try_from(hwnd).is_ok_and(crate::nt_window::paint_trace::take) { return; }
+        klog::write_raw(b"[WINDOWS-PAINT-END] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" dc="); klog::write_hex_u64(hdc);
+        klog::write_raw(b" submitted="); klog::write_hex_u64(submitted as u64);
+        klog::write_raw(b" present="); klog::write_hex_u64(present);
+        klog::write_raw(b" status="); klog::write_hex_u64(status);
+        klog::write_raw(b"\n");
+    }
 }
 
 /// Bind the live owners to the paint-open order. # C: O(owner work)

@@ -6,15 +6,18 @@ const WM_PAINT: u32 = 0x000f;
 /// A redraw that damages nothing is indistinguishable, from the outside, from
 /// one that was never issued: both leave the window unpainted. Name the
 /// coverage the request actually carried, bounded so a running system is quiet.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_redraw(hwnd: u64, flags: u32, rects: usize, pending: bool) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static BUDGET: AtomicU32 = AtomicU32::new(0);
-    if BUDGET.fetch_add(1, Ordering::Relaxed) >= 200 { return; }
-    klog::write_raw(b"[WINDOWS-REDRAW] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" flags="); klog::write_hex_u64(flags as u64);
-    klog::write_raw(b" rects="); klog::write_hex_u64(rects as u64);
-    klog::write_raw(b" pending="); klog::write_hex_u64(pending as u64);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BUDGET: AtomicU32 = AtomicU32::new(0);
+        if BUDGET.fetch_add(1, Ordering::Relaxed) >= 200 { return; }
+        klog::write_raw(b"[WINDOWS-REDRAW] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" flags="); klog::write_hex_u64(flags as u64);
+        klog::write_raw(b" rects="); klog::write_hex_u64(rects as u64);
+        klog::write_raw(b" pending="); klog::write_hex_u64(pending as u64);
+        klog::write_raw(b"\n");
+    }
 }
 
 /// Mutate canonical damage then execute synchronous paint when requested.

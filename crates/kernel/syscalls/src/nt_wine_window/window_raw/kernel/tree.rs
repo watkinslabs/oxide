@@ -71,15 +71,18 @@ fn internal_text(hwnd: u64, buffer: u64, count: i32) -> u64 {
 /// indistinguishable from the drawn result. Bounded: a paint asks once per
 /// control and the first paints name the boundary just as well.
 /// # C: O(1)
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_text(hwnd: u64, count: i32, units: i64) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    const BUDGET: u32 = 48;
-    static SPENT: AtomicU32 = AtomicU32::new(0);
-    if SPENT.fetch_add(1, Ordering::Relaxed) >= BUDGET { return; }
-    klog::write_raw(b"[WINDOWS-WINTEXT] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" room="); klog::write_hex_u64(count as i64 as u64);
-    klog::write_raw(b" units="); klog::write_hex_u64(units as u64);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        const BUDGET: u32 = 48;
+        static SPENT: AtomicU32 = AtomicU32::new(0);
+        if SPENT.fetch_add(1, Ordering::Relaxed) >= BUDGET { return; }
+        klog::write_raw(b"[WINDOWS-WINTEXT] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" room="); klog::write_hex_u64(count as i64 as u64);
+        klog::write_raw(b" units="); klog::write_hex_u64(units as u64);
+        klog::write_raw(b"\n");
+    }
 }
 
 /// Fill one handle list. The list is terminated by the bottom-of-z-order
