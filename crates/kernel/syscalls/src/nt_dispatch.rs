@@ -227,7 +227,6 @@ const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
-const THREAD_ALL_ACCESS: u32 = 0x001f_03ff;
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 const THREAD_QUERY_INFORMATION: u32 = 0x0040;
@@ -1424,71 +1423,8 @@ fn dispatch_service(call: NtCall) -> u64 {
             NtObjectCall::DuplicateObject { .. } | NtObjectCall::DuplicateToken { .. } => STATUS_INVALID_PARAMETER,
             NtObjectCall::CreateIoCompletion { .. } | NtObjectCall::SetIoCompletion { .. } | NtObjectCall::RemoveIoCompletion { .. } | NtObjectCall::SignalAndWait { .. } => STATUS_INVALID_PARAMETER,
             NtObjectCall::OpenProcessToken { .. } | NtObjectCall::OpenThreadToken { .. } | NtObjectCall::QueryToken { .. } => STATUS_INVALID_PARAMETER,
-            NtObjectCall::CreateThreadEx { handle, process, start, parameter, stack_size, flags } => {
-                const THREAD_CREATE_FLAGS_CREATE_SUSPENDED: u32 = 0x0000_0001;
-                if !crate::nt_process_handles::permits_current_process(process, &cur, crate::nt_process_handles::PROCESS_CREATE_THREAD)
-                    || flags & !THREAD_CREATE_FLAGS_CREATE_SUSPENDED != 0 || start == 0 { return STATUS_INVALID_PARAMETER; }
-                let Some(entry) = hal::UserVirtAddr::new(start) else { return STATUS_INVALID_PARAMETER; };
-                #[cfg(feature = "debug-faultdiag")]
-                {
-                    klog::write_raw(b"[WINDOWS-PE-THREAD-CREATE] start=");
-                    klog::write_hex_u64(start);
-                    klog::write_raw(b" parameter=");
-                    klog::write_hex_u64(parameter);
-                    klog::write_raw(b"\n");
-                }
-                let Some(stack_size) = crate::nt_process_policy::thread_stack_size(stack_size) else { return STATUS_INVALID_PARAMETER; };
-                if crate::nt_native_thread::factory(cur).is_some() {
-                    return crate::nt_native_thread::begin(cur, handle.as_u64(), start, parameter, stack_size,
-                        flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED != 0);
-                }
-                // SAFETY: the running NT task owns this address-space slot;
-                // the clone pins it while the unpublished child is prepared.
-                let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-                let stack = match mm.mmap(None, stack_size as usize, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
-                    vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) {
-                    Ok(stack) => stack, Err(_) => return STATUS_NO_MEMORY,
-                };
-                let stack_top = stack.as_u64().checked_add(stack_size).unwrap_or(0) & !0xf;
-                let tid = sched::live::next_tid();
-                let stack_limit = stack.as_u64();
-                let stack_base = stack_top;
-                let teb = match elf_load::process_env::build_thread_teb_with_stack(
-                    cur.tgid.load(core::sync::atomic::Ordering::Acquire), tid,
-                    cur.nt_peb(), stack_limit, stack_base, &mm) {
-                    Ok(teb) => teb.as_u64(),
-                    Err(_) => { let _ = mm.munmap(stack, stack_size as usize); return STATUS_NO_MEMORY; }
-                };
-                // SAFETY: entry and stack are mapped in the pinned current mm;
-                // the returned task is unpublished and not yet runnable.
-                let child = match unsafe { sched::live::new_nt_thread_unpublished(
-                    tid, entry.as_u64(), stack_top, parameter, teb, mm.clone(), cur.thread_group.clone()) } {
-                    Ok(child) => child,
-                    Err(_) => {
-                        if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-                        let _ = mm.munmap(stack, stack_size as usize);
-                        return STATUS_NO_MEMORY;
-                    }
-                };
-                let result = crate::nt_thread_lifecycle::publish(
-                    &child, &table, THREAD_ALL_ACCESS | SYNCHRONIZE_ACCESS,
-                    flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED != 0,
-                    |native| uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).map_err(|_| ()),
-                    sched::live::publish_new_task,
-                    || {
-                        if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-                        let _ = mm.munmap(stack, stack_size as usize);
-                    },
-                );
-                if let Err(error) = result {
-                    return match error {
-                        crate::nt_thread_lifecycle::PublishError::NoMemory => STATUS_NO_MEMORY,
-                        crate::nt_thread_lifecycle::PublishError::Writeback => STATUS_INVALID_PARAMETER,
-                    };
-                }
-                sched::live::nt_suspend::resume_task(&child);
-                STATUS_SUCCESS
-            }
+            // Every argument past the sixth is a frame word (`nt_thread_create`).
+            NtObjectCall::CreateThreadEx { .. } => crate::nt_thread_create::create(&cur, table, call.args),
             // Timer state and publication are owned by nt_timer; this arm
             // only keeps the object decoder exhaustive before that adapter's
             // typed dispatch is reached.

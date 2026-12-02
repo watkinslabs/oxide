@@ -554,7 +554,9 @@ pub enum NtObjectCall {
     QuerySection { section: u32, class: u32, info: UserPtr<u8>, length: u32, return_length: Option<UserPtr<u64>> },
     OpenProcess { handle: UserPtr<u32>, desired_access: u32, attributes: Option<UserPtr<u8>>, client_id: UserPtr<u8> },
     OpenThread { handle: UserPtr<u32>, desired_access: u32, attributes: Option<UserPtr<u8>>, client_id: UserPtr<u8> },
-    CreateThreadEx { handle: UserPtr<u32>, process: u64, start: u64, parameter: u64, stack_size: u64, flags: u32 },
+    /// The six declared arguments the argument slots carry; the other five are
+    /// frame words the executor reads.
+    CreateThreadEx { handle: UserPtr<u32>, desired_access: u32, attributes: u64, process: u64, start: u64, parameter: u64 },
     TerminateThread { thread: u64, status: u64 },
     ResumeThread { thread: u64, count: Option<UserPtr<u32>> },
     SuspendThread { thread: u64, count: Option<UserPtr<u32>> },
@@ -1626,8 +1628,8 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
             length: a.a3 as u32, return_length: optional_ptr(a.a4)?,
         }),
         NtService::CreateThreadEx => Ok(NtObjectCall::CreateThreadEx {
-            handle: UserPtr::new(a.a0)?, process: a.a1, start: a.a2, parameter: a.a3,
-            stack_size: a.a4, flags: a.a5 as u32,
+            handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2,
+            process: a.a3, start: a.a4, parameter: a.a5,
         }),
         NtService::TerminateThread => Ok(NtObjectCall::TerminateThread { thread: a.a0, status: a.a1 }),
         NtService::NtResumeThread => Ok(NtObjectCall::ResumeThread { thread: a.a0, count: optional_ptr(a.a1)? }),
