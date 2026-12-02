@@ -30,8 +30,7 @@ const REFERENCE: &[u32] = &[
 
 /// Reference messages whose answer here is still the generic 0 although the
 /// reference does something. Shrinks as each is implemented; never grows.
-/// WM_NCRBUTTONDOWN needs a kernel-side modal retrieval loop.
-const UNDECIDED: &[u32] = &[0x00a4];
+const UNDECIDED: &[u32] = &[];
 
 /// Reference messages answered 0 with no side effect.
 const PLAIN_ZERO: &[u32] = &[0x00a5, 0x0087];
@@ -296,4 +295,34 @@ fn input_language_and_ime_messages_reach_their_owners() {
     assert_eq!(w.keyboard_layout(TID), 0x0407_0407);
     let message_free = w.peek_for_thread(TID, crate::win32_window::MessageFilter { hwnd: None, first: 0, last: 0 }, false);
     assert!(message_free.is_none(), "recording a reported layout posts nothing");
+}
+
+#[test]
+fn a_nonclient_right_press_waits_only_over_the_caption_or_system_menu_box() {
+    let (w, top, _) = scene();
+    const HTCLIENT: u64 = 1;
+    const HTCAPTION: u64 = 2;
+    const HTSYSMENU: u64 = 3;
+    const HTVSCROLL: u64 = 7;
+    assert_eq!(w.default_action(top, uapi::WM_NCRBUTTONDOWN, HTCAPTION, 0), Some(NcRightPress { hit: 2 }));
+    assert_eq!(w.default_action(top, uapi::WM_NCRBUTTONDOWN, HTSYSMENU, 0), Some(NcRightPress { hit: 3 }));
+    for other in [HTCLIENT, HTVSCROLL, 0] {
+        assert_eq!(w.default_action(top, uapi::WM_NCRBUTTONDOWN, other, 0), Some(Return(0)));
+    }
+    // The hit test is a 32-bit int: high bits of the parameter are not part of it.
+    assert_eq!(w.default_action(top, uapi::WM_NCRBUTTONDOWN, (1 << 32) | HTCAPTION, 0), Some(NcRightPress { hit: 2 }));
+}
+
+#[test]
+fn a_nonclient_right_press_sends_its_context_menu_only_from_a_release_over_the_caption() {
+    use super::effects::{right_press_context, right_press_released, RightPressEnd::*, NC_RIGHT_PRESS_FILTER};
+    assert_eq!(NC_RIGHT_PRESS_FILTER, (0x0200, 0x020e));
+    assert!(right_press_released(0x0205));
+    for other in [0x0200, 0x0204, 0x0202, 0x00a5] { assert!(!right_press_released(other)); }
+    assert_eq!(right_press_context(2, Released { hit: 3, point: (-4, 9) }), Some((-4, 9)));
+    assert_eq!(right_press_context(3, Released { hit: 2, point: (1, 2) }), Some((1, 2)));
+    assert_eq!(right_press_context(2, Released { hit: 1, point: (1, 2) }), None, "released over the client area");
+    assert_eq!(right_press_context(2, Released { hit: 0, point: (1, 2) }), None, "released outside the window");
+    assert_eq!(right_press_context(2, Quit { point: (5, 6) }), Some((5, 6)), "a quit keeps the press's own hit");
+    assert_eq!(right_press_context(2, Interrupted), None);
 }

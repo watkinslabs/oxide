@@ -37,6 +37,43 @@ pub(super) fn context_system_menu(hwnd: u64, x: i32, y: i32, fallback: i64, lpar
     if context_opens_system_menu(hit) { popup_system_menu(hwnd, x, y); }
 }
 
+/// WM_NCRBUTTONDOWN over the caption or the system-menu box: hold the
+/// capture until the right button comes up, then send WM_CONTEXTMENU if the
+/// release is over one of the two as well. The wait takes its messages
+/// through the one modal retrieval, over the mouse range only; the release
+/// point is the screen point the raw pointer message carries, hit-tested by
+/// the default nonclient hit test itself, not by a WM_NCHITTEST send.
+/// # C: O(N_messages * N_windows) plus the send; # Sleeps: yes
+pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
+    let (first, last) = NC_RIGHT_PRESS_FILTER;
+    let filter = ipc::win32_window::MessageFilter { hwnd: None, first, last };
+    let _ = user_input::set_capture_for_current(hwnd, 0);
+    let end = loop {
+        let Some(message) = message_queue::modal_live::next_message(filter) else { break RightPressEnd::Interrupted; };
+        if message.message == ipc::win32_window::WM_QUIT {
+            break RightPressEnd::Quit { point: user_input::cursor_pos_for_current().unwrap_or((0, 0)) };
+        }
+        if right_press_released(message.message) {
+            let lparam = message.lparam;
+            let point = (lparam as u64 as u16 as i16 as i32, (lparam as u64 >> 16) as u16 as i16 as i32);
+            break RightPressEnd::Released { hit: default_hit_test(hwnd, window, lparam), point };
+        }
+    };
+    let _ = user_input::release_capture_for_current();
+    if let Some((x, y)) = right_press_context(press_hit, end) {
+        let lparam = (x as u16 as u64) | ((y as u16 as u64) << 16);
+        let _ = send::send_for_current(hwnd, ipc::win32_window::hardware::WM_CONTEXTMENU, hwnd, lparam);
+    }
+}
+
+/// The default nonclient hit test at a screen point: the menu bar band
+/// first, then the window manager's frame and scroll-bar test, as the
+/// default WM_NCHITTEST answers. # C: O(N_windows + N_items)
+fn default_hit_test(hwnd: u64, window: WindowId, lparam: i64) -> i64 {
+    let fallback = with_entry(|entry| entry.state.client_hit(window, lparam)).unwrap_or(0);
+    menu_raw::bar::hit_test_for_current(hwnd, lparam).map_or(fallback, i64::from)
+}
+
 /// WM_SETICON: install the icon, then repaint a captioned frame.
 /// # C: O(N_windows) plus the copy callback and the paint; # Sleeps: yes
 pub(super) fn set_icon(hwnd: u64, kind: u64, icon: u64, caption: bool) -> u64 {

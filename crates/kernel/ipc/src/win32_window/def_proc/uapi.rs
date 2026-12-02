@@ -19,6 +19,7 @@ pub const WM_ISACTIVEICON: u32 = 0x0035;
 pub const WM_HELP: u32 = 0x0053;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCPAINT: u32 = 0x0085;
+pub const WM_NCRBUTTONDOWN: u32 = 0x00a4;
 pub const WM_SYNCPAINT: u32 = 0x0088;
 pub const WM_CTLCOLOR: u32 = 0x0019;
 pub const WM_CTLCOLORMSGBOX: u32 = 0x0132;
