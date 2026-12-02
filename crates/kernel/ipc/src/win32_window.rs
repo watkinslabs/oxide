@@ -66,7 +66,7 @@ mod imc_assoc;
 mod paint_session;
 pub use paint_session::{PaintSession, PaintSessionError};
 pub use redraw::PaintChildren;
-pub use caret::{CaretPattern, CaretState, CaretTransition, CaretCommit, CaretError};
+pub use caret::{CaretPattern, CaretImage, CaretState, CaretTransition, CaretCommit, CaretError, CARET_SOLID_XOR, CARET_GRAY_XOR};
 pub use scroll::owner as scroll_owner;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
@@ -275,6 +275,8 @@ const MESSAGE_QUEUE_LIMIT: usize = 10_000;
 
 #[derive(Default)]
 pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage>, quit: Option<i32>, keyboard: KeyboardState, caret: CaretState, caret_generation: u64, caret_blink: CaretBlink,
+    /// Private bitmap copy a `CaretPattern::Bitmap` caret inverts with.
+    caret_image: Option<CaretImage>,
     /// Monotonic nanoseconds at which the owning thread last read this queue.
     access_ns: u64,
     /// Wake bits set since the last query that reported them.
