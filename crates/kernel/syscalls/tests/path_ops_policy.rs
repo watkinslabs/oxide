@@ -4,7 +4,8 @@
 
 use syscall::errno::Errno;
 use syscalls::path_ops_policy::{
-    check_create_leaf, check_create_leaf_kind, check_readlink_bufsiz, check_rmdir_leaf_kind,
+    check_create_leaf, check_create_leaf_kind, check_readlink_bufsiz, check_remove_victim_exists,
+    check_rmdir_leaf_kind,
     check_unlink_leaf_kind, check_unlink_trailing_slash, has_trailing_slash, readlink_copy_len,
     CreateKind, LastKind,
 };
@@ -70,6 +71,14 @@ fn trailing_slash_blocks_a_non_directory_create() {
 fn mkdir_is_exempt_from_the_trailing_slash_rule() {
     assert_eq!(check_create_leaf(false, true, CreateKind::Dir), Ok(()),
         "mkdir asks for a directory, so `foo/` agrees with the request");
+}
+
+// ---- remove victim: the lookup, not the filesystem, reports a free name ---
+
+#[test]
+fn removing_a_free_name_is_enoent_from_the_lookup() {
+    assert_eq!(check_remove_victim_exists(true), Ok(()));
+    assert_eq!(err(check_remove_victim_exists(false)), Some(Errno::Enoent));
 }
 
 // ---- unlink trailing slash: the victim's type picks the errno -------------

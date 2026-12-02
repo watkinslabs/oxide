@@ -135,7 +135,7 @@ impl Ext4StatInodeOps {
         let search = crate::rootfs::inode::crypt::search_name(inode, name.as_bytes())?;
         let parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
         let (found, _, disk_name) = mount.resolve_in_dir_search(&parent, &search, 0)
-            .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+            .map_err(crate::rootfs::inode::regular::vfs_error_from_dir_entry)?;
         let target = victim.and_then(|v| Self::victim_ino(d, v)).unwrap_or(found);
         if target != found { return Err(VfsError::Enoent); }
         let i = mount.read_inode(target).map_err(|_| VfsError::Eio)?;
@@ -159,7 +159,7 @@ impl Ext4StatInodeOps {
         let search = crate::rootfs::inode::crypt::search_name(inode, name.as_bytes())?;
         let parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
         let (found, _, disk_name) = mount.resolve_in_dir_search(&parent, &search, 0)
-            .map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
+            .map_err(crate::rootfs::inode::regular::vfs_error_from_dir_entry)?;
         let target = victim.and_then(|v| Self::victim_ino(d, v)).unwrap_or(found);
         if target != found { return Err(VfsError::Enoent); }
         if let Some(victim) = victim {

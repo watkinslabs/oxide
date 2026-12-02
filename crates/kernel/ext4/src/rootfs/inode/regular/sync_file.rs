@@ -47,3 +47,9 @@ pub(crate) fn fs_err(st: &crate::rootfs::RootfsState, e: crate::MountError) -> v
 pub(crate) fn vfs_error_from_mount(error: crate::MountError) -> vfs::VfsError {
     crate::mount::errors::vfs_errno(error)
 }
+
+/// Translate a failed directory-entry search for a namespace operation's
+/// object. # C: O(1)
+pub(crate) fn vfs_error_from_dir_entry(error: crate::MountError) -> vfs::VfsError {
+    crate::mount::errors::dir_entry_errno(error)
+}

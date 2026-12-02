@@ -82,3 +82,10 @@ fn error_record_encoding_retains_unrelated_superblock_bytes() {
     assert_eq!(ErrRecord::parse(&bytes), record);
     assert_eq!(&bytes[..64], &[0x65; 64]);
 }
+
+#[test]
+fn absent_directory_entry_is_enoent_for_namespace_operations() {
+    assert_eq!(dir_entry_errno(MountError::NotFound), vfs::VfsError::Enoent);
+    assert_eq!(dir_entry_errno(MountError::NotDir), vfs::VfsError::Enotdir);
+    assert_eq!(dir_entry_errno(MountError::BlockIo), vfs::VfsError::Eio);
+}
