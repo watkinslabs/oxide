@@ -46,7 +46,10 @@ fn query(call: NtCall) -> u64 {
     let Some(object) = table.get(handle, DIRECTORY_QUERY) else { return STATUS_INVALID_HANDLE; };
     if object.kind() != sched::nt_object::NtObjectType::Directory { return STATUS_INVALID_HANDLE; }
     let Ok(start) = uaccess::get_user_u32(context) else { return STATUS_INVALID_PARAMETER; };
-    let entries = sched::nt_object::directory_entries(&object);
+    let mut entries = sched::nt_object::directory_entries(&object);
+    if sched::nt_object::directory_path(&object).is_some_and(|path| crate::nt_dos_drive::is_dos_devices_directory(&path)) {
+        entries = crate::nt_dos_drive::with_drive_links(entries, drive_mask());
+    }
     let index = if restart { 0 } else { start as usize };
     if index >= entries.len() {
         if return_length != 0 && uaccess::put_user_u32(return_length, 32).is_err() { return STATUS_INVALID_PARAMETER; }
@@ -84,6 +87,17 @@ fn query(call: NtCall) -> u64 {
     if index + count < entries.len() { STATUS_MORE_ENTRIES } else { 0 }
 }
 
+/// Drives of the caller's VFS drive root whose root resolves to a directory.
+/// # C: O(drives × lookup)
+fn drive_mask() -> u32 {
+    let flags = crate::nt_path::windows_lookup_flags();
+    let resolve = |path: &str| crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, flags);
+    let Ok(root) = resolve(crate::nt_dos_drive::DRIVE_ROOT) else { return 0; };
+    let names = crate::nt_dos_drive::drive_root_names(root.inode());
+    crate::nt_dos_drive::drive_mask(names, |path| resolve(path)
+        .is_ok_and(|drive| drive.inode().file_type() == vfs::FileType::Directory))
+}
+
 fn put_unicode(bytes: &mut [u8], offset: usize, length: u16, buffer: u64) {
     bytes[offset..offset + 2].copy_from_slice(&length.to_ne_bytes());
     bytes[offset + 2..offset + 4].copy_from_slice(&length.saturating_add(2).to_ne_bytes());
@@ -110,7 +124,8 @@ fn resolve_object_path_mode(attributes: u64, table: &sched::nt_object::NtHandleT
         sched::nt_object::directory_path(&object)
     };
     let path = crate::nt_directory_abi::join_path(root_path.as_deref(), &name)?;
-    if follow_links { sched::nt_object::resolve_symbolic_links(&path).ok() } else { Some(path) }
+    if follow_links { sched::nt_object::resolve_symbolic_links(&path).ok() }
+    else { sched::nt_object::resolve_parent_symbolic_links(&path).ok() }
 }
 
 /// Whether the user object attributes at `attributes` name an object. A
