@@ -14,7 +14,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         Operation::CreatePatternBrush { bitmap } => crate::nt_gdi::create_pattern_brush_for_current(bitmap).map(u64::from).unwrap_or(0),
         Operation::OpenDisplayDc => {
             let Some((width, height)) = super::super::metrics::virtual_screen_size(crate::nt_compositor::monitors_current) else { return Some(0); };
-            crate::nt_gdi::create_display_dc_for_current(width, height).map(u64::from).unwrap_or(0)
+            crate::nt_gdi::create_display_dc_for_current(width, height, super::OPEN_DISPLAY_DC).map(u64::from).unwrap_or(0)
         }
         Operation::NoDriverDc => 0,
     })

@@ -29,8 +29,8 @@ pub(crate) fn create_pattern_brush_for_current(bitmap: u32) -> Result<u32, u64> 
 /// A display DC covers the whole virtual screen and is the caller's to delete,
 /// unlike the cached window leases GetDC hands out.
 /// # C: O(processes + surface pixels)
-pub(crate) fn create_display_dc_for_current(width: i32, height: i32) -> Result<u32, u64> {
-    lifecycle::create_dc_for_current(width, height).map_err(status)
+pub(crate) fn create_display_dc_for_current(width: i32, height: i32, construct: ipc::win32_gdi::DcConstructor) -> Result<u32, u64> {
+    lifecycle::create_dc_with_for_current(width, height, construct).map_err(status)
 }
 
 /// Duplicate one bitmap for a caller that owns and deletes the copy.

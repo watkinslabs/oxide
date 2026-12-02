@@ -110,7 +110,7 @@ fn disabled_label_mask_sequence_selects_draws_blends_and_restores() {
     gdi.set_text_attribute(target, TextAttribute::Foreground, 0).unwrap();
     gdi.set_text_attribute(target, TextAttribute::Background, 0x00ff_ffff).unwrap();
     let colors = SharedDcColors { brush: SHADOW, text: 0, background: 0x00ff_ffff, background_mode: 2 };
-    gdi.bit_blt(target, 0, 0, 4, 2, memdc, 0, 0, MASK_ROP, colors).unwrap();
+    gdi.bit_blt(target, 0, 0, 4, 2, memdc, 0, 0, MASK_ROP, colors, 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(target).unwrap(), &[FACE, SHADOW, SHADOW, FACE, FACE, FACE, FACE, FACE]);
     assert_eq!(gdi.select_bitmap(memdc, saved), Ok(mask));
     assert_eq!(gdi.delete_object(mask), Ok(()));

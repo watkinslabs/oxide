@@ -86,6 +86,8 @@ pub(crate) fn icon_colors(colors: ipc::win32_gdi::SharedDcColors) -> ipc::win32_
 /// Black foreground and white background, as canonical surface words.
 const ICON_FOREGROUND: u32 = 0x0000_0000;
 const ICON_BACKGROUND: u32 = 0x00ff_ffff;
+/// A freshly created device context's background colour.
+pub(crate) const DEFAULT_BACKGROUND: u32 = 0x00ff_ffff;
 /// A blend that scales the source by nothing but its own alpha channel.
 const OPAQUE_ALPHA: u8 = 255;
 
