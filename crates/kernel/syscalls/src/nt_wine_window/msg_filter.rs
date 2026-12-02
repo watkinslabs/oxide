@@ -8,6 +8,7 @@ pub(crate) const ORDINAL: u64 = 0x133a;
 /// `MSG` on the 64-bit ABI: hwnd, message, wParam, lParam, time, pt, private.
 pub(crate) const MSG_BYTES: usize = 48;
 /// `MSGF_*` codes the kernel's own modal loops pass.
+pub(crate) const MSGF_MENU: i32 = ipc::win32_menu::track_loop::MSGF_MENU as i32;
 pub(crate) const MSGF_SCROLLBAR: i32 = 5;
 pub(crate) const MSGF_MAX: i32 = 8;
 

@@ -38,6 +38,8 @@ pub(crate) mod nt_window_scroll_bar_contract;
 pub(crate) mod nt_window_scroll_dc_contract;
 #[path = "nt_window/menu_raw/raw.rs"]
 pub(crate) mod nt_window_menu_contract;
+#[path = "nt_window/message_queue/modal.rs"]
+pub(crate) mod nt_window_modal_contract;
 #[path = "nt_window/menu_raw/session.rs"]
 pub(crate) mod nt_window_menu_session_contract;
 #[path = "nt_window/menu_raw/popup_proc.rs"]
