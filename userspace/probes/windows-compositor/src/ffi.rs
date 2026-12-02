@@ -38,7 +38,7 @@ pub const PROP_MODE_REPLACE: u8 = 0; pub const ATOM_NONE: Atom = 0; pub const AT
 /// Predefined property atoms the window-name convention uses.
 pub const ATOM_STRING: Atom = 31; pub const ATOM_WM_ICON_NAME: Atom = 37; pub const ATOM_WM_NAME: Atom = 39;
 pub const WINDOW_CLASS_INPUT_OUTPUT: u16 = 1; pub const IMAGE_FORMAT_Z_PIXMAP: u8 = 2;
-pub const CW_BACK_PIXEL: u32 = 1 << 1; pub const CW_BORDER_PIXEL: u32 = 1 << 3; pub const CW_BIT_GRAVITY: u32 = 1 << 4; pub const CW_BACKING_STORE: u32 = 1 << 6; pub const CW_OVERRIDE_REDIRECT: u32 = 1 << 9; pub const CW_EVENT_MASK: u32 = 1 << 11;
+pub const CW_BACK_PIXMAP: u32 = 1 << 0; pub const CW_BACK_PIXEL: u32 = 1 << 1; pub const CW_BORDER_PIXEL: u32 = 1 << 3; pub const CW_BIT_GRAVITY: u32 = 1 << 4; pub const CW_BACKING_STORE: u32 = 1 << 6; pub const CW_OVERRIDE_REDIRECT: u32 = 1 << 9; pub const CW_EVENT_MASK: u32 = 1 << 11;
 pub const GRAVITY_NORTH_WEST: u32 = 1; pub const BACKING_STORE_NOT_USEFUL: u32 = 0;
 /// Window drawing already carries the GUI owner's clip, including parent-DC control pixels.
 pub const GC_SUBWINDOW_MODE: u32 = 1 << 15; pub const INCLUDE_INFERIORS: u32 = 1; pub const CLIP_BY_CHILDREN:u32=0;
@@ -78,6 +78,8 @@ extern "C" {
     pub fn xcb_send_event(c: *mut Connection, propagate: u8, destination: Window, event_mask: u32, event: *const c_char) -> VoidCookie;
     pub fn xcb_send_event_checked(c: *mut Connection, propagate: u8, destination: Window, event_mask: u32, event: *const c_char) -> VoidCookie;
     pub fn xcb_destroy_window(c: *mut Connection, window: Window) -> u32;
+    pub fn xcb_create_pixmap_checked(c: *mut Connection, depth: u8, pid: u32, drawable: Window, width: u16, height: u16) -> VoidCookie;
+    pub fn xcb_free_pixmap(c: *mut Connection, pixmap: u32) -> VoidCookie;
     pub fn xcb_put_image_checked(c: *mut Connection, format: u8, drawable: Window, gc: Gcontext, width: u16, height: u16, dst_x: i16, dst_y: i16, left_pad: u8, depth: u8, data_len: u32, data: *const u8) -> VoidCookie;
     pub fn xcb_request_check(c: *mut Connection, cookie: VoidCookie) -> *mut GenericError;
     pub fn xcb_get_maximum_request_length(c: *mut Connection) -> u32;

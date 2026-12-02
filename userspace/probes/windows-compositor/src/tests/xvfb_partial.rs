@@ -175,3 +175,5 @@ mod show;
 mod readback;
 #[path = "xvfb_partial/resize.rs"]
 mod resize;
+#[path = "xvfb_partial/first_map.rs"]
+mod first_map;
