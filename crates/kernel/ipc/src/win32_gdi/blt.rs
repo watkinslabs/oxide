@@ -201,3 +201,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/blt_icon.rs"]
 mod icon_tests;
+
+#[cfg(test)]
+#[path = "tests/blt_imagelist.rs"]
+mod imagelist_tests;
