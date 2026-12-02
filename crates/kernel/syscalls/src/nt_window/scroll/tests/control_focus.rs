@@ -14,7 +14,7 @@ fn focus_creates_gray_thumb_caret_and_loss_invalidates_thumb_then_destroys(){
         assert_eq!(control_proc::for_current(hwnd,WM_SETFOCUS,0,0),Some(0));
         CARET_SNAPSHOTS.with(|snapshots|{let snapshots=snapshots.borrow();let s=snapshots.last().unwrap();
             assert!(s.visible);assert_eq!((s.rect.x,s.rect.y,s.rect.width,s.rect.height),if vertical{(1,17,18,14)}else{(17,1,14,18)});
-            assert_eq!(&s.mask[..4],&[0,0xffffff,0,0xffffff]);});
+            assert_eq!(&s.mask[..4],&[ipc::win32_window::CARET_GRAY_XOR;4]);});
         assert_eq!(control_proc::for_current(hwnd,WM_KILLFOCUS,0,0),Some(0));
         CARET_CALLS.with(|calls|assert_eq!(*calls.borrow(),vec![(hwnd,true),(hwnd,false)]));
         let entries=nt_window::GUI.lock();let state=&entries[0].state;

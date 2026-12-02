@@ -6,9 +6,10 @@
 //! `compatible.rs` owns bitmaps shaped after a device context;
 //! `transfer.rs` owns device-independent image transfers; `section.rs` owns
 //! the mappable storage a DIB section shares with its process; `query.rs`
-//! owns the BITMAP and DIBSECTION records an object query answers.
+//! owns the BITMAP and DIBSECTION records an object query answers; `caret.rs`
+//! owns the XOR image a bitmap caret copies.
 use alloc::vec::Vec;
-use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS};
+use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
 pub mod pixels;
 #[path = "bitmap/bits.rs"]
@@ -25,6 +26,8 @@ mod transfer;
 mod section;
 #[path = "bitmap/query.rs"]
 mod query;
+#[path = "bitmap/caret.rs"]
+mod caret;
 pub use section::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use transfer::{DibImage, transfer_band};
