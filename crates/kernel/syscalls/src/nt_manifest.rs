@@ -74,6 +74,9 @@ pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
 mod nt_dos_drive;
+mod nt_mount_mgr;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_device_io;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;

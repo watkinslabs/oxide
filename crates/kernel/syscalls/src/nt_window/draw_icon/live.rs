@@ -89,7 +89,8 @@ fn offscreen_target(hdc: u64, brush: u64, width: i32, height: i32,
 }
 
 /// Run the alpha, mask and image passes the request asks for. A blend that
-/// cannot run leaves the mask and image passes to do the work.
+/// cannot run, or a palettised memory destination the blend never targets,
+/// leaves the mask and image passes to do the work.
 /// # C: O(drawn pixels)
 fn run_passes(dest: u32, x: i32, y: i32, width: i32, height: i32, mem_dc: u32,
     frame: ipc::win32_window::CursorFrame, flags: u32, colors: ipc::win32_gdi::SharedDcColors) {
@@ -97,7 +98,8 @@ fn run_passes(dest: u32, x: i32, y: i32, width: i32, height: i32, mem_dc: u32,
     let source_background = background_of(mem_dc);
     let dst = BltCoords { x, y, width, height };
     let src = |top: i32| BltCoords { x: 0, y: top, width: frame.width, height: frame.height };
-    if plan.alpha {
+    let admitted = || crate::nt_gdi::with_gdi(|state| state.memory_dc_surface_bpp(dest)).is_ok_and(raw::alpha_blend_admitted);
+    if plan.alpha && admitted() {
         let _ = crate::nt_gdi::select_bitmap_for_current(mem_dc as u64, frame.alpha);
         if crate::nt_gdi::with_gdi(|state| state.alpha_blend(dest, dst, mem_dc, src(0), raw::icon_blend())).is_ok() { return; }
     }

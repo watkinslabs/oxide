@@ -24,7 +24,7 @@ fn live_projection_contains_exact_stock_and_typed_dynamic_identities_once() {
     let dc = owner.create_dc(2, 2).unwrap();
     let font = owner.create_font(font()).unwrap();
     let brush = owner.create_solid_brush(0x123456).unwrap();
-    assert_eq!(dc, TYPE_DC | FIRST_DYNAMIC_SLOT);
+    assert_eq!(dc, crate::win32_gdi::TYPE_MEMDC | FIRST_DYNAMIC_SLOT);
     assert_eq!(font, TYPE_FONT | (FIRST_DYNAMIC_SLOT + 1));
     assert_eq!(brush, TYPE_BRUSH | (FIRST_DYNAMIC_SLOT + 2));
     let mut expected = alloc::vec![dc, font, brush];

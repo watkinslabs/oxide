@@ -92,7 +92,7 @@ fn the_bounds_calls_reach_the_accumulator_through_the_object_owner() {
 fn a_metafile_context_records_rather_than_rasterises_and_owns_no_surface() {
     let mut gdi = GdiManager::new();
     let dc = gdi.create_metafile_dc().unwrap();
-    assert_eq!(gdi.dc_attr(dc).unwrap().kind, crate::win32_gdi::DcKind::EnhMetafile);
+    assert_eq!(gdi.dc_kind(dc), Ok(crate::win32_gdi::DcKind::EnhMetafile));
     assert_eq!(gdi.pixels(dc), Some(&[][..]));
     assert_eq!(gdi.dc_attr(dc).unwrap().vis_rect, Rect { left: 0, top: 0, right: 0, bottom: 0 });
     // It is a real object, so the object owner deletes it like any other.
@@ -105,6 +105,6 @@ fn a_window_context_is_a_display_context_and_a_created_one_is_a_memory_context()
     let mut gdi = GdiManager::new();
     let window = gdi.acquire_window_dc(5, 8, 8).unwrap();
     let memory = gdi.create_dc(8, 8).unwrap();
-    assert_eq!(gdi.dc_attr(window).unwrap().kind, crate::win32_gdi::DcKind::Display);
-    assert_eq!(gdi.dc_attr(memory).unwrap().kind, crate::win32_gdi::DcKind::Memory);
+    assert_eq!(gdi.dc_kind(window), Ok(crate::win32_gdi::DcKind::Display));
+    assert_eq!(gdi.dc_kind(memory), Ok(crate::win32_gdi::DcKind::Memory));
 }

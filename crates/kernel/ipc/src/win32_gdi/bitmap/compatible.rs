@@ -14,7 +14,7 @@ impl GdiManager {
         device_planes: u32, device_bpp: u32) -> Result<u32, GdiError> {
         if width == 0 || height == 0 { return Err(GdiError::InvalidDimensions); }
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
-        if !state.memory { return self.create_bitmap(width, height, device_planes, device_bpp, None); }
+        if crate::win32_gdi::DcKind::of_handle(dc) != Some(crate::win32_gdi::DcKind::Memory) { return self.create_bitmap(width, height, device_planes, device_bpp, None); }
         let Some(selected) = state.bitmap else { return self.create_bitmap(width, height, 1, 1, None); };
         let bitmap = self.bitmap(selected)?;
         let Some(header) = bitmap.dib else {

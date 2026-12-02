@@ -33,6 +33,8 @@ pub enum NtObjectType {
     WindowStation,
     Desktop,
     KeyedEvent,
+    /// Kernel-owned I/O device; a file open of its name yields a handle to it.
+    Device,
 }
 /// Stable identity and type of one native object.
 pub struct NtObject {

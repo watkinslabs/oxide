@@ -1,0 +1,88 @@
+//! Kernel-owned NT devices: a file open of a device's object name and its
+//! control requests. The mount point manager is the one device; its answers
+//! come from `nt_mount_mgr` over the caller's drive roots.
+
+#![cfg(target_os = "oxide-kernel")]
+
+extern crate alloc;
+use alloc::{sync::Arc, vec, vec::Vec};
+use syscall::nt::{NtCall, NtService};
+
+const STATUS_SUCCESS: u64 = 0;
+const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
+const STATUS_INVALID_DEVICE_REQUEST: u64 = 0xc000_0010;
+/// Largest buffered control transfer, as for file I/O.
+const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
+
+/// The device a file open names: the object path of `attrs`, links
+/// followed, when it is a device object. Names that map onto a drive
+/// (`/windows/...`) are file paths and skip the object walk. # C: O(depth × N_namespace)
+pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtHandleTable) -> Option<Arc<sched::nt_object::NtObject>> {
+    let below_drives = path.strip_prefix(crate::nt_dos_drive::DRIVE_ROOT).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    if below_drives { return None; }
+    let resolved = crate::nt_directory::resolve_object_path(attrs, table)?;
+    sched::nt_object::lookup_object(&resolved, sched::nt_object::NtObjectType::Device)
+}
+
+/// Open `device` for a file-open request: it exists, so a create-only
+/// disposition collides. # C: O(1)
+pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, rejects_existing: bool,
+                   device: Arc<sched::nt_object::NtObject>) -> u64 {
+    if rejects_existing { return STATUS_OBJECT_NAME_COLLISION; }
+    let table = cur.thread_group.nt_handles();
+    let Some(handle) = table.insert(device, crate::nt_file_policy::granted_access(desired)) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
+        let _ = table.close(handle);
+        return STATUS_INVALID_PARAMETER;
+    }
+    STATUS_SUCCESS
+}
+
+/// `NtDeviceIoControlFile` on a device handle; other handles fall through
+/// to the file-control owner. # C: O(drives + transfer)
+pub fn dispatch(call: NtCall) -> Option<u64> {
+    if call.service != NtService::DeviceIoControlFile { return None; }
+    let cur = sched::live::current()?;
+    if !cur.is_nt_personality() { return None; }
+    let table = cur.thread_group.nt_handles();
+    let object = table.get(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), 0)?;
+    if object.kind() != sched::nt_object::NtObjectType::Device { return None; }
+    let mut tail = [0u64; 4];
+    for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
+    let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
+    let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
+    if sched::nt_object::object_name(&object).as_deref() != Some(sched::nt_object::MOUNT_MANAGER_DEVICE) {
+        return Some(STATUS_INVALID_DEVICE_REQUEST);
+    }
+    let (input_length, output_length) = (request.input_length as usize, request.output_length as usize);
+    if input_length > MAX_CONTROL_BYTES || output_length > MAX_CONTROL_BYTES { return Some(STATUS_INVALID_PARAMETER); }
+    let mut input = vec![0u8; input_length];
+    if input_length != 0 && uaccess::copy_from_user(&mut input, request.input).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+    let reply = crate::nt_mount_mgr::ioctl(request.code, &input, output_length,
+        &crate::nt_file_name_vfs::drive_roots(), |root, name, cap| read_root_file(&cur, root, name, cap));
+    if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+    let status = u64::from(reply.status);
+    crate::nt_file::write_io_status(request.io_status, status, reply.output.len() as u64);
+    crate::nt_file::signal_io_event(&cur, request.event);
+    Some(status)
+}
+
+/// At most `cap` bytes of file `name` in directory `root`, one read. # C: O(cap)
+fn read_root_file(cur: &sched::Task, root: &str, name: &str, cap: usize) -> Option<Vec<u8>> {
+    let mut path = alloc::string::String::from(root.trim_end_matches('/'));
+    path.push('/');
+    path.push_str(name);
+    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
+        crate::nt_path::windows_lookup_flags()).ok()?;
+    if lookup.inode().file_type() != vfs::FileType::Regular { return None; }
+    let cred = crate::pathresolve::file_cred_for(cur)?;
+    let file = vfs::file::open_file_path(&lookup, vfs::OpenFlags::O_RDONLY, cred, None).ok()?;
+    let mut bytes = vec![0u8; cap];
+    let count = file.read(&mut bytes).ok()?;
+    bytes.truncate(count);
+    Some(bytes)
+}

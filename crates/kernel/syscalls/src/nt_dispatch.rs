@@ -384,6 +384,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     // fail-closed guards below. This keeps the kernel free of registry state.
     if let Some(result) = crate::nt_registry::dispatch(call) { return result; }
     if let Some(result) = crate::nt_job::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_device_io::dispatch(call) { return result; }
     if let Some(result) = crate::nt_file::dispatch_native(call) { return result; }
     if let Some(result) = crate::nt_rtl::dispatch(call) { return result; }
     if let Some(result) = crate::nt_ip_string::dispatch(call) { return result; }
@@ -859,7 +860,11 @@ fn dispatch_service(call: NtCall) -> u64 {
         if call.args.a1 as u32 & !SYMBOLIC_LINK_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
         let table = cur.thread_group.nt_handles();
         let Some(path) = crate::nt_directory::resolve_object_path_no_follow(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::SymbolicLink) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
+        // A published link wins; a drive or volume link is derived from the
+        // drive registry, exactly as the `\??` listing derives it.
+        let object = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::SymbolicLink).or_else(||
+            crate::nt_dos_drive::dos_link_target(&path, &crate::nt_file_name_vfs::drive_roots()).map(|target| table.new_symbolic_link(target)));
+        let Some(object) = object else { return STATUS_OBJECT_NAME_NOT_FOUND; };
         let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
         if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
         return STATUS_SUCCESS;
