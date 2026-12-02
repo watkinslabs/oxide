@@ -35,8 +35,10 @@ pub enum TrackEffect {
     Repaint { menu: u32 },
     /// Send `WM_MENUSELECT` to the owner.
     MenuSelect { wparam: u64, lparam: i64 },
-    /// Close the submenu open under `menu`'s focused item, innermost first.
-    HideSubPopups { menu: u32 },
+    /// Retire these submenu windows, innermost first: the chain that was open
+    /// under one menu's focused item, resolved and unmarked when the decision
+    /// was made, before the same decision moves that item's highlight.
+    HideSubPopups { chain: Vec<u32> },
     /// Open the submenu of `menu`'s focused item; the new tracked menu.
     ShowSubPopup { menu: u32, select_first: bool },
     /// Post one message to the owner window.
@@ -189,11 +191,11 @@ impl Tracker {
     pub fn switch_tracking(&mut self, menus: &mut MenuManager, effects: &mut Vec<TrackEffect>, pt_menu: u32, index: u32) {
         let both_bars = !is_popup_menu(menus, pt_menu) && !is_popup_menu(menus, self.top_menu);
         if self.top_menu != pt_menu && both_bars {
-            effects.push(TrackEffect::HideSubPopups { menu: self.top_menu });
+            effects.push(hide_sub_popups(menus, self.top_menu));
             self.select_item(menus, effects, self.top_menu, NO_SELECTED_ITEM, false, 0);
             self.top_menu = pt_menu;
         } else {
-            effects.push(TrackEffect::HideSubPopups { menu: pt_menu });
+            effects.push(hide_sub_popups(menus, pt_menu));
         }
         self.select_item(menus, effects, pt_menu, index, true, 0);
     }
@@ -274,6 +276,14 @@ impl Tracker {
         self.exit = executed != EXEC_POPUP_SHOWN;
         executed
     }
+}
+
+/// Hide what is open under one menu's focused item. The chain is resolved
+/// now, from the mouse-select mark on that item: a highlight moved by the same
+/// decision clears the mark, and a chain read after it finds nothing, leaving
+/// the windows on screen. # C: O(N_open * N_items)
+pub fn hide_sub_popups(menus: &mut MenuManager, menu: u32) -> TrackEffect {
+    TrackEffect::HideSubPopups { chain: super::chain::sub_popup_chain(menus, menu) }
 }
 
 /// Whether one menu is a popup rather than a bar. # C: O(N_menus)

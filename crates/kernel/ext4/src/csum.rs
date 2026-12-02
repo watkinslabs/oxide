@@ -464,10 +464,13 @@ mod tests {
         b[0x24..0x28].copy_from_slice(&8192u32.to_le_bytes());   // clusters_per_group
         b[0x28..0x2C].copy_from_slice(&128u32.to_le_bytes());    // inodes_per_group
         b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes()); // magic
+        b[0x4C..0x50].copy_from_slice(&1u32.to_le_bytes());      // dynamic revision
+        b[0x54..0x58].copy_from_slice(&11u32.to_le_bytes());     // first non-reserved inode
         b[0x58..0x5A].copy_from_slice(&256u16.to_le_bytes());    // inode_size
         // incompat: 64bit | extents | filetype | csum_seed
         b[0x60..0x64].copy_from_slice(&(0x0002 | 0x0040 | 0x0080 | 0x2000u32).to_le_bytes());
         b[0x64..0x68].copy_from_slice(&0x0400u32.to_le_bytes());
+        b[0xFE..0x100].copy_from_slice(&64u16.to_le_bytes());    // 64-bit group descriptor
         b[0x270..0x274].copy_from_slice(&0xfb91_9a40u32.to_le_bytes()); // s_checksum_seed
         Superblock::parse(&b).unwrap()
     }

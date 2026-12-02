@@ -45,6 +45,7 @@ impl Mount {
             INCOMPAT_RECOVER, RO_COMPAT_BTREE_DIR, RO_COMPAT_LARGE_FILE, RO_COMPAT_SPARSE_SUPER};
         let sb_bytes = read_byte_range(dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
+        sb.validate_mount_geometry(dev.capacity_blocks(), dev.block_size())?;
         if let Some(readonly) = ext3_readonly {
             let incompat = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_META_BG;
             let ro_compat = RO_COMPAT_SPARSE_SUPER | RO_COMPAT_LARGE_FILE | RO_COMPAT_BTREE_DIR;
@@ -180,6 +181,7 @@ impl Mount {
         let superblock_offset = ctx.superblock_offset();
         let sb_bytes = read_byte_range(&*dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
+        sb.validate_mount_geometry(dev.capacity_blocks(), dev.block_size())?;
         let read_only = read_only || sb.feature_ro_compat & crate::superblock::RO_COMPAT_READONLY != 0;
         if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
         if behaviour.dax == crate::mount_opts::DaxMode::Always
@@ -263,9 +265,9 @@ impl Mount {
                 }
             }
         }
-        let system_zones = super::super::validity::build_system_zones(
+        let system_zones = super::super::validity::admit_system_zones(
             &sb, superblock_offset, &gdt_buf,
-        );
+        )?;
         let state = MountState {
             gdt_len,
             running_buffers: None,
@@ -424,3 +426,7 @@ fn mappable_dax_region(dev: &dyn block::BlockDevice) -> Option<block::DaxRegion>
     let mapped_base = region.base_pa.checked_add(region.partition_offset)?;
     (region.size_bytes != 0 && mapped_base % hal::PAGE_SIZE_BYTES == 0).then_some(region)
 }
+
+#[cfg(test)]
+#[path = "open/tests.rs"]
+mod tests;

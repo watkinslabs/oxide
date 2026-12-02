@@ -31,6 +31,9 @@ pub enum GdtError {
     /// inode table has room for. Refused rather than believed — acting on it
     /// would overwrite blocks holding live inodes.
     BadItableUnused,
+    /// A bitmap or inode-table address leaves the filesystem, lies outside
+    /// its group without FLEX_BG, or overlaps another filesystem owner.
+    BadGeometry,
 }
 
 /// Decoded subset of one group descriptor.
@@ -297,7 +300,12 @@ mod tests {
         b[0x00..0x04].copy_from_slice(&inodes_count.to_le_bytes());
         b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());
         b[0x60..0x64].copy_from_slice(&incompat.to_le_bytes());
+        b[0x4C..0x50].copy_from_slice(&1u32.to_le_bytes());
+        b[0x54..0x58].copy_from_slice(&11u32.to_le_bytes());
         b[0x58..0x5A].copy_from_slice(&isize.to_le_bytes());
+        if incompat & crate::superblock::INCOMPAT_64BIT != 0 {
+            b[0xFE..0x100].copy_from_slice(&64u16.to_le_bytes());
+        }
         Superblock::parse(&b).unwrap()
     }
 

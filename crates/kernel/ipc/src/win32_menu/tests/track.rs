@@ -151,7 +151,7 @@ fn a_button_down_on_an_item_selects_it_and_keeps_tracking() {
     let mut effects = alloc::vec::Vec::new();
     assert!(tracker.button_down(&mut menus, &event(3, popup), &mut effects));
     assert_eq!(menus.focused_item(MenuId::from_raw(popup).unwrap()), 3);
-    assert!(effects.contains(&TrackEffect::HideSubPopups { menu: popup }));
+    assert!(effects.contains(&TrackEffect::HideSubPopups { chain: alloc::vec![] }));
 }
 
 #[test]
@@ -301,12 +301,12 @@ fn switching_between_two_bars_moves_the_top_menu_and_closes_the_old_one() {
     let mut effects = alloc::vec::Vec::new();
     tracker.switch_tracking(&mut menus, &mut effects, second.raw(), 0);
     assert_eq!(tracker.top_menu, second.raw());
-    assert_eq!(effects[0], TrackEffect::HideSubPopups { menu: bar });
+    assert_eq!(effects[0], TrackEffect::HideSubPopups { chain: alloc::vec![] });
     // A popup in the chain hides only itself and leaves the top menu alone.
     effects.clear();
     tracker.switch_tracking(&mut menus, &mut effects, popup, 0);
     assert_eq!(tracker.top_menu, second.raw());
-    assert_eq!(effects[0], TrackEffect::HideSubPopups { menu: popup });
+    assert_eq!(effects[0], TrackEffect::HideSubPopups { chain: alloc::vec![] });
 }
 
 #[test]
