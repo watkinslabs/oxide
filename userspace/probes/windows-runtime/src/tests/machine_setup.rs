@@ -67,6 +67,8 @@ fn config_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn only_the_owner_of_the_configuration_directory_installs() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 { return; } // root bypasses the modes this models
     // Root: the machine configuration directory and record are its own.
     let dir = config_dir("root");
     assert!(installer_runs(&dir, 100), "first boot installs");
@@ -76,7 +78,6 @@ fn only_the_owner_of_the_configuration_directory_installs() {
     // An account: the record exists and is not writable by it (0644 root,
     // modelled by a read-only record), so the read-write open fails.
     fs::set_permissions(dir.join(".update-timestamp"), fs::Permissions::from_mode(0o444)).unwrap();
-    if fs::OpenOptions::new().write(true).open(dir.join(".update-timestamp")).is_ok() { return; } // privileged test runner
     assert!(!installer_runs(&dir, 300), "an account never installs, even with a newer wine.inf");
     assert_eq!(fs::read_to_string(dir.join(".update-timestamp")).unwrap(), "200\n", "the account leaves the record alone");
     fs::remove_dir_all(&dir).unwrap();
