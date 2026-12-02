@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `b85525b18`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `60d1a0130`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes write-amplification reconciliation through `b85525b18`. B3767 revalidated high qualification blocker KI-1141: the two named dead helpers were removed by B3692 while consolidating their canonical owners, and the current hosted gate passes all 182 crates. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes hosted-gate reconciliation through `60d1a0130`. C1602 owns KI-1266: valid 1/2 KiB orphan files require a 2 MiB minimum admission limit, and all 22 orphan registrations now map to the existing slot/list, recovery, truncate and quota owners without a second orphan cache. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -13,6 +13,7 @@ Merged main includes write-amplification reconciliation through `b85525b18`. B37
 | FIXED / SOURCE 49f44b3 | B3765-ext4-dax-extension-cleanup | KI-1265 DAX extension durability | KEEP_SIZE-only allocation; completed-prefix publication and failed-tail retirement use existing truncate/orphan owners; focused recovery and both target checks pass |
 | RECONCILED / B2677 | B3766-ext4-write-amplification | KI-0305/KI-0306 historic checkpoint write amplification | Existing write-source attribution found the canonical running-transaction owner retained committed blocks; B2677 retired them and measured checkpoint writes 377,885 -> 3,907 and volume 15,446 MiB -> 25 MiB |
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | KI-1141 ext4 hosted-gate blocker | Obsolete non-waiting flush and standalone EA-inode put helpers were removed with their superseded paths; 182 crates now type-check independently |
+| ACTIVE | C1602-ext4-orphan-contracts | KI-1266 orphan lifecycle coverage and media admission | Raise only the canonical geometry bound; map existing real-media lifecycle controls; add corrupt-tail and corrupt-chain publication controls |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -39,7 +40,7 @@ Merged main includes write-amplification reconciliation through `b85525b18`. B37
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | 2c | Close stale high KI-1141 qualification blocker against its original repair | Current `make hosted-gate` passes 182 independently checked crates; no allow, annotation, duplicate call path or code change |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
-| OPEN | UNCLAIMED | 5 | Classify and represent all 283 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
+| ACTIVE | C1602-ext4-orphan-contracts | 5 | Classify and represent KUnit contracts; 269 remain after the orphan cohort | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |
@@ -241,7 +242,7 @@ Coverage inventory is current classification state, not a fresh test run:
 
 | Status | Branch | Inventory | Qualified mapping/results | Outstanding |
 |---|---|---|---|---|
-| CURRENT INVENTORY | UNCLAIMED | 350 ext4 KUnit registrations / 23 objects | 67 recorded pass | 283 unmapped; mapped is not a current full-parameter pass |
+| CURRENT INVENTORY | C1602-ext4-orphan-contracts | 350 ext4 KUnit registrations / 23 objects | 81 recorded pass | 269 unmapped; mapped is not a current full-parameter pass |
 | CURRENT INVENTORY | UNCLAIMED | 71 ext4 fstests | 10 recorded paired passes | 61 unrun |
 | CURRENT INVENTORY | UNCLAIMED | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
 | CURRENT INVENTORY | UNCLAIMED | 1,009 native entries in CSV | 1,000 recorded pass / 9 ignored at their recorded inputs | Not a fresh current-branch suite; do not aggregate old passes into branch qualification |
