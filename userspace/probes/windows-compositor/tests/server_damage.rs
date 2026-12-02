@@ -129,9 +129,10 @@ fn an_exposure_the_retained_surface_cannot_answer_becomes_a_damage_record_on_the
     let client=xcb::Client::connect(&server.display);
     let (mut peer,stream)=UnixStream::pair().unwrap();let mut transport=StreamTransport::from_stream(stream).unwrap();
     create(&mut backend,7);let xid=backend.xid_for(7).unwrap();
-    // Nothing has ever been presented for this window, so the backend holds no
-    // pixels of its own to restore and the exposure belongs to the window. The
-    // server states one the moment it maps the window.
+    // The first frame maps the window and covers only its first column, so the
+    // backend holds no pixels of its own for the rest and the exposure the
+    // server states at that map belongs to the window.
+    backend.handle_command(BridgeCommand::Frame{hwnd:7,frame:Frame::new(4,3,1,vec![0x112233;3],Rect{left:0,top:0,right:1,bottom:3}).unwrap()}).unwrap();
     assert_eq!(wait_damage(&mut backend),BridgeEvent::Damage{hwnd:7,rect:Rect{left:0,top:0,right:4,bottom:3}});
     drain(&mut backend);
     // A sub-rectangle travels as itself, not as the whole window.
