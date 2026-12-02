@@ -4,13 +4,13 @@ Reconciled 2026-12-02 at `86afe21cd`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes the plan-order reconciliation through `86afe21cd`. B3765 owns critical KI-1265: DAX extending allocation must preserve durable EOF until persistent stores complete, and one finalizer must publish only the completed prefix through existing truncate/orphan ownership. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the plan-order reconciliation through `86afe21cd`. B3765 source `49f44b3` fixes critical KI-1265: DAX extending allocation preserves durable EOF until persistent stores complete, and one finalizer publishes only the completed prefix through existing truncate/orphan ownership. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
 | DONE | D1558-ext4-stability-plan | Reconcile plan, case inventory and live issue routing | Current main and CSV inspected; no production edit |
 | FIXED / MERGED | B3764-vfs-hosted-cleanup-drain | KI-1256 VFS qualification dependency | One explicit quiescence boundary drives the existing deferred file then mount owners; nine previously red targets plus a fixed-point callback control pass |
-| ACTIVE | B3765-ext4-dax-extension-cleanup | KI-1265 DAX extension durability | KEEP_SIZE-only allocation; completed-prefix publication and failed-tail retirement use existing truncate/orphan owners; focused recovery and both target checks pass |
+| FIXED / SOURCE 49f44b3 | B3765-ext4-dax-extension-cleanup | KI-1265 DAX extension durability | KEEP_SIZE-only allocation; completed-prefix publication and failed-tail retirement use existing truncate/orphan owners; focused recovery and both target checks pass |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -32,7 +32,7 @@ Merged main includes the plan-order reconciliation through `86afe21cd`. B3765 ow
 | DONE | D1558-ext4-stability-plan | 0 | Reconcile current plan, E4 rows, live issues and case counts | Plan names every current owner and gap; no archived or stale row presented as live |
 | DONE | B3754-timer-arm-ledger-reconcile | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Stale duplicate of KI-0036; current owner and hosted positive control pass; no new implementation |
 | DONE / MERGED | B3764-vfs-hosted-cleanup-drain | 2 | Close KI-1256 VFS qualification dependency | Existing deferred owners reach quiescence without synchronous Drop, a new worker, registry, lock or duplicated cleanup state; all affected targets and both target checks green |
-| ACTIVE | B3765-ext4-dax-extension-cleanup | 2a | Close KI-1265 DAX extending-write durability | Allocation cannot publish disk EOF; full, partial and failed writes converge through existing truncate/orphan recovery ownership; production path compiles on both architectures |
+| FIXED / SOURCE 49f44b3 | B3765-ext4-dax-extension-cleanup | 2a | Close KI-1265 DAX extending-write durability | Allocation cannot publish disk EOF; full, partial and failed writes converge through existing truncate/orphan recovery ownership; production path compiles on both architectures |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | OPEN | UNCLAIMED | 5 | Classify and represent all 283 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
@@ -48,6 +48,7 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 
 | Status | Branch | Completed owner / issue | Fixing source / evidence |
 |---|---|---|---|
+| FIXED / SOURCE | B3765-ext4-dax-extension-cleanup | DAX extension durable EOF and completed-prefix finalization; KI-1265 | Source `49f44b3`. DAX allocation is KEEP_SIZE-only. One finalizer delegates durable-prefix publication, failed-tail retirement and orphan removal to the existing truncate/orphan owners. The RED control observed EOF 2048 before repair; full, partial and injected-failure recovery controls pass, as do 621 ext4 library cases, 17 related image cases, both target checks and both debug-all builds. No boot or runtime DAX qualification claimed. |
 | FIXED / MERGED | B3764-vfs-hosted-cleanup-drain | VFS hosted deferred-cleanup qualification; KI-1256 | Source `012264e07`, merge `9e7db157b`. One explicit quiescence boundary drains the existing file owner before the mount owner and repeats only for callbacks that enqueue more work. Production task-work/fallback workers and asynchronous Drop remain unchanged. Nine affected targets pass 59/59 serialized and parallel; a fixed-point callback control, five scheduler task-work tests, all VFS test builds, 182 hosted crates, debug-all and both target checks pass. |
 | FIXED / MERGED | B3763-ext4-delalloc-st-blocks | Resident and delayed-allocation `st_blocks`; KI-1260/KI-1261 | Merge `b2073fd5a`. Regular-file stat reports persistent `i_blocks` plus the canonical delayed reservation. Conversion publishes changed inode blocks before removing that reservation; no size-derived fallback, second cache or per-block lock. Focused accounting/writeback/quota controls, 618 ext4 library tests, 182 hosted crates and both target checks pass. |
 | IMPLEMENTED / INTEGRATION PASS | B3726-ext4-remount-lifecycle | VFS dirty-inode and final-unmount ownership; KI-1178 | Source `292921e55`. Private ext4 dirty registry, dirty self-pin and Drop finalizers removed. VFS `s_wb` owns dirty inode lifetime and mapping writeback; final active-super release owns sync, logical-count eviction and ext4 `put_super`. Linked ext4 inode eviction discards page cache; unlinked eviction additionally frees blocks/inode. 64 focused lifecycle/writeback/persistence checks and both kernel target checks pass; final ARM/x86 smoke reached responsive userspace on attempt1. Smoke does not qualify clean shutdown or retained media because the harness killed both guests after ignored ACPI power-button requests. No full-suite or performance claim. |
@@ -131,7 +132,7 @@ Current CSV inventory: 1,009 Oxide hosted entries, 350 ext4 KUnit registrations 
 | OPEN | UNCLAIMED | File-description construction | KI-1068 | Remove avoidable allocations without weakening stable File identity or final-release ownership |
 | CLAIM-TRANSFER-REQUIRED | B3669-shared-metadata-rollback | Global scans and descriptor reads | KI-1092 | Transfer the stale claim to the eventual lane; replace unrelated global scans with canonical inode/mapping indexes, not a second cache |
 
-Critical KI-1265 is claimed by B3765. High-severity correctness dependencies outrank all performance rows. A keyword match in the global ledger is not ext4 ownership; reproduce and route the failing boundary first.
+Critical KI-1265 is fixed by B3765 source `49f44b3`. High-severity correctness dependencies outrank all performance rows. A keyword match in the global ledger is not ext4 ownership; reproduce and route the failing boundary first.
 
 ## Feature and coverage matrix
 
