@@ -52,6 +52,7 @@ pub use crate::mntns::{
 mod anon;
 mod cleanup;
 pub use cleanup::{drain_delayed_mounts, set_mount_cleanup_hooks};
+pub(crate) use cleanup::drain_delayed_mounts_count;
 mod pin;
 pub use pin::MountPin;
 pub use anon::{anon_ns_root, create_anon_mount, create_anon_mount_with_source, create_ns_mount, dissolve_anon, graft_anon_mount_at};

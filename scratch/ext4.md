@@ -1,16 +1,17 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `4f06c6927`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `b2073fd5a`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 implementation lane is active. D1558 owns only this plan reconciliation. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes B3763 delayed-allocation block accounting through `b2073fd5a`. B3764 has fixed the VFS hosted-cleanup qualification dependency on its candidate branch; it changes no ext4 data or production cleanup owner. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
 | DONE | D1558-ext4-stability-plan | Reconcile plan, case inventory and live issue routing | Current main and CSV inspected; no production edit |
-| OPEN | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; final SMP=2 evidence remains |
-| OPEN | UNCLAIMED | E4-08 performance | Correctness, coverage classification and E4-10 precede implementation |
+| FIXED / CANDIDATE | B3764-vfs-hosted-cleanup-drain | KI-1256 VFS qualification dependency | One explicit quiescence boundary drives the existing deferred file then mount owners; nine previously red targets plus a fixed-point callback control pass |
+| EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
+| OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
 ## Stability contract
 
@@ -29,14 +30,14 @@ Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 impl
 |---|---|---:|---|---|
 | DONE | D1558-ext4-stability-plan | 0 | Reconcile current plan, E4 rows, live issues and case counts | Plan names every current owner and gap; no archived or stale row presented as live |
 | DONE | B3754-timer-arm-ledger-reconcile | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Stale duplicate of KI-0036; current owner and hosted positive control pass; no new implementation |
-| OPEN | UNCLAIMED | 2 | Close E4-10 with final SMP=2 x86_64 and AArch64 evidence | All focused integration checks green; one final concurrent both-architecture boot reaches the same marker |
+| DONE / CANDIDATE | B3764-vfs-hosted-cleanup-drain | 2 | Close KI-1256 VFS qualification dependency | Existing deferred owners reach quiescence without synchronous Drop, a new worker, registry, lock or duplicated cleanup state; all affected targets and both target checks green |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | OPEN | UNCLAIMED | 5 | Classify and represent all 283 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |
-| BLOCKED-BY-8 | UNCLAIMED | 9 | Final stability/performance qualification | Zero unmapped applicable contracts, zero unexplained test failures, no reproducible ext4 blocker/critical/high defect, both arches green, matched uninstrumented reference/Oxide repeats |
+| BLOCKED-BY-8 | UNCLAIMED | 9 | E4-10 final SMP=2 evidence and final qualification | One final concurrent both-architecture boot after the integrated performance candidate; zero unmapped applicable contracts, unexplained failures or reproducible blocker/critical/high defects; matched uninstrumented reference/Oxide repeats |
 
 
 ## Completed work — retained evidence
@@ -45,6 +46,7 @@ Completed cohort details and intermediate controls moved to [closed cohort evide
 
 | Status | Branch | Completed owner / issue | Fixing source / evidence |
 |---|---|---|---|
+| FIXED / MERGED | B3763-ext4-delalloc-st-blocks | Resident and delayed-allocation `st_blocks`; KI-1260/KI-1261 | Merge `b2073fd5a`. Regular-file stat reports persistent `i_blocks` plus the canonical delayed reservation. Conversion publishes changed inode blocks before removing that reservation; no size-derived fallback, second cache or per-block lock. Focused accounting/writeback/quota controls, 618 ext4 library tests, 182 hosted crates and both target checks pass. |
 | IMPLEMENTED / INTEGRATION PASS | B3726-ext4-remount-lifecycle | VFS dirty-inode and final-unmount ownership; KI-1178 | Source `292921e55`. Private ext4 dirty registry, dirty self-pin and Drop finalizers removed. VFS `s_wb` owns dirty inode lifetime and mapping writeback; final active-super release owns sync, logical-count eviction and ext4 `put_super`. Linked ext4 inode eviction discards page cache; unlinked eviction additionally frees blocks/inode. 64 focused lifecycle/writeback/persistence checks and both kernel target checks pass; final ARM/x86 smoke reached responsive userspace on attempt1. Smoke does not qualify clean shutdown or retained media because the harness killed both guests after ignored ACPI power-button requests. No full-suite or performance claim. |
 | FIXED / MERGED | B3707-ext4-external-journal | External-journal second-device lifecycle; KI-0094 slice | ecfe5bd30, PR7696, merged in 4533d4cf3. One canonical registry claim and one internal-or-external log map; external feature/checksum/UUID/geometry/user validation; journal I/O and barriers separated from filesystem home I/O; explicit override persisted after load. Focused external boundary 3/3, internal checkpoint 1/1, remount admission 1/1, red/green device-routing control, both kernel checks and both smoke arches pass. |
 | FIXED / MERGED | B3708-ext4-fscrypt-options | Shared fscrypt owner before ext4 integration; KI-0094 slice | 12641dc0c, PR7697, merged in b20a56b93. Extracts the existing F2FS-private policy/context/key/name/content/inline machinery into `crates/kernel/fscrypt`; F2FS consumes that owner by re-export. Filesystem-specific inode/name/subblock capabilities and context-storage hooks stay in each filesystem. Existing vectors 121/121 and live encrypted-directory cases 10/10 pass; removing the re-export makes 40 production references fail to compile; both kernel targets and both smoke arches pass. |
@@ -239,4 +241,4 @@ Test economy: first add one fault-sensitive reproduction for each missing contra
 
 ## Latest recorded performance boundary
 
-No matched timing run exists for current merged main `4f06c6927`. The latest B3657 survey predates this merge and contains 16 operation shapes. It records open+close 1.92x, named stat 1.41x, pread4KiB 3.61x, pwrite4KiB 3.17x, nullwritev 6.70x, madvise 3.90x, message pair 3.33x and empty poll 2.97x Linux time. Complete timings: `scratch/B3657-syscall-survey.csv`. No measured 1:1 claim. Descriptor-local reads prove bounded metadata work only.
+No matched timing run exists for current merged main `b2073fd5a`. The latest B3657 survey predates this merge and contains 16 operation shapes. It records open+close 1.92x, named stat 1.41x, pread4KiB 3.61x, pwrite4KiB 3.17x, nullwritev 6.70x, madvise 3.90x, message pair 3.33x and empty poll 2.97x Linux time. Complete timings: `scratch/B3657-syscall-survey.csv`. No measured 1:1 claim. Descriptor-local reads prove bounded metadata work only.

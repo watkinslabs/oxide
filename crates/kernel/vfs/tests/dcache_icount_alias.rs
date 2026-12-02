@@ -152,5 +152,6 @@ fn open_file_blocks_eviction_on_dentry_drop() {
     assert_eq!(ino.i_count(), 1, "only the open-file hold remains");
 
     drop(file); // last hold (file close) → iput → 1 → 0 → evict
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(sb.ilookup(22).is_none(), "file close evicts the unlinked inode");
 }

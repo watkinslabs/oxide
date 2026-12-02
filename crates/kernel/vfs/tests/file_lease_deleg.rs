@@ -340,9 +340,11 @@ fn read_only_opens_are_counted_on_the_inode() {
     assert!(!w.holds_read_ref());
     assert_eq!(ino.readcount(), 2, "a read-write open is not a reader");
     drop(b);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.readcount(), 1, "the count follows the description, not the read");
     drop(a);
     drop(w);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.readcount(), 0, "every reference released at close");
 }
 
@@ -361,6 +363,7 @@ fn an_exclusive_lease_needs_sole_tenancy_including_readers() {
     assert!(!requester.lease_open_conflict(F_RDLCK),
             "a shared lease is still fine beside that reader");
     drop(other);
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(!requester.lease_open_conflict(F_WRLCK), "sole tenancy restored at close");
 }
 

@@ -124,6 +124,7 @@ fn last_umount_runs_put_super() {
     let sb = m.sb(); // hold a strong ref so we can observe post-umount teardown
     assert!(sb.s_root().is_some(), "s_root present before umount");
     assert_eq!(common::unregister("/sb_pu"), 1, "umount detached one mount");
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(sb.s_root().is_none(),
         "put_super cleared s_root on last umount (deterministic teardown)");
 }

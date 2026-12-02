@@ -171,6 +171,7 @@ fn blockdev_open_file_and_final_release_are_paired() {
     drop(file);
     assert_eq!(ops.releases.load(Ordering::Acquire), 0, "dup shares one open file description");
     drop(duplicate);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ops.releases.load(Ordering::Acquire), 1, "final fput releases exactly once");
     vfs::unregister_blkdev(205);
 }
@@ -305,6 +306,7 @@ fn opened_chrdev_keeps_its_driver_after_registry_replacement() {
     table.close(fd).unwrap();
     assert_eq!(first.releases.load(Ordering::Acquire), 0);
     drop(file);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(first.releases.load(Ordering::Acquire), 1);
     assert_eq!(replacement.releases.load(Ordering::Acquire), 0);
     vfs::unregister_chrdev(MAJOR);

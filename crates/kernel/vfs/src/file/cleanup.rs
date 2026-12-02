@@ -20,4 +20,6 @@ pub(super) fn new_link() -> Link<File> { DELAYED.new_link() }
 pub(super) fn retire(file: Arc<File>) { DELAYED.retire(file); }
 
 /// Drain one detached batch of final file puts in process context. # C: O(batch teardown)
-pub fn drain_delayed_files() { DELAYED.drain(File::finish_fput); }
+pub fn drain_delayed_files() { drain_delayed_files_count(); }
+
+pub(crate) fn drain_delayed_files_count() -> usize { DELAYED.drain(File::finish_fput) }
