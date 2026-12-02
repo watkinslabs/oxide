@@ -70,6 +70,14 @@ pub fn check_unlink_leaf_kind(last: LastKind) -> Result<(), Errno> {
     if last == LastKind::Norm { Ok(()) } else { Err(Errno::Eisdir) }
 }
 
+/// `filename_rmdir` / `filename_unlinkat` victim lookup: the exclusive
+/// lookup under the locked parent turns a negative dentry into `ENOENT` before
+/// the trailing-slash, LSM, `may_delete` and filesystem steps run, so no
+/// backend ever answers for a name that is absent. # C: O(1)
+pub fn check_remove_victim_exists(exists: bool) -> Result<(), Errno> {
+    if exists { Ok(()) } else { Err(Errno::Enoent) }
+}
+
 /// `filename_unlinkat`'s trailing-slash rule, applied AFTER the victim has
 /// been found ("Why not before? Because we want correct error value"): `foo/`
 /// asserts `foo` is a directory, so a directory victim reports the `unlink`

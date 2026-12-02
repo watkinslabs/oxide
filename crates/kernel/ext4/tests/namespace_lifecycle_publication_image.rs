@@ -57,3 +57,11 @@ fn failed_rmdir_parent_preparation_preserves_name_and_both_counts() {
     assert_eq!(m.read_inode(2).unwrap(), parent);
     assert_eq!(m.read_inode(ino).unwrap(), child);
 }
+
+#[test]
+fn removing_an_absent_name_is_enoent_at_the_inode_operation() {
+    let (_fs, sb) = mounted();
+    let root = sb.s_root_inode().unwrap();
+    assert!(matches!(root.unlink_child("absent"), Err(vfs::VfsError::Enoent)));
+    assert!(matches!(root.rmdir("absent"), Err(vfs::VfsError::Enoent)));
+}

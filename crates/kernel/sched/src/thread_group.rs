@@ -199,6 +199,9 @@ pub struct ThreadGroup {
     group_exit_code: AtomicI32,
     /// NT process exit code (`nt_exit`), independent of the Linux status.
     pub nt_exit_code: crate::nt_exit::ProcessExitCode,
+    /// NT process-object signal: completed by `finish_exit` when the last
+    /// thread retires, never by the leader alone (`nt_termination`).
+    pub nt_process_done: crate::nt_termination::NtCompletion,
     /// Linux `signal_struct::group_stop_count` — how many threads of this
     /// process still owe the group stop in progress a stop. Seeded when the
     /// stop is initiated and decremented by each thread as it parks; the one
@@ -334,6 +337,7 @@ impl ThreadGroup {
             nt_sched: Spinlock::new(crate::nt::NtProcessState::new()),
             group_exit_code: AtomicI32::new(GROUP_EXIT_UNSET),
             nt_exit_code: crate::nt_exit::ProcessExitCode::new(),
+            nt_process_done: crate::nt_termination::NtCompletion::new(),
             group_stop_count: AtomicU32::new(0),
             stop_stopped: AtomicBool::new(false),
             shared_pending: AtomicU64::new(0),

@@ -21,15 +21,12 @@ fn return_previous_is_explicit_and_get_masks_fields() {
 }
 
 #[test]
-fn track_input_is_ignored_and_live_tracking_controls_get_output() {
+fn track_input_is_ignored_and_an_untracked_bar_reports_its_position() {
     let mut state = ScrollState::new();
     state.apply(INFO).unwrap();
-    assert_eq!(state.track_pos, 0);
-    state.tracking = true;
-    state.track_pos = 77;
     let mut get = ScrollInfo { cb_size: SCROLLINFO_BYTES as u32, mask: SIF_TRACKPOS, min: 0, max: 0, page: 0, pos: 0, track_pos: 0 };
     state.fill(&mut get).unwrap();
-    assert_eq!(get.track_pos, 77);
+    assert_eq!(get.track_pos, 91);
 }
 
 #[test]

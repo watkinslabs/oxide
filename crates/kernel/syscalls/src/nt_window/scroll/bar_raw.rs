@@ -1,6 +1,7 @@
 //! Scrollbar visibility, arrow enabling and the accessibility snapshot
 //! (`NtUserShowScrollBar`, `NtUserEnableScrollBar`, `NtUserGetScrollBarInfo`).
 use ipc::win32_window::{ESB_DISABLE_BOTH, SB_BOTH, SB_CTL, SB_HORZ, SB_VERT};
+use ipc::win32_window::scroll_owner::SCROLLBARINFO_BYTES;
 #[cfg(test)]
 use ipc::win32_window::ESB_DISABLE_LTUP;
 
@@ -59,6 +60,21 @@ pub(crate) const fn control_window_enabled(bar: i32, flags: u32) -> Option<bool>
     if bar != SB_CTL { return None; }
     match flags { ESB_DISABLE_BOTH => Some(false), 0 => Some(true), _ => None }
 }
+
+/// One filled `SCROLLBARINFO`: size, screen rectangle, thumb extent, thumb
+/// top and bottom, a reserved word, then the six part states. # C: O(1)
+pub(crate) fn encode_info(info: ipc::win32_window::scroll_info::ScrollBarInfo) -> [u8; SCROLLBARINFO_BYTES] {
+    let mut bytes = [0u8; SCROLLBARINFO_BYTES];
+    let r = info.rect;
+    let words = [SCROLLBARINFO_BYTES as i32, r.left, r.top, r.right, r.bottom, info.thumb_size, info.thumb_top, info.thumb_bottom, 0];
+    for (index, value) in words.into_iter().chain(info.states.into_iter().map(|state| state as i32)).enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// Whether a caller's record names the one size the call accepts. # C: O(1)
+pub(crate) const fn info_size_valid(size: u32) -> bool { size == SCROLLBARINFO_BYTES as u32 }
 
 #[cfg(test)]
 #[path = "tests/bar_raw.rs"]

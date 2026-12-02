@@ -87,12 +87,30 @@ pub(crate) fn track_mouse_event_for(flags: u32, hwnd: u64, hover: u32, report: i
         TrackAction::Track(record) => {
             if let Some(id) = stored.hwnd { owner::kill_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE); }
             owner::set_mouse_tracking_for_current(record);
+            owner::anchor_mouse_tracking_for_current(window);
             if let Some(id) = record.hwnd {
                 owner::set_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE, record.hover_time);
             }
             TRUE
         }
     }
+}
+
+/// The hover timer's WM_SYSTIMER as DispatchMessage takes it: post the leave
+/// and hover messages the tick decides and stop the timer when nothing is
+/// tracked any more. Every other system timer is the window's. # C: O(N_windows + N_queues)
+pub(crate) fn dispatch_system_timer(hwnd: u64, id: u64) -> Option<u64> {
+    if id != SYSTEM_TIMER_TRACK_MOUSE { return None; }
+    let window = owner::window_id(hwnd)?;
+    let hover = {
+        let p = ipc::win32_sysparams::parameters().lock();
+        let word = |action| ipc::win32_sysparams::slot_of_get(action).map_or(0, |slot| p.raw(slot));
+        (word(ipc::win32_sysparams::action::GET_MOUSE_HOVER_WIDTH), word(ipc::win32_sysparams::action::GET_MOUSE_HOVER_HEIGHT))
+    };
+    let Some(tick) = owner::mouse_tracking_tick_for_current(window, hover) else { return Some(0); };
+    for (target, message, wparam, lparam) in tick.posts { let _ = owner::post_message_for_current(target.raw() as u64, message, wparam, lparam); }
+    if let Some(stopped) = tick.stop { owner::kill_system_timer_for_current(stopped.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE); }
+    Some(0)
 }
 
 /// # C: O(1)

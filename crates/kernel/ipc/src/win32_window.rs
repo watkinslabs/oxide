@@ -73,6 +73,7 @@ pub use redraw::PaintChildren;
 pub use caret::{CaretPattern, CaretImage, CaretState, CaretTransition, CaretCommit, CaretError, CARET_SOLID_XOR, CARET_GRAY_XOR};
 pub use scroll::owner as scroll_owner;
 pub use scroll::track as scroll_track;
+pub use scroll::info as scroll_info;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
 pub use extra::{OwnedWindow, WindowExtra, LongPtrError};
@@ -133,7 +134,7 @@ pub mod thread_input;
 pub use thread_input::{AttachError, ThreadInputs};
 #[path = "win32_window/mouse_track.rs"]
 pub mod mouse_track;
-pub use mouse_track::{track_action, MouseTracking, MouseTracks, TrackAction, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
+pub use mouse_track::{track_action, MouseTracking, MouseTracks, TrackAction, TrackTick, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
 #[path = "win32_window/rawinput.rs"]
 pub mod rawinput;
 #[path = "win32_window/msg_time.rs"]

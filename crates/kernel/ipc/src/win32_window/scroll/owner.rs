@@ -2,6 +2,7 @@
 //! `scroll: [ScrollState; 2]` to `OwnedWindow`; these helpers keep all state
 //! attached to that lifetime.
 
+use super::track::ScrollHit;
 use super::super::{OwnedWindow, ScrollError, ScrollInfo, ScrollOutcome, ScrollState, WindowId, WindowManager, WindowError, SB_CTL, SB_HORZ, SB_VERT};
 
 const WS_HSCROLL: u32 = 0x0010_0000;
@@ -95,11 +96,17 @@ pub const STATE_SYSTEM_PRESSED: u32 = 0x0000_0008;
 
 /// Per-part accessibility state a scrollbar reports. `bar` is the whole bar;
 /// the remaining entries are the top arrow, the page-up region, the thumb,
-/// the page-down region and the bottom arrow, in that order.
+/// the page-down region and the bottom arrow, in that order. `pressed` is the
+/// tracked part when this bar's orientation is tracked under capture.
 /// # C: O(1)
-pub fn scrollbar_states(state: ScrollState, bar: i32, styled_visible: bool, control_enabled: bool)
+pub fn scrollbar_states(state: ScrollState, bar: i32, styled_visible: bool, control_enabled: bool, pressed: ScrollHit)
     -> [u32; SCROLLBAR_STATE_PARTS] {
     let mut parts = [0u32; SCROLLBAR_STATE_PARTS];
+    let part = match pressed {
+        ScrollHit::Nowhere => None, ScrollHit::TopArrow => Some(1), ScrollHit::TopRect => Some(2),
+        ScrollHit::Thumb => Some(3), ScrollHit::BottomRect => Some(4), ScrollHit::BottomArrow => Some(5),
+    };
+    if let Some(part) = part { parts[part] |= STATE_SYSTEM_PRESSED; }
     if bar != super::super::SB_CTL && !styled_visible { parts[0] |= STATE_SYSTEM_INVISIBLE; }
     if state.min >= state.max - (state.page - 1).max(0) {
         parts[0] |= if parts[0] & STATE_SYSTEM_INVISIBLE == 0 { STATE_SYSTEM_UNAVAILABLE } else { STATE_SYSTEM_OFFSCREEN };
@@ -113,6 +120,22 @@ pub fn scrollbar_states(state: ScrollState, bar: i32, styled_visible: bool, cont
 }
 
 impl WindowManager {
+    /// Record whether the nonclient paint drew a standard bar inside the
+    /// clip; a scrollbar control has no such record. # C: O(N_windows)
+    pub fn set_standard_scroll_painted(&mut self, window: WindowId, bar: i32, painted: bool) {
+        let Some(index) = index(bar) else { return; };
+        if let Some((_, owned)) = self.windows.iter_mut().find(|(candidate, _)| *candidate == window) { owned.scroll[index].painted = painted; }
+    }
+
+    /// A `WM_NCPAINT` about to be sent leaves each styled bar not yet painted.
+    /// # C: O(N_windows)
+    pub fn clear_standard_scroll_painted(&mut self, window: WindowId) {
+        let Some(style) = self.get(window).map(|record| record.style) else { return; };
+        for bar in [SB_HORZ, SB_VERT] {
+            if style_bit(bar).is_some_and(|bit| style & bit != 0) { self.set_standard_scroll_painted(window, bar, false); }
+        }
+    }
+
     /// Store one bar's arrow-disable flags and report whether they changed.
     /// # C: O(N_windows)
     pub fn set_scroll_flags(&mut self, window: WindowId, bar: i32, flags: u32) -> Result<bool, ScrollError> {

@@ -1,17 +1,15 @@
-//! Native scrollbar procedure; KI-0885 retains the still-unimplemented messages.
+//! Native scrollbar procedure: every scrollbar message, the rest to the default procedure.
 use alloc::sync::Arc;
 use ipc::win32_window::{WindowId, WindowRect, WM_PAINT, WM_SETCURSOR, WM_LBUTTONDOWN};
 use ipc::win32_window::hardware::WM_LBUTTONDBLCLK;
 use ipc::win32_window::{WM_KEYDOWN,WM_KEYUP,WM_SETFOCUS,WM_KILLFOCUS};
 use crate::nt_window::{GUI, position};
 use super::proc_abi::*;
-const STATUS_NOT_IMPLEMENTED: u64 = 0xc0000002;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000000d;
 const MOVE_FLAGS: u32 = 0x0004 | 0x0008 | 0x0010;
 const CREATE_PREFIX_BYTES: usize = 52;
 
-/// None delegates to the existing default-procedure path. Missing control
-/// messages remain explicit failures until their owned continuations are wired.
+/// None delegates to the existing default-procedure path.
 /// # C: O(windows + selected operation); # Sleeps: yes
 pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> Option<u64> {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return Some(0); };
@@ -40,8 +38,13 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> 
             Some(super::control_input::sizegrip_click(parent, ex_style, lparam)),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { super::track_live::track_control(hwnd, lparam); Some(0) }
         message if ipc::win32_window::scroll_track::TRACK_MESSAGES.contains(&message) => { super::track_live::control_event(hwnd, message, lparam); Some(0) }
+        WM_GETOBJECT => get_object(lparam),
+        SBM_SETRANGE | SBM_SETRANGEREDRAW => Some(super::control_set::set_range(hwnd, wparam, lparam, message == SBM_SETRANGEREDRAW)),
+        SBM_SETPOS => Some(super::control_set::set_pos(hwnd, wparam, lparam)),
+        SBM_SETSCROLLINFO => Some(super::control_set::set_info(hwnd, lparam, wparam != 0)),
+        SBM_GETSCROLLBARINFO => Some(super::bar_live::fill_info(hwnd, ipc::win32_window::SB_CTL, lparam)),
+        SBM_ENABLE_ARROWS => Some(super::control_set::enable_arrows(hwnd, wparam)),
         message if RESERVED_MESSAGES.contains(&message) => Some(0),
-        message if PENDING_MESSAGES.contains(&message) => { trace_missing(hwnd, message); Some(STATUS_NOT_IMPLEMENTED) }
         _ => None,
     }
 }
@@ -66,12 +69,4 @@ fn create(hwnd: u64, pointer: u64) -> u64 {
     // WM_CREATE answers 0 whether or not the aligning position succeeded.
     let _ = position::position_apply_for_current(request);
     0
-}
-fn trace_missing(hwnd: u64, message: u32) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static LEFT: AtomicU32 = AtomicU32::new(16);
-    if LEFT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_err() { return; }
-    klog::write_raw(b"[WINDOWS-SCROLL-PROC-UNHANDLED] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" msg="); klog::write_hex_u64(message as u64); klog::write_raw(b"
-");
 }

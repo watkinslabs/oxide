@@ -92,7 +92,7 @@ mod system_pen;
 pub use system_pen::SystemPens;
 #[path = "win32_gdi/scrollbar.rs"]
 mod scrollbar;
-pub use scrollbar::{ScrollMetrics, ScrollColors, ScrollPart, ScrollDrawOutcome, ScrollLayout, scrollbar_layout};
+pub use scrollbar::{ScrollMetrics, ScrollColors, ScrollPart, ScrollDrawOutcome, ScrollLayout, scrollbar_layout, dragged_thumb_pos};
 pub use system_brush::{SystemBrushes, SystemColor, SystemColorTable, SYSTEM_COLOR_COUNT};
 #[path = "win32_gdi/system_color_registry.rs"]
 pub mod system_color_registry;

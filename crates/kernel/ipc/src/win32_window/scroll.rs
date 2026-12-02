@@ -22,10 +22,12 @@ pub struct ScrollInfo { pub cb_size: u32, pub mask: u32, pub min: i32, pub max: 
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ScrollState {
-    pub min: i32, pub max: i32, pub page: i32, pub pos: i32, pub track_pos: i32,
-    pub tracking: bool, pub visible: bool,
+    pub min: i32, pub max: i32, pub page: i32, pub pos: i32, pub visible: bool,
     /// `ESB_*` arrow-disable flags this bar carries.
     pub flags: u32,
+    /// A standard bar the default nonclient paint last drew inside the clip;
+    /// hover feedback repaints only such a bar. Cleared before `WM_NCPAINT`.
+    pub painted: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -49,7 +51,7 @@ impl ScrollInfo {
 impl Default for ScrollState { fn default() -> Self { Self::new() } }
 
 impl ScrollState {
-    pub const fn new() -> Self { Self { min: 0, max: 0, page: 0, pos: 0, track_pos: 0, tracking: false, visible: false, flags: ESB_ENABLE_BOTH } }
+    pub const fn new() -> Self { Self { min: 0, max: 0, page: 0, pos: 0, visible: false, flags: ESB_ENABLE_BOTH, painted: false } }
 
     pub fn apply(&mut self, info: ScrollInfo) -> Result<i32, ScrollError> {
         Ok(self.apply_for_bar(SB_VERT, info, false)?.result)
@@ -103,9 +105,8 @@ impl ScrollState {
         if info.mask & SIF_PAGE != 0 { info.page = self.page.max(0) as u32; }
         if info.mask & SIF_POS != 0 { info.pos = self.pos; }
         if info.mask & SIF_RANGE != 0 { info.min = self.min; info.max = self.max; }
-        if info.mask & SIF_TRACKPOS != 0 && info.cb_size == SCROLLINFO_BYTES as u32 {
-            info.track_pos = if self.tracking { self.track_pos } else { self.pos };
-        }
+        // The tracked window's dragged value replaces this in the owner.
+        if info.mask & SIF_TRACKPOS != 0 && info.cb_size == SCROLLINFO_BYTES as u32 { info.track_pos = self.pos; }
         Ok(info.mask & SIF_ALL != 0)
     }
 }
@@ -117,6 +118,8 @@ pub mod control;
 
 #[path = "scroll/owner.rs"]
 pub mod owner;
+#[path = "scroll/info.rs"]
+pub mod info;
 
 #[path = "scroll/track.rs"]
 pub mod track;

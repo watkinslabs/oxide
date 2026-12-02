@@ -4,7 +4,6 @@ use super::bar_raw::*;
 use super::{sink, ScrollActionSink};
 use alloc::sync::Arc;
 use ipc::win32_window::{SB_CTL, SB_HORZ, SB_VERT};
-use ipc::win32_window::scroll_owner::{scrollbar_states, SCROLLBARINFO_BYTES};
 
 const SW_HIDE: u32 = 0;
 const SW_SHOW: u32 = 5;
@@ -73,9 +72,19 @@ pub(super) fn store_flags(hwnd: u64, bar: i32, flags: u32) -> bool {
     entry.state.set_scroll_flags(window, bar, flags).is_ok()
 }
 
+/// The nonclient raster drew this standard bar inside the clip.
+/// # C: O(processes + windows)
+pub(crate) fn note_painted(hwnd: u64, bar: i32) {
+    let Some(window) = u32::try_from(hwnd).ok().and_then(ipc::win32_window::WindowId::from_raw) else { return; };
+    let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return; };
+    let mut entries = GUI.lock();
+    let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
+    entry.state.set_standard_scroll_painted(window, bar, true);
+}
+
 /// Store the arrow-disable flags; a request that changes nothing reports so.
 /// # C: O(N_windows); # Sleeps: yes
-fn enable(hwnd: u64, bar: i32, flags: u32) -> u64 {
+pub(crate) fn enable(hwnd: u64, bar: i32, flags: u32) -> u64 {
     let other_matched = if bar == ipc::win32_window::SB_BOTH {
         let matched = stored_flags(hwnd, SB_VERT) == Some(flags);
         if !store_flags(hwnd, SB_VERT, flags) { return 0; }
@@ -93,43 +102,34 @@ fn enable(hwnd: u64, bar: i32, flags: u32) -> u64 {
     1
 }
 
-/// Fill one `SCROLLBARINFO`: the bar's screen rectangle, its arrow and thumb
-/// metrics, and the accessibility state of each part.
+/// Fill one `SCROLLBARINFO` from the canonical bar owner; a client object
+/// id is answered by the scrollbar window itself.
 /// # C: O(N_windows); # Sleeps: yes
-// Accessibility snapshots and copyout buffers must not enlarge the ShowWindow dispatch frame.
-#[inline(never)]
 fn info(hwnd: u64, id: i32, output: u64) -> u64 {
     if defers_to_control(id) {
         return send::send_for_current(hwnd, SBM_GETSCROLLBARINFO, 0, output);
     }
     let Some(bar) = info_bar(id) else { return 0; };
-    if output == 0 || uaccess::get_user_u32(output).ok() != Some(SCROLLBARINFO_BYTES as u32) { return 0; }
-    let Some(context) = crate::nt_window::nonclient_scroll_context_for_current(hwnd) else { return 0; };
-    let Ok(Some(bounds)) = crate::nt_gdi::nonclient_scroll::bounds(context, bar) else { return 0; };
+    fill_info(hwnd, bar, output)
+}
+
+/// `SBM_GETSCROLLBARINFO`, and the standard bars of `NtUserGetScrollBarInfo`.
+/// The record is checked for size before anything is computed.
+/// # C: O(N_windows); # Sleeps: usercopy
+// Accessibility snapshots and copyout buffers must not enlarge the ShowWindow dispatch frame.
+#[inline(never)]
+pub(crate) fn fill_info(hwnd: u64, bar: i32, output: u64) -> u64 {
+    if output == 0 || !uaccess::get_user_u32(output).is_ok_and(info_size_valid) { return 0; }
     let Some(window) = u32::try_from(hwnd).ok().and_then(ipc::win32_window::WindowId::from_raw) else { return 0; };
-    let (state, visible, enabled, origin) = {
+    let metric = |index| ipc::win32_gdi::system_metric_default(index).unwrap_or(0);
+    let (cx, cy) = (metric(super::proc_abi::SM_CXVSCROLL), metric(super::proc_abi::SM_CYHSCROLL));
+    let filled = {
         let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
         let entries = GUI.lock();
         let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
-        let Ok(state) = entry.state.owned_scroll_state(window, bar) else { return 0; };
-        let Some(record) = entry.state.get(window) else { return 0; };
-        let Some(rect) = entry.state.rect(window) else { return 0; };
-        (state, state.visible, record.is_visible(), rect)
+        entry.state.scroll_bar_info(window, bar, cx, cy, super::proc_abi::DPI)
     };
-    let vertical = bar == SB_VERT;
-    let length = if vertical { bounds.bottom - bounds.top } else { bounds.right - bounds.left };
-    let Ok(layout) = ipc::win32_gdi::scrollbar_layout(length, state, context.metrics) else { return 0; };
-    let mut bytes = [0u8; SCROLLBARINFO_BYTES];
-    let mut put = |offset: usize, value: i32| bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    put(0, SCROLLBARINFO_BYTES as i32);
-    put(4, bounds.left + origin.left); put(8, bounds.top + origin.top);
-    put(12, bounds.right + origin.left); put(16, bounds.bottom + origin.top);
-    put(20, layout.arrow_size);
-    put(24, layout.thumb_pos);
-    put(28, layout.thumb_pos + layout.thumb_size);
-    for (index, value) in scrollbar_states(state, bar, visible, enabled).into_iter().enumerate() {
-        bytes[36 + index * 4..40 + index * 4].copy_from_slice(&value.to_le_bytes());
-    }
-    if uaccess::copy_to_user(output, &bytes).is_err() { return 0; }
+    let Ok(filled) = filled else { return 0; };
+    if uaccess::copy_to_user(output, &encode_info(filled)).is_err() { return 0; }
     1
 }

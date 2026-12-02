@@ -6,7 +6,7 @@ use syscall::{nt::{NtCall, NtService}, SyscallArgs};
 pub(crate) mod pfn;
 pub(crate) mod metrics;
 pub(crate) mod hwnd_call;
-mod msg_filter;
+pub(crate) mod msg_filter;
 pub(crate) mod no_param;
 pub(crate) mod one_param;
 pub(crate) mod two_param;
@@ -64,7 +64,7 @@ mod create_context;
 mod create_abi;
 mod raw_class;
 #[cfg(target_os = "oxide-kernel")]
-mod raw_callback;
+pub(crate) mod raw_callback;
 #[path = "nt_wine_window/raw_gather.rs"]
 pub(crate) mod raw_gather;
 pub(crate) mod raw_args;
@@ -310,7 +310,6 @@ fn get_class_info_ex(args: &[u64; 17]) -> u64 {
 
 #[cfg(target_os = "oxide-kernel")]
 fn translate_raw_message(pointer: u64) -> u64 {
-    const WM_KEYDOWN: u32 = 0x0100;
     const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
     if pointer == 0 { return STATUS_INVALID_PARAMETER; }
     // The first 32 bytes of the x86-64 Windows MSG are the stable fields
@@ -321,6 +320,14 @@ fn translate_raw_message(pointer: u64) -> u64 {
     let message = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
     let wparam = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
     let lparam = i64::from_le_bytes(bytes[24..32].try_into().unwrap());
+    translate_message(hwnd, message, wparam, lparam)
+}
+
+/// TranslateMessage of one retrieved message, the ordinal's and every kernel
+/// modal loop's. # C: O(1) plus the post
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn translate_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> u64 {
+    const WM_KEYDOWN: u32 = 0x0100;
     if crate::nt_compositor::monitors_current().is_some() {
         // Desktop text already carries the active XKB layout's translation.
         // Reapplying the legacy US-key conversion would duplicate every WM_CHAR

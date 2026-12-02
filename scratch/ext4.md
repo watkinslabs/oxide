@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `7ac712853`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes C1606's 12 mapped super-test registrations, B3799's indirect-bitmap ceiling and C1607's five sysfs mappings. B3804 implements the live readahead/reserve/error-injection controls and delayed-allocation diagnostic from KI-1326; KI-1327 and KI-1328 own surfaces that require missing allocator/rate-limit consumers or journal/retry mechanisms. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes C1606's 12 mapped super-test registrations, B3799's indirect-bitmap ceiling and C1607's five sysfs mappings. B3804 implements the live readahead/reserve/error-injection controls and delayed-allocation diagnostic from KI-1326; KI-1333 and KI-1334 own surfaces that require missing allocator/rate-limit consumers or journal/retry mechanisms. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Merged main includes C1606's 12 mapped super-test registrations, B3799's indirec
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | 5b | Represent all 12 superblock lifecycle registrations (KI-1306) | Twelve mapped, zero unmapped; real-media failure controls cover applicable admission boundaries; generator and CSV agree |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | 5b | Complete max-size mapping and close KI-1322 | Legacy writes clamp at the final addressable byte; writes and setattr beyond it return EFBIG; extent inodes retain the extent ceiling |
 | FIXED / SOURCE 3f8bc0d95 | C1607-ext4-sysfs-coverage | 5c | Represent all five sysfs registrations (KI-1325) | Five mapped, zero unmapped; existing publication and live-value controls pass; missing surface stays explicit as KI-1326 |
-| FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | 5c | Close KI-1326 without inert sysfs files | Writable callbacks reach canonical readahead/reserve/error owners; delayed count covers reserve and writeback; missing-consumer surfaces remain explicit as KI-1327/KI-1328 |
+| FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | 5c | Close KI-1326 without inert sysfs files | Writable callbacks reach canonical readahead/reserve/error owners; delayed count covers reserve and writeback; missing-consumer surfaces remain explicit as KI-1333/KI-1334 |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
