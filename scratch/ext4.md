@@ -120,6 +120,7 @@ Current CSV inventory: 1,009 Oxide hosted entries, 350 ext4 KUnit registrations 
 |---|---|---|---|---|
 | FIXED / RECONCILED | B3754-timer-arm-ledger-reconcile | E4-10 scheduler/clockevent dependency | KI-0045 | Duplicate of fixed KI-0036; architecture clockevent owns arm success and retry, with no scheduler armed-state cache |
 | FIXED / RECONCILED | B3755-ext4-dconf-eio-reconcile | Historical dconf write EIO | KI-0299 | Canonical frame-store writeback and remount controls detect lost persistence; historical fixing source remains unattributed |
+| FIXED / RECONCILED | B3756-ext4-owned-read-reconcile | Historical owned-request boot failure | KI-0309 | Canonical device-owned queue supports concurrent ext4 reads; retired synchronous turnstile shape fails the focused control |
 | OPEN | UNCLAIMED | Journal and fsync cost | KI-0303, KI-0365, KI-0994 | After E4-10 and correctness closure; unify running transaction, checkpoint and clean-fsync decisions rather than add batching beside them |
 | OPEN | UNCLAIMED | Directory/syscall performance | KI-0033, KI-0035, KI-0039, KI-0993 | Matched attribution before edits; preserve one dentry/inode/metadata owner |
 | OPEN | UNCLAIMED | File-description construction | KI-1068 | Remove avoidable allocations without weakening stable File identity or final-release ownership |
