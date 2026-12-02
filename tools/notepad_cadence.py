@@ -8,6 +8,8 @@ well under a millisecond. The only way to tell the two apart is to type the
 same number of characters several ways in one run and compare the timestamps
 the guest stamps on its own message retrievals.
 
+The retrieval line is written only by a kernel built with `debug-wintrace`.
+
 Phases are separated by a deliberate idle gap, so segmentation is by gap and
 not by a count that a stray retrieval would shift.
 """

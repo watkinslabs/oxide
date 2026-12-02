@@ -48,8 +48,7 @@ impl GdiManager {
         // moves it; the pixel format likewise outlives the level that saw it.
         let vis_rect = state.attr.vis_rect;
         let pixel_format = state.attr.pixel_format;
-        let kind = state.attr.kind;
-        state.attr = DcAttr { vis_rect, pixel_format, kind, save_level: level as u32 - 1, ..restored.attr };
+        state.attr = DcAttr { vis_rect, pixel_format, save_level: level as u32 - 1, ..restored.attr };
         state.text = restored.text;
         state.font = restored.font;
         state.brush = restored.brush;

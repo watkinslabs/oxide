@@ -20,8 +20,9 @@ pub use print::{SP_ERROR, START_PAGE_RESULT, JOB_RESULT, INIT_SPOOL_RESULT, SPOO
 #[path = "dc_state/client_obj.rs"]
 mod client_obj;
 
-/// What a device context draws on. The reference distinguishes these by GDI
-/// object type; the distinction decides gamma-ramp admission and whether a
-/// transform change reselects the font and pen.
+/// What a device context draws on. The kind is the handle's extended object
+/// type, fixed at creation (`DcKind::handle_type`, `GdiManager::dc_kind`);
+/// no other field records it. It decides bitmap selection, compatible-bitmap
+/// shape and the object type the client table publishes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DcKind { Display, Memory, EnhMetafile }

@@ -664,11 +664,7 @@ pub(crate) fn report_open_failure(owner: u64, path: &str, status: u64) {
     REPORTED_OPEN_FAILURES_OWNER.store(budget.owner, Relaxed);
     REPORTED_OPEN_FAILURES.store(budget.used, Relaxed);
     if budget.report {
-        klog::write_raw(b"[WINDOWS-NT-OPEN-FAIL] status=");
-        klog::write_hex_u64(status);
-        klog::write_raw(b" path=");
-        klog::write_raw(path.as_bytes());
-        klog::write_raw(b"\n");
+        crate::wintrace::open_failure(status, path);
     }
 }
 

@@ -59,6 +59,16 @@ MILESTONES = [
     "[WINDOWS-USER32] get-message", "[WINDOWS-GDI] begin-paint",
     "[WINDOWS-GDI] present", "[WINDOWS-DESKTOP] frame-ack",
 ]
+
+
+def notepad_features():
+    """Kernel features of the acceptance build. The run keys on per-call Win32
+    markers ([WINDOWS-WINDOW-SHOW], [WINDOWS-GETMESSAGE]) that only a
+    debug-wintrace kernel writes; default kernels leave them out because the
+    serial console charges ~20 us of guest CPU per byte (04 4.0)."""
+    requested = os.environ.get("OXIDE_NOTEPAD_FEATURES", "").replace(",", " ").split()
+    return " ".join(["debug-wintrace", *[f for f in requested if f != "debug-wintrace"]])
+
 FAULT = re.compile(r"\[FAULT\]|\[BADSTACK\]|\[BUG\]|\[PANIC\] halted|Kernel panic|segfault at|bus error")
 # Keep stdout on the acceptance UART but inherit the actual graphical session
 # environment (DISPLAY/XAUTHORITY), never a guessed display or cookie path.
@@ -441,10 +451,7 @@ def prepare_image():
         die(f"cannot inspect composed source image identity: {error}")
     if not re.search(r"^ID=oxide$", identity, re.MULTILINE):
         die("composed source image does not declare ID=oxide")
-    feature_args = []
-    requested_features = os.environ.get("OXIDE_NOTEPAD_FEATURES", "").strip()
-    if requested_features:
-        feature_args = ["--features", requested_features]
+    feature_args = ["--features", notepad_features()]
     with QEMU_LOG.open("wb") as log:
         result = subprocess.run(["cargo", "run", "--quiet", "-p", "xtask", "--", "image",
                                  "--arch", "x86_64", "--id", BUILD_ID, *feature_args], cwd=ROOT, env=build_env,
@@ -605,10 +612,7 @@ def main():
     UART_LOG.unlink(missing_ok=True)
     with QEMU_LOG.open("ab") as log:
         qemu_env = dict(env, OXIDE_QEMU_QMP_SOCK=str(QMP), OXIDE_QEMU_UART_SOCK=str(UART))
-        feature_args = []
-        requested_features = os.environ.get("OXIDE_NOTEPAD_FEATURES", "").strip()
-        if requested_features:
-            feature_args = ["--features", requested_features]
+        feature_args = ["--features", notepad_features()]
         qemu = subprocess.Popen(["cargo", "run", "--quiet", "-p", "xtask", "--", "grub",
                                  "--arch", "x86_64", "--smp", "1", "--id", BUILD_ID,
                                  *feature_args,

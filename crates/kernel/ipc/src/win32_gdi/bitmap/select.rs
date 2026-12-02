@@ -1,6 +1,9 @@
 //! Binding one bitmap to a memory device context; 31fk§4.
 use super::{GdiError, GdiManager};
 use super::super::DEFAULT_BITMAP_HANDLE;
+
+/// Depth of the stock bitmap a memory context holds before any selection.
+const STOCK_BITMAP_BPP: u32 = 1;
 use alloc::vec::Vec;
 
 /// Depth a device-dependent bitmap must match to be selectable, beyond
@@ -17,6 +20,15 @@ impl GdiManager {
         self.dcs.iter().find(|(id, _)| *id == dc).and_then(|(_, state)| state.bitmap)
     }
 
+    /// Depth of the surface a memory device context renders into: its selected
+    /// bitmap's, or the stock 1x1 monochrome bitmap's when it selected none.
+    /// Any other kind of context has no selected surface. # C: O(DCs + bitmaps)
+    pub fn memory_dc_surface_bpp(&self, dc: u32) -> Result<Option<u32>, GdiError> {
+        let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
+        if crate::win32_gdi::DcKind::of_handle(dc) != Some(crate::win32_gdi::DcKind::Memory) { return Ok(None); }
+        match state.bitmap { Some(bitmap) => Ok(Some(self.bitmap(bitmap)?.bpp)), None => Ok(Some(STOCK_BITMAP_BPP)) }
+    }
+
     /// Only a memory device context selects a bitmap; every other context
     /// answers nothing. A memory context with no bitmap of its own holds the
     /// stock 1x1 monochrome bitmap, so the first selection reports that stock
@@ -29,7 +41,7 @@ impl GdiManager {
     /// # C: O(DCs + bitmaps)
     pub fn select_bitmap(&mut self, dc: u32, bitmap: u32) -> Result<u32, GdiError> {
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
-        if !state.memory { return Err(GdiError::NoSuchObject); }
+        if crate::win32_gdi::DcKind::of_handle(dc) != Some(crate::win32_gdi::DcKind::Memory) { return Err(GdiError::NoSuchObject); }
         state.ensure_active()?;
         let previous = state.bitmap.unwrap_or(DEFAULT_BITMAP_HANDLE);
         if previous == bitmap { return Ok(bitmap); }
