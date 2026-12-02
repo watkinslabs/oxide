@@ -44,14 +44,6 @@ pub fn notified(held: (u32, u32), reported: (u32, u32)) -> Option<(u32, u32)> {
     (reported != held).then_some(reported)
 }
 
-/// Whether a surface captured for `held` still describes a window of
-/// `extent`. A surface of the wrong extent is not a smaller picture of the
-/// window: its rows are the wrong length, so no row of it can be read out at
-/// the window's coordinates.
-///
-/// # C: O(1)
-pub fn surface_survives(held: (u32, u32), extent: (u32, u32)) -> bool { held == extent }
-
 /// A frame captured for a different extent than the window holds now (the
 /// window was resized between capture and delivery) is clipped to the window,
 /// as a surface flush onto a native window is: the overlap is presented and

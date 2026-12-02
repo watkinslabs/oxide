@@ -28,16 +28,25 @@ impl Backend {
     /// One exposure of `hwnd`; `last` when no more of its series follow.
     /// Returns damage the window itself must repaint. # C: O(subtree pixels) at a series end
     pub(super) fn expose(&mut self, hwnd: u32, rect: Rect, last: bool) -> Option<BridgeEvent> {
-        let toplevel = self.windows.get(&hwnd)?.parent == self.root;
+        let window = self.windows.get(&hwnd)?;
+        let toplevel = window.parent == self.root;
         let empty = rect.right <= rect.left || rect.bottom <= rect.top;
-        if !toplevel {
-            if empty || self.repaint(hwnd, rect).is_ok() { return None; }
-            return Some(BridgeEvent::Damage { hwnd, rect });
-        }
-        let window = self.windows.get_mut(&hwnd)?;
-        let held = !empty && window.surface.as_ref().is_some_and(|s| s.width == window.width && s.height == window.height && rect.is_inside(s.width, s.height) && s.holds(rect));
-        if held { window.exposed = Some(bounds(window.exposed, rect)); }
+        // Every exposure is answered from the surface wherever it holds the
+        // pixels; only what it does not hold goes to the window to repaint.
+        let surface = window.surface.as_ref().filter(|s| !empty && s.width == window.width && s.height == window.height && rect.is_inside(s.width, s.height));
+        let held = surface.is_some_and(|s| s.holds(rect));
         let forward = (!empty && !held).then_some(BridgeEvent::Damage { hwnd, rect });
+        if !toplevel {
+            let Some(surface) = surface else { return forward; };
+            let pieces: Vec<Rect> = surface.areas().iter().filter_map(|area| overlap(*area, rect)).collect();
+            let mut cookies = Vec::new();
+            let served = pieces.into_iter().try_for_each(|piece| self.submit_retained(hwnd, piece, ffi::CLIP_BY_CHILDREN, &mut cookies))
+                .and_then(|()| requests::finish(self.conn, hwnd, cookies));
+            return if served.is_ok() { forward } else { Some(BridgeEvent::Damage { hwnd, rect }) };
+        }
+        let serve = surface.is_some();
+        let window = self.windows.get_mut(&hwnd)?;
+        if serve { window.exposed = Some(bounds(window.exposed, rect)); }
         if last {
             if let Some(area) = self.windows.get_mut(&hwnd).and_then(|w| w.exposed.take()) {
                 if self.replay_subtree(hwnd, area).is_err() { self.pending.push_back(BridgeEvent::Damage { hwnd, rect: area }); }

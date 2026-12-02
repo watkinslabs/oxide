@@ -19,7 +19,11 @@ pub const RGBQUAD_BYTES: usize = 4;
 pub const RGBTRIPLE_BYTES: usize = 3;
 /// Channel masks occupy three double words where a colour table would start.
 pub const BITFIELD_BYTES: usize = 12;
+/// A palette-index colour entry is one word.
+pub const PALETTE_INDEX_BYTES: usize = 2;
 const MAX_TABLE_DEPTH: u32 = 8;
+/// A caller colour count names at most the eight-bit depth's range.
+const MAX_COLOR_ENTRIES: u32 = 256;
 /// A planes/depth product past this is refused when planes is not one.
 const MAX_PLANAR_BITS: u32 = 16;
 
@@ -102,7 +106,32 @@ impl DibHeader {
         if max == 0 { return 0; }
         if self.clr_used == 0 { max } else { self.clr_used.min(max) }
     }
+
+    /// Where a caller `BITMAPINFO` whose leading size word is `size` keeps its
+    /// channel masks, colour table and, packed, its bits. Masks start at the
+    /// info header's end even when a larger header shape carries its own mask
+    /// fields; a colour table starts after the whole header; packed bits follow
+    /// the larger of header and masks plus every colour entry the header names,
+    /// palette indices one word each. # C: O(1)
+    pub fn info_layout(&self, size: u32, usage: u32) -> InfoLayout {
+        let size = size as usize;
+        if size == CORE_HEADER_BYTES as usize {
+            let colors = if u32::from(self.bit_count) <= MAX_TABLE_DEPTH { 1usize << self.bit_count } else { 0 };
+            let entry = if usage == DIB_RGB_COLORS { RGBTRIPLE_BYTES } else { PALETTE_INDEX_BYTES };
+            return InfoLayout { masks: size, table: size, bits: size + colors * entry };
+        }
+        let masks = if self.compression == BI_BITFIELDS { BITFIELD_BYTES } else { 0 };
+        let colors = if self.clr_used != 0 { self.clr_used.min(MAX_COLOR_ENTRIES) as usize }
+            else if u32::from(self.bit_count) <= MAX_TABLE_DEPTH { 1usize << self.bit_count } else { 0 };
+        let entry = if usage == DIB_RGB_COLORS { RGBQUAD_BYTES } else { PALETTE_INDEX_BYTES };
+        let header = size.max(INFO_HEADER_BYTES as usize + masks);
+        InfoLayout { masks: INFO_HEADER_BYTES as usize, table: size, bits: header + colors * entry }
+    }
 }
+
+/// Byte offsets inside one caller `BITMAPINFO`, from its first byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InfoLayout { pub masks: usize, pub table: usize, pub bits: usize }
 
 impl GdiManager {
     /// A DIB section is a bitmap whose header, colour table and channel masks
