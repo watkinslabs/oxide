@@ -108,6 +108,17 @@ impl Snapshot {
     }
 }
 
+/// What one display-side control came to: shown on a display, or accepted by
+/// the null display driver of a desktop that has none
+/// (`TransportError::null_driver`), which shows nothing and fails nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shown { Displayed, NullDriver }
+
+/// # C: O(1)
+pub(super) fn shown(result: Result<(), crate::nt_compositor::TransportError>) -> Result<Shown, crate::nt_compositor::TransportError> {
+    match result { Ok(()) => Ok(Shown::Displayed), Err(error) if error.null_driver() => Ok(Shown::NullDriver), Err(error) => Err(error) }
+}
+
 fn post(state: &mut WindowManager, id: WindowId, message: u32, wparam: u64, lparam: i64) -> bool {
     state.post_to_window(id, WinMessage { hwnd: Some(id), message, wparam, lparam }).is_ok()
 }
@@ -237,7 +248,13 @@ mod live {
         Ok((group, value))
     }
 
+    /// Every window control's one route to the display; the null display
+    /// driver accepts it without a display (`shown`).
     fn publish(group: &Arc<ThreadGroup>, opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<(), TransportError> {
+        shown(send(group, opcode, hwnd, payload)).map(|_| ())
+    }
+
+    fn send(group: &Arc<ThreadGroup>, opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<(), TransportError> {
         let ticket = transport::enqueue(group, opcode, hwnd, payload)?;
         match transport::wait_completion_current(ticket, CONTROL_TIMEOUT_NS)? {
             Completion::Presented => Ok(()),
@@ -270,7 +287,10 @@ mod live {
     pub(crate) fn publish_create_current(hwnd: u64, style: u32, exstyle: u32) -> Result<(), TransportError> {
         let (group, value) = current_snapshot(hwnd, style, exstyle)?;
         if value.ready || !value.displayed { return Ok(()); }
-        publish(&group, Opcode::Create, hwnd, value.create_payload(style, exstyle).ok_or(TransportError::Invalid)?)?;
+        // The null display driver creates the window and displays nothing: it
+        // never becomes presentation-ready, so its later updates publish nothing.
+        let payload = value.create_payload(style, exstyle).ok_or(TransportError::Invalid)?;
+        if shown(send(&group, Opcode::Create, hwnd, payload))? == Shown::NullDriver { return Ok(()); }
         let result = set_ready(&group, hwnd, true)
             .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title))
             .and_then(|()| publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec()));
@@ -387,3 +407,7 @@ mod focus_tests;
 #[cfg(test)]
 #[path="bridge/tests/reparent.rs"]
 mod reparent_tests;
+
+#[cfg(test)]
+#[path = "bridge/tests/null_driver.rs"]
+mod null_driver_tests;
