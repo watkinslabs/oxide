@@ -99,3 +99,20 @@ fn image_name_translates_through_the_nt_path_owner() {
     let relative: alloc::vec::Vec<u16> = "services.exe".encode_utf16().collect();
     assert_eq!(image_paths(&relative), None);
 }
+
+fn socket_file() -> vfs::FileRef {
+    let inode = net::sock::make_inet_socket_inode(alloc::sync::Arc::new(net::sock::InetSocket::new_udp()));
+    let dentry = vfs::Dentry::new(None, "child-descriptor".into(), inode.clone());
+    vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
+}
+
+#[test]
+fn a_child_starts_with_its_creators_descriptors_as_exec_leaves_them() {
+    let parent = vfs::FdTable::new();
+    let kept = parent.install_limit(socket_file(), vfs::OpenFlags::empty(), 16).unwrap();
+    let dropped = parent.install_limit(socket_file(), vfs::OpenFlags::O_CLOEXEC, 16).unwrap();
+    let child = child_descriptors(&parent);
+    assert!(alloc::sync::Arc::ptr_eq(&child.get(kept).unwrap(), &parent.get(kept).unwrap()));
+    assert!(child.get(dropped).is_err(), "close-on-exec descriptors do not reach the child");
+    assert!(parent.get(dropped).is_ok(), "the creator keeps its own table");
+}

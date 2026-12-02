@@ -139,13 +139,10 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         let _ = error;
         return INVALID_PARAMETER;
     }
-    if policy::inherits_process_handles(c.process_flags as u32) {
-        if let Some(fd) = cur.clone_fd_table() {
-            // A new NT process owns an independent descriptor snapshot. A
-            // shared Arc would make parent-side close/exec mutations visible
-            // in the child, unlike Linux fork's copied files_struct.
-            unsafe { child.replace_fd_table(Some(Arc::new(fd.fork_clone()))); }
-        }
+    // The child owns an independent descriptor snapshot, as after fork and
+    // exec; a shared Arc would make parent-side closes visible in the child.
+    if let Some(fd) = cur.clone_fd_table() {
+        unsafe { child.replace_fd_table(Some(Arc::new(attrs::child_descriptors(&fd)))); }
     }
     let startup = continuation.startup();
     unsafe { sched::live::arm_user_entry_with_argument(&child, prepared.initial_entry, prepared.initial_stack, prepared.initial_argument); }
