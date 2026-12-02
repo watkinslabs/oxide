@@ -1557,8 +1557,10 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
     let a = call.args;
     match call.service {
         NtService::CreateEvent => Ok(NtObjectCall::CreateEvent {
+            // The initial state is a one-byte BOOLEAN in a stack word whose
+            // upper bytes the caller never writes.
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2,
-            event_type: a.a3 as u32, initial_state: a.a4 as u32,
+            event_type: a.a3 as u32, initial_state: (a.a4 as u8 != 0) as u32,
         }),
         NtService::NtOpenProcess => Ok(NtObjectCall::OpenProcess {
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32,

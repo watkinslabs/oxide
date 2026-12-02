@@ -10,6 +10,7 @@ use sched::nt_object::{NtHandle, NtHandleTable, NtJob, NtObject, NtObjectType};
 use crate::nt_access::{JOB, JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES,
     JOB_OBJECT_TERMINATE, IO_COMPLETION_MODIFY_STATE};
 use crate::nt_job_abi::*;
+use crate::nt_named_create::{named_create, OBJ_PERMANENT};
 
 const CURRENT_PROCESS: u64 = u64::MAX;
 const PROCESS_TERMINATE: u32 = 0x0001;

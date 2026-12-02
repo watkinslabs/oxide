@@ -1059,11 +1059,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 if attributes != 0 {
                     let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
                     let (object, state) = sched::nt_object::create_event(&path, event_type == 0, initial_state != 0);
-                    if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
-                    if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
+                    let flags = uaccess::get_user_u32(attributes + 24).unwrap_or(0);
+                    let (status, opened) = crate::nt_named_create::named_create(state, flags);
+                    if !opened { return status; }
                     let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
                     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-                    return if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS };
+                    return status;
                 }
                 // Native EVENT_TYPE 0 is NotificationEvent (manual reset),
                 // while 1 is SynchronizationEvent (auto reset).
