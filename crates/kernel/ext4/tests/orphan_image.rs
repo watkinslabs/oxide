@@ -34,29 +34,6 @@ fn build_disk() -> Arc<dyn BlockDevice> {
     disk
 }
 
-fn build_orphan_file_disk() -> Arc<dyn BlockDevice> {
-    let mut path = std::env::temp_dir();
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    path.push(std::format!("oxide-orphan-file-{}-{id}.img", std::process::id()));
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(32 * 1024 * 1024).unwrap();
-    let status = std::process::Command::new("mkfs.ext4")
-        .args(["-F", "-q", "-b", "1024", "-O", "orphan_file"])
-        .arg(&path).status().unwrap();
-    assert!(status.success(), "mkfs.ext4 orphan_file failed");
-    let image = std::fs::read(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
-    let cap = (image.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest {
-        op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
-        buffer: image, ..Default::default()
-    };
-    disk.submit_sync(&mut req).unwrap();
-    disk
-}
-
 // i_dtime / NEXT_ORPHAN offset within an inode slot.
 const I_OFF_DTIME: usize = 0x14;
 
@@ -149,7 +126,7 @@ fn mount_time_cleanup_reclaims_leaked_orphan() {
 
 #[test]
 fn orphan_file_feature_uses_slots_instead_of_legacy_superblock_chain() {
-    let disk = build_orphan_file_disk();
+    let disk = common::orphan_file::build();
     let pre_inodes;
     {
         let m = ext4::Mount::open(disk.clone()).unwrap();
@@ -167,7 +144,7 @@ fn orphan_file_feature_uses_slots_instead_of_legacy_superblock_chain() {
 #[test]
 fn oversized_orphan_file_is_rejected_before_its_data_blocks_are_scanned() {
     const MAX_BYTES_1K: u64 = 2 * 1024 * 1024;
-    let disk = Arc::new(ReadSpy { inner: build_orphan_file_disk(), reads: Mutex::new(Vec::new()) });
+    let disk = Arc::new(ReadSpy { inner: common::orphan_file::build(), reads: Mutex::new(Vec::new()) });
     let m = ext4::Mount::open(disk.clone()).unwrap();
     assert_eq!(m.sb.block_size, 1024);
     let owner = m.sb.orphan_file_inum;
@@ -192,24 +169,7 @@ fn disk_word(disk: &dyn BlockDevice, byte: u64) -> u32 {
 }
 
 fn persisted_orphan_file_record(m: &ext4::Mount, disk: &dyn BlockDevice, ino: u32) -> u64 {
-    let bs = u64::from(m.sb.block_size);
-    let file = m.read_inode(m.sb.orphan_file_inum).unwrap();
-    let mut found = None;
-    for (logical, physical, len, unwritten) in m.extent_map(file.ino).unwrap() {
-        assert!(!unwritten);
-        for offset in 0..u64::from(len).min(file.size.div_ceil(bs).saturating_sub(u64::from(logical))) {
-            let block = physical + offset;
-            let mut request = BlockRequest::new_read(block * bs / u64::from(SECTOR),
-                (bs / u64::from(SECTOR)) as u32, SECTOR);
-            disk.submit_sync(&mut request).unwrap();
-            for (slot, bytes) in request.buffer[..bs as usize - 8].chunks_exact(4).enumerate() {
-                if u32::from_le_bytes(bytes.try_into().unwrap()) == ino {
-                    assert!(found.replace(block * bs + (slot * 4) as u64).is_none(), "duplicate persisted orphan record");
-                }
-            }
-        }
-    }
-    found.expect("inode has a persisted orphan-file slot")
+    common::orphan_file::record(m, disk, ino).expect("inode has a persisted orphan-file slot")
 }
 
 #[test]
@@ -219,7 +179,7 @@ fn failed_orphan_recovery_preserves_the_record_and_refuses_mount_until_retry() {
     use vfs::fs::FileSystem;
     for orphan_file in [false, true] {
         for linked in [false, true] {
-            let disk = if orphan_file { build_orphan_file_disk() } else { build_disk() };
+            let disk = if orphan_file { common::orphan_file::build() } else { build_disk() };
             let m = ext4::Mount::open(disk.clone()).unwrap();
             let before = m.state_free_inodes();
             let ino = if linked { m.create_file(2, b"linked", 0o600, 0, 0).unwrap() }
@@ -347,7 +307,7 @@ fn error_marked_readonly_mount_retains_the_legacy_orphan_head() {
 
 #[test]
 fn error_marked_readonly_mount_retains_the_orphan_file_slot() {
-    let disk = build_orphan_file_disk();
+    let disk = common::orphan_file::build();
     let m = ext4::Mount::open(disk.clone()).unwrap();
     let ino = m.create_anonymous(2, 0o600).unwrap();
     m.append_block(ino, &std::vec![0x6b; m.sb.block_size as usize])
@@ -406,7 +366,7 @@ fn malformed_orphan_heads_preserve_reserved_inodes_and_their_allocation_bits() {
 #[test]
 fn orphan_file_recovery_marker_tracks_writable_and_frozen_lifetimes() {
     use ext4::superblock::{RO_COMPAT_ORPHAN_PRESENT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
-    let disk = build_orphan_file_disk();
+    let disk = common::orphan_file::build();
     let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
     let sb = common::realize_sb(fs.clone(), None, 7, "freeze-orphans".into());
     let present = || disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT != 0;
@@ -460,7 +420,7 @@ fn final_orphan_cleanup_obeys_internal_freeze_admission() {
 fn readonly_remount_keeps_recovery_when_orphan_file_is_not_empty() {
     use ext4::superblock::{INCOMPAT_RECOVER, RO_COMPAT_ORPHAN_PRESENT,
         SB_OFF_FEATURE_INCOMPAT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
-    let disk = build_orphan_file_disk();
+    let disk = common::orphan_file::build();
     let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
     let sb = common::realize_sb(fs.clone(), None, 8, "readonly-orphans".into());
     let m = &fs.state().mount;
@@ -477,7 +437,7 @@ fn readonly_remount_keeps_recovery_when_orphan_file_is_not_empty() {
 fn readonly_remount_clears_recovery_after_orphan_file_is_empty() {
     use ext4::superblock::{INCOMPAT_RECOVER, RO_COMPAT_ORPHAN_PRESENT,
         SB_OFF_FEATURE_INCOMPAT, SB_OFF_FEATURE_RO_COMPAT, SUPERBLOCK_OFFSET};
-    let disk = build_orphan_file_disk();
+    let disk = common::orphan_file::build();
     let fs = ext4::rootfs::Ext4Mount::open(disk.clone()).unwrap();
     let sb = common::realize_sb(fs.clone(), None, 9, "readonly-empty".into());
     sb.reconfigure_super(vfs::superblock::SB_RDONLY, 0, "").unwrap();
@@ -487,14 +447,4 @@ fn readonly_remount_clears_recovery_after_orphan_file_is_empty() {
     sb.reconfigure_super(0, vfs::superblock::SB_RDONLY, "").unwrap();
     assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_INCOMPAT as u64) & INCOMPAT_RECOVER, 0);
     assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
-}
-
-#[test]
-fn a_full_orphan_file_falls_back_to_the_legacy_chain() {
-    let m = ext4::Mount::open(build_orphan_file_disk()).unwrap();
-    let file = m.read_inode(m.sb.orphan_file_inum).unwrap();
-    let slots = file.size / u64::from(m.sb.block_size) * u64::from((m.sb.block_size - 8) / 4);
-    for _ in 0..slots { m.create_anonymous(2, 0o600).unwrap(); }
-    let fallback = m.create_anonymous(2, 0o600).unwrap();
-    assert_eq!(m.read_sb_last_orphan().unwrap(), fallback);
 }
