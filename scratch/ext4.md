@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `064075070`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes C1606's 12 mapped super-test registrations and fixes through KI-1321. B3799 closes the remaining KI-1322 indirect-bitmap ceiling through one mount-level owner consumed by buffered, direct, fallocate and setattr growth admission. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes C1606's 12 mapped super-test registrations and B3799's indirect-bitmap ceiling. C1607 maps all five sysfs-test registrations against the existing live publication, feature, write-counter and error-history owners; KI-1326 records the omitted writable controls and computed diagnostics without claiming them as implemented. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -17,6 +17,7 @@ Merged main includes C1606's 12 mapped super-test registrations and fixes throug
 | FIXED / SOURCE 34b8a20d9 + ad28b7b65 | C1603-ext4-superblock-contracts | KI-1307..KI-1310 superblock and descriptor admission | Dynamic inode/descriptor fields, directory hash version, filesystem/device geometry and descriptor metadata ownership reject malformed media before publication; 12-case mapping remains KI-1306 |
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | KI-1306, KI-1317..KI-1321 superblock lifecycle contracts | All 12 registrations map with zero unmapped; format selectors, ext4 maxbytes, disk stripe hints, legacy GDT CRC16 and BIGALLOC cluster reserve follow Linux owners; KI-1322 records the honest partial indirect-bitmap ceiling |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | KI-1322 legacy indirect-bitmap file-size ceiling | Mount publishes pointer-tree and i_blocks bound; inode format selects the extent or bitmap ceiling for buffered/direct writes, fallocate and setattr; real VFS boundary and positive control pass |
+| FIXED / SOURCE 3f8bc0d95 | C1607-ext4-sysfs-coverage | KI-1325 five sysfs lifecycle and attribute registrations | One adapted and four partial mappings name live Oxide controls; KI-1326 owns every omitted writable or computed surface |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -46,6 +47,7 @@ Merged main includes C1606's 12 mapped super-test registrations and fixes throug
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | 5a | Represent all 22 orphan KUnit contracts and repair the discovered media-admission defect | Two ported, fifteen adapted, five partial and zero unmapped orphan registrations; generator and CSV agree |
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | 5b | Represent all 12 superblock lifecycle registrations (KI-1306) | Twelve mapped, zero unmapped; real-media failure controls cover applicable admission boundaries; generator and CSV agree |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | 5b | Complete max-size mapping and close KI-1322 | Legacy writes clamp at the final addressable byte; writes and setattr beyond it return EFBIG; extent inodes retain the extent ceiling |
+| FIXED / SOURCE 3f8bc0d95 | C1607-ext4-sysfs-coverage | 5c | Represent all five sysfs registrations (KI-1325) | Five mapped, zero unmapped; existing publication and live-value controls pass; missing surface stays explicit as KI-1326 |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
