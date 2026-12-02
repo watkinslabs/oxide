@@ -28,6 +28,12 @@ impl Ext4FrameStore {
 impl Drop for Ext4FrameStore {
     /// Flush then release every inode-owned resident frame. # C: O(N_pages)
     fn drop(&mut self) {
+        // End the helper/inode construction convergence index with the same
+        // lifetime as the canonical mapping. Pointer comparison is required:
+        // Weak::upgrade can fail while this destructor is running, allowing a
+        // new store with the same on-disk key to be installed concurrently.
+        let me = self.me.lock().clone();
+        self.st.retire_frame_store(self.ino, self.generation, &me);
         // A final drop is guaranteed clean and writes nothing. VFS pins the
         // owning inode on its dirty-inode list until mapping writeback clears
         // `I_DIRTY_PAGES`; the store has no private lifetime owner.
