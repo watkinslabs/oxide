@@ -47,6 +47,82 @@
     }
 
     #[test]
+    fn feature_specific_format_selectors_gate_admission() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_METADATA_CSUM.to_le_bytes());
+        b[SB_OFF_CHECKSUM_TYPE] = 1;
+        assert!(Superblock::parse(&b).unwrap().feature_encoding_supported());
+
+        b[SB_OFF_CHECKSUM_TYPE] = 2;
+        assert!(!Superblock::parse(&b).unwrap().feature_encoding_supported());
+        b[SB_OFF_CHECKSUM_TYPE] = 1;
+        b[SB_OFF_CREATOR_OS..SB_OFF_CREATOR_OS + 4].copy_from_slice(&1u32.to_le_bytes());
+        b[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4]
+            .copy_from_slice(&(INCOMPAT_EXTENTS | INCOMPAT_EA_INODE).to_le_bytes());
+        assert!(!Superblock::parse(&b).unwrap().feature_encoding_supported());
+        b[SB_OFF_CREATOR_OS..SB_OFF_CREATOR_OS + 4].fill(0);
+        b[SB_OFF_FEATURE_INCOMPAT..SB_OFF_FEATURE_INCOMPAT + 4]
+            .copy_from_slice(&(INCOMPAT_EXTENTS | INCOMPAT_ENCRYPT).to_le_bytes());
+        b[SB_OFF_ENCRYPTION_LEVEL] = 1;
+        assert!(!Superblock::parse(&b).unwrap().feature_encoding_supported());
+    }
+
+    #[test]
+    fn max_file_size_tracks_huge_file_and_block_size() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.max_file_size(), 0x1_ffff_fff000);
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_HUGE_FILE.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().max_file_size(), 0xffff_ffff_000);
+    }
+
+    #[test]
+    fn stripe_selection_falls_back_through_disk_hints() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        b[SB_OFF_RAID_STRIDE..SB_OFF_RAID_STRIDE + 2].copy_from_slice(&8u16.to_le_bytes());
+        b[SB_OFF_RAID_STRIPE_WIDTH..SB_OFF_RAID_STRIPE_WIDTH + 4]
+            .copy_from_slice(&32u32.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.stripe_size(64), 64);
+        assert_eq!(sb.stripe_size(9000), 32);
+        b[SB_OFF_RAID_STRIPE_WIDTH..SB_OFF_RAID_STRIPE_WIDTH + 4]
+            .copy_from_slice(&9000u32.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().stripe_size(0), 8);
+        b[SB_OFF_RAID_STRIDE..SB_OFF_RAID_STRIDE + 2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().stripe_size(0), 0);
+    }
+
+    #[test]
+    fn reserved_clusters_are_two_percent_capped_and_extent_only() {
+        let b = make_sb(
+            1024, 100_000, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        assert_eq!(Superblock::parse(&b).unwrap().reserved_clusters(), 2000);
+        let b = make_sb(
+            1024, 1_000_000, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        assert_eq!(Superblock::parse(&b).unwrap().reserved_clusters(), 4096);
+        let mut b = make_sb(
+            1024, 100_000, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        b[0x1C..0x20].copy_from_slice(&4u32.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&2048u32.to_le_bytes());
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_BIGALLOC.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().reserved_clusters(), 500);
+        let b = make_sb(1024, 100_000, 2, 8192, 1024, EXT4_SUPER_MAGIC, 0, 256);
+        assert_eq!(Superblock::parse(&b).unwrap().reserved_clusters(), 0);
+    }
+
+    #[test]
     fn indexed_directories_and_bigalloc_are_supported_writable_layouts() {
         assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BTREE_DIR, 0);
         assert_ne!(SUPPORTED_RO_COMPAT & RO_COMPAT_BIGALLOC, 0);

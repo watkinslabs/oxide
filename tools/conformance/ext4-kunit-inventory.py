@@ -8,6 +8,18 @@ from pathlib import Path
 # generators identify cases even when several registrations use one function.
 PIN = "4f069ab1ec243e6b60dc438772905855c60774e8"
 MAPPINGS = {
+    "test_feature_set_and_compatibility": ("adapted, feature masks plus checksum type, Hurd inode layout, encryption level, casefold and DAX admission", "mount_rejects_unsupported_feature_format_selectors; unknown_ro_compat_admitted_readonly_and_rejected_on_writable_remount"),
+    "test_inode_info_init": ("adapted, dynamic inode geometry, extra-isize bounds and timestamp layout", "rejects_malformed_dynamic_inode_and_descriptor_geometry; extra_inode_size_preferences_are_parsed_and_geometry_bounded; all_disk_timestamp_fields_round_trip"),
+    "test_block_group_meta_and_clustersize": ("adapted, block-group count and bigalloc cluster geometry", "parses_linux_bigalloc_cluster_geometry; rejects_inconsistent_bigalloc_group_geometry; group_count_handles_partial_last_group"),
+    "test_hash_info_init": ("adapted, stored hash algorithm, signedness and seed selection", "rejects_invalid_default_directory_hash; stored_algorithms_select_the_unsigned_variant_only_when_requested; explicit_seed_changes_name_hash"),
+    "test_check_geometry": ("adapted, contradictory counts and device-capacity bounds", "rejects_contradictory_filesystem_geometry; declared_filesystem_must_fit_the_device"),
+    "test_descriptor_loc": ("adapted, meta_bg descriptor blocks and targeted slot lookup", "meta_bg_descriptor_blocks_follow_their_group_geometry; targeted_descriptor_matches_full_table_across_meta_bg_and_slot_layouts"),
+    "test_superblock_and_group_desc_csum": ("adapted, real mke2fs CRC32C plus legacy GDT CRC16 set, verify and corruption controls", "superblock_csum_reproduces; verify_rejects_corruption; legacy_gdt_checksum_is_stamped_and_verified"),
+    "test_check_descriptors_and_flex_info": ("partial, descriptor ownership and flex geometry; no duplicate cached flex counters", "descriptor_geometry_requires_own_group_without_flex_bg; descriptor_metadata_ranges_must_not_overlap"),
+    "test_max_sizes_stripe_and_resv_clusters": ("partial, extent maxbytes, stripe precedence and reserve; no separate indirect-bitmap VFS ceiling", "max_file_size_tracks_huge_file_and_block_size; stripe_selection_falls_back_through_disk_hints; reserved_clusters_are_two_percent_capped_and_extent_only"),
+    "test_overhead_and_statfs": ("adapted, sparse/meta_bg overhead and journal-inclusive statfs", "statfs_df_modes_sparse_super2_and_distributed_descriptors; statfs_df_modes_count_the_internal_journal_and_group_metadata"),
+    "test_mount_options_and_show_options": ("adapted, parser round trips plus live consumer effects", "the_behavioural_options_land_where_their_consumers_read_them; on_disk_error_policy_is_the_mount_baseline_and_errors_option_overrides_it"),
+    "test_error_recording_and_update_super": ("adapted, first/later error history and byte-preserving superblock updates", "continue_policy_persists_history_without_stopping_healthy_metadata; error_record_encoding_retains_unrelated_superblock_bytes"),
     "test_inodes_per_orphan_block_param": ("ported", "bounded_scan_geometry_matches_every_supported_block_size"),
     "test_orphan_file_empty": ("adapted, clean and occupied real-media slots; no mirrored free-entry counter", "repeated_orphan_file_add_and_delete_keep_one_stable_record; orphan_file_feature_uses_slots_instead_of_legacy_superblock_chain"),
     "test_orphan_add_early_exits_and_idempotency": ("partial, repeated slot/list enrollment and removal; bad-inode internal exit has no independent observer", "repeated_orphan_file_add_and_delete_keep_one_stable_record"),

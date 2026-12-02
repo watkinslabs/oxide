@@ -74,6 +74,7 @@ impl Mount {
             grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
             no_uid32: sb.default_mount_opts & crate::superblock::DEFM_UID16 != 0,
             want_extra_isize,
+            stripe: sb.stripe_size(0),
             ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
         })
     }
@@ -177,11 +178,13 @@ impl Mount {
         dev: alloc::sync::Arc<dyn block::BlockDevice>, cleanup_orphans: bool,
         ctx: &mut crate::Ext4MountOpts, read_only: bool,
     ) -> Result<Self, MountError> {
-        let behaviour = ctx.behaviour;
+        let mut behaviour = ctx.behaviour;
         let superblock_offset = ctx.superblock_offset();
         let sb_bytes = read_byte_range(&*dev, superblock_offset, SUPERBLOCK_LEN)?;
         let sb = Superblock::parse(&sb_bytes)?;
         sb.validate_mount_geometry(dev.capacity_blocks(), dev.block_size())?;
+        behaviour.stripe = sb.stripe_size(behaviour.stripe);
+        ctx.behaviour.stripe = behaviour.stripe;
         let read_only = read_only || sb.feature_ro_compat & crate::superblock::RO_COMPAT_READONLY != 0;
         if !read_only && dev.is_read_only() { return Err(MountError::ReadOnly); }
         if behaviour.dax == crate::mount_opts::DaxMode::Always
@@ -202,6 +205,7 @@ impl Mount {
         // regular-file, directory, and symlink layout.
         if (sb.feature_incompat & !crate::superblock::SUPPORTED_INCOMPAT) != 0
             || (!read_only && sb.feature_ro_compat & !crate::superblock::SUPPORTED_RO_COMPAT != 0)
+            || !sb.feature_encoding_supported()
         {
             return Err(MountError::UnsupportedFeature);
         }
@@ -253,7 +257,7 @@ impl Mount {
         // Verify every group descriptor's bg_checksum (Linux
         // ext4_group_desc_csum_verify). A corrupt GDT slot is refused rather
         // than misinterpreted (wrong bitmap/inode-table blocks).
-        if sb.has_metadata_csum() {
+        if sb.has_metadata_csum() || sb.has_gdt_csum() {
             for n in 0..groups {
                 let off = n * dsize;
                 if off + dsize > gdt_buf.len()

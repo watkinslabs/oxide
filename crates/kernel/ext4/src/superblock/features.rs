@@ -4,6 +4,49 @@ use super::*;
 use super::layout::COMPAT_SPARSE_SUPER2;
 
 impl Superblock {
+    /// Whether feature-specific superblock format selectors are understood.
+    /// Mirrors `ext4_verify_csum_type` and `ext4_check_feature_compatibility`.
+    /// # C: O(1)
+    pub fn feature_encoding_supported(&self) -> bool {
+        const EXT4_OS_HURD: u32 = 1;
+        const EXT4_CRC32C_CHKSUM: u8 = 1;
+        (!self.has_metadata_csum() || self.checksum_type == EXT4_CRC32C_CHKSUM)
+            && (self.creator_os != EXT4_OS_HURD
+                || self.feature_incompat & (INCOMPAT_64BIT | INCOMPAT_EA_INODE) == 0)
+            && (self.feature_incompat & INCOMPAT_ENCRYPT == 0 || self.encryption_level == 0)
+    }
+
+    /// Linux `ext4_max_size`: extent logical-block range, further bounded by
+    /// the legacy 32-bit `i_blocks` encoding when HUGE_FILE is absent. # C: O(1)
+    pub fn max_file_size(&self) -> u64 {
+        let blkbits = self.block_size.trailing_zeros();
+        let upper = if self.has_huge_file() {
+            i64::MAX as u64
+        } else {
+            (u64::from(u32::MAX) >> (blkbits - 9)) << blkbits
+        };
+        core::cmp::min(u64::from(u32::MAX) << blkbits, upper)
+    }
+
+    /// Linux `ext4_get_stripe_size`: a valid mount option wins, otherwise the
+    /// on-disk stripe width then stride supply the allocator hint. # C: O(1)
+    pub fn stripe_size(&self, requested: u32) -> u32 {
+        let valid = |value: u32| value != 0 && value <= self.blocks_per_group;
+        let stripe = if valid(requested) { requested }
+            else if valid(self.raid_stripe_width) { self.raid_stripe_width }
+            else if valid(u32::from(self.raid_stride)) { u32::from(self.raid_stride) }
+            else { 0 };
+        if stripe <= 1 { 0 } else { stripe }
+    }
+
+    /// Emergency extent-metadata reserve: two percent of filesystem clusters,
+    /// capped at 4096, and absent for indirect-only filesystems. # C: O(1)
+    pub fn reserved_clusters(&self) -> u64 {
+        if self.has_extents() {
+            (self.blocks_count() / u64::from(self.cluster_ratio) / 50).min(4096)
+        } else { 0 }
+    }
+
     /// True iff this fs uses ext4 extents (vs ext2/3 indirect blocks). # C: O(1)
     pub fn has_extents(&self) -> bool { self.feature_incompat & INCOMPAT_EXTENTS != 0 }
 

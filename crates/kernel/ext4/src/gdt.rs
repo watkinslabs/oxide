@@ -104,9 +104,7 @@ pub fn parse_descriptor_slot(buf: &[u8], sb: &Superblock) -> Result<GroupDesc, G
 
 /// Write back the counter fields of `gd` to the `n`-th descriptor
 /// slot in `buf`. Only mutates the free-blocks / free-inodes /
-/// used-dirs counters and clears the legacy + 64-bit checksum
-/// fields (real driver computes a CRC; v1 uses a non-checksumming
-/// image — see `Mount::open` rejection of GDT_CSUM if enabled).
+/// used-dirs counters and refreshes the descriptor checksum when enabled.
 /// # C: O(1)
 pub fn write_descriptor_counters(buf: &mut [u8], n: u32, sb: &Superblock, gd: &GroupDesc)
     -> Result<(), GdtError>
@@ -120,7 +118,7 @@ pub fn write_descriptor_counters(buf: &mut [u8], n: u32, sb: &Superblock, gd: &G
         .copy_from_slice(&((gd.free_inodes_count & 0xFFFF) as u16).to_le_bytes());
     buf[off+GD_OFF_USED_DIRS_LO    ..off+GD_OFF_USED_DIRS_LO+2]
         .copy_from_slice(&((gd.used_dirs_count   & 0xFFFF) as u16).to_le_bytes());
-    // Zero checksum slot — image MUST NOT have GDT_CSUM feature.
+    // Clear before the canonical checksum owner recomputes the slot below.
     buf[off+GD_OFF_CHECKSUM..off+GD_OFF_CHECKSUM+2].copy_from_slice(&0u16.to_le_bytes());
     if dsize == 64 {
         buf[off+GD_OFF_FREE_BLOCKS_HI..off+GD_OFF_FREE_BLOCKS_HI+2]
@@ -130,6 +128,7 @@ pub fn write_descriptor_counters(buf: &mut [u8], n: u32, sb: &Superblock, gd: &G
         buf[off+GD_OFF_USED_DIRS_HI  ..off+GD_OFF_USED_DIRS_HI+2]
             .copy_from_slice(&((gd.used_dirs_count   >> 16) as u16).to_le_bytes());
     }
+    crate::csum::stamp_group_desc_csum(sb, buf, n);
     Ok(())
 }
 

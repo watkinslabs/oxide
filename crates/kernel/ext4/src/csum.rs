@@ -134,27 +134,46 @@ pub fn set_inode_bitmap_csum(sb: &Superblock, gdt: &mut [u8], n: u32, bitmap: &[
     }
 }
 
-/// crc32c (low 16 bits) of group descriptor `n` per
-/// `ext4_group_desc_csum` (metadata_csum / crc32c variant). The
-/// `bg_checksum` field is treated as zero.
+/// Reflected CRC-16/IBM used by Linux's legacy `crc16`. # C: O(8 * len)
+fn crc16(mut crc: u16, bytes: &[u8]) -> u16 {
+    for &byte in bytes {
+        crc ^= u16::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xa001 } else { crc >> 1 };
+        }
+    }
+    crc
+}
+
+/// Group-descriptor checksum per `ext4_group_desc_csum`: metadata_csum uses
+/// low CRC32C; GDT_CSUM uses CRC16(uuid + group + descriptor), skipping the
+/// checksum field.
 /// # C: O(desc_size)
 pub fn group_desc_csum(sb: &Superblock, n: u32, desc_slot: &[u8]) -> u16 {
     let dsize = desc_size_for(sb) as usize;
-    let mut c = crc32c_update(sb.metadata_csum_seed(), &n.to_le_bytes());
-    c = crc32c_update(c, &desc_slot[0..GD_CHECKSUM]);
-    c = crc32c_update(c, &[0u8, 0u8]);          // skip bg_checksum
-    let after = GD_CHECKSUM + 2;                 // 0x20
-    if after < dsize {
-        c = crc32c_update(c, &desc_slot[after..dsize]);
+    if sb.has_metadata_csum() {
+        let mut c = crc32c_update(sb.metadata_csum_seed(), &n.to_le_bytes());
+        c = crc32c_update(c, &desc_slot[0..GD_CHECKSUM]);
+        c = crc32c_update(c, &[0u8, 0u8]);
+        let after = GD_CHECKSUM + 2;
+        if after < dsize { c = crc32c_update(c, &desc_slot[after..dsize]); }
+        return (c & 0xFFFF) as u16;
     }
-    (c & 0xFFFF) as u16
+    let mut c = crc16(u16::MAX, &sb.uuid);
+    c = crc16(c, &n.to_le_bytes());
+    c = crc16(c, &desc_slot[..GD_CHECKSUM]);
+    let after = GD_CHECKSUM + 2;
+    if sb.feature_incompat & crate::superblock::INCOMPAT_64BIT != 0 && after < dsize {
+        c = crc16(c, &desc_slot[after..dsize]);
+    }
+    c
 }
 
 /// Stamp `bg_checksum` into descriptor slot `n` of `gdt`. Caller must
 /// have already updated the bitmap csum fields (they are covered).
 /// # C: O(desc_size)
 pub fn stamp_group_desc_csum(sb: &Superblock, gdt: &mut [u8], n: u32) {
-    if !sb.has_metadata_csum() { return; }
+    if !sb.has_metadata_csum() && !sb.has_gdt_csum() { return; }
     let dsize = desc_size_for(sb) as usize;
     let off = (n as usize) * dsize;
     let csum = group_desc_csum(sb, n, &gdt[off..off + dsize]);
@@ -324,10 +343,10 @@ pub fn verify_inode_csum(sb: &Superblock, ino: u32, raw: &[u8]) -> bool {
     provided == calc
 }
 
-/// `ext4_group_desc_csum_verify` (metadata_csum crc32c variant): `bg_checksum`
-/// vs a recompute. # C: O(desc_size)
+/// `ext4_group_desc_csum_verify`: `bg_checksum` vs the CRC32C or legacy CRC16
+/// selected by the superblock. # C: O(desc_size)
 pub fn verify_group_desc_csum(sb: &Superblock, n: u32, desc_slot: &[u8]) -> bool {
-    if !sb.has_metadata_csum() { return true; }
+    if !sb.has_metadata_csum() && !sb.has_gdt_csum() { return true; }
     let want = group_desc_csum(sb, n, desc_slot);
     let stored = u16::from_le_bytes([desc_slot[GD_CHECKSUM], desc_slot[GD_CHECKSUM + 1]]);
     stored == want
@@ -489,5 +508,22 @@ mod tests {
         // test in tests/csum_image.rs. Here we only pin the seed wiring.
         let sb = mini_sb();
         assert!(sb.has_metadata_csum());
+    }
+
+    #[test]
+    fn legacy_crc16_matches_standard_check_value() {
+        assert_eq!(crc16(u16::MAX, b"123456789"), 0x4b37);
+    }
+
+    #[test]
+    fn legacy_gdt_checksum_is_stamped_and_verified() {
+        let mut sb = mini_sb();
+        sb.feature_ro_compat = crate::superblock::RO_COMPAT_GDT_CSUM;
+        sb.feature_incompat &= !crate::superblock::INCOMPAT_CSUM_SEED;
+        let mut gdt = [0u8; 8 * 64];
+        stamp_group_desc_csum(&sb, &mut gdt, 7);
+        assert!(verify_group_desc_csum(&sb, 7, &gdt[7 * 64..8 * 64]));
+        gdt[7 * 64] ^= 1;
+        assert!(!verify_group_desc_csum(&sb, 7, &gdt[7 * 64..8 * 64]));
     }
 }

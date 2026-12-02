@@ -172,6 +172,7 @@ impl RootfsState {
             fscrypt_vfs::install_keyring(&live, keys)?;
             live.set_fs_info(self.clone());
             live.set_fscrypt_operations(Arc::new(super::inode::crypt::Ext4CryptOps))?;
+            live.set_maxbytes(self.mount.sb.max_file_size());
             // Publish ext4's on-disk timestamp range before inode use.
             let (gran, min, max) =
                 crate::timestamp::time_range_for_inode_size(self.mount.sb.inode_size as usize);
