@@ -700,7 +700,11 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
-    let status = open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition);
+    let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
+    let status = match device {
+        Some(device) => crate::nt_device_io::open(cur, output, desired, disposition.rejects_existing(), device),
+        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition),
+    };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }
     status
 }
@@ -893,7 +897,7 @@ fn validate_io_event(cur: &sched::Task, event: u64) -> u64 {
     crate::nt_file_async_policy::io_event_status(event, exists, is_event, can_modify)
 }
 
-fn signal_io_event(cur: &sched::Task, event: u64) {
+pub(crate) fn signal_io_event(cur: &sched::Task, event: u64) {
     if event == 0 || event > u32::MAX as u64 { return; }
     let handle = sched::nt_object::NtHandle::from_raw(event as u32);
     let table = cur.thread_group.nt_handles();
