@@ -1,10 +1,12 @@
-//! `windows-profile <uid>`: create one account's `C:\users\<account>` before
-//! its user manager starts (`31x§1`). Run as root by the per-user
-//! template unit the image stages beside the user manager.
+//! `windows-profile <uid>`: create one account's `C:\users\<account>` and
+//! record it in the machine profile list before its user manager starts
+//! (`31x§1`, `31x§2`). Run as root by the per-user template unit the image
+//! stages beside the user manager.
 
 use std::ffi::CStr;
 use std::process::ExitCode;
 
+use windows_registry::{paths::MACHINE_SOCKET, Client};
 use windows_runtime::profile::{ensure_profile, USERS_DIR, USERS_OWNER};
 
 fn main() -> ExitCode {
@@ -14,8 +16,14 @@ fn main() -> ExitCode {
     };
     let Some((name, gid)) = account(uid) else { eprintln!("windows-profile: uid {uid} has no account"); return ExitCode::from(1); };
     match ensure_profile(std::path::Path::new(USERS_DIR), USERS_OWNER, &name, uid, gid) {
-        Ok(outcome) => { eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} {outcome:?}"); ExitCode::SUCCESS }
-        Err(error) => { eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} failed: {error:?}"); ExitCode::from(1) }
+        Ok(outcome) => eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} {outcome:?}"),
+        Err(error) => { eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} failed: {error:?}"); return ExitCode::from(1); }
+    }
+    let recorded = Client::connect(std::path::Path::new(MACHINE_SOCKET)).map_err(|error| format!("{MACHINE_SOCKET}: {error}"))
+        .and_then(|mut machine| windows_runtime::profile_list::record(&mut machine, uid, &name));
+    match recorded {
+        Ok(()) => { eprintln!("windows-profile: profile list {} recorded", windows_runtime::profile_list::account_sid(uid)); ExitCode::SUCCESS }
+        Err(error) => { eprintln!("windows-profile: profile list for uid={uid} failed: {error}"); ExitCode::from(1) }
     }
 }
 

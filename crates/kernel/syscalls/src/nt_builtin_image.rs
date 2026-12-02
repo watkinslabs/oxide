@@ -3,13 +3,12 @@
 //! VFS reads stay in the gated section glue; every decision lives here.
 use alloc::vec::Vec;
 use pe::builtin::{Mark, DLLCHARACTERISTICS_PREFER_NATIVE};
+pub use pe::builtin::runtime_dll_dir;
 
 pub const STATUS_DLL_NOT_FOUND: u64 = 0xc000_0135;
 pub const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
 /// Native system directory, trailing separator included; compared caselessly.
 const SYSTEM_DIRECTORY_PREFIX: &[u8] = b"C:\\windows\\system32\\";
-/// Runtime Unix module subdirectory the exec handoff names (`31y`).
-const UNIX_MODULE_SUBDIR: &[u8] = b"/x86_64-unix";
 /// Runtime PE module subdirectory beside it.
 const PE_MODULE_SUBDIR: &[u8] = b"/x86_64-windows";
 
@@ -46,14 +45,6 @@ pub fn in_system_directory(windows_path: &[u8]) -> bool {
     let len = SYSTEM_DIRECTORY_PREFIX.len();
     windows_path.len() > len && windows_path[..len].eq_ignore_ascii_case(SYSTEM_DIRECTORY_PREFIX)
         && !windows_path[len..].contains(&b'\\')
-}
-
-/// Runtime directory holding the PE module subdirectory, derived from the
-/// runtime Unix module directory: its parent when it names the Unix module
-/// subdirectory, else itself. # C: O(path)
-pub fn runtime_dll_dir(unix_module_dir: &[u8]) -> Vec<u8> {
-    let dir = unix_module_dir.strip_suffix(b"/").unwrap_or(unix_module_dir);
-    dir.strip_suffix(UNIX_MODULE_SUBDIR).unwrap_or(dir).to_vec()
 }
 
 /// Ordered paths a runtime module of one lookup name is read from. # C: O(path)

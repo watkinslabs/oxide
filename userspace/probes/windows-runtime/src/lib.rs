@@ -22,7 +22,9 @@ use syscall::UserPtr;
 pub mod user_paths;
 pub mod nt_names;
 pub mod profile;
+pub mod profile_list;
 pub mod bootstrap;
+pub mod machine_setup;
 mod preflight;
 mod dxvk;
 mod steam;
@@ -317,7 +319,7 @@ impl RuntimeRequest {
         // The launch's own registry session supplies the registry layer before
         // the kernel adopts it: one session per launch.
         let mut client = windows_registry::Client::from_stream(registry);
-        let environment = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls)).build(Some(&mut client))?;
+        let environment = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls, unixlib)).build(Some(&mut client))?;
         let registry = client.into_stream();
         Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_catalog, Some(unixlib), &[], &[], environment)
             .and_then(RuntimeRequest::attach_bootstrap)

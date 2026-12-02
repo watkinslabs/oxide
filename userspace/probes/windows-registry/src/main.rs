@@ -1,9 +1,10 @@
 //! Registry service endpoint (`31ac§3`).
 //!
 //! `registryd --machine [<socket> <database>]`: system service over the
-//! machine hive, run as root. `registryd <socket> <database> [<machine-socket>
-//! <default-user-hive>]`: one account's service over its HKCU, forwarding
-//! machine roots to the system service.
+//! machine hive, run as root; a socket-activated start serves the passed
+//! listener instead of binding `<socket>`. `registryd <socket> <database>
+//! [<machine-socket> <default-user-hive>]`: one account's service over its
+//! HKCU, forwarding machine roots to the system service.
 
 use std::env;
 use std::fs;
@@ -14,12 +15,10 @@ use std::process::ExitCode;
 use std::num::NonZeroUsize;
 
 use windows_registry::{serve_listener, RegistryStore, Role, ServerLimits};
+use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_DATABASE, MACHINE_SOCKET};
 
 const MAX_ACTIVE_CLIENTS: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 const MACHINE_FLAG: &str = "--machine";
-const MACHINE_SOCKET: &str = "/run/oxide/windows/registry.sock";
-const MACHINE_DATABASE: &str = "/var/lib/oxide/windows/machine.db";
-const DEFAULT_USER_HIVE: &str = "/var/lib/oxide/windows/default-user.hive";
 /// Administrators write the machine hive; on this system that is root.
 const ADMINISTRATOR_UID: u32 = 0;
 /// Every account connects to the system endpoint; its directory is listable.
@@ -34,9 +33,13 @@ fn main() -> ExitCode {
             [socket, database] => (socket.clone(), database.clone()),
             _ => { usage(); return ExitCode::from(2); }
         };
+        let passed = match windows_registry::activation::inherited_listener() {
+            Ok(passed) => passed,
+            Err(error) => { eprintln!("registryd: socket activation: {error}"); return ExitCode::from(1); }
+        };
         for path in [&socket, &database] { if let Err(error) = machine_dir(path) { eprintln!("cannot prepare {}: {error}", path.display()); return ExitCode::from(1); } }
         let store = RegistryStore::open_exclusive(&database, windows_registry::Hive::Machine);
-        return run(&socket, &database, store, Role::Machine { administrator: ADMINISTRATOR_UID }, Some(MACHINE_SOCKET_MODE));
+        return run(&socket, &database, store, Role::Machine { administrator: ADMINISTRATOR_UID }, Some(MACHINE_SOCKET_MODE), passed);
     }
     let (socket, database, machine, default_user) = match args.as_slice() {
         [socket, database] => (socket, database, PathBuf::from(MACHINE_SOCKET), PathBuf::from(DEFAULT_USER_HIVE)),
@@ -44,10 +47,11 @@ fn main() -> ExitCode {
         _ => { usage(); return ExitCode::from(2); }
     };
     let store = RegistryStore::open_account_exclusive(database, &default_user);
-    run(socket, database, store, Role::Account { machine }, None)
+    run(socket, database, store, Role::Account { machine }, None, None)
 }
 
-fn run(socket: &Path, database: &Path, store: Result<RegistryStore, windows_registry::Error>, role: Role, mode: Option<u32>) -> ExitCode {
+fn run(socket: &Path, database: &Path, store: Result<RegistryStore, windows_registry::Error>, role: Role, mode: Option<u32>, passed: Option<UnixListener>) -> ExitCode {
+    // A passed listener is the service manager's: it owns the socket file and its mode.
     let store = match store {
         Ok(store) => store,
         // One service per database. A second launch is a normal outcome:
@@ -58,13 +62,19 @@ fn run(socket: &Path, database: &Path, store: Result<RegistryStore, windows_regi
         }
         Err(error) => { eprintln!("cannot open registry: {error:?}"); return ExitCode::from(1); }
     };
-    // Only the service that owns the database lock may replace the socket, so
-    // this can never unlink an endpoint another service is still serving.
-    let _ = fs::remove_file(socket);
-    let listener = match UnixListener::bind(socket) { Ok(listener) => listener, Err(error) => { eprintln!("cannot bind registry socket: {error}"); return ExitCode::from(1); } };
-    if let Some(mode) = mode {
-        if let Err(error) = fs::set_permissions(socket, fs::Permissions::from_mode(mode)) { eprintln!("cannot open registry socket to accounts: {error}"); return ExitCode::from(1); }
-    }
+    let listener = match passed {
+        Some(listener) => listener,
+        None => {
+            // Only the service that owns the database lock may replace the socket, so
+            // this can never unlink an endpoint another service is still serving.
+            let _ = fs::remove_file(socket);
+            let listener = match UnixListener::bind(socket) { Ok(listener) => listener, Err(error) => { eprintln!("cannot bind registry socket: {error}"); return ExitCode::from(1); } };
+            if let Some(mode) = mode {
+                if let Err(error) = fs::set_permissions(socket, fs::Permissions::from_mode(mode)) { eprintln!("cannot open registry socket to accounts: {error}"); return ExitCode::from(1); }
+            }
+            listener
+        }
+    };
     match serve_listener(listener, store, ServerLimits { max_clients: MAX_ACTIVE_CLIENTS }, role) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("registry listener failed: {error}"); ExitCode::from(1) }

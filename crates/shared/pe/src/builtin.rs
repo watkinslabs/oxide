@@ -16,6 +16,18 @@ pub const BUILTIN_MARK: &[u8] = b"Wine builtin DLL\0";
 pub const PLACEHOLDER_MARK: &[u8] = b"Wine placeholder DLL\0";
 /// Runtime-module characteristic: an existing non-runtime file of this name wins.
 pub const DLLCHARACTERISTICS_PREFER_NATIVE: u16 = 0x0010;
+/// Runtime Unix module subdirectory the exec handoff names (`31y`).
+const UNIX_MODULE_SUBDIR: &[u8] = b"/x86_64-unix";
+
+/// Runtime module directory, the parent of the PE module subdirectory,
+/// derived from the runtime Unix module directory: its parent when it names
+/// the Unix module subdirectory, else itself. The kernel's substitution
+/// (`31p§3`) and the launcher's `WINEDLLDIR0` (`31ab§3`) both use it.
+/// # C: O(path)
+pub fn runtime_dll_dir(unix_module_dir: &[u8]) -> Vec<u8> {
+    let dir = unix_module_dir.strip_suffix(b"/").unwrap_or(unix_module_dir);
+    dir.strip_suffix(UNIX_MODULE_SUBDIR).unwrap_or(dir).to_vec()
+}
 
 /// What a PE file is, by the mark in its DOS stub.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
