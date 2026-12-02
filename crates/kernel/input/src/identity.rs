@@ -82,6 +82,8 @@ pub(crate) fn normalize(dev: &mut VirtioInputDev) {
     caps.is_pointer = bit_is_set(&caps.ev_bits, EV_REL as usize)
         || bit_is_set(&caps.ev_bits, EV_ABS as usize);
     dev.configure_absolute();
+    let hint = dev.estimate_events_per_packet();
+    if dev.hint_events_per_packet < hint { dev.hint_events_per_packet = hint; }
 }
 
 /// Native-word bitmap text used by input sysfs attributes.

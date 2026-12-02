@@ -95,7 +95,8 @@ impl EvdevEndpoint {
 
     /// # C: O(open clients)
     pub(crate) fn open(self: &Arc<Self>) -> Option<EvdevOpen> {
-        let queue = EvdevClientQueue::new();
+        let hint = self.model.as_ref().map_or(0, |model| model.hint_events_per_packet);
+        let queue = EvdevClientQueue::new(crate::evdev_queue::client_buffer_size(hint));
         let id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
         let mut state = self.state.lock();
         Arc::make_mut(state.clients.as_mut()?).push(ClientSlot { id, queue: Arc::clone(&queue) });
