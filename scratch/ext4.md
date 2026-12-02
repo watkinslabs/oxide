@@ -17,7 +17,7 @@ Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 impl
 | Status | Branch | Invariant | Acceptance |
 |---|---|---|---|
 | ACTIVE | PROGRAM | One owner | One authoritative inode, mapping, metadata-buffer, allocation, journal, dirty/writeback and timer state; remove superseded registries, caches and fallback decisions in the same lane |
-| ACTIVE | PROGRAM | Linux shape first | Read the corresponding Linux v7.2-rc4 owner and complete call graph before design; encode observable behavior in independent Oxide tests |
+| ACTIVE | PROGRAM | Reference shape first | Read the corresponding primary-reference owner and complete call graph before design; encode observable behavior in independent Oxide tests |
 | ACTIVE | PROGRAM | Foundation before wiring | Repair the canonical subsystem owner before ext4 consumes it; no ext4 call-site patch for block, MM, scheduler, clockevent or architecture defects |
 | ACTIVE | PROGRAM | Lock economy | Retain operation-specific ordering; do not add a filesystem-wide mutex, wait under a completion lock, or scan unrelated global state for inode-local work |
 | ACTIVE | PROGRAM | Failure atomicity | Preparation failure publishes nothing; partial-progress APIs expose only durable prefixes; cleanup failure retains a recoverable owner |
@@ -28,7 +28,7 @@ Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 impl
 | Status | Branch | Priority | Deliverable | Dependencies / exit gate |
 |---|---|---:|---|---|
 | DONE | D1558-ext4-stability-plan | 0 | Reconcile current plan, E4 rows, live issues and case counts | Plan names every current owner and gap; no archived or stale row presented as live |
-| OPEN | UNCLAIMED | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Current Oxide and Linux call graphs; hosted positive control proves failed hardware admission cannot leave a false armed state |
+| OPEN | UNCLAIMED | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Current Oxide and primary-reference call graphs; hosted positive control proves failed hardware admission cannot leave a false armed state |
 | BLOCKED-BY-1 | UNCLAIMED | 2 | Close E4-10 with final SMP=2 x86_64 and AArch64 evidence | All focused integration checks green; one final concurrent both-architecture boot reaches the same marker |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
@@ -36,7 +36,7 @@ Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 impl
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |
-| BLOCKED-BY-8 | UNCLAIMED | 9 | Final stability/performance qualification | Zero unmapped applicable contracts, zero unexplained test failures, no reproducible ext4 blocker/critical/high defect, both arches green, matched uninstrumented Linux/Oxide repeats |
+| BLOCKED-BY-8 | UNCLAIMED | 9 | Final stability/performance qualification | Zero unmapped applicable contracts, zero unexplained test failures, no reproducible ext4 blocker/critical/high defect, both arches green, matched uninstrumented reference/Oxide repeats |
 
 
 ## Completed work — retained evidence
@@ -118,7 +118,7 @@ Current CSV inventory: 1,009 Oxide hosted entries, 350 ext4 KUnit registrations 
 
 | Status | Branch | Group | Ledger IDs | Route |
 |---|---|---|---|---|
-| OPEN | UNCLAIMED | E4-10 scheduler/clockevent dependency | KI-0045 | Revalidate current code and Linux first; canonical scheduler/architecture repair only if reproduced |
+| OPEN | UNCLAIMED | E4-10 scheduler/clockevent dependency | KI-0045 | Revalidate current code and primary reference first; canonical scheduler/architecture repair only if reproduced |
 | OPEN | UNCLAIMED | Journal and fsync cost | KI-0303, KI-0365, KI-0994 | After E4-10 and correctness closure; unify running transaction, checkpoint and clean-fsync decisions rather than add batching beside them |
 | OPEN | UNCLAIMED | Directory/syscall performance | KI-0033, KI-0035, KI-0039, KI-0993 | Matched attribution before edits; preserve one dentry/inode/metadata owner |
 | OPEN | UNCLAIMED | File-description construction | KI-1068 | Remove avoidable allocations without weakening stable File identity or final-release ownership |
