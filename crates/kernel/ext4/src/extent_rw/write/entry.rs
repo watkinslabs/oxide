@@ -8,7 +8,7 @@ impl Mount {
     pub(crate) fn write_at_crypt(&self, ino: u32, off: u64, data: &[u8],
         crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         if self.current_handle() {
-            return self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None, crypt));
+            return self.run_journaled_joined(|m| m.write_at_inner(ino, off, data, None, crypt).map(|_| ()));
         }
         let mut written = 0;
         while written < data.len() {
@@ -16,7 +16,7 @@ impl Mount {
             let limit = (data.len() - written).min(super::super::DATA_WRITE_CLUSTER_BYTES);
             let (len, credits) = self.write_credit_window(ino, start, limit)?;
             self.run_journaled(credits, |m| m.write_at_inner(ino, start,
-                &data[written..written + len], None, crypt))?;
+                &data[written..written + len], None, crypt).map(|_| ()))?;
             written += len;
         }
         Ok(())

@@ -400,8 +400,8 @@ impl Mount {
     pub(crate) fn write_at_joined(&self, ino: u32, off: u64, data: &[u8],
         conversion: &super::delalloc::Conversion, crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
         self.run_journaled_joined(|m| {
-            m.write_at_inner(ino, off, data, Some(conversion), crypt)?;
-            conversion.finish_quota()
+            let sectors = m.write_at_inner(ino, off, data, Some(conversion), crypt)?;
+            conversion.finish_quota_with_blocks(sectors)
         })
     }
 
@@ -459,18 +459,20 @@ impl Mount {
     }
 
     fn write_at_inner(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>,
-        crypt: Option<&fscrypt::Info>) -> Result<(), MountError> {
-        if data.is_empty() { return Ok(()); }
+        crypt: Option<&fscrypt::Info>) -> Result<u64, MountError> {
+        if data.is_empty() { return self.read_inode(ino).map(|inode| inode.i_blocks); }
         self.write_by_layout(ino, off, data, conversion, crypt).map_err(|error| error.finish(self, ino))
     }
 
     // Keep the decoded inode off the subsequent extent rollback stack.
     #[inline(never)]
     fn write_by_layout(&self, ino: u32, off: u64, data: &[u8], conversion: Option<&super::delalloc::Conversion<'_>>,
-        crypt: Option<&fscrypt::Info>) -> Result<(), mapped::WriteError> {
+        crypt: Option<&fscrypt::Info>) -> Result<u64, mapped::WriteError> {
         let mut snapshot = self.read_inode(ino);
         let inode = snapshot.as_mut().map_err(|error| *error)?;
-        self.write_inode_layout(ino, inode, off, data, conversion, crypt)
+        let reread = inode.i_flags & (inode::EXT4_INLINE_DATA_FL | inode::EXT4_EXTENTS_FL) != inode::EXT4_EXTENTS_FL;
+        self.write_inode_layout(ino, inode, off, data, conversion, crypt)?;
+        if reread { Ok(self.read_inode(ino)?.i_blocks) } else { Ok(inode.i_blocks) }
     }
 
     /// Shared layout/claim/publication path for writes and aligned regular appends.

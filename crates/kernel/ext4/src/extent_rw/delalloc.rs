@@ -143,6 +143,16 @@ impl<'a> Conversion<'a> {
     /// Through allocation and its error cleanup the inode retains its original
     /// logical claim, so releasing an unlinked block never exposes two credits.
     pub(crate) fn finish_quota(&self) -> Result<(), MountError> {
+        self.finish_quota_inner(None)
+    }
+
+    /// Exchange converted reservations for the real allocation count before
+    /// removing them from stat visibility. # C: O(converted ranges)
+    pub(crate) fn finish_quota_with_blocks(&self, sectors: u64) -> Result<(), MountError> {
+        self.finish_quota_inner(Some(sectors))
+    }
+
+    fn finish_quota_inner(&self, sectors: Option<u64>) -> Result<(), MountError> {
         let candidates = self.candidates.borrow();
         let count: u64 = candidates.0.iter().map(|(start, end)| end - start).sum();
         let change = *self.store.delayed.quota_change.lock();
@@ -150,6 +160,7 @@ impl<'a> Conversion<'a> {
             let reserved = -(count as i64 * i64::from(self.mount.sb.block_size));
             self.mount.adjust_data_quota(self.store.ino, None, used, reserved, true)?;
         }
+        if let Some(sectors) = sectors { self.store.publish_blocks(sectors); }
         let mut ranges = self.store.delayed.ranges.lock();
         for (&lo, &hi) in &candidates.0 { ranges.remove(lo..hi); }
         self.mount.claimed_blocks.fetch_sub(count, Ordering::AcqRel);

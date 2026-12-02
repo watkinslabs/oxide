@@ -76,6 +76,16 @@ pub(crate) fn writeback_inode(st: &crate::rootfs::RootfsState, ino: u32) -> Resu
 }
 
 impl Ext4FrameStore {
+    /// Publish the allocation count from the inode image changed by this
+    /// mapping. The VFS inode cache remains the sole identity index.
+    /// # C: O(log N_ino)
+    pub(crate) fn publish_blocks(&self, sectors: u64) {
+        let Some(sb) = self.st.i_sb() else { return };
+        if let Some(inode) = sb.ilookup(crate::rootfs::ext4_wrap_ino(self.ino)) {
+            inode.set_blocks(sectors);
+        }
+    }
+
     /// Logical EOF which data writeback must publish independently of the
     /// complete filesystem blocks written for page-cache tail zeroing.
     /// # C: O(1)
