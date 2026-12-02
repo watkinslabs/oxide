@@ -48,12 +48,7 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32, ret_len: u64) -> u64
     finish(Decision { ..decision }, info, ret_len, &bytes)
 }
 
-fn exit_status(task: &Task) -> u32 {
-    if matches!(task.state(), sched::TaskState::Zombie) {
-        return task.nt_native_thread.lock().result.unwrap_or(task.exit_status.load(Ordering::Acquire) as u32);
-    }
-    records::STILL_ACTIVE
-}
+fn exit_status(task: &Task) -> u32 { task.nt_termination.reported_exit_code().unwrap_or(records::STILL_ACTIVE) }
 
 fn produce(record: Record, task: &Task) -> Vec<u8> {
     let affinity = task.affinity_snapshot().low_word() & system_affinity();

@@ -41,19 +41,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let current_tgid = cur.tgid.load(core::sync::atomic::Ordering::Acquire);
         let target_tgid = target.tgid.load(core::sync::atomic::Ordering::Acquire);
         if crate::nt_process_policy::terminates_external_process(current_tgid, target_tgid) {
-            // Wine's server marks the named process for termination, rather
-            // than applying the caller's exit path to the caller. Latch the
-            // requested NT code first: the target's SIGKILL delivery then
-            // enters the normal Linux group-exit path and inherits this code.
-            target.thread_group.group_exit(
-                crate::nt_process_policy::termination_exit_status(status));
-            sched::live::send_sig_priv_group(
-                &target, sched::signum::Signum::Sigkill as u32);
+            // The named process is terminated, not the caller.
+            sched::nt_exit::kill_process(&target.thread_group, status);
             return Some(STATUS_SUCCESS);
         }
-        return Some(crate::s060_exit::sys_exit_group(&syscall::SyscallArgs {
-            a0: status as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0,
-        }) as u64);
+        return Some(exit_current_process(&cur, status) as u64);
     }
     let object = match syscall::nt::decode_object(call) {
         Ok(object @ (NtObjectCall::OpenProcess { .. } | NtObjectCall::OpenThread { .. })) => object,
@@ -133,4 +125,12 @@ pub(crate) fn valid_object_attributes(attributes: Option<syscall::UserPtr<u8>>) 
     let Ok(length) = uaccess::get_user_u32(address) else { return false; };
     length >= 48 && uaccess::get_user_u64(address + 8).ok() == Some(0)
         && uaccess::get_user_u64(address + 16).ok() == Some(0)
+}
+
+/// Terminate the calling process with NT exit code `code`: every thread and
+/// the process record the full code; the Linux exit keeps its low byte.
+/// # C: O(N_threads)
+pub(crate) fn exit_current_process(cur: &sched::Task, code: u32) -> i64 {
+    sched::nt_exit::terminate_process(cur, code);
+    crate::s060_exit::sys_exit_group(&syscall::SyscallArgs { a0: u64::from(code), a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 })
 }

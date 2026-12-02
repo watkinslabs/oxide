@@ -80,7 +80,7 @@ fn raise_from_user(current: &sched::Task, record: u64, context: u64, first_chanc
             publish(current, record_bytes, context_bytes, true),
         // The dispatcher has already refused this exception; publishing it
         // again would re-enter the same dispatcher forever.
-        sched::nt_exception::Disposition::Terminate(status) => { let _ = crate::s060_exit::do_group_exit(status); STATUS_SUCCESS }
+        sched::nt_exception::Disposition::Terminate(status) => { let _ = crate::nt_process_handles::exit_current_process(current, status as u32); STATUS_SUCCESS }
     }
 }
 

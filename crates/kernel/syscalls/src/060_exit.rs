@@ -107,6 +107,8 @@ pub fn do_exit(status: i32) -> i64 {
             // `group_exit_code`, so a plain `exit(2)` and an `exit_group(2)`
             // reach `wait_task_zombie` by the same route.
             task.thread_group.latch_final_exit(status);
+            // NT exit codes settle before the thread object completes.
+            sched::nt_exit::thread_exiting(task, status::exit_code(status) as u32);
             // Linux `do_exit`: `tsk->exit_code = code`, where `code` is
             // whatever `do_group_exit` arbitrated — never the raw argument of
             // a losing caller.
