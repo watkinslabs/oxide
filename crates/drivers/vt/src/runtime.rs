@@ -5,6 +5,8 @@ pub unsafe fn init() -> KResult<()> {
     g[0].allocated = true;
     ACTIVE_VT.store(1, Ordering::Release);
     publish_foreground(1);
+    drop(g);
+    if !keyboard::register() { return Err(Error::Busy); }
     Ok(())
 }
 
@@ -114,6 +116,7 @@ pub fn disallocate(n: u8) -> KResult<()> {
     if ACTIVE_VT.load(Ordering::Acquire) == n { return Err(Error::Busy); }
     let mut g = SLOTS.lock();
     g[(n - 1) as usize] = VtSlot::default();
+    KB_MODE[(n - 1) as usize].store(K_UNICODE, Ordering::Release);
     Ok(())
 }
 
@@ -134,9 +137,15 @@ pub fn set_kd_mode(n: u8, mode: u32) -> KResult<()> {
 pub fn set_kb_mode(n: u8, mode: u32) -> KResult<()> {
     if n < 1 || n as usize > MAX_NR_CONSOLES { return Err(Error::Inval); }
     if mode > K_OFF { return Err(Error::Inval); }
-    let mut g = SLOTS.lock();
-    g[(n - 1) as usize].kb_mode = mode;
+    KB_MODE[(n - 1) as usize].store(mode, Ordering::Release);
     Ok(())
+}
+
+/// Keyboard mode of VT `n` (`KDGKBMODE`); lock-free for IRQ-context readers.
+/// # C: O(1)
+pub fn kb_mode(n: u8) -> Option<u32> {
+    if n < 1 || n as usize > MAX_NR_CONSOLES { return None; }
+    Some(KB_MODE[(n - 1) as usize].load(Ordering::Acquire))
 }
 
 pub fn lock_switch(n: u8, locked: bool) -> KResult<()> {
@@ -189,7 +198,7 @@ pub fn slot(n: u8) -> Option<VtSlotSnap> {
     let s = &g[(n - 1) as usize];
     Some(VtSlotSnap {
         kd_mode: s.kd_mode,
-        kb_mode: s.kb_mode,
+        kb_mode: KB_MODE[(n - 1) as usize].load(Ordering::Acquire),
         vt_mode: s.vt_mode,
         owner_vpid: s.owner_vpid,
         owner_tid: s.owner_tid,

@@ -72,6 +72,26 @@ impl Out {
         &self.buf[..self.len as usize]
     }
 
+    /// `K_XLATE` form: each encoded codepoint below 0x100 becomes that one
+    /// byte (the default identity user map); a codepoint above it queues
+    /// nothing. ASCII escape prefixes and sequences pass unchanged.
+    /// # C: O(len)
+    pub fn to_8bit(self) -> Self {
+        let mut buf = [0u8; 5];
+        let mut n = 0;
+        let src = self.as_bytes();
+        let mut i = 0;
+        while i < src.len() {
+            let lead = src[i];
+            let width = match lead { 0..=0x7f => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, _ => 4 };
+            let mut cp = match width { 1 => lead as u32, 2 => (lead & 0x1f) as u32, 3 => (lead & 0x0f) as u32, _ => (lead & 0x07) as u32 };
+            for &b in src.iter().skip(i + 1).take(width - 1) { cp = (cp << 6) | (b & 0x3f) as u32; }
+            if let Ok(byte) = u8::try_from(cp) { buf[n] = byte; n += 1; }
+            i += width;
+        }
+        Self { buf, len: n as u8 }
+    }
+
     /// Iterate produced bytes. Empty for NONE.
     /// # C: O(len)
     pub fn for_each<F: FnMut(u8)>(self, mut f: F) {

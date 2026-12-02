@@ -1,4 +1,4 @@
-use crate::keymap::{
+use crate::keyboard::keymap::{
     output::Out,
     state::{active_keymap, is_loaded, mods, Keymap, Mods},
 };
