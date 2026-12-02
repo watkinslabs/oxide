@@ -142,6 +142,7 @@ impl VirtioInputDev {
             sw_bits: CapBitmap::default(),
             abs_info: [None; ABS_CNT],
             prop_bits: [0; INPUT_PROP_STORAGE_BYTES],
+            hint_events_per_packet: 0,
             }),
             repeat: DEFAULT_REPEAT,
             inhibited: false,
