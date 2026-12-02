@@ -12,8 +12,14 @@ pub type Xid = u32;
 mod caret;
 #[path = "visibility.rs"]
 mod visibility;
+#[path = "x11/activation.rs"]
+mod activation;
 #[path = "x11/decode.rs"]
 mod decode;
+#[path = "x11/translate.rs"]
+mod translate;
+#[path = "x11/expose.rs"]
+mod expose;
 #[path = "x11/position.rs"]
 pub(crate) mod position;
 #[path = "x11/reparent.rs"]
@@ -24,6 +30,8 @@ mod readback;
 mod retention;
 #[path = "x11/requests.rs"]
 pub(crate) mod requests;
+#[path = "x11/title.rs"]
+mod title;
 #[path = "x11/trace.rs"]
 mod trace;
 pub use decode::decode_event;
@@ -31,11 +39,18 @@ pub use decode::decode_event;
 #[derive(Debug)]
 pub enum BackendError { DisplayUnavailable, X11, InvalidCommand, Transport(TransportError), Wait(std::io::Error) }
 
-struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32, height: u32, requested_visible: bool, configure_sequence: Option<u32>, surface: Option<crate::retained::Retained>, caret: crate::caret::Surface }
+struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32, height: u32, requested_visible: bool, configure_sequence: Option<u32>, surface: Option<crate::retained::Retained>, caret: crate::caret::Surface,
+    /// An activation asked for while the window was not yet mapped; the
+    /// window manager ignores activation of an unmapped window.
+    activation_pending: bool,
+    /// The server reported the window mapped (MapNotify) and not since unmapped.
+    viewable: bool,
+    /// Bounds of the held exposures of the series in progress (top level only).
+    exposed: Option<Rect> }
 
 pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent> }
 
-#[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom }
+#[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom, net_wm_user_time: ffi::Atom }
 
 impl Drop for Backend { fn drop(&mut self) { if !self.state.is_null() { unsafe { ffi::xkb_state_unref(self.state); } } if !self.keymap.is_null() { unsafe { ffi::xkb_keymap_unref(self.keymap); } } if !self.context.is_null() { unsafe { ffi::xkb_context_unref(self.context); } } if !self.conn.is_null() { unsafe { ffi::xcb_disconnect(self.conn); } } } }
 
@@ -98,7 +113,7 @@ impl Backend {
             wm_protocols: intern(conn, "WM_PROTOCOLS")?, wm_delete: intern(conn, "WM_DELETE_WINDOW")?, wm_transient_for: intern(conn, "WM_TRANSIENT_FOR")?,
             net_wm_name: intern(conn, "_NET_WM_NAME")?, utf8_string: intern(conn, "UTF8_STRING")?,
             net_workarea: intern(conn, "_NET_WORKAREA")?, net_current_desktop: intern(conn, "_NET_CURRENT_DESKTOP")?,
-            net_active_window: intern(conn, "_NET_ACTIVE_WINDOW")?, net_wm_state: intern(conn, "_NET_WM_STATE")?, net_wm_state_above: intern(conn, "_NET_WM_STATE_ABOVE")?,
+            net_active_window: intern(conn, "_NET_ACTIVE_WINDOW")?, net_wm_state: intern(conn, "_NET_WM_STATE")?, net_wm_state_above: intern(conn, "_NET_WM_STATE_ABOVE")?, net_wm_user_time: intern(conn, "_NET_WM_USER_TIME")?,
         };
         Self::stage(started, "atoms-interned");
         let root = screen.root;
@@ -146,7 +161,7 @@ impl Backend {
             BridgeCommand::Show { hwnd } => { self.show(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::Hide { hwnd } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; window.requested_visible = false; trace::request(hwnd, window.xid, "unmap", format_args!("")); unsafe { ffi::xcb_unmap_window(self.conn, window.xid); ffi::xcb_flush(self.conn); } Ok(Vec::new()) }
             BridgeCommand::SetTitle { hwnd, title } => { validate_title(&title).map_err(BackendError::Transport)?; let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_title(xid, &title); Ok(Vec::new()) }
-            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } else { ffi::xcb_map_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; window.width = width; window.height = height; Ok(Vec::new()) }
+            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } else if crate::first_frame::may_map(window.parent == self.root, true, width, height, window.surface.as_ref().is_some_and(|s| !s.areas().is_empty())) { ffi::xcb_map_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; window.width = width; window.height = height; Ok(Vec::new()) }
             BridgeCommand::Frame { hwnd, frame } => { self.present(hwnd, &frame)?; Ok(Vec::new()) }
             BridgeCommand::Position { hwnd, insertion, activate } => { self.position(hwnd, insertion, activate)?; Ok(Vec::new()) }
             BridgeCommand::Caret { hwnd, snapshot } => { self.update_caret(hwnd, snapshot)?; Ok(Vec::new()) }
@@ -154,96 +169,16 @@ impl Backend {
         }
     }
 
-    /// Publish one window's name under both the conventional single-byte
-    /// property and the extended UTF-8 one, and under the icon-name property
-    /// beside it, which is what a window manager reads when it has no
-    /// extended name to read. Publishing only the extended name leaves every
-    /// manager that reads the conventional one with a nameless window.
-    /// # C: O(N_units)
-    fn publish_title(&self, xid: ffi::Window, title: &[u16]) {
-        let text = String::from_utf16_lossy(title);
-        let utf8 = text.as_bytes();
-        let (kind, bytes) = match crate::protocol::encode_wm_name(title) {
-            crate::protocol::TitleEncoding::Latin1(bytes) => (ffi::ATOM_STRING, bytes),
-            crate::protocol::TitleEncoding::Utf8(bytes) => (self.atoms.utf8_string, bytes),
-        };
-        unsafe {
-            ffi::xcb_change_property(self.conn, ffi::PROP_MODE_REPLACE, xid, self.atoms.net_wm_name, self.atoms.utf8_string, 8, utf8.len() as u32, utf8.as_ptr() as *const _);
-            ffi::xcb_change_property(self.conn, ffi::PROP_MODE_REPLACE, xid, ffi::ATOM_WM_NAME, kind, 8, bytes.len() as u32, bytes.as_ptr() as *const _);
-            ffi::xcb_change_property(self.conn, ffi::PROP_MODE_REPLACE, xid, ffi::ATOM_WM_ICON_NAME, kind, 8, bytes.len() as u32, bytes.as_ptr() as *const _);
-            ffi::xcb_flush(self.conn);
-        }
-    }
-
+    /// The next bridge event, or `None` once the server's queue is empty. An
+    /// X event this backend consumes without a bridge event does not end the
+    /// drain: the events behind it are already read from the socket, and the
+    /// descriptor will not signal them again.
     pub fn poll_event(&mut self) -> Option<BridgeEvent> {
-        if let Some(event) = self.pending.pop_front() { return Some(event); }
-        let raw = unsafe { ffi::xcb_poll_for_event(self.conn) };
-        if raw.is_null() { return None; }
-        let bytes = unsafe { std::slice::from_raw_parts(raw as *const u8, 32) };
-        let synthetic = bytes[0] & 0x80 != 0;
-        let sequence = unsafe { (*raw).full_sequence };
-        self.trace_server_event(bytes);
-        let event = if bytes[0] & 0x7f == ffi::CLIENT_MESSAGE {
-            let type_atom = u32::from_ne_bytes(bytes[8..12].try_into().ok()?);
-            let protocol = u32::from_ne_bytes(bytes[12..16].try_into().ok()?);
-            if type_atom == self.atoms.wm_protocols && protocol == self.atoms.wm_delete { decode_event(bytes) } else { None }
-        } else { decode_event(bytes) };
-        unsafe { libc::free(raw as *mut libc::c_void); }
-        match event {
-            // The display asks for pixels it no longer holds. The surface this
-            // backend retains for the window is the same pixels the
-            // application last drew, so an exposure it can serve from that
-            // copy is served here and costs the application nothing. Only what
-            // the copy cannot answer - a window that has never presented, or
-            // one whose surface no longer describes its extent - travels on as
-            // damage the window itself must repaint.
-            Some(BridgeEvent::Damage { hwnd: xid, rect }) => {
-                if rect.right <= rect.left || rect.bottom <= rect.top { return None; }
-                let hwnd = self.xid_to_hwnd.get(&xid).copied()?;
-                if self.repaint(hwnd, rect).is_ok() { return None; }
-                Some(BridgeEvent::Damage { hwnd, rect })
-            }
-            Some(BridgeEvent::Close { hwnd: xid }) => self.xid_to_hwnd.get(&xid).copied().map(|hwnd| BridgeEvent::Close { hwnd }),
-            Some(BridgeEvent::Configure { hwnd: xid, rect }) => {
-                let hwnd = self.xid_to_hwnd.get(&xid).copied()?;
-                let window = self.windows.get_mut(&hwnd)?;
-                if window.configure_sequence.is_some_and(|expected| crate::extent::obsolete_configure(sequence, expected)) { return None; }
-                window.configure_sequence = None;
-                if crate::extent::is_empty_backing((window.width, window.height), (rect.right - rect.left, rect.bottom - rect.top)) { return None; }
-                let xid = window.xid;
-                // The server has just stated the window's real extent. The
-                // canonical owner sizes its next frame from the same
-                // notification, so a stale extent here refuses that frame and
-                // every one after it: the window keeps its last pixels for the
-                // rest of its life. A surface captured for the old extent
-                // describes nothing on this window and is dropped rather than
-                // read at the new one's coordinates.
-                let reported = (u32::try_from(rect.right - rect.left).unwrap_or(0), u32::try_from(rect.bottom - rect.top).unwrap_or(0));
-                if let Some(extent) = crate::extent::notified((window.width, window.height), reported) {
-                    (window.width, window.height) = extent;
-                    window.rect = Rect { left: window.rect.left, top: window.rect.top,
-                        right: window.rect.left + extent.0 as i32, bottom: window.rect.top + extent.1 as i32 };
-                    if !window.surface.as_ref().is_none_or(|s| crate::extent::surface_survives((s.width, s.height), extent)) { window.surface = None; }
-                }
-                // A child's ConfigureNotify states its position inside its
-                // parent's X window, which is the parent's window rectangle;
-                // the canonical owner takes the parent's client origin back
-                // off it. Translating it to the screen instead would offset
-                // the child by wherever its top level happens to sit.
-                let toplevel = window.parent == self.root;
-                // A real ConfigureNotify reports a position in the parent's
-                // coordinates. A window manager that decorates a top-level
-                // window reparents it into a frame, so that position is an
-                // offset inside the frame and not where the window is; only
-                // the synthetic notification a window manager sends is
-                // already root-relative.
-                let rect = if synthetic || !toplevel { rect } else { self.root_position(xid).map_or(rect, |(left, top)| Rect { left, top, right: left + (rect.right - rect.left), bottom: top + (rect.bottom - rect.top) }) };
-                self.windows.get_mut(&hwnd)?.rect=rect;
-                Some(BridgeEvent::Configure { hwnd, rect })
-            }
-            Some(BridgeEvent::Input(input)) => { let input = self.retarget_input(input)?; self.map_input(input) }
-            Some(BridgeEvent::WorkArea(_)) => self.snapshot_event(),
-            other => other,
+        loop {
+            if let Some(event) = self.pending.pop_front() { return Some(event); }
+            let raw = unsafe { ffi::xcb_poll_for_event(self.conn) };
+            if raw.is_null() { return None; }
+            if let Some(event) = self.translate(raw) { return Some(event); }
         }
     }
 
@@ -281,10 +216,18 @@ impl Backend {
         // attribute is settled before the window is mapped because a manager
         // reads it when the map request arrives. The value list is ordered by
         // its mask bit, override-redirect before the event mask.
-        let values = [u32::from(!crate::managed::at_creation(style, ex_style)), ffi::EVENT_KEY_PRESS | ffi::EVENT_KEY_RELEASE | ffi::EVENT_BUTTON_PRESS | ffi::EVENT_BUTTON_RELEASE | ffi::EVENT_POINTER_MOTION | ffi::EVENT_EXPOSURE | ffi::EVENT_STRUCTURE_NOTIFY | ffi::EVENT_FOCUS_CHANGE];
+        let override_redirect = u32::from(!crate::managed::at_creation(style, ex_style));
+        let events = ffi::EVENT_KEY_PRESS | ffi::EVENT_KEY_RELEASE | ffi::EVENT_BUTTON_PRESS | ffi::EVENT_BUTTON_RELEASE | ffi::EVENT_POINTER_MOTION | ffi::EVENT_EXPOSURE | ffi::EVENT_STRUCTURE_NOTIFY | ffi::EVENT_FOCUS_CHANGE;
+        // A top level is the window's whole surface: a black background pixel
+        // and north-west bit gravity keep a resize's surviving pixels in place
+        // and fill only what the window has not yet drawn. A child shows its
+        // parent's pixels (background None) until it draws.
+        let (mask, values): (u32, Vec<u32>) = if is_child { (ffi::CW_OVERRIDE_REDIRECT | ffi::CW_EVENT_MASK, vec![override_redirect, events]) }
+            else { (ffi::CW_BACK_PIXEL | ffi::CW_BORDER_PIXEL | ffi::CW_BIT_GRAVITY | ffi::CW_BACKING_STORE | ffi::CW_OVERRIDE_REDIRECT | ffi::CW_EVENT_MASK,
+                vec![0, 0, ffi::GRAVITY_NORTH_WEST, ffi::BACKING_STORE_NOT_USEFUL, override_redirect, events]) };
         let (x_width, x_height) = crate::extent::backing((width, height));
         let configure_sequence;
-        unsafe { configure_sequence = Some(ffi::xcb_create_window(self.conn, self.depth, xid, x_parent, x as i16, y as i16, x_width as u16, x_height as u16, 0, ffi::WINDOW_CLASS_INPUT_OUTPUT, self.visual, ffi::CW_OVERRIDE_REDIRECT | ffi::CW_EVENT_MASK, values.as_ptr()).sequence); ffi::xcb_create_gc(self.conn, gc, xid, ffi::GC_SUBWINDOW_MODE, &ffi::INCLUDE_INFERIORS); }
+        unsafe { configure_sequence = Some(ffi::xcb_create_window(self.conn, self.depth, xid, x_parent, x as i16, y as i16, x_width as u16, x_height as u16, 0, ffi::WINDOW_CLASS_INPUT_OUTPUT, self.visual, mask, values.as_ptr()).sequence); ffi::xcb_create_gc(self.conn, gc, xid, ffi::GC_SUBWINDOW_MODE, &ffi::INCLUDE_INFERIORS); }
         self.publish_title(xid, title);
         unsafe { ffi::xcb_change_property(self.conn, ffi::PROP_MODE_REPLACE, xid, self.atoms.wm_protocols, ffi::ATOM_ATOM, 32, 1, &self.atoms.wm_delete as *const _ as *const _); ffi::xcb_flush(self.conn); }
         // The owner travels in the parent field for a window that is not an X
@@ -293,9 +236,10 @@ impl Backend {
         if !is_child && parent != 0 { let owner = self.windows.get(&u32::try_from(parent).map_err(|_| BackendError::InvalidCommand)?).ok_or(BackendError::InvalidCommand)?.xid; unsafe { ffi::xcb_change_property(self.conn, ffi::PROP_MODE_REPLACE, xid, self.atoms.wm_transient_for, ffi::ATOM_WINDOW, 32, 1, &owner as *const _ as *const _); ffi::xcb_flush(self.conn); } }
         if width == 0 || height == 0 { unsafe { ffi::xcb_unmap_window(self.conn, xid); } }
         let requested_visible = style & WS_VISIBLE != 0;
-        if requested_visible && width != 0 && height != 0 { unsafe { ffi::xcb_map_window(self.conn, xid); } }
-        trace::request(hwnd, xid, "create", format_args!("parent={x_parent:#x} owner={parent:#x} override={} rect={rect:?} visible={requested_visible}", values[0]));
-        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default() }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
+        // A top level has presented nothing yet: its first frame maps it.
+        if crate::first_frame::may_map(!is_child, requested_visible, width, height, false) { unsafe { ffi::xcb_map_window(self.conn, xid); } }
+        trace::request(hwnd, xid, "create", format_args!("parent={x_parent:#x} owner={parent:#x} override={override_redirect} rect={rect:?} visible={requested_visible}"));
+        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
     }
 
     /// Apply one frame's sub-rectangle to the surface this backend retains for
@@ -314,7 +258,9 @@ impl Backend {
                 return match crate::extent::fit(frame, width, height) { Some(fitted) => self.present(hwnd, &fitted), None => Ok(()) };
             }
         }
+        let was_mappable = self.mappable(hwnd);
         self.retain_frame(hwnd,frame)?;
+        if !was_mappable && self.mappable(hwnd) { self.map_first_frame(hwnd); }
         self.repaint_mode(hwnd, frame.damage, ffi::INCLUDE_INFERIORS).inspect_err(|error| {
             eprintln!("windows-compositor: frame-refused hwnd={hwnd:#x} step=repaint frame={}x{} damage={:?} held={} error={error:?}", frame.width, frame.height, frame.damage,
                 self.windows.get(&hwnd).and_then(|w| w.surface.as_ref()).is_some_and(|s| s.holds(frame.damage)));
@@ -328,6 +274,14 @@ impl Backend {
     }
 
     fn repaint_mode(&self, hwnd: u32, damage: Rect, mode:u32) -> Result<(), BackendError> {
+        let mut cookies = Vec::new();
+        self.submit_retained(hwnd, damage, mode, &mut cookies)?;
+        requests::finish(self.conn, hwnd, cookies)
+    }
+
+    /// Queue the requests that put one held part of a window's retained
+    /// surface on the display; the caller completes the batch. # C: O(damage pixels)
+    fn submit_retained(&self, hwnd: u32, damage: Rect, mode: u32, cookies: &mut Vec<ffi::VoidCookie>) -> Result<(), BackendError> {
         let window = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?;
         let surface = window.surface.as_ref().ok_or(BackendError::InvalidCommand)?;
         if surface.width != window.width || surface.height != window.height { return Err(BackendError::InvalidCommand); }
@@ -350,7 +304,7 @@ impl Backend {
         // Restore one drawable without overwriting independently retained
         // descendants. New drawing explicitly includes its child coverage.
         // SAFETY: the live window GC and mode value survive this checked request.
-        let mut cookies = vec![unsafe { ffi::xcb_change_gc_checked(self.conn,window.gc,ffi::GC_SUBWINDOW_MODE,&mode) }];
+        cookies.push(unsafe { ffi::xcb_change_gc_checked(self.conn,window.gc,ffi::GC_SUBWINDOW_MODE,&mode) });
         for y in (damage.top as usize..damage.bottom as usize).step_by(tile_height) { for x in (damage.left as usize..damage.right as usize).step_by(tile_width) {
             let w = tile_width.min(damage.right as usize - x); let h = tile_height.min(damage.bottom as usize - y); let mut damaged = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
             for row in y..y + h {
@@ -364,7 +318,7 @@ impl Backend {
             cookies.push(unsafe { ffi::xcb_put_image_checked(self.conn, ffi::IMAGE_FORMAT_Z_PIXMAP, window.xid, window.gc, w as u16, h as u16, x as i16, y as i16, 0, self.depth, damaged.len() as u32, damaged.as_ptr()) });
         }
         }
-        requests::finish(self.conn, hwnd, cookies)
+        Ok(())
     }
 
     /// Every window this backend holds below one X window, deepest first. The

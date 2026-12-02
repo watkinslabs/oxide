@@ -81,3 +81,24 @@ fn copy_uses_exact_prefix_and_propagates_usercopy_failure() {
     assert_eq!(copy_query(&[], 0x10000, |_, _| { copied.set(true); false }, || {}), 0);
     assert!(!copied.get());
 }
+
+#[test]
+fn bitmap_records_size_and_copy_through_the_same_transfer() {
+    let mut owner = GdiManager::new();
+    let ddb = owner.create_bitmap(2, 2, 1, 32, None).unwrap();
+    assert_eq!(complete_query(owner.query_object(ddb, 0, false), 0, |_, _| true, || {}), ipc::win32_gdi::BITMAP_BYTES as u64);
+    let mut bytes = [0u8; 40];
+    bytes[0..4].copy_from_slice(&40u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&2i32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&2i32.to_le_bytes());
+    bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&32u16.to_le_bytes());
+    let header = ipc::win32_gdi::DibHeader::parse(&bytes).unwrap();
+    let section = owner.create_dib_section(header, ipc::win32_gdi::DIB_RGB_COLORS, &[], [0; 3]).unwrap();
+    let copied = Cell::new(0);
+    assert_eq!(complete_query(owner.query_object(section, 200, true), 0x10000, |_, record| { copied.set(record.len()); true }, || {}),
+        ipc::win32_gdi::DIBSECTION_BYTES as u64);
+    assert_eq!(copied.get(), ipc::win32_gdi::DIBSECTION_BYTES);
+    // A buffer smaller than a BITMAP receives nothing.
+    assert_eq!(complete_query(owner.query_object(section, 31, true), 0x10000, |_, _| true, || {}), 0);
+}

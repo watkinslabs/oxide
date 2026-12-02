@@ -42,5 +42,7 @@ pub const ERROR_MISSING_VALUE: u8 = 3;
 pub const ERROR_INVALID_FILE: u8 = 4;
 pub const ERROR_IO: u8 = 5;
 pub const ERROR_DELETED: u8 = 6;
+/// Caller lacks write authority over the key's hive (`31ac§3`).
+pub const ERROR_ACCESS_DENIED: u8 = 7;
 
 pub const MAX_FRAME: usize = 1 << 24;

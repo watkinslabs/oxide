@@ -1,7 +1,31 @@
 //! Read-only canonical identity snapshots for client ABI publication.
 use super::*;
 
+/// Widest record an object query answers: a DIBSECTION.
+pub const OBJECT_QUERY_BYTES: usize = bitmap::DIBSECTION_BYTES;
+
+/// Record bytes an object query produced and how many of them the caller gets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObjectQuery { pub bytes: [u8; OBJECT_QUERY_BYTES], pub count: usize }
+
+impl ObjectQuery {
+    /// # C: O(1)
+    pub fn empty() -> Self { Self { bytes: [0; OBJECT_QUERY_BYTES], count: 0 } }
+    /// The prefix the caller receives. # C: O(1)
+    pub fn record(&self) -> &[u8] { &self.bytes[..self.count.min(OBJECT_QUERY_BYTES)] }
+}
+
 impl GdiManager {
+    /// Object query dispatched by the handle's kind: a bitmap answers its
+    /// BITMAP or DIBSECTION record, every other kind the font owner's.
+    /// # C: O(objects)
+    pub fn query_object(&self, handle: u32, count: i32, has_buffer: bool) -> Result<ObjectQuery, GdiError> {
+        if handle == DEFAULT_BITMAP_HANDLE || self.bitmaps.iter().any(|(id, _)| *id == handle) {
+            return self.query_bitmap(handle, count, has_buffer);
+        }
+        self.query_font(handle, count, has_buffer)
+    }
+
     /// Read selected identity using internal GDI type bits, never public OBJ indices.
     /// # C: O(DCs)
     pub fn selected_object(&self, dc: u32, kind: u32) -> Option<u32> {

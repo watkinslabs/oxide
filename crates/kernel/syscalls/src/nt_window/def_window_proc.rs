@@ -9,6 +9,8 @@
 use super::*;
 use ipc::win32_window::{DefaultAction, WindowId};
 use syscall::{nt::{NtCall, NtService}, SyscallArgs};
+use ipc::win32_window::nonclient_menu::WM_SYSCOMMAND;
+use winproc::cbt::{CbtParam, HCBT_SYSCOMMAND};
 #[path = "set_cursor.rs"] mod set_cursor;
 #[path = "mouse_activate.rs"] mod mouse_activate;
 
@@ -35,6 +37,9 @@ fn native(service: NtService, a0: u64, a1: u64, a2: u64) -> u64 {
 /// DefWindowProc for one message. # C: O(N_windows) plus the effect's owner; # Sleeps: yes
 pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> u64 {
     let Some(window) = valid_window(hwnd) else { return 0; };
+    // An enabled window's system command is offered to the CBT hook first.
+    if message == WM_SYSCOMMAND && with_entry(|entry| entry.state.is_enabled(window)).unwrap_or(false)
+        && winproc::call_cbt(HCBT_SYSCOMMAND, wparam, CbtParam::Value(lparam as u64)) { return 0; }
     let Some(Some(action)) = with_entry(|entry| entry.state.default_action(window, message, wparam, lparam)) else { return 0; };
     match action {
         DefaultAction::Return(value) => value as u64,
@@ -100,9 +105,10 @@ fn send_geometry(hwnd: u64, sizes: ipc::win32_window::SizeMessages, flags: u32) 
     if sized { let _ = send::send_for_current(hwnd, ipc::win32_window::WM_SIZE, sizes.size_wparam, sizes.size_lparam as u64); }
 }
 
-/// Leave menu mode and release this window's capture. # C: O(N_windows)
+/// End the menu this window owns or shows, and release its capture.
+/// # C: O(N_windows)
 fn cancel_mode(window: WindowId) {
-    let _ = menu_raw::cancel_mode_for_current();
+    let _ = menu_raw::cancel_mode_for_current(window.raw() as u64);
     let captured = with_entry(|entry| entry.state.captured() == Some(window)).unwrap_or(false);
     if captured { let _ = user_input::release_capture_for_current(); }
 }

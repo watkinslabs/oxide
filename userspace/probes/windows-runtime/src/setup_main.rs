@@ -1,0 +1,78 @@
+//! `windows-setup`: machine setup (`31x§2`), run as root at every boot by
+//! `oxide-windows-setup.service` before any account session starts. Serves
+//! the setup account's HKCU (machine roots go to the system registry
+//! service), runs the installer through the launcher, then exports the
+//! Default user hive (`31ac§3`) and the Default profile template (`31x§2`).
+
+use std::fs;
+use std::num::NonZeroUsize;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
+use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
+use windows_runtime::bootstrap::{records_session, run_setup};
+use windows_runtime::default_profile;
+use windows_runtime::profile::USERS_DIR;
+use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
+
+const MAX_CLIENTS: NonZeroUsize = NonZeroUsize::new(128).unwrap();
+const CONFIG_DIR_MODE: u32 = 0o755;
+
+fn main() -> ExitCode {
+    match setup() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("windows-setup: {error}"); ExitCode::from(1) } }
+}
+
+fn setup() -> Result<(), String> {
+    let text = fs::read_to_string(CONFIG_FILE).map_err(|error| format!("{CONFIG_FILE}: {error}"))?;
+    let config = RuntimeConfig::parse(&text).map_err(|error| format!("{CONFIG_FILE}: {error:?}"))?;
+    // One machine configuration directory: the one the registry service keeps
+    // the machine hive in is the one every launch names.
+    if config.config_dir != Path::new(MACHINE_CONFIG_DIR) { return Err(format!("{CONFIG_FILE} names {} as the configuration directory, not {MACHINE_CONFIG_DIR}", config.config_dir.display())); }
+    directory(&config.config_dir, CONFIG_DIR_MODE)?;
+    let socket = PathBuf::from(SETUP_SOCKET);
+    let socket_dir = socket.parent().ok_or("setup socket has no directory")?;
+    directory(socket_dir, SETUP_SOCKET_DIR_MODE)?;
+    let store = RegistryStore::open_exclusive(Path::new(SETUP_DATABASE), Hive::Account).map_err(|error| format!("{SETUP_DATABASE}: {error:?}"))?;
+    // The database lock is held, so no other setup serves this socket.
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?;
+    let role = Role::Account { machine: PathBuf::from(MACHINE_SOCKET) };
+    std::thread::Builder::new().name("setup-registry".into())
+        .spawn(move || { if let Err(error) = serve_listener(listener, store, ServerLimits { max_clients: MAX_CLIENTS }, role) { eprintln!("windows-setup: registry: {error}"); } })
+        .map_err(|error| format!("registry thread: {error}"))?;
+    let outcome = run_setup(Path::new(LAUNCHER), &config.setup_command(&socket, Path::new(SETUP_DATABASE)), None);
+    eprintln!("windows-setup: installer outcome={outcome:?}");
+    // A failed setup leaves the last Default user hive in place.
+    if !records_session(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
+    // Every request the installer made has been answered; commit them before
+    // reading the database back.
+    let mut client = Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?;
+    match client.execute(Request::Flush { key: Registry::root_handle(Root::CurrentUser) }) {
+        Ok(Response::Success) => {}
+        other => return Err(format!("setup account flush: {other:?}")),
+    }
+    let keys = export_default_user(Path::new(SETUP_DATABASE), Path::new(DEFAULT_USER_HIVE)).map_err(|error| format!("{DEFAULT_USER_HIVE}: {error:?}"))?;
+    eprintln!("windows-setup: default user hive keys={keys}");
+    // The profile the installer built for the setup account, under the name
+    // the launcher published to it, becomes the Default profile template.
+    let account = windows_runtime::environment::account_name(std::env::var("USER").ok().as_deref());
+    let users = Path::new(USERS_DIR);
+    let copied = default_profile::publish(&users.join(&account), users).map_err(|error| format!("{}: {error}", default_profile::template(users).display()))?;
+    eprintln!("windows-setup: default profile from {account} dirs={} files={}", copied.dirs, copied.files);
+    Ok(())
+}
+
+/// Create `path` with `mode` when absent; an existing directory gets `mode`
+/// too, since root is its only writer. # C: O(1) syscalls
+fn directory(path: &Path, mode: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?; }
+    match fs::DirBuilder::new().mode(mode).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| format!("{}: {error}", path.display()))
+}

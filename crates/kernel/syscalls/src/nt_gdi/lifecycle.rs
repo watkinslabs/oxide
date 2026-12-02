@@ -176,6 +176,20 @@ pub fn acquire_window_dc_for_current(hwnd: u32) -> Result<u32, LifecycleError<ip
     let (rect, _) = crate::nt_window::window_rect_for_current(hwnd).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::NoSuchObject))?;
     let width = rect.right.checked_sub(rect.left).filter(|n| *n >= 0).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions))?;
     let height = rect.bottom.checked_sub(rect.top).filter(|n| *n >= 0).ok_or(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions))?;
+    acquire_sized_window_dc_for_current(hwnd, width, height)
+}
+
+/// The backing surface of one GetDCEx lease, sized by the lease context the
+/// canonical window state produced; the desktop's comes from the desktop's
+/// own geometry, since no process's window manager holds a desktop record.
+/// # C: O(N_process_gdi_states + N_windows)
+pub fn acquire_lease_backing_for_current(context: &ipc::win32_window::DcLeaseContext) -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
+    let (hwnd, width, height) = context.backing_surface();
+    if width < 0 || height < 0 { return Err(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions)); }
+    acquire_sized_window_dc_for_current(hwnd, width, height)
+}
+
+fn acquire_sized_window_dc_for_current(hwnd: u32, width: i32, height: i32) -> Result<u32, LifecycleError<ipc::win32_gdi::GdiError>> {
     let gate = ClientGate::acquire_current().map_err(LifecycleError::Client)?;
     let current = sched::live::current().ok_or(LifecycleError::Client(ClientError::NoCurrentProcess))?;
     let group = Arc::clone(&current.thread_group);
@@ -233,6 +247,8 @@ pub fn delete_object_for_current(handle: u32) -> Result<(), LifecycleError<ipc::
         let removed = before.into_iter().filter(|candidate| !after.contains(candidate)).collect::<Vec<_>>();
         (binding, removed)
     };
+    // A freed DIB section's bits leave the process with the object.
+    super::reap_section_views_current();
     if let Some(binding) = binding {
         for removed_handle in removed { binding.delete_handle(removed_handle).map_err(LifecycleError::Client)?; }
     }

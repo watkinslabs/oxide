@@ -62,7 +62,7 @@ fn produce(record: Record, task: &Task) -> Vec<u8> {
         Record::Basic => {
             let nt = task.nt_sched_snapshot();
             records::thread_basic(exit_status(task), task.nt_teb(), task.tgid.load(Ordering::Acquire) as u64,
-                task.tid as u64, affinity, nt.dynamic_priority as i32, nt.relative_priority as i32).to_vec()
+                task.tid as u64, affinity, task.nt_current_priority() as i32, nt.relative_priority as i32).to_vec()
         }
         Record::Times => records::times(nt_time_of_boottime(task.start_boottime_ns), 0,
             records::ticks_100ns(task.stime_ns.load(Ordering::Relaxed)), records::ticks_100ns(task.utime_ns.load(Ordering::Relaxed))).to_vec(),

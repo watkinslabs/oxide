@@ -68,6 +68,25 @@ fn notify(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BY
     };
     wait.wake_all();true
 }
+/// SendNotifyMessage to any process's window: the calling process's window
+/// as `notify_current`, another process's as work its thread runs with no
+/// sender waiting. `false` when it cannot be queued.
+/// # C: O(processes + sends + windows); # Sleeps: no
+pub(crate) fn notify_any(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
+    let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return false;};
+    let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
+    let wait={
+        let mut entries=GUI.lock();
+        let Some(e)=entries.iter_mut().find(|e|e.state.get(id).is_some())else{return false;};
+        if e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)){None}else{
+            let Some(target)=e.state.get(id).map(|r|r.owner_tid)else{return false;};
+            if !e.sent.admit_unwaited(target,hwnd,message,wparam,lparam){return false;}
+            Some(Arc::clone(&e.wait))
+        }
+    };
+    let Some(wait)=wait else{return notify(hwnd,message,wparam,lparam,None);};
+    wait.wake_all();true
+}
 /// Post onto the hook owner's existing queue, including another process's queue.
 /// # C: O(processes + queues + windows); # Sleeps: no
 pub(crate) fn post_event(hook:ipc::win32_hook::Hook,event:super::super::HookNotification)->bool{

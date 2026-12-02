@@ -33,7 +33,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             let (initial, maximum) = (counts.initial as i64, counts.maximum as i64);
             if initial < 0 || maximum <= 0 || initial > maximum { return Some(STATUS_INVALID_PARAMETER); }
             let Some(granted_access) = SEMAPHORE.grant(desired_access) else { return Some(STATUS_INVALID_PARAMETER); };
-            if attributes != 0 {
+            if crate::nt_directory::names_object(attributes) {
                 let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return Some(STATUS_INVALID_PARAMETER); };
                 let (object, state) = sched::nt_object::create_semaphore(&path, initial, maximum);
                 if state == sched::nt_object::NamedObjectState::TypeMismatch { return Some(STATUS_OBJECT_TYPE_MISMATCH); }
@@ -58,7 +58,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             if object.kind() != sched::nt_object::NtObjectType::Semaphore { return Some(STATUS_INVALID_HANDLE); }
             let Some(semaphore) = object.semaphore() else { return Some(STATUS_INVALID_HANDLE); };
             let Some(old) = semaphore.release(count) else { return Some(STATUS_INVALID_PARAMETER); };
-            table.wake_waiters();
             if let Some(previous) = previous {
                 if uaccess::put_user_u32(previous.as_u64(), old).is_err() { return Some(STATUS_INVALID_PARAMETER); }
             }

@@ -47,8 +47,10 @@ fn write(name: &str, text: &str) -> Result<PathBuf, u8> {
 }
 
 /// Instance is the UID, as for the user manager and its runtime directory.
+/// The profile list record goes to the machine registry, after machine setup.
 pub(super) fn unit_text() -> &'static str {
-    "[Unit]\nDescription=Windows profile for UID %i\nAfter=systemd-logind.service\nIgnoreOnIsolate=yes\n\n\
+    "[Unit]\nDescription=Windows profile for UID %i\nRequires=oxide-windows-registry.socket\n\
+     After=systemd-logind.service oxide-windows-registry.socket oxide-windows-setup.service\nIgnoreOnIsolate=yes\n\n\
      [Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/bin/windows-profile %i\nSlice=user-%i.slice\n"
 }
 
@@ -76,6 +78,9 @@ mod tests {
         assert!(unit.contains("ExecStart=/usr/local/bin/windows-profile %i\n") && unit.contains(&format!("ExecStart={CREATOR} %i")));
         assert!(unit.contains("Type=oneshot\n") && unit.contains("RemainAfterExit=yes\n"));
         assert!(!unit.contains("User="), "the creator is privileged");
+        // It records the profile in the machine hive, which setup filled first.
+        assert!(unit.contains("Requires=oxide-windows-registry.socket\n"));
+        assert!(unit.contains(" oxide-windows-registry.socket oxide-windows-setup.service\n"));
         assert!(dropin.contains("Requires=oxide-windows-profile@%i.service\n"));
         assert!(dropin.contains("After=oxide-windows-profile@%i.service\n"));
         assert!(UNIT.ends_with("oxide-windows-profile@.service") && DROPIN.starts_with(DROPIN_DIR) && DROPIN_DIR.ends_with("user@.service.d"));

@@ -164,7 +164,30 @@ def token_in_notepad_window(path, token, crop_path=None):
         return False, None
     target = Path(crop_path) if crop_path else Path(f"{path}.notepad-crop.png")
     crop_image(path, rect, target)
-    return token in ocr_text(target), rect
+    return ocr_contains(ocr_text(upscaled(target)), token), rect
+
+
+# Tesseract misreads the 8-pixel document face at screen scale (9 read as 0).
+OCR_SCALE = 3
+
+
+def upscaled(path):
+    """A copy of `path` scaled by OCR_SCALE, for reading small glyphs."""
+    from PIL import Image
+    target = Path(f"{path}.x{OCR_SCALE}.png")
+    with Image.open(path) as image:
+        image.resize((image.width * OCR_SCALE, image.height * OCR_SCALE), Image.LANCZOS).save(target)
+    return target
+
+
+# Glyph pairs OCR confuses in a monospaced face; folded on both sides so a
+# misread digit cannot fail a token that is painted correctly.
+OCR_FOLD = str.maketrans({"B": "8", "b": "8", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "S": "5", "s": "5"})
+
+
+def ocr_contains(text, token):
+    """Whether `token` occurs in OCR output, modulo OCR_FOLD confusions."""
+    return token in text or token.translate(OCR_FOLD) in text.translate(OCR_FOLD)
 
 
 # A menu bar sits within this many pixels of the top of the window frame.

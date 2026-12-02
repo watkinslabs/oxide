@@ -11,6 +11,8 @@ mod presentation;
 mod compositor_queue;
 #[path = "win32_window/keyboard.rs"]
 mod keyboard;
+#[path = "win32_window/key_target.rs"]
+mod key_target;
 use keyboard::{KeyboardState, QueuedMessage};
 #[path = "win32_window/focus.rs"]
 mod focus;
@@ -298,7 +300,7 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// One field holds either the window's menu handle or, for an effective
     /// child, its control identifier: the `GWLP_ID` slot, whose meaning the
     /// style decides. A child never names a menu here.
-    pub id_menu: u64, pub presentation_ready: bool, pub style: u32, pub ex_style: u32, pub last_focus: Option<WindowId>, pub client_rect: Option<WindowRect>,
+    pub id_menu: u64, pub presentation_ready: bool, pub style: u32, pub ex_style: u32, pub client_rect: Option<WindowRect>,
     /// Input context associated with this window, as the reference keeps it on
     /// the window record itself.
     pub imc: Option<crate::win32_imc::ImcId>,

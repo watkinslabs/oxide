@@ -8,10 +8,29 @@ pub const HKEY_CURRENT_USER: u64 = 0x8000_0001;
 pub const HKEY_CLASSES_ROOT: u64 = 0x8000_0002;
 
 impl Root {
-    pub(crate) fn name(self) -> &'static str {
-        match self { Self::LocalMachine => "HKLM", Self::CurrentUser => "HKCU", Self::Classes => "HKCR" }
+    /// Key a predefined root names. The classes root is the machine hive's
+    /// `Software\Classes`, not a merge with the user's classes (`31ac§3`).
+    pub(crate) fn path(self) -> &'static str {
+        match self { Self::LocalMachine => "HKLM", Self::CurrentUser => "HKCU", Self::Classes => r"HKLM\Software\Classes" }
     }
 }
+
+/// Which roots one database serves (`31ac§3`): the system service holds the
+/// machine hive (HKLM, HKCR); each account service holds only its HKCU.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Hive { Machine, Account }
+
+impl Hive {
+    /// # C: O(1)
+    pub fn serves(self, root: Root) -> bool {
+        match self { Self::Machine => root != Root::CurrentUser, Self::Account => root == Root::CurrentUser }
+    }
+}
+
+/// What one connected caller may do to a database: administrators write the
+/// machine hive, every other account reads it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Authority { Writer, Reader }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -40,14 +59,14 @@ impl KeyHandle {
 pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)> }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing }
+pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied }
 
 impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(error.to_string()) } }
 
 /// Canonical userspace registry database. Key identity is case-insensitive;
 /// display spelling is retained for enumeration and persistence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Registry { pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, String>, pub(crate) deleted: BTreeSet<KeyHandle>, pub(crate) next_handle: u64 }
+pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, String>, pub(crate) deleted: BTreeSet<KeyHandle>, pub(crate) next_handle: u64 }
 
 /// One runtime/user registry session backed by one Linux file.
 pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64 }

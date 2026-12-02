@@ -27,6 +27,7 @@ pub const SRCINVERT: u32 = 0x0066_0046;
 pub const PATCOPY: u32 = 0x00f0_0021;
 /// A bit that asks the operation not to mirror a mirrored layout.
 pub const NOMIRRORBITMAP: u32 = 0x8000_0000;
+const RGB_MASK: u32 = 0x00ff_ffff;
 
 /// One source rectangle sampled for a destination rectangle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,8 +101,9 @@ impl GdiManager {
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
         for y in top..bottom { for x in left..right {
-            let Some(pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
-            if pixel == transparent { continue; }
+            // The colour key and the copy ignore any alpha byte the source stores.
+            let Some(pixel) = sample.at(dst_rect, src_rect, x, y).map(|pixel| pixel & RGB_MASK) else { continue; };
+            if pixel == transparent & RGB_MASK { continue; }
             target.update(x, y, |_| pixel);
         } }
         Ok(())
@@ -123,6 +125,10 @@ impl GdiManager {
             return Err(GdiError::InvalidDimensions);
         }
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 { return Ok(()); }
+        // Per-pixel alpha needs an A8R8G8B8 source; any other source image is
+        // refused rather than converted.
+        let argb_source = self.dc_source_is_argb(src).ok_or(GdiError::NoSuchObject)?;
+        if blend.alpha_format & AC_SRC_ALPHA != 0 && !argb_source { return Err(GdiError::InvalidDimensions); }
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
@@ -130,7 +136,7 @@ impl GdiManager {
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
         for y in top..bottom { for x in left..right {
             let Some(pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
-            target.update(x, y, |old| blend.apply(pixel, old));
+            target.update(x, y, |old| blend.apply(pixel, old, argb_source));
         } }
         Ok(())
     }
@@ -152,6 +158,16 @@ impl GdiManager {
             }
         }
         Ok(())
+    }
+
+    /// Whether a context's storage reads back as an A8R8G8B8 image: a selected
+    /// bitmap decides by its own format, and every device surface is one.
+    /// # C: O(DCs + bitmaps)
+    pub fn dc_source_is_argb(&self, dc: u32) -> Option<bool> {
+        match self.dc_bitmap(dc) {
+            Some(handle) => self.bitmap(handle).ok().map(super::Bitmap::is_argb_image),
+            None => self.dcs.iter().any(|(id, _)| *id == dc).then_some(true),
+        }
     }
 
     /// Realize the destination's selected brush once per operation. # C: O(brushes + pattern pixels)

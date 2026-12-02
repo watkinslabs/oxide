@@ -18,13 +18,23 @@ fn lease_pixels_mark_parent_backing_once_per_operation_and_release_does_not_clea
     assert!(g.acknowledge_output(token));assert!(g.pending_outputs().unwrap().is_empty());
 }
 #[test]
-fn queries_clipped_and_unchanged_writes_do_not_create_output(){
+fn queries_and_clipped_writes_do_not_create_output(){
     let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,4,4).unwrap();let alias=lease(&mut g,dc);
     assert!(g.text_metrics(alias).is_ok());
-    g.fill_rect(alias,Rect{left:0,top:0,right:2,bottom:2},0).unwrap();
     g.fill_rect(alias,Rect{left:4,top:4,right:8,bottom:8},0xabcdef).unwrap();
-    g.blend_pixels(alias,0,0,1,1,&[0x00ffffff]).unwrap();
     g.release_dc_lease(alias).unwrap();assert!(g.pending_outputs().unwrap().is_empty());
+}
+#[test]
+fn a_write_that_restates_stored_pixels_is_still_output(){
+    let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,4,4).unwrap();let alias=lease(&mut g,dc);
+    g.fill_rect(alias,Rect{left:0,top:0,right:2,bottom:2},0xf5f5f5).unwrap();
+    let first=g.pending_output(7,dc).unwrap();assert!(g.acknowledge_output(first));
+    g.fill_rect(alias,Rect{left:0,top:0,right:2,bottom:2},0xf5f5f5).unwrap();
+    let again=g.pending_output(7,dc).expect("an unchanged fill still names its drawn bounds");
+    assert_eq!(again.damage,first.damage);assert!(g.acknowledge_output(again));
+    g.blend_pixels(alias,1,1,1,1,&[0x00ffffff]).unwrap();
+    assert_eq!(g.pending_output(7,dc).map(|token|token.damage),Some(Rect{left:2,top:2,right:3,bottom:3}));
+    g.release_dc_lease(alias).unwrap();
 }
 #[test]
 fn stale_ack_and_failed_submission_preserve_newer_output(){

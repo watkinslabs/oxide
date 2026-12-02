@@ -44,6 +44,9 @@ pub mod nt_syscall_origin;
 pub mod nt_ordinal_report;
 // Allocation attributes and the statuses an image-attributed section answers.
 pub mod nt_section_image;
+// Whether an image section lays out its file or the runtime module of that
+// name; ungated so the load-order decision is hosted-tested.
+pub mod nt_builtin_image;
 mod nt_image_section;
 pub(crate) mod nt_transition_measure;
 include!("nt_manifest.rs");
@@ -157,6 +160,8 @@ mod nt_mutant;
 mod nt_semaphore;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_job;
+mod nt_job_abi;
+mod nt_named_create;
 pub mod arch_prctl_abi;
 // `modify_ldt(2)` decision core: descriptor packing, `user_desc` decode, the
 // sub-function table and the write ladder. Ungated because the slot file is

@@ -268,6 +268,10 @@ mod dispatch;
 mod def_window_proc;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use def_window_proc::for_current as def_window_proc_for_current;
+// The one EnableWindow owner: WM_CANCELMODE before a disable, the
+// WS_DISABLED edit, then the transition's notifications.
+#[path = "nt_window/enable_window.rs"]
+pub(crate) mod enable_window;
 // The one ShowWindow owner: every show, MINMAXINFO and default
 // WM_WINDOWPOSCHANGING enters here.
 #[path = "nt_window/show_window.rs"]

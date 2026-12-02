@@ -6,6 +6,7 @@ use super::super::*;
 const BACKGROUND: u32 = 0x00c8_d0d4;
 const RED: u32 = 0x00ff_0000;
 const GREEN: u32 = 0x0000_ff00;
+const OPAQUE: u32 = 0xff00_0000;
 
 fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
 
@@ -53,7 +54,8 @@ fn a_plain_rgb_colour_frame_shows_through_its_mask_instead_of_a_black_silhouette
     assert_eq!(gdi.pixels(dst).unwrap(), &[0, BACKGROUND, 0]);
     gdi.select_bitmap(mem, color).unwrap();
     gdi.stretch_blt(dst, whole, mem, whole, SRCINVERT, colors(), COLORONCOLOR).unwrap();
-    assert_eq!(gdi.pixels(dst).unwrap(), &[RED, BACKGROUND, GREEN]);
+    // The frame's opaque alpha bytes combine into the 32-bit surface word too.
+    assert_eq!(gdi.pixels(dst).unwrap(), &[OPAQUE | RED, BACKGROUND, OPAQUE | GREEN]);
 }
 
 #[test]

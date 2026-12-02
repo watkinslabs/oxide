@@ -18,6 +18,7 @@ mod caret;
 mod coverage;
 mod retained;
 mod extent;
+mod first_frame;
 
 pub use geometry::{decode_cardinals, decode_work_area, MonitorSnapshot, Rect};
 pub use pointer::{buttons_from_state, button_mask, wheel_for, MK_ALL, MK_LBUTTON, WHEEL_DELTA};
@@ -146,3 +147,15 @@ mod xvfb_stacking;
 #[cfg(test)]
 #[path = "tests/xvfb_reparent.rs"]
 mod xvfb_reparent;
+
+#[cfg(test)]
+#[path = "tests/xvfb_first_frame.rs"]
+mod xvfb_first_frame;
+
+#[cfg(test)]
+#[path = "tests/xvfb_managed_children.rs"]
+mod xvfb_managed_children;
+
+#[cfg(test)]
+#[path = "tests/xvfb_drain.rs"]
+mod xvfb_drain;

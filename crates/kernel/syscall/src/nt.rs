@@ -534,8 +534,6 @@ pub enum NtLoaderCall { ResolveDelayLoadedApi { args: [u64; 6] }, ExecuteWithCat
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtObjectCall {
     CreateEvent { handle: UserPtr<u32>, desired_access: u32, attributes: u64, event_type: u32, initial_state: u32 },
-    CreateJob { handle: UserPtr<u32>, desired_access: u32, attributes: u64 },
-    AssignProcessToJobObject { job: u64, process: u64 }, TerminateJobObject { job: u64, status: u64 },
     CreateSemaphore { handle: UserPtr<u32>, desired_access: u32, attributes: u64, initial: i64, maximum: i64 },
     ReleaseSemaphore { handle: u32, count: u32, previous: Option<UserPtr<i32>> },
     CreateMutant { handle: UserPtr<u32>, desired_access: u32, attributes: u64, initial_owner: u32 },
@@ -1559,10 +1557,11 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
     let a = call.args;
     match call.service {
         NtService::CreateEvent => Ok(NtObjectCall::CreateEvent {
+            // The initial state is a one-byte BOOLEAN in a stack word whose
+            // upper bytes the caller never writes.
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2,
-            event_type: a.a3 as u32, initial_state: a.a4 as u32,
+            event_type: a.a3 as u32, initial_state: (a.a4 as u8 != 0) as u32,
         }),
-        NtService::CreateJobObject => Ok(NtObjectCall::CreateJob { handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2 }),
         NtService::NtOpenProcess => Ok(NtObjectCall::OpenProcess {
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32,
             attributes: optional_ptr(a.a2)?, client_id: UserPtr::new(a.a3)?,
@@ -1571,8 +1570,6 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32,
             attributes: optional_ptr(a.a2)?, client_id: UserPtr::new(a.a3)?,
         }),
-        NtService::AssignProcessToJobObject => Ok(NtObjectCall::AssignProcessToJobObject { job: a.a0, process: a.a1 }),
-        NtService::TerminateJobObject => Ok(NtObjectCall::TerminateJobObject { job: a.a0, status: a.a1 }),
         NtService::CreateSemaphore => Ok(NtObjectCall::CreateSemaphore {
             handle: UserPtr::new(a.a0)?, desired_access: a.a1 as u32, attributes: a.a2,
             initial: a.a3 as i64, maximum: a.a4 as i64,

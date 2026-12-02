@@ -68,6 +68,8 @@ pub struct ThreadGroup {
     /// Process-local NT handle table; clone-threads share it, fork creates a
     /// fresh table through `ThreadGroup::new`, matching native process scope.
     pub nt_handles: crate::nt_object::NtHandleTable,
+    /// Job this NT process belongs to; written only by the job forest owner.
+    pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
     pub nt_default_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
     /// Recursive process-wide lock protecting the native PEB loader state.
@@ -88,15 +90,11 @@ pub struct ThreadGroup {
     /// Immutable ELF bootstrap admitted with the NT launch request. Child NT
     /// processes reuse this exact image instead of reopening a host path.
     pub nt_bootstrap: Spinlock<Option<Arc<[u8]>>, TaskListClass>,
-    /// Registry endpoint admitted with the NT launch request: one connected
-    /// stream the launcher opened under its own credentials in its own
-    /// namespaces. Retaining the open file, rather than a pathname, is what
-    /// keeps the kernel from resolving a per-user socket as root.
-    pub nt_registry_endpoint: Spinlock<Option<vfs::FileRef>, TaskListClass>,
-    /// Serializes one registry request/response exchange at a time over the
-    /// single process-owned endpoint, so concurrent NT threads cannot
-    /// interleave frames on the shared connection.
-    pub nt_registry_lock: crate::nt_object::NtMutant,
+    /// This process's own registry connection. A launch admits the stream
+    /// the launcher connected under its own credentials and namespaces; an NT
+    /// child gets a new connection to the same service, made in its creator's
+    /// context, so no stream is ever shared between processes.
+    pub nt_registry_endpoint: Spinlock<Option<Arc<crate::nt_object::NtRegistryEndpoint>>, TaskListClass>,
     /// Modules whose `DLL_THREAD_ATTACH`/`DETACH` callbacks are disabled.
     pub nt_module_no_thread_calls: Spinlock<Vec<u64>, TaskListClass>,
     /// Process-owned Wine client procedure tables initialized by user32.
@@ -295,6 +293,7 @@ impl ThreadGroup {
             posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
             nt_handles: crate::nt_object::NtHandleTable::new(),
+            nt_job: Spinlock::new(None),
             nt_window_station: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
             nt_peb_lock: crate::nt_object::NtMutant::new(None),
@@ -305,7 +304,6 @@ impl ThreadGroup {
             nt_unixlib_search: Spinlock::new(None),
             nt_bootstrap: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),
-            nt_registry_lock: crate::nt_object::NtMutant::new(None),
             nt_module_no_thread_calls: Spinlock::new(Vec::new()),
             nt_user_pfn: Spinlock::new(None),
             nt_user_module: Spinlock::new(None),
@@ -380,12 +378,12 @@ impl ThreadGroup {
     pub fn set_nt_bootstrap(&self, image: Option<&[u8]>) {
         *self.nt_bootstrap.lock() = image.map(|bytes| Arc::<[u8]>::from(bytes));
     }
-    /// Return the process-owned connected registry endpoint. # C: O(1)
-    pub fn nt_registry_endpoint(&self) -> Option<vfs::FileRef> { self.nt_registry_endpoint.lock().clone() }
+    /// Return this process's registry connection. # C: O(1)
+    pub fn nt_registry_endpoint(&self) -> Option<Arc<crate::nt_object::NtRegistryEndpoint>> { self.nt_registry_endpoint.lock().clone() }
     /// Install or clear the endpoint admitted for this NT process. The pin on
     /// the open file outlives the launcher's descriptor table. # C: O(1)
-    pub fn set_nt_registry_endpoint(&self, file: Option<vfs::FileRef>) {
-        *self.nt_registry_endpoint.lock() = file;
+    pub fn set_nt_registry_endpoint(&self, endpoint: Option<Arc<crate::nt_object::NtRegistryEndpoint>>) {
+        *self.nt_registry_endpoint.lock() = endpoint;
     }
     /// The process' `signalfd` readiness source, handed to every thread's
     /// `SignalPending` so both pending sets raise edges on one list. # C: O(1)

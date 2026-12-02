@@ -7,6 +7,8 @@
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - wait_block: multi-object wait registrations woken by an object's signal.
+//! - registry_endpoint: one process's registry connection and its exchange gate.
 //! - tests: object identity, signaling, and handle lifetime coverage.
 
 mod activation;
@@ -22,8 +24,11 @@ mod mutant;
 pub mod namespace;
 mod object;
 mod pipe;
+mod registry_endpoint;
 mod timer;
 mod token;
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+mod wait_block;
 
 pub use activation::NtActivationContext;
 pub use completion::{NtCompletionPacket, NtCompletionPort};
@@ -32,12 +37,15 @@ pub use namespace::{publish_desktop, publish_window_station, DesktopPublishError
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
 pub use handle::{NtHandle, NtHandleTable};
-pub use job::{NtJob, NtJobLimits};
+pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
+    release_process as release_job_process, JobError, NtJob, NtJobLimits,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
-pub use mutant::NtMutant;
+pub use mutant::{abandon_owned_mutants, NtMutant};
+pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
-    lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish_mutant,
-    publish_named_pipe, publish_section, publish_symbolic_link, publish_timer,
+    lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_temporary, resolve_symbolic_links, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
 pub use object::{NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink};
@@ -45,6 +53,8 @@ pub use pipe::{NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeIo, NtPipeListen, NtP
     NtPipeSide, NtPipeWait};
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
 pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub use wait_block::{watch_object, WaitBlock, WaitBlocks};
 
 #[cfg(test)]
 #[path = "nt_object/tests.rs"]

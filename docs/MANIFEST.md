@@ -24,8 +24,8 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `10-pmm.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`04` |
 | `11-vmm.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`10`,`14`,`20`,`21` |
 | `12-slab.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`10` |
-| `13-sched.md` | FROZEN | 2026-09-03 | `01`,`02`,`06`,`08`,`09`,`13a`,`14` |
-| `13a-scheduler-state.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`06`,`08`,`09` |
+| `13-sched.md` | FROZEN | 2026-12-01 | `01`,`02`,`06`,`08`,`09`,`13a`,`14` |
+| `13a-scheduler-state.md` | FROZEN REVIEW | 2026-12-01 | `01`,`02`,`06`,`08`,`09` |
 | `14-context-switch.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`08`,`09` |
 | `15-syscall-abi.md` | FROZEN | 2026-05-02 | `01`,`03`,`06` |
 | `16-vfs.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`12`,`15` |
@@ -47,7 +47,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `30-io-uring.md` | FROZEN REVIEW | 2026-05-02 | `01`,`02`,`06`,`11`,`13`,`15`,`16`,`17`,`23`,`25` |
 | `31-elf-loader.md` | FROZEN | 2026-05-02 | `01`,`02`,`11`,`12`,`16`,`18`,`27` |
 | `31a-windows-pe-loader.md` | FROZEN | 2026-08-30 | `01`,`02`,`11`,`12`,`16`,`31` |
-| `31b-windows-process-environment.md` | FROZEN | 2026-08-31 | `01`,`02`,`06`,`11`,`14`,`31a`,`52` |
+| `31b-windows-process-environment.md` | FROZEN | 2026-12-01 | `01`,`02`,`06`,`11`,`14`,`31a`,`52` |
 | `31c-nt-memory.md` | FROZEN | 2026-08-31 | `01`,`02`,`06`,`11`,`31a`,`31b`,`53` |
 | `31d-nt-syscall-abi.md` | FROZEN | 2026-08-31 | `01`,`02`,`15`,`31c`,`53` |
 | `31e-windows-pe-exec.md` | FROZEN REVIEW | 2026-09-06 | `01`,`02`,`11`,`13`,`14`,`31a`,`31b`,`31c`,`31d`,`52`,`53` |
@@ -69,7 +69,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31u-windows-nt-window-abi.md` | FROZEN | 2026-08-31 | `31d`,`31t`,`46`,`52`,`53` |
 | `31v-windows-nt-unwind.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`06`,`13`,`31d`,`31h`,`52`,`53` |
 | `31w-windows-nt-semaphores.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`52`,`53` |
-| `31x-windows-nt-paths.md` | FROZEN | 2026-08-31 | `01`,`02`,`16`,`31d`,`31h`,`52`,`53` |
+| `31x-windows-nt-paths.md` | FROZEN | 2026-08-31 | `01`,`02`,`16`,`31ab`,`31ac`,`31d`,`31h`,`31p`,`52`,`53` |
 | `31y-windows-runtime-exec-handoff.md` | FROZEN | 2026-12-01 | `01`,`02`,`31a`,`31e`,`31fd`,`31ge`,`31h`,`31n`,`31p`,`52`,`53` |
 | `31z-windows-nt-mutants.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
 | `31aa-windows-nt-completion-ports.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
@@ -103,24 +103,24 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31gg-windows-nt-delay-load.md` | FROZEN | 2026-12-01 | `31fd`,`31a`,`31aw`,`31fw`,`31h`,`52`,`53`,`54` |
 | `31gh-windows-nt-ip-strings-md4.md` | FROZEN | 2026-09-06 | `01`,`02`,`31am`,`31h`,`52`,`53` |
 | `31ay-windows-nt-add-atom.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31az-windows-nt-assign-process-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31ba-windows-nt-create-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
+| `31az-windows-nt-assign-process-job.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
+| `31ba-windows-nt-create-job.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
 | `31bb-windows-nt-create-mailslot.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bc-windows-nt-delete-atom.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bd-windows-nt-device-io-control.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31be-windows-nt-fs-control.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31bf-windows-nt-open-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
+| `31bf-windows-nt-open-job.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
 | `31bg-windows-nt-power-information.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31bh-windows-nt-query-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
+| `31bh-windows-nt-query-job.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
 | `31bi-windows-nt-query-section.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bj-windows-nt-query-system.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bk-windows-nt-query-system-time.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bl-windows-nt-set-debug-info.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31bm-windows-nt-set-job-info.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
+| `31bm-windows-nt-set-job-info.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
 | `31bn-windows-nt-set-process-info.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bo-windows-nt-set-thread-info.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bp-windows-nt-thread-execution-state.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
-| `31bq-windows-nt-terminate-job.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
+| `31bq-windows-nt-terminate-job.md` | FROZEN | 2026-12-01 | `01`,`02`,`31h`,`52`,`53` |
 | `31br-windows-nt-peb-lock.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bs-windows-nt-rtl-atom-table.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31bt-windows-nt-ansi-unicode.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
@@ -182,7 +182,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31co-windows-nt-io-completion-callback.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`31aa`,`31cn`,`52`,`53` |
 | `31cp-windows-nt-threadpool-waits.md` | FROZEN | 2026-09-04 | `01`,`02`,`06`,`13`,`31g`,`31h`,`31co`,`52`,`53` |
 | `31ab-windows-runtime-launcher.md` | FROZEN | 2026-08-31 | `01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53` |
-| `31ac-windows-registry-service.md` | FROZEN | 2026-09-06 | `01`,`03`,`29a`,`31ab`,`52`,`53` |
+| `31ac-windows-registry-service.md` | FROZEN | 2026-09-06 | `01`,`03`,`29a`,`31ab`,`31x`,`52`,`53` |
 | `32-power-reset.md` | FROZEN | 2026-08-15 | `01`,`02`,`15`,`20`,`21`,`33` |
 | `32a-suspend-resume.md` | FROZEN REVIEW | 2026-08-15 | `01`,`02`,`06`,`13`,`15`,`20`,`21`,`23`,`32`,`33`,`35`,`54` |
 | `32b-hibernation.md` | FROZEN REVIEW | 2026-08-21 | `01`,`02`,`06`,`10`,`13`,`15`,`16`,`17`,`20`,`21`,`23`,`29`,`32`,`32a`,`35`,`36`,`52`,`54` |

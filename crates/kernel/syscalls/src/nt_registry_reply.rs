@@ -15,6 +15,11 @@ pub const MAX_VALUE_NAME_BYTES: usize = 16383 * 2;
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
+const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
+const STATUS_KEY_DELETED: u64 = 0xc000_017c;
+const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 
 const VALUE_BASIC_HEADER: usize = 12;
 const VALUE_FULL_HEADER: usize = 20;
@@ -180,6 +185,20 @@ pub fn key_record(class: KeyClass, name: &[u16], facts: KeyFacts) -> Record {
         }
     }
     Record { header: class.header_bytes(), bytes }
+}
+
+/// Status one registry-owner failure code earns. A reader's mutation of the
+/// machine hive is `STATUS_ACCESS_DENIED` (`31ac§3`).
+/// # C: O(1)
+pub fn failure_status(code: u8) -> u64 {
+    use syscall::registry_wire as wire;
+    match code {
+        wire::ERROR_INVALID_PATH | wire::ERROR_INVALID_FILE => STATUS_INVALID_PARAMETER,
+        wire::ERROR_MISSING_KEY | wire::ERROR_MISSING_VALUE => STATUS_OBJECT_NAME_NOT_FOUND,
+        wire::ERROR_DELETED => STATUS_KEY_DELETED,
+        wire::ERROR_ACCESS_DENIED => STATUS_ACCESS_DENIED,
+        _ => STATUS_UNSUCCESSFUL,
+    }
 }
 
 #[cfg(test)]

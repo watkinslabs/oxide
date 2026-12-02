@@ -44,7 +44,13 @@ impl Backend {
                 }
             }
         }
-        if activate && top_level { self.request_activation(xid)?; }
+        if activate && top_level {
+            // Activation names a window the manager shows; one it has not
+            // mapped yet (first frame pending, or map in flight) is activated
+            // on its MapNotify.
+            if self.windows.get(&hwnd).is_some_and(|w| w.viewable) { self.request_activation(xid)?; }
+            else if let Some(window) = self.windows.get_mut(&hwnd) { window.activation_pending = true; }
+        }
         unsafe { ffi::xcb_flush(self.conn); }
         Ok(())
     }
@@ -67,11 +73,4 @@ impl Backend {
         let error = unsafe { ffi::xcb_request_check(self.conn, ffi::xcb_send_event(self.conn, 0, self.root, ffi::SUBSTRUCTURE_REDIRECT | ffi::SUBSTRUCTURE_NOTIFY, event.as_ptr() as *const libc::c_char)) };
         if error.is_null() { Ok(()) } else { unsafe { libc::free(error as *mut _); } Err(BackendError::X11) }
     }
-
-    fn request_activation(&self, xid: Xid) -> Result<(), BackendError> {
-        let mut event = [0u8; 32]; event[0] = ffi::CLIENT_MESSAGE; event[1] = 32; event[4..8].copy_from_slice(&xid.to_ne_bytes()); event[8..12].copy_from_slice(&self.atoms.net_active_window.to_ne_bytes()); event[12..16].copy_from_slice(&2u32.to_ne_bytes());
-        let error = unsafe { ffi::xcb_request_check(self.conn, ffi::xcb_send_event(self.conn, 0, self.root, ffi::SUBSTRUCTURE_REDIRECT | ffi::SUBSTRUCTURE_NOTIFY, event.as_ptr() as *const libc::c_char)) };
-        if error.is_null() { Ok(()) } else { unsafe { libc::free(error as *mut _); } Err(BackendError::X11) }
-    }
-
 }

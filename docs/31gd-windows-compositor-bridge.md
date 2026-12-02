@@ -136,13 +136,21 @@ Any gate failure fails assembly before reporting the image ready.
 Destruction publication removes descendant display windows before ancestors;
 callback traversal remains parent-first. Thread-exit cleanup already supplies
 dependents first. A parent display Destroy removes its remaining X subtree.
-Show replays each exact retained coverage area before acknowledgement; gaps
+A top-level XID maps only once its retained surface holds a presented frame:
+creation with WS_VISIBLE, Show and Configure leave an unpresented top level
+unmapped, and the first accepted frame maps it before its pixels are put.
+Top levels carry background pixel 0, north-west bit gravity and no backing
+store; child XIDs keep background None and map without a frame of their own.
+Show of a presented window replays each exact retained coverage area before acknowledgement; gaps
 remain application-owned and exposure requests still reach the paint owner.
 Partial coverage alone never turns successful mapping into a refusal.
 New frame drawing includes visible native descendants; its exact clipped coverage
 updates their existing retained images using accepted native child geometry.
 Hidden child branches retain their previous pixels. Show, Expose and caret
 restoration clip children so ancestor replay cannot erase newer child drawing.
+A top level's Expose series is collected until its count reaches 0; the held
+bounds are then restored for the top level and every visible descendant in one
+batch, so a newly viewable window never shows child storage or unanswered bands.
 Transient frame patches prepare storage before retained pixels change; no
 parallel window or paint-state registry.
 Image tiles use checked X11 requests submitted as one batch before completion.
@@ -203,3 +211,4 @@ without extending those properties into invented Windows semantics.
 - Compare RGB pixels with retained damage plus current caret overlay; ignore unused alpha bits. Match reports HWND/damage/pixel count; mismatch reports count and first (x,y,expected,actual). Unavailable/unmapped/unsupported-format reads report their error separately and never count as matches.
 - Readback establishes only the X drawable boundary at that frame, not later desktop composition or physical scanout. Occlusion can affect accessible pixels. Mismatches require investigation; unavailable diagnostics do not establish failed application drawing.
 - Hosted real-X-server checks exercise the actual accepted-Frame hook, disabled mode, mapped child drawable coverage, independent server pixel corruption, unheld coverage and unmapped windows. Removing the hook must fail observation counts.
+- Hosted real-X-server check: created-visible, shown and owned-popup top levels are not viewable before their first frame, then show exactly it; an undrawn child shows its parent pixels.

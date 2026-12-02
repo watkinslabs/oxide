@@ -1,10 +1,10 @@
 //! Transfer an admitted canonical object snapshot; no object lookup or retained state.
 const LOWEST_USER_BUFFER: u64 = 0x10000;
 
-pub(super) fn complete_query(query: Result<ipc::win32_gdi::FontQuery, ipc::win32_gdi::GdiError>, output: u64,
+pub(super) fn complete_query(query: Result<ipc::win32_gdi::ObjectQuery, ipc::win32_gdi::GdiError>, output: u64,
     write: impl FnOnce(u64, &[u8]) -> bool, no_access: impl FnOnce()) -> u64 {
     let Ok(query) = query else { return 0; };
-    copy_query(&query.bytes[..query.count], output, write, no_access)
+    copy_query(query.record(), output, write, no_access)
 }
 
 pub(super) fn copy_query(bytes: &[u8], output: u64,

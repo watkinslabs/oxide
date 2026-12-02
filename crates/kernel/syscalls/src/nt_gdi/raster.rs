@@ -48,10 +48,17 @@ pub(crate) fn colors_for(dc: u64) -> Result<(SharedDcColors, u32), u64> {
 }
 
 /// # C: O(processes + width*height)
+/// A context that selected a DIB section yields another section, which the
+/// process maps like any section it creates. # C: O(processes + width*height)
 pub(crate) fn create_compatible_bitmap_for_current(dc: u32, width: i32, height: i32, planes: u32, bpp: u32) -> Result<u32, u64> {
-    lifecycle::create_object_for_current(
+    let handle = lifecycle::create_object_for_current(
         |state| state.create_compatible_bitmap(dc, width, height, planes, bpp),
-        |state, handle| state.delete_bitmap(handle)).map_err(status)
+        |state, handle| state.delete_bitmap(handle)).map_err(status)?;
+    if let Err(error) = super::publish_section_view_current(handle) {
+        let _ = lifecycle::delete_object_for_current(handle);
+        return Err(error);
+    }
+    Ok(handle)
 }
 
 /// The header, colour table and masks are already fetched: usercopy may fault
@@ -94,6 +101,8 @@ pub(crate) fn select_bitmap_for_current(dc: u64, bitmap: u64) -> Result<u32, u64
         let previous = state.select_bitmap(dc, bitmap)?;
         Ok((previous, previous == 0 || state.contains_object(previous)))
     })?;
+    // Deselecting a deleted section frees it; its mapping goes with it.
+    super::reap_section_views_current();
     if !live {
         if let Some(binding) = binding { binding.delete_handle(previous).map_err(|_| STATUS_INVALID_PARAMETER)?; }
     }

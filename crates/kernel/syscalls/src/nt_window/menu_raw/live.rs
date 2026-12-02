@@ -26,24 +26,23 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn menu_of(raw: u64) -> Option<MenuId> { u32::try_from(raw).ok().and_then(MenuId::from_raw) }
 fn window_of(raw: u64) -> Option<WindowId> { u32::try_from(raw).ok().and_then(WindowId::from_raw) }
 
-/// WM_CANCELMODE's menu half: drop the keyboard menu latch and end any
-/// tracked menu. # C: O(N_windows); # Sleeps: yes
-pub(crate) fn cancel_mode() -> u64 {
+/// WM_CANCELMODE's menu half for `hwnd`: drop the keyboard menu latch and end
+/// the tracked menu when `hwnd` owns it or shows its top menu.
+/// # C: O(N_windows); # Sleeps: yes
+pub(crate) fn cancel_mode(hwnd: u64) -> u64 {
     let _ = with_entry(|entry| entry.key_menu = Default::default());
-    end_menu()
+    wake(with_entry(|entry| entry.menu_tracking.as_mut()?.end_for(hwnd)).flatten())
 }
 
-/// Cancel any menu this thread is tracking, telling the tracking window to
-/// leave its modal loop. # C: O(N_windows); # Sleeps: yes
-fn end_menu() -> u64 {
-    // The loop owns the session and unwinds it; cancellation only raises the
-    // flag and wakes the loop with a message it always consumes.
-    let Some(owner) = with_entry(|entry| {
-        let tracking = entry.menu_tracking.as_mut()?;
-        if tracking.exit { return None; }
-        tracking.exit = true;
-        Some(tracking.owner)
-    }).flatten() else { return 0; };
+/// `NtUserEndMenu`: cancel any menu this thread is tracking, telling the
+/// tracking window to leave its modal loop. # C: O(N_windows); # Sleeps: yes
+fn end_menu() -> u64 { wake(with_entry(|entry| entry.menu_tracking.as_mut()?.end()).flatten()) }
+
+/// The loop owns the session and unwinds it; cancellation only raised the
+/// flag, and this wakes the loop with a message it always consumes.
+/// # C: O(N_windows)
+fn wake(owner: Option<u64>) -> u64 {
+    let Some(owner) = owner else { return 0; };
     // The loop takes every message of its own thread, so waking it through
     // the owner window reaches it as surely as through the popup.
     let _ = crate::nt_window::dispatch(syscall::nt::NtCall { service: syscall::nt::NtService::PostMessage,
@@ -188,7 +187,7 @@ fn track_popup_at(raw: u64, flags: u32, x: i32, y: i32, hwnd: u64) -> u64 {
     let Some(_) = window_of(hwnd) else { crate::nt_rtl::set_last_win32_error(ERROR_INVALID_WINDOW_HANDLE as u64); return 0; };
     let already = with_entry(|entry| entry.menu_tracking.is_some()).unwrap_or(false);
     if already { crate::nt_rtl::set_last_win32_error(ERROR_POPUP_ALREADY_ACTIVE as u64); return 0; }
-    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel { owner: hwnd, exit: false }));
+    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel::new(hwnd)));
     // Window procedures the loop enters run synchronously; it returns the command.
     super::track_live::track_popup_menu(hwnd, menu.raw(), flags, x, y)
 }

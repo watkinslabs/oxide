@@ -187,7 +187,7 @@ impl NtObject {
     /// Create a thread-owned NT mutant. # C: O(1)
     pub fn new_mutant(id: u64, owner: Option<u64>) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Mutant, id, event: None, semaphore: None,
-            mutant: Some(Arc::new(NtMutant::new(owner))), timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
+            mutant: Some(NtMutant::new_shared(owner)), timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
     }
     /// Create a waitable NT timer object. # C: O(1)
     pub fn new_timer(id: u64, manual_reset: bool) -> Arc<Self> {
@@ -259,6 +259,16 @@ impl NtObject {
             _ => return Err(NtSignalError::Unsupported),
         }
         Ok(())
+    }
+
+    /// Wait blocks of the primitive this object signals through: its event,
+    /// semaphore or mutant, or the task a process/thread object names. # C: O(1)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn wait_blocks(&self) -> Option<&super::WaitBlocks> {
+        if let Some(event) = self.event.as_ref() { return Some(&event.blocks); }
+        if let Some(semaphore) = self.semaphore.as_ref() { return Some(&semaphore.blocks); }
+        if let Some(mutant) = self.mutant.as_ref() { return Some(mutant.blocks()); }
+        self.task.as_ref().map(|task| task.nt_termination.blocks())
     }
 
     /// Return the timer primitive carried by a timer object. # C: O(1)
@@ -359,6 +369,8 @@ pub struct NtEvent {
     pulse_claimed: core::sync::atomic::AtomicU64,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: WaitList,
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    blocks: super::WaitBlocks,
 }
 
 /// Native counting semaphore state backed by the scheduler wait primitive.
@@ -367,13 +379,17 @@ pub struct NtSemaphore {
     maximum: u32,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: WaitList,
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    blocks: super::WaitBlocks,
 }
 
 impl NtSemaphore {
     fn new(initial: u32, maximum: u32) -> Self {
         Self { count: core::sync::atomic::AtomicU32::new(initial), maximum,
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new() }
+            waiters: WaitList::new(),
+            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+            blocks: super::WaitBlocks::new() }
     }
 
     /// Consume one permit without sleeping. # C: O(1)
@@ -404,7 +420,7 @@ impl NtSemaphore {
             match self.count.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) => {
                     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-                    self.waiters.wake_all();
+                    { self.waiters.wake_all(); self.blocks.wake(); }
                     return Some(current);
                 }
                 Err(value) => current = value,
@@ -436,14 +452,19 @@ impl NtEvent {
             pulse_epoch: core::sync::atomic::AtomicU64::new(0),
             pulse_claimed: core::sync::atomic::AtomicU64::new(0),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new() }
+            waiters: WaitList::new(),
+            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+            blocks: super::WaitBlocks::new() }
     }
+
+    /// Create a shared event a non-event object signals through. # C: O(1)
+    pub fn new_shared(manual_reset: bool, initial_state: bool) -> Arc<Self> { Arc::new(Self::new(manual_reset, initial_state)) }
 
     /// Set the event and wake eligible waiters. # C: O(N_waiters)
     pub fn set(&self) {
         self.signaled.store(true, Ordering::Release);
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); }
+        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
     }
 
     /// Reset the event so future waits block. # C: O(1)
@@ -456,7 +477,7 @@ impl NtEvent {
         let epoch = self.pulse_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         self.pulse_claimed.store(epoch.wrapping_sub(1), Ordering::Release);
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); }
+        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
         self.signaled.store(false, Ordering::Release);
         previous
     }

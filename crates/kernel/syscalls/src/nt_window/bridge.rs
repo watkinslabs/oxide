@@ -174,7 +174,9 @@ pub(super) fn apply_event(
                 | if pressed { 0 } else { KEY_PREVIOUS | KEY_RELEASE };
             let target = keyboard_target(state, id);
             keys.note_key_message(decision.message, flags as i64);
-            state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok()
+            let posted = state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok();
+            super::position::dropdown_trace::key(target.raw() as u64, decision.message, key as u64, flags as u64, posted);
+            posted
         }
         Opcode::Text => {
             let Ok(text) = core::str::from_utf8(p) else { return false; };
@@ -184,7 +186,11 @@ pub(super) fn apply_event(
             // key-down makes system characters, and they carry that key's own
             // lParam so the default procedure reads its Alt context bit.
             let (message, lparam) = keys.char_message();
-            for unit in text.encode_utf16() { if !post(state, target, message, unit as u64, lparam) { return false; } }
+            for unit in text.encode_utf16() {
+                let character = WinMessage { hwnd: Some(target), message, wparam: unit as u64, lparam };
+                super::position::dropdown_trace::sys_char(target.raw() as u64, message, unit as u64);
+                if state.post_display_char(target, character).is_err() { return false; }
+            }
             true
         }
         Opcode::Pointer => {
@@ -196,7 +202,13 @@ pub(super) fn apply_event(
             if buttons & !POINTER_FLAGS != 0 || i16::try_from(wheel).is_err() || i16::try_from(hwheel).is_err() { return false; }
             pointer(state, id, x, y, buttons, wheel, hwheel)
         }
-        Opcode::Focus => state.compositor_focus(id, wire::u32_at(p, 0) == Ok(1)).is_ok(),
+        // The display's focus is a driver message the window's own thread
+        // runs (`activation::display_focus_for_current`); a child has none.
+        Opcode::Focus => {
+            let Some(record) = state.get(id).filter(|record| record.style & ipc::win32_window::styles::WS_CHILD == 0) else { return false; };
+            let focused = u64::from(wire::u32_at(p, 0) == Ok(1));
+            sent.admit_unwaited(record.owner_tid, u64::from(id.raw()), crate::nt_window::internal_message::WM_WINE_DISPLAY_FOCUS, focused, 0)
+        }
         Opcode::Close => post(state, id, gui::WM_CLOSE, 0, 0),
         _ => false,
     }
@@ -331,7 +343,6 @@ mod live {
                 state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
             });
             let wait = Arc::clone(&entry.wait);
-            if accepted && record.header.opcode == Opcode::Focus { crate::nt_window::activation::sync_locked(&mut entries, index); }
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
             if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Text | Opcode::Pointer) { super::super::note_user_input(); }

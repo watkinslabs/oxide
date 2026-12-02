@@ -11,11 +11,30 @@ pub(crate) fn slot_address(base: u64, index: u32) -> Option<u64> {
     base.checked_add((index as u64).checked_mul(HANDLE_BYTES)?)
 }
 
-/// Kinds a multi-object wait can name: dispatcher objects, plus process and
-/// thread objects, which signal when their task terminates. # C: O(1)
+/// Kinds a multi-object wait can name: dispatcher objects, process and
+/// thread objects, which signal when their task terminates, and jobs, which
+/// signal when a termination of the job completes. # C: O(1)
 pub(crate) const fn multi_waitable(kind: NtObjectType) -> bool {
     matches!(kind, NtObjectType::Event | NtObjectType::Semaphore | NtObjectType::Mutant
-        | NtObjectType::Timer | NtObjectType::Process | NtObjectType::Thread)
+        | NtObjectType::Timer | NtObjectType::Process | NtObjectType::Thread | NtObjectType::Job)
+}
+
+/// First satisfied-slot status; a wait-any adds the slot index.
+pub(crate) const STATUS_WAIT_0: u64 = 0x0000_0000;
+/// First satisfied-slot status when the acquisition took an abandoned mutant.
+pub(crate) const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
+
+/// Status of a satisfied wait: slot `index` for a wait-any, slot 0 for a
+/// single or wait-all wait, offset to the abandoned range when an acquired
+/// mutant's previous owner terminated holding it. # C: O(1)
+pub(crate) const fn satisfied(index: usize, abandoned: bool) -> u64 {
+    (if abandoned { STATUS_ABANDONED_WAIT_0 } else { STATUS_WAIT_0 }) + index as u64
+}
+
+/// Consume a mutant's abandoned grant for the thread whose wait just
+/// acquired `object`; false for every other kind. # C: O(1)
+pub(crate) fn took_abandoned(object: &sched::nt_object::NtObject, tid: u64) -> bool {
+    object.mutant().is_some_and(|mutant| mutant.take_abandoned_grant(tid))
 }
 
 #[cfg(test)]

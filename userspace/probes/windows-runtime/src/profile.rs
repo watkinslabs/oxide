@@ -101,7 +101,7 @@ pub fn ensure_profile(users: &Path, users_owner: u32, name: &str, uid: u32, gid:
     Ok(ProfileOutcome::Existing)
 }
 
-fn open_dir(parent: Option<&OwnedFd>, path: &Path) -> Result<OwnedFd, ProfileError> {
+pub(crate) fn open_dir(parent: Option<&OwnedFd>, path: &Path) -> Result<OwnedFd, ProfileError> {
     let name = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| ProfileError::InvalidName)?;
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let dirfd = parent.map_or(libc::AT_FDCWD, |fd| fd.as_raw_fd());
@@ -122,7 +122,7 @@ fn open_dir(parent: Option<&OwnedFd>, path: &Path) -> Result<OwnedFd, ProfileErr
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn fstat(fd: &OwnedFd) -> Result<libc::stat, ProfileError> {
+pub(crate) fn fstat(fd: &OwnedFd) -> Result<libc::stat, ProfileError> {
     // SAFETY: an all-zero stat is a valid out-buffer that fstat fully overwrites.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: fstat writes into the local stat record for a live descriptor.

@@ -1,60 +1,18 @@
 //! Task-owned terminal completion used by native NT process and thread waits.
-//! A multi-object wait parks on its own process list, which a terminating
-//! task in another process never wakes; such a wait registers that list here
-//! for its duration, as a dispatcher wait block on the signaled object.
+//! Multi-object waits register on it through `nt_object::watch_object`.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use alloc::{sync::Arc, vec::Vec};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use sync::{Spinlock, TaskList as TaskListClass};
 
 /// One-way completion published when a task enters its terminal state.
 pub struct NtTermination {
     completed: AtomicBool,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: crate::live::WaitList,
-    /// Wait lists of multi-object waits naming this task, one entry per wait.
+    /// Wait blocks of multi-object waits naming this task.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    watchers: Spinlock<Vec<Arc<crate::live::WaitList>>, TaskListClass>,
+    blocks: crate::nt_object::WaitBlocks,
     #[cfg(test)]
     woken_lists: core::sync::atomic::AtomicUsize,
-}
-
-/// One multi-object wait's registration on a task's termination; dropping it
-/// removes exactly that registration.
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub struct NtTerminationWatch {
-    task: Arc<crate::Task>,
-    list: Arc<crate::live::WaitList>,
-}
-
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-impl NtTerminationWatch {
-    /// Register `list` to be woken when `task` terminates. A caller rechecks
-    /// `is_complete` after registering, so a completion racing this call is
-    /// observed by the predicate rather than lost. # C: O(1) amortized
-    pub fn new(task: Arc<crate::Task>, list: Arc<crate::live::WaitList>) -> Self {
-        task.nt_termination.watchers.lock().push(Arc::clone(&list));
-        Self { task, list }
-    }
-}
-
-/// Register `list` on the task a process or thread object names; other
-/// object kinds signal through their own lists and answer `None`. # C: O(1)
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub fn watch_object(object: &crate::nt_object::NtObject, list: &Arc<crate::live::WaitList>) -> Option<NtTerminationWatch> {
-    object.task().map(|task| NtTerminationWatch::new(task, Arc::clone(list)))
-}
-
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-impl Drop for NtTerminationWatch {
-    fn drop(&mut self) {
-        let mut watchers = self.task.nt_termination.watchers.lock();
-        if let Some(index) = watchers.iter().position(|list| Arc::ptr_eq(list, &self.list)) {
-            watchers.swap_remove(index);
-        }
-    }
 }
 
 impl NtTermination {
@@ -65,7 +23,7 @@ impl NtTermination {
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: crate::live::WaitList::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            watchers: Spinlock::new(Vec::new()),
+            blocks: crate::nt_object::WaitBlocks::new(),
             #[cfg(test)]
             woken_lists: core::sync::atomic::AtomicUsize::new(0),
         }
@@ -81,16 +39,18 @@ impl NtTermination {
         true
     }
 
-    /// Wake every registered multi-object wait list outside the registry
-    /// lock; answers how many were woken. # C: O(N_watchers)
+    /// Wake every registered multi-object wait list; answers how many. # C: O(N_blocks)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     fn wake_watchers(&self) -> usize {
-        let lists: Vec<Arc<crate::live::WaitList>> = self.watchers.lock().clone();
-        for list in &lists { list.wake_all(); }
+        let woken = self.blocks.wake();
         #[cfg(test)]
-        self.woken_lists.fetch_add(lists.len(), Ordering::Relaxed);
-        lists.len()
+        self.woken_lists.fetch_add(woken, Ordering::Relaxed);
+        woken
     }
+
+    /// Wait blocks of the multi-object waits naming this task. # C: O(1)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn blocks(&self) -> &crate::nt_object::WaitBlocks { &self.blocks }
 
     /// Test whether the task has reached its terminal state. # C: O(1)
     pub fn is_complete(&self) -> bool { self.completed.load(Ordering::Acquire) }
@@ -130,15 +90,23 @@ mod tests {
         assert!(matches!(unsafe { completion.wait(0, || 0) }, crate::WaitOutcome::Ready));
     }
 
+    use alloc::sync::Arc;
+
+    fn process(tid: u32) -> (Arc<crate::Task>, Arc<crate::nt_object::NtObject>) {
+        let task = Arc::new(crate::Task::new(tid, "nt-child", crate::SchedClass::Normal { weight: 1024 }));
+        let object = crate::nt_object::NtObject::new_process(1, Arc::clone(&task));
+        (task, object)
+    }
+
     #[test]
     fn watch_registers_one_wait_block_and_drop_removes_only_it() {
-        let task = Arc::new(crate::Task::new(51, "nt-child", crate::SchedClass::Normal { weight: 1024 }));
+        let (task, object) = process(51);
         let list = Arc::new(crate::live::WaitList::new());
-        let first = NtTerminationWatch::new(Arc::clone(&task), Arc::clone(&list));
-        let second = NtTerminationWatch::new(Arc::clone(&task), Arc::clone(&list));
-        assert_eq!(task.nt_termination.watchers.lock().len(), 2);
+        let first = crate::nt_object::watch_object(&object, &list).unwrap();
+        let second = crate::nt_object::watch_object(&object, &list).unwrap();
+        assert_eq!(task.nt_termination.blocks().len(), 2);
         drop(first);
-        assert_eq!(task.nt_termination.watchers.lock().len(), 1);
+        assert_eq!(task.nt_termination.blocks().len(), 1);
         assert_eq!(task.nt_termination.wake_watchers(), 1);
         drop(second);
         assert_eq!(task.nt_termination.wake_watchers(), 0);
@@ -146,9 +114,9 @@ mod tests {
 
     #[test]
     fn completion_wakes_registered_wait_lists() {
-        let task = Arc::new(crate::Task::new(52, "nt-child", crate::SchedClass::Normal { weight: 1024 }));
+        let (task, object) = process(52);
         let list = Arc::new(crate::live::WaitList::new());
-        let _watch = NtTerminationWatch::new(Arc::clone(&task), Arc::clone(&list));
+        let _watch = crate::nt_object::watch_object(&object, &list).unwrap();
         assert!(task.nt_termination.complete());
         assert!(task.nt_termination.is_complete());
         assert_eq!(task.nt_termination.woken_lists.load(Ordering::Relaxed), 1);

@@ -9,6 +9,16 @@ static SYSTEM_COLORS: Spinlock<ipc::win32_gdi::SystemColorTable, GdiLockClass> =
 /// # C: O(1)
 pub(crate) fn system_color_value(role: ipc::win32_gdi::SystemColor) -> u32 { SYSTEM_COLORS.lock().value(role) }
 
+/// Read the current user's stored colours into the session table, once per
+/// session. A caller with no registry leaves the table unloaded for the next
+/// caller that has one. Never called under a lock: the read sleeps.
+/// # C: O(N_roles) registry exchanges on first use, else O(1); # Sleeps: yes
+pub(crate) fn load_system_colors_for_current() {
+    if SYSTEM_COLORS.lock().is_loaded() { return; }
+    let Some(stored) = crate::nt_registry::stored_system_colors() else { return; };
+    SYSTEM_COLORS.lock().install_loaded(&stored);
+}
+
 /// Store one role's colour and report the value it replaced. # C: O(1)
 pub(crate) fn set_system_color(role: ipc::win32_gdi::SystemColor, value: u32) -> u32 {
     SYSTEM_COLORS.lock().set(role, value)

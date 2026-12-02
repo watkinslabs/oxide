@@ -29,7 +29,11 @@ pub(super) struct QueuedMessage { pub id: u64, pub message: WinMessage, pub key:
     pub time: u32,
     /// Packed desktop cursor position at which the message was queued, which
     /// its retrieval reports.
-    pub pos: u32 }
+    pub pos: u32,
+    /// A character the display produced for a key: retrievable only once no
+    /// earlier hardware message is still queued, as a character translated
+    /// from its retrieved key-down would be.
+    pub after_input: bool }
 
 fn generic(key: u8) -> u8 {
     match key { VK_LSHIFT | VK_RSHIFT => VK_SHIFT, VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
@@ -47,7 +51,7 @@ impl KeyboardState {
         if down != 0 { if *state & DOWN == 0 { *state ^= TOGGLE; } *state |= down; }
         else { *state &= !DOWN; }
     }
-    fn apply(&mut self, transition: KeyTransition, asynchronous: bool) {
+    pub(super) fn apply(&mut self, transition: KeyTransition, asynchronous: bool) {
         let key = transition.key;
         self.set(key, if transition.pressed { DOWN | if asynchronous { RECENT } else { 0 } } else { 0 });
         let pair = match generic(key) { VK_SHIFT => Some((VK_LSHIFT, VK_RSHIFT)),
@@ -93,7 +97,7 @@ impl WindowManager {
         let transition = KeyTransition { key: sided(raw, message.lparam), pressed };
         message.wparam = generic(raw) as u64;
         queue.changed |= super::queue_status::QS_KEY;
-        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos });
+        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos, after_input: false });
 
         self.keyboard.apply(transition, true);
         Ok(())

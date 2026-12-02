@@ -37,6 +37,7 @@ fn window_rect_for_current(hwnd: u64) -> Option<WindowRect> {
 /// rectangle. A window that runs none keeps a client area equal to its
 /// window rectangle. # C: O(processes + windows) plus the procedure; # Sleeps: yes
 pub(super) fn run(hwnd: u64, wndproc: u64) {
+    link(hwnd);
     let Some(window) = window_rect_for_current(hwnd) else { return; };
     let Some(handed) = nonclient_create::creation_nccalcsize(wndproc, window) else { return; };
     let mut record = encode(handed);
@@ -50,4 +51,15 @@ pub(super) fn run(hwnd: u64, wndproc: u64) {
     let mut entries = GUI.lock();
     let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
     let _ = entry.state.set_client_rect(id, client);
+}
+
+/// The creation-time z-order: a child goes below its siblings, so its
+/// parent's children walk in creation order. The reference places it in the
+/// same position pass as this calculation. # C: O(processes + windows^2)
+fn link(hwnd: u64) {
+    let Some(cur) = sched::live::current() else { return; };
+    let Some(id) = u32::try_from(hwnd).ok().and_then(WindowId::from_raw) else { return; };
+    let mut entries = GUI.lock();
+    let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
+    let _ = entry.state.link_created(id);
 }

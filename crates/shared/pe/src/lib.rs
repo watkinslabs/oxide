@@ -4,6 +4,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "hosted"))] extern crate std;
 mod parser;
 pub use parser::*;
+pub mod builtin;
 pub mod image_info;
 pub mod image_view;
 pub use image_info::{image_information, ImageInformation, SECTION_IMAGE_INFORMATION_BYTES};

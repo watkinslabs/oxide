@@ -162,7 +162,7 @@ fn write_words(ptr: u64, values: &[u32]) -> u64 {
 /// face while none was written. # C: O(1)
 fn write_font(ptr: u64) -> u64 {
     if ptr == 0 { return FALSE; }
-    let stored = parameters().lock().icon_font().copied();
+    let stored = parameters().lock().icon_font();
     let bytes = match stored {
         Some(bytes) => bytes,
         None => match ipc::win32_gdi::logfont(ipc::win32_gdi::NonclientFont::Message) { Ok(bytes) => bytes, Err(_) => return FALSE },

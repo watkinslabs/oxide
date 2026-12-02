@@ -1,14 +1,15 @@
 # 13 Scheduler
 
-FROZEN 2026-09-03. Dep:`01`,`02`,`06`,`08`,`09`,`13a`,`14`. Provides: every kernel thread.
+FROZEN 2026-12-01. Dep:`01`,`02`,`06`,`08`,`09`,`13a`,`14`. Provides: every kernel thread.
 
 ## 1
 
 Choose which task runs on each CPU, account execution, implement Linux scheduling
 semantics, and provide one execution model for other personalities. Oxide follows
 Linux 7.2's task priority, class entity, PI, stable task/runqueue lock, EEVDF, and
-fair task-group architecture. Native Windows scheduling is a real class in that
-owner, not a Wine relay, host-nice mapping, or parallel scheduler.
+fair task-group architecture. Native Windows threads are ordinary Fair tasks in
+that owner; native priority projects onto nice through one mapping (`13a§8`).
+No native class, quantum, or parallel scheduler exists.
 
 Canonical structures and field meanings are in `13a`; this spec owns mutation,
 locking, selection, wakeup, migration, and verification.
@@ -55,14 +56,16 @@ Task filesystem contexts own coherent VFS root/pwd paths. The optional task slot
    entity. They are independent and compose hierarchically.
 8. Fair selection implements Linux EEVDF eligibility/deadline, run-to-parity,
    buddy, and hierarchy rules. A leftmost-vruntime task tree is not an oracle.
-9. Native levels `1..=31` use strict fixed-priority FIFO/RR, dynamic boost/decay
-   only in `1..=15`, and the process/thread rules in `13a§8`.
+9. Native levels `1..=31` are thread bookkeeping, not a class. Every native
+   thread is a Fair task; its nice is the `13a§8` projection of its level. No
+   native level selects a class, quantum, boost, or decay.
 10. Requested, cpuset, native-process/thread, online, and effective affinity are
     one coherent locked result; no reader sees a hybrid multiword mask.
 11. Wake after Sleeping publication and wait-queue registration makes the task
     runnable per `06§6`.
 12. `preempt_count > 0` prevents switching. Class order is Deadline, PosixRt,
-    NtFixed, Fair, Idle; within a class its canonical priority order applies.
+    Fair, Idle; within a class its canonical priority order applies. Only an
+    explicit `SCHED_DEADLINE`/`SCHED_FIFO`/`SCHED_RR` policy outranks Fair.
 13. Each CPU has one idle task, never queued on an ordinary class runqueue.
 14. CPU/runqueue ownership changes only under migration protocol. Stable lock
     acquisition retries while `on_rq == Migrating`.
@@ -118,8 +121,9 @@ renamed TaskPi; two task locks for wake/PI/migration are forbidden.
 
 An RT mutex waiter lock precedes owner TaskPi. A chain walk encountering the
 reverse order uses try-lock, drop, and retry as Linux does; it cannot block while
-holding a later lock. Native process-wide mutation takes ThreadGroupSched before
-each member's TaskPi/runqueue pair and holds no runqueue while advancing members.
+holding a later lock. Native process-wide mutation updates member native state
+under ThreadGroupSched, releases it, then changes each member's nice through its
+TaskPi/runqueue pair.
 
 ## 6
 
@@ -166,9 +170,8 @@ tree. Donation propagates recursively, requeues a blocked waiter when its sort
 key changes, detects cycles, and aggregates all PI locks owned by the task.
 
 Linux fair nice/weight is not donated through RT mutexes: a non-RT/non-DL waiter
-contributes DefaultPrio. RT/DL ordering remains exact. An NtFixed waiter donates
-its exact native class/level through the cross-class ordering; configured base
-changes cannot erase it. DL donation installs the borrowed `pi_entity`; a class
+contributes DefaultPrio. RT/DL ordering remains exact; configured base changes
+cannot erase a donation. DL donation installs the borrowed `pi_entity`; a class
 tag without borrowed deadline state is forbidden.
 
 PI mutation uses TaskPi plus `__task_rq_lock` and §6. It may update top donor,
@@ -236,13 +239,11 @@ running state. No allocation, error return, or rollback exists after CSS commit.
 ## 10
 
 `schedule` runs preemption-disabled with local runqueue locked, updates clock and
-previous entities, then picks Deadline, PosixRt, NtFixed, Fair, Idle. It updates
+previous entities, then picks Deadline, PosixRt, Fair, Idle. It updates
 current/address-space pointers and switches via `Context`. The selected task
 drops the inherited runqueue lock at its first post-switch instruction.
 
-Fair selection follows `13a§7`. NtFixed selects its highest nonempty level and
-FIFO head. Equal-level quantum expiration rotates to tail; higher level preempts.
-Native boost/decrement/quantum rules are `13a§8`.
+Fair selection follows `13a§7`; native threads select only through it.
 
 Wake takes TaskPi, selects from coherent effective affinity, then takes the target
 runqueue. It transitions Sleeping to Runnable, enqueues through current class and
@@ -265,7 +266,8 @@ by CPU id. A task migrates at most once per tick window.
 
 - Task mutation: TaskPi, then stable Runqueue.
 - PI: RTMutexWait, TaskPi, then `__task_rq_lock`; reverse chain edges retry.
-- Native process mutation: ThreadGroupSched, then one TaskPi/Runqueue pair.
+- Native priority mutation: ThreadGroupSched for native state, released before
+  each member's nice change takes TaskPi then its stable Runqueue.
 - Cross-CPU migration: TaskPi, then runqueues ordered by CPU id.
 - Group shares: GroupShares, then one runqueue at a time; attach never takes
   GroupShares while runqueue-locked.
@@ -280,7 +282,7 @@ by CPU id. A task migrates at most once per tick window.
 
 | Operation | Complexity |
 |---|---|
-| RT/NtFixed enqueue and pick | O(1) bitmap/bucket |
+| RT enqueue and pick | O(1) bitmap/bucket |
 | fair enqueue/dequeue/pick | O(depth × log entities-at-level) |
 | task priority/entity change | O(depth × log entities-at-level) |
 | affinity change | O(retries + optional migration) |
@@ -293,7 +295,7 @@ No single task/group ABI operation scans all tasks.
 
 | Operation | p99 budget |
 |---|---|
-| RT or NtFixed pick | 80 cycles |
+| RT pick | 80 cycles |
 | fair pick, depth 1 | 250 cycles |
 | schedule, no switch | 120 cycles |
 | schedule, same address space | 600 cycles |
@@ -314,10 +316,11 @@ Hierarchy benchmarks may not regress over 10% without spec revision.
    accounting, and pre-publication unwind. Independently corrupt each field as a
    positive control and require the intended failure.
 - Exhaust Linux nice/RT conversions and native process classes, relative/direct
-  levels `1..=31`, boosts, boost-disable, quantum modes, process/thread affinity,
-   and processor groups. Verify exact table values, strict preemption, FIFO/RR,
-   both adjustment paths, base-delta preservation, realtime privilege, process
-   boost overwrite/thread override, new-thread inheritance, and band boundaries.
+  levels `1..=31`, boost-disable, process/thread affinity, and processor groups.
+   Verify exact table values, the `13a§8` nice projection for every level and
+   permission reach, base-delta preservation, realtime privilege, process boost
+   overwrite/thread override, new-thread inheritance, band boundaries, and that a
+   busy native thread at any level shares one CPU with a Fair task.
 - Native affinity tests cover unavailable-bit rejection, legacy thread-mask
   stripping, zero-after-strip, process-subset rejection, process reset/widen of
   every thread, explicit cross-primary process failure, primary-group changes,
@@ -332,7 +335,7 @@ Hierarchy benchmarks may not regress over 10% without spec revision.
   reweight, differential load-avg updates, parent PELT propagation, hierarchical
   task load, leaf-list balance, quota throttle/unthrottle, concurrent
   attach/reweight/exit, pre-commit failure, and post-commit infallibility.
-- PI tests cover multiple owned locks, chains, reverse-lock retry, native donor,
+- PI tests cover multiple owned locks, chains, reverse-lock retry,
   DL borrowed entity, deboost-before-wake, timeout/exit, and fork while boosted.
 - Loom depth at least 8 covers task-rq retry, PI/wakeup, queue restoration,
   two-rq order, group attach, and multiword affinity readers.

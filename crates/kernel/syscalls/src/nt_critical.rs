@@ -138,7 +138,7 @@ fn leave(critical: u64) -> u64 {
     if raw != 0 {
         let table = cur.thread_group.nt_handles(); let native = sched::nt_object::NtHandle::from_raw(raw);
         let Some(object) = table.get(native, 1) else { return STATUS_INVALID_PARAMETER; }; let Some(mutant) = object.mutant() else { return STATUS_INVALID_PARAMETER; };
-        if mutant.release(cur.tid as u64).is_err() { return STATUS_INVALID_PARAMETER; } table.wake_waiters();
+        if mutant.release(cur.tid as u64).is_err() { return STATUS_INVALID_PARAMETER; }
     }
     STATUS_SUCCESS
 }

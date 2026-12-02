@@ -1,6 +1,6 @@
 //! Live system-colour replacement and the repaint it triggers.
 use super::super::*;
-use super::raw::{admitted, role, ORDINAL, REPAINT_FLAGS, WM_SYSCOLORCHANGE};
+use super::raw::{admitted, role, stored, ORDINAL, REPAINT_FLAGS, WM_SYSCOLORCHANGE};
 
 /// Route `NtUserSetSysColors`. # C: O(count + windows); # Sleeps: yes
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
@@ -13,12 +13,13 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 /// # C: O(count + windows); # Sleeps: yes
 fn set(count: i32, indexes: u64, values: u64) -> u64 {
     if !admitted(count) || indexes == 0 || values == 0 { return 0; }
+    crate::nt_gdi::load_system_colors_for_current();
     for slot in 0..count as u64 {
         let Some(index_at) = indexes.checked_add(slot * 4) else { return 0; };
         let Some(value_at) = values.checked_add(slot * 4) else { return 0; };
         let (Ok(index), Ok(value)) = (uaccess::get_user_u32(index_at), uaccess::get_user_u32(value_at)) else { return 0; };
         let Some(role) = role(index as i32) else { continue; };
-        crate::nt_gdi::set_system_color(role, value);
+        crate::nt_gdi::set_system_color(role, stored(value));
     }
     let desktop = crate::nt_wine_window::builtin_classes::kernel::get_desktop_window();
     broadcast(desktop);

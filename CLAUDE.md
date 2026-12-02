@@ -393,6 +393,8 @@ Every issue, breakage, divergence, gap, flake, or thing-worth-noting gets a row 
 - `--fix KI-NNNN <sha>` — flips to FIXED and moves the row to `scratch/archive/fixed-issues.md`, id preserved. Run in the fixing PR.
 - `--check` — shape/id/cap validation (CI gate). Evidence cells cap at 2000 chars — park longer detail in `scratch/archive/`.
 
+**IDs are minted from current main (HARD RULE).** Before branching, and again before minting any id (`KI-NNNN`, branch counter, doc/section number): `git fetch origin` and merge `origin/main` into the branch FIRST, then mint. `issues.sh --add` numbers from the local ledger, so a branch behind main hands out ids main already used. At every later merge of main, re-check: `awk -F'|' '/^\| KI-/{print $2}' scratch/known_issues.md scratch/archive/fixed-issues.md | sort | uniq -d` must list no id your branch added; renumber yours (never main's) before pushing.
+
 Rules: find it, file it (including deliberate divergences — the choice is not the fix, the row stays open until Linux behaviour lands). Fix it, flip it — never silently delete a row. A row with no owner is still a row. Record EVIDENCE, not theory; negative results are first-class. Never downgrade a severity without new evidence.
 
 **`scratch/archive/` is closed history** (fixed rows, finished session docs, evidence captures, journal overflow). NEVER grep or bulk-read it while working; open a specific file only when chasing a named id or incident.

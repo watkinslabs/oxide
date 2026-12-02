@@ -36,6 +36,8 @@ pub(super) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 /// # C: O(N_windows)
 fn enable(hwnd: u64, enable: bool) -> u64 {
     let Some(outcome) = owner::enable_window_for_current(hwnd, enable) else { return win_bool(false); };
+    // A disabled window cannot keep the focus.
+    if outcome.clear_focus { let _ = crate::nt_window::activation::set_focus_for_current(0); }
     win_bool(outcome.previously_disabled)
 }
 

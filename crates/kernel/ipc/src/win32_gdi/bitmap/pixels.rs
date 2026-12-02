@@ -19,7 +19,12 @@ pub const DEFAULT_555: [u32; 3] = [0x7c00, 0x03e0, 0x001f];
 /// Default twenty-four and thirty-two bit channel masks.
 pub const DEFAULT_888: [u32; 3] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff];
 const BITS_PER_BYTE: u32 = 8;
+const ARGB_BITS: u32 = 32;
 const NIBBLE_BITS: u32 = 4;
+
+/// Thirty-two-bit storage with 8-8-8 channels is A8R8G8B8: its top byte is
+/// the pixel's alpha and survives every store and read. # C: O(1)
+pub fn stores_alpha(bpp: u32, masks: [u32; 3]) -> bool { bpp == ARGB_BITS && masks == DEFAULT_888 }
 
 /// Depths that address a colour table rather than carrying channels. # C: O(1)
 pub fn is_indexed(bpp: u32) -> bool { matches!(bpp, 1 | 4 | 8) }

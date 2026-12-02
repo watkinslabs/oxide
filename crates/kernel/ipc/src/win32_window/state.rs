@@ -21,7 +21,7 @@ impl WindowManager {
         if self.next == 0 || self.next >= self.next_end { return Err(WindowError::NoMemory); }
         let id = WindowId(self.next);
         self.next += 1;
-        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, last_focus: None, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
+        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
         if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, MessageQueue::default())); }
@@ -63,31 +63,15 @@ impl WindowManager {
     /// The menu named by the shared identifier slot, for a window whose style
     /// makes that slot a menu handle. # C: O(N_windows)
     pub fn menu(&self, id: WindowId) -> Option<u32> { let record = self.get(id)?; menu_of(record.style, record.id_menu) }
-    /// Set the current thread's focus window and return the previous focus. # C: O(N_windows)
+    /// Record the calling thread's focus window, answering the previous one.
+    /// Queues nothing: the activation owner sends WM_KILLFOCUS/WM_SETFOCUS.
+    /// # C: O(N_windows)
     pub fn set_focus(&mut self, tid: u64, id: Option<WindowId>) -> Result<Option<WindowId>, WindowError> {
         if let Some(id) = id {
             let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
             if record.owner_tid != tid { return Err(WindowError::WrongThread); }
         }
-        let previous = self.focus;
-        if previous == id { return Ok(previous); }
-        let old_owner = previous.and_then(|window| self.get(window).map(|record| record.owner_tid));
-        let new_owner = id.and_then(|window| self.get(window).map(|record| record.owner_tid));
-        if let Some(owner) = old_owner {
-            let needed = 1 + usize::from(new_owner == Some(owner));
-            if !self.queue_has_capacity(owner, needed) { return Err(WindowError::QueueFull); }
-        }
-        if let Some(owner) = new_owner {
-            if new_owner != old_owner && !self.queue_has_capacity(owner, 1) { return Err(WindowError::QueueFull); }
-        }
-        self.focus = id;
-        if let Some(old) = previous {
-            self.post_to_window(old, WinMessage { hwnd: Some(old), message: WM_KILLFOCUS, wparam: id.map_or(0, |window| window.raw() as u64), lparam: 0 })?;
-        }
-        if let Some(new) = id {
-            self.post_to_window(new, WinMessage { hwnd: Some(new), message: WM_SETFOCUS, wparam: previous.map_or(0, |window| window.raw() as u64), lparam: 0 })?;
-        }
-        Ok(previous)
+        Ok(core::mem::replace(&mut self.focus, id))
     }
 
     pub(super) fn queue_has_capacity(&self, tid: u64, additional: usize) -> bool {
@@ -167,7 +151,6 @@ impl WindowManager {
         if self.capture == Some(id) { self.capture = None; }
         if self.focus == Some(id) { self.focus = None; }
         if self.active == Some(id) { self.active = None; }
-        for (_, record) in &mut self.windows { if record.last_focus == Some(id) { record.last_focus = None; } }
         Ok(self.windows.remove(index).1.record)
     }
     /// Destroy a window subtree, children before their parent, as required by
@@ -227,6 +210,15 @@ impl WindowManager {
     }
     pub fn post_to_window(&mut self, id: WindowId, message: WinMessage) -> Result<(), WindowError> {
         self.post_to_window_with_bits(id, message, queue_status::QS_POSTED)
+    }
+    /// Post a character the display produced for a key it reported
+    /// (`MessageQueue::post_display_char`). # C: O(N_windows + N_queues)
+    pub fn post_display_char(&mut self, id: WindowId, message: WinMessage) -> Result<(), WindowError> {
+        let pos = self.queue_pos_default();
+        let owner = self.get(id).ok_or(WindowError::NoSuchWindow)?.owner_tid;
+        let queue = self.queues.iter_mut().find(|(tid, _)| *tid == owner).map(|(_, queue)| queue)
+            .ok_or(WindowError::NoSuchWindow)?;
+        queue.post_display_char(message, pos).map_err(|_| WindowError::QueueFull)
     }
     /// Enqueue one post stamped with the tick count it carries. # C: O(N_windows + N_queues)
     pub fn post_to_window_at(&mut self, id: WindowId, message: WinMessage, time: u32) -> Result<(), WindowError> {
@@ -323,6 +315,7 @@ impl WindowManager {
         self.peek_for_thread_kind(tid,filter,flags&queue_status::PM_REMOVE!=0,false,queue_status::retrieval_classes(flags))
     }
     fn peek_for_thread_kind(&mut self, tid: u64, filter: MessageFilter, remove: bool, hardware: bool, classes:u32) -> Option<WinMessage> {
+        self.retarget_keyboard(tid);
         let now = self.queue_pos_default();
         let queue_index = self.queues.iter().position(|(owner, _)| *owner == tid)?;
         let windows = &self.windows;

@@ -1,7 +1,5 @@
 //! Canonical position transaction; window vector order is bottom-to-top.
 use super::*;
-const NOACTIVATE:u32=0x0010;
-const HIDEWINDOW:u32=0x0080;
 use super::styles::{WS_CHILD, WS_POPUP, WS_MINIMIZE, WS_MAXIMIZE, WS_EX_TOPMOST};
 const NOCLIENTSIZE:u32=0x0800;
 const NOCLIENTMOVE:u32=0x1000;
@@ -9,7 +7,6 @@ const STATECHANGED:u32=0x8000;
 const SIZE_RESTORED:u64=0;
 const SIZE_MINIMIZED:u64=1;
 const SIZE_MAXIMIZED:u64=2;
-const WM_CHILDACTIVATE:u32=0x0022;
 
 /// Whether `r` is in the sibling set named by `parent` and `message`. # C: O(1)
 fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message) }
@@ -105,8 +102,6 @@ impl WindowManager {
             if sibling.parent!=record.parent {return Err(WindowError::InvalidParent);}
         }
         let visible=p.visible.unwrap_or(record.is_visible());
-        let child=record.style&(WS_CHILD|WS_POPUP)==WS_CHILD;
-        let activate=p.flags&(NOACTIVATE|HIDEWINDOW)==0&&record.style&WS_MINIMIZE==0;
         // A move carries the client rectangle with it: the nonclient insets do
         // not change, so a request that names no client rectangle offsets the
         // stored one by the same delta.
@@ -116,19 +111,6 @@ impl WindowManager {
         let carried=match record.client_rect { Some(c)=>Some(offset_rect(c,delta).ok_or(WindowError::InvalidParent)?), None=>None };
         let client=p.client.or(carried).unwrap_or(p.rect);
         let valid=match valid { Some(given)=>given, None=>expose::default_valid(old_client,client,p.flags) };
-        // WM_PAINT is synthesized from the dirty set and takes no queue slot:
-        // only the posted WM_CHILDACTIVATE needs room.
-        let messages=usize::from(activate&&child);
-        self.check_message_capacity(id,messages)?;
-        // Activation can notify both old/new thread queues and their top-level windows.
-        // Admission covers that complete bounded batch before any position mutation.
-        if activate&&!child||!visible&&self.active==Some(id) {
-            let bound=self.windows.len().checked_mul(2).and_then(|n|n.checked_add(8)).ok_or(WindowError::QueueFull)?;
-            for (owner,_) in &self.queues {
-                let needed=bound+if *owner==tid {messages}else{0};
-                if !self.queue_has_capacity(*owner,needed) {return Err(WindowError::QueueFull);}
-            }
-        }
         let exposure=self.position_snapshot(id,p.visible==Some(true))?;
         if let Some(order)=p.order {self.position_reorder(id,record.parent,order)?;}
         self.set_rect(id,p.rect)?;
@@ -137,11 +119,16 @@ impl WindowManager {
         if let Some(client)=p.client {target.client_rect=Some(client);}
         // Committed geometry stands even if exposure cannot allocate.
         let _=self.position_redraw(id,exposure,p.flags,valid);
-        if activate {
-            if child {self.post_to_window(id,WinMessage {hwnd:Some(id),message:WM_CHILDACTIVATE,wparam:0,lparam:0})?;}
-            else {self.compositor_focus(id,true)?;}
-        }else if !visible&&self.active==Some(id) {self.compositor_focus(id,false)?;}
         Ok(())
+    }
+    /// The z-order a new window takes once its client area is computed: a
+    /// child below its siblings, so creation order is GW_CHILD/GW_HWNDNEXT
+    /// order (dialog tab and mnemonic walks); any other window on top.
+    /// # C: O(windows^2) via owned-popup ordering
+    pub fn link_created(&mut self,id:WindowId)->Result<(),WindowError> {
+        let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        let order=if record.style&WS_CHILD!=0 {PositionOrder::Bottom} else {PositionOrder::Top};
+        self.position_reorder(id,record.parent,order)
     }
     fn position_reorder(&mut self,id:WindowId,parent:Option<WindowId>,order:PositionOrder)->Result<(),WindowError> {
         if order==PositionOrder::After(id) {return Ok(());}
@@ -245,13 +232,15 @@ impl WindowManager {
 
 #[cfg(test)]
 impl WindowManager {
+    const NOACTIVATE:u32=0x0010;
+    const HIDEWINDOW:u32=0x0080;
     /// Tests change visibility the way a show does: through the position
     /// commit, size, position, stack and activation kept. Answers the
     /// previous visibility. # C: as `apply_position`
     pub(crate) fn show(&mut self,tid:u64,id:WindowId,visible:bool)->Result<bool,WindowError> {
         let previous=self.get(id).ok_or(WindowError::NoSuchWindow)?.is_visible();
         let rect=self.rect(id).ok_or(WindowError::NoSuchWindow)?;
-        let flags=0x0001|0x0002|0x0004|NOACTIVATE|if visible{0x0040}else{HIDEWINDOW};
+        let flags=0x0001|0x0002|0x0004|Self::NOACTIVATE|if visible{0x0040}else{Self::HIDEWINDOW};
         self.apply_position(tid,WindowPosition{window:id,rect,client:None,order:None,visible:Some(visible),flags})?;
         Ok(previous)
     }

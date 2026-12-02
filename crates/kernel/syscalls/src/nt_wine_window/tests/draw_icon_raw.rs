@@ -102,7 +102,8 @@ fn an_alpha_frame_composites_source_over_at_full_constant_alpha() {
     assert_eq!(blend.flags, 0);
     assert_eq!(blend.source_constant_alpha, 255);
     assert_eq!(blend.alpha_format, ipc::win32_gdi::AC_SRC_ALPHA);
-    // A fully transparent source leaves the destination; an opaque one replaces it.
-    assert_eq!(blend.apply(0x0000_0000, 0x0012_3456), 0x0012_3456);
-    assert_eq!(blend.apply(0xff11_2233, 0x00ab_cdef), 0x0011_2233);
+    // A fully transparent source leaves the destination; an opaque one
+    // replaces it, its alpha byte included.
+    assert_eq!(blend.apply(0x0000_0000, 0x0012_3456, true), 0x0012_3456);
+    assert_eq!(blend.apply(0xff11_2233, 0x00ab_cdef, true), 0xff11_2233);
 }

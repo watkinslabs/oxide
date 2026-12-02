@@ -52,15 +52,16 @@ pub(crate) struct Snapshot {
 pub(crate) enum Answer { Value(u64), Unsupported(u32) }
 
 /// A null or unknown handle answers every predicate false and every handle
-/// query zero; the reference never raises a status from this entry.
+/// query zero; the reference never raises a status from this entry. The two
+/// action codes (ACTIVATE_OTHER_WINDOW, SET_FOREGROUND_WINDOW_INTERNAL) are
+/// the activation owner's, never answered here.
 /// # C: O(1)
 pub(crate) fn answer(code: u32, hwnd: u64, window: Option<Snapshot>) -> Answer {
     let Some(w) = window.filter(|_| hwnd != 0) else {
         return match code {
             IS_WINDOW | IS_WINDOW_ENABLED | IS_WINDOW_UNICODE | IS_WINDOW_VISIBLE | GET_PARENT | GET_WINDOW_TEXT_LENGTH |
             GET_LAST_ACTIVE_POPUP | GET_FULL_WINDOW_HANDLE | IS_CURRENT_PROCESS_WINDOW | IS_CURRENT_THREAD_WINDOW |
-            GET_DIALOG_INFO | GET_MDI_CLIENT_INFO | GET_WINDOW_INPUT_CONTEXT | GET_WINDOW_SYS_SUB_MENU |
-            ACTIVATE_OTHER_WINDOW | SET_FOREGROUND_WINDOW_INTERNAL => Answer::Value(0),
+            GET_DIALOG_INFO | GET_MDI_CLIENT_INFO | GET_WINDOW_INPUT_CONTEXT | GET_WINDOW_SYS_SUB_MENU => Answer::Value(0),
             GET_DPI_FOR_WINDOW => Answer::Value(0),
             GET_WINDOW_DPI_AWARENESS_CONTEXT => Answer::Value(0),
             other => Answer::Unsupported(other),
@@ -82,7 +83,6 @@ pub(crate) fn answer(code: u32, hwnd: u64, window: Option<Snapshot>) -> Answer {
         GET_DIALOG_INFO => w.dlg_info,
         GET_MDI_CLIENT_INFO => w.mdi_client_info,
         GET_WINDOW_INPUT_CONTEXT | GET_WINDOW_SYS_SUB_MENU => 0,
-        ACTIVATE_OTHER_WINDOW | SET_FOREGROUND_WINDOW_INTERNAL => 0,
         other => return Answer::Unsupported(other),
     })
 }

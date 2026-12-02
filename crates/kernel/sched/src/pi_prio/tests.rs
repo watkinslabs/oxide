@@ -3,7 +3,6 @@ use crate::{SchedClass, SchedPolicy};
 
 const fn rt(p: u8) -> SchedClass { SchedClass::Rt { prio: p, policy: SchedPolicy::Fifo } }
 const fn rr(p: u8) -> SchedClass { SchedClass::Rt { prio: p, policy: SchedPolicy::Rr } }
-const fn nt(level: u8) -> SchedClass { SchedClass::NtFixed { level, quantum: 3 } }
 const fn fair(w: u32) -> SchedClass { SchedClass::Normal { weight: w } }
 
 #[test]
@@ -62,25 +61,11 @@ fn every_non_rt_non_dl_waiter_has_one_default_key() {
 }
 
 #[test]
-fn nt_fixed_waiters_order_strictly_by_level() {
-    let low = PiDonorKey { class: nt(5), ..PiDonorKey::default() };
-    let high = PiDonorKey { class: nt(24), ..PiDonorKey::default() };
-    let equal = PiDonorKey { class: nt(24), ..PiDonorKey::default() };
-    assert!(donor_key_outranks(high, low));
-    assert!(!donor_key_outranks(low, high));
-    assert!(!donor_key_outranks(high, equal));
-}
-
-#[test]
-fn nt_fixed_pi_rank_is_below_rt_and_above_fair() {
-    let rt_key = PiDonorKey { class: rt(1), ..PiDonorKey::default() };
-    let nt_key = PiDonorKey { class: nt(31), ..PiDonorKey::default() };
-    let fair_key = PiDonorKey { class: fair(88_761), ..PiDonorKey::default() };
-    assert!(donor_key_outranks(rt_key, nt_key));
-    assert!(!donor_key_outranks(nt_key, rt_key));
-    assert!(donor_key_outranks(nt_key, fair_key));
-    assert!(!donor_key_outranks(fair_key, nt_key));
-    assert!(outranks(nt(0), fair(88_761)));
-    assert_eq!(boost_class(fair(1024), &[nt(5), nt(24)]), Some(nt(24)));
-    assert_eq!(boost_class(nt(24), &[rt(1)]), Some(rt(1)));
+fn fair_waiters_never_donate_whatever_their_weight() {
+    let heavy = PiDonorKey { class: fair(88_761), ..PiDonorKey::default() };
+    let light = PiDonorKey { class: fair(15), ..PiDonorKey::default() };
+    assert!(!donor_key_outranks(heavy, light));
+    assert!(!donor_key_outranks(light, heavy));
+    assert_eq!(boost_class(fair(15), &[fair(88_761)]), None);
+    assert_eq!(boost_class(fair(88_761), &[rt(1)]), Some(rt(1)));
 }

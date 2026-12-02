@@ -4,7 +4,9 @@
 //! dimension; `dib.rs` owns DIB sections and their colour tables;
 //! `select.rs` owns binding one bitmap to a memory device context;
 //! `compatible.rs` owns bitmaps shaped after a device context;
-//! `transfer.rs` owns device-independent image transfers.
+//! `transfer.rs` owns device-independent image transfers; `section.rs` owns
+//! the mappable storage a DIB section shares with its process; `query.rs`
+//! owns the BITMAP and DIBSECTION records an object query answers.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS};
 #[path = "bitmap/pixels.rs"]
@@ -19,6 +21,12 @@ mod select;
 mod compatible;
 #[path = "bitmap/transfer.rs"]
 mod transfer;
+#[path = "bitmap/section.rs"]
+mod section;
+#[path = "bitmap/query.rs"]
+mod query;
+pub use section::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
+pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use transfer::{DibImage, transfer_band};
 pub use dib::{DibHeader, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS, DIB_PAL_INDICES,
     CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
@@ -41,14 +49,14 @@ const RGB_MASK: u32 = 0x00ff_ffff;
 /// Monochrome index 0 takes the destination text colour, 1 its background.
 const MONO_TEXT_INDEX: u32 = 0;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Bitmap { pub width: i32, pub height: i32, pub planes: u32, pub bpp: u32, pub width_bytes: i32,
     /// Assigned by the caller; the object is created with a zero dimension.
     pub size: (i32, i32),
     /// A DIB section carries its header, colour table and channel masks; a
     /// device-dependent bitmap carries none of them.
     pub dib: Option<DibHeader>,
-    stride: i32, bits: Vec<u8>, table: Vec<Rgb>, deleted: bool }
+    stride: i32, bits: Storage, table: Vec<Rgb>, deleted: bool }
 
 /// Immutable copy of one bitmap's bits, taken when a pattern brush is created.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -87,6 +95,19 @@ impl Bitmap {
     /// Mutable bits beside the immutable colour table they resolve through:
     /// one borrow of the sole storage this bitmap owns. # C: O(1)
     pub fn storage_mut(&mut self) -> (&mut [u8], &[Rgb]) { (&mut self.bits, &self.table) }
+    /// The mappable storage of a DIB section; none for a device-dependent bitmap. # C: O(1)
+    pub fn section(&self) -> Option<&SectionBits> { self.bits.section() }
+    /// Address the creating process reads and writes the bits at; zero until
+    /// mapped and for every device-dependent bitmap. # C: O(1)
+    pub fn user_bits(&self) -> u64 { self.section().and_then(SectionBits::view).map_or(0, |view| view.va) }
+    /// Whether stored 32-bit words carry an alpha byte above 8-8-8 channels. # C: O(1)
+    pub fn stores_alpha(&self) -> bool { pixels::stores_alpha(self.bpp, self.masks()) }
+    /// Whether this bitmap reads back as an A8R8G8B8 image: 32-bit 8-8-8 storage
+    /// that is a device-dependent bitmap or a section created without
+    /// bitfields. Only such a source may blend with per-pixel alpha. # C: O(1)
+    pub fn is_argb_image(&self) -> bool {
+        self.stores_alpha() && self.dib.as_ref().map_or(true, |dib| dib.compression == BI_RGB)
+    }
     /// Channel masks this bitmap decodes with. # C: O(1)
     pub fn masks(&self) -> [u32; 3] { self.dib.as_ref().map_or_else(|| default_masks(self.bpp), |dib| dib.masks) }
     /// XRGB colour of one pixel, or none outside the bitmap. # C: O(1)
@@ -103,17 +124,22 @@ impl Bitmap {
     }
 }
 
-/// Resolve a stored value to XRGB: a colour table index at indexed depths, the
-/// masked channels otherwise. An indexed value with no table entry resolves to
-/// black, which is what an all-zero colour table gives. # C: O(1)
+/// Resolve a stored value to a pixel word: a colour table index at indexed
+/// depths, the masked channels otherwise. Thirty-two-bit 8-8-8 storage is the
+/// A8R8G8B8 layout and answers its stored word whole, alpha byte included; every
+/// other depth answers a zero top byte. An indexed value with no table entry
+/// resolves to black, which is what an all-zero colour table gives. # C: O(1)
 pub fn resolve(bpp: u32, raw: u32, table: &[Rgb], masks: [u32; 3]) -> u32 {
     if pixels::is_indexed(bpp) { return table.get(raw as usize).map_or(0, |entry| entry.xrgb()); }
+    if pixels::stores_alpha(bpp, masks) { return raw; }
     pixels::masked_to_xrgb(raw, masks)
 }
 
-/// Encode XRGB for storage at one depth. # C: O(table)
+/// Encode a pixel word for storage at one depth; only A8R8G8B8 storage keeps
+/// the top byte. # C: O(table)
 pub fn encode(bpp: u32, color: u32, table: &[Rgb], masks: [u32; 3]) -> u32 {
     if pixels::is_indexed(bpp) { return pixels::nearest_index(table, color); }
+    if pixels::stores_alpha(bpp, masks) { return color; }
     pixels::xrgb_to_masked(color, masks)
 }
 
@@ -155,7 +181,7 @@ impl GdiManager {
         if let Some(bits) = bits { copy_rows(&mut storage, stride, width_bytes, height, bits); }
         let table = if pixels::is_indexed(bpp) { pixels::default_table(bpp).ok_or(GdiError::HandleLimit)? } else { Vec::new() };
         self.push_bitmap(Bitmap { width, height, planes, bpp, width_bytes, size: (0, 0), dib: None,
-            stride, bits: storage, table, deleted: false })
+            stride, bits: Storage::Heap(storage), table, deleted: false })
     }
 
     pub(super) fn push_bitmap(&mut self, bitmap: Bitmap) -> Result<u32, GdiError> {
@@ -222,11 +248,42 @@ impl GdiManager {
         Ok(())
     }
 
-    /// Deferred release for bitmaps a device context still selects. # C: O(bitmaps * DCs)
+    /// Deferred release for bitmaps a device context still selects. A freed
+    /// section's user mapping is queued for the process to unmap, as the
+    /// reference releases the bits' virtual memory with the object.
+    /// # C: O(bitmaps * DCs)
     pub fn collect_deleted_bitmaps(&mut self) {
-        let dcs = &self.dcs;
-        self.bitmaps.retain(|(id, bitmap)| !bitmap.deleted || dcs.iter().any(|(_, dc)| dc.bitmap == Some(*id)));
+        let Self { dcs, bitmaps, retired_views, .. } = self;
+        bitmaps.retain(|(id, bitmap)| {
+            let keep = !bitmap.deleted || dcs.iter().any(|(_, dc)| dc.bitmap == Some(*id));
+            // A refused reservation leaves the view mapped until the process exits.
+            if !keep { if let Some(view) = bitmap.section().and_then(SectionBits::view) {
+                if retired_views.try_reserve(1).is_ok() { retired_views.push(view); }
+            } }
+            keep
+        });
     }
+
+    /// Page vector and mapping length of a DIB section the process has not
+    /// mapped yet; none for anything else. # C: O(bitmaps)
+    pub fn unmapped_section(&self, handle: u32) -> Option<(alloc::sync::Arc<[u64]>, u64)> {
+        let section = self.bitmap(handle).ok()?.section()?;
+        if section.view().is_some() { return None; }
+        Some((section.pages(), section.map_len()))
+    }
+
+    /// Record where the process mapped one section. A view already recorded
+    /// wins; the caller then drops its own mapping. # C: O(bitmaps)
+    pub fn set_section_view(&mut self, handle: u32, view: SectionView) -> Result<u64, GdiError> {
+        let bitmap = self.bitmap_mut(handle)?;
+        let section = bitmap.bits.section_mut().ok_or(GdiError::NoSuchObject)?;
+        if !section.set_view(view) { return Err(GdiError::InvalidDimensions); }
+        Ok(view.va)
+    }
+
+    /// User mappings of freed sections, handed to the process to unmap outside
+    /// the owner lock. # C: O(1)
+    pub fn take_retired_views(&mut self) -> Vec<SectionView> { core::mem::take(&mut self.retired_views) }
 }
 
 /// Caller rows are 16-bit aligned and stored rows 32-bit aligned; a short

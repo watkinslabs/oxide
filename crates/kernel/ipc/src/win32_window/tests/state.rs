@@ -258,17 +258,15 @@ use alloc::vec;
     }
 
     #[test]
-    fn focus_transition_notifies_old_and_new_windows_in_order() {
+    fn focus_record_answers_the_previous_window_and_queues_nothing() {
+        // WM_KILLFOCUS/WM_SETFOCUS are sent by the activation owner.
         let mut manager = WindowManager::new();
         let old = manager.create(9, None, 0).unwrap();
         let new = manager.create(9, None, 0).unwrap();
         assert_eq!(manager.set_focus(9, Some(old)), Ok(None));
-        assert_eq!(manager.peek_for_thread(9, MessageFilter { hwnd: Some(old), first: WM_SETFOCUS, last: WM_SETFOCUS }, true), Some(WinMessage { hwnd: Some(old), message: WM_SETFOCUS, wparam: 0, lparam: 0 }));
         assert_eq!(manager.set_focus(9, Some(new)), Ok(Some(old)));
-        assert_eq!(manager.peek_for_thread(9, MessageFilter { hwnd: Some(old), first: WM_KILLFOCUS, last: WM_KILLFOCUS }, true), Some(WinMessage { hwnd: Some(old), message: WM_KILLFOCUS, wparam: new.raw() as u64, lparam: 0 }));
-        assert_eq!(manager.peek_for_thread(9, MessageFilter { hwnd: Some(new), first: WM_SETFOCUS, last: WM_SETFOCUS }, true), Some(WinMessage { hwnd: Some(new), message: WM_SETFOCUS, wparam: old.raw() as u64, lparam: 0 }));
         assert_eq!(manager.set_focus(9, None), Ok(Some(new)));
-        assert_eq!(manager.peek_for_thread(9, MessageFilter { hwnd: Some(new), first: WM_KILLFOCUS, last: WM_KILLFOCUS }, true), Some(WinMessage { hwnd: Some(new), message: WM_KILLFOCUS, wparam: 0, lparam: 0 }));
+        assert_eq!(manager.peek_for_thread(9, MessageFilter { hwnd: None, first: 0, last: 0 }, true), None);
     }
 
     #[test]

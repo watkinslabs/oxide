@@ -64,12 +64,19 @@ fn read_bits(address: u64, len: usize) -> Option<Vec<u8>> {
 pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
         Operation::CreateDibSection { section, info, usage, bits_out, .. } => {
+            // The out-pointer is cleared before anything else is checked.
+            if bits_out != 0 && uaccess::put_user_u64(bits_out, 0).is_err() { return 0; }
             // A caller-supplied section is a mapped view this owner does not
             // hand out; the object always owns its own storage.
             if section != 0 { return 0; }
             let Some(info) = read_info(info) else { return 0; };
             let Ok(handle) = crate::nt_gdi::create_dib_section_for_current(info.header, usage, &info.table, info.masks) else { return 0; };
-            if bits_out != 0 && uaccess::put_user_u64(bits_out, 0).is_err() { return u64::from(handle); }
+            // The bits live in the caller's address space from creation on.
+            let Ok(bits) = crate::nt_gdi::publish_section_view_current(handle) else {
+                let _ = crate::nt_gdi::delete_paint_dc_current(handle);
+                return 0;
+            };
+            if bits_out != 0 && uaccess::put_user_u64(bits_out, bits).is_err() { return u64::from(handle); }
             u64::from(handle)
         }
         Operation::CreateDibitmap { dc, width, height, init, bits, info, usage } =>

@@ -27,9 +27,11 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         Code::GetIconParam => crate::nt_window::user_input::icon_param_for_current(arg),
         Code::GetMenuItemCount => crate::nt_window::menu_item_count_for_current(arg),
         Code::GetPrimaryMonitorRect => primary_monitor_rect(arg),
-        Code::GetSysColor | Code::GetSysColorBrush | Code::GetSysColorPen =>
+        Code::GetSysColor | Code::GetSysColorBrush | Code::GetSysColorPen => {
+            crate::nt_gdi::load_system_colors_for_current();
             return system_color_raw::route(ordinal, args, crate::nt_gdi::system_color_value,
-                crate::nt_gdi::system_color_brush_for_current, crate::nt_gdi::system_color_pen_for_current),
+                crate::nt_gdi::system_color_brush_for_current, crate::nt_gdi::system_color_pen_for_current);
+        }
         Code::GetSystemMetrics => metrics::get(arg),
         // The reference's router carries no arm for this code: the virtual
         // screen rectangle is fetched through the two-parameter multiplexer,

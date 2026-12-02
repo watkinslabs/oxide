@@ -83,6 +83,8 @@ pub(crate) trait ShowHost {
     fn send_size(&mut self, hwnd: u64);
     /// The window is its own root (GA_ROOT).
     fn is_root(&mut self, hwnd: u64) -> bool;
+    /// Offer HCBT_MINMAX with `cmd` to the CBT hook; true when it vetoes.
+    fn cbt_minmax(&mut self, hwnd: u64, cmd: u32) -> bool;
 }
 
 const EMPTY: WindowRect = WindowRect { left: 0, top: 0, right: 0, bottom: 0 };
@@ -103,6 +105,7 @@ fn empty(r: &WindowRect) -> bool { r.right <= r.left || r.bottom <= r.top }
 pub(crate) fn window_min_maximize(h: &mut impl ShowHost, hwnd: u64, cmd: u32, rect: &mut WindowRect) -> u32 {
     let mut swp = 0;
     let wpl = h.placement(hwnd);
+    if h.cbt_minmax(hwnd, cmd) { return SWP_NOSIZE | SWP_NOMOVE; }
     let Some(style) = h.style(hwnd) else { return SWP_NOSIZE | SWP_NOMOVE; };
     if style & WS_MINIMIZE != 0 {
         if is_minimize(cmd) {

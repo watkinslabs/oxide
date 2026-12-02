@@ -2,15 +2,16 @@
 
 Status: FROZEN
 
-Date: 2026-08-31
+Date: 2026-12-01
 
 ## Contract
 
-Wine exposes `NtQueryInformationJobObject` for job limits, accounting, and
-membership information. Oxide exposes the native 64-bit export as selector
-113. Basic-limit, extended-limit, and basic-accounting queries are owned by
-the scheduler job object; unsupported information classes still return an
-explicit NT status.
+| Class | Minimum length | Record |
+|---|---|---|
+| `>= MaxJobObjectInfoClass` (53) | — | `STATUS_INVALID_PARAMETER` |
+| BasicAccounting (1) | 48 | zero times; `TotalProcesses`, `ActiveProcesses`; return length 48 written even on a handle failure |
+| BasicProcessIdList (3) | 16 | assigned count, listed count, pointer-sized pids (nested jobs first); `STATUS_MORE_ENTRIES` when slots < active |
+| BasicLimit (2) / ExtendedLimit (9) | 64 / 144 | the stored limits |
+| other | — | `STATUS_NOT_IMPLEMENTED` |
 
-No Linux cgroup, process-group, or scheduler state is presented as Windows
-job information.
+A zero handle names the caller's own job. Limit queries validate the handle and return the stored limits rather than zeros (KI ledger row records this deliberate difference from Wine).

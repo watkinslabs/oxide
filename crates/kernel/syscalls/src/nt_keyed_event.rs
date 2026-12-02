@@ -73,7 +73,7 @@ fn create(handle: u64, desired_access: u32, attributes: u64, flags: u64) -> u64 
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     let Some(access) = admitted_access(desired_access) else { return STATUS_INVALID_PARAMETER; };
-    if attributes != 0 {
+    if crate::nt_directory::names_object(attributes) {
         let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
         let (object, state) = sched::nt_object::create_keyed_event(&path);
         if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }

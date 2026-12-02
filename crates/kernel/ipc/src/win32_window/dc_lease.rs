@@ -38,6 +38,15 @@ impl DcLeaseContext {
             origin: (0, 0), screen_origin: (rect.left, rect.top), logical_width: width, logical_height: height,
             flags, owner: LeaseOwner::Cached, visible: PaintRegion::from_rect(rect)? })
     }
+
+    /// The backing surface a lease draws into: which window holds it and its
+    /// extent. The context already sized it from canonical state - the
+    /// top-level ancestor's window rectangle, or the desktop's own geometry -
+    /// so the surface is acquired from this, never re-derived from a window
+    /// record. The desktop has no record in any process's window manager, and
+    /// a re-derivation through one left every `GetDC(NULL)` null.
+    /// # C: O(1)
+    pub fn backing_surface(&self) -> (u32, i32, i32) { (self.backing_hwnd, self.backing_width, self.backing_height) }
 }
 
 impl WindowManager {

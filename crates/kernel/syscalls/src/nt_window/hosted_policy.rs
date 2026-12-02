@@ -20,9 +20,13 @@ pub(crate) use crate::nt_window_send_contract as send;
 pub(crate) mod position;
 #[path = "show_window.rs"]
 pub(crate) mod show_window;
+#[path = "enable_window.rs"]
+pub(crate) mod enable_window;
 #[path = "internal_message.rs"]
 pub(crate) mod internal_message;
 #[path = "style_long.rs"]
 pub(crate) mod style_long;
 #[path = "activation.rs"]
 pub(crate) mod activation;
+/// Activation offers its CBT codes through the window-procedure owner.
+pub(crate) use crate::nt_window_winproc_contract as winproc;

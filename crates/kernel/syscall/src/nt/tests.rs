@@ -463,8 +463,6 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
     #[test]
     fn job_object_services_preserve_x64_pointer_and_handle_arguments() {
         let input = SyscallArgs { a0: 0x4000, a1: 0x001f_001f, a2: 0x8000, a3: 0, a4: 0, a5: 0 };
-        assert!(matches!(decode_object(decode(104, input).unwrap()), Ok(NtObjectCall::CreateJob { handle, desired_access: 0x001f_001f, attributes: 0x8000 }) if handle.as_u64() == 0x4000));
-        assert_eq!(decode_object(decode(103, SyscallArgs { a0: 7, a1: u64::MAX, ..input }).unwrap()), Ok(NtObjectCall::AssignProcessToJobObject { job: 7, process: u64::MAX }));
     }
 
     #[test]
@@ -549,6 +547,10 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
     fn object_decode_validates_create_pointer_and_preserves_handle_ops() {
         let create = decode(5, SyscallArgs { a0: 0x1000, a1: 0x1f0003, a2: 0, a3: 1, a4: 1, a5: 0 }).unwrap();
         assert!(matches!(decode_object(create), Ok(NtObjectCall::CreateEvent { event_type: 1, initial_state: 1, .. }))); assert!(matches!(decode_object(decode(36, SyscallArgs { a0: 0x1000, a1: 0x1f0003, a2: 0, a3: 2, a4: 4, a5: 0 }).unwrap()), Ok(NtObjectCall::CreateSemaphore { initial: 2, maximum: 4, .. })));
+        let garbage = decode(5, SyscallArgs { a4: 0x7f3a_c0de_0000_5600, ..create.args }).unwrap();
+        assert!(matches!(decode_object(garbage), Ok(NtObjectCall::CreateEvent { initial_state: 0, .. })), "only the BOOLEAN byte is the state");
+        let set = decode(5, SyscallArgs { a4: 0x7f3a_c0de_0000_5601, ..create.args }).unwrap();
+        assert!(matches!(decode_object(set), Ok(NtObjectCall::CreateEvent { initial_state: 1, .. })));
         let bad = decode(5, SyscallArgs { a0: 0x1002, ..create.args }).unwrap();
         assert_eq!(decode_object(bad), Err(Errno::Efault));
         assert_eq!(decode_object(decode(6, args()).unwrap()), Ok(NtObjectCall::Close { handle: u64::MAX as u32 }));

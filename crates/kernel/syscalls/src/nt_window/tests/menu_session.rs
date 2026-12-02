@@ -55,10 +55,24 @@ fn the_session_remembers_which_window_shows_which_menu() {
 }
 
 #[test]
-fn the_cancellation_record_carries_only_the_owner_and_the_stop_flag() {
-    let mut cancel = MenuCancel { owner: 7, exit: false };
-    cancel.exit = true;
-    assert_eq!((cancel.owner, cancel.exit), (7, true));
+fn end_menu_raises_the_stop_flag_once_and_wakes_the_owner() {
+    let mut cancel = MenuCancel::new(7);
+    assert_eq!(cancel.end(), Some(7));
+    assert!(cancel.exit);
+    assert_eq!(cancel.end(), None);
+}
+
+#[test]
+fn cancel_mode_ends_only_the_menu_its_window_owns_or_shows() {
+    let mut cancel = MenuCancel::new(7);
+    assert_eq!(cancel.end_for(0), None);
+    assert_eq!(cancel.end_for(9), None);
+    assert!(!cancel.exit);
+    cancel.top_popup = 11;
+    assert_eq!(cancel.end_for(11), Some(7));
+    assert_eq!(cancel.end_for(7), None);
+    let mut cancel = MenuCancel::new(7);
+    assert_eq!(cancel.end_for(7), Some(7));
 }
 
 #[test]

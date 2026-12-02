@@ -460,19 +460,6 @@ where P: FnOnce(&Task) -> bool, M: FnOnce(&Task) {
     }
 }
 
-/// Mutate native configured/dynamic priority under the stable task/rq pair.
-pub(crate) fn mutate_nt<M>(task: &Arc<Task>, mutate: M)
-where M: FnOnce(&Task) {
-    match super::rq_locate::task_rq_lock_with(&|cpu| unsafe { global_for(cpu) }, task) {
-        super::rq_locate::StableTaskGuard::Owned(lock) => {
-            let _change = super::rq_locate::SchedChange::from_lock(lock, task,
-                super::schedule::change_clock_now());
-            mutate(task);
-        }
-        super::rq_locate::StableTaskGuard::OffRq(_pi) => mutate(task),
-    }
-}
-
 /// Linux `task_tick_rt`'s peer test, resolved against the runqueue the task is
 /// actually on. Used by the periodic tick to decide whether an exhausted
 /// `SCHED_RR` quantum should yield the CPU.

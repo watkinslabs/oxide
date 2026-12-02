@@ -148,7 +148,7 @@ fn processes() -> Vec<list::Process> {
                 kernel: records::ticks_100ns(member.stime_ns.load(Ordering::Relaxed)),
                 user: records::ticks_100ns(member.utime_ns.load(Ordering::Relaxed)),
                 create: nt_time_of_boottime(member.start_boottime_ns), tid: member.tid as u64,
-                priority: nt.dynamic_priority as u32, base_priority: nt.base_priority as u32, state,
+                priority: member.nt_current_priority() as u32, base_priority: nt.base_priority as u32, state,
                 start: member.nt_start_address(), teb: member.nt_teb(),
             }
         }).collect();

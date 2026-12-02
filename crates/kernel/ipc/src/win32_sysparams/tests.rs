@@ -145,12 +145,39 @@ fn a_nonclient_write_is_in_the_profile_the_next_read_builds() {
 fn a_written_face_is_the_face_the_profile_carries() {
     let mut store = SystemParameters::new();
     let mut face = [0u8; LOGFONTW_BYTES];
-    face[0] = 0x2a;
+    face[..4].copy_from_slice(&(-42i32).to_le_bytes());
+    face[23] = 1;
     store.set_nonclient_fonts(&[face]);
     let profile = store.nonclient_profile(crate::win32_gdi::NONCLIENT_BYTES as u32, 96).unwrap();
-    assert_eq!(profile[NONCLIENT_FACE_OFFSETS[0]], 0x2a);
-    assert_eq!(store.nonclient_font(0), Some(&face));
+    assert_eq!(profile[NONCLIENT_FACE_OFFSETS[0]..NONCLIENT_FACE_OFFSETS[0] + LOGFONTW_BYTES], face);
+    assert_eq!(store.nonclient_font(0), Some(face));
     assert_eq!(store.nonclient_font(1), None);
+}
+
+/// A theme applies its menu face as "Tahoma, 8": a positive height, which is
+/// a point size. Every later reader sees the loaded face, -11 pixels of
+/// character height at 96 dpi with the default charset; read raw, the same
+/// record is an 8-pixel cell and the menu bar draws at half size.
+#[test]
+fn a_point_size_menu_face_reads_back_as_pixels() {
+    let mut store = SystemParameters::new();
+    let mut face = [0u8; LOGFONTW_BYTES];
+    face[..4].copy_from_slice(&8i32.to_le_bytes());
+    face[23] = 0;
+    let words = [1, 16, 16, 18, 18, 12, 15, 18, 18];
+    assert_eq!(store.write(action::SET_NONCLIENT_METRICS, 0, Some(StructWrite { words: &words, font: Some(&face) })),
+        Request::Applied);
+    let read = store.nonclient_font(NONCLIENT_MENU_FACE).unwrap();
+    assert_eq!(i32::from_le_bytes(read[..4].try_into().unwrap()), -11);
+    assert_eq!(read[23], 1);
+    let profile = store.nonclient_profile(crate::win32_gdi::NONCLIENT_BYTES as u32, 96).unwrap();
+    let offset = NONCLIENT_FACE_OFFSETS[NONCLIENT_MENU_FACE];
+    assert_eq!(i32::from_le_bytes(profile[offset..offset + 4].try_into().unwrap()), -11);
+    // The icon-title face is loaded the same way; 10 pt is -13 pixels.
+    face[..4].copy_from_slice(&10i32.to_le_bytes());
+    assert_eq!(store.write(action::SET_ICON_TITLE_LOGFONT, 0, Some(StructWrite { words: &[], font: Some(&face) })),
+        Request::Applied);
+    assert_eq!(i32::from_le_bytes(store.icon_font().unwrap()[..4].try_into().unwrap()), -13);
 }
 
 /// The wallpaper path a client writes is the path the next read answers.
