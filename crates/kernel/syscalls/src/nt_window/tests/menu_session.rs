@@ -30,7 +30,16 @@ fn key_messages_separate_virtual_keys_from_characters() {
     assert_eq!(classify(WM_SYSKEYDOWN, VK_F10 as u64, 0), LoopAction::Key { vk: VK_F10 });
     assert_eq!(classify(WM_CHAR, 'x' as u64, 0), LoopAction::Char { ch: 'x' as u16 });
     assert_eq!(classify(WM_SYSCHAR, 'x' as u64, 0), LoopAction::Char { ch: 'x' as u16 });
-    assert_eq!(classify(0x0101, 0, 0), LoopAction::Other);
+    // A release, and WM_UNICHAR at the end of the keyboard range, are
+    // removed without action rather than dispatched.
+    assert_eq!(classify(0x0101, 0, 0), LoopAction::Keyboard);
+    assert_eq!(classify(0x0109, 0, 0), LoopAction::Keyboard);
+}
+
+#[test]
+fn the_wheel_is_inside_the_tracked_pointer_range() {
+    assert_eq!(classify(0x020a, 0, 0), LoopAction::Pointer);
+    assert_eq!(classify(0x020e, 0, 0), LoopAction::Pointer);
 }
 
 #[test]

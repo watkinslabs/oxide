@@ -170,6 +170,22 @@ cannot be hidden by a later success. A rejected draw returns failure with
 HWND/X11 sequence/resource/error/opcode diagnostics. Connection loss also
 fails completion. No per-tile submission wait or persistent request registry.
 
+## Icons
+
+Icon opcode11 carries a top level's icon images in `_NET_WM_ICON` layout: per
+image u32 width, u32 height, then width*height little-endian ARGB u32 pixels,
+rows top down; empty payload = no icon. Edges are 1..=256, at most four images.
+The kernel publishes when WM_SETICON's default handling installs an icon on a
+top level, and on a top level's first showing (one publication until an
+installation replaces it); a child publishes nothing. Each kind resolves
+through the given icon, WM_GETICON, the class icon, then (large only) the stock
+window logo. Colour bitmaps read back as 32-bit rows; with no alpha anywhere,
+a clear AND-mask bit is opaque. The small image follows only when its size
+differs. A monochrome icon or an image over the edge bound publishes nothing.
+The backend replaces `_NET_WM_ICON` (CARDINAL/32) on the window's XID and
+deletes it for an empty record. Hosted real-X-server regression reads the
+property back on a second connection.
+
 ## Verification
 
 Position opcode 7 carries 16 bytes: insertion HWND u64, flags u32, reserved
