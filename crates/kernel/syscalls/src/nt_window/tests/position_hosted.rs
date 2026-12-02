@@ -24,12 +24,17 @@ pub(crate) fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::Wind
     let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
 }
 #[path="../internal_message.rs"] pub(crate) mod internal_message;
-#[path="../activation.rs"] mod activation_owner;
-/// The activation owner's foreground rule, settled after a commit.
+#[path="../activation/rules.rs"] pub(crate) mod activation_rules;
+/// The activation owner at this boundary: its rules compiled from production,
+/// its foreground change recorded with the transaction step it followed.
 pub(crate) mod activation {
-    pub fn sync_current(){
-        let mut entries=super::GUI.lock();let holds=entries[0].state.active_window().is_some();
-        super::activation_owner::foreground(entries.iter_mut().map(|entry|&mut entry.foreground),0,holds);
+    pub(crate) use super::activation_rules as rules;
+    use std::cell::RefCell;
+    thread_local!{pub static FOREGROUND:RefCell<Vec<(u64,usize)>>=const{RefCell::new(Vec::new())};}
+    pub fn set_foreground_window(hwnd:u64)->bool{
+        assert!(super::GUI.0.try_lock().is_ok(),"activation under the GUI lock");
+        let calls=crate::environment::ENV.with(|e|e.borrow().calls.len());
+        FOREGROUND.with(|f|f.borrow_mut().push((hwnd,calls)));true
     }
 }
 /// The send owner's real queue; the cross-thread send itself is recorded, and
@@ -43,6 +48,10 @@ pub(crate) mod send {
     thread_local!{pub static SENT:RefCell<Vec<(u64,u32,[u8;RECORD_BYTES],bool)>>=const{RefCell::new(Vec::new())};}
     pub fn send_record_current(hwnd:u64,message:u32,_:u64,record:[u8;RECORD_BYTES])->Result<u64,()>{SENT.with(|s|s.borrow_mut().push((hwnd,message,record,true)));Ok(1)}
     pub fn notify_record_current(hwnd:u64,message:u32,_:u64,record:[u8;RECORD_BYTES])->bool{SENT.with(|s|s.borrow_mut().push((hwnd,message,record,false)));true}
+    /// A same-thread send runs the procedure, as the send owner does.
+    pub fn send_for_current(hwnd:u64,message:u32,wparam:u64,lparam:u64)->u64{
+        crate::environment::winproc::call_window_proc(hwnd,message,wparam,crate::environment::winproc::LParam::Value(lparam),crate::environment::winproc::CallKind::SENT)
+    }
     pub fn pump_current()->Option<u64>{
         use super::internal_message::{classify,windowpos_args,Internal};
         let tid=crate::live::current()?.tid as u64;

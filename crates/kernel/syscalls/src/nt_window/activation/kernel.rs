@@ -2,7 +2,7 @@
 //! lock itself and releases it; no lock is held across a send, a CBT hook or
 //! a WinEvent.
 use super::flow::{self, ActivationHost, Foreground};
-use super::set_foreground;
+use super::rules::set_foreground;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use ipc::win32_window::{WindowId, WindowManager, WindowRecord, GA_ROOT};

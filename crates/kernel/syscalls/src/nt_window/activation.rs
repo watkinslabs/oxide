@@ -7,20 +7,15 @@
 //! per-process foreground flag.
 //!
 //! Module manifest:
-//! - this file — the foreground record rule.
+//! - `rules.rs` — the foreground flag rule and a committed position's activation.
 //! - `flow.rs` — set_active_window / set_focus_window / SetFocus / set_foreground_window.
 //! - `kernel.rs` — the live host and entry points (target-gated).
 //! - `tests/activation.rs` — foreground record; `tests/activation_flow.rs` — the send sequences.
 
+#[path = "activation/rules.rs"]
+pub(crate) mod rules;
 #[path = "activation/flow.rs"]
 pub(crate) mod flow;
-
-/// Make process `index` the foreground one (`None`: no process, the
-/// desktop). `flags` are the processes' foreground flags in order.
-/// # C: O(processes)
-pub(crate) fn set_foreground<'a>(flags: impl Iterator<Item = &'a mut bool>, index: Option<usize>) {
-    for (position, flag) in flags.enumerate() { *flag = Some(position) == index; }
-}
 
 #[cfg(target_os = "oxide-kernel")]
 #[path = "activation/kernel.rs"]

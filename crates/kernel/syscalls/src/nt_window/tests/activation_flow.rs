@@ -272,17 +272,6 @@ fn the_display_focus_takes_or_hands_back_the_foreground_on_the_windows_thread() 
 }
 
 #[test]
-fn a_committed_position_activates_by_style_and_flags() {
-    assert_eq!(position_activation(0, WS_CHILD), PositionActivation::ChildActivate);
-    assert_eq!(position_activation(0, WS_CHILD | WS_MINIMIZE), PositionActivation::ChildActivate);
-    assert_eq!(position_activation(0, WS_CHILD | WS_POPUP), PositionActivation::Foreground);
-    assert_eq!(position_activation(0, 0), PositionActivation::Foreground);
-    assert_eq!(position_activation(0, WS_MINIMIZE), PositionActivation::Nothing);
-    assert_eq!(position_activation(SWP_NOACTIVATE, 0), PositionActivation::Nothing);
-    assert_eq!(position_activation(SWP_HIDEWINDOW, WS_CHILD), PositionActivation::Nothing);
-}
-
-#[test]
 fn a_hidden_foreground_window_hands_the_foreground_on() {
     let mut h = Host::new();
     h.active = A;

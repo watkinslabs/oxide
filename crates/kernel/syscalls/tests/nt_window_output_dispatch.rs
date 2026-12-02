@@ -23,6 +23,12 @@ pub(crate) mod internal_message;
 // SetFocus's activation and the foreground rule, from the one activation owner.
 #[path="../src/nt_window/activation.rs"]
 pub(crate) mod activation;
+#[path="../src/nt_window/winproc/memory.rs"]
+pub(crate) mod memory;
+#[path="../src/nt_window/winproc/uapi.rs"]
+pub(crate) mod uapi;
+#[path="../src/nt_window/winproc/cbt.rs"]
+pub(crate) mod winproc_cbt;
 #[path="nt_window_output_dispatch/presentation.rs"]
 mod presentation_fixture;
 #[path="nt_window_output_dispatch/protocol.rs"]

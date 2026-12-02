@@ -248,24 +248,6 @@ pub(crate) fn display_focus(h: &mut impl ActivationHost, hwnd: u64, focused: boo
     }
 }
 
-/// What a committed SetWindowPos owes activation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PositionActivation { Nothing, ChildActivate, Foreground }
-
-pub(crate) const SWP_NOACTIVATE: u32 = 0x0010;
-pub(crate) const SWP_HIDEWINDOW: u32 = 0x0080;
-pub(crate) const WM_CHILDACTIVATE: u32 = 0x0022;
-
-/// A position without SWP_NOACTIVATE or SWP_HIDEWINDOW sends a pure child
-/// WM_CHILDACTIVATE and makes any other unminimized window the foreground
-/// one, after the commit. `style` is read after the commit. # C: O(1)
-pub(crate) const fn position_activation(flags: u32, style: u32) -> PositionActivation {
-    if flags & (SWP_NOACTIVATE | SWP_HIDEWINDOW) != 0 { return PositionActivation::Nothing; }
-    if style & (WS_CHILD | WS_POPUP) == WS_CHILD { return PositionActivation::ChildActivate; }
-    if style & WS_MINIMIZE != 0 { return PositionActivation::Nothing; }
-    PositionActivation::Foreground
-}
-
 /// The window a hide or destruction of the active `hwnd` hands activation
 /// to: the foreground moves to `next` when `hwnd` held it (or none did);
 /// otherwise `next` is made active and the activation dropped again.

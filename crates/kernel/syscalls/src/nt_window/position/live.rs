@@ -213,7 +213,7 @@ fn commit(t:&mut Transaction)->bool {
 /// The committed position's activation: WM_CHILDACTIVATE to a pure child,
 /// the foreground to any other window. # Sleeps: yes
 fn activate(t:&Transaction) {
-    use super::super::activation::flow::{position_activation,PositionActivation,WM_CHILDACTIVATE};
+    use super::super::activation::rules::{position_activation,PositionActivation,WM_CHILDACTIVATE};
     let Some(id)=u32::try_from(t.request.hwnd).ok().and_then(WindowId::from_raw) else{return;};
     let Some(Some(style))=with_entry(|e|e.state.get(id).map(|r|r.style)) else{return;};
     match position_activation(t.request.flags,style) {
