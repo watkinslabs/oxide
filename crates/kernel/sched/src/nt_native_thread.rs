@@ -59,13 +59,13 @@ pub struct Child {
 pub struct State {
     pub generation: u64, pub request: Option<Request>, pub child: Option<Child>,
     /// Architecture syscall frame saved at native ENTER, never a second task context.
-    pub resume: Option<[u64; 40]>, pub result: Option<u32>,
+    pub resume: Option<[u64; 40]>,
 }
 
 impl State {
     /// Empty per-Task attachment state. # C: O(1)
     pub const fn new() -> Self {
-        Self { generation: 0, request: None, child: None, resume: None, result: None }
+        Self { generation: 0, request: None, child: None, resume: None }
     }
     /// Windows callbacks require completed native attachment and PE entry. # C: O(1)
     pub fn callbacks_ready(&self) -> bool { self.child.is_none_or(|child| child.phase == Phase::Running) }
@@ -98,7 +98,7 @@ impl Guard<'_> {
     /// First native terminal request wins; absent/native-finished tasks cannot restart. # C: O(1)
     pub fn request_termination(&mut self, status: u32) -> bool {
         if self.child.is_none() { return false; }
-        if self.result.is_none() && self.owner.pending_termination().is_none() {
+        if !self.returning() && self.owner.pending_termination().is_none() {
             self.owner.terminate.store(u64::from(status), Ordering::Release);
         }
         true
@@ -110,7 +110,6 @@ impl Guard<'_> {
         self.child.as_mut()?.phase = Phase::Returning;
         let status = self.owner.pending_termination().unwrap_or(status);
         self.owner.terminate.store(NO_TERMINATION, Ordering::Release);
-        self.result = Some(status);
         Some((frame, status))
     }
 }

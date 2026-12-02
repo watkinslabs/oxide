@@ -123,7 +123,7 @@ fn assign(cur: &sched::Task, job: u64, process: u64) -> u64 {
 /// `status`; a caller inside the job ends with it too. # C: O(N_members)
 fn terminate(cur: &sched::Task, job: u64, status: u32) -> u64 {
     let job = match resolve_job(cur.thread_group.nt_handles(), job, JOB_OBJECT_TERMINATE) { Ok(job) => job, Err(status) => return status };
-    job.terminate(crate::nt_process_policy::termination_exit_status(status));
+    job.terminate(status);
     STATUS_SUCCESS
 }
 

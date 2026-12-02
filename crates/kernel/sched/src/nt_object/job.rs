@@ -72,9 +72,9 @@ impl Deferred {
             self.posts.push((Arc::clone(port), NtCompletionPacket { key: *key, overlapped: pid, status: 0, information: msg }));
         }
     }
-    fn run(self, exit_code: i32) {
+    fn run(self, exit_code: u32) {
         for (port, packet) in self.posts { port.post(packet); }
-        for group in self.victims { kill(&group, exit_code); }
+        for group in self.victims { crate::nt_exit::kill_process(&group, exit_code); }
     }
 }
 
@@ -139,7 +139,7 @@ impl NtJob {
     /// `exit_code`, then signal the job. Each victim's job accounting is
     /// released now, as its termination is decided; its later exit finds it
     /// already released. # C: O(N_members)
-    pub fn terminate(self: &Arc<Self>, exit_code: i32) {
+    pub fn terminate(self: &Arc<Self>, exit_code: u32) {
         let mut deferred = Deferred::default();
         { let _tree = TREE.lock(); terminate_locked(self, &mut deferred); }
         deferred.run(exit_code);
@@ -319,15 +319,6 @@ fn collect_pids(job: &Arc<NtJob>, max: usize, out: &mut Vec<u32>) {
 }
 
 /// Kill one member process with `exit_code` latched as its group status. # C: O(N_threads)
-fn kill(group: &ThreadGroup, exit_code: i32) {
-    let Some(leader) = group.leader_task() else { return; };
-    group.group_exit(exit_code);
-    #[cfg(any(target_os = "oxide-kernel", feature = "hosted"))]
-    crate::live::send_sig_priv_group(&leader, crate::signum::Signum::Sigkill as u32);
-    #[cfg(not(any(target_os = "oxide-kernel", feature = "hosted")))]
-    let _ = leader;
-}
-
 #[cfg(test)]
 #[path = "job/tests.rs"]
 mod tests;

@@ -24,11 +24,9 @@ const PEB_IMAGE_BASE_OFFSET: u64 = 0x10;
 const PEB_LDR_OFFSET: u64 = 0x18;
 const TEB_PEB_OFFSET: u64 = 0x60;
 const LDR_LOAD_LIST_OFFSET: u64 = 0x10;
-const LIST_LINK_OFFSET: u64 = 0;
 const MODULE_BASE_OFFSET: u64 = 0x30;
 const MODULE_FULL_NAME_OFFSET: u64 = 0x48;
 const MODULE_BASE_NAME_OFFSET: u64 = 0x58;
-const MAX_MODULE_SCAN: usize = 64;
 const LDR_ADDREF_DLL_PIN: u32 = 1;
 const LDR_GET_HANDLE_UNCHANGED_REFCOUNT: u32 = 1;
 const LDR_GET_HANDLE_PIN: u32 = 2;
@@ -101,15 +99,7 @@ fn add_ref(flags: u32, module: u64) -> u64 {
     let ldr = read_u64_checked(ldr_address).unwrap_or(0);
     if peb == 0 || ldr == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-    let mut entry = read_u64_checked(head).unwrap_or(0);
-    let mut loaded = false;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(base_address) = entry.checked_add(MODULE_BASE_OFFSET) else { break; };
-        if read_u64_checked(base_address).unwrap_or(0) == module { loaded = true; break; }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { break; };
-        entry = read_u64_checked(link_address).unwrap_or(0);
-    }
+    let loaded = entry_with_base(head, module).is_some();
     if !loaded { return STATUS_INVALID_PARAMETER; }
     let mut refs = cur.thread_group.nt_module_refs.lock();
     if flags & !LDR_ADDREF_DLL_PIN != 0 { /* Wine accepts this with a FIXME. */ }
@@ -130,19 +120,10 @@ fn disable_thread_callouts(module: u64) -> u64 {
     let ldr = read_u64_checked(ldr_address).unwrap_or(0);
     if peb == 0 || ldr == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-    let mut entry = read_u64_checked(head).unwrap_or(0);
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(base_address) = entry.checked_add(MODULE_BASE_OFFSET) else { break; };
-        if read_u64_checked(base_address).unwrap_or(0) == module {
-            let mut disabled = cur.thread_group.nt_module_no_thread_calls.lock();
-            if !disabled.iter().any(|base| *base == module) { disabled.push(module); }
-            return STATUS_SUCCESS;
-        }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { break; };
-        entry = read_u64_checked(link_address).unwrap_or(0);
-    }
-    STATUS_DLL_NOT_FOUND
+    if entry_with_base(head, module).is_none() { return STATUS_DLL_NOT_FOUND; }
+    let mut disabled = cur.thread_group.nt_module_no_thread_calls.lock();
+    if !disabled.iter().any(|base| *base == module) { disabled.push(module); }
+    STATUS_SUCCESS
 }
 
 fn get_handle(flags: u32, name_descriptor: u64, module_output: u64) -> u64 {
@@ -160,28 +141,24 @@ fn get_handle(flags: u32, name_descriptor: u64, module_output: u64) -> u64 {
     let ldr = read_u64_checked(ldr_address).unwrap_or(0);
     if peb == 0 || ldr == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-    let mut entry = read_u64_checked(head).unwrap_or(0);
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(name_descriptor) = entry.checked_add(MODULE_BASE_NAME_OFFSET) else { break; };
-        let base = entry.checked_add(MODULE_BASE_OFFSET).and_then(read_u64_checked).unwrap_or(0);
+    let found = crate::nt_ldr_list::find_module(head, read_u64_checked, |entry| {
         loader_trace! {
+            let base = entry.checked_add(MODULE_BASE_OFFSET).and_then(read_u64_checked).unwrap_or(0);
             klog::write_raw(b"[WINDOWS-PE-LDR] entry="); klog::write_hex_u64(entry);
             klog::write_raw(b" base="); klog::write_hex_u64(base);
             klog::write_raw(b"\n");
         }
-        if module_name_matches(&wanted, name_descriptor) {
-            let module = base;
-            if uaccess::put_user_u64(module_output, module).is_err() { return STATUS_INVALID_PARAMETER; }
-            if flags & LDR_GET_HANDLE_PIN != 0 { return add_ref(LDR_ADDREF_DLL_PIN, module); }
-            if flags & LDR_GET_HANDLE_UNCHANGED_REFCOUNT == 0 { return add_ref(0, module); }
-            return STATUS_SUCCESS;
-        }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { break; };
-        entry = read_u64_checked(link_address).unwrap_or(0);
-    }
-    loader_trace! { klog::write_raw(b"[WINDOWS-PE-LDR] not-found wanted="); klog::write_raw(&wanted); klog::write_raw(b"\n"); }
-    STATUS_DLL_NOT_FOUND
+        entry.checked_add(MODULE_BASE_NAME_OFFSET).is_some_and(|name| module_name_matches(&wanted, name))
+    });
+    let Some(entry) = found else {
+        loader_trace! { klog::write_raw(b"[WINDOWS-PE-LDR] not-found wanted="); klog::write_raw(&wanted); klog::write_raw(b"\n"); }
+        return STATUS_DLL_NOT_FOUND;
+    };
+    let module = entry.checked_add(MODULE_BASE_OFFSET).and_then(read_u64_checked).unwrap_or(0);
+    if uaccess::put_user_u64(module_output, module).is_err() { return STATUS_INVALID_PARAMETER; }
+    if flags & LDR_GET_HANDLE_PIN != 0 { return add_ref(LDR_ADDREF_DLL_PIN, module); }
+    if flags & LDR_GET_HANDLE_UNCHANGED_REFCOUNT == 0 { return add_ref(0, module); }
+    STATUS_SUCCESS
 }
 
 fn get_path(module: u64, flags: u32, path_output: u64, unknown_output: u64) -> u64 {
@@ -308,15 +285,7 @@ fn unload(module: u64) -> u64 {
     let ldr = read_u64_checked(ldr_address).unwrap_or(0);
     if peb == 0 || ldr == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-    let mut entry = read_u64_checked(head).unwrap_or(0);
-    let mut loaded = false;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(base_address) = entry.checked_add(MODULE_BASE_OFFSET) else { break; };
-        if read_u64_checked(base_address).unwrap_or(0) == module { loaded = true; break; }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { break; };
-        entry = read_u64_checked(link_address).unwrap_or(0);
-    }
+    let loaded = entry_with_base(head, module).is_some();
     if !loaded { return STATUS_DLL_NOT_FOUND; }
     let mut refs = cur.thread_group.nt_module_refs.lock();
     if let Some(index) = refs.iter().position(|(base, _)| *base == module) {
@@ -448,18 +417,9 @@ fn full_name(module: u64, descriptor: u64) -> u64 {
     let ldr = read_u64_checked(ldr_address).unwrap_or(0);
     if module == 0 || ldr == 0 { return STATUS_DLL_NOT_FOUND; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-    let mut entry = read_u64_checked(head).unwrap_or(0);
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(base_address) = entry.checked_add(MODULE_BASE_OFFSET) else { break; };
-        if read_u64_checked(base_address).unwrap_or(0) == module {
-            let Some(name_address) = entry.checked_add(MODULE_FULL_NAME_OFFSET) else { return STATUS_INVALID_PARAMETER; };
-            return copy_full_name(name_address, descriptor);
-        }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { break; };
-        entry = read_u64_checked(link_address).unwrap_or(0);
-    }
-    STATUS_DLL_NOT_FOUND
+    let Some(entry) = entry_with_base(head, module) else { return STATUS_DLL_NOT_FOUND; };
+    let Some(name_address) = entry.checked_add(MODULE_FULL_NAME_OFFSET) else { return STATUS_INVALID_PARAMETER; };
+    copy_full_name(name_address, descriptor)
 }
 
 fn copy_full_name(source_descriptor: u64, destination: u64) -> u64 {
@@ -499,6 +459,13 @@ fn copy_full_name(source_descriptor: u64, destination: u64) -> u64 {
         && uaccess::copy_to_user(target_buffer.saturating_add(copied as u64), &[0, 0]).is_err() { return STATUS_INVALID_PARAMETER; }
     if uaccess::copy_to_user(destination, &(copied as u16).to_le_bytes()).is_err() { return STATUS_INVALID_PARAMETER; }
     if matches!(copy_result, elf_load::process_env::runtime::WideCopyResult::Truncated { .. }) { STATUS_BUFFER_TOO_SMALL } else { STATUS_SUCCESS }
+}
+
+/// Load-order entry of the module mapped at `module`.
+fn entry_with_base(head: u64, module: u64) -> Option<u64> {
+    crate::nt_ldr_list::find_module(head, read_u64_checked, |entry| {
+        entry.checked_add(MODULE_BASE_OFFSET).and_then(read_u64_checked) == Some(module)
+    })
 }
 
 fn read_u64_checked(address: u64) -> Option<u64> {

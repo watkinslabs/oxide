@@ -15,8 +15,6 @@ const LDR_LOAD_LIST_OFFSET: u64 = 0x10;
 const MODULE_BASE_OFFSET: u64 = 0x30;
 const MODULE_SIZE_OFFSET: u64 = 0x40;
 const MODULE_BASE_NAME_OFFSET: u64 = 0x58;
-const LIST_LINK_OFFSET: u64 = 0;
-const MAX_MODULE_SCAN: usize = 64;
 
 macro_rules! pe_trace {
     ($($body:tt)*) => {
@@ -287,18 +285,12 @@ fn module_info(cur: &sched::Task, module: u64) -> Option<(u32, bool)> {
     let ldr = read_u64_checked(peb.checked_add(PEB_LDR_OFFSET)?)?;
     if peb == 0 || ldr == 0 { return None; }
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let mut entry = read_u64_checked(head)?;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let Some(base_field) = entry.checked_add(MODULE_BASE_OFFSET) else { return None; };
-        if read_u64(base_field) == module {
-            let size = read_u32(entry.checked_add(MODULE_SIZE_OFFSET)?)?;
-            let name = entry.checked_add(MODULE_BASE_NAME_OFFSET)?;
-            return (size != 0).then(|| (size, module_name_is_ntdll(name)));
-        }
-        entry = read_u64_checked(entry.checked_add(LIST_LINK_OFFSET)?)?;
-    }
-    None
+    let entry = crate::nt_ldr_list::find_module(head, read_u64_checked, |entry| {
+        entry.checked_add(MODULE_BASE_OFFSET).and_then(read_u64_checked) == Some(module)
+    })?;
+    let size = read_u32(entry.checked_add(MODULE_SIZE_OFFSET)?)?;
+    let name = entry.checked_add(MODULE_BASE_NAME_OFFSET)?;
+    (size != 0).then(|| (size, module_name_is_ntdll(name)))
 }
 
 /// Admit one address for a Win32 caller only when the NT process owns it and
@@ -319,15 +311,12 @@ fn module_containing(cur: &sched::Task, address: u64) -> Option<(u64, u32)> {
     let ldr = read_u64_checked(peb.checked_add(PEB_LDR_OFFSET)?)?;
     if peb == 0 || ldr == 0 { return None; }
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let mut entry = read_u64_checked(head)?;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let base = read_u64_checked(entry.checked_add(MODULE_BASE_OFFSET)?)?;
-        let size = read_u32(entry.checked_add(MODULE_SIZE_OFFSET)?)?;
-        if base != 0 && size != 0 && address >= base && address - base < size as u64 { return Some((base, size)); }
-        entry = read_u64_checked(entry.checked_add(LIST_LINK_OFFSET)?)?;
-    }
-    None
+    let span = |entry: u64| -> Option<(u64, u32)> {
+        Some((read_u64_checked(entry.checked_add(MODULE_BASE_OFFSET)?)?, read_u32(entry.checked_add(MODULE_SIZE_OFFSET)?)?))
+    };
+    let contains = |(base, size): (u64, u32)| base != 0 && size != 0 && address >= base && address - base < size as u64;
+    let entry = crate::nt_ldr_list::find_module(head, read_u64_checked, |entry| span(entry).is_some_and(contains))?;
+    span(entry)
 }
 
 /// Address-space root the NT runtime support region is registered under. The
@@ -345,16 +334,10 @@ pub(crate) fn module_base_by_name(cur: &sched::Task, wanted: &[u8]) -> Option<u6
     let ldr = read_u64_checked(peb.checked_add(PEB_LDR_OFFSET)?)?;
     if peb == 0 || ldr == 0 { return None; }
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let mut entry = read_u64_checked(head)?;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let name = entry.checked_add(MODULE_BASE_NAME_OFFSET)?;
-        if module_name_matches(name, wanted) {
-            return Some(read_u64_checked(entry.checked_add(MODULE_BASE_OFFSET)?)?);
-        }
-        entry = read_u64_checked(entry.checked_add(LIST_LINK_OFFSET)?)?;
-    }
-    None
+    let entry = crate::nt_ldr_list::find_module(head, read_u64_checked, |entry| {
+        entry.checked_add(MODULE_BASE_NAME_OFFSET).is_some_and(|name| module_name_matches(name, wanted))
+    })?;
+    read_u64_checked(entry.checked_add(MODULE_BASE_OFFSET)?)
 }
 
 fn module_name_matches(descriptor: u64, wanted: &[u8]) -> bool {

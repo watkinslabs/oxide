@@ -68,6 +68,8 @@ pub(super) unsafe fn return_native_at(task: &Task, status: u32, frame: *mut Regi
     if frame.is_null() { return abi::INVALID; }
     let mut state = task.nt_native_thread.lock();
     let Some((saved, status)) = state.finish(status) else { return abi::INVALID; };
+    // A thread no termination named exits with the code its routine returned.
+    task.nt_termination.exit_code.settle(status);
     // SAFETY: ENTER copied this exact architecture frame on the same canonical Task.
     unsafe { core::ptr::copy_nonoverlapping(saved.as_ptr().cast::<u8>(), frame.cast::<u8>(), core::mem::size_of::<Registers>()); }
     // SAFETY: syscall return consumes this restored native continuation and result.

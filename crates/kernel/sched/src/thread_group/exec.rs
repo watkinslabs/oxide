@@ -32,7 +32,7 @@ impl ThreadGroup {
             let waitable = {
                 let mut state = self.state.lock();
                 state.live -= 1;
-                if state.live == 0 { true }
+                if state.live == 0 { crate::nt_exit::group_dead(self, &task); true }
                 else { state.pending_leader = Some(Arc::clone(&task)); false }
             };
             if waitable {
@@ -47,7 +47,7 @@ impl ThreadGroup {
             let pending_leader = {
                 let mut state = self.state.lock();
                 state.live -= 1;
-                if state.live == 0 { state.pending_leader.take() } else { None }
+                if state.live == 0 { crate::nt_exit::group_dead(self, &task); state.pending_leader.take() } else { None }
             };
             release_reference(task);
             if let Some(leader) = pending_leader {
