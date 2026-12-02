@@ -4,7 +4,7 @@ use alloc::{string::String, sync::Arc};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 use sync::{Spinlock, TaskList as TaskListClass};
-use crate::Task;
+use crate::{nt_termination::NtCompletion, Task};
 use super::{NtActivationContext, NtCompletionPort, NtDeleteOnClose, NtFileShare, NtJob,
     NtMutant, NtPipe, NtPipeEndpoint, NtTimer, NtToken};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
@@ -264,13 +264,21 @@ impl NtObject {
     }
 
     /// Wait blocks of the primitive this object signals through: its event,
-    /// semaphore or mutant, or the task a process/thread object names. # C: O(1)
+    /// semaphore, mutant or terminal completion. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn wait_blocks(&self) -> Option<&super::WaitBlocks> {
         if let Some(event) = self.event.as_ref() { return Some(&event.blocks); }
         if let Some(semaphore) = self.semaphore.as_ref() { return Some(&semaphore.blocks); }
         if let Some(mutant) = self.mutant.as_ref() { return Some(mutant.blocks()); }
-        self.task.as_ref().map(|task| task.nt_termination.blocks())
+        self.termination().map(|done| done.blocks())
+    }
+
+    /// Terminal completion signaling this object: a thread object's task
+    /// termination, or a process object's thread-group completion, which the
+    /// last thread's retirement publishes, not the leader's. # C: O(1)
+    pub fn termination(&self) -> Option<&NtCompletion> {
+        let task = self.task.as_ref()?;
+        Some(if self.kind == NtObjectType::Process { &task.thread_group.nt_process_done } else { &task.nt_termination })
     }
 
     /// Return the timer primitive carried by a timer object. # C: O(1)
@@ -316,10 +324,10 @@ impl NtObject {
 
     /// Timer-aware readiness probe. `now_ns == 0` is reserved for callers
     /// that only inspect non-timer objects. A process or thread object is
-    /// signaled, without being consumed, once its task terminates. # C: O(1)
+    /// signaled, without being consumed, once its `termination` completes. # C: O(1)
     pub fn is_signaled_at(&self, tid: u64, now_ns: u64) -> bool {
         self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.is_signaled_at(now_ns)), |m| m.is_signaled_for(tid)), |s| s.is_signaled()), |e| e.is_signaled())
-            || self.task.as_ref().is_some_and(|task| task.nt_termination.is_complete())
+            || self.termination().is_some_and(|done| done.is_complete())
     }
 
     /// Consume one wait signal from this object. # C: O(1)
@@ -335,7 +343,7 @@ impl NtObject {
     /// Consume readiness, including a timer due at `now_ns`. # C: O(1)
     pub fn try_wait_at(&self, tid: u64, now_ns: u64) -> bool {
         self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at(now_ns)), |m| m.try_acquire(tid)), |s| s.try_wait()), |e| e.try_wait())
-            || self.task.as_ref().is_some_and(|task| task.nt_termination.is_complete())
+            || self.termination().is_some_and(|done| done.is_complete())
     }
 
     /// Return the canonical VFS open description carried by a file object. # C: O(1)

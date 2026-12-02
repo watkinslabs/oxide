@@ -57,13 +57,13 @@ fn a_process_end_wakes_the_list_watching_it() {
     task.thread_group.leader_pid().attach(&task);
     let list = Arc::new(WaitList::new());
     let block = watch_process(&task.thread_group, &list).unwrap();
-    assert_eq!(task.nt_termination.blocks().len(), 1);
+    assert_eq!(task.thread_group.nt_process_done.blocks().len(), 1);
     assert!(!block.object().is_signaled());
-    assert!(task.nt_termination.complete());
+    let _ = Arc::clone(&task.thread_group).finish_exit(Arc::clone(&task));
     assert_eq!(block.object().wait_blocks().unwrap().woken(), 1);
     assert!(block.object().is_signaled());
     drop(block);
-    assert_eq!(task.nt_termination.blocks().len(), 0);
+    assert_eq!(task.thread_group.nt_process_done.blocks().len(), 0);
 }
 
 #[test]

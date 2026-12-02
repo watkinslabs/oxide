@@ -36,8 +36,7 @@ impl ThreadGroup {
                 else { state.pending_leader = Some(Arc::clone(&task)); false }
             };
             if waitable {
-                crate::nt_object::release_job_process(self);
-                self.leader.publish_group_exit();
+                self.group_ended();
                 ExitDisposition::WaitableLeader(task)
             } else { ExitDisposition::DeferredLeader }
         } else {
@@ -51,13 +50,21 @@ impl ThreadGroup {
             };
             release_reference(task);
             if let Some(leader) = pending_leader {
-                crate::nt_object::release_job_process(self);
-                self.leader.publish_group_exit();
+                self.group_ended();
                 ExitDisposition::WaitableLeader(leader)
             } else { ExitDisposition::ReleasedThread }
         };
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         self.exec_wait.wake_all();
         disposition
+    }
+
+    /// The last thread retired, its NT code already latched (`group_dead`):
+    /// leave the job, signal the NT process object, publish the group exit.
+    /// Runs outside `state`; the completion takes wait-list locks. # C: O(N_waiters)
+    fn group_ended(&self) {
+        crate::nt_object::release_job_process(self);
+        self.nt_process_done.complete();
+        self.leader.publish_group_exit();
     }
 }

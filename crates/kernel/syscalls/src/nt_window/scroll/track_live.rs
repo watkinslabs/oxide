@@ -118,6 +118,19 @@ fn apply(hwnd: u64, window: WindowId, bar: i32, effect: ScrollEffect) {
     }
 }
 
+/// Default WM_NCPAINT's standard bars: each styled bar of a drawable window,
+/// horizontal first, drawn whole with the process tracker's record so a
+/// tracked part stays pressed. The raster records each bar it drew as painted.
+/// # C: O(N_windows + bar pixels); # Sleeps: compositor completion
+pub(crate) fn nc_paint(hwnd: u64) {
+    use ipc::win32_window::styles::{WS_HSCROLL, WS_VSCROLL};
+    let Some(window) = window_of(hwnd) else { return; };
+    let Some(Some((style, tracker))) = owner::with_state(|state| state.drawable(window).then(|| state.get(window).map(|record| (record.style, state.scroll_tracker()))).flatten()) else { return; };
+    for (bar, bit) in [(ipc::win32_window::SB_HORZ, WS_HSCROLL), (ipc::win32_window::SB_VERT, WS_VSCROLL)] {
+        if style & bit != 0 { draw(hwnd, window, bar, tracker.info.hit, true, true, tracker.info, tracker.moving_thumb); }
+    }
+}
+
 /// SB_CTL draws through the control's drawing callback with the tracking
 /// record; a standard bar repaints its nonclient raster with the pressed part.
 #[allow(clippy::too_many_arguments)]
