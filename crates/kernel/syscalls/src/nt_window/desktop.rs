@@ -35,7 +35,7 @@ const NS_PER_MS: u64 = 1_000_000;
 
 /// The desktop window of the calling thread's desktop. With none yet, the
 /// first request starts the desktop process and waits for it to go input-idle
-/// (`31fl§6`); whatever window the desktop then has is the answer, and a
+/// or end, whichever is first (`31fl§6`); whatever window the desktop then has is the answer, and a
 /// desktop still without one gets the thread-less window. Every later
 /// request — in this process or another — is answered with the same handle.
 /// # C: O(1) once established; # Sleeps: yes, while the desktop process starts
