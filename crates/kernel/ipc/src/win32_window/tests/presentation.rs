@@ -84,3 +84,26 @@ fn set_visible_is_the_style_bit_and_nothing_else() {
     state.set_style_bits(id, 0, WS_VISIBLE).unwrap();
     assert!(!state.get(id).unwrap().is_visible());
 }
+
+#[test]
+fn only_windows_the_display_acknowledged_owe_it_a_destroy() {
+    let mut state = WindowManager::new();
+    let shown = state.create(7, None, 0).unwrap();
+    let root = state.create(7, None, 0).unwrap();
+    let message = state.create(7, None, 0).unwrap();
+    let child = state.create(7, Some(shown), 0).unwrap();
+    let other = state.create(8, None, 0).unwrap();
+    state.set_desktop_root(root).unwrap();
+    state.set_message_only(message).unwrap();
+    for id in [shown, child, other] { state.set_presentation_ready(id, true).unwrap(); }
+    let presented = state.presented();
+    assert_eq!(presented, [shown, child, other]);
+    let removed = state.exit_thread(7);
+    assert_eq!(removed.len(), 4);
+    let mut retired = display_retirements(&removed, &presented);
+    // Removal order is kept: a child's counterpart goes before its parent's.
+    assert_eq!(retired.iter().position(|id| *id == child) < retired.iter().position(|id| *id == shown), removed.iter().position(|id| *id == child) < removed.iter().position(|id| *id == shown));
+    retired.sort_by_key(|id| id.raw());
+    assert_eq!(retired, [shown, child]);
+    assert_eq!(state.presented(), [other]);
+}

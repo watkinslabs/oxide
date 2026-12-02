@@ -116,10 +116,10 @@ pub(crate) fn window_rect(hwnd: u64) -> Option<MenuRect> {
 pub(crate) fn close_popup(session: &mut MenuSession, menu: u32) {
     let Some(hwnd) = session.closed(menu) else { return; };
     let Some(window) = u32::try_from(hwnd).ok().and_then(WindowId::from_raw) else { return; };
-    with_entry(|entry| { let _ = entry.state.destroy(window); });
+    let presented = with_entry(|entry| { let presented = entry.state.presented(); let _ = entry.state.destroy(window); presented }).unwrap_or_default();
     // The desktop drops the window it was told about, and the device context
     // the class painted into goes with it.
-    let _ = crate::nt_window::bridge::publish_destroy_current(hwnd);
+    if !ipc::win32_window::display_retirements(&[window], &presented).is_empty() { let _ = crate::nt_window::bridge::publish_destroy_current(hwnd); }
     crate::nt_gdi::destroy_window_dc_for_current(window.raw());
 }
 

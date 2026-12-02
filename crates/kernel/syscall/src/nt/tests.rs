@@ -566,7 +566,9 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
             handle: UserPtr::new(0x1000).unwrap(), desired_access: 4, size: 0x2000,
             protect: 4, attributes: 0x1_0000_0000, allocation_attributes: 0, file: 9,
         }));
-        assert!(matches!(decode_object(decode(22, SyscallArgs { a0: 0x1000, a1: u64::MAX, a2: 0x4000, a3: 7, a4: 0x1000, a5: 0 }).unwrap()), Ok(NtObjectCall::CreateThreadEx { start: 0x4000, parameter: 7, .. })));
+        // Declared order: handle, access, attributes, process, start, parameter.
+        assert_eq!(decode_object(decode(22, SyscallArgs { a0: 0x1000, a1: 0x001f_ffff, a2: 0x2000, a3: u64::MAX, a4: 0x4000, a5: 7 }).unwrap()),
+            Ok(NtObjectCall::CreateThreadEx { handle: UserPtr::new(0x1000).unwrap(), desired_access: 0x001f_ffff, attributes: 0x2000, process: u64::MAX, start: 0x4000, parameter: 7 }));
         assert_eq!(decode_object(decode(23, SyscallArgs { a0: u64::MAX, a1: 9, ..args() }).unwrap()), Ok(NtObjectCall::TerminateThread { thread: u64::MAX, status: 9 }));
         // The information-class services read their raw arguments in their
         // own executors: a null or misaligned buffer is a class decision.

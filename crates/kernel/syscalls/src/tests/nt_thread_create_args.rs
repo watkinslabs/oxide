@@ -70,3 +70,77 @@ fn a_reservation_wider_than_an_address_but_short_of_a_mask_is_refused() {
     assert!(!zero_bits_refused(32));
     assert!(!zero_bits_refused(0x7fff_ffff_0000));
 }
+
+#[test]
+fn the_win32_creation_shape_names_the_current_process_not_its_access_mask() {
+    // The boot record: access 0x1fffff in the second slot; the process handle
+    // is the fourth slot, the current-process pseudo handle.
+    let a = args([0x7ffe_0a08_66e8, 0x001f_ffff, 0x7ffe_0a08_6700, u64::MAX, 0x1_4000_1000, 0x55],
+        [THREAD_CREATE_FLAGS_CREATE_SUSPENDED as u64, 0, 0, 0, 0x7ffe_0a08_6800]);
+    assert_eq!(a.process, u64::MAX);
+    assert_eq!(a.desired_access, THREAD_ALL_ACCESS);
+    assert_eq!((a.start, a.parameter), (0x1_4000_1000, 0x55));
+    assert!(starts_suspended(a.flags));
+    assert_eq!(a.attribute_list, 0x7ffe_0a08_6800);
+}
+
+#[test]
+fn loader_flags_carry_their_declared_bits() {
+    assert_eq!(THREAD_CREATE_FLAGS_LOADER_WORKER, 0x10);
+    assert_eq!(THREAD_CREATE_FLAGS_SKIP_LOADER_INIT, 0x20);
+}
+
+#[test]
+fn the_handle_is_granted_what_was_asked_with_generic_rights_mapped() {
+    assert_eq!(granted_access(0), 0x001f_ffff);
+    assert_eq!(granted_access(THREAD_ALL_ACCESS), 0x001f_ffff);
+    assert_eq!(granted_access(GENERIC_ALL), 0x001f_ffff);
+    // Generic read: read control, query, get context, and the limited query
+    // the full query carries.
+    assert_eq!(granted_access(GENERIC_READ), 0x0002_0848);
+    assert_eq!(granted_access(GENERIC_EXECUTE), 0x0012_1800);
+    assert_eq!(granted_access(GENERIC_WRITE), 0x0002_0437);
+    assert_eq!(granted_access(0x0040), 0x0840);
+    assert_eq!(granted_access(0x0001), 0x0001);
+}
+
+#[test]
+fn the_stack_is_the_larger_of_reservation_and_commit() {
+    let a = args(REGISTERS, [0, 0, 0x30_0000, 0x10_0000, 0]);
+    assert_eq!(stack_request(&a), 0x30_0000);
+    let a = args(REGISTERS, [0, 0, 0, 0, 0]);
+    assert_eq!(stack_request(&a), 0);
+}
+
+#[test]
+fn the_attribute_list_answers_client_id_and_environment_block() {
+    // Two records, the shape the Win32 creation wrapper passes.
+    let total = ATTRIBUTE_LIST_HEADER_BYTES + 2 * ATTRIBUTE_BYTES;
+    assert_eq!(attribute_count(total), 2);
+    assert_eq!(attribute_count(0), 0);
+    assert_eq!(attribute_count(ATTRIBUTE_LIST_HEADER_BYTES + ATTRIBUTE_BYTES - 1), 0);
+    assert_eq!(attribute_address(0x1000, 0), Some(0x1008));
+    assert_eq!(attribute_address(0x1000, 1), Some(0x1028));
+    assert_eq!(attribute_address(u64::MAX, 0), None);
+    let record = |attribute, size| Attribute { attribute, size, value: 0x2000, return_length: 0 };
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_CLIENT_ID, 16)), AttributeAction::ClientId { bytes: 16 });
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_CLIENT_ID, 64)), AttributeAction::ClientId { bytes: 16 });
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_CLIENT_ID, 8)), AttributeAction::ClientId { bytes: 8 });
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_TEB_ADDRESS, 8)), AttributeAction::TebAddress { bytes: 8 });
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_TEB_ADDRESS, 4)), AttributeAction::TebAddress { bytes: 4 });
+    assert_eq!(attribute_action(record(PS_ATTRIBUTE_GROUP_AFFINITY, 16)), AttributeAction::GroupAffinity);
+    assert_eq!(attribute_action(record(0x0002_0005, 8)), AttributeAction::Ignore);
+    let id = client_id_bytes(0x1234, 0x5678);
+    assert_eq!(&id[..8], &0x1234u64.to_le_bytes());
+    assert_eq!(&id[8..], &0x5678u64.to_le_bytes());
+}
+
+#[test]
+fn skip_flags_set_their_environment_block_loader_bits_and_nothing_else_does() {
+    assert_eq!(teb_loader_flags(0), 0);
+    assert_eq!(teb_loader_flags(THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH), 0x0008);
+    assert_eq!(teb_loader_flags(THREAD_CREATE_FLAGS_SKIP_LOADER_INIT), 0x4000);
+    assert_eq!(teb_loader_flags(THREAD_CREATE_FLAGS_CREATE_SUSPENDED | THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER
+        | THREAD_CREATE_FLAGS_LOADER_WORKER | THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE), 0);
+    assert_eq!(TEB_SAME_FLAGS_OFFSET, 0x17ee);
+}

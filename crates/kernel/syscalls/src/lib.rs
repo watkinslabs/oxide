@@ -146,11 +146,12 @@ mod nt_alert;
 mod nt_keyed_event;
 mod nt_nls_policy;
 mod nt_thread_enum;
-// The eleven-argument thread-creation record. The NT entry adapter still
-// reads six of the eleven; the record and its contract are proved here while
-// the adapter's own owner adopts them (KI ledger row for the arity defect).
-#[allow(dead_code)]
+// Thread creation: the eleven-argument record and its decisions, ungated so
+// each is answerable by a test; the executor that reads the frame is gated.
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
 mod nt_thread_create_args;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_thread_create;
 mod nt_token_args;
 mod nt_access_check_policy;
 mod nt_mapped_files;
