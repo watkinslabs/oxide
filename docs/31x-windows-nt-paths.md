@@ -58,7 +58,7 @@ account directory name is the account name the launcher publishes
 | `C:\users\Public` | `/windows/c/users/Public` | root, 1777 | image staging |
 | `C:\ProgramData` | `/windows/c/ProgramData` | root, 1777 | image staging |
 | `C:\users\<account>` | `/windows/c/users/<account>` | account uid:gid, 0700 | `windows-profile <uid>` as root, before the account's user manager starts |
-| `C:\users\<account>\...` (Desktop, Documents, AppData, ...) | below the profile | account | the account's prefix setup (`31ab§3`) |
+| `C:\users\<account>\...` (Desktop, Documents, AppData, ...) | below the profile | account | shell folder resolution with create, run by the account (`31ab§3`) |
 
 - The privileged step mirrors the per-user runtime directory: template unit
   `oxide-windows-profile@<uid>.service` (oneshot, root) is required by and
@@ -82,3 +82,41 @@ account directory name is the account name the launcher publishes
 - Hosted tests: creation mode/owner, idempotence, refusal of link,
   non-directory, foreign owner and insecure root, name validation; staging
   tables and unit ordering text.
+
+## 2 Machine tree
+
+Windows writes `C:\windows` and the machine hive once, at OS setup, with
+administrator authority; accounts only read them. Oxide has one system drive
+shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
+
+| NT path | Unix path | Owner, mode | Created by, when |
+|---|---|---|---|
+| `C:\windows` | `/windows/c/windows` | root, 0755 | image staging |
+| `C:\windows\system32` | `/windows/c/windows/system32` | root, 0755, real directory | image staging; populated by machine setup |
+| `C:\windows\inf`, `Fonts`, `globalization\sorting`, `system32\drivers\etc`, `system32\spool\...`, `system32\winmetadata`, NLS tables, module placeholders | below `C:\windows` | root | machine setup (`wine.inf` install) |
+| `C:\Program Files`, `C:\Program Files\Common Files`, common shell folders | `/windows/c/...` | root | machine setup |
+| machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
+
+- Machine setup: `oxide-windows-setup.service`, oneshot, root, every boot,
+  ordered before `systemd-user-sessions.service` and required by the
+  `user@.service` drop-in. It runs the shipped `wineboot.exe --init` against
+  the machine hive with the machine configuration directory as
+  `WINECONFIGDIR`. The installer's own record decides the install: it runs
+  when `.update-timestamp` differs from the `wine.inf` mtime; volatile machine
+  state (hardware, computer name, known DLLs) is rewritten every boot.
+- `system32` is a machine directory, not a link to the runtime module
+  directory. The installer rewrites any existing file carrying the
+  builtin-module signature, so an install through a link would truncate the
+  shared runtime modules. A `system32` file carrying that signature loads the
+  runtime catalog module of the same name (`31p`); the installer never writes
+  the runtime directory.
+- No account process writes the machine tree: an account session reads the
+  record but cannot open it for writing, which the installer treats as
+  already installed (`31ab§3`).
+- The account's `HKLM\...\ProfileList\<SID>` (`ProfileImagePath`, `Flags`)
+  is machine state written by `windows-profile <uid>` (root) with the profile
+  directory, as the Windows profile service records it at first logon; the
+  account's own setup never writes it.
+- Hosted tests: staged machine tree owners/modes, unit ordering text, the
+  install-record decision for root and account authority, placeholder
+  resolution to the catalog module.

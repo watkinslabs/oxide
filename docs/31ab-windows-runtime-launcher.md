@@ -68,11 +68,26 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
   layer reads what setup wrote: machine environment, `Volatile Environment`
   (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`,
   `USERNAME`), computer name, processor values, profile list.
-- Whether the prefix-wide install runs is `wineboot.exe`'s decision from
-  `WINECONFIGDIR\.update-timestamp` against `wine.inf`; the launcher never
-  writes registry values or profile folders itself. The install runs with the
-  account's authority: system-drive files it cannot write are skipped by the
-  installer, registry and per-account folder creation proceed.
+- The `wine.inf` install is machine scope (`31x§2`): `WINECONFIGDIR` is the
+  machine configuration directory `/var/lib/oxide/windows` for every launch,
+  and only machine setup (root) can rewrite its `.update-timestamp`. An
+  account's session setup fails the record's read-write open, which the
+  installer treats as installed: the install never runs with account
+  authority and the launcher holds no install decision of its own.
+- Session setup still runs once per session for per-account volatile state
+  (`Volatile Environment`, `HKCU\Environment`). The launcher never writes
+  registry values or profile folders itself.
+- User scope: profile folders (Desktop, Documents, AppData, ...) are created
+  under the account's 0700 profile by shell folder resolution with the create
+  flag, run by the account, resolving `HKCU` `User Shell Folders`, then the
+  machine value, then the `%USERPROFILE%` default. `HKCU` defaults come from
+  the Default user hive, copied when the account hive is first created, as
+  the Windows profile service copies the Default profile.
+- Installer directory ids of the shell-folder class resolve through the same
+  lookup with create. A failed create (account authority over `C:\` for
+  `Program Files`) yields the installer's `system32\unknown` substitute;
+  that is an authority consequence closed by machine scope, not a resolver
+  defect.
 - A setup that fails to start or exits non-zero is reported
   (`phase=bootstrap`) and the application launch continues.
 
