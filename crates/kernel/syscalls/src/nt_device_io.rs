@@ -72,7 +72,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 }
 
 /// At most `cap` bytes of file `name` in directory `root`, one read. # C: O(cap)
-fn read_root_file(cur: &sched::Task, root: &str, name: &str, cap: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_root_file(cur: &sched::Task, root: &str, name: &str, cap: usize) -> Option<Vec<u8>> {
     let mut path = alloc::string::String::from(root.trim_end_matches('/'));
     path.push('/');
     path.push_str(name);
