@@ -224,7 +224,6 @@ const NT_CONTEXT_CONTROL: u32 = 0x0000_0001;
 #[cfg(target_os = "oxide-kernel")]
 const NT_CONTEXT_INTEGER: u32 = 0x0000_0002;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
-const STATUS_WAIT_0: u64 = 0x0000_0100;
 const WAIT_MULTIPLE_LIMIT: u32 = 64;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
@@ -1138,7 +1137,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     else { unsafe { task.nt_termination.wait(deadline, timekeeper::monotonic_ns) }.into() }
                 } else { return STATUS_INVALID_HANDLE; };
                 match outcome {
-                    sched::NtWaitOutcome::Ready => STATUS_SUCCESS,
+                    sched::NtWaitOutcome::Ready => crate::nt_wait_handles::satisfied(0, crate::nt_wait_handles::took_abandoned(&object, cur.tid as u64)),
                     sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC },
                     sched::NtWaitOutcome::TimedOut => STATUS_TIMEOUT,
                     sched::NtWaitOutcome::Interrupted => STATUS_ALERTED,
@@ -1206,12 +1205,13 @@ fn dispatch_service(call: NtCall) -> u64 {
                     sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC }
                     sched::NtWaitOutcome::Ready => {
                         if wait_type == 0 {
-                            for object in &waitables { let _ = object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()); }
-                            STATUS_SUCCESS
+                            let mut abandoned = false;
+                            for object in &waitables { if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); } }
+                            crate::nt_wait_handles::satisfied(0, abandoned)
                         } else {
-                            if let Some(index) = pulse_index { return STATUS_WAIT_0 + index as u64; }
+                            if let Some(index) = pulse_index { return crate::nt_wait_handles::satisfied(index, false); }
                             for (index, object) in waitables.iter().enumerate() {
-                                if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { return STATUS_WAIT_0 + index as u64; }
+                                if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { return crate::nt_wait_handles::satisfied(index, crate::nt_wait_handles::took_abandoned(object, cur.tid as u64)); }
                             }
                             STATUS_ALERTED
                         }

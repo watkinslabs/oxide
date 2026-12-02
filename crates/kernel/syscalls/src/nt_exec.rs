@@ -52,17 +52,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         }
     };
     // The launcher connected the registry under its own credentials in its
-    // own namespaces; admit that exact open file rather than resolving a
-    // pathname here, which would run as root in the initial namespace.
+    // own namespaces; admit that exact open file and record the service
+    // address it reached, which every NT child of this launch connects to.
     let registry_endpoint = match crate::nt_registry_endpoint::classify(registry_socket as i32) {
         crate::nt_registry_endpoint::Endpoint::Absent => None,
         crate::nt_registry_endpoint::Endpoint::Rejected(status) => return Some(status),
         crate::nt_registry_endpoint::Endpoint::Descriptor(fd) => {
             let Some(file) = crate::net_common::fd_file(fd as u64) else { return Some(STATUS_INVALID_PARAMETER); };
-            if crate::net_common::inode_as_inet_socket(file.inode()).is_none() {
-                return Some(crate::nt_registry_endpoint::not_a_socket_status());
-            }
-            Some(alloc::sync::Arc::new(sched::nt_object::NtRegistryEndpoint::new(file)))
+            let peer = crate::net_common::inode_as_inet_socket(file.inode()).and_then(|sock| net::sock::unix_peer_path(&sock));
+            let service = match crate::nt_registry_endpoint::service_address(peer) { Ok(service) => service, Err(status) => return Some(status) };
+            Some(alloc::sync::Arc::new(sched::nt_object::NtRegistryEndpoint::new(file, service)))
         }
     };
     let mut catalog = pe::catalog::ModuleCatalog::new();

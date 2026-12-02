@@ -57,6 +57,10 @@ pub fn terminate_current_with_signal(sig: u8) -> ! {
         // mutex to the next waiter with FUTEX_OWNER_DIED. Same mm-still-
         // mapped requirement as the robust walk above.
         crate::live::run_pi_exit(task);
+        // NT mutants this thread still owns are abandoned: the next acquirer
+        // takes them with an abandoned-wait status instead of blocking forever
+        // on a dead owner.
+        crate::nt_object::abandon_owned_mutants(task.tid as u64);
         // SysV SEM_UNDO recovery (Linux do_exit -> exit_sem). Every dying
         // task runs it: the list is shared by CLONE_SYSVSEM and refcounted,
         // so this drops only THIS task's reference and the adjustments are

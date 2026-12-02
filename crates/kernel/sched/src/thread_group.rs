@@ -90,12 +90,10 @@ pub struct ThreadGroup {
     /// Immutable ELF bootstrap admitted with the NT launch request. Child NT
     /// processes reuse this exact image instead of reopening a host path.
     pub nt_bootstrap: Spinlock<Option<Arc<[u8]>>, TaskListClass>,
-    /// Registry endpoint admitted with the NT launch request: one connected
-    /// stream the launcher opened under its own credentials in its own
-    /// namespaces. Retaining the open file, rather than a pathname, is what
-    /// keeps the kernel from resolving a per-user socket as root.
-    /// NT children share this object, and with it the connection's exchange
-    /// gate, so their requests cannot interleave on the one stream.
+    /// This process's own registry connection. A launch admits the stream
+    /// the launcher connected under its own credentials and namespaces; an NT
+    /// child gets a new connection to the same service, made in its creator's
+    /// context, so no stream is ever shared between processes.
     pub nt_registry_endpoint: Spinlock<Option<Arc<crate::nt_object::NtRegistryEndpoint>>, TaskListClass>,
     /// Modules whose `DLL_THREAD_ATTACH`/`DETACH` callbacks are disabled.
     pub nt_module_no_thread_calls: Spinlock<Vec<u64>, TaskListClass>,
@@ -380,7 +378,7 @@ impl ThreadGroup {
     pub fn set_nt_bootstrap(&self, image: Option<&[u8]>) {
         *self.nt_bootstrap.lock() = image.map(|bytes| Arc::<[u8]>::from(bytes));
     }
-    /// Return the connected registry endpoint this process shares with its launch. # C: O(1)
+    /// Return this process's registry connection. # C: O(1)
     pub fn nt_registry_endpoint(&self) -> Option<Arc<crate::nt_object::NtRegistryEndpoint>> { self.nt_registry_endpoint.lock().clone() }
     /// Install or clear the endpoint admitted for this NT process. The pin on
     /// the open file outlives the launcher's descriptor table. # C: O(1)

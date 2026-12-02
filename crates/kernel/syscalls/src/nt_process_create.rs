@@ -103,6 +103,13 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), catalog.as_deref(), tid, tid, false, bootstrap.as_deref()) else { return INVALID_PARAMETER; };
     let Ok(continuation) = crate::pe_exec::PeLaunchContinuation::new(prepared) else { return INVALID_PARAMETER; };
     let prepared = continuation.prepared();
+    // Each process owns its registry connection, as each process owns its
+    // own server channel: the child gets a new stream to the same service,
+    // never its creator's, so no two processes' frames meet on one stream.
+    let registry = match cur.thread_group.nt_registry_endpoint() {
+        Some(endpoint) => match crate::nt_registry_connect::for_child(&endpoint) { Ok(own) => Some(own), Err(status) => return status },
+        None => None,
+    };
 
     // Everything above is private and fallible.  From here the task is built
     // unpublished, so a caller cannot observe an image without its PEB/TEB.
@@ -130,7 +137,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
     child.thread_group.set_nt_bootstrap(bootstrap.as_deref());
     child.thread_group.set_nt_unixlib_search(unixlib_search);
-    child.thread_group.set_nt_registry_endpoint(cur.thread_group.nt_registry_endpoint());
+    child.thread_group.set_nt_registry_endpoint(registry);
     // The child joins its parent's station and desktop before publication. A
     // child without membership could create no window that resolves against
     // the desktop root, and inheriting the objects rather than their names is

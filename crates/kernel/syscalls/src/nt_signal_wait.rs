@@ -4,7 +4,6 @@
 
 use syscall::nt::{NtCall, NtObjectCall};
 
-const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
@@ -65,7 +64,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(STATUS_OBJECT_TYPE_MISMATCH);
     };
     Some(match outcome {
-        sched::live::NtWaitOutcome::Ready => STATUS_SUCCESS,
+        sched::live::NtWaitOutcome::Ready => crate::nt_wait_handles::satisfied(0, crate::nt_wait_handles::took_abandoned(&wait_object, cur.tid as u64)),
         sched::live::NtWaitOutcome::TimedOut => STATUS_TIMEOUT,
         sched::live::NtWaitOutcome::UserApc => STATUS_USER_APC,
         sched::live::NtWaitOutcome::Interrupted => STATUS_ALERTED,

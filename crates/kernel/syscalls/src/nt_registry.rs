@@ -286,15 +286,18 @@ fn frame_load_hive(root: u8, parent: Option<u64>, name: &str, bytes: &[u8]) -> V
 fn put_text(frame: &mut Vec<u8>, text: &str) { put_bytes(frame, text.as_bytes()); }
 fn put_bytes(frame: &mut Vec<u8>, bytes: &[u8]) { frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); frame.extend_from_slice(bytes); }
 
-/// Exchange one framed request over the registry endpoint admitted at exec.
-/// The endpoint and its exchange gate are shared by every NT process created
-/// from that launch, so the gate, not any one process, orders the frames.
+/// Exchange one framed request over this process's own registry connection.
+/// The endpoint gate orders this process's threads; no other process writes
+/// on the stream.
 fn transact(frame: &[u8]) -> Option<Reply> {
     let current = sched::live::current()?;
     let endpoint = current.thread_group.nt_registry_endpoint()?;
-    let socket = KernelStream(crate::net_common::inode_as_inet_socket(endpoint.stream().inode())?);
-    let _exchange = RegistryExchange::acquire(&current, &endpoint)?;
-    let response = crate::nt_registry_exchange::exchange(&endpoint, &socket, frame)?;
+    // SAFETY: NT dispatch is process context holding no spinlock; the Arc
+    // above keeps the endpoint alive across the wait and the exchange.
+    let held = unsafe { endpoint.enter(timekeeper::monotonic_ns) }?;
+    let socket = KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?);
+    let response = crate::nt_registry_exchange::exchange(&held, &socket, frame)?;
+    drop(held);
     decode_reply(&response)
 }
 
@@ -304,30 +307,6 @@ struct KernelStream(Arc<net::sock::InetSocket>);
 impl crate::nt_registry_exchange::Stream for KernelStream {
     fn send(&self, bytes: &[u8]) -> Option<usize> { self.0.write_kernel(bytes).ok() }
     fn receive(&self, bytes: &mut [u8]) -> Option<usize> { self.0.read_kernel(bytes).ok() }
-}
-
-/// Held ownership of the shared registry connection for one exchange.
-struct RegistryExchange { endpoint: Arc<sched::nt_object::NtRegistryEndpoint>, tid: u64 }
-
-impl RegistryExchange {
-    /// Acquire the connection's gate, waiting for any sharer's exchange.
-    fn acquire(current: &sched::Task, endpoint: &Arc<sched::nt_object::NtRegistryEndpoint>) -> Option<Self> {
-        let tid = current.tid as u64;
-        let endpoint = Arc::clone(endpoint);
-        loop {
-            if endpoint.exchange().try_acquire(tid) { return Some(Self { endpoint, tid }); }
-            // SAFETY: process context, and the endpoint holding this mutant is
-            // kept alive by the cloned reference above.
-            match unsafe { endpoint.exchange().wait(tid, u64::MAX, timekeeper::monotonic_ns) } {
-                sched::WaitOutcome::Interrupted => return None,
-                _ => continue,
-            }
-        }
-    }
-}
-
-impl Drop for RegistryExchange {
-    fn drop(&mut self) { let _ = self.endpoint.exchange().release(self.tid); }
 }
 
 fn decode_reply(frame: &[u8]) -> Option<Reply> {

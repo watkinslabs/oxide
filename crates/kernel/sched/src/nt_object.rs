@@ -8,7 +8,7 @@
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
 //! - wait_block: multi-object wait registrations woken by an object's signal.
-//! - registry_endpoint: shared registry connection and its exchange gate.
+//! - registry_endpoint: one process's registry connection and its exchange gate.
 //! - tests: object identity, signaling, and handle lifetime coverage.
 
 mod activation;
@@ -42,8 +42,8 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
-pub use mutant::NtMutant;
-pub use registry_endpoint::NtRegistryEndpoint;
+pub use mutant::{abandon_owned_mutants, NtMutant};
+pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
     lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_temporary, resolve_symbolic_links, NamedObjectState, SymbolicLinkResolutionError,
