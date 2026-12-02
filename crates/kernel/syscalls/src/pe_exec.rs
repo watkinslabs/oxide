@@ -200,7 +200,6 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     sched::initialize_current_process(cur);
     cur.set_nt_peb(process.environment.peb.as_u64());
     cur.set_nt_teb(process.environment.teb.as_u64());
-    cur.thread_group.set_nt_thread_start(process.thread_start);
     crate::exec_transition::commit(cur, &creds);
     crate::exec_transition::selinux_commit(cur, &selinux);
     drop(exec_update);

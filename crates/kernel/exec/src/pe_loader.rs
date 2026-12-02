@@ -68,9 +68,6 @@ pub struct PeProcess {
     pub startup: crate::pe_startup::PeStartupTransaction,
     pub initializers: alloc::vec::Vec<PeModuleInitializer>,
     pub initializer_trampoline: Option<pe_init::PeInitTrampoline>,
-    /// The runtime module's thread-start entries; every created thread enters
-    /// through them. Only a runtime handover records them.
-    pub thread_start: Option<pe::nt_context::RuntimeThreadStart>,
 }
 /// One dependency DLL initializer the runtime must call before application startup.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -427,7 +424,7 @@ fn load_pe_process_with_catalog_with_stack_bounds<R: ImportResolver>(blob: &[u8]
             pe_modules::register_exports(as_, module.image.base, rvas);
         }
     }
-    Ok(PeProcess { image: loaded[0].image, environment, entry, startup, initializers, initializer_trampoline, thread_start: None })
+    Ok(PeProcess { image: loaded[0].image, environment, entry, startup, initializers, initializer_trampoline })
 }
 
 #[cfg(test)]
@@ -490,7 +487,7 @@ pub fn load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds<R:
         }
     };
     pe_modules::register(as_, &[pe_modules::PeRuntimeModule { base: image.base, size: image.size, exception_rva: image.exception_directory.0, exception_size: image.exception_directory.1, exception_functions: pe::parse(blob)?.exception_functions()? }]);
-    Ok(PeProcess { image, environment, entry, startup, initializers, initializer_trampoline, thread_start: None })
+    Ok(PeProcess { image, environment, entry, startup, initializers, initializer_trampoline })
 }
 /// Map one validated PE32+ image into the common address space. # C: O(SizeOfImage + N_sections)
 pub fn load_pe_image(blob: &[u8], as_: &AddressSpace) -> Result<PeLoadedImage, pe::Error> {
