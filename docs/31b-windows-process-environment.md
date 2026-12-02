@@ -1,6 +1,6 @@
 # Windows process environment
 
-FROZEN 2026-08-31. Dep:`01`,`02`,`06`,`11`,`14`,`31a`,`52`. Provides: NT process-environment construction for PE32+.
+FROZEN 2026-12-01. Dep:`01`,`02`,`06`,`11`,`14`,`31a`,`52`. Provides: NT process-environment construction for PE32+.
 
 ## 1 Contract
 
@@ -33,6 +33,11 @@ record and writes the complete `PsCreateSuccess` union: normalized process
 parameters, native PEB address, and explicit zero values for unsupported
 section/manifest handles. The process transaction publishes the child only
 after this record and the child-owned environment are ready.
+
+| Child state | Rule |
+|---|---|
+| Descriptors | creator's table copied, close-on-exec entries dropped, with or without `PROCESS_CREATE_FLAGS_INHERIT_HANDLES` (that flag concerns NT handles; the child's native loader opens its Unix-side libraries through descriptors) |
+| Jobs | creator's job chain and `PS_ATTRIBUTE_JOB_LIST` per `31az§Contract`, placed last before publication |
 
 ## 3 Entry state
 
