@@ -41,7 +41,5 @@ pub mod drain;
 #[cfg(any(target_os = "oxide-kernel", test))]
 pub mod evdev_queue;
 
-pub mod keymap;
-
 #[cfg(test)]
 mod tests;

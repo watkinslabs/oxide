@@ -95,7 +95,7 @@ fn repeat_fire(arg: usize, fired: timer::TimerId) {
     if period != 0 {
         arm(&handle, dev, period);
     }
-    crate::registry::dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+    crate::registry::dispatch_values(dev, &values);
     dev.recycle_report(values);
     if code < crate::BTN_LEFT { crate::dispatch_native_key_event(code, true, true); }
 }

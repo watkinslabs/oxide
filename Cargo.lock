@@ -3242,7 +3242,12 @@ version = "0.1.0"
 dependencies = [
  "fbcon",
  "hal",
+ "hal-aarch64",
+ "hal-x86_64",
+ "input",
  "klog",
+ "power",
+ "sched",
  "sync",
  "tty",
 ]
