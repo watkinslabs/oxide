@@ -34,9 +34,5 @@ pub(crate) fn deliver_for_current(operation: NtWindowCall, id: u64, view: WinMes
 /// # C: O(1)
 pub(crate) fn note_get(found: WinMessage) {
 super::super::pump_profile::note_retrieval();
-klog::write_raw(b"[WINDOWS-GETMESSAGE] hwnd=");
-klog::write_hex_u64(found.hwnd.map(|w| w.raw() as u64).unwrap_or(0));
-klog::write_raw(b" msg=");
-klog::write_hex_u64(found.message as u64);
-klog::write_raw(b"\n");
+crate::wintrace::get_message(found.hwnd.map(|w| w.raw() as u64).unwrap_or(0), found.message as u64);
 }

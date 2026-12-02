@@ -188,11 +188,7 @@ pub(crate) fn show_for_current(hwnd: u64, cmd: u32) -> u64 {
     // Every ShowWindow, creation's included, passes here. An application that
     // has created its windows shows nothing until this runs, so whether it is
     // reached is the first question when no window appears.
-    klog::write_raw(b"[WINDOWS-WINDOW-SHOW] hwnd=");
-    klog::write_hex_u64(hwnd);
-    klog::write_raw(b" command=");
-    klog::write_hex_u64(cmd as u64);
-    klog::write_raw(b"\n");
+    crate::wintrace::window_show(hwnd, cmd as u64);
     if hwnd == HWND_BROADCAST || hwnd == HWND_BROADCAST_FULL { crate::nt_rtl::set_last_win32_error(ERROR_INVALID_PARAMETER); return 0; }
     let tid = sched::live::current().map_or(0, |task| task.tid as u64);
     let Some((owner, style)) = with_window(hwnd, |s, w| s.get(w).map(|r| (r.owner_tid, r.style))) else { return 0; };
