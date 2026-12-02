@@ -11,28 +11,11 @@
 
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
+use crate::nt_dos_drive::DriveRoot;
 
 /// Object-name prefix of a path outside every drive root; the Unix path follows verbatim.
 pub const UNIX_PREFIX: &str = "\\??\\unix";
 const DOS_DEVICES_PREFIX: &str = "\\??\\";
-
-/// One DOS drive and the VFS directory its root resolves to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DriveRoot { pub index: u8, pub path: String }
-
-/// Resolve every drive-root entry to its directory; `resolve` follows one
-/// drive path and answers its directory path, `None` when it is not a
-/// directory. Sorted by drive letter. # C: O(drives × lookup)
-pub fn drive_roots<I, F>(names: I, mut resolve: F) -> Vec<DriveRoot>
-where I: IntoIterator<Item = String>, F: FnMut(&str) -> Option<String> {
-    let mut roots: Vec<DriveRoot> = names.into_iter().filter_map(|name| {
-        let index = crate::nt_dos_drive::drive_index(&name)?;
-        Some(DriveRoot { index, path: resolve(&crate::nt_dos_drive::drive_path(&name))? })
-    }).collect();
-    roots.sort_by_key(|root| root.index);
-    roots.dedup_by_key(|root| root.index);
-    roots
-}
 
 /// Rest of `path` below directory `root`, `None` when `root` is not one of
 /// its ancestors (or itself). # C: O(path)

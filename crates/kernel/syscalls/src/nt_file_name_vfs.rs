@@ -1,6 +1,6 @@
-//! Caller's VFS view for `nt_file_name` (the open file's path and the drive
-//! roots, both rendered from the caller's filesystem root) and the Unix-name
-//! file-information reply built on it.
+//! Caller's VFS view for `nt_file_name` and `nt_dos_drive` (the open file's
+//! path and the drive roots, both rendered from the caller's filesystem root)
+//! and the Unix-name file-information reply built on it.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -32,19 +32,25 @@ pub(crate) fn unix_name(file: &vfs::File) -> Option<String> {
     render(&vfs::VfsPath::from_file(file), caller_root().as_ref())
 }
 
-/// NT object name of the open file `file`. # C: O(depth + drives × lookup)
-pub(crate) fn object_name(file: &vfs::File) -> Option<String> {
-    let path = unix_name(file)?;
+/// The caller's DOS drives: every drive-root entry whose root resolves to a
+/// directory, rendered from the caller's root. The one VFS scan behind the
+/// drive bitmap, the `\??` links and the mount manager. # C: O(drives × lookup)
+pub(crate) fn drive_roots() -> alloc::vec::Vec<crate::nt_dos_drive::DriveRoot> {
     let root = caller_root();
     let flags = crate::nt_path::windows_lookup_flags();
     let resolve = |path: &str| crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, flags).ok();
     let names = resolve(crate::nt_dos_drive::DRIVE_ROOT).map(|dir| crate::nt_dos_drive::drive_root_names(dir.inode())).unwrap_or_default();
-    let roots = crate::nt_file_name::drive_roots(names, |drive| {
+    crate::nt_dos_drive::drive_roots(names, |drive| {
         let dir = resolve(drive)?;
         if dir.inode().file_type() != vfs::FileType::Directory { return None; }
         render(&dir, root.as_ref())
-    });
-    Some(crate::nt_file_name::object_name(&path, &roots))
+    })
+}
+
+/// NT object name of the open file `file`. # C: O(depth + drives × lookup)
+pub(crate) fn object_name(file: &vfs::File) -> Option<String> {
+    let path = unix_name(file)?;
+    Some(crate::nt_file_name::object_name(&path, &drive_roots()))
 }
 
 /// Unix name of a file handle; needs no access right. A handle without a

@@ -147,7 +147,19 @@ fn seed(namespace: &mut Namespace) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
     namespace.objects.push(NamedObject { path: DOS_DEVICES_LINK.into(),
         object: NtObject::new_symbolic_link(id, DOS_DEVICES.into()), permanent: true });
+    // The mount point manager device and its DOS name.
+    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+    namespace.objects.push(NamedObject { path: MOUNT_MANAGER_DEVICE.into(),
+        object: NtObject::new(NtObjectType::Device, id), permanent: true });
+    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+    namespace.objects.push(NamedObject { path: MOUNT_MANAGER_LINK.into(),
+        object: NtObject::new_symbolic_link(id, MOUNT_MANAGER_DEVICE.into()), permanent: true });
 }
+
+/// Mount point manager device.
+pub const MOUNT_MANAGER_DEVICE: &str = "\\Device\\MountPointManager";
+/// DOS-device link naming the mount point manager.
+pub const MOUNT_MANAGER_LINK: &str = "\\??\\MountPointManager";
 
 /// Root link naming the DOS device directory.
 pub const DOS_DEVICES_LINK: &str = "\\DosDevices";
@@ -322,6 +334,7 @@ pub fn directory_entries(object: &NtObject) -> Vec<(String, String)> {
             NtObjectType::ActivationContext => "ActivationContext",
             NtObjectType::WindowStation => "WindowStation",
             NtObjectType::Desktop => "Desktop",
+            NtObjectType::Device => "Device",
             _ => "Object",
         };
         Some((leaf(&entry.path).into(), kind.into()))

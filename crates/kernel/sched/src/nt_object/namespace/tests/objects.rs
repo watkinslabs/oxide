@@ -285,3 +285,16 @@ fn parent_resolution_follows_linked_directories_but_not_the_leaf() {
     assert_eq!(resolve_parent_symbolic_links("\\KnownDlls").unwrap(), "\\KnownDlls");
     assert_eq!(resolve_parent_symbolic_links("relative"), Err(SymbolicLinkResolutionError::InvalidPath));
 }
+
+#[test]
+fn mount_manager_device_is_reached_through_its_dos_name() {
+    let device = lookup_object(MOUNT_MANAGER_DEVICE, NtObjectType::Device).unwrap();
+    assert_eq!(resolve_symbolic_links("\\??\\mountpointmanager").unwrap(), MOUNT_MANAGER_DEVICE);
+    assert_eq!(resolve_symbolic_links("\\DosDevices\\MountPointManager").unwrap(), MOUNT_MANAGER_DEVICE);
+    let reached = lookup_object(&resolve_symbolic_links(MOUNT_MANAGER_LINK).unwrap(), NtObjectType::Device).unwrap();
+    assert!(Arc::ptr_eq(&device, &reached));
+    assert!(directory_entries(&lookup_directory("\\Device").unwrap())
+        .iter().any(|(name, kind)| name == "MountPointManager" && kind == "Device"));
+    assert!(directory_entries(&lookup_directory(DOS_DEVICES).unwrap())
+        .iter().any(|(name, kind)| name == "MountPointManager" && kind == "SymbolicLink"));
+}

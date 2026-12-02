@@ -12,10 +12,14 @@ mod mounts;
 #[allow(dead_code)]
 #[path = "../src/nt_dos_drive.rs"]
 mod nt_dos_drive;
+#[allow(dead_code)]
+#[path = "../src/nt_mount_mgr.rs"]
+mod nt_mount_mgr;
 #[path = "../src/nt_file_name.rs"]
 mod nt_file_name;
 
-use nt_file_name::{DriveRoot, NameFit};
+use nt_dos_drive::DriveRoot;
+use nt_file_name::NameFit;
 
 static ROOT: std::sync::OnceLock<Arc<vfs::Dentry>> = std::sync::OnceLock::new();
 static STAGE: std::sync::Once = std::sync::Once::new();
@@ -77,7 +81,7 @@ fn render(path: &vfs::VfsPath) -> Option<String> {
 /// The gated adapter's drive scan, driven over the fixture tree.
 fn drive_roots() -> Vec<DriveRoot> {
     let names = nt_dos_drive::drive_root_names(walk(nt_dos_drive::DRIVE_ROOT).unwrap().inode());
-    nt_file_name::drive_roots(names, |drive| {
+    nt_dos_drive::drive_roots(names, |drive| {
         let dir = walk(drive).ok()?;
         if dir.inode().file_type() != vfs::FileType::Directory { return None; }
         render(&dir)

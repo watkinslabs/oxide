@@ -1,8 +1,8 @@
 //! DOS drive enumeration over a real VFS tree staged like the Windows image:
 //! `/windows/c` is a directory, `/windows/z` links to `/`. Drives come from
 //! the drive-root directory and resolve through the real path walk with the
-//! Windows lookup policy, so the drive bitmap, the `\??` drive links and the
-//! `Z:\` listing all answer from the one VFS registry.
+//! Windows lookup policy, so the `\??` listing (hence the drive bitmap), the
+//! link opens and the `Z:\` listing all answer from the one VFS registry.
 
 use std::sync::Arc;
 use vfs::fs::FileSystem;
@@ -12,6 +12,9 @@ mod mounts;
 #[allow(dead_code)]
 #[path = "../src/nt_dos_drive.rs"]
 mod nt_dos_drive;
+#[allow(dead_code)]
+#[path = "../src/nt_mount_mgr.rs"]
+mod nt_mount_mgr;
 
 /// Root dentry of the staged tree; both the walk start and its `/`.
 static ROOT: std::sync::OnceLock<Arc<vfs::Dentry>> = std::sync::OnceLock::new();
@@ -41,12 +44,22 @@ fn walk(path: &str) -> vfs::KResult<vfs::VfsPath> {
     vfs::path_lookup_path(root.clone(), root, path, windows_flags())
 }
 
-/// The gated `\??` query's drive scan, driven over the fixture tree.
-fn drive_mask() -> u32 {
-    let Ok(root) = walk(nt_dos_drive::DRIVE_ROOT) else { return 0; };
+/// The gated drive scan (`nt_file_name_vfs::drive_roots`), driven over the fixture tree.
+fn drive_roots() -> Vec<nt_dos_drive::DriveRoot> {
+    let Ok(root) = walk(nt_dos_drive::DRIVE_ROOT) else { return Vec::new(); };
     let names = nt_dos_drive::drive_root_names(root.inode());
-    nt_dos_drive::drive_mask(names, |path| walk(path)
-        .is_ok_and(|drive| drive.inode().file_type() == vfs::FileType::Directory))
+    nt_dos_drive::drive_roots(names, |path| {
+        let dir = walk(path).ok()?;
+        if dir.inode().file_type() != vfs::FileType::Directory { return None; }
+        let (rendered, reached) = vfs::mount::render_path_from_root(&dir, None);
+        reached.then_some(rendered)
+    })
+}
+
+/// `GetLogicalDrives`: one bit per two-character `X:` entry of the `\??` listing.
+fn logical_drives(entries: &[(String, String)]) -> u32 {
+    entries.iter().filter(|(name, _)| name.len() == 2 && name.ends_with(':'))
+        .fold(0, |mask, (name, _)| mask | 1 << (name.as_bytes()[0] - b'A'))
 }
 
 fn names(dir: &vfs::Inode) -> Vec<String> {
@@ -92,16 +105,32 @@ fn walk_inode(dir: &Arc<vfs::Inode>, name: &str) -> Arc<vfs::Inode> {
 #[test]
 fn unix_root_drive_is_enumerated_and_browsable() {
     stage(b"/");
-    let mask = drive_mask();
-    assert_eq!(mask, DRIVE_C | DRIVE_Z, "drive bitmap {mask:#x}");
-
+    let roots = drive_roots();
     let published = vec![("pipe".to_string(), "Directory".to_string()), ("C:".to_string(), "SymbolicLink".to_string())];
-    let entries = nt_dos_drive::with_drive_links(published, mask);
+    let entries = nt_dos_drive::with_dos_links(published, &roots);
     let listed: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(listed, ["pipe", "C:", "Z:"]);
+    assert_eq!(listed, ["pipe", "C:", "Volume{00000000-0000-0000-0000-000000000043}",
+        "Volume{00000000-0000-0000-0000-00000000005a}", "Z:"]);
     assert!(entries.iter().skip(1).all(|(_, kind)| kind == nt_dos_drive::DRIVE_LINK_TYPE));
+    let mask = logical_drives(&entries);
+    assert_eq!(mask, DRIVE_C | DRIVE_Z, "drive bitmap {mask:#x}");
     assert!(nt_dos_drive::is_dos_devices_directory("\\??"));
     assert!(!nt_dos_drive::is_dos_devices_directory("\\DosDevices"));
+
+    // Opening a listed link answers its volume device; an entry that is no
+    // drive (dangling, file, non-letter) derives nothing.
+    let target = |path: &str| nt_dos_drive::dos_link_target(path, &roots);
+    assert_eq!(target("\\??\\C:").as_deref(), Some("\\Device\\HarddiskVolume1"));
+    assert_eq!(target("\\??\\z:").as_deref(), Some("\\Device\\HarddiskVolume2"));
+    assert_eq!(target("\\??\\volume{00000000-0000-0000-0000-00000000005A}").as_deref(), Some("\\Device\\HarddiskVolume2"));
+    for absent in ["\\??\\Q:", "\\??\\F:", "\\??\\unc", "\\Device\\C:", "\\??\\C:\\x", "\\??C:"] {
+        assert_eq!(target(absent), None, "{absent}");
+    }
+    for (name, _) in entries.iter().skip(2) {
+        let mut path = String::from("\\??\\");
+        path.push_str(name);
+        assert!(target(&path).is_some(), "listed {name} must open");
+    }
 
     let z_root = walk("/windows/z").unwrap();
     assert_eq!(z_root.inode().file_type(), vfs::FileType::Directory);
