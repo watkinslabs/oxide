@@ -286,35 +286,39 @@ fn frame_load_hive(root: u8, parent: Option<u64>, name: &str, bytes: &[u8]) -> V
 fn put_text(frame: &mut Vec<u8>, text: &str) { put_bytes(frame, text.as_bytes()); }
 fn put_bytes(frame: &mut Vec<u8>, bytes: &[u8]) { frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); frame.extend_from_slice(bytes); }
 
-/// Exchange one framed request over the process-owned registry endpoint that
-/// the launcher admitted at exec. The exchange holds the process registry
-/// mutant so concurrent NT threads cannot interleave frames on the one shared
-/// connection.
+/// Exchange one framed request over the registry endpoint admitted at exec.
+/// The endpoint and its exchange gate are shared by every NT process created
+/// from that launch, so the gate, not any one process, orders the frames.
 fn transact(frame: &[u8]) -> Option<Reply> {
     let current = sched::live::current()?;
-    let file = current.thread_group.nt_registry_endpoint()?;
-    let socket = crate::net_common::inode_as_inet_socket(file.inode())?;
-    let _exchange = RegistryExchange::acquire(&current)?;
-    let frame_len = (frame.len() as u32).to_le_bytes(); write_all(&socket, &frame_len)?; write_all(&socket, frame)?;
-    let mut length = [0u8; 4]; read_exact(&socket, &mut length)?; let length = u32::from_le_bytes(length) as usize;
-    if length == 0 || length > registry_wire::MAX_FRAME { return None; }
-    let mut response = Vec::new(); response.try_reserve_exact(length).ok()?; response.resize(length, 0); read_exact(&socket, &mut response)?;
+    let endpoint = current.thread_group.nt_registry_endpoint()?;
+    let socket = KernelStream(crate::net_common::inode_as_inet_socket(endpoint.stream().inode())?);
+    let _exchange = RegistryExchange::acquire(&current, &endpoint)?;
+    let response = crate::nt_registry_exchange::exchange(&endpoint, &socket, frame)?;
     decode_reply(&response)
 }
 
-/// Held ownership of the process registry connection for one exchange.
-struct RegistryExchange { group: Arc<sched::thread_group::ThreadGroup>, tid: u64 }
+/// Kernel-side transport of the connected registry stream.
+struct KernelStream(Arc<net::sock::InetSocket>);
+
+impl crate::nt_registry_exchange::Stream for KernelStream {
+    fn send(&self, bytes: &[u8]) -> Option<usize> { self.0.write_kernel(bytes).ok() }
+    fn receive(&self, bytes: &mut [u8]) -> Option<usize> { self.0.read_kernel(bytes).ok() }
+}
+
+/// Held ownership of the shared registry connection for one exchange.
+struct RegistryExchange { endpoint: Arc<sched::nt_object::NtRegistryEndpoint>, tid: u64 }
 
 impl RegistryExchange {
-    /// Acquire the shared connection, waiting for a peer thread's exchange.
-    fn acquire(current: &sched::Task) -> Option<Self> {
+    /// Acquire the connection's gate, waiting for any sharer's exchange.
+    fn acquire(current: &sched::Task, endpoint: &Arc<sched::nt_object::NtRegistryEndpoint>) -> Option<Self> {
         let tid = current.tid as u64;
-        let group = Arc::clone(&current.thread_group);
+        let endpoint = Arc::clone(endpoint);
         loop {
-            if group.nt_registry_lock.try_acquire(tid) { return Some(Self { group, tid }); }
-            // SAFETY: process context, and the thread group holding this
-            // mutant is kept alive by the cloned reference above.
-            match unsafe { group.nt_registry_lock.wait(tid, u64::MAX, timekeeper::monotonic_ns) } {
+            if endpoint.exchange().try_acquire(tid) { return Some(Self { endpoint, tid }); }
+            // SAFETY: process context, and the endpoint holding this mutant is
+            // kept alive by the cloned reference above.
+            match unsafe { endpoint.exchange().wait(tid, u64::MAX, timekeeper::monotonic_ns) } {
                 sched::WaitOutcome::Interrupted => return None,
                 _ => continue,
             }
@@ -323,15 +327,7 @@ impl RegistryExchange {
 }
 
 impl Drop for RegistryExchange {
-    fn drop(&mut self) { let _ = self.group.nt_registry_lock.release(self.tid); }
-}
-
-fn write_all(socket: &Arc<net::sock::InetSocket>, mut bytes: &[u8]) -> Option<()> {
-    while !bytes.is_empty() { let count = socket.write_kernel(bytes).ok()?; if count == 0 { return None; } bytes = &bytes[count..]; } Some(())
-}
-
-fn read_exact(socket: &Arc<net::sock::InetSocket>, mut bytes: &mut [u8]) -> Option<()> {
-    while !bytes.is_empty() { let count = socket.read_kernel(bytes).ok()?; if count == 0 { return None; } bytes = &mut bytes[count..]; } Some(())
+    fn drop(&mut self) { let _ = self.endpoint.exchange().release(self.tid); }
 }
 
 fn decode_reply(frame: &[u8]) -> Option<Reply> {

@@ -43,6 +43,7 @@ mod nt_loader_dir_policy;
 pub(crate) mod nt_file_lock_policy;
 pub(crate) mod nt_registry_policy;
 pub(crate) mod nt_registry_endpoint;
+pub(crate) mod nt_registry_exchange;
 pub(crate) mod nt_registry_reply;
 pub(crate) mod nt_locale;
 pub(crate) mod nt_registry_path;
