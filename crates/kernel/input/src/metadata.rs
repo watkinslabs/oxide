@@ -52,4 +52,7 @@ pub struct InputMetadata {
     pub sw_bits: CapBitmap,
     pub abs_info: [Option<VirtioInputAbsInfo>; ABS_CNT],
     pub prop_bits: [u8; INPUT_PROP_STORAGE_BYTES],
+    /// Values per synchronization frame, fixed at registration; sizes the
+    /// staged-value array and each evdev client ring.
+    pub hint_events_per_packet: usize,
 }

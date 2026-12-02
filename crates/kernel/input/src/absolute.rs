@@ -24,6 +24,9 @@ impl MtState {
         }
         Self { selected, slots }
     }
+
+    /// # C: O(1)
+    pub(crate) fn slot_count(&self) -> usize { self.slots.len() }
 }
 
 #[derive(Copy, Clone)]

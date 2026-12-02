@@ -47,7 +47,9 @@ pub struct InputEvent {
 
 pub const INPUT_EVENT_BYTES: usize = core::mem::size_of::<InputEvent>();
 pub const MAX_EVDEV: usize = crate::MAX_INPUT_DEVICES;
-const QUEUE_CAP: usize = 256;
+/// Client ring floor and frames-per-ring multiplier.
+const EVDEV_MIN_BUFFER_SIZE: usize = 64;
+const EVDEV_BUF_PACKETS: usize = 8;
 const NSEC_PER_SEC: u64 = 1_000_000_000;
 const NSEC_PER_USEC: u64 = 1_000;
 const TV_SEC_OFF: usize = 0;
@@ -56,8 +58,17 @@ const EVENT_TYPE_OFF: usize = TV_USEC_OFF + core::mem::size_of::<u64>();
 const EVENT_CODE_OFF: usize = EVENT_TYPE_OFF + core::mem::size_of::<u16>();
 const EVENT_VALUE_OFF: usize = EVENT_CODE_OFF + core::mem::size_of::<u16>();
 
+/// Ring slots for one client: eight device frames, at least the floor,
+/// rounded to a power of two. One slot stays empty, as in a head/tail ring.
+/// # C: O(1)
+pub(crate) fn client_buffer_size(hint_events_per_packet: usize) -> usize {
+    hint_events_per_packet.saturating_mul(EVDEV_BUF_PACKETS)
+        .max(EVDEV_MIN_BUFFER_SIZE).next_power_of_two()
+}
+
 struct ClientBuffer {
     events: VecDeque<InputEvent>,
+    bufsize: usize,
     ready: usize,
     masks: crate::evdev_mask::EvdevMasks,
 }
@@ -74,10 +85,11 @@ pub(crate) struct EvdevClientQueue {
 
 impl EvdevClientQueue {
     /// # C: O(1)
-    pub(crate) fn new() -> Arc<Self> {
+    pub(crate) fn new(bufsize: usize) -> Arc<Self> {
         Arc::new(Self {
             buf: EvdevLock::new(ClientBuffer {
-                events: VecDeque::with_capacity(QUEUE_CAP),
+                events: VecDeque::with_capacity(bufsize),
+                bufsize,
                 ready: 0,
                 masks: crate::evdev_mask::EvdevMasks::new(),
             }),
@@ -124,10 +136,7 @@ impl EvdevClientQueue {
         {
             return;
         }
-        let ClientBuffer { events, ready, masks } = &mut *g;
-        let admitted = admit_values(masks, values);
-        let count = admitted.clone().count();
-        if count == 0 { return; }
+        let ClientBuffer { events, bufsize, ready, masks } = &mut *g;
         let ns = match self.clock_id.load(Ordering::Acquire) {
             CLOCK_MONOTONIC => times.monotonic,
             CLOCK_BOOTTIME => times.boottime,
@@ -137,24 +146,24 @@ impl EvdevClientQueue {
             ns / NSEC_PER_SEC,
             (ns % NSEC_PER_SEC) / NSEC_PER_USEC,
         );
-        let overflow = events.len().saturating_add(count) > QUEUE_CAP;
-        let skip = if overflow {
-            events.clear();
-            events.push_back(InputEvent { tv_sec, tv_usec, ev_type: EV_SYN, code: SYN_DROPPED, value: 0 });
-            count.saturating_sub(QUEUE_CAP - 1)
-        } else {
-            0
-        };
-        for value in admitted.skip(skip) {
-            events.push_back(InputEvent {
-                tv_sec,
-                tv_usec,
-                ev_type: value.ev_type,
-                code: value.code,
-                value: value.value,
-            });
+        let mut reported = false;
+        for value in admit_values(masks, values) {
+            let ev = InputEvent { tv_sec, tv_usec, ev_type: value.ev_type, code: value.code, value: value.value };
+            events.push_back(ev);
+            if events.len() == *bufsize {
+                // Ring full: discard every unread event, leaving a drop marker
+                // and the newest event; nothing is readable until a report.
+                events.clear();
+                events.push_back(InputEvent { tv_sec, tv_usec, ev_type: EV_SYN, code: SYN_DROPPED, value: 0 });
+                events.push_back(ev);
+                *ready = 0;
+            }
+            if ev.ev_type == EV_SYN && ev.code == SYN_REPORT {
+                *ready = events.len();
+                reported = true;
+            }
         }
-        *ready = events.len();
+        if !reported { return; }
         drop(g);
         self.waiters.wake_all();
         self.poll_subs.notify_mask(POLL_IN | POLL_OUT);
@@ -274,7 +283,9 @@ fn flush_type_locked(buf: &mut ClientBuffer, ev_type: u16) {
     if ev_type == EV_SYN { return; }
     // Preserve packet framing, but remove a report that becomes empty after
     // all pending values of the selected type are reconciled.
-    let mut values_in_report = 0usize;
+    // Start at one: the reader may already hold the front of the first
+    // frame, so its report survives even when nothing of it remains queued.
+    let mut values_in_report = 1usize;
     buf.events.retain(|ev| {
         let is_report = ev.ev_type == EV_SYN && ev.code == SYN_REPORT;
         let keep = ev.ev_type != ev_type && !(is_report && values_in_report == 0);

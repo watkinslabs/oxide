@@ -10,6 +10,7 @@ mod identity;
 mod lifecycle;
 pub(crate) mod locking;
 mod native;
+mod packet_size;
 mod semantics;
 
 const TEST_NAME: &[u8] = b"oxide-input";
