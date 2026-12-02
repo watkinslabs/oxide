@@ -1,11 +1,12 @@
 // Window destruction (`31fd`): the one owner of `DestroyWindow` and of a
-// rejected creation's destruction. `WM_DESTROY` goes to the window first and
+// rejected creation's destruction. A child's parent hears `WM_PARENTNOTIFY`
+// first; `WM_DESTROY` goes to the window first and
 // then to its children; `WM_NCDESTROY` to every window after its own
 // children; the canonical release (`release.rs`) follows.
 use super::*;
 use super::winproc::{self, call_window_proc, CallKind, LParam};
 use super::winproc::cbt::{CbtParam, HCBT_DESTROYWND};
-use ipc::win32_window::{WindowError, WindowId};
+use ipc::win32_window::{Lifetime, WindowError, WindowId};
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_NCDESTROY: u32 = 0x0082;
@@ -84,6 +85,10 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     }
     // The CBT hook may veto the destruction before anything happens to it.
     if winproc::call_cbt(HCBT_DESTROYWND, window.raw() as u64, CbtParam::Value(0)) { return STATUS_ACCESS_DENIED; }
+    // A child's parent hears of the destruction before anything happens to
+    // it; the parent's procedure may destroy it first.
+    parent_notify::notify_for_current(window, Lifetime::Destroy);
+    if owned_by_caller(window).is_none() { return STATUS_SUCCESS; }
     match reserve(window) {
         Ok(true) => {}
         Ok(false) => return STATUS_SUCCESS,
