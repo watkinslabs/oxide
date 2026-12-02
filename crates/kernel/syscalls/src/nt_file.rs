@@ -887,7 +887,7 @@ fn signal_io_event(cur: &sched::Task, event: u64) {
     let handle = sched::nt_object::NtHandle::from_raw(event as u32);
     let table = cur.thread_group.nt_handles();
     if let Some(object) = table.get(handle, EVENT_MODIFY_STATE) {
-        if let Some(event) = object.event() { event.set(); table.wake_waiters(); }
+        if let Some(event) = object.event() { event.set(); }
     }
 }
 

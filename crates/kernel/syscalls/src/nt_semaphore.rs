@@ -58,7 +58,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             if object.kind() != sched::nt_object::NtObjectType::Semaphore { return Some(STATUS_INVALID_HANDLE); }
             let Some(semaphore) = object.semaphore() else { return Some(STATUS_INVALID_HANDLE); };
             let Some(old) = semaphore.release(count) else { return Some(STATUS_INVALID_PARAMETER); };
-            table.wake_waiters();
             if let Some(previous) = previous {
                 if uaccess::put_user_u32(previous.as_u64(), old).is_err() { return Some(STATUS_INVALID_PARAMETER); }
             }

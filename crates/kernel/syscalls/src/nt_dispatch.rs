@@ -1084,7 +1084,6 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.is_signaled();
                 event.set();
-                table.wake_waiters();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
                 STATUS_SUCCESS
             }
@@ -1095,7 +1094,6 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.is_signaled();
                 event.reset();
-                table.wake_waiters();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
                 STATUS_SUCCESS
             }
@@ -1105,7 +1103,6 @@ fn dispatch_service(call: NtCall) -> u64 {
                 if object.kind() != sched::nt_object::NtObjectType::Event { return STATUS_INVALID_HANDLE; }
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.pulse();
-                table.wake_waiters();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
                 STATUS_SUCCESS
             }
@@ -1161,11 +1158,11 @@ fn dispatch_service(call: NtCall) -> u64 {
                     waitables.push(object);
                 }
                 let deadline = match wait_deadline(timeout) { Ok(deadline) => deadline, Err(status) => return status };
-                // A terminating task in another process cannot wake this
-                // process's list; each named process/thread registers it.
+                // Each named object holds a wait block for this list, so a
+                // signal from any process wakes the wait.
                 let wait_list = table.waiter_list();
                 let _watches: alloc::vec::Vec<_> = waitables.iter()
-                    .filter_map(|object| sched::nt_termination::watch_object(object, &wait_list)).collect();
+                    .filter_map(|object| sched::nt_object::watch_object(object, &wait_list)).collect();
                 // SAFETY: wait table and object Arcs remain alive for the complete wait.
                 let mut pulse_index = None;
                 let mut all_ready = || {

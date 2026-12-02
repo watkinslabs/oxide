@@ -7,6 +7,7 @@
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - tests: object identity, signaling, and handle lifetime coverage.
 
 mod activation;
@@ -24,6 +25,8 @@ mod object;
 mod pipe;
 mod timer;
 mod token;
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+mod wait_block;
 
 pub use activation::NtActivationContext;
 pub use completion::{NtCompletionPacket, NtCompletionPort};
@@ -47,6 +50,8 @@ pub use pipe::{NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeIo, NtPipeListen, NtP
     NtPipeSide, NtPipeWait};
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
 pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub use wait_block::{watch_object, WaitBlock, WaitBlocks};
 
 #[cfg(test)]
 #[path = "nt_object/tests.rs"]
