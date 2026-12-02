@@ -23,7 +23,7 @@ fn mount(image: &[u8]) -> (Arc<MemDisk<TaskList>>, Arc<ext4::rootfs::Ext4Mount>,
     common::boot_hosted_pmm();
     let dev = disk(image);
     let fs = ext4::rootfs::Ext4Mount::open(dev.clone()).unwrap();
-    let sb = common::realize_sb(fs.clone(), fs.root(), 0, "ext4".into());
+    let sb = common::realize_sb_result(fs.clone(), None, 0, "ext4".into()).unwrap();
     (dev, fs, sb)
 }
 
@@ -36,8 +36,6 @@ fn snapshot(dev: &dyn BlockDevice) -> Arc<MemDisk<TaskList>> {
 fn parent(fs: &ext4::rootfs::Ext4Mount) -> vfs::InodeHold {
     let root = fs.root().unwrap();
     let _guard = root.inode_lock();
-    // Instantiate after set_sb: the bootstrap root wrapper predates canonical
-    // inode-cache ownership and would exercise the raw helper path instead.
     let parent = root.mkdir("parent", 0o755, &vfs::CreateCtx::root()).unwrap();
     assert!(Arc::ptr_eq(&parent, &root.lookup("parent").unwrap()));
     parent

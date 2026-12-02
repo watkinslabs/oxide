@@ -49,11 +49,9 @@ impl Ext4StatInodeOps {
             .map_err(crate::MountError::Quota);
         let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
-        // The canonical VFS inode is the same parent image that lookup used.
-        // Pass it through the Linux-shaped create owner when available; a
-        // non-canonical helper inode has no safe lifetime/invalidator and uses
-        // the ordinary mount entry point instead.
-        let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
+        // The mounted VFS inode is the same parent image that lookup used.
+        // Standalone fixture helpers have no superblock lifetime owner.
+        let parent_raw = if inode.i_sb().is_some() { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_file_inode_with_metadata_parent(
                 parent, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
@@ -97,7 +95,7 @@ impl Ext4StatInodeOps {
             .map_err(crate::MountError::Quota);
         let cleanup = || crate::rootfs::quota::rollback_new_inode_charge_with_projid(&d.st, parent_projid, uid, gid)
             .map_err(crate::MountError::Quota);
-        let parent_raw = if d.canonical { d.mutation_parent(inode) } else { None };
+        let parent_raw = if inode.i_sb().is_some() { d.mutation_parent(inode) } else { None };
         let created = match parent_raw.as_ref() {
             Some(parent) => d.st.mount.create_dir_inode_with_metadata_parent(
                 parent, &disk_name, acl.mode & 0o7777, uid, gid, &metadata, charge, cleanup),
@@ -193,7 +191,7 @@ impl InodeOps for Ext4StatInodeOps {
         // path-helper users can run before VFS publishes a superblock, when
         // each wrapper is necessarily a fresh object and its snapshot cannot
         // be invalidated by another wrapper's namespace mutation.
-        let cached = d.canonical
+        let cached = inode.i_sb().is_some()
             && d.raw_valid.load(core::sync::atomic::Ordering::Acquire)
             && raw.size == inode.size()
             && raw.i_flags == d.raw_flags.load(core::sync::atomic::Ordering::Relaxed);

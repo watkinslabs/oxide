@@ -76,7 +76,6 @@ pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, dev: u64, s_
 
 /// Fallible hosted realization path matching the VFS fill-super boundary.
 pub fn realize_sb_result(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, _dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
-    let root = root.or_else(|| fs.root());
     let ty: Arc<dyn vfs::FileSystemType> =
         vfs::fs::FsType::new(fs.name(), fs.magic(), fs.fs_flags(), Box::new(|_, _, _, _, _, _| unreachable!("test fs type is not mounted through ->mount")));
     vfs::fs::superblock_from_filesystem(ty, fs, root, s_id, 0)

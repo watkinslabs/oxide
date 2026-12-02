@@ -139,16 +139,19 @@ pub fn get_tree_bdev(s_type: Arc<dyn FileSystemType>, dev: u64, s_id: String, sb
 
 fn fill_filesystem_super(s_type: Arc<dyn FileSystemType>, fs: Arc<dyn FileSystem>,
     root_inode: Option<crate::InodeHold>, dev: u64, s_id: String, sb_flags: u64) -> KResult<Arc<SuperBlock>> {
-    let root = root_inode.or_else(|| fs.root());
     let s_op: Arc<dyn SuperOps> = fs.super_ops().unwrap_or_else(|| Arc::new(SimpleSuperOps {
         magic: fs.magic(), block_size: fs.block_size(), options: fs.show_options(),
     }));
-    let sb = SuperBlock::from_ops_with_dentry_ops(s_type, s_op, root, fs.magic(), dev,
-        fs.block_size(), s_id, Arc::new(()), fs.dentry_ops());
+    let d_op = fs.dentry_ops();
+    let sb = SuperBlock::from_ops_with_dentry_ops(s_type, s_op, None, fs.magic(), dev,
+        fs.block_size(), s_id, Arc::new(()), d_op);
     sb.set_s_iflags(fs.s_iflags());
     sb.set_s_flags(fs.sb_flags(), 0);
     apply_sb_flags(&sb, sb_flags, SB_FLAGS_USER_MASK);
     fs.set_sb(Arc::downgrade(&sb))?;
+    if let Some(root) = root_inode.or_else(|| fs.root()) {
+        crate::dcache::d_make_root_ops(root, &sb, d_op);
+    }
     if let Some(name) = fs.sysfs_name() { sb.set_sysfs_name(&name); }
     Ok(sb)
 }
