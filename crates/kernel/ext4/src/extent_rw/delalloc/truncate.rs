@@ -42,6 +42,8 @@ impl PreparedDelayedTruncate<'_> {
         let warnings = self.quota.take().map_or_else(vfs::quota::DquotWarns::new, |quota| quota.complete());
         let before = self.mount.claimed_blocks.fetch_sub(actual, Ordering::AcqRel);
         pmm::kassert!(before >= actual, "truncate reservation count underflow");
+        let delayed_before = self.mount.delayed_blocks.fetch_sub(actual, Ordering::AcqRel);
+        pmm::kassert!(delayed_before >= actual, "truncate delayed count underflow");
         warnings
     }
 }

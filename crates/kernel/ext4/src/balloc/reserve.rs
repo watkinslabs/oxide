@@ -112,7 +112,7 @@ impl crate::Mount {
     /// Backing blocks kept available to extent-tree operations that must complete.
     /// # C: O(1)
     pub fn metadata_reserve(&self) -> u64 {
-        self.sb.reserved_clusters()
+        self.reserved_clusters()
     }
 
     pub(crate) fn metadata_floor(&self, flags: ReserveFlags) -> u64 {

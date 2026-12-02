@@ -44,7 +44,10 @@ pub fn lifetime_kbytes(sb_kbytes: u64, session_kbytes: u64) -> u64 {
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     let session_st = Arc::clone(st);
     let lifetime_st = Arc::clone(st);
+    let delayed_st = Arc::clone(st);
     alloc::vec![
+        Attr::ro(dev, "delayed_allocation_blocks",
+                 Arc::new(move || Ok(line_u64(delayed_st.mount.delayed_allocation_blocks())))),
         Attr::ro(dev, "session_write_kbytes",
                  Arc::new(move || Ok(line_u64(session_of(&session_st))))),
         Attr::ro(dev, "lifetime_write_kbytes", Arc::new(move || {

@@ -1,0 +1,106 @@
+//! Per-mount controls backed by state the filesystem's hot paths consume.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use kstrtox::{kstrtoul, ParseError, BASE_AUTO};
+use vfs::VfsError;
+
+use crate::fsattr::{line_u64, Attr};
+use crate::rootfs::RootfsState;
+
+fn parse_errno(error: ParseError) -> VfsError {
+    match error { ParseError::Inval => VfsError::Einval, ParseError::Range => VfsError::Erange }
+}
+
+fn skip_spaces(mut bytes: &[u8]) -> &[u8] {
+    while bytes.first().is_some_and(u8::is_ascii_whitespace) { bytes = &bytes[1..]; }
+    bytes
+}
+
+fn inode_readahead(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "inode_readahead_blks",
+        Arc::new(move || Ok(line_u64(u64::from(show.mount.behaviour().inode_readahead_blks)))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            store.mount.set_inode_readahead_blks(value)?;
+            Ok(bytes.len())
+        }))
+}
+
+fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "reserved_clusters",
+        Arc::new(move || Ok(line_u64(show.mount.reserved_clusters()))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(|_| VfsError::Einval)?;
+            store.mount.set_reserved_clusters(value)?;
+            Ok(bytes.len())
+        }))
+}
+
+fn trigger(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let st = Arc::clone(st);
+    Attr::wo(dev, "trigger_fs_error", Arc::new(move |bytes| {
+        let capable = sched::current().is_some_and(|task| task.has_cap(sched::cap::SYS_ADMIN));
+        trigger_error(&st, bytes, capable)
+    }))
+}
+
+fn trigger_error(st: &Arc<RootfsState>, bytes: &[u8], capable: bool) -> vfs::KResult<usize> {
+    if !capable { return Err(VfsError::Eperm); }
+    let message = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    if !message.is_empty() {
+        let _ = st.mount.filesystem_error(crate::MountError::BadBlock,
+            crate::mount::errors::ErrorPhase::Metadata,
+            crate::mount::errors::ErrorDisposition::Policy);
+    }
+    Ok(0)
+}
+
+/// Controls one mounted filesystem publishes. # C: O(1)
+pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
+    alloc::vec![inode_readahead(st, dev), reserve(st, dev), trigger(st, dev)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+    use sync::TaskList;
+
+    const IMAGE: &[u8] = include_bytes!("../../tests/mini-j.img");
+    const SECTOR: u32 = 512;
+
+    fn state() -> Arc<RootfsState> {
+        let cap = IMAGE.len() as u64 / u64::from(SECTOR);
+        let dev: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
+        let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
+            buffer: Vec::from(IMAGE), ..Default::default() };
+        dev.submit_sync(&mut req).unwrap();
+        let dev: Arc<dyn BlockDevice> = dev;
+        RootfsState::open(dev).unwrap()
+    }
+
+    #[test]
+    fn parser_accepts_leading_space_and_base_prefixes() {
+        assert_eq!(kstrtoul(skip_spaces(b"  0x10\n"), BASE_AUTO), Ok(16));
+        assert_eq!(kstrtoul(skip_spaces(b"\t010\n"), BASE_AUTO), Ok(8));
+    }
+
+    #[test]
+    fn trigger_requires_privilege_and_ignores_an_empty_line() {
+        let st = state();
+        let before = st.mount.error_record().count;
+        assert_eq!(trigger_error(&st, b"fault\n", false), Err(VfsError::Eperm));
+        assert_eq!(trigger_error(&st, b"\n", true), Ok(0));
+        assert_eq!(st.mount.error_record().count, before);
+        assert_eq!(trigger_error(&st, b"fault\n", true), Ok(0));
+        assert_eq!(st.mount.error_record().count, before + 1);
+    }
+}

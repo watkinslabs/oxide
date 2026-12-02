@@ -88,6 +88,23 @@ fn delayed_holes_reduce_free_space_once_and_survive_sparse_writeback() {
 }
 
 #[test]
+fn delayed_allocation_report_tracks_reserve_and_writeback() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk, None, "delalloc").unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, "ext4".into());
+    let file = fs.state().create_at(b"/reported", 0o600).unwrap();
+    let block = u64::from(fs.state().mount.sb.block_size);
+
+    assert_eq!(fs.state().mount.delayed_allocation_blocks(), 0);
+    assert_eq!(file.write(2 * block, &[0x5a]), Ok(1));
+    assert_eq!(fs.state().mount.delayed_allocation_blocks(), 1);
+    file.i_mapping().unwrap().writeback().unwrap();
+    assert_eq!(fs.state().mount.delayed_allocation_blocks(), 0);
+}
+
+#[test]
 fn shared_write_fault_claims_valid_blocks_and_rolls_back_failed_writeback() {
     common::boot_hosted_pmm();
     let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);
