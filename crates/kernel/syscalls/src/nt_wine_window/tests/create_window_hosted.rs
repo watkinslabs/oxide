@@ -40,9 +40,12 @@ thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 mod create_context {
     pub fn defaults() -> super::geometry::Defaults { super::STATE.with(|s| s.borrow().placement) }
 }
+/// Console bytes the creation path wrote: what the serial console charges for.
 mod klog {
-    pub fn write_raw(_: &[u8]) {}
-    pub fn write_hex_u64(_: u64) {}
+    use std::cell::Cell;
+    thread_local! { pub static BYTES: Cell<usize> = const { Cell::new(0) }; }
+    pub fn write_raw(bytes: &[u8]) { BYTES.with(|n| n.set(n.get() + bytes.len())); }
+    pub fn write_hex_u64(_: u64) { BYTES.with(|n| n.set(n.get() + 16)); }
 }
 mod uaccess {
     use ipc::win32_window::class_info_abi as abi;
@@ -197,7 +200,8 @@ fn production_create_enters_lifecycle_with_windows_payload_and_preserves_pending
         assert_eq!(created.name, 0x1400042c0);
         assert_ne!(created.name, args.a3, "CREATESTRUCT name is the string buffer, not its descriptor");
         assert_eq!((created.x, created.y, created.cx, created.cy), (10, 20, 640, 480));
-        assert!((6..=16).all(|index| s.reads.contains(&index)), "production hook must consume every stack-backed tail slot");
+        // Slot 13 is the creation flags word, which no decision here consumes.
+        assert!((6..=12).chain(14..=16).all(|index| s.reads.contains(&index)), "production hook must consume every stack-backed tail slot it decides on");
     });
 }
 
@@ -370,6 +374,20 @@ fn creating_a_window_registers_the_builtin_classes_first() {
     STATE.with(|s| s.borrow_mut().fail_class = true);
     assert_eq!(create_window(args), 0);
     STATE.with(|s| assert_eq!(s.borrow().ensured_builtins, 1));
+}
+
+/// A successful creation costs the console nothing unless `debug-wintrace` is
+/// built in. Measured on the serial console: about 20 us of guest CPU per byte,
+/// and the per-creation trace was about 1.2 KB, so the Open dialog's fifty-odd
+/// controls spent over a second in it before its first frame.
+#[test]
+fn successful_creation_writes_no_console_text_without_the_trace_feature() {
+    let args = input();
+    klog::BYTES.with(|n| n.set(0));
+    assert_ne!(create_window(args), 0);
+    let bytes = klog::BYTES.with(|n| n.get());
+    if cfg!(feature = "debug-wintrace") { assert!(bytes > 1000, "trace build lost the creation trace: {bytes}"); }
+    else { assert_eq!(bytes, 0, "a default build wrote {bytes} console bytes for one successful creation"); }
 }
 
 #[path = "create_geometry.rs"] mod create_geometry;

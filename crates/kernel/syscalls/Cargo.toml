@@ -167,6 +167,7 @@ debug-uevent = []  # [UEV-*] NETLINK_KOBJECT_UEVENT monitor trace: bind/setsocko
 debug-udevdb = []  # [UDEVDB] /run/udev/data + /run/udev/tags syscall trace for seat DB materialization
 debug-menubar = []  # [WINDOWS-MENU-BAR] one line per menu text run: placement, sizing and the launch status it took
 debug-wingeom = []  # [WINDOWS-GEOM] window/client rectangles at presentation: which coordinate space each layer used
+debug-wintrace = []  # [WINDOWS-POSITION]/[WINDOWS-PE-WINE-CREATE]/[WINDOWS-REDRAW]/... per-call Win32 bring-up traces; ~20 us of guest CPU per console byte, so a dialog's creation spent ~3 s in them
 debug-heappoison = ["kalloc/debug-heappoison", "vfs/debug-heappoison"]  # [KALLOC-BISECT] per-execve free-list validation checkpoint; [DENTRY] periodic dcache d_op sanity sweep
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]

@@ -29,20 +29,24 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
     // this very creation must already exist.
     super::builtin_classes::kernel::ensure_registered();
     // HWND failures are NULL; backend statuses never share the handle channel.
-    klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] a0="); klog::write_hex_u64(args.a0);
-    klog::write_raw(b" a1="); klog::write_hex_u64(args.a1);
-    klog::write_raw(b" a2="); klog::write_hex_u64(args.a2);
-    klog::write_raw(b" a3="); klog::write_hex_u64(args.a3);
-    klog::write_raw(b" a4="); klog::write_hex_u64(args.a4);
-    klog::write_raw(b" a5="); klog::write_hex_u64(args.a5); klog::write_raw(b"\n");
-    for index in 4..17 {
-        klog::write_raw(b"[WINDOWS-PE-WINE-CREATE-ARG] i=");
-        klog::write_hex_u64(index as u64); klog::write_raw(b" v=");
-        match read_arg(index) {
-            Some(value) => klog::write_hex_u64(value),
-            None => klog::write_raw(b"<fault>"),
+    // Per-creation argument trace: about 1.2 KB of console text per window,
+    // which a dialog of fifty controls paid for in seconds (`04§4.0`).
+    #[cfg(feature = "debug-wintrace")] {
+        klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] a0="); klog::write_hex_u64(args.a0);
+        klog::write_raw(b" a1="); klog::write_hex_u64(args.a1);
+        klog::write_raw(b" a2="); klog::write_hex_u64(args.a2);
+        klog::write_raw(b" a3="); klog::write_hex_u64(args.a3);
+        klog::write_raw(b" a4="); klog::write_hex_u64(args.a4);
+        klog::write_raw(b" a5="); klog::write_hex_u64(args.a5); klog::write_raw(b"\n");
+        for index in 4..17 {
+            klog::write_raw(b"[WINDOWS-PE-WINE-CREATE-ARG] i=");
+            klog::write_hex_u64(index as u64); klog::write_raw(b" v=");
+            match read_arg(index) {
+                Some(value) => klog::write_hex_u64(value),
+                None => klog::write_raw(b"<fault>"),
+            }
+            klog::write_raw(b"\n");
         }
-        klog::write_raw(b"\n");
     }
     let Some(version) = read_arg(2) else { klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] reject=version\n"); return 0; };
     let _ = version;
@@ -94,7 +98,9 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         };
         crate::nt_window::create_class_window_for_current(&class, child_parent)
     }.unwrap_or(0);
-    klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] class-result="); klog::write_hex_u64(hwnd); klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] class-result="); klog::write_hex_u64(hwnd); klog::write_raw(b"\n");
+    }
     if hwnd == 0 {
         wine_window_diag! { klog::write_raw(b"[WINDOWS-PE-WINE-WINDOW] reject-class class="); klog::write_hex_u64(args.a1); klog::write_raw(b" parent="); klog::write_hex_u64(parent); klog::write_raw(b" result="); klog::write_hex_u64(hwnd); klog::write_raw(b"\n"); }
         return hwnd;

@@ -83,13 +83,16 @@ pub(super) fn set_dialog_info(hwnd: u64, info: u64) -> u64 {
 /// Report the dialog-state store, bounded. The paired read is reported by the
 /// one-window query; both halves are needed to tell a store that never landed
 /// from a read that never found it.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_dialog_store(hwnd: u64, info: u64, stored: bool) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static BUDGET: AtomicU32 = AtomicU32::new(0);
-    if BUDGET.fetch_add(1, Ordering::Relaxed) >= 64 { return; }
-    klog::write_raw(b"[WINDOWS-DLGINFO] op=set hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" value="); klog::write_hex_u64(info);
-    klog::write_raw(b" stored="); klog::write_hex_u64(u64::from(stored)); klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BUDGET: AtomicU32 = AtomicU32::new(0);
+        if BUDGET.fetch_add(1, Ordering::Relaxed) >= 64 { return; }
+        klog::write_raw(b"[WINDOWS-DLGINFO] op=set hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" value="); klog::write_hex_u64(info);
+        klog::write_raw(b" stored="); klog::write_hex_u64(u64::from(stored)); klog::write_raw(b"\n");
+    }
 }
 
 /// SetMDIClientInfo writes the client info to the window's pointer slot and
