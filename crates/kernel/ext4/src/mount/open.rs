@@ -265,9 +265,9 @@ impl Mount {
                 }
             }
         }
-        let system_zones = super::super::validity::build_system_zones(
+        let system_zones = super::super::validity::admit_system_zones(
             &sb, superblock_offset, &gdt_buf,
-        );
+        )?;
         let state = MountState {
             gdt_len,
             running_buffers: None,

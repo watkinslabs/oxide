@@ -31,6 +31,9 @@ pub enum GdtError {
     /// inode table has room for. Refused rather than believed — acting on it
     /// would overwrite blocks holding live inodes.
     BadItableUnused,
+    /// A bitmap or inode-table address leaves the filesystem, lies outside
+    /// its group without FLEX_BG, or overlaps another filesystem owner.
+    BadGeometry,
 }
 
 /// Decoded subset of one group descriptor.
