@@ -4,7 +4,7 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-F1655 implements the missing Linux-shaped `FS_IOC_GETFSMAP` path without a
+F1655 source `f0ca950c7` implements the missing Linux-shaped `FS_IOC_GETFSMAP` path without a
 second geometry, allocation, or device owner: syscall owns ABI/usercopy and
 LAST marking; the VFS open-operation table owns typed dispatch; ext4 reads its
 existing superblock, GDT, allocation bitmap plus in-core reservation mask, and
