@@ -41,10 +41,9 @@ pub(crate) fn decode_utf16(units: &[u16]) -> Option<String> {
 pub fn normalize_path(raw: &str) -> Option<String> {
     if raw.chars().any(|c| c == '\0') { return None; }
     let path = raw.replace('\\', "/");
-    let path = path
-        .strip_prefix("/??/")
-        .or_else(|| path.strip_prefix("/DosDevices/"))
-        .unwrap_or(&path);
+    let dos = path.strip_prefix("/??/").or_else(|| path.strip_prefix("/DosDevices/"));
+    if let Some(unix) = dos.and_then(unix_namespace_path) { return lexical_normalize(&unix); }
+    let path = dos.unwrap_or(&path);
     let path = if path.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC/")) {
         return normalize_unc(&path[4..]);
     } else if path.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/UNC/"))
@@ -65,6 +64,20 @@ pub fn normalize_path(raw: &str) -> Option<String> {
     }
     lexical_normalize(&path)
 }
+
+/// The DOS device `unix` names the Unix root: `\??\unix\etc` is `/etc`.
+/// The device is matched without case; a name it only prefixes (`unixfoo`)
+/// stays an ordinary DOS device. # C: O(path length)
+fn unix_namespace_path(dos: &str) -> Option<String> {
+    let device = dos.get(..UNIX_DEVICE.len())?;
+    if !device.eq_ignore_ascii_case(UNIX_DEVICE) { return None; }
+    let rest = &dos[UNIX_DEVICE.len()..];
+    if !rest.starts_with('/') { return None; }
+    Some(rest.into())
+}
+
+/// DOS device whose subtree is the Unix namespace.
+const UNIX_DEVICE: &str = "unix";
 
 /// Translate an NT object name that has no `RootDirectory`.  NT object
 /// attributes without a root name an absolute object, never the caller's
@@ -337,5 +350,22 @@ mod tests {
         assert_eq!(super::decode_utf16(&[0xd83d]), None);
         assert_eq!(super::decode_utf16(&[0xde00]), None);
         assert_eq!(super::decode_utf16(&[b'A' as u16, 0xd83d, b'B' as u16]), None);
+    }
+
+    /// `\??\unix\` and its `\DosDevices\` spelling name the Unix root,
+    /// which is how a typed `/` path reaches the kernel; a drive letter keeps
+    /// its own mapping and a name that only begins with `unix` is not it.
+    #[test]
+    fn unix_dos_device_names_the_unix_root() {
+        assert_eq!(normalize_path(r"\??\unix\").as_deref(), Some("/"));
+        assert_eq!(normalize_path(r"\??\unix\etc\hosts").as_deref(), Some("/etc/hosts"));
+        assert_eq!(normalize_path(r"\??\UNIX\etc").as_deref(), Some("/etc"));
+        assert_eq!(normalize_path(r"\??\unix/etc").as_deref(), Some("/etc"));
+        assert_eq!(normalize_path(r"\DosDevices\unix\usr\..\etc").as_deref(), Some("/etc"));
+        assert_eq!(normalize_absolute_path(r"\??\unix\..\..").as_deref(), Some("/"));
+        assert_eq!(normalize_absolute_path(r"\??\unixfoo\etc"), None);
+        assert_eq!(normalize_absolute_path(r"\??\unix"), None);
+        assert_eq!(normalize_path(r"\??\Z:\").as_deref(), Some("/windows/z"));
+        assert_eq!(normalize_path(r"unix\etc").as_deref(), Some("unix/etc"));
     }
 }
