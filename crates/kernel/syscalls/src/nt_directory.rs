@@ -113,6 +113,19 @@ fn resolve_object_path_mode(attributes: u64, table: &sched::nt_object::NtHandleT
     if follow_links { sched::nt_object::resolve_symbolic_links(&path).ok() } else { Some(path) }
 }
 
+/// Whether the user object attributes at `attributes` name an object. A
+/// record whose `ObjectName` is null or empty creates an unnamed object; an
+/// unreadable record answers true so the name resolution refuses it.
+/// # C: O(1)
+pub(crate) fn names_object(attributes: u64) -> bool {
+    if attributes == 0 { return false; }
+    let Ok(name) = uaccess::get_user_u64(attributes + 16) else { return true; };
+    let length = if name == 0 { 0 } else { match uaccess::get_user_u32(name) { Ok(raw) => raw as u16, Err(_) => return true } };
+    crate::nt_named_create::names_object(Some(crate::nt_named_create::Attributes {
+        length: crate::nt_named_create::OBJECT_ATTRIBUTES_BYTES, root: 0, attributes: 0,
+        name: (name != 0).then_some((name, length)) }))
+}
+
 pub(crate) fn read_name(pointer: u64) -> Option<alloc::string::String> {
     if pointer == 0 { return None; }
     let length = uaccess::get_user_u32(pointer).ok()? as usize & 0xffff;

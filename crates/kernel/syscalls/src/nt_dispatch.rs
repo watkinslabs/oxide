@@ -1056,7 +1056,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
                 if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
                 let Some(granted_access) = crate::nt_access::EVENT.grant(desired_access) else { return STATUS_INVALID_PARAMETER; };
-                if attributes != 0 {
+                if crate::nt_directory::names_object(attributes) {
                     let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
                     let (object, state) = sched::nt_object::create_event(&path, event_type == 0, initial_state != 0);
                     let flags = uaccess::get_user_u32(attributes + 24).unwrap_or(0);
@@ -1255,7 +1255,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
                     table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
                 };
-                if attributes != 0 {
+                if crate::nt_directory::names_object(attributes) {
                     let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
                     let (object, state) = sched::nt_object::publish(&path, object);
                     if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }

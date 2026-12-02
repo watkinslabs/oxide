@@ -17,9 +17,7 @@ pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 pub(crate) const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 pub(crate) const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
-pub(crate) const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 pub(crate) const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
-pub(crate) const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
 pub(crate) const STATUS_PROCESS_IS_TERMINATING: u64 = 0xc000_010a;
 
 pub(crate) const BASIC_ACCOUNTING: u32 = 1;
@@ -43,8 +41,6 @@ pub(crate) const PROCESS_ID_LIST_BYTES: usize = PROCESS_ID_LIST_HEADER + PROCESS
 pub(crate) const ASSOCIATE_COMPLETION_PORT_BYTES: usize = 16;
 pub(crate) const BASIC_LIMIT_VALID_FLAGS: u32 = 0x0000_00ff;
 pub(crate) const EXTENDED_LIMIT_VALID_FLAGS: u32 = 0x0000_7fff;
-/// x64 `OBJECT_ATTRIBUTES` size, the only `Length` admitted.
-pub(crate) const OBJECT_ATTRIBUTES_BYTES: u32 = 48;
 
 /// Status of one handle resolution, in admission order: a missing handle,
 /// then an object of another type, then rights the handle lacks. # C: O(1)
@@ -53,30 +49,6 @@ pub(crate) const fn handle_status(present: bool, kind_ok: bool, access_ok: bool)
     if !kind_ok { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     if !access_ok { return Err(STATUS_ACCESS_DENIED); }
     Ok(())
-}
-
-/// The `OBJECT_ATTRIBUTES` fields admission reads.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Attributes { pub length: u32, pub root: u64, pub attributes: u32,
-    pub name: Option<(u64, u16)> }
-
-/// Admit object attributes: a create may omit them, an open may not; the
-/// length must be the x64 record's; a name buffer is WCHAR-aligned and its
-/// length whole WCHARs; a root directory needs a name. # C: O(1)
-pub(crate) fn admit_attributes(attributes: Option<Attributes>, open: bool) -> Result<(), u64> {
-    let Some(a) = attributes else { return if open { Err(STATUS_INVALID_PARAMETER) } else { Ok(()) }; };
-    if a.length != OBJECT_ATTRIBUTES_BYTES { return Err(STATUS_INVALID_PARAMETER); }
-    match a.name {
-        Some((buffer, _)) if buffer & 1 != 0 => Err(STATUS_DATATYPE_MISALIGNMENT),
-        Some((_, length)) if length & 1 != 0 => Err(STATUS_OBJECT_NAME_INVALID),
-        None if a.root != 0 => Err(STATUS_OBJECT_NAME_INVALID),
-        _ => Ok(()),
-    }
-}
-
-/// Whether the attributes name an object (a present, non-empty name). # C: O(1)
-pub(crate) fn names_object(attributes: Option<Attributes>) -> bool {
-    attributes.and_then(|a| a.name).is_some_and(|(_, length)| length != 0)
 }
 
 /// What one `NtSetInformationJobObject` call asks for.

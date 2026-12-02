@@ -22,21 +22,6 @@ fn the_job_access_mapping_grants_every_job_right_to_all_access() {
 }
 
 #[test]
-fn attributes_are_optional_for_create_and_checked_in_order() {
-    let named = Attributes { length: OBJECT_ATTRIBUTES_BYTES, name: Some((0x1000, 8)), ..Default::default() };
-    assert_eq!(admit_attributes(None, false), Ok(()));
-    assert_eq!(admit_attributes(None, true), Err(STATUS_INVALID_PARAMETER));
-    assert_eq!(admit_attributes(Some(Attributes { length: 40, ..named }), false), Err(STATUS_INVALID_PARAMETER));
-    assert_eq!(admit_attributes(Some(Attributes { name: Some((0x1001, 7)), ..named }), false), Err(STATUS_DATATYPE_MISALIGNMENT));
-    assert_eq!(admit_attributes(Some(Attributes { name: Some((0x1000, 7)), ..named }), false), Err(STATUS_OBJECT_NAME_INVALID));
-    assert_eq!(admit_attributes(Some(Attributes { name: None, root: 4, ..named }), false), Err(STATUS_OBJECT_NAME_INVALID));
-    assert_eq!(admit_attributes(Some(named), true), Ok(()));
-    assert!(names_object(Some(named)));
-    assert!(!names_object(Some(Attributes { name: Some((0x1000, 0)), ..named })));
-    assert!(!names_object(None));
-}
-
-#[test]
 fn set_classes_need_their_exact_record_sizes() {
     assert_eq!(set_request(EXTENDED_LIMIT, 144), Ok(SetRequest::Limits { extended: true }));
     assert_eq!(set_request(EXTENDED_LIMIT, 64), Err(STATUS_INVALID_PARAMETER));

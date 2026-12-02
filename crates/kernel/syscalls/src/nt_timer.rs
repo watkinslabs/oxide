@@ -37,7 +37,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             if timer_type > 1 { return Some(STATUS_INVALID_PARAMETER); }
             let Some(granted_access) = TIMER.grant(desired_access) else { return Some(STATUS_INVALID_PARAMETER); };
             let object = table.new_timer(timer_type == 0);
-            if attributes != 0 {
+            if crate::nt_directory::names_object(attributes) {
                 let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return Some(STATUS_INVALID_PARAMETER); };
                 let (object, state) = sched::nt_object::publish(&path, object);
                 if state == sched::nt_object::NamedObjectState::TypeMismatch { return Some(STATUS_OBJECT_TYPE_MISMATCH); }
