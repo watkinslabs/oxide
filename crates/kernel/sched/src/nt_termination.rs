@@ -6,6 +6,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// One-way completion published when a task enters its terminal state.
 pub struct NtTermination {
     completed: AtomicBool,
+    /// The thread's NT exit code (`nt_exit`).
+    pub exit_code: crate::nt_exit::ThreadExitCode,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: crate::live::WaitList,
     /// Wait blocks of multi-object waits naming this task.
@@ -20,6 +22,7 @@ impl NtTermination {
     pub const fn new() -> Self {
         Self {
             completed: AtomicBool::new(false),
+            exit_code: crate::nt_exit::ThreadExitCode::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: crate::live::WaitList::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
@@ -54,6 +57,11 @@ impl NtTermination {
 
     /// Test whether the task has reached its terminal state. # C: O(1)
     pub fn is_complete(&self) -> bool { self.completed.load(Ordering::Acquire) }
+
+    /// Exit code a thread query reports; `None` while the thread runs. # C: O(1)
+    pub fn reported_exit_code(&self) -> Option<u32> {
+        self.is_complete().then(|| self.exit_code.get().unwrap_or(0))
+    }
 
     /// Wait for task termination with native NT timeout semantics. # C: O(N_wakeups)
     /// # SAFETY: caller is process context and retains the task identity.

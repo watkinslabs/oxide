@@ -52,7 +52,7 @@ fn produce(record: Record, cur: &Task, target: &Task) -> (Vec<u8>, Option<u64>) 
     let affinity = target.affinity_snapshot().low_word() & system_affinity();
     let bytes: Vec<u8> = match record {
         Record::Basic => {
-            let exit = group.group_exit_status().map_or(records::STILL_ACTIVE, |code| code as u32);
+            let exit = group.nt_exit_code.get().unwrap_or(records::STILL_ACTIVE);
             records::process_basic(exit, target.nt_peb(), affinity, config.base_priority as i32,
                 target.tgid.load(Ordering::Acquire) as u64, target.parent_tid.load(Ordering::Acquire) as u64).to_vec()
         }

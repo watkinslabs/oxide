@@ -6,7 +6,7 @@ use alloc::{string::String, vec, vec::Vec};
 use elf_load::pe_loader::{ImportResolver, PeExportModule, PeExportRef, PeGraphResolver};
 use super::STATUS_INVALID_PARAMETER;
 #[cfg(target_arch = "x86_64")]
-use super::{LDR_LOAD_LIST_OFFSET, LIST_LINK_OFFSET, MAX_MODULE_SCAN, MODULE_BASE_NAME_OFFSET, MODULE_BASE_OFFSET, PEB_LDR_OFFSET, STATUS_DLL_NOT_FOUND, STATUS_SUCCESS, TEB_PEB_OFFSET};
+use super::{LDR_LOAD_LIST_OFFSET, MODULE_BASE_NAME_OFFSET, MODULE_BASE_OFFSET, PEB_LDR_OFFSET, STATUS_DLL_NOT_FOUND, STATUS_SUCCESS, TEB_PEB_OFFSET};
 
 #[cfg(target_arch = "aarch64")]
 const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
@@ -314,14 +314,10 @@ fn existing_module(peb: u64, wanted: &[u8]) -> Option<u64> {
     let ldr = super::read_u64(peb.checked_add(PEB_LDR_OFFSET)?);
     if ldr == 0 { return None; }
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let mut entry = super::read_u64(head);
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let name = super::read_module_name(entry.checked_add(MODULE_BASE_NAME_OFFSET)?);
-        if pe::loader_name::matches_utf16(wanted, &name) { return Some(super::read_u64(entry.checked_add(MODULE_BASE_OFFSET)?)); }
-        entry = super::read_u64(entry.checked_add(LIST_LINK_OFFSET)?);
-    }
-    None
+    let entry = crate::nt_ldr_list::find_module(head, super::read_u64_checked, |entry| {
+        entry.checked_add(MODULE_BASE_NAME_OFFSET).is_some_and(|name| pe::loader_name::matches_utf16(wanted, &super::read_module_name(name)))
+    })?;
+    Some(super::read_u64(entry.checked_add(MODULE_BASE_OFFSET)?))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -330,16 +326,10 @@ fn loaded_module(peb: u64, wanted: &[u8]) -> bool {
     let ldr = super::read_u64(ldr_address);
     if ldr == 0 { return false; }
     let Some(head) = ldr.checked_add(LDR_LOAD_LIST_OFFSET) else { return false; };
-    let mut entry = super::read_u64(head);
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
+    crate::nt_ldr_list::find_module(head, super::read_u64_checked, |entry| {
         let Some(name_address) = entry.checked_add(MODULE_BASE_NAME_OFFSET) else { return false; };
-        let wide = super::read_module_name(name_address);
-        if narrow_name(&wide).map(|name| pe::loader_name::matches_ascii(wanted, &name)).unwrap_or(false) { return true; }
-        let Some(link_address) = entry.checked_add(LIST_LINK_OFFSET) else { return false; };
-        entry = super::read_u64(link_address);
-    }
-    false
+        narrow_name(&super::read_module_name(name_address)).is_some_and(|name| pe::loader_name::matches_ascii(wanted, &name))
+    }).is_some()
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -347,11 +337,10 @@ fn loaded_exports<'a>(peb: u64, catalog: &'a pe::catalog::ModuleCatalog) -> Resu
     let ldr = super::read_u64(peb.checked_add(PEB_LDR_OFFSET).ok_or(STATUS_INVALID_PARAMETER)?);
     if ldr == 0 { return Err(STATUS_DLL_NOT_FOUND); }
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET).ok_or(STATUS_INVALID_PARAMETER)?;
-    let mut entry = super::read_u64(head);
     let mut exports = Vec::new();
     let mut ntdll = 0;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
+    let mut failed = None;
+    let mut visit = |entry: u64| -> Result<(), u64> {
         let name_address = entry.checked_add(MODULE_BASE_NAME_OFFSET).ok_or(STATUS_INVALID_PARAMETER)?;
         let wide = super::read_module_name(name_address);
         let narrow = narrow_name(&wide).ok_or(STATUS_INVALID_PARAMETER)?;
@@ -361,8 +350,11 @@ fn loaded_exports<'a>(peb: u64, catalog: &'a pe::catalog::ModuleCatalog) -> Resu
             let image = pe::parse(&module.blob).map_err(|_| STATUS_INVALID_PARAMETER)?;
             exports.push(PeExportModule { name: &module.name, image, base });
         }
-        entry = super::read_u64(entry.checked_add(LIST_LINK_OFFSET).ok_or(STATUS_INVALID_PARAMETER)?);
-    }
+        Ok(())
+    };
+    // Every entry is visited; an entry that cannot be read stops the walk with its status.
+    crate::nt_ldr_list::find_module(head, super::read_u64_checked, |entry| visit(entry).map_err(|status| failed = Some(status)).is_err());
+    if let Some(status) = failed { return Err(status); }
     if ntdll == 0 { return Err(STATUS_DLL_NOT_FOUND); }
     Ok((exports, ntdll))
 }
