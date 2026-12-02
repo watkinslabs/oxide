@@ -117,3 +117,38 @@ fn external_journal_uuid_mismatch_is_rejected_before_mount_publication() {
     assert!(Mount::open_with_options(filesystem, false, &mut ctx, false).is_err());
     assert!(block::registry::unregister(NAME), "failed open releases its temporary claim");
 }
+
+#[test]
+fn fsmap_reports_external_log_on_its_canonical_claimed_device() {
+    const NAME: &str = "ext4-external-journal-fsmap";
+    const DATA_DEV: u32 = 0x00ff_fffe;
+    let (filesystem, journal, maxlen) = fixture();
+    assert_ne!(block::registry::register(NAME, journal), 0);
+    let defaults = Mount::behaviour_from_device(&*filesystem).unwrap();
+    let mut ctx = crate::mount_opts::parse_data(
+        "journal_path=/dev/ext4-external-journal-fsmap", defaults,
+    ).unwrap();
+    let mount = Mount::open_with_options(filesystem, false, &mut ctx, false).unwrap();
+    let journal_dev = match &mount.journal_backing {
+        crate::mount::JournalBacking::External { claim, .. } => claim.dev_t(),
+        _ => panic!("external journal backing"),
+    };
+    let request = vfs::file_ops::FsmapRequest { count: u32::MAX,
+        high: vfs::file_ops::FsmapKey { device: u32::MAX, flags: u32::MAX,
+            physical: u64::MAX, owner: u64::MAX, offset: u64::MAX,
+            length: u64::MAX }, ..Default::default() };
+    let mut records = Vec::new();
+    let summary = crate::rootfs::fsmap::getfsmap_mount(
+        &mount, DATA_DEV, &request, &mut |record| { records.push(record); Ok(true) })
+        .expect("getfsmap with external journal");
+    assert!(summary.complete);
+    assert!(records.windows(2).all(|pair| pair[0].device <= pair[1].device));
+    let log_owner = (u64::from(b'X') << 32) | 2;
+    let log = records.iter().find(|record| record.owner == log_owner)
+        .expect("external log record");
+    assert_eq!(log.device, journal_dev);
+    assert_eq!(log.physical, EXTERNAL_START as u64 * BS as u64);
+    assert_eq!(log.length, u64::from(maxlen) * BS as u64);
+    drop(mount);
+    assert!(block::registry::unregister(NAME));
+}

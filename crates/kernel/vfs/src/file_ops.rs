@@ -1,15 +1,5 @@
-// `file_operations` (Linux `struct file_operations`) per `16§2` — the per-open
-// DATA-PATH vtable hung off a `struct Inode` as `i_fop`. Split out of the old
-// god-trait `Inode`: an inode is now CONCRETE state (`inode.rs`) plus two
-// behaviour vtables, `i_op` ([`crate::inode_ops::InodeOps`]) for the
-// namespace/metadata ops and `i_fop` (here) for read/write/poll/iterate.
-//
-// Every method takes `&self` (the ops object, usually a ZST or a small shared
-// driver state) AND `inode: &Inode` (the concrete inode the op acts on), so one
-// `Arc<dyn FileOps>` instance serves every inode of a backend without per-inode
-// closures. Default bodies are the Linux "no f_op installed" behaviour
-// (`EISDIR` on a directory read, `EINVAL` otherwise; always-ready poll), so a
-// backend overrides only what it implements.
+// `file_operations` per `16§2`: one shared behavior table receives the concrete
+// inode/file and defaults to Linux's absent-operation behavior.
 //
 // Module manifest:
 //   ioctl.rs  — `unlocked_ioctl` command/reply shapes.
@@ -17,6 +7,7 @@
 //               `SEEK_HOLE`/`SEEK_DATA` selector.
 //   stream.rs — the default vectored-write engine backends reuse.
 //   direct.rs — the queued direct-transfer shapes (`DirectIo`, `DirectSubmit`).
+//   fsmap.rs  — typed filesystem reverse-map request/record shapes.
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -29,7 +20,9 @@ use crate::types::{FileType, KResult, VfsError};
 
 mod ioctl;
 pub use ioctl::{FileIoctlCmd, FileIoctlReply, IoctlIntCmd};
-
+mod fsmap;
+pub use fsmap::{FsmapKey, FsmapRecord, FsmapRequest, FsmapSummary,
+    FMH_OF_DEV_T, FMR_OF_LAST, FMR_OF_SPECIAL_OWNER};
 mod dir;
 pub use dir::{DirContext, DirEmit, HoleOrData};
 #[cfg(feature = "debug-getdents")]
@@ -224,19 +217,8 @@ pub trait FileOps: Send + Sync {
     /// # C: O(1)
     fn can_poll(&self, file: &File) -> bool { self.poll_subscribers(file).is_some() }
 
-    /// `f_op->iopoll` — reap completions this description's backend has ALREADY
-    /// finished, without waiting.
-    ///
-    /// `None` is Linux's `f_op->iopoll == NULL`: this description has no
-    /// completion-polling operation, so a caller whose whole model is a polled
-    /// ring (io_uring `IORING_SETUP_IOPOLL`) must refuse it rather than spin on
-    /// something that will never report. `Some(n)` means the backend WAS polled
-    /// and reaped `n` completions — `Some(0)` is "none ready right now", which
-    /// is a different answer and must not be folded into `None`.
-    ///
-    /// Default `None`: a backend claims pollability, never inherits it. The
-    /// failure mode of the other default is a poll loop that never completes
-    /// and no indication of why. # C: backend-dependent
+    /// `f_op->iopoll`: `None` means no polling operation; `Some(0)` means a
+    /// supported poll found no completion. Backends must opt in. # C: backend
     fn iopoll(&self, _file: &File) -> Option<usize> { None }
 
     /// `f_op->iopoll != NULL` — does this description have a completion-polling
@@ -290,6 +272,12 @@ pub trait FileOps: Send + Sync {
     ) -> KResult<FileIoctlReply> {
         Err(VfsError::Enotty)
     }
+
+    /// Filesystem-wide `FS_IOC_GETFSMAP`. `emit` returns false when the caller's
+    /// record array is full; that is successful pagination, not an error.
+    /// # C: filesystem dependent
+    fn getfsmap(&self, _file: &File, _request: &FsmapRequest,
+        _emit: &mut dyn FnMut(FsmapRecord) -> KResult<bool>) -> KResult<FsmapSummary> { Err(VfsError::Enotty) }
 
     /// `MAP_SHARED` page-cache frame for page-aligned file offset `off`. Default
     /// forwards through the inode's `i_mapping` (one per-inode address space);
