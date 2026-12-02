@@ -10,7 +10,10 @@ pub const ICON_BIG: u64 = 1;
 pub const ICON_SMALL2: u64 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct WindowIcons { pub big: u64, pub small: u64, pub small2: u64 }
+pub struct WindowIcons { pub big: u64, pub small: u64, pub small2: u64,
+    /// The display was handed this window's icons: a top level that set one,
+    /// or that has been shown. A child never holds them.
+    pub published: bool }
 
 /// What installing one icon asks the caller to do besides storing the record:
 /// destroy the derived small icon it dropped (`release`), then derive a new
@@ -92,6 +95,25 @@ impl WindowManager {
         let mut icons = self.icons.get(id);
         icons.small2 = icon;
         self.icons.set(id, icons);
+    }
+
+    /// Record whether the display holds one window's icons, as an icon
+    /// installation on a top level (true) or a child (false) does.
+    /// # C: O(N_icon_entries)
+    pub fn set_icons_published(&mut self, id: WindowId, published: bool) {
+        let mut icons = self.icons.get(id);
+        icons.published = published;
+        self.icons.set(id, icons);
+    }
+
+    /// The showing of a top level whose icons the display does not hold yet:
+    /// marks them held and answers true, so they are published exactly once
+    /// unless an icon installation replaces them. # C: O(N_icon_entries)
+    pub fn claim_icon_publication(&mut self, id: WindowId) -> bool {
+        let icons = self.icons.get(id);
+        if icons.published { return false; }
+        self.set_icons_published(id, true);
+        true
     }
 
     /// # C: O(N_windows + N_icon_entries)
