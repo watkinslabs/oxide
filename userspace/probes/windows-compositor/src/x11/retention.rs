@@ -9,6 +9,7 @@ use super::{Backend,BackendError,Frame,Rect,Window};
 /// extent, or one too large to retain, keeps nothing: the window repaints.
 /// # C: O(width * height)
 pub(super) fn set_extent(window:&mut Window,width:u32,height:u32){
+    if (window.width,window.height)!=(width,height){window.committed=false;}
     (window.width,window.height)=(width,height);
     if width==0||height==0{window.surface=None;return;}
     if window.surface.as_mut().is_some_and(|s|s.resize(width,height).is_err()){window.surface=None;}

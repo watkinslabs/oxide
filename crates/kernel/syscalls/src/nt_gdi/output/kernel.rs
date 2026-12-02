@@ -1,5 +1,5 @@
 // One bounded process-output pass; GUI/GDI locks never cross transport waits.
-use super::{flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
+use super::{commit_owed,flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
 use super::super::{GDI,Arc,STATUS_SUCCESS};
 use super::transport::submit_frame;
 const STATUS_PENDING:u64=0x103;
@@ -22,6 +22,7 @@ pub(crate) fn submit_prepared_for_current(prepared:Result<PreparedFrame,u64>)->u
         let mut entries=GDI.lock();
         if let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group)){
             entry.state.finish_output(token,presented);
+            if presented{entry.output_pump.sent(token.hwnd);}
             retained=entry.state.pending_output(token.hwnd,token.dc).is_some();
         }
     });
@@ -45,7 +46,7 @@ pub(crate) fn flush_pending_for_current(idle:bool){
         let mut entries=GDI.lock();
         let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group))else{return;};
         if !entry.output_pump.allow(idle,timekeeper::monotonic_ns()){return;}
-        let Ok(tokens)=entry.state.pending_outputs()else{return;};tokens
+        entry.state.pending_outputs().unwrap_or_default()
     };
     for candidate in candidates{
         // Window liveness belongs to GUI; hidden windows retain frames without mapping.
@@ -65,7 +66,20 @@ pub(crate) fn flush_pending_for_current(idle:bool){
             let mut entries=GDI.lock();
             if let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group)){
                 entry.state.finish_output(token,presented);
+                if presented{entry.output_pump.sent(token.hwnd);}
             }
         });
     }
+    if !idle{return;}
+    // The thread is going idle: its paint burst is over, and every window it
+    // sent output for is now a complete picture on the display's side.
+    let owed={
+        let mut entries=GDI.lock();
+        let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group))else{return;};
+        entry.output_pump.take_owed()
+    };
+    let refused=commit_owed(idle,owed,|hwnd|crate::nt_window::window_rect_for_current(hwnd).is_some(),|record|submit_frame(Ok(record))==STATUS_SUCCESS);
+    if refused.is_empty(){return;}
+    let mut entries=GDI.lock();
+    if let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group)){entry.output_pump.restore_owed(refused);}
 }
