@@ -109,7 +109,7 @@ pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DI
 mod pen;
 pub use pen::{Pen, PenRasterState, DashPattern, TYPE_PEN, DEFAULT_DC_PEN_HANDLE, admit_ext_pen, ExtPenRequest,
     PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES};
-pub use handles::{FIRST_DYNAMIC_SLOT, SLOT_LIMIT, SLOT_MASK, TYPE_DC, TYPE_FONT};
+pub use handles::{FIRST_DYNAMIC_SLOT, HANDLE_TYPE_MASK, SLOT_LIMIT, SLOT_MASK, TYPE_DC, TYPE_ENHMETADC, TYPE_FONT, TYPE_MEMDC};
 pub use text_state::{TextAttribute, TextAttributes, TextState};
 
 const DEFAULT_HEIGHT: i32 = 16;
@@ -148,7 +148,7 @@ impl Default for PathState {
 
 
 #[derive(Debug, PartialEq)]
-struct DeviceContext { width: i32, height: i32, attr: DcAttr, font: Option<u32>, brush: Option<u32>, dc_brush_color: u32, pen: u32, dc_pen_color: u32, text: TextAttributes, clip: Option<crate::win32_window::PaintRegion>, meta_clip: Option<crate::win32_window::PaintRegion>, paths: PathState, paint_clip: Option<crate::win32_window::PaintRegion>, pixels: Vec<u32>, lease: Option<DcLease>, pending_output: PendingOutput, saved: Vec<SavedDc>, palette: Option<u32>, bitmap: Option<u32>, memory: bool, justification: (i32, i32) }
+struct DeviceContext { width: i32, height: i32, attr: DcAttr, font: Option<u32>, brush: Option<u32>, dc_brush_color: u32, pen: u32, dc_pen_color: u32, text: TextAttributes, clip: Option<crate::win32_window::PaintRegion>, meta_clip: Option<crate::win32_window::PaintRegion>, paths: PathState, paint_clip: Option<crate::win32_window::PaintRegion>, pixels: Vec<u32>, lease: Option<DcLease>, pending_output: PendingOutput, saved: Vec<SavedDc>, palette: Option<u32>, bitmap: Option<u32>, justification: (i32, i32) }
 
 
 pub struct GdiManager { next: u32, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u32, FontRecord)>, brushes: Vec<(u32, Brush)>, bitmaps: Vec<(u32, Bitmap)>, pens: Vec<(u32, Pen)>, system_brushes: SystemBrushes, system_pens: SystemPens, window_dcs: Vec<(u32, u32)>, regions: Vec<(u32, crate::win32_window::PaintRegion)>, client_objs: Vec<u32>, palettes: Vec<(u32, Palette)>, system_palette_use: u32, primary_palette: Option<u32>, last_realized_palette: Option<u32>, menu_face: Option<(u32, Font)>,
@@ -168,9 +168,7 @@ impl GdiManager {
     /// Create a memory device context with bounded positive dimensions. # C: O(1)
     pub fn create_dc(&mut self, width: i32, height: i32) -> Result<u32, GdiError> {
         if width <= 0 || height <= 0 { return Err(GdiError::InvalidDimensions); }
-        let handle = self.create_storage_dc(width, height)?;
-        if let Some((_, state)) = self.dcs.iter_mut().find(|(id, _)| *id == handle) { state.memory = true; }
-        Ok(handle)
+        self.create_storage_dc(width, height, DcKind::Memory)
     }
 
     /// A display device context spans real device pixels and selects no
@@ -178,26 +176,14 @@ impl GdiManager {
     /// with it takes the device's depth. # C: O(1)
     pub fn create_display_dc(&mut self, width: i32, height: i32) -> Result<u32, GdiError> {
         if width <= 0 || height <= 0 { return Err(GdiError::InvalidDimensions); }
-        let dc = self.create_storage_dc(width, height)?;
-        self.set_dc_kind(dc, DcKind::Display)?;
-        Ok(dc)
+        self.create_storage_dc(width, height, DcKind::Display)
     }
 
     /// Create an enhanced-metafile device context. It records rather than
     /// rasterises, so it owns no surface; its capabilities come from the
     /// display the reference device context names. # C: O(1)
     pub fn create_metafile_dc(&mut self) -> Result<u32, GdiError> {
-        let dc = self.create_storage_dc(0, 0)?;
-        self.set_dc_kind(dc, DcKind::EnhMetafile)?;
-        Ok(dc)
-    }
-
-    /// Record what a device context draws on; the object owner sets it once at
-    /// creation. # C: O(N_objects)
-    pub fn set_dc_kind(&mut self, dc: u32, kind: DcKind) -> Result<(), GdiError> {
-        let (_, state) = self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
-        state.attr.kind = kind;
-        Ok(())
+        self.create_storage_dc(0, 0, DcKind::EnhMetafile)
     }
 
     /// Return the stable display DC associated with one canonical HWND. # C: O(N_windows)
@@ -207,8 +193,7 @@ impl GdiManager {
             return Ok(dc);
         }
         self.window_dcs.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
-        let dc = self.create_storage_dc(width, height)?;
-        self.set_dc_kind(dc, DcKind::Display)?;
+        let dc = self.create_storage_dc(width, height, DcKind::Display)?;
         self.window_dcs.push((hwnd, dc));
         Ok(dc)
     }

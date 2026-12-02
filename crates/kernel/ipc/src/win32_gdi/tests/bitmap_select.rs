@@ -116,3 +116,27 @@ fn disabled_label_mask_sequence_selects_draws_blends_and_restores() {
     assert_eq!(gdi.delete_object(mask), Ok(()));
     assert!(!gdi.contains_object(mask));
 }
+
+/// Depth of what a memory context renders into: the stock monochrome bitmap
+/// before any selection, then the selected bitmap's. Other contexts have none.
+#[test]
+fn a_memory_context_reports_the_depth_of_the_surface_it_selected() {
+    use crate::win32_gdi::{DibHeader, Rgb, BI_RGB, DIB_RGB_COLORS};
+    let mut gdi = GdiManager::new();
+    let memory = gdi.create_dc(2, 2).unwrap();
+    assert_eq!(gdi.memory_dc_surface_bpp(memory), Ok(Some(1)));
+    let mut bytes = [0u8; 40];
+    bytes[0..4].copy_from_slice(&40u32.to_le_bytes()); bytes[4..8].copy_from_slice(&2i32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&2i32.to_le_bytes()); bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&8u16.to_le_bytes()); bytes[16..20].copy_from_slice(&BI_RGB.to_le_bytes());
+    let table = [Rgb { red: 0, green: 0, blue: 0 }];
+    let eight = gdi.create_dib_section(DibHeader::parse(&bytes).unwrap(), DIB_RGB_COLORS, &table, [0; 3]).unwrap();
+    gdi.select_bitmap(memory, eight).unwrap();
+    assert_eq!(gdi.memory_dc_surface_bpp(memory), Ok(Some(8)));
+    let deep = gdi.create_bitmap(2, 2, 1, 32, None).unwrap();
+    gdi.select_bitmap(memory, deep).unwrap();
+    assert_eq!(gdi.memory_dc_surface_bpp(memory), Ok(Some(32)));
+    let window = gdi.acquire_window_dc(5, 4, 4).unwrap();
+    assert_eq!(gdi.memory_dc_surface_bpp(window), Ok(None));
+    assert_eq!(gdi.memory_dc_surface_bpp(0x99), Err(GdiError::NoSuchObject));
+}

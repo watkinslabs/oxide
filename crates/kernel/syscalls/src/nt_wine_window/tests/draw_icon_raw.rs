@@ -107,3 +107,10 @@ fn an_alpha_frame_composites_source_over_at_full_constant_alpha() {
     assert_eq!(blend.apply(0x0000_0000, 0x0012_3456, true), 0x0012_3456);
     assert_eq!(blend.apply(0xff11_2233, 0x00ab_cdef, true), 0xff11_2233);
 }
+
+#[test]
+fn the_alpha_pass_skips_a_palettised_memory_destination() {
+    assert!(alpha_blend_admitted(None));
+    for bpp in [1, 4, 8] { assert!(!alpha_blend_admitted(Some(bpp)), "{bpp}"); }
+    for bpp in [16, 24, 32] { assert!(alpha_blend_admitted(Some(bpp)), "{bpp}"); }
+}

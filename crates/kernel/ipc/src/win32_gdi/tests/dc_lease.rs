@@ -224,3 +224,22 @@ fn ending_paint_coverage_preserves_owned_dc_attributes_and_restores_visible_draw
         assert_eq!(g.dc_backing_surface(dc).unwrap().2[3*9+3],0x445566);
     }
 }
+
+/// A leased window context is a display context: its handle carries the plain
+/// DC type, it selects no bitmap, and a bitmap compatible with it takes the
+/// device's own planes and depth. A created context carries the memory type.
+#[test]
+fn a_leased_window_context_is_a_display_context_by_its_handle_type() {
+    use crate::win32_gdi::{DcKind, HANDLE_TYPE_MASK, TYPE_DC, TYPE_MEMDC};
+    let mut g = GdiManager::new(); let backing = g.acquire_window_dc(7, 9, 10).unwrap();
+    let lease = g.acquire_dc_lease(request(backing)).unwrap();
+    assert_eq!(lease & HANDLE_TYPE_MASK, TYPE_DC);
+    assert_eq!(g.dc_kind(lease), Ok(DcKind::Display));
+    let bitmap = g.create_bitmap(2, 2, 1, 1, None).unwrap();
+    assert_eq!(g.select_bitmap(lease, bitmap), Err(GdiError::NoSuchObject));
+    let compatible = g.create_compatible_bitmap(lease, 3, 3, 1, 32).unwrap();
+    assert_eq!(g.bitmap(compatible).map(|b| b.bpp), Ok(32));
+    let memory = g.create_dc(2, 2).unwrap();
+    assert_eq!((memory & HANDLE_TYPE_MASK, g.dc_kind(memory)), (TYPE_MEMDC, Ok(DcKind::Memory)));
+    assert_eq!(g.select_bitmap(memory, bitmap), Ok(crate::win32_gdi::DEFAULT_BITMAP_HANDLE));
+}

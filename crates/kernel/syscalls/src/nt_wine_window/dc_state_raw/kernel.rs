@@ -1,7 +1,7 @@
 //! Kernel binding: the canonical owner answers, then results reach user memory.
 use super::{Call, MAX_ARGUMENTS, argument_count, failure};
 use crate::nt_gdi::dc_state::{publish_new, retire, with_state};
-use ipc::win32_gdi::{DcKind, Rect, GDI_ERROR};
+use ipc::win32_gdi::{Rect, GDI_ERROR};
 
 /// Four little-endian LONG fields.
 const RECT_BYTES: usize = 16;
@@ -58,7 +58,7 @@ fn execute(ordinal: u64, call: Call) -> u64 {
         }
         Call::CreateMetafileDc => match with_state(|state| state.create_metafile_dc()) {
             Err(_) => 0,
-            Ok(handle) => match publish_new(handle, |state| { state.set_dc_kind(handle, DcKind::EnhMetafile)?; state.delete_object(handle) }) {
+            Ok(handle) => match publish_new(handle, |state| state.delete_object(handle)) {
                 Ok(()) => u64::from(handle), Err(_) => 0 },
         },
         Call::ExtCreatePen { style, width, brush_style, color, style_count, style_bits } => {
