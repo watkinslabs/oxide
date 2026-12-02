@@ -70,7 +70,7 @@ fn connection_outlives_its_binder_until_the_desktop_last_process_detaches() {
     let gone = exit(&reg, &winhlp);
     assert_eq!(gone.len(), 1); assert!(Arc::ptr_eq(&gone[0], &conn));
     assert!(conn.retired.load(Ordering::Acquire)); assert_eq!(users(&d), 0);
-    assert_eq!(reg.serving(&create_child(&winhlp, 41103)).err(), Some(TransportError::Disconnected));
+    assert_eq!(reg.serving(&create_child(&winhlp, 41103)).err(), Some(TransportError::NoDisplay));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn unrelated_exit_and_foreign_desktop_leave_the_connection_alone() {
     let notepad = group(41300); attach(&notepad, &ours);
     let conn = bind(&reg, &notepad);
     let other = group(41301); attach(&other, &theirs);
-    assert_eq!(reg.serving(&other).err(), Some(TransportError::Disconnected));
+    assert_eq!(reg.serving(&other).err(), Some(TransportError::NoDisplay));
     // The foreign desktop's last process leaving retires nothing here.
     assert!(exit(&reg, &other).is_empty()); assert_eq!(users(&theirs), 0);
     assert!(serves(&reg, &conn, &notepad)); assert!(!conn.retired.load(Ordering::Acquire));
@@ -98,9 +98,9 @@ fn unconnected_chain_and_unattached_process_reach_nothing() {
     let reg = Registry::new();
     let lone = group(41010); attach(&lone, &desktop(10));
     let other = group(41011); attach(&other, &desktop(20)); bind(&reg, &other);
-    assert_eq!(reg.serving(&create_child(&lone, 41012)).err(), Some(TransportError::Disconnected));
-    assert_eq!(reg.serving(&group(41013)).err(), Some(TransportError::Disconnected));
-    assert_eq!(Registry::<Conn>::new().serving(&create_child(&other, 41014)).err(), Some(TransportError::Disconnected));
+    assert_eq!(reg.serving(&create_child(&lone, 41012)).err(), Some(TransportError::NoDisplay));
+    assert_eq!(reg.serving(&group(41013)).err(), Some(TransportError::NoDisplay));
+    assert_eq!(Registry::<Conn>::new().serving(&create_child(&other, 41014)).err(), Some(TransportError::NoDisplay));
 }
 
 #[test]
@@ -124,4 +124,13 @@ fn inbound_record_goes_to_the_window_holder_only_on_the_same_connection() {
     // Binder gone: a window its desktop's child holds still gets the record.
     assert!(event_target(None, Some(child.clone()), |_| true).is_some_and(|g| Arc::ptr_eq(&g, &child)));
     assert!(event_target(None, None, |_| true).is_none());
+}
+
+#[test]
+fn desktop_no_connection_serves_is_the_null_display_driver() {
+    // Machine setup runs on a desktop no display ever bound: it is served by
+    // the null driver, not refused as a lost connection.
+    let reg = Registry::<Conn>::new(); let setup = group(41400); attach(&setup, &desktop(80));
+    let error = reg.serving(&setup).err().unwrap();
+    assert_eq!(error, TransportError::NoDisplay); assert!(error.null_driver());
 }
