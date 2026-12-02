@@ -42,7 +42,7 @@ pub use registry::{
     raw_input_dropped, take_raw_input,
     install, install_handle, install_and_publish, install_and_publish_handle,
     name_of, publish_evdev, push_evdev_event, remove_device,
-    set_evdev_hooks, set_native_key_hook, native_key_sink_installed, set_native_rel_hook, dispatch_native_key_event,
+    set_evdev_hooks, set_native_key_hook, set_native_key_focus, native_key_focus, set_native_rel_hook, dispatch_native_key_event,
     dispatch_native_rel_event, set_native_mouse_hook, dispatch_native_mouse_event,
     set_output_hook, unpublish_evdev, CapBitmap, EvdevHooks,
     NativeKeyHook, NativeRelHook, NativeMouseHook,

@@ -76,7 +76,12 @@ fn submit(event: Event) -> bool {
     admitted
 }
 
-pub(super) fn key(code: u16, pressed: bool, repeat: bool) -> bool { submit(Event::Key { code, pressed, repeat }) }
+/// A press is admitted only while a focused native owner holds the keyboard, so
+/// the VT and NT never both take it; a release always follows its press.
+pub(super) fn key(code: u16, pressed: bool, repeat: bool) -> bool {
+    if pressed && !input::native_key_focus() { return false; }
+    submit(Event::Key { code, pressed, repeat })
+}
 pub(super) fn mouse(ty: u16, code: u16, value: i32) -> bool { submit(Event::Mouse { ty, code, value }) }
 
 fn drain(_: usize) {
