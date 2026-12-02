@@ -47,5 +47,14 @@ fn publish(path: &str, object: Arc<NtObject>, kind: NtObjectType) -> Result<(Arc
     Ok((object,NamedObjectState::Created))
 }
 
+/// Remove a closing desktop's name so no process can open it again; holders
+/// of the object keep it. False when it had no name. # C: O(namespace)
+pub fn unlink_desktop(object: &NtObject) -> bool {
+    if object.kind() != NtObjectType::Desktop { return false; }
+    let mut namespace = OBJECT_NAMESPACE.lock(); seed(&mut namespace);
+    let Some(index) = namespace.objects.iter().position(|entry| core::ptr::eq(entry.object.as_ref(), object)) else { return false; };
+    let _ = namespace.objects.remove(index); true
+}
+
 #[cfg(test)]
 #[path="desktop/tests.rs"] mod tests;

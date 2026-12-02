@@ -9,7 +9,7 @@ impl WindowManager {
     /// A window owner drawing handles from one block of the system-wide
     /// handle space. A block beyond the space names nothing and is refused
     /// by falling back to no capacity at all. # C: O(1)
-    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), next_atom: 1, classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new() } }
+    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), next_atom: 1, classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default() } }
     pub fn create(&mut self, owner_tid: u64, parent: Option<WindowId>, wndproc: u64) -> Result<WindowId, WindowError> {
         if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
         // A child shares its parent's DPI awareness from the start; a top-level
@@ -21,7 +21,7 @@ impl WindowManager {
         if self.next == 0 || self.next >= self.next_end { return Err(WindowError::NoMemory); }
         let id = WindowId(self.next);
         self.next += 1;
-        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
+        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, desktop_root: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
         if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, MessageQueue::default())); }
@@ -40,6 +40,17 @@ impl WindowManager {
         let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
         if record.parent.is_some() { return Err(WindowError::InvalidParent); }
         record.message_only = true; Ok(())
+    }
+    /// Mark the parentless window adopted as its desktop's own window. # C: O(N_windows)
+    pub fn set_desktop_root(&mut self, id: WindowId) -> Result<(), WindowError> {
+        let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
+        if record.parent.is_some() || record.message_only { return Err(WindowError::InvalidParent); }
+        record.desktop_root = true; Ok(())
+    }
+    /// Whether `hwnd` falls in this owner's block of the handle space; a
+    /// handle another owner drew can never name one of these windows. # C: O(1)
+    pub fn owns_handle(&self, hwnd: u32) -> bool {
+        hwnd != 0 && self.next_end != 0 && handle_space::block_of(hwnd) == handle_space::block_of(self.next_end - 1)
     }
     /// The window and every ancestor carry WS_VISIBLE. # C: O(depth * N_windows)
     pub fn is_window_visible(&self, id: WindowId) -> bool {
@@ -398,3 +409,7 @@ impl WindowManager {
     pub fn len(&self) -> usize { self.windows.len() }
 
 }
+
+#[cfg(test)]
+#[path = "tests/desktop_owner.rs"]
+mod desktop_owner_tests;

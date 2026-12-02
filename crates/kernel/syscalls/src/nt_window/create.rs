@@ -117,6 +117,9 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     // limits, the first message it receives.
     size_to_min_max(hwnd, params);
     if !alive(hwnd) { return failure; }
+    // A parentless desktop-class window becomes its desktop's window when the
+    // desktop has none (`31fl§6`); it is then never shown by the host display.
+    let _ = super::desktop::adopt_for_current(hwnd);
     // The display window exists before WM_NCCREATE: the application can paint
     // from inside either creation message.
     if let Err(error) = bridge::publish_create_current(hwnd, params.style as u32, params.ex_style) {
@@ -175,6 +178,8 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     // shown; the parent's procedure may destroy it.
     super::parent_notify::notify_for_current(window, Lifetime::Create);
     if !alive(hwnd) { return failure; }
+    // A window whose parent is the desktop then posts the desktop window.
+    super::parent_notify::notify_desktop_for_current(window);
     let style = params.style as u32;
     if style & WS_VISIBLE != 0 {
         let show = if style & WS_MAXIMIZE != 0 { SW_SHOW } else if style & WS_MINIMIZE != 0 { SW_SHOWMINIMIZED } else { show };

@@ -32,8 +32,8 @@ mod wait_block;
 
 pub use activation::NtActivationContext;
 pub use completion::{NtCompletionPacket, NtCompletionPort};
-pub use desktop::{bootstrap_desktop, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
-pub use namespace::{publish_desktop, publish_window_station, DesktopPublishError};
+pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
+pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
 pub use handle::{NtHandle, NtHandleTable};

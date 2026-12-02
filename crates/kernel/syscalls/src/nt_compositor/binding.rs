@@ -72,8 +72,9 @@ pub(super) fn deliver(binding: &Arc<Binding>, record: &Record) -> bool {
 
 /// Canonical process final exit: detach `group` from its default desktop and
 /// end the connections that detach leaves without an attached process.
+/// Answers the desktop left, which the desktop close consults (`31fl§6`).
 /// # C: O(bindings^2 + queued bytes); # Ctx: process exit, no GUI/transport lock
-pub fn disconnect(group: &Arc<ThreadGroup>) { BINDINGS.detach(group, |binding| binding.cancel()); }
+pub fn disconnect(group: &Arc<ThreadGroup>) -> Option<Arc<sched::nt_object::NtObject>> { BINDINGS.detach(group, |binding| binding.cancel()) }
 
 pub(super) fn retire(binding: &Arc<Binding>) {
     binding.cancel();

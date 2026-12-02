@@ -79,7 +79,7 @@ pub(crate) fn render_dc_parts(state:&mut GdiManager,dc:u32,bar:i32,scroll:Scroll
 #[path = "nonclient_scroll/live.rs"]
 mod live;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::repaint_nonclient_scroll_for_current;
+pub(crate) use live::{repaint_nonclient_scroll_for_current, repaint_nonclient_scroll_part_for_current};
 
 #[cfg(test)]
 #[path = "nonclient_scroll/tests.rs"]

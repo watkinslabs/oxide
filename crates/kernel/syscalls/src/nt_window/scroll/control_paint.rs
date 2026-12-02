@@ -44,7 +44,7 @@ fn hold(prepared: paint_prepare::Prepared) -> Option<u64> {
     entry.paint_callbacks.hold(prepared.tid, resources, paint_callbacks::Completion::ControlPaint(prepared))
 }
 fn draw(hwnd: u64, dc: u64, prepared: Option<paint_prepare::Prepared>) -> u64 {
-    let Some(bytes) = super::control_draw::record(hwnd, dc, true, true) else { if prepared.is_some() { present(hwnd, dc); } return 0; };
+    let Some(bytes) = super::control_draw::record(hwnd, dc, true, true, None) else { if prepared.is_some() { present(hwnd, dc); } return 0; };
     // A paint this procedure opened is leased across the client draw: the
     // procedure may destroy the window, which revokes the lease.
     let token = match prepared {

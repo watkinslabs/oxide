@@ -30,9 +30,8 @@ const REFERENCE: &[u32] = &[
 
 /// Reference messages whose answer here is still the generic 0 although the
 /// reference does something. Shrinks as each is implemented; never grows.
-/// WM_NCRBUTTONDOWN needs a kernel-side modal retrieval loop; WM_NCMOUSEMOVE
-/// and WM_NCMOUSELEAVE need the scroll bar's pointer tracking.
-const UNDECIDED: &[u32] = &[0x00a4, 0x00a0, 0x02a2];
+/// WM_NCRBUTTONDOWN needs a kernel-side modal retrieval loop.
+const UNDECIDED: &[u32] = &[0x00a4];
 
 /// Reference messages answered 0 with no side effect.
 const PLAIN_ZERO: &[u32] = &[0x00a5, 0x0087];
@@ -201,7 +200,8 @@ fn show_window_acts_only_on_an_owners_notice_that_changes_an_owned_popups_visibi
 #[test]
 fn double_clicks_restore_maximize_close_or_scroll_as_the_hit_names() {
     use crate::win32_window::styles::{WS_MAXIMIZE, WS_MAXIMIZEBOX};
-    use super::uapi::{SC_HSCROLL, SC_MAXIMIZE, SC_RESTORE, SC_VSCROLL, WM_NCLBUTTONDBLCLK};
+    use super::uapi::{SC_MAXIMIZE, SC_RESTORE, WM_NCLBUTTONDBLCLK};
+    use super::nc::{SC_HSCROLL, SC_VSCROLL};
     let (mut w, top, _) = scene();
     let sys = |command: u32| Some(Send { target: top, message: nc::WM_SYSCOMMAND, wparam: command as u64, lparam: 9, answer: false });
     assert_eq!(w.default_action(top, 0x0203, 0, 9), Some(Return(0)), "a client double click of a normal window");

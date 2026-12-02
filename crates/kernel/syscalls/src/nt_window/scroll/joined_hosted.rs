@@ -50,6 +50,7 @@ thread_local! {
     static RASTER_FAIL: Cell<bool> = const { Cell::new(false) };
     static CARET_SNAPSHOTS:RefCell<Vec<syscall::nt_compositor::caret::Snapshot>>=const{RefCell::new(Vec::new())};
     static CARET_CALLS:RefCell<Vec<(u64,bool)>>=const{RefCell::new(Vec::new())};
+    static TRACK_CALLS:RefCell<Vec<(u64,u32,u64)>>=const{RefCell::new(Vec::new())};
 }
 
 // `setup` replaces the hosted GUI vector, while CURRENT is thread-local. A
@@ -183,6 +184,12 @@ pub mod nt_window {
         pub(crate) mod control_paint {
             pub(crate) fn for_current(_:u64,_:u64)->u64 { panic!("control paint outside input fixture") }
         }
+        /// The modal loop is kernel-only; the fixture records what the
+        /// procedure hands it. Its decisions are the tracker's ipc tests.
+        pub(crate) mod track_live {
+            pub(crate) fn track_control(hwnd:u64,lparam:u64){crate::TRACK_CALLS.with(|calls|calls.borrow_mut().push((hwnd,0x201,lparam)));}
+            pub(crate) fn control_event(hwnd:u64,message:u32,lparam:u64){crate::TRACK_CALLS.with(|calls|calls.borrow_mut().push((hwnd,message,lparam)));}
+        }
         #[path = "bar_raw.rs"] pub(crate) mod bar_raw;
         #[path = "bar_live.rs"] pub(crate) mod bar_live;
         pub(crate) const SBM_SETSCROLLINFO: u32 = 0x00e9;
@@ -248,6 +255,7 @@ fn current(group: &Arc<thread_group::ThreadGroup>, tid: u64) {
     SEND_RESULT.with(|result|result.set(u64::MAX));
     refresh_hosted::reset();
     CARET_CALLS.with(|calls|calls.borrow_mut().clear());CARET_SNAPSHOTS.with(|snapshots|snapshots.borrow_mut().clear());
+    TRACK_CALLS.with(|calls|calls.borrow_mut().clear());
 }
 
 fn setup() -> (Arc<thread_group::ThreadGroup>, u64) { setup_with_style(false) }
@@ -382,3 +390,4 @@ fn unchanged_redraw_and_arrow_only_refresh_reach_the_real_action_sink() {
 #[path="tests/control_keyboard.rs"] mod control_keyboard;
 
 #[path="tests/control_focus.rs"]mod control_focus;
+#[path="tests/control_track.rs"]mod control_track;

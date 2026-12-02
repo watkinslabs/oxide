@@ -50,24 +50,27 @@ pub(crate) fn window_is_current_thread(id: WindowId) -> Option<bool> {
     with_state(|state| state.get(id).map(|record| record.owner_tid == tid))?
 }
 
-/// Post one message to a window of the calling process. # C: O(N_windows + N_queues)
+/// Post one message to a window, routed to the process owning its handle
+/// (`31fl§6`): a window of another process on the desktop — the desktop
+/// process's desktop window included — receives it on its own thread's queue.
+/// # C: O(N_nt_processes + N_windows + N_queues)
 pub(crate) fn post_message_for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> bool {
     let Some(id) = super::super::valid_window(hwnd) else { return false; };
-    with_state_waking(|state| state.post_to_window(id, ipc::win32_window::WinMessage {
-        hwnd: Some(id), message, wparam, lparam }).is_ok()).unwrap_or(false)
+    if current_tid().is_none() { return false; }
+    super::super::owner::post_to_owner(id, ipc::win32_window::WinMessage { hwnd: Some(id), message, wparam, lparam })
 }
 
 /// Arm one system timer on a window of the calling process. # C: O(N_timers)
 pub(crate) fn set_system_timer_for_current(hwnd: u64, id: u64, timeout_ms: u32) -> bool {
     let Some(window) = super::super::valid_window(hwnd) else { return false; };
     let Some(tid) = current_tid() else { return false; };
-    with_state_mut(|state| state.set_timer(tid, Some(window), ipc::win32_window::WM_TIMER, id, timeout_ms, 0, timekeeper::monotonic_ns()).is_ok()).unwrap_or(false)
+    with_state_mut(|state| state.set_timer(tid, Some(window), ipc::win32_window::WM_SYSTIMER, id, timeout_ms, 0, timekeeper::monotonic_ns()).is_ok()).unwrap_or(false)
 }
 
 /// # C: O(N_timers)
 pub(crate) fn kill_system_timer_for_current(hwnd: u64, id: u64) -> bool {
     let Some(window) = super::super::valid_window(hwnd) else { return false; };
-    with_state_mut(|state| state.kill_timer(Some(window), ipc::win32_window::WM_TIMER, id)).unwrap_or(false)
+    with_state_mut(|state| state.kill_timer(Some(window), ipc::win32_window::WM_SYSTIMER, id)).unwrap_or(false)
 }
 
 /// Inject one pointer transition through the canonical hardware path.

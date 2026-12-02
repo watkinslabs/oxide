@@ -1,5 +1,6 @@
 //! Scrollbar procedure and drawing callback ABI.
 use ipc::win32_gdi::{Rect, ScrollLayout};
+use ipc::win32_window::scroll_track::{ScrollHit, TrackingInfo};
 pub(crate) const WNDPROC_SELECTOR: u64 = 0x029a;
 // Drawing callers are kernel-only and the joined scroll fixture; the hosted lib has none.
 #[allow(unused_imports)]
@@ -20,6 +21,7 @@ pub(crate) const WMSZ_BOTTOMLEFT: u64 = 7;
 pub(crate) const WMSZ_BOTTOMRIGHT: u64 = 8;
 pub(crate) const SM_CXVSCROLL: i32 = 2;
 pub(crate) const SM_CYHSCROLL: i32 = 3;
+pub(crate) const DPI: u32 = 96;
 pub(crate) const SBM_GETPOS: u32 = 0xe1;
 pub(crate) const SBM_GETRANGE: u32 = 0xe3;
 pub(crate) const SBM_GETSCROLLINFO: u32 = 0xea;
@@ -35,12 +37,16 @@ pub(crate) fn key_scroll(key:u64)->Option<u64>{match key{
     VK_UP|VK_LEFT=>Some(SB_LINEUP),VK_DOWN|VK_RIGHT=>Some(SB_LINEDOWN),_=>None,
 }}
 
-/// The full callback record, including zeroed inactive tracking and tail padding.
+/// The full callback record: the hit test drawn, the tracking record, and tail padding.
 /// # C: O(record bytes)
-pub(crate) fn draw_record(hwnd: u64, dc: u64, rect: Rect, layout: ScrollLayout, flags: u32, vertical: bool, arrows: bool, interior: bool) -> [u8; DRAW_BYTES] {
+pub(crate) fn draw_record(hwnd: u64, dc: u64, rect: Rect, layout: ScrollLayout, flags: u32, vertical: bool, arrows: bool, interior: bool,
+    tracking: (ScrollHit, TrackingInfo)) -> [u8; DRAW_BYTES] {
     let mut bytes = [0u8; DRAW_BYTES];
     bytes[0..8].copy_from_slice(&hwnd.to_le_bytes()); bytes[8..16].copy_from_slice(&dc.to_le_bytes());
-    for (offset, value) in [(16, ipc::win32_window::SB_CTL as u32), (56, arrows as u32), (60, interior as u32),
+    let (hit, info) = tracking;
+    bytes[24..32].copy_from_slice(&info.win.map_or(0u64, |win| win.raw() as u64).to_le_bytes());
+    for (offset, value) in [(16, ipc::win32_window::SB_CTL as u32), (20, hit as u32), (32, info.bar as u32), (36, info.thumb_pos as u32),
+        (40, info.thumb_val as u32), (44, info.vertical as u32), (48, info.hit as u32), (56, arrows as u32), (60, interior as u32),
         (64, rect.left as u32), (68, rect.top as u32), (72, rect.right as u32), (76, rect.bottom as u32),
         (80, flags), (84, layout.arrow_size as u32), (88, layout.thumb_pos as u32),
         (92, layout.thumb_size as u32), (96, vertical as u32)] {
@@ -51,8 +57,7 @@ pub(crate) fn draw_record(hwnd: u64, dc: u64, rect: Rect, layout: ScrollLayout, 
 
 /// Reserved scrollbar messages return zero; the remaining procedure cases are KI-0885.
 pub(crate) const RESERVED_MESSAGES: &[u32] = &[0xe5, 0xe7, 0xe8, 0xec, 0xed, 0xee, 0xef];
-pub(crate) const PENDING_MESSAGES: &[u32] = &[0x3d, 0xa0,
-    0x118, 0x200, 0x201, 0x202, 0x203, 0x2a2, 0x2a3, 0xe0, 0xe2, 0xe4, 0xe6, 0xe9, 0xeb];
+pub(crate) const PENDING_MESSAGES: &[u32] = &[0x3d, 0xe0, 0xe2, 0xe4, 0xe6, 0xe9, 0xeb];
 
 /// Creation alignment is in parent-client coordinates and requests no move without an alignment bit.
 /// # C: O(1)

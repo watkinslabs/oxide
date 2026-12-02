@@ -71,6 +71,7 @@ pub use paint_session::{PaintSession, PaintSessionError};
 pub use redraw::PaintChildren;
 pub use caret::{CaretPattern, CaretImage, CaretState, CaretTransition, CaretCommit, CaretError, CARET_SOLID_XOR, CARET_GRAY_XOR};
 pub use scroll::owner as scroll_owner;
+pub use scroll::track as scroll_track;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
 pub use extra::{OwnedWindow, WindowExtra, LongPtrError};
@@ -323,6 +324,9 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
     pub message_only: bool,
+    /// This process's window is its desktop's own window (`31fl§6`): never
+    /// shown by the host display and never a top-level sibling.
+    pub desktop_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
     pub nc_active: bool,
     /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
@@ -409,7 +413,9 @@ pub struct WindowManager { next: u32, next_end: u32, next_atom: u16, classes: Ve
     /// Frame identity stamped on the next pointer record; monotonic per owner.
     pointer_frame: u32,
     /// Window-procedure handles this process has issued.
-    winprocs: winproc::WinProcs }
+    winprocs: winproc::WinProcs,
+    /// The one scrollbar pointer-tracking record of this process.
+    scroll_track: scroll::track::ScrollTracker }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }
@@ -434,6 +440,7 @@ pub mod class_info_abi;
 #[path = "win32_window/class_find.rs"]
 mod class_find;
 pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted};
+pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;

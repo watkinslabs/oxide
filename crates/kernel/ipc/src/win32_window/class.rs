@@ -1,5 +1,25 @@
 //! Canonical class registration, lookup and class-bound window creation.
 use super::*;
+
+/// First string atom; every value below it is an integral atom (`MAXINTATOM`).
+pub const MIN_STRING_ATOM: u16 = 0xc000;
+/// The desktop window class, `#32769`.
+pub const DESKTOP_CLASS_ATOM: u16 = 32769;
+
+/// The atom an integral class name ("#" then decimal digits, below
+/// `MIN_STRING_ATOM`) denotes; zero and out-of-range values denote none.
+/// # C: O(name)
+pub fn integral_atom(name: &[u16]) -> Option<u16> {
+    let (&first, digits) = name.split_first()?;
+    if first != u16::from(b'#') || digits.is_empty() { return None; }
+    let mut value: u32 = 0;
+    for &unit in digits {
+        let digit = unit.checked_sub(u16::from(b'0')).filter(|digit| *digit <= 9)?;
+        value = value * 10 + u32::from(digit);
+        if value >= u32::from(MIN_STRING_ATOM) { return None; }
+    }
+    u16::try_from(value).ok().filter(|atom| *atom != 0)
+}
 impl WindowManager {
     /// Register one process-local window class and retain its procedure. # C: O(N_classes)
     pub fn register_class(&mut self, name: &[u16], wndproc: u64) -> Result<u16, WindowError> {
@@ -34,8 +54,12 @@ impl WindowManager {
         let local = registration_is_local(desc.style, desc.builtin);
         if desc.name.is_empty() { return Err(WindowError::InvalidParent); }
         if self.find_class(desc.name, desc.module).is_some_and(|class| class.local == local) { return Err(WindowError::InvalidParent); }
-        let atom = self.next_atom;
-        let next = self.next_atom.checked_add(1).ok_or(WindowError::NoSuchWindow)?;
+        // An integral name ("#32769") is its own atom; every other name draws
+        // from the string-atom range, so the two can never meet.
+        let integral = integral_atom(desc.name);
+        if integral.is_some_and(|atom| self.classes.iter().any(|class| class.atom == atom && class.local == local)) { return Err(WindowError::InvalidParent); }
+        let atom = integral.unwrap_or(self.next_atom.max(MIN_STRING_ATOM));
+        let next = if integral.is_some() { self.next_atom } else { atom.checked_add(1).ok_or(WindowError::NoSuchWindow)? };
         let mut owned_name = Vec::new();
         owned_name.try_reserve_exact(desc.name.len()).map_err(|_| WindowError::NoMemory)?;
         owned_name.extend_from_slice(desc.name);

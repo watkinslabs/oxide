@@ -85,3 +85,20 @@ pub(super) fn with_state_waking<T>(f: impl FnOnce(&mut ipc::win32_window::Window
     Some(value)
 }
 
+
+/// Post `message` to `window` through the window owner whose block of the
+/// handle space holds it, in whichever process that is, and wake that
+/// owner's waiters. A server-block handle — the thread-less desktop window —
+/// has no owner and is refused, as is a window its owner no longer holds.
+/// Needs no calling task: the desktop close posts from a worker.
+/// # C: O(N_nt_processes + N_windows + N_queues); # Ctx: no GUI lock held
+pub(in crate::nt_window) fn post_to_owner(window: ipc::win32_window::WindowId, message: ipc::win32_window::WinMessage) -> bool {
+    let wait = {
+        let mut entries = GUI.lock();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some() && entry.state.owns_handle(window.raw())) else { return false; };
+        if entry.state.post_to_window(window, message).is_err() { return false; }
+        Arc::clone(&entry.wait)
+    };
+    wait.wake_all();
+    true
+}
