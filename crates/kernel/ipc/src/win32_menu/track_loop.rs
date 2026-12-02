@@ -223,9 +223,9 @@ impl TrackLoop {
         if let Some(step) = self.steps.pop_front() { return step; }
         if !self.tracker.exit { return LoopStep::NextMessage; }
         match self.teardown {
-            Teardown::Running => { self.teardown = Teardown::Hiding; self.hide_open(); self.next(menus) }
-            // Only once the driver has applied the hide is the top menu's own
-            // selection cleared: reading it is how the hide finds the windows.
+            Teardown::Running => { self.teardown = Teardown::Hiding; self.hide_open(menus); self.next(menus) }
+            // Only once the driver has retired the hidden windows is the top
+            // menu's own selection cleared and the owner told.
             Teardown::Hiding => { self.teardown = Teardown::Done; self.unselect_top(menus); self.next(menus) }
             Teardown::Done => LoopStep::Done(if self.flags & TPM_RETURNCMD == 0 { 1 } else if self.executed == EXEC_NOTHING { 0 } else { self.executed }),
         }
@@ -332,9 +332,9 @@ impl TrackLoop {
 
     /// Hide every submenu the top menu has open and retire the top menu's own
     /// window, which is the first half of the unwinding. # C: O(1)
-    fn hide_open(&mut self) {
+    fn hide_open(&mut self, menus: &mut MenuManager) {
         let top = self.tracker.top_menu;
-        self.steps.push_back(LoopStep::Effect(TrackEffect::HideSubPopups { menu: top }));
+        self.steps.push_back(LoopStep::Effect(super::track::hide_sub_popups(menus, top)));
         if self.popup { self.close_top(); }
     }
 

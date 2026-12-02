@@ -16,14 +16,11 @@ pub(crate) fn apply(track: &mut PendingTrack, effect: TrackEffect) {
         // The owner notification is a step of its own; the state machine
         // rewrites this effect into one before the driver ever sees it.
         TrackEffect::MenuSelect { .. } => {}
-        TrackEffect::HideSubPopups { menu } => {
-            let chain = popup_window::sub_popup_chain(&track.session, menu);
-            track.state.close_popups(&chain);
-        }
+        TrackEffect::HideSubPopups { chain } => track.state.close_popups(&chain),
         TrackEffect::ShowSubPopup { menu, select_first } => {
             let Some((position, submenu)) = popup_window::submenu_target(menu) else { return; };
             track.state.open_submenu(menu, position, submenu, select_first);
-            let chain = popup_window::sub_popup_chain(&track.session, menu);
+            let chain = popup_window::sub_popup_chain(menu);
             track.state.close_popups(&chain);
         }
         TrackEffect::Post { message, wparam, lparam } => post(track.session.owner, message, wparam, lparam),

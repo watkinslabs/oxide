@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use super::{TrackLoop, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_UP};
 use crate::win32_menu::popup::NO_SELECTED_ITEM;
-use crate::win32_menu::track::{is_popup_menu, parent_menu, TrackEffect, EXEC_POPUP_SHOWN, ITEM_NEXT, ITEM_PREV};
+use crate::win32_menu::track::{hide_sub_popups, is_popup_menu, parent_menu, TrackEffect, EXEC_POPUP_SHOWN, ITEM_NEXT, ITEM_PREV};
 use crate::win32_menu::{MenuId, MenuManager};
 
 /// The character the return key carries. The reference never acts on the key
@@ -46,7 +46,7 @@ impl TrackLoop {
         let (current, top) = (self.tracker.current_menu, self.tracker.top_menu);
         if current == top || !is_popup_menu(menus, current) { self.tracker.exit = true; return; }
         let prev = parent_menu(menus, top, current).unwrap_or(top);
-        effects.push(TrackEffect::HideSubPopups { menu: prev });
+        effects.push(hide_sub_popups(menus, prev));
         self.tracker.current_menu = prev;
     }
 
@@ -57,7 +57,7 @@ impl TrackLoop {
         let (current, top) = (self.tracker.current_menu, self.tracker.top_menu);
         let prev = if current == top { top } else { parent_menu(menus, top, current).unwrap_or(top) };
         let was_open = prev != current;
-        effects.push(TrackEffect::HideSubPopups { menu: prev });
+        effects.push(hide_sub_popups(menus, prev));
         self.tracker.current_menu = prev;
         if prev != top || is_popup_menu(menus, top) { return; }
         self.tracker.move_selection(menus, effects, top, ITEM_PREV);
@@ -76,7 +76,7 @@ impl TrackLoop {
         }
         if top_is_popup { return; }
         let was_open = current != top;
-        if was_open { effects.push(TrackEffect::HideSubPopups { menu: top }); self.tracker.current_menu = top; }
+        if was_open { effects.push(hide_sub_popups(menus, top)); self.tracker.current_menu = top; }
         self.tracker.move_selection(menus, effects, top, ITEM_NEXT);
         if was_open { effects.push(TrackEffect::ShowSubPopup { menu: top, select_first: true }); }
     }

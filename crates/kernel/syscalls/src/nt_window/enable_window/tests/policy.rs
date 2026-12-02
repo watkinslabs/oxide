@@ -89,5 +89,5 @@ fn a_modal_dialog_disabling_the_menu_owner_ends_its_tracked_menu() {
     // and the top menu's window is retired before tracking returns.
     state.cancel();
     let steps: Vec<LoopStep> = (0..2).map(|_| state.next(&mut menus)).collect();
-    assert_eq!(steps, alloc::vec![LoopStep::Effect(TrackEffect::HideSubPopups { menu: popup }), LoopStep::Close { menu: popup }]);
+    assert_eq!(steps, alloc::vec![LoopStep::Effect(TrackEffect::HideSubPopups { chain: alloc::vec![] }), LoopStep::Close { menu: popup }]);
 }

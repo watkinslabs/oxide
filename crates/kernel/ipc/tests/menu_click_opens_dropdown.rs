@@ -159,14 +159,11 @@ fn apply(state: &mut TrackLoop, desktop: &mut Desktop, effect: TrackEffect) {
     match effect {
         TrackEffect::Repaint { .. } | TrackEffect::MenuSelect { .. } | TrackEffect::Beep => {}
         TrackEffect::Post { message, wparam, lparam } => desktop.posted.push((message, wparam, lparam)),
-        TrackEffect::HideSubPopups { menu } => {
-            let closed = chain::sub_popup_chain(&mut desktop.menus, desktop.open.len(), menu);
-            state.close_popups(&closed);
-        }
+        TrackEffect::HideSubPopups { chain } => state.close_popups(&chain),
         TrackEffect::ShowSubPopup { menu, select_first } => {
             let Some((position, submenu)) = chain::submenu_target(&desktop.menus, menu) else { return; };
             state.open_submenu(menu, position, submenu, select_first);
-            let closed = chain::sub_popup_chain(&mut desktop.menus, desktop.open.len(), menu);
+            let closed = chain::sub_popup_chain(&mut desktop.menus, menu);
             state.close_popups(&closed);
         }
     }
@@ -286,4 +283,31 @@ fn a_press_below_the_menu_band_stays_a_client_press_in_client_coordinates() {
     let delivered = retrieve(&mut desktop);
     assert_eq!(delivered.message, WM_LBUTTONDOWN);
     assert_eq!(delivered.lparam, ((60u32 as i64) << 16) | 40, "a client press is reported in client coordinates");
+}
+
+/// Moving along the bar while a menu is open retires the open menu before the
+/// next one opens: the hide reads the item that opened it before the highlight
+/// moves off that item, so exactly one dropdown is ever on screen.
+#[test]
+fn moving_along_the_bar_retires_each_open_menu_before_opening_the_next() {
+    let mut desktop = Desktop::new();
+    let file_item = desktop.bar_item(0);
+    let press = ((file_item.left + file_item.right) / 2, (file_item.top + file_item.bottom) / 2);
+    let mut state = TrackLoop::new(TPM_BUTTONDOWN, desktop.hwnd.raw(), desktop.bar, press);
+    state.begin();
+    assert_eq!(drive(&mut state, &mut desktop), None);
+    assert_eq!(desktop.open.iter().map(|entry| entry.menu).collect::<Vec<_>>(), vec![desktop.file]);
+    let bar = MenuId::from_raw(desktop.bar).unwrap();
+    for position in 1..5u32 {
+        let item = desktop.bar_item(position as usize);
+        pointer(&mut state, &mut desktop, WM_MOUSEMOVE, ((item.left + item.right) / 2, (item.top + item.bottom) / 2));
+        assert_eq!(drive(&mut state, &mut desktop), None);
+        let submenu = desktop.menus.item(bar, position, ipc::win32_menu::MF_BYPOSITION).unwrap().submenu.unwrap();
+        assert_eq!(desktop.open.iter().map(|entry| entry.menu).collect::<Vec<_>>(), vec![submenu],
+            "only the menu under the pointer is open after moving to bar item {position}");
+    }
+    // Leaving through the last one retires it too.
+    pointer(&mut state, &mut desktop, WM_LBUTTONDOWN, (WINDOW.right + 40, WINDOW.bottom + 40));
+    assert!(drive(&mut state, &mut desktop).is_some());
+    assert!(desktop.open.is_empty(), "nothing is left on screen when tracking ends");
 }

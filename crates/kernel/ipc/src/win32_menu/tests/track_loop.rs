@@ -132,7 +132,7 @@ fn cancellation_unwinds_the_chain_and_leaves_the_loop() {
     let mut state = tracking(&menus, 0, popup);
     state.cancel();
     assert_eq!(drain(&mut state, &mut menus, 5), vec![
-        LoopStep::Effect(TrackEffect::HideSubPopups { menu: popup }),
+        LoopStep::Effect(TrackEffect::HideSubPopups { chain: vec![] }),
         LoopStep::Close { menu: popup },
         LoopStep::Send(ProcCall { hwnd: OWNER as u64, message: WM_UNINITMENUPOPUP, wparam: popup as u64, lparam: 0 }),
         LoopStep::Send(ProcCall { hwnd: OWNER as u64, message: WM_MENUSELECT, wparam: MENUSELECT_CLOSED, lparam: 0 }),
@@ -316,14 +316,17 @@ fn a_press_naming_no_menu_ends_tracking_before_the_loop_runs() {
 
 #[test]
 fn moving_along_the_bar_closes_one_popup_and_opens_the_next() {
-    let (mut menus, bar, _, _) = bar_chain();
+    let (mut menus, bar, file, _) = bar_chain();
     let mut state = TrackLoop::new(TPM_NONOTIFY, OWNER, bar, (0, 0));
-    state.set_current(bar, 0);
+    state.set_current(file, 0);
     menus.set_focused_item(MenuId::from_raw(bar).unwrap(), 0).unwrap();
+    crate::win32_menu::chain::mark_mouse_select(&mut menus, bar, 0);
     state.message(&mut menus, message(WM_MOUSEMOVE, 0, 0), Some(on_bar(bar, PopupHit::Item(1))));
     let steps = queued(&mut state, &mut menus);
+    // The open File menu is named while its item still carries the mark the
+    // highlight moving to Edit clears.
     assert_eq!(steps.iter().filter_map(|step| match step { LoopStep::Effect(effect) => Some(effect.clone()), _ => None }).collect::<Vec<_>>(),
-        vec![TrackEffect::HideSubPopups { menu: bar }, TrackEffect::Repaint { menu: bar },
+        vec![TrackEffect::HideSubPopups { chain: vec![file] }, TrackEffect::Repaint { menu: bar },
              TrackEffect::ShowSubPopup { menu: bar, select_first: false }]);
     assert_eq!(menus.focused_item(MenuId::from_raw(bar).unwrap()), 1);
 }
@@ -353,10 +356,9 @@ fn the_open_popups_are_hidden_before_the_top_menu_loses_its_selection() {
     menus.set_focused_item(id, 0).unwrap();
     menus.item_mut_by_position(id, 0).unwrap().state |= MF_MOUSESELECT;
     state.cancel();
-    assert_eq!(state.next(&mut menus), LoopStep::Effect(TrackEffect::HideSubPopups { menu: bar }));
-    assert_eq!(menus.focused_item(id), 0, "the selection the hide reads is still there");
+    assert_eq!(state.next(&mut menus), LoopStep::Effect(TrackEffect::HideSubPopups { chain: vec![popup] }));
+    assert_eq!(menus.focused_item(id), 0, "the top menu keeps its selection while the windows go");
     // The driver applies the hide, which is what retires the popup window.
-    assert_eq!(crate::win32_menu::chain::sub_popup_chain(&mut menus, 1, bar), vec![popup]);
     state.close_popups(&[popup]);
     assert_eq!(state.next(&mut menus), LoopStep::Close { menu: popup });
     assert_eq!(state.next(&mut menus), LoopStep::Send(ProcCall { hwnd: OWNER as u64, message: WM_UNINITMENUPOPUP, wparam: popup as u64, lparam: 0 }));

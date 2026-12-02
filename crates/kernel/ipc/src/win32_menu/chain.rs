@@ -44,13 +44,14 @@ pub fn submenu_target(menus: &MenuManager, menu: u32) -> Option<(u32, u32)> {
 }
 
 /// The submenus open under one menu's focused item, innermost first, with
-/// their highlight and mouse-select state cleared as they are collected. The
-/// walk stops after `depth` menus, which is how many windows the chain has.
-/// # C: O(depth * N_items)
-pub fn sub_popup_chain(menus: &mut MenuManager, depth: usize, menu: u32) -> Vec<u32> {
+/// their mouse-select marks and highlights cleared. Every mark is cleared as
+/// it is followed and each submenu's highlight only once the whole chain is
+/// known, so the walk reaches every nested level and a malformed cycle ends
+/// at the first menu it reaches twice. # C: O(N_open * N_items)
+pub fn sub_popup_chain(menus: &mut MenuManager, menu: u32) -> Vec<u32> {
     let mut chain = Vec::new();
     let mut current = menu;
-    for _ in 0..depth {
+    loop {
         let Some(id) = MenuId::from_raw(current) else { break; };
         let focused = menus.focused_item(id);
         if focused == NO_SELECTED_ITEM { break; }
@@ -58,10 +59,10 @@ pub fn sub_popup_chain(menus: &mut MenuManager, depth: usize, menu: u32) -> Vec<
         if item.state & MF_MOUSESELECT == 0 { break; }
         let Some(submenu) = item.submenu else { break; };
         if let Ok(item) = menus.item_mut_by_position(id, focused as usize) { item.state &= !MF_MOUSESELECT; }
-        if let Some(submenu_id) = MenuId::from_raw(submenu) { let _ = menus.set_focused_item(submenu_id, NO_SELECTED_ITEM); }
         chain.push(submenu);
         current = submenu;
     }
+    for submenu in &chain { if let Some(id) = MenuId::from_raw(*submenu) { let _ = menus.set_focused_item(id, NO_SELECTED_ITEM); } }
     chain.reverse();
     chain
 }

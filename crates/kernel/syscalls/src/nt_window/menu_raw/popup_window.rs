@@ -127,9 +127,8 @@ pub(crate) fn close_popup(session: &mut MenuSession, menu: u32) {
 /// their highlight and mouse-select state already cleared. The windows are
 /// retired by the `Close` step each one earns. # C: O(N_open * N_items)
 #[inline(never)]
-pub(crate) fn sub_popup_chain(session: &MenuSession, menu: u32) -> Vec<u32> {
-    let depth = session.innermost_first().len();
-    with_entry(|entry| chain::sub_popup_chain(&mut entry.menus, depth, menu)).unwrap_or_default()
+pub(crate) fn sub_popup_chain(menu: u32) -> Vec<u32> {
+    with_entry(|entry| chain::sub_popup_chain(&mut entry.menus, menu)).unwrap_or_default()
 }
 
 /// The item of one menu whose submenu the loop is about to open. # C: O(N_items)
