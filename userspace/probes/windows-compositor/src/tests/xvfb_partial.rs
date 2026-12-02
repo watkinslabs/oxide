@@ -135,9 +135,10 @@ fn a_partial_frame_into_a_fresh_surface_leaves_the_display_and_the_surface_agree
     } }
 }
 
-/// The same thing after the server has resized the window: the old surface
-/// describes nothing at the new extent and is dropped, so the next partial
-/// frame is a partial frame into a fresh surface again.
+/// The same thing after the server has resized the window. The display keeps
+/// the pixels both extents share where they were drawn, and so does the
+/// surface: it still holds the old extent's pixels, the partial frame lands
+/// over them, and the two agree everywhere the surface claims.
 #[test]
 fn a_partial_frame_after_a_server_resize_leaves_the_display_and_the_surface_agreeing() {
     const WIDE: u32 = 48;
@@ -156,12 +157,15 @@ fn a_partial_frame_after_a_server_resize_leaves_the_display_and_the_surface_agre
     let part = Rect { left: 2, top: 2, right: 20, bottom: 10 };
     f.present(WIDE, H, part, SECOND);
     let (displayed, retained, held) = f.displayed_and_retained(WIDE, H);
-    assert_eq!(held, vec![part], "the surface allocated for the new extent claimed the old surface's coverage");
+    let kept = Rect { left: 0, top: 0, right: W as i32, bottom: H as i32 };
+    assert_eq!(held, vec![kept], "the resized surface must hold exactly the pixels both extents share");
     for y in 0..H as i32 { for x in 0..WIDE as i32 {
         let index = (y as u32 * WIDE + x as u32) as usize;
         let inside = x >= part.left && x < part.right && y >= part.top && y < part.bottom;
-        if inside { assert_eq!(displayed[index] | 0xff00_0000, SECOND | 0xff00_0000);
-            assert_eq!(retained[index] | 0xff00_0000, SECOND | 0xff00_0000, "the display and the surface disagree inside the claim"); }
+        if x >= kept.right { continue; }
+        let want = if inside { SECOND } else { FIRST } | 0xff00_0000;
+        assert_eq!(displayed[index] | 0xff00_0000, want, "display at ({x},{y})");
+        assert_eq!(retained[index] | 0xff00_0000, want, "the display and the surface disagree inside the claim at ({x},{y})");
     } }
 }
 
@@ -169,3 +173,5 @@ fn a_partial_frame_after_a_server_resize_leaves_the_display_and_the_surface_agre
 mod show;
 #[path = "xvfb_partial/readback.rs"]
 mod readback;
+#[path = "xvfb_partial/resize.rs"]
+mod resize;
