@@ -30,14 +30,11 @@ const REFERENCE: &[u32] = &[
 
 /// Reference messages whose answer here is still the generic 0 although the
 /// reference does something. Shrinks as each is implemented; never grows.
-const UNDECIDED: &[u32] = &[
-    0x00a4, 0x00a3, 0x00a0, 0x02a2, 0x00ac, 0x0313, 0x0026, 0x0080, 0x007f,
-    0x0201, 0x0204, 0x0207, 0x004d, 0x0317, 0x0037, 0x007d, 0x0050, 0x0051, 0x0281, 0x0282, 0x010d,
-    0x010f, 0x010e,
-];
+/// WM_NCRBUTTONDOWN needs a kernel-side modal retrieval loop.
+const UNDECIDED: &[u32] = &[0x00a4];
 
 /// Reference messages answered 0 with no side effect.
-const PLAIN_ZERO: &[u32] = &[0x0203, 0x00a5, 0x0087];
+const PLAIN_ZERO: &[u32] = &[0x00a5, 0x0087];
 
 #[test]
 fn every_reference_message_is_decided_or_tracked() {
@@ -73,7 +70,7 @@ fn forwarding_messages_reach_the_parent_only_from_a_child() {
     assert_eq!(w.default_action(child, WM_MOUSEWHEEL, 5, 6), Some(Send { target: top, message: WM_MOUSEWHEEL, wparam: 5, lparam: 6, answer: true }));
     assert_eq!(w.default_action(top, WM_MOUSEWHEEL, 5, 6), Some(Return(0)));
     assert_eq!(w.default_action(child, WM_CONTEXTMENU, 0, 9), Some(Send { target: top, message: WM_CONTEXTMENU, wparam: child.raw() as u64, lparam: 9, answer: false }));
-    assert_eq!(w.default_action(top, WM_CONTEXTMENU, 0, 9), Some(Return(0)));
+    assert_eq!(w.default_action(top, WM_CONTEXTMENU, 0, 9), Some(ContextSystemMenu { x: 9, y: 0, fallback: 0 }), "a top-level window tracks its own");
     assert_eq!(w.default_action(child, uapi::WM_HELP, 1, 2), Some(Send { target: top, message: uapi::WM_HELP, wparam: 1, lparam: 2, answer: false }));
 }
 
@@ -198,4 +195,105 @@ fn show_window_acts_only_on_an_owners_notice_that_changes_an_owned_popups_visibi
     w.set_needs_show_owned_popup(popup, true).unwrap();
     assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 1, 3), Some(ShowOwnedPopup { show: true }));
     assert_eq!(w.default_action(popup, uapi::WM_SHOWWINDOW, 0, 1), Some(Return(0)), "already hidden");
+}
+
+#[test]
+fn double_clicks_restore_maximize_close_or_scroll_as_the_hit_names() {
+    use crate::win32_window::styles::{WS_MAXIMIZE, WS_MAXIMIZEBOX};
+    use super::uapi::{SC_MAXIMIZE, SC_RESTORE, WM_NCLBUTTONDBLCLK};
+    use super::nc::{SC_HSCROLL, SC_VSCROLL};
+    let (mut w, top, _) = scene();
+    let sys = |command: u32| Some(Send { target: top, message: nc::WM_SYSCOMMAND, wparam: command as u64, lparam: 9, answer: false });
+    assert_eq!(w.default_action(top, 0x0203, 0, 9), Some(Return(0)), "a client double click of a normal window");
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 2, 9), Some(Return(0)), "no maximize box");
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 3, 9), Some(SystemMenuClose));
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 6, 9), sys(SC_HSCROLL + 6));
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 7, 9), sys(SC_VSCROLL + 7));
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 1, 9), Some(Return(0)));
+    w.set_window_styles(top, WS_MAXIMIZEBOX, 0).unwrap();
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 2, 9), sys(SC_MAXIMIZE));
+    w.set_window_styles(top, WS_MAXIMIZEBOX | WS_MAXIMIZE, 0).unwrap();
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 2, 9), sys(SC_RESTORE));
+    w.set_window_styles(top, WS_MINIMIZE, 0).unwrap();
+    assert_eq!(w.default_action(top, 0x0203, 0, 9), sys(SC_RESTORE), "a minimized window restores whatever was hit");
+    assert_eq!(w.default_action(top, WM_NCLBUTTONDBLCLK, 3, 9), sys(SC_RESTORE));
+}
+
+#[test]
+fn button_presses_reset_the_key_menu_latch_and_x_buttons_share_one_answer() {
+    let (w, top, _) = scene();
+    for message in [0x0201, 0x0204, 0x0207] { assert_eq!(w.default_action(top, message, 0, 0), Some(ResetKeyMenu)); }
+    assert_eq!(w.default_action(top, super::uapi::WM_NCXBUTTONUP, 0x0002_0040, 0), w.default_action(top, uapi::WM_XBUTTONUP, 0x0002_0040, 0));
+    assert_eq!(w.default_action(top, super::uapi::WM_PAINTICON, 0, 0), Some(Paint));
+    let mut latch = nc::KeyMenuLatch::default();
+    let _ = latch.key(nc::WM_SYSKEYDOWN, nc::VK_MENU, 0, false, true);
+    latch.reset();
+    assert_eq!(latch.key(nc::WM_SYSKEYUP, nc::VK_MENU, 0, false, false), None, "the released Alt opens nothing");
+}
+
+#[test]
+fn system_menu_requests_carry_the_signed_screen_point() {
+    let (w, top, child) = scene();
+    let point = (0xfffe_u64 | (5 << 16)) as i64;
+    assert_eq!(w.default_action(top, super::uapi::WM_POPUPSYSTEMMENU, 0, point), Some(PopupSystemMenu { x: -2, y: 5 }));
+    // A top-level context menu hit-tests first; inside the window the
+    // fallback is the client area.
+    let inside = (15 | (25 << 16)) as i64;
+    assert_eq!(w.default_action(top, WM_CONTEXTMENU, top.raw() as u64, inside), Some(ContextSystemMenu { x: 15, y: 25, fallback: 1 }));
+    assert!(matches!(w.default_action(child, WM_CONTEXTMENU, 0, inside), Some(Send { .. })), "a child still asks its parent");
+    use super::effects::{close_item_enabled, context_opens_system_menu};
+    assert!(context_opens_system_menu(2) && context_opens_system_menu(3) && !context_opens_system_menu(1));
+    assert!(close_item_enabled(0) && !close_item_enabled(1) && !close_item_enabled(2) && !close_item_enabled(u32::MAX));
+}
+
+#[test]
+fn icons_answer_from_the_window_record_and_the_class_icon_answers_a_drag_query() {
+    use crate::win32_window::styles::WS_CAPTION;
+    use super::uapi::{WM_GETICON, WM_QUERYDRAGICON, WM_SETICON};
+    let (mut w, top, _) = scene();
+    assert_eq!(w.default_action(top, WM_SETICON, 1, 0x55), Some(SetIcon { kind: 1, icon: 0x55, caption: false }));
+    w.set_window_styles(top, WS_CAPTION, 0).unwrap();
+    assert_eq!(w.default_action(top, WM_SETICON, 0, 0x56), Some(SetIcon { kind: 0, icon: 0x56, caption: true }));
+    let _ = w.set_window_icon(top, 1, 0x55);
+    assert_eq!(w.default_action(top, WM_GETICON, 1, 0), Some(Return(0x55)));
+    w.set_derived_window_icon(top, 0x57);
+    assert_eq!(w.default_action(top, WM_GETICON, 2, 0), Some(Return(0x57)), "the derived small icon");
+    assert_eq!(w.default_action(top, WM_GETICON, 0, 0), Some(Return(0)), "no class fallback");
+    w.set_window_long_ptr(top, crate::win32_window::GWLP_HINSTANCE, 0x40_0000).unwrap();
+    assert_eq!(w.default_action(top, WM_QUERYDRAGICON, 0, 0), Some(LoadDragIcon { instance: 0x40_0000 }));
+}
+
+#[test]
+fn help_print_and_layered_restyle_follow_the_reference_conditions() {
+    use crate::win32_window::styles::{WS_THICKFRAME, WS_VISIBLE};
+    use super::uapi::{WM_PRINT, WM_STYLECHANGED, PRF_CHECKVISIBLE, PRF_CLIENT};
+    use super::effects::{layered_frame_changed, HelpInfo, HELPINFO_WINDOW};
+    let (mut w, top, _) = scene();
+    assert_eq!(w.default_action(top, 0x004d, 0, 0), Some(Help));
+    assert_eq!(w.default_action(top, WM_PRINT, 0, PRF_CHECKVISIBLE | PRF_CLIENT), Some(Return(0)), "hidden");
+    assert_eq!(w.default_action(top, WM_PRINT, 0, PRF_CLIENT), Some(Print { flags: PRF_CLIENT }));
+    w.set_window_styles(top, WS_VISIBLE, 0).unwrap();
+    assert_eq!(w.default_action(top, WM_PRINT, 0, PRF_CHECKVISIBLE), Some(Print { flags: PRF_CHECKVISIBLE }));
+    let gwl_style = (-16i32) as u32 as u64;
+    assert_eq!(w.default_action(top, WM_STYLECHANGED, gwl_style, 0), Some(Return(0)), "not layered");
+    w.set_window_styles(top, WS_VISIBLE, uapi::WS_EX_ACCEPTFILES | 0x0008_0000).unwrap();
+    assert_eq!(w.default_action(top, WM_STYLECHANGED, gwl_style, 0), Some(LayeredStyleChanged));
+    assert_eq!(w.default_action(top, WM_STYLECHANGED, (-20i32) as u32 as u64, 0), Some(Return(0)), "extended style");
+    assert!(layered_frame_changed(0, WS_THICKFRAME) && !layered_frame_changed(WS_VISIBLE, 0));
+    let bytes = HelpInfo { context_type: HELPINFO_WINDOW, ctrl_id: 7, item: 0x1234, context_id: 9, mouse: (-1, 2) }.encode();
+    assert_eq!((&bytes[0..4], &bytes[4..8], &bytes[8..12]), (&40u32.to_le_bytes()[..], &1i32.to_le_bytes()[..], &7i32.to_le_bytes()[..]));
+    assert_eq!((&bytes[16..24], &bytes[24..32], &bytes[32..40]), (&0x1234u64.to_le_bytes()[..], &9u64.to_le_bytes()[..], &[0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0][..]));
+}
+
+#[test]
+fn input_language_and_ime_messages_reach_their_owners() {
+    use super::uapi::{WM_INPUTLANGCHANGE, WM_INPUTLANGCHANGEREQUEST};
+    let (mut w, top, _) = scene();
+    assert_eq!(w.default_action(top, WM_INPUTLANGCHANGEREQUEST, 1, 0x0409_0409), Some(ActivateLayout(0x0409_0409)));
+    assert_eq!(w.default_action(top, WM_INPUTLANGCHANGE, 0, 0x0409_0409), Some(InputLangChange));
+    for message in [0x0281, 0x0282, 0x010d, 0x010e, 0x010f] { assert_eq!(w.default_action(top, message, 0, 0), Some(ForwardToIme)); }
+    w.record_keyboard_layout(TID, 0x0407_0407);
+    assert_eq!(w.keyboard_layout(TID), 0x0407_0407);
+    let message_free = w.peek_for_thread(TID, crate::win32_window::MessageFilter { hwnd: None, first: 0, last: 0 }, false);
+    assert!(message_free.is_none(), "recording a reported layout posts nothing");
 }

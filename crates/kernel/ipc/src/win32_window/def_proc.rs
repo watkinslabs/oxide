@@ -3,15 +3,24 @@
 //! other module answers a default-procedure message.
 //!
 //! Module manifest: `uapi.rs` holds the message, command and result numbers
-//! this table decides that no other owner defines.
+//! this table decides that no other owner defines; `effects.rs` holds the
+//! records an effect builds or reads and the decisions inside them.
 use super::*;
-use super::styles::{WS_CHILD, WS_DISABLED, WS_MINIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE};
-use super::hardware::{WM_APPCOMMAND, WM_CONTEXTMENU, WM_MOUSEACTIVATE};
+use super::styles::{WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_POPUP,
+    WS_THICKFRAME, WS_VISIBLE};
+use super::hardware::{HTCAPTION, WM_APPCOMMAND, WM_CONTEXTMENU, WM_KEYF1, WM_LBUTTONDBLCLK, WM_MOUSEACTIVATE};
+use super::{GCLP_HICON, GWL_STYLE};
 use super::nonclient_menu as nc;
+use super::hardware::WM_NCMOUSEMOVE;
 
 #[path = "def_proc/uapi.rs"]
 pub mod uapi;
+#[path = "def_proc/effects.rs"]
+pub mod effects;
 use uapi::*;
+
+/// Width of a pointer-sized class long.
+const CLASS_LONG_PTR: usize = 8;
 
 /// What the default procedure does with one message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +46,12 @@ pub enum DefaultAction {
     NonclientActivate { active: bool },
     /// Menu bar entry and the keyboard menu state machine.
     Menu,
+    /// WM_NCMOUSEMOVE over a standard bar, or WM_NCMOUSELEAVE: the scroll
+    /// tracker's nonclient hover event for each named bar.
+    ScrollHover { horizontal: bool, vertical: bool, leave: bool },
+    /// WM_SYSCOMMAND SC_HSCROLL/SC_VSCROLL: modal tracking of standard `bar`
+    /// from the screen point in lParam.
+    TrackScroll { bar: i32 },
     SetText,
     GetText,
     GetTextLength,
@@ -64,6 +79,35 @@ pub enum DefaultAction {
     /// geometry, as the committed position's flags call for
     /// (`SizeMessages::for_flags`).
     WindowPosChanged(super::SizeMessages),
+    /// A client button press: forget any half-typed Alt or F10 menu opening.
+    ResetKeyMenu,
+    /// A double click on the system menu: close, unless the system menu's
+    /// close item is disabled, grayed or absent.
+    SystemMenuClose,
+    /// Track the window's system menu at the screen point.
+    PopupSystemMenu { x: i32, y: i32 },
+    /// A top-level WM_CONTEXTMENU: track the system menu when the screen point
+    /// hits the caption or system menu. `fallback` is the hit test past the
+    /// menu bar band, as for WM_NCHITTEST.
+    ContextSystemMenu { x: i32, y: i32, fallback: i64 },
+    /// WM_SETICON: install `icon` as `kind`; `caption` repaints the frame.
+    SetIcon { kind: u64, icon: u64, caption: bool },
+    /// WM_QUERYDRAGICON without a class icon: the first icon resource of
+    /// `instance`, else the stock application icon.
+    LoadDragIcon { instance: u64 },
+    /// WM_KEYF1: send WM_HELP describing the window or the active menu.
+    Help,
+    /// WM_PRINT with these drawing options; answers TRUE.
+    Print { flags: i64 },
+    /// WM_STYLECHANGED of a layered window's style: recompute the frame when
+    /// the STYLESTRUCT changes a frame-affecting bit.
+    LayeredStyleChanged,
+    /// WM_INPUTLANGCHANGEREQUEST: activate the requested layout.
+    ActivateLayout(u64),
+    /// WM_INPUTLANGCHANGE: record the thread's layout, then tell each child.
+    InputLangChange,
+    /// IME messages go to the default IME window unless it is the parent.
+    ForwardToIme,
 }
 
 impl WindowManager {
@@ -78,7 +122,7 @@ impl WindowManager {
             WM_NCCREATE => Return((lparam != 0) as i64),
             WM_NCDESTROY => Return(0),
             WM_CLOSE => Destroy,
-            WM_PAINT => Paint,
+            WM_PAINT | WM_PAINTICON => Paint,
             WM_ERASEBKGND | WM_ICONERASEBKGND => EraseBackground,
             WM_CTLCOLORMSGBOX..=WM_CTLCOLORSTATIC => ControlColor { message },
             // The legacy form names the control kind in the high word.
@@ -90,6 +134,13 @@ impl WindowManager {
             WM_NCHITTEST => NonclientHitTest { fallback: self.client_hit(id, lparam) },
             WM_NCACTIVATE => NonclientActivate { active: wparam != 0 },
             WM_ISACTIVEICON => Return(record.nc_active as i64),
+            WM_NCMOUSEMOVE => match wparam {
+                h if h == nc::HTHSCROLL as u64 => ScrollHover { horizontal: true, vertical: false, leave: false },
+                h if h == nc::HTVSCROLL as u64 => ScrollHover { horizontal: false, vertical: true, leave: false },
+                _ => Return(0),
+            },
+            scroll_track::WM_NCMOUSELEAVE => ScrollHover { horizontal: record.style & super::styles::WS_HSCROLL != 0,
+                vertical: record.style & super::styles::WS_VSCROLL != 0, leave: true },
             nc::WM_NCLBUTTONDOWN | nc::WM_KEYDOWN | nc::WM_KEYUP | nc::WM_SYSKEYDOWN | nc::WM_SYSKEYUP | nc::WM_SYSCHAR => Menu,
             nc::WM_SYSCOMMAND => self.sys_command(id, record.style, wparam),
             WM_SETTEXT => SetText,
@@ -108,13 +159,13 @@ impl WindowManager {
             WM_APPCOMMAND => match parent { Some(target) => Send { target, message, wparam, lparam, answer: false }, None => Return(0) },
             WM_CONTEXTMENU => match parent.filter(|_| child) {
                 Some(target) => Send { target, message, wparam: id.raw() as u64, lparam, answer: false },
-                None => Return(0),
+                None => { let (x, y) = point_of(lparam); ContextSystemMenu { x, y, fallback: self.client_hit(id, lparam) } }
             },
             WM_RBUTTONUP => {
                 let (x, y) = self.client_to_screen(id, lparam)?;
                 Send { target: id, message: WM_CONTEXTMENU, wparam: id.raw() as u64, lparam: make_lparam(x, y), answer: false }
             }
-            WM_XBUTTONUP => {
+            WM_XBUTTONUP | WM_NCXBUTTONUP => {
                 let button = (wparam >> 16) & 0xffff;
                 if button != XBUTTON1 && button != XBUTTON2 { return Some(Return(0)); }
                 let command = (wparam & 0xffff) | ((FAPPCOMMAND_MOUSE | button) << 16);
@@ -128,6 +179,22 @@ impl WindowManager {
                 WindowPosChanging { minimized: record.style & WS_MINIMIZE != 0 } } else { Return(0) },
             WM_SHOWWINDOW => show_window_default(&record, wparam, lparam),
             WM_WINDOWPOSCHANGED => WindowPosChanged(self.size_messages(id)?),
+            WM_LBUTTONDBLCLK => double_click(id, record.style, HTCLIENT as u64, lparam),
+            WM_NCLBUTTONDBLCLK => double_click(id, record.style, wparam, lparam),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => ResetKeyMenu,
+            WM_POPUPSYSTEMMENU => { let (x, y) = point_of(lparam); PopupSystemMenu { x, y } }
+            WM_SETICON => SetIcon { kind: wparam, icon: lparam as u64, caption: record.style & WS_CAPTION == WS_CAPTION },
+            WM_GETICON => Return(self.window_icon(id, wparam) as i64),
+            WM_QUERYDRAGICON => match self.class_long(id, GCLP_HICON, CLASS_LONG_PTR).unwrap_or(0) {
+                0 => LoadDragIcon { instance: self.get_window_long_ptr(id, super::GWLP_HINSTANCE).unwrap_or(0) },
+                icon => Return(icon as i64),
+            },
+            WM_KEYF1 => Help,
+            WM_PRINT => if lparam & PRF_CHECKVISIBLE != 0 && !self.is_window_visible(id) { Return(0) } else { Print { flags: lparam } },
+            WM_STYLECHANGED => if wparam as i32 == GWL_STYLE && record.ex_style & WS_EX_LAYERED != 0 { LayeredStyleChanged } else { Return(0) },
+            WM_INPUTLANGCHANGEREQUEST => ActivateLayout(lparam as u64),
+            WM_INPUTLANGCHANGE => InputLangChange,
+            WM_IME_SETCONTEXT | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_IME_NOTIFY => ForwardToIme,
             _ => return None,
         })
     }
@@ -142,24 +209,34 @@ impl WindowManager {
             SC_MINIMIZE => Show { command: SW_MINIMIZE, popups: Some(false) },
             SC_MAXIMIZE => Show { command: SW_MAXIMIZE, popups: iconic.then_some(true) },
             SC_RESTORE => Show { command: SW_RESTORE, popups: iconic.then_some(true) },
-            // Interactive move and size, the nonclient scroll bars and the
-            // window-cycling commands are handled without an answer.
-            SC_SIZE | SC_MOVE | SC_VSCROLL | SC_HSCROLL | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
+            // Interactive move and size and the window-cycling commands are
+            // handled without an answer.
+            nc::SC_VSCROLL | nc::SC_HSCROLL => match nc::scroll_sys_command_bar(wparam as u32) {
+                Some(bar) => TrackScroll { bar },
+                None => Return(0),
+            },
+            SC_SIZE | SC_MOVE | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
             SC_TASKLIST | SC_SCREENSAVE => Return(1),
             _ => Return(1),
         }
     }
 
-    /// HTCLIENT inside the window rectangle, HTNOWHERE outside. # C: O(N_windows)
+    /// HTNOWHERE outside the window rectangle; inside it, HTCLIENT over the
+    /// client area, the standard scroll bars' codes over them, else HTCLIENT.
+    /// # C: O(N_windows)
     fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
         let x = lparam as u64 as u16 as i16 as i32;
         let y = (lparam as u64 >> 16) as u16 as i16 as i32;
         let Some(origin) = self.client_screen_origin(id).ok() else { return HTNOWHERE as i64; };
-        let (Some(rect), Some(client)) = (self.rect(id), self.client_rect_raw(id)) else { return HTNOWHERE as i64; };
+        let (Some(rect), Some(client), Some(record)) = (self.rect(id), self.client_rect_raw(id), self.get(id)) else { return HTNOWHERE as i64; };
         let left = origin.0 - (client.left - rect.left);
         let top = origin.1 - (client.top - rect.top);
         let inside = x >= left && x < left + (rect.right - rect.left) && y >= top && y < top + (rect.bottom - rect.top);
-        if inside { HTCLIENT as i64 } else { HTNOWHERE as i64 }
+        if !inside { return HTNOWHERE as i64; }
+        let screen = WindowRect { left: origin.0, top: origin.1, right: origin.0 + (client.right - client.left), bottom: origin.1 + (client.bottom - client.top) };
+        if x >= screen.left && x < screen.right && y >= screen.top && y < screen.bottom { return HTCLIENT as i64; }
+        let (cx, cy) = (crate::win32_gdi::system_metric_default(SM_CXVSCROLL).unwrap_or(0), crate::win32_gdi::system_metric_default(SM_CYHSCROLL).unwrap_or(0));
+        nc::scroll_bar_hit_test(screen, record.style, record.ex_style, cx, cy, x, y).map_or(HTCLIENT as i64, |hit| hit as i64)
     }
 
     /// A client-relative point in a mouse lParam, in screen coordinates.
@@ -184,6 +261,26 @@ fn show_window_default(record: &WindowRecord, wparam: u64, lparam: i64) -> Defau
     if show && !record.needs_show_owned_popup { return DefaultAction::Return(0); }
     DefaultAction::ShowOwnedPopup { show }
 }
+
+/// WM_LBUTTONDBLCLK (as a client hit) and WM_NCLBUTTONDBLCLK: a minimized
+/// window restores; the caption of a maximizable window toggles maximize; the
+/// system menu closes; a nonclient scroll bar scrolls. # C: O(1)
+fn double_click(id: WindowId, style: u32, hit: u64, lparam: i64) -> DefaultAction {
+    let command = |command: u32| DefaultAction::Send { target: id, message: nc::WM_SYSCOMMAND, wparam: command as u64, lparam, answer: false };
+    if style & WS_MINIMIZE != 0 { return command(SC_RESTORE); }
+    match hit {
+        h if h == HTCAPTION as u64 => if style & WS_MAXIMIZEBOX == 0 { DefaultAction::Return(0) }
+            else { command(if style & WS_MAXIMIZE != 0 { SC_RESTORE } else { SC_MAXIMIZE }) },
+        h if h == nc::HTSYSMENU as u64 => DefaultAction::SystemMenuClose,
+        h => match nc::nc_scroll_sys_command(h as u16 as i16).filter(|_| h <= u16::MAX as u64) {
+            Some(scroll) => command(scroll),
+            None => DefaultAction::Return(0),
+        },
+    }
+}
+
+/// The signed screen point packed in a pointer lParam. # C: O(1)
+fn point_of(lparam: i64) -> (i32, i32) { (lparam as u64 as u16 as i16 as i32, (lparam as u64 >> 16) as u16 as i16 as i32) }
 
 fn make_lparam(x: i32, y: i32) -> i64 { ((x as u16 as u64) | ((y as u16 as u64) << 16)) as i64 }
 

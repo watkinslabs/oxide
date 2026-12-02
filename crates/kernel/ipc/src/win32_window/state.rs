@@ -9,7 +9,7 @@ impl WindowManager {
     /// A window owner drawing handles from one block of the system-wide
     /// handle space. A block beyond the space names nothing and is refused
     /// by falling back to no capacity at all. # C: O(1)
-    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), next_atom: 1, classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new() } }
+    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), next_atom: 1, classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default() } }
     pub fn create(&mut self, owner_tid: u64, parent: Option<WindowId>, wndproc: u64) -> Result<WindowId, WindowError> {
         if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
         // A child shares its parent's DPI awareness from the start; a top-level
@@ -52,6 +52,17 @@ impl WindowManager {
     pub fn owns_handle(&self, hwnd: u32) -> bool {
         hwnd != 0 && self.next_end != 0 && handle_space::block_of(hwnd) == handle_space::block_of(self.next_end - 1)
     }
+    /// The window and every ancestor carry WS_VISIBLE. # C: O(depth * N_windows)
+    pub fn is_window_visible(&self, id: WindowId) -> bool {
+        let mut cursor = Some(id);
+        while let Some(current) = cursor {
+            let Some(record) = self.get(current) else { return false; };
+            if !record.is_visible() { return false; }
+            cursor = record.parent;
+        }
+        true
+    }
+
     /// Set or clear WS_VISIBLE alone, with none of the show work: the bare
     /// state edit fixtures and owner transactions build on. # C: O(N_windows)
     pub fn set_visible(&mut self, id: WindowId, visible: bool) -> Result<(), WindowError> {

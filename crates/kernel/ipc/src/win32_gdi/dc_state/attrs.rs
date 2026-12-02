@@ -60,6 +60,26 @@ impl GdiManager {
         if self.dc_attr(dc)?.transform_points(mode, points) { Ok(()) } else { Err(GdiError::InvalidDimensions) }
     }
 
+    /// Move the viewport origin by `delta` and recompute the mapping, reporting
+    /// the origin before the move. # C: O(DCs)
+    pub fn offset_viewport_org(&mut self, dc: u32, delta: (i32, i32), device: DeviceGeometry) -> Result<Point, GdiError> {
+        let attr = self.dc_attr_mut(dc)?;
+        let previous = attr.vport_org;
+        attr.vport_org = Point { x: previous.x.wrapping_add(delta.0), y: previous.y.wrapping_add(delta.1) };
+        attr.compute_xform_coefficients(device);
+        Ok(previous)
+    }
+
+    /// Install a viewport origin and recompute the mapping, reporting the
+    /// origin it replaced. # C: O(DCs)
+    pub fn set_viewport_org(&mut self, dc: u32, origin: Point, device: DeviceGeometry) -> Result<Point, GdiError> {
+        let attr = self.dc_attr_mut(dc)?;
+        let previous = attr.vport_org;
+        attr.vport_org = origin;
+        attr.compute_xform_coefficients(device);
+        Ok(previous)
+    }
+
     /// Recompute the mapping coefficients. # C: O(DCs)
     pub fn compute_xform_coefficients(&mut self, dc: u32, device: DeviceGeometry) -> Result<(), GdiError> {
         self.dc_attr_mut(dc)?.compute_xform_coefficients(device);

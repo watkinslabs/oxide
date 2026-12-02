@@ -10,8 +10,10 @@ pub(crate) const NT_USER_CALL_ENUM_DISPLAY_MONITOR: u32 = 1;
 pub(crate) const NT_USER_CALL_WIN_EVENT_HOOK: u32 = 3;
 pub(crate) const NT_USER_CALL_WIN_PROC: u32 = 4;
 pub(crate) const NT_USER_CALL_WINDOWS_HOOK: u32 = 5;
+pub(crate) const NT_USER_COPY_IMAGE: u32 = 6;
 pub(crate) const NT_USER_DRAW_SCROLL_BAR: u32 = 8;
 pub(crate) const NT_USER_INIT_BUILTIN_CLASSES: u32 = 13;
+pub(crate) const NT_USER_LOAD_IMAGE: u32 = 15;
 
 // Synchronous callback user-stack images (`31fd§3`).
 #[path = "nt_user_callback/sync_layout.rs"]

@@ -70,7 +70,7 @@ mod dc_caps;
 pub(crate) use dc_caps::contains_dc_for_current;
 pub(crate) use visibility::visibility_clip_for_current;
 pub(crate) mod nonclient_scroll;
-pub(crate) use nonclient_scroll::repaint_nonclient_scroll_for_current;
+pub(crate) use nonclient_scroll::{repaint_nonclient_scroll_for_current, repaint_nonclient_scroll_part_for_current};
 pub(crate) use lifecycle::select_font_for_current as select_font_raw;
 pub(crate) use system_brush::{load_system_colors_for_current, set_system_color, system_color_brush_for_current, system_color_pen_for_current, system_color_value};
 pub(crate) use menu_face::menu_face_for_current;
@@ -84,7 +84,7 @@ pub(crate) use brush::{create_solid_brush_for_current, select_brush_for_current,
 #[path = "nt_gdi/text.rs"]
 mod text;
 pub(crate) use text::{text_snapshot_for_current, text_metrics_for_current,
-    set_text_attribute_for_current, set_text_position_for_current, set_justification_for_current, blend_surface_for_current};
+    set_text_attribute_for_current, set_text_position_for_current, move_viewport_org_for_current, set_justification_for_current, blend_surface_for_current};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;

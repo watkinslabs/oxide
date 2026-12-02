@@ -15,11 +15,15 @@ pub(crate) fn enabled(hwnd:u64,enabled:bool)->u64{
 
 /// Drawing is void; failure to obtain a DC cannot replace the original API result.
 /// # C: O(owner work + callback); # Sleeps: yes
-pub(crate) fn for_current(hwnd:u64,arrows:bool,interior:bool,result:u64)->u64{
+pub(crate) fn for_current(hwnd:u64,arrows:bool,interior:bool,result:u64)->u64{tracked(hwnd,arrows,interior,None,result)}
+
+/// One redraw naming the hit test and tracking record a tracking event drew with.
+/// # C: O(owner work + callback); # Sleeps: yes
+pub(crate) fn tracked(hwnd:u64,arrows:bool,interior:bool,tracked:Option<super::control_draw::Tracked>,result:u64)->u64{
     let Ok(hwnd)=u32::try_from(hwnd)else{return result;};
     let dc=crate::nt_gdi::get_dc_ex_for_current(hwnd,0,ipc::win32_gdi::DCX_CACHE) as u32;
     if dc==0{trace_failure(hwnd,0,b"dc");return result;}
-    let Some(bytes)=super::control_draw::record(hwnd as u64,dc as u64,arrows,interior)else{discard(dc);return result;};
+    let Some(bytes)=super::control_draw::record(hwnd as u64,dc as u64,arrows,interior,tracked)else{discard(dc);return result;};
     let Some(token)=hold(hwnd,dc,result)else{discard(dc);trace_failure(hwnd,0,b"hold");return result;};
     if let Err(status)=sync::call(Entry::Dispatcher{id:DRAW_CALLBACK},&bytes){trace_failure(hwnd,status,b"callback");}
     release(token)

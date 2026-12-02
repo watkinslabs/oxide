@@ -69,3 +69,6 @@ pub(crate) mod control_geometry;
 #[cfg(target_os="oxide-kernel")]
 #[path="scroll/control_focus.rs"]
 pub(crate) mod control_focus;
+#[cfg(target_os="oxide-kernel")]
+#[path="scroll/track_live.rs"]
+pub(crate) mod track_live;

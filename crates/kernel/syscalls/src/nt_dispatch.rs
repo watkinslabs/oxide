@@ -316,7 +316,9 @@ fn compare_objects(cur: &sched::Task, first: u64, second: u64) -> u64 {
 #[cfg(target_os = "oxide-kernel")]
 pub fn dispatch(call: NtCall) -> u64 {
     let status = dispatch_service(call);
-    if status_reportable(status, 0) {
+    // One line per distinct service/status pair (`nt_ordinal_report`).
+    static PAIRS: crate::nt_ordinal_report::OrdinalReports = crate::nt_ordinal_report::OrdinalReports::new();
+    if status_reportable(status, 0) && PAIRS.status_line_owed(call.service as u32, status) {
         let seen = REPORTED_STATUSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if status_reportable(status, seen) { report_status(call, status); }
     }

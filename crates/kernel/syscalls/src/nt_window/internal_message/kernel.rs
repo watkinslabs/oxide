@@ -42,20 +42,24 @@ pub(crate) fn handle(hwnd: u64, msg: u32, wparam: u64, record: LParam<'_>) -> u6
                 lparam: hook_lparam, prev_unicode: true, next_unicode: hook.unicode, module: &hook.module };
             call_hook(&call, &[], &[])
         }
-        Internal::ImeNotify => {
-            let now = timekeeper::monotonic_ns();
-            let ime = crate::nt_window::imc::query_window_facts(hwnd, crate::nt_wine_window::query_window::WINDOW_DEFAULT_IME_WINDOW, now)
-                .map_or(0, |facts| facts.default_ime_window);
-            use crate::nt_wine_window::hwnd_call::{answer, Answer, GET_PARENT};
-            let parent = match answer(GET_PARENT, hwnd, crate::nt_window::hwnd_snapshot_for_current(hwnd)) { Answer::Value(parent) => parent, Answer::Unsupported(_) => 0 };
-            match ime_notify_target(ime, parent) {
-                Some(target) => crate::nt_window::send::send_for_current(target, WM_IME_NOTIFY, wparam, lparam),
-                None => 0,
-            }
-        }
+        Internal::ImeNotify => match ime_target_for_current(hwnd) {
+            Some(target) => crate::nt_window::send::send_for_current(target, WM_IME_NOTIFY, wparam, lparam),
+            None => 0,
+        },
         Internal::TrackMouseEvent { flags, hover } => crate::nt_wine_window::track_mouse_event_for(flags, hwnd, hover, |_| 1),
         // The window's state as the display holds it is republished.
         Internal::UpdateWindowState => { let _ = crate::nt_window::bridge::publish_visibility_current(hwnd); 0 }
         Internal::Answer(value) => value,
     }
+}
+
+/// The default IME window an IME message for `hwnd` goes to, unless there is
+/// none or it is the window's own parent. # C: O(N_windows)
+pub(crate) fn ime_target_for_current(hwnd: u64) -> Option<u64> {
+    let now = timekeeper::monotonic_ns();
+    let ime = crate::nt_window::imc::query_window_facts(hwnd, crate::nt_wine_window::query_window::WINDOW_DEFAULT_IME_WINDOW, now)
+        .map_or(0, |facts| facts.default_ime_window);
+    use crate::nt_wine_window::hwnd_call::{answer, Answer, GET_PARENT};
+    let parent = match answer(GET_PARENT, hwnd, crate::nt_window::hwnd_snapshot_for_current(hwnd)) { Answer::Value(parent) => parent, Answer::Unsupported(_) => 0 };
+    ime_notify_target(ime, parent)
 }

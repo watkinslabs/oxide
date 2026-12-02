@@ -38,11 +38,13 @@ mod track_effects;
 #[path = "menu_raw/track_live.rs"]
 mod track_live;
 #[cfg(target_os = "oxide-kernel")]
+pub(crate) use track_live::top_popup_window;
+#[cfg(target_os = "oxide-kernel")]
 #[path = "menu_raw/popup_live.rs"]
 mod popup_live;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use popup_live::popup_menu_window_proc;
-pub(crate) use live::get_menu_info;
+pub(crate) use live::{context_help_id, get_menu_info, get_system_menu, menu_item_from_point, track_popup_at};
 
 #[cfg(target_os = "oxide-kernel")]
 #[path = "menu_raw/live.rs"]

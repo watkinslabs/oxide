@@ -50,3 +50,16 @@ pub(super) fn set_position(binding: ClientBinding, handle: u32, position: (i32, 
     uaccess::copy_to_user(address, &encoded).map_err(|_| ClientError::UserCopy)?;
     Ok(current.current_position)
 }
+
+pub(super) fn move_viewport_org(binding: ClientBinding, handle: u32, origin: (i32, i32), relative: bool) -> Result<(i32, i32), ClientError> {
+    let bytes = binding.read_text_attr(handle)?;
+    let field = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    let previous = (field(abi::dc::VPORT_ORG), field(abi::dc::VPORT_ORG + 4));
+    let next = if relative { (previous.0.wrapping_add(origin.0), previous.1.wrapping_add(origin.1)) } else { origin };
+    let mut encoded = [0u8; 8];
+    encoded[..4].copy_from_slice(&next.0.to_le_bytes());
+    encoded[4..].copy_from_slice(&next.1.to_le_bytes());
+    let address = binding.dc_attr_address(handle)?.checked_add(abi::dc::VPORT_ORG as u64).ok_or(ClientError::InvalidBinding)?;
+    uaccess::copy_to_user(address, &encoded).map_err(|_| ClientError::UserCopy)?;
+    Ok(previous)
+}
