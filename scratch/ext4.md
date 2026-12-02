@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `60d1a0130`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes hosted-gate reconciliation through `60d1a0130`. C1602 source `10ac65c89` fixes KI-1272: valid 1/2 KiB orphan files receive the required 2 MiB minimum admission limit, and all 22 orphan registrations map to the existing slot/list, recovery, truncate and quota owners without a second orphan cache. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes C1602 through `426af435c`. C1603 claims KI-1273: classify the 12 superblock registrations against the canonical admission, geometry, descriptor, checksum, accounting, option and error-history owners; add only missing failure controls and repair reproduced defects without a second superblock owner. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -14,6 +14,7 @@ Merged main includes hosted-gate reconciliation through `60d1a0130`. C1602 sourc
 | RECONCILED / B2677 | B3766-ext4-write-amplification | KI-0305/KI-0306 historic checkpoint write amplification | Existing write-source attribution found the canonical running-transaction owner retained committed blocks; B2677 retired them and measured checkpoint writes 377,885 -> 3,907 and volume 15,446 MiB -> 25 MiB |
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | KI-1141 ext4 hosted-gate blocker | Obsolete non-waiting flush and standalone EA-inode put helpers were removed with their superseded paths; 182 crates now type-check independently |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | KI-1272 orphan lifecycle coverage and media admission | Canonical geometry admits the 2 MiB minimum; all 22 registrations map to real-media lifecycle controls; corrupt-tail and corrupt-chain publication controls pass |
+| ACTIVE | C1603-ext4-superblock-contracts | KI-1273 superblock lifecycle contracts | Map all 12 registrations to mounted-media controls; any new test must fail under a planted owner defect before repair |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -41,6 +42,7 @@ Merged main includes hosted-gate reconciliation through `60d1a0130`. C1602 sourc
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | 5a | Represent all 22 orphan KUnit contracts and repair the discovered media-admission defect | Two ported, fifteen adapted, five partial and zero unmapped orphan registrations; generator and CSV agree |
+| ACTIVE | C1603-ext4-superblock-contracts | 5b | Represent all 12 superblock lifecycle registrations and repair reproduced admission or persistence defects | Existing Oxide owners are classified before tests; real-media failure controls cover each applicable boundary; generator and CSV agree |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 269 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
