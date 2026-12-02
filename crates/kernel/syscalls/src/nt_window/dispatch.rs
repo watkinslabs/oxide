@@ -255,6 +255,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if let Some(result) = result { return Some(result); }
         let Some((wait, filter)) = sleep else { return Some(STATUS_NO_MORE_ENTRIES); };
         crate::nt_gdi::flush_pending_for_current(true);
+        // A GetMessage that finds nothing is a thread waiting for input; a
+        // process creator's input-idle wait ends here, not at its timeout.
+        drag::mark_idle_for_current();
         let deadline = caret::blink::retrieval_deadline_for_current().unwrap_or(0);
         // SAFETY: GUI snapshots are released before dispatch parks on the owned process wait list.
         let outcome = unsafe { sched::live::wait_event_interruptible_until(&wait, deadline, timekeeper::monotonic_ns, || {

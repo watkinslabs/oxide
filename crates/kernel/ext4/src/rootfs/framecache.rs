@@ -99,6 +99,9 @@ pub(crate) struct Ext4FrameStore {
     pub(crate) st:  Arc<RootfsState>,
     /// ext4 inode number this store backs.
     pub(crate) ino: u32,
+    /// On-disk incarnation paired with `ino` in the mount's weak convergence
+    /// index. The entry is retired when this mapping reaches final drop.
+    generation: u32,
     /// One mapping lock covers buffered, mmap, DIO and queued readahead access.
     pub(crate) invalidate_lock: sched::rwsem::RwSem<()>,
     /// Authoritative in-memory file size (bytes). A buffered `write(2)` grows
@@ -156,11 +159,11 @@ pub(crate) struct Ext4FrameStore {
 
 
 impl Ext4FrameStore {
-    /// Build a frame store for `ino` on mount `st`, seeded with the inode's
-    /// current on-disk `size`. # C: O(1)
-    pub(crate) fn new(st: Arc<RootfsState>, ino: u32, size: u64) -> Arc<Ext4FrameStore> {
+    /// Build a frame store for one `(ino, generation)` incarnation on mount
+    /// `st`, seeded with the inode's current on-disk `size`. # C: O(1)
+    pub(crate) fn new(st: Arc<RootfsState>, ino: u32, generation: u32, size: u64) -> Arc<Ext4FrameStore> {
         let s = Arc::new(Ext4FrameStore {
-            st, ino,
+            st, ino, generation,
             invalidate_lock: sched::rwsem::RwSem::new(()),
             size: AtomicU64::new(size),
             readahead_queued: AtomicBool::new(false),
