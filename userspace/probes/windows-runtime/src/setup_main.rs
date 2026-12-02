@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
 use windows_runtime::bootstrap::{records_session, run_setup};
-use windows_runtime::default_profile;
+use windows_runtime::{default_profile, display_driver};
 use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
@@ -43,6 +43,10 @@ fn setup() -> Result<(), String> {
     std::thread::Builder::new().name("setup-registry".into())
         .spawn(move || { if let Err(error) = serve_listener(listener, store, ServerLimits { max_clients: MAX_CLIENTS }, role) { eprintln!("windows-setup: registry: {error}"); } })
         .map_err(|error| format!("registry thread: {error}"))?;
+    // The desktop process an install may start reads its graphics driver
+    // list from this HKCU; it exists before the installer runs.
+    display_driver::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?)
+        .map_err(|error| format!("setup account graphics driver: {error}"))?;
     let outcome = run_setup(Path::new(LAUNCHER), &config.setup_command(&socket, Path::new(SETUP_DATABASE)), None);
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.
