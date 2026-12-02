@@ -6,6 +6,8 @@ fn fake_sb_inode_size(isize: u16) -> Superblock {
     b[0x18..0x1C].copy_from_slice(&2u32.to_le_bytes());
     b[0x1C..0x20].copy_from_slice(&2u32.to_le_bytes());
     b[0x38..0x3A].copy_from_slice(&0xEF53u16.to_le_bytes());
+    b[0x4C..0x50].copy_from_slice(&1u32.to_le_bytes());
+    b[0x54..0x58].copy_from_slice(&11u32.to_le_bytes());
     b[0x58..0x5A].copy_from_slice(&isize.to_le_bytes());
     Superblock::parse(&b).expect("sb")
 }
