@@ -13,15 +13,16 @@ impl GdiManager {
     /// leaves the foreground code alone over the whole rectangle.
     /// # C: O(DCs + source pixels + destination pixels)
     pub fn mask_blt(&mut self, dst: u32, x: i32, y: i32, width: i32, height: i32, src: u32, src_x: i32, src_y: i32,
-        mask: Option<u32>, mask_x: i32, mask_y: i32, code: u32, colors: SharedDcColors) -> Result<(), GdiError> {
+        mask: Option<u32>, mask_x: i32, mask_y: i32, code: u32, colors: SharedDcColors, source_background: u32) -> Result<(), GdiError> {
         let Some(mask) = mask else {
-            return self.bit_blt(dst, x, y, width, height, src, src_x, src_y, code, colors);
+            return self.bit_blt(dst, x, y, width, height, src, src_x, src_y, code, colors, source_background);
         };
         if width <= 0 || height <= 0 { return Err(GdiError::InvalidDimensions); }
         let (foreground, background) = ((code >> 16) as u8, (code >> 24) as u8);
         let pattern = self.bitmap_pattern(mask)?;
         let fill = self.realized_brush_fill(dst, colors)?;
-        let (source_width, source_height, source) = self.dc_pixel_snapshot(src).ok_or(GdiError::NoSuchObject)?;
+        let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
+            .ok_or(GdiError::NoSuchObject)?;
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
         let (dst_rect, src_rect) = (BltCoords { x, y, width, height }, BltCoords { x: src_x, y: src_y, width, height });
         let mut target = self.raster_dc(dst)?;
@@ -47,7 +48,8 @@ impl GdiManager {
     /// refused before the destination context is touched.
     /// # C: O(DCs + source pixels + destination pixels)
     pub fn plg_blt(&mut self, dst: u32, points: [(i32, i32); 3], src: u32, src_x: i32, src_y: i32,
-        width: i32, height: i32, mask: Option<u32>, mask_x: i32, mask_y: i32, colors: SharedDcColors) -> Result<(), GdiError> {
+        width: i32, height: i32, mask: Option<u32>, mask_x: i32, mask_y: i32, colors: SharedDcColors,
+        source_background: u32) -> Result<(), GdiError> {
         if determinant(src_x, src_y, width, height) == DEGENERATE_DETERMINANT { return Err(GdiError::InvalidDimensions); }
         let (upper_left, upper_right, lower_left) = (points[0], points[1], points[2]);
         // An axis-aligned parallelogram is a plain masked copy into it.
@@ -55,7 +57,7 @@ impl GdiManager {
         let (target_width, target_height) = (upper_right.0 - upper_left.0, lower_left.1 - upper_left.1);
         if target_width != width || target_height != height { return Err(GdiError::InvalidDimensions); }
         self.mask_blt(dst, upper_left.0, upper_left.1, width, height, src, src_x, src_y, mask, mask_x, mask_y,
-            super::SRCCOPY, colors)
+            super::SRCCOPY, colors, source_background)
     }
 }
 

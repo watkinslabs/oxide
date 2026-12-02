@@ -70,17 +70,20 @@ pub(crate) fn begin_with(hwnd:u32,dc:u32,destination:u64,kernel:bool,nc_region:u
 /// message still run, which reads exactly like a control that drew nothing.
 /// Bounded per window, so a dialog created into a session that has already
 /// traced its budget still reports its own first paints.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_region(hwnd:u32,dc:u32,region:Option<&ipc::win32_window::PaintRegion>){
-    if !crate::nt_window::paint_trace::take(hwnd){return;}
-    klog::write_raw(b"[WINDOWS-PAINT-REGION] hwnd=");klog::write_hex_u64(hwnd as u64);
-    klog::write_raw(b" dc=");klog::write_hex_u64(dc as u64);
-    let Some(region)=region else{klog::write_raw(b" open=0\n");return;};
-    klog::write_raw(b" rects=");klog::write_hex_u64(region.rects().len() as u64);
-    let bounds=region.bounds().unwrap_or(ipc::win32_window::WindowRect{left:0,top:0,right:0,bottom:0});
-    for (name,value) in [(&b" l="[..],bounds.left),(&b" t="[..],bounds.top),(&b" r="[..],bounds.right),(&b" b="[..],bounds.bottom)]{
-        klog::write_raw(name);klog::write_hex_u64(value as i64 as u64);
+    #[cfg(feature = "debug-wintrace")] {
+        if !crate::nt_window::paint_trace::take(hwnd){return;}
+        klog::write_raw(b"[WINDOWS-PAINT-REGION] hwnd=");klog::write_hex_u64(hwnd as u64);
+        klog::write_raw(b" dc=");klog::write_hex_u64(dc as u64);
+        let Some(region)=region else{klog::write_raw(b" open=0\n");return;};
+        klog::write_raw(b" rects=");klog::write_hex_u64(region.rects().len() as u64);
+        let bounds=region.bounds().unwrap_or(ipc::win32_window::WindowRect{left:0,top:0,right:0,bottom:0});
+        for (name,value) in [(&b" l="[..],bounds.left),(&b" t="[..],bounds.top),(&b" r="[..],bounds.right),(&b" b="[..],bounds.bottom)]{
+            klog::write_raw(name);klog::write_hex_u64(value as i64 as u64);
+        }
+        klog::write_raw(b"\n");
     }
-    klog::write_raw(b"\n");
 }
 /// Existing callback queue calls exactly once on original sender after final Send or cancellation.
 /// # C: O(processes + windows + usercopy)

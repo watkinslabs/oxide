@@ -22,35 +22,35 @@ fn coords(rect: Rect) -> BltCoords { BltCoords { x: rect.x, y: rect.y, width: re
 pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
         Operation::BitBlt { dst, dst_rect, src, src_x, src_y, code } => {
-            let Some((dst, src, colors, _)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, colors, _, source_background)) = pair(dst, src) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.bit_blt(dst, dst_rect.x, dst_rect.y, dst_rect.width,
-                dst_rect.height, src, src_x, src_y, code, colors)).is_ok())
+                dst_rect.height, src, src_x, src_y, code, colors, source_background)).is_ok())
         }
         Operation::StretchBlt { dst, dst_rect, src, src_rect, code } => {
-            let Some((dst, src, colors, mode)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, colors, mode, source_background)) = pair(dst, src) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.stretch_blt(dst, coords(dst_rect), src, coords(src_rect),
-                code, colors, mode)).is_ok())
+                code, colors, source_background, mode)).is_ok())
         }
         Operation::MaskBlt { dst, dst_rect, src, src_x, src_y, mask, mask_x, mask_y, code } => {
-            let Some((dst, src, colors, _)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, colors, _, source_background)) = pair(dst, src) else { return 0; };
             let mask = if mask == 0 { None } else { Some(u32::try_from(mask).ok()).flatten() };
             u64::from(crate::nt_gdi::with_gdi(|state| state.mask_blt(dst, dst_rect.x, dst_rect.y, dst_rect.width,
-                dst_rect.height, src, src_x, src_y, mask, mask_x, mask_y, code, colors)).is_ok())
+                dst_rect.height, src, src_x, src_y, mask, mask_x, mask_y, code, colors, source_background)).is_ok())
         }
         Operation::PlgBlt { dst, points, src, src_x, src_y, width, height, mask, mask_x, mask_y } => {
-            let Some((dst, src, colors, _)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, colors, _, source_background)) = pair(dst, src) else { return 0; };
             let Some(points) = read_points(points) else { return 0; };
             let mask = if mask == 0 { None } else { Some(u32::try_from(mask).ok()).flatten() };
             u64::from(crate::nt_gdi::with_gdi(|state| state.plg_blt(dst, points, src, src_x, src_y, width, height,
-                mask, mask_x, mask_y, colors)).is_ok())
+                mask, mask_x, mask_y, colors, source_background)).is_ok())
         }
         Operation::TransparentBlt { dst, dst_rect, src, src_rect, transparent } => {
-            let Some((dst, src, _, _)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, _, _, _)) = pair(dst, src) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.transparent_blt(dst, coords(dst_rect), src,
                 coords(src_rect), colorref_xrgb(transparent))).is_ok())
         }
         Operation::AlphaBlend { dst, dst_rect, src, src_rect, blend } => {
-            let Some((dst, src, _, _)) = pair(dst, src) else { return 0; };
+            let Some((dst, src, _, _, _)) = pair(dst, src) else { return 0; };
             let blend = BlendFunction::from_dword(blend);
             u64::from(crate::nt_gdi::with_gdi(|state| state.alpha_blend(dst, coords(dst_rect), src, coords(src_rect), blend)).is_ok())
         }
@@ -85,10 +85,13 @@ fn xrgb_colorref(color: u32) -> u32 { if color == CLR_INVALID { color } else { c
 /// Resolve both device contexts and the destination's raster attributes; the
 /// attributes come from the client's own record and never from a mirror.
 /// # C: O(processes + DCs)
-fn pair(dst: u64, src: u64) -> Option<(u32, u32, ipc::win32_gdi::SharedDcColors, u32)> {
+/// Both handles, the destination's colours and stretch mode, and the source's
+/// background colour a monochrome destination keys on. # C: O(processes + DCs)
+fn pair(dst: u64, src: u64) -> Option<(u32, u32, ipc::win32_gdi::SharedDcColors, u32, u32)> {
     let (dst_handle, src_handle) = (u32::try_from(dst).ok()?, u32::try_from(src).ok()?);
     let (colors, mode) = crate::nt_gdi::colors_for(dst).ok()?;
-    Some((dst_handle, src_handle, colors, mode))
+    let (source, _) = crate::nt_gdi::colors_for(src).ok()?;
+    Some((dst_handle, src_handle, colors, mode, source.background))
 }
 
 fn read_points(address: u64) -> Option<[(i32, i32); PLG_POINTS]> {

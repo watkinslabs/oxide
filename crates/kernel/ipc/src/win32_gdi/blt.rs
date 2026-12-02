@@ -2,7 +2,8 @@
 //! Module manifest: `rop.rs` owns the ternary raster truth table and the
 //! stretch sampling; `pixel.rs` owns single-pixel read, write and flood fill;
 //! `blend.rs` owns per-pixel alpha, transparency and gradient interpolation;
-//! `mask.rs` owns the masked and parallelogram copies built on them.
+//! `mask.rs` owns the masked and parallelogram copies built on them;
+//! `mono.rs` owns monochrome/colour conversion of a copied source.
 use super::{GdiError, GdiManager, Rect, SharedDcColors};
 #[path = "blt/rop.rs"]
 mod rop;
@@ -12,6 +13,8 @@ mod pixel;
 mod blend;
 #[path = "blt/mask.rs"]
 mod mask;
+#[path = "blt/mono.rs"]
+mod mono;
 pub use rop::{rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
 pub use blend::{BlendFunction, TriVertex, GradientMode, AC_SRC_OVER, AC_SRC_ALPHA,
     GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE};
@@ -37,10 +40,12 @@ impl GdiManager {
     /// Copy with a full ternary raster operation. A code that does not read
     /// its source is the pattern-only operation instead. Source pixels are
     /// snapshotted before any destination write, so a context blitted onto
-    /// itself reads its own pre-operation state.
+    /// itself reads its own pre-operation state. `colors` are the
+    /// destination's; `source_background` is the source context's background
+    /// colour, which a monochrome destination keys on.
     /// # C: O(DCs + source pixels + clipped pixels)
     pub fn stretch_blt(&mut self, dst: u32, dst_rect: BltCoords, src: u32, src_rect: BltCoords,
-        code: u32, colors: SharedDcColors, mode: StretchMode) -> Result<(), GdiError> {
+        code: u32, colors: SharedDcColors, source_background: u32, mode: StretchMode) -> Result<(), GdiError> {
         let code = code & !NOMIRRORBITMAP;
         if !rop_uses_source(code) {
             return self.pat_blt_shared_colors(dst, dst_rect.x, dst_rect.y, dst_rect.width, dst_rect.height, code, colors);
@@ -48,7 +53,8 @@ impl GdiManager {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
-        let (source_width, source_height, source) = self.dc_pixel_snapshot(src).ok_or(GdiError::NoSuchObject)?;
+        let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
+            .ok_or(GdiError::NoSuchObject)?;
         self.blt_raster(dst, dst_rect, src_rect, &source, source_width, source_height, code, colors, mode)
     }
 
@@ -80,9 +86,9 @@ impl GdiManager {
     /// Equal source and destination extents; the reference routes it through
     /// the stretching operation unchanged. # C: O(DCs + copied pixels)
     pub fn bit_blt(&mut self, dst: u32, x: i32, y: i32, width: i32, height: i32, src: u32, src_x: i32, src_y: i32,
-        code: u32, colors: SharedDcColors) -> Result<(), GdiError> {
+        code: u32, colors: SharedDcColors, source_background: u32) -> Result<(), GdiError> {
         self.stretch_blt(dst, BltCoords { x, y, width, height }, src,
-            BltCoords { x: src_x, y: src_y, width, height }, code, colors, COLORONCOLOR)
+            BltCoords { x: src_x, y: src_y, width, height }, code, colors, source_background, COLORONCOLOR)
     }
 
     /// Mirrored extents are refused before anything is read. The transparent

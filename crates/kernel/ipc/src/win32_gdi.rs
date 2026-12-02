@@ -155,6 +155,10 @@ pub struct GdiManager { next: u32, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u
     /// User mappings of freed DIB sections awaiting unmap by the process.
     retired_views: Vec<bitmap::SectionView> }
 
+/// One canonical device-context constructor, chosen by the call that opens
+/// the context and run under the owner lock.
+pub type DcConstructor = fn(&mut GdiManager, i32, i32) -> Result<u32, GdiError>;
+
 impl Default for GdiManager { fn default() -> Self { Self::new() } }
 
 impl GdiManager {
@@ -170,10 +174,13 @@ impl GdiManager {
     }
 
     /// A display device context spans real device pixels and selects no
-    /// bitmap, so it is never a memory context. # C: O(1)
+    /// bitmap, so it is never a memory context: a bitmap created compatible
+    /// with it takes the device's depth. # C: O(1)
     pub fn create_display_dc(&mut self, width: i32, height: i32) -> Result<u32, GdiError> {
         if width <= 0 || height <= 0 { return Err(GdiError::InvalidDimensions); }
-        self.create_storage_dc(width, height)
+        let dc = self.create_storage_dc(width, height)?;
+        self.set_dc_kind(dc, DcKind::Display)?;
+        Ok(dc)
     }
 
     /// Create an enhanced-metafile device context. It records rather than

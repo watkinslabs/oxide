@@ -5,16 +5,20 @@ const TEB_LAST_ERROR_OFFSET: u64 = 0x68;
 /// the DWLP slots just above it. Two crashes read garbage through offset zero,
 /// and a dialog that cannot store its procedure faults on the next read, so
 /// the whole DLGWINDOWEXTRA span is reported rather than the first slot alone.
+#[cfg(feature = "debug-wintrace")]
 const DIALOG_EXTRA_SPAN: i32 = 0x20;
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_slot(op: &'static [u8], hwnd: u64, index: i32, value: u64) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static BUDGET: AtomicU32 = AtomicU32::new(0);
-    if !(0..DIALOG_EXTRA_SPAN).contains(&index) { return; }
-    if BUDGET.fetch_add(1, Ordering::Relaxed) >= 96 { return; }
-    klog::write_raw(b"[WINDOWS-WNDEXTRA] op="); klog::write_raw(op);
-    klog::write_raw(b" hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" index="); klog::write_hex_u64(index as u32 as u64);
-    klog::write_raw(b" value="); klog::write_hex_u64(value); klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BUDGET: AtomicU32 = AtomicU32::new(0);
+        if !(0..DIALOG_EXTRA_SPAN).contains(&index) { return; }
+        if BUDGET.fetch_add(1, Ordering::Relaxed) >= 96 { return; }
+        klog::write_raw(b"[WINDOWS-WNDEXTRA] op="); klog::write_raw(op);
+        klog::write_raw(b" hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" index="); klog::write_hex_u64(index as u32 as u64);
+        klog::write_raw(b" value="); klog::write_hex_u64(value); klog::write_raw(b"\n");
+    }
 }
 
 fn last_error(error: u32) {
