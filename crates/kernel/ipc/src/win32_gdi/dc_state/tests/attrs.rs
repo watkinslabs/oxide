@@ -108,3 +108,14 @@ fn a_window_context_is_a_display_context_and_a_created_one_is_a_memory_context()
     assert_eq!(gdi.dc_kind(window), Ok(crate::win32_gdi::DcKind::Display));
     assert_eq!(gdi.dc_kind(memory), Ok(crate::win32_gdi::DcKind::Memory));
 }
+
+#[test]
+fn moving_the_viewport_origin_reports_the_old_one_and_shifts_logical_to_device() {
+    let (mut gdi, dc) = context();
+    assert_eq!(gdi.offset_viewport_org(dc, (5, 7), DEVICE), Ok(Point { x: 0, y: 0 }));
+    assert_eq!(gdi.dc_attr(dc).unwrap().lp_to_dp(Point { x: 1, y: 1 }), Point { x: 6, y: 8 });
+    assert_eq!(gdi.offset_viewport_org(dc, (-2, 3), DEVICE), Ok(Point { x: 5, y: 7 }));
+    assert_eq!(gdi.set_viewport_org(dc, Point { x: 0, y: 0 }, DEVICE), Ok(Point { x: 3, y: 10 }));
+    assert_eq!(gdi.dc_attr(dc).unwrap().lp_to_dp(Point { x: 1, y: 1 }), Point { x: 1, y: 1 });
+    assert_eq!(gdi.offset_viewport_org(99, (1, 1), DEVICE), Err(GdiError::NoSuchObject));
+}

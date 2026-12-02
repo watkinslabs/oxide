@@ -140,7 +140,7 @@ pub(crate) fn hook_extra(bytes: &[u8; HOOK_EXTRA_BYTES]) -> (u64, u64) {
 #[path = "internal_message/kernel.rs"]
 mod kernel;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use kernel::handle;
+pub(crate) use kernel::{handle, ime_target_for_current};
 
 #[cfg(test)]
 #[path = "tests/internal_message.rs"]

@@ -12,42 +12,35 @@ pub const ICON_SMALL2: u64 = 2;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WindowIcons { pub big: u64, pub small: u64, pub small2: u64 }
 
-/// What installing one icon asks the caller to do besides storing the record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IconSideEffect {
-    /// Nothing beyond the stored record.
-    None,
-    /// Derive the small icon from this large one.
-    DeriveSmall(u64),
-    /// Release the derived small icon; it is no longer reachable.
-    ReleaseDerived(u64),
-}
+/// What installing one icon asks the caller to do besides storing the record:
+/// destroy the derived small icon it dropped (`release`), then derive a new
+/// one from the large icon (`derive`). Zero is no work.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IconWork { pub release: u64, pub derive: u64 }
 
 /// Apply one icon installation, answering the replaced icon, the new record
 /// and the derived-icon work the caller owes. # C: O(1)
-pub fn set_icon(icons: WindowIcons, kind: u64, icon: u64) -> Option<(u64, WindowIcons, IconSideEffect)> {
+pub fn set_icon(icons: WindowIcons, kind: u64, icon: u64) -> Option<(u64, WindowIcons, IconWork)> {
     let mut next = icons;
-    let (previous, effect) = match kind {
+    let mut work = IconWork::default();
+    let previous = match kind {
         ICON_SMALL => {
-            let previous = icons.small;
-            let effect = if previous != 0 && icon == 0 && icons.big != 0 { IconSideEffect::DeriveSmall(icons.big) }
-                else if icon != 0 && icons.small2 != 0 { IconSideEffect::ReleaseDerived(icons.small2) }
-                else { IconSideEffect::None };
-            if matches!(effect, IconSideEffect::ReleaseDerived(_)) { next.small2 = 0; }
+            if icons.small != 0 && icon == 0 && icons.big != 0 { work.derive = icons.big; }
+            else if icon != 0 && icons.small2 != 0 { work.release = icons.small2; next.small2 = 0; }
             next.small = icon;
-            (previous, effect)
+            icons.small
         }
         ICON_BIG => {
-            let previous = icons.big;
-            let mut effect = IconSideEffect::None;
-            if icons.small2 != 0 { effect = IconSideEffect::ReleaseDerived(icons.small2); next.small2 = 0; }
-            else if icon != 0 && icons.small == 0 { effect = IconSideEffect::DeriveSmall(icon); }
+            // The old derived icon goes whatever replaces it; a new one is
+            // derived from the new large icon when no small icon is set.
+            if icons.small2 != 0 { work.release = icons.small2; next.small2 = 0; }
+            if icon != 0 && icons.small == 0 { work.derive = icon; }
             next.big = icon;
-            (previous, effect)
+            icons.big
         }
         _ => return None,
     };
-    Some((previous, next, effect))
+    Some((previous, next, work))
 }
 
 /// Icon one window reports for a request kind. # C: O(1)
@@ -87,7 +80,7 @@ impl WindowManager {
 
     /// Install one window icon, answering the replaced icon and the derived
     /// work the caller owes. # C: O(N_windows + N_icon_entries)
-    pub fn set_window_icon(&mut self, id: WindowId, kind: u64, icon: u64) -> Option<(u64, IconSideEffect)> {
+    pub fn set_window_icon(&mut self, id: WindowId, kind: u64, icon: u64) -> Option<(u64, IconWork)> {
         self.get(id)?;
         let (previous, next, effect) = set_icon(self.icons.get(id), kind, icon)?;
         self.icons.set(id, next);

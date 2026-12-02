@@ -54,6 +54,21 @@ pub(crate) fn set_text_attribute_for_current(dc: u64, attribute: TextAttribute, 
     with_dc(dc, |state, dc| state.set_text_attribute(dc, attribute, value))
 }
 
+/// Move a device context's viewport origin, by `origin` when `relative`, else
+/// to it, reporting the origin it replaced. A client-bound context keeps its
+/// origin in the shared attribute record its renderers read.
+/// # C: O(processes + DCs)
+pub(crate) fn move_viewport_org_for_current(dc: u64, origin: (i32, i32), relative: bool) -> Result<(i32, i32), u64> {
+    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    if let (_, Some(binding)) = snapshot_binding(dc)? {
+        return binding.move_viewport_org(dc as u32, origin, relative).map_err(|_| STATUS_INVALID_PARAMETER);
+    }
+    let device = super::dc_state::device_geometry();
+    let point = ipc::win32_gdi::Point { x: origin.0, y: origin.1 };
+    with_dc(dc, |state, dc| if relative { state.offset_viewport_org(dc, origin, device) } else { state.set_viewport_org(dc, point, device) })
+        .map(|previous| (previous.x, previous.y))
+}
+
 /// Current-position updates never create another device-context record. # C: O(processes + DCs)
 pub(crate) fn set_text_position_for_current(dc: u64, position: (i32, i32)) -> Result<(i32, i32), u64> {
     let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;

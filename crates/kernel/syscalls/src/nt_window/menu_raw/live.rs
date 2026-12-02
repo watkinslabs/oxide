@@ -73,7 +73,7 @@ fn build_system_menu(window: WindowId, popup: Option<MenuId>) -> Option<MenuId> 
 
 /// Report the window's system-menu popup, building one on first use. A revert
 /// request discards the existing menu and reports none. # C: O(N_menus)
-fn get_system_menu(hwnd: u64, revert: bool) -> u64 {
+pub(crate) fn get_system_menu(hwnd: u64, revert: bool) -> u64 {
     let Some(window) = window_of(hwnd) else { return 0; };
     let existing = with_entry(|entry| {
         let record = entry.state.get(window)?;
@@ -125,7 +125,7 @@ fn hilite_menu_item(hwnd: u64, raw: u64, item: u32, hilite: u32) -> u64 {
 const MF_HILITE_REQUEST: u32 = 0x0000_0080;
 
 /// The bar item under a point, or the absent-item report. # C: O(N_items)
-fn menu_item_from_point(hwnd: u64, raw: u64, x: i32, y: i32) -> u64 {
+pub(crate) fn menu_item_from_point(hwnd: u64, raw: u64, x: i32, y: i32) -> u64 {
     const NO_ITEM: u64 = u64::MAX;
     let Some(menu) = menu_of(raw) else { return NO_ITEM; };
     let Some(window) = window_of(hwnd) else { return NO_ITEM; };
@@ -135,6 +135,14 @@ fn menu_item_from_point(hwnd: u64, raw: u64, x: i32, y: i32) -> u64 {
         entry.menus.item_from_point(menu, (x, y), origin, &ipc::win32_gdi::menu_bar_metrics()).ok()?
     }).flatten();
     found.map_or(NO_ITEM, |position| position as u64)
+}
+
+/// One menu's context help identifier, as GetMenuInfo with MIM_HELPID reads
+/// it; a handle naming no menu reports 0. # C: O(N_menus)
+pub(crate) fn context_help_id(raw: u64) -> u32 {
+    let Some(menu) = menu_of(raw) else { return 0; };
+    let mut info = ipc::win32_menu::MenuInfo::default();
+    with_entry(|entry| entry.menus.info(menu, ipc::win32_menu::MIM_HELPID, &mut info).ok()).flatten().map_or(0, |_| info.context_help_id)
 }
 
 fn set_context_help_id(raw: u64, id: u32) -> u64 {
@@ -180,7 +188,7 @@ pub(crate) fn get_menu_info(raw: u64, record: u64) -> u64 {
 /// Show one popup for a window and run the modal loop that chooses a command
 /// from it. The chosen command is reported when the caller asked for it, and
 /// posted to the owner otherwise. # C: O(N_messages * N_items); # Sleeps: yes
-fn track_popup_at(raw: u64, flags: u32, x: i32, y: i32, hwnd: u64) -> u64 {
+pub(crate) fn track_popup_at(raw: u64, flags: u32, x: i32, y: i32, hwnd: u64) -> u64 {
     let Some(menu) = menu_of(raw) else { crate::nt_rtl::set_last_win32_error(ERROR_INVALID_MENU_HANDLE as u64); return 0; };
     let known = with_entry(|entry| entry.menus.contains(menu)).unwrap_or(false);
     if !known { crate::nt_rtl::set_last_win32_error(ERROR_INVALID_MENU_HANDLE as u64); return 0; }

@@ -3,15 +3,23 @@
 //! other module answers a default-procedure message.
 //!
 //! Module manifest: `uapi.rs` holds the message, command and result numbers
-//! this table decides that no other owner defines.
+//! this table decides that no other owner defines; `effects.rs` holds the
+//! records an effect builds or reads and the decisions inside them.
 use super::*;
-use super::styles::{WS_CHILD, WS_DISABLED, WS_MINIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE};
-use super::hardware::{WM_APPCOMMAND, WM_CONTEXTMENU, WM_MOUSEACTIVATE};
+use super::styles::{WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_POPUP,
+    WS_THICKFRAME, WS_VISIBLE};
+use super::hardware::{HTCAPTION, WM_APPCOMMAND, WM_CONTEXTMENU, WM_KEYF1, WM_LBUTTONDBLCLK, WM_MOUSEACTIVATE};
+use super::{GCLP_HICON, GWL_STYLE};
 use super::nonclient_menu as nc;
 
 #[path = "def_proc/uapi.rs"]
 pub mod uapi;
+#[path = "def_proc/effects.rs"]
+pub mod effects;
 use uapi::*;
+
+/// Width of a pointer-sized class long.
+const CLASS_LONG_PTR: usize = 8;
 
 /// What the default procedure does with one message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +72,35 @@ pub enum DefaultAction {
     /// geometry, as the committed position's flags call for
     /// (`SizeMessages::for_flags`).
     WindowPosChanged(super::SizeMessages),
+    /// A client button press: forget any half-typed Alt or F10 menu opening.
+    ResetKeyMenu,
+    /// A double click on the system menu: close, unless the system menu's
+    /// close item is disabled, grayed or absent.
+    SystemMenuClose,
+    /// Track the window's system menu at the screen point.
+    PopupSystemMenu { x: i32, y: i32 },
+    /// A top-level WM_CONTEXTMENU: track the system menu when the screen point
+    /// hits the caption or system menu. `fallback` is the hit test past the
+    /// menu bar band, as for WM_NCHITTEST.
+    ContextSystemMenu { x: i32, y: i32, fallback: i64 },
+    /// WM_SETICON: install `icon` as `kind`; `caption` repaints the frame.
+    SetIcon { kind: u64, icon: u64, caption: bool },
+    /// WM_QUERYDRAGICON without a class icon: the first icon resource of
+    /// `instance`, else the stock application icon.
+    LoadDragIcon { instance: u64 },
+    /// WM_KEYF1: send WM_HELP describing the window or the active menu.
+    Help,
+    /// WM_PRINT with these drawing options; answers TRUE.
+    Print { flags: i64 },
+    /// WM_STYLECHANGED of a layered window's style: recompute the frame when
+    /// the STYLESTRUCT changes a frame-affecting bit.
+    LayeredStyleChanged,
+    /// WM_INPUTLANGCHANGEREQUEST: activate the requested layout.
+    ActivateLayout(u64),
+    /// WM_INPUTLANGCHANGE: record the thread's layout, then tell each child.
+    InputLangChange,
+    /// IME messages go to the default IME window unless it is the parent.
+    ForwardToIme,
 }
 
 impl WindowManager {
@@ -78,7 +115,7 @@ impl WindowManager {
             WM_NCCREATE => Return((lparam != 0) as i64),
             WM_NCDESTROY => Return(0),
             WM_CLOSE => Destroy,
-            WM_PAINT => Paint,
+            WM_PAINT | WM_PAINTICON => Paint,
             WM_ERASEBKGND | WM_ICONERASEBKGND => EraseBackground,
             WM_CTLCOLORMSGBOX..=WM_CTLCOLORSTATIC => ControlColor { message },
             // The legacy form names the control kind in the high word.
@@ -108,13 +145,13 @@ impl WindowManager {
             WM_APPCOMMAND => match parent { Some(target) => Send { target, message, wparam, lparam, answer: false }, None => Return(0) },
             WM_CONTEXTMENU => match parent.filter(|_| child) {
                 Some(target) => Send { target, message, wparam: id.raw() as u64, lparam, answer: false },
-                None => Return(0),
+                None => { let (x, y) = point_of(lparam); ContextSystemMenu { x, y, fallback: self.client_hit(id, lparam) } }
             },
             WM_RBUTTONUP => {
                 let (x, y) = self.client_to_screen(id, lparam)?;
                 Send { target: id, message: WM_CONTEXTMENU, wparam: id.raw() as u64, lparam: make_lparam(x, y), answer: false }
             }
-            WM_XBUTTONUP => {
+            WM_XBUTTONUP | WM_NCXBUTTONUP => {
                 let button = (wparam >> 16) & 0xffff;
                 if button != XBUTTON1 && button != XBUTTON2 { return Some(Return(0)); }
                 let command = (wparam & 0xffff) | ((FAPPCOMMAND_MOUSE | button) << 16);
@@ -128,6 +165,22 @@ impl WindowManager {
                 WindowPosChanging { minimized: record.style & WS_MINIMIZE != 0 } } else { Return(0) },
             WM_SHOWWINDOW => show_window_default(&record, wparam, lparam),
             WM_WINDOWPOSCHANGED => WindowPosChanged(self.size_messages(id)?),
+            WM_LBUTTONDBLCLK => double_click(id, record.style, HTCLIENT as u64, lparam),
+            WM_NCLBUTTONDBLCLK => double_click(id, record.style, wparam, lparam),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => ResetKeyMenu,
+            WM_POPUPSYSTEMMENU => { let (x, y) = point_of(lparam); PopupSystemMenu { x, y } }
+            WM_SETICON => SetIcon { kind: wparam, icon: lparam as u64, caption: record.style & WS_CAPTION == WS_CAPTION },
+            WM_GETICON => Return(self.window_icon(id, wparam) as i64),
+            WM_QUERYDRAGICON => match self.class_long(id, GCLP_HICON, CLASS_LONG_PTR).unwrap_or(0) {
+                0 => LoadDragIcon { instance: self.get_window_long_ptr(id, super::GWLP_HINSTANCE).unwrap_or(0) },
+                icon => Return(icon as i64),
+            },
+            WM_KEYF1 => Help,
+            WM_PRINT => if lparam & PRF_CHECKVISIBLE != 0 && !self.is_window_visible(id) { Return(0) } else { Print { flags: lparam } },
+            WM_STYLECHANGED => if wparam as i32 == GWL_STYLE && record.ex_style & WS_EX_LAYERED != 0 { LayeredStyleChanged } else { Return(0) },
+            WM_INPUTLANGCHANGEREQUEST => ActivateLayout(lparam as u64),
+            WM_INPUTLANGCHANGE => InputLangChange,
+            WM_IME_SETCONTEXT | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_IME_NOTIFY => ForwardToIme,
             _ => return None,
         })
     }
@@ -184,6 +237,25 @@ fn show_window_default(record: &WindowRecord, wparam: u64, lparam: i64) -> Defau
     if show && !record.needs_show_owned_popup { return DefaultAction::Return(0); }
     DefaultAction::ShowOwnedPopup { show }
 }
+
+/// WM_LBUTTONDBLCLK (as a client hit) and WM_NCLBUTTONDBLCLK: a minimized
+/// window restores; the caption of a maximizable window toggles maximize; the
+/// system menu closes; a nonclient scroll bar scrolls. # C: O(1)
+fn double_click(id: WindowId, style: u32, hit: u64, lparam: i64) -> DefaultAction {
+    let command = |command: u32| DefaultAction::Send { target: id, message: nc::WM_SYSCOMMAND, wparam: command as u64, lparam, answer: false };
+    if style & WS_MINIMIZE != 0 { return command(SC_RESTORE); }
+    match hit {
+        h if h == HTCAPTION as u64 => if style & WS_MAXIMIZEBOX == 0 { DefaultAction::Return(0) }
+            else { command(if style & WS_MAXIMIZE != 0 { SC_RESTORE } else { SC_MAXIMIZE }) },
+        h if h == nc::HTSYSMENU as u64 => DefaultAction::SystemMenuClose,
+        HTHSCROLL => command(SC_HSCROLL + HTHSCROLL as u32),
+        HTVSCROLL => command(SC_VSCROLL + HTVSCROLL as u32),
+        _ => DefaultAction::Return(0),
+    }
+}
+
+/// The signed screen point packed in a pointer lParam. # C: O(1)
+fn point_of(lparam: i64) -> (i32, i32) { (lparam as u64 as u16 as i16 as i32, (lparam as u64 >> 16) as u16 as i16 as i32) }
 
 fn make_lparam(x: i32, y: i32) -> i64 { ((x as u16 as u64) | ((y as u16 as u64) << 16)) as i64 }
 

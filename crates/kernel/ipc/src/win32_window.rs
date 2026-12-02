@@ -113,7 +113,7 @@ pub use winproc::{MAX_WINPROCS, NB_BUILTIN_PROCS, WINPROC_PROC16, WinProcSlot, W
 mod cursor;
 #[path = "win32_window/window_icon.rs"]
 pub mod window_icon;
-pub use window_icon::{get_icon, set_icon, IconSideEffect, WindowIcons, WindowIconTable, ICON_BIG, ICON_SMALL, ICON_SMALL2};
+pub use window_icon::{get_icon, set_icon, IconWork, WindowIcons, WindowIconTable, ICON_BIG, ICON_SMALL, ICON_SMALL2};
 #[path = "win32_window/cursor_object.rs"]
 pub mod cursor_object;
 pub use cursor_object::{CursorFrame, CursorIconDesc, CursorIcons, FrameInfo, IconInfo, LR_SHARED, MAX_ANI_STEPS, OEM_CURSOR_BASE};
