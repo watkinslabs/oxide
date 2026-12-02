@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod crash;
 pub mod fsck;
 pub mod extent_tree;
+pub mod orphan_file;
 pub mod powercut;
 pub mod project_quota;
 
