@@ -3,20 +3,19 @@
 use alloc::vec::Vec;
 
 use crate::gdt;
-use crate::superblock::Superblock;
+use crate::superblock::{INCOMPAT_FLEX_BG, Superblock};
 
-/// Build the immutable reserved-system-block ranges Linux keeps in its
-/// `system_blks` tree. Ranges are half-open filesystem-block intervals.
-/// # C: O(groups)
-pub(crate) fn build_system_zones(
-    sb: &Superblock, superblock_offset: u64, gdt_buf: &[u8],
-) -> Vec<(u64, u64)> {
+fn fixed_system_zones(sb: &Superblock, superblock_offset: u64, gdt_len: usize)
+    -> Vec<(u64, u64)>
+{
     let mut zones = Vec::new();
-    let mut add = |start: u64, len: u64| { if len != 0 { zones.push((start, start.saturating_add(len))); } };
+    let mut add = |start: u64, len: u64| {
+        if len != 0 { zones.push((start, start.saturating_add(len))); }
+    };
     add(0, sb.first_data_block as u64);
     let bs = u64::from(sb.block_size);
     add(superblock_offset / bs, 1);
-    let gdt_blocks = (gdt_buf.len() as u64 + bs - 1) / bs;
+    let gdt_blocks = (gdt_len as u64 + bs - 1) / bs;
     if sb.feature_incompat & crate::superblock::INCOMPAT_MMP != 0 {
         add(sb.mmp_block, 1);
     }
@@ -31,15 +30,87 @@ pub(crate) fn build_system_zones(
             add(byte / bs, 1);
         }
     }
+    for group in 0..sb.group_count() {
+        if !sb.group_has_super(group) { continue; }
+        let first = u64::from(sb.first_data_block)
+            + u64::from(group) * u64::from(sb.blocks_per_group);
+        add(first, 1);
+        if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
+            add(first + 1, gdt_blocks + u64::from(sb.reserved_gdt_blocks));
+        }
+    }
+    zones
+}
+
+fn normalize_zones(zones: &mut Vec<(u64, u64)>) {
+    zones.sort_unstable_by_key(|zone| zone.0);
+    let mut write = 0;
+    for read in 0..zones.len() {
+        if write != 0 && zones[read].0 <= zones[write - 1].1 {
+            zones[write - 1].1 = zones[write - 1].1.max(zones[read].1);
+        } else {
+            zones[write] = zones[read];
+            write += 1;
+        }
+    }
+    zones.truncate(write);
+}
+
+fn overlaps_sorted(zones: &[(u64, u64)], start: u64, end: u64) -> bool {
+    let index = zones.partition_point(|&(_, hi)| hi <= start);
+    zones.get(index).is_some_and(|&(lo, _)| lo < end)
+}
+
+/// Admit every descriptor pointer and return the one immutable reserved-range
+/// set consumed by block-validity checks. # C: O(groups log groups)
+pub(crate) fn admit_system_zones(
+    sb: &Superblock, superblock_offset: u64, gdt_buf: &[u8],
+) -> Result<Vec<(u64, u64)>, gdt::GdtError> {
+    let mut zones = fixed_system_zones(sb, superblock_offset, gdt_buf.len());
+    normalize_zones(&mut zones);
+    let mut descriptor_zones = Vec::with_capacity(sb.group_count() as usize * 3);
+    let bs = u64::from(sb.block_size);
+    let inode_blocks = (u64::from(sb.inodes_per_group) * u64::from(sb.inode_size) + bs - 1) / bs;
+    let flex = sb.feature_incompat & INCOMPAT_FLEX_BG != 0;
+    for group in 0..sb.group_count() {
+        let desc = gdt::parse_descriptor(gdt_buf, group, sb)?;
+        let group_first = u64::from(sb.first_data_block)
+            + u64::from(group) * u64::from(sb.blocks_per_group);
+        let group_end = group_first.saturating_add(u64::from(sb.blocks_per_group))
+            .min(sb.blocks_count());
+        for (start, len) in [(desc.block_bitmap, 1), (desc.inode_bitmap, 1),
+                             (desc.inode_table, inode_blocks)] {
+            let end = start.checked_add(len).ok_or(gdt::GdtError::BadGeometry)?;
+            if start < u64::from(sb.first_data_block) || end > sb.blocks_count()
+                || (!flex && (start < group_first || end > group_end))
+                || overlaps_sorted(&zones, start, end)
+            {
+                return Err(gdt::GdtError::BadGeometry);
+            }
+            descriptor_zones.push((start, end));
+        }
+    }
+    descriptor_zones.sort_unstable_by_key(|zone| zone.0);
+    if descriptor_zones.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(gdt::GdtError::BadGeometry);
+    }
+    zones.extend(descriptor_zones);
+    zones.sort_unstable_by_key(|zone| zone.0);
+    Ok(zones)
+}
+
+/// Build the immutable reserved-system-block ranges Linux keeps in its
+/// `system_blks` tree. Ranges are half-open filesystem-block intervals.
+/// # C: O(groups)
+#[cfg(test)]
+pub(crate) fn build_system_zones(
+    sb: &Superblock, superblock_offset: u64, gdt_buf: &[u8],
+) -> Vec<(u64, u64)> {
+    let mut zones = fixed_system_zones(sb, superblock_offset, gdt_buf.len());
+    let mut add = |start: u64, len: u64| { if len != 0 { zones.push((start, start.saturating_add(len))); } };
+    let bs = u64::from(sb.block_size);
     let inode_blocks = (u64::from(sb.inodes_per_group) * u64::from(sb.inode_size) + bs - 1) / bs;
     for group in 0..sb.group_count() {
-        let first = u64::from(sb.first_data_block) + u64::from(group) * u64::from(sb.blocks_per_group);
-        if sb.group_has_super(group) {
-            add(first, 1);
-            if sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0 {
-                add(first + 1, gdt_blocks);
-            }
-        }
         let Ok(desc) = gdt::parse_descriptor(gdt_buf, group, sb) else { continue; };
         add(desc.block_bitmap, 1);
         add(desc.inode_bitmap, 1);
@@ -71,8 +142,34 @@ fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, 
 
 #[cfg(test)]
 mod tests {
-    use super::range_allowed;
-    use crate::superblock::{Superblock, EXT4_SUPER_MAGIC, INCOMPAT_64BIT, INCOMPAT_META_BG};
+    use alloc::{vec, vec::Vec};
+    use super::{admit_system_zones, range_allowed};
+    use crate::gdt::GdtError;
+    use crate::superblock::{Superblock, EXT4_SUPER_MAGIC, INCOMPAT_64BIT,
+        INCOMPAT_FLEX_BG, INCOMPAT_META_BG};
+
+    fn two_group_descriptors(sb: &Superblock) -> Vec<u8> {
+        let size = usize::from(sb.desc_size);
+        let mut descriptors = vec![0u8; size * 2];
+        for (slot, (block_bitmap, inode_bitmap, inode_table)) in descriptors
+            .chunks_exact_mut(size)
+            .zip([(10u32, 11u32, 12u32), (8210, 8211, 8212)])
+        {
+            slot[0..4].copy_from_slice(&block_bitmap.to_le_bytes());
+            slot[4..8].copy_from_slice(&inode_bitmap.to_le_bytes());
+            slot[8..12].copy_from_slice(&inode_table.to_le_bytes());
+        }
+        descriptors
+    }
+
+    fn two_group_sb() -> Superblock {
+        let mut sb = Superblock::parse(include_bytes!("../../tests/mini.img")
+            .get(1024..2048).unwrap()).unwrap();
+        sb.blocks_count_lo = 16385;
+        sb.blocks_count_hi = 0;
+        sb.feature_incompat &= !INCOMPAT_FLEX_BG;
+        sb
+    }
 
     fn meta_sb() -> Superblock {
         let mut bytes = [0u8; crate::superblock::SUPERBLOCK_LEN];
@@ -101,6 +198,28 @@ mod tests {
         assert!(!range_allowed(&zones, 0, 32, u64::MAX, 1));
         assert!(range_allowed(&zones, 0, 32, 2, 6));
         assert!(range_allowed(&[], 0, 32, 1, 1));
+    }
+
+    #[test]
+    fn descriptor_geometry_requires_own_group_without_flex_bg() {
+        let sb = two_group_sb();
+        let mut descriptors = two_group_descriptors(&sb);
+        let second = usize::from(sb.desc_size);
+        descriptors[second..second + 4].copy_from_slice(&100u32.to_le_bytes());
+        assert_eq!(admit_system_zones(&sb, 1024, &descriptors), Err(GdtError::BadGeometry));
+
+        let mut flex = sb;
+        flex.feature_incompat |= INCOMPAT_FLEX_BG;
+        assert!(admit_system_zones(&flex, 1024, &descriptors).is_ok());
+    }
+
+    #[test]
+    fn descriptor_metadata_ranges_must_not_overlap() {
+        let sb = two_group_sb();
+        let mut descriptors = two_group_descriptors(&sb);
+        let second = usize::from(sb.desc_size);
+        descriptors[second + 4..second + 8].copy_from_slice(&8210u32.to_le_bytes());
+        assert_eq!(admit_system_zones(&sb, 1024, &descriptors), Err(GdtError::BadGeometry));
     }
 
     #[test]

@@ -13,6 +13,12 @@ pub const SUPERBLOCK_OFFSET: u64 = 1024;
 
 /// Superblock byte length.
 pub const SUPERBLOCK_LEN: usize = 1024;
+const GOOD_OLD_REV: u32 = 0;
+const GOOD_OLD_FIRST_INO: u32 = 11;
+const GOOD_OLD_INODE_SIZE: u16 = 128;
+const MIN_DESC_SIZE_64BIT: u16 = 64;
+const MAX_DESC_SIZE: u16 = 1024;
+const MAX_DEFAULT_HASH_VERSION: u8 = 5;
 
 /// `s_feature_incompat` bits per `ext4.h`.
 pub const INCOMPAT_FILETYPE: u32 = 0x0002;
@@ -99,8 +105,14 @@ pub enum SuperblockError {
     BadClusterGeometry,
     /// `s_inode_size` was outside [128, block_size].
     BadInodeSize,
+    /// A dynamic-revision filesystem named a reserved inode as allocatable.
+    BadFirstInode,
     /// Group descriptors must fit in one filesystem block.
     BadDescriptorSize,
+    /// Default indexed-directory hash is not one of the supported algorithms.
+    BadHashVersion,
+    /// Filesystem-wide block, group, or inode counts contradict each other.
+    BadFilesystemGeometry,
 }
 
 /// `s_uuid` byte offset in the superblock.
@@ -344,12 +356,20 @@ impl Superblock {
         {
             return Err(SuperblockError::BadClusterGeometry);
         }
-        let inode_size = rd_u16(buf, 0x58);
-        // Pre-ext4 fs may set s_inode_size=0 meaning 128.
-        let inode_size = if inode_size == 0 { 128 } else { inode_size };
-        if inode_size < 128 || inode_size as u32 > block_size {
-            return Err(SuperblockError::BadInodeSize);
-        }
+        let revision = rd_u32(buf, 0x4C);
+        let (inode_size, first_ino) = if revision == GOOD_OLD_REV {
+            (GOOD_OLD_INODE_SIZE, GOOD_OLD_FIRST_INO)
+        } else {
+            let inode_size = rd_u16(buf, 0x58);
+            let first_ino = rd_u32(buf, 0x54);
+            if first_ino < GOOD_OLD_FIRST_INO { return Err(SuperblockError::BadFirstInode); }
+            if inode_size < GOOD_OLD_INODE_SIZE || inode_size as u32 > block_size
+                || !inode_size.is_power_of_two()
+            {
+                return Err(SuperblockError::BadInodeSize);
+            }
+            (inode_size, first_ino)
+        };
         let min_extra_isize = rd_u16(buf, SB_OFF_MIN_EXTRA_ISIZE);
         let want_extra_isize = rd_u16(buf, SB_OFF_WANT_EXTRA_ISIZE);
         let max_extra_isize = inode_size - 128;
@@ -361,15 +381,29 @@ impl Superblock {
         let free_blocks_lo = rd_u32(buf, SB_OFF_FREE_BLOCKS_LO) as u64;
         let free_blocks_hi = rd_u32(buf, SB_OFF_FREE_BLOCKS_HI) as u64;
         let is_64bit = (rd_u32(buf, 0x60) & INCOMPAT_64BIT) != 0;
-        let first_ino = { let v = rd_u32(buf, 0x54); if v < 11 { 11 } else { v } };
-        let desc_size = if is_64bit { let d = rd_u16(buf, 0xFE); if d < 64 { 64 } else { d } } else { 32 };
-        if u32::from(desc_size) > block_size || !desc_size.is_power_of_two() {
-            return Err(SuperblockError::BadDescriptorSize);
+        let desc_size = if is_64bit {
+            let size = rd_u16(buf, 0xFE);
+            if size < MIN_DESC_SIZE_64BIT || size > MAX_DESC_SIZE
+                || u32::from(size) > block_size || !size.is_power_of_two()
+            {
+                return Err(SuperblockError::BadDescriptorSize);
+            }
+            size
+        } else { 32 };
+        let def_hash_version = buf[0xFC];
+        if def_hash_version > MAX_DEFAULT_HASH_VERSION {
+            return Err(SuperblockError::BadHashVersion);
         }
+        let blocks_count_lo = rd_u32(buf, SB_OFF_BLOCKS_LO);
+        let blocks_count_hi = if is_64bit { rd_u32(buf, SB_OFF_BLOCKS_HI) } else { 0 };
+        let first_data_block = rd_u32(buf, 0x14);
+        let inodes_count = rd_u32(buf, 0x00);
+        let inodes_per_group = rd_u32(buf, 0x28);
+        let reserved_gdt_blocks = rd_u16(buf, SB_OFF_RESERVED_GDT_BLOCKS);
         Ok(Superblock {
-            inodes_count:      rd_u32(buf, 0x00),
-            blocks_count_lo:   rd_u32(buf, SB_OFF_BLOCKS_LO),
-            blocks_count_hi:   if is_64bit { rd_u32(buf, SB_OFF_BLOCKS_HI) } else { 0 },
+            inodes_count,
+            blocks_count_lo,
+            blocks_count_hi,
             r_blocks_count:    (rd_u32(buf, SB_OFF_R_BLOCKS_LO) as u64)
                 | if is_64bit { (rd_u32(buf, SB_OFF_R_BLOCKS_HI) as u64) << 32 } else { 0 },
             first_ino,
@@ -381,7 +415,7 @@ impl Superblock {
             cluster_ratio,
             blocks_per_group,
             clusters_per_group,
-            inodes_per_group:  rd_u32(buf, 0x28),
+            inodes_per_group,
             magic,
             mount_state:       rd_u16(buf, SB_OFF_STATE),
             errors:            rd_u16(buf, SB_OFF_ERRORS),
@@ -392,7 +426,7 @@ impl Superblock {
             inode_size,
             min_extra_isize,
             want_extra_isize,
-            first_data_block:  rd_u32(buf, 0x14),
+            first_data_block,
             free_blocks_count: free_blocks_lo | (free_blocks_hi << 32),
             free_inodes_count: rd_u32(buf, SB_OFF_FREE_INODES),
             journal_inum:      rd_u32(buf, SB_OFF_JOURNAL_INUM),
@@ -423,10 +457,10 @@ impl Superblock {
                 rd_u32(buf, 0xEC), rd_u32(buf, 0xF0),
                 rd_u32(buf, 0xF4), rd_u32(buf, 0xF8),
             ],
-            def_hash_version: buf[0xFC],
+            def_hash_version,
             linux_inode_layout: rd_u32(buf, 0x48) == 0,
             unsigned_dirhash: rd_u32(buf, SB_OFF_FLAGS) & (SIGNED_HASH | UNSIGNED_HASH) != SIGNED_HASH,
-            reserved_gdt_blocks: rd_u16(buf, SB_OFF_RESERVED_GDT_BLOCKS),
+            reserved_gdt_blocks,
             kbytes_written: {
                 let mut v = [0u8; 8];
                 v.copy_from_slice(&buf[SB_OFF_KBYTES_WRITTEN..SB_OFF_KBYTES_WRITTEN + 8]);

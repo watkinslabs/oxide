@@ -1,8 +1,40 @@
 //! Canonical ext4 block/cluster/group geometry conversions.
 
-use super::{INCOMPAT_META_BG, RO_COMPAT_BIGALLOC, Superblock};
+use super::{INCOMPAT_META_BG, RO_COMPAT_BIGALLOC, Superblock, SuperblockError};
 
 impl Superblock {
+    /// Validate complete mount geometry against the backing device. # C: O(1)
+    pub(crate) fn validate_mount_geometry(&self, device_blocks: u64, device_block_size: u32)
+        -> Result<(), SuperblockError>
+    {
+        let inodes_per_block = self.block_size / u32::from(self.inode_size);
+        if self.blocks_per_group == 0 || self.clusters_per_group == 0
+            || u32::from(self.reserved_gdt_blocks) > self.block_size / 4
+            || self.blocks_count() <= u64::from(self.first_data_block)
+            || (self.block_size == 1024 && self.first_data_block == 0 && self.cluster_ratio == 1)
+            || inodes_per_block == 0 || self.inodes_per_group < inodes_per_block
+            || self.inodes_per_group > self.block_size.saturating_mul(8)
+            || self.inodes_per_group % inodes_per_block != 0
+        {
+            return Err(SuperblockError::BadFilesystemGeometry);
+        }
+        let groups = (self.blocks_count() - u64::from(self.first_data_block))
+            .div_ceil(u64::from(self.blocks_per_group));
+        if groups > u64::from(u32::MAX)
+            || groups.checked_mul(u64::from(self.inodes_per_group)) != Some(u64::from(self.inodes_count))
+        {
+            return Err(SuperblockError::BadFilesystemGeometry);
+        }
+        let bytes = device_blocks.checked_mul(u64::from(device_block_size))
+            .ok_or(SuperblockError::BadFilesystemGeometry)?;
+        let filesystem_bytes = self.blocks_count().checked_mul(u64::from(self.block_size))
+            .ok_or(SuperblockError::BadFilesystemGeometry)?;
+        if bytes != 0 && filesystem_bytes > bytes {
+            return Err(SuperblockError::BadFilesystemGeometry);
+        }
+        Ok(())
+    }
+
     /// Number of block groups, derived from blocks_count + blocks_per_group.
     /// # C: O(1)
     pub fn group_count(&self) -> u32 {

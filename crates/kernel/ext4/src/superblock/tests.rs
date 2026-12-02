@@ -16,8 +16,13 @@
         b[0x24..0x28].copy_from_slice(&bpg.to_le_bytes());
         b[0x28..0x2C].copy_from_slice(&ipg.to_le_bytes());
         b[0x38..0x3A].copy_from_slice(&magic.to_le_bytes());
+        b[0x4C..0x50].copy_from_slice(&1u32.to_le_bytes());
+        b[0x54..0x58].copy_from_slice(&11u32.to_le_bytes());
         b[0x60..0x64].copy_from_slice(&incompat.to_le_bytes());
         b[0x58..0x5A].copy_from_slice(&inode_size.to_le_bytes());
+        if incompat & INCOMPAT_64BIT != 0 {
+            b[0xFE..0x100].copy_from_slice(&64u16.to_le_bytes());
+        }
         b
     }
 
@@ -114,9 +119,69 @@
 
     #[test]
     fn s_inode_size_zero_means_128() {
-        let b = make_sb(0, 0, 0, 0, 0, EXT4_SUPER_MAGIC, 0, 0);
+        let mut b = make_sb(0, 0, 0, 0, 0, EXT4_SUPER_MAGIC, 0, 512);
+        b[0x4C..0x50].copy_from_slice(&0u32.to_le_bytes());
+        b[0x54..0x58].copy_from_slice(&99u32.to_le_bytes());
         let sb = Superblock::parse(&b).expect("parse");
-        assert_eq!(sb.inode_size, 128, "s_inode_size==0 → ext2-era 128");
+        assert_eq!(sb.inode_size, 128, "old revision uses fixed 128-byte inodes");
+        assert_eq!(sb.first_ino, 11);
+    }
+
+    #[test]
+    fn rejects_malformed_dynamic_inode_and_descriptor_geometry() {
+        let mut b = make_sb(1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC,
+                            INCOMPAT_EXTENTS, 256);
+        b[0x54..0x58].copy_from_slice(&10u32.to_le_bytes());
+        assert!(Superblock::parse(&b).is_err());
+
+        b[0x54..0x58].copy_from_slice(&11u32.to_le_bytes());
+        b[0x58..0x5A].copy_from_slice(&192u16.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadInodeSize));
+
+        b[0x58..0x5A].copy_from_slice(&256u16.to_le_bytes());
+        b[0x60..0x64].copy_from_slice(&(INCOMPAT_EXTENTS | INCOMPAT_64BIT).to_le_bytes());
+        b[0xFE..0x100].copy_from_slice(&32u16.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadDescriptorSize));
+
+        b[0xFE..0x100].copy_from_slice(&2048u16.to_le_bytes());
+        assert_eq!(Superblock::parse(&b), Err(SuperblockError::BadDescriptorSize));
+    }
+
+    #[test]
+    fn rejects_invalid_default_directory_hash() {
+        let mut b = make_sb(1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC,
+                            INCOMPAT_EXTENTS, 256);
+        b[0xFC] = 6;
+        assert!(Superblock::parse(&b).is_err());
+    }
+
+    #[test]
+    fn rejects_contradictory_filesystem_geometry() {
+        let mut b = make_sb(2048, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC,
+                            INCOMPAT_EXTENTS, 256);
+        let sb = Superblock::parse(&b).unwrap();
+        assert!(sb.validate_mount_geometry(0, 512).is_err(), "inode count must match group geometry");
+
+        b[0x00..0x04].copy_from_slice(&1024u32.to_le_bytes());
+        b[0x14..0x18].copy_from_slice(&8192u32.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        assert!(sb.validate_mount_geometry(0, 512).is_err(), "first data block must precede the filesystem end");
+
+        b[0x14..0x18].copy_from_slice(&0u32.to_le_bytes());
+        b[SB_OFF_RESERVED_GDT_BLOCKS..SB_OFF_RESERVED_GDT_BLOCKS + 2]
+            .copy_from_slice(&1025u16.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        assert!(sb.validate_mount_geometry(0, 512).is_err(), "reserved descriptor blocks are format-bounded");
+    }
+
+    #[test]
+    fn declared_filesystem_must_fit_the_device() {
+        let b = make_sb(1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC,
+                        INCOMPAT_EXTENTS, 256);
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.validate_mount_geometry(8192, 512),
+                   Err(SuperblockError::BadFilesystemGeometry));
+        assert_eq!(sb.validate_mount_geometry(65536, 512), Ok(()));
     }
 
     #[test]
