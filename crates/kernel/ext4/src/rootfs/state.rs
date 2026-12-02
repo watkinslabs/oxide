@@ -20,9 +20,8 @@ pub struct RootfsState {
     /// Owning mount (its own dev/sb/state — `mount.rs`).
     pub mount: Arc<Mount>,
     /// `i_sb` backref (Linux `inode->i_sb` / `s_fs_info ↔ sb`). Back-stamped
-    /// by `FileSystem::set_sb` once the VFS `SuperBlock` is built (a transient
-    /// empty `Weak` exists only between `fs.root()` and fill-super's
-    /// `set_sb`). Every `Ext4*Inode::i_sb()` upgrades this, so `fsid()`
+    /// by `FileSystem::set_sb` before VFS asks the backend to construct its
+    /// root inode. Every `Ext4*Inode::i_sb()` upgrades this, so `fsid()`
     /// derives from the per-instance `sb.s_dev` (Linux `st_dev`), not a
     /// hardcoded constant. PER MOUNT.
     pub sb: sync::Spinlock<Weak<vfs::SuperBlock>, sync::Inode>,
@@ -116,9 +115,23 @@ impl RootfsState {
             store.set_size_max(size);
             return store;
         }
-        let store = super::framecache::Ext4FrameStore::new(self.clone(), ino, size);
+        let store = super::framecache::Ext4FrameStore::new(self.clone(), ino, generation, size);
         stores.insert((ino, generation), Arc::downgrade(&store));
         store
+    }
+
+    /// Retire only the registry entry owned by `store`. A replacement may
+    /// already occupy the same on-disk incarnation key after the last strong
+    /// reference began dropping, so key equality alone is insufficient.
+    /// # C: O(log N)
+    pub(crate) fn retire_frame_store(&self, ino: u32, generation: u32,
+        store: &Weak<super::framecache::Ext4FrameStore>)
+    {
+        let key = (ino, generation);
+        let mut stores = self.frame_stores.lock();
+        if stores.get(&key).is_some_and(|registered| Weak::ptr_eq(registered, store)) {
+            stores.remove(&key);
+        }
     }
 
     /// Snapshot of the options in force on this mount.
@@ -438,5 +451,32 @@ mod tests {
             "one inode incarnation must retain one canonical address_space");
         assert!(!Arc::ptr_eq(&first, &reincarnated_inode),
             "a recycled inode number must not inherit the old page cache");
+    }
+
+    #[test]
+    fn frame_store_registry_does_not_retain_dead_incarnations() {
+        let state = RootfsState::new(mount());
+
+        for generation in 1..=128 {
+            drop(state.frame_store(17, generation, 4096));
+        }
+
+        assert!(state.frame_stores.lock().is_empty(),
+            "the mount registry must not outlive its canonical inode mappings");
+    }
+
+    #[test]
+    fn stale_frame_store_retirement_preserves_replacement() {
+        let state = RootfsState::new(mount());
+        let old = state.frame_store(17, 0x1000, 4096);
+        let stale = Arc::downgrade(&old);
+        drop(old);
+
+        let replacement = state.frame_store(17, 0x1000, 8192);
+        state.retire_frame_store(17, 0x1000, &stale);
+        let found = state.frame_store(17, 0x1000, 8192);
+
+        assert!(Arc::ptr_eq(&replacement, &found),
+            "late retirement must not remove a replacement mapping");
     }
 }
