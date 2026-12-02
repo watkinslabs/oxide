@@ -44,6 +44,15 @@ impl Coverage {
         self.areas.push(rect);
     }
 
+    /// Keep only what lies inside `bounds`, for a surface whose extent
+    /// shrank. # C: O(areas)
+    pub(crate) fn clip(&mut self, bounds: Rect) {
+        self.areas.retain_mut(|a| {
+            *a = Rect { left: a.left.max(bounds.left), top: a.top.max(bounds.top), right: a.right.min(bounds.right), bottom: a.bottom.min(bounds.bottom) };
+            a.left < a.right && a.top < a.bottom
+        });
+    }
+
     /// Whether every pixel of `rect` has been covered. # C: O(areas) pieces
     pub(crate) fn holds(&self, rect: Rect) -> bool {
         let mut work = alloc_one(rect);
