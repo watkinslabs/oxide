@@ -169,13 +169,6 @@ pub static KEY: ObjectAccess = ObjectAccess {
     all: KEY_ALL_ACCESS,
 };
 
-/// Every right a process or thread handle can carry: the standard rights the
-/// object types share, synchronisation, and all sixteen type-specific bits —
-/// including the ones no right is named for yet.
-pub const SPECIFIC_RIGHTS_ALL: u32 = 0x0000_ffff;
-pub const PROCESS_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | SPECIFIC_RIGHTS_ALL;
-pub const THREAD_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | SPECIFIC_RIGHTS_ALL;
-
 /// The right one keyed-event operation needs. # C: O(1)
 pub const fn keyed_event_access(release: bool) -> u32 {
     if release { KEYEDEVENT_WAKE } else { KEYEDEVENT_WAIT }

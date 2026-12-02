@@ -204,23 +204,3 @@ fn an_event_refuses_a_right_it_does_not_answer_for() {
     assert_eq!(EVENT.grant(EVENT_ALL_ACCESS | 0x0000_0800), None);
     assert_eq!(EVENT.grant(EVENT_ALL_ACCESS), Some(EVENT_ALL_ACCESS));
 }
-
-#[test]
-fn process_and_thread_all_access_carry_every_specific_bit() {
-    assert_eq!(THREAD_ALL_ACCESS, 0x001f_ffff);
-    assert_eq!(PROCESS_ALL_ACCESS, 0x001f_ffff);
-    // Thread rights above the low ten bits: set-limited-information,
-    // query-limited-information and resume are all inside the full mask, so a
-    // thread open asking for them is admitted.
-    const THREAD_SET_LIMITED_INFORMATION: u32 = 0x0400;
-    const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
-    const THREAD_RESUME: u32 = 0x1000;
-    for right in [THREAD_SET_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, THREAD_RESUME, THREAD_ALL_ACCESS] {
-        assert_eq!(crate::nt_process_policy::process_granted_access(right, THREAD_ALL_ACCESS, SYNCHRONIZE), Some(right | SYNCHRONIZE));
-    }
-    // Process rights above the low twelve bits: set-limited-information.
-    const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
-    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, PROCESS_ALL_ACCESS, SYNCHRONIZE).is_some());
-    // A generic right is not a specific one and stays refused.
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, THREAD_ALL_ACCESS, SYNCHRONIZE), None);
-}
