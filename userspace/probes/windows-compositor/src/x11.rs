@@ -24,6 +24,8 @@ mod expose;
 pub(crate) mod position;
 #[path = "x11/reparent.rs"]
 mod reparent;
+#[path = "x11/map_paint.rs"]
+mod map_paint;
 #[path = "x11/readback.rs"]
 mod readback;
 #[path = "x11/retention.rs"]
@@ -46,7 +48,11 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     /// The server reported the window mapped (MapNotify) and not since unmapped.
     viewable: bool,
     /// Bounds of the held exposures of the series in progress (top level only).
-    exposed: Option<Rect> }
+    exposed: Option<Rect>,
+    /// The window manager maps this window (it is not override-redirect).
+    managed: bool,
+    /// The window's background is its surface, set for a map in flight.
+    map_background: bool }
 
 pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent> }
 
@@ -161,7 +167,7 @@ impl Backend {
             BridgeCommand::Show { hwnd } => { self.show(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::Hide { hwnd } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; window.requested_visible = false; trace::request(hwnd, window.xid, "unmap", format_args!("")); unsafe { ffi::xcb_unmap_window(self.conn, window.xid); ffi::xcb_flush(self.conn); } Ok(Vec::new()) }
             BridgeCommand::SetTitle { hwnd, title } => { validate_title(&title).map_err(BackendError::Transport)?; let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_title(xid, &title); Ok(Vec::new()) }
-            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; retention::set_extent(window, width, height); let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } else if crate::first_frame::may_map(window.parent == self.root, true, width, height, window.surface.as_ref().is_some_and(|s| !s.areas().is_empty())) { ffi::xcb_map_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; Ok(Vec::new()) }
+            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; retention::set_extent(window, width, height); let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; let map = window.requested_visible && self.mappable(hwnd); if map { self.map_paint(hwnd)?; unsafe { ffi::xcb_map_window(self.conn, self.windows[&hwnd].xid); ffi::xcb_flush(self.conn); } } Ok(Vec::new()) }
             BridgeCommand::Frame { hwnd, frame } => { self.present(hwnd, &frame)?; Ok(Vec::new()) }
             BridgeCommand::Position { hwnd, insertion, activate } => { self.position(hwnd, insertion, activate)?; Ok(Vec::new()) }
             BridgeCommand::Caret { hwnd, snapshot } => { self.update_caret(hwnd, snapshot)?; Ok(Vec::new()) }
@@ -224,7 +230,7 @@ impl Backend {
         // parent's pixels (background None) until it draws.
         let (mask, values): (u32, Vec<u32>) = if is_child { (ffi::CW_OVERRIDE_REDIRECT | ffi::CW_EVENT_MASK, vec![override_redirect, events]) }
             else { (ffi::CW_BACK_PIXEL | ffi::CW_BORDER_PIXEL | ffi::CW_BIT_GRAVITY | ffi::CW_BACKING_STORE | ffi::CW_OVERRIDE_REDIRECT | ffi::CW_EVENT_MASK,
-                vec![0, 0, ffi::GRAVITY_NORTH_WEST, ffi::BACKING_STORE_NOT_USEFUL, override_redirect, events]) };
+                vec![map_paint::PLAIN_BACKGROUND, 0, ffi::GRAVITY_NORTH_WEST, ffi::BACKING_STORE_NOT_USEFUL, override_redirect, events]) };
         let (x_width, x_height) = crate::extent::backing((width, height));
         let configure_sequence;
         unsafe { configure_sequence = Some(ffi::xcb_create_window(self.conn, self.depth, xid, x_parent, x as i16, y as i16, x_width as u16, x_height as u16, 0, ffi::WINDOW_CLASS_INPUT_OUTPUT, self.visual, mask, values.as_ptr()).sequence); ffi::xcb_create_gc(self.conn, gc, xid, ffi::GC_SUBWINDOW_MODE, &ffi::INCLUDE_INFERIORS); }
@@ -239,7 +245,7 @@ impl Backend {
         // A top level has presented nothing yet: its first frame maps it.
         if crate::first_frame::may_map(!is_child, requested_visible, width, height, false) { unsafe { ffi::xcb_map_window(self.conn, xid); } }
         trace::request(hwnd, xid, "create", format_args!("parent={x_parent:#x} owner={parent:#x} override={override_redirect} rect={rect:?} visible={requested_visible}"));
-        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
+        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None, managed: override_redirect == 0, map_background: false }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
     }
 
     /// Apply one frame's sub-rectangle to the surface this backend retains for
@@ -260,7 +266,7 @@ impl Backend {
         }
         let was_mappable = self.mappable(hwnd);
         self.retain_frame(hwnd,frame)?;
-        if !was_mappable && self.mappable(hwnd) { self.map_first_frame(hwnd); }
+        if !was_mappable && self.mappable(hwnd) { self.map_first_frame(hwnd)?; }
         self.repaint_mode(hwnd, frame.damage, ffi::INCLUDE_INFERIORS).inspect_err(|error| {
             eprintln!("windows-compositor: frame-refused hwnd={hwnd:#x} step=repaint frame={}x{} damage={:?} held={} error={error:?}", frame.width, frame.height, frame.damage,
                 self.windows.get(&hwnd).and_then(|w| w.surface.as_ref()).is_some_and(|s| s.holds(frame.damage)));
@@ -293,6 +299,16 @@ impl Backend {
         // never seen. Those pixels are the window's to state, so an exposure
         // reaching past what the surface holds belongs to the window.
         if !surface.holds(damage) { return Err(BackendError::InvalidCommand); }
+        // Restore one drawable without overwriting independently retained
+        // descendants. New drawing explicitly includes its child coverage.
+        // SAFETY: the live window GC and mode value survive this checked request.
+        cookies.push(unsafe { ffi::xcb_change_gc_checked(self.conn,window.gc,ffi::GC_SUBWINDOW_MODE,&mode) });
+        self.put_surface(window, surface, window.xid, damage, cookies)
+    }
+
+    /// Queue the image requests writing `damage` of a surface into `target`,
+    /// the window or a drawable of its depth. # C: O(damage pixels)
+    fn put_surface(&self, window: &Window, surface: &crate::retained::Retained, target: Xid, damage: Rect, cookies: &mut Vec<ffi::VoidCookie>) -> Result<(), BackendError> {
         // The overlay is applied while the damaged pixels are assembled, so
         // the retained surface keeps what the application drew and no second
         // copy of the window exists to hold a composite.
@@ -301,10 +317,6 @@ impl Backend {
         let payload_limit = self.max_request_bytes.saturating_sub(32).max(4);
         let tile_width = damage_width.min(payload_limit / 4).max(1);
         let tile_height = (payload_limit / tile_width.saturating_mul(4)).max(1);
-        // Restore one drawable without overwriting independently retained
-        // descendants. New drawing explicitly includes its child coverage.
-        // SAFETY: the live window GC and mode value survive this checked request.
-        cookies.push(unsafe { ffi::xcb_change_gc_checked(self.conn,window.gc,ffi::GC_SUBWINDOW_MODE,&mode) });
         for y in (damage.top as usize..damage.bottom as usize).step_by(tile_height) { for x in (damage.left as usize..damage.right as usize).step_by(tile_width) {
             let w = tile_width.min(damage.right as usize - x); let h = tile_height.min(damage.bottom as usize - y); let mut damaged = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
             for row in y..y + h {
@@ -315,7 +327,7 @@ impl Backend {
             }
             // Submit every tile before checking the batch, retaining each error cookie.
             // SAFETY: connection, window and graphics context are live for the backend, and the tile buffer covers data_len bytes.
-            cookies.push(unsafe { ffi::xcb_put_image_checked(self.conn, ffi::IMAGE_FORMAT_Z_PIXMAP, window.xid, window.gc, w as u16, h as u16, x as i16, y as i16, 0, self.depth, damaged.len() as u32, damaged.as_ptr()) });
+            cookies.push(unsafe { ffi::xcb_put_image_checked(self.conn, ffi::IMAGE_FORMAT_Z_PIXMAP, target, window.gc, w as u16, h as u16, x as i16, y as i16, 0, self.depth, damaged.len() as u32, damaged.as_ptr()) });
         }
         }
         Ok(())

@@ -60,15 +60,18 @@ impl Sampler<'_> {
         (low as i32, (high.max(low + 1)) as i32)
     }
 
-    /// Sample the source rectangle covering one destination pixel. Shrinking
-    /// merges the covered source pixels the way the destination's stretch mode
+    /// Sample the source rectangle covering one destination pixel. Equal
+    /// signed extents are no stretch at all: the stretch mode is not consulted
+    /// and the whole source word, alpha byte included, is copied. Otherwise
+    /// the covered source pixels merge the way the destination's stretch mode
     /// asks: keeping dark pixels, keeping light ones, taking the first, or
-    /// averaging them. # C: O(covered source pixels)
+    /// averaging the colour channels. # C: O(covered source pixels)
     pub fn at(&self, dst: super::BltCoords, src: super::BltCoords, x: i32, y: i32) -> Option<u32> {
         if dst.width == 0 || dst.height == 0 { return None; }
         let (left, right) = Self::span(x, dst.x, dst.width, src.x, src.width);
         let (top, bottom) = Self::span(y, dst.y, dst.height, src.y, src.height);
-        if self.mode == COLORONCOLOR { return self.pixel(left, top); }
+        let unstretched = dst.width == src.width && dst.height == src.height;
+        if self.mode == COLORONCOLOR || unstretched { return self.pixel(left, top); }
         let mut merged: Option<u32> = None;
         let (mut sum, mut count) = ([0u64; 3], 0u64);
         for row in top..bottom { for column in left..right {
