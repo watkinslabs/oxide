@@ -80,6 +80,21 @@ fn inode_write_failure_remains_at_orphan_preparation_boundary() {
     assert_eq!(m.read_sb_last_orphan().unwrap(), tail);
 }
 
+#[test]
+fn corrupt_existing_chain_vetoes_new_orphan_without_partial_publication() {
+    common::boot_hosted_pmm();
+    let m = mount();
+    let old = m.create_anonymous(2, 0o600).unwrap();
+    let new = m.create_file(2, b"new", 0o600, 0, 0).unwrap();
+    let (mut raw, _) = m.read_inode_bytes(old).unwrap();
+    raw[0x14..0x18].copy_from_slice(&(m.sb.inodes_count + 1).to_le_bytes());
+    ext4::csum::stamp_inode_csum(&m.sb, old, &mut raw);
+    m.write_inode_bytes(old, &raw).unwrap();
+    assert_eq!(m.orphan_add(new), Err(ext4::MountError::BadBlock));
+    assert_eq!(m.read_sb_last_orphan().unwrap(), old);
+    assert_eq!(next(&m, new), 0);
+}
+
 fn allocated(m: &ext4::Mount, ino: u32) -> bool {
     let group = (ino - 1) / m.sb.inodes_per_group;
     let index = (ino - 1) % m.sb.inodes_per_group;
