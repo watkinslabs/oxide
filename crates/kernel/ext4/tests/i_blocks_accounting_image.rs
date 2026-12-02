@@ -142,7 +142,8 @@ fn interleaved_appends_reuse_per_file_preallocation() {
         let b = m.create_file(ROOT_INO, b"frag_b.bin", 0o644, 0, 0).unwrap();
         let free0 = m.state_free_blocks();
         // Interleaving two files exercises the locality/preallocation path.
-        // Each append consumes one block from that file's retained tail.
+        // Each append consumes one data block from that file's retained tail;
+        // each fragmented extent tree also owns one leaf block.
         const FRAG: usize = 100;
         for _ in 0..FRAG {
             m.append_block(a, &std::vec![0xA1; bs]).unwrap();
@@ -151,17 +152,20 @@ fn interleaved_appends_reuse_per_file_preallocation() {
         let (flags_a, _g) = m.inode_flags_gen(a).unwrap();
         assert!(flags_a & ext4::inode::EXT4_EXTENTS_FL != 0, "extent-mapped");
         let consumed_frag = free0 - m.state_free_blocks();
-        assert_eq!(consumed_frag, (2 * FRAG) as u64,
-            "per-file preallocation must account only for consumed data blocks (consumed {consumed_frag})");
+        let blocks_a = m.read_inode(a).unwrap().i_blocks / spb;
+        let blocks_b = m.read_inode(b).unwrap().i_blocks / spb;
+        assert_eq!(consumed_frag, blocks_a + blocks_b,
+            "allocator and inode accounting must cover the same physical blocks");
+        assert_eq!(consumed_frag, (2 * FRAG + 2) as u64,
+            "two files consume their data plus one extent-tree leaf each");
 
-        // A contiguous run on `a` consumes its existing tail. Once that tail
-        // is exhausted, the replacement allocation may also promote/split
-        // the extent tree, which is a real metadata charge.
+        // A contiguous run on `a` consumes its existing tail. Its extent-tree
+        // leaf already exists, so the run adds data blocks only.
         let free1 = m.state_free_blocks();
         const RUN: u64 = 40;
         for _ in 0..RUN { m.append_block(a, &std::vec![0xA1; bs]).unwrap(); }
-        assert_eq!(free1 - m.state_free_blocks(), RUN + 1,
-            "the run consumes its data plus one extent-tree metadata block");
+        assert_eq!(free1 - m.state_free_blocks(), RUN,
+            "the run reuses the existing extent-tree leaf");
 
         let node = m.read_inode(a).unwrap();
         assert_eq!(node.size, (FRAG as u64 + RUN) * bs as u64);
@@ -258,6 +262,13 @@ fn stat_counts_delayed_blocks_then_tracks_real_allocation() {
     let raw = fs.state().mount.read_inode(file.ino() as u32).unwrap();
     assert_eq!(raw.i_blocks, 0, "delayed allocation must not change persistent i_blocks");
     let delayed_blocks = file.getattr(&Idmap::identity()).blocks;
+
+    fs.state().mount.fail_next_data_write_for_tests();
+    assert_eq!(mapping.writeback(), Err(()));
+    let rolled_back = fs.state().mount.read_inode(file.ino() as u32).unwrap();
+    assert_eq!((rolled_back.i_blocks, file.blocks()), (0, 0));
+    assert_eq!(mapping.reserved_bytes(), reserved);
+    assert_eq!(file.getattr(&Idmap::identity()).blocks, reserved.div_ceil(512));
 
     mapping.writeback().unwrap();
     let raw = fs.state().mount.read_inode(file.ino() as u32).unwrap();

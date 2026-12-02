@@ -75,12 +75,13 @@ impl InodeOps for Ext4RegInodeOps {
         let _ = query_flags; // a local filesystem's attributes are always current
         let mut k = vfs::getattr::generic_fillattr_with_super(inode, idmap, sb);
         if let Some(d) = inode.private::<Ext4FileData>() {
-            // `generic_fillattr` already reported `inode->i_blocks`, which this
-            // filesystem keeps current in memory, and the flags word is held
-            // beside it. `ext4_getattr` reads no block either; re-reading the
-            // inode from the device to answer a stat put a metadata-cache
-            // lookup, a 256-byte copy, a checksum verify and a parse on every
-            // `stat`, and cost several times what the whole `openat` costs.
+            // Persistent allocation stays in the canonical VFS inode. Delayed
+            // blocks remain separate until real allocation, but stat includes
+            // both so sparse-file tools do not mistake reserved data for holes.
+            // Override the generic zero-block size estimate: zero is an exact
+            // ext4 i_blocks value, not a request to infer allocation from EOF.
+            k.blocks = inode.blocks().saturating_add(
+                d.frames.delayed.reserved_bytes(&d.st.mount).div_ceil(512));
             let raw = d.raw_flags.load(core::sync::atomic::Ordering::Relaxed);
             let (a, mask) = crate::inode::flags::statx_attributes(raw);
             k.attributes |= a;
