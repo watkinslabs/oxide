@@ -77,8 +77,9 @@ fn right_on_the_bar_with_a_popup_open_closes_it_moves_and_opens_the_next() {
     let mut state = tracking(bar);
     state.set_current(file, 9);
     focus(&mut menus, bar, 0);
+    crate::win32_menu::chain::mark_mouse_select(&mut menus, bar, 0);
     let steps = key(&mut state, &mut menus, VK_RIGHT);
-    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { menu: bar },
+    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { chain: vec![file] },
         TrackEffect::Repaint { menu: bar }, TrackEffect::ShowSubPopup { menu: bar, select_first: true }]);
     assert_eq!(focused(&menus, bar), 1);
     assert_eq!(state.current(), bar);
@@ -101,8 +102,9 @@ fn left_on_the_bar_closes_the_popup_and_opens_the_item_before_it() {
     let mut state = tracking(bar);
     state.set_current(edit, 9);
     focus(&mut menus, bar, 1);
+    crate::win32_menu::chain::mark_mouse_select(&mut menus, bar, 1);
     let steps = key(&mut state, &mut menus, VK_LEFT);
-    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { menu: bar },
+    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { chain: vec![edit] },
         TrackEffect::Repaint { menu: bar }, TrackEffect::ShowSubPopup { menu: bar, select_first: true }]);
     assert_eq!(focused(&menus, bar), 0);
 }
@@ -126,7 +128,7 @@ fn escape_closes_the_open_popup_and_keeps_tracking() {
     let mut state = tracking(bar);
     state.set_current(file, 9);
     let steps = key(&mut state, &mut menus, VK_ESCAPE);
-    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { menu: bar }]);
+    assert_eq!(effects(&steps), vec![TrackEffect::HideSubPopups { chain: vec![] }]);
     assert_eq!(state.current(), bar);
     assert_eq!(*steps.last().unwrap(), LoopStep::NextMessage);
 }

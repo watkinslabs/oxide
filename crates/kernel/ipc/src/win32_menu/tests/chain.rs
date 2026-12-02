@@ -42,13 +42,35 @@ fn an_open_popup_outranks_the_bar_underneath_it() {
 #[test]
 fn the_open_chain_unwinds_innermost_first_and_only_under_a_mouse_selected_item() {
     let (mut menus, bar, popup, _) = fixture();
-    assert_eq!(sub_popup_chain(&mut menus, 4, bar), Vec::new(), "nothing is open under an unselected bar");
+    assert_eq!(sub_popup_chain(&mut menus, bar), Vec::new(), "nothing is open under an unselected bar");
     menus.set_focused_item(MenuId::from_raw(bar).unwrap(), 0).unwrap();
-    assert_eq!(sub_popup_chain(&mut menus, 4, bar), Vec::new(), "a selected item with no open popup opens nothing");
+    assert_eq!(sub_popup_chain(&mut menus, bar), Vec::new(), "a selected item with no open popup opens nothing");
     mark_mouse_select(&mut menus, bar, 0);
-    assert_eq!(sub_popup_chain(&mut menus, 4, bar), vec![popup]);
+    assert_eq!(sub_popup_chain(&mut menus, bar), vec![popup]);
     assert_eq!(menus.item(MenuId::from_raw(bar).unwrap(), 0, MF_BYPOSITION).unwrap().state & MF_MOUSESELECT, 0,
         "the walk clears the mark it consumed");
+}
+
+/// A cascade open two levels deep is retired whole, innermost first: the
+/// first submenu's highlight is what names the second, so it is cleared only
+/// once the walk has passed it.
+#[test]
+fn a_nested_open_chain_unwinds_every_level_innermost_first() {
+    let (mut menus, bar, popup, _) = fixture();
+    let deep = menus.create_popup().unwrap();
+    menus.insert(deep, 0, MenuItem { id: 300, state: 0, text: text("&Deep"), submenu: None }).unwrap();
+    menus.set_item(MenuId::from_raw(popup).unwrap(), 0, None, None, None, None, Some(Some(deep.raw()))).unwrap();
+    menus.set_focused_item(MenuId::from_raw(bar).unwrap(), 0).unwrap();
+    mark_mouse_select(&mut menus, bar, 0);
+    menus.set_focused_item(MenuId::from_raw(popup).unwrap(), 0).unwrap();
+    mark_mouse_select(&mut menus, popup, 0);
+    assert_eq!(sub_popup_chain(&mut menus, bar), vec![deep.raw(), popup]);
+    assert_eq!(menus.focused_item(MenuId::from_raw(popup).unwrap()), NO_SELECTED_ITEM, "the hidden submenu loses its highlight");
+    // A cycle back to a menu already walked ends at the cleared mark.
+    menus.set_item(MenuId::from_raw(popup).unwrap(), 0, None, None, None, None, Some(Some(popup))).unwrap();
+    menus.set_focused_item(MenuId::from_raw(popup).unwrap(), 0).unwrap();
+    mark_mouse_select(&mut menus, popup, 0);
+    assert_eq!(sub_popup_chain(&mut menus, popup), vec![popup]);
 }
 
 #[test]
