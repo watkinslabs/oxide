@@ -105,9 +105,10 @@ fn send_geometry(hwnd: u64, sizes: ipc::win32_window::SizeMessages, flags: u32) 
     if sized { let _ = send::send_for_current(hwnd, ipc::win32_window::WM_SIZE, sizes.size_wparam, sizes.size_lparam as u64); }
 }
 
-/// Leave menu mode and release this window's capture. # C: O(N_windows)
+/// End the menu this window owns or shows, and release its capture.
+/// # C: O(N_windows)
 fn cancel_mode(window: WindowId) {
-    let _ = menu_raw::cancel_mode_for_current();
+    let _ = menu_raw::cancel_mode_for_current(window.raw() as u64);
     let captured = with_entry(|entry| entry.state.captured() == Some(window)).unwrap_or(false);
     if captured { let _ = user_input::release_capture_for_current(); }
 }

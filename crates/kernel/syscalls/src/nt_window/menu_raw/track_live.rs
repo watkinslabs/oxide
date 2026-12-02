@@ -185,6 +185,7 @@ fn show_top(track: &mut PendingTrack) {
     }
     if popup_window::show_popup(&mut track.session, menu, flags, x, y, 0, 0).is_none() { track.state.abandon(); return; }
     let window = track.session.window_of(menu).unwrap_or(0);
+    let _ = with_entry(|entry| if let Some(tracking) = entry.menu_tracking.as_mut() { tracking.top_popup = window; });
     track.state.set_current(menu, window);
     set_capture(Some(if flags & TPM_POPUPMENU != 0 { window } else { track.session.owner }));
     let empty = MenuId::from_raw(menu).and_then(|id| with_entry(|entry| entry.menus.count(id).unwrap_or(0))).unwrap_or(0) == 0;

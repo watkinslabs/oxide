@@ -185,7 +185,7 @@ mod nt_window{
         pub fn nc_calc_size_for_current(_:u64,_:u64)->Option<u64>{None}
         pub fn hit_test_for_current(_:u64,_:i64)->Option<i16>{None}
         pub fn default_proc_for_current(_:u64,_:u32,_:u64,_:i64)->Option<u64>{None}}
-        pub fn cancel_mode_for_current()->u64{panic!("menus not covered by this fixture")}}
+        pub fn cancel_mode_for_current(_:u64)->u64{panic!("menus not covered by this fixture")}}
     pub(super) mod hardware{
         mod delivery {
             use crate::{sched, timekeeper};
