@@ -17,9 +17,8 @@ pub(crate) fn build_stat_inode(
     uid: u32, gid: u32, projid: u32, times: crate::timestamp::InodeTimes, generation: u32,
     raw_flags: u32, blocks: u64, raw: Arc<crate::inode::Inode>,
 ) -> InodeRef {
-    let canonical = st.i_sb().is_some();
     let fast_link = raw.fast_symlink_target().map(|link| link.to_vec().into_boxed_slice());
-    let data = Arc::new(Ext4StatData { st, ino, ft, size, canonical,
+    let data = Arc::new(Ext4StatData { st, ino, ft, size,
         raw_flags: core::sync::atomic::AtomicU32::new(raw_flags),
         raw: ::sync::Spinlock::new(raw),
         raw_valid: core::sync::atomic::AtomicBool::new(true),
