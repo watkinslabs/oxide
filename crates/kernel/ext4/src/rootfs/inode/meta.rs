@@ -321,6 +321,8 @@ fn ext4_setattr_size(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
     let old_mtime = inode.mtime().unwrap_or(Timespec64::ZERO);
     let old_ctime = inode.ctime().unwrap_or(Timespec64::ZERO);
     let raw_before = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
+    if raw_before.i_flags & crate::inode::EXT4_EXTENTS_FL == 0
+        && ia.size > st.bitmap_maxbytes { return Err(VfsError::Efbig); }
     inode.set_blocks(raw_before.i_blocks as u64);
     let new_uid = if ia.valid & vfs::ATTR_UID != 0 { idmap.map_in_uid(ia.uid) } else { old_uid };
     let new_gid = if ia.valid & vfs::ATTR_GID != 0 { idmap.map_in_gid(ia.gid) } else { old_gid };

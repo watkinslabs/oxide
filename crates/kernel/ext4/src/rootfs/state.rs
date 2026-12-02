@@ -19,6 +19,9 @@ use crate::Mount;
 pub struct RootfsState {
     /// Owning mount (its own dev/sb/state — `mount.rs`).
     pub mount: Arc<Mount>,
+    /// Per-mount ceiling for legacy direct/indirect inodes. Extent inodes use
+    /// the VFS superblock's larger `s_maxbytes`. Immutable after mount.
+    pub(crate) bitmap_maxbytes: u64,
     /// `i_sb` backref (Linux `inode->i_sb` / `s_fs_info ↔ sb`). Back-stamped
     /// by `FileSystem::set_sb` before VFS asks the backend to construct its
     /// root inode. Every `Ext4*Inode::i_sb()` upgrades this, so `fsid()`
@@ -61,6 +64,7 @@ impl RootfsState {
             master_keys.insert_system(dummy.policy().key, fscrypt::mount::dummy_master_key());
         }
         let st = Arc::new(Self {
+            bitmap_maxbytes: mount.sb.bitmap_max_file_size(),
             mount,
             wr_start,
             sb: sync::Spinlock::new(Weak::new()),

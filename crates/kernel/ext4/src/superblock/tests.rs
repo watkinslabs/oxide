@@ -83,6 +83,22 @@
     }
 
     #[test]
+    fn bitmap_max_file_size_tracks_pointer_tree_and_i_blocks() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, 0, 256,
+        );
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.bitmap_max_file_size(), 0x1ff_7fdf_e000);
+        b[SB_OFF_FEATURE_RO_COMPAT..SB_OFF_FEATURE_RO_COMPAT + 4]
+            .copy_from_slice(&RO_COMPAT_HUGE_FILE.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().bitmap_max_file_size(), 0x401_0040_c000);
+
+        b[0x18..0x1C].copy_from_slice(&0u32.to_le_bytes());
+        b[0x1C..0x20].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(Superblock::parse(&b).unwrap().bitmap_max_file_size(), 0x4_0404_3000);
+    }
+
+    #[test]
     fn stripe_selection_falls_back_through_disk_hints() {
         let mut b = make_sb(
             1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
