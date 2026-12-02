@@ -83,7 +83,7 @@ fn a_restored_level_never_moves_the_surface_extent_or_the_context_kind() {
     gdi.restore_dc(dc, 1).unwrap();
     let attr = gdi.dc_attr(dc).unwrap();
     assert_eq!(attr.vis_rect, Rect { left: 0, top: 0, right: 40, bottom: 30 });
-    assert_eq!(attr.kind, DcKind::Display);
+    assert_eq!(gdi.dc_kind(dc), Ok(DcKind::Display));
 }
 
 #[test]

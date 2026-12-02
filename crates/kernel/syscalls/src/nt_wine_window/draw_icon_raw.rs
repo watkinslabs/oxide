@@ -51,6 +51,17 @@ pub(crate) fn icon_plan(flags: u32, has_alpha: bool, has_color: bool) -> IconPla
     IconPlan { alpha: has_alpha && want_image, mask, image }
 }
 
+/// Deepest palettised surface; an alpha blend never targets one.
+const MAX_PALETTE_BPP: u32 = 8;
+
+/// The alpha pass runs unless the destination is a memory context whose
+/// selected surface is palettised (8 bpp or less); such a draw falls to the
+/// mask and image passes. `None` names a destination that is not a memory
+/// context. # C: O(1)
+pub(crate) const fn alpha_blend_admitted(memory_surface_bpp: Option<u32>) -> bool {
+    match memory_surface_bpp { Some(bpp) => bpp > MAX_PALETTE_BPP, None => true }
+}
+
 /// An omitted extent takes the system icon metric when the request asks for a
 /// default size and the frame's own extent otherwise. # C: O(1)
 pub(crate) const fn draw_extent(requested: i32, flags: u32, frame: i32, system: i32) -> i32 {
