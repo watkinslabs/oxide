@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 711** — 691 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 710** — 691 `OPEN`, 19 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 598** — 596 `OPEN`, 2 `IN-PROGRESS`.
