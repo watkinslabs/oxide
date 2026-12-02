@@ -38,7 +38,7 @@ pub(crate) fn create(cur: &sched::Task, table: &sched::nt_object::NtHandleTable,
 }
 
 fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -> u64 {
-    let Some(entry) = hal::UserVirtAddr::new(a.start) else { return STATUS_INVALID_PARAMETER; };
+    if hal::UserVirtAddr::new(a.start).is_none() { return STATUS_INVALID_PARAMETER; }
     #[cfg(feature = "debug-faultdiag")]
     {
         klog::write_raw(b"[WINDOWS-PE-THREAD-CREATE] start=");
@@ -49,6 +49,10 @@ fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -
     }
     let Some(stack_size) = crate::nt_process_policy::thread_stack_size(abi::stack_request(a)) else { return STATUS_INVALID_PARAMETER; };
     let suspended = abi::starts_suspended(a.flags);
+    // Every thread starts through the runtime's entries (`nt_thread_start`);
+    // a process that recorded none starts no thread on either path.
+    let runtime = cur.thread_group.nt_thread_start();
+    if runtime.is_none() { return STATUS_INVALID_PARAMETER; }
     if crate::nt_native_thread::factory(cur).is_some() {
         return crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack_size, suspended);
     }
@@ -60,6 +64,10 @@ fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -
         Ok(stack) => stack, Err(_) => return STATUS_NO_MEMORY,
     };
     let stack_top = stack.as_u64().checked_add(stack_size).unwrap_or(0) & !0xf;
+    let started = match crate::nt_thread_start::entry(runtime, a.start, a.parameter, stack.as_u64(), stack_top) {
+        Ok(started) => started,
+        Err(status) => { let _ = mm.munmap(stack, stack_size as usize); return status; }
+    };
     let tid = sched::live::next_tid();
     let teb = match elf_load::process_env::build_thread_teb_with_stack(
         cur.tgid.load(core::sync::atomic::Ordering::Acquire), tid,
@@ -67,35 +75,31 @@ fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -
         Ok(teb) => teb.as_u64(),
         Err(_) => { let _ = mm.munmap(stack, stack_size as usize); return STATUS_NO_MEMORY; }
     };
+    let undo = || {
+        if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
+        let _ = mm.munmap(stack, stack_size as usize);
+    };
     let loader = abi::teb_loader_flags(a.flags);
     if loader != 0 {
         let at = teb + abi::TEB_SAME_FLAGS_OFFSET;
         let word = uaccess::get_user_u16(at).map(|old| old | loader);
-        if word.and_then(|word| uaccess::copy_to_user(at, &word.to_le_bytes())).is_err() {
-            if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-            let _ = mm.munmap(stack, stack_size as usize);
-            return STATUS_NO_MEMORY;
-        }
+        if word.and_then(|word| uaccess::copy_to_user(at, &word.to_le_bytes())).is_err() { undo(); return STATUS_NO_MEMORY; }
     }
-    // SAFETY: entry and stack are mapped in the pinned current mm;
+    // The record the thunk resumes lives on the child's own stack, in the
+    // address space the creator shares with it.
+    if uaccess::copy_to_user(started.context, &started.image).is_err() { undo(); return STATUS_NO_MEMORY; }
+    // SAFETY: the thunk and stack are mapped in the pinned current mm;
     // the returned task is unpublished and not yet runnable.
     let child = match unsafe { sched::live::new_nt_thread_unpublished(
-        tid, entry.as_u64(), stack_top, a.parameter, teb, mm.clone(), cur.thread_group.clone()) } {
+        tid, started.pc, started.stack_pointer, started.context, a.start, teb, mm.clone(), cur.thread_group.clone()) } {
         Ok(child) => child,
-        Err(_) => {
-            if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-            let _ = mm.munmap(stack, stack_size as usize);
-            return STATUS_NO_MEMORY;
-        }
+        Err(_) => { undo(); return STATUS_NO_MEMORY; }
     };
     let result = crate::nt_thread_lifecycle::publish(
         &child, table, abi::granted_access(a.desired_access), suspended,
         |native| uaccess::put_user_u64(a.handle, u64::from(native.raw())).map_err(|_| ()),
         sched::live::publish_new_task,
-        || {
-            if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-            let _ = mm.munmap(stack, stack_size as usize);
-        },
+        undo,
     );
     if let Err(error) = result {
         return match error {

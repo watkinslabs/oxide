@@ -17,21 +17,22 @@ fn the_record_offsets_are_the_published_layout() {
 }
 
 #[test]
-fn the_startup_context_names_the_entry_in_both_the_resume_point_and_the_first_argument() {
+fn the_startup_context_resumes_the_thread_start_routine_with_entry_and_argument() {
     let selectors = UserSelectors { cs: 0x4b, ss: 0x43 };
-    let context = startup_context(0x1400_1234, 0xdead_beef, 0x7fff_0000, selectors);
+    let context = startup_context(0x1800_2000, 0x1400_1234, 0xdead_beef, 0x7fff_0000, selectors);
     let at64 = |off: usize| u64::from_le_bytes(context[off..off + 8].try_into().unwrap());
     let at32 = |off: usize| u32::from_le_bytes(context[off..off + 4].try_into().unwrap());
     let at16 = |off: usize| u16::from_le_bytes(context[off..off + 2].try_into().unwrap());
-    // The thunk reads the entry out of the first argument register and rewrites
-    // it before resuming, so the record has to carry it in both places.
-    assert_eq!(at64(CTX_RIP), 0x1400_1234);
+    // The resume point is the runtime's thread-start routine, never the
+    // entry: the routine calls the entry and exits the thread with its result.
+    assert_eq!(at64(CTX_RIP), 0x1800_2000);
     assert_eq!(at64(CTX_RCX), 0x1400_1234);
     assert_eq!(at64(CTX_RDX), 0xdead_beef);
     assert_eq!(at64(CTX_RSP), 0x7fff_0000);
     assert_eq!(at32(CTX_FLAGS), CONTEXT_FULL);
     assert_eq!(at32(CTX_MXCSR), MXCSR_INIT);
     assert_eq!(at32(CTX_FLT_SAVE as usize + FXSAVE_MXCSR), MXCSR_INIT);
+    assert_eq!(at16(CTX_FLT_SAVE + FXSAVE_FCW), 0x027f);
     assert_eq!((at16(CTX_SEG_CS), at16(CTX_SEG_SS)), (selectors.cs, selectors.ss));
     assert_eq!((at16(CTX_SEG_DS), at16(CTX_SEG_ES)), (selectors.ss, selectors.ss));
     // A resumed context with the reserved flag clear is not a valid flags word.
@@ -48,7 +49,7 @@ fn the_startup_record_carries_the_callers_selectors_and_never_a_second_pair() {
     // the thread-start path has no code after that call and runs off its own
     // end. The record therefore reports what it was given, nothing else.
     for (cs, ss) in [(0x4bu16, 0x43u16), (0x33, 0x2b), (0x23, 0x1b)] {
-        let context = startup_context(0x1000, 0, 0x2000, UserSelectors { cs, ss });
+        let context = startup_context(0x1800, 0x1000, 0, 0x2000, UserSelectors { cs, ss });
         let at16 = |off: usize| u16::from_le_bytes(context[off..off + 2].try_into().unwrap());
         assert_eq!(at16(CTX_SEG_CS), cs);
         assert_eq!(at16(CTX_SEG_SS), ss);
