@@ -54,7 +54,7 @@ pub use pipe::{NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeIo, NtPipeListen, NtP
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
 pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub use wait_block::{watch_object, WaitBlock, WaitBlocks};
+pub use wait_block::{watch_object, watch_process, WaitBlock, WaitBlocks};
 
 #[cfg(test)]
 #[path = "nt_object/tests.rs"]
