@@ -73,6 +73,7 @@ pub use redraw::PaintChildren;
 pub use caret::{CaretPattern, CaretImage, CaretState, CaretTransition, CaretCommit, CaretError, CARET_SOLID_XOR, CARET_GRAY_XOR};
 pub use scroll::owner as scroll_owner;
 pub use scroll::track as scroll_track;
+pub use scroll::info as scroll_info;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
 pub use extra::{OwnedWindow, WindowExtra, LongPtrError};

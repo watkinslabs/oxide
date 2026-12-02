@@ -2,7 +2,7 @@
 //! The loop follows the drag-detect loop: canonical queue retrieval, the
 //! process message wait, and the capture the tracked window holds. Decisions
 //! live in `ipc::win32_window::scroll_track`; this file only performs them.
-use ipc::win32_window::{MessageFilter, WinMessage, WindowId, ScrollState, SB_CTL, WM_LBUTTONUP, WM_QUIT, queue_status};
+use ipc::win32_window::{MessageFilter, WinMessage, WindowId, SB_CTL, WM_LBUTTONUP, WM_QUIT, queue_status};
 use ipc::win32_window::hardware::is_mouse_message;
 use ipc::win32_window::scroll_track::{self as track, ScrollEffect, ScrollEvent, ScrollHit, SCROLL_TIMER};
 use ipc::win32_gdi::ScrollPart;
@@ -148,8 +148,6 @@ fn draw(hwnd: u64, window: WindowId, bar: i32, hit: ScrollHit, arrows: bool, int
         ScrollHit::Nowhere => ScrollPart::None, ScrollHit::TopArrow => ScrollPart::FirstArrow, ScrollHit::TopRect => ScrollPart::FirstPage,
         ScrollHit::Thumb => ScrollPart::Thumb, ScrollHit::BottomRect => ScrollPart::LastPage, ScrollHit::BottomArrow => ScrollPart::LastArrow,
     };
-    // The raster places the thumb from a value, so a dragged thumb is drawn at
-    // the value its pixel offset maps to.
-    let state = if moving && info.win == Some(window) && info.bar == bar { ScrollState { tracking: true, track_pos: info.thumb_val, ..state } } else { state };
-    let _ = crate::nt_gdi::repaint_nonclient_scroll_part_for_current(hwnd, bar, state, interior, pressed);
+    let dragged = track::dragged_thumb(info, moving, window, bar);
+    let _ = crate::nt_gdi::repaint_nonclient_scroll_part_for_current(hwnd, bar, state, interior, pressed, dragged);
 }

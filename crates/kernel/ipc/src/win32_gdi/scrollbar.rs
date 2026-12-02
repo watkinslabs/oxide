@@ -45,25 +45,35 @@ pub fn scrollbar_layout(length: i32, state: ScrollState, metrics: ScrollMetrics)
     if thumb > track || state.flags == ESB_DISABLE_BOTH { return Ok(ScrollLayout { arrow_size: arrow as i32, thumb_pos: 0, thumb_size: 0 }); }
     let upper = i64::from(state.max) - i64::from((state.page - 1).max(0));
     let min = i64::from(state.min);
-    let pos = i64::from(if state.tracking { state.track_pos } else { state.pos }).clamp(min, upper.max(min));
+    let pos = i64::from(state.pos).clamp(min, upper.max(min));
     let offset = if upper <= min { 0 } else { muldiv(track - thumb, pos - min, upper - min) };
     Ok(ScrollLayout { arrow_size: arrow as i32, thumb_pos: (arrow + offset) as i32, thumb_size: thumb as i32 })
+}
+
+/// Where a dragged thumb `pos` pixels from the bar start is drawn: between
+/// the arrows, at its exact offset rather than at any scroll value. # C: O(1)
+pub fn dragged_thumb_pos(length: i32, layout: ScrollLayout, pos: i32) -> i32 {
+    let max = length - (layout.arrow_size + layout.thumb_size);
+    if pos < layout.arrow_size { layout.arrow_size } else if pos > max { max } else { pos }
 }
 
 impl GdiManager {
     /// Paint copied scrollbar state without changing DC attributes or window state. # C: O(DCs + clipped pixels)
     pub fn draw_nonclient_scrollbar(&mut self, dc: u32, bounds: Rect, vertical: bool, state: ScrollState,
         metrics: ScrollMetrics, colors: ScrollColors, pressed: ScrollPart) -> Result<ScrollDrawOutcome, GdiError> {
-        self.draw_nonclient_scrollbar_parts(dc, bounds, vertical, state, metrics, colors, pressed, true)
+        self.draw_nonclient_scrollbar_parts(dc, bounds, vertical, state, metrics, colors, pressed, None, true)
     }
 
-    /// Draw arrows, optionally retaining the previous track and thumb. # C: O(DCs + clipped pixels)
+    /// Draw arrows, optionally retaining the previous track and thumb. A
+    /// `dragged` thumb is drawn at that pixel offset. # C: O(DCs + clipped pixels)
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_nonclient_scrollbar_parts(&mut self, dc: u32, bounds: Rect, vertical: bool, state: ScrollState,
-        metrics: ScrollMetrics, colors: ScrollColors, pressed: ScrollPart, interior: bool) -> Result<ScrollDrawOutcome, GdiError> {
+        metrics: ScrollMetrics, colors: ScrollColors, pressed: ScrollPart, dragged: Option<i32>, interior: bool) -> Result<ScrollDrawOutcome, GdiError> {
         let mut target = self.raster_dc(dc)?;
         let width = bounds.right.checked_sub(bounds.left).filter(|v| *v >= 0).ok_or(GdiError::InvalidDimensions)?;
         let height = bounds.bottom.checked_sub(bounds.top).filter(|v| *v >= 0).ok_or(GdiError::InvalidDimensions)?;
-        let layout = scrollbar_layout(if vertical { height } else { width }, state, metrics)?;
+        let mut layout = scrollbar_layout(if vertical { height } else { width }, state, metrics)?;
+        if let Some(pos) = dragged { layout.thumb_pos = dragged_thumb_pos(if vertical { height } else { width }, layout, pos); }
         if [colors.face, colors.highlight, colors.light, colors.shadow, colors.dark_shadow, colors.text,
             colors.window, colors.track].iter().any(|color| color & !RGB_MASK != 0) { return Err(GdiError::InvalidDimensions); }
         if !state.visible { return Ok(ScrollDrawOutcome::Hidden); }

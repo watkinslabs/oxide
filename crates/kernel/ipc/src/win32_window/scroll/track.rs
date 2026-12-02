@@ -3,7 +3,7 @@
 //! as the reference keeps one tracking record; `track_owner.rs` holds it.
 use alloc::vec::Vec;
 use super::{ScrollState, SB_CTL};
-use crate::win32_gdi::{muldiv, scrollbar_layout, ScrollLayout, ScrollMetrics};
+use crate::win32_gdi::{dragged_thumb_pos, muldiv, scrollbar_layout, ScrollLayout, ScrollMetrics};
 use crate::win32_window::{WindowId, WindowRect};
 use crate::win32_window::mouse_track::{MouseTracking, TME_LEAVE, TME_NONCLIENT};
 use crate::win32_window::styles::WS_TABSTOP;
@@ -95,8 +95,7 @@ pub enum ScrollEffect {
 /// # C: O(1)
 pub fn bar_geometry(rect: WindowRect, vertical: bool, state: ScrollState, metric: i32, dpi: u32) -> BarGeometry {
     let length = if vertical { rect.bottom - rect.top } else { rect.right - rect.left };
-    let committed = ScrollState { tracking: false, ..state };
-    let ScrollLayout { arrow_size, thumb_pos, thumb_size } = scrollbar_layout(length, committed, ScrollMetrics { arrow_size: metric, dpi })
+    let ScrollLayout { arrow_size, thumb_pos, thumb_size } = scrollbar_layout(length, state, ScrollMetrics { arrow_size: metric, dpi })
         .unwrap_or(ScrollLayout { arrow_size: 0, thumb_pos: 0, thumb_size: 0 });
     BarGeometry { rect, vertical, arrow_size, thumb_pos, thumb_size }
 }
@@ -156,10 +155,15 @@ pub fn thumb_value(g: &BarGeometry, state: ScrollState, metric: i32, dpi: u32, p
 
 /// Thumb pixel offset to draw: the dragged one, kept between the arrows. # C: O(1)
 pub fn drawn_thumb_pos(g: &BarGeometry, info: TrackingInfo, moving: bool, window: WindowId, bar: i32) -> i32 {
-    if !(moving && info.win == Some(window) && info.bar == bar) { return g.thumb_pos; }
+    let Some(pos) = dragged_thumb(info, moving, window, bar) else { return g.thumb_pos; };
     let length = if g.vertical { g.rect.bottom - g.rect.top } else { g.rect.right - g.rect.left };
-    let max = length - (g.arrow_size + g.thumb_size);
-    if info.thumb_pos < g.arrow_size { g.arrow_size } else if info.thumb_pos > max { max } else { info.thumb_pos }
+    dragged_thumb_pos(length, ScrollLayout { arrow_size: g.arrow_size, thumb_pos: g.thumb_pos, thumb_size: g.thumb_size }, pos)
+}
+
+/// The unclamped pixel offset of the thumb being dragged on this bar, if it
+/// is the one drawn moving. # C: O(1)
+pub fn dragged_thumb(info: TrackingInfo, moving: bool, window: WindowId, bar: i32) -> Option<i32> {
+    (moving && info.win == Some(window) && info.bar == bar).then_some(info.thumb_pos)
 }
 
 /// Part drawn pressed: only the tracked part of a captured bar. # C: O(1)

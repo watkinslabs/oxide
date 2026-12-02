@@ -181,13 +181,21 @@ fn nonclient_hover_reaches_the_tracker_for_the_bar_it_names() {
     assert_eq!(hover(0x00a0, nc::HTHSCROLL as u64), Some(DefaultAction::ScrollHover { horizontal: true, vertical: false, leave: false }));
     assert_eq!(hover(0x00a0, nc::HTCLIENT as u64), Some(DefaultAction::Return(0)));
     assert_eq!(hover(WM_NCMOUSELEAVE, 0), Some(DefaultAction::ScrollHover { horizontal: true, vertical: true, leave: true }));
-    // Hover over a painted standard bar redraws it unpressed and arms leave tracking.
+    // Hover over a bar the nonclient paint has not drawn arms leave tracking only.
     let (mut w, id) = framed();
+    let fx = event(&mut w, id, SB_VERT, ScrollEvent::NcMouseMove, (190, 50));
+    assert_eq!(fx, vec![TrackLeave { nonclient: true }]);
+    // Hover over a painted standard bar redraws it unpressed and arms leave tracking.
+    w.set_standard_scroll_painted(id, SB_VERT, true);
     let fx = event(&mut w, id, SB_VERT, ScrollEvent::NcMouseMove, (190, 50));
     assert_eq!(fx.first(), Some(&TrackLeave { nonclient: true }));
     assert_eq!(draws(&fx), vec![(ScrollHit::BottomRect, true, true)]);
     assert_eq!(draws(&event(&mut w, id, SB_VERT, ScrollEvent::NcMouseLeave, (0, 0))), vec![(ScrollHit::Nowhere, true, true)]);
     assert!(event(&mut w, id, SB_VERT, ScrollEvent::MouseLeave, (0, 0)).is_empty(), "a client leave is not a standard bar's");
+    // The next WM_NCPAINT clears the record for each styled bar.
+    w.clear_standard_scroll_painted(id);
+    assert!(!w.owned_scroll_state(id, SB_VERT).unwrap().painted);
+    assert!(draws(&event(&mut w, id, SB_VERT, ScrollEvent::NcMouseLeave, (0, 0))).is_empty());
 }
 
 #[test]

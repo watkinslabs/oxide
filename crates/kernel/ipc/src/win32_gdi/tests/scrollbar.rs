@@ -4,8 +4,7 @@ const METRICS: ScrollMetrics = ScrollMetrics { arrow_size: 17, dpi: 96 };
 const COLORS: ScrollColors = ScrollColors { face: 0xc0c0c0, highlight: 0xffffff, light: 0xdfdfdf,
     shadow: 0x808080, dark_shadow: 0x404040, text: 0x010101, window: 0xfefefe, track: 0xaabbcc };
 const BAR: Rect = Rect { left: 2, top: 2, right: 19, bottom: 202 };
-fn state() -> ScrollState { ScrollState { min: 0, max: 99, page: 20, pos: 40, track_pos: 0,
-    tracking: false, visible: true, flags: 0 } }
+fn state() -> ScrollState { ScrollState { min: 0, max: 99, page: 20, pos: 40, visible: true, flags: 0, painted: false } }
 fn draw(g: &mut GdiManager, dc: u32, s: ScrollState, part: ScrollPart) -> ScrollDrawOutcome {
     g.draw_nonclient_scrollbar(dc, BAR, true, s, METRICS, COLORS, part).unwrap()
 }
@@ -20,7 +19,7 @@ fn proportional_geometry_rounding_dpi_short_and_tracking() {
     assert_eq!(scrollbar_layout(38, s, METRICS).unwrap(), ScrollLayout { arrow_size: 17, thumb_pos: 0, thumb_size: 0 });
     assert_eq!(scrollbar_layout(11, s, METRICS).unwrap().arrow_size, 3);
     assert_eq!(scrollbar_layout(4, s, METRICS).unwrap().arrow_size, 0);
-    s.tracking = true; s.track_pos = 99;
+    s.pos = 99;
     assert_eq!(scrollbar_layout(200, s, METRICS).unwrap().thumb_pos, 166);
     s.flags = ESB_DISABLE_BOTH;
     assert_eq!(scrollbar_layout(200, s, METRICS).unwrap().thumb_size, 0);
@@ -133,13 +132,28 @@ fn arrow_only_refresh_keeps_old_thumb_pixels_and_honors_each_disable_bit() {
     draw(&mut g, dc, state(), ScrollPart::None);
     let before = g.pixels(dc).unwrap().to_vec();
     let mut changed = state(); changed.pos = 0; changed.flags = ESB_DISABLE_LTUP;
-    g.draw_nonclient_scrollbar_parts(dc, BAR, true, changed, METRICS, COLORS, ScrollPart::None, false).unwrap();
+    g.draw_nonclient_scrollbar_parts(dc, BAR, true, changed, METRICS, COLORS, ScrollPart::None, None, false).unwrap();
     assert_eq!(pixel(&g, dc, 10, 10), COLORS.shadow);
     assert_eq!(pixel(&g, dc, 10, 195), COLORS.text);
     for y in 19..185 { for x in 0..24 { assert_eq!(pixel(&g, dc, x, y), before[y * 24 + x]); } }
     changed.flags = ESB_DISABLE_RTDN;
-    g.draw_nonclient_scrollbar_parts(dc, BAR, true, changed, METRICS, COLORS, ScrollPart::None, false).unwrap();
+    g.draw_nonclient_scrollbar_parts(dc, BAR, true, changed, METRICS, COLORS, ScrollPart::None, None, false).unwrap();
     assert_eq!(pixel(&g, dc, 10, 10), COLORS.text);
     assert_eq!(pixel(&g, dc, 10, 195), COLORS.shadow);
     assert_eq!(scrollbar_layout(200, changed, METRICS).unwrap().thumb_size, 33);
+}
+
+#[test]
+fn a_dragged_thumb_is_drawn_at_its_pixel_offset_between_the_arrows() {
+    let layout = scrollbar_layout(200, state(), METRICS).unwrap();
+    assert_eq!((layout.thumb_pos, layout.thumb_size), (84, 33));
+    assert_eq!(dragged_thumb_pos(200, layout, 101), 101);
+    assert_eq!(dragged_thumb_pos(200, layout, 5), 17);
+    assert_eq!(dragged_thumb_pos(200, layout, 500), 150);
+    let mut g = GdiManager::new(); let dc = g.create_dc(24, 208).unwrap();
+    g.draw_nonclient_scrollbar_parts(dc, BAR, true, state(), METRICS, COLORS, ScrollPart::None, Some(101), true).unwrap();
+    // Axis 90 is inside the committed thumb (84..117) but before the dragged one (101..134).
+    assert_eq!(pixel(&g, dc, 10, 2 + 90), COLORS.track);
+    assert_eq!(pixel(&g, dc, 10, 2 + 120), COLORS.face);
+    assert_eq!(pixel(&g, dc, 10, 2 + 135), COLORS.track);
 }

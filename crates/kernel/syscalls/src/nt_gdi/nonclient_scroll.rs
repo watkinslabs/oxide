@@ -11,6 +11,8 @@ const WS_EX_LEFTSCROLLBAR: u32 = 0x0000_4000;
 pub(crate) struct NonclientScrollContext {
     pub window: WindowRect, pub client: Rect, pub style: u32, pub ex_style: u32,
     pub metrics: ScrollMetrics, pub colors: ScrollColors, pub pressed: ScrollPart,
+    /// Pixel offset of a thumb being dragged on this bar, drawn there exactly.
+    pub dragged: Option<i32>,
 }
 
 /// Convert same-parent coordinate snapshots exactly once, without screen-origin inference.
@@ -23,7 +25,7 @@ pub(crate) fn nonclient_scroll_context(window: WindowRect, client: WindowRect, s
         right: client.right.checked_sub(window.left)?, bottom: client.bottom.checked_sub(window.top)? };
     if client.left < 0 || client.top < 0 || client.right < client.left || client.bottom < client.top
         || client.right > width || client.bottom > height || metrics.arrow_size <= 0 || metrics.dpi == 0 { return None; }
-    Some(NonclientScrollContext { window, client, style, ex_style, metrics, colors, pressed })
+    Some(NonclientScrollContext { window, client, style, ex_style, metrics, colors, pressed, dragged: None })
 }
 
 pub(crate) fn bounds(context: NonclientScrollContext, bar: i32) -> Result<Option<Rect>, GdiError> {
@@ -71,7 +73,7 @@ pub(crate) fn render_dc_parts(state:&mut GdiManager,dc:u32,bar:i32,scroll:Scroll
     let attributes=state.text_state(dc)?;
     if (attributes.width,attributes.height) != (width, height) { return Err(GdiError::InvalidDimensions); }
     let Some(bounds) = bounds(context, bar)? else { return Ok((dc, ScrollDrawOutcome::Hidden)); };
-    state.draw_nonclient_scrollbar_parts(dc, bounds, bar == SB_VERT, scroll, context.metrics, context.colors, context.pressed, interior)
+    state.draw_nonclient_scrollbar_parts(dc, bounds, bar == SB_VERT, scroll, context.metrics, context.colors, context.pressed, context.dragged, interior)
         .map(|outcome| (dc, outcome))
 }
 

@@ -3,7 +3,7 @@ use super::*;
 fn context() -> NonclientScrollContext {
     NonclientScrollContext { window: WindowRect { left: 50, top: 60, right: 90, bottom: 160 },
         client: Rect { left: 2, top: 3, right: 23, bottom: 80 }, style: WS_HSCROLL | WS_VSCROLL, ex_style: 0,
-        metrics: ScrollMetrics { arrow_size: 17, dpi: 96 }, pressed: ScrollPart::None,
+        metrics: ScrollMetrics { arrow_size: 17, dpi: 96 }, pressed: ScrollPart::None, dragged: None,
         colors: ScrollColors { face: 0xd4d0c8, highlight: 0xffffff, light: 0xd4d0c8, shadow: 0x808080,
             dark_shadow: 0x404040, text: 0, window: 0xffffff, track: 0xd4d0c8 } }
 }

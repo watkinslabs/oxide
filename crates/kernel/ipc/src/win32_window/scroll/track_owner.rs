@@ -1,11 +1,8 @@
 //! The process scroll tracker and the window facts one tracking event reads.
 use alloc::vec::Vec;
 use super::track::{bar_geometry, bar_rect, BarGeometry, EventInput, ScrollEffect, ScrollEvent, ScrollTracker};
-use super::{ScrollError, ScrollInfo, ScrollState, SB_CTL, SB_HORZ, SIF_TRACKPOS, SCROLLINFO_BYTES};
+use super::{ScrollError, ScrollInfo, ScrollState, SB_CTL, SIF_TRACKPOS, SCROLLINFO_BYTES};
 use crate::win32_window::{WindowId, WindowManager, WindowRect};
-
-const WS_HSCROLL: u32 = 0x0010_0000;
-const WS_VSCROLL: u32 = 0x0020_0000;
 
 impl WindowManager {
     /// # C: O(1)
@@ -41,14 +38,12 @@ impl WindowManager {
         Some((x.checked_add(client.left - outer.left)?, y.checked_add(client.top - outer.top)?))
     }
 
-    /// Run one tracking event against the window's current bar. The style bit
-    /// of a nonclient bar stands for the bar having been drawn by the default
-    /// nonclient paint. # C: O(N_windows)
+    /// Run one tracking event against the window's current bar. # C: O(N_windows)
     pub fn scroll_track_event(&mut self, window: WindowId, bar: i32, event: ScrollEvent, pt: (i32, i32), cx: i32, cy: i32, dpi: u32)
         -> Result<Vec<ScrollEffect>, ScrollError> {
         let (geometry, state) = self.scroll_bar_geometry(window, bar, cx, cy, dpi)?;
         let style = self.get(window).ok_or(ScrollError::InvalidWindow)?.style;
-        let painted = match bar { SB_CTL => false, SB_HORZ => style & WS_HSCROLL != 0, _ => style & WS_VSCROLL != 0 };
+        let painted = bar != SB_CTL && state.painted;
         let input = EventInput { bar, geometry, state, metric: cx, dpi, style,
             captured: self.capture == Some(window), focused: self.focus == Some(window), painted };
         Ok(self.scroll_track.event(window, event, pt, &input))

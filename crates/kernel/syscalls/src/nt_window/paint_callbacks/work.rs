@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 const MAX_PREPARATIONS: usize = 64;
-const WM_NCPAINT: u32 = 0x0085;
+pub(crate) const WM_NCPAINT: u32 = 0x0085;
 const WM_ERASEBKGND: u32 = 0x0014;
 
 /// Owner completion writes fErase/returns HDC or releases ERASENOW resources.
