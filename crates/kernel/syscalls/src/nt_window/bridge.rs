@@ -76,8 +76,9 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         (b"parentclient", parent_rects.map_or(own, |(_, client)| client))]);
     Some(Snapshot { rect: wire_rect(rect)?,
         parent: record.parent.or(record.owner).map_or(0, |id| id.raw() as u64), title, visible: record.is_visible(), ready: record.presentation_ready,
-        // A message-only window has no place on the display.
-        displayed: !record.message_only })
+        // A message-only window has no place on the display, nor has the
+        // desktop's own window: the host desktop presents (`31fl§6`).
+        displayed: !record.message_only && !record.desktop_root })
 }
 
 fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>, ()> {

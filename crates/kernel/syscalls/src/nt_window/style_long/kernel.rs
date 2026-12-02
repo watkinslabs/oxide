@@ -45,7 +45,12 @@ fn owner_error(error: WindowError) -> LongPtrError {
 /// # C: O(processes + windows²) plus two procedure calls; # Sleeps: yes
 /// # Ctx: NT syscall work fn, no GUI lock held
 pub(crate) fn set_for_current(hwnd: u64, offset: i32, width: usize, value: u64) -> Result<u64, LongPtrError> {
-    if desktop::resolve_for_current().is_some_and(|desktop| u64::from(desktop) == hwnd) { return Err(LongPtrError::AccessDenied); }
+    // Nothing on the desktop window changes, except from the desktop process
+    // whose window it is (`31fl§6`), which subclasses it.
+    if desktop::resolve_for_current().is_some_and(|desktop| u64::from(desktop) == hwnd)
+        && !valid_window(hwnd).is_some_and(|window| crate::nt_window::access::with_state(|state| state.get(window).is_some()).unwrap_or(false)) {
+        return Err(LongPtrError::AccessDenied);
+    }
     let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(LongPtrError::InvalidWindow)?;
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
     let snap = snapshot(window).ok_or(LongPtrError::InvalidWindow)?;

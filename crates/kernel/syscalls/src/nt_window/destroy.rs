@@ -83,6 +83,9 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
         Some(false) => return STATUS_ACCESS_DENIED,
         None => return STATUS_INVALID_HANDLE,
     }
+    // The desktop window is never destroyed, not even by the desktop process
+    // whose window it is (`31fl§6`); that thread's exit only detaches it.
+    if super::access::with_state(|state| state.get(window).is_some_and(|record| record.desktop_root)).unwrap_or(false) { return STATUS_ACCESS_DENIED; }
     // The CBT hook may veto the destruction before anything happens to it.
     if winproc::call_cbt(HCBT_DESTROYWND, window.raw() as u64, CbtParam::Value(0)) { return STATUS_ACCESS_DENIED; }
     // A child's parent hears of the destruction before anything happens to

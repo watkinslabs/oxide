@@ -11,7 +11,7 @@ pub(crate) fn dc_lease_context_for_current(hwnd: u32, flags: u32) -> Option<ipc:
     // GetDC(0) — the usual way an application measures text before it has a
     // window — returning NULL in every other process, a second instance of
     // the same application included (KI-0424).
-    if hwnd == 0 || ipc::win32_window::handle_space::is_server_handle(hwnd) {
+    if hwnd == 0 || ipc::win32_window::handle_space::is_server_handle(hwnd) || super::desktop::is_desktop_window_for_current(hwnd) {
         let desktop = super::desktop::resolve_for_current()?;
         if hwnd != 0 && hwnd != desktop { return None; }
         let rect = crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current)?;

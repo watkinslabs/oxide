@@ -17,3 +17,23 @@ fn desktop_publication_reuses_canonical_namespace_identity_and_checks_parent() {
     assert!(matches!(publish_desktop("\\Windows\\absent_station\\Default",first.clone()),Err(DesktopPublishError::ParentMissing)));
     assert!(matches!(publish_desktop("\\Windows\\..\\Default",first),Err(DesktopPublishError::InvalidPath)));
 }
+
+/// A closed desktop's name is gone: reopening creates a new desktop, while a
+/// holder of the old object keeps it.
+#[test]
+fn unlinked_desktop_name_reopens_as_a_new_desktop() {
+    let station=NtObject::new(NtObjectType::WindowStation,1101);
+    let path="\\Windows\\desktop_unlink_station";
+    publish_window_station(path,station.clone()).unwrap();
+    let name="\\Windows\\desktop_unlink_station\\Default";
+    let first=NtObject::new_desktop(1102,station.clone()).unwrap();
+    publish_desktop(name,first.clone()).unwrap();
+    assert!(unlink_desktop(&first));
+    assert!(!unlink_desktop(&first));
+    assert!(!unlink_desktop(&station));
+    assert!(lookup_object(name,NtObjectType::Desktop).is_none());
+    let second=NtObject::new_desktop(1103,station).unwrap();
+    let (found,state)=publish_desktop(name,second.clone()).unwrap();
+    assert_eq!(state,NamedObjectState::Created);assert!(Arc::ptr_eq(&found,&second));
+    assert!(first.desktop().is_some());
+}

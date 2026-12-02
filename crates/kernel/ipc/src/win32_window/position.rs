@@ -8,8 +8,9 @@ const SIZE_RESTORED:u64=0;
 const SIZE_MINIMIZED:u64=1;
 const SIZE_MAXIMIZED:u64=2;
 
-/// Whether `r` is in the sibling set named by `parent` and `message`. # C: O(1)
-fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message) }
+/// Whether `r` is in the sibling set named by `parent` and `message`; the
+/// desktop's own window parents the top-level set and is never in it. # C: O(1)
+fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message&&!r.desktop_root) }
 
 /// Translate one rectangle, answering nothing on overflow. # C: O(1)
 fn offset_rect(r:WindowRect,delta:(i32,i32))->Option<WindowRect> {
@@ -65,6 +66,7 @@ impl WindowManager {
     /// The sibling set `id` belongs to, bottom-to-top, itself included. # C: O(windows)
     pub fn sibling_set_of(&self,id:WindowId)->Vec<WindowId> {
         let Some(record)=self.get(id) else {return Vec::new();};
+        if record.desktop_root {return alloc::vec![id];}
         let (parent,message)=(record.parent,record.message_only);
         self.windows.iter().filter_map(|(id,r)|in_set(r,parent,message).then_some(*id)).collect()
     }

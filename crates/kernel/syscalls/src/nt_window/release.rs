@@ -35,14 +35,17 @@ pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, rem
 pub(super) fn destroy_subtree_for_current(window: WindowId) {
     let Some(cur) = sched::live::current() else { return; };
     let group = Arc::clone(&cur.thread_group);
-    let (removed, atoms, paint_dcs) = {
+    let (removed, atoms, paint_dcs, tops) = {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&group))) else { return; };
+        // Windows whose parent is the desktop post it their release (`31fl§6`).
+        let tops = entry.state.position_siblings(None);
         let windows = entry.state.destruction_order(window).unwrap_or_default();
         let mut paint_dcs = windows.iter().filter_map(|id| entry.state.paint_session(*id).ok().map(|session| session.dc).filter(|dc| *dc != 0)).collect::<Vec<_>>();
         let Ok((_, atoms)) = entry.state.destroy_with_property_atoms(window) else { return; };
         cancel_queued(entry, &windows, &mut paint_dcs);
-        (windows.into_iter().rev().collect::<Vec<_>>(), atoms, paint_dcs)
+        (windows.into_iter().rev().collect::<Vec<_>>(), atoms, paint_dcs, tops)
     };
     release_windows(&group, &removed, atoms, paint_dcs);
+    parent_notify::post_desktop(&cur, &parent_notify::desktop_destroy_notices(&tops, &removed));
 }
