@@ -125,6 +125,15 @@ fn resolve_at_path_cred_once(dirfd: i32, raw: &str, mut flags: vfs::LookupFlags,
         })
 }
 
+/// Walk one entry name read from the open directory `dir`, as a stat of that
+/// entry does: `follow` resolves a final symlink, otherwise the link itself.
+/// The walk is rooted like a dirfd-relative `*at` lookup. # C: O(dir-lookup) + O(symlinks)
+pub fn resolve_entry(dir: &vfs::VfsPath, name: &str, follow: bool) -> Result<vfs::VfsPath, i64> {
+    let (root, beneath) = resolution_root_vfs().ok_or(-(Errno::Enoent.as_i32() as i64))?;
+    let flags = vfs::LookupFlags { follow, no_follow_final: !follow, beneath, ..Default::default() };
+    vfs::path_lookup_owned_cred(dir, &root, name, flags, current_cred()).map_err(crate::namei_common::errno_from_vfs)
+}
+
 /// Resolve the parent directory of a `*at` pathname while preserving the
 /// dirfd/cwd mount identity AND any openat2 `RESOLVE_*` confinement carried in
 /// `flags`.
