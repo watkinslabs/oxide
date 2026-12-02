@@ -27,15 +27,18 @@ pub(super) fn factory(task: &Task, entry: u64, return_leg: u64, request: abi::Fa
 
 pub(super) fn enter(task: &Task) -> u64 {
     let frame = registers();
-    if frame.is_null() { return abi::INVALID; }
-    let Some((_, _, pe_return)) = super::creation::factory(task) else { return abi::INVALID; };
+    if frame.is_null() || super::creation::factory(task).is_none() { return abi::INVALID; }
     let child = match task.nt_native_thread.lock().child {
         Some(child) if child.phase == Phase::Published => child,
         _ => return abi::NOT_READY,
     };
-    let top = (child.stack + child.size) & !15;
-    #[cfg(target_arch = "x86_64")]
-    if uaccess::put_user_u64(top - 40, pe_return).is_err() { return abi::INVALID; }
+    // The attached child starts like every other thread (`nt_thread_start`):
+    // the runtime's initialization thunk with the startup record on its
+    // Windows stack. It leaves PE through thread termination, which restores
+    // the native continuation saved below.
+    let Ok(started) = crate::nt_thread_start::entry(task.thread_group.nt_thread_start(), child.start, child.parameter,
+        child.stack, (child.stack + child.size) & !15) else { return abi::INVALID; };
+    if uaccess::copy_to_user(started.context, &started.image).is_err() { return abi::INVALID; }
     let mut state = task.nt_native_thread.lock();
     if !state.advance(Phase::Published, Phase::Running) { return abi::INVALID; }
     let mut saved = [0u64; 40];
@@ -46,13 +49,13 @@ pub(super) fn enter(task: &Task) -> u64 {
     // SAFETY: only this child consumes its prepared entry/stack on syscall return.
     unsafe {
         #[cfg(target_arch = "x86_64")]
-        { (*frame).rip = child.start; (*frame).rsp = top - 40; (*frame).rcx = child.parameter; }
+        { (*frame).rip = started.pc; (*frame).rsp = started.stack_pointer; (*frame).rcx = started.context; }
         #[cfg(target_arch = "aarch64")]
-        { (*frame).elr_el1 = child.start; (*frame).sp_el0 = top; (*frame).gp[0] = child.parameter;
-          (*frame).retval = child.parameter; (*frame).x18_x29[0] = task.nt_teb(); (*frame).x30 = pe_return; }
+        { (*frame).elr_el1 = started.pc; (*frame).sp_el0 = started.context; (*frame).gp[0] = started.context;
+          (*frame).retval = started.context; (*frame).x18_x29[0] = task.nt_teb(); }
     }
     #[cfg(target_arch = "x86_64")] { 0 }
-    #[cfg(target_arch = "aarch64")] { child.parameter }
+    #[cfg(target_arch = "aarch64")] { started.context }
 }
 
 pub(super) fn return_native(task: &Task, status: u32) -> u64 {

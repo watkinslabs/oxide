@@ -28,6 +28,9 @@ pub mod startup_stack;
 pub const RUNTIME_MODULE: &[u8] = b"ntdll.dll";
 /// The runtime's initialization entry, which the module publishes by name.
 pub const RUNTIME_INIT_ENTRY: &[u8] = b"LdrInitializeThunk";
+/// The runtime's thread-start routine: calls the thread's entry, then exits
+/// the thread with its result.
+pub const RUNTIME_THREAD_START: &[u8] = b"RtlUserThreadStart";
 /// Data the runtime module exports for the kernel side to fill in: the two
 /// dispatcher pointers it calls through and the identity of the Unix-call
 /// table. The module publishes the slots and reads them; it never writes
@@ -50,6 +53,8 @@ pub struct RuntimeHandover {
     /// populated foreign mapping, which only the kernel target can do.
     pub context_image: [u8; nt_context::CONTEXT_BYTES],
     pub startup: crate::pe_startup::PeStartupTransaction,
+    /// The entries every thread of the process starts through.
+    pub thread_start: nt_context::RuntimeThreadStart,
 }
 
 impl RuntimeHandover {
@@ -61,6 +66,7 @@ impl RuntimeHandover {
         crate::pe_loader::PeProcess {
             image: self.image, environment: self.environment, entry: self.entry,
             startup: self.startup, initializers: alloc::vec::Vec::new(), initializer_trampoline: None,
+            thread_start: Some(self.thread_start),
         }
     }
 }
@@ -86,7 +92,8 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
 
     let image = crate::pe_loader::load_pe_image_unbound(blob, as_)?;
     let runtime = crate::pe_loader::load_pe_image_unbound_with_slots(runtime_blob, as_, &slots)?;
-    let init = runtime_init_entry(&runtime_parsed, runtime.base)?;
+    let thread_start = runtime_thread_start(&runtime_parsed, runtime.base)?;
+    let init = UserVirtAddr::new(thread_start.init_thunk).ok_or(pe::Error::Einval)?;
     // Publish both mapped images in the address space's PE registry. It is the
     // only record of where PE text lives, and the syscall router reads it to
     // tell a service stub's ordinal from a Linux call issued by the native
@@ -108,20 +115,23 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
         &process_env::NtProcessParameters::default_for(), stack_base, stack_top, as_)?;
 
     let entry_state = crate::pe_loader::initial_entry_state_with_environment(&image, stack_top, &environment)?;
-    let placed = startup_stack::place(stack_base, stack_top).ok_or(pe::Error::Einval)?;
-    let context = UserVirtAddr::new(placed.context).ok_or(pe::Error::Einval)?;
-    let context_image = nt_context::startup_context(image.entry.as_u64(), 0, entry_state.rsp.as_u64(), selectors);
-    let rsp = UserVirtAddr::new(placed.stack_pointer).ok_or(pe::Error::Einval)?;
+    // The initial thread starts like every other: the thread-start routine
+    // calls the image entry with the process block as its argument.
+    let started = startup_stack::thread_entry(thread_start, image.entry.as_u64(), environment.peb.as_u64(),
+        stack_base, stack_top, selectors).ok_or(pe::Error::Einval)?;
+    let context = UserVirtAddr::new(started.context).ok_or(pe::Error::Einval)?;
+    let context_image = started.image;
+    let rsp = UserVirtAddr::new(started.stack_pointer).ok_or(pe::Error::Einval)?;
     let entry = PeEntryState { rip: init, rsp, rcx: context.as_u64(),
         gs_base: entry_state.gs_base, personality: ExecutionPersonality::Nt };
     // The record is published the way every other process block is: content
     // supplied at map time. Writing it into the address space being built
     // would need that space's page tables to be the active ones, which they
     // are not until the exec commits, and a child's never are.
-    publish_startup_context(as_, &placed, &context_image)?;
+    publish_startup_context(as_, started.context, &context_image)?;
     let startup = crate::pe_startup::PeStartupTransaction::begin_with_transfer(as_, &image, &environment,
         stack_base, stack_top, &entry, init)?;
-    Ok(RuntimeHandover { image, runtime, environment, entry, context, context_image, startup })
+    Ok(RuntimeHandover { image, runtime, environment, entry, context, context_image, startup, thread_start })
 }
 
 /// Register the two kernel-mapped images of a runtime handover.
@@ -150,15 +160,15 @@ fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImag
 /// the stack range it was placed in. The rest of the stack stays anonymous, so
 /// the extent the runtime scrubs before it resumes is ordinary stack.
 /// # C: O(record pages)
-fn publish_startup_context(as_: &AddressSpace, placed: &startup_stack::StartupStack,
+fn publish_startup_context(as_: &AddressSpace, context: u64,
     image: &[u8; nt_context::CONTEXT_BYTES]) -> Result<(), pe::Error>
 {
     let page = hal::PAGE_SIZE_BYTES;
-    let first = placed.context & !(page - 1);
-    let last = placed.context.checked_add(nt_context::CONTEXT_BYTES as u64).ok_or(pe::Error::Einval)?;
+    let first = context & !(page - 1);
+    let last = context.checked_add(nt_context::CONTEXT_BYTES as u64).ok_or(pe::Error::Einval)?;
     let end = last.checked_add(page - 1).ok_or(pe::Error::Einval)? & !(page - 1);
     let bytes = end.checked_sub(first).ok_or(pe::Error::Einval)? as usize;
-    let offset = placed.context.checked_sub(first).ok_or(pe::Error::Einval)? as usize;
+    let offset = context.checked_sub(first).ok_or(pe::Error::Einval)? as usize;
     let mut data = alloc::vec![0u8; bytes];
     data.get_mut(offset..offset + nt_context::CONTEXT_BYTES).ok_or(pe::Error::Einval)?.copy_from_slice(image);
     let at = UserVirtAddr::new(first).ok_or(pe::Error::Einval)?;
@@ -188,7 +198,20 @@ pub fn runtime_slots(parsed: &pe::Image<'_>, support: &crate::pe_loader::nt_supp
 /// Resolve the runtime's initialization entry to a mapped user address.
 /// # C: O(export names)
 pub fn runtime_init_entry(parsed: &pe::Image<'_>, base: u64) -> Result<UserVirtAddr, pe::Error> {
-    let thunk = pe::ImportThunk::Name { hint: 0, name: RUNTIME_INIT_ENTRY };
+    runtime_entry(parsed, base, RUNTIME_INIT_ENTRY)
+}
+
+/// Resolve both thread-start entries of a runtime mapped at `base`. A module
+/// missing either cannot start a thread. # C: O(export names)
+pub fn runtime_thread_start(parsed: &pe::Image<'_>, base: u64) -> Result<nt_context::RuntimeThreadStart, pe::Error> {
+    Ok(nt_context::RuntimeThreadStart {
+        init_thunk: runtime_entry(parsed, base, RUNTIME_INIT_ENTRY)?.as_u64(),
+        start_routine: runtime_entry(parsed, base, RUNTIME_THREAD_START)?.as_u64(),
+    })
+}
+
+fn runtime_entry(parsed: &pe::Image<'_>, base: u64, name: &[u8]) -> Result<UserVirtAddr, pe::Error> {
+    let thunk = pe::ImportThunk::Name { hint: 0, name };
     let rva = parsed.executable_export_rva(&thunk)?.ok_or(pe::Error::Unsupported)?;
     UserVirtAddr::new(base.checked_add(rva as u64).ok_or(pe::Error::Einval)?).ok_or(pe::Error::Einval)
 }
