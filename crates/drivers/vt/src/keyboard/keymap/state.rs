@@ -5,6 +5,8 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use sync::{Spinlock, Tty as KbdLockClass};
 
+use crate::keyboard::irq::KbdLock;
+
 const TABLE_SIZE: usize = 256;
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -60,7 +62,7 @@ impl core::ops::BitOr for Mods {
 /// mapping); `translate()` UTF-8-encodes on output. This lets
 /// non-ASCII locales (DE umlauts, ES ñ, FR accents, …) ride the
 /// same loader without a separate "multibyte" path.
-/// Loaded from `/etc/keymap` via [`crate::keymap::load_text`];
+/// Loaded from `/etc/keymap` via [`crate::keyboard::keymap::load_text`];
 /// callers must own it for as long as it is the active map.
 pub struct Keymap {
     pub name: String,
@@ -85,7 +87,9 @@ impl Keymap {
     }
 }
 
-static ACTIVE: Spinlock<Option<alloc::boxed::Box<Keymap>>, KbdLockClass> = Spinlock::new(None);
+/// IRQ-safe: the keyboard handler translates from the input core's
+/// hard-IRQ fan-out while a process-context load may hold the map.
+static ACTIVE: KbdLock<Option<alloc::boxed::Box<Keymap>>> = KbdLock::new(None);
 static LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Live modifier mask. Updated by the drain.
@@ -110,7 +114,7 @@ pub enum Side {
     AltRight,
 }
 
-pub(crate) fn active_keymap() -> sync::Guard<'static, Option<alloc::boxed::Box<Keymap>>, KbdLockClass> {
+pub(crate) fn active_keymap() -> impl core::ops::Deref<Target = Option<alloc::boxed::Box<Keymap>>> {
     ACTIVE.lock()
 }
 

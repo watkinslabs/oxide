@@ -93,13 +93,7 @@ fn resource_lookup(call: NtCall, want_directory: bool) -> u64 {
 }
 
 fn trace_resource(query: &ResourceQuery, level: u32, want_directory: bool, found: Result<u64, u64>) {
-    klog::write_raw(b"[WINDOWS-RESOURCE] type=");
-    klog::write_hex_u64(query.ty); klog::write_raw(b" name=");
-    klog::write_hex_u64(query.name); klog::write_raw(b" lang=");
-    klog::write_hex_u64(query.language as u64); klog::write_raw(b" level=");
-    klog::write_hex_u64(level as u64); klog::write_raw(b" dir=");
-    klog::write_hex_u64(want_directory as u64); klog::write_raw(b" result=");
-    klog::write_hex_u64(found.unwrap_or_else(|status| status)); klog::write_raw(b"\n");
+    crate::wintrace::resource(query.ty, query.name, query.language as u64, level as u64, want_directory, found.unwrap_or_else(|status| status));
 }
 
 fn write_resource_result(output: u64, directory: u64) -> u64 {

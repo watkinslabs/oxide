@@ -1,4 +1,5 @@
-//! Host-testable NT filesystem-information encoders backed by VFS statfs.
+//! Host-testable NT filesystem-information encoders: sizes and device class
+//! from VFS statfs, volume and attribute records from the drive owner.
 
 extern crate alloc;
 use vfs::SbStatFs;
@@ -10,6 +11,8 @@ pub(crate) const FILE_FS_VOLUME_INFORMATION: u32 = 1;
 pub(crate) const FILE_FS_FULL_SIZE_INFORMATION: u32 = 7;
 pub(crate) const FILE_FS_FULL_SIZE_INFORMATION_EX: u32 = 14;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
+const STATUS_SUCCESS: u64 = 0;
+const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const BYTES_PER_SECTOR: u64 = 512;
 
 // FILE_FS_DEVICE_INFORMATION.DeviceType values.
@@ -47,6 +50,7 @@ const SMB_SUPER_MAGIC: u64 = 0x517b;
 const NCP_SUPER_MAGIC: u64 = 0x564c;
 const DEVFS_SUPER_MAGIC: u64 = 0x1373;
 const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
 
 /// What classifies the device behind one open file: its inode type, the
 /// major of the device node it is (`rdev`) and of the device it lives on (`dev`).
@@ -129,22 +133,6 @@ pub(crate) fn encode(stat: &SbStatFs, class: u32, device: FileDevice) -> Result<
             out[92..96].copy_from_slice(&(BYTES_PER_SECTOR as u32).to_le_bytes());
             Ok((out, 96))
         }
-        FILE_FS_ATTRIBUTE_INFORMATION => {
-            let name = filesystem_name(stat.f_type);
-            let mut out = alloc::vec![0u8; 12 + name.len() * 2];
-            out[0..4].copy_from_slice(&0x10au32.to_le_bytes());
-            out[4..8].copy_from_slice(&255u32.to_le_bytes());
-            out[8..12].copy_from_slice(&((name.len() * 2) as u32).to_le_bytes());
-            for (index, ch) in name.iter().enumerate() {
-                out[12 + index * 2..14 + index * 2].copy_from_slice(&(*ch as u16).to_le_bytes());
-            }
-            Ok((out, 12 + name.len() * 2))
-        }
-        FILE_FS_VOLUME_INFORMATION => {
-            let mut out = alloc::vec![0u8; 20];
-            out[8..12].copy_from_slice(&(stat.f_fsid as u32).to_le_bytes());
-            Ok((out, 20))
-        }
         _ => Err(STATUS_INVALID_INFO_CLASS),
     }
 }
@@ -156,8 +144,87 @@ fn allocation_units(stat: &SbStatFs) -> (u64, u64, u64, u32) {
     (stat.f_blocks / divisor, stat.f_bavail / divisor, stat.f_bfree / divisor, sectors)
 }
 
-fn filesystem_name(magic: u64) -> &'static [u8] {
-    match magic { ISO9660_SUPER_MAGIC => b"CDFS", UDF_SUPER_MAGIC => b"UDF", 0x4d44 => b"FAT32", _ => b"NTFS" }
+/// `mountmgr_fs_type` of a file on no drive, from its filesystem magic. # C: O(1)
+pub(crate) fn fs_type_of_magic(magic: u64) -> u32 {
+    use crate::nt_mount_mgr as mm;
+    match magic {
+        ISO9660_SUPER_MAGIC => mm::MOUNTMGR_FS_TYPE_ISO9660,
+        UDF_SUPER_MAGIC => mm::MOUNTMGR_FS_TYPE_UDF,
+        MSDOS_SUPER_MAGIC => mm::MOUNTMGR_FS_TYPE_FAT32,
+        _ => mm::MOUNTMGR_FS_TYPE_NTFS,
+    }
+}
+
+// FILE_FS_VOLUME_INFORMATION: LARGE_INTEGER VolumeCreationTime, ULONG
+// VolumeSerialNumber, ULONG VolumeLabelLength, BOOLEAN SupportsObjects,
+// WCHAR VolumeLabel[] at 18; the fixed record is 24 bytes.
+const VOLUME_SERIAL: usize = 8;
+const VOLUME_LABEL_LENGTH: usize = 12;
+const VOLUME_SUPPORTS_OBJECTS: usize = 16;
+const VOLUME_LABEL: usize = 18;
+const VOLUME_RECORD_BYTES: usize = 24;
+// FILE_FS_ATTRIBUTE_INFORMATION: ULONG FileSystemAttributes, LONG
+// MaximumComponentNameLength, ULONG FileSystemNameLength, WCHAR
+// FileSystemName[] at 12; the fixed record is 16 bytes.
+const ATTRIBUTE_MAX_COMPONENT: usize = 4;
+const ATTRIBUTE_NAME_LENGTH: usize = 8;
+const ATTRIBUTE_NAME: usize = 12;
+const ATTRIBUTE_RECORD_BYTES: usize = 16;
+// FileSystemAttributes bits.
+const FILE_CASE_SENSITIVE_SEARCH: u32 = 0x0000_0001;
+const FILE_CASE_PRESERVED_NAMES: u32 = 0x0000_0002;
+const FILE_UNICODE_ON_DISK: u32 = 0x0000_0004;
+const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+const FILE_SUPPORTS_OPEN_BY_FILE_ID: u32 = 0x0100_0000;
+const MAX_COMPONENT: u32 = 255;
+const ISO9660_MAX_COMPONENT: u32 = 221;
+
+fn utf16_bytes(units: impl Iterator<Item = u16>) -> alloc::vec::Vec<u8> { units.flat_map(u16::to_le_bytes).collect() }
+
+/// FILE_FS_VOLUME_INFORMATION of a file: serial and label of the drive
+/// holding it (`drive`, asked once the length fits), objects supported on NTFS, no
+/// creation time; a file on no drive answers an empty record. The label is
+/// cut to the room left after the header. Returns status and the
+/// `Information` bytes. # C: O(label)
+pub(crate) fn volume_information<D>(length: u32, drive: D) -> (u64, alloc::vec::Vec<u8>)
+where D: FnOnce() -> Option<crate::nt_mount_mgr::DriveInfo> {
+    let length = length as usize;
+    if length < VOLUME_RECORD_BYTES { return (STATUS_INFO_LENGTH_MISMATCH, alloc::vec::Vec::new()); }
+    let mut out = alloc::vec![0u8; VOLUME_LABEL];
+    let Some(drive) = drive() else { return (STATUS_SUCCESS, out); };
+    let label = utf16_bytes(drive.label.iter().copied());
+    let copied = label.len().min(length - VOLUME_LABEL);
+    out[VOLUME_SERIAL..VOLUME_SERIAL + 4].copy_from_slice(&drive.serial.to_le_bytes());
+    out[VOLUME_LABEL_LENGTH..VOLUME_LABEL_LENGTH + 4].copy_from_slice(&(copied as u32).to_le_bytes());
+    out[VOLUME_SUPPORTS_OBJECTS] = u8::from(drive.fs_type == crate::nt_mount_mgr::MOUNTMGR_FS_TYPE_NTFS);
+    out.extend_from_slice(&label[..copied]);
+    (STATUS_SUCCESS, out)
+}
+
+/// FILE_FS_ATTRIBUTE_INFORMATION for `fs_type` (the drive's, else
+/// `fs_type_of_magic`; asked once the length fits): attributes, component limit and the filesystem
+/// name cut to the room left after the header. # C: O(1)
+pub(crate) fn attribute_information<T>(length: u32, fs_type: T) -> (u64, alloc::vec::Vec<u8>)
+where T: FnOnce() -> u32 {
+    use crate::nt_mount_mgr as mm;
+    let length = length as usize;
+    if length < ATTRIBUTE_RECORD_BYTES { return (STATUS_INFO_LENGTH_MISMATCH, alloc::vec::Vec::new()); }
+    let (attributes, max_component, name) = match fs_type() {
+        mm::MOUNTMGR_FS_TYPE_ISO9660 => (FILE_READ_ONLY_VOLUME, ISO9660_MAX_COMPONENT, "CDFS"),
+        mm::MOUNTMGR_FS_TYPE_UDF => (FILE_READ_ONLY_VOLUME | FILE_UNICODE_ON_DISK | FILE_CASE_SENSITIVE_SEARCH, MAX_COMPONENT, "UDF"),
+        mm::MOUNTMGR_FS_TYPE_FAT => (FILE_CASE_PRESERVED_NAMES, MAX_COMPONENT, "FAT"),
+        mm::MOUNTMGR_FS_TYPE_FAT32 => (FILE_CASE_PRESERVED_NAMES, MAX_COMPONENT, "FAT32"),
+        _ => (FILE_CASE_PRESERVED_NAMES | FILE_PERSISTENT_ACLS | FILE_SUPPORTS_OPEN_BY_FILE_ID, MAX_COMPONENT, "NTFS"),
+    };
+    let name = utf16_bytes(name.encode_utf16());
+    let copied = name.len().min(length - ATTRIBUTE_NAME);
+    let mut out = alloc::vec![0u8; ATTRIBUTE_NAME];
+    out[..ATTRIBUTE_MAX_COMPONENT].copy_from_slice(&attributes.to_le_bytes());
+    out[ATTRIBUTE_MAX_COMPONENT..ATTRIBUTE_NAME_LENGTH].copy_from_slice(&max_component.to_le_bytes());
+    out[ATTRIBUTE_NAME_LENGTH..ATTRIBUTE_NAME].copy_from_slice(&(copied as u32).to_le_bytes());
+    out.extend_from_slice(&name[..copied]);
+    (STATUS_SUCCESS, out)
 }
 
 #[cfg(test)]

@@ -1,8 +1,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
 use sync::{Spinlock, TaskList as DriverLockClass};
 
-use super::{ring, status};
+use super::status;
 
 const EVENT_BYTES: usize = core::mem::size_of::<crate::VirtioInputEvent>();
 const DESC_FRAME_CAPACITY: usize = hal::PAGE_SIZE_BYTES as usize
@@ -14,7 +13,7 @@ pub(super) const MAX_EVENT_BUFFERS: u16 =
     } else { EVENT_FRAME_CAPACITY as u16 };
 
 /// Per-virtio-input-device runtime state. Captured at boot via
-/// `install_eventq`; consumed by the softirq drain.
+/// `install_eventq`; consumed by the queue interrupt callbacks.
 pub(super) struct QueueCtx {
     pub(super) input: input::DeviceHandle,
     // The current reporter owns the buffer until all copied events have been submitted.
@@ -52,8 +51,6 @@ type TransportIrq = hal_aarch64::ArmIrqGate;
 pub(super) fn lock_contexts() -> sync::IrqGuard<'static, Contexts, DriverLockClass, TransportIrq> {
     CTXS.lock_irqsave::<TransportIrq>()
 }
-
-pub(super) static HANDLER_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn required_queues(
     resources: &virtio::VirtioResources,
@@ -176,7 +173,6 @@ pub fn install_eventq(
                     pending_output: VecDeque::new(),
                     eventq_failed: false,
                 });
-                schedule_installed_queue();
                 installed = true;
             }
         }
@@ -194,22 +190,11 @@ pub fn install_eventq(
     Ok(())
 }
 
-/// # Lk: CTXS held with local IRQs disabled; the installed queue is visible.
-pub(super) fn schedule_installed_queue() {
-    if !HANDLER_INSTALLED.swap(true, Ordering::AcqRel) {
-        softirq::set_handler(softirq::Slot::InputDrain, drain_softirq);
-    }
-    // Posting the first buffers can complete before the first handler is installed.
-    raise_drain();
-}
-
-pub(super) fn take_eventq(device_key: virtio::VirtioChildDeviceKey) -> Option<(QueueCtx, bool)> {
+pub(super) fn take_eventq(device_key: virtio::VirtioChildDeviceKey) -> Option<QueueCtx> {
     let mut g = lock_contexts();
-    let slot = g.iter_mut()
-        .find(|slot| slot.as_ref().is_some_and(|ctx| ctx.input.device_key() == device_key.into()))?;
-    let ctx = slot.take()?;
-    let last_queue = g.iter().all(|slot| slot.is_none());
-    Some((ctx, last_queue))
+    g.iter_mut()
+        .find(|slot| slot.as_ref().is_some_and(|ctx| ctx.input.device_key() == device_key.into()))?
+        .take()
 }
 
 pub(super) fn owned_frames(ctx: &QueueCtx) -> [u64; 2] {
@@ -234,11 +219,10 @@ fn free_owned_frames(ctx: &QueueCtx) {
 /// deliberately leaks both frames rather than freeing device-reachable memory.
 /// # C: O(1)
 pub fn shutdown_eventq(device_key: virtio::VirtioChildDeviceKey) -> bool {
-    let Some((ctx, last_queue)) = take_eventq(device_key) else { return false; };
-    // SAFETY: take_eventq removed ctx from the transport registry before this path;
-    // handler teardown follows, so no input lock spans the reset delay.
+    let Some(ctx) = take_eventq(device_key) else { return false; };
+    // SAFETY: take_eventq removed ctx from the transport registry, so no queue
+    // callback reaches it and no input lock spans the reset delay.
     let reset = unsafe { virtio::reset_device_sleepable(ctx.cfg_va) };
-    release_handler_if_last(last_queue);
     if !reset {
         return false;
     }
@@ -246,57 +230,9 @@ pub fn shutdown_eventq(device_key: virtio::VirtioChildDeviceKey) -> bool {
     true
 }
 
-pub(super) fn release_handler_if_last(last_queue: bool) {
-    if !last_queue { return; }
-    let contexts = lock_contexts();
-    if contexts.iter().all(Option::is_none) && HANDLER_INSTALLED.swap(false, Ordering::AcqRel) {
-        let _ = softirq::clear_handler(softirq::Slot::InputDrain);
-    }
-}
-
 /// Remove an installed queue context, reset the device, and release owned
 /// buffer frames. Returns false when absent or reset cannot confirm quiescence.
 /// # C: O(1)
 pub fn uninstall_eventq(device_key: virtio::VirtioChildDeviceKey) -> bool {
     shutdown_eventq(device_key)
-}
-
-/// Raise the InputDrain softirq.
-/// # C: O(1)
-pub fn raise_drain() { softirq::raise(softirq::Slot::InputDrain); }
-
-/// Softirq handler — walks every installed virtio-input queue.
-/// # Ctx: process / softirq, IRQs enabled.
-/// # C: O(n_pending × n_devices)
-pub(super) fn drain_softirq() {
-    for slot in 0..crate::MAX_INPUT_DEVICES { drain_slot(slot, ring::deliver_event); }
-}
-
-pub(super) fn drain_slot(
-    slot: usize, mut deliver: impl FnMut(&input::DeviceHandle, crate::VirtioInputEvent) -> bool,
-) {
-    let (input, mut batch) = {
-        let mut contexts = lock_contexts();
-        let Some(ctx) = contexts[slot].as_mut() else { return; };
-        let _ = status::flush_pending(ctx);
-        let Some(mut batch) = ctx.event_batch.take() else {
-            ctx.poll_again = true;
-            return;
-        };
-        ring::retire(ctx, &mut batch);
-        if batch.is_empty() {
-            ctx.event_batch = Some(batch);
-            return;
-        }
-        (ctx.input.clone(), batch)
-    };
-    for event in batch.drain(..) { deliver(&input, event); }
-
-    let mut contexts = lock_contexts();
-    if let Some(ctx) = contexts[slot].as_mut().filter(|ctx| ctx.input.input_id == input.input_id) {
-        ctx.event_batch = Some(batch);
-        // Another CPU consumed its IRQ while this batch was in delivery. Return
-        // its work to the softirq dispatcher, which owns the IRQ-tail restart budget.
-        if core::mem::take(&mut ctx.poll_again) { raise_drain(); }
-    }
 }

@@ -123,6 +123,16 @@ impl AddressSpace {
         self.mmap_with_may_at_file(placement, len, prot, may_prot, flags, backing, None)
     }
 
+    /// Place one NT allocation: a VMA whose mapping origin is its own start,
+    /// set before insertion so it never merges with a neighbouring mapping.
+    /// Later protection and commit splits keep the origin, which is how the
+    /// allocation's extent and base stay answerable.
+    /// # C: as [`Self::mmap_with_may_at`]
+    pub fn mmap_nt_region(&self, placement: MmapPlacement, len: usize, prot: VmaProt, may_prot: VmaProt,
+        flags: VmaFlags, backing: VmaBacking) -> Result<UserVirtAddr, MmapError> {
+        self.mmap_with_may_at_inner(placement, len, prot, may_prot, flags, backing, None, MdweMode::Check, true)
+    }
+
     /// Place one VMA and retain the open description that established it.
     /// `vm_file` is independent of the selected page-backing strategy.
     /// # C: O(log N) for a free hint, O(N) for hole search, O((K + 1) log N) VMA tree work when replacing K of N mappings, plus backing callbacks.
@@ -138,7 +148,7 @@ impl AddressSpace {
         vm_file: Option<VmaFileRef>,
     ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
-            placement, len, prot, may_prot, flags, backing, vm_file, MdweMode::Check,
+            placement, len, prot, may_prot, flags, backing, vm_file, MdweMode::Check, false,
         )
     }
 
@@ -175,7 +185,7 @@ impl AddressSpace {
     ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
             placement, len, prot, may_prot, flags, backing, vm_file,
-            MdweMode::Admitted(admission),
+            MdweMode::Admitted(admission), false,
         )
     }
 
@@ -201,7 +211,7 @@ impl AddressSpace {
         };
         self.mmap_with_may_at_inner_locked(
             tree, retired, placement, len, prot, may_prot, flags, backing, None,
-            MdweMode::Preserve, Some(source),
+            MdweMode::Preserve, Some(source), false,
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
             MmapError::Exists => Error::Inval,
@@ -219,13 +229,14 @@ impl AddressSpace {
         backing: VmaBacking,
         vm_file: Option<VmaFileRef>,
         mdwe: MdweMode,
+        region: bool,
     ) -> Result<UserVirtAddr, MmapError> {
         // Both the incoming backing (including rejection) and displaced mappings
         // outlive the write guard. Their final file release can enter filesystem I/O.
         let mut retired = Vec::new();
         let mut tree = self.vmas.write();
         self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
-            flags, &backing, vm_file.as_ref(), mdwe, None)
+            flags, &backing, vm_file.as_ref(), mdwe, None, region)
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
@@ -245,6 +256,7 @@ impl AddressSpace {
         vm_file: Option<&VmaFileRef>,
         mdwe: MdweMode,
         source: Option<(&Vma, UserVirtAddr)>,
+        region: bool,
     ) -> Result<UserVirtAddr, MmapError> {
         validate_len(len)?;
         // Linux `mmap_region`: `vm_flags |= mm->def_flags`, so an
@@ -366,6 +378,9 @@ impl AddressSpace {
         } else {
             let mut vma = Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone());
             vma.vm_file = vm_file.map(alloc::sync::Arc::clone);
+            // An NT allocation is its own origin from birth, so the insertion
+            // cannot merge it into a neighbour it does not belong to.
+            if region { vma.mapping_origin = Some(start_va); }
             vma
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;

@@ -26,8 +26,7 @@ fn exact_device_send_and_teardown_retain_both_owned_frames() {
     assert_eq!(send_output_batch(&handle, &output), Ok(()));
     assert_eq!(fixture.notify, STATUS_QUEUE_INDEX);
 
-    let (removed, last) = take_eventq(device_key).expect("exact queue");
-    assert!(last);
+    let removed = take_eventq(device_key).expect("exact queue");
     assert_eq!(owned_frames(&removed), expected_frames);
     reset();
 }

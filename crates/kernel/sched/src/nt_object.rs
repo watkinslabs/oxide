@@ -32,8 +32,8 @@ mod wait_block;
 
 pub use activation::NtActivationContext;
 pub use completion::{NtCompletionPacket, NtCompletionPort};
-pub use desktop::{bootstrap_desktop, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
-pub use namespace::{publish_desktop, publish_window_station, DesktopPublishError};
+pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
+pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
 pub use handle::{NtHandle, NtHandleTable};
@@ -46,7 +46,7 @@ pub use mutant::{abandon_owned_mutants, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
     lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish,
-    release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, NamedObjectState, SymbolicLinkResolutionError,
+    release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
 pub use object::{NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink};
 pub use pipe::{NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeIo, NtPipeListen, NtPipePeek,

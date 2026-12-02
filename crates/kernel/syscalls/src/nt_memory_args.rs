@@ -94,6 +94,25 @@ pub fn range_entry_bytes_address(addresses: u64, index: u64) -> Option<u64> {
     addresses.checked_add(index.checked_mul(MEMORY_RANGE_ENTRY_BYTES)?)?.checked_add(8)
 }
 
+pub const STATUS_CONFLICTING_ADDRESSES: u64 = 0xc000_0018;
+pub const STATUS_UNABLE_TO_FREE_VM: u64 = 0xc000_001a;
+pub const STATUS_FREE_VM_NOT_AT_BASE: u64 = 0xc000_009f;
+pub const STATUS_MEMORY_NOT_ALLOCATED: u64 = 0xc000_00a0;
+
+/// The status a refused virtual-memory free answers with. # C: O(1)
+pub const fn free_refusal_status(refusal: elf_load::nt_memory::FreeRefusal) -> u64 {
+    use elf_load::nt_memory::FreeRefusal as R;
+    match refusal {
+        R::InvalidParameter => STATUS_INVALID_PARAMETER,
+        R::InvalidParameter3 => STATUS_INVALID_PARAMETER_3,
+        R::InvalidParameter4 => STATUS_INVALID_PARAMETER_4,
+        R::MemoryNotAllocated => STATUS_MEMORY_NOT_ALLOCATED,
+        R::FreeVmNotAtBase => STATUS_FREE_VM_NOT_AT_BASE,
+        R::UnableToFreeVm => STATUS_UNABLE_TO_FREE_VM,
+        R::ConflictingAddresses => STATUS_CONFLICTING_ADDRESSES,
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/nt_memory_args.rs"]
 mod tests;

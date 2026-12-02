@@ -34,6 +34,12 @@ fn take() -> Option<alloc::boxed::Box<PendingTrack>> {
     None
 }
 
+/// The top popup window of the menu this process is tracking, if any.
+/// # C: O(N_process_gui_states)
+pub(crate) fn top_popup_window() -> Option<u64> {
+    with_entry(|entry| entry.menu_track.as_ref().and_then(|track| track.session.top_popup())).flatten()
+}
+
 /// # C: O(N_process_gui_states)
 fn put(track: alloc::boxed::Box<PendingTrack>) { let _ = with_entry(|entry| entry.menu_track = Some(track)); }
 

@@ -26,6 +26,9 @@ mod class;
 #[path = "win32_window/control.rs"]
 mod control;
 pub use control::{is_effective_child, menu_of};
+#[path = "win32_window/parent_notify.rs"]
+mod parent_notify;
+pub use parent_notify::{make_wparam, Lifetime, ParentNotify};
 #[path = "win32_window/extra.rs"]
 mod extra;
 pub use extra::{GWLP_HINSTANCE, GWLP_HWNDPARENT, GWLP_ID, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE};
@@ -66,8 +69,9 @@ mod imc_assoc;
 mod paint_session;
 pub use paint_session::{PaintSession, PaintSessionError};
 pub use redraw::PaintChildren;
-pub use caret::{CaretPattern, CaretState, CaretTransition, CaretCommit, CaretError};
+pub use caret::{CaretPattern, CaretImage, CaretState, CaretTransition, CaretCommit, CaretError, CARET_SOLID_XOR, CARET_GRAY_XOR};
 pub use scroll::owner as scroll_owner;
+pub use scroll::track as scroll_track;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
 pub use extra::{OwnedWindow, WindowExtra, LongPtrError};
@@ -110,7 +114,7 @@ pub use winproc::{MAX_WINPROCS, NB_BUILTIN_PROCS, WINPROC_PROC16, WinProcSlot, W
 mod cursor;
 #[path = "win32_window/window_icon.rs"]
 pub mod window_icon;
-pub use window_icon::{get_icon, set_icon, IconSideEffect, WindowIcons, WindowIconTable, ICON_BIG, ICON_SMALL, ICON_SMALL2};
+pub use window_icon::{get_icon, set_icon, IconWork, WindowIcons, WindowIconTable, ICON_BIG, ICON_SMALL, ICON_SMALL2};
 #[path = "win32_window/cursor_object.rs"]
 pub mod cursor_object;
 pub use cursor_object::{CursorFrame, CursorIconDesc, CursorIcons, FrameInfo, IconInfo, LR_SHARED, MAX_ANI_STEPS, OEM_CURSOR_BASE};
@@ -168,6 +172,7 @@ pub mod hardware;
 pub use cursor::{IDC_ARROW, IDC_IBEAM, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS};
 
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_MOVE: u32 = 0x0003;
 pub const WM_SIZE: u32 = 0x0005;
@@ -275,6 +280,8 @@ const MESSAGE_QUEUE_LIMIT: usize = 10_000;
 
 #[derive(Default)]
 pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage>, quit: Option<i32>, keyboard: KeyboardState, caret: CaretState, caret_generation: u64, caret_blink: CaretBlink,
+    /// Private bitmap copy a `CaretPattern::Bitmap` caret inverts with.
+    caret_image: Option<CaretImage>,
     /// Monotonic nanoseconds at which the owning thread last read this queue.
     access_ns: u64,
     /// Wake bits set since the last query that reported them.
@@ -317,6 +324,9 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
     pub message_only: bool,
+    /// This process's window is its desktop's own window (`31fl§6`): never
+    /// shown by the host display and never a top-level sibling.
+    pub desktop_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
     pub nc_active: bool,
     /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
@@ -403,7 +413,9 @@ pub struct WindowManager { next: u32, next_end: u32, next_atom: u16, classes: Ve
     /// Frame identity stamped on the next pointer record; monotonic per owner.
     pointer_frame: u32,
     /// Window-procedure handles this process has issued.
-    winprocs: winproc::WinProcs }
+    winprocs: winproc::WinProcs,
+    /// The one scrollbar pointer-tracking record of this process.
+    scroll_track: scroll::track::ScrollTracker }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }
@@ -428,6 +440,7 @@ pub mod class_info_abi;
 #[path = "win32_window/class_find.rs"]
 mod class_find;
 pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted};
+pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;

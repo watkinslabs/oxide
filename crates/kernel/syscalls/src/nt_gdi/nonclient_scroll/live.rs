@@ -6,9 +6,16 @@ use crate::nt_gdi::{GDI, STATUS_INVALID_PARAMETER, STATUS_SUCCESS, output};
 /// Sink for canonical scrollbar actions; success requires a Presented ACK.
 /// # C: O(processes + DCs + frame pixels); # Sleeps: compositor completion
 pub(crate) fn repaint_nonclient_scroll_for_current(hwnd: u64, bar: i32, scroll: ScrollState, interior: bool) -> bool {
+    repaint_nonclient_scroll_part_for_current(hwnd, bar, scroll, interior, ScrollPart::None)
+}
+
+/// As `repaint_nonclient_scroll_for_current`, drawing `pressed` pushed in;
+/// pointer tracking is the caller. # C: O(processes + DCs + frame pixels); # Sleeps: compositor completion
+pub(crate) fn repaint_nonclient_scroll_part_for_current(hwnd: u64, bar: i32, scroll: ScrollState, interior: bool, pressed: ScrollPart) -> bool {
     let Ok(hwnd) = u32::try_from(hwnd) else { return false; };
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return false; };
-    let Some(context) = crate::nt_window::nonclient_scroll_context_for_current(u64::from(hwnd)) else { return false; };
+    let Some(mut context) = crate::nt_window::nonclient_scroll_context_for_current(u64::from(hwnd)) else { return false; };
+    context.pressed = pressed;
     let dc=crate::nt_gdi::get_dc_ex_for_current(hwnd,0,ipc::win32_gdi::DCX_WINDOW|ipc::win32_gdi::DCX_USESTYLE)as u32;
     if dc==0{return false;}
     let group = Arc::downgrade(&current.thread_group);

@@ -22,7 +22,6 @@ const LDR_LOAD_LIST_OFFSET: u64 = 0x10;
 const LIST_LINK_OFFSET: u64 = 0;
 const MODULE_BASE_OFFSET: u64 = 0x30;
 const MODULE_BASE_NAME_OFFSET: u64 = 0x58;
-const MAX_MODULE_SCAN: usize = 64;
 const MAX_UNICODE_NAME: usize = 260;
 
 /// Route only Wine's private information classes; ordinary virtual-memory
@@ -177,17 +176,10 @@ fn module_name(module: u64) -> Option<Vec<u8>> {
     let peb = uaccess::get_user_u64(cur.nt_teb().checked_add(TEB_PEB_OFFSET)?).ok()?;
     let ldr = uaccess::get_user_u64(peb.checked_add(PEB_LDR_OFFSET)?).ok()?;
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let mut entry = uaccess::get_user_u64(head).ok()?;
-    for _ in 0..MAX_MODULE_SCAN {
-        if entry == 0 || entry == head { break; }
-        let base = uaccess::get_user_u64(entry.checked_add(MODULE_BASE_OFFSET)?).ok()?;
-        if base == module {
-            let wide = read_wide_name(entry.checked_add(MODULE_BASE_NAME_OFFSET)?)?;
-            return narrow_name(&wide);
-        }
-        entry = uaccess::get_user_u64(entry.checked_add(LIST_LINK_OFFSET)?).ok()?;
-    }
-    None
+    let link = |entry: u64| uaccess::get_user_u64(entry.checked_add(LIST_LINK_OFFSET)?).ok();
+    let base_of = |entry: u64| entry.checked_add(MODULE_BASE_OFFSET).and_then(|at| uaccess::get_user_u64(at).ok());
+    let entry = crate::nt_ldr_list::find_entry(head, link, |entry| base_of(entry) == Some(module))?;
+    narrow_name(&read_wide_name(entry.checked_add(MODULE_BASE_NAME_OFFSET)?)?)
 }
 
 fn read_unicode_name(descriptor: u64) -> Option<Vec<u8>> {

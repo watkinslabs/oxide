@@ -1,15 +1,16 @@
 use super::*;
 
 impl GdiManager {
-    /// Canonical storage permits empty window backing without synthetic pixels. # C: O(pixels)
-    pub fn create_storage_dc(&mut self,width:i32,height:i32)->Result<u32,GdiError>{
+    /// Canonical storage permits empty window backing without synthetic pixels.
+    /// The kind fixes the handle's extended type for the context's life. # C: O(pixels)
+    pub fn create_storage_dc(&mut self,width:i32,height:i32,kind:DcKind)->Result<u32,GdiError>{
         if width<0||height<0{return Err(GdiError::InvalidDimensions);}
         let count=(width as usize).checked_mul(height as usize).filter(|count|*count<=MAX_SURFACE_PIXELS).ok_or(GdiError::InvalidDimensions)?;
         let mut pixels=Vec::new();pixels.try_reserve_exact(count).map_err(|_|GdiError::InvalidDimensions)?;pixels.resize(count,0);
         self.dcs.try_reserve(1).map_err(|_|GdiError::HandleLimit)?;
-        let handle=self.allocate(TYPE_DC)?;
+        let handle=self.allocate(kind.handle_type())?;
         let mut attr=DcAttr::new();attr.set_vis_rect(width,height);
-        self.dcs.push((handle,DeviceContext { width, height, attr, font:Some(DEFAULT_DC_FONT_HANDLE), brush:None, dc_brush_color:0xffffff, pen:DEFAULT_DC_PEN_HANDLE, dc_pen_color:0, text:TextAttributes::default(), clip:None, meta_clip:None, paths:Default::default(), paint_clip:None, pixels, lease:None, pending_output:Default::default(), saved:Vec::new(), palette:None, bitmap:None, memory:false, justification:(0,0) }));Ok(handle)
+        self.dcs.push((handle,DeviceContext { width, height, attr, font:Some(DEFAULT_DC_FONT_HANDLE), brush:None, dc_brush_color:0xffffff, pen:DEFAULT_DC_PEN_HANDLE, dc_pen_color:0, text:TextAttributes::default(), clip:None, meta_clip:None, paths:Default::default(), paint_clip:None, pixels, lease:None, pending_output:Default::default(), saved:Vec::new(), palette:None, bitmap:None, justification:(0,0) }));Ok(handle)
     }
     /// Keep the canonical DC identity and attributes across window resize.
     /// Allocation/validation precede mutation. # C: O(DCs + new pixels)
@@ -72,7 +73,7 @@ mod tests {
     fn empty_storage_keeps_exact_dimensions_metrics_and_can_grow(){
         let mut gdi=GdiManager::new();
         for(width,height)in[(0,0),(0,4),(4,0)]{
-            let dc=gdi.create_storage_dc(width,height).unwrap();
+            let dc=gdi.create_storage_dc(width,height,DcKind::Display).unwrap();
             assert_eq!(gdi.surface(dc).map(|(w,h,p)|(w,h,p.len())),Some((width,height,0)));
             assert!(gdi.text_metrics(dc).is_ok());
             gdi.fill_rect(dc,Rect{left:0,top:0,right:4,bottom:4},0x123456).unwrap();
@@ -84,7 +85,7 @@ mod tests {
 
     #[test]
     fn zero_width_large_height_resize_has_no_pixel_iteration(){
-        let mut gdi=GdiManager::new();let dc=gdi.create_storage_dc(0,i32::MAX).unwrap();
+        let mut gdi=GdiManager::new();let dc=gdi.create_storage_dc(0,i32::MAX,DcKind::Display).unwrap();
         gdi.resize_dc(dc,0,i32::MAX-1).unwrap();
         assert_eq!(gdi.dc_storage_surface(dc).map(|(w,h,p)|(w,h,p.len())),Some((0,i32::MAX-1,0)));
     }

@@ -1,6 +1,4 @@
 use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use sync::{Spinlock, TaskList as DriverLockClass};
 
 use super::super::*;
@@ -8,12 +6,6 @@ use super::super::*;
 const TEST_QUEUE_SIZE: u16 = 8;
 
 pub(super) static TEST_LOCK: Spinlock<(), DriverLockClass> = Spinlock::new(());
-pub(super) static TEST_DRAINS: AtomicU32 = AtomicU32::new(0);
-
-pub(super) fn test_handler() {
-    TEST_DRAINS.fetch_add(1, Ordering::Relaxed);
-}
-
 pub(super) fn key(raw: u32) -> virtio::VirtioChildDeviceKey {
     virtio::VirtioChildDeviceKey::from_raw(raw)
 }
@@ -66,7 +58,4 @@ pub(super) fn reset() {
     for slot in CTXS.lock().iter_mut() {
         *slot = None;
     }
-    HANDLER_INSTALLED.store(false, Ordering::Release);
-    TEST_DRAINS.store(0, Ordering::Relaxed);
-    let _ = softirq::clear_handler(softirq::Slot::InputDrain);
 }

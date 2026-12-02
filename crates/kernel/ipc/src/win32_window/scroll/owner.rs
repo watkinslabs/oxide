@@ -57,6 +57,12 @@ impl WindowManager {
     }
 
     pub fn get_owned_scroll_info(&self, window: WindowId, bar: i32, info: &mut ScrollInfo) -> Result<bool, ScrollError> {
+        let answer = self.get_owned_scroll_info_untracked(window, bar, info)?;
+        self.report_tracked_pos(window, info);
+        Ok(answer)
+    }
+
+    fn get_owned_scroll_info_untracked(&self, window: WindowId, bar: i32, info: &mut ScrollInfo) -> Result<bool, ScrollError> {
         if bar == SB_CTL { return self.scroll_control_state(window)?.fill(info); }
         let Some((_, owned)) = self.windows.iter().find(|(candidate, _)| *candidate == window) else {
             return Err(ScrollError::InvalidWindow);

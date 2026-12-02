@@ -89,6 +89,9 @@ fn message_call_inner(a: &[u64; 17]) -> u64 {
     if callback_type == WINE_DEF_WINDOW_PROC {
         return crate::nt_window::def_window_proc_for_current(hwnd, message as u32, wparam, lparam as i64);
     }
+    if callback_type == WINE_DESKTOP_WINDOW_PROC {
+        return crate::nt_window::desktop::procedure::for_current(hwnd, message as u32, wparam, lparam);
+    }
     if callback_type != WINE_CALL_WINDOW_PROC { return STATUS_NOT_IMPLEMENTED; }
     super::initialize_window_proc_params(a[4], hwnd, message, wparam, lparam,
                                          ansi as u64)

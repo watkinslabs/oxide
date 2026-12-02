@@ -13,6 +13,8 @@ pub(crate) fn submit_frame(frame:Result<syscall::nt_compositor::Record,u64>)->u6
     let start=crate::nt_gdi_frame_trace::now();
     match crate::nt_compositor::submit_current(frame.header.opcode,frame.header.hwnd,frame.payload){
         Ok(sequence)=>{crate::nt_gdi_frame_trace::enqueued(start,sequence);STATUS_SUCCESS},
+        // The null display driver's surface flush shows nothing and succeeds.
+        Err(error) if error.null_driver()=>STATUS_SUCCESS,
         Err(_)=>STATUS_INVALID_PARAMETER,
     }
 }

@@ -48,7 +48,7 @@ fn query(call: NtCall) -> u64 {
     let Ok(start) = uaccess::get_user_u32(context) else { return STATUS_INVALID_PARAMETER; };
     let mut entries = sched::nt_object::directory_entries(&object);
     if sched::nt_object::directory_path(&object).is_some_and(|path| crate::nt_dos_drive::is_dos_devices_directory(&path)) {
-        entries = crate::nt_dos_drive::with_drive_links(entries, drive_mask());
+        entries = crate::nt_dos_drive::with_dos_links(entries, &crate::nt_file_name_vfs::drive_roots());
     }
     let index = if restart { 0 } else { start as usize };
     if index >= entries.len() {
@@ -85,17 +85,6 @@ fn query(call: NtCall) -> u64 {
     if uaccess::put_user_u32(context, (index + count) as u32).is_err() { return STATUS_INVALID_PARAMETER; }
     if return_length != 0 && uaccess::put_user_u32(return_length, output.len() as u32).is_err() { return STATUS_INVALID_PARAMETER; }
     if index + count < entries.len() { STATUS_MORE_ENTRIES } else { 0 }
-}
-
-/// Drives of the caller's VFS drive root whose root resolves to a directory.
-/// # C: O(drives × lookup)
-fn drive_mask() -> u32 {
-    let flags = crate::nt_path::windows_lookup_flags();
-    let resolve = |path: &str| crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, flags);
-    let Ok(root) = resolve(crate::nt_dos_drive::DRIVE_ROOT) else { return 0; };
-    let names = crate::nt_dos_drive::drive_root_names(root.inode());
-    crate::nt_dos_drive::drive_mask(names, |path| resolve(path)
-        .is_ok_and(|drive| drive.inode().file_type() == vfs::FileType::Directory))
 }
 
 fn put_unicode(bytes: &mut [u8], offset: usize, length: u16, buffer: u64) {

@@ -53,7 +53,7 @@ use super::tests::message;
     fn classes_are_case_insensitive_and_supply_the_window_procedure() {
         let mut manager = WindowManager::new();
         let atom = manager.register_class(&[b'N' as u16, b'o' as u16, b't' as u16], 0x1400).unwrap();
-        assert_eq!(atom, 1);
+        assert_eq!(atom, MIN_STRING_ATOM);
         assert_eq!(manager.class_wndproc(&[b'n' as u16, b'O' as u16, b'T' as u16]), Some(0x1400));
         assert_eq!(manager.class_wndproc_by_atom(atom), Some(0x1400));
         assert_eq!(manager.class_info(&[b'n' as u16, b'O' as u16, b'T' as u16]).map(|value| (value.0, value.1)), Some((atom, make_winproc(NB_BUILTIN_PROCS))), "the class keeps the handle");

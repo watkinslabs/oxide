@@ -167,6 +167,7 @@ impl VirtioInputDev {
 
 static EVDEV_HOOKS: InputLock<EvdevHooks> = InputLock::new(NO_EVDEV_HOOKS);
 static NATIVE_KEY_HOOK: InputLock<Option<NativeKeyHook>> = InputLock::new(None);
+static NATIVE_KEY_FOCUS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static NATIVE_REL_HOOK: InputLock<Option<NativeRelHook>> = InputLock::new(None);
 static NATIVE_MOUSE_HOOK: InputLock<Option<NativeMouseHook>> = InputLock::new(None);
 pub(crate) static OUTPUT_HOOK: InputLock<Option<PushOutputFn>> = InputLock::new(None);
@@ -181,6 +182,23 @@ pub fn set_evdev_hooks(hooks: EvdevHooks) {
 /// # C: O(1)
 pub fn set_native_key_hook(hook: Option<NativeKeyHook>) {
     *NATIVE_KEY_HOOK.lock() = hook;
+}
+
+/// Publish whether a focused native NT window owns ordinary key presses. The
+/// NT window service is the sole writer; it decides from its focus state.
+/// # C: O(1)
+pub fn set_native_key_focus(owned: bool) {
+    // Every GUI unlock republishes; a store only on change keeps the line shared.
+    if NATIVE_KEY_FOCUS.load(core::sync::atomic::Ordering::Relaxed) != owned {
+        NATIVE_KEY_FOCUS.store(owned, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// True while an installed native sink has a focused owner for key presses.
+/// The VT keyboard keeps system controls but queues no text while it holds.
+/// # C: O(1) # Ctx: any, IRQs off allowed
+pub fn native_key_focus() -> bool {
+    NATIVE_KEY_FOCUS.load(core::sync::atomic::Ordering::Acquire) && NATIVE_KEY_HOOK.lock().is_some()
 }
 
 /// Install the optional NT relative-pointer sink.
@@ -279,7 +297,7 @@ pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32)
     let native_mouse = ((ev_type == crate::EV_KEY && code >= crate::BTN_LEFT) || ev_type == crate::EV_REL)
         .then_some((ev_type, code, accepted.value));
     if let Some(values) = dev.stage_accepted(ev_type, code, accepted) {
-        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        dispatch_values(dev, &values);
         crate::repeat::accepted_packet(handle, dev, &values);
         dev.recycle_report(values);
     }
@@ -295,16 +313,14 @@ pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32)
     true
 }
 
-/// # C: O(packet callback)
-pub(crate) fn dispatch_values(
-    id: u32,
-    is_pointer: bool,
-    values: &[InputValue],
-) {
+/// Flush one packet to the evdev endpoint, then to every matching handler.
+/// # C: O(packet callback + handlers)
+pub(crate) fn dispatch_values(dev: &VirtioInputDev, values: &[InputValue]) {
     let push = EVDEV_HOOKS.lock().push_packet;
     if let Some(push) = push {
-        push(id, is_pointer, values);
+        push(dev.evdev_id, dev.is_pointer, values);
     }
+    crate::handler::pass_values(dev, values);
 }
 
 /// # C: O(pending input state)
@@ -315,7 +331,7 @@ pub(crate) fn release_state(dev: &mut VirtioInputDev, release_mt: bool) -> Vec<u
     let keys = dev.release_keys_to_pending();
     crate::repeat::cancel(dev);
     if let Some(values) = dev.flush_synthetic_report() {
-        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        dispatch_values(dev, &values);
         dev.recycle_report(values);
     }
     keys

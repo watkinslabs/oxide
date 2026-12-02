@@ -32,13 +32,21 @@ fn getdc_draw_release_without_endpaint_publishes_canonical_backing_then_becomes_
     assert_eq!(flush_one(||capture(&owner),|_|panic!("clean output published"),|_,_|panic!("clean ACK")),Ok(FlushOutcome::Clean));
 }
 #[test]
-fn font_queries_and_clipped_or_unchanged_pixels_never_trigger_output(){
+fn font_queries_and_clipped_pixels_never_trigger_output(){
     let (owner,_,dc)=setup();
     {let mut state=owner.lock().unwrap();assert!(state.pending_outputs().unwrap().is_empty());
         state.text_state(dc).unwrap();state.text_metrics(dc).unwrap();state.text_extent(dc,5).unwrap();
-        state.fill_rect(dc,Rect{left:8,top:8,right:10,bottom:10},1).unwrap();
-        state.fill_rect(dc,Rect{left:0,top:0,right:2,bottom:2},0).unwrap();}
+        state.fill_rect(dc,Rect{left:8,top:8,right:10,bottom:10},1).unwrap();}
     assert_eq!(flush_one(||capture(&owner),|_|panic!("query-only frame"),|_,_|panic!("query-only ACK")),Ok(FlushOutcome::Clean));
+}
+#[test]
+fn a_fill_restating_stored_pixels_is_drawn_output_carrying_its_bounds(){
+    // Admitted writes are output even when the stored colour is unchanged: the
+    // display may have lost those pixels (backing starts zero, fill colour 0).
+    let (owner,_,dc)=setup();
+    owner.lock().unwrap().fill_rect(dc,Rect{left:0,top:0,right:2,bottom:2},0).unwrap();
+    assert_eq!(flush_one(||capture(&owner),|frame|{assert_eq!(frame.payload.len(),PIXELS+2*2*4);true},
+        |token,success|{owner.lock().unwrap().finish_output(token,success);}),Ok(FlushOutcome::Presented));
 }
 #[test]
 fn failed_publication_keeps_canonical_damage_and_new_writes_survive_old_ack(){

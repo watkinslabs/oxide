@@ -43,9 +43,6 @@ pub enum Slot {
     /// fbcon: drain Console.fb → virtio-gpu transfer + flush. Raised
     /// by `fbcon::kernel::klog_sink` after Console.put.
     FbconFlush = 0,
-    /// virtio-input: drain device used-ring + translate events to
-    /// VT input. Raised by the virtio-input device IRQ.
-    InputDrain = 1,
     /// virtio-net: drain RX queue used-ring + dispatch frames into
     /// the net stack. Raised by the MSI dispatcher on every virtio
     /// MSI fire (shared vector — handler bails if RX queue is empty).
@@ -107,7 +104,7 @@ impl Slot {
             Self::BlockIo => StatClass::Block,
             Self::BridgeStp => StatClass::Timer,
             Self::PerfDeferred | Self::WorkqueueHandoff => StatClass::Sched,
-            Self::Tasklet | Self::FbconFlush | Self::InputDrain | Self::VsockRx
+            Self::Tasklet | Self::FbconFlush | Self::VsockRx
             | Self::SndEvent | Self::NetNsReap | Self::UsbInput | Self::HdaJack => StatClass::Tasklet,
         }
     }
@@ -116,7 +113,6 @@ impl Slot {
 fn stat_class_for_index(idx: usize) -> Option<StatClass> {
     match idx {
         x if x == Slot::FbconFlush as usize => Some(Slot::FbconFlush.stat_class()),
-        x if x == Slot::InputDrain as usize => Some(Slot::InputDrain.stat_class()),
         x if x == Slot::NetRx as usize => Some(Slot::NetRx.stat_class()),
         x if x == Slot::VsockRx as usize => Some(Slot::VsockRx.stat_class()),
         x if x == Slot::SndEvent as usize => Some(Slot::SndEvent.stat_class()),

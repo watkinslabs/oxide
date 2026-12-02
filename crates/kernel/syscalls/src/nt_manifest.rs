@@ -34,6 +34,7 @@ pub(crate) mod nt_file_args;
 pub(crate) mod nt_file_sig;
 pub(crate) mod nt_dir_query;
 pub(crate) mod nt_file_trace;
+pub(crate) mod wintrace;
 pub(crate) mod nt_object_name;
 mod nt_file_async_policy;
 mod nt_file_scatter_policy;
@@ -53,6 +54,9 @@ pub(crate) mod nt_registry_path;
 #[allow(dead_code)]
 pub(crate) mod nt_known_dlls;
 pub(crate) mod nt_desktop_names;
+// Desktop-process policy (`31fl§6`): launch inputs, waits and the desktop procedure.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) mod nt_desktop_process;
 // nt_process_create (its sole real caller) is x86-64-only (KI-0713: no
 // AArch64 NtCreateUserProcess yet); kept hosted-testable on every host arch.
 #[cfg(any(test, target_arch = "x86_64"))]
@@ -68,11 +72,18 @@ pub(crate) mod nt_ulong;
 // arity checkable, so the module keeps them whether or not code names them.
 #[allow(dead_code)]
 pub(crate) mod nt_memory_args;
+pub(crate) mod nt_ldr_list;
 pub(crate) mod nt_obj_sig;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
 mod nt_dos_drive;
+mod nt_mount_mgr;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_device_io;
+mod nt_file_name;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_name_vfs;
 mod nt_path_type;
 // PE resource-directory walk (type/name/language) shared by the loader's
 // resource services; ungated so `cargo test` exercises it.
@@ -131,11 +142,12 @@ pub(crate) use nt_gdi_frame_trace_off as nt_gdi_frame_trace;
 #[cfg(any(test, target_os = "oxide-kernel"))]
 #[path = "nt_compositor/mod.rs"]
 mod nt_compositor;
-/// Group-dead desktop detach, installed as `sched::live::set_desktop_detach_hook`.
+/// Group-dead desktop detach, installed as `sched::live::set_desktop_detach_hook`:
+/// display connections, then the desktop close (`31fl§6`).
 #[cfg(target_os = "oxide-kernel")]
-pub use nt_compositor::disconnect as nt_desktop_detach;
+pub use nt_window::desktop::close::process_exit as nt_desktop_detach;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-mod nt_process_create;
+pub(crate) mod nt_process_create;
 mod nt_process_memory;
 mod nt_process_memory_policy;
 mod nt_vulkan_policy;

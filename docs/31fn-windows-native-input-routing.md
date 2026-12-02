@@ -15,7 +15,7 @@ FROZEN 2026-09-01. Dep:`28`,`31t`,`31u`,`31fl`,`52`,`53`. Provides: physical key
 ## 2 Ownership
 
 - `input` owns the optional callback contract and invokes it after physical-event acceptance.
-- `drv-virtio-input` owns transport drain and preserves the Linux system-key ladder.
+- `vt::keyboard` (the input-core keyboard handler) owns the Linux system-key ladder; transport drivers only report events.
 - `syscalls::nt_window` owns foreground selection, focused-window lookup, queue insertion, and waiter wakeup.
 - Window state remains in the canonical IPC `WindowManager`; no input-side HWND table is permitted.
 

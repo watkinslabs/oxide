@@ -1,8 +1,12 @@
-//! NT filesystem-information queries backed by the owning VFS superblock.
+//! NT filesystem-information queries: sizes and device class from the owning
+//! VFS superblock, volume and attribute records from the drive holding the
+//! file (`nt_mount_mgr::drive_info`).
 
 #![cfg(target_os = "oxide-kernel")]
 
-use crate::nt_file_volume_abi::{encode, FileDevice};
+use crate::nt_file_volume_abi::{attribute_information, encode, fs_type_of_magic, volume_information, FileDevice,
+    FILE_FS_ATTRIBUTE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
+use crate::nt_mount_mgr::MOUNTMGR_FS_TYPE_NTFS;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -12,8 +16,8 @@ const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 
-/// Answer filesystem-information queries using the file's captured mount and
-/// inode, preserving the VFS statfs owner and NT output framing. # C: O(1)
+/// Answer filesystem-information queries for the file behind `handle`.
+/// # C: O(1), O(depth × lookup + drives × lookup) for volume and attribute
 pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
@@ -23,19 +27,31 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     };
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let Some(mount) = file.vfsmount() else { return STATUS_INVALID_HANDLE; };
-    let Ok(stat) = mount.sb.statfs_at(file.inode()) else { return STATUS_INVALID_PARAMETER; };
     let attrs = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-    let device = FileDevice { kind: file.inode().file_type(),
-        rdev_major: vfs::Devt::from_raw(attrs.rdev).major(), dev_major: attrs.dev.major() };
-    let (payload, required) = match encode(&stat, class, device) {
-        Ok(value) => value,
-        Err(error) => return error,
+    let file_dev = u64::from(attrs.dev.raw());
+    let drive = || crate::nt_file_name_vfs::file_drive_info(&file, file_dev,
+        |root, name, cap| crate::nt_device_io::read_root_file(cur, root, name, cap));
+    let (status, payload) = match class {
+        FILE_FS_VOLUME_INFORMATION => volume_information(length, drive),
+        FILE_FS_ATTRIBUTE_INFORMATION => attribute_information(length, || match drive() {
+            Some(drive) => drive.fs_type,
+            None => mount.sb.statfs_at(file.inode()).map_or(MOUNTMGR_FS_TYPE_NTFS, |stat| fs_type_of_magic(stat.f_type)),
+        }),
+        _ => {
+            let Ok(stat) = mount.sb.statfs_at(file.inode()) else { return STATUS_INVALID_PARAMETER; };
+            let device = FileDevice { kind: file.inode().file_type(),
+                rdev_major: vfs::Devt::from_raw(attrs.rdev).major(), dev_major: attrs.dev.major() };
+            let (payload, required) = match encode(&stat, class, device) {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            if (length as usize) < required { return finish(io_status, STATUS_BUFFER_TOO_SMALL, 0); }
+            (STATUS_SUCCESS, payload)
+        }
     };
-    if (length as usize) < required {
-        return finish(io_status, STATUS_BUFFER_TOO_SMALL, 0);
-    }
+    if status != STATUS_SUCCESS { return finish(io_status, status, 0); }
     if uaccess::copy_to_user(information, &payload).is_err() { return STATUS_ACCESS_VIOLATION; }
-    if finish(io_status, STATUS_SUCCESS, required as u64) != STATUS_SUCCESS { return STATUS_ACCESS_VIOLATION; }
+    if finish(io_status, STATUS_SUCCESS, payload.len() as u64) != STATUS_SUCCESS { return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 

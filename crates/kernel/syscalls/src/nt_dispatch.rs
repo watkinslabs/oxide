@@ -120,8 +120,6 @@ const MEM_WRITE_WATCH: u32 = 0x00200000;
 #[cfg(target_os = "oxide-kernel")]
 const WRITE_WATCH_FLAG_RESET: u64 = 1;
 #[cfg(target_os = "oxide-kernel")]
-const MEM_RELEASE: u32 = 0x8000;
-#[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_SUCCESS: u64 = 0;
@@ -316,7 +314,9 @@ fn compare_objects(cur: &sched::Task, first: u64, second: u64) -> u64 {
 #[cfg(target_os = "oxide-kernel")]
 pub fn dispatch(call: NtCall) -> u64 {
     let status = dispatch_service(call);
-    if status_reportable(status, 0) {
+    // One line per distinct service/status pair (`nt_ordinal_report`).
+    static PAIRS: crate::nt_ordinal_report::OrdinalReports = crate::nt_ordinal_report::OrdinalReports::new();
+    if status_reportable(status, 0) && PAIRS.status_line_owed(call.service as u32, status) {
         let seen = REPORTED_STATUSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if status_reportable(status, seen) { report_status(call, status); }
     }
@@ -384,6 +384,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     // fail-closed guards below. This keeps the kernel free of registry state.
     if let Some(result) = crate::nt_registry::dispatch(call) { return result; }
     if let Some(result) = crate::nt_job::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_device_io::dispatch(call) { return result; }
     if let Some(result) = crate::nt_file::dispatch_native(call) { return result; }
     if let Some(result) = crate::nt_rtl::dispatch(call) { return result; }
     if let Some(result) = crate::nt_ip_string::dispatch(call) { return result; }
@@ -859,7 +860,11 @@ fn dispatch_service(call: NtCall) -> u64 {
         if call.args.a1 as u32 & !SYMBOLIC_LINK_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
         let table = cur.thread_group.nt_handles();
         let Some(path) = crate::nt_directory::resolve_object_path_no_follow(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::SymbolicLink) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
+        // A published link wins; a drive or volume link is derived from the
+        // drive registry, exactly as the `\??` listing derives it.
+        let object = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::SymbolicLink).or_else(||
+            crate::nt_dos_drive::dos_link_target(&path, &crate::nt_file_name_vfs::drive_roots()).map(|target| table.new_symbolic_link(target)));
+        let Some(object) = object else { return STATUS_OBJECT_NAME_NOT_FOUND; };
         let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
         if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
         return STATUS_SUCCESS;
@@ -1563,22 +1568,15 @@ fn dispatch_service(call: NtCall) -> u64 {
             STATUS_SUCCESS
         }
         NtMemoryCall::Free { base, size, free_type, .. } => {
-            if free_type != MEM_RELEASE { return STATUS_INVALID_PARAMETER; }
-            let base_ptr = base.as_u64();
-            let size_ptr = size.as_u64();
-            let base = match uaccess::get_user_u64(base_ptr).ok().and_then(hal::UserVirtAddr::new) { Some(base) => base, None => return STATUS_INVALID_PARAMETER };
-            let requested_size = match uaccess::get_user_u64(size_ptr) { Ok(size) if size <= usize::MAX as u64 => size as usize, _ => return STATUS_INVALID_PARAMETER };
-            let Some(info) = elf_load::nt_memory::query(&mm, base).ok() else { return STATUS_MEMORY_NOT_ALLOCATED; };
-            let size = if requested_size == 0 {
-                if base != info.base { return STATUS_INVALID_PARAMETER; }
-                info.size
-            } else { requested_size };
-            match elf_load::nt_memory::free(&mm, elf_load::nt_memory::NtAllocation { base, size, protection: info.protection, reserved: !info.committed }) {
-                elf_load::nt_memory::NtStatus::Success => {
+            let (base_ptr, size_ptr) = (base.as_u64(), size.as_u64());
+            let Ok(addr) = uaccess::get_user_u64(base_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let Ok(requested) = uaccess::get_user_u64(size_ptr) else { return STATUS_INVALID_PARAMETER; };
+            match elf_load::nt_memory::free_virtual(&mm, addr, requested, free_type) {
+                Ok((base, size)) => {
                     if uaccess::put_user_u64(base_ptr, base.as_u64()).is_err() || uaccess::put_user_u64(size_ptr, size as u64).is_err() { return STATUS_INVALID_PARAMETER; }
                     STATUS_SUCCESS
                 }
-                _ => STATUS_INVALID_PARAMETER,
+                Err(refusal) => crate::nt_memory_args::free_refusal_status(refusal),
             }
         }
         NtMemoryCall::Protect { base, size, protect, old_protect, .. } => {

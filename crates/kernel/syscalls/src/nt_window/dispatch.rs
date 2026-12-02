@@ -23,9 +23,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if valid_window(hwnd).is_none() { return Some(STATUS_INVALID_HANDLE); }
         return Some(show_window::show_for_current(hwnd, command));
     }
-    if crate::nt_compositor::monitors_current().is_none() {
-        native_input::install();
-    }
+    let native = crate::nt_compositor::monitors_current().is_none();
+    if native { native_input::install(); }
     let group = Arc::clone(&cur.thread_group);
     loop {
         let mut scanned = 0;
@@ -56,9 +55,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         // A new top-level window takes the creating thread's DPI awareness,
         // read before the lock its owner takes.
         let creation_dpi = matches!(operation, NtWindowCall::Create { .. }).then(super::creation_dpi_context_for_current);
+        // The desktop window as a parent is no parent here, whichever owner
+        // holds it (`31fl§6`); read before the lock as well.
+        let desktop_parent = match operation { NtWindowCall::Create { parent, .. } => parent <= u64::from(u32::MAX) && super::desktop::is_desktop_window_for_current(parent as u32), _ => false };
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
+            entries[index].native = native;
             let wait = Arc::clone(&entries[index].wait);
             let state = &mut entries[index].state;
             state.expire_timers(timekeeper::monotonic_ns());
@@ -71,7 +74,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     // parent, and the reference replaces that parent with
                     // none: the desktop belongs to no process, so a window
                     // parented to it is a window with no parent here.
-                    let parent = if parent == 0 || ipc::win32_window::handle_space::is_server_handle(parent as u32) { None }
+                    let parent = if parent == 0 || desktop_parent || ipc::win32_window::handle_space::is_server_handle(parent as u32) { None }
                         else { match ipc::win32_window::WindowId::from_raw(parent as u32) { Some(parent) => Some(parent), None => return Some(STATUS_INVALID_HANDLE) } };
                     let result = match state.create(cur.tid as u64, parent, wndproc) {
                         Ok(window) => { let _ = state.set_creation_dpi_context(window, creation_dpi.unwrap_or(0)); window.raw() as u64 }

@@ -76,6 +76,15 @@ impl WindowManager {
         Ok(previous.unwrap_or_else(|| locale_layout(DEFAULT_LOCALE)))
     }
 
+    /// Record a thread's layout as a WM_INPUTLANGCHANGE reports it, with no
+    /// activation and no notice. # C: O(N_layouts)
+    pub fn record_keyboard_layout(&mut self, tid: u64, layout: u64) {
+        match self.layouts.iter_mut().find(|(owner, _)| *owner == tid) {
+            Some(slot) => slot.1 = layout,
+            None => { if self.layouts.try_reserve(1).is_ok() { self.layouts.push((tid, layout)); } }
+        }
+    }
+
     /// # C: O(N_windows + N_queues)
     fn notify_layout_change(&mut self, tid: u64, layout: u64) {
         let Some(focus) = self.focus_window().filter(|id| self.get(*id).is_some_and(|record| record.owner_tid == tid)) else { return; };

@@ -16,6 +16,19 @@ fn record_rel(code: u16, value: i32) -> bool {
 }
 
 #[test]
+fn native_key_focus_needs_both_published_owner_and_installed_sink() {
+    let _serial = TEST_MUTEX.lock().unwrap_or_else(|err| err.into_inner());
+    crate::set_native_key_hook(None);
+    crate::set_native_key_focus(true);
+    assert!(!crate::native_key_focus(), "no sink: nothing owns key presses");
+    crate::set_native_key_hook(Some(record_native));
+    assert!(crate::native_key_focus());
+    crate::set_native_key_focus(false);
+    assert!(!crate::native_key_focus(), "installed sink without a focused owner");
+    crate::set_native_key_hook(None);
+}
+
+#[test]
 fn native_key_sink_receives_press_release_and_repeat_state() {
     let _serial = TEST_MUTEX.lock().unwrap_or_else(|err| err.into_inner());
     crate::set_native_key_hook(Some(record_native));

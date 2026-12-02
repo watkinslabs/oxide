@@ -9,6 +9,7 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
+const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const OBJECT_BASIC_INFORMATION: u32 = 0;
 const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
@@ -49,6 +50,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 }
 
 fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, return_length: u64) -> Option<u64> {
+    let file = (object.kind() == sched::nt_object::NtObjectType::File).then(|| object.file()).flatten();
+    if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
+        return query_file_name(&name, output, length, return_length);
+    }
     let name = sched::nt_object::object_name(object).unwrap_or_default();
     if name.is_empty() {
         if return_length != 0 && uaccess::put_user_u32(return_length, OBJECT_NAME_HEADER_BYTES as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
@@ -72,6 +77,29 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
     Some(STATUS_SUCCESS)
 }
 
+/// File-object name reply: a buffer holding the header but not the whole
+/// name answers `STATUS_BUFFER_OVERFLOW` with the required size, so a caller
+/// can grow its buffer once. # C: O(name)
+fn query_file_name(name: &str, output: u64, length: usize, return_length: u64) -> Option<u64> {
+    let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
+    let bytes = units.len().checked_mul(2)?;
+    let required = OBJECT_NAME_HEADER_BYTES.checked_add(bytes)?.checked_add(2)?;
+    if return_length != 0 && uaccess::put_user_u32(return_length, required as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    match crate::nt_file_name::fit_name(length, OBJECT_NAME_HEADER_BYTES, OBJECT_NAME_HEADER_BYTES, bytes + 2) {
+        crate::nt_file_name::NameFit::LengthMismatch => return Some(STATUS_INFO_LENGTH_MISMATCH),
+        crate::nt_file_name::NameFit::Overflow { .. } => return Some(STATUS_BUFFER_OVERFLOW),
+        crate::nt_file_name::NameFit::Complete => {}
+    }
+    if output == 0 { return Some(STATUS_INVALID_PARAMETER); }
+    let mut buffer = alloc::vec![0u8; required];
+    buffer[0..2].copy_from_slice(&(bytes as u16).to_ne_bytes());
+    buffer[2..4].copy_from_slice(&(bytes as u16 + 2).to_ne_bytes());
+    buffer[8..16].copy_from_slice(&(output + OBJECT_NAME_HEADER_BYTES as u64).to_ne_bytes());
+    for (index, unit) in units.iter().enumerate() { buffer[OBJECT_NAME_HEADER_BYTES + index * 2..OBJECT_NAME_HEADER_BYTES + index * 2 + 2].copy_from_slice(&unit.to_ne_bytes()); }
+    if uaccess::copy_to_user(output, &buffer).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    Some(STATUS_SUCCESS)
+}
+
 fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, return_length: u64) -> Option<u64> {
     let name = match kind {
         sched::nt_object::NtObjectType::Process => "Process", sched::nt_object::NtObjectType::Thread => "Thread",
@@ -83,6 +111,8 @@ fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, 
         sched::nt_object::NtObjectType::Key => "Key", sched::nt_object::NtObjectType::Job => "Job",
         sched::nt_object::NtObjectType::NamedPipe => "NamedPipe", sched::nt_object::NtObjectType::ActivationContext => "ActivationContext",
         sched::nt_object::NtObjectType::WindowStation => "WindowStation", sched::nt_object::NtObjectType::Desktop => "Desktop", sched::nt_object::NtObjectType::KeyedEvent => "KeyedEvent",
+        // A device handle comes only from a file open of the device's name.
+        sched::nt_object::NtObjectType::Device => "File",
     };
     let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
     let bytes = units.len().checked_mul(2)?.checked_add(2)?;

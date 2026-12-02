@@ -28,17 +28,18 @@ pub const fn wanted_features() -> u64 {
 /// Queue and configuration contract required by the input transport.
 /// # C: O(1)
 pub const fn transport_profile() -> virtio::VirtioTransportProfile {
-    #[cfg(target_os = "oxide-kernel")]
-    let eventq_irq = Some(crate::drain::raise_drain as fn());
-    #[cfg(not(target_os = "oxide-kernel"))]
-    let eventq_irq = None;
+    #[cfg(any(target_os = "oxide-kernel", test))]
+    let (eventq_irq, statusq_irq) =
+        (Some(crate::drain::recv_events as fn()), Some(crate::drain::recv_status as fn()));
+    #[cfg(not(any(target_os = "oxide-kernel", test)))]
+    let (eventq_irq, statusq_irq) = (None, None);
     // Virtio 1.2 §5.8.2 requires eventq (0), statusq (1), and device config.
     virtio::VirtioTransportProfile::new(
         wanted_features(),
         eventq_irq,
         [
             None,
-            Some(virtio::VirtioQueuePlan::new(1, eventq_irq, true)),
+            Some(virtio::VirtioQueuePlan::new(1, statusq_irq, true)),
             None,
             None,
             None,

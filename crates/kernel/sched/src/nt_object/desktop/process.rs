@@ -19,12 +19,12 @@ impl ProcessDesktop {
     pub fn object(&self) -> Option<Arc<NtObject>> { self.selected.object() }
     /// Snapshot for child-thread or child-process default inheritance. # C: O(1)
     pub fn selected(&self) -> ThreadDesktop { self.selected.clone() }
-    /// First default attachment counts one desktop user; an existing default
-    /// is never overwritten. # C: O(1)
+    /// First default attachment counts one desktop user and cancels a pending
+    /// desktop close; an existing default is never overwritten. # C: O(1)
     pub fn inherit_default(&mut self, selected: &ThreadDesktop) {
         if self.selected.object().is_some() { return; }
         self.selected.inherit_default(selected);
-        if let Some(desktop) = self.selected.object().as_ref().and_then(payload) { desktop.users.fetch_add(1, Ordering::AcqRel); }
+        if let Some(desktop) = self.selected.object().as_ref().and_then(payload) { desktop.users.fetch_add(1, Ordering::AcqRel); desktop.user_joined(); }
     }
     /// Final process detach: the desktop left and whether this was its last
     /// attached process. # C: O(1)

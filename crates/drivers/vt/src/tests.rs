@@ -3,7 +3,7 @@ use super::*;
 static STATE_SERIAL: Spinlock<(), DriverLockClass> = Spinlock::new(());
 
 #[must_use]
-fn reset() -> sync::Guard<'static, (), DriverLockClass> {
+pub(crate) fn reset() -> sync::Guard<'static, (), DriverLockClass> {
     let ser = STATE_SERIAL.lock();
     ACTIVE_VT.store(0, Ordering::Release);
     PENDING_SWITCH.store(0, Ordering::Release);

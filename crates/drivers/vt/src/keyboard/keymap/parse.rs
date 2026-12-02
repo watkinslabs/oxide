@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use crate::keymap::state::{install_keymap, Keymap};
+use crate::keyboard::keymap::state::{install_keymap, Keymap};
 
 /// Errors from the text parser. Held verbatim so userspace can
 /// turn them back into `loadkeys`-style diagnostics.

@@ -244,7 +244,10 @@ def cmd_check():
         if len(c[5]) > EVIDENCE_CAP:
             err(f"{rid}: evidence {len(c[5])} chars exceeds cap {EVIDENCE_CAP}")
     want = count_line(rows)
-    have = next((l for l in lines if l.startswith("**Live issue count")), None)
+    counts = [l for l in lines if l.startswith("**Live issue count")]
+    if len(counts) > 1:
+        err(f"{len(counts)} count lines; the ledger carries exactly one")
+    have = counts[0] if counts else None
     if have != want:
         err(f"count line stale: have {have!r}, want {want!r}")
     return 0 if ok else 1

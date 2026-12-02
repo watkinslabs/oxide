@@ -56,8 +56,10 @@ impl<T: Connection> Registry<T> {
     pub(crate) fn remove(&self, conn: &Arc<T>) { self.entries.lock().retain(|e| !Arc::ptr_eq(&e.conn, conn)); }
 
     /// The connection `group` bound itself, else the one serving the desktop
-    /// it is attached to. A process with no desktop shares nothing. Each
-    /// membership lock is taken on a snapshot, never under the registry lock.
+    /// it is attached to. A desktop no connection serves - or a process with
+    /// no desktop - has no display: `NoDisplay`, the null display driver, the
+    /// one place that decision is made. Each membership lock is taken on a
+    /// snapshot, never under the registry lock.
     /// # C: O(connections)
     pub(crate) fn serving(&self, group: &Arc<ThreadGroup>) -> Result<Arc<T>, TransportError> {
         let snapshot = {
@@ -69,9 +71,9 @@ impl<T: Connection> Registry<T> {
             snapshot.try_reserve(entries.len()).map_err(|_| TransportError::NoMemory)?;
             snapshot.extend(entries.iter().cloned()); snapshot
         };
-        let desktop = desktop_of(group).ok_or(TransportError::Disconnected)?;
+        let desktop = desktop_of(group).ok_or(TransportError::NoDisplay)?;
         snapshot.into_iter().find(|e| e.desktop().is_some_and(|d| Arc::ptr_eq(&d, &desktop)))
-            .map(|e| e.conn).ok_or(TransportError::Disconnected)
+            .map(|e| e.conn).ok_or(TransportError::NoDisplay)
     }
 
     /// Canonical final detach of `group` from its default desktop. Its own
@@ -79,8 +81,9 @@ impl<T: Connection> Registry<T> {
     /// never observes the connection unattached. `retire` receives, already
     /// unregistered, a connection whose binder never attached and every
     /// connection serving a desktop whose last process this was.
+    /// Answers the desktop `group` left, for the desktop close (`31fl§6`).
     /// # C: O(connections^2) worst case; # Ctx: process exit, no registry or membership lock
-    pub(crate) fn detach(&self, group: &Arc<ThreadGroup>, mut retire: impl FnMut(Arc<T>)) {
+    pub(crate) fn detach(&self, group: &Arc<ThreadGroup>, mut retire: impl FnMut(Arc<T>)) -> Option<Arc<NtObject>> {
         let attached = desktop_of(group);
         if let Some(own) = self.entries.lock().iter_mut().find(|e| e.conn.belongs_to(group)) {
             if own.left.is_none() { own.left = attached; }
@@ -95,6 +98,7 @@ impl<T: Connection> Registry<T> {
                 entries.iter().position(&retires).map(|i| entries.swap_remove(i).conn) };
             match gone { Some(conn) => retire(conn), None => break }
         }
+        left.map(|(desktop, _)| desktop)
     }
 }
 

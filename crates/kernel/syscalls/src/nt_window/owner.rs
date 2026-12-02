@@ -18,7 +18,7 @@ fn take_block() -> u32 { handle_space::owner_block(BLOCKS_TAKEN.fetch_add(1, Ord
 pub(super) fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
     GuiEntry { group: Arc::downgrade(group), state: ipc::win32_window::WindowManager::new_in_block(take_block()),
         menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0, wait: group.nt_handles().waiter_list(),
-        foreground: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0 }
+        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0 }
 
 }
 
@@ -85,3 +85,20 @@ pub(super) fn with_state_waking<T>(f: impl FnOnce(&mut ipc::win32_window::Window
     Some(value)
 }
 
+
+/// Post `message` to `window` through the window owner whose block of the
+/// handle space holds it, in whichever process that is, and wake that
+/// owner's waiters. A server-block handle — the thread-less desktop window —
+/// has no owner and is refused, as is a window its owner no longer holds.
+/// Needs no calling task: the desktop close posts from a worker.
+/// # C: O(N_nt_processes + N_windows + N_queues); # Ctx: no GUI lock held
+pub(in crate::nt_window) fn post_to_owner(window: ipc::win32_window::WindowId, message: ipc::win32_window::WinMessage) -> bool {
+    let wait = {
+        let mut entries = GUI.lock();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some() && entry.state.owns_handle(window.raw())) else { return false; };
+        if entry.state.post_to_window(window, message).is_err() { return false; }
+        Arc::clone(&entry.wait)
+    };
+    wait.wake_all();
+    true
+}

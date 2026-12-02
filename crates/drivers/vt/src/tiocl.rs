@@ -118,7 +118,7 @@ pub fn kmsg_redirect() -> u8 { KMSG_REDIRECT.load(Ordering::Acquire) }
 
 /// Map the keyboard-driver modifier bits to the Linux TIOCL_GETSHIFTSTATE
 /// byte (Linux `getshiftstate`: bit0 SHIFT, bit1 ALTGR, bit2 CTRL, bit3 ALT).
-/// `mods` is the `drv_virtio_input::keymap::Mods` raw bitmask
+/// `mods` is the `keyboard::keymap::Mods` raw bitmask
 /// (SHIFT=1<<0, CTRL=1<<1, ALT=1<<2, ALTGR=1<<3, …). Pure so the bit mapping
 /// can be unit-tested without a boot. # C: O(1)
 pub fn linux_shift_state(mods: u8) -> u8 {
