@@ -28,8 +28,8 @@ Merged main includes F1656 atomic extent moves through `4f06c6927`. No ext4 impl
 | Status | Branch | Priority | Deliverable | Dependencies / exit gate |
 |---|---|---:|---|---|
 | DONE | D1558-ext4-stability-plan | 0 | Reconcile current plan, E4 rows, live issues and case counts | Plan names every current owner and gap; no archived or stale row presented as live |
-| OPEN | UNCLAIMED | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Current Oxide and primary-reference call graphs; hosted positive control proves failed hardware admission cannot leave a false armed state |
-| BLOCKED-BY-1 | UNCLAIMED | 2 | Close E4-10 with final SMP=2 x86_64 and AArch64 evidence | All focused integration checks green; one final concurrent both-architecture boot reaches the same marker |
+| DONE | B3754-timer-arm-ledger-reconcile | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Stale duplicate of KI-0036; current owner and hosted positive control pass; no new implementation |
+| OPEN | UNCLAIMED | 2 | Close E4-10 with final SMP=2 x86_64 and AArch64 evidence | All focused integration checks green; one final concurrent both-architecture boot reaches the same marker |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | OPEN | UNCLAIMED | 5 | Classify and represent all 283 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
@@ -118,7 +118,7 @@ Current CSV inventory: 1,009 Oxide hosted entries, 350 ext4 KUnit registrations 
 
 | Status | Branch | Group | Ledger IDs | Route |
 |---|---|---|---|---|
-| OPEN | UNCLAIMED | E4-10 scheduler/clockevent dependency | KI-0045 | Revalidate current code and primary reference first; canonical scheduler/architecture repair only if reproduced |
+| FIXED / RECONCILED | B3754-timer-arm-ledger-reconcile | E4-10 scheduler/clockevent dependency | KI-0045 | Duplicate of fixed KI-0036; architecture clockevent owns arm success and retry, with no scheduler armed-state cache |
 | OPEN | UNCLAIMED | Journal and fsync cost | KI-0303, KI-0365, KI-0994 | After E4-10 and correctness closure; unify running transaction, checkpoint and clean-fsync decisions rather than add batching beside them |
 | OPEN | UNCLAIMED | Directory/syscall performance | KI-0033, KI-0035, KI-0039, KI-0993 | Matched attribution before edits; preserve one dentry/inode/metadata owner |
 | OPEN | UNCLAIMED | File-description construction | KI-1068 | Remove avoidable allocations without weakening stable File identity or final-release ownership |
