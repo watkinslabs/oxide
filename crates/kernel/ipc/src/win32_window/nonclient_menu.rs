@@ -122,6 +122,10 @@ pub enum KeyMenuAction {
 }
 
 impl KeyMenuLatch {
+    /// A client button press forgets any Alt or F10 press waiting for its
+    /// release. # C: O(1)
+    pub fn reset(&mut self) { *self = Self::default(); }
+
     /// Feed one key message through the latch. # C: O(1)
     pub fn key(&mut self, message: u32, vk: u32, character: u32, shift_down: bool, alt_down: bool) -> Option<KeyMenuAction> {
         let is_menu_key = matches!(vk, VK_MENU | VK_LMENU | VK_RMENU);

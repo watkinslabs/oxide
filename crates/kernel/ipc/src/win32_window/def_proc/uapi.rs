@@ -53,3 +53,32 @@ pub const WS_EX_ACCEPTFILES: u32 = 0x0000_0010;
 pub const DRAG_FILE: i64 = 0x454c_4946;
 /// WM_VKEYTOITEM / WM_CHARTOITEM: no item selected, default action.
 pub const NO_ITEM: i64 = -1;
+
+pub const WM_PAINTICON: u32 = 0x0026;
+pub const WM_QUERYDRAGICON: u32 = 0x0037;
+pub const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
+pub const WM_INPUTLANGCHANGE: u32 = 0x0051;
+pub const WM_STYLECHANGED: u32 = 0x007d;
+pub const WM_GETICON: u32 = 0x007f;
+pub const WM_SETICON: u32 = 0x0080;
+pub const WM_NCLBUTTONDBLCLK: u32 = 0x00a3;
+pub const WM_NCXBUTTONUP: u32 = 0x00ac;
+pub const WM_IME_STARTCOMPOSITION: u32 = 0x010d;
+pub const WM_IME_ENDCOMPOSITION: u32 = 0x010e;
+pub const WM_IME_COMPOSITION: u32 = 0x010f;
+pub const WM_IME_SETCONTEXT: u32 = 0x0281;
+pub const WM_IME_NOTIFY: u32 = 0x0282;
+/// Undocumented: the taskbar asks for another process's system menu.
+pub const WM_POPUPSYSTEMMENU: u32 = 0x0313;
+pub const WM_PRINT: u32 = 0x0317;
+pub const WM_PRINTCLIENT: u32 = 0x0318;
+
+pub const HTHSCROLL: u64 = 6;
+pub const HTVSCROLL: u64 = 7;
+
+/// WM_PRINT drawing options.
+pub const PRF_CHECKVISIBLE: i64 = 0x01;
+pub const PRF_NONCLIENT: i64 = 0x02;
+pub const PRF_CLIENT: i64 = 0x04;
+pub const PRF_ERASEBKGND: i64 = 0x08;
+pub const PRF_CHILDREN: i64 = 0x10;

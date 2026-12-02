@@ -107,6 +107,12 @@ impl ClientBinding {
         text::set_attribute(*self, handle, attribute, value)
     }
 
+    /// Move the shared viewport origin, reporting the one it replaced. A
+    /// `relative` move adds to the current origin.
+    pub fn move_viewport_org(&self, handle: u32, origin: (i32, i32), relative: bool) -> Result<(i32, i32), ClientError> {
+        text::move_viewport_org(*self, handle, origin, relative)
+    }
+
     /// Update current position as one eight-byte shared write.
     pub fn set_text_position(&self, handle: u32, position: (i32, i32)) -> Result<(i32, i32), ClientError> {
         text::set_position(*self, handle, position)

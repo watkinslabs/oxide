@@ -40,6 +40,9 @@ impl MenuSession {
     /// # C: O(1)
     pub(crate) fn new(owner: u64) -> Self { Self { owner, open: Vec::new() } }
 
+    /// The window showing the first menu this session opened. # C: O(1)
+    pub(crate) fn top_popup(&self) -> Option<u64> { self.open.first().map(|(_, hwnd)| *hwnd) }
+
     /// Retain the window showing one menu. # C: O(N_open)
     pub(crate) fn opened(&mut self, menu: u32, hwnd: u64) {
         self.open.retain(|(candidate, _)| *candidate != menu);

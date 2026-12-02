@@ -5,7 +5,9 @@
 // the owner of each effect.
 //
 // Module manifest: `set_cursor.rs` and `mouse_activate.rs` hold the
-// parent-first WM_SETCURSOR and WM_MOUSEACTIVATE flows.
+// parent-first WM_SETCURSOR and WM_MOUSEACTIVATE flows; `def_proc_effects.rs`
+// the effects that track a menu, call back into the client, build a send's
+// record or walk children.
 use super::*;
 use ipc::win32_window::{DefaultAction, WindowId};
 use syscall::{nt::{NtCall, NtService}, SyscallArgs};
@@ -13,6 +15,7 @@ use ipc::win32_window::nonclient_menu::WM_SYSCOMMAND;
 use winproc::cbt::{CbtParam, HCBT_SYSCOMMAND};
 #[path = "set_cursor.rs"] mod set_cursor;
 #[path = "mouse_activate.rs"] mod mouse_activate;
+#[path = "def_proc_effects.rs"] mod effects;
 
 const RDW_ERASE: u32 = 0x0004;
 const RDW_VALIDATE: u32 = 0x0008;
@@ -21,7 +24,7 @@ const RDW_ERASENOW: u32 = 0x0200;
 /// `WINDOWPOS.flags` on the 64-bit ABI.
 const WINDOWPOS_FLAGS: u64 = 32;
 
-fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
+pub(super) fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
@@ -85,6 +88,18 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
             }
             0
         }
+        DefaultAction::ResetKeyMenu => { let _ = with_entry(|entry| entry.key_menu.reset()); 0 }
+        DefaultAction::SystemMenuClose => { effects::system_menu_close(hwnd, lparam); 0 }
+        DefaultAction::PopupSystemMenu { x, y } => { effects::popup_system_menu(hwnd, x, y); 0 }
+        DefaultAction::ContextSystemMenu { x, y, fallback } => { effects::context_system_menu(hwnd, x, y, fallback, lparam); 0 }
+        DefaultAction::SetIcon { kind, icon, caption } => effects::set_icon(hwnd, kind, icon, caption),
+        DefaultAction::LoadDragIcon { instance } => effects::load_drag_icon(instance),
+        DefaultAction::Help => { effects::help(window, hwnd); 0 }
+        DefaultAction::Print { flags } => effects::print(window, hwnd, wparam, flags),
+        DefaultAction::LayeredStyleChanged => { effects::layered_style_changed(hwnd, lparam); 0 }
+        DefaultAction::ActivateLayout(layout) => { let _ = user_input::activate_keyboard_layout_for_current(layout); 0 }
+        DefaultAction::InputLangChange => { effects::input_lang_change(window, wparam, lparam); 0 }
+        DefaultAction::ForwardToIme => effects::forward_to_ime(hwnd, message, wparam, lparam),
     }
 }
 
