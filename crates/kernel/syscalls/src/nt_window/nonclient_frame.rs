@@ -7,7 +7,7 @@
 //! edge at all.
 use alloc::vec::Vec;
 use ipc::win32_menu::MenuRect;
-use ipc::win32_window::nonclient_frame::{client_edge_ops, client_inset, frame_ops, own_styles, FrameMetrics};
+use ipc::win32_window::nonclient_frame::{client_edge_ops, default_client_rect, frame_ops, left_scrollbar, own_styles, size_box, FrameMetrics, ScrollBand};
 use ipc::win32_window::WindowId;
 use super::owner::with_entry;
 
@@ -17,6 +17,8 @@ const SM_CXDLGFRAME: i32 = 7;
 const SM_CXFRAME: i32 = 32;
 const SM_CXEDGE: i32 = 45;
 const SM_CXPADDEDBORDER: i32 = 92;
+const SM_CXVSCROLL: i32 = 2;
+const SM_CYHSCROLL: i32 = 3;
 /// Bytes of the `RECT` a nonclient size calculation is handed.
 const NCCALCSIZE_CLIENT_RECT: usize = 16;
 
@@ -24,6 +26,21 @@ const NCCALCSIZE_CLIENT_RECT: usize = 16;
 fn metrics() -> FrameMetrics {
     let metric = |index| ipc::win32_gdi::system_metric_default(index).unwrap_or(0);
     FrameMetrics { frame: metric(SM_CXFRAME), dlg_frame: metric(SM_CXDLGFRAME), edge: metric(SM_CXEDGE), padded_border: metric(SM_CXPADDEDBORDER) }
+}
+
+/// # C: O(1)
+fn bars() -> ScrollBand {
+    let metric = |index| ipc::win32_gdi::system_metric_default(index).unwrap_or(0);
+    ScrollBand { cx: metric(SM_CXVSCROLL), cy: metric(SM_CYHSCROLL) }
+}
+
+/// Default `WM_NCPAINT`, in the reference order: the frame, the client edge
+/// and the size box; the menu bar; then each standard scroll bar, which the
+/// bar raster records as painted. # C: O(N_windows + N_items + frame pixels); # Sleeps: yes
+pub(crate) fn default_nc_paint(hwnd: u64) {
+    let _ = nc_paint_for_current(hwnd);
+    let _ = super::menu_raw::bar::nc_paint_for_current(hwnd);
+    super::scroll::track_live::nc_paint(hwnd);
 }
 
 /// The frame one window draws for itself: the styles left after the window
@@ -59,7 +76,10 @@ pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<()> {
     // around what is left after it, which is where the client area starts.
     let bar = super::menu_raw::bar::height_for_current(hwnd, inside.right - inside.left).max(0);
     let inside = MenuRect { top: inside.top.saturating_add(bar), ..inside };
-    client_edge_ops(inside, ex_style, &mut ops);
+    let inside = client_edge_ops(inside, ex_style, &mut ops);
+    if let Some(rect) = size_box(inside, style, ex_style, bars()) {
+        ops.push(ipc::win32_menu::draw::MenuDrawOp::Fill { rect, color: ipc::win32_gdi::SystemColor::Face });
+    }
     if ops.is_empty() { return None; }
     let window = u32::try_from(hwnd).ok()?;
     let dc = crate::nt_gdi::get_dc_ex_for_current(window,0,ipc::win32_gdi::DCX_WINDOW|ipc::win32_gdi::DCX_USESTYLE);
@@ -71,26 +91,23 @@ pub(crate) fn nc_paint_for_current(hwnd: u64) -> Option<()> {
     Some(())
 }
 
-/// Take the frame's own band off the rectangle one `WM_NCCALCSIZE` is
-/// computing. The menu bar takes its own band from the same rectangle after
-/// this, exactly as it is drawn under the frame.
-/// # C: O(N_windows + usercopy)
+/// Default `WM_NCCALCSIZE`: replace the first rectangle the message carries
+/// with the client rectangle the frame, the menu bar, the client edge and the
+/// standard scroll bars leave of it. A FALSE wParam carries a screen
+/// rectangle, where a right-to-left layout swaps the scroll-bar side.
+/// # C: O(N_windows + N_items + usercopy)
 #[inline(never)]
-pub(crate) fn nc_calc_size_for_current(hwnd: u64, lparam: u64) -> Option<()> {
+pub(crate) fn nc_calc_size_for_current(hwnd: u64, wparam: u64, lparam: u64) -> Option<()> {
     if lparam == 0 { return None; }
     let (style, ex_style, _, _) = frame_of(hwnd)?;
-    let inset = client_inset(style, ex_style, metrics());
-    if inset <= 0 { return None; }
     let mut bytes = [0u8; NCCALCSIZE_CLIENT_RECT];
     if uaccess::copy_from_user(&mut bytes, lparam).is_err() { return None; }
     let value = |index: usize| i32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
-    let (left, top, right, bottom) = (value(0), value(1), value(2), value(3));
-    // A rectangle with no room for the frame keeps the client area it has:
-    // a client rectangle turned inside out names no pixels at all.
-    let (left, top) = (left.checked_add(inset)?, top.checked_add(inset)?);
-    let (right, bottom) = (right.checked_sub(inset)?, bottom.checked_sub(inset)?);
-    if left >= right || top >= bottom { return None; }
-    for (index, value) in [left, top, right, bottom].into_iter().enumerate() {
+    let rect = MenuRect { left: value(0), top: value(1), right: value(2), bottom: value(3) };
+    let left_bar = left_scrollbar(ex_style, wparam == 0);
+    let client = default_client_rect(rect, style, ex_style, metrics(), bars(), left_bar,
+        |width| super::menu_raw::bar::height_for_current(hwnd, width));
+    for (index, value) in [client.left, client.top, client.right, client.bottom].into_iter().enumerate() {
         if uaccess::copy_to_user(lparam + index as u64 * 4, &value.to_le_bytes()).is_err() { return None; }
     }
     Some(())

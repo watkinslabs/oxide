@@ -9,6 +9,7 @@ pub const HTSIZE: i16 = 4;
 pub const HTMENU: i16 = 5;
 pub const HTHSCROLL: i16 = 6;
 pub const HTVSCROLL: i16 = 7;
+pub const HTBORDER: i16 = 18;
 
 pub const WM_NCLBUTTONDOWN: u32 = 0x00a1;
 pub const WM_SYSCOMMAND: u32 = 0x0112;

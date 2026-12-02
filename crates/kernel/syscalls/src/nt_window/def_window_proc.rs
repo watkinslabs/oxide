@@ -53,19 +53,14 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::ControlColor { message } => control_color::for_current(hwnd, message, wparam).unwrap_or(0),
         DefaultAction::SetCursor => set_cursor::for_current(hwnd, wparam, lparam),
         DefaultAction::MouseActivate => mouse_activate::for_current(hwnd, wparam, lparam),
+        // Only a visible window paints its nonclient area.
         DefaultAction::NonclientPaint => {
-            // The frame goes on before the menu bar, whose band is inside it.
-            let _ = nonclient_frame::nc_paint_for_current(hwnd);
-            let _ = menu_raw::bar::nc_paint_for_current(hwnd);
+            let visible = with_entry(|entry| entry.state.get(window).map(|record| record.style & ipc::win32_window::styles::WS_VISIBLE != 0)).flatten();
+            if visible == Some(true) { nonclient_frame::default_nc_paint(hwnd); }
             0
         }
-        DefaultAction::NonclientCalcSize => {
-            // The frame's band comes off first, then the menu bar's.
-            let _ = nonclient_frame::nc_calc_size_for_current(hwnd, lparam as u64);
-            menu_raw::bar::nc_calc_size_for_current(hwnd, lparam as u64).unwrap_or(0)
-        }
-        DefaultAction::NonclientHitTest { fallback } =>
-            menu_raw::bar::hit_test_for_current(hwnd, lparam).map_or(fallback as u64, |hit| hit as i64 as u64),
+        DefaultAction::NonclientCalcSize => { let _ = nonclient_frame::nc_calc_size_for_current(hwnd, wparam, lparam as u64); 0 }
+        DefaultAction::NonclientHitTest { fallback } => fallback as u64,
         DefaultAction::NonclientActivate { active } => { let _ = with_entry(|entry| entry.state.set_nc_active(window, active)); 1 }
         DefaultAction::Menu => menu_raw::bar::default_proc_for_current(hwnd, message, wparam, lparam).unwrap_or(0),
         DefaultAction::NcRightPress { hit } => { effects::nc_right_press(hwnd, window, hit); 0 }
@@ -99,7 +94,7 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
         DefaultAction::ResetKeyMenu => { let _ = with_entry(|entry| entry.key_menu.reset()); 0 }
         DefaultAction::SystemMenuClose => { effects::system_menu_close(hwnd, lparam); 0 }
         DefaultAction::PopupSystemMenu { x, y } => { effects::popup_system_menu(hwnd, x, y); 0 }
-        DefaultAction::ContextSystemMenu { x, y, fallback } => { effects::context_system_menu(hwnd, x, y, fallback, lparam); 0 }
+        DefaultAction::ContextSystemMenu { x, y, fallback } => { effects::context_system_menu(hwnd, x, y, fallback); 0 }
         DefaultAction::SetIcon { kind, icon, caption } => effects::set_icon(hwnd, kind, icon, caption),
         DefaultAction::LoadDragIcon { instance } => effects::load_drag_icon(instance),
         DefaultAction::Help => { effects::help(window, hwnd); 0 }
