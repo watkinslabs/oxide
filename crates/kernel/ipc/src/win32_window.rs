@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 mod compositor_pointer;
 #[path = "win32_window/presentation.rs"]
 mod presentation;
+pub use presentation::display_retirements;
 #[path = "win32_window/compositor_queue.rs"]
 mod compositor_queue;
 #[path = "win32_window/keyboard.rs"]
