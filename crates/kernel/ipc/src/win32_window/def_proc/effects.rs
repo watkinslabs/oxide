@@ -87,3 +87,32 @@ pub const fn close_item_enabled(state: u32) -> bool {
 pub const fn context_opens_system_menu(hit: i64) -> bool {
     hit == super::super::hardware::HTCAPTION as i64 || hit == super::super::nonclient_menu::HTSYSMENU as i64
 }
+
+/// The message range a nonclient right press waits over for its release.
+pub const NC_RIGHT_PRESS_FILTER: (u32, u32) = (super::super::hardware::WM_MOUSEMOVE, super::super::hardware::WM_MOUSELAST);
+
+/// How a nonclient right press's wait ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RightPressEnd {
+    /// The right button came up over `hit`, at this screen point.
+    Released { hit: i64, point: (i32, i32) },
+    /// The wait retrieved WM_QUIT; the press's own hit stands.
+    Quit { point: (i32, i32) },
+    /// The wait was interrupted before any release: nothing is sent.
+    Interrupted,
+}
+
+/// Whether one retrieved message ends a nonclient right press's wait.
+/// # C: O(1)
+pub const fn right_press_released(message: u32) -> bool { message == super::super::WM_RBUTTONUP }
+
+/// The WM_CONTEXTMENU screen point a nonclient right press over `press_hit`
+/// ends in, if any: the release must still be over the caption or the
+/// system-menu box; a quit keeps the press's own hit. # C: O(1)
+pub const fn right_press_context(press_hit: i64, end: RightPressEnd) -> Option<(i32, i32)> {
+    match end {
+        RightPressEnd::Released { hit, point } => if context_opens_system_menu(hit) { Some(point) } else { None },
+        RightPressEnd::Quit { point } => if context_opens_system_menu(press_hit) { Some(point) } else { None },
+        RightPressEnd::Interrupted => None,
+    }
+}

@@ -49,6 +49,10 @@ pub enum DefaultAction {
     /// WM_NCMOUSEMOVE over a standard bar, or WM_NCMOUSELEAVE: the scroll
     /// tracker's nonclient hover event for each named bar.
     ScrollHover { horizontal: bool, vertical: bool, leave: bool },
+    /// WM_NCRBUTTONDOWN on the caption or the system-menu box: capture the
+    /// pointer, wait for the right button to come up, then send WM_CONTEXTMENU
+    /// if the release is over one of the two as well (`effects::right_press_context`).
+    NcRightPress { hit: i64 },
     /// WM_SYSCOMMAND SC_HSCROLL/SC_VSCROLL: modal tracking of standard `bar`
     /// from the screen point in lParam.
     TrackScroll { bar: i32 },
@@ -142,6 +146,8 @@ impl WindowManager {
             scroll_track::WM_NCMOUSELEAVE => ScrollHover { horizontal: record.style & super::styles::WS_HSCROLL != 0,
                 vertical: record.style & super::styles::WS_VSCROLL != 0, leave: true },
             nc::WM_NCLBUTTONDOWN | nc::WM_KEYDOWN | nc::WM_KEYUP | nc::WM_SYSKEYDOWN | nc::WM_SYSKEYUP | nc::WM_SYSCHAR => Menu,
+            WM_NCRBUTTONDOWN => if effects::context_opens_system_menu(wparam as u32 as i32 as i64) {
+                NcRightPress { hit: wparam as u32 as i32 as i64 } } else { Return(0) },
             nc::WM_SYSCOMMAND => self.sys_command(id, record.style, wparam),
             WM_SETTEXT => SetText,
             WM_GETTEXT => GetText,
@@ -224,7 +230,7 @@ impl WindowManager {
     /// HTNOWHERE outside the window rectangle; inside it, HTCLIENT over the
     /// client area, the standard scroll bars' codes over them, else HTCLIENT.
     /// # C: O(N_windows)
-    fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
+    pub fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
         let x = lparam as u64 as u16 as i16 as i32;
         let y = (lparam as u64 >> 16) as u16 as i16 as i32;
         let Some(origin) = self.client_screen_origin(id).ok() else { return HTNOWHERE as i64; };
