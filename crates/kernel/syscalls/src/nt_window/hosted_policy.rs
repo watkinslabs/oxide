@@ -26,3 +26,5 @@ pub(crate) mod internal_message;
 pub(crate) mod style_long;
 #[path = "activation.rs"]
 pub(crate) mod activation;
+/// Activation offers its CBT codes through the window-procedure owner.
+pub(crate) use crate::nt_window_winproc_contract as winproc;

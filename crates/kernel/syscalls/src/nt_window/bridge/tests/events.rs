@@ -448,18 +448,17 @@ fn a_desktop_click_becomes_a_button_down_and_up_on_the_window_queue() {
     assert_eq!(messages, alloc::vec![gui::WM_MOUSEMOVE, gui::WM_LBUTTONDOWN, gui::WM_LBUTTONUP]);
 }
 
-/// The desktop reports focus on the top-level window; activation and keyboard
-/// focus are what the application observes.
+/// The desktop reports focus on the top-level window; the window's own thread
+/// activates it (`activation::flow::display_focus`, with its send sequence in
+/// `tests/activation_flow.rs`), and keys then land on the focus.
 #[test]
-fn a_desktop_focus_report_activates_the_window_and_gives_it_the_keyboard() {
+fn a_desktop_focus_report_reaches_the_windows_thread_and_keys_follow_the_focus() {
     let (mut state, id) = state();
-    assert!(deliver(&mut state, &event(Opcode::Focus, id, words(&[1]))));
-    assert_eq!(state.active_window(), Some(id));
-    assert_eq!(state.focused(), Some(id));
-    let messages: Vec<u32> = core::iter::from_fn(|| next(&mut state)).map(|message| message.message).collect();
-    assert!(messages.contains(&0x0006), "activation must reach the window: {messages:?}");
-    assert!(messages.contains(&gui::WM_SETFOCUS), "keyboard focus must reach the window: {messages:?}");
-    // A key report then lands on that window as a Windows key message.
+    let mut sent = crate::nt_window::send::Queue::new();
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut sent, &event(Opcode::Focus, id, words(&[1])), |_, _, _, _, _, _, _| false));
+    assert_eq!(sent.queued(17), alloc::vec![(id.raw() as u64, crate::nt_window::internal_message::WM_WINE_DISPLAY_FOCUS, 1, 0)]);
+    state.set_active(Some(id)).unwrap();
+    state.set_focus(17, Some(id)).unwrap();
     let key = event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]));
     assert!(deliver(&mut state, &key));
     assert_eq!(next(&mut state).map(|message| (message.message, message.wparam)), Some((gui::WM_KEYDOWN, 0x41)));

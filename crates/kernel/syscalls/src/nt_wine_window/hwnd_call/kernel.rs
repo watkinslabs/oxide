@@ -1,5 +1,5 @@
 //! Kernel binding: resolve the HWND snapshot from the calling process's GUI owner.
-use super::{answer, Answer, GET_DIALOG_INFO, GET_MDI_CLIENT_INFO, ORDINAL};
+use super::{answer, Answer, ACTIVATE_OTHER_WINDOW, GET_DIALOG_INFO, GET_MDI_CLIENT_INFO, ORDINAL, SET_FOREGROUND_WINDOW_INTERNAL};
 
 /// Report what the two window-state pointers answer, bounded. A dialog reads
 /// its own state back immediately after creation and stores through the
@@ -20,6 +20,12 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     if ordinal != ORDINAL { return None; }
     let [hwnd, code, ..] = args else { return Some(0); };
     let code = *code as u32;
+    // The two action codes run through the activation owner.
+    match code {
+        ACTIVATE_OTHER_WINDOW => { crate::nt_window::activation::activate_other_window_for_current(*hwnd); return Some(0); }
+        SET_FOREGROUND_WINDOW_INTERNAL => return Some(u64::from(crate::nt_window::activation::set_foreground_internal(*hwnd))),
+        _ => {}
+    }
     let window = crate::nt_window::hwnd_snapshot_for_current(*hwnd);
     Some(match answer(code, *hwnd, window) {
         Answer::Value(value) => { trace_state_answer(code, *hwnd, value); value }

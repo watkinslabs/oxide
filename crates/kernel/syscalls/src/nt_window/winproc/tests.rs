@@ -6,6 +6,7 @@
 //! - `params.rs`   — call header, flavours, payload and reply split.
 //! - `result.rs`   — reply copy-back.
 //! - `hook.rs`     — hook record layout.
+//! - `cbt.rs`      — CBT records, copy-back and veto.
 #[path = "tests/support.rs"]
 mod support;
 #[path = "tests/coverage.rs"]
@@ -20,3 +21,5 @@ mod params;
 mod result;
 #[path = "tests/hook.rs"]
 mod hook;
+#[path = "tests/cbt.rs"]
+mod cbt;

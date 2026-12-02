@@ -61,8 +61,9 @@ fn a_disabled_window_gives_up_the_focus() {
     windows.set_focus(1, Some(id)).unwrap();
     assert_eq!(windows.focused(), Some(id));
     let outcome = windows.enable_window(id, false).unwrap();
-    assert!(outcome.clear_focus);
-    assert_eq!(windows.focused(), None);
+    assert!(outcome.clear_focus, "the caller owes SetFocus(0)");
+    assert_eq!(windows.focused(), Some(id), "the record edit leaves the sent SetFocus(0) to its caller");
+    windows.set_focus(1, None).unwrap();
     // Re-enabling does not hand the focus back.
     assert!(!windows.enable_window(id, true).unwrap().clear_focus);
     assert_eq!(windows.focused(), None);

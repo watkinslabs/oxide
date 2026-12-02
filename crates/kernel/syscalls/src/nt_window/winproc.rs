@@ -11,6 +11,7 @@
 //! - `params.rs` — `win_proc_params`, procedure flavours, payload and reply split.
 //! - `result.rs` — reply copy-back into the caller's lParam.
 //! - `hook.rs`   — `win_hook_params` and the procedure-hook records.
+//! - `cbt.rs`    — `WH_CBT` codes, records, copy-back and veto.
 //! - `kernel.rs` — live call: window snapshot, hooks, callback, usercopy (target-gated).
 //! - `tests/`    — sizing coverage, packing, header, copy-back and hook layouts.
 
@@ -28,11 +29,13 @@ pub(crate) mod params;
 pub(crate) mod result;
 #[path = "winproc/hook.rs"]
 pub(crate) mod hook;
+#[path = "winproc/cbt.rs"]
+pub(crate) mod cbt;
 #[cfg(target_os = "oxide-kernel")]
 #[path = "winproc/kernel.rs"]
 mod kernel;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use kernel::{call_hook, call_timer_proc, call_window_proc, call_window_proc_header, dispatch_message, window_call_header};
+pub(crate) use kernel::{call_cbt, call_hook, call_timer_proc, call_window_proc, call_window_proc_header, dispatch_message, window_call_header};
 
 pub(crate) use memory::LParam;
 #[cfg(any(test, target_os = "oxide-kernel"))]

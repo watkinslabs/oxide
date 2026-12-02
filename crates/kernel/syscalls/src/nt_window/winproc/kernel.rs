@@ -8,6 +8,8 @@ use ipc::win32_hook::HookThread;
 use ipc::win32_window::WinProcSlot;
 use crate::nt_user_callback::{sync, NT_USER_CALL_WIN_PROC, NT_USER_CALL_WINDOWS_HOOK};
 use super::hook::{self, HookCall};
+use super::cbt::{self, CbtParam};
+use ipc::win32_hook::WH_CBT;
 use super::memory::{LParam, Memory, View};
 use super::pack::{self, Extra, Packed};
 use super::params::{self, Params, Proc};
@@ -87,16 +89,54 @@ fn caller(task: &sched::Task) -> HookThread {
     HookThread { thread: task.tid as u64, process: task.thread_group.leader_pid().tid as u64 }
 }
 
+/// Run one hook through the client's hook callback and answer its result
+/// with at most `reply_size` bytes of the reply that follow it.
+/// # C: O(payload + reply) plus the callback; # Sleeps: yes
+fn hook_callback(call: &HookCall<'_>, record: &[u8], message: &[u8], reply_size: usize) -> (u64, Vec<u8>) {
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return (0, Vec::new()); };
+    let Some(_depth) = Depth::enter(task.nt_thread_info.hook_depth(), hook::admit_hook) else { return (0, Vec::new()); };
+    let Some(payload) = hook::payload(call, record, message) else { return (0, Vec::new()); };
+    let Ok(reply) = sync::call(sync::Entry::Dispatcher { id: NT_USER_CALL_WINDOWS_HOOK }, &payload) else { return (0, Vec::new()); };
+    let Some(mut bytes) = sync::read_reply(&reply, LRESULT_BYTES.saturating_add(reply_size)) else { return (0, Vec::new()); };
+    let (result, rest) = { let (result, rest) = params::split_reply(reply.status, &bytes); (result, rest.len()) };
+    let start = bytes.len() - rest;
+    bytes.drain(..start);
+    (result, bytes)
+}
+
 /// Run one hook through the client's hook callback and answer its result.
 /// `record` and `message` travel after the module name (`hook::payload`).
 /// # C: O(payload) plus the callback; # Sleeps: yes
 /// # Ctx: NT syscall work fn, no GUI lock held
-pub(crate) fn call_hook(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> u64 {
-    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return 0; };
-    let Some(_depth) = Depth::enter(task.nt_thread_info.hook_depth(), hook::admit_hook) else { return 0; };
-    let Some(payload) = hook::payload(call, record, message) else { return 0; };
-    let Ok(reply) = sync::call(sync::Entry::Dispatcher { id: NT_USER_CALL_WINDOWS_HOOK }, &payload) else { return 0; };
-    sync::read_reply(&reply, LRESULT_BYTES).map_or(0, |bytes| params::split_reply(reply.status, &bytes).0)
+pub(crate) fn call_hook(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> u64 { hook_callback(call, record, message, 0).0 }
+
+/// Offer one operation to the calling thread's `WH_CBT` chain: the first hook
+/// runs (`CallNextHookEx` continues the walk) and answers whether it vetoed.
+/// A `Record` lParam is copied back when the reply returns it whole.
+/// # C: O(N_hooks + payload) plus the callback; # Sleeps: yes
+/// # Ctx: NT syscall work fn, no GUI lock held
+pub(crate) fn call_cbt(code: i32, wparam: u64, param: CbtParam<'_>) -> bool {
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
+    let Some((first, lease)) = crate::nt_window::hook_start_chain(WH_CBT, caller(&task)) else { return false; };
+    let mut call = HookCall { proc: first.proc_address, handle: first.handle as u64, id: WH_CBT, code, wparam, lparam: 0,
+        prev_unicode: true, next_unicode: first.unicode, module: &first.module };
+    let result = match param {
+        CbtParam::Value(lparam) => { call.lparam = lparam; call_hook(&call, &[], &[]) }
+        CbtParam::Record(record) => {
+            // One byte past the record shows a longer reply as one.
+            let (result, reply) = hook_callback(&call, record, &[], record.len() + 1);
+            if cbt::record_returned(LRESULT_BYTES + reply.len(), record.len()) { record.copy_from_slice(&reply); }
+            result
+        }
+        CbtParam::Create(create_struct) => {
+            let (mut mem, lparam) = View::new(User, LParam::Kernel(create_struct));
+            let packed = message_size(&mut mem, WM_CREATE, 0, lparam, true, false, |_| 0)
+                .and_then(|sizes| pack::pack(&mut mem, sizes.packed, WM_CREATE, 0, lparam, false));
+            packed.map_or(0, |packed| call_hook(&call, &[], &packed.bytes))
+        }
+    };
+    crate::nt_window::hook_finish_chain(lease);
+    cbt::vetoed(result)
 }
 
 /// One procedure hook (`WH_CALLWNDPROC`/`RET`): the first hook of the

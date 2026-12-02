@@ -15,12 +15,9 @@ const WM_WINDOWPOSCHANGED:u32=0x0047;
 const WM_NCCALCSIZE:u32=0x0083;
 /// `WM_NCCALCSIZE` of a reposition carries the three-rectangle parameter block.
 const NCCALCSIZE_VALID:u64=1;
-const NOACTIVATE:u32=0x0010;
 const FRAMECHANGED:u32=0x0020;
-const HIDE:u32=0x0080;
 const NOCLIENTSIZE:u32=0x0800;
 const NOCLIENTMOVE:u32=0x1000;
-const WS_CHILD:u32=0x4000_0000;
 const WS_EX_TOPMOST:u32=0x0008;
 /// Nesting bound on transactions in flight per process.
 const MAX_IN_FLIGHT:usize=64;
@@ -129,6 +126,8 @@ fn run(request:Request,compositor:bool)->u64 {
         }
     }
     if !client_area(&mut t)||!commit(&mut t){return 0;}
+    activate(&t);
+    if !alive(t.request.hwnd){return 1;}
     changed(&t);1
 }
 
@@ -184,9 +183,7 @@ fn commit(t:&mut Transaction)->bool {
     if (client.left,client.top)!=(t.old_client.left,t.old_client.top){t.request.flags&=!NOCLIENTMOVE;}
     if (client.right as i64-client.left as i64,client.bottom as i64-client.top as i64)
         !=(t.old_client.right as i64-t.old_client.left as i64,t.old_client.bottom as i64-t.old_client.top as i64){t.request.flags&=!NOCLIENTSIZE;}
-    let Some(Some((wait,activate,stack)))=with_entry(|entry|{
-        let record=entry.state.get(id)?;
-        let activate=t.request.flags&(NOACTIVATE|HIDE)==0&&record.style&WS_CHILD==0;
+    let Some(Some((wait,stack)))=with_entry(|entry|{
         let change=WindowPosition {window:id,rect:t.request.rect,client:t.client,order,visible:t.request.visible,flags:t.request.flags};
         entry.state.apply_position_preserving(cur.tid as u64,change,t.valid).ok()?;
         let mut stack=alloc::vec::Vec::new();
@@ -199,10 +196,8 @@ fn commit(t:&mut Transaction)->bool {
                 stack.push((sibling.raw() as u64,insertion));previous=Some(sibling.raw() as u64);
             }
         }
-        Some((Arc::clone(&entry.wait),activate,stack))
+        Some((Arc::clone(&entry.wait),stack))
     })else{return false;};
-    // Activation or a hide changed the active window inside the commit.
-    super::super::activation::sync_current();
     super::trace::position(b"commit",&t.request,t.token,t.client.as_ref().unwrap_or(&t.request.rect),1);
     wait.wake_all();
     // The position is committed: the display must learn the new geometry
@@ -212,8 +207,20 @@ fn commit(t:&mut Transaction)->bool {
     if !compositor_origin(t.token)&&bridge::publish_geometry_current(t.request.hwnd).is_err(){return false;}
     if t.request.visible.is_some()&&bridge::publish_visibility_current(t.request.hwnd).is_err(){return false;}
     for (hwnd,insertion) in stack {if bridge::publish_position_current(hwnd,Some(insertion),false).is_err(){return false;}}
-    if activate&&bridge::publish_position_current(t.request.hwnd,None,true).is_err(){return false;}
     true
+}
+
+/// The committed position's activation: WM_CHILDACTIVATE to a pure child,
+/// the foreground to any other window. # Sleeps: yes
+fn activate(t:&Transaction) {
+    use super::super::activation::flow::{position_activation,PositionActivation,WM_CHILDACTIVATE};
+    let Some(id)=u32::try_from(t.request.hwnd).ok().and_then(WindowId::from_raw) else{return;};
+    let Some(Some(style))=with_entry(|e|e.state.get(id).map(|r|r.style)) else{return;};
+    match position_activation(t.request.flags,style) {
+        PositionActivation::Nothing=>{}
+        PositionActivation::ChildActivate=>{let _=super::super::send::send_for_current(t.request.hwnd,WM_CHILDACTIVATE,0,0);}
+        PositionActivation::Foreground=>{let _=super::super::activation::set_foreground_window(t.request.hwnd);}
+    }
 }
 
 /// WM_WINDOWPOSCHANGED with the committed position; its default turns into

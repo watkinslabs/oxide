@@ -7,7 +7,8 @@
 //! Module manifest: `create/nccalcsize.rs` — the creation-time `WM_NCCALCSIZE`.
 
 use super::*;
-use super::winproc::{call_window_proc, CallKind, LParam};
+use super::winproc::{self, call_window_proc, CallKind, LParam};
+use super::winproc::cbt::{CbtParam, HCBT_CREATEWND};
 use super::create_lifecycle::{after_create, after_nc_create, serialize_create_struct, CreateTransition};
 
 #[path = "create/nccalcsize.rs"]
@@ -102,6 +103,14 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     // A class registered without a window procedure has nothing to run the
     // creation messages on, so the window can never be completed.
     if wndproc == 0 { reject(b"no-wndproc", hwnd, 0); destroy::abandon_for_current(hwnd); return failure; }
+    // The CBT hook sees the window before any message; its veto frees the
+    // handle without one.
+    let mut create_struct = serialize_create_struct(params);
+    if winproc::call_cbt(HCBT_CREATEWND, hwnd, CbtParam::Create(&mut create_struct)) {
+        reject(b"cbt-veto", hwnd, 0);
+        if let Some(window) = valid_window(hwnd) { destroy::discard_for_current(window); }
+        return failure;
+    }
     // The placement's normal rectangle starts as the requested one; a sizable
     // or overlapped window's size is clamped to its WM_GETMINMAXINFO tracking
     // limits, the first message it receives.
@@ -125,7 +134,6 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     // An overlapped window is told its size by its first show, every other
     // window by creation itself.
     let need_size = with_state(|state| state.mark_need_size(window)).unwrap_or(false);
-    let mut create_struct = serialize_create_struct(params);
     let nc_create = call_window_proc(hwnd, WM_NCCREATE, 0, LParam::Kernel(&mut create_struct), CallKind::SENT);
     if after_nc_create(nc_create) == CreateTransition::Reject || !alive(hwnd) {
         // The application's own procedure refused the window; the

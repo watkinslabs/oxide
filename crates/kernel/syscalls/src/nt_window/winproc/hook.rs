@@ -18,8 +18,8 @@ pub(crate) struct HookCall<'a> {
 }
 
 /// The callback payload. `record` is the lParam record copied after the
-/// module name; `message` the packed message after it, carried only with a
-/// record, in which case the receiver points lParam at the copied record.
+/// module name and `message` the packed message after it; the receiver points
+/// lParam at the first of them. HCBT_CREATEWND carries a message alone.
 /// # C: O(module + record + message)
 pub(crate) fn payload(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     let module = call.module.iter().position(|unit| *unit == 0).map_or(call.module, |end| &call.module[..end]);
@@ -28,10 +28,10 @@ pub(crate) fn payload(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> Opt
     if !record.is_empty() {
         record_at = align(size);
         size = record_at.checked_add(record.len())?;
-        if !message.is_empty() {
-            message_at = align(size);
-            size = message_at.checked_add(message.len())?;
-        }
+    }
+    if !message.is_empty() {
+        message_at = align(size);
+        size = message_at.checked_add(message.len())?;
     }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).ok()?;
@@ -46,7 +46,7 @@ pub(crate) fn payload(call: &HookCall<'_>, record: &[u8], message: &[u8]) -> Opt
     put(&mut bytes, HOOK_NEXT_UNICODE, &(call.next_unicode as u32).to_le_bytes());
     for (index, unit) in module.iter().enumerate() { put(&mut bytes, HOOK_MODULE + index * 2, &unit.to_le_bytes()); }
     if !record.is_empty() { bytes[record_at..record_at + record.len()].copy_from_slice(record); }
-    if record_at != 0 && !message.is_empty() { bytes[message_at..].copy_from_slice(message); }
+    if !message.is_empty() { bytes[message_at..].copy_from_slice(message); }
     Some(bytes)
 }
 

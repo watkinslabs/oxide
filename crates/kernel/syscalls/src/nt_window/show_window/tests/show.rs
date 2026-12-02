@@ -14,10 +14,12 @@ const MAXIMIZED: MinMaxInfo = MinMaxInfo { reserved: (0, 0), max_size: (1032, 74
 #[derive(Debug, PartialEq, Eq)]
 enum Call { Send(u32, u64), Pos(WindowRect, u32), Event(u32), ActivateOther, Size, Focus(u64), MinMax }
 
-struct Host { w: WindowManager, log: Vec<Call>, query_open: u64, startup: Option<u32>, focus: Option<u64>, active: Option<u64> }
+struct Host { w: WindowManager, log: Vec<Call>, query_open: u64, startup: Option<u32>, focus: Option<u64>, active: Option<u64>,
+    /// HCBT_MINMAX offers, and whether the CBT hook vetoes them.
+    cbt: Vec<(u64, u32)>, cbt_veto: bool }
 
 impl Host {
-    fn new() -> Self { Self { w: WindowManager::new(), log: Vec::new(), query_open: 1, startup: None, focus: None, active: None } }
+    fn new() -> Self { Self { w: WindowManager::new(), log: Vec::new(), query_open: 1, startup: None, focus: None, active: None, cbt: Vec::new(), cbt_veto: false } }
     fn window(&mut self, parent: Option<WindowId>, style: u32) -> u64 {
         let id = self.w.create(TID, parent, 0x1000).unwrap();
         self.w.set_window_styles(id, style, 0).unwrap();
@@ -67,6 +69,7 @@ impl ShowHost for Host {
     fn take_need_size(&mut self, hwnd: u64) -> bool { self.w.take_need_size(Self::id(hwnd)) }
     fn send_size(&mut self, _: u64) { self.log.push(Call::Size); }
     fn is_root(&mut self, hwnd: u64) -> bool { self.w.get(Self::id(hwnd)).unwrap().parent.is_none() }
+    fn cbt_minmax(&mut self, hwnd: u64, cmd: u32) -> bool { self.cbt.push((hwnd, cmd)); self.cbt_veto }
 }
 
 const MAX_RECT: WindowRect = WindowRect { left: -4, top: -4, right: 1028, bottom: 744 };
@@ -243,4 +246,21 @@ fn minimizing_a_hidden_window_shows_it_with_a_state_change_and_no_showwindow_mes
     assert!(!show_window(&mut h, hwnd, SW_SHOWMINIMIZED));
     assert!(!h.log.iter().any(|c| matches!(c, Call::Send(WM_SHOWWINDOW, _))), "a state change carries the show");
     assert_ne!(h.style_of(hwnd) & WS_VISIBLE, 0);
+}
+
+#[test]
+fn the_cbt_hook_is_offered_every_min_max_and_its_veto_changes_nothing() {
+    let mut h = Host::new();
+    let hwnd = h.window(None, OVERLAPPED | WS_VISIBLE);
+    h.cbt_veto = true;
+    let mut rect = NORMAL;
+    assert_eq!(window_min_maximize(&mut h, hwnd, SW_MAXIMIZE, &mut rect), SWP_NOSIZE | SWP_NOMOVE);
+    assert_eq!(h.cbt, vec![(hwnd, SW_MAXIMIZE)]);
+    assert_eq!(h.style_of(hwnd) & (WS_MAXIMIZE | WS_MINIMIZE), 0, "a vetoed maximize leaves the style");
+    assert!(h.log.is_empty(), "no WM_GETMINMAXINFO after a veto: {:?}", h.log);
+    assert_eq!(rect, NORMAL);
+    h.cbt_veto = false;
+    window_min_maximize(&mut h, hwnd, SW_MINIMIZE, &mut rect);
+    assert_eq!(h.cbt[1], (hwnd, SW_MINIMIZE));
+    assert_ne!(h.style_of(hwnd) & WS_MINIMIZE, 0);
 }

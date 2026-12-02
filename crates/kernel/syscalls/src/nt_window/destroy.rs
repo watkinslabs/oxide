@@ -3,7 +3,8 @@
 // then to its children; `WM_NCDESTROY` to every window after its own
 // children; the canonical release (`release.rs`) follows.
 use super::*;
-use super::winproc::{call_window_proc, CallKind, LParam};
+use super::winproc::{self, call_window_proc, CallKind, LParam};
+use super::winproc::cbt::{CbtParam, HCBT_DESTROYWND};
 use ipc::win32_window::{WindowError, WindowId};
 
 const WM_DESTROY: u32 = 0x0002;
@@ -17,6 +18,28 @@ fn reserve(window: WindowId) -> Result<bool, WindowError> {
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).ok_or(WindowError::NoSuchWindow)?;
     entry.state.begin_destroy(cur.tid as u64, window)
+}
+
+/// Whether `window` belongs to the calling thread; `None` when it is no window.
+/// # C: O(processes + windows)
+fn owned_by_caller(window: WindowId) -> Option<bool> {
+    let cur = sched::live::current()?;
+    let entries = GUI.lock();
+    let record = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?.state.get(window)?;
+    Some(record.owner_tid == cur.tid as u64)
+}
+
+/// Whether `window` is the calling process's active window. # C: O(processes)
+fn is_active(window: WindowId) -> bool {
+    let Some(cur) = sched::live::current() else { return false; };
+    GUI.lock().iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
+        .is_some_and(|entry| entry.state.active_window() == Some(window))
+}
+
+/// Release a window whose creation the CBT hook refused: no message at all.
+/// # C: O(windows²)
+pub(super) fn discard_for_current(window: WindowId) {
+    if reserve(window) == Ok(true) { release::destroy_subtree_for_current(window); }
 }
 
 /// One subtree order, taken from the canonical owner. # C: O(processes + windows²)
@@ -54,6 +77,13 @@ fn finish(window: WindowId) {
 /// # Ctx: NT syscall work fn, no GUI lock held
 pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     let Some(window) = valid_window(hwnd) else { return STATUS_INVALID_HANDLE; };
+    match owned_by_caller(window) {
+        Some(true) => {}
+        Some(false) => return STATUS_ACCESS_DENIED,
+        None => return STATUS_INVALID_HANDLE,
+    }
+    // The CBT hook may veto the destruction before anything happens to it.
+    if winproc::call_cbt(HCBT_DESTROYWND, window.raw() as u64, CbtParam::Value(0)) { return STATUS_ACCESS_DENIED; }
     match reserve(window) {
         Ok(true) => {}
         Ok(false) => return STATUS_SUCCESS,
@@ -62,7 +92,11 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     }
     // The window first, then each child; a procedure can create or destroy
     // windows, so each is checked when its turn comes.
-    for id in order(window, false) { send_destroy_message(id, WM_DESTROY); }
+    for id in order(window, false) {
+        // An active window hands activation on before it hears WM_DESTROY.
+        if is_active(id) { activation::activate_other_window_for_current(u64::from(id.raw())); }
+        send_destroy_message(id, WM_DESTROY);
+    }
     finish(window);
     STATUS_SUCCESS
 }

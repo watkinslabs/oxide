@@ -110,7 +110,7 @@ pub(crate) fn styles_for_current(hwnd: u64) -> Option<(u32, u32)> {
 pub(crate) fn foreground_window() -> u64 {
     let entries = GUI.lock();
     entries.iter().find(|entry| entry.foreground)
-        .and_then(|entry| entry.state.focused().or(entry.state.active_window()))
+        .and_then(|entry| entry.state.active_window())
         .map_or(0, |window| window.raw() as u64)
 }
 
