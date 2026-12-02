@@ -10,7 +10,7 @@ const CX: i32 = 17;
 const DPI: u32 = 96;
 const SBS_VERT: u32 = 1;
 
-fn info(pos: i32) -> ScrollInfo { ScrollInfo { cb_size: SCROLLINFO_BYTES as u32, mask: SIF_ALL, min: 0, max: 100, page: 10, pos, track_pos: 0 } }
+fn info(pos: i32) -> ScrollInfo { ScrollInfo { cb_size: SCROLLINFO_BYTES as u32, mask: SIF_ALL, min: 0, max: 100, page: 40, pos, track_pos: 0 } }
 
 /// A vertical control 17x200 at (10,20) in a parent whose client starts at screen (104,80).
 fn control() -> (WindowManager, WindowId) {
@@ -33,7 +33,7 @@ fn a_control_reports_its_window_rectangle_on_screen_and_the_thumb_extent() {
     let got = w.scroll_bar_info(bar, SB_CTL, CX, CX, DPI).unwrap();
     assert_eq!(got.rect, WindowRect { left: 114, top: 100, right: 131, bottom: 300 });
     // dxyLineButton is the thumb's extent, and the bottom is top plus it.
-    assert_eq!((got.thumb_size, got.thumb_top, got.thumb_bottom), (17, 17, 34));
+    assert_eq!((got.thumb_size, got.thumb_top, got.thumb_bottom), (66, 17, 83));
     assert_eq!(got.states, [0, 0, 0x8000, 0, 0, 0], "at the minimum the page-up region is invisible");
 }
 
@@ -67,6 +67,7 @@ fn a_standard_bar_is_placed_beside_the_client_area_on_screen() {
     assert_eq!(got.rect, WindowRect { left: 379, top: 80, right: 396, bottom: 446 });
     assert_eq!(got.states[0], 0);
     let _ = w.scroll_track_event(id, SB_VERT, ScrollEvent::ButtonDown, (290, 40), CX, CX, DPI).unwrap();
+    assert_eq!(w.scroll_bar_info(id, SB_VERT, CX, CX, DPI).unwrap().states[1], 0, "not pressed before the capture is held");
     w.set_capture(TID, id).unwrap();
     let parts = w.scroll_bar_info(id, SB_VERT, CX, CX, DPI).unwrap().states;
     assert_eq!(parts[1], STATE_SYSTEM_PRESSED, "the pressed top arrow of the tracked vertical bar");

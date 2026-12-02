@@ -53,6 +53,9 @@ pub(crate) mod control_proc;
 pub(crate) mod control_input;
 
 #[cfg(target_os = "oxide-kernel")]
+#[path = "scroll/control_set.rs"]
+pub(crate) mod control_set;
+#[cfg(target_os = "oxide-kernel")]
 #[path = "scroll/control_query.rs"]
 pub(crate) mod control_query;
 

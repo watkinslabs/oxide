@@ -84,7 +84,7 @@ pub(crate) fn note_painted(hwnd: u64, bar: i32) {
 
 /// Store the arrow-disable flags; a request that changes nothing reports so.
 /// # C: O(N_windows); # Sleeps: yes
-fn enable(hwnd: u64, bar: i32, flags: u32) -> u64 {
+pub(crate) fn enable(hwnd: u64, bar: i32, flags: u32) -> u64 {
     let other_matched = if bar == ipc::win32_window::SB_BOTH {
         let matched = stored_flags(hwnd, SB_VERT) == Some(flags);
         if !store_flags(hwnd, SB_VERT, flags) { return 0; }
