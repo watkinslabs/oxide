@@ -37,7 +37,7 @@ pub(crate) fn register_class(args: SyscallArgs) -> u64 {
         style: fields.style, background: fields.background, cursor: fields.cursor, icon: fields.icon,
         icon_sm: fields.icon_sm, module: fields.instance, menu_name, builtin: args.a4 != 0,
         ..ipc::win32_window::ClassRegistration::new(&name, fields.wndproc) }).unwrap_or(0);
-    wine_window_diag! { klog::write_raw(b"[WINDOWS-PE-WINE-CLASS] result="); klog::write_hex_u64(result); klog::write_raw(b" wndproc="); klog::write_hex_u64(fields.wndproc);
+    #[cfg(feature = "debug-wintrace")] { klog::write_raw(b"[WINDOWS-PE-WINE-CLASS] result="); klog::write_hex_u64(result); klog::write_raw(b" wndproc="); klog::write_hex_u64(fields.wndproc);
         klog::write_raw(b" instance="); klog::write_hex_u64(fields.instance);
         klog::write_raw(b" menu-name="); klog::write_hex_u64(menu_name); klog::write_raw(b"\n"); }
     result

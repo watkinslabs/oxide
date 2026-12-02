@@ -41,16 +41,19 @@ fn parent_client_origin(state: &WindowManager, record: gui::WindowRecord) -> (i3
 /// bytes that reach the desktop. Bounded, because a name is published on every
 /// title change and a burst must not become the log.
 /// # C: O(reported bytes)
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_title(hwnd: u64, units: usize, title: &[u8]) {
-    const MAX_REPORTED_TITLES: u32 = 64;
-    static REPORTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-    if REPORTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= MAX_REPORTED_TITLES { return; }
-    klog::write_raw(b"[WINDOWS-TITLE] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" units="); klog::write_hex_u64(units as u64);
-    klog::write_raw(b" bytes="); klog::write_hex_u64(title.len() as u64);
-    klog::write_raw(b" text=");
-    for byte in title.iter().take(48) { klog::write_raw(&[if byte.is_ascii_graphic() || *byte == b' ' { *byte } else { b'.' }]); }
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        const MAX_REPORTED_TITLES: u32 = 64;
+        static REPORTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if REPORTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= MAX_REPORTED_TITLES { return; }
+        klog::write_raw(b"[WINDOWS-TITLE] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" units="); klog::write_hex_u64(units as u64);
+        klog::write_raw(b" bytes="); klog::write_hex_u64(title.len() as u64);
+        klog::write_raw(b" text=");
+        for byte in title.iter().take(48) { klog::write_raw(&[if byte.is_ascii_graphic() || *byte == b' ' { *byte } else { b'.' }]); }
+        klog::write_raw(b"\n");
+    }
 }
 
 /// Owned copy; caller releases GUI lock before encoding or transport. # C: O(windows + title)

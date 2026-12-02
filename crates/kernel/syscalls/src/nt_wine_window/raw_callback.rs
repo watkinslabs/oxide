@@ -2,6 +2,7 @@
 
 use super::*;
 /// Message-call traces one boot emits before the marker goes quiet.
+#[cfg(feature = "debug-wintrace")]
 const MESSAGE_CALL_TRACES: u32 = 64;
 
 /// Deliver one MSG through the registered window procedure.
@@ -17,11 +18,13 @@ pub(super) fn dispatch_message(pointer: u64) -> u64 {
     // Every DispatchMessage, not only the ones that fail. A message retrieved
     // by the loop but never dispatched leaves no trace at all otherwise, and
     // that is indistinguishable from one dispatched and ignored.
-    klog::write_raw(b"[WINDOWS-DISPATCH] hwnd=");
-    klog::write_hex_u64(hwnd);
-    klog::write_raw(b" msg=");
-    klog::write_hex_u64(message as u64);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        klog::write_raw(b"[WINDOWS-DISPATCH] hwnd=");
+        klog::write_hex_u64(hwnd);
+        klog::write_raw(b" msg=");
+        klog::write_hex_u64(message as u64);
+        klog::write_raw(b"\n");
+    }
     if !ipc::win32_window::dispatches_to_window_proc(message) { return STATUS_SUCCESS; }
     if message == WM_TIMER as u32 && lparam != 0 {
         let tick_ms = timekeeper::monotonic_ns().saturating_div(1_000_000);
@@ -45,14 +48,17 @@ pub(super) fn dispatch_message(pointer: u64) -> u64 {
 /// Which callback type DispatchMessage arrives with decides whether the window
 /// procedure is ever entered. Bounded: every console line costs milliseconds of
 /// serial time, and an unbounded per-message trace starves the pump it watches.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_message_call(hwnd: u64, message: u64, callback_type: u64) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static BUDGET: AtomicU32 = AtomicU32::new(0);
-    if BUDGET.fetch_add(1, Ordering::Relaxed) >= MESSAGE_CALL_TRACES { return; }
-    klog::write_raw(b"[WINDOWS-MESSAGE-CALL] hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" msg="); klog::write_hex_u64(message);
-    klog::write_raw(b" type="); klog::write_hex_u64(callback_type);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BUDGET: AtomicU32 = AtomicU32::new(0);
+        if BUDGET.fetch_add(1, Ordering::Relaxed) >= MESSAGE_CALL_TRACES { return; }
+        klog::write_raw(b"[WINDOWS-MESSAGE-CALL] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" msg="); klog::write_hex_u64(message);
+        klog::write_raw(b" type="); klog::write_hex_u64(callback_type);
+        klog::write_raw(b"\n");
+    }
 }
 
 /// Execute a raw NtUserMessageCall using its Wine callback selector.
