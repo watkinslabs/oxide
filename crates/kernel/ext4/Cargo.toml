@@ -17,6 +17,7 @@ fscrypt = { path = "../fscrypt" }
 fscrypt-vfs = { path = "../fscrypt-vfs" }
 crng  = { path = "../crng" }
 klog  = { path = "../../shared/klog" }
+kstrtox = { path = "../../shared/kstrtox" }
 hal   = { path = "../../arch/hal" }
 pmm   = { path = "../mm-pmm" }
 cgroup = { path = "../cgroup" }

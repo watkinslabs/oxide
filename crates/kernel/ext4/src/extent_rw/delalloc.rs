@@ -69,6 +69,7 @@ impl DelayedBlocks {
         let mut ranges = self.ranges.lock();
         for &block in holes { ranges.insert(block..block + 1); }
         let before = m.claimed_blocks.fetch_add(want, Ordering::AcqRel);
+        m.delayed_blocks.fetch_add(want, Ordering::AcqRel);
         drop(ranges);
         drop(guard);
         if before <= free && before + want > free - want { block::pagecache::wake_flusher(); }
@@ -87,6 +88,7 @@ impl DelayedBlocks {
             return Err(e);
         }
         m.claimed_blocks.fetch_sub(count, Ordering::AcqRel);
+        m.delayed_blocks.fetch_sub(count, Ordering::AcqRel);
         Ok(())
     }
 }
@@ -164,6 +166,7 @@ impl<'a> Conversion<'a> {
         let mut ranges = self.store.delayed.ranges.lock();
         for (&lo, &hi) in &candidates.0 { ranges.remove(lo..hi); }
         self.mount.claimed_blocks.fetch_sub(count, Ordering::AcqRel);
+        self.mount.delayed_blocks.fetch_sub(count, Ordering::AcqRel);
         Ok(())
     }
 }
