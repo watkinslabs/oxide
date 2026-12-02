@@ -24,13 +24,17 @@ use std::thread;
 use std::time::Duration;
 
 use vfs::inode::Inode;
-use vfs::{default_file_ops, default_inode_ops, lock_rename, mk_mode, Dentry, File,
+use vfs::{default_file_ops, default_inode_ops, lock_rename, lock_two_nondirectories, mk_mode, Dentry, File,
           FileType, InodeBuilder, InodeRef, KResult, OpenFlags};
 
 const WATCHDOG: Duration = Duration::from_secs(10);
 
 fn dir(ino: u64) -> InodeRef {
     InodeBuilder::new(ino, mk_mode(FileType::Directory, 0o755), default_inode_ops(), default_file_ops()).build()
+}
+
+fn regular(ino: u64) -> InodeRef {
+    InodeBuilder::new(ino, mk_mode(FileType::Regular, 0o644), default_inode_ops(), default_file_ops()).build()
 }
 
 mod common;
@@ -86,6 +90,24 @@ fn lock_rename_opposite_order_no_deadlock() {
         });
         let t2 = thread::spawn(move || {
             for _ in 0..5_000 { let g = lock_rename(Some(&sb2), &b2, &a2).unwrap(); drop(g); }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    });
+}
+
+#[test]
+fn lock_two_nondirectories_opposite_order_no_deadlock() {
+    let a = regular(12);
+    let b = regular(13);
+    within_watchdog("cross-order non-directory lock", move || {
+        let a2 = a.clone();
+        let b2 = b.clone();
+        let t1 = thread::spawn(move || {
+            for _ in 0..1_000 { drop(lock_two_nondirectories(&a, &b)); }
+        });
+        let t2 = thread::spawn(move || {
+            for _ in 0..1_000 { drop(lock_two_nondirectories(&b2, &a2)); }
         });
         t1.join().unwrap();
         t2.join().unwrap();

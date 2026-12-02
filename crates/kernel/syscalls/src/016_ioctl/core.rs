@@ -184,6 +184,7 @@ pub fn sys_ioctl(args: &SyscallArgs) -> i64 {
     // own operations already had their turn.
     if super::fs_unlocked_ioctl_applies(super::ioctl_file(&file)) {
         if let Some(rv) = super::fsmap::handle(&file, req, arg) { return rv; }
+        if let Some(rv) = super::move_extent::handle(&file, &fdt, req, arg) { return rv; }
         if let Some(rv) = file::handle_file_ioctl(cur, &file, req, arg) {
             return rv;
         }

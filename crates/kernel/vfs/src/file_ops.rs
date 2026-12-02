@@ -6,8 +6,8 @@
 //   dir.rs    — directory-iteration shapes (`DirEmit`, `DirContext`) and the
 //               `SEEK_HOLE`/`SEEK_DATA` selector.
 //   stream.rs — the default vectored-write engine backends reuse.
-//   direct.rs — the queued direct-transfer shapes (`DirectIo`, `DirectSubmit`).
-//   fsmap.rs  — typed filesystem reverse-map request/record shapes.
+//   direct.rs — queued direct-transfer shapes; fsmap.rs — reverse-map shapes.
+//   move_extent.rs — typed two-file extent-move request/outcome.
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -18,13 +18,12 @@ use crate::inode::{Inode, no_data_op_errno, POLL_IN, POLL_OUT};
 use crate::poll_subs::PollSubscribers;
 use crate::types::{FileType, KResult, VfsError};
 
-mod ioctl;
-pub use ioctl::{FileIoctlCmd, FileIoctlReply, IoctlIntCmd};
+mod ioctl; pub use ioctl::{FileIoctlCmd, FileIoctlReply, IoctlIntCmd};
 mod fsmap;
 pub use fsmap::{FsmapKey, FsmapRecord, FsmapRequest, FsmapSummary,
     FMH_OF_DEV_T, FMR_OF_LAST, FMR_OF_SPECIAL_OWNER};
-mod dir;
-pub use dir::{DirContext, DirEmit, HoleOrData};
+mod move_extent; pub use move_extent::{MoveExtentOutcome, MoveExtentRequest};
+mod dir; pub use dir::{DirContext, DirEmit, HoleOrData};
 #[cfg(feature = "debug-getdents")]
 pub use dir::DirDebugBackend;
 
@@ -279,6 +278,10 @@ pub trait FileOps: Send + Sync {
     fn getfsmap(&self, _file: &File, _request: &FsmapRequest,
         _emit: &mut dyn FnMut(FsmapRecord) -> KResult<bool>) -> KResult<FsmapSummary> { Err(VfsError::Enotty) }
 
+    /// `EXT4_IOC_MOVE_EXT` after VFS admission. # C: FS dependent
+    fn move_extents(&self, _orig: &File, _donor: &File, _request: MoveExtentRequest) -> MoveExtentOutcome
+    { MoveExtentOutcome::error(VfsError::Enotty) }
+
     /// `MAP_SHARED` page-cache frame for page-aligned file offset `off`. Default
     /// forwards through the inode's `i_mapping` (one per-inode address space);
     /// `None` → the fault handler copies via `read` into a private frame.
@@ -452,13 +455,11 @@ pub trait FileOps: Send + Sync {
     fn direct_read_file(&self, _file: &File, _off: u64, _buf: &mut [u8])
         -> Option<KResult<usize>> { None }
 
-    /// Synchronous direct write for `O_DIRECT` regular-file I/O.  See
-    /// [`Self::direct_read_file`] for the ownership contract. # C: backend-dependent
+    /// Synchronous direct write. See [`Self::direct_read_file`]. # C: backend-dependent
     fn direct_write_file(&self, _file: &File, _off: u64, _buf: &[u8])
         -> Option<KResult<usize>> { None }
 
-    /// Alignment required by the synchronous direct-I/O owner.  Zero means
-    /// the owner has no userspace alignment restriction. # C: O(1)
+    /// Direct-I/O alignment; zero means unrestricted. # C: O(1)
     fn direct_io_alignment(&self, _file: &File) -> usize { 0 }
 
     /// `f_op->llseek` SEEK_HOLE/SEEK_DATA core (Linux `generic_file_llseek` →
@@ -495,6 +496,5 @@ pub trait FileOps: Send + Sync {
 pub struct DefaultFileOps;
 impl FileOps for DefaultFileOps {}
 
-/// Shared `Arc<dyn FileOps>` for the default vtable (one allocation per call;
-/// the vtable is a ZST so the `Arc` is just the refcount box). # C: O(1)
+/// Shared default vtable. # C: O(1)
 pub fn default_file_ops() -> Arc<dyn FileOps> { Arc::new(DefaultFileOps) }

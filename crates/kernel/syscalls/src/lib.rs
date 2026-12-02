@@ -392,6 +392,7 @@ pub mod pselect_ppoll;
 pub(crate) mod ioctl_uapi;
 pub(crate) mod ioctl_owner;
 mod fsmap_abi;
+mod move_extent_abi;
 // The ioctl stage's caller-memory accessors and the ABI offsets/bounds they
 // use. Same reason for being ungated, plus one of its own: a raw dereference of
 // a caller address has no exception-table fixup, so every one of them belongs

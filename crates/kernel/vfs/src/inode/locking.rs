@@ -42,6 +42,20 @@ impl Inode {
 /// Explicit-release spelling for `i_rwsem` guards. # C: O(1)
 pub fn inode_unlock<G>(guard: G) { drop(guard); }
 
+/// Ordered exclusive `i_rwsem` ownership for two non-directory inodes.
+pub struct TwoInodeLockGuard<'a> {
+    _second: Option<InodeRwsemWriteGuard<'a>>,
+    _first: InodeRwsemWriteGuard<'a>,
+}
+
+/// Lock two non-directories in stable address order. # C: O(contention)
+pub fn lock_two_nondirectories<'a>(a: &'a Inode, b: &'a Inode) -> TwoInodeLockGuard<'a> {
+    let (first, second) = if core::ptr::from_ref(a) <= core::ptr::from_ref(b) { (a, b) } else { (b, a) };
+    let first_lock = first.i_rwsem().write();
+    let second_lock = (!core::ptr::eq(first, second)).then(|| second.i_rwsem().write());
+    TwoInodeLockGuard { _first: first_lock, _second: second_lock }
+}
+
 /// Held `i_rwsem` exclusive locks for a (possibly cross-directory) rename.
 pub struct RenameLockGuard<'a> {
     _second: Option<InodeRwsemWriteGuard<'a>>,
