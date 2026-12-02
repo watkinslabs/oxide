@@ -3,10 +3,9 @@
 //! (`message_queue::modal_live`) under the capture the tracked window holds. Decisions
 //! live in `ipc::win32_window::scroll_track`; this file only performs them.
 use ipc::win32_window::{MessageFilter, WinMessage, WindowId, SB_CTL, WM_LBUTTONUP, WM_QUIT};
-use ipc::win32_window::hardware::is_mouse_message;
 use ipc::win32_window::scroll_track::{self as track, ScrollEffect, ScrollEvent, ScrollHit, SCROLL_TIMER};
 use ipc::win32_gdi::ScrollPart;
-use crate::nt_window::{activation, caret, message_queue, owner, send, user_input, winproc};
+use crate::nt_window::{activation, caret, message_queue, owner, send, user_input};
 use super::control_draw::Tracked;
 use super::proc_abi::{DPI, SM_CXVSCROLL, SM_CYHSCROLL};
 
@@ -53,8 +52,10 @@ pub(crate) fn control_event(hwnd: u64, message: u32, lparam: u64) {
     event(hwnd, window, SB_CTL, kind, split(lparam));
 }
 
-/// The reference's tracking loop: tracking messages go to the tracker, the
-/// rest are dispatched, until the button comes up or capture moves away.
+/// The reference's tracking loop: tracking messages go to the tracker at
+/// the capture's client point moved into the bar's drawing coordinates, the
+/// rest are translated and dispatched, until the button comes up or capture
+/// moves away.
 fn track(hwnd: u64, window: WindowId, bar: i32, pt: (i32, i32)) {
     event(hwnd, window, bar, ScrollEvent::ButtonDown, pt);
     loop {
@@ -64,18 +65,11 @@ fn track(hwnd: u64, window: WindowId, bar: i32, pt: (i32, i32)) {
             ScrollEvent::Timer => message.wparam == SCROLL_TIMER,
             _ => true,
         });
-        // Retrieved pointer messages carry the screen point; the capture
-        // makes them the tracked window's client messages.
-        let pointer = is_mouse_message(message.message);
-        let point = |kind| if pointer { owner::with_state(|state| state.scroll_point_from_screen(window, kind, split(message.lparam as u64))).flatten() }
-            else { Some(split(message.lparam as u64)) };
         match kind {
-            Some(kind) => if let Some(pt) = point(bar) { event(hwnd, window, bar, kind, pt); },
-            None if pointer => if let Some((x, y)) = point(SB_CTL) {
-                let lparam = (x as u16 as u64) | ((y as u16 as u64) << 16);
-                let _ = winproc::dispatch_message(hwnd, message.message, message.wparam, lparam);
+            Some(kind) => if let Some(Some(pt)) = owner::with_state(|state| state.scroll_point_from_client(window, bar, split(message.lparam as u64))) {
+                event(hwnd, window, bar, kind, pt);
             },
-            None => if let Some(target) = message.hwnd { let _ = winproc::dispatch_message(target.raw() as u64, message.message, message.wparam, message.lparam as u64); },
+            None => message_queue::modal_live::dispatch(message),
         }
         let (alive, captured) = owner::with_state(|state| (state.get(window).is_some(), state.capture_window() == Some(window))).unwrap_or((false, false));
         if !alive { user_input::release_capture_for_current(); break; }
@@ -83,10 +77,12 @@ fn track(hwnd: u64, window: WindowId, bar: i32, pt: (i32, i32)) {
     }
 }
 
-/// The next message of any kind through the one modal retrieval; a quit or
-/// an interrupted park ends tracking. # Sleeps: yes
+/// The next message of any kind through the one modal retrieval, offered to
+/// the scroll-bar message filter; a quit or an interrupted park ends tracking.
+/// # Sleeps: yes
 fn next_message() -> Option<WinMessage> {
-    message_queue::modal_live::next_message(ANY_MESSAGE).filter(|message| message.message != WM_QUIT)
+    message_queue::modal_live::next_message(ANY_MESSAGE, Some(crate::nt_wine_window::msg_filter::MSGF_SCROLLBAR))
+        .filter(|message| message.message != WM_QUIT)
 }
 
 /// Run one event through the process tracker, then perform its effects in order.

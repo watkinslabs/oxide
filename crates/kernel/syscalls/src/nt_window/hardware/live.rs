@@ -95,10 +95,25 @@ fn record(result: Result<u64, ()>) {
 /// Process the message at the front of this thread's queue before the
 /// retrieval hands it over. # C: O(N_windows + N_sends); # Sleeps: yes
 pub(crate) fn process_for_current(operation: NtWindowCall) -> Stage {
+    let scope = match operation {
+        NtWindowCall::Peek { hwnd, first, last, remove, .. } => Scope { hwnd, first, last, flags: remove },
+        NtWindowCall::Get { hwnd, first, last, .. } => Scope { hwnd, first, last, flags: ipc::win32_window::queue_status::PM_REMOVE },
+        _ => return Stage::Ready,
+    };
+    process_scope_for_current(scope)
+}
+
+/// The window, message range and `PM_*` flags one retrieval asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Scope { pub hwnd: u64, pub first: u32, pub last: u32, pub flags: u32 }
+
+/// As `process_for_current`, for a retrieval the kernel itself makes (a
+/// modal loop's). # C: O(N_windows + N_sends); # Sleeps: yes
+pub(crate) fn process_scope_for_current(scope: Scope) -> Stage {
     let mut after = 0;
     loop {
         let stage = if let Some(parked) = take() { put(parked); drive() }
-            else { begin(operation, after).unwrap_or(Stage::Ready) };
+            else { begin(scope, after).unwrap_or(Stage::Ready) };
         match stage { Stage::Next(id) => after = id, stage => return stage }
     }
 }
@@ -106,12 +121,8 @@ pub(crate) fn process_for_current(operation: NtWindowCall) -> Stage {
 /// Prepare the front hardware message; a message that needs a ladder parks
 /// it and drives it to its end. # C: O(N_windows + N_classes) plus the ladder
 /// # Sleeps: yes
-fn begin(operation: NtWindowCall, after: u64) -> Option<Stage> {
-    let (hwnd, first, last, flags) = match operation {
-        NtWindowCall::Peek { hwnd, first, last, remove, .. } => (hwnd, first, last, remove),
-        NtWindowCall::Get { hwnd, first, last, .. } => (hwnd, first, last, ipc::win32_window::queue_status::PM_REMOVE),
-        _ => return None,
-    };
+fn begin(scope: Scope, after: u64) -> Option<Stage> {
+    let Scope { hwnd, first, last, flags } = scope;
     let remove=flags&ipc::win32_window::queue_status::PM_REMOVE!=0;
     let tid = current_tid()?;
     let time_ms = (timekeeper::monotonic_ns() / 1_000_000) as u32;

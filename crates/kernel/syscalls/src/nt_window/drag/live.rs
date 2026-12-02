@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::nt_wine_window::drag_raw::{self, DragStep, IdleWake};
 use crate::nt_wine_window::queue_raw::wait;
-use ipc::win32_window::{queue_status, MessageFilter, WM_MOUSEHWHEEL, WM_MOUSEMOVE};
+use ipc::win32_window::{MessageFilter, WM_MOUSEHWHEEL, WM_MOUSEMOVE};
 
 const FALSE: u64 = 0;
 const TRUE: u64 = 1;
@@ -36,27 +36,20 @@ fn drag_detect(hwnd: u64, x: i32, y: i32) -> u64 {
     user_input::set_capture_for_current(hwnd, 0);
     let filter = MessageFilter { hwnd: None, first: WM_MOUSEMOVE, last: WM_MOUSEHWHEEL };
     loop {
-        while let Some(message) = peek_for_current(filter) {
-            match drag_raw::drag_step(message.message, message.lparam, rect) {
-                DragStep::Released => { user_input::release_capture_for_current(); return FALSE; }
-                DragStep::Escaped => { user_input::release_capture_for_current(); return TRUE; }
-                DragStep::Continue => {}
-            }
-        }
-        // An interrupted park leaves the gesture: a kernel loop may not ignore
-        // a pending signal the way the reference's user-mode loop does.
-        if message_queue::msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT) == wait::WAIT_IO_COMPLETION {
+        // The one modal retrieval: the capture's client point, as the
+        // reference's PeekMessage hands it. An interrupted park leaves the
+        // gesture: a kernel loop may not ignore a pending signal the way the
+        // reference's user-mode loop does.
+        let Some(message) = message_queue::modal_live::next_message(filter, None) else {
             user_input::release_capture_for_current();
             return FALSE;
+        };
+        match drag_raw::drag_step(message.message, message.lparam, rect) {
+            DragStep::Released => { user_input::release_capture_for_current(); return FALSE; }
+            DragStep::Escaped => { user_input::release_capture_for_current(); return TRUE; }
+            DragStep::Continue => {}
         }
     }
-}
-
-/// Remove one message in the mouse range from the calling thread's queue.
-/// # C: O(N_nt_processes + N_queued)
-fn peek_for_current(filter: MessageFilter) -> Option<ipc::win32_window::WinMessage> {
-    let tid = owner::current_tid()?;
-    owner::with_state_mut(|state| state.peek_for_thread(tid, filter, true))?
 }
 
 /// Latch that the calling process has drained its input and wake every thread

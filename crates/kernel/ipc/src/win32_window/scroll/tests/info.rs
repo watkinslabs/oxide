@@ -73,3 +73,16 @@ fn a_standard_bar_is_placed_beside_the_client_area_on_screen() {
     assert_eq!(parts[1], STATE_SYSTEM_PRESSED, "the pressed top arrow of the tracked vertical bar");
     assert_eq!(w.scroll_bar_info(id, SB_HORZ, CX, CX, DPI).unwrap().states[0] & 0x8000, 0x8000, "an unstyled bar is invisible");
 }
+
+#[test]
+fn a_capture_client_point_moves_into_the_bar_drawing_coordinates() {
+    let (w, bar) = control();
+    assert_eq!(w.scroll_point_from_client(bar, SB_CTL, (5, 7)), Some((5, 7)), "a control draws in client coordinates");
+    let mut w = WindowManager::new();
+    let id = w.create(TID, None, 0).unwrap();
+    w.set_rect(id, WindowRect { left: 100, top: 50, right: 400, bottom: 450 }).unwrap();
+    w.set_client_rect(id, WindowRect { left: 104, top: 80, right: 379, bottom: 446 }).unwrap();
+    // Standard bars draw window-relative: the client origin sits at (4, 30).
+    assert_eq!(w.scroll_point_from_client(id, SB_VERT, (280, -10)), Some((284, 20)));
+    assert_eq!(w.scroll_point_from_client(id, SB_HORZ, (0, 0)), Some((4, 30)));
+}

@@ -38,6 +38,16 @@ impl WindowManager {
         Some((x.checked_add(client.left - outer.left)?, y.checked_add(client.top - outer.top)?))
     }
 
+    /// A point in the window's client coordinates moved into the bar's
+    /// drawing coordinates: unchanged for SB_CTL, window-relative for the
+    /// standard bars. # C: O(N_windows)
+    pub fn scroll_point_from_client(&self, window: WindowId, bar: i32, pt: (i32, i32)) -> Option<(i32, i32)> {
+        if bar == SB_CTL { return Some(pt); }
+        let outer = self.rect(window)?;
+        let client = self.client_rect_raw(window)?;
+        Some((pt.0.checked_add(client.left - outer.left)?, pt.1.checked_add(client.top - outer.top)?))
+    }
+
     /// Run one tracking event against the window's current bar. # C: O(N_windows)
     pub fn scroll_track_event(&mut self, window: WindowId, bar: i32, event: ScrollEvent, pt: (i32, i32), cx: i32, cy: i32, dpi: u32)
         -> Result<Vec<ScrollEffect>, ScrollError> {

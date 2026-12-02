@@ -27,7 +27,8 @@ fn binding(family: Family) -> Route {
     match family {
         Family::CaretRaw => (|o, a: &Args| caret_raw::dispatch(o, [a[0], a[1], a[2], a[3]])) as Route,
         Family::HwndCall => (|o, a: &Args| hwnd_call::kernel::route(o, a)) as Route,
-        Family::MsgFilter => (|o, _a: &Args| msg_filter::route(o, || false)) as Route,
+        Family::MsgFilter => (|o, a: &Args| msg_filter::route(o, a, |code, record| crate::nt_window::winproc::call_msg_filter(code, record),
+            |p, out| uaccess::copy_from_user(out, p).is_ok(), |p, record| uaccess::copy_to_user(p, record).is_ok())) as Route,
         Family::NoParam => (|o, a: &Args| no_param::kernel::route(o, a)) as Route,
         Family::OneParam => (|o, a: &Args| one_param::kernel::route(o, a)) as Route,
         Family::TwoParam => (|o, a: &Args| two_param::kernel::route(o, a)) as Route,
