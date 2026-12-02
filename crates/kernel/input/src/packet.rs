@@ -3,11 +3,27 @@ use alloc::vec::Vec;
 use crate::registry::VirtioInputDev;
 use crate::state::AcceptedEvent;
 use crate::uapi::{
-    ABS_MT_SLOT, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT, SYNTHETIC_SYNC_VALUE,
+    ABS_CNT, ABS_MT_FIRST, ABS_MT_LAST, ABS_MT_POSITION_X, ABS_MT_SLOT, ABS_MT_TRACKING_ID,
+    EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_CNT, SYN_REPORT, SYNTHETIC_SYNC_VALUE,
 };
 
-const MAX_PACKET_VALUES: usize = 1024;
+/// Room beyond the hint for one staged value and its synthetic report.
 const PACKET_TAIL_VALUES: usize = 2;
+/// Packet allowance for key and miscellaneous values on every device.
+const KEY_MSC_PACKET_VALUES: usize = 7;
+/// Tracking-ID-derived slot count bounds for a device without slot axis.
+const MT_TRACKING_SLOTS_MIN: usize = 2;
+const MT_TRACKING_SLOTS_MAX: usize = 32;
+/// Slot count assumed for a device advertising positions without tracking.
+const MT_POSITION_SLOTS: usize = 2;
+
+fn bit_is_set(bits: &[u8], bit: usize) -> bool {
+    bits.get(bit / 8).is_some_and(|byte| byte & (1u8 << (bit % 8)) != 0)
+}
+
+const fn is_mt_axis(code: usize) -> bool {
+    code == ABS_MT_SLOT as usize || (code >= ABS_MT_FIRST as usize && code <= ABS_MT_LAST as usize)
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct InputValue {
@@ -26,7 +42,7 @@ impl VirtioInputDev {
     /// Allocate event-path buffers before publication.
     /// # C: O(packet capacity)
     pub(crate) fn reserve_packets(&mut self) {
-        self.pending_values.reserve(MAX_PACKET_VALUES);
+        self.pending_values.reserve(self.hint_events_per_packet + PACKET_TAIL_VALUES);
         self.raw_events.reserve(crate::raw::RAW_INPUT_QUEUE_LIMIT);
     }
 
@@ -59,11 +75,43 @@ impl VirtioInputDev {
         if ev_type == EV_SYN && code == SYN_REPORT {
             return self.take_report();
         }
-        if self.pending_values.len() >= MAX_PACKET_VALUES - PACKET_TAIL_VALUES {
+        // The staged-value array holds hint + 2 entries; at the hint a
+        // synthetic report closes the frame (Linux input core max_vals).
+        if self.pending_values.len() >= self.hint_events_per_packet {
             self.stage_value(EV_SYN, SYN_REPORT, SYNTHETIC_SYNC_VALUE);
             return self.take_report();
         }
         None
+    }
+
+    /// Registration-time values-per-frame estimate: one report plus one
+    /// per MT slot, each absolute axis (MT axes once per slot), each relative
+    /// axis, and a fixed key/misc allowance.
+    /// # C: O(ABS_CNT + REL_CNT)
+    pub(crate) fn estimate_events_per_packet(&self) -> usize {
+        let abs = &self.abs_bits.bits;
+        let mt_slots = if let Some(mt) = self.mt_state.as_ref() {
+            mt.slot_count()
+        } else if bit_is_set(abs, ABS_MT_TRACKING_ID as usize) {
+            self.abs_info[ABS_MT_TRACKING_ID as usize].map_or(MT_TRACKING_SLOTS_MIN, |info| {
+                let span = i64::from(info.max as i32) - i64::from(info.min as i32) + 1;
+                span.clamp(MT_TRACKING_SLOTS_MIN as i64, MT_TRACKING_SLOTS_MAX as i64) as usize
+            })
+        } else if bit_is_set(abs, ABS_MT_POSITION_X as usize) {
+            MT_POSITION_SLOTS
+        } else {
+            0
+        };
+        let mut events = mt_slots + 1;
+        if bit_is_set(&self.ev_bits, EV_ABS as usize) {
+            events += (0..ABS_CNT).filter(|code| bit_is_set(abs, *code))
+                .map(|code| if is_mt_axis(code) { mt_slots } else { 1 })
+                .sum::<usize>();
+        }
+        if bit_is_set(&self.ev_bits, EV_REL as usize) {
+            events += (0..REL_CNT).filter(|code| bit_is_set(&self.rel_bits.bits, *code)).count();
+        }
+        events + KEY_MSC_PACKET_VALUES
     }
 
     /// # C: O(KEY_CNT)

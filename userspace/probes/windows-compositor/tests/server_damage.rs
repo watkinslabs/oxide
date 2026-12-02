@@ -129,10 +129,11 @@ fn an_exposure_the_retained_surface_cannot_answer_becomes_a_damage_record_on_the
     let client=xcb::Client::connect(&server.display);
     let (mut peer,stream)=UnixStream::pair().unwrap();let mut transport=StreamTransport::from_stream(stream).unwrap();
     create(&mut backend,7);let xid=backend.xid_for(7).unwrap();
-    // The first frame maps the window and covers only its first column, so the
-    // backend holds no pixels of its own for the rest and the exposure the
-    // server states at that map belongs to the window.
+    // The first burst covers only the window's first column and its commit
+    // maps the window, so the backend holds no pixels of its own for the rest
+    // and the exposure the server states at that map belongs to the window.
     backend.handle_command(BridgeCommand::Frame{hwnd:7,frame:Frame::new(4,3,1,vec![0x112233;3],Rect{left:0,top:0,right:1,bottom:3}).unwrap()}).unwrap();
+    backend.handle_command(BridgeCommand::Commit{hwnd:7}).unwrap();
     assert_eq!(wait_damage(&mut backend),BridgeEvent::Damage{hwnd:7,rect:Rect{left:0,top:0,right:4,bottom:3}});
     drain(&mut backend);
     // A sub-rectangle travels as itself, not as the whole window.
@@ -194,6 +195,7 @@ fn an_exposure_past_what_a_partial_frame_covered_is_the_windows_paint(){
     create(&mut backend,7);let xid=backend.xid_for(7).unwrap();
     // One frame covering the left half of a four-by-three window.
     backend.handle_command(BridgeCommand::Frame{hwnd:7,frame:Frame::new(4,3,2,vec![0x112233;6],Rect{left:0,top:0,right:2,bottom:3}).unwrap()}).unwrap();
+    backend.handle_command(BridgeCommand::Commit{hwnd:7}).unwrap();
     drain(&mut backend);
     // Inside the covered half the surface answers, and the window owes nothing.
     client.clear(xid,4,3);

@@ -1,0 +1,287 @@
+use super::*;
+use super::super::NtSection;
+
+#[test]
+fn seeded_namespace_resolves_standard_directories_case_insensitively() {
+    let object = lookup_directory("\\knowndlls").unwrap();
+    assert_eq!(object.kind(), NtObjectType::Directory);
+    assert_eq!(directory_path(&object).as_deref(), Some("\\KnownDlls"));
+}
+
+#[test]
+fn root_lists_only_immediate_directory_children() {
+    let root = lookup_directory("\\").unwrap();
+    let entries = directory_entries(&root);
+    assert!(entries.iter().any(|(name, kind)| name == "KnownDlls" && kind == "Directory"));
+    assert!(!entries.iter().any(|(name, _)| name == "Windows\\x"));
+}
+
+#[test]
+fn unknown_directory_does_not_create_namespace_state() {
+    assert!(lookup_directory("\\NoSuchDirectory").is_none());
+}
+
+#[test]
+fn a_same_id_foreign_object_is_not_a_namespace_directory() {
+    let table = super::super::NtHandleTable::new();
+    let foreign = table.new_object(NtObjectType::Directory);
+    assert!(directory_path(&foreign).is_none());
+}
+
+#[test]
+fn opening_a_seeded_directory_returns_a_queryable_process_handle() {
+    let table = super::super::NtHandleTable::new();
+    let handle = table.open_directory("\\KnownDlls", 1).unwrap();
+    let object = table.get(handle, 1).unwrap();
+    assert_eq!(object.kind(), NtObjectType::Directory);
+    assert_eq!(directory_path(&object).as_deref(), Some("\\KnownDlls"));
+}
+
+#[test]
+fn published_object_name_is_canonical_and_unnamed_objects_have_none() {
+    let named = lookup_directory("\\KnownDlls").unwrap();
+    assert_eq!(object_name(&named).as_deref(), Some("\\KnownDlls"));
+    let unnamed = NtObject::new(NtObjectType::Event, 9901);
+    assert_eq!(object_name(&unnamed), None);
+}
+
+#[test]
+fn named_pipe_publication_preserves_one_namespace_identity() {
+    let table = super::super::NtHandleTable::new();
+    let config = super::super::NtPipeConfig { pipe_type: 0, read_mode: 0,
+        completion_mode: 0, max_instances: 1, inbound_quota: 4096,
+        outbound_quota: 4096, timeout_100ns: -1, sharing: 3 };
+    let first = table.new_named_pipe(config);
+    let (published, state) = publish("\\BaseNamedObjects\\oxide-pipe", first.clone());
+    assert_eq!(state, NamedObjectState::Created);
+    assert!(Arc::ptr_eq(&published, &first));
+    let second = table.new_named_pipe(config);
+    let (existing, state) = publish("\\basenamedobjects\\OXIDE-PIPE", second);
+    assert_eq!(state, NamedObjectState::Existing);
+    assert!(Arc::ptr_eq(&existing, &first));
+}
+
+#[test]
+fn named_event_creation_reuses_identity_and_rejects_type_collision() {
+    let path = "\\BaseNamedObjects\\f1450_event";
+    let (first, first_state) = create_event(path, false, false);
+    let (second, second_state) = create_event(path, true, true);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(first.as_ref(), second.as_ref()));
+    assert_eq!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().find(|(name, _)| name == "f1450_event").map(|(_, kind)| kind.as_str()), Some("Event"));
+    let (other, collision) = create_event(path, false, false);
+    assert!(core::ptr::eq(first.as_ref(), other.as_ref()));
+    assert_eq!(collision, NamedObjectState::Existing);
+    let (directory, mismatch) = create_event("\\KnownDlls", false, false);
+    assert_eq!(directory.kind(), NtObjectType::Directory);
+    assert_eq!(mismatch, NamedObjectState::TypeMismatch);
+}
+
+#[test]
+fn named_semaphore_creation_reuses_identity_and_reports_as_semaphore() {
+    let path = "\\BaseNamedObjects\\f1452_semaphore";
+    let (first, first_state) = create_semaphore(path, 1, 2);
+    let (second, second_state) = create_semaphore(path, 0, 4);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(first.as_ref(), second.as_ref()));
+    assert_eq!(first.kind(), NtObjectType::Semaphore);
+    assert_eq!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().find(|(name, _)| name == "f1452_semaphore").map(|(_, kind)| kind.as_str()), Some("Semaphore"));
+}
+
+#[test]
+fn temporary_named_object_name_survives_until_last_handle_closes() {
+    let path = "\\BaseNamedObjects\\f1477_temporary_event";
+    let (object, state) = create_event(path, false, false);
+    assert_eq!(state, NamedObjectState::Created);
+    let table = super::super::NtHandleTable::new();
+    let first = table.insert(object.clone(), 0x0001_0000).unwrap();
+    let second = table.insert(object.clone(), 0x0001_0000).unwrap();
+    make_temporary(&object);
+    assert!(lookup_object(path, NtObjectType::Event).is_some());
+    assert!(table.close(first));
+    assert!(lookup_object(path, NtObjectType::Event).is_some());
+    assert!(table.close(second));
+    assert!(lookup_object(path, NtObjectType::Event).is_none());
+}
+
+/// A second process opening a named object must not lose it when the
+/// first process closes its own handle. Handle lifetime is the object's,
+/// not one handle table's: the two tables here are two processes.
+#[test]
+fn one_process_closing_its_handle_does_not_unlink_an_object_another_still_holds() {
+    let path = "\\BaseNamedObjects\\b3613_two_process_event";
+    let (object, state) = create_event(path, false, false);
+    assert_eq!(state, NamedObjectState::Created);
+    make_temporary(&object);
+    let first_process = super::super::NtHandleTable::new();
+    let second_process = super::super::NtHandleTable::new();
+    let first = first_process.insert(object.clone(), 0x0001_0000).unwrap();
+    // The second process opens the same name and gets the same identity.
+    let (reopened, state) = create_event(path, false, false);
+    assert_eq!(state, NamedObjectState::Existing);
+    assert!(Arc::ptr_eq(&reopened, &object));
+    let second = second_process.insert(reopened, 0x0001_0000).unwrap();
+    assert!(first_process.close(first));
+    assert!(lookup_object(path, NtObjectType::Event).is_some(), "the second process still holds it");
+    assert!(second_process.close(second));
+    assert!(lookup_object(path, NtObjectType::Event).is_none());
+}
+
+/// A process exiting takes its whole handle table with it, and that must
+/// not unlink what another process still holds either.
+#[test]
+fn a_process_exiting_does_not_unlink_an_object_another_process_still_holds() {
+    let path = "\\BaseNamedObjects\\b3613_exiting_process_event";
+    let (object, _) = create_event(path, false, false);
+    make_temporary(&object);
+    let survivor = super::super::NtHandleTable::new();
+    let survivor_handle = survivor.insert(object.clone(), 0x0001_0000).unwrap();
+    {
+        let exiting = super::super::NtHandleTable::new();
+        exiting.insert(object.clone(), 0x0001_0000).unwrap();
+    }
+    assert!(lookup_object(path, NtObjectType::Event).is_some());
+    assert!(survivor.close(survivor_handle));
+    assert!(lookup_object(path, NtObjectType::Event).is_none());
+}
+
+#[test]
+fn permanent_named_object_survives_final_handle_until_made_temporary() {
+    let path = "\\BaseNamedObjects\\f1477_permanent";
+    let (object, state) = create_event(path, false, false);
+    assert_eq!(state, NamedObjectState::Created);
+    let table = super::super::NtHandleTable::new();
+    let handle = table.insert(object, 0x0001_0000).unwrap();
+    let retained = lookup_object(path, NtObjectType::Event).unwrap();
+    make_permanent(&retained);
+    assert!(table.close(handle));
+    assert!(lookup_object(path, NtObjectType::Event).is_some());
+    let reopened = lookup_object(path, NtObjectType::Event).unwrap();
+    let handle = table.insert(reopened.clone(), 0x0001_0000).unwrap();
+    make_temporary(&reopened);
+    assert!(table.close(handle));
+    assert!(lookup_object(path, NtObjectType::Event).is_none());
+}
+
+#[test]
+fn named_section_publication_reuses_identity_and_reports_as_section() {
+    let path = "\\BaseNamedObjects\\f1453_section";
+    let first = NtObject::new_section(9001, NtSection::new(4096).unwrap());
+    let second = NtObject::new_section(9002, NtSection::new(8192).unwrap());
+    let (published, first_state) = publish(path, first.clone());
+    let (reopened, second_state) = publish(path, second);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
+    assert_eq!(published.section().unwrap().size(), 4096);
+    assert_eq!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().find(|(name, _)| name == "f1453_section").map(|(_, kind)| kind.as_str()), Some("Section"));
+}
+
+#[test]
+fn named_mutant_publication_reuses_identity_and_reports_as_mutant() {
+    let path = "\\BaseNamedObjects\\f1454_mutant";
+    let first = NtObject::new_mutant(9101, None);
+    let second = NtObject::new_mutant(9102, None);
+    let (published, first_state) = publish(path, first);
+    let (reopened, second_state) = publish(path, second);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
+    assert_eq!(published.kind(), NtObjectType::Mutant);
+    assert_eq!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().find(|(name, _)| name == "f1454_mutant").map(|(_, kind)| kind.as_str()), Some("Mutant"));
+}
+
+#[test]
+fn named_timer_publication_reuses_identity_and_reports_as_timer() {
+    let path = "\\BaseNamedObjects\\f1455_timer";
+    let first = NtObject::new_timer(9201, true);
+    let second = NtObject::new_timer(9202, false);
+    let (published, first_state) = publish(path, first);
+    let (reopened, second_state) = publish(path, second);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
+    assert_eq!(published.kind(), NtObjectType::Timer);
+    assert_eq!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().find(|(name, _)| name == "f1455_timer").map(|(_, kind)| kind.as_str()), Some("Timer"));
+}
+
+#[test]
+fn named_symbolic_link_publication_reuses_identity_and_preserves_target() {
+    let path = "\\??\\f1456_link";
+    let first = NtObject::new_symbolic_link(9301, "\\Device\\HarddiskVolume1".into());
+    let second = NtObject::new_symbolic_link(9302, "\\Device\\Other".into());
+    let (published, first_state) = publish(path, first);
+    let (reopened, second_state) = publish(path, second);
+    assert_eq!(first_state, NamedObjectState::Created);
+    assert_eq!(second_state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
+    assert_eq!(published.kind(), NtObjectType::SymbolicLink);
+    assert_eq!(published.symbolic_link().unwrap().target(), "\\Device\\HarddiskVolume1");
+    assert!(directory_entries(&lookup_directory("\\??").unwrap())
+        .iter().any(|(name, kind)| name == "f1456_link" && kind == "SymbolicLink"));
+}
+
+#[test]
+fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
+    let target = NtObject::new_symbolic_link(9401, "\\Device\\HarddiskVolume1".into());
+    let (_, state) = publish("\\??\\walk_link", target);
+    assert_eq!(state, NamedObjectState::Created);
+    assert_eq!(resolve_symbolic_links("\\??\\WALK_LINK\\Windows\\x").unwrap(),
+        "\\Device\\HarddiskVolume1\\Windows\\x");
+}
+
+#[test]
+fn symbolic_link_walk_rejects_cycles_and_bounded_chains() {
+    let first = NtObject::new_symbolic_link(9402, "\\??\\walk_b".into());
+    let second = NtObject::new_symbolic_link(9403, "\\??\\walk_a".into());
+    assert_eq!(publish("\\??\\walk_a", first).1, NamedObjectState::Created);
+    assert_eq!(publish("\\??\\walk_b", second).1, NamedObjectState::Created);
+    assert_eq!(resolve_symbolic_links("\\??\\walk_a\\leaf"), Err(SymbolicLinkResolutionError::Loop));
+
+    for index in 0..=MAX_SYMBOLIC_LINK_DEPTH {
+        let name = alloc::format!("\\??\\walk_depth_{index}");
+        let target = if index == MAX_SYMBOLIC_LINK_DEPTH {
+            "\\Device\\depth_terminal".into()
+        } else { alloc::format!("\\??\\walk_depth_{}", index + 1) };
+        assert_eq!(publish(&name, NtObject::new_symbolic_link(9500 + index as u64, target)).1,
+            NamedObjectState::Created);
+    }
+    assert_eq!(resolve_symbolic_links("\\??\\walk_depth_0"), Err(SymbolicLinkResolutionError::Depth));
+}
+
+#[test]
+fn symbolic_link_walk_does_not_follow_the_link_when_target_is_not_in_path() {
+    let link = NtObject::new_symbolic_link(9404, "\\Device\\Target".into());
+    assert_eq!(publish("\\??\\walk_leaf", link).1, NamedObjectState::Created);
+    assert_eq!(resolve_symbolic_links("\\??\\walk_leaf").unwrap(), "\\Device\\Target");
+}
+
+#[test]
+fn dos_devices_is_the_root_link_to_the_dos_device_directory() {
+    assert!(lookup_directory(DOS_DEVICES_LINK).is_none());
+    let link = lookup_object(DOS_DEVICES_LINK, NtObjectType::SymbolicLink).unwrap();
+    assert_eq!(link.symbolic_link().unwrap().target(), DOS_DEVICES);
+    assert_eq!(resolve_symbolic_links("\\DosDevices").unwrap(), "\\??");
+    assert_eq!(resolve_symbolic_links("\\dosdevices\\C:").unwrap(), "\\??\\C:");
+    let directory = lookup_directory(&resolve_symbolic_links("\\DosDevices").unwrap()).unwrap();
+    assert_eq!(directory_path(&directory).as_deref(), Some(DOS_DEVICES));
+    assert!(directory_entries(&lookup_directory("\\").unwrap())
+        .iter().any(|(name, kind)| name == "DosDevices" && kind == "SymbolicLink"));
+}
+
+#[test]
+fn parent_resolution_follows_linked_directories_but_not_the_leaf() {
+    let leaf = NtObject::new_symbolic_link(9601, "\\Device\\Leaf".into());
+    assert_eq!(publish("\\??\\parent_leaf", leaf).1, NamedObjectState::Created);
+    assert_eq!(resolve_parent_symbolic_links("\\DosDevices\\parent_leaf").unwrap(), "\\??\\parent_leaf");
+    assert_eq!(resolve_parent_symbolic_links("\\??\\parent_leaf").unwrap(), "\\??\\parent_leaf");
+    assert_eq!(resolve_parent_symbolic_links("\\KnownDlls").unwrap(), "\\KnownDlls");
+    assert_eq!(resolve_parent_symbolic_links("relative"), Err(SymbolicLinkResolutionError::InvalidPath));
+}

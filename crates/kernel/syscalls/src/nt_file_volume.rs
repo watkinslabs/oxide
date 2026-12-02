@@ -2,7 +2,7 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use crate::nt_file_volume_abi::encode;
+use crate::nt_file_volume_abi::{encode, FileDevice};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -24,7 +24,10 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let Some(mount) = file.vfsmount() else { return STATUS_INVALID_HANDLE; };
     let Ok(stat) = mount.sb.statfs_at(file.inode()) else { return STATUS_INVALID_PARAMETER; };
-    let (payload, required) = match encode(&stat, class) {
+    let attrs = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
+    let device = FileDevice { kind: file.inode().file_type(),
+        rdev_major: vfs::Devt::from_raw(attrs.rdev).major(), dev_major: attrs.dev.major() };
+    let (payload, required) = match encode(&stat, class, device) {
         Ok(value) => value,
         Err(error) => return error,
     };

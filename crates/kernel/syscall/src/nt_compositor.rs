@@ -39,6 +39,10 @@ pub enum Opcode {
     Caret = 8,
     /// u64 native parent (zero desktop); Rect window in new parent coordinates.
     Reparent = 9,
+    /// Empty: the window's paint burst has ended. Every frame sent for the
+    /// window before this record together is a complete picture of it; a
+    /// display that waits to show a window until it is whole waits for this.
+    Commit = 10,
     /// u32 count; count records of Rect monitor, Rect workarea (each i32 x,y; u32 width,height).
     Monitors = 0x101,
     /// i32 x,y; u32 width,height.
@@ -93,7 +97,7 @@ impl Opcode {
     /// # C: O(1)
     pub fn decode(value: u16) -> Result<Self, Error> {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
-            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 0x101 => Self::Monitors,
+            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 0x101 => Self::Monitors,
             0x102 => Self::Configure, 0x103 => Self::Key, 0x104 => Self::Text,
             0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, _ => return Err(Error::Opcode) })
     }
@@ -120,7 +124,7 @@ impl Header {
         let valid = match self.opcode {
             Opcode::Create => n == 32,
             Opcode::Reparent => n == 24,
-            Opcode::Destroy | Opcode::Close => n == 0,
+            Opcode::Destroy | Opcode::Close | Opcode::Commit => n == 0,
             Opcode::Visibility | Opcode::Ack | Opcode::Focus => n == 4,
             Opcode::Geometry | Opcode::Configure | Opcode::Key | Opcode::Position | Opcode::Damage => n == 16,
             // Position, buttons, and both wheel axes: a tilt wheel is a
@@ -299,3 +303,7 @@ mod damage_tests;
 #[cfg(test)]
 #[path="nt_compositor/tests/reparent.rs"]
 mod reparent_tests;
+
+#[cfg(test)]
+#[path="nt_compositor/tests/commit.rs"]
+mod commit_tests;

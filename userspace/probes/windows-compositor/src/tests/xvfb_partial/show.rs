@@ -12,6 +12,7 @@ fn show_replays_partial_frames_and_preserves_unpainted_background() {
     let second = Rect { left: 20, top: 15, right: 30, bottom: 22 };
     f.present(W, H, first, FIRST);
     f.present(W, H, second, SECOND);
+    f.commit();
     unsafe {
         ffi::xcb_change_window_attributes(f.conn, f.xid, CW_BACK_PIXEL, &BACKGROUND);
         crate::xvfb_harness::child_order(f.conn, f.xid);

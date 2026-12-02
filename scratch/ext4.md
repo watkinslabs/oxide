@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `60d1a0130`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes C1602 through `426af435c`. C1603 claims KI-1273: classify the 12 superblock registrations against the canonical admission, geometry, descriptor, checksum, accounting, option and error-history owners; add only missing failure controls and repair reproduced defects without a second superblock owner. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes C1602 through `426af435c`. C1603 claims KI-1278: classify the 12 superblock registrations against the canonical admission, geometry, descriptor, checksum, accounting, option and error-history owners; add only missing failure controls and repair reproduced defects without a second superblock owner. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -14,7 +14,7 @@ Merged main includes C1602 through `426af435c`. C1603 claims KI-1273: classify t
 | RECONCILED / B2677 | B3766-ext4-write-amplification | KI-0305/KI-0306 historic checkpoint write amplification | Existing write-source attribution found the canonical running-transaction owner retained committed blocks; B2677 retired them and measured checkpoint writes 377,885 -> 3,907 and volume 15,446 MiB -> 25 MiB |
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | KI-1141 ext4 hosted-gate blocker | Obsolete non-waiting flush and standalone EA-inode put helpers were removed with their superseded paths; 182 crates now type-check independently |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | KI-1272 orphan lifecycle coverage and media admission | Canonical geometry admits the 2 MiB minimum; all 22 registrations map to real-media lifecycle controls; corrupt-tail and corrupt-chain publication controls pass |
-| ACTIVE | C1603-ext4-superblock-contracts | KI-1273 superblock lifecycle contracts | Map all 12 registrations to mounted-media controls; any new test must fail under a planted owner defect before repair |
+| ACTIVE | C1603-ext4-superblock-contracts | KI-1278 superblock lifecycle contracts | Map all 12 registrations to mounted-media controls; any new test must fail under a planted owner defect before repair |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
