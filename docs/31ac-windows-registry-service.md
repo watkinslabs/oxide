@@ -30,7 +30,7 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
   session and exposes its endpoint as `OXIDE_REGISTRY_SOCKET`; the database path
   is `OXIDE_REGISTRY_DATABASE` and remains owned by the service.
 - The registry has one source of truth; no kernel shadow database or alternate string-key side channel is permitted.
-- Explicit configured prefix/database/socket paths take precedence. Default mutable paths are per-user: data-home/oxide/windows-prefix, state-home/oxide/registry.db and runtime-dir/oxide/registry.sock. Data/state homes use absolute XDG_DATA_HOME/XDG_STATE_HOME or HOME/.local/share and HOME/.local/state; relative XDG values are ignored. Runtime directory requires absolute XDG_RUNTIME_DIR, user ownership and private permissions, with no global /run or /var/lib fallback. Path selection is configuration, not an authority grant.
+- Explicit configured database/socket paths take precedence. Default mutable paths are per-user: state-home/oxide/registry.db and runtime-dir/oxide/registry.sock. The state home uses absolute XDG_STATE_HOME or HOME/.local/state; a relative XDG value is ignored. The configuration directory is the machine's (`31x§2`), never per-user. Runtime directory requires absolute XDG_RUNTIME_DIR, user ownership and private permissions, with no global /run or /var/lib fallback. Path selection is configuration, not an authority grant.
 - Runtime initialization validates ownership/type/permissions before use, creates private user directories, preserves existing databases and rejects malformed state. An absent machine database is created holding only the predefined roots and is filled by machine setup (`31x§2`); an absent per-account database is created from the Default user hive (§3). The service seeds no value of its own. Initialization must not overwrite a concurrent owner's database.
 - One canonical daemon serves a selected database/socket pair across application lifetimes. Launchers never unlink its live socket or terminate it because one application exits. Only an exclusive database-lock owner may reclaim its stale socket. Socket existence alone is not readiness; clients verify the live service. Concurrent clients must not monopolize acceptance while idle.
 - Native registry admission consumes the selected endpoint through canonical caller filesystem/network namespace and socket security checks (`24§9`). No root-credential lookup, guessed endpoint or initial-namespace fallback authorizes a user launch.
@@ -67,8 +67,15 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
 - Machine setup (`31x§2`) is the only writer of first-run machine values; the
   system service seeds nothing.
 - The Default user hive (`/var/lib/oxide/windows/default-user.hive`) is the
-  setup account's non-volatile HKCU exported by machine setup; an absent
-  per-account database is created from it.
+  setup account's HKCU exported by machine setup after a completed install,
+  less `Volatile Environment` (rewritten per logon) and `Software\Microsoft\
+  Windows\CurrentVersion\Explorer\Shell Folders` (expanded paths naming the
+  setup account's profile; shell folder resolution rebuilds it from `User
+  Shell Folders`); an absent per-account database is created from it.
+- The system endpoint is socket-activated: the service manager owns
+  `/run/oxide/windows/registry.sock` (mode 0666) and passes the listener;
+  `registryd --machine` binds it itself only when none is passed.
 - Hosted tests: routing by root/handle/watch, tag round-trip, root versus
   account mutation outcome, create-existing as open, no machine value in a
-  per-account database, first-run copy of the Default hive.
+  per-account database, first-run copy of the Default hive, Default hive
+  exclusions, activation variables.

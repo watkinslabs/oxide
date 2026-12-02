@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
 mod catalog;
+mod machine;
 mod payload;
 mod profile;
 mod system32;
@@ -19,7 +20,6 @@ const NLS_PATH: &str = "/usr/local/share/oxide/windows/nls/locale.nls";
 const CONFIG_PATH: &str = "/etc/oxide/windows-runtime.conf";
 const DESKTOP_PATH: &str = "/usr/share/applications/oxide-notepad.desktop";
 const MIMEAPPS_PATH: &str = "/etc/xdg/mimeapps.list";
-const PREFIX_DIR: &str = "/var/lib/oxide/windows-prefix";
 // The native DOS drive namespace. A drive letter directory under the DOS root
 // is the drive, exactly as a prefix `dosdevices` entry is: `c` is the system
 // drive whose `windows/system32` is the machine directory (`system32.rs`), and
@@ -48,15 +48,17 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let compositor = probe_cargo("x86_64", "windows-compositor")?;
     let registryd = probe_cargo_bin("x86_64", "windows-registry", "registryd")?;
     let profile_creator = probe_cargo_bin("x86_64", "windows-runtime", "windows-profile")?;
-    verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd, &profile_creator])?;
+    let machine_setup = probe_cargo_bin("x86_64", "windows-runtime", "windows-setup")?;
+    verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd, &profile_creator, &machine_setup])?;
     let wrapper = write_wrapper()?;
     let config = write_config(&wine.profile)?;
     let desktop = write_desktop_entry()?;
     let mimeapps = write_mimeapps()?;
     let registry_db = write_registry_seed()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
-    for dir in ["/usr/share/applications", "/etc/xdg", "/etc/oxide", "/var/lib/oxide", PREFIX_DIR, DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", format!("{selected_root}/dxvk").as_str(), format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
+    for dir in ["/usr/share/applications", "/etc/xdg", "/etc/oxide", "/var/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", format!("{selected_root}/dxvk").as_str(), format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
     profile::stage(root_img, &profile_creator)?;
+    machine::stage(root_img, &machine_setup)?;
     stage_file(root_img, &launcher, "/usr/local/bin/windows-runtime", "launcher", "0100755")?;
     stage_file(root_img, &compositor, "/usr/local/bin/windows-compositor", "GNOME Windows bridge", "0100755")?;
     stage_file(root_img, &registryd, "/usr/local/bin/registryd", "registryd", "0100755")?;
@@ -114,7 +116,7 @@ fn verify_elf_dependencies(image: &Path, roots: &[&PathBuf]) -> Result<(), u8> {
 fn write_wrapper() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-notepad-smoke"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, wrapper_script()).map_err(|_| 1u8)?; Ok(path) }
 fn write_desktop_entry() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-notepad.desktop"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, b"[Desktop Entry]\nType=Application\nName=Oxide Notepad\nComment=Run the staged Windows Notepad through the Oxide NT runtime\nExec=/usr/local/bin/windows-notepad-smoke\nTerminal=false\nCategories=Utility;TextEditor;\nMimeType=application/x-ms-dos-executable;application/x-msdownload;\n").map_err(|_| 1u8)?; Ok(path) }
 fn write_mimeapps() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/mimeapps.list"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, b"[Default Applications]\napplication/x-ms-dos-executable=oxide-notepad.desktop\napplication/x-msdownload=oxide-notepad.desktop\n").map_err(|_| 1u8)?; Ok(path) }
-fn write_config(profile: &str) -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-runtime.conf"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, format!("OXIDE_WINE_PROFILE={profile}\nOXIDE_WINDOWS_PREFIX={PREFIX_DIR}\nOXIDE_WINDOWS_RUNTIME={IMAGE_ROOT}\nOXIDE_WINDOWS_DLL_CATALOG={WINDOWS_DIR}\nOXIDE_WINDOWS_UNIXLIB={UNIXLIB_DIR}\nOXIDE_WINDOWS_NLS={NLS_PATH}\nOXIDE_WINDOWS_REGISTRY_SOCKET={REGISTRY_SOCKET}\nOXIDE_WINDOWS_REGISTRY_DATABASE={REGISTRY_DB}\nOXIDE_WINDOWS_DXVK={IMAGE_ROOT}/dxvk\nOXIDE_WINDOWS_VKD3D={IMAGE_ROOT}/vkd3d-proton\nOXIDE_WINDOWS_FAUDIO={IMAGE_ROOT}/faudio\n")).map_err(|_| 1u8)?; Ok(path) }
+fn write_config(profile: &str) -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-runtime.conf"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, format!("OXIDE_WINE_PROFILE={profile}\nOXIDE_WINDOWS_CONFIG_DIR={}\nOXIDE_WINDOWS_RUNTIME={IMAGE_ROOT}\nOXIDE_WINDOWS_DLL_CATALOG={WINDOWS_DIR}\nOXIDE_WINDOWS_UNIXLIB={UNIXLIB_DIR}\nOXIDE_WINDOWS_NLS={NLS_PATH}\nOXIDE_WINDOWS_REGISTRY_SOCKET={REGISTRY_SOCKET}\nOXIDE_WINDOWS_REGISTRY_DATABASE={REGISTRY_DB}\nOXIDE_WINDOWS_DXVK={IMAGE_ROOT}/dxvk\nOXIDE_WINDOWS_VKD3D={IMAGE_ROOT}/vkd3d-proton\nOXIDE_WINDOWS_FAUDIO={IMAGE_ROOT}/faudio\n", machine::CONFIG_DIR)).map_err(|_| 1u8)?; Ok(path) }
 fn write_registry_seed() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-registry.empty"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, EMPTY_REGISTRY).map_err(|_| 1u8)?; Ok(path) }
 
 fn wrapper_script() -> &'static [u8] {
@@ -155,8 +157,10 @@ if [ -z "${DISPLAY:-}" ]; then
 fi
 user_paths=$(/usr/local/bin/windows-runtime --user-paths) || exit 11
 eval "$user_paths"
-export OXIDE_WINDOWS_PREFIX OXIDE_WINDOWS_REGISTRY_DATABASE OXIDE_WINDOWS_REGISTRY_SOCKET
-mkdir -p "$OXIDE_WINDOWS_PREFIX"
+export OXIDE_WINDOWS_REGISTRY_DATABASE OXIDE_WINDOWS_REGISTRY_SOCKET
+# Every account names the machine configuration directory: machine setup
+# (root) installed it, and the account's session setup cannot rewrite its
+# install record, so no launch installs with account authority.
 # One shared service per user database. The daemon takes the database lock
 # before it touches the socket and exits successfully when another service
 # already holds it, so starting it here can neither unlink a live endpoint nor
@@ -175,20 +179,20 @@ done
 # unchanged. The fifo is used rather than a pipeline so the launch's own exit
 # status is preserved.
 # The runtime state directory is a tmpfs that does not survive the guest, so
-# the log goes beside the prefix, which does. The launch writes its stderr
+# the log goes beside the account's registry database, which does. The launch writes its stderr
 # there, and a follower copies the file to the real stderr *while the launch
 # runs*: an acceptance run stops the guest with Notepad still up, so a replay
 # that only happens once the launch returns never happens at all, and the
 # bridge's own diagnostics -- the whole reason this capture exists -- were
 # absent from every console log. The follower is used rather than a pipeline
 # so the launch's own exit status is preserved.
-oxide_log="$OXIDE_WINDOWS_PREFIX/windows-launch-$OXIDE_WINE_PROFILE-$$.log"
+oxide_log="$(dirname "$OXIDE_WINDOWS_REGISTRY_DATABASE")/windows-launch-$OXIDE_WINE_PROFILE-$$.log"
 : > "$oxide_log" 2>/dev/null || oxide_log=/dev/null
 printf '[WINDOWS-NOTEPAD] launcher=%s wine-profile=%s log=%s\n' "$$" "$OXIDE_WINE_PROFILE" "$oxide_log"
 follower=""
 if [ "$oxide_log" != /dev/null ]; then tail -n +1 -f "$oxide_log" >&2 & follower=$!; fi
 status=0
-/usr/local/bin/windows-runtime --launch "$OXIDE_WINDOWS_DLL_CATALOG/notepad.exe" 'C:\windows\system32\notepad.exe' 'C:\windows\system32\notepad.exe' x86_64 "$OXIDE_WINDOWS_PREFIX" "$OXIDE_WINDOWS_RUNTIME" "$OXIDE_WINDOWS_DLL_CATALOG" "$OXIDE_WINDOWS_UNIXLIB" "$OXIDE_WINDOWS_NLS" "$OXIDE_WINDOWS_REGISTRY_SOCKET" "$OXIDE_WINDOWS_REGISTRY_DATABASE" 2>"$oxide_log" || status=$?
+/usr/local/bin/windows-runtime --launch "$OXIDE_WINDOWS_DLL_CATALOG/notepad.exe" 'C:\windows\system32\notepad.exe' 'C:\windows\system32\notepad.exe' x86_64 "$OXIDE_WINDOWS_CONFIG_DIR" "$OXIDE_WINDOWS_RUNTIME" "$OXIDE_WINDOWS_DLL_CATALOG" "$OXIDE_WINDOWS_UNIXLIB" "$OXIDE_WINDOWS_NLS" "$OXIDE_WINDOWS_REGISTRY_SOCKET" "$OXIDE_WINDOWS_REGISTRY_DATABASE" 2>"$oxide_log" || status=$?
 if [ -n "$follower" ]; then
     # Let the follower drain what the launch wrote last, then stop it.
     sleep 1
@@ -212,6 +216,11 @@ mod tests {
         // A normal user owns none of the root defaults, so the wrapper must
         // take its writable paths from the runtime's own selection.
         assert!(script.contains("windows-runtime --user-paths"), "wrapper must consume per-user path selection");
+        // Every account launches against the machine configuration directory
+        // machine setup installed; a per-account prefix is a second install.
+        assert!(config.contains(&format!("OXIDE_WINDOWS_CONFIG_DIR={}\n", machine::CONFIG_DIR)));
+        assert!(script.contains(r#"x86_64 "$OXIDE_WINDOWS_CONFIG_DIR" "$OXIDE_WINDOWS_RUNTIME""#), "launch names the machine configuration directory");
+        assert!(!script.contains("OXIDE_WINDOWS_PREFIX") && !config.contains("windows-prefix"), "no per-account prefix remains");
         // Removing a live endpoint or killing the service on one application's
         // exit is what made a second Windows application fail; neither may return.
         assert!(!script.contains("rm -f \"$OXIDE_WINDOWS_REGISTRY_SOCKET\""), "wrapper must not unlink a possibly live socket");
@@ -243,9 +252,10 @@ mod tests {
         let shell=format!("{}\nprintf '%s' \"$1\" >> \"$oxide_log\"\nprintf '%s\\n' \"$oxide_log\"\n",&script[start..end]);
         let prefix=std::env::temp_dir().join(format!("oxide-launch-logs-{}",std::process::id()));
         fs::create_dir_all(&prefix).unwrap();
+        let database=prefix.join("registry.db");
         let launch=|text:&str|{
             let output=std::process::Command::new("sh").arg("-eu").arg("-c").arg(&shell).arg("log-fixture").arg(text)
-                .env("OXIDE_WINDOWS_PREFIX",&prefix).env("OXIDE_WINE_PROFILE","debug").output().unwrap();
+                .env("OXIDE_WINDOWS_REGISTRY_DATABASE",&database).env("OXIDE_WINE_PROFILE","debug").output().unwrap();
             assert!(output.status.success(),"{:?}",output);
             PathBuf::from(String::from_utf8(output.stdout).unwrap().lines().last().unwrap())
         };

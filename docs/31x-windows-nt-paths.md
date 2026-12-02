@@ -104,6 +104,14 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   `WINECONFIGDIR`. The installer's own record decides the install: it runs
   when `.update-timestamp` differs from the `wine.inf` mtime; volatile machine
   state (hardware, computer name, known DLLs) is rewritten every boot.
+  `windows-setup` serves the setup account's (root's) HKCU at
+  `/run/oxide/windows/setup/registry.sock` over `setup-user.db` in the
+  configuration directory, runs the session setup launch (`31ab§3`) with no
+  desktop bridge when no display exists, and after a zero exit exports the
+  Default user hive (`31ac§3`). A failed install leaves the previous hive.
+- Launches publish the runtime module directory (`31p§3`) as `WINEDLLDIR0`:
+  the installer copies each module named in `wine.inf` from it, and without a
+  source it truncates and deletes the staged `system32` copy.
 - `system32` is a machine directory, not a link to the runtime module
   directory. The installer rewrites any existing file carrying the
   builtin-module signature, so an install through a link would truncate the
@@ -119,4 +127,4 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   account's own setup never writes it.
 - Hosted tests: staged machine tree owners/modes, unit ordering text, the
   install-record decision for root and account authority, placeholder
-  resolution to the catalog module.
+  resolution to the catalog module, the setup launch, the profile list record.

@@ -50,7 +50,9 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
 
 - Loader directories enter the dynamic layer as NT names: `WINEDATADIR`
   (runtime data directory, parent of `nls/`, holding `wine.inf`),
-  `WINEHOMEDIR` (`HOME`), `WINECONFIGDIR` (the prefix). The name is
+  `WINEHOMEDIR` (`HOME`), `WINECONFIGDIR` (the machine configuration
+  directory, the launch's configuration argument), `WINEDLLDIR0` (runtime
+  module directory, `31p§3`); `WINEDLLDIR1` is removed, ending the list. The name is
   `\??\X:\rest` through the deepest ancestor whose device/inode equals a drive
   root `/windows/<x>` (`31x`), drives tried `a`..`z`; with `Z:` linked to `/`
   every absolute directory maps. No drive: the variable is removed.
@@ -59,7 +61,8 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
   Windows path `C:\windows\system32\wineboot.exe`, command line
   `"C:\windows\system32\wineboot.exe" --init`, the same session inputs and
   `WINEBOOTSTRAPMODE=1`, and waits up to 5 minutes. `--boot` itself runs no
-  setup.
+  setup. A `--boot` with no `DISPLAY` runs without the desktop bridge
+  (machine setup, `31x§2`); a `--launch` always binds it.
 - Once per session: `wineboot.lock` beside the registry socket is held
   exclusively across check, run and record; `wineboot.done` records a setup
   that exited. Concurrent launchers block on the lock and then skip. A
