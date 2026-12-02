@@ -36,7 +36,7 @@ pub use file_share::NtFileShare;
 pub use handle::{NtHandle, NtHandleTable};
 pub use job::{NtJob, NtJobLimits};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
-pub use mutant::NtMutant;
+pub use mutant::{abandon_owned_mutants, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
     lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish_mutant,
