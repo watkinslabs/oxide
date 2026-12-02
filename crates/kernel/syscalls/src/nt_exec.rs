@@ -62,7 +62,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             if crate::net_common::inode_as_inet_socket(file.inode()).is_none() {
                 return Some(crate::nt_registry_endpoint::not_a_socket_status());
             }
-            Some(file)
+            Some(alloc::sync::Arc::new(sched::nt_object::NtRegistryEndpoint::new(file)))
         }
     };
     let mut catalog = pe::catalog::ModuleCatalog::new();
