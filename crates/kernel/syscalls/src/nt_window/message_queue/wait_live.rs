@@ -13,6 +13,9 @@ pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32) -> 
         return wait::WAIT_FAILED;
     }
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return wait::WAIT_FAILED; };
+    // Every admitted message wait is a thread waiting for input, which is the
+    // state an input-idle wait on this process waits for.
+    if wait::latches_input_idle(mask) { drag::mark_idle_for_current(); }
     let Ok(objects) = crate::nt_dispatch::resolve_wait_objects(handles, count) else {
         crate::nt_rtl::set_last_win32_error(wait::ERROR_INVALID_PARAMETER as u64);
         return wait::WAIT_FAILED;

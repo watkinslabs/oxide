@@ -34,6 +34,13 @@ pub(crate) const fn deadline_ns(now_ns: u64, timeout_ms: u32) -> Option<u64> {
 #[allow(dead_code)] // KI-0711
 pub(crate) const fn checks_before_waiting(flags: u32) -> bool { flags & MWMO_INPUTAVAILABLE != 0 }
 
+/// A message wait latches the process input-idle state before it parks,
+/// unless it is a sender waiting for its reply: that thread is blocked in a
+/// send, not waiting for input. # C: O(1)
+pub(crate) const fn latches_input_idle(changed_mask: u32) -> bool {
+    changed_mask & ipc::win32_window::queue_status::QS_SMRESULT == 0
+}
+
 /// `WaitMessage` reports success for anything but an outright failure. # C: O(1)
 pub(crate) const fn wait_message_result(status: u32) -> u64 { (status != WAIT_FAILED) as u64 }
 

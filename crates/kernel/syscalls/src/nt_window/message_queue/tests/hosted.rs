@@ -28,6 +28,7 @@ mod live {
     pub(crate) fn current()->Option<Arc<Task>>{CURRENT.lock().unwrap().clone()}
     pub(crate) unsafe fn wait_event_interruptible_until(_: &WaitList,deadline:u64,_clock:fn()->u64,ready:impl Fn()->bool)->task::WaitOutcome{
         assert_eq!(PARKS.fetch_add(1,Ordering::SeqCst),0,"message wait woke repeatedly without accepted work");
+        IDLE_AT_PARK.store(IDLE.load(Ordering::SeqCst),Ordering::SeqCst);
         assert!(!ready(),"unexpected work before injection");
         if INJECT.swap(false,Ordering::SeqCst){enqueue(&mut GUI.lock()[0].sent,2,7);}
         let wake=ready();assert_eq!(wake,EXPECT_WAKE.load(Ordering::SeqCst),"park predicate ignored requested classes");
@@ -36,6 +37,7 @@ mod live {
 }
 mod task {#[derive(PartialEq,Eq)]pub(crate) enum WaitOutcome{Ready,TimedOut}}
 mod nt_object {
+    pub(crate) fn watch_object(_:&crate::nt_dispatch::Object,_:&std::sync::Arc<crate::live::WaitList>)->Option<()>{Some(())}
     pub(crate) fn merge_wait_deadline(a:u64,b:Option<u64>)->u64{match (a,b){(0,Some(b))=>b,(a,Some(b))=>a.min(b),(a,None)=>a}}
 }
 mod nt_dispatch {
@@ -43,19 +45,23 @@ mod nt_dispatch {
     impl Object{pub(crate) fn is_signaled_at(&self,_tid:u64,_now:u64)->bool{crate::OBJECT_READY.load(crate::Ordering::SeqCst)}}
     pub(crate) fn resolve_wait_objects(_handles:u64,count:u32)->Result<Vec<Object>,()>{Ok((0..count).map(|_|Object).collect())}
 }
+static IDLE:AtomicUsize=AtomicUsize::new(0);
+static IDLE_AT_PARK:AtomicUsize=AtomicUsize::new(usize::MAX);
+mod drag {pub(crate) fn mark_idle_for_current(){crate::IDLE.fetch_add(1,crate::Ordering::SeqCst);}}
 mod nt_rtl {pub(crate) fn set_last_win32_error(error:u64){crate::ERROR.store(error,crate::Ordering::SeqCst);}}
 mod owner {
     pub(crate) fn current_tid()->Option<u64>{crate::live::current().map(|task|task.tid)}
     pub(crate) fn with_entry<R>(f:impl FnOnce(&mut crate::GuiEntry)->R)->Option<R>{crate::GUI.lock().first_mut().map(f)}
 }
 fn enqueue(queue:&mut sent::Queue,tid:u64,hwnd:u64)->u64{
-    queue.admit(1,tid,sent::Message{hwnd,message:0x400,wparam:0,lparam:0}).unwrap().0
+    queue.admit(1,tid,sent::Message{hwnd,message:0x400,wparam:0,lparam:0,record:None}).unwrap().0
 }
 fn setup(){
     let group=Arc::new(Group);*CURRENT.lock().unwrap()=Some(Arc::new(Task{tid:2,thread_group:group.clone()}));
     *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),state:WindowManager::new(),sent:sent::Queue::new(),wait:Arc::new(live::WaitList)}];
     NOW.store(0,Ordering::SeqCst);PARKS.store(0,Ordering::SeqCst);INJECT.store(false,Ordering::SeqCst);
     EXPECT_WAKE.store(false,Ordering::SeqCst);OBJECT_READY.store(false,Ordering::SeqCst);ERROR.store(0,Ordering::SeqCst);
+    IDLE.store(0,Ordering::SeqCst);IDLE_AT_PARK.store(usize::MAX,Ordering::SeqCst);
 }
 #[test]
 fn public_status_merges_posted_and_sent_and_clears_only_changed(){
@@ -104,4 +110,23 @@ fn public_status_reports_quit_arrival_and_reposting_after_acknowledgement(){
     assert_eq!(boundary::status::queue_status_for_current(QS_POSTED),Some(0x01080000));
     GUI.lock()[0].state.post_quit(2,2);
     assert_eq!(boundary::status::queue_status_for_current(QS_POSTED),Some(0x01080108));
+}
+#[test]
+fn message_wait_latches_input_idle_before_it_parks(){
+    let _serial=SERIAL.lock().unwrap();setup();
+    assert_eq!(boundary::wait_live::msg_wait(0,0,1,QS_ALLINPUT),wait_policy::WAIT_TIMEOUT);
+    assert_eq!(PARKS.load(Ordering::SeqCst),1);
+    assert_eq!(IDLE_AT_PARK.load(Ordering::SeqCst),1,"creator's input-idle wait must end before this thread parks");
+}
+#[test]
+fn reply_wait_does_not_latch_input_idle(){
+    let _serial=SERIAL.lock().unwrap();setup();
+    assert_eq!(boundary::wait_live::msg_wait(0,0,1,QS_SENDMESSAGE|QS_SMRESULT),wait_policy::WAIT_TIMEOUT);
+    assert_eq!(IDLE.load(Ordering::SeqCst),0);
+}
+#[test]
+fn refused_wait_count_does_not_latch_input_idle(){
+    let _serial=SERIAL.lock().unwrap();setup();
+    assert_eq!(boundary::wait_live::msg_wait(wait_policy::MAXIMUM_WAIT_OBJECTS,0,1,QS_ALLINPUT),wait_policy::WAIT_FAILED);
+    assert_eq!(IDLE.load(Ordering::SeqCst),0);
 }
