@@ -3,12 +3,12 @@
 //! The record is user ABI. One owner here, so the exception dispatcher's frame
 //! and the initial thread's startup context cannot drift apart.
 //!
-//! The startup image is what the loader hands its own initialization entry:
-//! the reference kernel maps the executable and the runtime module, writes a
-//! context describing the thread the process is to start on, and enters the
-//! runtime's initialization thunk with a pointer to it. The thunk loads the
-//! rest of the module graph in user mode, rewrites the entry field to the
-//! thread-start routine, and resumes on the context.
+//! The startup image is what every new thread hands the runtime's
+//! initialization thunk: a context whose resume point is the runtime's
+//! thread-start routine, carrying the thread's entry and argument. The thunk
+//! runs the loader's process or thread initialization in user mode, then
+//! resumes on the context; the thread-start routine calls the entry and exits
+//! the thread with its return value.
 
 /// `sizeof(CONTEXT)` on this architecture.
 pub const CONTEXT_BYTES: usize = 0x4d0;
@@ -34,6 +34,8 @@ pub const CTX_FLT_SAVE: usize = 0x100;
 pub const FLT_SAVE_BYTES: usize = 512;
 /// `MXCSR` within the `FXSAVE` image.
 pub const FXSAVE_MXCSR: usize = 0x18;
+/// x87 control word within the `FXSAVE` image.
+pub const FXSAVE_FCW: usize = 0x00;
 
 /// `CONTEXT_AMD64` plus control, integer, segment and floating-point
 /// components. Debug registers are not advertised, so a consumer never reads
@@ -51,30 +53,44 @@ pub struct UserSelectors { pub cs: u16, pub ss: u16 }
 pub const EFLAGS_RESERVED: u64 = 0x0000_0002;
 /// Reset `MXCSR`: every exception masked, round to nearest.
 pub const MXCSR_INIT: u32 = 0x1f80;
+/// Startup x87 control word: every exception masked, round to nearest,
+/// 53-bit precision. A zero word would unmask every x87 exception once the
+/// record's floating-point image is restored.
+pub const FCW_INIT: u16 = 0x027f;
 
-/// The context the loader hands its initialization thunk: a thread that would
-/// start at `entry` with `argument` on the stack `stack_pointer` describes,
-/// running on the caller's ring-3 selectors.
+/// The runtime module's two thread-start entries, recorded per process when
+/// the module is mapped. Every thread of the process enters `init_thunk` with
+/// a startup context whose resume point is `start_routine`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct RuntimeThreadStart { pub init_thunk: u64, pub start_routine: u64 }
+
+/// The startup context a new thread resumes once the initialization thunk has
+/// run: `start_routine` called with the thread's `entry` and `argument` in the
+/// first two argument registers, on `stack_pointer`, running on the caller's
+/// ring-3 selectors. Written in place: the record is never built in, or
+/// returned through, a kernel stack frame.
 /// # C: O(CONTEXT_BYTES)
-pub fn startup_context(entry: u64, argument: u64, stack_pointer: u64, selectors: UserSelectors) -> [u8; CONTEXT_BYTES] {
-    let mut context = [0u8; CONTEXT_BYTES];
-    put32(&mut context, CTX_FLAGS, CONTEXT_FULL);
-    put32(&mut context, CTX_MXCSR, MXCSR_INIT);
-    put32(&mut context, CTX_FLT_SAVE + FXSAVE_MXCSR, MXCSR_INIT);
-    put16(&mut context, CTX_SEG_CS, selectors.cs);
-    put16(&mut context, CTX_SEG_SS, selectors.ss);
-    put16(&mut context, CTX_SEG_DS, selectors.ss);
-    put16(&mut context, CTX_SEG_ES, selectors.ss);
-    put16(&mut context, CTX_SEG_FS, 0);
-    put16(&mut context, CTX_SEG_GS, 0);
-    put32(&mut context, CTX_EFLAGS, EFLAGS_RESERVED as u32);
-    // The thunk reads the entry out of the first argument register and the
-    // argument out of the second, then resumes the context it was given.
-    put64(&mut context, CTX_RCX, entry);
-    put64(&mut context, CTX_RDX, argument);
-    put64(&mut context, CTX_RSP, stack_pointer);
-    put64(&mut context, CTX_RIP, entry);
-    context
+pub fn write_startup_context(context: &mut [u8; CONTEXT_BYTES], start_routine: u64, entry: u64, argument: u64,
+    stack_pointer: u64, selectors: UserSelectors) {
+    context.fill(0);
+    let context = &mut context[..];
+    put32(context, CTX_FLAGS, CONTEXT_FULL);
+    put32(context, CTX_MXCSR, MXCSR_INIT);
+    put32(context, CTX_FLT_SAVE + FXSAVE_MXCSR, MXCSR_INIT);
+    put16(context, CTX_FLT_SAVE + FXSAVE_FCW, FCW_INIT);
+    put16(context, CTX_SEG_CS, selectors.cs);
+    put16(context, CTX_SEG_SS, selectors.ss);
+    put16(context, CTX_SEG_DS, selectors.ss);
+    put16(context, CTX_SEG_ES, selectors.ss);
+    put16(context, CTX_SEG_FS, 0);
+    put16(context, CTX_SEG_GS, 0);
+    put32(context, CTX_EFLAGS, EFLAGS_RESERVED as u32);
+    // The thunk may rewrite the entry in the first argument register before
+    // it resumes; the thread-start routine reads both registers.
+    put64(context, CTX_RCX, entry);
+    put64(context, CTX_RDX, argument);
+    put64(context, CTX_RSP, stack_pointer);
+    put64(context, CTX_RIP, start_routine);
 }
 
 fn put16(bytes: &mut [u8], at: usize, value: u16) { bytes[at..at + 2].copy_from_slice(&value.to_le_bytes()); }

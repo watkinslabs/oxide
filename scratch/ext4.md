@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `064075070`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes C1603's superblock geometry repairs. C1606 maps all 12 super-test registrations, fixes KI-1306 and KI-1312 through KI-1316 in the canonical superblock, checksum, allocation-hint and VFS limit owners, and leaves the separately published indirect-bitmap ceiling explicit as KI-1317. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes C1603's superblock geometry repairs. C1606 maps all 12 super-test registrations, fixes KI-1306 and KI-1317 through KI-1321 in the canonical superblock, checksum, allocation-hint and VFS limit owners, and leaves the separately published indirect-bitmap ceiling explicit as KI-1322. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Merged main includes C1603's superblock geometry repairs. C1606 maps all 12 supe
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | KI-1141 ext4 hosted-gate blocker | Obsolete non-waiting flush and standalone EA-inode put helpers were removed with their superseded paths; 182 crates now type-check independently |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | KI-1272 orphan lifecycle coverage and media admission | Canonical geometry admits the 2 MiB minimum; all 22 registrations map to real-media lifecycle controls; corrupt-tail and corrupt-chain publication controls pass |
 | FIXED / SOURCE 34b8a20d9 + ad28b7b65 | C1603-ext4-superblock-contracts | KI-1307..KI-1310 superblock and descriptor admission | Dynamic inode/descriptor fields, directory hash version, filesystem/device geometry and descriptor metadata ownership reject malformed media before publication; 12-case mapping remains KI-1306 |
-| FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | KI-1306, KI-1312..KI-1316 superblock lifecycle contracts | All 12 registrations map with zero unmapped; format selectors, ext4 maxbytes, disk stripe hints, legacy GDT CRC16 and BIGALLOC cluster reserve follow Linux owners; KI-1317 records the honest partial indirect-bitmap ceiling |
+| FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | KI-1306, KI-1317..KI-1321 superblock lifecycle contracts | All 12 registrations map with zero unmapped; format selectors, ext4 maxbytes, disk stripe hints, legacy GDT CRC16 and BIGALLOC cluster reserve follow Linux owners; KI-1322 records the honest partial indirect-bitmap ceiling |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 

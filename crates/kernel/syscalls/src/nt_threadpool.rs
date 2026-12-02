@@ -519,7 +519,7 @@ fn spawn_user_callback_thread(cur: &sched::Task, callback: u64, arg1: u64, arg2:
         Err(_) => { let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; }
     };
     let child = match unsafe { sched::live::new_nt_thread_unpublished(
-        tid, callback, user_sp, arg1, teb, mm.clone(), cur.thread_group.clone()) } {
+        tid, callback, user_sp, arg1, callback, teb, mm.clone(), cur.thread_group.clone()) } {
         Ok(child) => child,
         Err(_) => {
             if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }

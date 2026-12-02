@@ -7,6 +7,7 @@ pub mod child_acct;
 mod exec;
 pub mod group_acct;
 pub mod shared_signal;
+mod nt_thread_start;
 use crate::pid::PidIdentity;
 use crate::timer_model::slots::TimerTable;
 use crate::Task;
@@ -90,6 +91,8 @@ pub struct ThreadGroup {
     /// Immutable ELF bootstrap admitted with the NT launch request. Child NT
     /// processes reuse this exact image instead of reopening a host path.
     pub nt_bootstrap: Spinlock<Option<Arc<[u8]>>, TaskListClass>,
+    /// Runtime entries every thread of this process starts through (`nt_thread_start`).
+    nt_thread_start: Spinlock<Option<pe::nt_context::RuntimeThreadStart>, TaskListClass>,
     /// This process's own registry connection. A launch admits the stream
     /// the launcher connected under its own credentials and namespaces; an NT
     /// child gets a new connection to the same service, made in its creator's
@@ -302,7 +305,7 @@ impl ThreadGroup {
             nt_module_refs: Spinlock::new(Vec::new()),
             nt_module_catalog: Spinlock::new(None),
             nt_unixlib_search: Spinlock::new(None),
-            nt_bootstrap: Spinlock::new(None),
+            nt_bootstrap: Spinlock::new(None), nt_thread_start: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),
             nt_module_no_thread_calls: Spinlock::new(Vec::new()),
             nt_user_pfn: Spinlock::new(None),

@@ -77,9 +77,15 @@ fn the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk() {
     assert_eq!(handover.entry.rsp.as_u64(), placed.stack_pointer);
     assert!(placed.scrub_floor >= stack_base);
     let at64 = |field: usize| u64::from_le_bytes(handover.context_image[field..field + 8].try_into().unwrap());
+    // The record resumes the runtime's thread-start routine with the image
+    // entry and the process block, just below the stack base, as every
+    // created thread's record does.
+    let started = runtime_thread_start(&parsed, handover.runtime.base).unwrap();
+    assert_eq!(handover.thread_start, started);
     assert_eq!(at64(nt_context::CTX_RCX), handover.image.entry.as_u64());
-    assert_eq!(at64(nt_context::CTX_RIP), handover.image.entry.as_u64());
-    // The context resumes on the ordinary top-of-stack pointer, above the record.
+    assert_eq!(at64(nt_context::CTX_RDX), handover.environment.peb.as_u64());
+    assert_eq!(at64(nt_context::CTX_RIP), started.start_routine);
+    assert_eq!(at64(nt_context::CTX_RSP), stack_top - startup_stack::START_STACK_GAP);
     assert!(at64(nt_context::CTX_RSP) > placed.context);
 
     // The runtime owns the heap now: the block must not name one.
