@@ -14,7 +14,7 @@ use net::socket_args::{
 /// before the descriptor becomes visible. Apply the corresponding create
 /// permission to that actual object, rather than leaving the preflight's
 /// metadata-only decision as the only hook. # C: O(1)
-fn admit_created_socket(inode: &vfs::InodeRef) -> Result<(), i64> {
+pub(crate) fn admit_created_socket(inode: &vfs::InodeRef) -> Result<(), i64> {
     if let Some(sock) = crate::net_common::inode_as_inet_socket(inode) {
         let object = net::socket_security::inet(&sock);
         return net::security_admission::check_socket(object.namespace, object.family,

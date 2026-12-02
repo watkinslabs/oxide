@@ -1,9 +1,9 @@
-//! Target-independent request/reply exchange over one shared registry
+//! Target-independent request/reply exchange over one process's registry
 //! endpoint.  The kernel boundary supplies the socket; this module owns the
 //! framing and the rule that a stream whose framing was lost is never reused.
 
 use alloc::vec::Vec;
-use sched::nt_object::NtRegistryEndpoint;
+use sched::nt_object::RegistryExchange;
 use syscall::registry_wire;
 
 /// Byte transport of one connected registry stream.
@@ -14,15 +14,15 @@ pub trait Stream {
     fn receive(&self, bytes: &mut [u8]) -> Option<usize>;
 }
 
-/// Send one length-prefixed request and read its whole reply.
-/// The caller holds `endpoint.exchange()` for the call.  A failure after the
-/// first request byte left the stream tears the endpoint: the next sharer would
-/// otherwise read this request's late reply as its own.
+/// Send one length-prefixed request and read its whole reply while holding
+/// the endpoint's gate.  A failure after the first request byte left the
+/// stream tears the endpoint: the next exchange would otherwise read this
+/// request's late reply as its own.
 /// # C: O(frame + reply) plus stream waits
-pub fn exchange<E, S: Stream>(endpoint: &NtRegistryEndpoint<E>, stream: &S, frame: &[u8]) -> Option<Vec<u8>> {
-    if endpoint.is_torn() || frame.len() > registry_wire::MAX_FRAME { return None; }
+pub fn exchange<E, S: Stream>(held: &RegistryExchange<'_, E>, stream: &S, frame: &[u8]) -> Option<Vec<u8>> {
+    if held.is_torn() || frame.len() > registry_wire::MAX_FRAME { return None; }
     let reply = exchange_frames(stream, frame);
-    if reply.is_none() { endpoint.tear(); }
+    if reply.is_none() { held.tear(); }
     reply
 }
 

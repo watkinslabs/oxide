@@ -31,3 +31,16 @@ fn a_launch_without_an_endpoint_refuses_rather_than_reporting_an_empty_registry(
 fn a_descriptor_that_is_not_a_socket_is_a_parameter_error() {
     assert_eq!(not_a_socket_status(), 0xc000_000d);
 }
+
+#[test]
+fn the_service_address_is_the_connected_peers_name() {
+    assert_eq!(service_address(Some(Some(b"/run/registry".to_vec()))), Ok(b"/run/registry".to_vec()));
+    assert_eq!(service_address(Some(Some(b"\0abstract".to_vec()))), Ok(b"\0abstract".to_vec()));
+}
+
+#[test]
+fn a_launch_whose_children_could_not_reach_its_service_is_refused() {
+    assert_eq!(service_address(None), Err(not_a_socket_status()));
+    assert_eq!(service_address(Some(None)), Err(0xc000_000d));
+    assert_eq!(service_address(Some(Some(alloc::vec::Vec::new()))), Err(0xc000_000d));
+}

@@ -84,6 +84,9 @@ mod nt_heap_lock;
 mod nt_oem;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_exec;
+// Child registry connection; same caller and gating as nt_process_create.
+#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
