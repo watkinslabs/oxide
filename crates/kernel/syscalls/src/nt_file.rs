@@ -8,6 +8,7 @@ use alloc::vec;
 use syscall::errno::Errno;
 use syscall::nt::{NtCall, NtCreateFileRequest, NtFileCall, NtFileIoRequest, NtOpenFileRequest, NtService};
 use crate::nt_file_policy::{CreateDisposition, FILE_OBJECTID_BUFFER_SIZE};
+use crate::nt_file_info::{BASIC_SIZE, NETWORK_OPEN_SIZE, STANDARD_SIZE};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
@@ -53,11 +54,12 @@ const FILE_ALL_INFORMATION: u32 = 18;
 /// Class minimum sizes: the fixed record plus one name unit, aligned.
 const FILE_NAME_INFORMATION_MIN: usize = 8;
 const FILE_ALL_INFORMATION_MIN: usize = 104;
+/// `FILE_ALL_INFORMATION.InternalInformation` offset.
+const ALL_INTERNAL: usize = 64;
 const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
 const FILE_ATTRIBUTE_TAG_INFORMATION: u32 = 35;
 const FILE_PIPE_INFORMATION: u32 = 23;
 const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
-const NT_FILETIME_EPOCH_SECONDS: i64 = 11_644_473_600;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
@@ -521,14 +523,8 @@ fn query_attributes(cur: &sched::Task, attributes: u64, information: u64) -> u64
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
     let file_type = vp.inode().file_type();
     if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let stat = vfs::generic_fillattr(vp.inode().as_ref(), &vfs::IDENTITY);
-    let mut out = [0u8; 40];
-    put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
-    put_i64(&mut out, 8, filetime(stat.atime));
-    put_i64(&mut out, 16, filetime(stat.mtime));
-    put_i64(&mut out, 24, filetime(stat.ctime));
-    let file_attributes = vp.inode().windows_attributes().raw();
-    out[32..36].copy_from_slice(&file_attributes.to_ne_bytes());
+    let mut out = [0u8; crate::nt_file_info::BASIC_SIZE];
+    nt_stat(vp.inode()).put_basic(&mut out);
     if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
 
@@ -541,16 +537,8 @@ fn query_full_attributes(cur: &sched::Task, attributes: u64, information: u64) -
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
     let file_type = vp.inode().file_type();
     if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let stat = vfs::generic_fillattr(vp.inode().as_ref(), &vfs::IDENTITY);
-    let mut out = [0u8; 56];
-    put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
-    put_i64(&mut out, 8, filetime(stat.atime));
-    put_i64(&mut out, 16, filetime(stat.mtime));
-    put_i64(&mut out, 24, filetime(stat.ctime));
-    put_i64(&mut out, 32, stat.size as i64);
-    put_i64(&mut out, 40, stat.size as i64);
-    let file_attributes = vp.inode().windows_attributes().raw();
-    out[48..52].copy_from_slice(&file_attributes.to_ne_bytes());
+    let mut out = [0u8; crate::nt_file_info::NETWORK_OPEN_SIZE];
+    nt_stat(vp.inode()).put_network_open(&mut out);
     if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
 
@@ -955,9 +943,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_SUCCESS, core::mem::size_of::<u32>() as u64);
         return STATUS_SUCCESS;
     }
-    let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-    let is_directory = file.inode().file_type() == vfs::FileType::Directory;
-    let file_attributes = file.inode().windows_attributes().raw();
+    let info = nt_stat(file.inode());
     // Only the name classes pay for the drive scan behind the object name.
     let object_name = matches!(class, FILE_NAME_INFORMATION | FILE_ALL_INFORMATION).then(|| crate::nt_file_name_vfs::object_name(&file)).flatten();
     let name: alloc::vec::Vec<u16> = object_name.as_deref().map_or("", crate::nt_file_name::volume_relative).encode_utf16().collect();
@@ -965,24 +951,9 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let Some(all_size) = 100usize.checked_add(name_bytes) else { return STATUS_INVALID_PARAMETER; };
     let mut out = alloc::vec::Vec::new();
     let needed = match class {
-        FILE_BASIC_INFORMATION => {
-            out.resize(40, 0);
-            put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
-            put_i64(&mut out, 8, filetime(stat.atime));
-            put_i64(&mut out, 16, filetime(stat.mtime));
-            put_i64(&mut out, 24, filetime(stat.ctime));
-            out[32..36].copy_from_slice(&file_attributes.to_ne_bytes());
-            40
-        }
-        FILE_STANDARD_INFORMATION => {
-            out.resize(24, 0);
-            put_i64(&mut out, 0, stat.size as i64);
-            put_i64(&mut out, 8, stat.size as i64);
-            out[16..20].copy_from_slice(&stat.nlink.to_ne_bytes());
-            out[21] = is_directory as u8;
-            24
-        }
-        FILE_INTERNAL_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, stat.ino as i64); 8 }
+        FILE_BASIC_INFORMATION => { out.resize(BASIC_SIZE, 0); info.put_basic(&mut out); BASIC_SIZE }
+        FILE_STANDARD_INFORMATION => { out.resize(STANDARD_SIZE, 0); info.put_standard(&mut out); STANDARD_SIZE }
+        FILE_INTERNAL_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, info.index as i64); 8 }
         FILE_EA_INFORMATION => { out.resize(4, 0); 4 }
         FILE_ACCESS_INFORMATION => {
             out.resize(4, 0);
@@ -998,34 +969,19 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         }
         FILE_POSITION_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, file.pos() as i64); 8 }
         FILE_ALIGNMENT_INFORMATION => { out.resize(4, 0); out[0..4].copy_from_slice(&1u32.to_ne_bytes()); 4 }
-        FILE_END_OF_FILE_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, stat.size as i64); 8 }
+        FILE_END_OF_FILE_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, info.end_of_file as i64); 8 }
         FILE_ALL_INFORMATION => {
             out.resize(all_size, 0);
-            put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
-            put_i64(&mut out, 8, filetime(stat.atime));
-            put_i64(&mut out, 16, filetime(stat.mtime));
-            put_i64(&mut out, 24, filetime(stat.ctime));
-            put_i64(&mut out, 40, stat.size as i64);
-            put_i64(&mut out, 48, stat.size as i64);
-            out[56..60].copy_from_slice(&stat.nlink.to_ne_bytes());
-            out[61] = is_directory as u8;
+            info.put_basic(&mut out[..BASIC_SIZE]);
+            info.put_standard(&mut out[BASIC_SIZE..BASIC_SIZE + STANDARD_SIZE]);
+            put_i64(&mut out, ALL_INTERNAL, info.index as i64);
             out[92..96].copy_from_slice(&1u32.to_ne_bytes());
             out[96..100].copy_from_slice(&(name_bytes as u32).to_ne_bytes());
             for (index, unit) in name.iter().enumerate() { out[100 + index * 2..102 + index * 2].copy_from_slice(&unit.to_ne_bytes()); }
             all_size
         }
-        FILE_NETWORK_OPEN_INFORMATION => {
-            out.resize(56, 0);
-            put_i64(&mut out, 0, filetime(crate::nt_file_policy::creation_time(&stat)));
-            put_i64(&mut out, 8, filetime(stat.atime));
-            put_i64(&mut out, 16, filetime(stat.mtime));
-            put_i64(&mut out, 24, filetime(stat.ctime));
-            put_i64(&mut out, 32, stat.size as i64);
-            put_i64(&mut out, 40, stat.size as i64);
-            out[48..52].copy_from_slice(&file_attributes.to_ne_bytes());
-            56
-        }
-        FILE_ATTRIBUTE_TAG_INFORMATION => { out.resize(8, 0); out[0..4].copy_from_slice(&file_attributes.to_ne_bytes()); 8 }
+        FILE_NETWORK_OPEN_INFORMATION => { out.resize(NETWORK_OPEN_SIZE, 0); info.put_network_open(&mut out); NETWORK_OPEN_SIZE }
+        FILE_ATTRIBUTE_TAG_INFORMATION => { out.resize(8, 0); out[0..4].copy_from_slice(&info.attributes.to_ne_bytes()); 8 }
         _ => return STATUS_INVALID_PARAMETER,
     };
     let (needed, status) = match class {
@@ -1229,6 +1185,7 @@ fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         return status;
     }
     file.set_pos(next_pos);
+    fill_directory_stats(file.as_ref(), &mut emitter);
     if uaccess::copy_to_user(information, &emitter.bytes).is_err() {
         return STATUS_INVALID_PARAMETER;
     }
@@ -1244,17 +1201,21 @@ struct NameEmitter {
     layout: crate::nt_file_policy::DirectoryInfoLayout,
     mask: Option<alloc::vec::Vec<u16>>,
     single: bool,
+    /// (record offset, entry name) awaiting stat fields once the directory
+    /// walk has returned and released the directory.
+    pending: alloc::vec::Vec<(usize, String)>,
 }
 
 impl NameEmitter {
     fn new(capacity: usize, layout: crate::nt_file_policy::DirectoryInfoLayout,
            mask: Option<alloc::vec::Vec<u16>>, single: bool) -> Self {
-        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout, mask, single }
+        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout, mask, single,
+            pending: alloc::vec::Vec::new() }
     }
 }
 
 impl vfs::DirEmit for NameEmitter {
-    fn emit(&mut self, name: &str, ino: u64, kind: vfs::FileType, _next_pos: u64) -> bool {
+    fn emit(&mut self, name: &str, _ino: u64, _kind: vfs::FileType, _next_pos: u64) -> bool {
         // A filtered-out entry is consumed; after a single requested entry the
         // next one stays for the following query.
         if !crate::nt_dir_query::admits(self.mask.as_deref(), name) { return true; }
@@ -1278,16 +1239,8 @@ impl vfs::DirEmit for NameEmitter {
         self.bytes[offset + 4..offset + 8].copy_from_slice(&0u32.to_ne_bytes());
         let name_length_end = self.layout.name_length + 4;
         self.bytes[offset + self.layout.name_length..offset + name_length_end].copy_from_slice(&(name_bytes as u32).to_ne_bytes());
-        if let Some(field) = self.layout.attributes {
-            let value = if kind == vfs::FileType::Directory { 0x10u32 } else { 0x80u32 };
-            self.bytes[offset + field..offset + field + 4].copy_from_slice(&value.to_ne_bytes());
-        }
-        if let Some(field) = self.layout.ea_size {
-            self.bytes[offset + field..offset + field + 4].copy_from_slice(&0u32.to_ne_bytes());
-        }
-        if let Some(field) = self.layout.file_id {
-            self.bytes[offset + field..offset + field + 8].copy_from_slice(&ino.to_ne_bytes());
-        }
+        // Every class but FileNamesInformation carries the stat fields.
+        if self.layout.attributes.is_some() { self.pending.push((offset, String::from(name))); }
         for (index, unit) in utf16.iter().enumerate() {
             let start = offset + self.layout.name + index * 2;
             self.bytes[start..start + 2].copy_from_slice(&unit.to_ne_bytes());
@@ -1297,13 +1250,28 @@ impl vfs::DirEmit for NameEmitter {
     }
 }
 
+/// Fill each emitted record's stat fields from its entry, stat'ed as an NT
+/// open of that name would be: a final symlink is followed, and a dangling
+/// one reports the link itself. # C: O(entries × dir-lookup)
+fn fill_directory_stats(dir: &vfs::File, emitter: &mut NameEmitter) {
+    let base = vfs::VfsPath::from_file(dir);
+    let dir_dev = vfs::generic_fillattr(dir.inode(), &vfs::IDENTITY).dev;
+    for (offset, name) in core::mem::take(&mut emitter.pending) {
+        let Ok(entry) = crate::pathresolve::resolve_entry(&base, &name, true)
+            .or_else(|_| crate::pathresolve::resolve_entry(&base, &name, false)) else { continue; };
+        let stat = vfs::generic_fillattr(entry.inode(), &vfs::IDENTITY);
+        crate::nt_file_info::NtFileStat::entry(&stat, entry.inode().windows_attributes().raw(), dir_dev)
+            .put_directory(&mut emitter.bytes[offset..], emitter.layout.file_id);
+    }
+}
+
 fn put_i64(out: &mut [u8], offset: usize, value: i64) {
     out[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
 }
 
-fn filetime(time: vfs::Timespec64) -> i64 {
-    let seconds = time.sec.saturating_add(NT_FILETIME_EPOCH_SECONDS);
-    seconds.saturating_mul(10_000_000).saturating_add((time.nsec / 100) as i64)
+/// The one stat source for every NT information record of `inode`. # C: O(1)
+fn nt_stat(inode: &vfs::Inode) -> crate::nt_file_info::NtFileStat {
+    crate::nt_file_info::NtFileStat::new(&vfs::generic_fillattr(inode, &vfs::IDENTITY), inode.windows_attributes().raw())
 }
 
 fn object_path(attrs: u64) -> Option<String> {

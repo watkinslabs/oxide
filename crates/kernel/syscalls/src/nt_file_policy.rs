@@ -53,6 +53,9 @@ const FILE_FULL_DIRECTORY_INFORMATION: u32 = 2;
 const FILE_BOTH_DIRECTORY_INFORMATION: u32 = 3;
 const FILE_NAMES_INFORMATION: u32 = 12;
 const FILE_ID_BOTH_DIRECTORY_INFORMATION: u32 = 37;
+const FILE_ID_FULL_DIRECTORY_INFORMATION: u32 = 38;
+const FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION: u32 = 50;
+const FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION: u32 = 63;
 const FILE_WRITE_THROUGH: u32 = 0x0000_0002;
 const FILE_SEQUENTIAL_ONLY: u32 = 0x0000_0004;
 const FILE_NO_INTERMEDIATE_BUFFERING: u32 = 0x0000_0008;
@@ -110,6 +113,12 @@ pub(crate) const fn directory_info_layout(class: u32) -> Option<DirectoryInfoLay
             attributes: None, ea_size: None, file_id: None }),
         FILE_ID_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 104, name_length: 60, name: 104,
             attributes: Some(56), ea_size: Some(64), file_id: Some(96) }),
+        FILE_ID_FULL_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 80, name_length: 60, name: 80,
+            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
+        FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 92, name_length: 60, name: 92,
+            attributes: Some(56), ea_size: None, file_id: Some(64) }),
+        FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 114, name_length: 60, name: 114,
+            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
         _ => None,
     }
 }
