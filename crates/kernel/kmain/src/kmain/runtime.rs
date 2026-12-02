@@ -266,6 +266,10 @@ fn init_runtime_subsystems() {
     // the old owner.
     sched::live::set_keyring_exit_hook(fs::keyring::exit_keys);
     sched::live::set_fsids_changed_hook(fs::keyring::fsids_changed);
+    // NT desktop detach, same arrangement: a desktop's display connections
+    // live in `syscalls`; the group-dead transition of either exit path
+    // releases the process's attachment and, at the last one, the display.
+    sched::live::set_desktop_detach_hook(syscalls::nt_desktop_detach);
     // Linux `shm_vm_ops`: shm_nattch follows VMA lifetime, not shmat/shmdt.
     vmm::set_shm_vm_ops(ipc::sysv_shm::shm_vma_open, ipc::sysv_shm::shm_vma_close);
     // SAFETY: boot-path-only one-shot init (pre-init, single-CPU per its

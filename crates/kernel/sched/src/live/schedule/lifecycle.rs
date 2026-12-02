@@ -291,6 +291,9 @@ fn exit_notify(task: &Task) {
     }
     match disposition {
         crate::thread_group::ExitDisposition::WaitableLeader(leader) => {
+            // Group-dead: the process leaves its desktop before its parent
+            // can reap it.
+            super::super::run_desktop_detach(&group);
             super::super::zombies::enqueue_zombie(leader);
         }
         crate::thread_group::ExitDisposition::AlreadyRetired
