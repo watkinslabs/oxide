@@ -118,6 +118,11 @@ pub mod control;
 #[path = "scroll/owner.rs"]
 pub mod owner;
 
+#[path = "scroll/track.rs"]
+pub mod track;
+#[path = "scroll/track_owner.rs"]
+mod track_owner;
+
 #[cfg(test)]
 #[path = "scroll/tests.rs"]
 mod tests;
@@ -125,3 +130,7 @@ mod tests;
 #[cfg(test)]
 #[path = "scroll/tests/transitions.rs"]
 mod transition_tests;
+
+#[cfg(test)]
+#[path = "scroll/tests/track.rs"]
+mod track_tests;

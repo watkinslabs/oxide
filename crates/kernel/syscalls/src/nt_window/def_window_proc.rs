@@ -68,6 +68,13 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
             menu_raw::bar::hit_test_for_current(hwnd, lparam).map_or(fallback as u64, |hit| hit as i64 as u64),
         DefaultAction::NonclientActivate { active } => { let _ = with_entry(|entry| entry.state.set_nc_active(window, active)); 1 }
         DefaultAction::Menu => menu_raw::bar::default_proc_for_current(hwnd, message, wparam, lparam).unwrap_or(0),
+        DefaultAction::TrackScroll { bar } => { scroll::track_live::track_nonclient(hwnd, bar, lparam as u64); 0 }
+        DefaultAction::ScrollHover { horizontal, vertical, leave } => {
+            for (named, bar) in [(horizontal, ipc::win32_window::SB_HORZ), (vertical, ipc::win32_window::SB_VERT)] {
+                if named { scroll::track_live::nonclient_hover(hwnd, bar, leave, lparam as u64); }
+            }
+            0
+        }
         DefaultAction::SetText => win_bool(native(NtService::SetWindowText, hwnd, lparam as u64, 0)),
         DefaultAction::GetText => native(NtService::GetWindowText, hwnd, lparam as u64, wparam),
         DefaultAction::GetTextLength => window_text_length_for_current(hwnd).unwrap_or(0),

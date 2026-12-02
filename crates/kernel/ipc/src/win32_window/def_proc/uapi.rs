@@ -27,14 +27,15 @@ pub const WM_XBUTTONUP: u32 = 0x020c;
 pub const WM_QUERYDROPOBJECT: u32 = 0x022b;
 pub const WM_DROPOBJECT: u32 = 0x022a;
 
+pub const SM_CXVSCROLL: i32 = 2;
+pub const SM_CYHSCROLL: i32 = 3;
+
 pub const SC_SIZE: u32 = 0xf000;
 pub const SC_MOVE: u32 = 0xf010;
 pub const SC_MINIMIZE: u32 = 0xf020;
 pub const SC_MAXIMIZE: u32 = 0xf030;
 pub const SC_NEXTWINDOW: u32 = 0xf040;
 pub const SC_PREVWINDOW: u32 = 0xf050;
-pub const SC_VSCROLL: u32 = 0xf070;
-pub const SC_HSCROLL: u32 = 0xf080;
 pub const SC_ARRANGE: u32 = 0xf110;
 pub const SC_RESTORE: u32 = 0xf120;
 pub const SC_TASKLIST: u32 = 0xf130;
@@ -72,9 +73,6 @@ pub const WM_IME_NOTIFY: u32 = 0x0282;
 pub const WM_POPUPSYSTEMMENU: u32 = 0x0313;
 pub const WM_PRINT: u32 = 0x0317;
 pub const WM_PRINTCLIENT: u32 = 0x0318;
-
-pub const HTHSCROLL: u64 = 6;
-pub const HTVSCROLL: u64 = 7;
 
 /// WM_PRINT drawing options.
 pub const PRF_CHECKVISIBLE: i64 = 0x01;

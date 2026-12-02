@@ -38,6 +38,8 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> 
         WM_SETCURSOR => Some(super::control_input::sizegrip_cursor(ex_style)),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if style & SBS_SIZEGRIP != 0 =>
             Some(super::control_input::sizegrip_click(parent, ex_style, lparam)),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { super::track_live::track_control(hwnd, lparam); Some(0) }
+        message if ipc::win32_window::scroll_track::TRACK_MESSAGES.contains(&message) => { super::track_live::control_event(hwnd, message, lparam); Some(0) }
         message if RESERVED_MESSAGES.contains(&message) => Some(0),
         message if PENDING_MESSAGES.contains(&message) => { trace_missing(hwnd, message); Some(STATUS_NOT_IMPLEMENTED) }
         _ => None,

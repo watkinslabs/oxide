@@ -11,6 +11,7 @@ use super::styles::{WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_MAXIMIZ
 use super::hardware::{HTCAPTION, WM_APPCOMMAND, WM_CONTEXTMENU, WM_KEYF1, WM_LBUTTONDBLCLK, WM_MOUSEACTIVATE};
 use super::{GCLP_HICON, GWL_STYLE};
 use super::nonclient_menu as nc;
+use super::hardware::WM_NCMOUSEMOVE;
 
 #[path = "def_proc/uapi.rs"]
 pub mod uapi;
@@ -45,6 +46,12 @@ pub enum DefaultAction {
     NonclientActivate { active: bool },
     /// Menu bar entry and the keyboard menu state machine.
     Menu,
+    /// WM_NCMOUSEMOVE over a standard bar, or WM_NCMOUSELEAVE: the scroll
+    /// tracker's nonclient hover event for each named bar.
+    ScrollHover { horizontal: bool, vertical: bool, leave: bool },
+    /// WM_SYSCOMMAND SC_HSCROLL/SC_VSCROLL: modal tracking of standard `bar`
+    /// from the screen point in lParam.
+    TrackScroll { bar: i32 },
     SetText,
     GetText,
     GetTextLength,
@@ -127,6 +134,13 @@ impl WindowManager {
             WM_NCHITTEST => NonclientHitTest { fallback: self.client_hit(id, lparam) },
             WM_NCACTIVATE => NonclientActivate { active: wparam != 0 },
             WM_ISACTIVEICON => Return(record.nc_active as i64),
+            WM_NCMOUSEMOVE => match wparam {
+                h if h == nc::HTHSCROLL as u64 => ScrollHover { horizontal: true, vertical: false, leave: false },
+                h if h == nc::HTVSCROLL as u64 => ScrollHover { horizontal: false, vertical: true, leave: false },
+                _ => Return(0),
+            },
+            scroll_track::WM_NCMOUSELEAVE => ScrollHover { horizontal: record.style & super::styles::WS_HSCROLL != 0,
+                vertical: record.style & super::styles::WS_VSCROLL != 0, leave: true },
             nc::WM_NCLBUTTONDOWN | nc::WM_KEYDOWN | nc::WM_KEYUP | nc::WM_SYSKEYDOWN | nc::WM_SYSKEYUP | nc::WM_SYSCHAR => Menu,
             nc::WM_SYSCOMMAND => self.sys_command(id, record.style, wparam),
             WM_SETTEXT => SetText,
@@ -195,24 +209,34 @@ impl WindowManager {
             SC_MINIMIZE => Show { command: SW_MINIMIZE, popups: Some(false) },
             SC_MAXIMIZE => Show { command: SW_MAXIMIZE, popups: iconic.then_some(true) },
             SC_RESTORE => Show { command: SW_RESTORE, popups: iconic.then_some(true) },
-            // Interactive move and size, the nonclient scroll bars and the
-            // window-cycling commands are handled without an answer.
-            SC_SIZE | SC_MOVE | SC_VSCROLL | SC_HSCROLL | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
+            // Interactive move and size and the window-cycling commands are
+            // handled without an answer.
+            nc::SC_VSCROLL | nc::SC_HSCROLL => match nc::scroll_sys_command_bar(wparam as u32) {
+                Some(bar) => TrackScroll { bar },
+                None => Return(0),
+            },
+            SC_SIZE | SC_MOVE | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
             SC_TASKLIST | SC_SCREENSAVE => Return(1),
             _ => Return(1),
         }
     }
 
-    /// HTCLIENT inside the window rectangle, HTNOWHERE outside. # C: O(N_windows)
+    /// HTNOWHERE outside the window rectangle; inside it, HTCLIENT over the
+    /// client area, the standard scroll bars' codes over them, else HTCLIENT.
+    /// # C: O(N_windows)
     fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
         let x = lparam as u64 as u16 as i16 as i32;
         let y = (lparam as u64 >> 16) as u16 as i16 as i32;
         let Some(origin) = self.client_screen_origin(id).ok() else { return HTNOWHERE as i64; };
-        let (Some(rect), Some(client)) = (self.rect(id), self.client_rect_raw(id)) else { return HTNOWHERE as i64; };
+        let (Some(rect), Some(client), Some(record)) = (self.rect(id), self.client_rect_raw(id), self.get(id)) else { return HTNOWHERE as i64; };
         let left = origin.0 - (client.left - rect.left);
         let top = origin.1 - (client.top - rect.top);
         let inside = x >= left && x < left + (rect.right - rect.left) && y >= top && y < top + (rect.bottom - rect.top);
-        if inside { HTCLIENT as i64 } else { HTNOWHERE as i64 }
+        if !inside { return HTNOWHERE as i64; }
+        let screen = WindowRect { left: origin.0, top: origin.1, right: origin.0 + (client.right - client.left), bottom: origin.1 + (client.bottom - client.top) };
+        if x >= screen.left && x < screen.right && y >= screen.top && y < screen.bottom { return HTCLIENT as i64; }
+        let (cx, cy) = (crate::win32_gdi::system_metric_default(SM_CXVSCROLL).unwrap_or(0), crate::win32_gdi::system_metric_default(SM_CYHSCROLL).unwrap_or(0));
+        nc::scroll_bar_hit_test(screen, record.style, record.ex_style, cx, cy, x, y).map_or(HTCLIENT as i64, |hit| hit as i64)
     }
 
     /// A client-relative point in a mouse lParam, in screen coordinates.
@@ -248,9 +272,10 @@ fn double_click(id: WindowId, style: u32, hit: u64, lparam: i64) -> DefaultActio
         h if h == HTCAPTION as u64 => if style & WS_MAXIMIZEBOX == 0 { DefaultAction::Return(0) }
             else { command(if style & WS_MAXIMIZE != 0 { SC_RESTORE } else { SC_MAXIMIZE }) },
         h if h == nc::HTSYSMENU as u64 => DefaultAction::SystemMenuClose,
-        HTHSCROLL => command(SC_HSCROLL + HTHSCROLL as u32),
-        HTVSCROLL => command(SC_VSCROLL + HTVSCROLL as u32),
-        _ => DefaultAction::Return(0),
+        h => match nc::nc_scroll_sys_command(h as u16 as i16).filter(|_| h <= u16::MAX as u64) {
+            Some(scroll) => command(scroll),
+            None => DefaultAction::Return(0),
+        },
     }
 }
 
