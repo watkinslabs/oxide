@@ -140,6 +140,11 @@ pub const SB_OFF_ORPHAN_FILE_INUM: usize = 0x280;
 pub const SB_OFF_KBYTES_WRITTEN: usize = 0x178;
 pub const SB_OFF_MMP_UPDATE_INTERVAL: usize = 0x166;
 pub const SB_OFF_MMP_BLOCK: usize = 0x168;
+pub const SB_OFF_CREATOR_OS: usize = 0x48;
+pub const SB_OFF_RAID_STRIDE: usize = 0x164;
+pub const SB_OFF_RAID_STRIPE_WIDTH: usize = 0x170;
+pub const SB_OFF_CHECKSUM_TYPE: usize = 0x175;
+pub const SB_OFF_ENCRYPTION_LEVEL: usize = 0x176;
 /// `s_reserved_gdt_blocks` byte offset.
 pub const SB_OFF_RESERVED_GDT_BLOCKS: usize = 0xCE;
 /// Parsed ext4 superblock fields used by both read + write paths.
@@ -189,6 +194,13 @@ pub struct Superblock {
     pub feature_compat:   u32,
     pub feature_incompat: u32,
     pub feature_ro_compat: u32,
+    /// Feature-dependent format selectors used by mount admission.
+    pub creator_os: u32,
+    pub checksum_type: u8,
+    pub encryption_level: u8,
+    /// On-disk allocator alignment hints, in filesystem blocks.
+    pub raid_stride: u16,
+    pub raid_stripe_width: u32,
     pub inode_size:      u16,
     /// Minimum extra inode bytes required by the filesystem image.
     pub min_extra_isize: u16,
@@ -423,6 +435,11 @@ impl Superblock {
             feature_compat:    rd_u32(buf, SB_OFF_FEATURE_COMPAT),
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),
             feature_ro_compat,
+            creator_os:        rd_u32(buf, SB_OFF_CREATOR_OS),
+            checksum_type:     buf[SB_OFF_CHECKSUM_TYPE],
+            encryption_level:  buf[SB_OFF_ENCRYPTION_LEVEL],
+            raid_stride:       rd_u16(buf, SB_OFF_RAID_STRIDE),
+            raid_stripe_width: rd_u32(buf, SB_OFF_RAID_STRIPE_WIDTH),
             inode_size,
             min_extra_isize,
             want_extra_isize,

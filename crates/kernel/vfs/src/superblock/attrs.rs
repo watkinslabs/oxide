@@ -208,7 +208,11 @@ impl SuperBlock {
     }
 
     /// `s_maxbytes` — largest representable file size. # C: O(1)
-    pub fn s_maxbytes(&self) -> u64 { self.s_maxbytes }
+    pub fn s_maxbytes(&self) -> u64 { self.s_maxbytes.load(Ordering::Acquire) }
+
+    /// Publish the backend's representable file-size limit during fill-super.
+    /// # C: O(1)
+    pub fn set_maxbytes(&self, max: u64) { self.s_maxbytes.store(max, Ordering::Release); }
 
     /// `s_blocksize_bits` (Linux `super_block.s_blocksize_bits`) —
     /// `log2(s_blocksize)`, the shift for byte↔block conversion. Derived from
@@ -231,7 +235,7 @@ impl SuperBlock {
     /// physical-size cap only. # C: O(1)
     pub fn generic_write_check_limits(&self, pos: u64, count: usize) -> Option<usize> {
         if count == 0 { return Some(0); }
-        let max = self.s_maxbytes;
+        let max = self.s_maxbytes();
         if pos >= max { return None; }
         let room = max - pos; // > 0
         Some(core::cmp::min(count as u64, room) as usize)
@@ -240,7 +244,7 @@ impl SuperBlock {
     /// True iff a write STARTING at byte offset `pos` must fail `EFBIG` —
     /// `pos >= s_maxbytes`, no representable room remains (Linux the
     /// `pos >= max_size` arm of `generic_write_check_limits`). # C: O(1)
-    pub fn write_exceeds_maxbytes(&self, pos: u64) -> bool { pos >= self.s_maxbytes }
+    pub fn write_exceeds_maxbytes(&self, pos: u64) -> bool { pos >= self.s_maxbytes() }
 
     /// `s_uuid` snapshot (Linux `super_block.s_uuid`). All-zero when the fs has
     /// no UUID; pair with [`Self::has_uuid`] to distinguish "no UUID" from the

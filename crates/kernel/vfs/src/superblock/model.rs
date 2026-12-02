@@ -30,7 +30,7 @@ impl SuperBlock {
             s_flags: AtomicU64::new(SB_ACTIVE | SB_BORN),
             s_iflags: AtomicU64::new(0),
             s_active: AtomicU32::new(1),
-            s_maxbytes: MAX_LFS_FILESIZE,
+            s_maxbytes: AtomicU64::new(MAX_LFS_FILESIZE),
             s_max_links: AtomicU32::new(0),
             s_next_generation: AtomicU32::new(1),
             s_time_gran: AtomicU32::new(1),

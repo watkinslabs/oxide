@@ -112,9 +112,7 @@ impl crate::Mount {
     /// Backing blocks kept available to extent-tree operations that must complete.
     /// # C: O(1)
     pub fn metadata_reserve(&self) -> u64 {
-        const FRACTION: u64 = 50;
-        const MAX_BLOCKS: u64 = 4096;
-        if self.sb.has_extents() { (self.sb.blocks_count() / FRACTION).min(MAX_BLOCKS) } else { 0 }
+        self.sb.reserved_clusters()
     }
 
     pub(crate) fn metadata_floor(&self, flags: ReserveFlags) -> u64 {

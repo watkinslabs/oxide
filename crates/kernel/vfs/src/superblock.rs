@@ -129,7 +129,7 @@ pub struct SuperBlock {
     s_active: AtomicU32,
 
     /// `s_maxbytes` — largest file size this fs can represent (write-path cap).
-    pub s_maxbytes: u64,
+    pub(crate) s_maxbytes: AtomicU64,
     /// `s_max_links` — zero means unlimited; nonzero caps hardlinks in `vfs_link`.
     pub s_max_links: AtomicU32,
     /// Next `i_generation` to hand an inode this instance builds WITHOUT a

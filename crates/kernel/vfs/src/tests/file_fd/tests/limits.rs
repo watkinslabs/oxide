@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn backend_can_publish_a_live_s_maxbytes_cap() {
+    let sb = rwcap_sb(0);
+    sb.set_maxbytes(8192);
+    assert_eq!(sb.s_maxbytes(), 8192);
+    assert_eq!(sb.generic_write_check_limits(8190, 8), Some(2));
+    assert!(sb.write_exceeds_maxbytes(8192));
+}
+
+#[test]
 fn file_write_straddling_s_maxbytes_is_clamped_before_backend() {
     use core::sync::atomic::{AtomicUsize, Ordering as O};
     static LAST_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
