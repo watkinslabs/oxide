@@ -1,6 +1,9 @@
 use super::*;
 const TID:u64=37;
 const NOREDRAW:u32=0x0008;
+const NOACTIVATE:u32=0x0010;
+const HIDEWINDOW:u32=0x0080;
+const WM_CHILDACTIVATE:u32=0x0022;
 fn setup()->(WindowManager,WindowId,WindowId,WindowId) {
     let mut state=WindowManager::new();let root=state.create(TID,None,0).unwrap();
     let a=state.create(TID,Some(root),0).unwrap();let b=state.create(TID,Some(root),0).unwrap();
@@ -36,19 +39,16 @@ fn wrong_thread_and_wrong_parent_cannot_mutate() {
     p.order=Some(PositionOrder::After(root));assert_eq!(s.apply_position(TID,p),Err(WindowError::InvalidParent));assert_eq!(s.rect(a),before);
 }
 #[test]
-fn full_queue_rejects_a_posted_child_activation_before_geometry_visibility_or_order_changes() {
-    let(mut s,root,a,b)=setup();let before=s.rect(a);
-    for _ in 0..MESSAGE_QUEUE_LIMIT {s.post_to_window(a,WinMessage {hwnd:Some(a),message:WM_PAINT,wparam:0,lparam:0}).unwrap();}
-    // WM_PAINT takes no queue slot; the posted WM_CHILDACTIVATE does.
-    let mut p=request(a);p.visible=Some(true);p.order=Some(PositionOrder::Top);p.flags=0;
-    assert_eq!(s.apply_position(TID,p),Err(WindowError::QueueFull));assert_eq!(s.rect(a),before);
-    assert!(!s.get(a).unwrap().is_visible());assert_eq!(s.position_siblings(Some(root)),[a,b]);
-}
-#[test]
-fn activation_and_hide_update_canonical_active_window() {
-    let(mut s,root,_,_)=setup();let mut p=request(root);p.flags=0;p.visible=Some(true);
-    s.apply_position(TID,p).unwrap();assert_eq!(s.active_window(),Some(root));
-    p.flags=NOACTIVATE|HIDEWINDOW;p.visible=Some(false);s.apply_position(TID,p).unwrap();assert_eq!(s.active_window(),None);
+fn a_position_commit_leaves_activation_and_child_activation_to_its_caller() {
+    // WM_CHILDACTIVATE is sent and the top level is activated by the live
+    // commit after this record edit, never queued or decided here.
+    let(mut s,root,a,_)=setup();let mut p=request(a);p.visible=Some(true);p.flags=0;
+    s.apply_position(TID,p).unwrap();
+    assert!(s.peek_for_thread(TID,MessageFilter {hwnd:Some(a),first:WM_CHILDACTIVATE,last:WM_CHILDACTIVATE},false).is_none());
+    let mut p=request(root);p.flags=0;p.visible=Some(true);
+    s.apply_position(TID,p).unwrap();assert_eq!(s.active_window(),None);
+    s.set_active(Some(root)).unwrap();
+    p.flags=NOACTIVATE|HIDEWINDOW;p.visible=Some(false);s.apply_position(TID,p).unwrap();assert_eq!(s.active_window(),Some(root));
 }
 #[test]
 fn zero_statusbar_is_visible_without_empty_paint_and_client_bounds_are_owned() {

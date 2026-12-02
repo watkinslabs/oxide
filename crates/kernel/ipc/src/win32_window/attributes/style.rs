@@ -36,8 +36,8 @@ impl WindowManager {
         let old = if enable { self.set_style_bits(id, 0, WS_DISABLED)? } else { self.set_style_bits(id, WS_DISABLED, 0)? };
         let previously_disabled = old & WS_DISABLED != 0;
         let changed = previously_disabled == enable;
+        // The caller clears the focus through SetFocus(0), which sends.
         let clear_focus = changed && !enable && self.focused() == Some(id);
-        if clear_focus { self.set_focus(self.get(id).map_or(0, |record| record.owner_tid), None)?; }
         Ok(EnableOutcome { previously_disabled, changed, clear_focus })
     }
 

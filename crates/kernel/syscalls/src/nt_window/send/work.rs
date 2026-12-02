@@ -70,6 +70,17 @@ impl Queue {
     pub(crate) fn admit_display(&mut self,target:u64,hwnd:u64,message:u32,record:[u8;RECORD_BYTES])->bool{
         self.admit(DISPLAY,target,Message{hwnd,message,wparam:0,lparam:0,record:Some(record)}).is_some()
     }
+    /// Queue work no thread of this process waits on: a display driver
+    /// message or another process's notification. Caller holds the GUI lock.
+    /// # C: O(N_threads)
+    pub(crate) fn admit_unwaited(&mut self,target:u64,hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
+        self.admit(DISPLAY,target,Message{hwnd,message,wparam,lparam,record:None}).is_some()
+    }
+    /// Queued work for `tid`, oldest first: `(hwnd, message, wparam, lparam)`.
+    #[cfg(test)]
+    pub(crate) fn queued(&self,tid:u64)->Vec<(u64,u32,u64,u64)>{
+        self.work.iter().filter(|w|w.target==tid&&!w.active).map(|w|(w.message.hwnd,w.message.message,w.message.wparam,w.message.lparam)).collect()
+    }
     /// The send this thread is currently receiving, as the in-send-message
     /// thread-state class describes it. # C: O(sends)
     pub(crate) fn received_send(&self,tid:u64)->Option<ipc::win32_window::ReceivedSend>{

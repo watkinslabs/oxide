@@ -7,8 +7,8 @@ fn call(module: &[u16]) -> HookCall<'_> {
 
 #[test]
 fn bare_hook_record_ends_after_its_empty_module() {
-    let bytes = payload(&call(&[]), &[], &[0xee; 8]).unwrap();
-    assert_eq!(bytes.len(), 58, "no message travels without a record");
+    let bytes = payload(&call(&[]), &[], &[]).unwrap();
+    assert_eq!(bytes.len(), 58);
     assert_eq!((u64_at(&bytes, 0), u64_at(&bytes, 8)), (0x1111, 7));
     assert_eq!((u32_at(&bytes, 16), u32_at(&bytes, 20)), (0, 0), "runs in the calling thread");
     assert_eq!((u32_at(&bytes, 24), u32_at(&bytes, 28)), (4, 0));
@@ -49,4 +49,13 @@ fn procedure_hook_records_match_their_layouts() {
 fn hook_recursion_stops_at_25() {
     assert!(admit_hook(24));
     assert!(!admit_hook(25));
+}
+
+#[test]
+fn a_message_without_a_record_sits_at_the_first_aligned_offset() {
+    // HCBT_CREATEWND: the packed WM_CREATE CREATESTRUCT is where a record
+    // would be, so the receiver points lParam at it.
+    let bytes = payload(&call(&[]), &[], &[0xee; 8]).unwrap();
+    assert_eq!(bytes.len(), 64 + 8);
+    assert_eq!(&bytes[64..], &[0xee; 8]);
 }

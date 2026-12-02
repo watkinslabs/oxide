@@ -57,17 +57,17 @@ mod nt_window {
             Ok(value)
         }
     }
-    #[path = "activation.rs"]
-    mod activation_owner;
-    /// The activation owner's mouse activation against the fixture's one
-    /// process: the record edit, then the foreground rule.
+    #[path = "activation/rules.rs"]
+    mod activation_rules;
+    /// The activation owner at this boundary: a mouse activation makes the
+    /// window active and its process the foreground one. The sends it makes
+    /// are `activation::flow`'s, covered by its own sequence tests.
     pub mod activation {
         use super::*;
-        pub fn activate_for_current(root: WindowId, mouse: bool) -> bool {
+        pub fn activate_for_current(root: WindowId, _mouse: bool) -> bool {
             let mut entries = GUI.lock();
-            if entries[0].state.activate(root, true, mouse).is_err() { return false; }
-            let holds = entries[0].state.active_window().is_some();
-            super::activation_owner::foreground(entries.iter_mut().map(|entry| &mut entry.foreground), 0, holds);
+            if entries[0].state.set_active(Some(root)).is_err() { return false; }
+            super::activation_rules::set_foreground(entries.iter_mut().map(|entry| &mut entry.foreground), Some(0));
             true
         }
     }

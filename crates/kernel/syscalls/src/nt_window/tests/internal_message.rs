@@ -29,7 +29,7 @@ fn work_with_no_owner_behind_the_display_has_the_reference_answer() {
     assert_eq!(classify(WM_WINE_SETPIXELFORMAT, 1, 0), Internal::Answer(0));
     assert_eq!(classify(WM_WINE_CLIPCURSOR, 0, 0), Internal::Answer(1));
     assert_eq!(classify(WM_WINE_SETCURSOR, 0, 0), Internal::Answer(0));
-    assert_eq!(classify(WM_WINE_FIRST_DRIVER_MSG + 1, 0, 0), Internal::Answer(0));
+    assert_eq!(classify(WM_WINE_FIRST_DRIVER_MSG + 2, 0, 0), Internal::Answer(0));
     assert_eq!(classify(WM_WINE_LAST_DRIVER_MSG - 1, 0, 0), Internal::Answer(0));
     assert_eq!(classify(0x8000_0fff, 0, 0), Internal::Answer(0), "unknown internal message");
 }
@@ -45,10 +45,11 @@ fn the_desktop_refuses_only_geometry_visibility_tree_and_style_work() {
 }
 
 #[test]
-fn deactivating_the_foreground_window_is_dropped() {
-    assert!(set_active_dropped(7, 0, 7));
-    assert!(!set_active_dropped(7, 0, 8));
-    assert!(!set_active_dropped(7, 7, 7));
+fn the_display_focus_is_a_driver_message_carrying_gain_or_loss() {
+    assert_eq!(classify(WM_WINE_DISPLAY_FOCUS, 1, 0), Internal::DisplayFocus { focused: true });
+    assert_eq!(classify(WM_WINE_DISPLAY_FOCUS, 0, 0), Internal::DisplayFocus { focused: false });
+    assert!((WM_WINE_FIRST_DRIVER_MSG..=WM_WINE_LAST_DRIVER_MSG).contains(&WM_WINE_DISPLAY_FOCUS));
+    assert!(!desktop_refuses(Internal::DisplayFocus { focused: true }));
 }
 
 #[test]

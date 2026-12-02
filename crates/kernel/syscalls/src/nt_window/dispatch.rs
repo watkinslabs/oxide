@@ -14,6 +14,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(def_window_proc::for_current(hwnd, message, wparam, lparam));
     }
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
+    // SetFocus sends its notifications with no GUI lock held (`activation`).
+    if let NtWindowCall::SetFocus { hwnd } = operation { return Some(activation::set_focus_for_current(hwnd)); }
     // Destruction sends its messages with no GUI lock held (`destroy.rs`).
     if let NtWindowCall::Destroy { hwnd } = operation { return Some(destroy::destroy_for_current(hwnd)); }
     // Every show has one owner, which sends its messages with no GUI lock held.
@@ -125,25 +127,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     state.post_quit(cur.tid as u64, code);
                     (Some(STATUS_SUCCESS), Some(wait), None)
                 }
-                NtWindowCall::SetFocus { hwnd } => {
-                    if hwnd > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
-                    let window = if hwnd == 0 { None } else {
-                        let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
-                        Some(window)
-                    };
-                    // SetFocus activates the window's top first, through the activation owner.
-                    if let Some(window) = window.filter(|window| state.get(*window).is_some_and(|record| record.owner_tid == cur.tid as u64)) {
-                        if !super::activation::activate_focus_top(state, window).unwrap_or(false) { return Some(0); }
-                    }
-                    let result = match state.set_focus(cur.tid as u64, window) {
-                        Ok(previous) => previous.map_or(0, |value| value.raw() as u64),
-                        Err(ipc::win32_window::WindowError::WrongThread) => STATUS_INVALID_PARAMETER,
-                        Err(_) => STATUS_INVALID_HANDLE,
-                    };
-                    let holds = entries[index].state.active_window().is_some();
-                    super::activation::foreground(entries.iter_mut().map(|entry| &mut entry.foreground), index, holds);
-                    (Some(result), None, None)
-                }
+                // Answered before the lock by the one activation owner.
+                NtWindowCall::SetFocus { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::InjectKey { key, pressed, repeat } => {
                     if pressed > 1 || repeat > 1 { return Some(STATUS_INVALID_PARAMETER); }
                     let result = match state.post_key(cur.tid as u64, key, pressed != 0, repeat != 0) {

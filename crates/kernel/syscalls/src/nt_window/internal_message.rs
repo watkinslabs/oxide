@@ -26,6 +26,9 @@ pub(crate) const WM_WINE_FIRST_DRIVER_MSG: u32 = 0x8000_1000;
 /// The display driver's configure: geometry the compositor gave a window,
 /// applied by the window's own thread. Carries a `WINDOWPOS` record.
 pub(crate) const WM_WINE_DISPLAY_CONFIGURE: u32 = WM_WINE_FIRST_DRIVER_MSG;
+/// The display driver's focus change: wParam 1 when the window gained the
+/// display's focus, 0 when it lost it; run on the window's own thread.
+pub(crate) const WM_WINE_DISPLAY_FOCUS: u32 = WM_WINE_FIRST_DRIVER_MSG + 1;
 pub(crate) const WM_WINE_CLIPCURSOR: u32 = 0x8000_1ff0;
 pub(crate) const WM_WINE_SETCURSOR: u32 = 0x8000_1ff1;
 pub(crate) const WM_WINE_LAST_DRIVER_MSG: u32 = 0x8000_1fff;
@@ -48,8 +51,10 @@ pub(crate) enum Internal {
     /// SetWindowLongPtr as a Unicode caller, the offset and width packed in wParam.
     SetWindowLong { offset: i32, width: usize },
     SetStyle { set: u32, clear: u32 },
-    /// wParam names the window to activate, lParam the thread losing activation.
+    /// wParam names the window to activate, lParam the thread taking activation.
     SetActiveWindow { window: u64 },
+    /// The display's focus gained (`focused`) or lost.
+    DisplayFocus { focused: bool },
     /// `lParam` is the `{ hook handle, lParam }` record of a low-level hook.
     LowLevelHook,
     ImeNotify,
@@ -78,6 +83,7 @@ pub(crate) const fn classify(msg: u32, wparam: u64, lparam: u64) -> Internal {
         // for this message to record, and its answer is 0.
         WM_WINE_SETPIXELFORMAT => Internal::Answer(0),
         WM_WINE_DISPLAY_CONFIGURE => Internal::DisplayConfigure,
+        WM_WINE_DISPLAY_FOCUS => Internal::DisplayFocus { focused: wparam != 0 },
         // No host reports window-state changes; the message answers 0 once
         // there is nothing to apply.
         WM_WINE_WINDOW_STATE_CHANGED => Internal::Answer(0),
@@ -98,10 +104,6 @@ pub(crate) const fn classify(msg: u32, wparam: u64, lparam: u64) -> Internal {
 pub(crate) const fn desktop_refuses(kind: Internal) -> bool {
     matches!(kind, Internal::SetWindowPos | Internal::Show { .. } | Internal::SetParent { .. } | Internal::SetStyle { .. })
 }
-
-/// A request to deactivate (`window` zero) the foreground window itself is
-/// dropped: the foreground keeps its activation. # C: O(1)
-pub(crate) const fn set_active_dropped(hwnd: u64, window: u64, foreground: u64) -> bool { window == 0 && foreground == hwnd }
 
 /// WM_IME_NOTIFY goes to the default IME window, unless there is none or it is
 /// the window's own parent. # C: O(1)

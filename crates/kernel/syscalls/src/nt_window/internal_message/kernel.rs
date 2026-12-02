@@ -31,10 +31,8 @@ pub(crate) fn handle(hwnd: u64, msg: u32, wparam: u64, record: LParam<'_>) -> u6
         Internal::SetWindowLong { offset, width } =>
             crate::nt_window::set_window_long_with_encoding_for_current(hwnd, offset, width, lparam, true).unwrap_or(0),
         Internal::SetStyle { set, clear } => u64::from(crate::nt_window::show_window::set_style_bits_for_current(hwnd, set, clear)),
-        Internal::SetActiveWindow { window } => {
-            if set_active_dropped(hwnd, window, crate::nt_window::foreground_window()) { return 0; }
-            crate::nt_window::activation::set_active_window_for_current(window)
-        }
+        Internal::SetActiveWindow { window } => crate::nt_window::activation::set_active_window_message_for_current(hwnd, window, lparam),
+        Internal::DisplayFocus { focused } => { crate::nt_window::activation::display_focus_for_current(hwnd, focused); 0 }
         Internal::LowLevelHook => {
             let mut bytes = [0u8; HOOK_EXTRA_BYTES];
             if lparam == 0 || uaccess::copy_from_user(&mut bytes, lparam).is_err() { return 0; }

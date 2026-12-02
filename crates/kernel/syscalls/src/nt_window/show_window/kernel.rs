@@ -116,10 +116,7 @@ impl ShowHost for Live {
     fn minimized_size(&mut self) -> (i32, i32) { (metric(SM_CXMINIMIZED), metric(SM_CYMINIMIZED)) }
     fn min_max_info(&mut self, hwnd: u64) -> MinMaxInfo { min_max_info_for_current(hwnd).unwrap_or_default() }
     fn focus(&mut self) -> Option<u64> { with_entry(|e| e.state.focused()).flatten().map(|w| w.raw() as u64) }
-    fn set_focus(&mut self, hwnd: u64) {
-        let _ = dispatch(NtCall { service: syscall::nt::NtService::SetFocusWindow,
-            args: syscall::SyscallArgs { a0: hwnd, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 } });
-    }
+    fn set_focus(&mut self, hwnd: u64) { let _ = super::super::activation::set_focus_for_current(hwnd); }
     fn parent(&mut self, hwnd: u64) -> Option<u64> { with_window(hwnd, |s, w| s.get(w)?.parent).map(|p| p.raw() as u64) }
     fn window_visible(&mut self, hwnd: u64) -> bool {
         with_window(hwnd, |s, w| {
@@ -139,13 +136,13 @@ impl ShowHost for Live {
     }
     fn win_event(&mut self, event: u32, hwnd: u64) { crate::nt_wine_window::hook_raw::kernel::notify_window_event(event, hwnd); }
     fn active(&mut self) -> Option<u64> { with_entry(|e| e.state.active_window()).flatten().map(|w| w.raw() as u64) }
-    fn activate_other(&mut self, hwnd: u64) {
-        let Some(next) = with_entry(|e| e.state.activation_successor(id(hwnd)?)).flatten() else { return; };
-        if !super::super::activation::activate_for_current(next, false) { return; }
-        let _ = bridge::publish_position_current(next.raw() as u64, None, true);
-    }
+    fn activate_other(&mut self, hwnd: u64) { super::super::activation::activate_other_window_for_current(hwnd); }
     fn take_need_size(&mut self, hwnd: u64) -> bool { with_window(hwnd, |s, w| Some(s.take_need_size(w))).unwrap_or(false) }
     fn send_size(&mut self, hwnd: u64) { super::super::create::send_size_messages(hwnd); }
+    fn cbt_minmax(&mut self, hwnd: u64, cmd: u32) -> bool {
+        use super::super::winproc::{call_cbt, cbt::{CbtParam, HCBT_MINMAX}};
+        call_cbt(HCBT_MINMAX, hwnd, CbtParam::Value(cmd as u64))
+    }
     fn is_root(&mut self, hwnd: u64) -> bool {
         with_window(hwnd, |s, w| s.ancestor(w, ipc::win32_window::GA_ROOT)).is_some_and(|root| root.raw() as u64 == hwnd)
     }

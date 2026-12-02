@@ -140,8 +140,11 @@ mod nt_window{
     mod create{use super::*;pub(super) fn create_window_for_current(_:u64,_:CreateStructArgs,_:CreateReturnConvention,_:u32)->u64{panic!("unexpected create")}}
     // The one destruction owner and the canonical release, compiled from
     // production; this fixture's windows have no procedure to call.
-    mod winproc{pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}pub struct CallKind;impl CallKind{pub const SENT:Self=Self;}
-        pub fn call_window_proc(_:u64,_:u32,_:u64,_:LParam<'_>,_:CallKind)->u64{panic!("no procedure in this fixture")}}
+    pub(crate) mod winproc{pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}pub struct CallKind;impl CallKind{pub const SENT:Self=Self;}
+        pub fn call_window_proc(_:u64,_:u32,_:u64,_:LParam<'_>,_:CallKind)->u64{panic!("no procedure in this fixture")}
+        // The CBT codes and records from production; no CBT hook is installed here.
+        pub(crate) use crate::winproc_cbt as cbt;
+        pub fn call_cbt(_:i32,_:u64,_:cbt::CbtParam<'_>)->bool{false}}
     mod destroy{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/destroy.rs"));}
     mod release{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/release.rs"));}
     mod paint_callbacks{pub fn cancel_window_current(_:u64){}}
@@ -165,7 +168,12 @@ mod nt_window{
     // The pump profile reports to the console, which this fixture has none of.
     mod pump_profile{pub fn note_retrieval(){}}
     pub(crate) use crate::position_fixture as position;
-    pub(crate) use crate::activation;
+    pub(crate) use crate::internal_message;
+    /// The activation owner: its hosted policy from production; the live
+    /// SetFocus and hide handoff are outside this fixture.
+    pub(crate) mod activation{pub(crate) use crate::activation::*;
+        pub fn set_focus_for_current(_:u64)->u64{panic!("SetFocus not covered by this fixture")}
+        pub fn activate_other_window_for_current(_:u64){panic!("activation handoff not covered by this fixture")}}
     pub(crate) mod send{pub(crate) use crate::send::Queue;pub fn cancel_window<T>(_:&T,_:u64){} pub(super) use crate::mouse_activate_fixture::send_current;
         pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     mod nonclient_frame {

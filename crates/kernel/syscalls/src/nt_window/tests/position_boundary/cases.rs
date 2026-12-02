@@ -101,3 +101,22 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
         assert_eq!(GUI.lock()[0].state.get(id).unwrap().client_rect,Some(WindowRect{left:2,top:3,right:90,bottom:40}));
     }
 }
+#[test]fn an_activating_position_takes_the_foreground_after_the_commit_and_a_child_is_sent_childactivate(){
+    const NOACTIVATE:u32=0x0010;
+    const WS_CHILD:u32=0x4000_0000;
+    let _serial=SERIAL.lock().unwrap();let mut request=setup(5);request.flags=FRAME_FLAGS&!NOACTIVATE;
+    crate::nt_window::activation::FOREGROUND.with(|f|f.borrow_mut().clear());
+    assert_eq!(apply(request),1);
+    assert_eq!(messages(),[0x83,0x47]);
+    assert_eq!(crate::nt_window::activation::FOREGROUND.with(|f|f.borrow().clone()),[(request.hwnd,1)],
+        "set_foreground_window runs after WM_NCCALCSIZE and the commit, before WM_WINDOWPOSCHANGED");
+    let parent=WindowId::from_raw(request.hwnd as u32).unwrap();
+    let child={let mut g=GUI.lock();let child=g[0].state.create(1,Some(parent),5).unwrap();g[0].state.set_window_styles(child,WS_CHILD,0).unwrap();child};
+    ENV.with(|e|e.borrow_mut().calls.clear());
+    let mut request=request;request.hwnd=child.raw() as u64;request.flags=FRAME_FLAGS&!NOACTIVATE;
+    assert_eq!(apply(request),1);
+    assert_eq!(messages(),[0x83,0x22,0x47],"WM_CHILDACTIVATE is sent between the commit and WM_WINDOWPOSCHANGED");
+    assert_eq!(crate::nt_window::activation::FOREGROUND.with(|f|f.borrow().len()),1,"a child never takes the foreground");
+    request.flags=FRAME_FLAGS;ENV.with(|e|e.borrow_mut().calls.clear());
+    assert_eq!(apply(request),1);assert_eq!(messages(),[0x83,0x47]);
+}
