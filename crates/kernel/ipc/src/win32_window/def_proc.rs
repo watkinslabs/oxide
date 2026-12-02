@@ -37,6 +37,9 @@ pub enum DefaultAction {
     NonclientActivate { active: bool },
     /// Menu bar entry and the keyboard menu state machine.
     Menu,
+    /// WM_SYSCOMMAND SC_HSCROLL/SC_VSCROLL: modal tracking of standard `bar`
+    /// from the screen point in lParam.
+    TrackScroll { bar: i32 },
     SetText,
     GetText,
     GetTextLength,
@@ -90,6 +93,10 @@ impl WindowManager {
             WM_NCHITTEST => NonclientHitTest { fallback: self.client_hit(id, lparam) },
             WM_NCACTIVATE => NonclientActivate { active: wparam != 0 },
             WM_ISACTIVEICON => Return(record.nc_active as i64),
+            nc::WM_NCLBUTTONDBLCLK => match nc::nc_scroll_sys_command(wparam as u16 as i16) {
+                Some(command) => Send { target: id, message: nc::WM_SYSCOMMAND, wparam: command as u64, lparam, answer: false },
+                None => Return(0),
+            },
             nc::WM_NCLBUTTONDOWN | nc::WM_KEYDOWN | nc::WM_KEYUP | nc::WM_SYSKEYDOWN | nc::WM_SYSKEYUP | nc::WM_SYSCHAR => Menu,
             nc::WM_SYSCOMMAND => self.sys_command(id, record.style, wparam),
             WM_SETTEXT => SetText,
@@ -142,24 +149,34 @@ impl WindowManager {
             SC_MINIMIZE => Show { command: SW_MINIMIZE, popups: Some(false) },
             SC_MAXIMIZE => Show { command: SW_MAXIMIZE, popups: iconic.then_some(true) },
             SC_RESTORE => Show { command: SW_RESTORE, popups: iconic.then_some(true) },
-            // Interactive move and size, the nonclient scroll bars and the
-            // window-cycling commands are handled without an answer.
-            SC_SIZE | SC_MOVE | SC_VSCROLL | SC_HSCROLL | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
+            // Interactive move and size and the window-cycling commands are
+            // handled without an answer.
+            nc::SC_VSCROLL | nc::SC_HSCROLL => match nc::scroll_sys_command_bar(wparam as u32) {
+                Some(bar) => TrackScroll { bar },
+                None => Return(0),
+            },
+            SC_SIZE | SC_MOVE | SC_HOTKEY | SC_ARRANGE | SC_NEXTWINDOW | SC_PREVWINDOW => Return(0),
             SC_TASKLIST | SC_SCREENSAVE => Return(1),
             _ => Return(1),
         }
     }
 
-    /// HTCLIENT inside the window rectangle, HTNOWHERE outside. # C: O(N_windows)
+    /// HTNOWHERE outside the window rectangle; inside it, HTCLIENT over the
+    /// client area, the standard scroll bars' codes over them, else HTCLIENT.
+    /// # C: O(N_windows)
     fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
         let x = lparam as u64 as u16 as i16 as i32;
         let y = (lparam as u64 >> 16) as u16 as i16 as i32;
         let Some(origin) = self.client_screen_origin(id).ok() else { return HTNOWHERE as i64; };
-        let (Some(rect), Some(client)) = (self.rect(id), self.client_rect_raw(id)) else { return HTNOWHERE as i64; };
+        let (Some(rect), Some(client), Some(record)) = (self.rect(id), self.client_rect_raw(id), self.get(id)) else { return HTNOWHERE as i64; };
         let left = origin.0 - (client.left - rect.left);
         let top = origin.1 - (client.top - rect.top);
         let inside = x >= left && x < left + (rect.right - rect.left) && y >= top && y < top + (rect.bottom - rect.top);
-        if inside { HTCLIENT as i64 } else { HTNOWHERE as i64 }
+        if !inside { return HTNOWHERE as i64; }
+        let screen = WindowRect { left: origin.0, top: origin.1, right: origin.0 + (client.right - client.left), bottom: origin.1 + (client.bottom - client.top) };
+        if x >= screen.left && x < screen.right && y >= screen.top && y < screen.bottom { return HTCLIENT as i64; }
+        let (cx, cy) = (crate::win32_gdi::system_metric_default(SM_CXVSCROLL).unwrap_or(0), crate::win32_gdi::system_metric_default(SM_CYHSCROLL).unwrap_or(0));
+        nc::scroll_bar_hit_test(screen, record.style, record.ex_style, cx, cy, x, y).map_or(HTCLIENT as i64, |hit| hit as i64)
     }
 
     /// A client-relative point in a mouse lParam, in screen coordinates.

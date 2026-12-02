@@ -68,6 +68,7 @@ pub use paint_session::{PaintSession, PaintSessionError};
 pub use redraw::PaintChildren;
 pub use caret::{CaretPattern, CaretState, CaretTransition, CaretCommit, CaretError};
 pub use scroll::owner as scroll_owner;
+pub use scroll::track as scroll_track;
 pub use scroll::{ScrollInfo, ScrollState, ScrollAction, ScrollOutcome, ScrollError, SB_HORZ, SB_VERT, SB_CTL, SB_BOTH, ESB_ENABLE_BOTH, ESB_DISABLE_LTUP, ESB_DISABLE_RTDN, ESB_DISABLE_BOTH, SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SIF_ALL, SIF_RETURNPREV, SCROLLINFO_BYTES, valid_bar};
 pub use property::{WindowProperties, WindowProperty, PropertyName, PropertyOrigin, MAX_PROPERTY_NAME};
 pub use extra::{OwnedWindow, WindowExtra, LongPtrError};
@@ -403,7 +404,9 @@ pub struct WindowManager { next: u32, next_end: u32, next_atom: u16, classes: Ve
     /// Frame identity stamped on the next pointer record; monotonic per owner.
     pointer_frame: u32,
     /// Window-procedure handles this process has issued.
-    winprocs: winproc::WinProcs }
+    winprocs: winproc::WinProcs,
+    /// The one scrollbar pointer-tracking record of this process.
+    scroll_track: scroll::track::ScrollTracker }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }

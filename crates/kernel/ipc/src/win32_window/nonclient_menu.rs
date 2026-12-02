@@ -5,9 +5,13 @@
 pub const HTNOWHERE: i16 = 0;
 pub const HTCLIENT: i16 = 1;
 pub const HTSYSMENU: i16 = 3;
+pub const HTSIZE: i16 = 4;
 pub const HTMENU: i16 = 5;
+pub const HTHSCROLL: i16 = 6;
+pub const HTVSCROLL: i16 = 7;
 
 pub const WM_NCLBUTTONDOWN: u32 = 0x00a1;
+pub const WM_NCLBUTTONDBLCLK: u32 = 0x00a3;
 pub const WM_SYSCOMMAND: u32 = 0x0112;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -16,6 +20,8 @@ pub const WM_SYSKEYUP: u32 = 0x0105;
 pub const WM_SYSCHAR: u32 = 0x0106;
 
 pub const SC_CLOSE: u32 = 0xf060;
+pub const SC_VSCROLL: u32 = 0xf070;
+pub const SC_HSCROLL: u32 = 0xf080;
 pub const SC_MOUSEMENU: u32 = 0xf090;
 pub const SC_KEYMENU: u32 = 0xf100;
 /// `WM_SYSCOMMAND` reserves the low four bits of wParam for the hit test that
@@ -69,14 +75,57 @@ pub const fn menu_bar_hit_test(client_left: i32, client_top: i32, client_right: 
 }
 
 /// The system command one nonclient press sends. A press on the bar opens it;
-/// a press on the window-menu icon opens the window menu, and carries the hit
-/// test that named it. # C: O(1)
+/// a press on the window-menu icon opens the window menu, and a press on a
+/// standard scroll bar tracks it; each carries the hit test that named it.
+/// # C: O(1)
 pub const fn nc_button_sys_command(hit: i16) -> Option<u32> {
     match hit {
         HTMENU => Some(SC_MOUSEMENU),
         HTSYSMENU => Some(SC_MOUSEMENU + HTSYSMENU as u32),
+        _ => nc_scroll_sys_command(hit),
+    }
+}
+
+/// A press or double click on a standard scroll bar tracks it. # C: O(1)
+pub const fn nc_scroll_sys_command(hit: i16) -> Option<u32> {
+    match hit {
+        HTHSCROLL => Some(SC_HSCROLL + HTHSCROLL as u32),
+        HTVSCROLL => Some(SC_VSCROLL + HTVSCROLL as u32),
         _ => None,
     }
+}
+
+/// The standard bar a scroll system command tracks; the low bits must name
+/// that bar's hit test, as only a press on the bar asks for tracking.
+/// # C: O(1)
+pub const fn scroll_sys_command_bar(wparam: u32) -> Option<i32> {
+    match (wparam & SC_MASK, (wparam & !SC_MASK) as i16) {
+        (SC_HSCROLL, HTHSCROLL) => Some(super::SB_HORZ),
+        (SC_VSCROLL, HTVSCROLL) => Some(super::SB_VERT),
+        _ => None,
+    }
+}
+
+/// WM_NCHITTEST over the standard scroll bars, `client` in screen coordinates:
+/// the vertical bar, then the horizontal one with its size box. # C: O(1)
+pub fn scroll_bar_hit_test(client: super::WindowRect, style: u32, ex_style: u32, cx: i32, cy: i32, x: i32, y: i32) -> Option<i16> {
+    use super::styles::{WS_EX_LAYOUTRTL, WS_HSCROLL, WS_VSCROLL};
+    const WS_EX_LEFTSCROLLBAR: u32 = 0x0000_4000;
+    let left_bar = (ex_style ^ if ex_style & WS_EX_LAYOUTRTL != 0 { WS_EX_LEFTSCROLLBAR } else { 0 }) & WS_EX_LEFTSCROLLBAR != 0;
+    let mut rect = client;
+    let inside = |r: super::WindowRect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    if style & WS_VSCROLL != 0 {
+        if left_bar { rect.left -= cx; } else { rect.right += cx; }
+        if inside(rect) { return Some(HTVSCROLL); }
+    }
+    if style & WS_HSCROLL != 0 {
+        rect.bottom += cy;
+        if inside(rect) {
+            let size_box = style & WS_VSCROLL != 0 && if left_bar { x <= rect.left + cx } else { x >= rect.right - cx };
+            return Some(if size_box { HTSIZE } else { HTHSCROLL });
+        }
+    }
+    None
 }
 
 /// What one system command asks menu tracking to do. # C: O(1)
