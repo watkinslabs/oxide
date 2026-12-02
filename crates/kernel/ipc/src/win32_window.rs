@@ -323,6 +323,9 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
     pub message_only: bool,
+    /// This process's window is its desktop's own window (`31fl§6`): never
+    /// shown by the host display and never a top-level sibling.
+    pub desktop_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
     pub nc_active: bool,
     /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
@@ -434,6 +437,7 @@ pub mod class_info_abi;
 #[path = "win32_window/class_find.rs"]
 mod class_find;
 pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted};
+pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;

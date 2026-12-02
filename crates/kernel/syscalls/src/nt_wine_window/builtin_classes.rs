@@ -8,6 +8,7 @@ pub(crate) const CS_DBLCLKS: u32 = 0x0008;
 pub(crate) const CS_PARENTDC: u32 = 0x0080;
 pub(crate) const CS_SAVEBITS: u32 = 0x0800;
 pub(crate) const CS_DROPSHADOW: u32 = 0x0002_0000;
+const COLOR_BACKGROUND: u64 = 1;
 const COLOR_MENU: u64 = 4;
 const COLOR_APPWORKSPACE: u64 = 12;
 const DLGWINDOWEXTRA: i32 = 30;
@@ -17,7 +18,9 @@ const HANDLE: i32 = 8;
 const SCROLL_BAR_WIN_DATA: i32 = 4 + 6 * 4;
 /// Client procedure array indices (`NTUSER_WNDPROC_*`).
 pub(crate) const PROC_SCROLLBAR: usize = 0;
+pub(crate) const PROC_MESSAGE: usize = 1;
 pub(crate) const PROC_MENU: usize = 2;
+pub(crate) const PROC_DESKTOP: usize = 3;
 pub(crate) const PROC_ICONTITLE: usize = 5;
 pub(crate) const PROC_BUTTON: usize = 7;
 pub(crate) const PROC_COMBO: usize = 8;
@@ -34,11 +37,14 @@ pub(crate) const PROC_ENTRY_BYTES: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Builtin { pub name: &'static str, pub style: u32, pub extra: i32, pub brush: u64, pub proc_index: usize,
-    /// OEM cursor resource the class loads shared at registration.
+    /// OEM cursor resource the class loads shared at registration; zero
+    /// loads none.
     pub cursor: u32 }
+/// No class cursor.
+const NO_CURSOR: u32 = 0;
 
 /// Reference order; the 64-bit Edit carries a pointer-sized extra. # C: O(1)
-pub(crate) const BUILTINS: [Builtin; 12] = [
+pub(crate) const BUILTINS: [Builtin; 14] = [
     Builtin { name: "Button", style: CS_DBLCLKS | CS_VREDRAW | CS_HREDRAW | CS_PARENTDC, extra: 4 + 2 * HANDLE, brush: 0, proc_index: PROC_BUTTON, cursor: IDC_ARROW },
     Builtin { name: "ComboBox", style: CS_PARENTDC | CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW, extra: POINTER, brush: 0, proc_index: PROC_COMBO, cursor: IDC_ARROW },
     Builtin { name: "ComboLBox", style: CS_DBLCLKS | CS_SAVEBITS, extra: POINTER, brush: 0, proc_index: PROC_COMBOLBOX, cursor: IDC_ARROW },
@@ -51,6 +57,10 @@ pub(crate) const BUILTINS: [Builtin; 12] = [
     Builtin { name: "ScrollBar", style: CS_DBLCLKS | CS_VREDRAW | CS_HREDRAW | CS_PARENTDC, extra: SCROLL_BAR_WIN_DATA, brush: 0, proc_index: PROC_SCROLLBAR, cursor: IDC_ARROW },
     Builtin { name: "Static", style: CS_DBLCLKS | CS_PARENTDC, extra: 2 * HANDLE, brush: 0, proc_index: PROC_STATIC, cursor: IDC_ARROW },
     Builtin { name: "Edit", style: CS_DBLCLKS | CS_PARENTDC, extra: POINTER, brush: 0, proc_index: PROC_EDIT, cursor: IDC_IBEAM },
+    // The desktop process creates the desktop window and the message-only
+    // top window with these (`31fl§6`).
+    Builtin { name: "Message", style: 0, extra: 0, brush: 0, proc_index: PROC_MESSAGE, cursor: NO_CURSOR },
+    Builtin { name: "#32769", style: CS_DBLCLKS, extra: 0, brush: COLOR_BACKGROUND + 1, proc_index: PROC_DESKTOP, cursor: NO_CURSOR },
 ];
 
 /// Register every builtin whose procedure the array provides; `procedure`
@@ -72,7 +82,8 @@ pub(crate) fn register_reporting(procedure: &mut impl FnMut(usize) -> Option<u64
     let mut registered = 0;
     for builtin in &BUILTINS {
         let Some(wndproc) = procedure(builtin.proc_index).filter(|proc| *proc != 0) else { skipped(builtin.name); continue; };
-        if register(builtin, wndproc, cursor(builtin.cursor).unwrap_or(0)) { registered += 1; } else { skipped(builtin.name); }
+        let class_cursor = if builtin.cursor == NO_CURSOR { 0 } else { cursor(builtin.cursor).unwrap_or(0) };
+        if register(builtin, wndproc, class_cursor) { registered += 1; } else { skipped(builtin.name); }
     }
     registered
 }

@@ -79,8 +79,9 @@ impl<T: Connection> Registry<T> {
     /// never observes the connection unattached. `retire` receives, already
     /// unregistered, a connection whose binder never attached and every
     /// connection serving a desktop whose last process this was.
+    /// Answers the desktop `group` left, for the desktop close (`31fl§6`).
     /// # C: O(connections^2) worst case; # Ctx: process exit, no registry or membership lock
-    pub(crate) fn detach(&self, group: &Arc<ThreadGroup>, mut retire: impl FnMut(Arc<T>)) {
+    pub(crate) fn detach(&self, group: &Arc<ThreadGroup>, mut retire: impl FnMut(Arc<T>)) -> Option<Arc<NtObject>> {
         let attached = desktop_of(group);
         if let Some(own) = self.entries.lock().iter_mut().find(|e| e.conn.belongs_to(group)) {
             if own.left.is_none() { own.left = attached; }
@@ -95,6 +96,7 @@ impl<T: Connection> Registry<T> {
                 entries.iter().position(&retires).map(|i| entries.swap_remove(i).conn) };
             match gone { Some(conn) => retire(conn), None => break }
         }
+        left.map(|(desktop, _)| desktop)
     }
 }
 

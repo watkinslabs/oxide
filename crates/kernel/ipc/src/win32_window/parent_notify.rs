@@ -37,6 +37,17 @@ impl WindowManager {
         if !is_effective_child(record.style) || record.ex_style & WS_EX_NOPARENTNOTIFY != 0 { return None; }
         Some(ParentNotify { parent: record.parent?, wparam: make_wparam(event.message(), record.id_menu), lparam: u64::from(window.raw()) })
     }
+
+    /// The `WM_PARENTNOTIFY` a window whose parent is the desktop window
+    /// posts that desktop window at `event`: `wParam` the bare event, `lParam`
+    /// the window, whatever its styles. `None` for a child, a message-only
+    /// window, the desktop's own window or no window.
+    /// # C: O(N_windows)
+    pub fn desktop_notify(&self, window: WindowId, event: Lifetime) -> Option<(u64, i64)> {
+        let record = self.get(window)?;
+        if record.parent.is_some() || record.message_only || record.desktop_root { return None; }
+        Some((u64::from(event.message()), i64::from(window.raw())))
+    }
 }
 
 #[cfg(test)]

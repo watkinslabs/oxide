@@ -6,7 +6,7 @@ use sync::{Spinlock, TaskList as TaskListClass};
 use super::{NtObject, NtObjectType};
 
 mod desktop;
-pub use desktop::{create_desktop, create_window_station, publish_desktop, publish_window_station, DesktopPublishError};
+pub use desktop::{create_desktop, create_window_station, publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 
 #[path = "namespace/lifetime.rs"]
 mod lifetime;

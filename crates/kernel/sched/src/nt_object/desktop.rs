@@ -12,6 +12,9 @@ mod identity;
 #[path = "desktop/process.rs"]
 mod process;
 pub use process::ProcessDesktop;
+#[path = "desktop/desktop_process.rs"]
+mod desktop_process;
+pub use desktop_process::{close_after_detach, RootRequest};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DesktopError { WrongType, WrongStation, Busy, InvalidWindow, MissingRoot, NotAttached }
@@ -28,19 +31,21 @@ impl DesktopRoot {
 
 pub struct NtDesktop {
     station: Arc<NtObject>,
-    root: Spinlock<Option<DesktopRoot>, TaskListClass>,
     /// The message-only top window HWND_MESSAGE names: one per desktop, the
     /// same handle in every attached process, never visible.
     message: Spinlock<Option<DesktopRoot>, TaskListClass>,
     /// Processes attached by default membership (`ProcessDesktop`); the
     /// desktop is in use until the last one detaches.
     users: core::sync::atomic::AtomicUsize,
+    /// The desktop's window with its desktop process: launch, root owner and
+    /// pending close, under one lock.
+    process: Spinlock<desktop_process::DesktopProcess, TaskListClass>,
 }
 impl NtDesktop {
     /// Constructor is reached only through typed NT object creation. # C: O(1)
     pub(super) fn new(station: Arc<NtObject>) -> Result<Self, DesktopError> {
         if station.kind() != NtObjectType::WindowStation { return Err(DesktopError::WrongType); }
-        Ok(Self { station, root: Spinlock::new(None), message: Spinlock::new(None), users: core::sync::atomic::AtomicUsize::new(0) })
+        Ok(Self { station, message: Spinlock::new(None), users: core::sync::atomic::AtomicUsize::new(0), process: Spinlock::new(desktop_process::DesktopProcess::default()) })
     }
     /// Retain the canonical station, not its process-local handle or numeric ID. # C: O(1)
     pub fn station(&self) -> Arc<NtObject> { Arc::clone(&self.station) }
@@ -51,8 +56,8 @@ impl NtDesktop {
     /// # C: O(1)
     pub fn publish_root(&self, hwnd: u32) -> Result<u32, DesktopError> {
         let hwnd = NonZeroU32::new(hwnd).ok_or(DesktopError::InvalidWindow)?;
-        let mut root = self.root.lock();
-        match root.as_ref() { Some(old) => Ok(old.hwnd.get()), None => { *root = Some(DesktopRoot { hwnd }); Ok(hwnd.get()) } }
+        let mut process = self.process.lock();
+        match process.root.as_ref() { Some(old) => Ok(old.hwnd.get()), None => { process.root = Some(DesktopRoot { hwnd }); Ok(hwnd.get()) } }
     }
     /// Establish this desktop's message-only top window, or report the one it
     /// already has; a losing racer is answered with the winner's. # C: O(1)
@@ -64,14 +69,14 @@ impl NtDesktop {
     /// This desktop's message-only top window, once it has one. # C: O(1)
     pub fn message_root(&self) -> Result<DesktopRoot, DesktopError> { let message = *self.message.lock(); message.ok_or(DesktopError::MissingRoot) }
     /// This desktop's window, once it has one. # C: O(1)
-    pub fn root(&self) -> Result<DesktopRoot, DesktopError> { let root = *self.root.lock(); root.ok_or(DesktopError::MissingRoot) }
+    pub fn root(&self) -> Result<DesktopRoot, DesktopError> { let root = self.process.lock().root; root.ok_or(DesktopError::MissingRoot) }
     /// Processes attached to this desktop. # C: O(1)
     pub fn users(&self) -> usize { self.users.load(core::sync::atomic::Ordering::Acquire) }
     /// Retire this desktop's window at desktop teardown. # C: O(1)
     pub fn clear_root(&self, hwnd: u32) -> bool {
-        let mut root = self.root.lock();
-        if !root.as_ref().is_some_and(|r| r.hwnd.get() == hwnd) { return false; }
-        *root = None; true
+        let mut process = self.process.lock();
+        if !process.root.as_ref().is_some_and(|r| r.hwnd.get() == hwnd) { return false; }
+        process.root = None; true
     }
 }
 

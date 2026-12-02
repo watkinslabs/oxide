@@ -125,3 +125,29 @@ fn inbound_record_goes_to_the_window_holder_only_on_the_same_connection() {
     assert!(event_target(None, Some(child.clone()), |_| true).is_some_and(|g| Arc::ptr_eq(&g, &child)));
     assert!(event_target(None, None, |_| true).is_none());
 }
+
+/// The desktop process keeps the display only until the desktop closes
+/// (`31fl§6`): the application's exit leaves the connection serving the
+/// desktop process and arms the close; once that process, told to close,
+/// exits, its detach is the desktop's last and retires the connection.
+#[test]
+fn desktop_process_holds_the_display_only_until_the_desktop_closes() {
+    let reg = Registry::new(); let d = desktop(90);
+    let app = group(41900); attach(&app, &d);
+    let conn = bind(&reg, &app);
+    let shell = create_child(&app, 41901);
+    let payload = d.1.desktop().unwrap();
+    assert!(payload.adopt_root(0x0020_0001, &shell));
+    assert!(exit(&reg, &app).is_empty(), "the desktop process is still attached");
+    let left = { let mut gone = Vec::new(); let left = reg.detach(&app, |c| gone.push(c)); assert!(gone.is_empty()); left };
+    assert!(left.is_none(), "a second detach leaves nothing");
+    assert!(serves(&reg, &conn, &shell));
+    let close = sched::nt_object::close_after_detach(&payload, &d.1, &app).expect("owner alone arms the close");
+    assert!(payload.close_due(close));
+    let mut gone = Vec::new();
+    let left = reg.detach(&shell, |c| { c.retired.store(true, Ordering::Release); gone.push(c) });
+    assert!(left.is_some_and(|left| Arc::ptr_eq(&left, &d.1)), "detach answers the desktop left");
+    assert_eq!(gone.len(), 1);
+    assert!(conn.retired.load(Ordering::Acquire));
+    assert_eq!(users(&d), 0);
+}

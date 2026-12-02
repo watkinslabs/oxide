@@ -262,9 +262,9 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31fi-windows-nt-volume-information.md` | FROZEN | 2026-09-01 | `01`,`02`,`16`,`31h`,`52`,`53` |
 | `31fj-windows-user32-adapter.md` | FROZEN | 2026-09-01 | `01`,`02`,`29a`,`31h`,`31fi`,`52`,`53` |
 | `31fk-windows-gdi-text.md` | FROZEN | 2026-09-06 | `01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
-| `31fl-windows-user32-window-state.md` | FROZEN | 2026-12-01 | `31fd`,`01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
-| `31fm-windows-user32-paint-invalidation.md` | FROZEN | 2026-12-01 | `01`,`02`,`29a`,`31h`,`31fl`,`52`,`53` |
-| `31fn-windows-native-input-routing.md` | FROZEN | 2026-09-01 | `28`,`31t`,`31u`,`31fl`,`52`,`53` |
+| `31fl-windows-user32-window-state.md` | FROZEN | 2026-12-02 | `31fd`,`01`,`02`,`29a`,`31h`,`31fj`,`52`,`53` |
+| `31fm-windows-user32-paint-invalidation.md` | FROZEN REVIEW | 2026-12-01 | `01`,`02`,`29a`,`31h`,`31fl`,`52`,`53` |
+| `31fn-windows-native-input-routing.md` | FROZEN REVIEW | 2026-09-01 | `28`,`31t`,`31u`,`31fl`,`52`,`53` |
 | `31fo-windows-nt-relay-target.md` | FROZEN | 2026-09-02 | `01`,`02`,`31h`,`31q`,`52`,`53` |
 | `31fp-windows-nt-unix-unwind.md` | FROZEN | 2026-09-02 | `01`,`02`,`31h`,`31v`,`52`,`53` |
 | `31fq-windows-nt-dwarf-unwind.md` | FROZEN | 2026-09-03 | `31fp`,`31v`,`52`,`53` |
@@ -276,7 +276,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31fw-windows-nt-load-so-dll.md` | FROZEN | 2026-09-03 | `31h`,`31fp`,`31fv`,`52`,`53` |
 | `31fx-windows-nt-dll-init-result.md` | FROZEN | 2026-09-03 | `31fw`,`31h`,`52`,`53` |
 | `31ga-windows-vulkan-capability.md` | FROZEN | 2026-09-04 | `31fk`,`31h`,`45`,`47`,`52`,`53` |
-| `31gb-windows-vulkan-present.md` | FROZEN | 2026-09-04 | `31ga`,`31fj`,`31fl`,`47`,`52`,`53` |
+| `31gb-windows-vulkan-present.md` | FROZEN REVIEW | 2026-09-04 | `31ga`,`31fj`,`31fl`,`47`,`52`,`53` |
 | `31fy-windows-nt-named-pipe.md` | DRAFT | 2026-09-04 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`52`,`53` |
 | `31fz-windows-nt-activation-stack.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`13`,`31b`,`31f`,`31ff`,`52`,`53` |
 

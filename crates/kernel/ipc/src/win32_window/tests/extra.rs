@@ -101,7 +101,7 @@ fn extra_class_bounds_zero_defaults_and_per_window_allocation() {
         assert_eq!(manager.register_class_with_extra(&[65], 1, size), Err(super::super::WindowError::InvalidParent));
     }
     let atom = manager.register_class_with_extra(&[65], 1, 4096).unwrap();
-    assert_eq!(atom, 1);
+    assert_eq!(atom, super::super::MIN_STRING_ATOM);
     assert_eq!(manager.class_extra_by_atom(atom), Some(4096));
     assert_eq!(manager.class_extra_by_atom(0), None);
     let first = manager.create_class(7, None, &[65]).unwrap();

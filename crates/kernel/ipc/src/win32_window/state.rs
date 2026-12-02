@@ -21,7 +21,7 @@ impl WindowManager {
         if self.next == 0 || self.next >= self.next_end { return Err(WindowError::NoMemory); }
         let id = WindowId(self.next);
         self.next += 1;
-        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
+        self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, desktop_root: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
         if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, MessageQueue::default())); }
@@ -40,6 +40,17 @@ impl WindowManager {
         let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
         if record.parent.is_some() { return Err(WindowError::InvalidParent); }
         record.message_only = true; Ok(())
+    }
+    /// Mark the parentless window adopted as its desktop's own window. # C: O(N_windows)
+    pub fn set_desktop_root(&mut self, id: WindowId) -> Result<(), WindowError> {
+        let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
+        if record.parent.is_some() || record.message_only { return Err(WindowError::InvalidParent); }
+        record.desktop_root = true; Ok(())
+    }
+    /// Whether `hwnd` falls in this owner's block of the handle space; a
+    /// handle another owner drew can never name one of these windows. # C: O(1)
+    pub fn owns_handle(&self, hwnd: u32) -> bool {
+        hwnd != 0 && self.next_end != 0 && handle_space::block_of(hwnd) == handle_space::block_of(self.next_end - 1)
     }
     /// Set or clear WS_VISIBLE alone, with none of the show work: the bare
     /// state edit fixtures and owner transactions build on. # C: O(N_windows)
@@ -387,3 +398,7 @@ impl WindowManager {
     pub fn len(&self) -> usize { self.windows.len() }
 
 }
+
+#[cfg(test)]
+#[path = "tests/desktop_owner.rs"]
+mod desktop_owner_tests;

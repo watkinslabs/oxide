@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 #[test]
 fn the_table_matches_the_reference() {
-    assert_eq!(BUILTINS.len(), 12);
+    assert_eq!(BUILTINS.len(), 14);
     let edit = BUILTINS.iter().find(|b| b.name == "Edit").unwrap();
     assert_eq!((edit.style, edit.extra, edit.brush, edit.proc_index), (0x88, 8, 0, 11));
     let button = BUILTINS.iter().find(|b| b.name == "Button").unwrap();
@@ -16,7 +16,11 @@ fn the_table_matches_the_reference() {
     assert_eq!(BUILTINS.iter().find(|b| b.name == "#32770").unwrap().extra, 30);
     assert!(BUILTINS.iter().all(|b| b.proc_index < PROC_COUNT));
     let mut names: Vec<_> = BUILTINS.iter().map(|b| b.name).collect(); names.sort(); names.dedup();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 14);
+    let desktop = BUILTINS.iter().find(|b| b.name == "#32769").unwrap();
+    assert_eq!((desktop.style, desktop.extra, desktop.brush, desktop.proc_index, desktop.cursor), (0x8, 0, 2, 3, 0));
+    let message = BUILTINS.iter().find(|b| b.name == "Message").unwrap();
+    assert_eq!((message.style, message.extra, message.brush, message.proc_index, message.cursor), (0, 0, 0, 1, 0));
 }
 
 #[test]
@@ -24,7 +28,7 @@ fn registration_uses_the_array_entry_and_skips_missing_procedures() {
     let mut seen = Vec::new();
     let count = register_all(|index| if index == PROC_EDIT { Some(0) } else { Some(0x1000 + index as u64) },
         |id| Some(0x1_0000 + id as u64), |builtin, wndproc, _| { seen.push((builtin.name, wndproc)); true });
-    assert_eq!(count, 11);
+    assert_eq!(count, 13);
     assert!(seen.iter().all(|(name, _)| *name != "Edit"));
     assert!(seen.contains(&("Button", 0x1000 + PROC_BUTTON as u64)));
     assert!(seen.contains(&("Static", 0x1000 + PROC_STATIC as u64)));
@@ -32,11 +36,15 @@ fn registration_uses_the_array_entry_and_skips_missing_procedures() {
 
 #[test]
 fn every_builtin_carries_the_reference_cursor_and_a_failed_load_still_registers() {
-    assert!(BUILTINS.iter().all(|b| b.cursor == if b.name == "Edit" { IDC_IBEAM } else { IDC_ARROW }));
+    assert!(BUILTINS.iter().all(|b| b.cursor == match b.name { "Edit" => IDC_IBEAM, "Message" | "#32769" => 0, _ => IDC_ARROW }));
     let mut seen = Vec::new();
-    let count = register_all(|index| Some(0x3000 + index as u64), |id| (id == IDC_ARROW).then_some(0x1_0000),
+    let mut loads = Vec::new();
+    let count = register_all(|index| Some(0x3000 + index as u64), |id| { loads.push(id); (id == IDC_ARROW).then_some(0x1_0000) },
         |builtin, _, cursor| { seen.push((builtin.name, cursor)); true });
-    assert_eq!(count, 12);
+    assert_eq!(count, 14);
+    // A class with no cursor loads none.
+    assert!(!loads.contains(&0));
+    assert!(seen.contains(&("#32769", 0)));
     assert!(seen.contains(&("Edit", 0)));
     assert!(seen.contains(&("Button", 0x1_0000)));
 }
@@ -44,6 +52,6 @@ fn every_builtin_carries_the_reference_cursor_and_a_failed_load_still_registers(
 #[test]
 fn a_refused_registration_is_not_counted() {
     let count = register_all(|index| Some(0x2000 + index as u64), |id| Some(0x1_0000 + id as u64), |builtin, _, _| builtin.name != "IME");
-    assert_eq!(count, 11);
+    assert_eq!(count, 13);
     assert_eq!(register_all(|_| None, |_| None, |_, _, _| panic!("no procedure, no registration")), 0);
 }
