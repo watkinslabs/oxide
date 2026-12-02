@@ -1134,13 +1134,14 @@ fn dispatch_service(call: NtCall) -> u64 {
                     // wait loop as explicit NT timeout deadlines.
                     if alertable != 0 { unsafe { timer.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
                     else { unsafe { timer.wait(deadline, timekeeper::monotonic_ns) }.into() }
-                } else if let Some(task) = object.task() {
-                    // Process and thread objects are signaled by the
-                    // task-owned terminal completion, not by a synthetic
-                    // event or a Linux fd. The handle Arc pins that task
-                    // identity until this wait returns.
-                    if alertable != 0 { unsafe { task.nt_termination.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { task.nt_termination.wait(deadline, timekeeper::monotonic_ns) }.into() }
+                } else if let Some(done) = object.termination() {
+                    // Process and thread objects are signaled by their
+                    // terminal completion (thread group or task), not by a
+                    // synthetic event or a Linux fd. The handle Arc pins the
+                    // owner until this wait returns.
+                    // SAFETY: NT dispatch is process context; the object Arc keeps the completion owner alive while the scheduler may sleep.
+                    if alertable != 0 { unsafe { done.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
+                    else { unsafe { done.wait(deadline, timekeeper::monotonic_ns) }.into() }
                 } else { return STATUS_INVALID_HANDLE; };
                 match outcome {
                     sched::NtWaitOutcome::Ready => crate::nt_wait_handles::satisfied(0, crate::nt_wait_handles::took_abandoned(&object, cur.tid as u64)),
