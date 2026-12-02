@@ -1,18 +1,23 @@
 //! Kernel binding: resolve the HWND snapshot from the calling process's GUI owner.
-use super::{answer, Answer, ACTIVATE_OTHER_WINDOW, GET_DIALOG_INFO, GET_MDI_CLIENT_INFO, ORDINAL, SET_FOREGROUND_WINDOW_INTERNAL};
+use super::{answer, Answer, ACTIVATE_OTHER_WINDOW, ORDINAL, SET_FOREGROUND_WINDOW_INTERNAL};
+#[cfg(feature = "debug-wintrace")]
+use super::{GET_DIALOG_INFO, GET_MDI_CLIENT_INFO};
 
 /// Report what the two window-state pointers answer, bounded. A dialog reads
 /// its own state back immediately after creation and stores through the
 /// result without a null check, so the answer is the fact worth having; that
 /// it was asked says nothing.
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn trace_state_answer(code: u32, hwnd: u64, value: u64) {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static BUDGET: AtomicU32 = AtomicU32::new(0);
-    if !matches!(code, GET_DIALOG_INFO | GET_MDI_CLIENT_INFO) { return; }
-    if BUDGET.fetch_add(1, Ordering::Relaxed) >= 64 { return; }
-    klog::write_raw(b"[WINDOWS-DLGINFO] code="); klog::write_hex_u64(u64::from(code));
-    klog::write_raw(b" hwnd="); klog::write_hex_u64(hwnd);
-    klog::write_raw(b" value="); klog::write_hex_u64(value); klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BUDGET: AtomicU32 = AtomicU32::new(0);
+        if !matches!(code, GET_DIALOG_INFO | GET_MDI_CLIENT_INFO) { return; }
+        if BUDGET.fetch_add(1, Ordering::Relaxed) >= 64 { return; }
+        klog::write_raw(b"[WINDOWS-DLGINFO] code="); klog::write_hex_u64(u64::from(code));
+        klog::write_raw(b" hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" value="); klog::write_hex_u64(value); klog::write_raw(b"\n");
+    }
 }
 
 /// # C: O(processes + windows * depth)

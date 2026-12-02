@@ -27,14 +27,17 @@ fn sampled(counter:&AtomicU32)->Option<u32>{
     let n=counter.fetch_add(1,Ordering::Relaxed);
     (n<FULL||(n-FULL)%SAMPLE==SAMPLE-1).then_some(n)
 }
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 fn line(kind:&'static [u8],n:u32,hwnd:u64,a:u64,b:u64,c:u64){
-    klog::write_raw(b"[WINDOWS-DROPDOWN] ");klog::write_raw(kind);
-    klog::write_raw(b" n=");klog::write_hex_u64(n as u64);
-    klog::write_raw(b" hwnd=");klog::write_hex_u64(hwnd);
-    klog::write_raw(b" a=");klog::write_hex_u64(a);
-    klog::write_raw(b" b=");klog::write_hex_u64(b);
-    klog::write_raw(b" c=");klog::write_hex_u64(c);
-    klog::write_raw(b"\n");
+    #[cfg(feature = "debug-wintrace")] {
+        klog::write_raw(b"[WINDOWS-DROPDOWN] ");klog::write_raw(kind);
+        klog::write_raw(b" n=");klog::write_hex_u64(n as u64);
+        klog::write_raw(b" hwnd=");klog::write_hex_u64(hwnd);
+        klog::write_raw(b" a=");klog::write_hex_u64(a);
+        klog::write_raw(b" b=");klog::write_hex_u64(b);
+        klog::write_raw(b" c=");klog::write_hex_u64(c);
+        klog::write_raw(b"\n");
+    }
 }
 fn input(kind:&'static [u8],hwnd:u64,a:u64,b:u64,c:u64){
     let n=INPUT.fetch_add(1,Ordering::Relaxed);
