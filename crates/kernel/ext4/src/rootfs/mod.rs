@@ -1,6 +1,7 @@
 //! Root helpers borrow the state owned by the mounted ext4 superblock.
 
 mod state;
+pub(crate) mod fsmap;
 mod evict;
 pub(crate) mod fserror;
 mod inode;

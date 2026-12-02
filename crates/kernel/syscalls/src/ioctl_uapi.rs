@@ -82,6 +82,7 @@ pub(crate) const FS_IOC_GETFSUUID: u64 = 0x8011_1500;
 pub(crate) const FS_IOC_GETFSSYSFSPATH: u64 = 0x8081_1501;
 pub(crate) const FS_IOC_GETFSLABEL: u64 = 0x8100_9431;
 pub(crate) const FS_IOC_SETFSLABEL: u64 = 0x4100_9432;
+pub(crate) const FS_IOC_GETFSMAP: u64 = 0xC0C0_583B;
 pub(crate) const FITRIM: u64 = 0xC018_5879;
 pub(crate) const VFAT_IOCTL_READDIR_BOTH: u64 = 0x8230_7201;
 pub(crate) const VFAT_IOCTL_READDIR_SHORT: u64 = 0x8230_7202;

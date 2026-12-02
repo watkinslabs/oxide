@@ -4,7 +4,16 @@ Reconciled 2026-11-30. This is the single current execution plan. The issue ledg
 
 ## Current branch boundary
 
-C1600 closes KI-0023 as an older duplicate of resolved KI-0017 against verified main `47673f886`. Current journaled media boots on both architectures, repeated x86 confirmation passes, and forced-stop recovery leaves checked root/home images structurally clean. No new test or source patch was warranted.
+F1655 source `f0ca950c7` implements the missing Linux-shaped `FS_IOC_GETFSMAP` path without a
+second geometry, allocation, or device owner: syscall owns ABI/usercopy and
+LAST marking; the VFS open-operation table owns typed dispatch; ext4 reads its
+existing superblock, GDT, allocation bitmap plus in-core reservation mask, and
+`JournalBacking`. All seven fsmap matrix rows now have focused passing coverage.
+The 1KiB, cross-group meta_bg/flex_bg, BIGALLOC, and external-journal fixtures
+prove all seven data-device owner classes, cluster units, coalescing, sorted
+device dispatch, count-only parity, bounded pagination, continuation, ordering,
+and invalid-input errno. Both kernel targets compile. No boot, full-suite,
+durability, or performance claim is made from this focused slice.
 
 | Owner | Repaired path | Focused evidence |
 |---|---|---|

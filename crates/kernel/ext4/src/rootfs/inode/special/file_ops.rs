@@ -1,4 +1,5 @@
-use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps};
+use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, FsmapRecord,
+    FsmapRequest, FsmapSummary};
 use vfs::{DirContext, FileType, Inode, KResult, VfsError};
 use crate::rootfs::inode::data::Ext4StatData;
 
@@ -12,6 +13,12 @@ pub(super) fn ext4_dirent_name(name: &[u8]) -> alloc::string::String {
 }
 
 impl FileOps for Ext4StatFileOps {
+    fn getfsmap(&self, file: &vfs::File, request: &FsmapRequest,
+        emit: &mut dyn FnMut(FsmapRecord) -> KResult<bool>) -> KResult<FsmapSummary>
+    {
+        crate::rootfs::fsmap::getfsmap(file, request, emit)
+    }
+
     /// `ext4_sync_file` — Linux installs the same `fsync` slot on
     /// `ext4_dir_operations`, so `fsync(dirfd)` commits the directory's
     /// metadata rather than silently succeeding. # C: O(journal tx)

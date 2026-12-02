@@ -61,6 +61,16 @@ const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
 #[cfg(test)]
 const FILE_NON_DIRECTORY_OPTION: u32 = 0x0000_0040;
 
+/// What a create disposition makes when the name is missing: the directory
+/// option asks for a directory (the mkdir owner), anything else a regular file.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NtCreateNode { Directory, File }
+
+/// # C: O(1)
+pub(crate) const fn create_node(options: u32) -> NtCreateNode {
+    if options & FILE_DIRECTORY_FILE != 0 { NtCreateNode::Directory } else { NtCreateNode::File }
+}
+
 /// Translate `FILE_ATTRIBUTE_READONLY` on a newly-created NT node into the
 /// mode passed to the canonical VFS create owner. # C: O(1)
 pub(crate) const fn creation_mode(file_attributes: u32, directory: bool) -> u32 {
@@ -223,6 +233,14 @@ pub(crate) use crate::nt_file_status::status_from_errno;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directory_option_creates_a_directory_and_nothing_else_does() {
+        // CreateDirectoryW is NtCreateFile(FILE_CREATE, FILE_DIRECTORY_FILE |
+        // FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT).
+        assert_eq!(create_node(0x0000_0001 | 0x0000_0020 | 0x0000_4000), NtCreateNode::Directory);
+        assert_eq!(create_node(0x0000_0040 | 0x0000_0020), NtCreateNode::File);
+        assert_eq!(create_node(0), NtCreateNode::File);
+    }
     #[test]
     fn object_id_buffer_preserves_volume_and_inode_widths() {
         let stat = vfs::Kstat { dev: vfs::Devt::new(259, 0x345), ino: 0x0102_0304_0506_0708,

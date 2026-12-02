@@ -739,9 +739,16 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &crate::pathresolve::current_cred(), umask: cur.umask() as u16 };
             let mode = crate::nt_file_policy::creation_mode(file_attributes,
                 options & FILE_DIRECTORY_FILE != 0);
-            match vfs::vfs_open_create_at(
-                &parent, &name, mode, &ctx, disposition.rejects_existing(),
-            ) {
+            // A directory create goes through the one mkdir owner, exactly as
+            // mkdirat(2) does; the regular-file create made a zero-length file
+            // under the directory's name.
+            let made = match crate::nt_file_policy::create_node(options) {
+                crate::nt_file_policy::NtCreateNode::Directory => vfs::vfs_mkdir_at(&parent, &name, mode, &ctx)
+                    .map(|(inode, dentry)| (inode, dentry, true)),
+                crate::nt_file_policy::NtCreateNode::File =>
+                    vfs::vfs_open_create_at(&parent, &name, mode, &ctx, disposition.rejects_existing()),
+            };
+            match made {
                 Ok((inode, dentry, was_created)) => {
                     (parent.with_dentry(dentry, inode, None), was_created)
                 }
