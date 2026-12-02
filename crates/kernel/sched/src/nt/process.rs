@@ -2,9 +2,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use crate::Task;
-use super::{NtPriorityClass, NtQuantumPolicy, NtSchedSnapshot};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use super::{boost, tick, unwait, NtAdjustReason, NtTickOutcome};
+use super::{NtPriorityClass, NtSchedSnapshot, LOW_REALTIME_PRIORITY};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NtProcessSchedConfig {
@@ -12,31 +10,29 @@ pub struct NtProcessSchedConfig {
     pub base_priority: u8,
     pub boost_disabled: bool,
     pub foreground: bool,
-    pub separation: u8,
-    pub quantum_policy: NtQuantumPolicy,
 }
 
 impl Default for NtProcessSchedConfig {
     fn default() -> Self {
-        Self { class: NtPriorityClass::Normal, base_priority: 8, boost_disabled: false,
-            foreground: false, separation: 0, quantum_policy: NtQuantumPolicy::VariableShort }
+        Self { class: NtPriorityClass::Normal, base_priority: NtPriorityClass::Normal.base(),
+            boost_disabled: false, foreground: false }
     }
 }
 
 impl NtProcessSchedConfig {
-    fn quantum(self, priority: u8) -> u16 {
-        self.quantum_policy.quantum(if self.foreground { self.separation } else { 0 }, priority == 1)
-    }
-    fn realtime(self) -> bool { self.base_priority >= 16 }
+    fn realtime(self) -> bool { self.base_priority >= LOW_REALTIME_PRIORITY }
 }
 
+/// Process-wide native priority configuration plus its threads in creation order.
 pub(crate) struct NtProcessState {
     pub(crate) config: NtProcessSchedConfig,
     members: Vec<Weak<Task>>,
 }
 
 impl NtProcessState {
+    /// # C: O(1)
     pub(crate) fn new() -> Self { Self { config: NtProcessSchedConfig::default(), members: Vec::new() } }
+    /// # C: O(members)
     pub(crate) fn register(&mut self, task: &Arc<Task>) {
         self.members.retain(|member| member.strong_count() != 0);
         if self.members.iter().any(|member| member.ptr_eq(&Arc::downgrade(task))) { return; }
@@ -45,6 +41,12 @@ impl NtProcessState {
     fn live_members(&mut self) -> Vec<Arc<Task>> {
         self.members.retain(|member| member.strong_count() != 0);
         self.members.iter().filter_map(Weak::upgrade).collect()
+    }
+    /// The process's first thread is its oldest live member; a task joining a
+    /// process with none is the first. # C: O(members)
+    pub(crate) fn is_first_thread(&mut self, task: &Task) -> bool {
+        self.members.retain(|member| member.strong_count() != 0);
+        self.members.first().is_none_or(|first| core::ptr::eq(first.as_ptr(), task))
     }
 }
 
@@ -56,8 +58,6 @@ pub enum NtProcessSchedRequest {
     PriorityClass { class: NtPriorityClass, foreground: Option<bool>, may_increase: bool },
     BasePriority { priority: u8, may_increase: bool },
     PriorityBoost { disabled: bool },
-    Foreground { foreground: bool, separation: u8 },
-    QuantumPolicy(NtQuantumPolicy),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,49 +65,45 @@ pub enum NtThreadSchedRequest {
     Priority { priority: u8, may_increase: bool },
     BasePriority(i8),
     PriorityBoost { disabled: bool },
-    Boost { increment: u8 },
-    Unwait { increment: u8, kernel_apc: bool },
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-enum ProcessChange { Priority { old: u8 }, Boost, Quantum }
+enum ProcessChange { Priority { old: u8 }, Boost }
 
+/// Apply one process request to the configuration and every live thread, then
+/// re-derive each thread's nice through the canonical nice owner. # C: O(threads)
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub fn apply_nt_process(group: &crate::thread_group::ThreadGroup,
                         request: NtProcessSchedRequest) -> Result<(), NtSchedError> {
-    group.with_nt_sched(|state| {
-        let old = state.config;
-        let (next, change) = validate_process_request(old, request)?;
+    let updates = group.with_nt_sched(|state| {
+        let (next, change) = validate_process_request(state.config, request)?;
         let members = state.live_members();
-        for task in &members {
-            crate::live::runqueue::mutate_nt(task, |task| {
-                let current = task.sched.nt_snapshot();
-                let updated = match change {
-                    ProcessChange::Priority { old } => process_priority(current, old, next),
-                    ProcessChange::Boost => NtSchedSnapshot { boost_disabled: next.boost_disabled, ..current },
-                    ProcessChange::Quantum => requantum(current, next),
-                };
-                task.sched.store_nt_unlocked(updated);
-            });
-            crate::live::pi_boost::notify_waiter_change(task);
+        let mut updates = Vec::with_capacity(members.len());
+        for (index, task) in members.into_iter().enumerate() {
+            let current = task.sched.nt_snapshot();
+            let updated = match change {
+                ProcessChange::Priority { old } => process_priority(current, old, next),
+                ProcessChange::Boost => NtSchedSnapshot { boost_disabled: next.boost_disabled, ..current },
+            };
+            task.sched.store_nt(updated);
+            updates.push((task, updated, index == 0));
         }
         state.config = next;
-        Ok(())
-    })
+        Ok(updates)
+    })?;
+    for (task, state, first) in updates { apply_nice(&task, state, first); }
+    Ok(())
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 fn validate_process_request(mut config: NtProcessSchedConfig, request: NtProcessSchedRequest)
     -> Result<(NtProcessSchedConfig, ProcessChange), NtSchedError> {
     let change = match request {
         NtProcessSchedRequest::PriorityClass { class, foreground, may_increase } => {
-            let base = class.base();
             if class.realtime() && !config.class.realtime() && !may_increase {
                 return Err(NtSchedError::PrivilegeNotHeld);
             }
             let old = config.base_priority;
             config.class = class;
-            config.base_priority = base;
+            config.base_priority = class.base();
             if let Some(foreground) = foreground { config.foreground = foreground; }
             ProcessChange::Priority { old }
         }
@@ -118,122 +114,102 @@ fn validate_process_request(mut config: NtProcessSchedConfig, request: NtProcess
             }
             let old = config.base_priority;
             config.base_priority = priority;
-            config.class = if priority >= 16 { NtPriorityClass::Realtime } else { config.class };
+            if priority >= LOW_REALTIME_PRIORITY { config.class = NtPriorityClass::Realtime; }
             ProcessChange::Priority { old }
         }
         NtProcessSchedRequest::PriorityBoost { disabled } => {
             config.boost_disabled = disabled;
             ProcessChange::Boost
         }
-        NtProcessSchedRequest::Foreground { foreground, separation } => {
-            if separation > 2 { return Err(NtSchedError::InvalidPriority); }
-            config.foreground = foreground;
-            config.separation = separation;
-            ProcessChange::Quantum
-        }
-        NtProcessSchedRequest::QuantumPolicy(policy) => {
-            config.quantum_policy = policy;
-            ProcessChange::Quantum
-        }
     };
     Ok((config, change))
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 fn process_priority(mut task: NtSchedSnapshot, old_process_base: u8,
                     config: NtProcessSchedConfig) -> NtSchedSnapshot {
     let delta = config.base_priority as i16 - old_process_base as i16;
-    let (low, high) = if config.realtime() { (16, 31) } else { (1, 15) };
+    let (low, high) = band(config.realtime());
     task.base_priority = (task.base_priority as i16 + delta).clamp(low, high) as u8;
-    task.dynamic_priority = task.base_priority;
-    task.priority_decrement = 0;
-    task.adjust_increment = 0;
-    task.adjust_reason = NtAdjustReason::None;
-    task.quantum_reset = config.quantum(task.base_priority);
-    task.quantum_remaining = task.quantum_reset;
     task
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-fn requantum(mut task: NtSchedSnapshot, config: NtProcessSchedConfig) -> NtSchedSnapshot {
-    task.quantum_reset = config.quantum(task.base_priority);
-    task.quantum_remaining = task.quantum_reset;
-    task
-}
-
+/// Apply one thread request and re-derive that thread's nice. # C: O(threads)
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub fn apply_nt_thread(task: &Arc<Task>, request: NtThreadSchedRequest)
     -> Result<(), NtSchedError> {
-    let config = task.thread_group.nt_sched_config();
-    let update = validate_thread_request(task.sched.nt_snapshot(), config, request)?;
-    crate::live::runqueue::mutate_nt(task, |task| task.sched.store_nt_unlocked(update));
-    crate::live::pi_boost::notify_waiter_change(task);
+    let (state, first) = task.thread_group.with_nt_sched(|process| {
+        let state = validate_thread_request(task.sched.nt_snapshot(), process.config, request)?;
+        task.sched.store_nt(state);
+        Ok((state, process.is_first_thread(task)))
+    })?;
+    apply_nice(task, state, first);
     Ok(())
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 fn validate_thread_request(mut state: NtSchedSnapshot, config: NtProcessSchedConfig,
                            request: NtThreadSchedRequest) -> Result<NtSchedSnapshot, NtSchedError> {
     match request {
         NtThreadSchedRequest::Priority { priority, may_increase } => {
             if !(1..=31).contains(&priority) { return Err(NtSchedError::InvalidPriority); }
-            if priority >= 16 && !may_increase { return Err(NtSchedError::PrivilegeNotHeld); }
-            if state.dynamic_priority != priority {
-                state.dynamic_priority = priority;
-                state.priority_decrement = 0;
-                state.quantum_remaining = state.quantum_reset;
+            if priority >= LOW_REALTIME_PRIORITY && !may_increase {
+                return Err(NtSchedError::PrivilegeNotHeld);
             }
+            state.base_priority = priority;
         }
         NtThreadSchedRequest::BasePriority(relative) => {
             if !valid_relative(relative, config.realtime()) { return Err(NtSchedError::InvalidPriority); }
-            let (base, saturated) = derive_thread_base(config.base_priority, relative, config.realtime());
-            let decayed = state.dynamic_priority.saturating_sub(
-                state.priority_decrement.saturating_add(1)).max(state.base_priority);
-            let shifted = decayed as i16 + base as i16 - state.base_priority as i16;
-            state.base_priority = base;
-            state.dynamic_priority = if config.realtime() || saturated { base }
-                else { shifted.clamp(1, 15) as u8 };
+            state.base_priority = derive_thread_base(config.base_priority, relative, config.realtime());
             state.relative_priority = relative;
-            state.relative_saturated = saturated;
-            state.priority_decrement = 0;
-            state.quantum_reset = config.quantum(base);
-            state.quantum_remaining = state.quantum_reset;
         }
         NtThreadSchedRequest::PriorityBoost { disabled } => state.boost_disabled = disabled,
-        NtThreadSchedRequest::Boost { increment } => state = boost(state, increment.min(15)),
-        NtThreadSchedRequest::Unwait { increment, kernel_apc } => {
-            let separation = if config.foreground { config.separation } else { 0 };
-            state = unwait(state, increment.min(15), separation, kernel_apc);
-        }
     }
     Ok(state)
 }
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+const fn band(realtime: bool) -> (i16, i16) {
+    if realtime { (LOW_REALTIME_PRIORITY as i16, 31) } else { (1, LOW_REALTIME_PRIORITY as i16 - 1) }
+}
+
 fn valid_relative(relative: i8, realtime: bool) -> bool {
     relative == -15 || relative == 15 || if realtime {
         (-7..=6).contains(&relative)
     } else { (-2..=2).contains(&relative) }
 }
 
+fn derive_thread_base(process_base: u8, relative: i8, realtime: bool) -> u8 {
+    let (low, high) = band(realtime);
+    if relative == -15 { return low as u8; }
+    if relative == 15 { return high as u8; }
+    (process_base as i16 + relative as i16).clamp(low, high) as u8
+}
+
+/// Re-derive one thread's nice from its native state; a zero reach leaves it.
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-fn derive_thread_base(process_base: u8, relative: i8, realtime: bool) -> (u8, bool) {
-    if relative == -15 { return (if realtime { 16 } else { 1 }, true); }
-    if relative == 15 { return (if realtime { 31 } else { 15 }, true); }
-    let (low, high) = if realtime { (16, 31) } else { (1, 15) };
-    let raw = process_base as i16 + relative as i16;
-    (raw.clamp(low, high) as u8, raw < low || raw > high)
+fn apply_nice(task: &Arc<Task>, state: NtSchedSnapshot, first_thread: bool) {
+    if let Some(nice) = super::task_nice(task, state, first_thread) {
+        crate::live::runqueue::set_nice(task, nice);
+    }
 }
 
+fn initial_state(task: &Task) -> (NtSchedSnapshot, bool) {
+    task.thread_group.with_nt_sched(|process| {
+        let mut state = NtSchedSnapshot::new(process.config.base_priority);
+        state.boost_disabled = process.config.boost_disabled;
+        (state, process.is_first_thread(task))
+    })
+}
+
+/// Seed an unpublished native thread from its process configuration. Like a
+/// fork-time child, the unpublished task's nice is written directly.
+/// # C: O(threads)
 pub fn initialize_new_thread(task: &Task) {
-    let config = task.thread_group.nt_sched_config();
-    let level = config.base_priority;
-    let mut state = NtSchedSnapshot::new(level, config.quantum(level) as u32);
-    state.boost_disabled = config.boost_disabled;
-    task.sched.store_nt_unlocked(state);
+    let (state, first) = initial_state(task);
+    task.sched.store_nt(state);
+    if let Some(nice) = super::task_nice(task, state, first) { task.sched.store_nice(nice); }
 }
 
-/// Move the running task into its process's native scheduler configuration.
+/// Move the running task into its process's native priority configuration.
+/// # C: O(threads)
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub fn initialize_current_process(task: &Task) {
     let rq = crate::live::runqueue::global().expect("native exec requires an installed runqueue");
@@ -241,17 +217,7 @@ pub fn initialize_current_process(task: &Task) {
     let current = unsafe { rq.current_arc() };
     assert!(core::ptr::eq(current.as_ref(), task),
         "native process initialization targeted a non-current task");
-    let config = task.thread_group.nt_sched_config();
-    let level = config.base_priority;
-    let mut state = NtSchedSnapshot::new(level, config.quantum(level) as u32);
-    state.boost_disabled = config.boost_disabled;
-    crate::live::runqueue::mutate_nt(&current,
-        |task| task.sched.store_nt_unlocked(state));
-}
-
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub(crate) fn tick_unlocked(task: &Task) -> NtTickOutcome {
-    let (state, outcome) = tick(task.sched.nt_snapshot());
-    task.sched.store_nt_unlocked(state);
-    outcome
+    let (state, first) = initial_state(task);
+    task.sched.store_nt(state);
+    apply_nice(&current, state, first);
 }

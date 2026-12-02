@@ -1,26 +1,28 @@
-//! Native Windows scheduler state and fixed-priority dispatcher.
+//! Native Windows thread priority state and its projection onto the fair class.
+//!
+//! Module manifest:
+//! - `entity`: per-thread native priority state word.
+//! - `policy`: native process priority classes.
+//! - `nice`: the one native-priority → nice mapping (`13a§8`).
+//! - `process`: process/thread priority requests and nice re-derivation.
 
 extern crate alloc;
 
 mod entity;
+mod nice;
 mod policy;
 mod process;
-mod runqueue;
 
-pub use entity::{NtAdjustReason, NtSchedSnapshot};
-pub use policy::{class_relative_priority, NtPriorityClass, NtQuantumPolicy,
-    NtRelativePriority};
+pub use entity::NtSchedSnapshot;
+pub use nice::{effective_priority, nice_for, nice_limit, LOW_REALTIME_PRIORITY};
+pub use policy::NtPriorityClass;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use process::{apply_nt_process, apply_nt_thread, initialize_current_process};
 pub use process::{initialize_new_thread, NtProcessSchedConfig,
     NtProcessSchedRequest, NtSchedError, NtThreadSchedRequest};
 pub(crate) use entity::NtEntityState;
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub(crate) use policy::{boost, tick, unwait, NtTickOutcome};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub(crate) use process::tick_unlocked;
+pub(crate) use nice::task_nice;
 pub(crate) use process::NtProcessState;
-pub(crate) use runqueue::NtRunqueue;
 
 #[cfg(test)]
 #[path = "nt/tests.rs"]

@@ -24,8 +24,8 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `10-pmm.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`04` |
 | `11-vmm.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`10`,`14`,`20`,`21` |
 | `12-slab.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`10` |
-| `13-sched.md` | FROZEN | 2026-09-03 | `01`,`02`,`06`,`08`,`09`,`13a`,`14` |
-| `13a-scheduler-state.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`06`,`08`,`09` |
+| `13-sched.md` | FROZEN | 2026-12-01 | `01`,`02`,`06`,`08`,`09`,`13a`,`14` |
+| `13a-scheduler-state.md` | FROZEN REVIEW | 2026-12-01 | `01`,`02`,`06`,`08`,`09` |
 | `14-context-switch.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`08`,`09` |
 | `15-syscall-abi.md` | FROZEN | 2026-05-02 | `01`,`03`,`06` |
 | `16-vfs.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`12`,`15` |

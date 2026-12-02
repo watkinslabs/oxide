@@ -55,6 +55,13 @@ impl Task {
     /// # C: O(1)
     pub fn nt_sched_snapshot(&self) -> crate::nt::NtSchedSnapshot { self.sched.nt_snapshot() }
 
+    /// Native current priority: the level as raised for the process's first
+    /// thread (`13a§8`). # C: O(threads)
+    pub fn nt_current_priority(&self) -> u8 {
+        let first = self.thread_group.with_nt_sched(|process| process.is_first_thread(self));
+        self.sched.nt_snapshot().current_priority(first)
+    }
+
     /// Update NT name and its lossy Linux diagnostic projection atomically by owner.
     /// # C: O(description units)
     pub fn set_nt_description(&self, description: &[u16]) {

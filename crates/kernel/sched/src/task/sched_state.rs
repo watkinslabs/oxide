@@ -7,25 +7,25 @@ use super::sched_entity::{MIN_NICE, SCHED_FIXEDPOINT_SHIFT, SCHED_PRIO_TO_WEIGHT
 mod dl_pi;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SchedClassId { Deadline, PosixRt, NtFixed, Fair, Idle }
+pub enum SchedClassId { Deadline, PosixRt, Fair, Idle }
 impl SchedClassId {
     /// Decode task-owned atomic class storage. # C: O(1)
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw { 0 => Some(Self::Deadline), 1 => Some(Self::PosixRt),
-            2 => Some(Self::NtFixed), 3 => Some(Self::Fair), 4 => Some(Self::Idle), _ => None }
+            2 => Some(Self::Fair), 3 => Some(Self::Idle), _ => None }
     }
 }
 /// Exact Linux task policy values; distinct from runqueue class membership.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskPolicy { Normal = 0, Fifo = 1, Rr = 2, Batch = 3, Idle = 5, Deadline = 6, NtFixed = 7 }
+pub enum TaskPolicy { Normal = 0, Fifo = 1, Rr = 2, Batch = 3, Idle = 5, Deadline = 6 }
 impl TaskPolicy {
     /// Validate a Linux scheduler policy wire value. # C: O(1)
     pub const fn from_code(code: u32) -> Option<Self> {
         match code {
             0 => Some(Self::Normal), 1 => Some(Self::Fifo), 2 => Some(Self::Rr),
             3 => Some(Self::Batch), 5 => Some(Self::Idle), 6 => Some(Self::Deadline),
-            7 => Some(Self::NtFixed), _ => None,
+            _ => None,
         }
     }
     /// Linux scheduler policy wire value. # C: O(1)
@@ -42,7 +42,6 @@ pub struct PrioritySnapshot {
     pub has_donor: bool,
     pub sched_class: SchedClassId,
     pub load: LoadWeight,
-    pub nt: crate::nt::NtSchedSnapshot,
 }
 
 /// Validated Linux utilization-clamp request owned by one task.
@@ -110,11 +109,6 @@ impl TaskSched {
 
     /// Build a complete task scheduler state from the legacy construction descriptor. # C: O(NICE_WIDTH)
     pub(crate) fn new(class: SchedClass, rr_ticks: u32, uclamp_max: u32) -> Self {
-        let nt_initial = match class {
-            SchedClass::NtFixed { level, quantum } => (level, quantum),
-            _ => (crate::nt::NtPriorityClass::Normal.base(),
-                crate::nt::NtQuantumPolicy::VariableShort.quantum(0, false) as u32),
-        };
         let (static_prio, normal_prio, class_id, policy, rt_priority, load) = match class {
             SchedClass::Deadline => (SchedPriority::Deadline, SchedClassId::Deadline,
                 TaskPolicy::Deadline, 0,
@@ -122,10 +116,6 @@ impl TaskSched {
             SchedClass::Rt { prio, policy } => (SchedPriority::posix_rt(prio)
                     .expect("RT task construction requires priority 1 through 99"),
                 SchedClassId::PosixRt, rt_task_policy(policy), prio,
-                LoadWeight::for_nice(0).unwrap()).with_static_nice(0),
-            SchedClass::NtFixed { level, .. } => (SchedPriority::nt_fixed(level)
-                .expect("NT task construction requires priority 1 through 31"),
-                SchedClassId::NtFixed, TaskPolicy::NtFixed, 0,
                 LoadWeight::for_nice(0).unwrap()).with_static_nice(0),
             SchedClass::Normal { weight } => {
                 let (nice, policy, load) = if weight == super::sched_entity::WEIGHT_IDLEPRIO {
@@ -152,7 +142,7 @@ impl TaskSched {
             class: AtomicU8::new(class_id as u8),
             se: SchedEntityState::new(SchedEntity::new(load)),
             rt: SchedRtEntityState::new(SchedRtEntity::new(rr_ticks)),
-            nt: crate::nt::NtEntityState::new(nt_initial.0, nt_initial.1),
+            nt: crate::nt::NtEntityState::new(crate::nt::NtPriorityClass::Normal.base()),
             dl: crate::deadline::DlEntity::new(), uclamp_min: AtomicU32::new(0),
             uclamp_max: AtomicU32::new(uclamp_max), uclamp_user_defined: AtomicU8::new(0),
             group: crate::task_group::GroupSlot::new(),
@@ -175,7 +165,6 @@ impl TaskSched {
                 sched_class: SchedClassId::from_raw(self.class.load(Ordering::Relaxed))
                     .expect("published scheduler class must be valid"),
                 load: self.se.load.snapshot(),
-                nt: self.nt.load(),
             };
             fence(Ordering::Acquire);
             if self.publish_sequence.load(Ordering::Relaxed) == before { return state; }
@@ -193,10 +182,6 @@ impl TaskSched {
                     else { SchedPolicy::Fifo };
                 SchedClass::Rt { prio: p, policy }
             }
-            SchedClassId::NtFixed => SchedClass::NtFixed {
-                level: state.prio.nt_level().expect("NT class requires NT priority"),
-                quantum: state.nt.quantum_remaining as u32,
-            },
             SchedClassId::Fair => SchedClass::Normal {
                 weight: (state.load.weight >> SCHED_FIXEDPOINT_SHIFT) as u32 },
             SchedClassId::Idle => SchedClass::Idle,
@@ -211,9 +196,6 @@ impl TaskSched {
             SchedPriority::PosixRt(p) => SchedClass::Rt { prio: p.rt_priority(),
                 policy: if state.policy == TaskPolicy::Rr { SchedPolicy::Rr }
                 else { SchedPolicy::Fifo } },
-            SchedPriority::NtFixed(p) => SchedClass::NtFixed {
-                level: p.level(), quantum: state.nt.quantum_remaining as u32,
-            },
             SchedPriority::Fair(_) => SchedClass::Normal {
                 weight: (state.load.weight >> SCHED_FIXEDPOINT_SHIFT) as u32 },
             SchedPriority::Idle => SchedClass::Idle,
@@ -308,10 +290,6 @@ impl TaskSched {
                 assert!(SchedPriority::posix_rt(prio).is_some());
                 assert!(policy == rt_task_policy(class_policy));
             }
-            SchedClass::NtFixed { level, .. } => {
-                assert!(super::NtFixedPriority::new(level).is_some());
-                assert!(policy == TaskPolicy::NtFixed);
-            }
             SchedClass::Normal { weight } => {
                 assert!(matches!(policy, TaskPolicy::Normal | TaskPolicy::Batch | TaskPolicy::Idle));
                 assert!(policy == TaskPolicy::Idle || nice_for_weight(weight).is_some());
@@ -329,10 +307,6 @@ impl TaskSched {
                 assert!(policy == class_policy);
                 (SchedPriority::posix_rt(prio).expect("RT priority must be 1 through 99"),
                     SchedClassId::PosixRt, prio, policy)
-            }
-            SchedClass::NtFixed { level, .. } => {
-                (SchedPriority::nt_fixed(level).expect("NT priority must be 1 through 31"),
-                    SchedClassId::NtFixed, 0, policy)
             }
             SchedClass::Normal { weight } => {
                 assert!(matches!(policy, TaskPolicy::Normal | TaskPolicy::Batch | TaskPolicy::Idle));
@@ -356,30 +330,17 @@ impl TaskSched {
         self.rt_priority.store(rt_priority, Ordering::Relaxed);
         self.policy.store(policy as u8, Ordering::Relaxed);
         self.normal_prio.store(normal.raw(), Ordering::Relaxed);
-        if let SchedClass::NtFixed { level, quantum } = class {
-            self.nt.store(crate::nt::NtSchedSnapshot::new(level, quantum));
-        }
         self.store_effective_from_normal(normal, normal_id);
         self.end_publish();
     }
 
-    pub(crate) fn nt_snapshot(&self) -> crate::nt::NtSchedSnapshot {
-        self.priority_snapshot().nt
-    }
+    /// Native priority bookkeeping; never read by class selection (`13a§8`).
+    pub(crate) fn nt_snapshot(&self) -> crate::nt::NtSchedSnapshot { self.nt.load() }
 
-    pub(crate) fn store_nt_unlocked(&self, state: crate::nt::NtSchedSnapshot) {
-        self.begin_publish();
-        self.nt.store(state);
-        let normal = SchedPriority::nt_fixed(state.dynamic_priority)
-            .expect("native dynamic priority must be 1 through 31");
-        self.normal_prio.store(normal.raw(), Ordering::Relaxed);
-        self.policy.store(TaskPolicy::NtFixed as u8, Ordering::Relaxed);
-        self.store_effective_from_normal(normal, SchedClassId::NtFixed);
-        self.end_publish();
-    }
+    pub(crate) fn store_nt(&self, state: crate::nt::NtSchedSnapshot) { self.nt.store(state); }
     fn store_effective_from_normal(&self, normal: SchedPriority, normal_id: SchedClassId) {
         let inheritable = matches!(SchedClassId::from_raw(self.donor_class.load(Ordering::Relaxed)),
-            Some(SchedClassId::Deadline | SchedClassId::PosixRt | SchedClassId::NtFixed));
+            Some(SchedClassId::Deadline | SchedClassId::PosixRt));
         let idle_policy_donor = self.policy.load(Ordering::Relaxed) == TaskPolicy::Idle as u8;
         let donor = load_priority(&self.donor_prio);
         let donor_wins = self.has_donor.load(Ordering::Relaxed) && inheritable
@@ -447,7 +408,6 @@ fn rt_task_policy(policy: SchedPolicy) -> TaskPolicy {
 fn class_id(priority: SchedPriority) -> SchedClassId {
     match priority { SchedPriority::Deadline => SchedClassId::Deadline,
         SchedPriority::PosixRt(_) => SchedClassId::PosixRt,
-        SchedPriority::NtFixed(_) => SchedClassId::NtFixed,
         SchedPriority::Fair(_) => SchedClassId::Fair, SchedPriority::Idle => SchedClassId::Idle }
 }
 fn priority_for_class(class: SchedClass) -> (SchedPriority, SchedClassId) {
@@ -455,8 +415,6 @@ fn priority_for_class(class: SchedClass) -> (SchedPriority, SchedClassId) {
         SchedClass::Deadline => (SchedPriority::Deadline, SchedClassId::Deadline),
         SchedClass::Rt { prio, .. } => (SchedPriority::posix_rt(prio)
             .expect("effective RT priority must be 1 through 99"), SchedClassId::PosixRt),
-        SchedClass::NtFixed { level, .. } => (SchedPriority::nt_fixed(level)
-            .expect("effective NT priority must be 1 through 31"), SchedClassId::NtFixed),
         SchedClass::Normal { weight } => {
             let nice = if weight == super::sched_entity::WEIGHT_IDLEPRIO { 0 } else {
                 nice_for_weight(weight).expect("effective fair class requires a Linux nice-table weight") };
