@@ -55,6 +55,15 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
     }
 }
 
+/// Errno for a directory-entry search that named the object of a namespace
+/// operation (`unlink`, `rmdir`, `rename` source). An absent entry is `ENOENT`
+/// — the missing-name answer of the ext4 namespace operations — never the
+/// unsupported-layout `EOPNOTSUPP` that `vfs_errno` gives an unresolved block
+/// mapping. # C: O(1)
+pub(crate) fn dir_entry_errno(error: MountError) -> vfs::VfsError {
+    if error == MountError::NotFound { vfs::VfsError::Enoent } else { vfs_errno(error) }
+}
+
 impl Mount {
     /// Publish the one journal-aborted state and wake every admission waiter.
     /// All abort causes converge here; no caller owns a shadow shutdown bit.

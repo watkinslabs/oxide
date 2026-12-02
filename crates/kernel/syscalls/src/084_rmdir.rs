@@ -35,10 +35,12 @@ pub(crate) fn do_rmdir_at(dirfd: i32, raw: &str) -> i64 {
         let mut delegated = vfs::file::DelegatedInode::new();
         let parent_lock = parent.inode().inode_lock();
         let victim = match lookup_child_dentry(&parent, &name) {
-            Ok(Some(d)) => d,
-            Ok(None) => return errno_from_vfs(vfs::VfsError::Enoent),
-            Err(rv) => return rv,
+            Ok(v) => v, Err(rv) => return rv,
         };
+        if let Err(e) = crate::path_ops_policy::check_remove_victim_exists(victim.is_some()) {
+            return -(e.as_i32() as i64);
+        }
+        let Some(victim) = victim else { return errno_from_vfs(vfs::VfsError::Enoent); };
         let Some(inode) = victim.inode() else { return errno_from_vfs(vfs::VfsError::Enoent); };
         let cred = crate::pathresolve::current_cred();
         if let Err(e) = vfs::namei::may_delete_dentry(parent.inode(), &victim, true, &cred) {

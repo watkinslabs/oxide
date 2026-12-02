@@ -98,7 +98,7 @@ pub(crate) fn ext4_rename2(
     let old_parent = d.mutation_parent(inode).unwrap_or_else(|| d.raw.lock().as_ref().clone());
     let new_parent = nd.mutation_parent(new_dir).unwrap_or_else(|| nd.raw.lock().as_ref().clone());
     let (target, _, from_name) = d.st.mount.resolve_in_dir_search(&old_parent, &old_search, 0)
-        .map_err(super::regular::vfs_error_from_mount)?;
+        .map_err(super::regular::vfs_error_from_dir_entry)?;
     let (dest_victim, to_name) = match d.st.mount.resolve_in_dir_search(&new_parent, &new_search, 0) {
         Ok((ino, _, name)) => (Some(ino), name),
         Err(crate::MountError::NotFound) => (None,

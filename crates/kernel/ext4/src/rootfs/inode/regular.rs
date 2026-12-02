@@ -10,7 +10,7 @@ mod mapping;
 mod sync_file;
 
 pub(crate) use build::build_file_inode;
-pub(crate) use sync_file::{ext4_sync_file, fs_err, vfs_error_from_mount};
+pub(crate) use sync_file::{ext4_sync_file, fs_err, vfs_error_from_dir_entry, vfs_error_from_mount};
 
 #[cfg(test)]
 #[path = "regular_tests.rs"]

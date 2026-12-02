@@ -16,7 +16,8 @@ use std::path::Path;
 use conformance::oracle::{self, TempDir};
 use conformance::outcome::Outcome;
 use syscalls::path_ops_policy::{
-    check_create_leaf, check_create_leaf_kind, check_readlink_bufsiz, check_rmdir_leaf_kind,
+    check_create_leaf, check_create_leaf_kind, check_readlink_bufsiz, check_remove_victim_exists,
+    check_rmdir_leaf_kind,
     check_unlink_leaf_kind, check_unlink_trailing_slash, has_trailing_slash, readlink_copy_len,
     CreateKind, LastKind,
 };
@@ -51,7 +52,7 @@ fn create_verdict(raw: &str, kind: CreateKind) -> Outcome {
 
 fn rmdir_verdict(raw: &str) -> Outcome {
     if let Err(x) = check_rmdir_leaf_kind(last_kind(raw)) { return e(x); }
-    if !exists(raw) { return Outcome::err(libc::ENOENT); }
+    if let Err(x) = check_remove_victim_exists(exists(raw)) { return e(x); }
     // `may_delete`'s type agreement (its own unit tests pin the gate; here it
     // only completes the ladder so the host comparison is meaningful).
     if !is_dir(raw) { return Outcome::err(libc::ENOTDIR); }
@@ -60,7 +61,7 @@ fn rmdir_verdict(raw: &str) -> Outcome {
 
 fn unlink_verdict(raw: &str) -> Outcome {
     if let Err(x) = check_unlink_leaf_kind(last_kind(raw)) { return e(x); }
-    if !exists(raw) { return Outcome::err(libc::ENOENT); }
+    if let Err(x) = check_remove_victim_exists(exists(raw)) { return e(x); }
     if let Err(x) = check_unlink_trailing_slash(has_trailing_slash(raw), is_dir(raw)) { return e(x); }
     // `may_delete`'s type agreement, as above.
     if is_dir(raw) { return Outcome::err(libc::EISDIR); }
