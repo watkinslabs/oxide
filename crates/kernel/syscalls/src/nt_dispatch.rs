@@ -120,8 +120,6 @@ const MEM_WRITE_WATCH: u32 = 0x00200000;
 #[cfg(target_os = "oxide-kernel")]
 const WRITE_WATCH_FLAG_RESET: u64 = 1;
 #[cfg(target_os = "oxide-kernel")]
-const MEM_RELEASE: u32 = 0x8000;
-#[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_SUCCESS: u64 = 0;
@@ -1570,22 +1568,15 @@ fn dispatch_service(call: NtCall) -> u64 {
             STATUS_SUCCESS
         }
         NtMemoryCall::Free { base, size, free_type, .. } => {
-            if free_type != MEM_RELEASE { return STATUS_INVALID_PARAMETER; }
-            let base_ptr = base.as_u64();
-            let size_ptr = size.as_u64();
-            let base = match uaccess::get_user_u64(base_ptr).ok().and_then(hal::UserVirtAddr::new) { Some(base) => base, None => return STATUS_INVALID_PARAMETER };
-            let requested_size = match uaccess::get_user_u64(size_ptr) { Ok(size) if size <= usize::MAX as u64 => size as usize, _ => return STATUS_INVALID_PARAMETER };
-            let Some(info) = elf_load::nt_memory::query(&mm, base).ok() else { return STATUS_MEMORY_NOT_ALLOCATED; };
-            let size = if requested_size == 0 {
-                if base != info.base { return STATUS_INVALID_PARAMETER; }
-                info.size
-            } else { requested_size };
-            match elf_load::nt_memory::free(&mm, elf_load::nt_memory::NtAllocation { base, size, protection: info.protection, reserved: !info.committed }) {
-                elf_load::nt_memory::NtStatus::Success => {
+            let (base_ptr, size_ptr) = (base.as_u64(), size.as_u64());
+            let Ok(addr) = uaccess::get_user_u64(base_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let Ok(requested) = uaccess::get_user_u64(size_ptr) else { return STATUS_INVALID_PARAMETER; };
+            match elf_load::nt_memory::free_virtual(&mm, addr, requested, free_type) {
+                Ok((base, size)) => {
                     if uaccess::put_user_u64(base_ptr, base.as_u64()).is_err() || uaccess::put_user_u64(size_ptr, size as u64).is_err() { return STATUS_INVALID_PARAMETER; }
                     STATUS_SUCCESS
                 }
-                _ => STATUS_INVALID_PARAMETER,
+                Err(refusal) => crate::nt_memory_args::free_refusal_status(refusal),
             }
         }
         NtMemoryCall::Protect { base, size, protect, old_protect, .. } => {

@@ -80,3 +80,18 @@ fn every_frame_word_index_is_the_arguments_own_position() {
     // NtSetInformationVirtualMemory takes six; the length is the last.
     assert_eq!(SET_INFORMATION_MEMORY_LENGTH_ARG, 5);
 }
+
+/// Each refused free answers with its own status word; a free refused for
+/// the wrong base, an over-long range and a missing allocation are three
+/// different answers a caller distinguishes.
+#[test]
+fn free_refusals_answer_with_distinct_statuses() {
+    use elf_load::nt_memory::FreeRefusal as R;
+    assert_eq!(free_refusal_status(R::InvalidParameter), 0xc000_000d);
+    assert_eq!(free_refusal_status(R::InvalidParameter3), 0xc000_00f1);
+    assert_eq!(free_refusal_status(R::InvalidParameter4), 0xc000_00f2);
+    assert_eq!(free_refusal_status(R::MemoryNotAllocated), 0xc000_00a0);
+    assert_eq!(free_refusal_status(R::FreeVmNotAtBase), 0xc000_009f);
+    assert_eq!(free_refusal_status(R::UnableToFreeVm), 0xc000_001a);
+    assert_eq!(free_refusal_status(R::ConflictingAddresses), 0xc000_0018);
+}

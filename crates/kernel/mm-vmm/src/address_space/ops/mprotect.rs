@@ -114,6 +114,21 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Return pages of an NT allocation to the reserved state: no access and
+    /// uncommitted, committed and already-reserved pages alike. The caller
+    /// discards the frames through the page-table owner afterwards; the range
+    /// admits no fault from the moment this returns.
+    /// # C: O(K * N_vmas + pages)
+    pub fn decommit_reserved(&self, addr: UserVirtAddr, len: usize) -> KResult<()> {
+        validate_len(len)?;
+        validate_aligned(addr)?;
+        let end = end_of(addr, len as u64)?;
+        let mut tree = self.vmas.write();
+        self.protect_locked(&mut tree, addr, end, VmaProt::empty(), false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {})?;
+        tree.update_flags_range(addr, end, VmaFlags::NT_RESERVED, VmaFlags::empty());
+        Ok(())
+    }
+
     fn protect_locked(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: UserVirtAddr,
         requested: VmaProt, read_implies_exec: bool, security: &mut dyn FnMut(&Vma, VmaProt) -> KResult<()>,
         key_for: &mut dyn FnMut(&Vma) -> u8, mut phase: impl FnMut(bool)) -> KResult<()> {

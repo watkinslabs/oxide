@@ -11,8 +11,10 @@ use super::limits::STACK_GROW_MAX;
 use super::AddressSpace;
 
 mod mprotect;
+mod nt_region;
 mod zap;
 pub use mprotect::{install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep};
+pub use nt_region::NtRegion;
 
 impl AddressSpace {
     /// Link the first private page to its VMA family under this mm's mmap write guard.
