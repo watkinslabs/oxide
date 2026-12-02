@@ -3,6 +3,33 @@ use crate::{gdt, Mount, MountError, Superblock};
 use super::scan;
 
 impl Mount {
+    /// Snapshot the allocator-visible bitmap under its canonical group and
+    /// descriptor owners. In-core reservations are marked allocated exactly
+    /// as the mballoc buddy presents them to allocation queries.
+    /// # C: O(GDT blocks + block-size + live reservations)
+    pub(crate) fn allocation_bitmap_snapshot(&self, group: u32) -> Result<Vec<u8>, MountError> {
+        let lock = self.group_lock(group);
+        // SAFETY: inspection follows the mutation order: allocation group then GDT.
+        let _group = unsafe { lock.lock() };
+        // SAFETY: no spinlock is held while canonical metadata reads may sleep.
+        let _gdt = unsafe { self.gdt_lock.lock() };
+        let descriptors = self.read_gdt_bytes()?;
+        let gd = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
+        let mut bitmap = if gdt::block_uninit(&descriptors, group, &self.sb) {
+            init_block_bitmap_for_group(&self.sb, &descriptors, group)?
+        } else {
+            let bytes = self.read_metadata_block_shared(gd.block_bitmap)?.as_ref().clone();
+            if !crate::csum::verify_block_bitmap_csum_at(
+                &self.sb, &descriptors, group, &bytes)
+            {
+                return Err(MountError::BadChecksum);
+            }
+            bytes
+        };
+        self.mask_allocation_reservations(group, &mut bitmap);
+        Ok(bitmap)
+    }
+
     /// Eagerly load every allocation bitmap requested by the Linux-compatible
     /// `prefetch_block_bitmaps` option. The normal lazy path and this path
     /// read canonical metadata buffers; indexed scans derive group summaries.

@@ -18,6 +18,7 @@
 // - `epoll`: weak eventpoll backlinks released from final `File::drop`.
 // - `open`: post-lookup open/install helpers.
 // - `fsync`: `vfs_fsync_range`, `generic_write_sync`, errseq wb-err harvest.
+// - `fsmap`: typed `FS_IOC_GETFSMAP` dispatch through the open operation table.
 
 extern crate alloc;
 use alloc::sync::{Arc, Weak};
@@ -54,6 +55,7 @@ mod open;
 pub(crate) use open::publish_open_dentry;
 pub(crate) mod readahead;
 mod fsync;
+mod fsmap;
 mod tty_audit;
 
 pub use async_notify::{band_for, owner_type, deliver as deliver_fasync, fasync_register, fasync_registered, fasync_unregister, kill_fasync, reason, reason_for_mask, set_sigio_hook, sicode_for, AsyncSignal, SIGIO, SIGURG};

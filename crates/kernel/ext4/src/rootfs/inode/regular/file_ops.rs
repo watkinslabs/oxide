@@ -1,5 +1,6 @@
 use core::sync::atomic::Ordering;
-use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, HoleOrData};
+use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, FsmapRecord,
+    FsmapRequest, FsmapSummary, HoleOrData};
 use vfs::{Inode, InodeRef, KResult, VfsError};
 use crate::rootfs::inode::data::Ext4FileData;
 use super::sync_file::{fs_err, ext4_sync_file};
@@ -9,6 +10,12 @@ use super::sync_file::{fs_err, ext4_sync_file};
 pub(crate) struct Ext4RegFileOps;
 
 impl FileOps for Ext4RegFileOps {
+    fn getfsmap(&self, file: &vfs::File, request: &FsmapRequest,
+        emit: &mut dyn FnMut(FsmapRecord) -> KResult<bool>) -> KResult<FsmapSummary>
+    {
+        crate::rootfs::fsmap::getfsmap(file, request, emit)
+    }
+
     /// Require the data key and enforce the parent/child policy boundary. # C: xattr I/O + key setup
     fn on_open_file(&self, file: &vfs::File) -> KResult<()> {
         crate::rootfs::inode::crypt::require_key(file.inode())?;
