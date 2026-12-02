@@ -3,6 +3,7 @@
 //! a control that loses its sunken border or a dialog that loses its frame
 //! fails here rather than on a screen someone is watching.
 use super::*;
+use super::super::nonclient_menu::{HTHSCROLL, HTMENU, HTSIZE, HTVSCROLL};
 
 /// The metric owner's own defaults for the frame dimensions.
 const M: FrameMetrics = FrameMetrics { frame: 4, dlg_frame: 3, edge: 2, padded_border: 0 };
@@ -109,4 +110,123 @@ fn a_sizing_border_is_drawn_in_the_activation_colour() {
         let colors: Vec<SystemColor> = ops.iter().map(|op| match op { MenuDrawOp::Fill { color, .. } => *color, _ => panic!("a frame draws fills") }).collect();
         assert!(colors.contains(&want), "a {} sizing border is drawn in its own colour", if active { "focused" } else { "background" });
     }
+}
+
+const BARS: ScrollBand = ScrollBand { cx: 16, cy: 16 };
+const NO_MENU: fn(i32) -> i32 = |_| 0;
+
+/// Notepad's edit control: a child with a sunken client edge and both bars.
+/// The edge comes off first, then each bar's band, so the bars sit inside the
+/// edge and the client area ends where they start.
+#[test]
+fn default_size_calculation_reserves_the_edge_then_each_styled_bar() {
+    let rect = MenuRect { left: 10, top: 20, right: 210, bottom: 170 };
+    let style = WS_CHILD | WS_VSCROLL | WS_HSCROLL;
+    assert_eq!(default_client_rect(rect, style, WS_EX_CLIENTEDGE, M, BARS, false, NO_MENU),
+        MenuRect { left: 12, top: 22, right: 192, bottom: 152 });
+    // The vertical band moves to the left edge for a left scroll bar.
+    assert_eq!(default_client_rect(rect, style, WS_EX_CLIENTEDGE, M, BARS, true, NO_MENU),
+        MenuRect { left: 28, top: 22, right: 208, bottom: 152 });
+    // A border line comes off before the edge; no style reserves nothing.
+    assert_eq!(default_client_rect(rect, WS_CHILD | WS_BORDER | WS_VSCROLL, 0, M, BARS, false, NO_MENU),
+        MenuRect { left: 11, top: 21, right: 193, bottom: 169 });
+    assert_eq!(default_client_rect(rect, WS_CHILD, 0, M, BARS, false, NO_MENU), rect);
+    // The menu bar is measured on the width the frame left, and its band
+    // comes off before the client edge.
+    let mut measured = 0;
+    let client = default_client_rect(rect, WS_BORDER, WS_EX_CLIENTEDGE, M, BARS, false, |width| { measured = width; 19 });
+    assert_eq!(measured, 198);
+    assert_eq!(client, MenuRect { left: 13, top: 42, right: 207, bottom: 167 });
+}
+
+/// Each band is taken only while room for it is left; what remains is never
+/// turned inside out, and a minimised window has no client area.
+#[test]
+fn default_size_calculation_skips_bands_without_room_and_collapses_when_minimised() {
+    let style = WS_CHILD | WS_VSCROLL | WS_HSCROLL;
+    // Four pixels wide: no room for two edges either way, nor for a bar.
+    let thin = MenuRect { left: 0, top: 0, right: 4, bottom: 100 };
+    assert_eq!(default_client_rect(thin, style, WS_EX_CLIENTEDGE, M, BARS, false, NO_MENU), MenuRect { left: 0, top: 0, right: 4, bottom: 84 });
+    // Exactly the bar's width still takes the vertical bar; exactly its
+    // height does not take the horizontal one.
+    let exact = MenuRect { left: 0, top: 0, right: 16, bottom: 16 };
+    assert_eq!(default_client_rect(exact, style, 0, M, BARS, false, NO_MENU), MenuRect { left: 0, top: 0, right: 0, bottom: 16 });
+    let rect = MenuRect { left: 5, top: 6, right: 50, bottom: 60 };
+    assert_eq!(default_client_rect(rect, style | WS_MINIMIZE, 0, M, BARS, false, NO_MENU), MenuRect { left: 5, top: 6, right: 5, bottom: 6 });
+}
+
+/// The size box fills the corner both bars leave, from one pixel past each
+/// band's start, on the side the vertical bar is on.
+#[test]
+fn the_size_box_fills_the_corner_only_with_both_bars() {
+    let inside = MenuRect { left: 2, top: 2, right: 200, bottom: 150 };
+    let both = WS_CHILD | WS_VSCROLL | WS_HSCROLL;
+    assert_eq!(size_box(inside, both, 0, BARS), Some(MenuRect { left: 185, top: 135, right: 200, bottom: 150 }));
+    assert_eq!(size_box(inside, both, WS_EX_LEFTSCROLLBAR, BARS), Some(MenuRect { left: 2, top: 135, right: 19, bottom: 150 }));
+    assert_eq!(size_box(inside, WS_CHILD | WS_VSCROLL, 0, BARS), None);
+    assert_eq!(size_box(inside, WS_CHILD | WS_HSCROLL, 0, BARS), None);
+}
+
+const HM: HitMetrics = HitMetrics { frame: (4, 4), dlg_frame: (3, 3), border: (1, 1), size: (18, 18) };
+fn wr(left: i32, top: i32, right: i32, bottom: i32) -> WindowRect { WindowRect { left, top, right, bottom } }
+
+/// A sizing border answers the edge or corner a drag would resize; the
+/// corners reach the caption-button size along each edge.
+#[test]
+fn a_sizing_border_answers_each_edge_and_corner() {
+    let (window, client) = (wr(0, 0, 100, 80), wr(10, 10, 90, 70));
+    let hit = |x, y| border_hit(window, client, WS_THICKFRAME, 0, HM, x, y);
+    assert_eq!(hit(50, 1), Some(HTTOP));
+    assert_eq!(hit(5, 1), Some(HTTOPLEFT));
+    assert_eq!(hit(95, 1), Some(HTTOPRIGHT));
+    assert_eq!(hit(50, 78), Some(HTBOTTOM));
+    assert_eq!(hit(1, 78), Some(HTBOTTOMLEFT));
+    assert_eq!(hit(99, 79), Some(HTBOTTOMRIGHT));
+    assert_eq!(hit(1, 40), Some(HTLEFT));
+    assert_eq!(hit(1, 10), Some(HTTOPLEFT));
+    assert_eq!(hit(98, 40), Some(HTRIGHT));
+    assert_eq!(hit(98, 70), Some(HTBOTTOMRIGHT));
+    assert_eq!(hit(6, 40), None, "inside the frame and outside the client area");
+    assert_eq!(hit(50, 40), Some(HTCLIENT));
+    assert_eq!(hit(100, 40), Some(HTNOWHERE));
+    // A dialog frame without WS_BORDER makes the thick frame fixed.
+    assert_eq!(border_hit(window, client, WS_THICKFRAME | WS_DLGFRAME, 0, HM, 0, 40), Some(HTBORDER));
+    assert_eq!(border_hit(window, client, WS_THICKFRAME | WS_DLGFRAME, 0, HM, 1, 40), None);
+}
+
+/// A bordered child's line and a dialog frame are a border; a child without
+/// either has none, so its whole nonclient ring is answered further on.
+#[test]
+fn a_thin_or_dialog_frame_is_a_border_and_a_bare_child_has_none() {
+    let (window, client) = (wr(0, 0, 100, 80), wr(10, 10, 90, 70));
+    assert_eq!(border_hit(window, client, WS_CHILD | WS_BORDER, 0, HM, 0, 40), Some(HTBORDER));
+    assert_eq!(border_hit(window, client, WS_CHILD | WS_BORDER, 0, HM, 1, 40), None);
+    assert_eq!(border_hit(window, client, WS_CHILD, WS_EX_DLGMODALFRAME, HM, 2, 40), Some(HTBORDER));
+    assert_eq!(border_hit(window, client, WS_CHILD, WS_EX_DLGMODALFRAME, HM, 3, 40), None);
+    assert_eq!(border_hit(window, client, WS_CHILD, 0, HM, 0, 40), None);
+    // An overlapped window always has the thin frame.
+    assert_eq!(border_hit(window, client, 0, 0, HM, 0, 40), Some(HTBORDER));
+}
+
+/// The default hit test answers exactly what the default nonclient paint
+/// draws: the edit control's border line, its client edge (nothing), each
+/// scroll bar and the size box between them.
+#[test]
+fn the_nonclient_hit_test_names_what_the_nonclient_paint_draws() {
+    let style = WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL;
+    let window = MenuRect { left: 0, top: 0, right: 200, bottom: 150 };
+    let c = default_client_rect(window, style, WS_EX_CLIENTEDGE, M, BARS, false, NO_MENU);
+    let client = wr(c.left, c.top, c.right, c.bottom);
+    let hit = |x, y| nonclient_hit(wr(0, 0, 200, 150), client, style, WS_EX_CLIENTEDGE, false, HM, BARS, x, y);
+    assert_eq!(hit(0, 50), HTBORDER);
+    assert_eq!(hit(1, 50), HTNOWHERE, "the client edge is drawn but answers nothing");
+    assert_eq!(hit(50, 50), HTCLIENT);
+    assert_eq!(hit(c.right, 50), HTVSCROLL);
+    assert_eq!(hit(c.right + 15, c.top), HTVSCROLL);
+    assert_eq!(hit(50, c.bottom), HTHSCROLL);
+    assert_eq!(hit(c.right + 1, c.bottom + 1), HTSIZE);
+    assert_eq!(hit(200, 50), HTNOWHERE);
+    // A menu band above the client area is tested before the bars.
+    let menu = nonclient_hit(wr(0, 0, 200, 150), wr(1, 20, 183, 133), WS_BORDER | WS_VSCROLL, 0, true, HM, BARS, 50, 5);
+    assert_eq!(menu, HTMENU);
 }
