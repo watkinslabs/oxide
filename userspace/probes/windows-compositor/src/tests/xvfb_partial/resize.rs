@@ -38,11 +38,17 @@ fn a_hidden_window_resized_and_shown_again_keeps_its_surviving_pixels() {
     f.backend.handle_command(BridgeCommand::Hide { hwnd: 0xb1 }).unwrap();
     f.backend.handle_command(BridgeCommand::Configure { hwnd: 0xb1, rect: Rect { left: 0, top: 0, right: NARROW as i32, bottom: TALL as i32 } }).unwrap();
     f.backend.handle_command(BridgeCommand::Show { hwnd: 0xb1 }).unwrap();
-    let events = drain(&mut f);
     let kept = Rect { left: 0, top: 0, right: NARROW as i32, bottom: H as i32 };
-    let (displayed, _, held) = f.displayed_and_retained(NARROW, TALL);
-    assert_eq!(held, vec![kept], "the resized surface holds exactly what both extents share");
+    assert_eq!(f.backend.retained_for_test(0xb1).unwrap().1, vec![kept], "the resized surface holds exactly what both extents share");
+    // The grown band was never drawn at this extent, so the window waits for
+    // it rather than showing it black; repainting only that band completes it.
+    f.backend.flush();
+    assert_ne!(unsafe { map_state(f.conn, f.xid) }, VIEWABLE, "a resized window was shown with an undrawn band");
+    f.present(NARROW, TALL, Rect { left: 0, top: H as i32, right: NARROW as i32, bottom: TALL as i32 }, SECOND);
+    let events = drain(&mut f);
+    let (displayed, _, _) = f.displayed_and_retained(NARROW, TALL);
     assert_eq!(lost(&displayed, NARROW, kept), 0, "surviving pixels showed the background fill instead of the last frame");
+    assert!(displayed[(H * NARROW) as usize..].iter().all(|p| p & 0x00ff_ffff == SECOND), "the repainted band");
     for event in events {
         if let BridgeEvent::Damage { rect, .. } = event {
             assert!(rect.bottom > kept.bottom, "an exposure the surface holds went to the window: {rect:?}");

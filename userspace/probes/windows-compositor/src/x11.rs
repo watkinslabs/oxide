@@ -49,6 +49,9 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     viewable: bool,
     /// Bounds of the held exposures of the series in progress (top level only).
     exposed: Option<Rect>,
+    /// The kernel committed a paint burst into the surface at this extent:
+    /// what it holds is the whole window.
+    committed: bool,
     /// The window manager maps this window (it is not override-redirect).
     managed: bool,
     /// The window's background is its surface, set for a map in flight.
@@ -167,10 +170,11 @@ impl Backend {
             BridgeCommand::Show { hwnd } => { self.show(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::Hide { hwnd } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; window.requested_visible = false; trace::request(hwnd, window.xid, "unmap", format_args!("")); unsafe { ffi::xcb_unmap_window(self.conn, window.xid); ffi::xcb_flush(self.conn); } Ok(Vec::new()) }
             BridgeCommand::SetTitle { hwnd, title } => { validate_title(&title).map_err(BackendError::Transport)?; let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_title(xid, &title); Ok(Vec::new()) }
-            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; retention::set_extent(window, width, height); let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; let map = window.requested_visible && self.mappable(hwnd); if map { self.map_paint(hwnd)?; unsafe { ffi::xcb_map_window(self.conn, self.windows[&hwnd].xid); ffi::xcb_flush(self.conn); } } Ok(Vec::new()) }
+            BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; retention::set_extent(window, width, height); let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; let map = window.requested_visible && self.mappable(hwnd); if map { self.map_now(hwnd)?; } Ok(Vec::new()) }
             BridgeCommand::Frame { hwnd, frame } => { self.present(hwnd, &frame)?; Ok(Vec::new()) }
             BridgeCommand::Position { hwnd, insertion, activate } => { self.position(hwnd, insertion, activate)?; Ok(Vec::new()) }
             BridgeCommand::Caret { hwnd, snapshot } => { self.update_caret(hwnd, snapshot)?; Ok(Vec::new()) }
+            BridgeCommand::Commit { hwnd } => { self.commit(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::Destroy { hwnd } => { self.destroy(hwnd)?; Ok(Vec::new()) }
         }
     }
@@ -245,7 +249,7 @@ impl Backend {
         // A top level has presented nothing yet: its first frame maps it.
         if crate::first_frame::may_map(!is_child, requested_visible, width, height, false) { unsafe { ffi::xcb_map_window(self.conn, xid); } }
         trace::request(hwnd, xid, "create", format_args!("parent={x_parent:#x} owner={parent:#x} override={override_redirect} rect={rect:?} visible={requested_visible}"));
-        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None, managed: override_redirect == 0, map_background: false }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
+        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None, committed: false, managed: override_redirect == 0, map_background: false }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
     }
 
     /// Apply one frame's sub-rectangle to the surface this backend retains for
@@ -266,11 +270,14 @@ impl Backend {
         }
         let was_mappable = self.mappable(hwnd);
         self.retain_frame(hwnd,frame)?;
-        if !was_mappable && self.mappable(hwnd) { self.map_first_frame(hwnd)?; }
-        self.repaint_mode(hwnd, frame.damage, ffi::INCLUDE_INFERIORS).inspect_err(|error| {
-            eprintln!("windows-compositor: frame-refused hwnd={hwnd:#x} step=repaint frame={}x{} damage={:?} held={} error={error:?}", frame.width, frame.height, frame.damage,
-                self.windows.get(&hwnd).and_then(|w| w.surface.as_ref()).is_some_and(|s| s.holds(frame.damage)));
-        })?;
+        // The frame that completes the picture maps the window, which replays
+        // everything retained for it; any other frame goes straight on.
+        if !was_mappable && self.mappable(hwnd) { self.map_now(hwnd)?; } else {
+            self.repaint_mode(hwnd, frame.damage, ffi::INCLUDE_INFERIORS).inspect_err(|error| {
+                eprintln!("windows-compositor: frame-refused hwnd={hwnd:#x} step=repaint frame={}x{} damage={:?} held={} error={error:?}", frame.width, frame.height, frame.damage,
+                    self.windows.get(&hwnd).and_then(|w| w.surface.as_ref()).is_some_and(|s| s.holds(frame.damage)));
+            })?;
+        }
         self.observe_frame(hwnd, frame.damage);
         Ok(())
     }

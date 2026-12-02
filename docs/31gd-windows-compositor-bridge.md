@@ -136,12 +136,23 @@ Any gate failure fails assembly before reporting the image ready.
 Destruction publication removes descendant display windows before ancestors;
 callback traversal remains parent-first. Thread-exit cleanup already supplies
 dependents first. A parent display Destroy removes its remaining X subtree.
-A top-level XID maps only once its retained surface holds a presented frame:
-creation with WS_VISIBLE, Show and Configure leave an unpresented top level
-unmapped, and the first accepted frame maps it before its pixels are put.
+Commit opcode10 (empty payload) ends one window's paint burst. The kernel
+output pump is its only producer: the idle flush (thread waits for messages)
+sends, after that pass's frames, one Commit per window that sent a frame since
+its last Commit; busy-grace flushes never commit. A refused Commit stays owed.
+A top-level XID maps only on a complete picture: its retained surface holds
+every pixel of its extent, or holds presented pixels and a Commit has arrived
+since its extent last changed. Creation with WS_VISIBLE, Show, Configure and
+partial frames leave an incomplete top level unmapped; the frame or Commit
+completing it maps it, and the map replays everything retained for the top
+level and its visible descendants. One map owner serves every map site.
 Top levels carry background pixel 0, north-west bit gravity and no backing
 store; child XIDs keep background None and map without a frame of their own.
-Show of a presented window replays each exact retained coverage area before acknowledgement; gaps
+Before a managed (non-override-redirect) map request the top level and its
+visible descendants take their retained surface as background pixmap
+(ParentRelative for a child holding nothing); MapNotify restores the plain
+backgrounds. A resize keeps the north-west pixels both extents share.
+Show of a complete window replays its retained coverage before acknowledgement; gaps
 remain application-owned and exposure requests still reach the paint owner.
 Partial coverage alone never turns successful mapping into a refusal.
 New frame drawing includes visible native descendants; its exact clipped coverage
