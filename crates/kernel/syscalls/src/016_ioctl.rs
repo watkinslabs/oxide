@@ -22,6 +22,7 @@ pub(crate) use crate::ioctl_owner::{fs_unlocked_ioctl_applies, ioctl_file, ioctl
 #[path = "016_ioctl/fscrypt.rs"] mod fscrypt;
 #[path = "016_ioctl/fiemap.rs"] mod fiemap;
 #[path = "016_ioctl/fsmap.rs"] mod fsmap;
+#[path = "016_ioctl/move_extent.rs"] mod move_extent;
 #[path = "016_ioctl/font.rs"] mod font;
 #[path = "016_ioctl/netns.rs"] mod netns;
 #[path = "016_ioctl/netns_fd.rs"] mod netns_fd;

@@ -66,7 +66,8 @@ pub use helpers::{
     prepare_symlink_owner,
 };
 pub(crate) use helpers::no_data_op_errno;
-pub use locking::{RenameLockGuard, inode_unlock, lock_rename, unlock_rename};
+pub use locking::{RenameLockGuard, TwoInodeLockGuard, inode_unlock, lock_rename,
+    lock_two_nondirectories, unlock_rename};
 pub use model::{
     F_ALL_SEALS, F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL,
     F_SEAL_SHRINK, F_SEAL_WRITE, FileAttr, FiemapExtent, Inode, InodeRef,

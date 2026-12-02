@@ -7,6 +7,7 @@ pub(in crate::extent_rw) enum Change<'a> {
     State { ranges: &'a [(u32, u32)], unwritten: bool },
     Punch { first: u64, end: u64 },
     Shift { first: u64, end: u64, delta: i64 },
+    Remap { first: u64, end: u64, phys: u64, unwritten: bool },
 }
 
 impl Change<'_> {
@@ -14,7 +15,8 @@ impl Change<'_> {
         match self {
             Self::State { ranges, .. } => ranges.iter().any(|&(lo, len)|
                 len != 0 && first < u64::from(lo) + u64::from(len) && u64::from(lo) < end),
-            Self::Punch { first: lo, end: hi } | Self::Shift { first: lo, end: hi, .. } => first < hi && lo < end,
+            Self::Punch { first: lo, end: hi } | Self::Shift { first: lo, end: hi, .. }
+            | Self::Remap { first: lo, end: hi, .. } => first < hi && lo < end,
         }
     }
 
@@ -23,6 +25,7 @@ impl Change<'_> {
         match self {
             Self::State { ranges, unwritten } => state_records(&runs, ranges, unwritten),
             Self::Shift { first, end, delta } => crate::extent_rw::shift::plan::shift_window(&runs, first..end, delta),
+            Self::Remap { first, end, phys, unwritten } => remap_records(&runs, first, end, phys, unwritten),
             Self::Punch { first, end } => {
                 let mut out = Vec::with_capacity(old.len() + 1);
                 for run in runs {
@@ -39,6 +42,30 @@ impl Change<'_> {
             }
         }
     }
+}
+
+fn remap_records(runs: &[PhysRun], first: u64, end: u64, phys: u64, unwritten: bool)
+    -> Result<Vec<Extent>, MountError> {
+    let len = end.checked_sub(first).and_then(|n| u32::try_from(n).ok()).filter(|n| *n != 0)
+        .ok_or(MountError::BadBlock)?;
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut replaced = false;
+    for run in runs {
+        let lo = u64::from(run.logical);
+        let hi = lo + u64::from(run.len);
+        if hi <= first || lo >= end {
+            out.push(extent_run(run.logical, run.phys, run.len, run.unwritten));
+            continue;
+        }
+        if replaced || first < lo || end > hi { return Err(MountError::CorruptExtentTree); }
+        if lo < first { out.push(extent_run(run.logical, run.phys, (first - lo) as u32, run.unwritten)); }
+        out.push(extent_run(first as u32, phys, len, unwritten));
+        if end < hi { out.push(extent_run(end as u32, run.phys + end - lo, (hi - end) as u32, run.unwritten)); }
+        replaced = true;
+    }
+    if !replaced { return Err(MountError::NotFound); }
+    crate::Mount::merge_extent_records(&mut out);
+    Ok(out)
 }
 
 pub(super) fn header(depth: u16, max: u16) -> inode::ExtentHeader {

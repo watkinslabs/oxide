@@ -7,7 +7,9 @@ mod cursor;
 mod clusters;
 mod plan;
 mod publish;
+mod move_ext;
 mod tree;
+
 mod window;
 pub(in crate::extent_rw) use plan::Change;
 

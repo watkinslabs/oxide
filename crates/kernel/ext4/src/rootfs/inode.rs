@@ -11,6 +11,7 @@
 // - `links`: the `i_links_count` ceilings shared by mkdir / link / rename.
 // - `dio`: extent-mapped direct-I/O submission and poll completion ownership.
 // - `dax`: persistent-memory extent translation for shared mappings.
+// - `move_extent`: ordered two-inode extent-move policy and cache coherence.
 
 mod ids;
 mod data;
@@ -23,6 +24,7 @@ mod owner;
 mod fallocate;
 mod truncate;
 mod meta;
+mod move_extent;
 pub(super) mod regular;
 mod rename;
 mod special;

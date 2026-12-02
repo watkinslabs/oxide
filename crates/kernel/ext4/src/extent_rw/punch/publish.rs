@@ -4,7 +4,7 @@ use crate::extent_rw::meta::InodeMetaUpdate;
 use super::{plan::Change, tree::TreeEdit};
 
 impl TreeEdit<'_> {
-    fn plan(&mut self, root: &[u8; I_BLOCK_LEN], change: Change<'_>, old: u64)
+    pub(super) fn plan(&mut self, root: &[u8; I_BLOCK_LEN], change: Change<'_>, old: u64)
         -> Result<([u8; I_BLOCK_LEN], u64), MountError>
     {
         let root = self.apply(root, change)?;

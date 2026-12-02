@@ -180,6 +180,11 @@ impl File {
         self.f_op.remap_file_range(self, src_off, dst, dst_off, len, flags)
     }
 
+    /// Dispatch the admitted two-file extent move to the filesystem owner. # C: FS dependent
+    pub fn move_extents(&self, donor: &File, request: crate::MoveExtentRequest) -> crate::MoveExtentOutcome {
+        self.f_op.move_extents(self, donor, request)
+    }
+
     /// `write(2)` — advances the cursor by the byte count returned by
     /// the inode's `write`. Rejects read-only opens with `Ebadf`.
     /// `O_APPEND` snaps the offset to the current size before writing.

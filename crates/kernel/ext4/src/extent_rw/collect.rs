@@ -106,6 +106,7 @@ impl Mount {
 /// One physical leaf-extent run for FIEMAP: logical block, physical block,
 /// length in blocks, and whether it is an unwritten (fallocate-preallocated)
 /// extent. Block units — the caller scales by block size to bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PhysRun {
     pub logical:   u32,
     pub phys:      u64,
