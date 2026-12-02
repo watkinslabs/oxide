@@ -16,7 +16,7 @@ fn a_set_mask_bit_takes_the_foreground_code_and_a_clear_one_the_background() {
     let handle = mask(&mut gdi);
     // Foreground copies the source; the background byte here leaves the
     // destination alone, which is the code whose truth table is 0xaa.
-    gdi.mask_blt(dst, 0, 0, 4, 1, src, 0, 0, Some(handle), 0, 0, 0xaacc_0000, colors()).unwrap();
+    gdi.mask_blt(dst, 0, 0, 4, 1, src, 0, 0, Some(handle), 0, 0, 0xaacc_0000, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0x00ff_0000, 0x00ff_0000, 0x0000_00ff, 0x0000_00ff]);
 }
 
@@ -26,7 +26,7 @@ fn no_mask_at_all_applies_the_foreground_code_over_the_whole_rectangle() {
     let src = gdi.create_dc(2, 1).unwrap();
     gdi.blit_pixels(src, 0, 0, 2, 1, 2, &[7, 8]).unwrap();
     let dst = gdi.create_dc(2, 1).unwrap();
-    gdi.mask_blt(dst, 0, 0, 2, 1, src, 0, 0, None, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.mask_blt(dst, 0, 0, 2, 1, src, 0, 0, None, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[7, 8]);
 }
 
@@ -37,9 +37,9 @@ fn the_mask_origin_shifts_which_cells_select_the_foreground() {
     gdi.blit_pixels(src, 0, 0, 4, 1, 4, &[0x00ff_0000; 4]).unwrap();
     let dst = gdi.create_dc(4, 1).unwrap();
     let handle = mask(&mut gdi);
-    gdi.mask_blt(dst, 0, 0, 4, 1, src, 0, 0, Some(handle), 1, 0, 0xaacc_0000, colors()).unwrap();
+    gdi.mask_blt(dst, 0, 0, 4, 1, src, 0, 0, Some(handle), 1, 0, 0xaacc_0000, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0x00ff_0000, 0, 0, 0]);
-    assert_eq!(gdi.mask_blt(dst, 0, 0, 0, 1, src, 0, 0, Some(handle), 0, 0, SRCCOPY, colors()), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.mask_blt(dst, 0, 0, 0, 1, src, 0, 0, Some(handle), 0, 0, SRCCOPY, colors(), 0x00ff_ffff), Err(GdiError::InvalidDimensions));
 }
 
 #[test]
@@ -49,11 +49,11 @@ fn a_degenerate_or_non_parallel_target_is_refused_before_any_pixel_moves() {
     gdi.blit_pixels(src, 0, 0, 2, 2, 2, &[1, 2, 3, 4]).unwrap();
     let dst = gdi.create_dc(4, 4).unwrap();
     // A zero-extent source triangle has no transform.
-    assert_eq!(gdi.plg_blt(dst, [(0, 0), (2, 0), (0, 2)], src, 0, 0, 0, 2, None, 0, 0, colors()), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.plg_blt(dst, [(0, 0), (2, 0), (0, 2)], src, 0, 0, 0, 2, None, 0, 0, colors(), 0x00ff_ffff), Err(GdiError::InvalidDimensions));
     // A rotated or sheared parallelogram needs a world transform.
-    assert_eq!(gdi.plg_blt(dst, [(0, 0), (2, 1), (0, 2)], src, 0, 0, 2, 2, None, 0, 0, colors()), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.plg_blt(dst, [(0, 0), (2, 1), (0, 2)], src, 0, 0, 2, 2, None, 0, 0, colors(), 0x00ff_ffff), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.pixels(dst).unwrap(), &[0; 16]);
-    gdi.plg_blt(dst, [(1, 1), (3, 1), (1, 3)], src, 0, 0, 2, 2, None, 0, 0, colors()).unwrap();
+    gdi.plg_blt(dst, [(1, 1), (3, 1), (1, 3)], src, 0, 0, 2, 2, None, 0, 0, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.get_pixel(dst, 1, 1), Ok(1));
     assert_eq!(gdi.get_pixel(dst, 2, 2), Ok(4));
 }

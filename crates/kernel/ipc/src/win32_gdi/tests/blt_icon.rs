@@ -50,10 +50,10 @@ fn a_plain_rgb_colour_frame_shows_through_its_mask_instead_of_a_black_silhouette
     let mem = gdi.create_dc(3, 1).unwrap();
     let whole = BltCoords { x: 0, y: 0, width: 3, height: 1 };
     gdi.select_bitmap(mem, mask).unwrap();
-    gdi.stretch_blt(dst, whole, mem, whole, SRCAND, colors(), COLORONCOLOR).unwrap();
+    gdi.stretch_blt(dst, whole, mem, whole, SRCAND, colors(), 0x00ff_ffff, COLORONCOLOR).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0, BACKGROUND, 0]);
     gdi.select_bitmap(mem, color).unwrap();
-    gdi.stretch_blt(dst, whole, mem, whole, SRCINVERT, colors(), COLORONCOLOR).unwrap();
+    gdi.stretch_blt(dst, whole, mem, whole, SRCINVERT, colors(), 0x00ff_ffff, COLORONCOLOR).unwrap();
     // The frame's opaque alpha bytes combine into the 32-bit surface word too.
     assert_eq!(gdi.pixels(dst).unwrap(), &[OPAQUE | RED, BACKGROUND, OPAQUE | GREEN]);
 }

@@ -17,12 +17,12 @@ fn a_copy_moves_source_pixels_and_a_pattern_only_code_never_reads_the_source() {
     let mut gdi = GdiManager::new();
     let src = seeded(&mut gdi, 2, 2, &[1, 2, 3, 4]);
     let dst = gdi.create_dc(2, 2).unwrap();
-    gdi.bit_blt(dst, 0, 0, 2, 2, src, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(dst, 0, 0, 2, 2, src, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[1, 2, 3, 4]);
     // A pattern-only code paints the selected brush and ignores the source.
     let brush = gdi.create_solid_brush(0x0000_00ff).unwrap();
     gdi.select_brush(dst, brush).unwrap();
-    gdi.bit_blt(dst, 0, 0, 2, 2, src, 0, 0, PATCOPY, colors()).unwrap();
+    gdi.bit_blt(dst, 0, 0, 2, 2, src, 0, 0, PATCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0xff; 4]);
 }
 
@@ -31,7 +31,7 @@ fn a_three_operand_code_combines_pattern_source_and_destination() {
     let mut gdi = GdiManager::new();
     let src = seeded(&mut gdi, 1, 1, &[0x00ff_0000]);
     let dst = seeded(&mut gdi, 1, 1, &[0x0000_ff00]);
-    gdi.bit_blt(dst, 0, 0, 1, 1, src, 0, 0, SRCINVERT, colors()).unwrap();
+    gdi.bit_blt(dst, 0, 0, 1, 1, src, 0, 0, SRCINVERT, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0x00ff_ff00]);
 }
 
@@ -39,7 +39,7 @@ fn a_three_operand_code_combines_pattern_source_and_destination() {
 fn a_blit_onto_the_same_context_reads_its_pre_operation_pixels() {
     let mut gdi = GdiManager::new();
     let dc = seeded(&mut gdi, 4, 1, &[1, 2, 3, 4]);
-    gdi.bit_blt(dc, 1, 0, 3, 1, dc, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(dc, 1, 0, 3, 1, dc, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dc).unwrap(), &[1, 1, 2, 3]);
 }
 
@@ -49,12 +49,12 @@ fn a_stretched_copy_scales_the_source_across_the_destination() {
     let src = seeded(&mut gdi, 2, 1, &[0x0000_00ff, 0x00ff_0000]);
     let dst = gdi.create_dc(4, 1).unwrap();
     gdi.stretch_blt(dst, BltCoords { x: 0, y: 0, width: 4, height: 1 }, src,
-        BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), COLORONCOLOR).unwrap();
+        BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), 0x00ff_ffff, COLORONCOLOR).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0xff, 0xff, 0x00ff_0000, 0x00ff_0000]);
     // Shrinking with the light-preserving mode unions the covered pixels.
     let small = gdi.create_dc(1, 1).unwrap();
     gdi.stretch_blt(small, BltCoords { x: 0, y: 0, width: 1, height: 1 }, src,
-        BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), WHITEONBLACK).unwrap();
+        BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), 0x00ff_ffff, WHITEONBLACK).unwrap();
     assert_eq!(gdi.pixels(small).unwrap(), &[0x00ff_00ff]);
 }
 
@@ -64,8 +64,8 @@ fn an_empty_extent_is_refused_and_writes_nothing() {
     let src = seeded(&mut gdi, 2, 2, &[1, 2, 3, 4]);
     let dst = gdi.create_dc(2, 2).unwrap();
     assert_eq!(gdi.stretch_blt(dst, BltCoords { x: 0, y: 0, width: 0, height: 2 }, src,
-        BltCoords { x: 0, y: 0, width: 2, height: 2 }, SRCCOPY, colors(), COLORONCOLOR), Err(GdiError::InvalidDimensions));
-    assert_eq!(gdi.bit_blt(dst, 0, 0, 2, 2, 99, 0, 0, SRCCOPY, colors()), Err(GdiError::NoSuchObject));
+        BltCoords { x: 0, y: 0, width: 2, height: 2 }, SRCCOPY, colors(), 0x00ff_ffff, COLORONCOLOR), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.bit_blt(dst, 0, 0, 2, 2, 99, 0, 0, SRCCOPY, colors(), 0x00ff_ffff), Err(GdiError::NoSuchObject));
     assert_eq!(gdi.pixels(dst).unwrap(), &[0; 4]);
 }
 
@@ -122,12 +122,12 @@ fn blits_reach_the_bitmap_a_memory_context_selected() {
     let dst = gdi.create_dc(1, 1).unwrap();
     let bitmap = gdi.create_bitmap(2, 1, 1, 32, None).unwrap();
     gdi.select_bitmap(dst, bitmap).unwrap();
-    gdi.bit_blt(dst, 0, 0, 2, 1, src, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(dst, 0, 0, 2, 1, src, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.bitmap(bitmap).unwrap().pixel(0, 0), Some(0x00ff_0000));
     assert_eq!(gdi.bitmap(bitmap).unwrap().pixel(1, 0), Some(0x0000_00ff));
     // The bitmap is now the only pixel store the context has.
     assert!(gdi.pixels(dst).is_none());
     let back = gdi.create_dc(2, 1).unwrap();
-    gdi.bit_blt(back, 0, 0, 2, 1, dst, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(back, 0, 0, 2, 1, dst, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(back).unwrap(), &[0x00ff_0000, 0x0000_00ff]);
 }

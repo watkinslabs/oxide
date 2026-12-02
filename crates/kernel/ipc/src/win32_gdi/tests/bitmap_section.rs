@@ -41,7 +41,7 @@ fn a_write_through_the_mapped_pages_is_what_a_blit_from_the_section_reads() {
     let mem = gdi.create_dc(1, 1).unwrap();
     gdi.select_bitmap(mem, section).unwrap();
     let dst = gdi.create_dc(2, 2).unwrap();
-    gdi.bit_blt(dst, 0, 0, 2, 2, mem, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(dst, 0, 0, 2, 2, mem, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0, 0, 0, 0x8012_3456]);
     // And GDI drawing into the section lands where the process reads.
     gdi.fill_rect(mem, Rect { left: 0, top: 0, right: 1, bottom: 1 }, 0x00ab_cdef).unwrap();
@@ -63,7 +63,7 @@ fn thirty_two_bit_rgb_storage_keeps_the_alpha_byte_end_to_end() {
     let (src_dc, dst_dc) = (gdi.create_dc(1, 1).unwrap(), gdi.create_dc(1, 1).unwrap());
     gdi.select_bitmap(src_dc, source).unwrap();
     gdi.select_bitmap(dst_dc, target).unwrap();
-    gdi.bit_blt(dst_dc, 0, 0, 2, 1, src_dc, 0, 0, SRCCOPY, colors()).unwrap();
+    gdi.bit_blt(dst_dc, 0, 0, 2, 1, src_dc, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     let mut out = [0u8; 8];
     gdi.take_dib_rows(target, &image, &[], [0; 3], &mut out, 0, 1).unwrap();
     assert_eq!(out, bgra);

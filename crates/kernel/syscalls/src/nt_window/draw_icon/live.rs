@@ -27,6 +27,12 @@ fn compatible_dc(hdc: u64) -> Option<u32> {
     crate::nt_gdi::create_paint_dc_for_current(state.width, state.height).ok()
 }
 
+/// Background colour of a scratch context this draw created; a fresh context
+/// starts with the default white. # C: O(processes + DCs)
+fn background_of(dc: u32) -> u32 {
+    crate::nt_gdi::colors_for(u64::from(dc)).map_or(raw::DEFAULT_BACKGROUND, |(colors, _)| colors.background)
+}
+
 /// Draw one frame of an icon or cursor object. A frame the object does not
 /// carry, and a device context that admits no memory context, both refuse.
 /// # C: O(processes + DCs + drawn pixels)
@@ -50,7 +56,7 @@ fn draw_icon_ex(hdc: u64, x0: i32, y0: i32, icon: u64, width: i32, height: i32,
     run_passes(dest, x, y, width, height, mem_dc, frame, flags, colors);
     if let Some((dc, bitmap)) = offscreen {
         let _ = crate::nt_gdi::with_gdi(|state| state.bit_blt(hdc as u32, x0, y0, width, height, dc, 0, 0,
-            ipc::win32_gdi::SRCCOPY, colors));
+            ipc::win32_gdi::SRCCOPY, colors, background_of(dc)));
         let _ = crate::nt_gdi::delete_paint_dc_current(dc);
         let _ = crate::nt_gdi::delete_paint_dc_current(bitmap);
     }
@@ -88,6 +94,7 @@ fn offscreen_target(hdc: u64, brush: u64, width: i32, height: i32,
 fn run_passes(dest: u32, x: i32, y: i32, width: i32, height: i32, mem_dc: u32,
     frame: ipc::win32_window::CursorFrame, flags: u32, colors: ipc::win32_gdi::SharedDcColors) {
     let plan = raw::icon_plan(flags, frame.alpha != 0, frame.color != 0);
+    let source_background = background_of(mem_dc);
     let dst = BltCoords { x, y, width, height };
     let src = |top: i32| BltCoords { x: 0, y: top, width: frame.width, height: frame.height };
     if plan.alpha {
@@ -96,7 +103,7 @@ fn run_passes(dest: u32, x: i32, y: i32, width: i32, height: i32, mem_dc: u32,
     }
     if let Some(code) = plan.mask {
         let _ = crate::nt_gdi::select_bitmap_for_current(mem_dc as u64, frame.mask);
-        let _ = crate::nt_gdi::with_gdi(|state| state.stretch_blt(dest, dst, mem_dc, src(0), code, colors, COLORONCOLOR));
+        let _ = crate::nt_gdi::with_gdi(|state| state.stretch_blt(dest, dst, mem_dc, src(0), code, colors, source_background, COLORONCOLOR));
     }
     if let Some((source, code)) = plan.image {
         let (bitmap, top) = match source {
@@ -104,6 +111,6 @@ fn run_passes(dest: u32, x: i32, y: i32, width: i32, height: i32, mem_dc: u32,
             raw::ImageSource::MaskLowerHalf => (frame.mask, frame.height),
         };
         let _ = crate::nt_gdi::select_bitmap_for_current(mem_dc as u64, bitmap);
-        let _ = crate::nt_gdi::with_gdi(|state| state.stretch_blt(dest, dst, mem_dc, src(top), code, colors, COLORONCOLOR));
+        let _ = crate::nt_gdi::with_gdi(|state| state.stretch_blt(dest, dst, mem_dc, src(top), code, colors, source_background, COLORONCOLOR));
     }
 }
