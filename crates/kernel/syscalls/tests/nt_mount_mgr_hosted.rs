@@ -13,6 +13,7 @@ mod mounts;
 #[allow(dead_code)]
 #[path = "../src/nt_dos_drive.rs"]
 mod nt_dos_drive;
+#[allow(dead_code)]
 #[path = "../src/nt_mount_mgr.rs"]
 mod nt_mount_mgr;
 

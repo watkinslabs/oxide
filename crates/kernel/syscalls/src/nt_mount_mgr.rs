@@ -8,7 +8,8 @@
 //!
 //! Devices number in drive-letter order per kind; the default GUID is zero
 //! but its last byte, the uppercase drive letter. Each drive is its own
-//! volume, even when two drives share a root directory.
+//! volume, even when two drives share a root directory. `drive_info` is the
+//! one answer for a drive's type, filesystem, serial and label.
 
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
@@ -51,8 +52,12 @@ pub const STATUS_NOT_SUPPORTED: u32 = 0xc000_00bb;
 // GetDriveType values carried by QUERY_UNIX_DRIVE.
 pub const DRIVE_REMOVABLE: u32 = 2;
 pub const DRIVE_FIXED: u32 = 3;
-/// `mountmgr_fs_type` of a volume whose filesystem is not probed.
+// `mountmgr_fs_type` values; a volume whose filesystem is not probed is NTFS.
 pub const MOUNTMGR_FS_TYPE_NTFS: u32 = 0;
+pub const MOUNTMGR_FS_TYPE_FAT: u32 = 1;
+pub const MOUNTMGR_FS_TYPE_FAT32: u32 = 2;
+pub const MOUNTMGR_FS_TYPE_ISO9660: u32 = 3;
+pub const MOUNTMGR_FS_TYPE_UDF: u32 = 4;
 
 /// Device class of one drive's volume.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -86,6 +91,28 @@ pub fn volumes(roots: &[DriveRoot]) -> Vec<Volume> {
         let guid_link = format!("{}Volume{{00000000-0000-0000-0000-0000000000{:02x}}}", NT_LINK_PREFIX, b'A' + root.index);
         Volume { index: root.index, kind, device, guid_link, mount: root.path.clone() }
     }).collect()
+}
+
+/// Volume of drive `index`, `None` when no drive root holds that letter. # C: O(drives)
+pub fn drive_volume(index: u8, roots: &[DriveRoot]) -> Option<Volume> {
+    volumes(roots).into_iter().find(|volume| volume.index == index)
+}
+
+/// What the mount manager reports for one drive. The one owner of a
+/// drive's serial and label: QUERY_UNIX_DRIVE and the volume information of
+/// every file on the drive both answer from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveInfo { pub drive_type: u32, pub fs_type: u32, pub serial: u32, pub label: Vec<u16> }
+
+/// Drive record of `volume`: label and serial from the files at its root
+/// (`read_root_file(root, name, cap)`), a zero or absent serial replaced by
+/// the default GUID's serial. # C: O(file bytes)
+pub fn drive_info<F>(volume: &Volume, mut read_root_file: F) -> DriveInfo
+where F: FnMut(&str, &str, usize) -> Option<Vec<u8>> {
+    let label = read_root_file(&volume.mount, LABEL_FILE, LABEL_FILE_BYTES).map(|bytes| parse_label(&bytes)).unwrap_or_default();
+    let serial = read_root_file(&volume.mount, SERIAL_FILE, SERIAL_FILE_BYTES).map(|bytes| parse_serial(&bytes)).unwrap_or(0);
+    let serial = if serial == 0 { volume.default_serial() } else { serial };
+    DriveInfo { drive_type: volume.drive_type(), fs_type: MOUNTMGR_FS_TYPE_NTFS, serial, label }
 }
 
 /// One registered mount point.
@@ -250,23 +277,21 @@ fn lower_unit(unit: u16) -> u16 {
 
 /// QUERY_UNIX_DRIVE: one drive's type, filesystem, serial, label and root.
 /// A zero letter asks by Unix device; no volume has a Unix device. # C: O(drives)
-fn query_unix_drive<F>(buffer: &mut [u8], in_len: usize, out_len: usize, roots: &[DriveRoot], mut read_root_file: F) -> (u32, usize)
+fn query_unix_drive<F>(buffer: &mut [u8], in_len: usize, out_len: usize, roots: &[DriveRoot], read_root_file: F) -> (u32, usize)
 where F: FnMut(&str, &str, usize) -> Option<Vec<u8>> {
     if in_len < UNIX_DRIVE_BYTES { return (STATUS_INVALID_PARAMETER, 0); }
     let letter = lower_unit(u16_at(buffer, UD_LETTER));
     if letter != 0 && !(b'a' as u16..=b'z' as u16).contains(&letter) { return (STATUS_INVALID_PARAMETER, 0); }
-    let volume = (letter != 0).then(|| volumes(roots).into_iter().find(|volume| u16::from(volume.index) == letter - b'a' as u16)).flatten();
+    let volume = (letter != 0).then(|| drive_volume((letter - b'a' as u16) as u8, roots)).flatten();
     let Some(volume) = volume else { return (STATUS_NO_SUCH_DEVICE, 0); };
-    let label = read_root_file(&volume.mount, LABEL_FILE, LABEL_FILE_BYTES).map(|bytes| parse_label(&bytes)).unwrap_or_default();
-    let serial = read_root_file(&volume.mount, SERIAL_FILE, SERIAL_FILE_BYTES).map(|bytes| parse_serial(&bytes)).unwrap_or(0);
-    let serial = if serial == 0 { volume.default_serial() } else { serial };
+    let DriveInfo { drive_type, fs_type, serial, label } = drive_info(&volume, read_root_file);
     let label_bytes = (label.len() + 1) * 2;
     let mount_bytes = volume.mount.len() + 1;
     let size = UNIX_DRIVE_BYTES + label_bytes + mount_bytes;
     put_u32(buffer, UD_SIZE, size as u32);
     put_u16(buffer, UD_LETTER, letter);
-    put_u32(buffer, UD_TYPE, volume.drive_type());
-    put_u32(buffer, UD_FS_TYPE, MOUNTMGR_FS_TYPE_NTFS);
+    put_u32(buffer, UD_TYPE, drive_type);
+    put_u32(buffer, UD_FS_TYPE, fs_type);
     put_u32(buffer, UD_SERIAL, serial);
     for at in [UD_MOUNT_POINT, UD_DEVICE, UD_LABEL] { put_u16(buffer, at, 0); }
     let mut ptr = UNIX_DRIVE_BYTES;
