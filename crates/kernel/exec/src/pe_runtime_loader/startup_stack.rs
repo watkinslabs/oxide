@@ -72,8 +72,10 @@ pub struct ThreadEntry {
     pub stack_pointer: u64,
     /// Address of the record, passed in the first argument register.
     pub context: u64,
-    /// The record the caller writes at `context` before the thread runs.
-    pub image: [u8; CONTEXT_BYTES],
+    /// The record the caller writes at `context` before the thread runs. On
+    /// the heap: callers run on kernel stacks deep in the service dispatcher,
+    /// where a record carried by value costs its size in every frame it passes.
+    pub image: alloc::boxed::Box<[u8; CONTEXT_BYTES]>,
 }
 
 /// Build the entry of a thread that runs `entry(argument)` on the stack
@@ -81,12 +83,13 @@ pub struct ThreadEntry {
 /// The thread enters the runtime's initialization thunk; the record resumes
 /// the runtime's thread-start routine, which calls `entry` and exits the
 /// thread with its result. Refuses a stack that cannot carry the scrubbed
-/// extent. # C: O(CONTEXT_BYTES)
+/// extent or a record allocation that fails. # C: O(CONTEXT_BYTES)
 pub fn thread_entry(runtime: RuntimeThreadStart, entry: u64, argument: u64, stack_base: u64, stack_top: u64,
     selectors: UserSelectors) -> Option<ThreadEntry> {
     let placed = place(stack_base, stack_top)?;
     let resume_sp = stack_top.checked_sub(START_STACK_GAP)?;
-    let image = nt_context::startup_context(runtime.start_routine, entry, argument, resume_sp, selectors);
+    let mut image: alloc::boxed::Box<[u8; CONTEXT_BYTES]> = alloc::vec![0u8; CONTEXT_BYTES].into_boxed_slice().try_into().ok()?;
+    nt_context::write_startup_context(&mut image, runtime.start_routine, entry, argument, resume_sp, selectors);
     Some(ThreadEntry { pc: runtime.init_thunk, stack_pointer: placed.stack_pointer, context: placed.context, image })
 }
 

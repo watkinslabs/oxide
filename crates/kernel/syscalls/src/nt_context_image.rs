@@ -159,12 +159,14 @@ mod tests {
         let ss = hal_x86_64::USER_SS_SELECTOR;
         assert_eq!((cs, ss), (0x33, 0x2b));
         let selectors = pe::nt_context::UserSelectors { cs: cs as u16, ss: ss as u16 };
-        let record = pe::nt_context::startup_context(0x1800_1000, 0x1400_1000, 0, 0x7fff_0000, selectors);
-        let image = decode(&record).expect("the startup record is a decodable restore image");
+        let mut record = alloc::boxed::Box::new([0u8; pe::nt_context::CONTEXT_BYTES]);
+        pe::nt_context::write_startup_context(&mut record, 0x1800_1000, 0x1400_1000, 0, 0x7fff_0000, selectors);
+        let image = decode(&record[..]).expect("the startup record is a decodable restore image");
         assert_eq!(image.validate_user_return(cs, ss), Ok(()));
         // The pair is load-bearing: any other one is refused.
-        let foreign = pe::nt_context::startup_context(0x1800_1000, 0x1400_1000, 0, 0x7fff_0000,
+        let mut foreign = alloc::boxed::Box::new([0u8; pe::nt_context::CONTEXT_BYTES]);
+        pe::nt_context::write_startup_context(&mut foreign, 0x1800_1000, 0x1400_1000, 0, 0x7fff_0000,
             pe::nt_context::UserSelectors { cs: 0x4b, ss: 0x43 });
-        assert_eq!(decode(&foreign).unwrap().validate_user_return(cs, ss), Err(Error::Invalid));
+        assert_eq!(decode(&foreign[..]).unwrap().validate_user_return(cs, ss), Err(Error::Invalid));
     }
 }

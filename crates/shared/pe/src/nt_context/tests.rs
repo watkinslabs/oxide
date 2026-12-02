@@ -1,5 +1,11 @@
 use super::*;
 
+fn startup_context(start: u64, entry: u64, argument: u64, sp: u64, selectors: UserSelectors) -> alloc::boxed::Box<[u8; CONTEXT_BYTES]> {
+    let mut context = alloc::boxed::Box::new([0xa5u8; CONTEXT_BYTES]);
+    write_startup_context(&mut context, start, entry, argument, sp, selectors);
+    context
+}
+
 #[test]
 fn the_record_offsets_are_the_published_layout() {
     // Field order is fixed by the ABI: P1Home..P6Home, ContextFlags, MxCsr,

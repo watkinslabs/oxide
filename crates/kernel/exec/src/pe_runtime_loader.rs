@@ -51,7 +51,7 @@ pub struct RuntimeHandover {
     /// The record itself, for the caller that materialises it in the address
     /// space being built. Placement is decided here; the write needs a
     /// populated foreign mapping, which only the kernel target can do.
-    pub context_image: [u8; nt_context::CONTEXT_BYTES],
+    pub context_image: alloc::boxed::Box<[u8; nt_context::CONTEXT_BYTES]>,
     pub startup: crate::pe_startup::PeStartupTransaction,
     /// The entries every thread of the process starts through.
     pub thread_start: nt_context::RuntimeThreadStart,

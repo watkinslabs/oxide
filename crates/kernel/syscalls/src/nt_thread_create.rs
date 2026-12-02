@@ -87,7 +87,7 @@ fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -
     }
     // The record the thunk resumes lives on the child's own stack, in the
     // address space the creator shares with it.
-    if uaccess::copy_to_user(started.context, &started.image).is_err() { undo(); return STATUS_NO_MEMORY; }
+    if uaccess::copy_to_user(started.context, &started.image[..]).is_err() { undo(); return STATUS_NO_MEMORY; }
     // SAFETY: the thunk and stack are mapped in the pinned current mm;
     // the returned task is unpublished and not yet runnable.
     let child = match unsafe { sched::live::new_nt_thread_unpublished(

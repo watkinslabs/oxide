@@ -52,3 +52,14 @@ fn every_admitted_stack_size_carries_the_startup_record() {
         assert_eq!(field(&started.image, CTX_RIP), RUNTIME.start_routine);
     }
 }
+
+#[test]
+fn the_entry_carries_its_record_off_the_kernel_stack() {
+    // Thread creation runs deep in the service dispatcher on a fixed kernel
+    // stack. Carrying the record by value put its size into every frame it
+    // passed through (spawn, the dispatcher, the native factory's ENTER) and
+    // overflowed that stack; the entry holds a pointer to a heap record.
+    assert!(core::mem::size_of::<ThreadEntry>() <= 64);
+    assert!(core::mem::size_of::<Result<ThreadEntry, u64>>() <= 64);
+    assert!(CONTEXT_BYTES > 1024);
+}

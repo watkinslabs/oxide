@@ -67,29 +67,30 @@ pub struct RuntimeThreadStart { pub init_thunk: u64, pub start_routine: u64 }
 /// The startup context a new thread resumes once the initialization thunk has
 /// run: `start_routine` called with the thread's `entry` and `argument` in the
 /// first two argument registers, on `stack_pointer`, running on the caller's
-/// ring-3 selectors.
+/// ring-3 selectors. Written in place: the record is never built in, or
+/// returned through, a kernel stack frame.
 /// # C: O(CONTEXT_BYTES)
-pub fn startup_context(start_routine: u64, entry: u64, argument: u64, stack_pointer: u64,
-    selectors: UserSelectors) -> [u8; CONTEXT_BYTES] {
-    let mut context = [0u8; CONTEXT_BYTES];
-    put32(&mut context, CTX_FLAGS, CONTEXT_FULL);
-    put32(&mut context, CTX_MXCSR, MXCSR_INIT);
-    put32(&mut context, CTX_FLT_SAVE + FXSAVE_MXCSR, MXCSR_INIT);
-    put16(&mut context, CTX_FLT_SAVE + FXSAVE_FCW, FCW_INIT);
-    put16(&mut context, CTX_SEG_CS, selectors.cs);
-    put16(&mut context, CTX_SEG_SS, selectors.ss);
-    put16(&mut context, CTX_SEG_DS, selectors.ss);
-    put16(&mut context, CTX_SEG_ES, selectors.ss);
-    put16(&mut context, CTX_SEG_FS, 0);
-    put16(&mut context, CTX_SEG_GS, 0);
-    put32(&mut context, CTX_EFLAGS, EFLAGS_RESERVED as u32);
+pub fn write_startup_context(context: &mut [u8; CONTEXT_BYTES], start_routine: u64, entry: u64, argument: u64,
+    stack_pointer: u64, selectors: UserSelectors) {
+    context.fill(0);
+    let context = &mut context[..];
+    put32(context, CTX_FLAGS, CONTEXT_FULL);
+    put32(context, CTX_MXCSR, MXCSR_INIT);
+    put32(context, CTX_FLT_SAVE + FXSAVE_MXCSR, MXCSR_INIT);
+    put16(context, CTX_FLT_SAVE + FXSAVE_FCW, FCW_INIT);
+    put16(context, CTX_SEG_CS, selectors.cs);
+    put16(context, CTX_SEG_SS, selectors.ss);
+    put16(context, CTX_SEG_DS, selectors.ss);
+    put16(context, CTX_SEG_ES, selectors.ss);
+    put16(context, CTX_SEG_FS, 0);
+    put16(context, CTX_SEG_GS, 0);
+    put32(context, CTX_EFLAGS, EFLAGS_RESERVED as u32);
     // The thunk may rewrite the entry in the first argument register before
     // it resumes; the thread-start routine reads both registers.
-    put64(&mut context, CTX_RCX, entry);
-    put64(&mut context, CTX_RDX, argument);
-    put64(&mut context, CTX_RSP, stack_pointer);
-    put64(&mut context, CTX_RIP, start_routine);
-    context
+    put64(context, CTX_RCX, entry);
+    put64(context, CTX_RDX, argument);
+    put64(context, CTX_RSP, stack_pointer);
+    put64(context, CTX_RIP, start_routine);
 }
 
 fn put16(bytes: &mut [u8], at: usize, value: u16) { bytes[at..at + 2].copy_from_slice(&value.to_le_bytes()); }

@@ -38,7 +38,7 @@ pub(super) fn enter(task: &Task) -> u64 {
     // the native continuation saved below.
     let Ok(started) = crate::nt_thread_start::entry(task.thread_group.nt_thread_start(), child.start, child.parameter,
         child.stack, (child.stack + child.size) & !15) else { return abi::INVALID; };
-    if uaccess::copy_to_user(started.context, &started.image).is_err() { return abi::INVALID; }
+    if uaccess::copy_to_user(started.context, &started.image[..]).is_err() { return abi::INVALID; }
     let mut state = task.nt_native_thread.lock();
     if !state.advance(Phase::Published, Phase::Running) { return abi::INVALID; }
     let mut saved = [0u64; 40];
