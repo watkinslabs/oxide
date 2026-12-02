@@ -21,6 +21,16 @@ pub fn find_entry(head: u64, mut link: impl FnMut(u64) -> Option<u64>, mut found
     }
 }
 
+/// Forward link of an entry's load-order `LIST_ENTRY`, which starts the entry.
+pub const LOAD_ORDER_LINK_OFFSET: u64 = 0;
+
+/// The first module entry after the load-order list `head` for which `found`
+/// holds. `read_u64` reads one user word; `None` from it ends the walk.
+/// # C: O(entries) link reads
+pub fn find_module(head: u64, mut read_u64: impl FnMut(u64) -> Option<u64>, found: impl FnMut(u64) -> bool) -> Option<u64> {
+    find_entry(head, |entry| read_u64(entry.checked_add(LOAD_ORDER_LINK_OFFSET)?), found)
+}
+
 #[cfg(test)]
 #[path = "tests/nt_ldr_list.rs"]
 mod tests;

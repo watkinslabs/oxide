@@ -19,7 +19,6 @@ const STATUS_DLL_NOT_FOUND: u64 = syscall::nt_native_loader::STATUS_DLL_NOT_FOUN
 const TEB_PEB_OFFSET: u64 = 0x60;
 const PEB_LDR_OFFSET: u64 = 0x18;
 const LDR_LOAD_LIST_OFFSET: u64 = 0x10;
-const LIST_LINK_OFFSET: u64 = 0;
 const MODULE_BASE_OFFSET: u64 = 0x30;
 const MODULE_BASE_NAME_OFFSET: u64 = 0x58;
 const MAX_UNICODE_NAME: usize = 260;
@@ -176,9 +175,8 @@ fn module_name(module: u64) -> Option<Vec<u8>> {
     let peb = uaccess::get_user_u64(cur.nt_teb().checked_add(TEB_PEB_OFFSET)?).ok()?;
     let ldr = uaccess::get_user_u64(peb.checked_add(PEB_LDR_OFFSET)?).ok()?;
     let head = ldr.checked_add(LDR_LOAD_LIST_OFFSET)?;
-    let link = |entry: u64| uaccess::get_user_u64(entry.checked_add(LIST_LINK_OFFSET)?).ok();
     let base_of = |entry: u64| entry.checked_add(MODULE_BASE_OFFSET).and_then(|at| uaccess::get_user_u64(at).ok());
-    let entry = crate::nt_ldr_list::find_entry(head, link, |entry| base_of(entry) == Some(module))?;
+    let entry = crate::nt_ldr_list::find_module(head, |at| uaccess::get_user_u64(at).ok(), |entry| base_of(entry) == Some(module))?;
     narrow_name(&read_wide_name(entry.checked_add(MODULE_BASE_NAME_OFFSET)?)?)
 }
 
