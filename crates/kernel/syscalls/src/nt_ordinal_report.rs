@@ -62,6 +62,22 @@ impl OrdinalReports {
     }
 }
 
+/// NT status severity field value of an error.
+const SEVERITY_ERROR: u64 = 0xc000_0000;
+
+impl OrdinalReports {
+    /// Whether one answered NT status owes the status trace a line: an
+    /// error-severity status, first time for its service/status pair. The
+    /// line carries argument pointers, not names, so the pair is what it
+    /// records; per call it put a synchronous console write in every probe a
+    /// loader makes on purpose (4096 lines in one machine setup, 35 pairs).
+    /// # C: O(PAIR_SLOTS) worst case, O(1) once a pair is seated
+    /// # Lk: none
+    pub fn status_line_owed(&self, service: u32, status: u64) -> bool {
+        status & SEVERITY_ERROR == SEVERITY_ERROR && self.claim(service, status as u32)
+    }
+}
+
 impl Default for OrdinalReports { fn default() -> Self { Self::new() } }
 
 #[cfg(test)]

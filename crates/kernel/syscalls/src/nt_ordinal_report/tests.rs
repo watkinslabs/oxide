@@ -60,3 +60,30 @@ fn concurrent_claims_of_one_pair_name_it_exactly_once() {
     let seated = reports.slots.iter().filter(|slot| slot.load(Ordering::Relaxed) != EMPTY).count();
     assert_eq!(seated, 1, "one pair seats one slot");
 }
+
+#[test]
+fn machine_setup_status_storm_costs_one_line_per_pair() {
+    // Measured machine setup: the top service/status pairs and their call
+    // counts, which spent the whole 4096-line status budget.
+    const SETUP: [(u32, u64, u32); 6] = [
+        (0x255, 0xc000_00d4, 1674), (0x131, 0xc000_0034, 490), (0x11d, 0xc000_0034, 370),
+        (0x00a, 0xc000_0034, 285), (0x00a, 0xc000_0035, 222), (0x001, 0xc000_000d, 208),
+    ];
+    let reports = OrdinalReports::new();
+    let mut lines = 0;
+    for (service, status, calls) in SETUP {
+        for _ in 0..calls { if reports.status_line_owed(service, status) { lines += 1; } }
+    }
+    assert_eq!(lines, SETUP.len());
+}
+
+#[test]
+fn a_status_that_left_a_usable_result_owes_no_line() {
+    let reports = OrdinalReports::new();
+    assert!(!reports.status_line_owed(0x13, 0));
+    assert!(!reports.status_line_owed(0x13, 0x4000_0003));
+    assert!(!reports.status_line_owed(0x13, 0x8000_0005));
+    // The same service refusing with a second status is a second line.
+    assert!(reports.status_line_owed(0x13, 0xc000_000d));
+    assert!(reports.status_line_owed(0x13, 0xc000_0034));
+}

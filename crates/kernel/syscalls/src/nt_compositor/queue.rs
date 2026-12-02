@@ -1,8 +1,18 @@
 use alloc::{collections::VecDeque, vec::Vec};
 use syscall::nt_compositor::{self as wire, Opcode, Record};
 
+/// `NoDisplay`: the caller's desktop has no display connection, so it is
+/// served by the null display driver (`membership::Registry::serving`).
+/// `Disconnected`: a connection that existed has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportError { Invalid, Full, Disconnected, Unknown, NoMemory, Busy, Timeout }
+pub enum TransportError { Invalid, Full, Disconnected, Unknown, NoMemory, Busy, Timeout, NoDisplay }
+impl TransportError {
+    /// Whether this answer is the null display driver: the window exists,
+    /// messages flow, and the display-side operation completes having shown
+    /// nothing. Every display-side caller treats it as success.
+    /// # C: O(1)
+    pub const fn null_driver(self) -> bool { matches!(self, Self::NoDisplay) }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Completion { Pending, Presented, Failed(u32) }
 /// What one acknowledgement settled. A refusal is the desktop saying it did
