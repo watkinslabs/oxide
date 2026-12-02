@@ -102,29 +102,35 @@ fn wait_for_input_idle(process: u64, timeout_ms: u32) -> u64 {
     drag_raw::idle_result(wait_group_input_idle(target, timeout_ms))
 }
 
-/// Wait until `target` drains its input, ends, or `timeout_ms` passes, on
-/// the calling process's own wait list. The desktop-process launch waits on
-/// the process it started through this same owner (`31fl§6`).
+/// Wait until `target` drains its input, ends, or `timeout_ms` passes: one
+/// wait on the process and its idle latch, as the reference's wait names the
+/// process handle with the idle event. Both wake the calling process's own
+/// wait list — the latch directly, the process's end through a wait block on
+/// its process object — so a process that dies before going idle ends the
+/// wait at once. The desktop-process launch waits on the process it started
+/// through this same owner (`31fl§6`).
 /// # C: O(N_nt_processes); # Sleeps: yes
 pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup>, timeout_ms: u32) -> IdleWake {
-    let waiter = with_entry_wait();
+    let Some(waiter) = with_entry_wait() else { return IdleWake::Failed; };
+    // Registered before the first check, so an end racing it is observed.
+    let Some(process) = sched::nt_object::watch_process(&target, &waiter) else { return IdleWake::ProcessEnded; };
+    let ended = |group: &Arc<sched::thread_group::ThreadGroup>| group.group_exit_status().is_some() || process.object().is_signaled();
     let start = timekeeper::monotonic_ns();
     let deadline = wait::deadline_ns(start, timeout_ms);
     loop {
-        if target.group_exit_status().is_some() { return IdleWake::ProcessEnded; }
+        if ended(&target) { return IdleWake::ProcessEnded; }
         if process_is_idle(&target) { return IdleWake::Idle; }
         let now = timekeeper::monotonic_ns();
         let elapsed = now.saturating_sub(start).saturating_div(1_000_000);
         if drag_raw::idle_expired(timeout_ms, elapsed) || deadline.is_some_and(|limit| now >= limit) {
             return IdleWake::TimedOut;
         }
-        let Some(waiter) = waiter.as_ref() else { return IdleWake::Failed; };
         let group = Arc::clone(&target);
-        // SAFETY: wait_group_input_idle owns the wait-list and thread-group references
-        // for the whole park and rechecks both the idle latch and the exit status
-        // after every wake, before answering.
-        let outcome = unsafe { sched::live::wait_event_interruptible_until(waiter, deadline.unwrap_or(0), timekeeper::monotonic_ns,
-            || group.group_exit_status().is_some() || process_is_idle(&group)) };
+        // SAFETY: wait_group_input_idle owns the wait-list, the process wait
+        // block and the thread-group references for the whole park and
+        // rechecks the idle latch and the process's end after every wake.
+        let outcome = unsafe { sched::live::wait_event_interruptible_until(&waiter, deadline.unwrap_or(0), timekeeper::monotonic_ns,
+            || ended(&group) || process_is_idle(&group)) };
         if outcome != sched::task::WaitOutcome::Ready && outcome != sched::task::WaitOutcome::TimedOut {
             return IdleWake::Failed;
         }

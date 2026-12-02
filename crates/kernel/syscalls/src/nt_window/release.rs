@@ -13,8 +13,12 @@ pub(super) fn cancel_queued(entry: &mut GuiEntry, removed: &[WindowId], paint_dc
 }
 
 /// Release what the removed windows held, outside the GUI lock, children
-/// before their parents. # C: O(windows + pending requests); # Sleeps: yes
-pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, removed: &[WindowId], atoms: Vec<u16>, paint_dcs: Vec<u32>) {
+/// before their parents. `presented` is the manager's presented set read
+/// before the removal: only those windows have a display counterpart to
+/// destroy (`ipc::win32_window::display_retirements`).
+/// # C: O(windows * presented + pending requests); # Sleeps: yes
+pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, removed: &[WindowId], presented: &[WindowId], atoms: Vec<u16>, paint_dcs: Vec<u32>) {
+    let retired = ipc::win32_window::display_retirements(removed, presented);
     { let mut owner = USER_ATOMS.lock(); for atom in atoms { owner.release_property_atom(atom); } }
     for dc in paint_dcs { let _ = crate::nt_gdi::delete_paint_dc_current(dc); }
     for window in removed {
@@ -25,7 +29,7 @@ pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, rem
         paint_callbacks::cancel_window_current(hwnd);
         send::cancel_window(group, hwnd);
         clipboard_forget_window(*window);
-        let _ = bridge::publish_destroy_current(hwnd);
+        if retired.contains(window) { let _ = bridge::publish_destroy_current(hwnd); }
         crate::nt_gdi::destroy_window_dc_for_current(window.raw());
     }
 }
@@ -35,17 +39,18 @@ pub(super) fn release_windows(group: &Arc<sched::thread_group::ThreadGroup>, rem
 pub(super) fn destroy_subtree_for_current(window: WindowId) {
     let Some(cur) = sched::live::current() else { return; };
     let group = Arc::clone(&cur.thread_group);
-    let (removed, atoms, paint_dcs, tops) = {
+    let (removed, presented, atoms, paint_dcs, tops) = {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&group))) else { return; };
         // Windows whose parent is the desktop post it their release (`31fl§6`).
         let tops = entry.state.position_siblings(None);
         let windows = entry.state.destruction_order(window).unwrap_or_default();
+        let presented = entry.state.presented();
         let mut paint_dcs = windows.iter().filter_map(|id| entry.state.paint_session(*id).ok().map(|session| session.dc).filter(|dc| *dc != 0)).collect::<Vec<_>>();
         let Ok((_, atoms)) = entry.state.destroy_with_property_atoms(window) else { return; };
         cancel_queued(entry, &windows, &mut paint_dcs);
-        (windows.into_iter().rev().collect::<Vec<_>>(), atoms, paint_dcs, tops)
+        (windows.into_iter().rev().collect::<Vec<_>>(), presented, atoms, paint_dcs, tops)
     };
-    release_windows(&group, &removed, atoms, paint_dcs);
+    release_windows(&group, &removed, &presented, atoms, paint_dcs);
     parent_notify::post_desktop(&cur, &parent_notify::desktop_destroy_notices(&tops, &removed));
 }

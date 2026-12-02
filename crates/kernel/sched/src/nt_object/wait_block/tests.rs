@@ -47,3 +47,27 @@ fn objects_without_a_signal_take_no_block() {
     let key = table.new_object(NtObjectType::Key);
     assert!(watch_object(&key, &list).is_none());
 }
+
+/// An input-idle wait names the target process with the idle latch: the
+/// process's end wakes the waiter's list, so a dying process ends the wait
+/// at once rather than at its timeout.
+#[test]
+fn a_process_end_wakes_the_list_watching_it() {
+    let task = Arc::new(crate::Task::new(61, "nt-desktop", crate::SchedClass::Normal { weight: 1024 }));
+    task.thread_group.leader_pid().attach(&task);
+    let list = Arc::new(WaitList::new());
+    let block = watch_process(&task.thread_group, &list).unwrap();
+    assert_eq!(task.nt_termination.blocks().len(), 1);
+    assert!(!block.object().is_signaled());
+    assert!(task.nt_termination.complete());
+    assert_eq!(block.object().wait_blocks().unwrap().woken(), 1);
+    assert!(block.object().is_signaled());
+    drop(block);
+    assert_eq!(task.nt_termination.blocks().len(), 0);
+}
+
+#[test]
+fn a_released_process_takes_no_block() {
+    let task = Arc::new(crate::Task::new(62, "nt-desktop", crate::SchedClass::Normal { weight: 1024 }));
+    assert!(watch_process(&task.thread_group, &Arc::new(WaitList::new())).is_none(), "no leader task: the process has ended");
+}

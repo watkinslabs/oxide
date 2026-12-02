@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `60d1a0130`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes `0852c5d18`. C1603 fixes KI-1304 through KI-1307 in the canonical superblock and descriptor admission owners. KI-1303 remains open: all 12 super-test registrations still require case-by-case classification. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes `846d659c1`. C1603 fixes KI-1307 through KI-1310 in the canonical superblock and descriptor admission owners. KI-1306 remains open: all 12 super-test registrations still require case-by-case classification. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -14,7 +14,7 @@ Merged main includes `0852c5d18`. C1603 fixes KI-1304 through KI-1307 in the can
 | RECONCILED / B2677 | B3766-ext4-write-amplification | KI-0305/KI-0306 historic checkpoint write amplification | Existing write-source attribution found the canonical running-transaction owner retained committed blocks; B2677 retired them and measured checkpoint writes 377,885 -> 3,907 and volume 15,446 MiB -> 25 MiB |
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | KI-1141 ext4 hosted-gate blocker | Obsolete non-waiting flush and standalone EA-inode put helpers were removed with their superseded paths; 182 crates now type-check independently |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | KI-1272 orphan lifecycle coverage and media admission | Canonical geometry admits the 2 MiB minimum; all 22 registrations map to real-media lifecycle controls; corrupt-tail and corrupt-chain publication controls pass |
-| FIXED / SOURCE 34b8a20d9 + ad28b7b65 | C1603-ext4-superblock-contracts | KI-1304..KI-1307 superblock and descriptor admission | Dynamic inode/descriptor fields, directory hash version, filesystem/device geometry and descriptor metadata ownership reject malformed media before publication; 12-case mapping remains KI-1303 |
+| FIXED / SOURCE 34b8a20d9 + ad28b7b65 | C1603-ext4-superblock-contracts | KI-1307..KI-1310 superblock and descriptor admission | Dynamic inode/descriptor fields, directory hash version, filesystem/device geometry and descriptor metadata ownership reject malformed media before publication; 12-case mapping remains KI-1306 |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -42,7 +42,7 @@ Merged main includes `0852c5d18`. C1603 fixes KI-1304 through KI-1307 in the can
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | 5a | Represent all 22 orphan KUnit contracts and repair the discovered media-admission defect | Two ported, fifteen adapted, five partial and zero unmapped orphan registrations; generator and CSV agree |
-| OPEN | UNCLAIMED | 5b | Represent all 12 superblock lifecycle registrations (KI-1303) | Existing Oxide owners are classified before tests; real-media failure controls cover each applicable boundary; generator and CSV agree |
+| OPEN | UNCLAIMED | 5b | Represent all 12 superblock lifecycle registrations (KI-1306) | Existing Oxide owners are classified before tests; real-media failure controls cover each applicable boundary; generator and CSV agree |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 269 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |

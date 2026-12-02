@@ -60,6 +60,20 @@ pub fn watch_object(object: &Arc<NtObject>, list: &Arc<WaitList>) -> Option<Wait
     Some(WaitBlock { object: Arc::clone(object), list: Arc::clone(list) })
 }
 
+/// Register `list` on the end of the process `group` runs: the signal its
+/// process object gives when the group's leader task terminates, the same
+/// signal a wait on a handle to that process takes. `None` once the leader
+/// task is released, when the process has already ended. A caller rechecks
+/// the block's process object after registering. # C: O(1) amortized
+pub fn watch_process(group: &crate::thread_group::ThreadGroup, list: &Arc<WaitList>) -> Option<WaitBlock> {
+    watch_object(&NtObject::new_process(0, group.leader_task()?), list)
+}
+
+impl WaitBlock {
+    /// The object this registration watches. # C: O(1)
+    pub fn object(&self) -> &Arc<NtObject> { &self.object }
+}
+
 impl Drop for WaitBlock {
     fn drop(&mut self) {
         if let Some(blocks) = self.object.wait_blocks() { blocks.remove(&self.list); }

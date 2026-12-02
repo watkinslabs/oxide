@@ -26,6 +26,23 @@ impl WindowManager {
         let record = self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?;
         record.1.presentation_ready = ready; Ok(())
     }
+
+    /// Windows whose display creation was acknowledged: the only windows the
+    /// display holds a counterpart for. Read before a removal, since removal
+    /// discards the records that say so. # C: O(windows)
+    pub fn presented(&self) -> Vec<WindowId> {
+        self.windows.iter().filter_map(|(id, owned)| owned.record.presentation_ready.then_some(*id)).collect()
+    }
+}
+
+/// Of `removed`, in its order, the windows whose display counterpart goes
+/// with them: those in `presented` before the removal. A desktop's own window,
+/// a message-only window, one the null display driver accepted and one whose
+/// creation the display never acknowledged have no counterpart, and a destroy
+/// naming one is a request the display refuses.
+/// # C: O(removed * presented)
+pub fn display_retirements(removed: &[WindowId], presented: &[WindowId]) -> Vec<WindowId> {
+    removed.iter().copied().filter(|id| presented.contains(id)).collect()
 }
 
 #[cfg(test)]
