@@ -48,6 +48,17 @@ unsafe fn server_image(conn: *mut ffi::Connection, drawable: ffi::Window, width:
     pixels
 }
 
+/// Map state a window attributes reply reports for a viewable window.
+const VIEWABLE: u8 = 2;
+
+/// The server's map state of a window.
+unsafe fn map_state(conn: *mut ffi::Connection, xid: ffi::Window) -> u8 {
+    let mut err = ptr::null_mut();
+    let reply = ffi::xcb_get_window_attributes_reply(conn, ffi::xcb_get_window_attributes(conn, xid), &mut err);
+    assert!(!reply.is_null());
+    let state = (*reply).map_state; libc::free(reply as *mut _); state
+}
+
 fn create(x: i32, y: i32, w: u32, h: u32, parent: u64, style: u32) -> Vec<u8> {
     let mut payload = rect(x, y, w, h);
     payload.extend_from_slice(&parent.to_le_bytes());
@@ -75,6 +86,12 @@ impl Fixture {
     fn present(&mut self, width: u32, height: u32, damage: Rect, colour: u32) {
         self.sequence += 1;
         send(&mut self.peer, Opcode::Frame, self.sequence, 0xb1, frame(width, height, damage, colour));
+        ack(&mut self.peer, &mut self.backend, &mut self.transport, self.sequence);
+    }
+    /// The kernel ends the paint burst, over the bridge as it does at idle.
+    fn commit(&mut self) {
+        self.sequence += 1;
+        send(&mut self.peer, Opcode::Commit, self.sequence, 0xb1, Vec::new());
         ack(&mut self.peer, &mut self.backend, &mut self.transport, self.sequence);
     }
     /// What the display holds for the window, what the backend retains for
@@ -123,6 +140,7 @@ fn a_partial_frame_into_a_fresh_surface_leaves_the_display_and_the_surface_agree
     let mut f = Fixture::open(W, H);
     let part = Rect { left: 10, top: 4, right: 30, bottom: 20 };
     f.present(W, H, part, SECOND);
+    f.commit();
     let (displayed, retained, held) = f.displayed_and_retained(W, H);
     // The surface claims the sub-rectangle it was given and nothing else: the
     // rest of the window has never been presented and its pixels are the
@@ -175,5 +193,7 @@ mod show;
 mod readback;
 #[path = "xvfb_partial/resize.rs"]
 mod resize;
+#[path = "xvfb_partial/burst.rs"]
+mod burst;
 #[path = "xvfb_partial/first_map.rs"]
 mod first_map;

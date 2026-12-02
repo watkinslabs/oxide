@@ -249,6 +249,12 @@ impl VirtioSplitQueue {
         unsafe { core::ptr::write_volatile(self.avail_ptr().add(offset), self.used_seen); }
         crate::dma::clean_to_device(self.hhdm.wrapping_add(self.resource.driver_pa)
             .wrapping_add((offset * core::mem::size_of::<u16>()) as u64), core::mem::size_of::<u16>());
+        // Store-then-load handshake with the device: it publishes used.idx, then
+        // reads used_event; this owner publishes used_event, then reads used.idx.
+        // Without a full barrier the store may complete after the next used.idx
+        // load (x86 store buffering), each side sees the other's stale value, the
+        // interrupt is suppressed, and used_event never advances again (KI-1248).
+        core::sync::atomic::fence(Ordering::SeqCst);
     }
 
     fn read_desc_word(&self, index: u16) -> u64 {
@@ -281,6 +287,9 @@ fn vring_need_event(event: u16, new: u16, old: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[path = "event_race.rs"]
+    mod event_race;
 
     #[repr(align(4096))]
     struct Page([u8; 4096]);

@@ -1,11 +1,25 @@
 //! Dirty backing publication boundary; canonical generation ownership remains IPC, 31fk§9.
+use alloc::vec::Vec;
 use syscall::nt_compositor::Record;
 use ipc::win32_gdi::{GdiManager,OutputToken};
 const BUSY_IDLE_GRACE_NS:u64=50_000_000;
 
-#[derive(Clone,Copy,Debug,Default)]
-pub(crate) struct OutputPump { last_idle_ns:u64, requested:bool }
+/// Per-process flush owner: the busy-grace clock, a display repaint request,
+/// and the windows that have sent output since their paint burst last ended.
+#[derive(Clone,Debug,Default)]
+pub(crate) struct OutputPump { last_idle_ns:u64, requested:bool, owed:Vec<u32> }
 impl OutputPump {
+    /// A frame for `hwnd` reached the transport; its burst owes a commit.
+    /// Allocation failure leaves it uncommitted: the display then shows the
+    /// window once its frames cover all of it. # C: O(owed windows)
+    pub(crate) fn sent(&mut self,hwnd:u32){
+        if self.owed.contains(&hwnd)||self.owed.try_reserve(1).is_err(){return;}
+        self.owed.push(hwnd);
+    }
+    /// The idle flush ends every burst: the windows owed a commit. # C: O(1)
+    pub(crate) fn take_owed(&mut self)->Vec<u32>{core::mem::take(&mut self.owed)}
+    /// Commits the transport refused stay owed to the next idle flush. # C: O(owed windows)
+    pub(crate) fn restore_owed(&mut self,hwnds:Vec<u32>){for hwnd in hwnds{self.sent(hwnd);}}
     /// Caller holds the existing process GDI owner lock. # C: O(1)
     pub(crate) fn allow(&mut self,idle:bool,now_ns:u64)->bool{
         if idle{self.last_idle_ns=now_ns;self.requested=false;return true;}
@@ -99,6 +113,20 @@ pub(crate) fn flush_one<T,E>(capture:impl FnOnce()->Result<Option<(T,Record)>,E>
     Ok(if presented{FlushOutcome::Presented}else{FlushOutcome::Retry})
 }
 
+/// The record ending one window's paint burst. # C: O(1)
+pub(crate) fn commit_record(hwnd:u32)->Result<Record,syscall::nt_compositor::Error>{
+    Record::new(syscall::nt_compositor::Opcode::Commit,1,u64::from(hwnd),Vec::new())
+}
+
+/// After an idle pass has published its frames, end each owed window's burst
+/// with a commit, after every frame it sent. A destroyed window owes nothing;
+/// a refused commit is returned to stay owed. Only the idle pass commits: a
+/// busy flush is a burst still being painted. # C: O(owed windows + transport)
+pub(crate) fn commit_owed(idle:bool,owed:Vec<u32>,mut alive:impl FnMut(u32)->bool,mut publish:impl FnMut(Record)->bool)->Vec<u32>{
+    if !idle{return owed;}
+    owed.into_iter().filter(|hwnd|alive(*hwnd)&&!commit_record(*hwnd).is_ok_and(|record|publish(record))).collect()
+}
+
 #[cfg(target_os="oxide-kernel")]
 #[path="output/transport.rs"]
 mod transport;
@@ -111,3 +139,7 @@ pub(crate) use kernel::{flush_pending_for_current,request_output_for_group,submi
 #[cfg(test)]
 #[path="output/tests/boundary.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path="output/tests/commit.rs"]
+mod commit_tests;

@@ -18,6 +18,7 @@ pub(crate) fn serialize() -> crate::registry::DeviceTableOwner {
 }
 
 mod absinfo;
+mod flood;
 mod ioctl;
 mod mask;
 mod lifetime;

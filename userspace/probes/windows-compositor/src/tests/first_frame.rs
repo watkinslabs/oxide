@@ -17,3 +17,12 @@ fn hidden_or_empty_windows_never_map() {
         assert!(!may_map(toplevel, true, 10, 0, true));
     }
 }
+
+#[test]
+fn a_partial_surface_is_complete_only_once_committed() {
+    use super::complete;
+    assert!(!complete(true, false, false), "one partial frame of a burst is not the window");
+    assert!(complete(true, false, true), "the committed burst is the window");
+    assert!(complete(true, true, false), "frames covering every pixel are the window");
+    assert!(!complete(false, false, true), "a commit with nothing presented shows nothing");
+}

@@ -94,7 +94,11 @@ fn state_reconciliation_flushes_only_querying_client() {
     );
     assert_eq!(state[KEY_STATE_BYTE], KEY_STATE_MASK);
 
+    // The key value is reconciled out; the queue's leading report survives
+    // because a reader may already hold the front of that frame.
     let mut first_bytes = [0u8; INPUT_EVENT_BYTES];
+    assert_eq!(first.read(&mut first_bytes), Ok(INPUT_EVENT_BYTES));
+    assert_eq!(record(&first_bytes, 0), (crate::EV_SYN, crate::SYN_REPORT, 0));
     assert_eq!(first.read(&mut first_bytes).err(), Some(vfs::VfsError::Eagain));
 
     let mut second_bytes = [0u8; INPUT_EVENT_BYTES * PACKET_EVENT_COUNT];

@@ -75,6 +75,7 @@ pub const INPUT_PROP_CNT: usize = INPUT_PROP_MAX as usize + 1;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_FIRST: u16 = 0x30;
 pub const ABS_MT_LAST: u16 = 0x3d;
+pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 pub const REP_DELAY: u16 = 0;
