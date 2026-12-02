@@ -114,7 +114,7 @@ pub(crate) fn track_for_current(hwnd: u64, command: MenuCommand, point: (i32, i3
     }
     let already = with_entry(|entry| entry.menu_tracking.is_some()).unwrap_or(true);
     if already { return None; }
-    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel { owner: hwnd, exit: false }));
+    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel::new(hwnd)));
     let _ = work_area();
     Some(track_bar_menu(hwnd, menu, flags, point))
 }

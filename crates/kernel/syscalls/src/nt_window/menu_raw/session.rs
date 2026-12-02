@@ -7,9 +7,31 @@ use ipc::win32_menu::track_loop::TrackLoop;
 
 
 /// The cancellation record the tracking thread publishes: which window owns
-/// the menu, and whether `NtUserEndMenu` has asked the loop to stop. The open
-/// popup windows are the loop's own; this record carries nothing they carry.
-pub(crate) struct MenuCancel { pub owner: u64, pub exit: bool }
+/// the menu, the window showing the top menu once it is open, and whether
+/// `NtUserEndMenu` has asked the loop to stop.
+pub(crate) struct MenuCancel { pub owner: u64, pub top_popup: u64, pub exit: bool }
+
+impl MenuCancel {
+    /// # C: O(1)
+    pub(crate) const fn new(owner: u64) -> Self { Self { owner, top_popup: 0, exit: false } }
+
+    /// `NtUserEndMenu`: raise the stop flag once, answering the window whose
+    /// queue wakes the loop, or `None` when the loop is already leaving.
+    /// # C: O(1)
+    pub(crate) fn end(&mut self) -> Option<u64> {
+        if self.exit { return None; }
+        self.exit = true;
+        Some(self.owner)
+    }
+
+    /// WM_CANCELMODE's menu half ends tracking only for the menu's owner or
+    /// the window showing its top menu; cancelling any other window of the
+    /// thread leaves the menu open. # C: O(1)
+    pub(crate) fn end_for(&mut self, hwnd: u64) -> Option<u64> {
+        if hwnd == 0 || (hwnd != self.owner && hwnd != self.top_popup) { return None; }
+        self.end()
+    }
+}
 
 /// The popup windows one tracking session has open, innermost last.
 pub(crate) struct MenuSession { pub owner: u64, open: Vec<(u32, u64)> }

@@ -20,6 +20,8 @@ pub(crate) use crate::nt_window_send_contract as send;
 pub(crate) mod position;
 #[path = "show_window.rs"]
 pub(crate) mod show_window;
+#[path = "enable_window.rs"]
+pub(crate) mod enable_window;
 #[path = "internal_message.rs"]
 pub(crate) mod internal_message;
 #[path = "style_long.rs"]

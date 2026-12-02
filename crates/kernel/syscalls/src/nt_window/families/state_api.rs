@@ -20,10 +20,10 @@ pub(crate) fn alter_style_for_current(hwnd: u64, mask: u32, style: u32) -> bool 
     access::with_state_mut(|state| state.alter_style(window, mask, style)).unwrap_or(Ok(false)).unwrap_or(false)
 }
 
-/// EnableWindow. # C: O(N_processes + N_windows)
+/// EnableWindow, with the messages its owner sends around the edit.
+/// # C: O(N_processes + N_windows) plus the sends; # Sleeps: yes
 pub(crate) fn enable_window_for_current(hwnd: u64, enable: bool) -> Option<EnableOutcome> {
-    let window = id(hwnd)?;
-    access::with_state_mut(|state| state.enable_window(window, enable))?.ok()
+    super::super::enable_window::enable_for_current(hwnd, enable)
 }
 
 /// Help context identifier. # C: O(N_processes + N_windows)
