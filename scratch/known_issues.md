@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 670** — 661 `OPEN`, 9 `IN-PROGRESS`.
+**Live issue count: 671** — 661 `OPEN`, 10 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1114,3 +1114,4 @@ representation, including every subauthority.
 | KI-1299 | OPEN | COVERAGE | med | Desktop process (KI-1288) is boot-unverified: explorer image resolves and starts; reaches its message loop (input-idle) within 10 s; desktop and systray windows stay invisible under GNOME; posts reach explorer's queue; WM_CLOSE close sequence retires the display connection; apps keep foreground. | R1555 hosted only; one coordinator boot pending. | win32u |
 | KI-1300 | OPEN | PERF | med | Machine setup (wineboot) has ~10 s of unattributed silent gaps (0.6-2.4 s) at 18-28 s; the log holds only registry-miss storms (services 0x11d/0x2b answering c0000034) and ~1000 block waits per 1.2 s (0.46-0.53 ms each). | B3791 analysis of accShots uart.log (a27c58d55). NtFreeVirtualMemory refusals (KI-1293) were not the cost. Next: syscost/blk attribution of that window. | unowned |
 | KI-1301 | OPEN | DEFECT | med | nt_loader_dir.rs and nt_loader_proc.rs walk the InLoadOrder module list with their own MAX_MODULE_SCAN=64 cap (~8 loops); a process past 64 modules misses late modules. Route them through nt_ldr_list (one walker, no count). | B3791 introduced crates/kernel/syscalls/src/nt_ldr_list.rs and moved nt_wine_memory module_name onto it (KI-1292); the other walkers remain. | unowned |
+| KI-1302 | IN-PROGRESS B3792-desktop-launch-driver-wait | DEFECT | high | [CLAIMED B3792-desktop-launch-driver-wait 2026-12-02] Desktop-process launch (KI-1288) stalls the first desktop-window request 10 s and the desktop process dies: the input-idle wait parks only on the idle latch (process termination never wakes it), and explorer /desktop loads winex11.drv (HKCU\\Software\\Wine\\Drivers Graphics unset, default list) whose unix side needs a wineserver | main 2c6e3a666 boot accShots/uart.log: Notepad PE-START 129.668; explorer user32 init 129.906; [WINDOWS-NT-UNIXLIB] query=winex11.so 129.924 then "wine client error:14b1: write: Bad file descriptor", explorer exits; Notepad first create-window 139.849 = full INPUT_IDLE_TIMEOUT_MS. wait_group_input_idle registers the caller list on no process object; explorer driver list read from HKCU Software\Wine\Drivers Graphics (default mac,x11,wayland), only explorer and win32u (kernel-owned here) consume it | B3792-desktop-launch-driver-wait |
