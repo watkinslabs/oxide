@@ -16,7 +16,8 @@ fn fixture()->(Arc<Task>,Task,Arc<vmm::AddressSpace>,Arc<nt_object::NtObject>) {
     let station=nt_object::NtObject::new(nt_object::NtObjectType::WindowStation,92001);
     let default=nt_object::NtObject::new_desktop(92002,station.clone()).unwrap();
     let switched=nt_object::NtObject::new_desktop(92003,station.clone()).unwrap();
-    parent.thread_group.nt_default_desktop.lock().select(&station,default.clone(),false).unwrap();
+    let mut selected=nt_object::ThreadDesktop::default();selected.select(&station,default.clone(),false).unwrap();
+    parent.thread_group.nt_default_desktop.lock().inherit_default(&selected);
     parent.nt_desktop.lock().select(&station,switched,false).unwrap();
     parent.nt_native_thread.lock().request=Some(nt_native_thread::Request{generation:7,output:0x1000,start:0x140001000,
         parameter:0x55,stack_size:65536,suspended:false,child:None});
