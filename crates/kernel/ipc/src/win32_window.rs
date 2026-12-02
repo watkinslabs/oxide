@@ -26,6 +26,9 @@ mod class;
 #[path = "win32_window/control.rs"]
 mod control;
 pub use control::{is_effective_child, menu_of};
+#[path = "win32_window/parent_notify.rs"]
+mod parent_notify;
+pub use parent_notify::{make_wparam, Lifetime, ParentNotify};
 #[path = "win32_window/extra.rs"]
 mod extra;
 pub use extra::{GWLP_HINSTANCE, GWLP_HWNDPARENT, GWLP_ID, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE};
@@ -168,6 +171,7 @@ pub mod hardware;
 pub use cursor::{IDC_ARROW, IDC_IBEAM, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS};
 
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_MOVE: u32 = 0x0003;
 pub const WM_SIZE: u32 = 0x0005;

@@ -1,7 +1,7 @@
 //! Window creation (`31fd`): the reference creation sequence, straight-line on
 //! the synchronous window-procedure call. The window record exists; this runs
 //! WM_NCCREATE, the nonclient calculation, WM_CREATE, the creation-time size
-//! messages and the initial show, and answers the HWND or the convention's
+//! messages, the parent's WM_PARENTNOTIFY and the initial show, and answers the HWND or the convention's
 //! failure after the rejected window is destroyed.
 //!
 //! Module manifest: `create/nccalcsize.rs` — the creation-time `WM_NCCALCSIZE`.
@@ -9,6 +9,7 @@
 use super::*;
 use super::winproc::{self, call_window_proc, CallKind, LParam};
 use super::winproc::cbt::{CbtParam, HCBT_CREATEWND};
+use ipc::win32_window::Lifetime;
 use super::create_lifecycle::{after_create, after_nc_create, serialize_create_struct, CreateTransition};
 
 #[path = "create/nccalcsize.rs"]
@@ -169,6 +170,10 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     if !alive(hwnd) { return failure; }
     // A window created minimized or maximized enters that state now.
     super::show_window::create_min_max_for_current(hwnd);
+    if !alive(hwnd) { return failure; }
+    // A child's parent hears of it once it is positioned and before it is
+    // shown; the parent's procedure may destroy it.
+    super::parent_notify::notify_for_current(window, Lifetime::Create);
     if !alive(hwnd) { return failure; }
     let style = params.style as u32;
     if style & WS_VISIBLE != 0 {
