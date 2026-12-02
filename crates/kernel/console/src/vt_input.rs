@@ -2,7 +2,7 @@
 // (`static_console::rx_byte` / `flush_input_work`), applied to the keyboard.
 //
 // Keyboard input arrives from device interrupt context on the per-CPU
-// hardirq stack (virtio-input's eventq callback `recv_events`). Running
+// hardirq stack (the input core's fan-out to the `vt::keyboard` handler). Running
 // `n_tty_receive_buf` — with its inline echo into the fbcon glyph renderer and
 // its `wake_all` — from there puts the whole VT pipeline on the same 16 KiB
 // stack whose measured peak is already 14.5 KiB. Linux instead has the VT

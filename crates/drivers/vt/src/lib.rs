@@ -9,9 +9,10 @@
 
 extern crate alloc;
 
+pub mod keyboard;
 pub mod tiocl;
 
-use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use sync::{Spinlock, TaskList as DriverLockClass};
 
 mod uapi;
@@ -20,7 +21,7 @@ pub use uapi::*;
 mod state;
 pub use state::{Error, KResult, VtSlotSnap};
 use state::{
-    fire_signal, fire_switch, owner_alive, VtSlot, ACTIVE_VT, PENDING_SWITCH, SLOTS,
+    fire_signal, fire_switch, owner_alive, VtSlot, ACTIVE_VT, KB_MODE, PENDING_SWITCH, SLOTS,
 };
 pub use state::{set_owner_alive_hook, set_signal_hook, set_switch_hook};
 #[cfg(test)]
@@ -28,7 +29,7 @@ use state::{ON_SWITCH, OWNER_ALIVE};
 
 mod runtime;
 pub use runtime::{
-    activate, active, blank, disallocate, get_state, init, lock_switch, openqry, reldisp,
+    activate, active, blank, disallocate, get_state, init, kb_mode, lock_switch, openqry, reldisp,
     resize, scrolldelta, set_kb_mode, set_kd_mode, set_leds, set_vt_mode, slot, unblank,
 };
 

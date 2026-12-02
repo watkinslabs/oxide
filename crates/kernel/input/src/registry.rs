@@ -183,6 +183,13 @@ pub fn set_native_key_hook(hook: Option<NativeKeyHook>) {
     *NATIVE_KEY_HOOK.lock() = hook;
 }
 
+/// True while the NT foreground keyboard sink owns key delivery. The VT
+/// keyboard keeps system controls but queues no text while it is installed.
+/// # C: O(1)
+pub fn native_key_sink_installed() -> bool {
+    NATIVE_KEY_HOOK.lock().is_some()
+}
+
 /// Install the optional NT relative-pointer sink.
 /// # C: O(1)
 pub fn set_native_rel_hook(hook: Option<NativeRelHook>) {
@@ -279,7 +286,7 @@ pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32)
     let native_mouse = ((ev_type == crate::EV_KEY && code >= crate::BTN_LEFT) || ev_type == crate::EV_REL)
         .then_some((ev_type, code, accepted.value));
     if let Some(values) = dev.stage_accepted(ev_type, code, accepted) {
-        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        dispatch_values(dev, &values);
         crate::repeat::accepted_packet(handle, dev, &values);
         dev.recycle_report(values);
     }
@@ -295,16 +302,14 @@ pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32)
     true
 }
 
-/// # C: O(packet callback)
-pub(crate) fn dispatch_values(
-    id: u32,
-    is_pointer: bool,
-    values: &[InputValue],
-) {
+/// Flush one packet to the evdev endpoint, then to every matching handler.
+/// # C: O(packet callback + handlers)
+pub(crate) fn dispatch_values(dev: &VirtioInputDev, values: &[InputValue]) {
     let push = EVDEV_HOOKS.lock().push_packet;
     if let Some(push) = push {
-        push(id, is_pointer, values);
+        push(dev.evdev_id, dev.is_pointer, values);
     }
+    crate::handler::pass_values(dev, values);
 }
 
 /// # C: O(pending input state)
@@ -315,7 +320,7 @@ pub(crate) fn release_state(dev: &mut VirtioInputDev, release_mt: bool) -> Vec<u
     let keys = dev.release_keys_to_pending();
     crate::repeat::cancel(dev);
     if let Some(values) = dev.flush_synthetic_report() {
-        dispatch_values(dev.evdev_id, dev.is_pointer, &values);
+        dispatch_values(dev, &values);
         dev.recycle_report(values);
     }
     keys

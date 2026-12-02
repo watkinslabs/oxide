@@ -1,4 +1,4 @@
-use crate::keymap::{
+use crate::keyboard::keymap::{
     load_text,
     output::Out,
     parse::parse_value_for_tests,

@@ -327,7 +327,7 @@ fn socket_filter_cpu() -> u32 {
 #[inline(never)]
 fn load_keymap() {
     if let Some(blob) = ext4::rootfs::read_file(b"/etc/keymap") {
-        match drv_virtio_input::keymap::load_text(&blob) {
+        match vt::keyboard::keymap::load_text(&blob) {
             Ok(_name) => { debug_boot! {
                 klog::write_raw(b"[INFO]  keymap loaded: ");
                 klog::write_raw(_name.as_bytes());

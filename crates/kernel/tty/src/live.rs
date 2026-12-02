@@ -34,8 +34,8 @@ pub fn set_kbd_sink(f: fn(u8)) {
     KBD_SINK.store(f as *mut (), Ordering::Release);
 }
 
-/// Public input entry point. virtio-input (keyboard) translates each EV_KEY
-/// press to an ASCII byte and delivers it to the FOREGROUND console's line
+/// Public input entry point. The `vt::keyboard` input handler translates each
+/// EV_KEY press to bytes and delivers them to the FOREGROUND console's line
 /// discipline — the same N_TTY RX path a UART byte takes — so
 /// getty/login/shell on `/dev/console` see keystrokes (cooked + echoed) on the
 /// framebuffer. Dropped before the sink is installed (no keypress can occur
