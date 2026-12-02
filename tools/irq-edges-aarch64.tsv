@@ -35,12 +35,12 @@ oxide_arm_irq_dispatch	drv_virtio_net::modern::config_changed
 oxide_arm_irq_dispatch	drv_virtio_blk::modern::state::wake_completions
 oxide_arm_irq_dispatch	drv_virtio_snd::event::raise_event
 oxide_arm_irq_dispatch	drv_virtio_vsock::registry::raise_rx
-oxide_arm_irq_dispatch	drv_virtio_input::drain::queue::raise_drain
+oxide_arm_irq_dispatch	drv_virtio_input::drain::irq::recv_events
+oxide_arm_irq_dispatch	drv_virtio_input::drain::irq::recv_status
 oxide_arm_irq_dispatch	drv_ahci::irq::hard_handler
 oxide_arm_irq_dispatch	modules::linux_irq::linux_irq_dispatch
 oxide_arm_irq_dispatch	kmain::kmain::hooks::tick_poll_combined
 softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>	fbcon::kernel::shared::flush_softirq
-softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>	drv_virtio_input::drain::queue::drain_softirq
 softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>	net::backlog::action::net_rx_action
 softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>	drv_virtio_vsock::registry::rx_drain_softirq
 softirq::run_pending_mode::<sched::bh::SchedHandlerAccounting>	drv_virtio_snd::event::event_softirq
