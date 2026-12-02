@@ -24,6 +24,26 @@ impl Retained {
         Ok(Self { width, height, pixels, held: crate::coverage::Coverage::default() })
     }
 
+    /// Reallocate at a new extent, keeping every pixel the old and new extents
+    /// share at its north-west-anchored position, as the display keeps a
+    /// resized window's surviving pixels. What the surface held there it still
+    /// holds; the rest of the new extent is unknown until a frame covers it.
+    /// # C: O(width * height)
+    pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), TransportError> {
+        if (width, height) == (self.width, self.height) { return Ok(()); }
+        let mut next = Self::new(width, height)?;
+        let (row, rows) = (self.width.min(width) as usize, self.height.min(height) as usize);
+        for y in 0..rows {
+            let source = self.run(y, 0, row).ok_or(TransportError::InvalidFrame)?;
+            let start = y * width as usize;
+            next.pixels.get_mut(start..start + row).ok_or(TransportError::InvalidFrame)?.copy_from_slice(source);
+        }
+        next.held = core::mem::take(&mut self.held);
+        next.held.clip(Rect { left: 0, top: 0, right: row as i32, bottom: rows as i32 });
+        *self = next;
+        Ok(())
+    }
+
     /// Whether the surface holds every pixel of `rect` - whether a frame has
     /// covered all of it. A surface asked for pixels it was never given
     /// answers with storage, not with the window: restoring that over an

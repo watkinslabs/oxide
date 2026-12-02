@@ -26,7 +26,7 @@ pub use keyboard::{evdev_x11_scan, key_flags, key_lparam, keysym_to_vk, state_ut
 pub use readiness::{parse_args, publish_then_notify, Options, UsageError, READY_TOKEN};
 pub use protocol::{BridgeCommand, BridgeEvent, Frame, Inbound, InputEvent, NativeTransport, StreamTransport, TransportError};
 pub use managed::{at_creation, Managed};
-pub use extent::{notified as notified_extent, surface_survives};
+pub use extent::notified as notified_extent;
 pub use x11::{Backend, BackendError, Xid};
 pub use bridge::{describe, run, Bridge};
 pub use eventloop::{wait_readable, EventSource, WAIT_FOREVER};

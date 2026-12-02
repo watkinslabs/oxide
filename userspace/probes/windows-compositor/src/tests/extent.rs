@@ -1,4 +1,4 @@
-use super::{fit, notified, surface_survives};
+use super::{fit, notified};
 use crate::{protocol::Frame, Rect};
 use syscall::nt_compositor::MAX_DIMENSION;
 
@@ -20,13 +20,6 @@ fn a_size_no_window_can_have_is_not_adopted() {
     assert_eq!(notified((128, 128), (MAX_DIMENSION + 1, 64)), None);
     assert_eq!(notified((128, 128), (96, MAX_DIMENSION + 1)), None);
     assert_eq!(notified((128, 128), (MAX_DIMENSION, MAX_DIMENSION)), Some((MAX_DIMENSION, MAX_DIMENSION)));
-}
-
-#[test]
-fn a_surface_only_survives_the_extent_it_was_captured_for() {
-    assert!(surface_survives((96, 64), (96, 64)));
-    assert!(!surface_survives((128, 128), (96, 64)));
-    assert!(!surface_survives((96, 64), (96, 65)));
 }
 
 #[test]

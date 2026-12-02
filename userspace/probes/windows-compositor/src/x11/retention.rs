@@ -1,6 +1,18 @@
 //! Retained images follow drawing into native descendants, without replaying
 //! an ancestor's older pixels over independently painted child windows.
-use super::{Backend,BackendError,Frame,Rect};
+use super::{Backend,BackendError,Frame,Rect,Window};
+
+/// The one place a window's extent changes. Its retained surface follows at
+/// once, keeping the pixels both extents share, so an exposure between the
+/// resize and the window's next frame is answered from what the window last
+/// drew instead of leaving the display's background fill on screen. An empty
+/// extent, or one too large to retain, keeps nothing: the window repaints.
+/// # C: O(width * height)
+pub(super) fn set_extent(window:&mut Window,width:u32,height:u32){
+    (window.width,window.height)=(width,height);
+    if width==0||height==0{window.surface=None;return;}
+    if window.surface.as_mut().is_some_and(|s|s.resize(width,height).is_err()){window.surface=None;}
+}
 
 impl Backend {
     /// Prepare every affected native image before changing retained pixels.
@@ -21,8 +33,9 @@ impl Backend {
 
     fn prepare_surface(&mut self,hwnd:u32,width:u32,height:u32)->Result<(),BackendError>{
         let window=self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?;
-        if !window.surface.as_ref().is_some_and(|s|(s.width,s.height)==(width,height)){
-            window.surface=Some(crate::retained::Retained::new(width,height).map_err(BackendError::Transport)?);
+        match window.surface.as_mut(){
+            Some(surface)=>surface.resize(width,height).map_err(BackendError::Transport)?,
+            None=>window.surface=Some(crate::retained::Retained::new(width,height).map_err(BackendError::Transport)?),
         }
         Ok(())
     }
