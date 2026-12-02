@@ -9,7 +9,7 @@ use ipc::win32_window::WinProcSlot;
 use crate::nt_user_callback::{sync, NT_USER_CALL_WIN_PROC, NT_USER_CALL_WINDOWS_HOOK};
 use super::hook::{self, HookCall};
 use super::cbt::{self, CbtParam};
-use ipc::win32_hook::WH_CBT;
+use ipc::win32_hook::{WH_CBT, WH_MSGFILTER, WH_SYSMSGFILTER};
 use super::memory::{LParam, Memory, View};
 use super::pack::{self, Extra, Packed};
 use super::params::{self, Params, Proc};
@@ -122,12 +122,7 @@ pub(crate) fn call_cbt(code: i32, wparam: u64, param: CbtParam<'_>) -> bool {
         prev_unicode: true, next_unicode: first.unicode, module: &first.module };
     let result = match param {
         CbtParam::Value(lparam) => { call.lparam = lparam; call_hook(&call, &[], &[]) }
-        CbtParam::Record(record) => {
-            // One byte past the record shows a longer reply as one.
-            let (result, reply) = hook_callback(&call, record, &[], record.len() + 1);
-            if cbt::record_returned(LRESULT_BYTES + reply.len(), record.len()) { record.copy_from_slice(&reply); }
-            result
-        }
+        CbtParam::Record(record) => record_callback(&call, record),
         CbtParam::Create(create_struct) => {
             let (mut mem, lparam) = View::new(User, LParam::Kernel(create_struct));
             let packed = message_size(&mut mem, WM_CREATE, 0, lparam, true, false, |_| 0)
@@ -137,6 +132,32 @@ pub(crate) fn call_cbt(code: i32, wparam: u64, param: CbtParam<'_>) -> bool {
     };
     crate::nt_window::hook_finish_chain(lease);
     cbt::vetoed(result)
+}
+
+/// Run one hook whose lParam is `record`, copying the record back when the
+/// reply returns it whole. # C: O(payload) plus the callback; # Sleeps: yes
+fn record_callback(call: &HookCall<'_>, record: &mut [u8]) -> u64 {
+    // One byte past the record shows a longer reply as one.
+    let (result, reply) = hook_callback(call, record, &[], record.len() + 1);
+    if cbt::record_returned(LRESULT_BYTES + reply.len(), record.len()) { record.copy_from_slice(&reply); }
+    result
+}
+
+/// `NtUserCallMsgFilter`: the `WH_SYSMSGFILTER` chain, then the
+/// `WH_MSGFILTER` chain, each offered the `MSG` record with `code`; a nonzero
+/// answer consumes the message. The record is copied back from each reply.
+/// # C: O(N_hooks + payload) plus the callbacks; # Sleeps: yes
+/// # Ctx: NT syscall work fn, no GUI lock held
+pub(crate) fn call_msg_filter(code: i32, record: &mut [u8]) -> bool {
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
+    [WH_SYSMSGFILTER, WH_MSGFILTER].into_iter().any(|id| {
+        let Some((first, lease)) = crate::nt_window::hook_start_chain(id, caller(&task)) else { return false; };
+        let call = HookCall { proc: first.proc_address, handle: first.handle as u64, id, code, wparam: 0, lparam: 0,
+            prev_unicode: true, next_unicode: first.unicode, module: &first.module };
+        let result = record_callback(&call, record);
+        crate::nt_window::hook_finish_chain(lease);
+        result != 0
+    })
 }
 
 /// One procedure hook (`WH_CALLWNDPROC`/`RET`): the first hook of the

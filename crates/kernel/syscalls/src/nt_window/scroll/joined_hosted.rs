@@ -51,6 +51,8 @@ thread_local! {
     static CARET_SNAPSHOTS:RefCell<Vec<syscall::nt_compositor::caret::Snapshot>>=const{RefCell::new(Vec::new())};
     static CARET_CALLS:RefCell<Vec<(u64,bool)>>=const{RefCell::new(Vec::new())};
     static TRACK_CALLS:RefCell<Vec<(u64,u32,u64)>>=const{RefCell::new(Vec::new())};
+    static EVENTS:RefCell<Vec<(u32,u64,i32)>>=const{RefCell::new(Vec::new())};
+    static RECORD_SENDS:RefCell<Vec<(u64,u32,u64,[u8;40])>>=const{RefCell::new(Vec::new())};
 }
 
 // `setup` replaces the hosted GUI vector, while CURRENT is thread-local. A
@@ -141,6 +143,13 @@ pub mod nt_window {
             crate::SEND_CALLS.with(|calls|calls.borrow_mut().push((hwnd,message,wparam,lparam)));
             crate::SEND_RESULT.with(|result|result.get())
         }
+        pub(crate) const RECORD_BYTES:usize=40;
+        /// A send whose lParam is a record it owns; the record is what the procedure reads.
+        pub fn send_record_current(hwnd:u64,message:u32,wparam:u64,record:[u8;RECORD_BYTES])->Result<u64,()> {
+            assert!(super::GUI.0.try_lock().is_ok());
+            crate::RECORD_SENDS.with(|calls|calls.borrow_mut().push((hwnd,message,wparam,record)));
+            Ok(crate::SEND_RESULT.with(|result|result.get()))
+        }
     }
 
     pub mod position {
@@ -181,6 +190,7 @@ pub mod nt_window {
         #[path = "control_draw.rs"] pub(crate) mod control_draw;
         #[path = "control_refresh.rs"] pub(crate) mod control_refresh;
         #[path = "control_proc.rs"] pub(crate) mod control_proc;
+        #[path = "control_set.rs"] pub(crate) mod control_set;
         pub(crate) mod control_paint {
             pub(crate) fn for_current(_:u64,_:u64)->u64 { panic!("control paint outside input fixture") }
         }
@@ -209,6 +219,12 @@ pub mod nt_window {
 }
 
 pub mod nt_wine_window {
+    pub mod hook_raw { pub mod kernel {
+        pub fn notify_object_event(event:u32,hwnd:u64,object:i32){
+            assert!(crate::nt_window::GUI.0.try_lock().is_ok());
+            crate::EVENTS.with(|events|events.borrow_mut().push((event,hwnd,object)));
+        }
+    }}
     pub mod cursor_raw {
         pub enum SetCursorStep {OemCursor{id:u32,beep:bool}}
         pub fn apply_default_step(step:SetCursorStep)->u64 {
@@ -256,6 +272,7 @@ fn current(group: &Arc<thread_group::ThreadGroup>, tid: u64) {
     refresh_hosted::reset();
     CARET_CALLS.with(|calls|calls.borrow_mut().clear());CARET_SNAPSHOTS.with(|snapshots|snapshots.borrow_mut().clear());
     TRACK_CALLS.with(|calls|calls.borrow_mut().clear());
+    EVENTS.with(|events|events.borrow_mut().clear());RECORD_SENDS.with(|calls|calls.borrow_mut().clear());
 }
 
 fn setup() -> (Arc<thread_group::ThreadGroup>, u64) { setup_with_style(false) }
@@ -300,6 +317,7 @@ fn joined_visible_scroll_runs_raw_state_frame_change_then_raster_and_saved_resul
     assert!(POSITION_BODY.with(|b| b.borrow().is_none()), "the frame change ran its procedures");
     RASTER.with(|r| { let calls = r.borrow(); assert_eq!(calls.len(), 1);
         assert_eq!((calls[0].0, calls[0].1), (hwnd, win32_window::SB_VERT)); assert!(calls[0].3, "interior repaint"); });
+    assert!(EVENTS.with(|e| e.borrow().is_empty()), "a bar the frame change showed announces nothing");
 }
 
 #[test]
@@ -380,6 +398,8 @@ fn unchanged_redraw_and_arrow_only_refresh_reach_the_real_action_sink() {
     RASTER.with(|r| { let calls = r.borrow(); assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].2.flags, win32_window::ESB_ENABLE_BOTH); assert!(!calls[0].3); });
     assert_eq!(POSITION_CALLS.with(|c| c.get()), 0);
+    // Only the redrawn call announced a value change, for the vertical bar.
+    assert_eq!(EVENTS.with(|e| e.borrow().clone()), vec![(0x800e, hwnd, -5)]);
 }
 
 #[path="tests/bar_visibility.rs"] mod bar_visibility;
@@ -391,3 +411,4 @@ fn unchanged_redraw_and_arrow_only_refresh_reach_the_real_action_sink() {
 
 #[path="tests/control_focus.rs"]mod control_focus;
 #[path="tests/control_track.rs"]mod control_track;
+#[path="tests/control_set.rs"]mod control_set;

@@ -100,5 +100,17 @@ pub(crate) fn set_scroll_info_for_current(
     // A bar moving into or out of the frame changes the frame first; the
     // interior repaint and the saved result follow it inline (`31fd`).
     if !consume_actions(hooks, hwnd, bar, info_address, redraw, outcome) { return 0; }
+    // A redrawn bar that stayed in the frame announces its new value while
+    // its style still shows it; a bar that moved was repainted by the frame change.
+    if redraw && !outcome.action.show && !outcome.action.hide && styled(&group, window, bar) {
+        let object = if bar == win32_window::SB_HORZ { super::bar_raw::OBJID_HSCROLL } else { super::bar_raw::OBJID_VSCROLL };
+        crate::nt_wine_window::hook_raw::kernel::notify_object_event(super::proc_abi::EVENT_OBJECT_VALUECHANGE, hwnd, object);
+    }
     outcome.result as i64 as u64
+}
+
+/// Whether the window's style still shows this standard bar. # C: O(processes + windows)
+fn styled(group: &Arc<sched::thread_group::ThreadGroup>, window: WindowId, bar: i32) -> bool {
+    let entries = GUI.lock();
+    entry_index(&entries, group).is_some_and(|index| entries[index].state.owned_scroll_state(window, bar).is_ok_and(|state| state.visible))
 }

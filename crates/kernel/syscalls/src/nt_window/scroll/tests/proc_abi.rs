@@ -40,3 +40,22 @@ fn creation_alignment_retains_opposite_edge_and_top_left_takes_precedence() {
             Some(WindowRect { left: 62, top: 191, ..rect }));
     }
 }
+
+#[test]
+fn setter_decisions_follow_the_control_contract() {
+    use ipc::win32_window::{ESB_DISABLE_BOTH, ESB_DISABLE_LTUP, ESB_ENABLE_BOTH, SIF_DISABLENOSCROLL, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_RETURNPREV};
+    assert_eq!(get_object((-12i64) as u64), Some(0x1000a));
+    assert_eq!(get_object(0xffff_fff4), Some(0x1000a));
+    assert_eq!(get_object((-4i64) as u64), None);
+    assert_eq!(range_result(5, 5), 0);
+    assert_eq!(range_result(-7, 3), (-7i64) as u64);
+    let info = set_pos_info(0xffff_ffff);
+    assert_eq!((info.cb_size, info.mask, info.pos), (28, SIF_POS | SIF_RETURNPREV, -1));
+    assert_eq!(control_enable(SIF_RANGE, true, true, ESB_ENABLE_BOTH), Some(true));
+    assert_eq!(control_enable(SIF_PAGE, true, true, ESB_DISABLE_BOTH), Some(false));
+    assert_eq!(control_enable(SIF_DISABLENOSCROLL, true, true, ESB_DISABLE_BOTH), None, "no SIF_ALL bit leaves the state alone");
+    assert_eq!(control_enable(SIF_POS, true, true, ESB_DISABLE_BOTH), None);
+    assert_eq!(control_enable(SIF_RANGE, false, true, ESB_DISABLE_BOTH), None);
+    assert_eq!(control_enable(SIF_RANGE, true, false, ESB_DISABLE_BOTH), None);
+    assert_eq!(control_enable(SIF_RANGE, true, true, ESB_DISABLE_LTUP), None);
+}

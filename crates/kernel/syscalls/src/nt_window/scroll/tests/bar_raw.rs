@@ -66,3 +66,17 @@ fn a_control_takes_its_windows_enabled_state_only_from_a_whole_bar_request() {
     assert_eq!(control_window_enabled(SB_CTL, ESB_DISABLE_LTUP), None);
     assert_eq!(control_window_enabled(SB_VERT, 0), None);
 }
+
+#[test]
+fn the_info_record_lays_out_rectangle_thumb_and_states() {
+    use ipc::win32_window::scroll_info::ScrollBarInfo;
+    use ipc::win32_window::WindowRect;
+    let info = ScrollBarInfo { rect: WindowRect { left: 1, top: 2, right: 3, bottom: 4 }, thumb_size: 5, thumb_top: 6, thumb_bottom: 11,
+        states: [0x8000, 1, 8, 0, 0x10000, 0] };
+    let bytes = encode_info(info);
+    let word = |index: usize| u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
+    assert_eq!(bytes.len(), 60);
+    assert_eq!((0..15).map(word).collect::<std::vec::Vec<_>>(), [60, 1, 2, 3, 4, 5, 6, 11, 0, 0x8000, 1, 8, 0, 0x10000, 0]);
+    assert!(info_size_valid(60));
+    assert!(!info_size_valid(56));
+}

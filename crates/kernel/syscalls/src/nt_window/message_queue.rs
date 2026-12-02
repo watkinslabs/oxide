@@ -13,8 +13,6 @@ pub(crate) use live::route;
 #[path = "message_queue/wait_live.rs"]
 mod wait_live;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use wait_live::msg_wait;
-#[cfg(target_os = "oxide-kernel")]
 #[path = "message_queue/modal_live.rs"]
 pub(crate) mod modal_live;
 #[cfg(target_os = "oxide-kernel")]

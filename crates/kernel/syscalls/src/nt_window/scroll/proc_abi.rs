@@ -55,9 +55,44 @@ pub(crate) fn draw_record(hwnd: u64, dc: u64, rect: Rect, layout: ScrollLayout, 
     bytes
 }
 
-/// Reserved scrollbar messages return zero; the remaining procedure cases are KI-0885.
+/// Reserved scrollbar messages return zero.
 pub(crate) const RESERVED_MESSAGES: &[u32] = &[0xe5, 0xe7, 0xe8, 0xec, 0xed, 0xee, 0xef];
-pub(crate) const PENDING_MESSAGES: &[u32] = &[0x3d, 0xe0, 0xe2, 0xe4, 0xe6, 0xe9, 0xeb];
+pub(crate) const WM_GETOBJECT: u32 = 0x3d;
+pub(crate) const SBM_SETPOS: u32 = 0xe0;
+pub(crate) const SBM_SETRANGE: u32 = 0xe2;
+pub(crate) const SBM_ENABLE_ARROWS: u32 = 0xe4;
+pub(crate) const SBM_SETRANGEREDRAW: u32 = 0xe6;
+pub(crate) const SBM_SETSCROLLINFO: u32 = 0xe9;
+pub(crate) const SBM_GETSCROLLBARINFO: u32 = 0xeb;
+/// `OBJID_QUERYCLASSNAMEIDX` and the class index a scrollbar answers it with.
+pub(crate) const OBJID_QUERYCLASSNAMEIDX: i32 = -12;
+pub(crate) const SCROLLBAR_CLASS_INDEX: u64 = 0x1000a;
+pub(crate) const EVENT_OBJECT_VALUECHANGE: u32 = 0x800e;
+
+/// A scrollbar names its class to the accessibility query; anything else is
+/// the default procedure's. # C: O(1)
+pub(crate) const fn get_object(lparam: u64) -> Option<u64> {
+    if lparam as i32 == OBJID_QUERYCLASSNAMEIDX { Some(SCROLLBAR_CLASS_INDEX) } else { None }
+}
+
+/// SBM_SETRANGE answers the previous position only when the range moved it,
+/// which storing the endpoints alone never does. # C: O(1)
+pub(crate) const fn range_result(old: i32, new: i32) -> u64 { if old != new { old as i64 as u64 } else { 0 } }
+
+/// SBM_SETPOS: the `SCROLLINFO` it hands SetScrollInfo, setting the position
+/// and asking for the previous one back. # C: O(1)
+pub(crate) fn set_pos_info(pos: u64) -> ipc::win32_window::ScrollInfo {
+    use ipc::win32_window::{SIF_POS, SIF_RETURNPREV, SCROLLINFO_BYTES};
+    ipc::win32_window::ScrollInfo { cb_size: SCROLLINFO_BYTES as u32, mask: SIF_POS | SIF_RETURNPREV, min: 0, max: 0, page: 0, pos: pos as i32, track_pos: 0 }
+}
+
+/// A redrawn, visible control whose range or page decided its arrows to be
+/// both on or both off enables or disables its window to match. # C: O(1)
+pub(crate) const fn control_enable(mask: u32, redraw: bool, visible: bool, flags: u32) -> Option<bool> {
+    use ipc::win32_window::{SIF_ALL, SIF_RANGE, SIF_PAGE, SIF_DISABLENOSCROLL, ESB_ENABLE_BOTH, ESB_DISABLE_BOTH};
+    if mask & SIF_ALL == 0 || mask & (SIF_RANGE | SIF_PAGE | SIF_DISABLENOSCROLL) == 0 || !redraw || !visible { return None; }
+    match flags { ESB_ENABLE_BOTH => Some(true), ESB_DISABLE_BOTH => Some(false), _ => None }
+}
 
 /// Creation alignment is in parent-client coordinates and requests no move without an alignment bit.
 /// # C: O(1)

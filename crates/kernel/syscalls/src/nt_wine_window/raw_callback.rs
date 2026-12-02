@@ -25,7 +25,17 @@ pub(super) fn dispatch_message(pointer: u64) -> u64 {
         klog::write_hex_u64(message as u64);
         klog::write_raw(b"\n");
     }
+    dispatch_retrieved(hwnd, message, wparam, lparam)
+}
+
+/// DispatchMessage of one retrieved message, the ordinal's and every kernel
+/// modal loop's: a timer procedure, the system timers the window manager
+/// owns, else the window procedure. # C: O(processes + windows) plus the procedure; # Sleeps: yes
+pub(crate) fn dispatch_retrieved(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> u64 {
     if !ipc::win32_window::dispatches_to_window_proc(message) { return STATUS_SUCCESS; }
+    if message == ipc::win32_window::WM_SYSTIMER {
+        if let Some(result) = super::input_raw::kernel::dispatch_system_timer(hwnd, wparam) { return result; }
+    }
     if message == WM_TIMER as u32 && lparam != 0 {
         let tick_ms = timekeeper::monotonic_ns().saturating_div(1_000_000);
         return crate::nt_window::winproc::call_timer_proc(hwnd, lparam, wparam, tick_ms);

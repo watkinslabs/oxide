@@ -72,7 +72,7 @@ fn end_paint_retains_offset_damage_then_nonclient_keeps_every_client_pixel() {
     for (index, pixel) in before.iter().enumerate() { assert_eq!(*pixel, if index == 9 { NEW } else { OLD }); }
     let colors = ScrollColors { face: 1, highlight: 2, light: 3, shadow: 4, dark_shadow: 5, text: 6, window: 7, track: 8 };
     let context = scroll_adapter::NonclientScrollContext { window: region(0, 0, 4, 4), client: CLIENT,
-        style: 0x0020_0000, ex_style: 0, metrics: ScrollMetrics { arrow_size: 1, dpi: 96 }, colors, pressed: ScrollPart::None };
+        style: 0x0020_0000, ex_style: 0, metrics: ScrollMetrics { arrow_size: 1, dpi: 96 }, colors, pressed: ScrollPart::None, dragged: None };
     let scroll = ScrollState { visible: true, max: 99, page: 10, ..ScrollState::new() };
     assert_eq!(scroll_adapter::render(&mut state.gdi, HWND as u32, SB_VERT, scroll, context),
         Ok((backing, ScrollDrawOutcome::Painted(Rect { left: 3, top: 1, right: 4, bottom: 4 }))));
