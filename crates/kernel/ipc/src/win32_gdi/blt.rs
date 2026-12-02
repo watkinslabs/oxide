@@ -175,3 +175,7 @@ pub(super) fn bounding(points: &[(i32, i32)]) -> Rect {
 #[cfg(test)]
 #[path = "tests/blt.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/blt_icon.rs"]
+mod icon_tests;

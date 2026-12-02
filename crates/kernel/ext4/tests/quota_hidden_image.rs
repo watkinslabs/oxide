@@ -327,6 +327,7 @@ fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     vfs::quota_setquota(&sb, qid, want).expect("setquota");
     vfs::quota_sync(&sb, vfs::QuotaType::Project).expect("sync quota");
     vfs::quota_off(&sb, vfs::QuotaType::Project).expect("quota_off");
+    assert!(sb.deactivate_super(), "final active release unmounts first filesystem");
     drop(sb); drop(m);
 
     let (_m2, sb2) = mount_result(disk.clone()).expect("remount hidden quota");
@@ -346,6 +347,7 @@ fn hidden_project_quota_inserts_new_qtree_record_and_reloads() {
     vfs::quota_setquota(&sb2, qid, MemDqblk::new()).expect("clear quota");
     vfs::quota_sync(&sb2, vfs::QuotaType::Project).expect("sync clear");
     vfs::quota_off(&sb2, vfs::QuotaType::Project).expect("quota_off clear");
+    assert!(sb2.deactivate_super(), "final active release unmounts second filesystem");
     drop((sb2, _m2));
 
     let (_m3, sb3) = mount_result(disk.clone()).expect("final hidden quota remount");

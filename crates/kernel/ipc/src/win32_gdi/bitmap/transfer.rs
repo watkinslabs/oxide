@@ -1,13 +1,21 @@
 //! Device-independent image transfers: rows in, rows out, and rows drawn
 //! straight onto a device context; 31fk§4.
 use alloc::vec::Vec;
-use super::{DibHeader, GdiError, GdiManager, Rgb, dib_stride, pixels, resolve, encode};
+use super::{DibHeader, GdiError, GdiManager, Rgb, BI_BITFIELDS, default_masks, dib_stride, pixels, resolve, encode};
 use super::super::{BltCoords, SharedDcColors, StretchMode};
 
 /// One caller image: a header, its colour resolution and its stored bits.
 pub struct DibImage<'a> { pub header: &'a DibHeader, pub table: &'a [Rgb], pub masks: [u32; 3], pub bits: &'a [u8] }
 
-impl DibImage<'_> {
+impl<'a> DibImage<'a> {
+    /// Only a bitfield header carries its own channel masks; every other
+    /// direct-colour image decodes through its depth's fixed layout, 8-8-8 for
+    /// 24 and 32 bits and 5-5-5 for 16. # C: O(1)
+    pub fn new(header: &'a DibHeader, table: &'a [Rgb], masks: [u32; 3], bits: &'a [u8]) -> Self {
+        let masks = if header.compression == BI_BITFIELDS { masks } else { default_masks(u32::from(header.bit_count)) };
+        Self { header, table, masks, bits }
+    }
+
     fn stride(&self) -> Option<i32> { dib_stride(self.header.width, u32::from(self.header.bit_count)) }
 
     /// XRGB colour at one display position, where row zero is the top row
@@ -50,7 +58,7 @@ impl GdiManager {
     /// the request named. # C: O(rows*width)
     pub fn put_dib_rows(&mut self, handle: u32, header: &DibHeader, table: &[Rgb], masks: [u32; 3],
         bits: &[u8], start: u32, lines: u32) -> Result<u32, GdiError> {
-        let image = DibImage { header, table, masks, bits };
+        let image = DibImage::new(header, table, masks, bits);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap_mut(handle)?;
@@ -70,7 +78,7 @@ impl GdiManager {
     /// request named. # C: O(rows*width)
     pub fn take_dib_rows(&self, handle: u32, header: &DibHeader, table: &[Rgb], masks: [u32; 3],
         out: &mut [u8], start: u32, lines: u32) -> Result<u32, GdiError> {
-        let image = DibImage { header, table, masks, bits: &[] };
+        let image = DibImage::new(header, table, masks, &[]);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap(handle)?;
@@ -106,7 +114,7 @@ impl GdiManager {
     pub fn draw_dib(&mut self, dc: u32, dst: BltCoords, src: BltCoords, header: &DibHeader, table: &[Rgb],
         masks: [u32; 3], bits: &[u8], start: u32, lines: u32, code: u32, colors: SharedDcColors,
         mode: StretchMode) -> Result<u32, GdiError> {
-        let image = DibImage { header, table, masks, bits };
+        let image = DibImage::new(header, table, masks, bits);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let (_, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let count = (header.width as usize).checked_mul(height as usize).ok_or(GdiError::InvalidDimensions)?;
