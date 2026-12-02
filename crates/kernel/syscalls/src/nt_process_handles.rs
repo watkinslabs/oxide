@@ -10,9 +10,7 @@ const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
-pub(crate) const PROCESS_ALL_ACCESS: u32 = 0x001f_0fff;
-pub(crate) const THREAD_ALL_ACCESS: u32 = 0x001f_03ff;
-pub(crate) const SYNCHRONIZE: u32 = 0x0010_0000;
+pub(crate) use crate::nt_access::{PROCESS_ALL_ACCESS, SYNCHRONIZE, THREAD_ALL_ACCESS};
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
 pub(crate) const PROCESS_VM_OPERATION: u32 = 0x0000_0008;
@@ -71,8 +69,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             (handle, desired_access, attributes, client_id, true),
         _ => return None,
     };
-    if desired_access & !(if thread { THREAD_ALL_ACCESS } else { PROCESS_ALL_ACCESS }) != 0
-        || !valid_object_attributes(attributes) { return Some(STATUS_INVALID_PARAMETER); }
+    let all_access = if thread { THREAD_ALL_ACCESS } else { PROCESS_ALL_ACCESS };
+    let Some(access) = crate::nt_process_policy::process_granted_access(desired_access, all_access, SYNCHRONIZE)
+        .filter(|_| valid_object_attributes(attributes)) else { return Some(STATUS_INVALID_PARAMETER); };
     let process_id = match uaccess::get_user_u64(client_id.as_u64()) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
     let Some(thread_id_address) = client_id.as_u64().checked_add(8) else { return Some(STATUS_INVALID_PARAMETER); };
     let thread_id = match uaccess::get_user_u64(thread_id_address) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
@@ -99,12 +98,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     }
     if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
     let object = if thread { table.new_thread(task) } else { table.new_process(task) };
-    let access = if thread { desired_access | SYNCHRONIZE } else {
-        let Some(access) = crate::nt_process_policy::process_granted_access(desired_access, PROCESS_ALL_ACCESS, SYNCHRONIZE) else {
-            return Some(STATUS_INVALID_PARAMETER);
-        };
-        access
-    };
     let Some(native) = table.insert(object, access) else { return Some(STATUS_NO_MEMORY); };
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
         let _ = table.close(native);
