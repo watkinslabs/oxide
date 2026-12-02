@@ -1318,7 +1318,7 @@ fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHandleTable) ->
     if !crate::nt_object_name::attributes_declare_a_name(read_u32_at(attrs, crate::nt_object_name::ATTRIBUTES_LENGTH).ok()?) { return None; }
     let root = read_u64_at(attrs, crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).ok()?;
     let (_, raw) = object_name(attrs)?;
-    let path = crate::nt_path::normalize_path(&raw)?;
+    let path = crate::nt_path::normalize_path(&crate::nt_file_name_vfs::drive_spelling(raw))?;
     if path.starts_with('/') { return Some(path); }
     if root == 0 { return None; }
     if root > u32::MAX as u64 { return None; }

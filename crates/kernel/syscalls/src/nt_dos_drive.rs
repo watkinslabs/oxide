@@ -7,7 +7,7 @@
 //! every query, never cached beside it.
 
 extern crate alloc;
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 /// VFS directory holding one entry per DOS drive letter.
 pub const DRIVE_ROOT: &str = "/windows";
@@ -106,4 +106,53 @@ pub fn with_dos_links(mut entries: Vec<(String, String)>, roots: &[DriveRoot]) -
 pub fn dos_link_target(path: &str, roots: &[DriveRoot]) -> Option<String> {
     let leaf = path.strip_prefix(sched::nt_object::DOS_DEVICES)?.strip_prefix('\\')?;
     dos_links(roots).into_iter().find(|link| link.name.eq_ignore_ascii_case(leaf)).map(|link| link.target)
+}
+
+/// Drive holding the file at absolute VFS `path` on device `file_dev`.
+/// Walking up from `path`, the first directory that is a drive root names
+/// it, the lowest letter among drives sharing that root; the walk stops at
+/// the first directory on another device, so no volume is crossed.
+/// `directory_device(dir)` answers a directory's device, `None` for a
+/// non-directory or a failed lookup (skipped). # C: O(depth × (drives + lookup))
+pub fn dos_device<D>(path: &str, file_dev: u64, roots: &[DriveRoot], mut directory_device: D) -> Option<u8>
+where D: FnMut(&str) -> Option<u64> {
+    let mut dir = path.trim_end_matches('/');
+    if dir.is_empty() { dir = "/"; }
+    loop {
+        if let Some(dev) = directory_device(dir) {
+            if dev != file_dev { return None; }
+            if let Some(root) = roots.iter().find(|root| root.path == dir) { return Some(root.index); }
+        }
+        dir = match dir.rfind('/') { Some(0) if dir.len() > 1 => "/", Some(at) if at > 0 => &dir[..at], _ => return None };
+    }
+}
+
+/// Object-name prefixes that can reach a volume device: the volume device
+/// names and the volume-GUID links.
+const VOLUME_NAME_PREFIXES: [&str; 4] = ["\\Device\\HarddiskVolume", "\\Device\\Floppy", "\\??\\Volume{", "\\DosDevices\\Volume{"];
+
+/// `raw` after `prefix`, matched without ASCII case. # C: O(prefix)
+fn strip_prefix_ignore_case<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
+    raw.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix)).map(|_| &raw[prefix.len()..])
+}
+
+/// Whether object name `raw` may reach a volume device, so the drive scan
+/// behind `volume_drive_path` is worth running. # C: O(1)
+pub fn names_volume_device(raw: &str) -> bool {
+    VOLUME_NAME_PREFIXES.iter().any(|prefix| strip_prefix_ignore_case(raw, prefix).is_some())
+}
+
+/// Drive spelling (`\??\X:\rest`) of an object name that continues below a
+/// drive's volume device, reached by its device name or a volume-GUID link
+/// (matched without case): the volume's file system parses the rest from
+/// the drive root. `None` when `raw` names no volume or the device itself.
+/// # C: O(drives × name)
+pub fn volume_drive_path(raw: &str, roots: &[DriveRoot]) -> Option<String> {
+    for volume in crate::nt_mount_mgr::volumes(roots) {
+        let guid = volume.guid_link.strip_prefix(crate::nt_mount_mgr::NT_LINK_PREFIX).unwrap_or(&volume.guid_link);
+        let names = [volume.device.clone(), volume.guid_link.clone(), format!("{}{guid}", crate::nt_mount_mgr::DOS_DEVICES_LINK_PREFIX)];
+        let rest = names.iter().find_map(|name| strip_prefix_ignore_case(raw, name).filter(|rest| rest.starts_with('\\')));
+        if let Some(rest) = rest { return Some(format!("{}{}{rest}", crate::nt_mount_mgr::NT_LINK_PREFIX, drive_link_name(volume.index))); }
+    }
+    None
 }

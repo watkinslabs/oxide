@@ -1,6 +1,6 @@
 //! Caller's VFS view for `nt_file_name` and `nt_dos_drive` (the open file's
-//! path and the drive roots, both rendered from the caller's filesystem root)
-//! and the Unix-name file-information reply built on it.
+//! path and the drive roots, both rendered from the caller's filesystem root),
+//! the drive holding an open file, and the Unix-name file-information reply.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -45,6 +45,32 @@ pub(crate) fn drive_roots() -> alloc::vec::Vec<crate::nt_dos_drive::DriveRoot> {
         if dir.inode().file_type() != vfs::FileType::Directory { return None; }
         render(&dir, root.as_ref())
     })
+}
+
+/// Mount-manager record of the drive holding the open file `file` on
+/// device `file_dev` (`nt_dos_drive::dos_device` over the caller's drive
+/// roots); `None` for a file on no drive. `read_root_file` reads one
+/// volume-root file. # C: O(depth × lookup + drives × lookup)
+pub(crate) fn file_drive_info<F>(file: &vfs::File, file_dev: u64, read_root_file: F) -> Option<crate::nt_mount_mgr::DriveInfo>
+where F: FnMut(&str, &str, usize) -> Option<alloc::vec::Vec<u8>> {
+    let path = unix_name(file)?;
+    let roots = drive_roots();
+    let flags = crate::nt_path::windows_lookup_flags();
+    let index = crate::nt_dos_drive::dos_device(&path, file_dev, &roots, |dir| {
+        let found = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, dir, flags).ok()?;
+        (found.inode().file_type() == vfs::FileType::Directory)
+            .then(|| u64::from(vfs::generic_fillattr(found.inode(), &vfs::IDENTITY).dev.raw()))
+    })?;
+    let volume = crate::nt_mount_mgr::drive_volume(index, &roots)?;
+    Some(crate::nt_mount_mgr::drive_info(&volume, read_root_file))
+}
+
+/// Object name `raw` with a name continuing below a volume device respelled
+/// on its drive (`nt_dos_drive::volume_drive_path`); other names unchanged.
+/// # C: O(name), plus the drive scan for a volume name
+pub(crate) fn drive_spelling(raw: String) -> String {
+    if !crate::nt_dos_drive::names_volume_device(&raw) { return raw; }
+    crate::nt_dos_drive::volume_drive_path(&raw, &drive_roots()).unwrap_or(raw)
 }
 
 /// NT object name of the open file `file`. # C: O(depth + drives × lookup)
