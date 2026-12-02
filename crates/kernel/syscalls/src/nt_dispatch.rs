@@ -223,10 +223,6 @@ const NT_CONTEXT_AMD64: u32 = 0x0010_0000;
 const NT_CONTEXT_CONTROL: u32 = 0x0000_0001;
 #[cfg(target_os = "oxide-kernel")]
 const NT_CONTEXT_INTEGER: u32 = 0x0000_0002;
-const JOB_OBJECT_ALL_ACCESS: u32 = 0x001f_001f;
-const JOB_OBJECT_ASSIGN_PROCESS: u32 = 0x0001;
-#[cfg(target_os = "oxide-kernel")]
-const JOB_OBJECT_TERMINATE: u32 = 0x0008;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
 const STATUS_WAIT_0: u64 = 0x0000_0100;
 const WAIT_MULTIPLE_LIMIT: u32 = 64;
@@ -683,19 +679,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         return STATUS_NOT_IMPLEMENTED;
     }
-    if call.service == syscall::nt::NtService::NtIsProcessInJob {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS || call.args.a1 > u32::MAX as u64 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        let table = cur.thread_group.nt_handles();
-        let job = sched::nt_object::NtHandle::from_raw(call.args.a1 as u32);
-        let Some(object) = table.get(job, 0) else {
-            return if table.contains(job) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-        };
-        if object.kind() != sched::nt_object::NtObjectType::Job { return STATUS_INVALID_HANDLE; }
-        return if cur.nt_job_id() == object.id() { 0x0000_0124 } else { 0x0000_0123 };
-    }
     if call.service == syscall::nt::NtService::NtLoadKey {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -863,7 +846,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let Some(target) = crate::nt_directory::read_name(call.args.a3) else { return STATUS_INVALID_PARAMETER; };
         let table = cur.thread_group.nt_handles();
         let object = table.new_symbolic_link(target);
-        let (object, state) = sched::nt_object::publish_symbolic_link(&path, object);
+        let (object, state) = sched::nt_object::publish(&path, object);
         if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
         if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
         let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
@@ -908,7 +891,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
     if let Some(result) = crate::nt_format::dispatch(call) { return result; }
     if let Some(result) = crate::nt_oem::dispatch(call) { return result; }
-    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile | nt::NtService::OpenJobObject | nt::NtService::SetInformationDebugObject) {
+    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile | nt::NtService::SetInformationDebugObject) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         return 0xc000_0002;
@@ -1069,32 +1052,6 @@ fn dispatch_service(call: NtCall) -> u64 {
                 if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
                 sched::live::wake_if_sleeping(&target);
                 STATUS_SUCCESS
-            }
-            NtObjectCall::CreateJob { handle, desired_access, attributes: _ } => {
-                if desired_access & !JOB_OBJECT_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
-                let object = table.new_job();
-                let Some(native) = table.insert(object, desired_access) else { return STATUS_NO_MEMORY; };
-                if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
-                    let _ = table.close(native);
-                    STATUS_INVALID_PARAMETER
-                } else { STATUS_SUCCESS }
-            }
-            NtObjectCall::AssignProcessToJobObject { job, process } => {
-                if process != CURRENT_PROCESS || job > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
-                let native = sched::nt_object::NtHandle::from_raw(job as u32);
-                let Some(object) = table.get(native, JOB_OBJECT_ASSIGN_PROCESS) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Job { return STATUS_INVALID_HANDLE; }
-                cur.set_nt_job_id(object.id());
-                STATUS_SUCCESS
-            }
-            NtObjectCall::TerminateJobObject { job, status } => {
-                if job > u32::MAX as u64 { return STATUS_INVALID_HANDLE; }
-                let native = sched::nt_object::NtHandle::from_raw(job as u32);
-                let Some(object) = table.get(native, JOB_OBJECT_TERMINATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Job { return STATUS_INVALID_HANDLE; }
-                if cur.nt_job_id() != object.id() { return STATUS_SUCCESS; }
-                cur.set_nt_job_id(0);
-                return crate::s060_exit::sys_exit_group(&SyscallArgs { a0: status, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
             }
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
                 if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
@@ -1302,7 +1259,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 if attributes != 0 {
                     let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-                    let (object, state) = sched::nt_object::publish_section(&path, object);
+                    let (object, state) = sched::nt_object::publish(&path, object);
                     if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
                     if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
                     let Some(native) = table.insert(object, desired_access) else { return STATUS_NO_MEMORY; };

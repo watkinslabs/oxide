@@ -32,12 +32,14 @@ pub use namespace::{publish_desktop, publish_window_station, DesktopPublishError
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
 pub use handle::{NtHandle, NtHandleTable};
-pub use job::{NtJob, NtJobLimits};
+pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
+    release_process as release_job_process, JobError, NtJob, NtJobLimits,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::NtMutant;
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
-    lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish_mutant,
-    publish_named_pipe, publish_section, publish_symbolic_link, publish_timer,
+    lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_temporary, resolve_symbolic_links, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
 pub use object::{NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink};

@@ -1,18 +1,16 @@
 # Windows NT `NtTerminateJobObject`
 
 Status: FROZEN
-Date: 2026-08-31
 
-Native selector `122` accepts a native job handle and termination status. The
-handle table validates `JOB_OBJECT_TERMINATE` access and the object type before
-any process state changes.
+Date: 2026-12-01
 
-The current NT job contract permits assignment of the calling process through
-`NtAssignProcessToJobObject`. An empty job terminates successfully without
-affecting the caller. When the caller is assigned to the specified job, the
-service clears the membership marker and enters the canonical Linux
-`exit_group` teardown path with the supplied status. No Linux job-control
-state is repurposed.
+## Contract
 
-The Windows workload and PE machine code remain x86-64-only. AArch64 checks
-cover shared selector and ABI compilation, not Windows execution.
+| Item | Rule |
+|---|---|
+| Service | `NtTerminateJobObject(job, status)`, selector 122; handle needs `JOB_OBJECT_TERMINATE` |
+| Effect | nested jobs first, then each running member: its job accounting is released at once (no exit message from a terminating job; parents report the exit), then the process is killed with `status` latched as its group exit code; the job then signals |
+| Caller inside | the caller is a member like any other and ends with `status` |
+| Kill on close | closing the last handle of a job whose limits carry `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` terminates it with status 0 |
+
+No Linux job-control state is repurposed. Windows PE execution is x86-64 only; AArch64 builds the same shared owner and selector ABI.

@@ -11,11 +11,12 @@ pub(crate) fn slot_address(base: u64, index: u32) -> Option<u64> {
     base.checked_add((index as u64).checked_mul(HANDLE_BYTES)?)
 }
 
-/// Kinds a multi-object wait can name: dispatcher objects, plus process and
-/// thread objects, which signal when their task terminates. # C: O(1)
+/// Kinds a multi-object wait can name: dispatcher objects, process and
+/// thread objects, which signal when their task terminates, and jobs, which
+/// signal when a termination of the job completes. # C: O(1)
 pub(crate) const fn multi_waitable(kind: NtObjectType) -> bool {
     matches!(kind, NtObjectType::Event | NtObjectType::Semaphore | NtObjectType::Mutant
-        | NtObjectType::Timer | NtObjectType::Process | NtObjectType::Thread)
+        | NtObjectType::Timer | NtObjectType::Process | NtObjectType::Thread | NtObjectType::Job)
 }
 
 #[cfg(test)]

@@ -239,7 +239,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             if owned > 1 { STATUS_INVALID_PARAMETER } else {
                 let path = match wine_object_path(args, request_size, &table) { Ok(path) => path, Err(status) => return server_reply(args, status) };
                 let fresh = table.new_mutant((owned != 0).then_some(cur.tid as u64));
-                let (object, state) = match path { Some(path) => sched::nt_object::publish_mutant(&path, fresh), None => (fresh, sched::nt_object::NamedObjectState::Created) };
+                let (object, state) = match path { Some(path) => sched::nt_object::publish(&path, fresh), None => (fresh, sched::nt_object::NamedObjectState::Created) };
                 if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }
                 if state == sched::nt_object::NamedObjectState::ParentMissing { return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND); }
                 let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_NO_MEMORY); };

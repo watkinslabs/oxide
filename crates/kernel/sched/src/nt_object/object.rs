@@ -439,6 +439,9 @@ impl NtEvent {
             waiters: WaitList::new() }
     }
 
+    /// Create a shared event a non-event object signals through. # C: O(1)
+    pub fn new_shared(manual_reset: bool, initial_state: bool) -> Arc<Self> { Arc::new(Self::new(manual_reset, initial_state)) }
+
     /// Set the event and wake eligible waiters. # C: O(N_waiters)
     pub fn set(&self) {
         self.signaled.store(true, Ordering::Release);

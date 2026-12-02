@@ -39,7 +39,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             let object = table.new_timer(timer_type == 0);
             if attributes != 0 {
                 let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return Some(STATUS_INVALID_PARAMETER); };
-                let (object, state) = sched::nt_object::publish_timer(&path, object);
+                let (object, state) = sched::nt_object::publish(&path, object);
                 if state == sched::nt_object::NamedObjectState::TypeMismatch { return Some(STATUS_OBJECT_TYPE_MISMATCH); }
                 if state == sched::nt_object::NamedObjectState::ParentMissing { return Some(STATUS_OBJECT_NAME_NOT_FOUND); }
                 let Some(native) = table.insert(object, granted_access) else { return Some(STATUS_NO_MEMORY); };

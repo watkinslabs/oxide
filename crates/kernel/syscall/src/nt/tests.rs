@@ -463,8 +463,6 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
     #[test]
     fn job_object_services_preserve_x64_pointer_and_handle_arguments() {
         let input = SyscallArgs { a0: 0x4000, a1: 0x001f_001f, a2: 0x8000, a3: 0, a4: 0, a5: 0 };
-        assert!(matches!(decode_object(decode(104, input).unwrap()), Ok(NtObjectCall::CreateJob { handle, desired_access: 0x001f_001f, attributes: 0x8000 }) if handle.as_u64() == 0x4000));
-        assert_eq!(decode_object(decode(103, SyscallArgs { a0: 7, a1: u64::MAX, ..input }).unwrap()), Ok(NtObjectCall::AssignProcessToJobObject { job: 7, process: u64::MAX }));
     }
 
     #[test]

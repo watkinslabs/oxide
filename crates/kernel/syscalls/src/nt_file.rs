@@ -294,7 +294,7 @@ fn native_create_named_pipe(call: NtCall) -> u64 {
         (pipe, sched::nt_object::NamedObjectState::Existing)
     } else {
         let object = table.new_named_pipe(config);
-        let (published, state) = sched::nt_object::publish_named_pipe(&path, object);
+        let (published, state) = sched::nt_object::publish(&path, object);
         if state != sched::nt_object::NamedObjectState::Created { return STATUS_OBJECT_NAME_NOT_FOUND; }
         let Some(pipe) = published.pipe() else { return STATUS_INVALID_HANDLE; };
         (pipe, state)
