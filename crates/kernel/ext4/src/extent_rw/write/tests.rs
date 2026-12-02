@@ -94,3 +94,55 @@ fn failed_write_does_not_free_unused_blocks_from_an_implied_cluster() {
         "an implied cluster is owned by its existing mapping, not rollback");
     assert_eq!(m.check_journal_writable(), Ok(()));
 }
+
+#[test]
+fn dax_extension_allocation_keeps_durable_eof_until_data_completion() {
+    let (m, _) = journal_mount();
+    let ino = m.create_file(2, b"dax-extension", 0o644, 0, 0).unwrap();
+    let bs = u64::from(m.sb.block_size);
+    m.orphan_add(ino).unwrap();
+
+    m.prepare_dax_blocks(ino, 0, 2 * bs).unwrap();
+
+    assert_eq!(m.read_inode(ino).unwrap().size, 0,
+        "allocation before DAX stores must preserve the recovery EOF");
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+}
+
+#[test]
+fn dax_extension_finalizer_publishes_only_the_completed_prefix() {
+    let (m, _) = journal_mount();
+    let ino = m.create_file(2, b"dax-prefix", 0o644, 0, 0).unwrap();
+    let bs = u64::from(m.sb.block_size);
+    m.orphan_add(ino).unwrap();
+    m.prepare_dax_blocks(ino, 0, 3 * bs).unwrap();
+
+    m.finish_dax_extension(ino, 3 * bs, bs).unwrap();
+
+    assert_eq!(m.read_inode(ino).unwrap().size, bs);
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    assert!(m.extent_map(ino).unwrap().iter().all(|&(logical, _, len, _)|
+        u64::from(logical) + u64::from(len) <= 1),
+        "the failed DAX tail remained mapped after prefix publication");
+}
+
+#[test]
+fn failed_dax_extension_finalization_stays_recoverable_at_old_eof() {
+    let (m, disk) = journal_mount();
+    let ino = m.create_file(2, b"dax-recovery", 0o644, 0, 0).unwrap();
+    let bs = u64::from(m.sb.block_size);
+    m.orphan_add(ino).unwrap();
+    m.prepare_dax_blocks(ino, 0, 3 * bs).unwrap();
+    m.fail_next_inode_write_for_tests();
+
+    assert_eq!(m.finish_dax_extension(ino, 3 * bs, bs), Err(crate::MountError::BlockIo));
+    assert_eq!(m.read_inode(ino).unwrap().size, 0);
+    assert_eq!(m.read_sb_last_orphan().unwrap(), ino);
+    drop(m);
+
+    let recovered = crate::Mount::open(disk).unwrap();
+    assert_eq!(recovered.read_inode(ino).unwrap().size, 0);
+    assert_eq!(recovered.read_sb_last_orphan().unwrap(), 0);
+    assert!(recovered.extent_map(ino).unwrap().is_empty(),
+        "mount recovery did not retire the speculative DAX extension");
+}
