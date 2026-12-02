@@ -16,7 +16,7 @@ mod owner;
 use owner::new_entry;
 #[path = "nt_gdi/bitmap.rs"]
 mod bitmap;
-pub(crate) use bitmap::{create_bitmap_for_current, create_pattern_brush_for_current, create_display_dc_for_current, copy_bitmap_for_current};
+pub(crate) use bitmap::{caret_image_for_current, create_bitmap_for_current, create_pattern_brush_for_current, create_display_dc_for_current, copy_bitmap_for_current};
 
 #[path = "nt_gdi/section.rs"]
 mod section;
@@ -84,7 +84,7 @@ pub(crate) use brush::{create_solid_brush_for_current, select_brush_for_current,
 #[path = "nt_gdi/text.rs"]
 mod text;
 pub(crate) use text::{text_snapshot_for_current, text_metrics_for_current,
-    set_text_attribute_for_current, set_text_position_for_current, set_justification_for_current, blend_surface_for_current};
+    set_text_attribute_for_current, set_text_position_for_current, move_viewport_org_for_current, set_justification_for_current, blend_surface_for_current};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;

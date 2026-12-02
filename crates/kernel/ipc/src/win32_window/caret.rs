@@ -2,8 +2,37 @@
 
 use super::WindowId;
 
+use alloc::vec::Vec;
+
+/// Shape a caret inverts with: a white fill, a gray fill (bitmap handle 1),
+/// or the queue's private bitmap copy stamped with the commit that created it.
 #[derive(Copy,Clone,Debug,Eq,PartialEq)]
-pub enum CaretPattern { Solid, Gray }
+pub enum CaretPattern { Solid, Gray, Bitmap { serial: u64 } }
+
+/// XOR value of the white fill an ordinary caret inverts with.
+pub const CARET_SOLID_XOR: u32 = 0x00ff_ffff;
+/// XOR value of the stock gray brush fill a gray caret inverts with.
+pub const CARET_GRAY_XOR: u32 = 0x0080_8080;
+
+/// Private XRGB copy of a caret bitmap, row-major, taken at creation.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CaretImage { pub serial: u64, pub width: i32, pub height: i32, pub pixels: Vec<u32> }
+
+impl CaretPattern {
+    /// XOR value at bitmap-origin offset `(x, y)`; a bitmap pattern needs its
+    /// matching image and answers none outside it. # C: O(1)
+    pub fn xor_at(self, image: Option<&CaretImage>, x: i32, y: i32) -> Option<u32> {
+        match self {
+            Self::Solid => Some(CARET_SOLID_XOR),
+            Self::Gray => Some(CARET_GRAY_XOR),
+            Self::Bitmap { serial } => {
+                let image = image.filter(|image| image.serial == serial)?;
+                if x < 0 || y < 0 || x >= image.width || y >= image.height { return None; }
+                image.pixels.get(y as usize * image.width as usize + x as usize).copied()
+            }
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct CaretState {
@@ -29,7 +58,7 @@ pub struct CaretTransition {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum CaretError { InvalidWindow, WrongThread, NoCaret, NoQueue }
+pub enum CaretError { InvalidWindow, WrongThread, NoCaret, NoQueue, InvalidImage }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct CaretCommit { pub transition: CaretTransition, pub generation: u64 }

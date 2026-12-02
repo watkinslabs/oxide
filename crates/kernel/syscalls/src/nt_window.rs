@@ -123,6 +123,7 @@ pub(crate) use bridge::handle_event as compositor_event;
 pub(crate) use create_lifecycle::{CreateReturnConvention, CreateStructArgs};
 pub(crate) use create::create_window_for_current;
 #[path = "nt_window/destroy.rs"] mod destroy;
+#[path = "nt_window/parent_notify.rs"] mod parent_notify;
 #[path = "nt_window/release.rs"] mod release;
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;

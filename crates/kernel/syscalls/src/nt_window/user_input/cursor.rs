@@ -120,21 +120,44 @@ pub(crate) fn window_icon_for_current(hwnd: u64, kind: u64) -> Option<u64> {
 }
 
 /// Install one window icon, answering the replaced one. The derived small
-/// icon the reference keeps beside a large icon is recorded so a later small
-/// request can answer it. # C: O(N_nt_processes + N_windows)
-#[allow(dead_code)] // KI-0673
+/// icon a large icon needs while no small icon is set is the large icon
+/// scaled to the small-icon metrics; the one it replaces is destroyed first.
+/// # C: O(N_nt_processes + N_windows) plus the copy callback; # Sleeps: yes
 pub(crate) fn set_window_icon_for_current(hwnd: u64, kind: u64, icon: u64) -> Option<u64> {
     let id = valid_window(hwnd)?;
-    with_state_mut(|state| {
-        let (previous, effect) = state.set_window_icon(id, kind, icon)?;
-        match effect {
-            ipc::win32_window::IconSideEffect::ReleaseDerived(derived) => { state.destroy_cursor(derived); state.set_derived_window_icon(id, 0); }
-            // A derived small icon is a scaled copy of the large one. Until a
-            // scaler exists the large object itself answers the small request,
-            // which is the same object the reference copies from.
-            ipc::win32_window::IconSideEffect::DeriveSmall(source) => state.set_derived_window_icon(id, source),
-            ipc::win32_window::IconSideEffect::None => {}
-        }
-        Some(previous)
-    })?
+    let (previous, work) = with_state_mut(|state| state.set_window_icon(id, kind, icon))??;
+    if work.release != 0 { let _ = destroy_cursor_for_current(work.release); }
+    if work.derive != 0 {
+        let derived = copy_small_icon(work.derive);
+        if derived != 0 { let _ = with_state_mut(|state| state.set_derived_window_icon(id, derived)); }
+    }
+    Some(previous)
+}
+
+/// The client's CopyImage of one icon at the small-icon size, or 0.
+/// # C: O(1) plus the callback; # Sleeps: yes
+fn copy_small_icon(icon: u64) -> u64 {
+    use ipc::win32_window::def_proc::effects::{copy_image_params, IMAGE_ICON, SM_CXSMICON, SM_CYSMICON};
+    use crate::nt_user_callback::sync::{self, Entry};
+    let metric = |index: u32| crate::nt_wine_window::metrics::get(u64::from(index)) as i32;
+    let params = copy_image_params(icon, IMAGE_ICON, (metric(SM_CXSMICON), metric(SM_CYSMICON)), 0);
+    image_reply(sync::call(Entry::Dispatcher { id: crate::nt_user_callback::NT_USER_COPY_IMAGE }, &params))
+}
+
+/// The client's LoadImage of one integer-named resource, or 0.
+/// # C: O(1) plus the callback; # Sleeps: yes
+pub(crate) fn load_image_for_current(instance: u64, name: u64, kind: u32, size: (i32, i32), flags: u32) -> u64 {
+    use ipc::win32_window::def_proc::effects::load_image_params;
+    use crate::nt_user_callback::sync::{self, Entry};
+    let params = load_image_params(instance, name, kind, size, flags);
+    image_reply(sync::call(Entry::Dispatcher { id: crate::nt_user_callback::NT_USER_LOAD_IMAGE }, &params))
+}
+
+/// An image callback answers its handle as an eight-byte reply. # C: O(1)
+fn image_reply(reply: Result<sched::nt_callback::chain::Reply, u64>) -> u64 {
+    const HANDLE_BYTES: usize = 8;
+    let Ok(reply) = reply else { return 0; };
+    if reply.status != 0 || reply.ret_len as usize != HANDLE_BYTES { return 0; }
+    crate::nt_user_callback::sync::read_reply(&reply, HANDLE_BYTES)
+        .and_then(|bytes| bytes.try_into().ok()).map_or(0, u64::from_le_bytes)
 }

@@ -165,12 +165,29 @@ fn nonclient_press_becomes_scroll_command_and_tracking() {
     let (w, id) = framed();
     assert_eq!(nc::nc_button_sys_command(nc::HTVSCROLL), Some(nc::SC_VSCROLL + 7));
     assert_eq!(nc::nc_button_sys_command(nc::HTHSCROLL), Some(nc::SC_HSCROLL + 6));
-    assert_eq!(w.default_action(id, nc::WM_NCLBUTTONDBLCLK, nc::HTVSCROLL as u64, screen(190, 50)),
+    assert_eq!(w.default_action(id, crate::win32_window::def_proc::uapi::WM_NCLBUTTONDBLCLK, nc::HTVSCROLL as u64, screen(190, 50)),
         Some(DefaultAction::Send { target: id, message: nc::WM_SYSCOMMAND, wparam: (nc::SC_VSCROLL + 7) as u64, lparam: screen(190, 50), answer: false }));
     let command = |wparam: u32| w.default_action(id, nc::WM_SYSCOMMAND, wparam as u64, screen(190, 50));
     assert_eq!(command(nc::SC_VSCROLL + 7), Some(DefaultAction::TrackScroll { bar: SB_VERT }));
     assert_eq!(command(nc::SC_HSCROLL + 6), Some(DefaultAction::TrackScroll { bar: SB_HORZ }));
     assert_eq!(command(nc::SC_VSCROLL), Some(DefaultAction::Return(0)), "a command not from a bar press tracks nothing");
+}
+
+#[test]
+fn nonclient_hover_reaches_the_tracker_for_the_bar_it_names() {
+    let (w, id) = framed();
+    let hover = |message, wparam| w.default_action(id, message, wparam, screen(190, 50));
+    assert_eq!(hover(0x00a0, nc::HTVSCROLL as u64), Some(DefaultAction::ScrollHover { horizontal: false, vertical: true, leave: false }));
+    assert_eq!(hover(0x00a0, nc::HTHSCROLL as u64), Some(DefaultAction::ScrollHover { horizontal: true, vertical: false, leave: false }));
+    assert_eq!(hover(0x00a0, nc::HTCLIENT as u64), Some(DefaultAction::Return(0)));
+    assert_eq!(hover(WM_NCMOUSELEAVE, 0), Some(DefaultAction::ScrollHover { horizontal: true, vertical: true, leave: true }));
+    // Hover over a painted standard bar redraws it unpressed and arms leave tracking.
+    let (mut w, id) = framed();
+    let fx = event(&mut w, id, SB_VERT, ScrollEvent::NcMouseMove, (190, 50));
+    assert_eq!(fx.first(), Some(&TrackLeave { nonclient: true }));
+    assert_eq!(draws(&fx), vec![(ScrollHit::BottomRect, true, true)]);
+    assert_eq!(draws(&event(&mut w, id, SB_VERT, ScrollEvent::NcMouseLeave, (0, 0))), vec![(ScrollHit::Nowhere, true, true)]);
+    assert!(event(&mut w, id, SB_VERT, ScrollEvent::MouseLeave, (0, 0)).is_empty(), "a client leave is not a standard bar's");
 }
 
 #[test]

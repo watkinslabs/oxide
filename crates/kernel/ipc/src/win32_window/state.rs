@@ -41,6 +41,17 @@ impl WindowManager {
         if record.parent.is_some() { return Err(WindowError::InvalidParent); }
         record.message_only = true; Ok(())
     }
+    /// The window and every ancestor carry WS_VISIBLE. # C: O(depth * N_windows)
+    pub fn is_window_visible(&self, id: WindowId) -> bool {
+        let mut cursor = Some(id);
+        while let Some(current) = cursor {
+            let Some(record) = self.get(current) else { return false; };
+            if !record.is_visible() { return false; }
+            cursor = record.parent;
+        }
+        true
+    }
+
     /// Set or clear WS_VISIBLE alone, with none of the show work: the bare
     /// state edit fixtures and owner transactions build on. # C: O(N_windows)
     pub fn set_visible(&mut self, id: WindowId, visible: bool) -> Result<(), WindowError> {

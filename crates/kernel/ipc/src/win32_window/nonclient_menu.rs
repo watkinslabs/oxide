@@ -11,7 +11,6 @@ pub const HTHSCROLL: i16 = 6;
 pub const HTVSCROLL: i16 = 7;
 
 pub const WM_NCLBUTTONDOWN: u32 = 0x00a1;
-pub const WM_NCLBUTTONDBLCLK: u32 = 0x00a3;
 pub const WM_SYSCOMMAND: u32 = 0x0112;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -171,6 +170,10 @@ pub enum KeyMenuAction {
 }
 
 impl KeyMenuLatch {
+    /// A client button press forgets any Alt or F10 press waiting for its
+    /// release. # C: O(1)
+    pub fn reset(&mut self) { *self = Self::default(); }
+
     /// Feed one key message through the latch. # C: O(1)
     pub fn key(&mut self, message: u32, vk: u32, character: u32, shift_down: bool, alt_down: bool) -> Option<KeyMenuAction> {
         let is_menu_key = matches!(vk, VK_MENU | VK_LMENU | VK_RMENU);

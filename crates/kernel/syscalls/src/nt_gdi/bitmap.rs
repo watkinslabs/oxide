@@ -40,3 +40,14 @@ pub(crate) fn copy_bitmap_for_current(bitmap: u32) -> Result<u32, u64> {
         |state| state.copy_bitmap(bitmap),
         |state, handle| state.delete_bitmap(handle)).map_err(status)
 }
+
+/// Private XRGB copy a bitmap caret inverts with, taken under the lifetime
+/// gate so the caller may delete its bitmap afterwards.
+/// # C: O(processes + bitmap pixels)
+pub(crate) fn caret_image_for_current(handle: u32, max_pixels: usize) -> Option<(i32, i32, Vec<u32>)> {
+    let _gate = lifecycle::ClientGate::acquire_current().ok()?;
+    let current = sched::live::current()?;
+    let entries = GDI.lock();
+    let entry = entries.iter().find(|e| e.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
+    entry.state.caret_image(handle, max_pixels).ok()
+}

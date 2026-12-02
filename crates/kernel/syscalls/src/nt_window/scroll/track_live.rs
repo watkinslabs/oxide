@@ -38,6 +38,15 @@ pub(crate) fn track_control(hwnd: u64, lparam: u64) {
     track(hwnd, window, SB_CTL, split(lparam));
 }
 
+/// WM_NCMOUSEMOVE over a standard bar (screen point in lParam) or
+/// WM_NCMOUSELEAVE. # C: O(N_windows) plus the owners; # Sleeps: yes
+pub(crate) fn nonclient_hover(hwnd: u64, bar: i32, leave: bool, lparam: u64) {
+    let Some(window) = window_of(hwnd) else { return; };
+    if leave { event(hwnd, window, bar, ScrollEvent::NcMouseLeave, (0, 0)); return; }
+    let Some(Some(pt)) = owner::with_state(|state| state.scroll_point_from_screen(window, bar, split(lparam))) else { return; };
+    event(hwnd, window, bar, ScrollEvent::NcMouseMove, pt);
+}
+
 /// A tracking message reaching the control procedure outside the loop.
 /// # C: O(N_windows) plus the owners; # Sleeps: yes
 pub(crate) fn control_event(hwnd: u64, message: u32, lparam: u64) {
