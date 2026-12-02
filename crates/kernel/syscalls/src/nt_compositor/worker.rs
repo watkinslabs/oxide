@@ -118,15 +118,16 @@ extern "C" fn reader(arg: usize) -> ! {
             if opcode == Opcode::Monitors {
                 match record.monitors() { Ok(monitors) => binding.state.lock().monitors = monitors,
                     Err(_) => { teardown(b"rx-monitors-decode", sequence, hwnd); break } }
-            } else if let Some(group) = binding.group.upgrade() {
-                // GUI owner alone decides whether an event names a live HWND.
-                let accepted = binding::deliver(&group, &record);
+            } else {
+                // GUI owner alone decides whether an event names a live HWND;
+                // the binder may have exited while its desktop stays attached.
+                let accepted = binding::deliver(&binding, &record);
                 trace_event(opcode, hwnd, accepted);
-            } else { teardown(b"rx-owner-gone", sequence, hwnd); break; }
+            }
         }
         binding.wait.wake_all();
     }
-    if !binding.live() { teardown(b"rx-owner-not-live", 0, 0); }
+    if !binding.live() { teardown(b"rx-desktop-released", 0, 0); }
     binding::retire(&binding); drop(binding);
     // SAFETY: reader owns no borrowed task context, spinlocks or pending I/O.
     unsafe { sched::live::kthread_exit(0) }
@@ -148,8 +149,8 @@ extern "C" fn writer(arg: usize) -> ! {
             binding.wait.wake_all();
         } else {
             let deadline = net::sock_clock::monotonic_ns_safe().saturating_add(LIFETIME_CHECK_NS);
-            // SAFETY: writer holds no queue or socket lock; timed recheck also
-            // detects canonical ThreadGroup death if final-exit hook is delayed.
+            // SAFETY: writer holds no queue or socket lock; the desktop's last
+            // detach closes the queue and wakes this list; the condition is rechecked.
             unsafe { sched::live::wait_event_uninterruptible_until(&binding.wait, deadline,
                 net::sock_clock::monotonic_ns_safe, || {
                     let s = binding.state.lock(); s.queue.is_dead() || s.queue.has_send()

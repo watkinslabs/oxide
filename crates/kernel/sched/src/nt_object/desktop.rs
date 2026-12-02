@@ -9,6 +9,9 @@ mod bootstrap;
 pub use bootstrap::{bootstrap_desktop, DesktopBootstrap, DesktopBootstrapError};
 #[path = "desktop/identity.rs"]
 mod identity;
+#[path = "desktop/process.rs"]
+mod process;
+pub use process::ProcessDesktop;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DesktopError { WrongType, WrongStation, Busy, InvalidWindow, MissingRoot, NotAttached }
@@ -29,12 +32,15 @@ pub struct NtDesktop {
     /// The message-only top window HWND_MESSAGE names: one per desktop, the
     /// same handle in every attached process, never visible.
     message: Spinlock<Option<DesktopRoot>, TaskListClass>,
+    /// Processes attached by default membership (`ProcessDesktop`); the
+    /// desktop is in use until the last one detaches.
+    users: core::sync::atomic::AtomicUsize,
 }
 impl NtDesktop {
     /// Constructor is reached only through typed NT object creation. # C: O(1)
     pub(super) fn new(station: Arc<NtObject>) -> Result<Self, DesktopError> {
         if station.kind() != NtObjectType::WindowStation { return Err(DesktopError::WrongType); }
-        Ok(Self { station, root: Spinlock::new(None), message: Spinlock::new(None) })
+        Ok(Self { station, root: Spinlock::new(None), message: Spinlock::new(None), users: core::sync::atomic::AtomicUsize::new(0) })
     }
     /// Retain the canonical station, not its process-local handle or numeric ID. # C: O(1)
     pub fn station(&self) -> Arc<NtObject> { Arc::clone(&self.station) }
@@ -59,6 +65,8 @@ impl NtDesktop {
     pub fn message_root(&self) -> Result<DesktopRoot, DesktopError> { let message = *self.message.lock(); message.ok_or(DesktopError::MissingRoot) }
     /// This desktop's window, once it has one. # C: O(1)
     pub fn root(&self) -> Result<DesktopRoot, DesktopError> { let root = *self.root.lock(); root.ok_or(DesktopError::MissingRoot) }
+    /// Processes attached to this desktop. # C: O(1)
+    pub fn users(&self) -> usize { self.users.load(core::sync::atomic::Ordering::Acquire) }
     /// Retire this desktop's window at desktop teardown. # C: O(1)
     pub fn clear_root(&self, hwnd: u32) -> bool {
         let mut root = self.root.lock();
@@ -83,6 +91,8 @@ impl NtObject {
 #[derive(Default, Clone)]
 pub struct ThreadDesktop { object: Option<Arc<NtObject>> }
 impl ThreadDesktop {
+    /// Unattached. # C: O(1)
+    pub const fn new() -> Self { Self { object: None } }
     /// Retain membership for child initialization or HWND-zero resolution. # C: O(1)
     pub fn object(&self) -> Option<Arc<NtObject>> { self.object.clone() }
     /// The desktop window of the desktop this thread is attached to. The same
@@ -116,7 +126,7 @@ impl ThreadDesktop {
     /// Process/child locks are never nested. # C: O(1)
     pub fn inherit_thread(parent: &crate::Task, child: &crate::Task) -> bool {
         if !Arc::ptr_eq(&parent.thread_group, &child.thread_group) { return false; }
-        let selected = parent.thread_group.nt_default_desktop.lock().clone();
+        let selected = parent.thread_group.nt_default_desktop.lock().selected();
         child.nt_desktop.lock().inherit_default(&selected); true
     }
     /// Call after canonical GUI users retire; release returned reference outside the Task lock. # C: O(1)

@@ -271,9 +271,6 @@ pub fn do_exit(status: i32) -> i64 {
             task.release_exit_namespaces();
             sched::task_work::close(task);
             sched::live::mark_done(task);
-            // finish_exit inside mark_done retires the canonical group member.
-            // Only the zero-live process state disconnects the shared transport.
-            if task.thread_group.live_count() == 0 { crate::nt_compositor::disconnect(&task.thread_group); }
             debug_sched! {
                 klog::write_raw(b"[INFO]  sys_exit: tid=");
                 klog::write_dec_u64(task.tid as u64);

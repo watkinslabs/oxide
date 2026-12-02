@@ -26,10 +26,6 @@ impl Capability {
     }
     /// Numeric PID reuse never grants the old connection. # C: O(1)
     pub(super) fn belongs_to(&self, group: &Arc<ThreadGroup>) -> bool { self.group.ptr_eq(&Arc::downgrade(group)) }
-    /// Canonical group-exit latch ends transport even while zombies retain the group. # C: O(1)
-    pub(super) fn owner_live(&self) -> bool {
-        self.group.upgrade().is_some_and(|g| g.live_count() != 0 && g.group_exit_status().is_none())
-    }
     /// # C: O(bytes)
     pub(super) fn write_bounded(&self, bytes: &[u8]) -> Result<usize, TransportError> {
         match self.pair.write_bounded(self.end, bytes, syscall::nt_compositor::SOCKET_CAP) {

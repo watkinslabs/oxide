@@ -7,15 +7,22 @@ use sync::TaskList;
 const SECTOR: u32 = 512;
 
 pub fn build() -> Arc<dyn BlockDevice> {
+    build_sized(32 * 1024 * 1024, None)
+}
+
+pub fn build_sized(image_bytes: u64, orphan_blocks: Option<u32>) -> Arc<dyn BlockDevice> {
     let mut path = std::env::temp_dir();
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     path.push(std::format!("oxide-orphan-file-{}-{id}.img", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
-    file.set_len(32 * 1024 * 1024).unwrap();
-    let status = std::process::Command::new("mkfs.ext4")
-        .args(["-F", "-q", "-b", "1024", "-O", "orphan_file"])
-        .arg(&path).status().unwrap();
+    file.set_len(image_bytes).unwrap();
+    let mut command = std::process::Command::new("mkfs.ext4");
+    command.args(["-F", "-q", "-b", "1024", "-O", "orphan_file"]);
+    if let Some(blocks) = orphan_blocks {
+        command.args(["-E", &std::format!("orphan_file_size={blocks}")]);
+    }
+    let status = command.arg(&path).status().unwrap();
     assert!(status.success(), "mkfs.ext4 orphan_file failed");
     let image = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();

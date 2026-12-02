@@ -14,9 +14,9 @@ const STATUS_IO_TIMEOUT: u64 = 0xc000_00b5;
 const STATUS_PIPE_DISCONNECTED: u64 = 0xc000_00b0;
 
 /// Called without transport/socket/GUI locks. Canonical GUI owner validates HWND and delivers the event.
-pub type EventHandler = fn(&Arc<ThreadGroup>, &Record) -> bool;
+pub type EventHandler = fn(&Source<'_>, &Record) -> bool;
 static HANDLER: Spinlock<Option<EventHandler>, TaskList> = Spinlock::new(None);
-static BINDINGS: Spinlock<Vec<Arc<Binding>>, TaskList> = Spinlock::new(Vec::new());
+static BINDINGS: super::membership::Registry<Binding> = super::membership::Registry::new();
 
 pub(super) struct State { pub queue: Queue, pub monitors: Vec<Monitor>, pub incoming: u64 }
 pub(super) struct Binding {
@@ -29,10 +29,14 @@ impl core::ops::Deref for Binding {
     fn deref(&self) -> &Self::Target { &self.capability }
 }
 
+impl super::membership::Connection for Binding {
+    fn owner(&self) -> Option<Arc<ThreadGroup>> { self.group.upgrade() }
+    fn belongs_to(&self, group: &Arc<ThreadGroup>) -> bool { self.capability.belongs_to(group) }
+}
+
 impl Binding {
-    pub(super) fn live(&self) -> bool {
-        self.owner_live() && !self.state.lock().queue.is_dead()
-    }
+    /// Desktop membership alone ends a connection (`membership::Registry::detach`). # C: O(1)
+    pub(super) fn live(&self) -> bool { !self.state.lock().queue.is_dead() }
     pub(super) fn cancel(&self) {
         let old = {
             let mut state = self.state.lock();
@@ -47,45 +51,33 @@ impl Binding {
     }
 }
 
-/// The connection serving `group`'s desktop (`membership::serving`). A process
-/// created by a connected NT process reaches its parent's desktop connection.
-fn lookup(group: &Arc<ThreadGroup>) -> Result<Arc<Binding>, TransportError> {
-    let snapshot = {
-        let bindings = BINDINGS.lock();
-        // The binder itself is the first answer `serving` gives; taken here
-        // without the snapshot because it is every frame of every binder.
-        if let Some(own) = bindings.iter().find(|b| b.belongs_to(group)) { return Ok(own.clone()); }
-        let mut snapshot = Vec::new();
-        snapshot.try_reserve(bindings.len()).map_err(|_| TransportError::NoMemory)?;
-        snapshot.extend(bindings.iter().cloned()); snapshot
-    };
-    super::membership::serving(&snapshot, group, |b| b.group.upgrade()).cloned().ok_or(TransportError::Disconnected)
-}
+/// The connection serving `group`'s desktop (`membership::Registry::serving`).
+fn lookup(group: &Arc<ThreadGroup>) -> Result<Arc<Binding>, TransportError> { BINDINGS.serving(group) }
 
-/// Whether `owner`'s connection is the one serving `group`. # C: O(bindings)
-pub fn serves(owner: &Arc<ThreadGroup>, group: &Arc<ThreadGroup>) -> bool {
-    lookup(group).is_ok_and(|b| b.belongs_to(owner))
+/// The connection an inbound record arrived on, as the GUI owner sees it.
+pub struct Source<'a> { binding: &'a Arc<Binding> }
+impl Source<'_> {
+    /// The binder, while its group exists. # C: O(1)
+    pub fn owner(&self) -> Option<Arc<ThreadGroup>> { self.binding.group.upgrade() }
+    /// Whether this connection is the one serving `group`. # C: O(bindings)
+    pub fn serves(&self, group: &Arc<ThreadGroup>) -> bool { lookup(group).is_ok_and(|b| Arc::ptr_eq(&b, self.binding)) }
 }
 
 /// Install the canonical GUI event consumer before binding launchers. # C: O(1)
 pub fn set_event_handler(handler: EventHandler) { *HANDLER.lock() = Some(handler); }
 
-pub(super) fn deliver(group: &Arc<ThreadGroup>, record: &Record) -> bool {
-    let handler = *HANDLER.lock(); handler.is_some_and(|f| f(group, record))
+pub(super) fn deliver(binding: &Arc<Binding>, record: &Record) -> bool {
+    let handler = *HANDLER.lock(); handler.is_some_and(|f| f(&Source { binding }, record))
 }
 
-/// Teardown hook for canonical process final exit. # C: O(bindings + queued bytes)
-pub fn disconnect(group: &Arc<ThreadGroup>) {
-    let binding = {
-        let mut bindings = BINDINGS.lock();
-        bindings.iter().position(|b| b.belongs_to(group)).map(|i| bindings.swap_remove(i))
-    };
-    if let Some(binding) = binding { binding.cancel(); }
-}
+/// Canonical process final exit: detach `group` from its default desktop and
+/// end the connections that detach leaves without an attached process.
+/// # C: O(bindings^2 + queued bytes); # Ctx: process exit, no GUI/transport lock
+pub fn disconnect(group: &Arc<ThreadGroup>) { BINDINGS.detach(group, |binding| binding.cancel()); }
 
 pub(super) fn retire(binding: &Arc<Binding>) {
     binding.cancel();
-    BINDINGS.lock().retain(|b| !Arc::ptr_eq(b, binding));
+    BINDINGS.remove(binding);
 }
 
 /// Pre-PE binding pins the open file description; CLOEXEC cannot remove the pin.
@@ -102,13 +94,7 @@ fn bind_current(fd: u64) -> Result<(), TransportError> {
     let capability = super::capability::Capability::pin(&cur.thread_group, file)?;
     let binding = Arc::new(Binding { capability, state: Spinlock::new(State { queue: Queue::try_new()?, monitors: Vec::new(), incoming: 0 }),
         wait: sched::live::WaitList::new() });
-    {
-        let mut bindings = BINDINGS.lock();
-        if bindings.iter().any(|b| b.group.ptr_eq(&binding.group)) { return Err(TransportError::Busy); }
-        if bindings.len() >= MAX_BINDINGS { return Err(TransportError::Full); }
-        bindings.try_reserve(1).map_err(|_| TransportError::NoMemory)?;
-        bindings.push(binding.clone());
-    }
+    BINDINGS.insert(binding.clone(), MAX_BINDINGS)?;
     if let Err(error) = super::worker::spawn(&binding) { retire(&binding); return Err(error); }
     let deadline = net::sock_clock::monotonic_ns_safe().saturating_add(HANDSHAKE_NS);
     // SAFETY: bind_current runs in process context with no locks held; wait

@@ -8,12 +8,14 @@ impl Backend {
     }
     /// A shown top level's first frame maps it; the caller puts that frame
     /// on the window next, in the same request stream. # C: O(log N_windows)
-    pub(super) fn map_first_frame(&mut self,hwnd:u32){
-        let Some(window)=self.windows.get(&hwnd) else{return;};
+    pub(super) fn map_first_frame(&mut self,hwnd:u32)->Result<(),BackendError>{
+        self.map_paint(hwnd)?;
+        let Some(window)=self.windows.get(&hwnd) else{return Ok(());};
         super::trace::request(hwnd,window.xid,"map",format_args!("first-frame"));
         self.stamp_map_user_time(hwnd);
         // SAFETY: map_first_frame passes the live backend connection and an XID it created.
         unsafe{ffi::xcb_map_window(self.conn,window.xid);}
+        Ok(())
     }
     pub(super) fn show(&mut self,hwnd:u32)->Result<(),BackendError>{
         let window=self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?;
@@ -21,6 +23,7 @@ impl Backend {
         if window.width==0||window.height==0{return Ok(());}
         // A top level with nothing presented is mapped by its first frame.
         if !self.mappable(hwnd){let xid=self.windows.get(&hwnd).map_or(0,|w|w.xid);super::trace::request(hwnd,xid,"map-deferred",format_args!(""));return Ok(());}
+        self.map_paint(hwnd)?;
         let window=self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?;
         super::trace::request(hwnd,window.xid,"map",format_args!(""));
         self.stamp_map_user_time(hwnd);

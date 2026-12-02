@@ -37,7 +37,7 @@ impl Backend {
         let xid = u32::from_ne_bytes(bytes[8..12].try_into().unwrap_or([0; 4]));
         let Some(hwnd) = self.xid_to_hwnd.get(&xid).copied() else { return; };
         if let Some(window) = self.windows.get_mut(&hwnd) { window.viewable = mapped; }
-        if mapped { self.activate_if_pending(hwnd); }
+        if mapped { self.release_map_paint(hwnd); self.activate_if_pending(hwnd); }
     }
 
     /// Set the user time a map is about to carry, from whether an activation
