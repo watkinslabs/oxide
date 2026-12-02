@@ -4,10 +4,9 @@
 //! the parent chain a button-down notifies.
 use alloc::vec::Vec;
 use ipc::win32_window::hardware::{self, LadderContext, MouseContext, KeyContext, ProcCall, make_point, split_point};
+use ipc::win32_window::styles::WS_EX_NOPARENTNOTIFY;
 use ipc::win32_window::{MessageFilter, WinMessage, WindowId, WindowManager, GA_ROOT, GCL_STYLE, HTCLIENT};
 
-/// Extended style of a child that declines to notify its parent.
-const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
 /// Class-long width the class style is read at.
 const CLASS_LONG_WIDTH: usize = 4;
 
