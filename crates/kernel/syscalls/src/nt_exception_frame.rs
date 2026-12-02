@@ -64,7 +64,7 @@ pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
         Ok(delivered) => delivered,
         Err(status) => {
             let _ = task.nt_exception.fail_delivery();
-            let _ = crate::s060_exit::do_group_exit(status);
+            let _ = crate::nt_process_handles::exit_current_process(task, status as u32);
             false
         }
     }

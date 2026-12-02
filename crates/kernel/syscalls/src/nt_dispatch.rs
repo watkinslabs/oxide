@@ -959,12 +959,12 @@ fn dispatch_service(call: NtCall) -> u64 {
         if process != CURRENT_PROCESS { return STATUS_INVALID_PARAMETER; }
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        return crate::s060_exit::sys_exit_group(&SyscallArgs { a0: status as u64, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
+        return crate::nt_process_handles::exit_current_process(cur, status) as u64;
     }
     if call.service == nt::NtService::RtlExitUserProcess {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        return crate::s060_exit::sys_exit_group(&SyscallArgs { a0: call.args.a0, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
+        return crate::nt_process_handles::exit_current_process(cur, call.args.a0 as u32) as u64;
     }
     if call.service == nt::NtService::TerminateThread {
         let Ok(NtObjectCall::TerminateThread { thread, status }) = nt::decode_object(call) else { return STATUS_INVALID_PARAMETER; };
@@ -977,6 +977,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         if target.tgid.load(core::sync::atomic::Ordering::Acquire) != cur.tgid.load(core::sync::atomic::Ordering::Acquire) {
             return STATUS_INVALID_HANDLE;
         }
+        sched::nt_exit::terminate_thread(&target, status as u32);
         if thread == CURRENT_THREAD {
             if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
             return crate::s060_exit::sys_exit(&SyscallArgs { a0: status, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
@@ -1023,6 +1024,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == nt::NtService::RtlExitUserThread {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        sched::nt_exit::terminate_thread(cur, call.args.a0 as u32);
         if let Some(target) = sched::registry::lookup(cur.tid) {
             if crate::nt_native_thread::request_termination(&target, call.args.a0 as u32) { return STATUS_SUCCESS; }
         }

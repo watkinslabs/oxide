@@ -125,7 +125,7 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         // Open a hole at the offset and push the tail up; `i_size` grows by `len`.
         FALLOC_FL_INSERT_RANGE => {
             let bs = d.st.mount.sb.block_size as u64;
-            let maxbytes = inode.i_sb().map_or(u64::MAX, |sb| sb.s_maxbytes());
+            let maxbytes = super::regular::limits::maxbytes(d);
             range::insert_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs, maxbytes)?;
             let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
             d.frames.truncate_pages(inode, off & PAGE_MASK)?;
@@ -153,7 +153,7 @@ fn grow_check(inode: &Inode, d: &Ext4FileData, keep_size: bool, off: u64, len: u
     if keep_size { return Ok(()); }
     let end = off.checked_add(len).ok_or(VfsError::Einval)?;
     if end <= d.size_hint.load(Ordering::Acquire) { return Ok(()); }
-    vfs::inode_newsize_ok(inode, end)
+    super::regular::limits::newsize_ok(inode, d, end)
 }
 
 #[cfg(test)]

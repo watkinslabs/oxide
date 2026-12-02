@@ -3,6 +3,7 @@ use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, FsmapRecord,
     FsmapRequest, FsmapSummary, HoleOrData};
 use vfs::{Inode, InodeRef, KResult, VfsError};
 use crate::rootfs::inode::data::Ext4FileData;
+use super::limits;
 use super::sync_file::{fs_err, ext4_sync_file};
 
 /// `file_operations` for a regular ext4 file: read/write through the
@@ -107,6 +108,10 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        let buf = match limits::write_limit(&d, off, buf.len()) {
+            Ok(len) => &buf[..len],
+            Err(error) => return Some(Err(error)),
+        };
         // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
@@ -192,9 +197,21 @@ impl FileOps for Ext4RegFileOps {
 
     fn can_iopoll(&self, file: &vfs::File) -> bool { crate::rootfs::inode::dio::can_poll(file) }
 
-    fn submit_direct(&self, file: &vfs::File, io: vfs::file_ops::DirectIo)
+    fn submit_direct(&self, file: &vfs::File, mut io: vfs::file_ops::DirectIo)
         -> vfs::file_ops::DirectSubmit
-    { crate::rootfs::inode::dio::submit(file, io) }
+    {
+        if io.write {
+            let Some(data) = file.inode().private::<Ext4FileData>() else {
+                return vfs::file_ops::DirectSubmit::Unsupported(io);
+            };
+            let len = match limits::write_limit(data, io.off, io.len()) {
+                Ok(len) => len,
+                Err(error) => return vfs::file_ops::DirectSubmit::Failed(error),
+            };
+            io.buf.truncate(len);
+        }
+        crate::rootfs::inode::dio::submit(file, io)
+    }
 
     fn unlocked_ioctl(
         &self,
@@ -245,8 +262,9 @@ impl FileOps for Ext4RegFileOps {
     }
 
     fn write(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
-        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        let buf = &buf[..limits::write_limit(d, off, buf.len())?];
+        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let _mutation = d.begin_swap_mutation(inode)?;
         let mut written = 0;
         while written < buf.len() {

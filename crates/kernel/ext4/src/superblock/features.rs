@@ -28,6 +28,37 @@ impl Superblock {
         core::cmp::min(u64::from(u32::MAX) << blkbits, upper)
     }
 
+    /// Maximum dense-file size representable by direct/indirect block pointers
+    /// and the inode's `i_blocks` encoding. # C: O(1)
+    pub fn bitmap_max_file_size(&self) -> u64 {
+        const DIRECT_BLOCKS: u64 = 12;
+        let bits = self.block_size.trailing_zeros();
+        let ppb = 1u64 << (bits - 2);
+        let mut upper = if self.has_huge_file() {
+            (1u64 << 48) - 1
+        } else {
+            u64::from(u32::MAX) >> (bits - 9)
+        };
+        let square = ppb * ppb;
+        let mut blocks = DIRECT_BLOCKS + ppb + square + square * ppb;
+        let mut metadata = 1 + (1 + ppb) + (1 + ppb + square);
+        if blocks + metadata > upper {
+            blocks = upper;
+            upper -= DIRECT_BLOCKS;
+            metadata = 1;
+            upper -= ppb;
+            if upper < square {
+                metadata += 1 + upper.div_ceil(ppb);
+            } else {
+                metadata += 1 + ppb;
+                upper -= square;
+                metadata += 1 + upper.div_ceil(ppb) + upper.div_ceil(square);
+            }
+            blocks -= metadata;
+        }
+        (blocks << bits).min(i64::MAX as u64)
+    }
+
     /// Linux `ext4_get_stripe_size`: a valid mount option wins, otherwise the
     /// on-disk stripe width then stride supply the allocator hint. # C: O(1)
     pub fn stripe_size(&self, requested: u32) -> u32 {

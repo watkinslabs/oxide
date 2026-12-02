@@ -51,7 +51,7 @@ fn native_resume_and_terminal_status_remain_on_the_same_task() {
     assert_eq!(frame[0], 0x12345678);
     assert_eq!(status, 0xc0000005);
     assert!(state.finish(0).is_none());
-    assert_eq!(state.result, Some(0xc0000005));
+    assert!(state.returning());
     assert!(state.resume.is_none());
     assert!(!state.termination_ready(true));
     assert_eq!(task.tid, 703);
