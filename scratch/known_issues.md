@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 710** — 691 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 711** — 691 `OPEN`, 20 `IN-PROGRESS`.
 **Live issue count: 710** — 691 `OPEN`, 19 `IN-PROGRESS`.
 **Live issue count: 602** — 600 `OPEN`, 2 `IN-PROGRESS`.
 **Live issue count: 603** — 601 `OPEN`, 2 `IN-PROGRESS`.
@@ -1165,3 +1165,4 @@ representation, including every subauthority.
 | KI-1250 | OPEN | DEFECT | med | Combo drop lists and top-level windows flash black before they are covered. | User-observed live. Retention drops the surface on any size change (prepare_surface) and serves exposes only from covered areas, so the server black fill shows until the app repaints; reference keeps surviving pixels across resize and serves exposes from the surface. | B3753 |
 | KI-1251 | OPEN | DEFECT | med | Themed control parts do not draw: push-button frames, radio circles and group-box frames are missing while their text draws. | Find dialog crops scratchpad find-991120.png / find-1003987.png (both before and after the creation-order fix). | B3753 |
 | KI-1252 | OPEN | COVERAGE | med | syscalls lib tests clone_cgroup::* spin forever (7 threads, 8 h CPU in 83 min) and hold the shared build lock. | Observed 2026-12-02 on candidate f2388bca + patches; thread names clone_cgroup::t in syscalls lib test binary. | B3753 |
+| KI-1254 | IN-PROGRESS B3757-super-before-root-owner | DEFECT | high | [CLAIMED B3757-super-before-root-owner 2026-12-02] VFS constructs a filesystem root inode before publishing its SuperBlock to the backend, forcing ext4 root through an uncached fallback identity and permanently selecting non-canonical root-directory lookup/mutation paths. | Current fill_filesystem_super calls fs.root before SuperBlock construction and fs.set_sb. Ext4 wrap_any_ino therefore takes None => build; Ext4StatData records canonical=false at construction even though d_make_root later binds and inserts that inode. Root operations consequently retain mount entry-point fallbacks after publication. Linux 7.2-rc4 allocates the superblock before filesystem fill/root instantiation; repair the shared VFS construction boundary, prove set_sb precedes root, and remove ext4 fallback owner state. | vfs/ext4 |
