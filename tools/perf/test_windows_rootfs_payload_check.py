@@ -95,7 +95,11 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/var/lib/oxide/registry.db", b"OXREG\0\1")
         self.debugfs("symlink /usr/lib/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
         self.debugfs("symlink /usr/lib64/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
-        self.debugfs("symlink /windows/c/windows/system32 /usr/local/lib/oxide/windows/x86_64-windows")
+        self.debugfs("mkdir /windows/c/windows/system32")
+        for field, value in (("mode", "040755"), ("uid", "0"), ("gid", "0")):
+            self.debugfs(f"sif /windows/c/windows/system32 {field} {value}")
+        for name in MODULE.VERSIONED_MODULES + ("notepad.exe", "ntdll.dll", "imm32.dll"):
+            self.copy_module(name)
         self.debugfs("symlink /windows/z /")
 
     def tearDown(self):
@@ -110,6 +114,13 @@ class Ext4ValidatorTests(unittest.TestCase):
         host = self.root / ("source-" + str(len(list(self.root.iterdir()))))
         host.write_bytes(data)
         self.debugfs(f"write {host} {guest}")
+
+    def copy_module(self, name):
+        host = self.root / f"module-{name}"
+        result = subprocess.run(["debugfs", "-R", f"dump /usr/local/lib/oxide/windows/x86_64-windows/{name} {host}",
+                                 str(self.image)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.debugfs(f"write {host} /windows/c/windows/system32/{name}")
 
     def write_native(self, guest, source):
         self.assertTrue(source.is_file(), source)
@@ -192,7 +203,23 @@ class Ext4ValidatorTests(unittest.TestCase):
 
     def test_real_ext4_fixture_rejects_a_missing_dos_system_directory(self):
         self.debugfs("unlink /windows/c/windows/system32")
-        with self.assertRaisesRegex(MODULE.Failure, "/windows/c/windows/system32"):
+        with self.assertRaisesRegex(MODULE.Failure, "/windows/c/windows/system32 is absent"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_a_system_directory_linked_to_the_runtime(self):
+        self.debugfs("unlink /windows/c/windows/system32")
+        self.debugfs("symlink /windows/c/windows/system32 /usr/local/lib/oxide/windows/x86_64-windows")
+        with self.assertRaisesRegex(MODULE.Failure, "system32 is not a directory"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_an_account_owned_system_directory(self):
+        self.debugfs("sif /windows/c/windows/system32 uid 1000")
+        with self.assertRaisesRegex(MODULE.Failure, "not root-owned"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_a_system_directory_missing_a_runtime_module_copy(self):
+        self.debugfs("unlink /windows/c/windows/system32/user32.dll")
+        with self.assertRaisesRegex(MODULE.Failure, "resolves no user32.dll"):
             self.run_validator()
 
     def test_real_ext4_fixture_rejects_a_dos_drive_z_that_is_not_the_unix_root(self):
@@ -202,7 +229,7 @@ class Ext4ValidatorTests(unittest.TestCase):
             self.run_validator()
 
     def test_real_ext4_fixture_rejects_a_system_directory_without_runtime_modules(self):
-        self.debugfs("unlink /usr/local/lib/oxide/windows/x86_64-windows/imm32.dll")
+        self.debugfs("unlink /windows/c/windows/system32/imm32.dll")
         with self.assertRaisesRegex(MODULE.Failure, "imm32.dll"):
             self.run_validator()
 

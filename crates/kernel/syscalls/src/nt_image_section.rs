@@ -12,9 +12,11 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const READ_CHUNK_BYTES: usize = 0x1_0000;
 
-/// Build an image-attributed section object over one file handle. # C: O(file size)
-pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, requested: u64, flags: u32)
-    -> Result<Arc<sched::nt_object::NtObject>, u64> {
+/// Build an image-attributed section object over one file handle. The bytes
+/// laid out are the file's or, per `nt_builtin_image`, the runtime module of
+/// the same name from the directory `unixlib` derives. # C: O(file size)
+pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, requested: u64, flags: u32,
+    unixlib: Option<&elf::UnixlibSearch>) -> Result<Arc<sched::nt_object::NtObject>, u64> {
     let native = sched::nt_object::NtHandle::from_raw(file);
     let Some(object) = table.get(native, 0) else { return Err(crate::nt_dispatch::STATUS_INVALID_PARAMETER); };
     if object.kind() != sched::nt_object::NtObjectType::File { return Err(crate::nt_dispatch::STATUS_INVALID_PARAMETER); }
@@ -24,6 +26,7 @@ pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, request
     let size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size as u64;
     if size == 0 { return Err(decide::STATUS_INVALID_FILE_FOR_SECTION); }
     let blob = read_file(&file, size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
+    let blob = select_image_bytes(blob, &file.dentry().absolute_path(), unixlib)?;
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
     Ok(table.new_image_section(Arc::new(image), file, flags, None))
@@ -63,6 +66,15 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
         base: mapped.as_u64(), size: len as u32,
         exception_rva: 0, exception_size: 0, exception_functions: Vec::new() });
     Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
+}
+
+/// Apply the builtin substitution to one image file's bytes. # C: O(runtime module bytes)
+pub(crate) fn select_image_bytes(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>) -> Result<Vec<u8>, u64> {
+    let windows = core::str::from_utf8(unix_path).ok().and_then(crate::nt_path::render_windows_path);
+    let dll_dir = unixlib.map(|search| crate::nt_builtin_image::runtime_dll_dir(search.module_dir()));
+    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(),
+        |path| core::str::from_utf8(path).ok().and_then(|path| vfs::read_abs(path).ok()))?;
+    Ok(match selected { crate::nt_builtin_image::Selected::File => blob, crate::nt_builtin_image::Selected::Runtime(module) => module })
 }
 
 fn read_file(file: &vfs::FileRef, size: u64) -> Option<Vec<u8>> {

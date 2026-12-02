@@ -40,18 +40,19 @@ struct FilesystemCatalog {
     catalog: pe::catalog::ModuleCatalog,
     directories: Vec<Vec<u8>>,
     locations: Vec<(Vec<u8>, Vec<u8>)>,
+    unixlib: Option<alloc::sync::Arc<elf::UnixlibSearch>>,
 }
 
 #[cfg(target_arch = "x86_64")]
 impl FilesystemCatalog {
-    fn new(seed: Option<&pe::catalog::ModuleCatalog>, directories: Vec<Vec<u8>>) -> Self {
+    fn new(seed: Option<&pe::catalog::ModuleCatalog>, directories: Vec<Vec<u8>>, unixlib: Option<alloc::sync::Arc<elf::UnixlibSearch>>) -> Self {
         let mut catalog = pe::catalog::ModuleCatalog::new();
         if let Some(seed) = seed {
             for module in seed.modules() {
                 let _ = catalog.add(&module.name, &module.blob);
             }
         }
-        Self { catalog, directories, locations: Vec::new() }
+        Self { catalog, directories, locations: Vec::new(), unixlib }
     }
 
     fn ensure_root(&mut self, wanted: &[u8], original: &[u8]) -> Result<(), u64> {
@@ -93,6 +94,8 @@ impl FilesystemCatalog {
             let path = core::str::from_utf8(&unix_path).ok()?;
             vfs::read_abs_flags(path, crate::nt_path::windows_lookup_flags()).ok()
         }) else { return Err(STATUS_DLL_NOT_FOUND); };
+        let unix_path = crate::nt_path::normalize_narrow_path(&candidate).ok_or(STATUS_DLL_NOT_FOUND)?;
+        let blob = crate::nt_image_section::select_image_bytes(blob, &unix_path, self.unixlib.as_deref())?;
         pe::parse(&blob).map_err(|_| STATUS_INVALID_IMAGE_FORMAT)?;
         if self.catalog.add(name, &blob).is_err() { return Err(STATUS_INVALID_IMAGE_FORMAT); }
         self.locations.push((name.to_vec(), candidate));
@@ -202,7 +205,7 @@ fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64
         Ok(value) => value.into_iter().filter_map(|value| narrow_name(&value)).collect(),
         Err(status) => return status,
     };
-    let mut filesystem = FilesystemCatalog::new(seed.as_deref(), directories);
+    let mut filesystem = FilesystemCatalog::new(seed.as_deref(), directories, cur.thread_group.nt_unixlib_search());
     if let Err(status) = filesystem.ensure_root(&narrow_wanted, &narrow_wanted) { ldr_fail(b"root", &narrow_wanted); return status; }
     if let Err(status) = filesystem.populate_dependencies() { ldr_fail(b"dependencies", &narrow_wanted); return status; }
     let Some(root) = filesystem.catalog.modules().iter()

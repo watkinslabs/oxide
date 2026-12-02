@@ -7,6 +7,7 @@ use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
 mod catalog;
 mod payload;
 mod profile;
+mod system32;
 pub(crate) use payload::verify_cached_windows;
 
 use catalog::{UNIXLIB_DIR, WINDOWS_DIR};
@@ -21,12 +22,11 @@ const MIMEAPPS_PATH: &str = "/etc/xdg/mimeapps.list";
 const PREFIX_DIR: &str = "/var/lib/oxide/windows-prefix";
 // The native DOS drive namespace. A drive letter directory under the DOS root
 // is the drive, exactly as a prefix `dosdevices` entry is: `c` is the system
-// drive whose `windows/system32` holds every loadable module, and `z` is the
-// link to the Unix root. Nothing maps a drive letter in code.
+// drive whose `windows/system32` is the machine directory (`system32.rs`), and
+// `z` is the link to the Unix root. Nothing maps a drive letter in code.
 const DOS_ROOT: &str = "/windows";
 const DOS_DRIVE_C: &str = "/windows/c";
 const DOS_C_WINDOWS: &str = "/windows/c/windows";
-const DOS_SYSTEM32: &str = "/windows/c/windows/system32";
 const DOS_DRIVE_Z: &str = "/windows/z";
 const UNIX_ROOT: &str = "/";
 /// The image path the launch script names, which only its test reads back.
@@ -71,12 +71,11 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     dbg(root_img, &format!("symlink {WINE_COMPAT_WINDOWS_DIR} {WINDOWS_DIR}"))?;
     let _ = dbg(root_img, &format!("rm {WINE64_COMPAT_WINDOWS_DIR}"));
     dbg(root_img, &format!("symlink {WINE64_COMPAT_WINDOWS_DIR} {WINDOWS_DIR}"))?;
-    // The system drive resolves to the one staged catalog rather than a second
-    // copy of it: a duplicate set could disagree with the modules the launch
-    // admits, and the loader and every native file open reach the same bytes
-    // through the same drive letter.
-    let _ = dbg(root_img, &format!("rm {DOS_SYSTEM32}"));
-    dbg(root_img, &format!("symlink {DOS_SYSTEM32} {WINDOWS_DIR}"))?;
+    // system32 is machine state, not a view of the runtime directory: setup
+    // rewrites runtime-marked files there, which through a link would rewrite
+    // the shared runtime modules. Each copy loads as the runtime module of its
+    // name (31x§2, 31p§3), so a copy cannot disagree with the runtime.
+    let system32_modules = system32::stage(root_img)?;
     let _ = dbg(root_img, &format!("rm {DOS_DRIVE_Z}"));
     dbg(root_img, &format!("symlink {DOS_DRIVE_Z} {UNIX_ROOT}"))?;
     // The runtime module stays. The kernel maps it and the executable and then
@@ -84,7 +83,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // module, so the guest catalog must carry the real image rather than the
     // kernel's export page. `payload::verify` refuses an image without it.
     payload::verify(root_img, &wine.version, &wine.profile)?;
-    eprintln!("xtask rootfs: staged Windows runtime image boundary wine={} profile={} build={} PE_DLLS={} UNIXLIBS={} root={}", wine.version, wine.profile, wine.build_id, wine.modules, wine.unixlibs, root_img.display());
+    eprintln!("xtask rootfs: staged Windows runtime image boundary wine={} profile={} build={} PE_DLLS={} UNIXLIBS={} SYSTEM32={} root={}", wine.version, wine.profile, wine.build_id, wine.modules, wine.unixlibs, system32_modules, root_img.display());
     Ok(())
 }
 
