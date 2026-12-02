@@ -4,6 +4,7 @@ use crate::{Client, Error, KeyHandle, Response, Root, Value, ValueType, HKEY_CLA
 
 pub const ERROR_SUCCESS: u32 = 0;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
+pub const ERROR_ACCESS_DENIED: u32 = 5;
 pub const ERROR_INVALID_HANDLE: u32 = 6;
 pub const ERROR_INVALID_PARAMETER: u32 = 87;
 pub const ERROR_MORE_DATA: u32 = 234;
@@ -230,7 +231,7 @@ impl Advapi {
 fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
 fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
-    Error::AlreadyServing => ERROR_GEN_FAILURE } }
+    Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied => ERROR_ACCESS_DENIED } }
 fn status_handle(error: Error) -> u32 { match error { Error::MissingKey => ERROR_INVALID_HANDLE, other => status(other) } }
 fn copy_name(value: &str, buffer: &mut [u16], length: &mut u32) -> u32 {
     let encoded: Vec<u16> = value.encode_utf16().collect();
@@ -292,7 +293,7 @@ mod tests {
         let socket = base.join(format!("oxide-advapi-create-{id}.sock")); let database = base.join(format!("oxide-advapi-create-{id}.db"));
         let _ = std::fs::remove_file(&socket); let _ = std::fs::remove_file(&database);
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
-        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
+        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Machine).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let name: Vec<u16> = "Software\\Oxide".encode_utf16().chain([0]).collect();
         let (status, key) = api.reg_create_key_w(HKEY_LOCAL_MACHINE, Some(&name));
@@ -314,7 +315,7 @@ mod tests {
         let socket = base.join(format!("oxide-advapi-delete-{id}.sock")); let database = base.join(format!("oxide-advapi-delete-{id}.db"));
         let _ = std::fs::remove_file(&socket); let _ = std::fs::remove_file(&database);
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
-        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
+        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&"Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, 0, 0); let key = key.unwrap();
         assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String as u32, Some(b"default"), 7), ERROR_SUCCESS);
@@ -335,7 +336,7 @@ mod tests {
         let socket = base.join(format!("oxide-advapi-get-{id}.sock")); let database = base.join(format!("oxide-advapi-get-{id}.db"));
         let _ = std::fs::remove_file(&socket); let _ = std::fs::remove_file(&database);
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
-        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
+        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let key_name: Vec<u16> = "Software\\Game\\Settings".encode_utf16().chain([0]).collect();
         let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, 0); let key = key.unwrap();
@@ -365,7 +366,7 @@ mod tests {
         let socket = base.join(format!("oxide-advapi-{id}.sock")); let database = base.join(format!("oxide-advapi-{id}.db"));
         let _ = std::fs::remove_file(&socket); let _ = std::fs::remove_file(&database);
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
-        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
+        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap(); let key_name: Vec<u16> = "Software\\Oxide".encode_utf16().chain([0]).collect();
         let (created, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, 0); let key = key.unwrap(); assert_eq!(created, ERROR_SUCCESS);
         let (opened, opened_key) = api.reg_open_key_w(HKEY_CURRENT_USER, Some(&key_name)); assert_eq!(opened, ERROR_SUCCESS); assert!(opened_key.is_some());
@@ -387,7 +388,7 @@ mod tests {
         let socket = base.join(format!("oxide-advapi-info-{id}.sock")); let database = base.join(format!("oxide-advapi-info-{id}.db"));
         let _ = std::fs::remove_file(&socket); let _ = std::fs::remove_file(&database);
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
-        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
+        let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let parent = "Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>();
         let child = "LongChild".encode_utf16().chain([0]).collect::<Vec<_>>();

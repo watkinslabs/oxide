@@ -1,0 +1,90 @@
+//! Account-service routing of machine roots, handles and watches (`31ac§3`).
+//!
+//! An account service serves HKCU itself and forwards every HKLM/HKCR request
+//! to the system service over a connection opened with the account's own
+//! credentials. Machine handles and watch ids carry `MACHINE_TAG` on the
+//! account side; the system service never sees the tag.
+use std::{io, path::Path};
+use crate::{Client, Error, KeyHandle, Request, Response, Root, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE};
+
+/// Bit marking a handle or watch id the system service allocated. Both
+/// services allocate below it.
+pub const MACHINE_TAG: u64 = 1 << 62;
+
+/// Where one account-side request executes; the request is already untagged.
+#[derive(Debug)]
+pub enum Target { Account(Request), Machine(Request) }
+
+/// Select the owner of one request and strip the routing tag. # C: O(1)
+pub fn classify(request: Request) -> Target {
+    use Request as R;
+    match request {
+        R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } if root != Root::CurrentUser => Target::Machine(request),
+        R::Open { .. } | R::Create { .. } | R::LoadHive { .. } => Target::Account(request),
+        R::OpenRelative { key, subkey } => by_key(key, |key| R::OpenRelative { key, subkey }),
+        R::CreateRelative { key, subkey } => by_key(key, |key| R::CreateRelative { key, subkey }),
+        R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
+        R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),
+        R::DeleteValue { key, name } => by_key(key, |key| R::DeleteValue { key, name }),
+        R::DeleteKey { key } => by_key(key, |key| R::DeleteKey { key }),
+        R::Query { key, name } => by_key(key, |key| R::Query { key, name }),
+        R::EnumKeys { key } => by_key(key, |key| R::EnumKeys { key }),
+        R::EnumValues { key } => by_key(key, |key| R::EnumValues { key }),
+        R::QueryKey { key } => by_key(key, |key| R::QueryKey { key }),
+        R::Close { key } => by_key(key, |key| R::Close { key }),
+        R::Flush { key } => by_key(key, |key| R::Flush { key }),
+        R::SaveHive { key } => by_key(key, |key| R::SaveHive { key }),
+        R::LoadHiveRelative { key, subkey, bytes } => by_key(key, |key| R::LoadHiveRelative { key, subkey, bytes }),
+        R::QueryPath { key } => by_key(key, |key| R::QueryPath { key }),
+        R::Subscribe { key, filter, subtree } => by_key(key, |key| R::Subscribe { key, filter, subtree }),
+        R::PollSubscription { subscription } => by_watch(subscription, |subscription| R::PollSubscription { subscription }),
+        R::Unsubscribe { subscription } => by_watch(subscription, |subscription| R::Unsubscribe { subscription }),
+    }
+}
+
+fn by_key(key: KeyHandle, rebuild: impl FnOnce(KeyHandle) -> Request) -> Target {
+    let raw = key.raw();
+    // The machine predefined handles name system-service roots untagged.
+    if raw == HKEY_LOCAL_MACHINE || raw == HKEY_CLASSES_ROOT { return Target::Machine(rebuild(key)); }
+    if raw & MACHINE_TAG != 0 { Target::Machine(rebuild(KeyHandle(raw & !MACHINE_TAG))) } else { Target::Account(rebuild(key)) }
+}
+
+fn by_watch(id: u64, rebuild: impl FnOnce(u64) -> Request) -> Target {
+    if id & MACHINE_TAG != 0 { Target::Machine(rebuild(id & !MACHINE_TAG)) } else { Target::Account(rebuild(id)) }
+}
+
+/// Tag the handle or watch id a system-service reply carries. # C: O(1)
+pub fn tag(response: Response) -> Response {
+    match response {
+        Response::Handle(handle) => Response::Handle(KeyHandle(handle.raw() | MACHINE_TAG)),
+        Response::Subscription(id) => Response::Subscription(id | MACHINE_TAG),
+        other => other,
+    }
+}
+
+/// One account connection's lazily opened system-service session.
+pub struct Upstream<'a> { endpoint: &'a Path, client: Option<Client> }
+
+impl<'a> Upstream<'a> {
+    /// # C: O(1)
+    pub fn new(endpoint: &'a Path) -> Self { Self { endpoint, client: None } }
+
+    /// Forward one untagged request; transport failure is this request's I/O
+    /// error and drops the session, whose handles the system service closes.
+    /// # C: one framed exchange
+    pub fn forward(&mut self, request: Request) -> Response {
+        match self.exchange(request) {
+            Ok(response) => tag(response),
+            Err(error) => { self.client = None; Response::Failure(Error::Io(error.to_string())) }
+        }
+    }
+
+    fn exchange(&mut self, request: Request) -> io::Result<Response> {
+        if self.client.is_none() { self.client = Some(Client::connect(self.endpoint)?); }
+        self.client.as_mut().map_or_else(|| Err(io::Error::other("no machine session")), |client| client.execute(request))
+    }
+}
+
+#[cfg(test)]
+#[path = "route/tests.rs"]
+mod tests;

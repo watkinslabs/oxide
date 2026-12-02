@@ -650,10 +650,10 @@ mod tests {
 
     /// Serve one real registry session on `socket` until the client closes it.
     fn serve_one_registry_session(socket: &Path, database: PathBuf) -> std::thread::JoinHandle<()> {
-        // The served database holds what the prefix setup wrote; a new one
+        // The served machine hive holds what machine setup wrote; a new one
         // holds only the predefined roots.
         {
-            let mut store = windows_registry::RegistryStore::open(&database).unwrap();
+            let mut store = windows_registry::RegistryStore::open(&database, windows_registry::Hive::Machine).unwrap();
             let key = store.registry_mut().create_key(windows_registry::Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").unwrap();
             let data = "Windows_NT\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
             store.registry_mut().set_value(&key, "OS", windows_registry::Value { kind: windows_registry::ValueType::String, data }).unwrap();
@@ -662,7 +662,7 @@ mod tests {
         let listener = UnixListener::bind(socket).unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut store = windows_registry::RegistryStore::open(&database).unwrap();
+            let mut store = windows_registry::RegistryStore::open(&database, windows_registry::Hive::Machine).unwrap();
             let _ = windows_registry::serve_connection(&mut stream, &mut store);
         })
     }

@@ -531,10 +531,7 @@ fn set_value_parts(key: u32, name_ptr: u64, title: u64, kind: u64, data: u64, si
 
 fn reply_status(reply: Reply) -> u64 {
     match reply {
-        Reply::Failure(1 | 4) => STATUS_INVALID_PARAMETER,
-        Reply::Failure(2 | 3) => STATUS_OBJECT_NAME_NOT_FOUND,
-        Reply::Failure(6) => 0xc000_017b,
-        Reply::Failure(_) => STATUS_UNSUCCESSFUL,
+        Reply::Failure(code) => crate::nt_registry_reply::failure_status(code),
         _ => STATUS_UNSUCCESSFUL,
     }
 }

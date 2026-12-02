@@ -60,7 +60,7 @@ fn set_request(key: KeyHandle, name: &str) -> Result<Request, Error> {
 fn sets_do_not_each_commit_the_whole_database() {
     const SETS: usize = 47;
     let path = scratch("lazy-commit");
-    let mut store = RegistryStore::open(&path).unwrap();
+    let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Startup".into() })).unwrap() {
         Response::Handle(handle) => handle, other => panic!("create answered {other:?}"),
     };
@@ -76,7 +76,7 @@ fn sets_do_not_each_commit_the_whole_database() {
     commit(&mut store).unwrap();
     assert_eq!(database_identity(&path), flushed, "a clean session must not rewrite the database");
     drop(store);
-    let restored = RegistryStore::open(&path).unwrap();
+    let restored = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let key = restored.registry().open_key(Root::CurrentUser, "software\\startup").unwrap();
     for index in 0..SETS {
         assert_eq!(restored.registry().query_value(&key, &format!("value{index}")).unwrap().data, vec![1, 0, 0, 0]);
@@ -88,7 +88,7 @@ fn sets_do_not_each_commit_the_whole_database() {
 #[test]
 fn an_explicit_flush_request_still_reaches_the_database() {
     let path = scratch("explicit-flush");
-    let mut store = RegistryStore::open(&path).unwrap();
+    let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Explicit".into() })).unwrap() {
         Response::Handle(handle) => handle, other => panic!("create answered {other:?}"),
     };
@@ -98,7 +98,7 @@ fn an_explicit_flush_request_still_reaches_the_database() {
     assert_ne!(database_identity(&path), before, "a flush request must commit the hive");
     assert!(!store.is_dirty());
     drop(store);
-    let restored = RegistryStore::open(&path).unwrap();
+    let restored = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let key = restored.registry().open_key(Root::CurrentUser, "software\\explicit").unwrap();
     assert_eq!(restored.registry().query_value(&key, "durable").unwrap().data, vec![1, 0, 0, 0]);
     drop(restored);
@@ -108,7 +108,7 @@ fn an_explicit_flush_request_still_reaches_the_database() {
 #[test]
 fn a_disconnecting_connection_commits_its_unflushed_sets() {
     let path = scratch("disconnect-commit");
-    let mut store = RegistryStore::open(&path).unwrap();
+    let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let mut frames = Vec::new();
     let mut create = vec![registry_wire::CREATE, 1u8];
     put_text(&mut create, "Software\\Disconnect").unwrap();
@@ -116,7 +116,7 @@ fn a_disconnecting_connection_commits_its_unflushed_sets() {
     let mut stream = peer(frames);
     serve_connection(&mut stream, &mut store).unwrap();
     drop(store);
-    let restored = RegistryStore::open(&path).unwrap();
+    let restored = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     restored.registry().open_key(Root::CurrentUser, "software\\disconnect").expect("disconnect must commit the session");
     drop(restored);
     let _ = std::fs::remove_file(&path); let _ = std::fs::remove_file(path.with_extension("oxide-registry.lock"));

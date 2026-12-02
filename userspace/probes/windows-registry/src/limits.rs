@@ -12,3 +12,6 @@ pub const REG_NOTIFY_CHANGE_LAST_SET: u64 = 0x0000_0004;
 /// bounds how much an abrupt loss of the owner can discard, so the per-set
 /// whole-database write it replaces is not needed for durability.
 pub(crate) const LAZY_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// First allocated key handle; predefined root handles sit below it.
+pub(crate) const FIRST_HANDLE: u64 = 0x1000;
