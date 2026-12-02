@@ -106,11 +106,12 @@ impl NtHandleTable {
         NtObject::new_mutant(id, owner)
     }
 
-    /// Allocate one job object with object-owned mutable limit state. # C: O(1)
+    /// Allocate one job object; waits on it observe the job's own signal. # C: O(1)
     pub fn new_job(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        Arc::new(NtObject { kind: NtObjectType::Job, id, event: None, semaphore: None, mutant: None,
-            timer: None, completion: None, activation: None, token: None, job: Some(Arc::new(NtJob::new())), pipe: None, pipe_endpoint: None, file: None, file_info: None,
+        let job = NtJob::new();
+        Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
+            timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
             section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
             desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
     }
@@ -258,7 +259,7 @@ impl NtHandleTable {
     pub fn insert(&self, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
         if !namespace::retain_handle(&object) { return None; }
         let result = { let mut entries = self.entries.lock(); Self::insert_locked(&mut entries, object.clone(), access) };
-        if result.is_none() { namespace::release_handle(&object); }
+        if result.is_none() { release(&object); }
         result
     }
 
@@ -408,7 +409,7 @@ impl NtHandleTable {
             object
         };
         drop(entries);
-        object.map(|object| namespace::release_handle(&object))
+        object.map(|object| release(&object))
     }
     /// Duplicate a handle with a subset of its granted rights. # C: O(1)
     pub fn duplicate(&self, handle: NtHandle, desired_access: u32) -> Option<NtHandle> {
@@ -429,7 +430,7 @@ impl NtHandleTable {
                 && entry.object.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &object)));
             if valid { Self::insert_locked(&mut entries, object.clone(), desired_access) } else { None }
         };
-        if result.is_none() { namespace::release_handle(&object); }
+        if result.is_none() { release(&object); }
         result
     }
 
@@ -450,7 +451,7 @@ impl NtHandleTable {
 impl Drop for NtHandleTable {
     fn drop(&mut self) {
         let entries = core::mem::take(&mut *self.entries.lock());
-        for entry in entries { if let Some(object) = entry.object { namespace::release_handle(&object); } }
+        for entry in entries { if let Some(object) = entry.object { release(&object); } }
     }
 }
 
@@ -461,6 +462,14 @@ mod lifetime_tests;
 #[cfg(test)]
 #[path = "handle/granted_access_tests.rs"]
 mod granted_access_tests;
+
+/// Drop one handle reference; the last handle to a job runs its close rule.
+/// # C: O(N_namespace) plus a kill-on-close termination
+fn release(object: &Arc<NtObject>) -> bool {
+    let last = namespace::release_handle(object);
+    if last { if let Some(job) = object.job() { job.last_handle_closed(); } }
+    last
+}
 
 impl Default for NtHandleTable {
     fn default() -> Self { Self::new() }

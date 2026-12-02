@@ -49,7 +49,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             sched::nt_object::NtSignalError::NotOwner => STATUS_MUTANT_NOT_OWNED,
         });
     }
-    table.wake_waiters();
     let outcome = if let Some(event) = wait_object.event() {
         if alertable { unsafe { event.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.request_delivery()) }.into() }
         else { unsafe { event.wait(deadline, timekeeper::monotonic_ns) }.into() }

@@ -68,6 +68,8 @@ pub struct ThreadGroup {
     /// Process-local NT handle table; clone-threads share it, fork creates a
     /// fresh table through `ThreadGroup::new`, matching native process scope.
     pub nt_handles: crate::nt_object::NtHandleTable,
+    /// Job this NT process belongs to; written only by the job forest owner.
+    pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
     pub nt_default_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
     /// Recursive process-wide lock protecting the native PEB loader state.
@@ -295,6 +297,7 @@ impl ThreadGroup {
             posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
             nt_handles: crate::nt_object::NtHandleTable::new(),
+            nt_job: Spinlock::new(None),
             nt_window_station: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
             nt_peb_lock: crate::nt_object::NtMutant::new(None),

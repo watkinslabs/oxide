@@ -101,6 +101,12 @@ decl_lock_class! {
     // cloned out, lock dropped) BEFORE any per-event `PerfEvent::state`
     // (`TaskList`, 100) lock is taken, so the two are never held together;
     // ranked below `TaskList` purely to keep that ordering documented.
+    // Native NT job forest (`sched::nt_object::job`): serializes every change
+    // to job membership, nesting and counters, which spans several jobs and
+    // the member processes' job slots. Taken before any job's own state lock
+    // or a thread group's job slot (`TaskList`, 100), one at a time; completion
+    // posts and terminations run after it is released.
+    NtJobTree    = 91,
     PerfTaskEvents = 92,
     // One perf ring buffer's producer state (`fs::perf::ring`) — Linux's
     // `perf_buffer` head/nest/lost fields, which the reference protects with

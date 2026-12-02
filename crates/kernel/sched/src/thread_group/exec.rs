@@ -36,6 +36,7 @@ impl ThreadGroup {
                 else { state.pending_leader = Some(Arc::clone(&task)); false }
             };
             if waitable {
+                crate::nt_object::release_job_process(self);
                 self.leader.publish_group_exit();
                 ExitDisposition::WaitableLeader(task)
             } else { ExitDisposition::DeferredLeader }
@@ -50,6 +51,7 @@ impl ThreadGroup {
             };
             release_reference(task);
             if let Some(leader) = pending_leader {
+                crate::nt_object::release_job_process(self);
                 self.leader.publish_group_exit();
                 ExitDisposition::WaitableLeader(leader)
             } else { ExitDisposition::ReleasedThread }

@@ -15,6 +15,7 @@ mod desktop;
 const SUCCESS: u64 = 0;
 const INVALID_PARAMETER: u64 = 0xc000_000d;
 const NO_MEMORY: u64 = 0xc000_0017;
+const ACCESS_DENIED: u64 = 0xc000_0022;
 const CREATE_SUSPENDED: u32 = 1;
 const PS_CREATE_SUCCESS: u64 = 6;
 const PARAM_CURRENT_DIRECTORY_OFF: u64 = 0x38;
@@ -65,6 +66,15 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let Some(records) = attribute_records(c.attribute_list) else { return INVALID_PARAMETER; };
     let attrs = match attrs::admit(&records, policy::inherits_process_handles(c.process_flags as u32)) {
         Ok(attrs) => attrs, Err(status) => return status,
+    };
+    // Job admission precedes any image work: a refused breakaway and a job
+    // list naming a handle without the assignment right fail the creation.
+    let breakaway = policy::requests_breakaway(c.process_flags as u32);
+    if breakaway && !sched::nt_object::breakaway_admitted(&cur.thread_group) { return ACCESS_DENIED; }
+    let jobs = match attrs.job_list {
+        Some(list) => match crate::nt_job::creation_jobs(cur.thread_group.nt_handles(), list.value,
+            crate::nt_job_abi::job_list_count(list.size)) { Ok(jobs) => jobs, Err(status) => return status },
+        None => Vec::new(),
     };
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
@@ -129,13 +139,10 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         let _ = error;
         return INVALID_PARAMETER;
     }
-    if policy::inherits_process_handles(c.process_flags as u32) {
-        if let Some(fd) = cur.clone_fd_table() {
-            // A new NT process owns an independent descriptor snapshot. A
-            // shared Arc would make parent-side close/exec mutations visible
-            // in the child, unlike Linux fork's copied files_struct.
-            unsafe { child.replace_fd_table(Some(Arc::new(fd.fork_clone()))); }
-        }
+    // The child owns an independent descriptor snapshot, as after fork and
+    // exec; a shared Arc would make parent-side closes visible in the child.
+    if let Some(fd) = cur.clone_fd_table() {
+        unsafe { child.replace_fd_table(Some(Arc::new(attrs::child_descriptors(&fd)))); }
     }
     let startup = continuation.startup();
     unsafe { sched::live::arm_user_entry_with_argument(&child, prepared.initial_entry, prepared.initial_stack, prepared.initial_argument); }
@@ -172,6 +179,14 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         let _ = table.close(thread);
         let _ = table.close(process);
         return INVALID_PARAMETER;
+    }
+    // The child joins its creator's job chain and the listed jobs last, so no
+    // later failure can leave an unstarted process counted in a job.
+    if let Err(error) = sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
+        child.tgid.load(Ordering::Acquire), breakaway, &jobs) {
+        let _ = table.close(thread);
+        let _ = table.close(process);
+        return crate::nt_job_abi::job_error_status(error);
     }
     let _ = continuation.take();
     sched::live::publish_new_task(&child);

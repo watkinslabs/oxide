@@ -136,6 +136,17 @@ pub(crate) fn image_paths(units: &[u16]) -> Option<(String, String)> {
     Some((vfs, dos))
 }
 
+/// Descriptors a new NT process starts with: its creator's table as an exec
+/// leaves it, close-on-exec entries dropped. Every child gets one, whether or
+/// not it inherits NT handles: that flag governs the NT handle table, while
+/// the child's native loader opens its Unix-side libraries through these
+/// descriptors before any NT code runs. # C: O(N_fds)
+pub(crate) fn child_descriptors(parent: &vfs::FdTable) -> vfs::FdTable {
+    let table = parent.fork_clone();
+    table.close_on_exec();
+    table
+}
+
 #[cfg(test)]
 #[path = "tests/nt_process_create_attrs.rs"]
 mod tests;

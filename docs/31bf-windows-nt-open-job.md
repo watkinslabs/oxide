@@ -2,14 +2,14 @@
 
 Status: FROZEN
 
-Date: 2026-08-31
+Date: 2026-12-01
 
 ## Contract
 
-Wine exposes `NtOpenJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)` for
-opening a named job object. Oxide exposes the 64-bit NTDLL export as selector
-110, while named NT-object namespaces and object-attribute decoding remain
-unimplemented.
+| Item | Rule |
+|---|---|
+| Service | `NtOpenJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)`, selector 110 |
+| Order | output handle zeroed; attributes required and admitted as `31ba§Contract`; named job looked up in the object namespace |
+| Results | found → handle with the mapped access (`STATUS_ACCESS_DENIED` when it maps to nothing); absent name → `STATUS_OBJECT_NAME_NOT_FOUND`; no name → `STATUS_OBJECT_TYPE_MISMATCH` |
 
-The service returns an explicit unsupported NT status and never treats a
-Linux process group, file descriptor, or pathname as a job object.
+A Linux process group, file descriptor or pathname is never a job object.

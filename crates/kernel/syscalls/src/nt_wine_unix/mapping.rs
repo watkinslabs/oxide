@@ -28,7 +28,7 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
         table.new_file_section_with_share(file, round_mapping_size(size), flags, share)
     };
     let (object, state) = match path {
-        Some(path) => sched::nt_object::publish_section(&path, object),
+        Some(path) => sched::nt_object::publish(&path, object),
         None => (object, sched::nt_object::NamedObjectState::Created),
     };
     if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }

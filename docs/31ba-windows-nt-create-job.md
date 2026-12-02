@@ -2,18 +2,19 @@
 
 Status: FROZEN
 
-Date: 2026-08-31
+Date: 2026-12-01
 
 ## Contract
 
-Wine exposes `NtCreateJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)`
-for the native job-object path used by Win32 startup code. Oxide exposes the
-64-bit ABI as selector 104 and returns a process-local handle whose object
-type is `Job`. The handle table enforces the requested access mask and output
-pointer validation.
+| Item | Rule |
+|---|---|
+| Service | `NtCreateJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)`, selector 104 |
+| Order | output handle zeroed; attributes admitted (absent allowed; `Length` 48; WCHAR-aligned name buffer, even name length, root needs a name); name decides |
+| Access | generic rights map through the job mapping (`JOB_OBJECT_ALL_ACCESS` = `0x1f003f`); no right is refused at create |
+| Unnamed | fresh job, `STATUS_SUCCESS` |
+| Named, free | published in the object namespace; `OBJ_PERMANENT` keeps the name past the last handle |
+| Named, held | same type + `OBJ_OPENIF` → handle, `STATUS_OBJECT_NAME_EXISTS`; other type + `OBJ_OPENIF` → `STATUS_OBJECT_TYPE_MISMATCH`; without `OBJ_OPENIF` → `STATUS_OBJECT_NAME_COLLISION`; missing parent → `STATUS_OBJECT_NAME_NOT_FOUND` |
+| Owner | job state in `sched::nt_object::job`; the shim is `syscalls::nt_job`, decisions in `syscalls::nt_job_abi` |
+| Wait | a job object is waitable (single and multiple waits); it signals when a termination of the job completes |
 
-The job object now also owns mutable basic/extended limit state. The supported
-64-bit information classes are validated at their Wine-defined sizes and
-preserve flags, active-process limit, and process/job memory-limit fields
-across duplicate handles. The implementation does not reuse Linux process
-groups or alter Linux scheduling behavior.
+Linux process groups, cgroups and scheduler groups are never substituted for jobs.

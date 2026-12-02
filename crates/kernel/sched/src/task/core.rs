@@ -24,8 +24,6 @@ pub struct TaskCore {
     /// Thread-local Windows preferred UI-language multi-string and input mode.
     pub nt_thread_ui_languages: Spinlock<(u32, alloc::vec::Vec<u16>), TaskListClass>,
     pub nt_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
-    /// Native NT job identity assigned to this process, or zero when free.
-    pub nt_job_id: AtomicU64,
     /// Canonical PID identity, retained by pidfds after `release_task`.
     pub pid: Arc<crate::pid::PidIdentity>,
     /// Stable process thread-group owner.

@@ -227,84 +227,14 @@ pub fn create_keyed_event(path: &str) -> (Arc<NtObject>, NamedObjectState) {
     (object, NamedObjectState::Created)
 }
 
-/// Publish one section in the canonical namespace or return its existing identity. # C: O(N_namespace)
-pub fn publish_section(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
+/// Publish `object` under `path`, or return the identity already named there:
+/// `Existing` when it has the same type, `TypeMismatch` otherwise.
+/// # C: O(N_namespace)
+pub fn publish(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
     if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::Section {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else { return (object, NamedObjectState::ParentMissing); };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (object, NamedObjectState::ParentMissing);
-    }
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
-}
-
-/// Publish one mutant in the canonical namespace or return its existing identity. # C: O(N_namespace)
-pub fn publish_mutant(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::Mutant {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else { return (object, NamedObjectState::ParentMissing); };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (object, NamedObjectState::ParentMissing);
-    }
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
-}
-
-/// Publish one timer in the canonical namespace or return its existing identity. # C: O(N_namespace)
-pub fn publish_timer(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::Timer {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else { return (object, NamedObjectState::ParentMissing); };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (object, NamedObjectState::ParentMissing);
-    }
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
-}
-
-/// Publish one symbolic link in the canonical namespace or return its existing identity. # C: O(N_namespace)
-pub fn publish_symbolic_link(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::SymbolicLink {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else { return (object, NamedObjectState::ParentMissing); };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (object, NamedObjectState::ParentMissing);
-    }
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
-}
-
-/// Publish one named pipe in the canonical NT namespace. # C: O(N_namespace)
-pub fn publish_named_pipe(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::NamedPipe {
+        return (Arc::clone(&entry.object), if entry.object.kind() == object.kind() {
             NamedObjectState::Existing
         } else { NamedObjectState::TypeMismatch });
     }
@@ -431,11 +361,11 @@ mod tests {
             completion_mode: 0, max_instances: 1, inbound_quota: 4096,
             outbound_quota: 4096, timeout_100ns: -1, sharing: 3 };
         let first = table.new_named_pipe(config);
-        let (published, state) = publish_named_pipe("\\BaseNamedObjects\\oxide-pipe", first.clone());
+        let (published, state) = publish("\\BaseNamedObjects\\oxide-pipe", first.clone());
         assert_eq!(state, NamedObjectState::Created);
         assert!(Arc::ptr_eq(&published, &first));
         let second = table.new_named_pipe(config);
-        let (existing, state) = publish_named_pipe("\\basenamedobjects\\OXIDE-PIPE", second);
+        let (existing, state) = publish("\\basenamedobjects\\OXIDE-PIPE", second);
         assert_eq!(state, NamedObjectState::Existing);
         assert!(Arc::ptr_eq(&existing, &first));
     }
@@ -551,8 +481,8 @@ mod tests {
         let path = "\\BaseNamedObjects\\f1453_section";
         let first = NtObject::new_section(9001, NtSection::new(4096).unwrap());
         let second = NtObject::new_section(9002, NtSection::new(8192).unwrap());
-        let (published, first_state) = publish_section(path, first.clone());
-        let (reopened, second_state) = publish_section(path, second);
+        let (published, first_state) = publish(path, first.clone());
+        let (reopened, second_state) = publish(path, second);
         assert_eq!(first_state, NamedObjectState::Created);
         assert_eq!(second_state, NamedObjectState::Existing);
         assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
@@ -566,8 +496,8 @@ mod tests {
         let path = "\\BaseNamedObjects\\f1454_mutant";
         let first = NtObject::new_mutant(9101, None);
         let second = NtObject::new_mutant(9102, None);
-        let (published, first_state) = publish_mutant(path, first);
-        let (reopened, second_state) = publish_mutant(path, second);
+        let (published, first_state) = publish(path, first);
+        let (reopened, second_state) = publish(path, second);
         assert_eq!(first_state, NamedObjectState::Created);
         assert_eq!(second_state, NamedObjectState::Existing);
         assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
@@ -581,8 +511,8 @@ mod tests {
         let path = "\\BaseNamedObjects\\f1455_timer";
         let first = NtObject::new_timer(9201, true);
         let second = NtObject::new_timer(9202, false);
-        let (published, first_state) = publish_timer(path, first);
-        let (reopened, second_state) = publish_timer(path, second);
+        let (published, first_state) = publish(path, first);
+        let (reopened, second_state) = publish(path, second);
         assert_eq!(first_state, NamedObjectState::Created);
         assert_eq!(second_state, NamedObjectState::Existing);
         assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
@@ -596,8 +526,8 @@ mod tests {
         let path = "\\DosDevices\\f1456_link";
         let first = NtObject::new_symbolic_link(9301, "\\Device\\HarddiskVolume1".into());
         let second = NtObject::new_symbolic_link(9302, "\\Device\\Other".into());
-        let (published, first_state) = publish_symbolic_link(path, first);
-        let (reopened, second_state) = publish_symbolic_link(path, second);
+        let (published, first_state) = publish(path, first);
+        let (reopened, second_state) = publish(path, second);
         assert_eq!(first_state, NamedObjectState::Created);
         assert_eq!(second_state, NamedObjectState::Existing);
         assert!(core::ptr::eq(published.as_ref(), reopened.as_ref()));
@@ -610,7 +540,7 @@ mod tests {
     #[test]
     fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
         let target = NtObject::new_symbolic_link(9401, "\\Device\\HarddiskVolume1".into());
-        let (_, state) = publish_symbolic_link("\\DosDevices\\walk_link", target);
+        let (_, state) = publish("\\DosDevices\\walk_link", target);
         assert_eq!(state, NamedObjectState::Created);
         assert_eq!(resolve_symbolic_links("\\DosDevices\\WALK_LINK\\Windows\\x").unwrap(),
             "\\Device\\HarddiskVolume1\\Windows\\x");
@@ -620,8 +550,8 @@ mod tests {
     fn symbolic_link_walk_rejects_cycles_and_bounded_chains() {
         let first = NtObject::new_symbolic_link(9402, "\\DosDevices\\walk_b".into());
         let second = NtObject::new_symbolic_link(9403, "\\DosDevices\\walk_a".into());
-        assert_eq!(publish_symbolic_link("\\DosDevices\\walk_a", first).1, NamedObjectState::Created);
-        assert_eq!(publish_symbolic_link("\\DosDevices\\walk_b", second).1, NamedObjectState::Created);
+        assert_eq!(publish("\\DosDevices\\walk_a", first).1, NamedObjectState::Created);
+        assert_eq!(publish("\\DosDevices\\walk_b", second).1, NamedObjectState::Created);
         assert_eq!(resolve_symbolic_links("\\DosDevices\\walk_a\\leaf"), Err(SymbolicLinkResolutionError::Loop));
 
         for index in 0..=MAX_SYMBOLIC_LINK_DEPTH {
@@ -629,7 +559,7 @@ mod tests {
             let target = if index == MAX_SYMBOLIC_LINK_DEPTH {
                 "\\Device\\depth_terminal".into()
             } else { alloc::format!("\\DosDevices\\walk_depth_{}", index + 1) };
-            assert_eq!(publish_symbolic_link(&name, NtObject::new_symbolic_link(9500 + index as u64, target)).1,
+            assert_eq!(publish(&name, NtObject::new_symbolic_link(9500 + index as u64, target)).1,
                 NamedObjectState::Created);
         }
         assert_eq!(resolve_symbolic_links("\\DosDevices\\walk_depth_0"), Err(SymbolicLinkResolutionError::Depth));
@@ -638,7 +568,7 @@ mod tests {
     #[test]
     fn symbolic_link_walk_does_not_follow_the_link_when_target_is_not_in_path() {
         let link = NtObject::new_symbolic_link(9404, "\\Device\\Target".into());
-        assert_eq!(publish_symbolic_link("\\DosDevices\\walk_leaf", link).1, NamedObjectState::Created);
+        assert_eq!(publish("\\DosDevices\\walk_leaf", link).1, NamedObjectState::Created);
         assert_eq!(resolve_symbolic_links("\\DosDevices\\walk_leaf").unwrap(), "\\Device\\Target");
     }
 }

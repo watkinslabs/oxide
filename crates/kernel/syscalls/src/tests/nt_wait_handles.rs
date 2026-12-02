@@ -11,7 +11,7 @@ fn handle_slots_are_pointer_sized() {
 #[test]
 fn process_and_thread_objects_are_multi_waitable() {
     for kind in [NtObjectType::Event, NtObjectType::Semaphore, NtObjectType::Mutant,
-                 NtObjectType::Timer, NtObjectType::Process, NtObjectType::Thread] {
+                 NtObjectType::Timer, NtObjectType::Process, NtObjectType::Thread, NtObjectType::Job] {
         assert!(multi_waitable(kind), "{kind:?}");
     }
     for kind in [NtObjectType::File, NtObjectType::Section, NtObjectType::Key, NtObjectType::Token] {

@@ -157,6 +157,8 @@ mod nt_mutant;
 mod nt_semaphore;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_job;
+mod nt_job_abi;
+mod nt_named_create;
 pub mod arch_prctl_abi;
 // `modify_ldt(2)` decision core: descriptor packing, `user_desc` decode, the
 // sub-function table and the write ladder. Ungated because the slot file is

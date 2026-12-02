@@ -2,16 +2,17 @@
 
 Status: FROZEN
 
-Date: 2026-08-31
+Date: 2026-12-01
 
 ## Contract
 
-The native 64-bit `NtSetInformationJobObject` export is selector 118. Wine
-uses it for job limits and completion-port association. Oxide stores the
-basic and extended limit classes in the scheduler-owned job object, validates
-the exact 64-bit structure sizes and class-specific valid flags, and keeps
-completion-port association explicit until its existing completion-port
-owner is extended for job notifications.
+| Class | Length | Effect |
+|---|---|---|
+| `>= MaxJobObjectInfoClass` (53) | any | `STATUS_INVALID_PARAMETER` |
+| BasicLimit (2) | exactly 64 | flags outside `0xff` refused; limits stored (`JOB_OBJECT_SET_ATTRIBUTES`) |
+| ExtendedLimit (9) | exactly 144 | flags outside `0x7fff` refused; limits stored |
+| AssociateCompletionPort (7) | exactly 16 | `{key, port}`; null port clears; a second port is `STATUS_INVALID_PARAMETER`; port needs `IO_COMPLETION_MODIFY_STATE`; a first port receives `JOB_OBJECT_MSG_NEW_PROCESS` for every running member, nested jobs first |
+| BasicUIRestrictions (4) | any | success, no state |
+| other | any | `STATUS_NOT_IMPLEMENTED` |
 
-Linux cgroups and scheduler groups are not substituted for Windows job
-objects.
+Order: class, length, record flags, job handle. Packets carry key = association key, value = pid, information = message.

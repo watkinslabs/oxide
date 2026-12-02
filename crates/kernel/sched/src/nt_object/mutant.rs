@@ -10,6 +10,8 @@ pub struct NtMutant {
     recursion: AtomicU32,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: WaitList,
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    blocks: super::WaitBlocks,
 }
 
 impl NtMutant {
@@ -17,7 +19,9 @@ impl NtMutant {
     pub fn new(owner: Option<u64>) -> Self {
         Self { owner: AtomicU64::new(owner.unwrap_or(0)), recursion: AtomicU32::new(if owner.is_some() { 1 } else { 0 }),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new() }
+            waiters: WaitList::new(),
+            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+            blocks: super::WaitBlocks::new() }
     }
 
     /// Return whether this thread can acquire the mutant immediately. # C: O(1)
@@ -48,10 +52,14 @@ impl NtMutant {
             self.recursion.store(0, Ordering::Release);
             self.owner.store(0, Ordering::Release);
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            self.waiters.wake_all();
+            { self.waiters.wake_all(); self.blocks.wake(); }
         } else { self.recursion.store(count - 1, Ordering::Release); }
         Ok(previous)
     }
+
+    /// Wait blocks of the multi-object waits naming this mutant. # C: O(1)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub(crate) fn blocks(&self) -> &super::WaitBlocks { &self.blocks }
 
     /// Return the NT basic-information view for this thread. # C: O(1)
     pub fn basic_info(&self, tid: u64) -> (i32, bool, bool) {
