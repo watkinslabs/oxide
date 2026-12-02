@@ -54,3 +54,36 @@ fn a_later_nonzero_termination_replaces_the_code_and_the_final_thread_does_not()
     thread.settle(4);
     assert_eq!(thread.get(), Some(u32::MAX), "every 32-bit code is a code");
 }
+
+/// A process object signals when its last thread retires, not its leader:
+/// an early leader exit leaves the process active, waits unsatisfied and its
+/// code STILL_ACTIVE; the final worker's retirement signals it with that
+/// worker's code.
+#[test]
+fn a_process_object_signals_when_its_last_thread_ends_not_its_leader() {
+    use crate::nt_object::{watch_object, NtObject};
+    let leader = task(810);
+    let group = Arc::clone(&leader.thread_group);
+    let mut worker = Task::new(811, "nt-worker", crate::SchedClass::Normal { weight: 1024 });
+    worker.join_thread_group(Arc::clone(&group));
+    group.commit_member();
+    let worker = Arc::new(worker);
+    let process = NtObject::new_process(810, Arc::clone(&leader));
+    let list = Arc::new(crate::live::WaitList::new());
+    let _block = watch_object(&process, &list).unwrap();
+
+    thread_exiting(&leader, 3);
+    let _ = Arc::clone(&group).finish_exit(Arc::clone(&leader));
+    leader.nt_termination.complete();
+    assert!(!process.is_signaled_at(1, 1) && !process.try_wait_at(1, 1), "leader exit leaves the process active");
+    assert!(matches!(unsafe { process.termination().unwrap().wait(10, || 10) }, crate::WaitOutcome::TimedOut));
+    assert_eq!(process.wait_blocks().unwrap().woken(), 0);
+    assert_eq!(group.nt_exit_code.get(), None, "the exit code reads STILL_ACTIVE");
+
+    thread_exiting(&worker, 9);
+    let _ = Arc::clone(&group).finish_exit(Arc::clone(&worker));
+    assert!(process.is_signaled_at(1, 1) && process.try_wait_at(1, 1));
+    assert!(matches!(unsafe { process.termination().unwrap().wait(10, || 10) }, crate::WaitOutcome::Ready));
+    assert_eq!(process.wait_blocks().unwrap().woken(), 1);
+    assert_eq!(group.nt_exit_code.get(), Some(9), "the last thread's code is the process code");
+}
