@@ -150,8 +150,12 @@ fn wine_dispatch_validates_the_canonical_table_before_matching_a_slot() {
 
 #[test]
 fn rejects_non_native_unix_table_handles() {
-    let call = NtCall { service: NtService::WineUnixCall, args: syscall::SyscallArgs { a0: 1, a1: 7, a2: 0x1000, a3: 0, a4: 0, a5: 0 } };
+    // An unpublished table outside page zero is refused unread.
+    let call = NtCall { service: NtService::WineUnixCall, args: syscall::SyscallArgs { a0: 0x7_0000, a1: 7, a2: 0x1000, a3: 0, a4: 0, a5: 0 } };
     assert_eq!(dispatch(call), STATUS_INVALID_PARAMETER);
+    // One whose entry slot is in page zero is the reference's faulting read.
+    let low = NtCall { args: syscall::SyscallArgs { a0: 1, ..call.args }, ..call };
+    assert_eq!(dispatch(low), STATUS_ACCESS_VIOLATION);
 }
 
 #[test]
@@ -224,4 +228,17 @@ fn server_request_ids_match_wire_protocol() {
     assert_eq!(select_opcode_kind(3), None);
     assert_eq!(server_request_kind(33), None);
     assert_eq!(SERVER_HEADER_BYTES, 12);
+}
+
+/// A module whose Unix half never loaded keeps the zero handle and still
+/// calls through it. The reference reads the entry slot in page zero, which
+/// faults, so the call answers with an access violation; an unpublished
+/// table elsewhere stays refused as an invalid parameter.
+#[test]
+fn a_call_on_the_zero_handle_is_an_access_violation() {
+    let root = 0x7_3200;
+    assert_eq!(lookup_unixlib_entry(root, 0, 0), Err(STATUS_ACCESS_VIOLATION));
+    assert_eq!(lookup_unixlib_entry(root, 0, 1), Err(STATUS_ACCESS_VIOLATION));
+    assert_eq!(lookup_unixlib_entry(root, 0, vmm::MIN_USER_VA / 8), Err(STATUS_INVALID_PARAMETER), "a slot past page zero is not known to fault");
+    assert_eq!(lookup_unixlib_entry(root, 0x4200, 0), Err(STATUS_INVALID_PARAMETER));
 }

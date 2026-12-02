@@ -16,6 +16,13 @@ mod owner {
     pub fn unmap_range(as_: &AddressSpace, base: UserVirtAddr, size: usize) -> Result<(), ()> {
         pmm::user_as::munmap_in(as_, base, size)
     }
+
+    /// Drop the frames under a range whose VMAs stay: the page-table half of
+    /// a decommit, the work `MADV_DONTNEED` does.
+    /// # C: O(pages) page-table walk; # Ctx: process; # Sleeps: no
+    pub fn discard_range(as_: &AddressSpace, base: UserVirtAddr, size: usize) -> Result<(), ()> {
+        match pmm::user_as::evict_foreign_pages_in_range(as_, base.as_u64(), size as u64) { 0 => Ok(()), _ => Err(()) }
+    }
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]
@@ -26,6 +33,9 @@ mod owner {
     pub fn unmap_range(as_: &AddressSpace, base: UserVirtAddr, size: usize) -> Result<(), ()> {
         as_.munmap(base, size).map_err(|_| ())
     }
+
+    /// Hosted address spaces hold no frames to discard. # C: O(1)
+    pub fn discard_range(_as: &AddressSpace, _base: UserVirtAddr, _size: usize) -> Result<(), ()> { Ok(()) }
 }
 
-pub use owner::unmap_range;
+pub use owner::{discard_range, unmap_range};

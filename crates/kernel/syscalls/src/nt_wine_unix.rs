@@ -170,7 +170,13 @@ fn wine_spawnvp(_args: u64) -> u64 { STATUS_NOT_IMPLEMENTED }
 /// # C: O(log N)
 fn lookup_unixlib_entry(root: u64, table_address: u64, entry: u64) -> Result<u64, u64> {
     let Some(descriptor) = elf_load::elf_modules::unixlib_descriptor_for_table(root, table_address) else {
-        return Err(STATUS_INVALID_PARAMETER);
+        // The reference dispatcher reads the entry slot `table + 8 * code`
+        // and calls through it. A slot below the first mappable user page is
+        // a read that faults, answered as an access violation: that is the
+        // call a module makes on the zero handle its failed init left. Any
+        // other unpublished table is refused without being read.
+        let slot = entry.checked_mul(core::mem::size_of::<u64>() as u64).and_then(|off| table_address.checked_add(off));
+        return Err(if slot.is_some_and(|slot| slot < vmm::MIN_USER_VA) { STATUS_ACCESS_VIOLATION } else { STATUS_INVALID_PARAMETER });
     };
     if descriptor.entry_count == 0 || descriptor.module_base >= descriptor.module_end {
         return Err(STATUS_INVALID_PARAMETER);
