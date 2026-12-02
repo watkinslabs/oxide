@@ -146,3 +146,26 @@ fn stock_dc_brush_color_is_per_dc_and_forged_types_fail() {
     assert_eq!(gdi.select_brush(a, brush ^ super::super::TYPE_FONT), Err(GdiError::NoSuchObject));
     assert_eq!(gdi.select_brush(a, a), Err(GdiError::NoSuchObject));
 }
+
+/// Forwarded toolbar erase: the toolbar offsets its window origin by its
+/// position in the dialog, and the dialog fills its own client rectangle
+/// (mapped device-to-logical) with the dialog brush. Every toolbar pixel takes
+/// the dialog colour, and a one-pixel logical fill lands at the translated
+/// device pixel rather than at its logical coordinates.
+#[test]
+fn translated_fill_from_a_forwarded_erase_covers_the_child_device_rect() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(20, 4).unwrap();
+    let face = gdi.create_solid_brush(0xf0f0f0).unwrap();
+    gdi.select_brush(dc, face).unwrap();
+    let origin = (-428, -12);
+    gdi.pat_blt_translated(dc, 428, 12, 750, 480, PATCOPY, shared(0), origin).unwrap();
+    assert_eq!(gdi.pixels(dc).unwrap(), &[0xf0f0f0; 80]);
+    let dot = gdi.create_solid_brush(0x0000ff).unwrap();
+    gdi.select_brush(dc, dot).unwrap();
+    gdi.pat_blt_translated(dc, 430, 13, 1, 1, PATCOPY, shared(0), origin).unwrap();
+    let pixels = gdi.pixels(dc).unwrap();
+    assert_eq!(pixels[20 + 2], 0x0000ff);
+    assert_eq!(pixels.iter().filter(|&&pixel| pixel == 0x0000ff).count(), 1);
+    assert_eq!(gdi.pat_blt_translated(dc, i32::MAX, 0, 1, 1, PATCOPY, shared(0), (1, 0)), Err(GdiError::InvalidDimensions));
+}

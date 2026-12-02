@@ -136,6 +136,17 @@ impl GdiManager {
         self.pat_blt_color(dc, x, y, width, height, rop, Some(colors))
     }
 
+    /// A client fill lands under its record's logical-to-device translation:
+    /// a forwarded erase offsets the window origin by the child's position, so
+    /// the parent's client-rect fill reaches the child's device pixels.
+    /// # C: O(DCs + brushes + clipped pixels)
+    pub fn pat_blt_translated(&mut self, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32,
+        colors: SharedDcColors, origin: (i64, i64)) -> Result<(), GdiError> {
+        let shift = |value: i32, by: i64| i64::from(value).checked_add(by).and_then(|value| i32::try_from(value).ok())
+            .ok_or(GdiError::InvalidDimensions);
+        self.pat_blt_color(dc, shift(x, origin.0)?, shift(y, origin.1)?, width, height, rop, Some(colors))
+    }
+
     fn pat_blt_color(&mut self, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32, shared: Option<SharedDcColors>) -> Result<(), GdiError> {
         let table = (rop >> 16) as u8;
         if super::blt::rop_uses_source(rop) { return Err(GdiError::InvalidDimensions); }

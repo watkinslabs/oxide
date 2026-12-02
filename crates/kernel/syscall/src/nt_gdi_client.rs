@@ -163,6 +163,14 @@ pub fn decode_text_with_origin(bytes: &[u8], expected_handle: u32) -> Result<(Dc
     decode_text_inner(bytes, expected_handle, true)
 }
 
+/// A pattern fill reads the brush colour beside the text colours and lands under
+/// the same MM_TEXT translation text uses; a moved window or viewport origin is
+/// not a reason to refuse it. # C: O(1)
+pub fn decode_fill(bytes: &[u8], expected_handle: u32) -> Result<(DcText, u32, (i64, i64)), Error> {
+    let (text, origin) = decode_text_inner(bytes, expected_handle, true)?;
+    Ok((text, colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?, origin))
+}
+
 fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Result<(DcText, (i64, i64)), Error> {
     if bytes.len() != DC_ATTR_SIZE { return Err(Error::Length); }
     if get32(bytes, dc::HDC) != expected_handle || expected_handle & SLOT_MASK == 0

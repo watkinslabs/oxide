@@ -179,3 +179,21 @@ fn translated_text_snapshot_preserves_logical_state_and_rejects_other_invalid_mo
     put32(&mut bytes, dc::VPORT_ORG, i32::MAX as u32);
     assert_eq!(decode_text_with_origin(&bytes, handle).unwrap().1, (u32::MAX as i64, 3));
 }
+
+/// A themed toolbar forwards its erase to the dialog after offsetting its own
+/// window origin by its position in the dialog; the dialog's FillRect then
+/// reaches PatBlt on that record. The fill decode must admit it and report the
+/// translation, while still refusing mapping modes it cannot project.
+#[test]
+fn fill_snapshot_admits_an_offset_window_origin_and_reports_the_translation() {
+    let handle = TYPE_DC | 65;
+    let mut bytes = encode_dc_attr(handle, 204, 34, DcText::default()).unwrap();
+    put32(&mut bytes, dc::BRUSH_COLOR, 0x00f0f0f0);
+    put32(&mut bytes, dc::WND_ORG, 428); put32(&mut bytes, dc::WND_ORG + 4, 12);
+    let (text, brush, origin) = decode_fill(&bytes, handle).unwrap();
+    assert_eq!((text, brush, origin), (DcText::default(), 0x00f0f0f0, (-428, -12)));
+    assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
+    let mut anisotropic = bytes; put32(&mut anisotropic, dc::MAP_MODE, 8);
+    assert_eq!(decode_fill(&anisotropic, handle), Err(Error::UnsupportedTransform));
+    assert!(decode_fill(&bytes, handle + 1).is_err());
+}
