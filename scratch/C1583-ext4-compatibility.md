@@ -78,7 +78,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Focused pass | B3729 | mmp | 6 | Five direct and one adapted case cover checksum scope and errno, direct I/O failures, block bounds, clean/checker/active sequences, claim/release, failed publication, takeover, interrupted waits and the per-superblock updater owner. |
 | Open | C1583 | move_extent | 6 | Unmapped. |
 | Open | C1583 | namei | 15 | Unmapped. |
-| Active | C1602 | orphan | 22 | Two ported, fifteen adapted and five partial mappings; zero unmapped. Real-media controls cover geometry, checksummed slots, list publication, recovery, read-only/freeze transitions and quota-assisted final release. |
+| Focused pass | C1602 | orphan | 22 | Two ported, fifteen adapted and five partial mappings; zero unmapped. Real-media controls cover geometry, checksummed slots, list publication, recovery, read-only/freeze transitions and quota-assisted final release. |
 | Open | C1583 | resize | 8 | Unmapped. |
 | Open | C1583 | super | 12 | Unmapped. |
 | Open | C1583 | sysfs | 5 | Unmapped. |
