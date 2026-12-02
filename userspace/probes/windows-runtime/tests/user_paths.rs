@@ -13,8 +13,8 @@ fn root(name: &str) -> PathBuf {
 
 fn input(home: &Path) -> UserPathInput {
     UserPathInput {
-        prefix: None, database: None, socket: None, home: home.to_path_buf(),
-        xdg_data_home: None, xdg_state_home: None, xdg_runtime_dir: Some(home.join("run")),
+        database: None, socket: None, home: home.to_path_buf(),
+        xdg_state_home: None, xdg_runtime_dir: Some(home.join("run")),
     }
 }
 
@@ -23,14 +23,11 @@ fn defaults_use_home_fallbacks_and_absolute_xdg_values() {
     let base = root("defaults");
     let mut value = input(&base.join("home"));
     let paths = UserRuntimePaths::select(&value).unwrap();
-    assert_eq!(paths.prefix, base.join("home/.local/share/oxide/windows-prefix"));
     assert_eq!(paths.database, base.join("home/.local/state/oxide/registry.db"));
     assert_eq!(paths.socket, base.join("home/run/oxide/registry.sock"));
-    value.xdg_data_home = Some(base.join("data"));
     value.xdg_state_home = Some(base.join("state"));
     value.xdg_runtime_dir = Some(base.join("runtime"));
     let paths = UserRuntimePaths::select(&value).unwrap();
-    assert_eq!(paths.prefix, base.join("data/oxide/windows-prefix"));
     assert_eq!(paths.database, base.join("state/oxide/registry.db"));
     assert_eq!(paths.socket, base.join("runtime/oxide/registry.sock"));
     let _ = fs::remove_dir_all(base);
@@ -39,10 +36,9 @@ fn defaults_use_home_fallbacks_and_absolute_xdg_values() {
 #[test]
 fn explicit_paths_do_not_require_home_or_runtime_defaults() {
     let value = UserPathInput {
-        prefix: Some(PathBuf::from("/explicit/prefix")),
         database: Some(PathBuf::from("/explicit/registry.db")),
         socket: Some(PathBuf::from("/explicit/registry.sock")),
-        home: PathBuf::new(), xdg_data_home: None, xdg_state_home: None, xdg_runtime_dir: None,
+        home: PathBuf::new(), xdg_state_home: None, xdg_runtime_dir: None,
     };
     assert_eq!(UserRuntimePaths::select(&value).unwrap().socket, PathBuf::from("/explicit/registry.sock"));
 }
@@ -50,24 +46,20 @@ fn explicit_paths_do_not_require_home_or_runtime_defaults() {
 #[test]
 fn absolute_xdg_defaults_need_no_home_and_reject_nul() {
     let mut value = input(Path::new(""));
-    value.xdg_data_home = Some(PathBuf::from("/user/data"));
     value.xdg_state_home = Some(PathBuf::from("/user/state"));
     value.xdg_runtime_dir = Some(PathBuf::from("/user/run"));
     let paths = UserRuntimePaths::select(&value).unwrap();
-    assert_eq!(paths.prefix, PathBuf::from("/user/data/oxide/windows-prefix"));
     assert_eq!(paths.database, PathBuf::from("/user/state/oxide/registry.db"));
-    value.xdg_data_home = Some(PathBuf::from(OsString::from_vec(b"/bad\0data".to_vec())));
-    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::NulPath("XDG_DATA_HOME"))));
+    value.xdg_state_home = Some(PathBuf::from(OsString::from_vec(b"/bad\0state".to_vec())));
+    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::NulPath("XDG_STATE_HOME"))));
 }
 
 #[test]
 fn relative_xdg_values_are_ignored_independently() {
     let base = root("relative-xdg");
     let mut value = input(&base.join("home"));
-    value.xdg_data_home = Some(PathBuf::from("relative-data"));
     value.xdg_state_home = Some(PathBuf::from("relative-state"));
     let paths = UserRuntimePaths::select(&value).unwrap();
-    assert_eq!(paths.prefix, base.join("home/.local/share/oxide/windows-prefix"));
     assert_eq!(paths.database, base.join("home/.local/state/oxide/registry.db"));
     let _ = fs::remove_dir_all(base);
 }
@@ -75,11 +67,11 @@ fn relative_xdg_values_are_ignored_independently() {
 #[test]
 fn relative_nul_and_missing_runtime_inputs_fail_closed() {
     let mut value = input(Path::new("/home/user"));
-    value.prefix = Some(PathBuf::from("relative"));
-    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::RelativePath("prefix"))));
-    value.prefix = Some(PathBuf::from(OsString::from_vec(b"/bad\0prefix".to_vec())));
-    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::NulPath("prefix"))));
-    value.prefix = None;
+    value.database = Some(PathBuf::from("relative"));
+    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::RelativePath("database"))));
+    value.database = Some(PathBuf::from(OsString::from_vec(b"/bad\0db".to_vec())));
+    assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::NulPath("database"))));
+    value.database = None;
     value.xdg_runtime_dir = None;
     assert!(matches!(UserRuntimePaths::select(&value), Err(UserPathError::MissingRuntimeDir)));
 }

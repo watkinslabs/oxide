@@ -6,7 +6,7 @@
 //! appended.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows_registry::{Client, Request, Response, Root, Value, ValueType};
 
@@ -22,6 +22,9 @@ const WINE_PREFIX: &str = "WINE";
 const DEFAULT_USER: &str = "wine";
 const SYSTEM_DRIVE: &str = "C:";
 const SYSTEM_ROOT: &str = "C:\\windows";
+/// Runtime module directory list: one entry, then the terminating name.
+const DLL_DIR_FIRST: &str = "WINEDLLDIR0";
+const DLL_DIR_END: &str = "WINEDLLDIR1";
 
 const MACHINE_ENV: &str = r"System\CurrentControlSet\Control\Session Manager\Environment";
 const PROFILE_LIST: &str = r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -88,13 +91,15 @@ impl Environment {
 
     /// Loader-owned variables: the loader's own directories as NT names, the
     /// account name and the system drive/root. A directory no drive reaches
-    /// is removed rather than published under an invented name.
-    /// # C: O(entries + directory depth × drives)
+    /// is removed rather than published under an invented name. The runtime
+    /// module directory is `WINEDLLDIR0`; `WINEDLLDIR1` is removed, ending the
+    /// list. # C: O(entries + directory depth × drives)
     pub fn add_dynamic(&mut self, user: &str, paths: &LoaderPaths) {
-        for (name, path) in [("WINEDATADIR", paths.data_dir.as_deref()), ("WINEHOMEDIR", paths.home_dir.as_deref()), ("WINECONFIGDIR", paths.config_dir.as_deref())] {
+        for (name, path) in [("WINEDATADIR", paths.data_dir.as_deref()), ("WINEHOMEDIR", paths.home_dir.as_deref()), ("WINECONFIGDIR", paths.config_dir.as_deref()), (DLL_DIR_FIRST, paths.dll_dir.as_deref())] {
             let value = path.and_then(|path| crate::nt_names::unix_to_nt_name(&paths.dos_root, path));
             self.set(name, value.as_deref());
         }
+        self.set(DLL_DIR_END, None);
         self.set("WINEUSERNAME", Some(user));
         self.set("SystemDrive", Some(SYSTEM_DRIVE));
         self.set("SystemRoot", Some(SYSTEM_ROOT));
@@ -178,31 +183,41 @@ impl Environment {
 }
 
 /// Unix directories the loader publishes as `WINEDATADIR` (runtime data:
-/// `nls/`, `wine.inf`), `WINEHOMEDIR` and `WINECONFIGDIR` (the prefix).
+/// `nls/`, `wine.inf`), `WINEHOMEDIR`, `WINECONFIGDIR` (the machine
+/// configuration directory, `31x§2`) and `WINEDLLDIR0` (runtime modules,
+/// the installer's copy source).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoaderPaths {
     pub dos_root: PathBuf,
     pub data_dir: Option<PathBuf>,
     pub home_dir: Option<PathBuf>,
     pub config_dir: Option<PathBuf>,
+    pub dll_dir: Option<PathBuf>,
 }
 
 impl Default for LoaderPaths {
-    fn default() -> Self { Self { dos_root: PathBuf::from(crate::nt_names::DOS_ROOT), data_dir: None, home_dir: None, config_dir: None } }
+    fn default() -> Self { Self { dos_root: PathBuf::from(crate::nt_names::DOS_ROOT), data_dir: None, home_dir: None, config_dir: None, dll_dir: None } }
 }
 
 impl LoaderPaths {
     /// One launch's directories: the data directory holds the NLS catalog
-    /// (`<data>/nls/<file>`), the prefix is the configuration directory, and
-    /// the home directory is the account's `HOME`. # C: O(path bytes)
-    pub fn for_launch(prefix: &Path, nls_file: &Path) -> Self {
+    /// (`<data>/nls/<file>`), `config` is the configuration directory, the
+    /// home directory is the account's `HOME`, and the runtime module
+    /// directory derives from the Unix library directory. # C: O(path bytes)
+    pub fn for_launch(config: &Path, nls_file: &Path, unixlib: &Path) -> Self {
         Self {
             data_dir: nls_file.parent().and_then(Path::parent).map(Path::to_path_buf),
             home_dir: std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute()),
-            config_dir: Some(prefix.to_path_buf()),
+            config_dir: Some(config.to_path_buf()),
+            dll_dir: Some(runtime_dir(unixlib)),
             ..Self::default()
         }
     }
+}
+
+/// Runtime module directory of one Unix library directory (`31p§3`). # C: O(path bytes)
+fn runtime_dir(unixlib: &Path) -> PathBuf {
+    PathBuf::from(std::ffi::OsString::from_vec(pe::builtin::runtime_dll_dir(unixlib.as_os_str().as_bytes())))
 }
 
 /// Variables one launch sets in the loader's own Unix environment.

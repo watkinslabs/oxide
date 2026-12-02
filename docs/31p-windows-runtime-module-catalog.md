@@ -24,3 +24,21 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`31a`,`31h`,`52`,`53`. Provides: explicit owned
 - the console API-set contract resolves to its schema host before catalog lookup.
 - filesystem probing preserves candidate order, maps only an absolute `Z:` path into the VFS, rejects malformed PE bytes, and retains the resolved path for loader metadata;
 - an alternate Unix `.so` lookup cannot satisfy an NT DLL request.
+
+## 3 Runtime-module substitution
+
+An image section (`NtCreateSection` with `SEC_IMAGE`, and the kernel's filesystem probe) lays out the file it was given or the runtime module of the same name; the decision is made once, when the section's bytes are chosen.
+
+| File's DOS-stub mark (32 bytes after the DOS header, NUL included) | Location | Laid out |
+|---|---|---|
+| `Wine placeholder DLL` | any | runtime module; none found fails `STATUS_DLL_NOT_FOUND` (`STATUS_NOT_SUPPORTED` when a marked candidate is no loadable image) |
+| `Wine builtin DLL` | any | runtime module, else the file |
+| none | directly in `C:\windows\system32` | runtime module unless it carries `PREFER_NATIVE` (DllCharacteristics `0x0010`), else the file |
+| none | elsewhere | the file |
+
+- Lookup name: for a marked file its export directory's module name, else the file's base name; ASCII-lowercased; a non-ASCII name finds nothing.
+- Runtime directory: parent of the exec handoff's runtime Unix module directory when that ends in `/x86_64-unix`, else that directory. Candidates in order: `<dir>/x86_64-windows/<name>`, `<dir>/<name>`. Only a candidate carrying the `Wine builtin DLL` mark is a runtime module. A process without a handoff directory finds none.
+- The file that is itself the first candidate is laid out without a second read.
+- The section and every view describe the laid-out module (`SectionImageInformation` included); the placeholder's own headers are never parsed.
+- Not yet derived: per-module load-order overrides and the version-resource order for unmarked files outside the system directory (KI-1232); substitution at section creation rather than view mapping is KI-1233.
+- Hosted tests: mark detection (terminator, magic, window length); lookup name; directory derivation and candidates; each table row; unmarked candidate skipped; `PREFER_NATIVE`; no reread of the runtime file.

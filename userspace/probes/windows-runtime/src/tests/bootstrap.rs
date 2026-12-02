@@ -61,13 +61,13 @@ fn setup_process_runs_in_bootstrap_mode_and_its_end_is_awaited() {
     fs::write(&script, format!("#!/bin/sh\nprintf '%s %s' \"$WINEBOOTSTRAPMODE\" \"$1\" > {}\nexit 3\n", seen.display())).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let args = setup_arguments(&launch_args()).unwrap();
-    assert_eq!(run_setup(&script, &args, Duration::from_secs(10)), SetupOutcome::Exited(Some(3)));
+    assert_eq!(run_setup(&script, &args, Some(Duration::from_secs(10))), SetupOutcome::Exited(Some(3)));
     assert_eq!(fs::read_to_string(&seen).unwrap(), format!("1 {BOOT_FLAG}"));
     let slow = dir.join("slow");
     fs::write(&slow, "#!/bin/sh\nexec sleep 5\n").unwrap();
     fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(run_setup(&slow, &args, Duration::from_millis(100)), SetupOutcome::TimedOut);
-    assert!(matches!(run_setup(&dir.join("absent"), &args, Duration::from_secs(1)), SetupOutcome::SpawnFailed(_)));
+    assert_eq!(run_setup(&slow, &args, Some(Duration::from_millis(100))), SetupOutcome::TimedOut);
+    assert!(matches!(run_setup(&dir.join("absent"), &args, Some(Duration::from_secs(1))), SetupOutcome::SpawnFailed(_)));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -78,4 +78,24 @@ fn only_a_completed_setup_records_the_session() {
     for outcome in [Exited(Some(1)), Exited(None), TimedOut, SpawnFailed(std::io::ErrorKind::NotFound)] {
         assert!(!records_session(&outcome), "{outcome:?} must leave the setup to run again");
     }
+}
+
+#[test]
+fn only_a_setup_process_may_run_without_the_desktop_bridge() {
+    assert!(binds_desktop(false, true) && binds_desktop(true, true), "a display is always bound");
+    assert!(binds_desktop(false, false), "an application launch with no display still fails at the bridge");
+    assert!(!binds_desktop(true, false), "machine setup has no session display");
+}
+
+#[test]
+fn an_unbounded_setup_wait_returns_at_exit() {
+    let dir = session("unbounded");
+    let script = dir.join("launcher");
+    fs::write(&script, "#!/bin/sh
+sleep 0.2
+exit 0
+").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run_setup(&script, &setup_arguments(&launch_args()).unwrap(), None), SetupOutcome::Exited(Some(0)));
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -1,17 +1,26 @@
 //! One durable runtime registry owner.
 use super::*;
 impl RegistryStore {
-    /// Load an existing per-user database or create a new one when absent,
-    /// waiting for a contending session to finish. # C: O(file bytes)
-    pub fn open(path: &Path) -> Result<Self, Error> { Self::open_with_wait(path, true) }
+    /// Load an existing database for `hive` or create a new one holding only
+    /// its predefined roots, waiting for a contending session to finish.
+    /// # C: O(file bytes)
+    pub fn open(path: &Path, hive: Hive) -> Result<Self, Error> { Self::open_with_wait(path, hive, None, true) }
 
     /// Open only if no other session owns this database. A held lock answers
     /// `AlreadyServing` rather than parking, which is what lets a service
     /// decide it is a duplicate before it touches any shared endpoint.
     /// # C: O(file bytes)
-    pub fn open_exclusive(path: &Path) -> Result<Self, Error> { Self::open_with_wait(path, false) }
+    pub fn open_exclusive(path: &Path, hive: Hive) -> Result<Self, Error> { Self::open_with_wait(path, hive, None, false) }
 
-    fn open_with_wait(path: &Path, wait: bool) -> Result<Self, Error> {
+    /// Open an account database exclusively; an absent one is created from the
+    /// Default user hive when that exists, as the profile service copies the
+    /// Default profile at first logon (`31ac§3`). A malformed Default hive
+    /// fails rather than yielding an empty account. # C: O(file bytes)
+    pub fn open_account_exclusive(path: &Path, default_user: &Path) -> Result<Self, Error> {
+        Self::open_with_wait(path, Hive::Account, Some(default_user), false)
+    }
+
+    fn open_with_wait(path: &Path, hive: Hive, template: Option<&Path>, wait: bool) -> Result<Self, Error> {
         let lock_path = path.with_extension("oxide-registry.lock");
         let lock = OpenOptions::new().read(true).write(true).create(true).open(lock_path)?;
         let fd = lock.as_raw_fd();
@@ -23,19 +32,24 @@ impl RegistryStore {
             if !wait && (raw == Some(libc::EWOULDBLOCK) || raw == Some(libc::EAGAIN)) { return Err(Error::AlreadyServing); }
             return Err(error.into());
         }
-        let registry = match fs::symlink_metadata(path) {
-            Ok(_) => Registry::load(path)?,
+        let (registry, dirty) = match fs::symlink_metadata(path) {
+            // Dropped out-of-hive records are rewritten away at the next flush.
+            Ok(_) => Registry::load(path, hive)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                // A new database holds only the predefined roots. Its contents
-                // are written by the prefix setup the launcher runs (`31ab`),
-                // never by a hand-kept subset of that setup here.
-                let registry = Registry::new();
+                // A new database holds the predefined roots or the Default
+                // user hive. Machine contents are written by machine setup
+                // (`31x§2`), never by a hand-kept subset of it here.
+                let registry = match template.map(fs::read) {
+                    Some(Ok(bytes)) => Registry::decode(&bytes, hive)?,
+                    Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                    _ => Registry::new(hive),
+                };
                 registry.save(path)?;
-                registry
+                (registry, false)
             }
             Err(error) => return Err(error.into()),
         };
-        Ok(Self { registry, path: path.to_path_buf(), _lock: lock, dirty: false, subscriptions: BTreeMap::new(), next_subscription: 1 })
+        Ok(Self { registry, path: path.to_path_buf(), _lock: lock, dirty, subscriptions: BTreeMap::new(), next_subscription: 1 })
     }
 
     /// Borrow the live canonical registry session. # C: O(1)
@@ -52,8 +66,15 @@ impl RegistryStore {
     /// Return whether the session has unflushed mutations. # C: O(1)
     pub fn is_dirty(&self) -> bool { self.dirty }
 
-    /// Execute one typed registry operation against this session. # C: O(depth log N)
-    pub fn execute(&mut self, request: Request) -> Response {
+    /// Execute one typed registry operation as the database's owner. # C: O(depth log N)
+    pub fn execute(&mut self, request: Request) -> Response { self.execute_as(request, Authority::Writer) }
+
+    /// Execute one operation for a caller holding `authority`. A reader opens,
+    /// queries, enumerates and watches; a create of an existing key opens it;
+    /// a create of a missing key, set, delete, rename or hive load is denied
+    /// after the handle and path are validated. # C: O(depth log N)
+    pub fn execute_as(&mut self, request: Request, authority: Authority) -> Response {
+        if authority == Authority::Reader { if let Some(response) = self.deny_mutation(&request) { return response; } }
         match request {
             Request::Open { root, subkey } => self.registry.open_handle(root, &subkey).map_or_else(Response::Failure, Response::Handle),
             Request::Create { root, subkey } => self.registry.create_handle(root, &subkey).map_or_else(Response::Failure, |handle| { self.dirty = true; Response::Handle(handle) }),
@@ -92,6 +113,30 @@ impl RegistryStore {
         }
     }
 
+    fn deny_mutation(&mut self, request: &Request) -> Option<Response> {
+        let opened = match request {
+            Request::Create { root, subkey } => self.registry.open_handle(*root, subkey),
+            Request::CreateRelative { key, subkey } => self.registry.open_relative_handle(*key, subkey),
+            Request::Rename { key, .. } | Request::Set { key, .. } | Request::DeleteValue { key, .. } | Request::DeleteKey { key } | Request::LoadHiveRelative { key, .. } =>
+                self.registry.live_handle_path(*key).and(Err(Error::AccessDenied)),
+            Request::LoadHive { root, subkey, .. } => join_path(root.path(), subkey).and(Err(Error::AccessDenied)),
+            _ => return None,
+        };
+        Some(match opened {
+            Ok(handle) => Response::Handle(handle),
+            Err(Error::MissingKey) if matches!(request, Request::Create { .. }) => Response::Failure(Error::AccessDenied),
+            Err(Error::MissingKey) if matches!(request, Request::CreateRelative { key, .. } if self.registry.live_handle_path(*key).is_ok()) => Response::Failure(Error::AccessDenied),
+            Err(error) => Response::Failure(error),
+        })
+    }
+
+    /// Close every handle and watch one departed connection still held, as a
+    /// process's key handles close when it exits. # C: O(N log N)
+    pub(crate) fn release(&mut self, handles: impl IntoIterator<Item = KeyHandle>, subscriptions: impl IntoIterator<Item = u64>) {
+        for handle in handles { let _ = self.execute(Request::Close { key: handle }); }
+        for subscription in subscriptions { self.subscriptions.remove(&subscription); }
+    }
+
     fn mark_changed(&mut self, key: KeyHandle) {
         let Some(changed) = self.registry.path_for_handle(key).ok().map(|path| canonical(&path)) else { return };
         for state in self.subscriptions.values_mut() {
@@ -102,7 +147,7 @@ impl RegistryStore {
     }
 
     fn load_hive(&mut self, root: Root, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
-        let target = join_path(root.name(), subkey)?;
+        let target = join_path(root.path(), subkey)?;
         self.commit_hive(target, bytes)
     }
 

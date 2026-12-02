@@ -142,16 +142,21 @@ fn dynamic_layer_publishes_loader_directories_as_drive_names() {
     let base = std::env::temp_dir().join(format!("oxide-loader-paths-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let unix = base.join("root");
-    for dir in ["usr/share/oxide/windows/nls", "home/alice/.local/share/oxide/windows-prefix", "windows"] { std::fs::create_dir_all(unix.join(dir)).unwrap(); }
+    for dir in ["usr/share/oxide/windows/nls", "var/lib/oxide/windows", "usr/local/lib/oxide/windows/x86_64-unix", "home/alice", "windows"] { std::fs::create_dir_all(unix.join(dir)).unwrap(); }
     std::os::unix::fs::symlink(&unix, unix.join("windows/z")).unwrap();
-    let mut paths = LoaderPaths::for_launch(&unix.join("home/alice/.local/share/oxide/windows-prefix"), &unix.join("usr/share/oxide/windows/nls/locale.nls"));
+    // Every account names the machine configuration directory (`31x§2`).
+    let mut paths = LoaderPaths::for_launch(&unix.join("var/lib/oxide/windows"), &unix.join("usr/share/oxide/windows/nls/locale.nls"), &unix.join("usr/local/lib/oxide/windows/x86_64-unix"));
     paths.dos_root = unix.join("windows");
     paths.home_dir = Some(unix.join("home/alice"));
-    let mut env = Environment::from_host(host(&[("WINEDATADIR", "stale")]));
+    let mut env = Environment::from_host(host(&[("WINEDATADIR", "stale"), ("WINEDLLDIR1", "stale")]));
     env.add_dynamic("alice", &paths);
     assert_eq!(env.get("WINEDATADIR"), Some(r"\??\Z:\usr\share\oxide\windows"));
     assert_eq!(env.get("WINEHOMEDIR"), Some(r"\??\Z:\home\alice"));
-    assert_eq!(env.get("WINECONFIGDIR"), Some(r"\??\Z:\home\alice\.local\share\oxide\windows-prefix"));
+    assert_eq!(env.get("WINECONFIGDIR"), Some(r"\??\Z:\var\lib\oxide\windows"));
+    // The installer's module source: the runtime directory above the Unix
+    // libraries, and the list ends after it.
+    assert_eq!(env.get("WINEDLLDIR0"), Some(r"\??\Z:\usr\local\lib\oxide\windows"));
+    assert_eq!(env.get("WINEDLLDIR1"), None);
     // A directory no drive reaches is withdrawn, never left stale or invented.
     paths.data_dir = Some(base.clone());
     env.add_dynamic("alice", &paths);

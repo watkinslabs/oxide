@@ -1233,7 +1233,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(size) = size.checked_add(page - 1).map(|v| v & !(page - 1)) else { return STATUS_INVALID_PARAMETER; };
                 let Ok(protection) = elf_load::nt_memory::windows_protection(protect) else { return STATUS_INVALID_PARAMETER; };
                 let object = if allocation_attributes & SEC_IMAGE != 0 {
-                    match crate::nt_image_section::create(&table, file, size, allocation_attributes) {
+                    match crate::nt_image_section::create(&table, file, size, allocation_attributes, cur.thread_group.nt_unixlib_search().as_deref()) {
                         Ok(object) => object,
                         Err(status) => return status,
                     }

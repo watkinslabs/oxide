@@ -1,0 +1,211 @@
+//! Machine-hive routing, authority and Default-hive contracts (`31ac§3`).
+use super::*;
+use crate::{Hive, RegistryStore, Role, ServerLimits, Value, ValueType, Registry, REG_NOTIFY_CHANGE_LAST_SET, serve_listener, machine_authority, peer_uid, Authority};
+use std::{fs, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}, thread, time::{Duration, Instant}};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+const LIMITS: ServerLimits = ServerLimits { max_clients: NonZeroUsize::new(8).unwrap() };
+
+fn dir(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("oxide-registry-route-{label}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&path); fs::create_dir_all(&path).unwrap(); path
+}
+fn uid() -> u32 {
+    // SAFETY: getuid takes no arguments, cannot fail and touches no memory of this test.
+    unsafe { libc::getuid() }
+}
+
+/// System service plus one account service; returns the account endpoint.
+struct Services { base: PathBuf, account: PathBuf, machine: PathBuf }
+impl Services {
+    fn start(label: &str, administrator: u32) -> Self {
+        let base = dir(label);
+        let machine = base.join("machine.sock"); let account = base.join("account.sock");
+        let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
+        let listener = UnixListener::bind(&machine).unwrap();
+        thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { administrator }));
+        let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+        let listener = UnixListener::bind(&account).unwrap();
+        let route = Role::Account { machine: machine.clone() };
+        thread::spawn(move || serve_listener(listener, store, LIMITS, route));
+        Self { base, account, machine }
+    }
+    fn client(&self) -> Client { Client::connect(&self.account).unwrap() }
+    fn machine_client(&self) -> Client { Client::connect(&self.machine).unwrap() }
+}
+impl Drop for Services { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.base); } }
+
+fn handle(response: Response) -> KeyHandle { match response { Response::Handle(key) => key, other => panic!("expected handle: {other:?}") } }
+fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_le_bytes().to_vec() } }
+
+#[test]
+fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
+    let machine = |target| matches!(target, Target::Machine(_));
+    for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into() }))); }
+    assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into() })));
+    let tagged = KeyHandle(0x1234 | MACHINE_TAG);
+    match classify(Request::Set { key: tagged, name: "v".into(), value: dword(1) }) { Target::Machine(Request::Set { key, .. }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
+    match classify(Request::Close { key: KeyHandle(0x1234) }) { Target::Account(Request::Close { key }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
+    for raw in [HKEY_LOCAL_MACHINE, HKEY_CLASSES_ROOT] { assert!(machine(classify(Request::EnumKeys { key: KeyHandle(raw) }))); }
+    assert!(!machine(classify(Request::EnumKeys { key: KeyHandle(crate::HKEY_CURRENT_USER) })));
+    match classify(Request::PollSubscription { subscription: 7 | MACHINE_TAG }) { Target::Machine(Request::PollSubscription { subscription }) => assert_eq!(subscription, 7), other => panic!("{other:?}") }
+    assert!(!machine(classify(Request::Unsubscribe { subscription: 7 })));
+    assert_eq!(tag(Response::Handle(KeyHandle(0x1000))), Response::Handle(KeyHandle(0x1000 | MACHINE_TAG)));
+    assert_eq!(tag(Response::Subscription(3)), Response::Subscription(3 | MACHINE_TAG));
+    assert_eq!(tag(Response::Success), Response::Success);
+}
+
+#[test]
+fn machine_requests_round_trip_through_the_account_service() {
+    let services = Services::start("trip", uid());
+    let mut client = services.client();
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into() }).unwrap());
+    assert_ne!(key.raw() & MACHINE_TAG, 0, "machine handle carries the hive tag");
+    let watch = match client.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }).unwrap() { Response::Subscription(id) => id, other => panic!("{other:?}") };
+    assert_ne!(watch & MACHINE_TAG, 0);
+    assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Set { key, name: "Build".into(), value: dword(7) }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Notification);
+    assert_eq!(client.execute(Request::Query { key, name: "build".into() }).unwrap(), Response::Value(dword(7)));
+    let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into() }).unwrap());
+    assert_eq!(client.execute(Request::EnumKeys { key }).unwrap(), Response::Keys(vec!["Child".into()]));
+    assert_eq!(client.execute(Request::EnumValues { key }).unwrap(), Response::Values(vec![("Build".into(), dword(7))]));
+    assert_eq!(client.execute(Request::QueryPath { key: child }).unwrap(), Response::Text(r"HKLM\Software\Oxide\Child".into()));
+    assert_eq!(client.execute(Request::DeleteKey { key: child }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Close { key: child }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::DeleteValue { key, name: "Build".into() }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Flush { key }).unwrap(), Response::Success);
+    // HKCU stays in the account service, untagged.
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into() }).unwrap());
+    assert_eq!(user.raw() & MACHINE_TAG, 0);
+    assert_eq!(client.execute(Request::Set { key: user, name: "Theme".into(), value: dword(1) }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Set { key, name: "Machine".into(), value: dword(2) }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Flush { key: user }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Flush { key }).unwrap(), Response::Success);
+    // One owner per root: the machine value lives only in machine.db.
+    let (account, _) = Registry::load(&services.base.join("account.db"), Hive::Account).unwrap();
+    assert!(account.open_key(Root::CurrentUser, r"Software\Oxide").is_ok());
+    assert!(!String::from_utf8_lossy(&fs::read(services.base.join("account.db")).unwrap()).contains("HKLM"), "no machine key in an account database");
+    let (machine, _) = Registry::load(&services.base.join("machine.db"), Hive::Machine).unwrap();
+    let path = machine.open_key(Root::LocalMachine, r"Software\Oxide").unwrap();
+    assert_eq!(machine.query_value(&path, "Machine"), Ok(dword(2)));
+    assert!(machine.open_key(Root::CurrentUser, r"Software\Oxide").is_err());
+}
+
+#[test]
+fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
+    let services = Services::start("deny", uid().wrapping_add(1));
+    let mut client = services.client();
+    assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into() }).unwrap(), Response::Failure(Error::AccessDenied));
+    // A create of an existing key opens it.
+    let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new() }).unwrap());
+    assert_eq!(client.execute(Request::QueryPath { key: classes }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
+    let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into() }).unwrap());
+    assert_eq!(client.execute(Request::EnumKeys { key: software }).unwrap(), Response::Keys(vec!["Classes".into()]));
+    let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into() }).unwrap());
+    assert_eq!(client.execute(Request::QueryPath { key: reopened }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
+    for request in [
+        Request::Set { key: software, name: "v".into(), value: dword(1) },
+        Request::DeleteValue { key: software, name: "v".into() },
+        Request::DeleteKey { key: classes },
+        Request::Rename { key: classes, name: "Other".into() },
+        Request::CreateRelative { key: software, subkey: "New".into() },
+        Request::LoadHive { root: Root::LocalMachine, subkey: "Loaded".into(), bytes: Vec::new() },
+    ] { assert_eq!(client.execute(request).unwrap(), Response::Failure(Error::AccessDenied)); }
+    // Handle validation precedes the authority check.
+    assert_eq!(client.execute(Request::Set { key: KeyHandle(0x7777 | MACHINE_TAG), name: "v".into(), value: dword(1) }).unwrap(), Response::Failure(Error::MissingKey));
+    // The reader's own hive stays writable.
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into() }).unwrap());
+    assert_eq!(client.execute(Request::Set { key: user, name: "v".into(), value: dword(1) }).unwrap(), Response::Success);
+}
+
+#[test]
+fn administrator_authority_is_the_peer_uid() {
+    assert_eq!(machine_authority(0, 0), Authority::Writer);
+    assert_eq!(machine_authority(1000, 0), Authority::Reader);
+    let (left, _right) = UnixStream::pair().unwrap();
+    assert_eq!(peer_uid(&left).unwrap(), uid());
+}
+
+#[test]
+fn classes_root_is_the_machine_software_classes_key() {
+    let services = Services::start("classes", uid());
+    let mut client = services.client();
+    let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into() }).unwrap());
+    assert_eq!(client.execute(Request::Set { key: progid, name: String::new(), value: dword(3) }).unwrap(), Response::Success);
+    let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into() }).unwrap());
+    assert_eq!(client.execute(Request::Query { key: machine, name: String::new() }).unwrap(), Response::Value(dword(3)));
+    // HKCU classes are the user's own key, not merged into the classes root.
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into() }).unwrap());
+    assert_eq!(client.execute(Request::Close { key: user }).unwrap(), Response::Success);
+    assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into() }).unwrap(), Response::Failure(Error::MissingKey));
+    assert_eq!(client.execute(Request::EnumKeys { key: KeyHandle(HKEY_CLASSES_ROOT) }).unwrap(), Response::Keys(vec![".oxide".into()]));
+}
+
+#[test]
+fn account_database_is_created_from_the_default_user_hive_once() {
+    let base = dir("default");
+    // A template carrying a machine record copies none of it.
+    let mut mixed = Registry::snapshot(); let stray = mixed.create_key(Root::LocalMachine, "Software\\Stray").unwrap(); mixed.set_value(&stray, "x", dword(1)).unwrap();
+    let user = mixed.create_key(Root::CurrentUser, r"Control Panel\Desktop").unwrap(); mixed.set_value(&user, "Wallpaper", dword(9)).unwrap();
+    mixed.save(&base.join("default-user.hive")).unwrap();
+    let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+    let path = store.registry().open_key(Root::CurrentUser, r"control panel\desktop").unwrap();
+    assert_eq!(store.registry().query_value(&path, "wallpaper"), Ok(dword(9)));
+    drop(store);
+    let (copied, _) = Registry::load(&base.join("account.db"), Hive::Account).unwrap();
+    assert!(copied.keys.keys().all(|key| key.starts_with("HKCU")), "no machine key copied: {:?}", copied.keys.keys().collect::<Vec<_>>());
+    // An existing account database is never re-copied.
+    let mut store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+    let key = store.registry_mut().open_handle(Root::CurrentUser, r"Control Panel\Desktop").unwrap();
+    store.registry_mut().set_value_handle(key, "Wallpaper", dword(1)).unwrap(); store.flush().unwrap(); drop(store);
+    let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+    let path = store.registry().open_key(Root::CurrentUser, r"Control Panel\Desktop").unwrap();
+    assert_eq!(store.registry().query_value(&path, "Wallpaper"), Ok(dword(1)));
+    drop(store);
+    // No Default hive yet: only the predefined root. A malformed one fails.
+    let empty = RegistryStore::open_account_exclusive(&base.join("fresh.db"), &base.join("absent.hive")).unwrap();
+    assert_eq!(empty.registry().keys.len(), 1);
+    fs::write(base.join("bad.hive"), b"not a hive").unwrap();
+    assert!(matches!(RegistryStore::open_account_exclusive(&base.join("other.db"), &base.join("bad.hive")), Err(Error::InvalidFile)));
+    assert!(!base.join("other.db").exists());
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn account_database_sheds_machine_copies_written_when_one_file_held_every_root() {
+    let base = dir("legacy");
+    let mut legacy = Registry::snapshot();
+    let machine = legacy.create_key(Root::LocalMachine, r"Software\Wine").unwrap(); legacy.set_value(&machine, "Version", dword(1)).unwrap();
+    let user = legacy.create_key(Root::CurrentUser, r"Software\Wine").unwrap(); legacy.set_value(&user, "Theme", dword(2)).unwrap();
+    legacy.save(&base.join("account.db")).unwrap();
+    let mut store = RegistryStore::open(&base.join("account.db"), Hive::Account).unwrap();
+    assert!(store.is_dirty(), "dropped machine records are rewritten away");
+    assert!(store.registry().open_key(Root::LocalMachine, r"Software\Wine").is_err());
+    store.flush().unwrap(); drop(store);
+    let bytes = fs::read(base.join("account.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("HKLM"));
+    let (restored, dropped) = Registry::load(&base.join("account.db"), Hive::Account).unwrap();
+    assert!(!dropped);
+    let path = restored.open_key(Root::CurrentUser, r"Software\Wine").unwrap();
+    assert_eq!(restored.query_value(&path, "Theme"), Ok(dword(2)));
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_departed_connection_releases_its_machine_handles() {
+    let services = Services::start("release", uid());
+    let mut client = services.client();
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into() }).unwrap());
+    drop(client);
+    // The account worker drops its machine session; the machine service then
+    // closes the handle that session held.
+    let mut probe = services.machine_client();
+    let untagged = KeyHandle(key.raw() & !MACHINE_TAG);
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        if probe.execute(Request::QueryPath { key: untagged }).unwrap() == Response::Failure(Error::MissingKey) { break; }
+        assert!(Instant::now() < end, "machine handle outlived its connection");
+        thread::sleep(Duration::from_millis(10));
+    }
+}

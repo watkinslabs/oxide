@@ -1,4 +1,6 @@
-//! Per-user Windows launch paths.
+//! Per-user Windows launch paths: the account's registry database and
+//! service endpoint. The configuration directory is the machine's, shared by
+//! every account (`31x§2`), so no per-user prefix is selected here.
 //!
 //! Path selection is deliberately separate from registry initialization.  The
 //! registry owner creates or opens its database under its lifetime lock; this
@@ -15,18 +17,15 @@ const OXIDE_DIR: &str = "oxide";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserPathInput {
-    pub prefix: Option<PathBuf>,
     pub database: Option<PathBuf>,
     pub socket: Option<PathBuf>,
     pub home: PathBuf,
-    pub xdg_data_home: Option<PathBuf>,
     pub xdg_state_home: Option<PathBuf>,
     pub xdg_runtime_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserRuntimePaths {
-    pub prefix: PathBuf,
     pub database: PathBuf,
     pub socket: PathBuf,
 }
@@ -50,13 +49,6 @@ impl UserRuntimePaths {
     /// Select one launch's paths without reading or writing persistent state.
     /// Relative XDG values are ignored as required by the runtime contract.
     pub fn select(input: &UserPathInput) -> Result<Self, UserPathError> {
-        let prefix = match input.prefix.clone() {
-            Some(path) => selected(path, "prefix")?,
-            None => {
-                absolute_xdg(input.xdg_data_home.as_deref(), &input.home, ".local/share", "XDG_DATA_HOME")?
-                    .join(OXIDE_DIR).join("windows-prefix")
-            }
-        };
         let database = match input.database.clone() {
             Some(path) => selected(path, "database")?,
             None => {
@@ -71,7 +63,7 @@ impl UserRuntimePaths {
                 absolute(runtime.to_path_buf(), "XDG_RUNTIME_DIR")?.join(OXIDE_DIR).join("registry.sock")
             }
         };
-        Ok(Self { prefix, database, socket })
+        Ok(Self { database, socket })
     }
 }
 
@@ -156,11 +148,9 @@ impl UserPathInput {
     pub fn from_environment() -> Self {
         let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
         Self {
-            prefix: path("OXIDE_WINDOWS_PREFIX"),
             database: path("OXIDE_WINDOWS_REGISTRY_DATABASE"),
             socket: path("OXIDE_WINDOWS_REGISTRY_SOCKET"),
             home: path("HOME").unwrap_or_default(),
-            xdg_data_home: path("XDG_DATA_HOME"),
             xdg_state_home: path("XDG_STATE_HOME"),
             xdg_runtime_dir: path("XDG_RUNTIME_DIR"),
         }
@@ -177,7 +167,7 @@ impl UserRuntimePaths {
         if let Some(runtime) = input.xdg_runtime_dir.as_deref().filter(|path| path.is_absolute()) {
             validate_runtime_dir(runtime)?;
         }
-        for path in [&paths.prefix, &paths.database, &paths.socket] {
+        for path in [&paths.database, &paths.socket] {
             if let Some(parent) = path.parent() { ensure_private_dir(parent)?; }
         }
         Ok(paths)

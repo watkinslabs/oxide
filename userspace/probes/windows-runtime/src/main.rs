@@ -135,8 +135,7 @@ fn user_paths() -> ExitCode {
         Ok(paths) => paths,
         Err(error) => { eprintln!("windows-runtime: user paths unavailable: {error:?}"); return ExitCode::from(1); }
     };
-    for (name, path) in [("OXIDE_WINDOWS_PREFIX", &paths.prefix),
-                         ("OXIDE_WINDOWS_REGISTRY_DATABASE", &paths.database),
+    for (name, path) in [("OXIDE_WINDOWS_REGISTRY_DATABASE", &paths.database),
                          ("OXIDE_WINDOWS_REGISTRY_SOCKET", &paths.socket)] {
         let bytes = path.as_os_str().as_bytes();
         // A path needing shell quoting cannot be emitted as an assignment
@@ -169,9 +168,15 @@ fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>, session_boot: boo
     };
     let selector = syscall::nt::NtService::ExecuteWithCatalog.entry();
     eprintln!("windows-runtime phase=handoff operation=execute_with_catalog outcome=attempt modules={} selector=0x{selector:016x}", request.module_count());
-    let _compositor = match compositor::start() {
-        Ok(session) => session,
-        Err(error) => { eprintln!("windows-runtime: compositor startup failed: {error}"); return ExitCode::from(1); }
+    let display = env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+    let _compositor = if bootstrap::binds_desktop(!session_boot, display) {
+        match compositor::start() {
+            Ok(session) => Some(session),
+            Err(error) => { eprintln!("windows-runtime: compositor startup failed: {error}"); return ExitCode::from(1); }
+        }
+    } else {
+        eprintln!("windows-runtime phase=handoff operation=desktop_bridge outcome=absent reason=setup_without_display");
+        None
     };
     match request.execute() {
         Ok(status) => { println!("windows-runtime phase=commit operation=execute_with_catalog outcome=committed ntstatus=0x{status:08x}"); ExitCode::SUCCESS }
@@ -201,7 +206,7 @@ fn boot_session(values: &[std::ffi::OsString]) -> Result<(), ExitCode> {
     let (Ok(launcher), Some(args)) = (env::current_exe(), bootstrap::setup_arguments(values)) else {
         eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=fail error=launcher_unresolved"); return Ok(());
     };
-    let outcome = bootstrap::run_setup(&launcher, &args, bootstrap::SETUP_WAIT);
+    let outcome = bootstrap::run_setup(&launcher, &args, Some(bootstrap::SETUP_WAIT));
     eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome={outcome:?}");
     if bootstrap::records_session(&outcome) {
         if let Err(error) = boot.mark_done() { eprintln!("windows-runtime phase=bootstrap operation=session_record outcome=fail error={error}"); }
