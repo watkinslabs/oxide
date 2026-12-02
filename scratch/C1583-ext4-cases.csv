@@ -248,7 +248,7 @@ ext4 KUnit,orphan-test,test_orphan_del_list_error_paths,,unmapped,source referen
 ext4 KUnit,orphan-test,test_orphan_file_add_and_del_basic,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,orphan-test,test_orphan_file_add_block_wraparound_and_last_slot,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,orphan-test,test_orphan_file_add_enospc_fallback_and_write_err,,"adapted, full-file fallback and atomic failed slot publication",source reference only,pass,a_full_orphan_file_falls_back_to_the_legacy_chain + a_failed_orphan_file_add_publishes_neither_slot_nor_fallback_chain,,,,
-ext4 KUnit,orphan-test,test_orphan_file_del_edge_and_error_paths,,unmapped,source reference only,not mapped,,,,
+ext4 KUnit,orphan-test,test_orphan_file_del_edge_and_error_paths,,"partial, failed clear retains slot through retry; remaining internal edge paths unrepresented",source reference only,pass,a_failed_orphan_file_delete_retains_the_slot_until_retry,,,,
 ext4 KUnit,orphan-test,test_orphan_file_block_trigger_and_frozen_data,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,orphan-test,test_init_and_release_orphan_info_lifecycle,,unmapped,source reference only,not mapped,,,,
 ext4 KUnit,orphan-test,test_init_orphan_info_max_blocks_boundary,,ported,source reference only,pass,bounded_scan_geometry_matches_every_supported_block_size + oversized_orphan_file_is_rejected_before_its_data_blocks_are_scanned,,,,
