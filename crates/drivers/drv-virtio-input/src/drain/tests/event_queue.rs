@@ -1,7 +1,7 @@
 use alloc::collections::VecDeque;
 use core::sync::atomic::Ordering;
 
-use super::super::{queue, ring};
+use super::super::{irq, queue, ring};
 use super::{key, QueueCtx, TEST_LOCK};
 use crate::VirtioInputEvent;
 
@@ -228,18 +228,30 @@ fn complete_relative(ctx: &QueueCtx, value: u32) {
     }
 }
 
+/// Buffers the driver has published that the device has not yet consumed.
+fn posted_buffers(ctx: &QueueCtx) -> u16 {
+    let q = ctx.eventq.as_ref().expect("event queue").resource();
+    // SAFETY: the hosted queue owns these aligned fixture pages; the device
+    // model compares the driver's published avail.idx with its own used.idx.
+    unsafe {
+        core::ptr::read_volatile((q.driver_pa as *const u16).add(1))
+            .wrapping_sub(core::ptr::read_volatile((q.device_pa as *const u16).add(1)))
+    }
+}
+
 fn poll_from_first_callback(_code: u16, value: i32) -> bool {
     if value == FIRST_REL as i32 {
         let contexts = super::CTXS.try_lock().expect("transport lock released before callback");
         complete_relative(contexts[0].as_ref().expect("queue"), THIRD_REL);
         drop(contexts);
-        queue::drain_softirq();
+        // A second CPU takes the eventq interrupt while this batch is in delivery.
+        irq::recv_events();
     }
     true
 }
 
 #[test]
-fn nested_poll_preserves_order_and_drains_completions_posted_during_delivery() {
+fn nested_interrupt_preserves_order_and_drains_completions_posted_during_delivery() {
     let _devices = crate::registry::own_device_table();
     let _guard = TEST_LOCK.lock();
     super::reset();
@@ -247,14 +259,9 @@ fn nested_poll_preserves_order_and_drains_completions_posted_during_delivery() {
     let ctx = fixture.context(TWO_ENTRY_QUEUE_SIZE);
     complete_relative(&ctx, FIRST_REL);
     complete_relative(&ctx, SECOND_REL);
-    {
-        let mut contexts = queue::lock_contexts();
-        contexts[0] = Some(ctx);
-        queue::schedule_installed_queue();
-    }
+    super::CTXS.lock()[0] = Some(ctx);
     input::set_native_rel_hook(Some(poll_from_first_callback));
-    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
-    unsafe { softirq::run_pending(); }
+    irq::recv_events();
     input::set_native_rel_hook(None);
 
     let values: alloc::vec::Vec<_> = input::take_raw_input(0, usize::MAX).unwrap()
@@ -276,7 +283,7 @@ fn in_flight_batch_cannot_report_to_or_reassign_storage_to_replacement_queue() {
     super::CTXS.lock()[0] = Some(ctx);
 
     let mut reports = alloc::vec::Vec::new();
-    queue::drain_slot(0, |device, event| {
+    irq::recv_events_slot(0, |device, event| {
         let accepted = ring::deliver_event(device, event);
         reports.push((event.value, accepted));
         if event.value == FIRST_REL {
@@ -300,28 +307,53 @@ fn in_flight_batch_cannot_report_to_or_reassign_storage_to_replacement_queue() {
     super::reset();
 }
 
+const BURST_QUEUE_SIZE: u16 = 8;
+const BURST_RINGS: u32 = 3;
+
+/// KI-1276: the device fills every posted buffer before the driver runs at all.
+/// The bound eventq interrupt callback must retire, deliver and repost the
+/// whole ring itself; nothing is left for deferred work to refill.
 #[test]
-fn activation_recovers_first_completion_whose_irq_preceded_handler_installation() {
+fn eventq_interrupt_reposts_every_buffer_before_the_device_needs_one() {
     let _devices = crate::registry::own_device_table();
     let _guard = TEST_LOCK.lock();
     super::reset();
     let mut fixture = Fixture::new();
-    let ctx = fixture.context(SINGLE_ENTRY_QUEUE_SIZE);
-    complete_relative(&ctx, FIRST_REL);
-    queue::raise_drain();
-    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
-    unsafe { softirq::run_pending(); }
-    assert!(input::take_raw_input(0, 1).unwrap().is_empty());
+    super::CTXS.lock()[0] = Some(fixture.context(BURST_QUEUE_SIZE));
+    let eventq_irq = crate::transport_profile().q0_handler.expect("eventq interrupt callback");
 
-    {
-        let mut contexts = queue::lock_contexts();
-        contexts[0] = Some(ctx);
-        queue::schedule_installed_queue();
+    let total = u32::from(BURST_QUEUE_SIZE) * BURST_RINGS;
+    for value in 1..=total {
+        {
+            let contexts = super::CTXS.lock();
+            let ctx = contexts[0].as_ref().expect("queue");
+            assert_ne!(posted_buffers(ctx), 0, "no posted buffer for event {value}: device drops the frame");
+            complete_relative(ctx, value);
+        }
+        if value % u32::from(BURST_QUEUE_SIZE) == 0 {
+            let contexts = super::CTXS.lock();
+            assert_eq!(posted_buffers(contexts[0].as_ref().expect("queue")), 0, "ring exhausted");
+            drop(contexts);
+            eventq_irq.call();
+        }
     }
-    // SAFETY: TEST_LOCK owns InputDrain for this hosted IRQ dispatch.
-    unsafe { softirq::run_pending(); }
-    let raw = input::take_raw_input(0, 1).unwrap();
-    assert_eq!(raw.len(), 1);
-    assert_eq!(raw[0].value, FIRST_REL as i32);
+
+    let contexts = super::CTXS.lock();
+    let ctx = contexts[0].as_ref().expect("queue");
+    assert!(!ctx.eventq_failed);
+    assert_eq!(posted_buffers(ctx), BURST_QUEUE_SIZE, "every buffer reposted");
+    drop(contexts);
+    let values: alloc::vec::Vec<_> = input::take_raw_input(0, usize::MAX).unwrap()
+        .into_iter().map(|event| event.value as u32).collect();
+    assert_eq!(values, (1..=total).collect::<alloc::vec::Vec<_>>());
     super::reset();
+}
+
+#[test]
+fn transport_binds_the_queue_callbacks_not_a_deferred_drain() {
+    let profile = crate::transport_profile();
+    let q0 = profile.q0_handler.expect("eventq callback");
+    let q1 = profile.queue_plans[1].and_then(|plan| plan.msix_handler).expect("statusq callback");
+    assert!(matches!(q0, virtio::VirtioQueueIrq::Bare(f) if core::ptr::fn_addr_eq(f, irq::recv_events as fn())));
+    assert!(matches!(q1, virtio::VirtioQueueIrq::Bare(f) if core::ptr::fn_addr_eq(f, irq::recv_status as fn())));
 }

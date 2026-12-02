@@ -1,9 +1,8 @@
 // VT input staging — the same Linux split the serial console uses
 // (`static_console::rx_byte` / `flush_input_work`), applied to the keyboard.
 //
-// virtio-input delivers keystrokes from a SOFTIRQ (`drv-virtio-input`'s
-// `raise_drain` -> `handle_key_event` -> `tty::live::input_push_byte`), and a
-// softirq drain runs on the per-CPU hardirq stack in this port. Running
+// Keyboard input arrives from device interrupt context on the per-CPU
+// hardirq stack (virtio-input's eventq callback `recv_events`). Running
 // `n_tty_receive_buf` — with its inline echo into the fbcon glyph renderer and
 // its `wake_all` — from there puts the whole VT pipeline on the same 16 KiB
 // stack whose measured peak is already 14.5 KiB. Linux instead has the VT
