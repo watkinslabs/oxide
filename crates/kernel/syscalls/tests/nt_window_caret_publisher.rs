@@ -17,3 +17,10 @@ mod nt_window {
 }
 pub use environment::{live,thread_group};
 mod nt_compositor {pub mod caret {pub(crate) use crate::environment::publish_current;}}
+/// Hosted seam for the process GDI owner: the canonical `caret_image` copy
+/// runs against the fixture's `GdiManager`, as the kernel adapter does under its lock.
+mod nt_gdi {
+    pub(crate) fn caret_image_for_current(handle:u32,max_pixels:usize)->Option<(i32,i32,Vec<u32>)>{
+        crate::environment::ENV.with(|e|e.borrow().gdi.caret_image(handle,max_pixels).ok())
+    }
+}

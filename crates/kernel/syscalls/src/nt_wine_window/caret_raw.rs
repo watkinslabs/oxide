@@ -1,9 +1,14 @@
-// Uniform caret syscall admission; masks never guessed for bitmap requests.
+// Uniform caret syscall admission; a bitmap caret copies the caller's bitmap.
 use crate::nt_window::caret::{self, live, publish::Current};
+use ipc::win32_window::CaretPattern;
 
 pub(crate) const GET_CARET_BLINK_TIME_ORDINAL: u64 = 0x13d5;
 pub(crate) const GET_CARET_POS_ORDINAL: u64 = 0x13d6;
 pub(crate) const SET_CARET_BLINK_TIME_ORDINAL: u64 = 0x153b;
+/// CreateCaret bitmap argument naming the white caret.
+const CARET_BITMAP_SOLID: u64 = 0;
+/// CreateCaret bitmap argument naming the gray caret.
+const CARET_BITMAP_GRAY: u64 = 1;
 
 /// Complete the raw GetCaretPos contract after Main validates the user
 /// pointer. The copyout is supplied by the raw boundary, outside GUI state.
@@ -32,20 +37,30 @@ pub(crate) fn dispatch_with_copyout(ordinal: u64, args: [u64; 4], copyout: impl 
     }
     let mut sink = Current;
     Some(match ordinal {
-        caret::CREATE_CARET_ORDINAL => {
-            let pattern=match args[1]{0=>ipc::win32_window::CaretPattern::Solid,1=>ipc::win32_window::CaretPattern::Gray,_=>return Some(0)};
-            let(width,height)=(args[2]as i32,args[3]as i32);
-            match pattern {
-                ipc::win32_window::CaretPattern::Solid=>live::create_caret_for_current(args[0], width, height, &mut sink),
-                ipc::win32_window::CaretPattern::Gray=>live::create_pattern_for_current(args[0], width, height, pattern, &mut sink),
-            }
-        }
+        caret::CREATE_CARET_ORDINAL => create(args, &mut sink),
         caret::DESTROY_CARET_ORDINAL => live::destroy_caret_for_current(&mut sink),
         caret::SET_CARET_POS_ORDINAL => live::set_caret_pos_for_current(args[0] as i32, args[1] as i32, &mut sink),
         caret::SHOW_CARET_ORDINAL => live::show_caret_for_current(args[0], &mut sink),
         caret::HIDE_CARET_ORDINAL => live::hide_caret_for_current(args[0], &mut sink),
         _ => return None,
     })
+}
+
+/// Bitmap handle 0 is the white caret and 1 the gray one; any other handle
+/// must name a bitmap, whose private copy sets the extent and pixels.
+/// # C: O(GUI entries + queues + bitmap pixels)
+fn create(args: [u64; 4], sink: &mut Current) -> u64 {
+    let (hwnd, bitmap, width, height) = (args[0], args[1], args[2] as i32, args[3] as i32);
+    if hwnd == 0 { return 0; }
+    match bitmap {
+        CARET_BITMAP_SOLID => live::create_caret_for_current(hwnd, width, height, sink),
+        CARET_BITMAP_GRAY => live::create_pattern_for_current(hwnd, width, height, CaretPattern::Gray, sink),
+        _ => {
+            let Ok(handle) = u32::try_from(bitmap) else { return 0; };
+            let Some((width, height, pixels)) = crate::nt_gdi::caret_image_for_current(handle, live::MAX_CARET_PIXELS) else { return 0; };
+            live::create_bitmap_for_current(hwnd, width, height, pixels, sink)
+        }
+    }
 }
 
 #[cfg(target_os = "oxide-kernel")]

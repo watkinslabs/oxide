@@ -9,6 +9,9 @@ use super::{publish_transition, CaretRenderSink};
 use ipc::win32_window::{CaretCommit, WindowId};
 use crate::nt_window::GUI;
 
+/// Largest caret the compositor's XOR mask transport carries.
+pub(crate) const MAX_CARET_PIXELS: usize = syscall::nt_compositor::caret::MAX_MASK_BYTES / 4;
+
 fn current() -> Option<(Arc<sched::thread_group::ThreadGroup>, u64)> {
     let current = sched::live::current()?;
     if !current.is_nt_personality() { return None; }
@@ -54,14 +57,25 @@ pub(crate) fn create_caret_for_current<S: CaretRenderSink + ?Sized>(hwnd: u64, w
 
 /// Pattern survives queue transitions and is resolved into pixels by the canonical publisher. # C: O(windows + queues)
 pub(crate) fn create_pattern_for_current<S:CaretRenderSink+?Sized>(hwnd:u64,width:i32,height:i32,pattern:ipc::win32_window::CaretPattern,sink:&mut S)->u64{
+    // A zero extent takes the one-pixel border size.
     let width=if width==0{1}else{width};let height=if height==0{1}else{height};
+    create_with(hwnd,width,height,sink,|state,tid,window|state.create_caret_pattern(tid,window,width,height,pattern))
+}
+
+/// The caret takes the bitmap copy's extent; caller args are ignored as in the reference ABI. # C: O(windows + queues)
+pub(crate) fn create_bitmap_for_current<S:CaretRenderSink+?Sized>(hwnd:u64,width:i32,height:i32,pixels:alloc::vec::Vec<u32>,sink:&mut S)->u64{
+    create_with(hwnd,width,height,sink,|state,tid,window|state.create_caret_bitmap(tid,window,width,height,pixels))
+}
+
+fn create_with<S:CaretRenderSink+?Sized>(hwnd:u64,width:i32,height:i32,sink:&mut S,
+    create:impl FnOnce(&mut ipc::win32_window::WindowManager,u64,WindowId)->Result<CaretCommit,ipc::win32_window::CaretError>)->u64{
     let(w,h)=(width.unsigned_abs(),height.unsigned_abs());
     if w>syscall::nt_compositor::MAX_DIMENSION||h>syscall::nt_compositor::MAX_DIMENSION
-        ||w as u64*h as u64>(syscall::nt_compositor::caret::MAX_MASK_BYTES/4)as u64{return 0;}
+        ||w as u64*h as u64>MAX_CARET_PIXELS as u64{return 0;}
     let Some(window) = window_id(hwnd) else { return 0; };
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].state.create_caret_pattern(tid, window, width, height, pattern).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].state, tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
+    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = create(&mut entries[index].state, tid, window).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].state, tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }
 
