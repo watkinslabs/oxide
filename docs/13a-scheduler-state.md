@@ -1,6 +1,6 @@
 # 13a Scheduler state and entities
 
-FROZEN 2026-09-03. Dep:`01`,`02`,`06`,`08`,`09`. Provides: canonical scheduler state and entities.
+FROZEN 2026-12-01. Dep:`01`,`02`,`06`,`08`,`09`. Provides: canonical scheduler state and entities.
 
 ## 1
 
@@ -91,11 +91,11 @@ normal Linux RT       = 99-rt_priority
 normal Linux fair     = static_prio
 ```
 
-`SchedPriority` is a total cross-class ordering: Deadline, PosixRt, NtFixed,
-Fair, Idle. Linux constructors/projections preserve the values above. NtFixed
-stores dispatcher level `1..=31` directly. Recompute writes `normal_prio`, folds
-`pi_top_task`, writes `prio`, then selects effective class. A live Deadline,
-PosixRt, NtFixed, or normalized-fair donation survives configured/base changes.
+`SchedPriority` is a total cross-class ordering: Deadline, PosixRt, Fair, Idle.
+Linux constructors/projections preserve the values above. Recompute writes
+`normal_prio`, folds `pi_top_task`, writes `prio`, then selects effective class.
+A live Deadline, PosixRt, or normalized-fair donation survives configured/base
+changes.
 
 ## 6
 
@@ -190,7 +190,6 @@ pub struct Runqueue {
     pub cfs: CfsRunqueue,
     pub rt: RtRunqueue,
     pub dl: DlRunqueue,
-    pub nt: NtRunqueue,
     pub need_resched: bool,
     pub nr_switches: u64,
     pub leaf_cfs_rqs: LeafCfsRqList,
@@ -289,8 +288,7 @@ pub struct CfsBandwidth {
 }
 ```
 
-The class order is Deadline, PosixRt, NtFixed, Fair, Idle. NtFixed has 31 FIFO
-buckets and a nonempty bitmap. Root `GroupFair::Root.cfs_rq` aliases that CPU's
+The class order is Deadline, PosixRt, Fair, Idle. Root `GroupFair::Root.cfs_rq` aliases that CPU's
 `Runqueue::cfs` and has no group entity. Each non-root `Node` owns one child
 `cfs_rq` and parent-facing entity per CPU. Weak root/runqueue/group back-links
 avoid ownership cycles.
@@ -324,19 +322,12 @@ task `sched_change`, member enumeration, or task-load write.
 
 ```rust
 pub struct SchedNtEntity {
-    pub base_priority: u8,
-    pub dynamic_priority: u8,
-    pub relative_priority: NtRelativePriority,
+    pub base_priority: u8,          // thread level 1..=31
+    pub relative_priority: i8,      // last ThreadBasePriority request
     pub boost_disabled: bool,
     pub primary_group: u16,
     pub affinity: ProcessorGroupSet,
     pub explicit_group_restriction: bool,
-    pub priority_decrement: u8,
-    pub adjust_increment: u8,
-    pub adjust_reason: NtAdjustReason,
-    pub quantum_reset: u8,
-    pub quantum_remaining: u64,
-    pub on_rq: bool,
 }
 
 pub struct NtProcessSchedConfig {
@@ -347,9 +338,12 @@ pub struct NtProcessSchedConfig {
     pub primary_group: u16,
     pub process_affinity: ProcessorGroupSet,
     pub explicit_outside_primary_threads: u32,
-    pub members: StableMemberSet,
+    pub members: StableMemberSet,   // creation order; first live = first thread
 }
 ```
+
+Native priority is bookkeeping owned by the thread group; class selection never
+reads it. Every native thread is a Fair task (`13§3` invariant 9).
 
 Process class bases are Idle 4, Below 6, Normal 8, Above 10, High 13, Realtime
 24. The class/relative table is:
@@ -364,52 +358,38 @@ Process class bases are Idle 4, Below 6, Normal 8, Above 10, High 13, Realtime
 | Realtime | 16 | 22 | 23 | 24 | 25 | 26 | 31 |
 
 Ordinary relative ranges are `-2..=2`, or `-7..=6` for Realtime; Idle `-15`
-and TimeCritical `+15` are valid in both. Direct priority is `1..=31`; zero
-fails. `ThreadPriority` levels `16..=31` require an
+and TimeCritical `+15` are valid in both and pin the band edge. Direct priority
+is `1..=31`; zero fails. `ThreadPriority` levels `16..=31` require an
 `IncreaseBasePriorityPermit`; process-class membership is not authorization. It
-changes dynamic/current non-PI priority only and leaves base/relative unchanged.
-
-`ThreadBasePriority` retains requested relative increment and saturation. For a
-realtime process, derived base clamps to `16..=31` and current becomes base.
-Otherwise base clamps to `1..=15`; saturation makes current equal base, while an
-ordinary change computes decayed old current, adds `new_base-old_base`, and
-clamps to `1..=15`. It clears decrement and resets quantum when current changes,
-preserving an existing dynamic adjustment as a delta instead of discarding it.
+sets the thread level and leaves relative unchanged. `ThreadBasePriority` sets
+level to process base plus relative, clamped to `16..=31` for a realtime process
+and `1..=15` otherwise, and retains relative.
 
 `ProcessBasePriority` accepts `1..=31`; increasing it requires an
-`IncreaseBasePriorityPermit`. Process-class changes first choose table base.
-Both operations compute `delta=new_process_base-old_process_base` and add it to
-every member base. Realtime process base clamps member base/current to
-`16..=31`; variable base clamps to `1..=15`; saturation pins its band edge.
-Each member clears decrement, resets quantum, and sets current to new base, so a
-direct `ThreadPriority` value is overwritten. Retained relative/saturation drive
-later thread-base operations.
+`IncreaseBasePriorityPermit`. Process-class changes first choose table base;
+entering Realtime requires the permit. Both add
+`delta=new_process_base-old_process_base` to every member level, clamped to the
+new band. `ProcessPriorityBoost` overwrites every member flag; a later
+`ThreadPriorityBoost` changes one thread. New threads start at process base,
+relative Normal, inherit process affinity/boost-disable, and never inherit
+creator priority.
 
-`ProcessPriorityBoost` sets process boost-disable and overwrites every existing
-member flag. Later `ThreadPriorityBoost` changes one thread; a later process
-request overwrites member overrides again. New threads start relative Normal,
-inherit process affinity/boost-disable, and never inherit creator
-relative/direct/dynamic/PI priority.
+Current priority `e` is the level, plus one for the process's first thread
+unless boost is disabled, capped at 15; realtime levels report unchanged. The
+nice projection, applied after every request and at thread/process
+initialization through the canonical nice owner (`set_nice`, or direct store for
+an unpublished thread as fork does):
 
-Variable levels `1..=15` execute two adjustment paths:
+| Input | Rule |
+|---|---|
+| reach `L` | 19 if `CAP_SYS_NICE` or `RLIMIT_NICE` soft `>= 40`; else hard unlimited → 20; hard `21..=40` → `hard-20`; else 0 |
+| `L == 0` | nice untouched (inherited) |
+| level `p` | `min(e,15)`; realtime levels use 15 |
+| nice | `L - floor((p-1)*2L/14)`: `1 → +L`, `8 → 0`, `15 → -L` |
 
-| Reason | Eligibility | Priority result | Quantum/decrement result |
-|---|---|---|---|
-| Boost | current `<= increment`, current `<13`, boost enabled | `min(increment+1,13)` | add gained levels to decrement; `quantum=max(quantum,4)-1` |
-| Unwait | variable; boost enabled; decrement zero | `max(current,min(base+increment+foreground_separation,15))` | foreground excess over `base+increment` becomes decrement |
-
-Unwait resets quantum when base is `14..=15`, or when decrement is zero and
-increment nonzero. Except for kernel-APC completion it consumes one quantum;
-expiration resets quantum and computes `max(current-(decrement+1),base)`, then
-clears decrement. Realtime levels reset quantum without boost/decay. Every path
-clears adjustment reason after application. Boost-disable blocks future boosts
-without cancelling current boost or PI. Equal levels are FIFO/RR; higher
-preempts.
-
-`NtQuantumPolicy` contains fixed-short `[18,18,18]`, fixed-long `[36,36,36]`,
-variable-short `[6,12,18]`, and variable-long `[12,24,36]` for separation
-`0..=2`; Idle uses 6 and client default is variable-short. Foreground selects
-the configured separation entry and adds separation to eligible Unwait boosts.
+The reach is exactly what `setpriority(2)` would admit the thread itself, so the
+projection never exceeds Linux permission. No native level maps to
+`SCHED_FIFO`/`SCHED_RR`; realtime levels are the strongest Fair weight in reach.
 
 ## 9
 
@@ -419,8 +399,8 @@ decisions additionally use the stable runqueue lock. Linux nice is
 `PRIO_TO_NICE(static_prio)`, `task_prio` is effective Linux priority minus
 `MAX_RT_PRIO`, and RT priority/policy are requested fields. Proc stat fields 18,
 19, 40, and 41, proc sched, coredump, and I/O-priority fallback use these
-accessors. Native basic information reports dynamic/effective dispatcher
-priority and retained relative base; process/thread class, base, boost, and
+accessors. Native basic information reports current priority (§8) and retained
+relative base; process/thread class, base, boost, and
 affinity queries read their canonical configuration owner.
 
 ## 10
@@ -481,7 +461,7 @@ tick overhead: zero. PELT/hierarchical-load/bandwidth additions together consume
 - Cover quota/burst refill, period/slack timers, nested throttle/unthrottle, all
   clocks/lists/statistics, migration while throttled, and disabled fast path.
 - Exhaust native class/relative/direct tables, privilege, process/thread base
-  deltas, both boost paths, decay, quantum tables, propagation, and group masks.
+  deltas, the §8 nice projection and reach, propagation, and group masks.
 - Ownership test rejects mutable scheduler fields outside `sched`, ABI errors,
   duplicate cgroup identity, strong back-links, and non-aliased root `cfs_rq`.
 - Hosted state/model coverage ≥95%; loom covers lock rows through depth 8.
