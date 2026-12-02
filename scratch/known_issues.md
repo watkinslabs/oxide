@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 674** — 665 `OPEN`, 9 `IN-PROGRESS`.
+**Live issue count: 675** — 665 `OPEN`, 10 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1118,3 +1118,4 @@ representation, including every subauthority.
 | KI-1332 | OPEN | COVERAGE | low | sched hosted test tests::signals::deliverable_signals_sees_a_process_directed_signal_in_a_non_leader_thread fails deterministically on main (worker.deliverable_signals() lacks the shared SIGTERM just posted) | Measured 2026-12-02 on clean origin/main 1f506b703: cargo test -p sched --lib -- deliverable_signals_sees_a_process -> 0 passed 1 failed, panic at sched/src/tests/signals.rs:222 (assert_ne 0 vs 0). Unrelated to B3807 (fails identically without it). Cause not investigated. | unassigned |
 | KI-1333 | OPEN | MISSING | med | Ext4 sysfs omits allocator, prefetch, writeback, trim and rate-limit tuning files whose canonical consumers do not yet exist. | B3804 source audit: inode_goal, mb_* scan controls, group prealloc size, extent zeroout, rate-limit state, prefetch limits, trim minimum and superblock update thresholds have no single live per-mount owner consumed by the corresponding allocator/reporting paths. Publishing inert stores would create false controls; implement each with its consumer. | ext4 |
 | KI-1334 | OPEN | MISSING | med | Ext4 sysfs omits sra_exceeded_retry_limit and journal_task diagnostics because the corresponding retry counter and persistent journal worker identity do not exist. | B3804 source audit: metadata readahead has no exceeded-retry accounting owner, and journal commits run through caller/periodic owners rather than one persistent jbd2 task. The reports must follow real mechanisms rather than synthetic counters or a fake pid. | ext4 |
+| KI-1335 | IN-PROGRESS B3804-ext4-sysfs-controls | INFRA | med | [CLAIMED B3804-ext4-sysfs-controls 2026-12-02] Current main fails feature-gate because namei_common::child_dentry became dead code after unlink migrated to lookup_child_dentry. | On origin/main 34a75cfdb, make feature-gate-x86 fails with -D dead-code at syscalls/src/namei_common.rs:338; rg finds only the declaration. B3803 commit 238f9ae22 retired its sole unlink caller. | tooling |
