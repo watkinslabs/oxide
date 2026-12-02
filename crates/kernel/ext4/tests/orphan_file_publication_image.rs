@@ -25,3 +25,19 @@ fn a_failed_orphan_file_add_publishes_neither_slot_nor_fallback_chain() {
     assert!(common::orphan_file::record(&m, &*disk, ino).is_some());
     assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
 }
+
+#[test]
+fn a_failed_orphan_file_delete_retains_the_slot_until_retry() {
+    let disk = common::orphan_file::build();
+    let m = ext4::Mount::open(disk.clone()).unwrap();
+    let ino = m.create_file(2, b"candidate", 0o600, 0, 0).unwrap();
+    m.orphan_add(ino).unwrap();
+    let record = common::orphan_file::record(&m, &*disk, ino).unwrap();
+    m.fail_next_metadata_write_for_tests();
+    assert_eq!(m.orphan_del(ino), Err(ext4::MountError::BlockIo));
+    assert_eq!(common::orphan_file::record(&m, &*disk, ino), Some(record));
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+    m.orphan_del(ino).unwrap();
+    assert_eq!(common::orphan_file::record(&m, &*disk, ino), None);
+    assert_eq!(m.read_sb_last_orphan().unwrap(), 0);
+}
