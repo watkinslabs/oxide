@@ -76,7 +76,7 @@ mod stock;
 mod bitmap;
 pub use bitmap::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES, BITMAP_BYTES, DIBSECTION_BYTES};
 pub use bitmap::{Bitmap, BitmapPattern, MAX_BITMAP_BYTES, TYPE_BITMAP, bitmap_stride, dib_stride, normalize_bpp,
-    default_masks, DibHeader, Rgb, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS,
+    default_masks, DibHeader, InfoLayout, PALETTE_INDEX_BYTES, Rgb, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS,
     DibImage, transfer_band, DIB_PAL_INDICES, CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
 #[path = "win32_gdi/palette.rs"]
 mod palette;

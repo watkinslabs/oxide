@@ -71,7 +71,7 @@ pub struct ThreadGroup {
     /// Job this NT process belongs to; written only by the job forest owner.
     pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
-    pub nt_default_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
+    pub nt_default_desktop: Spinlock<crate::nt_object::ProcessDesktop, TaskListClass>,
     /// Recursive process-wide lock protecting the native PEB loader state.
     pub nt_peb_lock: crate::nt_object::NtMutant,
     /// Process-local Windows DLL-directory override, encoded as UTF-16 bytes.
@@ -295,7 +295,7 @@ impl ThreadGroup {
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_job: Spinlock::new(None),
             nt_window_station: Spinlock::new(None),
-            nt_default_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
+            nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),
             nt_peb_lock: crate::nt_object::NtMutant::new(None),
             nt_dll_directory: Spinlock::new(Vec::new()),
             nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),

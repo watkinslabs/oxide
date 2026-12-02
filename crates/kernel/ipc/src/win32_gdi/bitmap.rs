@@ -28,7 +28,7 @@ mod query;
 pub use section::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use transfer::{DibImage, transfer_band};
-pub use dib::{DibHeader, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS, DIB_PAL_INDICES,
+pub use dib::{DibHeader, InfoLayout, PALETTE_INDEX_BYTES, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS, DIB_PAL_INDICES,
     CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
 pub use pixels::Rgb;
 

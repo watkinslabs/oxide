@@ -130,6 +130,9 @@ pub(crate) use nt_gdi_frame_trace_off as nt_gdi_frame_trace;
 #[cfg(any(test, target_os = "oxide-kernel"))]
 #[path = "nt_compositor/mod.rs"]
 mod nt_compositor;
+/// Group-dead desktop detach, installed as `sched::live::set_desktop_detach_hook`.
+#[cfg(target_os = "oxide-kernel")]
+pub use nt_compositor::disconnect as nt_desktop_detach;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_create;
 mod nt_process_memory;

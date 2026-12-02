@@ -19,7 +19,7 @@ fn endpoint(owner: &Arc<ThreadGroup>) -> Capability {
 fn canonical_group_identity_rejects_reused_pid_and_does_not_pin_process() {
     let owner = group(40000); let cap = endpoint(&owner); let other = group(40000);
     assert!(cap.belongs_to(&owner)); assert!(!cap.belongs_to(&other));
-    assert!(cap.owner_live()); owner.group_exit(0); assert!(!cap.owner_live());
+    owner.group_exit(0); assert!(cap.belongs_to(&owner));
     assert_eq!(Arc::strong_count(&owner), 1);
     drop(owner); assert!(cap.group.upgrade().is_none()); assert!(!cap.belongs_to(&other));
 }

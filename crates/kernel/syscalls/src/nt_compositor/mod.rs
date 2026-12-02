@@ -1,6 +1,7 @@
 //! Module manifest: queue owns bounded transactions; stream owns framing;
 //! binding owns process/socket lifetime; worker owns asynchronous socket I/O;
-//! membership decides which desktop's connection serves a process.
+//! membership owns the connections per desktop: which one serves a process and
+//! when a desktop's last detach retires it.
 mod queue;
 pub(crate) mod membership;
 mod stream;
@@ -14,7 +15,7 @@ mod binding;
 mod worker;
 #[cfg(target_os = "oxide-kernel")]
 pub use binding::{bind_service, disconnect, enqueue, submit_current,
-    monitors, monitors_current, serves, wait_completion_current, set_event_handler};
+    monitors, monitors_current, wait_completion_current, set_event_handler, Source};
 #[cfg(test)]
 #[path = "tests/transport.rs"]
 mod tests;

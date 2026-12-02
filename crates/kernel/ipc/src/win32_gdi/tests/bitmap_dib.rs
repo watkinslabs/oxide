@@ -1,6 +1,7 @@
 //! DIB header admission, sections, and the selected DIB's colour table.
 use super::*;
 use super::super::{GdiManager, GdiError};
+use alloc::vec;
 
 fn info_header(width: i32, height: i32, bit_count: u16, compression: u32) -> [u8; 40] {
     let mut bytes = [0u8; 40];
@@ -162,4 +163,69 @@ fn a_device_dependent_bitmap_has_no_device_context_colour_table() {
     let mut out = [Rgb::default(); 2];
     assert_eq!(gdi.get_dib_color_table(dc, 0, 2, &mut out), 0);
     assert_eq!(gdi.set_dib_color_table(dc, 0, 2, &[Rgb::default(); 2]), 0);
+}
+
+/// A 124-byte fifth-generation header carrying its own mask fields at the
+/// position masks take after a 40-byte header, then the packed rows.
+fn v5_bitfields_info(width: i32, height: i32, masks: [u32; 3], rows: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 124];
+    bytes[0..4].copy_from_slice(&124u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&width.to_le_bytes());
+    bytes[8..12].copy_from_slice(&height.to_le_bytes());
+    bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&32u16.to_le_bytes());
+    bytes[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+    for (index, mask) in masks.iter().chain([0xff00_0000u32].iter()).enumerate() {
+        bytes[40 + index * 4..44 + index * 4].copy_from_slice(&mask.to_le_bytes());
+    }
+    bytes.extend_from_slice(rows);
+    bytes
+}
+
+#[test]
+fn masks_sit_after_the_info_header_whatever_header_shape_carries_them() {
+    let header = DibHeader::parse(&info_header(2, 1, 32, BI_BITFIELDS)).unwrap();
+    assert_eq!(header.info_layout(40, DIB_RGB_COLORS), InfoLayout { masks: 40, table: 40, bits: 52 });
+    assert_eq!(header.info_layout(108, DIB_RGB_COLORS), InfoLayout { masks: 40, table: 108, bits: 108 });
+    assert_eq!(header.info_layout(124, DIB_RGB_COLORS), InfoLayout { masks: 40, table: 124, bits: 124 });
+    // A colour table follows the whole header, palette indices one word each.
+    let indexed = DibHeader::parse(&info_header(2, 1, 8, BI_RGB)).unwrap();
+    assert_eq!(indexed.info_layout(124, DIB_RGB_COLORS), InfoLayout { masks: 40, table: 124, bits: 124 + 256 * 4 });
+    assert_eq!(indexed.info_layout(40, DIB_PAL_COLORS), InfoLayout { masks: 40, table: 40, bits: 40 + 256 * 2 });
+    // A caller count above eight bits still occupies space before packed bits.
+    let mut counted = info_header(2, 1, 24, BI_RGB);
+    counted[32..36].copy_from_slice(&3u32.to_le_bytes());
+    let counted = DibHeader::parse(&counted).unwrap();
+    assert_eq!(counted.info_layout(40, DIB_RGB_COLORS).bits, 52);
+    let mut core = [0u8; 12];
+    core[0..4].copy_from_slice(&12u32.to_le_bytes());
+    core[4..6].copy_from_slice(&2u16.to_le_bytes());
+    core[6..8].copy_from_slice(&1u16.to_le_bytes());
+    core[8..10].copy_from_slice(&1u16.to_le_bytes());
+    core[10..12].copy_from_slice(&4u16.to_le_bytes());
+    let core = DibHeader::parse(&core).unwrap();
+    assert_eq!(core.info_layout(12, DIB_RGB_COLORS), InfoLayout { masks: 12, table: 12, bits: 12 + 16 * 3 });
+}
+
+#[test]
+fn a_large_header_alpha_image_keeps_its_alpha_in_a_section() {
+    // Theme part images are 32-bit bitfield images behind a 124-byte header;
+    // they are copied into a 32-bit section whose alpha byte the blend reads.
+    let rows = [0x10, 0x20, 0x30, 0x80, 0x40, 0x50, 0x60, 0x00];
+    let info = v5_bitfields_info(2, 1, crate::win32_gdi::default_masks(32), &rows);
+    let size = u32::from_le_bytes([info[0], info[1], info[2], info[3]]);
+    let header = DibHeader::parse(&info[..40]).unwrap();
+    let layout = header.info_layout(size, DIB_RGB_COLORS);
+    let at = |offset: usize| u32::from_le_bytes([info[offset], info[offset + 1], info[offset + 2], info[offset + 3]]);
+    let masks = [at(layout.masks), at(layout.masks + 4), at(layout.masks + 8)];
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 1).unwrap();
+    let section = gdi.create_dib_section(DibHeader::parse(&info_header(2, 1, 32, BI_RGB)).unwrap(), DIB_RGB_COLORS, &[], [0; 3]).unwrap();
+    gdi.select_bitmap(dc, section).unwrap();
+    let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
+    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
+        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
+    let stored = gdi.bitmap(section).unwrap();
+    assert_eq!((stored.pixel(0, 0), stored.pixel(1, 0)), (Some(0x8030_2010), Some(0x0060_5040)));
 }

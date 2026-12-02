@@ -81,7 +81,8 @@ fn thread_spawn_hook_inherits_process_default_not_switched_parent() {
     let mut child=crate::Task::new(99172,"desktop-child",crate::SchedClass::Normal {weight:1024});
     let station=station(1);let desktop=NtObject::new_desktop(2,station.clone()).unwrap();
     let switched=NtObject::new_desktop(3,station.clone()).unwrap();
-    parent.thread_group.nt_default_desktop.lock().select(&station,desktop.clone(),false).unwrap();
+    let mut selected=ThreadDesktop::default();selected.select(&station,desktop.clone(),false).unwrap();
+    parent.thread_group.nt_default_desktop.lock().inherit_default(&selected);
     parent.nt_desktop.lock().select(&station,switched.clone(),false).unwrap();
     assert!(!ThreadDesktop::inherit_thread(&parent,&child));
     child.thread_group=parent.thread_group.clone();assert!(ThreadDesktop::inherit_thread(&parent,&child));

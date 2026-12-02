@@ -1,7 +1,7 @@
 //! Device-independent bitmap ingress: fetch the caller's header, colour table
 //! and bits, then let the canonical owner build or transfer the image.
 use alloc::vec::Vec;
-use ipc::win32_gdi::{DibHeader, Rgb, BI_BITFIELDS, BITFIELD_BYTES, CORE_HEADER_BYTES,
+use ipc::win32_gdi::{DibHeader, Rgb, BI_BITFIELDS, BITFIELD_BYTES, CORE_HEADER_BYTES, DIB_RGB_COLORS,
     INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, SRCCOPY};
 use super::super::{Operation, Rect};
 
@@ -11,10 +11,11 @@ const CBM_INIT: u32 = 4;
 const MAX_COLOR_TABLE: u32 = 256;
 
 /// One caller header and the colour table or channel masks behind it.
-struct Info { header: DibHeader, table: Vec<Rgb>, masks: [u32; 3] }
+struct Info { header: DibHeader, table: Vec<Rgb>, masks: [u32; 3], size: u32 }
 
-/// Read and sanitize a caller `BITMAPINFO`. The header shape decides both the
-/// colour-table entry width and where the table starts. # C: O(entries)
+/// Read and sanitize a caller `BITMAPINFO`. The header shape decides the
+/// colour-table entry width; the owner's layout decides where masks and table
+/// start. # C: O(entries)
 fn read_info(address: u64) -> Option<Info> {
     if address == 0 { return None; }
     let mut header_bytes = [0u8; INFO_HEADER_BYTES as usize];
@@ -22,16 +23,17 @@ fn read_info(address: u64) -> Option<Info> {
     let span = if size == CORE_HEADER_BYTES { CORE_HEADER_BYTES } else { INFO_HEADER_BYTES } as usize;
     uaccess::copy_from_user(&mut header_bytes[..span], address).ok()?;
     let header = DibHeader::parse(&header_bytes[..span])?;
-    let tail = address.checked_add(u64::from(size.max(CORE_HEADER_BYTES)))?;
+    let layout = header.info_layout(size, DIB_RGB_COLORS);
+    let tail = address.checked_add(layout.table as u64)?;
     let mut masks = [0u32; 3];
     if header.compression == BI_BITFIELDS {
         let mut bytes = [0u8; BITFIELD_BYTES];
-        uaccess::copy_from_user(&mut bytes, tail).ok()?;
+        uaccess::copy_from_user(&mut bytes, address.checked_add(layout.masks as u64)?).ok()?;
         for (index, mask) in masks.iter_mut().enumerate() {
             let at = index * 4;
             *mask = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
         }
-        return Some(Info { header, table: Vec::new(), masks });
+        return Some(Info { header, table: Vec::new(), masks, size });
     }
     let entries = header.supplied_colors().min(MAX_COLOR_TABLE);
     let width = if size == CORE_HEADER_BYTES { RGBTRIPLE_BYTES } else { RGBQUAD_BYTES };
@@ -42,7 +44,7 @@ fn read_info(address: u64) -> Option<Info> {
     let mut table = Vec::new();
     table.try_reserve_exact(entries as usize).ok()?;
     for chunk in bytes.chunks_exact(width) { table.push(Rgb { blue: chunk[0], green: chunk[1], red: chunk[2] }); }
-    Some(Info { header, table, masks })
+    Some(Info { header, table, masks, size })
 }
 
 /// Bytes one image occupies at the header's own stride. # C: O(1)
@@ -129,9 +131,7 @@ fn create_dib_brush(data: u64, usage: u32) -> u64 {
     let Some(info) = read_info(data) else { return 0; };
     if !info.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&info.header) else { return 0; };
-    let header_span = if info.header.compression == BI_BITFIELDS { BITFIELD_BYTES }
-        else { info.header.supplied_colors() as usize * RGBQUAD_BYTES };
-    let Some(bits) = data.checked_add(INFO_HEADER_BYTES as u64 + header_span as u64) else { return 0; };
+    let Some(bits) = data.checked_add(info.header.info_layout(info.size, usage).bits as u64) else { return 0; };
     let Some(source) = read_bits(bits, len) else { return 0; };
     let Ok(handle) = crate::nt_gdi::create_dib_section_for_current(info.header, usage, &info.table, info.masks) else { return 0; };
     let stored = crate::nt_gdi::with_gdi(|state| state.put_dib_rows(handle, &info.header, &info.table, info.masks,
