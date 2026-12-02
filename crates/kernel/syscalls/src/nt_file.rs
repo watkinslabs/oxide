@@ -50,6 +50,9 @@ const FILE_MODE_INFORMATION: u32 = 16;
 const FILE_NAME_INFORMATION: u32 = 9;
 const FILE_ALIGNMENT_INFORMATION: u32 = 17;
 const FILE_ALL_INFORMATION: u32 = 18;
+/// Class minimum sizes: the fixed record plus one name unit, aligned.
+const FILE_NAME_INFORMATION_MIN: usize = 8;
+const FILE_ALL_INFORMATION_MIN: usize = 104;
 const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
 const FILE_ATTRIBUTE_TAG_INFORMATION: u32 = 35;
 const FILE_PIPE_INFORMATION: u32 = 23;
@@ -58,6 +61,7 @@ const NT_FILETIME_EPOCH_SECONDS: i64 = 11_644_473_600;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
+const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const STATUS_INSTANCE_NOT_AVAILABLE: u64 = 0xc000_00ab;
 const STATUS_PIPE_BUSY: u64 = 0xc000_00ae;
 const STATUS_PIPE_DISCONNECTED: u64 = 0xc000_00b0;
@@ -917,6 +921,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
+    if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
     let Some(object) = table.get(native, FILE_READ_ATTRIBUTES) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
@@ -953,9 +958,9 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
     let is_directory = file.inode().file_type() == vfs::FileType::Directory;
     let file_attributes = file.inode().windows_attributes().raw();
-    let path = String::from_utf8(file.dentry().absolute_path()).ok()
-        .and_then(|path| crate::nt_path::render_windows_path(&path));
-    let name: alloc::vec::Vec<u16> = path.as_deref().unwrap_or("").encode_utf16().collect();
+    // Only the name classes pay for the drive scan behind the object name.
+    let object_name = matches!(class, FILE_NAME_INFORMATION | FILE_ALL_INFORMATION).then(|| crate::nt_file_name_vfs::object_name(&file)).flatten();
+    let name: alloc::vec::Vec<u16> = object_name.as_deref().map_or("", crate::nt_file_name::volume_relative).encode_utf16().collect();
     let Some(name_bytes) = name.len().checked_mul(2) else { return STATUS_INVALID_PARAMETER; };
     let Some(all_size) = 100usize.checked_add(name_bytes) else { return STATUS_INVALID_PARAMETER; };
     let mut out = alloc::vec::Vec::new();
@@ -1023,7 +1028,19 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         FILE_ATTRIBUTE_TAG_INFORMATION => { out.resize(8, 0); out[0..4].copy_from_slice(&file_attributes.to_ne_bytes()); 8 }
         _ => return STATUS_INVALID_PARAMETER,
     };
-    if (length as usize) < needed {
+    let (needed, status) = match class {
+        FILE_NAME_INFORMATION | FILE_ALL_INFORMATION => {
+            let (minimum, header) = if class == FILE_NAME_INFORMATION { (FILE_NAME_INFORMATION_MIN, 4) } else { (FILE_ALL_INFORMATION_MIN, 100) };
+            match crate::nt_file_name::fit_name(length as usize, minimum, header, name_bytes) {
+                crate::nt_file_name::NameFit::LengthMismatch => (usize::MAX, STATUS_INFO_LENGTH_MISMATCH),
+                crate::nt_file_name::NameFit::Overflow { copied } => (header + copied, STATUS_BUFFER_OVERFLOW),
+                crate::nt_file_name::NameFit::Complete => (needed, STATUS_SUCCESS),
+            }
+        }
+        _ if (length as usize) < needed => (usize::MAX, STATUS_INFO_LENGTH_MISMATCH),
+        _ => (needed, STATUS_SUCCESS),
+    };
+    if status == STATUS_INFO_LENGTH_MISMATCH {
         write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
         return STATUS_INFO_LENGTH_MISMATCH;
     }
@@ -1031,8 +1048,8 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_ACCESS_VIOLATION, 0);
         return STATUS_ACCESS_VIOLATION;
     }
-    write_io_status(io_status, STATUS_SUCCESS, needed as u64);
-    STATUS_SUCCESS
+    write_io_status(io_status, status, needed as u64);
+    status
 }
 
 fn set_information(cur: &sched::Task, addr: u64) -> u64 {
