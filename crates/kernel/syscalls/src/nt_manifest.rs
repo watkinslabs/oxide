@@ -34,6 +34,7 @@ pub(crate) mod nt_file_args;
 pub(crate) mod nt_file_sig;
 pub(crate) mod nt_dir_query;
 pub(crate) mod nt_file_trace;
+pub(crate) mod wintrace;
 pub(crate) mod nt_object_name;
 mod nt_file_async_policy;
 mod nt_file_scatter_policy;
