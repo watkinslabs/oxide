@@ -281,7 +281,7 @@ Coverage inventory is historical, not a fresh test run:
 
 | Status | Branch | Inventory | Qualified mapping/results | Outstanding |
 |---|---|---|---|---|
-| CURRENT INVENTORY | B3748-ext4-orphan-file-delete-error | 350 ext4 KUnit registrations / 23 objects | 21 direct + 13 adapted + 16 partial | 300 unmapped; mapped is not a current full-parameter pass |
+| CURRENT INVENTORY | B3749-ext4-orphan-add-semantics | 350 ext4 KUnit registrations / 23 objects | 21 direct + 15 adapted + 18 partial | 296 unmapped; mapped is not a current full-parameter pass |
 | HISTORICAL | B3669-shared-metadata-rollback | 71 ext4 fstests | 10 recorded paired passes | 61 unrun |
 | HISTORICAL | B3669-shared-metadata-rollback | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
 | HISTORICAL | B3669-shared-metadata-rollback | 1,009 native entries in CSV | 1,000 recorded pass / 9 ignored at their recorded inputs | Not a fresh current-branch suite; do not aggregate old passes into branch qualification |
