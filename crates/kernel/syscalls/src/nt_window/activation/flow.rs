@@ -81,8 +81,6 @@ pub(crate) trait ActivationHost {
     fn cbt(&mut self, code: i32, wparam: u64, param: CbtParam<'_>) -> bool;
     /// The display driver's activation of the foreground window.
     fn display_activate(&mut self, hwnd: u64, previous: u64);
-    /// The desktop window; making it the foreground leaves no foreground input.
-    fn desktop(&mut self) -> u64;
 }
 
 fn iconic(h: &mut impl ActivationHost, hwnd: u64) -> u64 { if h.style(hwnd) & WS_MINIMIZE != 0 { ACTIVATE_MINIMIZED } else { 0 } }
@@ -236,16 +234,15 @@ pub(crate) fn set_active_window_message(h: &mut impl ActivationHost, hwnd: u64, 
 
 /// The display's focus change for `hwnd`, on the window's own thread: gaining
 /// it makes the window the foreground one (internally); losing it, while the
-/// window is the foreground one, cancels its modes and hands the foreground
-/// to the desktop. # C: as `set_foreground_window`; # Sleeps: yes
+/// window is the foreground one, cancels its modes and nothing more. The
+/// display's window manager owns activation (it is asked through
+/// `display_activate`), so a lost focus never hands the foreground on: the
+/// next focus gain or Windows activation settles it.
+/// # C: as `set_foreground_window`; # Sleeps: yes
 pub(crate) fn display_focus(h: &mut impl ActivationHost, hwnd: u64, focused: bool) {
     if focused { let _ = set_foreground_window(h, hwnd, false, true); return; }
     if hwnd != h.foreground() { return; }
     if h.style(hwnd) & WS_MINIMIZE == 0 { h.send(hwnd, WM_CANCELMODE, 0, 0); }
-    if hwnd == h.foreground() {
-        let desktop = h.desktop();
-        let _ = set_foreground_window(h, desktop, false, true);
-    }
 }
 
 /// The window a hide or destruction of the active `hwnd` hands activation

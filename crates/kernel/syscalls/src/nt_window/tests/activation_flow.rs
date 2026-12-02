@@ -25,7 +25,10 @@ use Ev::*;
 struct Win { hwnd: u64, thread: u64, style: u32, parent: u64, process: u8 }
 
 struct Host { wins: Vec<Win>, active: u64, focus: u64, other_active: u64, fg: Option<u8>, thread: u64, log: Vec<Ev>,
-    veto: Vec<i32>, activate_record: Vec<u8>, palette: u64, ime: u64, steal_on_kill: Option<u64>, message_only: Vec<u64> }
+    veto: Vec<i32>, activate_record: Vec<u8>, palette: u64, ime: u64, steal_on_kill: Option<u64>, message_only: Vec<u64>,
+    /// Run Notepad's procedures: DefWindowProc's WM_ACTIVATE focus, the frame's
+    /// WM_SETFOCUS handing the focus to its edit child.
+    notepad: Option<(u64, u64)> }
 
 impl Host {
     fn new() -> Self {
@@ -34,7 +37,7 @@ impl Host {
             Win { hwnd: CHILD, thread: 1, style: WS_CHILD, parent: B, process: ME },
             Win { hwnd: FOREIGN, thread: 9, style: 0, parent: 0, process: OTHER }];
         Self { wins, active: 0, focus: 0, other_active: 0, fg: Some(ME), thread: 1, log: Vec::new(), veto: Vec::new(),
-            activate_record: Vec::new(), palette: 0, ime: 0, steal_on_kill: None, message_only: Vec::new() }
+            activate_record: Vec::new(), palette: 0, ime: 0, steal_on_kill: None, message_only: Vec::new(), notepad: None }
     }
     fn win(&self, hwnd: u64) -> Option<&Win> { self.wins.iter().find(|w| w.hwnd == hwnd) }
     fn win_mut(&mut self, hwnd: u64) -> &mut Win { self.wins.iter_mut().find(|w| w.hwnd == hwnd).unwrap() }
@@ -70,6 +73,10 @@ impl ActivationHost for Host {
     fn send(&mut self, hwnd: u64, message: u32, wparam: u64, lparam: u64) -> u64 {
         self.log.push(Send(hwnd, message, wparam, lparam));
         if message == WM_KILLFOCUS { if let Some(f) = self.steal_on_kill.take() { self.focus = f; } }
+        if let Some((frame, edit)) = self.notepad {
+            if hwnd == frame && message == WM_ACTIVATE && wparam & 0xffff != WA_INACTIVE { let _ = set_focus(self, frame); }
+            if hwnd == frame && message == WM_SETFOCUS { let _ = set_focus(self, edit); }
+        }
         if message == WM_QUERYNEWPALETTE { self.palette } else { 0 }
     }
     fn notify(&mut self, hwnd: u64, message: u32, wparam: u64, lparam: u64) { self.log.push(Notify(hwnd, message, wparam, lparam)); }
@@ -86,7 +93,6 @@ impl ActivationHost for Host {
         self.veto.contains(&code)
     }
     fn display_activate(&mut self, hwnd: u64, _: u64) { self.log.push(Display(hwnd)); }
-    fn desktop(&mut self) -> u64 { DESKTOP }
 }
 
 #[test]
@@ -257,7 +263,7 @@ fn set_active_window_call_answers_a_childs_caller_and_refuses_no_window() {
 }
 
 #[test]
-fn the_display_focus_takes_or_hands_back_the_foreground_on_the_windows_thread() {
+fn the_display_focus_gain_takes_the_foreground_and_its_loss_only_cancels_modes() {
     let mut h = Host::new();
     h.fg = None;
     display_focus(&mut h, B, true);
@@ -266,9 +272,32 @@ fn the_display_focus_takes_or_hands_back_the_foreground_on_the_windows_thread() 
     display_focus(&mut h, A, false);
     assert!(h.log.is_empty(), "losing the focus of a background window changes nothing");
     display_focus(&mut h, B, false);
-    assert_eq!(h.log[0], Send(B, WM_CANCELMODE, 0, 0));
-    assert_eq!(h.log[1], Cbt(HCBT_ACTIVATE, 0, B));
-    assert_eq!((h.active, h.fg), (0, None));
+    assert_eq!(h.log, vec![Send(B, WM_CANCELMODE, 0, 0)], "the window manager owns activation: nothing is deactivated");
+    assert_eq!((h.active, h.fg), (B, Some(ME)));
+}
+
+/// Notepad's first show: SetWindowPos activation of the frame, the default
+/// WM_ACTIVATE focusing the frame, the frame's WM_SETFOCUS handing the focus
+/// to its edit; then the display's focus leaves and returns and the user
+/// clicks. The edit keeps the focus, the frame stays active, and the display
+/// is asked to activate the frame once.
+#[test]
+fn notepads_first_show_puts_the_focus_in_its_edit_and_a_display_focus_round_trip_keeps_it() {
+    let mut h = Host::new();
+    h.fg = None; h.notepad = Some((B, CHILD));
+    assert!(set_foreground_window(&mut h, B, false, false));
+    assert_eq!((h.active, h.focus, h.fg), (B, CHILD, Some(ME)));
+    let at = |log: &[Ev], ev: &Ev| log.iter().position(|e| e == ev).unwrap();
+    assert!(at(&h.log, &Send(B, WM_SETFOCUS, 0, 0)) < at(&h.log, &Send(B, WM_KILLFOCUS, CHILD, 0)));
+    assert!(at(&h.log, &Send(B, WM_KILLFOCUS, CHILD, 0)) < at(&h.log, &Send(CHILD, WM_SETFOCUS, B, 0)));
+    assert_eq!(h.log.iter().filter(|e| matches!(e, Display(_))).count(), 1, "{:?}", h.log);
+    h.log.clear();
+    display_focus(&mut h, B, false);
+    display_focus(&mut h, B, true);
+    assert_eq!((h.active, h.focus, h.fg), (B, CHILD, Some(ME)), "a display focus round trip leaves Windows activation alone");
+    // The click's WM_MOUSEACTIVATE activates only a window that is not active.
+    assert!(set_foreground_window(&mut h, B, true, false));
+    assert_eq!(h.log, vec![Send(B, WM_CANCELMODE, 0, 0)], "no deactivation, no reactivation, no second display request");
 }
 
 #[test]

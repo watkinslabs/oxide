@@ -88,7 +88,6 @@ impl ActivationHost for Live {
     }
     fn cbt(&mut self, code: i32, wparam: u64, param: CbtParam<'_>) -> bool { winproc::call_cbt(code, wparam, param) }
     fn display_activate(&mut self, hwnd: u64, _previous: u64) { let _ = bridge::publish_position_current(hwnd, None, true); }
-    fn desktop(&mut self) -> u64 { crate::nt_window::desktop::window_for_current() }
 }
 
 fn wake_current() {
@@ -147,6 +146,17 @@ pub(crate) fn set_foreground_internal(hwnd: u64) -> bool {
 /// The display's focus driver message, on `hwnd`'s own thread.
 /// # C: as `flow::display_focus`; # Sleeps: yes
 pub(crate) fn display_focus_for_current(hwnd: u64, focused: bool) {
+    // Whether the display reported a gain or a loss, and what the foreground
+    // was, is the first question when a click or a key goes elsewhere.
+    klog::write_raw(b"[WINDOWS-DISPLAY-FOCUS] hwnd=");
+    klog::write_hex_u64(hwnd);
+    klog::write_raw(b" focused=");
+    klog::write_hex_u64(u64::from(focused));
+    klog::write_raw(b" foreground=");
+    klog::write_hex_u64(Live.foreground());
+    klog::write_raw(b" active=");
+    klog::write_hex_u64(Live.active());
+    klog::write_raw(b"\n");
     flow::display_focus(&mut Live, hwnd, focused);
     wake_current();
 }
