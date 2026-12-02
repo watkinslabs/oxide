@@ -36,6 +36,7 @@ mod async_notify;
 mod cleanup;
 mod handle;
 pub use cleanup::{drain_delayed_files, set_file_cleanup_hooks};
+pub(crate) use cleanup::drain_delayed_files_count;
 pub use handle::{FileHandle, FileRef, WeakFile, fput_close_sync};
 mod cred;
 mod deleg;

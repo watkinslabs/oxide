@@ -92,8 +92,9 @@ impl<T: Linked + Send + Sync + 'static> Deferred<T> {
     }
 
     /// Detach a whole batch before running any sleepable callbacks. # C: O(batch teardown)
-    pub(crate) fn drain(&self, mut cleanup: impl FnMut(Arc<T>)) {
+    pub(crate) fn drain(&self, mut cleanup: impl FnMut(Arc<T>)) -> usize {
         let mut next = self.head.swap(ptr::null_mut(), Ordering::Acquire);
+        let mut count = 0;
         while !next.is_null() {
             // SAFETY: each published node transferred one Arc and belongs to
             // exactly one detached batch. Recover the live allocation's exposed
@@ -101,7 +102,9 @@ impl<T: Linked + Send + Sync + 'static> Deferred<T> {
             let object = unsafe { Arc::<T>::from_raw(ptr::with_exposed_provenance(next.addr())) };
             next = object.link().next.swap(ptr::null_mut(), Ordering::Relaxed);
             cleanup(object);
+            count += 1;
         }
+        count
     }
 }
 

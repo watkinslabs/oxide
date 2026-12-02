@@ -20,7 +20,9 @@ pub(super) fn new_link() -> Link<Mount> { DELAYED.new_link() }
 pub(super) fn retire(mount: &Arc<Mount>) { DELAYED.retire(mount.clone()); }
 
 /// Release one detached batch in process context. # C: O(batch teardown)
-pub fn drain_delayed_mounts() { DELAYED.drain(Mount::cleanup); }
+pub fn drain_delayed_mounts() { drain_delayed_mounts_count(); }
+
+pub(crate) fn drain_delayed_mounts_count() -> usize { DELAYED.drain(Mount::cleanup) }
 
 impl Mount {
     /// Complete a logically retired mount from its scheduled process callback.

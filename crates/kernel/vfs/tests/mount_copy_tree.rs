@@ -206,6 +206,7 @@ fn copy_tree_dmounted_refcount() {
         "shared SB took ONE extra active ref for the clone");
 
     common::unregister("/rdst/a");
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(common::mount_at_path_exact("/rdst/a").is_none(), "clone detached from the target parent");
     assert_eq!(src.sb().s_active(), src_active,
         "extra active ref released on detach (shared SB balanced)");

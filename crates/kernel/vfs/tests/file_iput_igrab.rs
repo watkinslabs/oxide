@@ -45,6 +45,7 @@ fn open_close_balances_i_count_sb_backed() {
     assert_eq!(ino.i_count(), 2, "open took one i_count ref (igrab)");
 
     drop(f);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.i_count(), 1, "close released the i_count ref (iput)");
 }
 
@@ -60,8 +61,10 @@ fn two_opens_two_refs() {
     let f2 = File::new(ino.clone(), d2, OpenFlags::O_RDONLY);
     assert_eq!(ino.i_count(), 3, "two opens → two extra refs over the build ref");
     drop(f2);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.i_count(), 2);
     drop(f1);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.i_count(), 1);
 }
 
@@ -76,5 +79,6 @@ fn open_close_balances_i_count_anon() {
     let f = File::new(ino.clone(), d, OpenFlags::O_RDWR);
     assert_eq!(ino.i_count(), 2, "open igrabbed");
     drop(f);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(ino.i_count(), 1, "close balanced the count in place");
 }

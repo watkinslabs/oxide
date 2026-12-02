@@ -65,6 +65,7 @@ fn created_then_unlinked_then_closed_is_evicted() {
 
     // close(): last reference → iput 1 → 0 → drop_inode(nlink 0) → evict_inode.
     drop(file);
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(sb.ilookup(30).is_none(), "last close of an unlinked inode evicts it (i_count 0)");
 }
 
@@ -84,6 +85,7 @@ fn without_born_release_unlinked_inode_leaks() {
     ino.set_nlink(0);
     vfs::dcache::d_delete(&d); // 3 → 2
     drop(file); // 2 → 1
+    vfs::cleanup::drain_delayed_cleanup();
 
     assert_eq!(ino.i_count(), 1, "born ref unreleased → i_count stuck at 1");
     assert!(sb.ilookup(31).is_some(), "never evicted: the leak the born-ref release fixes");

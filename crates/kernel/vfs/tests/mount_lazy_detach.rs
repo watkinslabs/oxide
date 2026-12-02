@@ -133,8 +133,8 @@ fn open_description_keeps_detached_mount_alive_until_final_close() {
     assert_eq!(m.mnt_count(), 1, "dup shares the same description pin");
     assert_eq!(m.sb().s_active(), 1);
     drop(duplicate);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(m.mnt_count(), 0);
-    vfs::mount::drain_delayed_mounts();
     assert_eq!(m.sb().s_active(), 0, "last close performs deferred teardown");
 }
 
@@ -158,6 +158,7 @@ fn writable_open_blocks_readonly_remount_but_not_freeze() {
     drop(file);
     assert_eq!(m.writers(), 1);
     drop(duplicate);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(m.writers(), 0);
     assert_eq!(ino.writecount(), 0);
     assert_eq!(vfs::mount::remount_flags_by_id(m.mnt_id, vfs::mount::MS_RDONLY), Ok(()));
@@ -184,6 +185,7 @@ fn backend_release_keeps_mount_write_access_until_it_finishes() {
     let file = vfs::file::open_file_at(ino.clone(), vfs::Dentry::new_root(ino.clone()), vfs::OpenFlags::O_RDWR,
         m.mnt_id, vfs::FileCred::root(), None).unwrap();
     drop(file);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(m.writers(), 0);
     assert_eq!(ino.writecount(), 0);
 }

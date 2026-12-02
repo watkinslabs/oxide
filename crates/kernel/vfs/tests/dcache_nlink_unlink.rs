@@ -115,6 +115,7 @@ fn last_unlink_with_open_fd_defers_eviction() {
 
     // Last close → final iput → drop_inode(nlink 0, count 0) → evict, once.
     drop(file);
+    vfs::cleanup::drain_delayed_cleanup();
     assert!(sb.ilookup(60).is_none(), "last close retires the unlinked inode");
 }
 
@@ -215,6 +216,7 @@ fn unnamed_file_transfers_birth_to_unhashed_child_of_its_directory() {
     assert!(Arc::ptr_eq(file.inode(), &file.dentry().inode().unwrap()));
     drop(child);
     drop(file);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(inode.i_count(), 0);
     assert!(sb.ilookup(301).is_none());
 }
