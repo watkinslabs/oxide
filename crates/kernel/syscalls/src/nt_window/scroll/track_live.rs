@@ -1,13 +1,12 @@
 //! Modal scrollbar tracking and the owner work each tracker event asks for.
-//! The loop follows the drag-detect loop: canonical queue retrieval, the
-//! process message wait, and the capture the tracked window holds. Decisions
+//! The loop retrieves through the one modal retrieval
+//! (`message_queue::modal_live`) under the capture the tracked window holds. Decisions
 //! live in `ipc::win32_window::scroll_track`; this file only performs them.
-use ipc::win32_window::{MessageFilter, WinMessage, WindowId, ScrollState, SB_CTL, WM_LBUTTONUP, WM_QUIT, queue_status};
+use ipc::win32_window::{MessageFilter, WinMessage, WindowId, ScrollState, SB_CTL, WM_LBUTTONUP, WM_QUIT};
 use ipc::win32_window::hardware::is_mouse_message;
 use ipc::win32_window::scroll_track::{self as track, ScrollEffect, ScrollEvent, ScrollHit, SCROLL_TIMER};
 use ipc::win32_gdi::ScrollPart;
 use crate::nt_window::{activation, caret, message_queue, owner, send, user_input, winproc};
-use crate::nt_wine_window::queue_raw::wait;
 use super::control_draw::Tracked;
 use super::proc_abi::{DPI, SM_CXVSCROLL, SM_CYHSCROLL};
 
@@ -84,22 +83,10 @@ fn track(hwnd: u64, window: WindowId, bar: i32, pt: (i32, i32)) {
     }
 }
 
-/// Service sends, then take the next queued message, parking until one
-/// arrives. A quit or an interrupted park ends tracking. # Sleeps: yes
+/// The next message of any kind through the one modal retrieval; a quit or
+/// an interrupted park ends tracking. # Sleeps: yes
 fn next_message() -> Option<WinMessage> {
-    loop {
-        while send::pump_current() {}
-        let tid = owner::current_tid()?;
-        let found = owner::with_state_mut(|state| {
-            state.expire_timers(timekeeper::monotonic_ns());
-            state.peek_for_thread(tid, ANY_MESSAGE, true)
-        })?;
-        if let Some(message) = found { return (message.message != WM_QUIT).then_some(message); }
-        crate::nt_gdi::flush_pending_for_current(true);
-        // A kernel loop may not ignore a pending signal the way the
-        // reference's user-mode loop does.
-        if message_queue::msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT) == wait::WAIT_IO_COMPLETION { return None; }
-    }
+    message_queue::modal_live::next_message(ANY_MESSAGE).filter(|message| message.message != WM_QUIT)
 }
 
 /// Run one event through the process tracker, then perform its effects in order.
