@@ -46,19 +46,33 @@ impl Mount {
     }
 
     /// DAX writes can allocate initialized indirect blocks or unwritten extents.
+    /// Allocation never publishes EOF: persistent stores and the extension
+    /// finalizer own that boundary.
     /// # C: O(blocks in range × mapping depth)
-    #[cfg(target_os = "oxide-kernel")]
-    pub(crate) fn prepare_dax_blocks(&self, ino: u32, offset: u64, len: u64, keep_size: bool) -> Result<(), MountError> {
+    #[cfg(any(target_os = "oxide-kernel", test))]
+    pub(crate) fn prepare_dax_blocks(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
         let inode = self.read_inode(ino)?;
-        if !uses_indirect_blocks(&inode) { return self.preallocate_extents(inode, offset, len, keep_size, None); }
+        if !uses_indirect_blocks(&inode) { return self.preallocate_extents(inode, offset, len, true, None); }
         let end = offset.checked_add(len).ok_or(MountError::BadBlock)?;
         let mut pos = offset;
         while pos < end {
             let (after, credits) = self.allocation_window(ino, pos, end)?;
-            self.run_journaled(credits, |mount| mount.prepare_legacy_blocks(ino, pos, after - pos, keep_size, None))?;
+            self.run_journaled(credits, |mount| mount.prepare_legacy_blocks(ino, pos, after - pos, true, None))?;
             pos = after;
         }
         Ok(())
+    }
+
+    /// Publish the completed DAX prefix and retire every mapping after it.
+    /// The truncate owner also removes the linked orphan only after the new
+    /// durable EOF and tail retirement are complete.
+    /// # C: O(failed-tail extents + journal I/O)
+    #[cfg(any(target_os = "oxide-kernel", test))]
+    pub(crate) fn finish_dax_extension(&self, ino: u32, planned_end: u64, completed_end: u64)
+        -> Result<(), MountError>
+    {
+        if completed_end > planned_end { return Err(MountError::BadBlock); }
+        self.truncate_file_inode(ino, planned_end, completed_end, None).map(|_| ())
     }
 
     /// Use one leaf-sized batch at most, shrinking before mutation to respect

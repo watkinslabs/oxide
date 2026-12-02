@@ -114,42 +114,56 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
     // SAFETY: process-context DAX writes exclusively hold extent invalidation
     // while allocation, conversion, and persistent CPU stores are performed.
     let _invalidate = unsafe { d.frames.invalidate_lock.write() };
-    let extending = end > inode.size();
+    let old_size = inode.size();
+    let extending = end > old_size;
     if extending {
-        // Linux ext4_dax_write_iter puts an extending write on the orphan
-        // list before allocation.  Recovery can then truncate blocks and
-        // restore the inode if power is lost between allocation and the final
-        // inode-size update.
+        // The orphan's durable EOF remains the recovery boundary until the
+        // persistent stores and their completed prefix are finalized.
         d.st.mount.orphan_add(d.ino)
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
-        d.st.mount.prepare_dax_blocks(d.ino, off, end - off, false)
-            .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
-        d.refresh_inode_usage(inode);
-        // Preparing a growing DAX write allocates the blocks but the
-        // extent owner does not publish i_size until the data is persistent.
-        // The DAX fault preparation still needs the new logical EOF to admit
-        // the page, so publish the in-core size at the same boundary Linux's
-        // iomap actor uses for an extending write.
+        if let Err(error) = d.st.mount.prepare_dax_blocks(d.ino, off, end - off) {
+            let cause = crate::rootfs::fserror::report(&d.st, error);
+            let cleanup = d.st.mount.finish_dax_extension(d.ino, end, old_size);
+            d.refresh_inode_usage(inode);
+            return match cleanup {
+                Ok(()) => Err(cause),
+                Err(error) => Err(crate::rootfs::fserror::report(&d.st, error)),
+            };
+        }
+        // Fault preparation admits pages against the live size. Durable EOF
+        // is still old_size until finish_dax_extension commits the prefix.
         super::data::publish_size_max(inode, end);
     }
     let mut done = 0usize;
+    let mut failure = None;
     while done < buf.len() {
         let pos = off + done as u64;
         let page_end = (pos / hal::PAGE_SIZE_BYTES + 1) * hal::PAGE_SIZE_BYTES;
         let block_left = u64::from(d.st.mount.sb.block_size) - (pos % u64::from(d.st.mount.sb.block_size));
         let chunk = core::cmp::min(buf.len() - done, core::cmp::min(page_end - pos, block_left) as usize);
-        prepare_page_locked(d, inode, pos & !(hal::PAGE_SIZE_BYTES - 1))?;
-        let pa = physical_at(d, pos).ok_or(vfs::VfsError::Eio)?;
+        if let Err(error) = prepare_page_locked(d, inode, pos & !(hal::PAGE_SIZE_BYTES - 1)) {
+            failure = Some(error);
+            break;
+        }
+        let Some(pa) = physical_at(d, pos) else {
+            failure = Some(vfs::VfsError::Eio);
+            break;
+        };
         copy_to_pmem(&buf[done..done + chunk], pa);
         done += chunk;
     }
     if extending {
-        d.st.mount.set_inode_size(d.ino, end)
-            .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
-        d.st.mount.orphan_del(d.ino)
-            .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
+        let completed_end = if done == 0 { old_size } else { old_size.max(off + done as u64) };
+        let finalized = d.st.mount.finish_dax_extension(d.ino, end, completed_end);
+        d.refresh_inode_usage(inode);
+        if let Err(error) = finalized {
+            return Err(crate::rootfs::fserror::report(&d.st, error));
+        }
     }
-    Ok(done)
+    match failure {
+        Some(error) if done == 0 => Err(error),
+        _ => Ok(done),
+    }
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]
@@ -171,7 +185,7 @@ fn prepare_page_locked(d: &Ext4FileData, inode: &Inode, off: u64) -> vfs::KResul
         let runs = d.st.mount.collect_inode_phys_extents(&raw).map_err(|_| vfs::VfsError::Eio)?;
         if !runs.iter().any(|r| logical >= u64::from(r.logical)
             && logical < u64::from(r.logical) + u64::from(r.len)) {
-            d.st.mount.prepare_dax_blocks(d.ino, logical * bs, bs, true)
+            d.st.mount.prepare_dax_blocks(d.ino, logical * bs, bs)
                 .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
         }
         let raw = d.st.mount.read_inode(d.ino).map_err(|_| vfs::VfsError::Eio)?;

@@ -1,15 +1,16 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `9e7db157b`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `86afe21cd`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes B3764 VFS hosted-cleanup quiescence through `9e7db157b`; it changes no ext4 data or production cleanup owner. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the plan-order reconciliation through `86afe21cd`. B3765 owns critical KI-1265: DAX extending allocation must preserve durable EOF until persistent stores complete, and one finalizer must publish only the completed prefix through existing truncate/orphan ownership. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
 | DONE | D1558-ext4-stability-plan | Reconcile plan, case inventory and live issue routing | Current main and CSV inspected; no production edit |
 | FIXED / MERGED | B3764-vfs-hosted-cleanup-drain | KI-1256 VFS qualification dependency | One explicit quiescence boundary drives the existing deferred file then mount owners; nine previously red targets plus a fixed-point callback control pass |
+| ACTIVE | B3765-ext4-dax-extension-cleanup | KI-1265 DAX extension durability | KEEP_SIZE-only allocation; completed-prefix publication and failed-tail retirement use existing truncate/orphan owners; focused recovery and both target checks pass |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -31,6 +32,7 @@ Merged main includes B3764 VFS hosted-cleanup quiescence through `9e7db157b`; it
 | DONE | D1558-ext4-stability-plan | 0 | Reconcile current plan, E4 rows, live issues and case counts | Plan names every current owner and gap; no archived or stale row presented as live |
 | DONE | B3754-timer-arm-ledger-reconcile | 1 | Revalidate KI-0045 current scheduler/clockevent ownership, then fix the canonical timer state if reproduced | Stale duplicate of KI-0036; current owner and hosted positive control pass; no new implementation |
 | DONE / MERGED | B3764-vfs-hosted-cleanup-drain | 2 | Close KI-1256 VFS qualification dependency | Existing deferred owners reach quiescence without synchronous Drop, a new worker, registry, lock or duplicated cleanup state; all affected targets and both target checks green |
+| ACTIVE | B3765-ext4-dax-extension-cleanup | 2a | Close KI-1265 DAX extending-write durability | Allocation cannot publish disk EOF; full, partial and failed writes converge through existing truncate/orphan recovery ownership; production path compiles on both architectures |
 | OPEN | UNCLAIMED | 3 | Reproduce and route remaining inode/cache, allocation/reuse, namespace/recovery, xattr/quota, data-coherence and shutdown contracts | Each reproduced gap receives one ledger row and canonical owner before code; stale gaps close with current evidence |
 | OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | OPEN | UNCLAIMED | 5 | Classify and represent all 283 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
@@ -129,7 +131,7 @@ Current CSV inventory: 1,009 Oxide hosted entries, 350 ext4 KUnit registrations 
 | OPEN | UNCLAIMED | File-description construction | KI-1068 | Remove avoidable allocations without weakening stable File identity or final-release ownership |
 | CLAIM-TRANSFER-REQUIRED | B3669-shared-metadata-rollback | Global scans and descriptor reads | KI-1092 | Transfer the stale claim to the eventual lane; replace unrelated global scans with canonical inode/mapping indexes, not a second cache |
 
-No live routed blocker or critical ext4 issue is recorded. High-severity correctness dependencies outrank all performance rows. A keyword match in the global ledger is not ext4 ownership; reproduce and route the failing boundary first.
+Critical KI-1265 is claimed by B3765. High-severity correctness dependencies outrank all performance rows. A keyword match in the global ledger is not ext4 ownership; reproduce and route the failing boundary first.
 
 ## Feature and coverage matrix
 
@@ -222,7 +224,7 @@ qualification gaps, not alternate ownership implementations.
 | PARTIAL | UNCLAIMED | Full journal modes, barriers, checksums, async commit, nojournal | Current-buffer/revoke/loaded-format owners merged; panic/error-region durability and full feature/media qualification remain |
 | PARTIAL | UNCLAIMED | Fast-commit recovery/emission | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission and ownership are implemented with one registry claim, validated journal identity/geometry, and separate log/home devices. |
 | PARTIAL | UNCLAIMED | Xattrs/EA inode, ACL, user/group/project quota, orphan chain/file | Readers and owners exist; operation-level publication/cleanup/accounting and cache coherence remain incomplete |
-| PARTIAL | UNCLAIMED | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist. Real x86 SMP2 virtio-pmem `dax=inode` and `dax=always`, current ARM SMP2 graphical/runtime and both target builds have recorded passes. Exact DAX fstests and other DIO/swap/mmap/reclaim qualification remain. |
+| PARTIAL | B3765-ext4-dax-extension-cleanup | DIO, polled I/O, DAX, swap, mmap/reclaim | Relevant owners exist. B3765 repairs DAX extension durability through KEEP_SIZE allocation and the existing truncate/orphan recovery boundary; focused full/partial/failure controls and both target checks pass. Prior real x86 SMP2 virtio-pmem `dax=inode` and `dax=always` evidence remains historical. Exact DAX fstests and other DIO/swap/mmap/reclaim qualification remain. |
 | FOCUSED PASS / QUALIFICATION OPEN | F1623-ext4-bigalloc-case-parity | BIGALLOC | Writable admission, cluster allocator/accounting, PA claim lifecycle, partial clusters, xattrs, extent metadata, hidden project quota, journal replay and exact eight-block allocator geometries pass independent mke2fs/e2fsck media; broader combinations, large/malformed geometry and both guests remain |
 | PARTIAL | B3710-ext4-fscrypt-context | Encryption, verity | Encryption is admitted through one common fscrypt owner with ext4/F2FS storage callbacks. Ext4 software and inline-crypto data submission share one plaintext-to-request owner across buffered and direct I/O. Identifier claims use the canonical generic-key quota and Linux-shaped map/per-key/inode locking. External-media persistence and targeted key-eviction qualification pass. Fs-verity, software-fscrypt DIO and encrypted extent shifts remain. Explicit refusals remain gaps, not compatibility credit. |
 | FOCUSED PASS | B3729-ext4-mmp-owner | Multiple-mount protection | One per-superblock claim and updater own direct record I/O, admission, durable-state updates, takeover failure and revalidated clean release. Mount/remount failures stop the same owner; no timer-walk alias, registry, fallback or second lifecycle state exists. Five direct and one adapted registration mappings pass. |
