@@ -488,3 +488,13 @@ fn readonly_remount_clears_recovery_after_orphan_file_is_empty() {
     assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_INCOMPAT as u64) & INCOMPAT_RECOVER, 0);
     assert_ne!(disk_word(&*disk, SUPERBLOCK_OFFSET + SB_OFF_FEATURE_RO_COMPAT as u64) & RO_COMPAT_ORPHAN_PRESENT, 0);
 }
+
+#[test]
+fn a_full_orphan_file_falls_back_to_the_legacy_chain() {
+    let m = ext4::Mount::open(build_orphan_file_disk()).unwrap();
+    let file = m.read_inode(m.sb.orphan_file_inum).unwrap();
+    let slots = file.size / u64::from(m.sb.block_size) * u64::from((m.sb.block_size - 8) / 4);
+    for _ in 0..slots { m.create_anonymous(2, 0o600).unwrap(); }
+    let fallback = m.create_anonymous(2, 0o600).unwrap();
+    assert_eq!(m.read_sb_last_orphan().unwrap(), fallback);
+}
