@@ -32,9 +32,8 @@ pub(super) fn popup_system_menu(hwnd: u64, x: i32, y: i32) {
 /// A top-level WM_CONTEXTMENU over the caption or system-menu box opens the
 /// system menu there. The hit test is WM_NCHITTEST's own default.
 /// # C: O(N_messages * N_items); # Sleeps: yes
-pub(super) fn context_system_menu(hwnd: u64, x: i32, y: i32, fallback: i64, lparam: i64) {
-    let hit = menu_raw::bar::hit_test_for_current(hwnd, lparam).map_or(fallback, i64::from);
-    if context_opens_system_menu(hit) { popup_system_menu(hwnd, x, y); }
+pub(super) fn context_system_menu(hwnd: u64, x: i32, y: i32, fallback: i64) {
+    if context_opens_system_menu(fallback) { popup_system_menu(hwnd, x, y); }
 }
 
 /// WM_NCRBUTTONDOWN over the caption or the system-menu box: hold the
@@ -63,7 +62,7 @@ pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
             let point = message.hwnd.and_then(|target| with_entry(|entry| entry.state.client_origin_screen(target)).flatten())
                 .map_or(client, |(x, y, mirrored)| (if mirrored { x - client.0 } else { x + client.0 }, y + client.1));
             let screen = (point.0 as u16 as i64) | ((point.1 as u16 as i64) << 16);
-            break RightPressEnd::Released { hit: default_hit_test(hwnd, window, screen), point };
+            break RightPressEnd::Released { hit: default_hit_test(window, screen), point };
         }
     };
     let _ = user_input::release_capture_for_current();
@@ -73,19 +72,17 @@ pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
     }
 }
 
-/// The default nonclient hit test at a screen point: the menu bar band
-/// first, then the window manager's frame and scroll-bar test, as the
-/// default WM_NCHITTEST answers. # C: O(N_windows + N_items)
-fn default_hit_test(hwnd: u64, window: WindowId, lparam: i64) -> i64 {
-    let fallback = with_entry(|entry| entry.state.client_hit(window, lparam)).unwrap_or(0);
-    menu_raw::bar::hit_test_for_current(hwnd, lparam).map_or(fallback, i64::from)
+/// The default nonclient hit test at a screen point, as the default
+/// WM_NCHITTEST answers. # C: O(N_windows)
+fn default_hit_test(window: WindowId, lparam: i64) -> i64 {
+    with_entry(|entry| entry.state.client_hit(window, lparam)).unwrap_or(0)
 }
 
 /// WM_SETICON: install the icon, then repaint a captioned frame.
 /// # C: O(N_windows) plus the copy callback and the paint; # Sleeps: yes
 pub(super) fn set_icon(hwnd: u64, kind: u64, icon: u64, caption: bool) -> u64 {
     let previous = user_input::set_window_icon_for_current(hwnd, kind, icon).unwrap_or(0);
-    if caption { let _ = nonclient_frame::nc_paint_for_current(hwnd); let _ = menu_raw::bar::nc_paint_for_current(hwnd); }
+    if caption { nonclient_frame::default_nc_paint(hwnd); }
     previous
 }
 

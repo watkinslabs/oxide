@@ -91,8 +91,8 @@ pub enum DefaultAction {
     /// Track the window's system menu at the screen point.
     PopupSystemMenu { x: i32, y: i32 },
     /// A top-level WM_CONTEXTMENU: track the system menu when the screen point
-    /// hits the caption or system menu. `fallback` is the hit test past the
-    /// menu bar band, as for WM_NCHITTEST.
+    /// hits the caption or system menu. `fallback` is the default
+    /// WM_NCHITTEST answer at that point.
     ContextSystemMenu { x: i32, y: i32, fallback: i64 },
     /// WM_SETICON: install `icon` as `kind`; `caption` repaints the frame.
     SetIcon { kind: u64, icon: u64, caption: bool },
@@ -227,22 +227,26 @@ impl WindowManager {
         }
     }
 
-    /// HTNOWHERE outside the window rectangle; inside it, HTCLIENT over the
-    /// client area, the standard scroll bars' codes over them, else HTCLIENT.
-    /// # C: O(N_windows)
+    /// Default WM_NCHITTEST at a screen point, over the frame the window draws
+    /// itself (`nonclient_frame::nonclient_hit`). # C: O(N_windows)
     pub fn client_hit(&self, id: WindowId, lparam: i64) -> i64 {
+        use super::nonclient_frame::{nonclient_hit, own_styles, HitMetrics, ScrollBand};
         let x = lparam as u64 as u16 as i16 as i32;
         let y = (lparam as u64 >> 16) as u16 as i16 as i32;
         let Some(origin) = self.client_screen_origin(id).ok() else { return HTNOWHERE as i64; };
         let (Some(rect), Some(client), Some(record)) = (self.rect(id), self.client_rect_raw(id), self.get(id)) else { return HTNOWHERE as i64; };
         let left = origin.0 - (client.left - rect.left);
         let top = origin.1 - (client.top - rect.top);
-        let inside = x >= left && x < left + (rect.right - rect.left) && y >= top && y < top + (rect.bottom - rect.top);
-        if !inside { return HTNOWHERE as i64; }
+        let window = WindowRect { left, top, right: left + (rect.right - rect.left), bottom: top + (rect.bottom - rect.top) };
         let screen = WindowRect { left: origin.0, top: origin.1, right: origin.0 + (client.right - client.left), bottom: origin.1 + (client.bottom - client.top) };
-        if x >= screen.left && x < screen.right && y >= screen.top && y < screen.bottom { return HTCLIENT as i64; }
-        let (cx, cy) = (crate::win32_gdi::system_metric_default(SM_CXVSCROLL).unwrap_or(0), crate::win32_gdi::system_metric_default(SM_CYHSCROLL).unwrap_or(0));
-        nc::scroll_bar_hit_test(screen, record.style, record.ex_style, cx, cy, x, y).map_or(HTCLIENT as i64, |hit| hit as i64)
+        let decorated = syscall::nt_compositor::managed::at_creation(record.style, record.ex_style);
+        let (style, ex_style) = own_styles(record.style, record.ex_style, decorated);
+        let has_menu = nc::window_has_menu_bar(record.style, record.ex_style, self.menu(id));
+        let metric = |index| crate::win32_gdi::system_metric_default(index).unwrap_or(0);
+        let m = HitMetrics { frame: (metric(SM_CXFRAME), metric(SM_CYFRAME)), dlg_frame: (metric(SM_CXDLGFRAME), metric(SM_CYDLGFRAME)),
+            border: (metric(SM_CXBORDER), metric(SM_CYBORDER)), size: (metric(SM_CXSIZE), metric(SM_CYSIZE)) };
+        let bars = ScrollBand { cx: metric(SM_CXVSCROLL), cy: metric(SM_CYHSCROLL) };
+        nonclient_hit(window, screen, style, ex_style, has_menu, m, bars, x, y) as i64
     }
 
     /// A client-relative point in a mouse lParam, in screen coordinates.
