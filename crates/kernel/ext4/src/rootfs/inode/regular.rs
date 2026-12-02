@@ -1,9 +1,11 @@
 // Module manifest: inode_ops and file_ops implement the VFS interfaces,
-// mapping owns page-cache operations, build instantiates the inode,
-// and sync_file implements fsync and mount error translation.
+// mapping owns page-cache operations, build instantiates the inode, limits
+// owns extent-vs-bitmap size admission, and sync_file implements fsync and
+// mount error translation.
 mod build;
 mod file_ops;
 mod inode_ops;
+pub(crate) mod limits;
 mod mapping;
 mod sync_file;
 
