@@ -33,6 +33,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         input::clear_devices_for_tests();
         input::set_native_key_hook(None);
+        input::set_native_key_focus(false);
         keymap::set_mod(Mods::from_bits_truncate(u8::MAX), false);
         set_kb_mode(1, K_UNICODE).unwrap();
     }
@@ -44,6 +45,7 @@ fn fixture() -> Fixture {
     unsafe { crate::init().unwrap(); }
     input::clear_devices_for_tests();
     input::set_native_key_hook(None);
+    input::set_native_key_focus(false);
     load_text(MAP).expect("test keymap parses");
     keymap::set_mod(Mods::from_bits_truncate(u8::MAX), false);
     tty::live::set_kbd_sink(sink);
@@ -152,12 +154,25 @@ fn pointer_without_keyboard_keys_is_not_attached() {
 fn native(_: u16, _: bool, _: bool) -> bool { true }
 
 #[test]
-fn native_sink_owns_text_while_installed() {
+fn installed_native_sink_without_focus_leaves_text_to_the_tty() {
     let f = fixture();
     input::set_native_key_hook(Some(native));
     tap(&f.kbd, KEY_A);
+    assert_eq!(take(), b"a", "an installed sink with no focused NT window takes nothing");
+}
+
+#[test]
+fn focused_native_window_owns_text_and_releases_it_on_focus_loss() {
+    let f = fixture();
+    input::set_native_key_hook(Some(native));
+    input::set_native_key_focus(true);
+    tap(&f.kbd, KEY_A);
     assert_eq!(take(), b"");
-    input::set_native_key_hook(None);
+    input::set_native_key_focus(false);
     tap(&f.kbd, KEY_A);
     assert_eq!(take(), b"a");
+    input::set_native_key_hook(None);
+    input::set_native_key_focus(true);
+    tap(&f.kbd, KEY_A);
+    assert_eq!(take(), b"a", "focus without an installed sink routes nothing to NT");
 }

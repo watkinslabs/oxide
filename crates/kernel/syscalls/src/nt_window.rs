@@ -122,10 +122,8 @@ pub(crate) use keyboard::{get_key_state_current, get_async_key_state_current,
 pub(crate) use bridge::handle_event as compositor_event;
 pub(crate) use create_lifecycle::{CreateReturnConvention, CreateStructArgs};
 pub(crate) use create::create_window_for_current;
-#[path = "nt_window/destroy.rs"]
-mod destroy;
-#[path = "nt_window/release.rs"]
-mod release;
+#[path = "nt_window/destroy.rs"] mod destroy;
+#[path = "nt_window/release.rs"] mod release;
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -135,6 +133,8 @@ const STATUS_QUOTA_EXCEEDED: u64 = 0xc000_0044;
 const STATUS_ALERTED: u64 = 0x0000_0101;
 
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
+    /// Last window call found no compositor binding: native input path.
+    native: bool,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
     positions: Vec<position::InFlight>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
@@ -180,7 +180,8 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win
     /// The 16-bit thunk-lock callback the client registered, and the
     /// per-thread DPI awareness contexts overriding the process one.
     thunk_lock: u64 }
-static GUI: Spinlock<Vec<GuiEntry>, GuiLockClass> = Spinlock::new(Vec::new());
+// GUI entry table; its guard republishes native key routing.
+#[path = "nt_window/gui_lock.rs"] mod gui_lock; use gui_lock::GUI;
 #[cfg(target_os = "oxide-kernel")]
 static USER_ATOMS: Spinlock<ipc::win32_window::UserAtomTable, GuiLockClass> = Spinlock::new(ipc::win32_window::UserAtomTable::new());
 static USER_SETTINGS: Spinlock<ipc::win32_window::UserSettings, GuiLockClass> = Spinlock::new(ipc::win32_window::UserSettings::new());
@@ -256,8 +257,7 @@ pub(crate) fn placement_context_for_current(hwnd: u64) -> Option<crate::nt_wine_
     })
 }
 
-#[path = "nt_window/native_input.rs"]
-mod native_input;
+#[path = "nt_window/native_input.rs"] mod native_input;
 
 // Module manifest: dispatch routes canonical GUI operations; menu owns menu adapters.
 #[path = "nt_window/dispatch.rs"]

@@ -94,8 +94,8 @@ pub fn kbd_keycode(keycode: u16, value: i32) {
         || handle_scroll(keycode, down)
         || !down
     { return; }
-    // The NT desktop's sink owns text while installed; see `native_key_sink_installed`.
-    if input::native_key_sink_installed() { return; }
+    // A focused native NT window consumes the press after the system controls (`31fn`§1).
+    if input::native_key_focus() { return; }
     let out = keymap::translate_app(keycode, app_cursor());
     let out = if mode == K_XLATE { out.to_8bit() } else { out };
     out.for_each(put_queue);

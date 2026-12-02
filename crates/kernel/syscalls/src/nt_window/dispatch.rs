@@ -23,9 +23,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if valid_window(hwnd).is_none() { return Some(STATUS_INVALID_HANDLE); }
         return Some(show_window::show_for_current(hwnd, command));
     }
-    if crate::nt_compositor::monitors_current().is_none() {
-        native_input::install();
-    }
+    let native = crate::nt_compositor::monitors_current().is_none();
+    if native { native_input::install(); }
     let group = Arc::clone(&cur.thread_group);
     loop {
         let mut scanned = 0;
@@ -59,6 +58,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
+            entries[index].native = native;
             let wait = Arc::clone(&entries[index].wait);
             let state = &mut entries[index].state;
             state.expire_timers(timekeeper::monotonic_ns());

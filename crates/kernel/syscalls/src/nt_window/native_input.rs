@@ -1,5 +1,5 @@
 //! Native Windows input handoff and foreground message delivery.
-use super::GUI;
+use super::{GuiEntry, GUI};
 use ipc::win32_window::WindowError;
 
 #[path = "native_queue.rs"]
@@ -11,19 +11,32 @@ pub(super) fn install() {
     input::set_native_mouse_hook(Some(queue::mouse));
 }
 
+/// The native input owner: the live foreground process with no compositor
+/// binding. A bound process takes its input from the desktop instead.
+/// # C: O(processes)
+fn foreground(entries: &[GuiEntry]) -> Option<usize> {
+    entries.iter().position(|entry| entry.foreground && entry.native && entry.group.strong_count() > 0)
+}
+
+/// Key presses route to NT only while the native owner has a focused window;
+/// otherwise the Linux keyboard and controlling terminal receive them (`31fn`§1).
+/// # C: O(processes)
+pub(super) fn key_owner(entries: &[GuiEntry]) -> Option<usize> {
+    foreground(entries).filter(|&index| entries[index].state.focused().is_some())
+}
+
+/// Publish the key routing decision for the IRQ-time keyboard handlers. The GUI
+/// guard calls this on every release, so each focus, foreground, binding or
+/// process-lifetime change is visible before the lock is dropped.
+/// # C: O(processes) # Lk: GUI held
+pub(super) fn publish(entries: &[GuiEntry]) { input::set_native_key_focus(key_owner(entries).is_some()); }
+
 /// The compositor binding and GUI message queues are consulted in kworker context.
 fn deliver(event: Event) {
-    let group = {
-        let mut entries = GUI.lock();
-        entries.retain(|entry| entry.group.upgrade().is_some());
-        entries.iter().find(|entry| entry.foreground).and_then(|entry| entry.group.upgrade())
-    };
-    let Some(group) = group else { return; };
-    if crate::nt_compositor::monitors(&group).is_some() { return; }
     let wait = {
         let mut entries = GUI.lock();
-        let Some(entry) = entries.iter_mut().find(|entry| entry.foreground) else { return; };
-        if !entry.group.ptr_eq(&alloc::sync::Arc::downgrade(&group)) { return; }
+        let Some(index) = foreground(&entries) else { return; };
+        let entry = &mut entries[index];
         let result = match event {
             Event::Key { code, pressed, repeat } => entry.state.post_focused_key(code, pressed, repeat),
             Event::Mouse { ty, code, value } => entry.state.post_hardware_mouse(ty, code, value),
