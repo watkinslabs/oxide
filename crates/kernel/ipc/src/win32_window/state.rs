@@ -211,6 +211,15 @@ impl WindowManager {
     pub fn post_to_window(&mut self, id: WindowId, message: WinMessage) -> Result<(), WindowError> {
         self.post_to_window_with_bits(id, message, queue_status::QS_POSTED)
     }
+    /// Post a character the display produced for a key it reported
+    /// (`MessageQueue::post_display_char`). # C: O(N_windows + N_queues)
+    pub fn post_display_char(&mut self, id: WindowId, message: WinMessage) -> Result<(), WindowError> {
+        let pos = self.queue_pos_default();
+        let owner = self.get(id).ok_or(WindowError::NoSuchWindow)?.owner_tid;
+        let queue = self.queues.iter_mut().find(|(tid, _)| *tid == owner).map(|(_, queue)| queue)
+            .ok_or(WindowError::NoSuchWindow)?;
+        queue.post_display_char(message, pos).map_err(|_| WindowError::QueueFull)
+    }
     /// Enqueue one post stamped with the tick count it carries. # C: O(N_windows + N_queues)
     pub fn post_to_window_at(&mut self, id: WindowId, message: WinMessage, time: u32) -> Result<(), WindowError> {
         let pos = self.queue_pos_default();
@@ -306,6 +315,7 @@ impl WindowManager {
         self.peek_for_thread_kind(tid,filter,flags&queue_status::PM_REMOVE!=0,false,queue_status::retrieval_classes(flags))
     }
     fn peek_for_thread_kind(&mut self, tid: u64, filter: MessageFilter, remove: bool, hardware: bool, classes:u32) -> Option<WinMessage> {
+        self.retarget_keyboard(tid);
         let now = self.queue_pos_default();
         let queue_index = self.queues.iter().position(|(owner, _)| *owner == tid)?;
         let windows = &self.windows;

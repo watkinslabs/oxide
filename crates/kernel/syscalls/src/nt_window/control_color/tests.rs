@@ -12,7 +12,7 @@ fn control_color_edit_returns_actual_brush_and_fills_clipped_pixels() {
     state.borrow_mut().set_text_attribute(dc, TextAttribute::BackgroundMode, 1).unwrap();
     let before = state.borrow().text_state(dc).unwrap();
     let brush = apply(WM_CTLCOLOREDIT, |field, color| state.borrow_mut().set_text_attribute(dc, field, color),
-        |role| state.borrow_mut().system_brush(role)).unwrap() as u32;
+        SystemColor::color, |role| state.borrow_mut().system_brush(role)).unwrap() as u32;
     let after = state.borrow().text_state(dc).unwrap();
     assert_eq!((after.attributes.foreground, after.attributes.background), (0, 0xffffff));
     assert_eq!(after.attributes.background_mode, before.attributes.background_mode);
@@ -32,9 +32,24 @@ fn control_color_roles_and_failed_dc_still_return_system_brush() {
     let calls = RefCell::new(Vec::new());
     assert_eq!(apply(WM_CTLCOLOREDIT, |field, color| {
         calls.borrow_mut().push((field, color)); Err::<u32, _>(GdiError::NoSuchObject)
-    }, |_| Ok(0x100040)), Some(0x100040));
+    }, SystemColor::color, |_| Ok(0x100040)), Some(0x100040));
     assert_eq!(*calls.borrow(), [(TextAttribute::Foreground, 0), (TextAttribute::Background, 0xffffff)]);
-    assert_eq!(apply(WM_CTLCOLOREDIT, |_, _| Ok::<u32, ()>(0), |_| Err(())), Some(0));
-    assert_eq!(apply(0x1337, |_, _| -> Result<u32, ()> { panic!("unclaimed changed DC") }, |_| panic!("unclaimed allocated brush")), None);
+    assert_eq!(apply(WM_CTLCOLOREDIT, |_, _| Ok::<u32, ()>(0), SystemColor::color, |_| Err(())), Some(0));
+    assert_eq!(apply(0x1337, |_, _| -> Result<u32, ()> { panic!("unclaimed changed DC") }, SystemColor::color,
+        |_| panic!("unclaimed allocated brush")), None);
     assert_eq!(role(0x137), None);
+}
+
+#[test]
+fn control_color_text_and_background_follow_the_current_session_colours() {
+    let mut table = ipc::win32_gdi::SystemColorTable::new();
+    table.set(SystemColor::Face, 0x00f5_f5f5);
+    table.set(SystemColor::WindowText, 0x0012_3456);
+    let state = RefCell::new(GdiManager::new());
+    let dc = state.borrow_mut().create_dc(2, 2).unwrap();
+    let brush = apply(WM_CTLCOLORSTATIC, |field, color| state.borrow_mut().set_text_attribute(dc, field, color),
+        |role| table.value(role), |role| state.borrow_mut().system_brush_value(role, table.value(role))).unwrap() as u32;
+    let text = state.borrow().text_state(dc).unwrap().attributes;
+    assert_eq!((text.foreground, text.background), (0x0012_3456, 0x00f5_f5f5));
+    assert_eq!(state.borrow().brush_style(brush, 0), Ok(ipc::win32_gdi::BrushStyle::Solid(text.background)));
 }

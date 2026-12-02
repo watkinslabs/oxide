@@ -112,6 +112,8 @@ fn run(request:Request,compositor:bool)->u64 {
         Some((record.wndproc,old,record.client_rect.unwrap_or(old)))
     }).flatten();
     let Some((wndproc,old,old_client))=snapshot else{return 0;};
+    super::dropdown_trace::show(b"show-request",request.hwnd,request.flags,compositor,request.rect);
+    super::dropdown_trace::resize(request.hwnd,request.flags,compositor,old,request.rect);
     let _registered=Registered(token);
     let mut t=Transaction{token,request,wndproc,old,old_client,client:None,class_style:0,valid:None};
     if t.wndproc!=0&&t.request.flags&NOSENDCHANGING==0 {
@@ -199,6 +201,7 @@ fn commit(t:&mut Transaction)->bool {
         Some((Arc::clone(&entry.wait),stack))
     })else{return false;};
     super::trace::position(b"commit",&t.request,t.token,t.client.as_ref().unwrap_or(&t.request.rect),1);
+    super::dropdown_trace::show(b"show-commit",t.request.hwnd,t.request.flags,compositor_origin(t.token),t.request.rect);
     wait.wake_all();
     // The position is committed: the display must learn the new geometry
     // even if the surface could not follow, or the two disagree on the

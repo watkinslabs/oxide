@@ -71,7 +71,7 @@ FAULT = re.compile(r"\[FAULT\]|\[BADSTACK\]|\[BUG\]|\[PANIC\] halted|Kernel pani
 DESKTOP_LAUNCH = (b'set -- $(pgrep -x gnome-shell); if [ "$#" -eq 1 ]; then '
                   b'uid=$(stat -c %u /proc/"$1"); gid=$(stat -c %g /proc/"$1"); '
                   b'nsenter --target "$1" --env --setuid "$uid" --setgid "$gid" '
-                  b'/usr/local/bin/windows-notepad-smoke; '
+                  b'/usr/local/bin/windows-notepad-smoke & '
                   b'else echo "[WINDOWS-NOTEPAD] runtime-exit status=11 desktop-session-ambiguous"; fi\n')
 qemu = None
 WIN32U_ORDINALS = {}

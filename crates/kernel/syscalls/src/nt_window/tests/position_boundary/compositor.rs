@@ -96,3 +96,36 @@ fn nested_application_position_requires_display_correction_when_outer_commits(){
     assert_eq!(GUI.lock()[0].state.rect(id),Some(WindowRect{right:200,..request.rect}));
     ENV.with(|e|assert_eq!(e.borrow().publications,2,"outer commit must correct the geometry published by its nested position"));
 }
+
+/// A combo box's drop list: the combo publishes the list at 150, the list's
+/// integral height trims it to 149, and the display's notification of the
+/// 150 it already replaced arrives afterwards. A child window's geometry is
+/// its application's alone, so the stale echo changes nothing and queues no
+/// procedure call; adopting it restarted the combo/list correction every
+/// pass and rolled a dropped list back up before it could show.
+#[test]
+fn display_echo_never_moves_a_child_window(){
+    const WS_CHILD:u32=0x4000_0000;const WS_VISIBLE:u32=0x1000_0000;const WS_BORDER:u32=0x0080_0000;
+    let _serial=SERIAL.lock().unwrap();let request=setup(5);
+    let id=WindowId::from_raw(request.hwnd as u32).unwrap();
+    let current=WindowRect{left:0,top:0,right:263,bottom:149};
+    let stale=WindowRect{bottom:150,..current};
+    {
+        let mut entries=GUI.lock();let e=&mut entries[0];
+        e.state.set_window_styles(id,WS_CHILD|WS_VISIBLE|WS_BORDER,0).unwrap();
+        e.state.set_rect(id,current).unwrap();
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,stale),"an echo is consumed, not refused");
+        assert_eq!(e.state.rect(id),Some(current));
+    }
+    assert_eq!(send::pump_current(),None,"no display configure is queued for a child");
+    assert_eq!(GUI.lock()[0].state.rect(id),Some(current));
+    assert!(messages().is_empty());
+    // A popup that is also WS_CHILD is a popup: the display still places it.
+    {
+        let mut entries=GUI.lock();let e=&mut entries[0];
+        e.state.set_window_styles(id,WS_CHILD|0x8000_0000|WS_VISIBLE,0).unwrap();
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,stale));
+    }
+    assert_eq!(send::pump_current(),Some(1));
+    assert_eq!(GUI.lock()[0].state.rect(id),Some(stale));
+}

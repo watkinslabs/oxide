@@ -2,9 +2,12 @@
 import re
 import time
 from pathlib import Path
-from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word
+from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled
 
 PAINT_SECONDS = 30
+
+# Gap after each chord the dialog steps send (s).
+KEY_GAP_SECONDS = 0.03
 
 
 def words(text):
@@ -33,7 +36,7 @@ def control_word(path, rect, caption):
     """Require a caption below the title, wholly inside the dialog."""
     left, top, right, bottom = rect
     for text, x, y, width, height, _ in _tsv_words(path):
-        if words(text) == words(caption) and left <= x and x + width <= right \
+        if words(text.translate(OCR_FOLD)) == words(caption.translate(OCR_FOLD)) and left <= x and x + width <= right \
                 and top + 20 < y and y + height <= bottom:
             return x + width // 2, y + height // 2
     return None
@@ -45,6 +48,11 @@ class DialogChecks:
 
     def key(self, *names):
         self.runner.keys_immediate(self.conn, *names)
+        # A fast typist's pace. Back-to-back chords with no gap are input no
+        # person produces; under load the guest loses part of such a burst
+        # before the display server sees it (ledger row), which is measured
+        # separately rather than through every dialog step.
+        time.sleep(KEY_GAP_SECONDS)
 
     def wait(self, label, predicate):
         end = min(self.deadline, time.monotonic() + PAINT_SECONDS)
@@ -125,8 +133,9 @@ class DialogChecks:
         self.key("esc")
         filename = f"z:\\tmp\\notepad-{r.RUN}.txt"
         self.filename(filename)
-        path, rect = self.dialog("save-filename", "Save As", ("Save", "Cancel"))
-        self.click_caption(path, rect, "Save")
+        self.dialog("save-filename", "Save As", ("Save", "Cancel"))
+        # The button's own mnemonic: "Save in:" also reads as the word Save.
+        self.key("alt", "s")
         self.wait("saved", lambda path: dialog_rect(path, "Save As") is None
                   and f"notepad-{r.RUN}" in r.ocr(path))
         # Change the document and save again to exercise Save on a named file.
@@ -151,6 +160,7 @@ class DialogChecks:
         self.document("reopened-document", updated)
         # Exercise both Cancel buttons with a clean, named document.
         self.key("alt", "f")
+        self.wait("file-menu", lambda path: "save as" in " ".join(words(r.ocr_raw(path))))
         self.key("a")
         path, rect = self.dialog("save-as-cancel", "Save As", ("Save", "Cancel"))
         self.click_caption(path, rect, "Cancel")
@@ -216,5 +226,5 @@ class DialogChecks:
             return False
         crop = Path(f"{self.runner.SCREEN}-file-types.png")
         crop_image(path, rect, crop)
-        text = words(self.runner.ocr_raw(crop))
+        text = words(self.runner.ocr_raw(upscaled(crop)))
         return "all" in text and "files" in text and "text" in text

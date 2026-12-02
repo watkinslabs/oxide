@@ -121,6 +121,15 @@ impl WindowManager {
         let _=self.position_redraw(id,exposure,p.flags,valid);
         Ok(())
     }
+    /// The z-order a new window takes once its client area is computed: a
+    /// child below its siblings, so creation order is GW_CHILD/GW_HWNDNEXT
+    /// order (dialog tab and mnemonic walks); any other window on top.
+    /// # C: O(windows^2) via owned-popup ordering
+    pub fn link_created(&mut self,id:WindowId)->Result<(),WindowError> {
+        let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        let order=if record.style&WS_CHILD!=0 {PositionOrder::Bottom} else {PositionOrder::Top};
+        self.position_reorder(id,record.parent,order)
+    }
     fn position_reorder(&mut self,id:WindowId,parent:Option<WindowId>,order:PositionOrder)->Result<(),WindowError> {
         if order==PositionOrder::After(id) {return Ok(());}
         if order==PositionOrder::NotTopmost&&self.get(id).is_some_and(|r|r.ex_style&WS_EX_TOPMOST==0){return Ok(());}

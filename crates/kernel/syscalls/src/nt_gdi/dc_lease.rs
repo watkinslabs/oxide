@@ -28,7 +28,7 @@ pub(crate) fn revoke_window_leases_for_current(hwnd: u32) -> Result<(), u64> {
 /// NULL on any failure; GUI snapshot precedes lifecycle/GDI locks. # C: O(processes + objects + regions)
 pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
     let Some(context) = crate::nt_window::dc_lease_context_for_current(hwnd, flags) else { return 0; };
-    let Ok(backing) = lifecycle::acquire_window_dc_for_current(context.backing_hwnd) else { return 0; };
+    let Ok(backing) = lifecycle::acquire_lease_backing_for_current(&context) else { return 0; };
     let Ok(_gate) = lifecycle::ClientGate::acquire_current() else { return 0; };
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return 0; };
     let Ok(pid) = client::current_process_id() else { return 0; };

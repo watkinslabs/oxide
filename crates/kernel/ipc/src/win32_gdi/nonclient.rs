@@ -113,7 +113,7 @@ fn stock_face() -> Option<Font> {
 /// so a written face and the layout drawn with it cannot disagree. Absent
 /// while nothing has written that slot. # C: O(1)
 fn written_face(index: usize) -> Option<Font> {
-    let record = *super::super::win32_sysparams::parameters().lock().nonclient_font(index)?;
+    let record = super::super::win32_sysparams::parameters().lock().nonclient_font(index)?;
     Some(FontRecord::from_bytes(record).ok()?.metrics())
 }
 

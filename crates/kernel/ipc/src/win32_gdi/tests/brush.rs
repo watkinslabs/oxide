@@ -93,7 +93,8 @@ fn all_source_independent_truth_tables_drive_production_pixels() {
             gdi.fill_rect(dc, super::super::Rect { left: 0, top: 0, right: 1, bottom: 1 }, dest).unwrap();
             gdi.pat_blt(dc, 0, 0, 1, 1, table << 16).unwrap();
             let mut expected = 0;
-            for bit in 0..24 {
+            // Surface words are 32-bit; the alpha byte takes part too.
+            for bit in 0..32 {
                 let index = (((pattern >> bit) & 1) << 2) | ((dest >> bit) & 1);
                 expected |= ((table >> index) & 1) << bit;
             }
@@ -126,7 +127,7 @@ fn hollow_brush_skips_pattern_but_not_destination_operations() {
     gdi.pat_blt(dc, 0, 0, 1, 1, PATCOPY).unwrap();
     assert_eq!(gdi.pixels(dc).unwrap(), &[0]);
     gdi.pat_blt(dc, 0, 0, 1, 1, DSTINVERT).unwrap();
-    assert_eq!(gdi.pixels(dc).unwrap(), &[0xffffff]);
+    assert_eq!(gdi.pixels(dc).unwrap(), &[u32::MAX]);
     gdi.delete_object(hollow).unwrap();
     assert!(gdi.brush_style(hollow, 0).is_ok());
 }

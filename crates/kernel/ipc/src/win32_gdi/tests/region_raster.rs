@@ -57,7 +57,7 @@ fn inverting_complements_the_covered_pixels_and_is_its_own_inverse() {
     g.fill_rect(dc, Rect { left: 0, top: 0, right: 8, bottom: 8 }, 0x0012_3456).unwrap();
     let region = g.create_rect_region(Rect { left: 0, top: 0, right: 4, bottom: 4 }).unwrap();
     g.invert_region(dc, region).unwrap();
-    assert_eq!(g.pixels(dc).unwrap()[0], !0x0012_3456 & 0x00ff_ffff);
+    assert_eq!(g.pixels(dc).unwrap()[0], !0x0012_3456u32);
     assert_eq!(g.pixels(dc).unwrap()[5], 0x0012_3456);
     g.invert_region(dc, region).unwrap();
     assert_eq!(g.pixels(dc).unwrap()[0], 0x0012_3456);

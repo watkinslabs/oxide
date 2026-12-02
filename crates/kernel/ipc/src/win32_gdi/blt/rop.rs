@@ -6,13 +6,14 @@ pub const BLACKONWHITE: StretchMode = 1;
 pub const WHITEONBLACK: StretchMode = 2;
 pub const COLORONCOLOR: StretchMode = 3;
 pub const HALFTONE: StretchMode = 4;
-const RGB_MASK: u32 = 0x00ff_ffff;
 /// A code whose source rows differ from its no-source rows reads its source.
 const SOURCE_PAIR_MASK: u8 = 0x33;
 
-/// Apply one ternary truth table bitwise across three XRGB operands. The
-/// table's bit index is the pattern, source and destination bits in that
-/// order, most significant first. # C: O(1)
+/// Apply one ternary truth table bitwise across three whole pixel words, the
+/// alpha byte included, as a 32-bit target combines them; a target without
+/// alpha storage drops the top byte when it stores the result. The table's bit
+/// index is the pattern, source and destination bits in that order, most
+/// significant first. # C: O(1)
 pub fn rop3(table: u8, pattern: u32, source: u32, destination: u32) -> u32 {
     let mut out = 0;
     for index in 0..8u32 {
@@ -20,7 +21,7 @@ pub fn rop3(table: u8, pattern: u32, source: u32, destination: u32) -> u32 {
         let operand = |value: u32, set: bool| if set { value } else { !value };
         out |= operand(pattern, index & 4 != 0) & operand(source, index & 2 != 0) & operand(destination, index & 1 != 0);
     }
-    out & RGB_MASK
+    out
 }
 
 /// A code reads its source when its truth table distinguishes the two source

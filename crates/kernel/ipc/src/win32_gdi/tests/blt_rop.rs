@@ -23,12 +23,14 @@ fn every_named_truth_table_computes_its_documented_expression() {
     assert_eq!(rop3(table(SRCPAINT), p, s, d), s | d);
     assert_eq!(rop3(table(SRCAND), p, s, d), s & d);
     assert_eq!(rop3(table(SRCINVERT), p, s, d), s ^ d);
-    assert_eq!(rop3(table(DSTINVERT), p, s, d), !d & 0x00ff_ffff);
-    assert_eq!(rop3(table(NOTSRCCOPY), p, s, d), !s & 0x00ff_ffff);
+    // The operation spans the whole word, so the alpha byte takes part.
+    assert_eq!(rop3(table(DSTINVERT), p, s, d), !d);
+    assert_eq!(rop3(table(NOTSRCCOPY), p, s, d), !s);
     assert_eq!(rop3(table(BLACKNESS), p, s, d), 0);
-    assert_eq!(rop3(table(WHITENESS), p, s, d), 0x00ff_ffff);
+    assert_eq!(rop3(table(WHITENESS), p, s, d), u32::MAX);
     // The masked-combine code the reference uses is (D & P) | (S & ~P).
-    assert_eq!(rop3(0xac, p, s, d), (d & p) | (s & !p) & 0x00ff_ffff);
+    assert_eq!(rop3(0xac, p, s, d), (d & p) | (s & !p));
+    assert_eq!(rop3(table(SRCCOPY), p, 0x8012_3456, d), 0x8012_3456);
 }
 
 #[test]

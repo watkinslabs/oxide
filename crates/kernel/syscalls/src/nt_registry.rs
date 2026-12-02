@@ -241,6 +241,10 @@ fn frame_query(key: u64, name: &str) -> Vec<u8> {
     let mut frame = Vec::new(); frame.push(registry_wire::QUERY); frame.extend_from_slice(&key.to_le_bytes()); put_text(&mut frame, name); frame
 }
 
+#[path = "nt_registry/system_colors.rs"]
+mod system_colors;
+pub(crate) use system_colors::stored_system_colors;
+
 /// Query one Image File Execution Options value through the canonical registry owner.
 pub(crate) fn query_ifeo_option(image: &str, value: &str) -> Result<Option<(u32, Vec<u8>)>, u64> {
     let path = alloc::format!("Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{image}");

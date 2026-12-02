@@ -24,3 +24,11 @@ fn a_count_that_is_not_positive_changes_nothing() {
     assert!(!admitted(-1));
     assert!(admitted(1));
 }
+
+#[test]
+fn a_set_colour_reads_back_as_the_colorref_that_was_set() {
+    for colorref in [0x0011_2233u32, 0x00f5_f5f5, 0x0000_00ff, 0x00ff_0000] {
+        assert_eq!(crate::nt_system_color_raw::colorref(stored(colorref)), u64::from(colorref));
+    }
+    assert_eq!(stored(0x006a_240a), 0x000a_246a);
+}

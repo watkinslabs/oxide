@@ -1,5 +1,5 @@
 //! Canonical LOGFONTW storage, derived metrics and selected-object lifetime; 31fk§1.
-use super::{Font, GdiError, GdiManager, TYPE_FONT, DEFAULT_DC_FONT_HANDLE};
+use super::{Font, GdiError, GdiManager, ObjectQuery, TYPE_FONT, DEFAULT_DC_FONT_HANDLE};
 use super::stock::StockDescription;
 
 pub const LOGFONTW_BYTES: usize = 92;
@@ -14,9 +14,6 @@ const FACE_UNITS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FontRecord { bytes: [u8; LOGFONTW_BYTES], deleted: bool }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FontQuery { pub bytes: [u8; LOGFONTW_BYTES], pub count: usize }
 
 impl FontRecord {
     /// Retain the complete logical record, rejecting metric overflow inputs. # C: O(1)
@@ -49,10 +46,11 @@ impl FontRecord {
 
 impl GdiManager {
     /// Query size or copy a bounded prefix from the same canonical font record. # C: O(fonts)
-    pub fn query_font(&self, handle: u32, count: i32, has_buffer: bool) -> Result<FontQuery, GdiError> {
-        let bytes = self.font_record(handle)?.bytes();
-        let count = if !has_buffer || count < 0 { LOGFONTW_BYTES } else { (count as usize).min(LOGFONTW_BYTES) };
-        Ok(FontQuery { bytes, count })
+    pub fn query_font(&self, handle: u32, count: i32, has_buffer: bool) -> Result<ObjectQuery, GdiError> {
+        let mut query = ObjectQuery::empty();
+        query.bytes[..LOGFONTW_BYTES].copy_from_slice(&self.font_record(handle)?.bytes());
+        query.count = if !has_buffer || count < 0 { LOGFONTW_BYTES } else { (count as usize).min(LOGFONTW_BYTES) };
+        Ok(query)
     }
 
     /// Native DTO creation enters the same complete logical record owner. # C: O(1)

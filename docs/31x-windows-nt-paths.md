@@ -108,7 +108,19 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   `/run/oxide/windows/setup/registry.sock` over `setup-user.db` in the
   configuration directory, runs the session setup launch (`31ab§3`) with no
   desktop bridge when no display exists, and after a zero exit exports the
-  Default user hive (`31ac§3`). A failed install leaves the previous hive.
+  Default user hive (`31ac§3`) and the Default profile template. A failed
+  install leaves the previous hive and template.
+- Default profile template `C:\users\Default` (root, dirs 0755, files 0644):
+  the setup account's profile as the install left it (shell folders created
+  by shell32's registration), replaced whole after each completed install. A
+  link (a shell folder pointed into the setup account's Unix home) becomes an
+  empty folder; `AppData\Local\Temp` contents are left out.
+- `windows-profile <uid>` copies every template entry the account's profile
+  lacks into it, owned by the account, as the Windows profile service copies
+  the Default profile at first logon: a new profile receives the whole tree,
+  a later logon restores only missing folders, and nothing existing is
+  replaced, followed or re-owned (every step is relative to a descriptor
+  opened without following links). The profile top stays 0700.
 - Launches publish the runtime module directory (`31p§3`) as `WINEDLLDIR0`:
   the installer copies each module named in `wine.inf` from it, and without a
   source it truncates and deletes the staged `system32` copy.
@@ -127,4 +139,6 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   account's own setup never writes it.
 - Hosted tests: staged machine tree owners/modes, unit ordering text, the
   install-record decision for root and account authority, placeholder
-  resolution to the catalog module, the setup launch, the profile list record.
+  resolution to the catalog module, the setup launch, the profile list record,
+  template publication (links, scratch, modes, replacement) and template copy
+  (ownership, idempotence, no link following).

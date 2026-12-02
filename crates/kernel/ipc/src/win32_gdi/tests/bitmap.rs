@@ -90,8 +90,9 @@ fn a_monochrome_pattern_names_the_destination_text_and_background_colors() {
 #[test]
 fn color_pattern_depths_decode_to_xrgb_including_the_indexed_ones() {
     let mut gdi = GdiManager::new();
+    // Thirty-two-bit 8-8-8 storage is A8R8G8B8: its top byte is the alpha.
     let direct = gdi.create_bitmap(1, 1, 1, 32, Some(&[0x44, 0x33, 0x22, 0x11])).unwrap();
-    assert_eq!(gdi.bitmap_pattern(direct).unwrap().pixel(0, 0, 0, 0), Some(0x0022_3344));
+    assert_eq!(gdi.bitmap_pattern(direct).unwrap().pixel(0, 0, 0, 0), Some(0x1122_3344));
     let packed = gdi.create_bitmap(1, 1, 1, 24, Some(&[0x44, 0x33, 0x22, 0x00])).unwrap();
     assert_eq!(gdi.bitmap_pattern(packed).unwrap().pixel(0, 0, 0, 0), Some(0x0022_3344));
     // 5-bit channels replicate their high bits: 0x7c00 is full red.

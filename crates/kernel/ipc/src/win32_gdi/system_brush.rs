@@ -97,11 +97,25 @@ mod tests;
 /// The session's system-colour values. Every role starts at its documented
 /// default and a set replaces one role's value for every later query.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct SystemColorTable { values: [u32; SYSTEM_COLOR_COUNT], overridden: [bool; SYSTEM_COLOR_COUNT] }
+pub struct SystemColorTable { values: [u32; SYSTEM_COLOR_COUNT], overridden: [bool; SYSTEM_COLOR_COUNT], loaded: bool }
 
 impl SystemColorTable {
     /// # C: O(1)
-    pub const fn new() -> Self { Self { values: [0; SYSTEM_COLOR_COUNT], overridden: [false; SYSTEM_COLOR_COUNT] } }
+    pub const fn new() -> Self { Self { values: [0; SYSTEM_COLOR_COUNT], overridden: [false; SYSTEM_COLOR_COUNT], loaded: false } }
+    /// Whether the user's stored colours have been read into the table. # C: O(1)
+    pub const fn is_loaded(&self) -> bool { self.loaded }
+    /// Install the user's stored colours, once. A role a set already replaced
+    /// keeps the set's value, so a load that loses a race with a set never
+    /// undoes it; a role with no stored value keeps its default. # C: O(N_roles)
+    pub fn install_loaded(&mut self, stored: &[Option<u32>; SYSTEM_COLOR_COUNT]) {
+        if self.loaded { return; }
+        for (slot, value) in stored.iter().enumerate() {
+            let Some(value) = value else { continue; };
+            if self.overridden[slot] { continue; }
+            self.values[slot] = *value; self.overridden[slot] = true;
+        }
+        self.loaded = true;
+    }
     /// # C: O(1)
     pub fn value(&self, role: SystemColor) -> u32 {
         let slot = role as usize;

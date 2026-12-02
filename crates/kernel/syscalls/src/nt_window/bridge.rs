@@ -174,7 +174,9 @@ pub(super) fn apply_event(
                 | if pressed { 0 } else { KEY_PREVIOUS | KEY_RELEASE };
             let target = keyboard_target(state, id);
             keys.note_key_message(decision.message, flags as i64);
-            state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok()
+            let posted = state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok();
+            super::position::dropdown_trace::key(target.raw() as u64, decision.message, key as u64, flags as u64, posted);
+            posted
         }
         Opcode::Text => {
             let Ok(text) = core::str::from_utf8(p) else { return false; };
@@ -184,7 +186,11 @@ pub(super) fn apply_event(
             // key-down makes system characters, and they carry that key's own
             // lParam so the default procedure reads its Alt context bit.
             let (message, lparam) = keys.char_message();
-            for unit in text.encode_utf16() { if !post(state, target, message, unit as u64, lparam) { return false; } }
+            for unit in text.encode_utf16() {
+                let character = WinMessage { hwnd: Some(target), message, wparam: unit as u64, lparam };
+                super::position::dropdown_trace::sys_char(target.raw() as u64, message, unit as u64);
+                if state.post_display_char(target, character).is_err() { return false; }
+            }
             true
         }
         Opcode::Pointer => {

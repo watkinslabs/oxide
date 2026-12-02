@@ -14,7 +14,8 @@ pub(crate) fn create_font_record_for_current(bytes: [u8; LOGFONTW_BYTES]) -> Res
     lifecycle::create_font_record_for_current(record).map_err(|_| STATUS_INVALID_PARAMETER)
 }
 
-/// Query font bytes under the lifetime gate, copying only after the owner lock drops.
+/// Query an object's record (LOGFONTW, BITMAP or DIBSECTION) under the
+/// lifetime gate, copying only after the owner lock drops.
 /// # C: O(processes + fonts + output bytes)
 pub(crate) fn get_object_w_for_current(handle: u64, count: i32, output: u64) -> u64 {
     let Ok(handle) = u32::try_from(handle) else { return 0; };
@@ -23,7 +24,7 @@ pub(crate) fn get_object_w_for_current(handle: u64, count: i32, output: u64) -> 
     let query = {
         let entries = GDI.lock();
         let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
-        entry.state.query_font(handle, count, output != 0)
+        entry.state.query_object(handle, count, output != 0)
     };
     transfer::complete_query(query, output, |address, bytes| uaccess::copy_to_user(address, bytes).is_ok(), || {
         if cur.nt_teb() != 0 {

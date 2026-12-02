@@ -34,9 +34,10 @@ pub(crate) fn window_info_for_current(hwnd: u64) -> Option<(u32, u32, bool, u16)
 /// GetWindow, answering the related window's handle or zero.
 /// # C: O(N_processes + N_windows²)
 pub(crate) fn window_relative_for_current(hwnd: u64, relationship: u32) -> u64 {
-    let Some(window) = id(hwnd) else { return 0; };
-    access::with_state(|state| state.window_relative(window, relationship))
-        .flatten().map_or(0, |found| found.raw() as u64)
+    let found = id(hwnd).and_then(|window| access::with_state(|state| state.window_relative(window, relationship)).flatten())
+        .map_or(0, |found| found.raw() as u64);
+    super::super::position::dropdown_trace::walk(b"walk-relative", hwnd, relationship as u64, 0, found);
+    found
 }
 
 /// IsChild, which is false for a window that is not a child at all.

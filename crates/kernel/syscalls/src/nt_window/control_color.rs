@@ -19,12 +19,14 @@ pub(crate) fn role(message: u32) -> Option<SystemColor> {
 }
 
 /// The default procedure ignores DC setter failures and still queries the system brush.
+/// Text and background take the session's current colours, the same values the
+/// returned brush carries, never the built-in defaults.
 /// # C: O(owner work)
 pub(crate) fn apply<E>(message: u32, mut set: impl FnMut(TextAttribute, u32) -> Result<u32, E>,
-    brush: impl FnOnce(SystemColor) -> Result<u32, E>) -> Option<u64> {
+    color: impl Fn(SystemColor) -> u32, brush: impl FnOnce(SystemColor) -> Result<u32, E>) -> Option<u64> {
     let role = role(message)?;
-    let _ = set(TextAttribute::Foreground, SystemColor::WindowText.color());
-    let _ = set(TextAttribute::Background, role.color());
+    let _ = set(TextAttribute::Foreground, color(SystemColor::WindowText));
+    let _ = set(TextAttribute::Background, color(role));
     Some(brush(role).map_or(0, u64::from))
 }
 

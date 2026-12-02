@@ -58,6 +58,12 @@ fn trace_message_call(hwnd: u64, message: u64, callback_type: u64) {
 /// Execute a raw NtUserMessageCall using its Wine callback selector.
 /// # C: O(1) plus bounded usercopy
 pub(super) fn message_call(a: &[u64; 17]) -> u64 {
+    let result = message_call_inner(a);
+    crate::nt_window::position::dropdown_trace::walk(b"walk-call", a[0], a[1], a[3], result);
+    result
+}
+
+fn message_call_inner(a: &[u64; 17]) -> u64 {
     let Some((callback_type, ansi)) = crate::nt_message_call_abi::tail(a[5], |index| a.get(index).copied()) else { return STATUS_INVALID_PARAMETER; };
     let mut callback_type = callback_type as u64;
     trace_message_call(a[0], a[1], callback_type);

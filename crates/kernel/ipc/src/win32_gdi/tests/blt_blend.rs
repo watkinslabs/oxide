@@ -13,22 +13,39 @@ fn the_blend_record_unpacks_from_its_double_word_low_byte_first() {
 #[test]
 fn constant_alpha_weights_a_source_without_its_own_alpha() {
     let opaque = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 255, alpha_format: 0 };
-    assert_eq!(opaque.apply(0x0012_3456, 0x00ff_ffff), 0x0012_3456);
+    assert_eq!(opaque.apply(0x0012_3456, 0x00ff_ffff, true), 0x0012_3456);
     let invisible = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 0, alpha_format: 0 };
-    assert_eq!(invisible.apply(0x0012_3456, 0x00ab_cdef), 0x00ab_cdef);
+    assert_eq!(invisible.apply(0x0012_3456, 0x00ab_cdef, true), 0x00ab_cdef);
     let half = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 128, alpha_format: 0 };
-    // Each channel is source*128/255 + destination*(255-128)/255.
-    assert_eq!(half.apply(0x0000_0000, 0x00ff_ffff), 0x007f_7f7f);
-    assert_eq!(half.apply(0x00ff_ffff, 0x0000_0000), 0x0080_8080);
+    // Each channel is (source*128 + destination*(255-128) + 127) / 255.
+    assert_eq!(half.apply(0x0000_0000, 0x00ff_ffff, true), 0x007f_7f7f);
+    assert_eq!(half.apply(0x00ff_ffff, 0x0000_0000, true), 0x0080_8080);
+    // An A8R8G8B8 source blends its own alpha byte; any other source counts
+    // as opaque, pulling the destination alpha toward 255.
+    assert_eq!(half.apply(0xff00_0000, 0x0000_0000, true), 0x8000_0000);
+    assert_eq!(half.apply(0x0000_0000, 0x0000_0000, false), 0x8000_0000);
 }
 
 #[test]
 fn a_premultiplied_source_uses_its_own_alpha_scaled_by_the_constant_one() {
     let blend = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 255, alpha_format: AC_SRC_ALPHA };
     // A fully transparent premultiplied pixel contributes nothing.
-    assert_eq!(blend.apply(0x0000_0000, 0x0012_3456), 0x0012_3456);
-    // A fully opaque one replaces the destination.
-    assert_eq!(blend.apply(0xff65_4321, 0x0012_3456), 0x0065_4321);
+    assert_eq!(blend.apply(0x0000_0000, 0x0012_3456, true), 0x0012_3456);
+    // A fully opaque one replaces the destination, alpha byte included.
+    assert_eq!(blend.apply(0xff65_4321, 0x0012_3456, true), 0xff65_4321);
+    // Half-covered red over green: the source adds, the destination keeps
+    // (255 - 128) / 255 of itself.
+    assert_eq!(blend.apply(0x8040_0000, 0x0000_ff00, true), 0x8040_7f00);
+    // A constant alpha of 128 first scales every source channel, alpha too.
+    let faded = BlendFunction { source_constant_alpha: 128, ..blend };
+    assert_eq!(faded.apply(0x8040_0000, 0x0000_ff00, true), 0x4020_bf00);
+}
+
+#[test]
+fn a_channel_above_its_alpha_carries_into_the_next_channel() {
+    let blend = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 255, alpha_format: AC_SRC_ALPHA };
+    // Red 255 + 239 = 494 overflows its byte into the alpha byte.
+    assert_eq!(blend.apply(0x10ff_0000, 0x00ff_0000, true), 0x11ee_0000);
 }
 
 fn vertex(x: i32, y: i32, red: u16, green: u16, blue: u16) -> TriVertex {

@@ -8,9 +8,10 @@ impl Backend {
     }
     /// A shown top level's first frame maps it; the caller puts that frame
     /// on the window next, in the same request stream. # C: O(log N_windows)
-    pub(super) fn map_first_frame(&self,hwnd:u32){
+    pub(super) fn map_first_frame(&mut self,hwnd:u32){
         let Some(window)=self.windows.get(&hwnd) else{return;};
         super::trace::request(hwnd,window.xid,"map",format_args!("first-frame"));
+        self.stamp_map_user_time(hwnd);
         // SAFETY: map_first_frame passes the live backend connection and an XID it created.
         unsafe{ffi::xcb_map_window(self.conn,window.xid);}
     }
@@ -22,6 +23,7 @@ impl Backend {
         if !self.mappable(hwnd){let xid=self.windows.get(&hwnd).map_or(0,|w|w.xid);super::trace::request(hwnd,xid,"map-deferred",format_args!(""));return Ok(());}
         let window=self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?;
         super::trace::request(hwnd,window.xid,"map",format_args!(""));
+        self.stamp_map_user_time(hwnd);
         let error=unsafe{ffi::xcb_request_check(self.conn,ffi::xcb_map_window_checked(self.conn,window.xid))};
         if !error.is_null(){unsafe{libc::free(error as *mut _);}return Err(BackendError::X11);}
         // Rendering into an unmapped window does not retain its server pixels.

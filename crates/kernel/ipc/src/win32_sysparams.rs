@@ -92,8 +92,9 @@ impl SystemParameters {
     pub fn pixels(&self, slot: usize, dpi: u32) -> i32 { resolve(ENTRIES[slot].kind, self.values[slot], dpi) }
 
     /// The icon-title face a client wrote, absent while the profile answers.
+    /// Read in its loaded form, as `loaded_face` describes.
     /// # C: O(1)
-    pub fn icon_font(&self) -> Option<&[u8; LOGFONTW_BYTES]> { self.icon_font.as_ref() }
+    pub fn icon_font(&self) -> Option<[u8; LOGFONTW_BYTES]> { self.icon_font.map(loaded_face) }
 
     /// The stored wallpaper path, empty until one is written. # C: O(1)
     pub fn wallpaper(&self) -> &[u16] { &self.wallpaper }
@@ -203,10 +204,10 @@ impl SystemParameters {
         for (slot, face) in self.nonclient_fonts.iter_mut().zip(faces) { *slot = Some(*face); }
     }
 
-    /// The profile face a client replaced, absent while the stock description
-    /// answers. # C: O(1)
-    pub fn nonclient_font(&self, index: usize) -> Option<&[u8; LOGFONTW_BYTES]> {
-        self.nonclient_fonts.get(index).and_then(|face| face.as_ref())
+    /// The profile face a client replaced, in its loaded form, absent while
+    /// the stock description answers. # C: O(1)
+    pub fn nonclient_font(&self, index: usize) -> Option<[u8; LOGFONTW_BYTES]> {
+        self.nonclient_fonts.get(index).copied().flatten().map(loaded_face)
     }
 
     /// The live nonclient profile: the default record the graphics owner builds
@@ -225,7 +226,7 @@ impl SystemParameters {
         }
         for (index, offset) in NONCLIENT_FACE_OFFSETS.into_iter().enumerate() {
             let Some(face) = self.nonclient_font(index) else { continue; };
-            bytes[offset..offset + LOGFONTW_BYTES].copy_from_slice(face);
+            bytes[offset..offset + LOGFONTW_BYTES].copy_from_slice(&face);
         }
         Ok(bytes)
     }
@@ -236,6 +237,36 @@ impl SystemParameters {
         if self.wallpaper.try_reserve_exact(path.len()).is_err() { return false; }
         self.wallpaper.extend_from_slice(path); true
     }
+}
+
+/// `LOGFONTW` offsets the loaded form rewrites: the height word and the
+/// charset byte.
+const FACE_HEIGHT: usize = 0;
+const FACE_CHARSET: usize = 23;
+/// Charset every stored face is read back with, so face matching is not held
+/// to the charset the writer happened to quote.
+const DEFAULT_CHARSET: u8 = 1;
+/// Points in one inch: a positive stored face height is a point size.
+const POINTS_PER_INCH: i64 = 72;
+
+/// A stored face as every reader sees it. The store keeps the record a client
+/// wrote, the way a persisted setting keeps it; a read loads it: a positive
+/// height is a point size and becomes the negative character height in pixels
+/// at the quoted resolution, rounded to nearest (8 pt is -11 at 96 dpi), and
+/// the charset reads as the default one. A negative height is already a
+/// character height and is kept. Without this a theme's "8 pt" menu face is
+/// read as an 8-pixel cell height. # C: O(1)
+pub fn loaded_face(mut face: [u8; LOGFONTW_BYTES]) -> [u8; LOGFONTW_BYTES] {
+    let mut height = [0; 4];
+    height.copy_from_slice(&face[FACE_HEIGHT..FACE_HEIGHT + 4]);
+    let points = i64::from(i32::from_le_bytes(height));
+    if points > 0 {
+        let pixels = (points * i64::from(DEFAULT_DPI) + POINTS_PER_INCH / 2) / POINTS_PER_INCH;
+        let pixels = -(i32::try_from(pixels).unwrap_or(i32::MAX));
+        face[FACE_HEIGHT..FACE_HEIGHT + 4].copy_from_slice(&pixels.to_le_bytes());
+    }
+    face[FACE_CHARSET] = DEFAULT_CHARSET;
+    face
 }
 
 /// Spacing below which the reference refuses to place desktop icons.

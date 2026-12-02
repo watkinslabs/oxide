@@ -117,6 +117,7 @@ pub(crate) fn set_active_window_message_for_current(hwnd: u64, window: u64, new_
 pub(crate) fn set_focus_for_current(hwnd: u64) -> u64 {
     let answer = flow::set_focus(&mut Live, hwnd);
     wake_current();
+    super::super::position::dropdown_trace::focus(hwnd, *answer.as_ref().unwrap_or(&0));
     match answer { Ok(previous) => previous, Err(error) => { crate::nt_rtl::set_last_win32_error(u64::from(error)); 0 } }
 }
 

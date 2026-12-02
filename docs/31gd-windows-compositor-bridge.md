@@ -148,6 +148,9 @@ New frame drawing includes visible native descendants; its exact clipped coverag
 updates their existing retained images using accepted native child geometry.
 Hidden child branches retain their previous pixels. Show, Expose and caret
 restoration clip children so ancestor replay cannot erase newer child drawing.
+A top level's Expose series is collected until its count reaches 0; the held
+bounds are then restored for the top level and every visible descendant in one
+batch, so a newly viewable window never shows child storage or unanswered bands.
 Transient frame patches prepare storage before retained pixels change; no
 parallel window or paint-state registry.
 Image tiles use checked X11 requests submitted as one batch before completion.

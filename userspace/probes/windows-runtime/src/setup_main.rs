@@ -2,7 +2,7 @@
 //! `oxide-windows-setup.service` before any account session starts. Serves
 //! the setup account's HKCU (machine roots go to the system registry
 //! service), runs the installer through the launcher, then exports the
-//! Default user hive (`31ac§3`).
+//! Default user hive (`31ac§3`) and the Default profile template (`31x§2`).
 
 use std::fs;
 use std::num::NonZeroUsize;
@@ -14,6 +14,8 @@ use std::process::ExitCode;
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
 use windows_runtime::bootstrap::{records_session, run_setup};
+use windows_runtime::default_profile;
+use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
 const MAX_CLIENTS: NonZeroUsize = NonZeroUsize::new(128).unwrap();
@@ -54,6 +56,12 @@ fn setup() -> Result<(), String> {
     }
     let keys = export_default_user(Path::new(SETUP_DATABASE), Path::new(DEFAULT_USER_HIVE)).map_err(|error| format!("{DEFAULT_USER_HIVE}: {error:?}"))?;
     eprintln!("windows-setup: default user hive keys={keys}");
+    // The profile the installer built for the setup account, under the name
+    // the launcher published to it, becomes the Default profile template.
+    let account = windows_runtime::environment::account_name(std::env::var("USER").ok().as_deref());
+    let users = Path::new(USERS_DIR);
+    let copied = default_profile::publish(&users.join(&account), users).map_err(|error| format!("{}: {error}", default_profile::template(users).display()))?;
+    eprintln!("windows-setup: default profile from {account} dirs={} files={}", copied.dirs, copied.files);
     Ok(())
 }
 

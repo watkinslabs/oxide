@@ -11,6 +11,8 @@ mod presentation;
 mod compositor_queue;
 #[path = "win32_window/keyboard.rs"]
 mod keyboard;
+#[path = "win32_window/key_target.rs"]
+mod key_target;
 use keyboard::{KeyboardState, QueuedMessage};
 #[path = "win32_window/focus.rs"]
 mod focus;

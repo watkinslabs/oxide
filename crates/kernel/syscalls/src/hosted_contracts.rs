@@ -128,6 +128,10 @@ pub(crate) mod nt_wine_gdi_route_contract;
 pub(crate) mod geom_trace;
 #[path = "nt_window/key_message.rs"]
 pub(crate) mod key_message;
+#[path = "nt_window/position/dropdown_trace.rs"]
+pub(crate) mod dropdown_trace_contract;
+/// The bridge reaches its diagnostics through `position`, as in the kernel.
+pub(crate) mod position { pub(crate) use super::dropdown_trace_contract as dropdown_trace; }
 #[path = "nt_window/bridge.rs"]
 pub(crate) mod nt_window_bridge_contract;
 #[path = "nt_gdi/output.rs"]

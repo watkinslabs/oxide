@@ -18,6 +18,9 @@ use owner::new_entry;
 mod bitmap;
 pub(crate) use bitmap::{create_bitmap_for_current, create_pattern_brush_for_current, create_display_dc_for_current, copy_bitmap_for_current};
 
+#[path = "nt_gdi/section.rs"]
+mod section;
+pub(crate) use section::{publish_section_view_current, reap_section_views_current};
 #[path = "nt_gdi/raster.rs"]
 mod raster;
 pub(crate) use raster::{with_gdi, colors_for, create_compatible_bitmap_for_current, create_dib_section_for_current,
@@ -69,7 +72,7 @@ pub(crate) use visibility::visibility_clip_for_current;
 pub(crate) mod nonclient_scroll;
 pub(crate) use nonclient_scroll::repaint_nonclient_scroll_for_current;
 pub(crate) use lifecycle::select_font_for_current as select_font_raw;
-pub(crate) use system_brush::{set_system_color, system_color_brush_for_current, system_color_pen_for_current, system_color_value};
+pub(crate) use system_brush::{load_system_colors_for_current, set_system_color, system_color_brush_for_current, system_color_pen_for_current, system_color_value};
 pub(crate) use menu_face::menu_face_for_current;
 pub(crate) use dc_lease::delete_paint_dc_current;
 pub(crate) use lifecycle::create_dc_for_current as create_paint_dc_for_current;

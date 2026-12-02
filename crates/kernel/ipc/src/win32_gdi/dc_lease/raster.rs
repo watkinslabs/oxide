@@ -59,7 +59,11 @@ impl DcRaster<'_> {
         if dx<0||dy<0||dx>=width||dy>=height{return None;}
         Some(self.target.get(dx,dy))
     }
-    /// Return whether a pixel was actually admitted and written. # C: O(region rectangles)
+    /// Return whether a pixel was admitted and written. Every admitted write is
+    /// drawn output whether or not it altered the stored value: the drawing's
+    /// clipped bounds are what a presentation must carry, so a fill that
+    /// restates a colour still reaches a display that lost those pixels.
+    /// # C: O(region rectangles)
     pub fn update(&mut self, x: i32, y: i32, operation: impl FnOnce(u32)->u32) -> bool {
         if !contains(&self.clip,x,y) {return false;}
         let Some(dx)=x.checked_add(self.origin.0) else{return false;};
@@ -67,7 +71,8 @@ impl DcRaster<'_> {
         let (width,height)=self.target.extent();
         if dx<0||dy<0||dx>=width||dy>=height{return false;}
         let next=operation(self.target.get(dx,dy));
-        if self.target.put(dx,dy,next){super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});}true
+        self.target.put(dx,dy,next);
+        super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
     }
 }
 impl GdiManager {

@@ -1,4 +1,5 @@
 use super::*;
+use super::super::styles::{GW_CHILD,GW_HWNDNEXT};
 const TID:u64=37;
 const NOREDRAW:u32=0x0008;
 const NOACTIVATE:u32=0x0010;
@@ -113,4 +114,14 @@ fn the_owner_link_answers_the_previous_owner_and_refuses_a_cycle(){
     assert_eq!(s.set_window_owner(a,Some(b)),Err(WindowError::InvalidParameter));assert_eq!(s.get(a).unwrap().owner,None);
     assert_eq!(s.set_window_owner(a,Some(a)),Err(WindowError::InvalidParameter));
     assert_eq!(s.set_window_owner(b,None),Ok(Some(a)));assert_eq!(s.get(b).unwrap().owner,None);
+}
+#[test]
+fn created_children_walk_in_creation_order() {
+    let mut s=WindowManager::new();let dlg=s.create(TID,None,0).unwrap();s.link_created(dlg).unwrap();
+    let mut kids=Vec::new();
+    for _ in 0..3 {let c=s.create(TID,Some(dlg),0).unwrap();s.set_window_styles(c,WS_CHILD,0).unwrap();s.link_created(c).unwrap();kids.push(c);}
+    assert_eq!(s.window_relative(dlg,GW_CHILD),Some(kids[0]));
+    assert_eq!(s.window_relative(kids[0],GW_HWNDNEXT),Some(kids[1]));
+    assert_eq!(s.window_relative(kids[1],GW_HWNDNEXT),Some(kids[2]));
+    assert_eq!(s.window_relative(kids[2],GW_HWNDNEXT),None);
 }

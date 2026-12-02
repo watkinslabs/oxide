@@ -151,3 +151,11 @@ mod xvfb_reparent;
 #[cfg(test)]
 #[path = "tests/xvfb_first_frame.rs"]
 mod xvfb_first_frame;
+
+#[cfg(test)]
+#[path = "tests/xvfb_managed_children.rs"]
+mod xvfb_managed_children;
+
+#[cfg(test)]
+#[path = "tests/xvfb_drain.rs"]
+mod xvfb_drain;

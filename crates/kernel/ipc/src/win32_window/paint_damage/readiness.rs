@@ -13,12 +13,12 @@ impl WindowManager {
     pub fn has_message_since(&self, tid: u64, filter: MessageFilter, scanned: Option<u64>) -> bool {
         let Some((_, queue)) = self.queues.iter().find(|(owner, _)| *owner == tid) else { return false; };
         let matches = |message| message_matches_in_windows(&self.windows, filter, message);
-        if queue.messages.iter().any(|entry| {
+        if queue.first_retrievable(|_, entry| {
             if entry.hardware() {
                 if let Some(scanned) = scanned { return entry.id == 0 || entry.id > scanned; }
             }
             matches(entry.message)
-        }) { return true; }
+        }).is_some() { return true; }
         if queue.quit.is_some_and(|code| matches(WinMessage { hwnd: None, message: super::super::WM_QUIT, wparam: code as u64, lparam: 0 })) { return true; }
         self.pending_paint_message(tid).is_some_and(matches)
     }

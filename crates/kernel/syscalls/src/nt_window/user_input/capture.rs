@@ -14,14 +14,18 @@ fn optional_window(hwnd: u64) -> Option<Option<WindowId>> {
 pub(crate) fn set_capture_for_current(hwnd: u64, flags: u32) -> Option<u64> {
     let window = optional_window(hwnd)?;
     let tid = current_tid()?;
-    with_state_mut(|state| state.set_capture_window(tid, window, flags).ok())?
-        .map(|previous| previous.map_or(0, |id| id.raw() as u64))
+    let answer = with_state_mut(|state| state.set_capture_window(tid, window, flags).ok())?
+        .map(|previous| previous.map_or(0, |id| id.raw() as u64));
+    super::super::position::dropdown_trace::capture(hwnd, answer);
+    answer
 }
 
 /// # C: O(N_nt_processes + N_windows + N_queues)
 pub(crate) fn release_capture_for_current() -> bool {
     let Some(tid) = current_tid() else { return false; };
-    with_state_mut(|state| state.set_capture_window(tid, None, 0).is_ok()).unwrap_or(false)
+    let done = with_state_mut(|state| state.set_capture_window(tid, None, 0).is_ok()).unwrap_or(false);
+    super::super::position::dropdown_trace::release_capture(done);
+    done
 }
 
 /// # C: O(N_nt_processes)

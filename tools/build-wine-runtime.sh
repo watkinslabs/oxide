@@ -18,6 +18,8 @@
 #   <out>/x86_64-windows/*.dll,*.exe   PE modules (the guest's Windows side)
 #   <out>/x86_64-unix/*.so             Unixlibs (ntdll.so / win32u.so included)
 #   <out>/nls/*.nls                    NLS catalog
+#   <out>/fonts/*                      the fonts WINEDATADIR's fonts/ supplies
+#   <out>/winmd/*                      metadata WINEDATADIR's winmd/ supplies
 #   <out>/wine.inf                     prefix setup install script
 #   <out>/wine-version                 the single version stamp staging verifies
 
@@ -101,10 +103,12 @@ make -C "$BUILD" -j"$JOBS" install DESTDIR="$DESTDIR" >/dev/null
 # produced (loader, tools, man pages) can reach the image.
 PREFIX="$DESTDIR/usr/local"
 rm -rf "$OUT"
-mkdir -p "$OUT/x86_64-windows" "$OUT/x86_64-unix" "$OUT/nls"
+mkdir -p "$OUT/x86_64-windows" "$OUT/x86_64-unix" "$OUT/nls" "$OUT/fonts" "$OUT/winmd"
 cp -a "$PREFIX/lib/wine/x86_64-windows/." "$OUT/x86_64-windows/"
 cp -a "$PREFIX/lib/wine/x86_64-unix/." "$OUT/x86_64-unix/"
 cp -a "$PREFIX/share/wine/nls/." "$OUT/nls/"
+cp -a "$PREFIX/share/wine/fonts/." "$OUT/fonts/"
+cp -a "$PREFIX/share/wine/winmd/." "$OUT/winmd/"
 # The prefix setup's install script lives beside nls/ in the runtime data
 # directory that WINEDATADIR names (docs/31ab§3).
 cp "$PREFIX/share/wine/wine.inf" "$OUT/wine.inf"

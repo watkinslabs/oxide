@@ -106,3 +106,25 @@ fn a_written_menu_face_is_the_face_the_measurement_uses() {
     assert_eq!(measured.char_height, written.height.abs());
     assert!(measured.bar_height > menu_metrics(Some(stock)).bar_height, "the written face raises the band");
 }
+
+/// The menu face a theme applies in points is measured at its pixel height:
+/// "8 pt" is an 11-pixel character height at 96 dpi, not an 8-pixel cell.
+#[test]
+fn a_point_size_menu_face_is_measured_in_pixels() {
+    use crate::win32_sysparams::{action, parameters, StructWrite};
+    let _face = crate::win32_gdi::face_test_lock().lock();
+    let stock = menu_font().unwrap();
+    let mut points = crate::win32_gdi::FontRecord::from_font(Font { height: 8, width: 0, weight: 400, italic: false })
+        .unwrap().bytes();
+    points[23] = 0;
+    let words = [1, 16, 16, 18, 18, 12, 15, 18, 18];
+    let saved = parameters().lock().clone();
+    parameters().lock().write(action::SET_NONCLIENT_METRICS, 0, Some(StructWrite { words: &words, font: Some(&points) }));
+    let read_back = menu_font();
+    let measured = menu_metrics(read_back);
+    let metrics = crate::win32_gdi::font_text_metrics(read_back);
+    *parameters().lock() = saved;
+    assert_eq!(read_back.map(|font| font.height), Some(-11), "8 pt reads as -11 px");
+    assert_eq!(metrics.ascent + metrics.descent, 11);
+    assert_eq!(measured.char_height, stock.height.abs(), "same size as the stock -11 face");
+}

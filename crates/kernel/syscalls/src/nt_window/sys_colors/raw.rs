@@ -15,6 +15,12 @@ pub(crate) fn role(index: i32) -> Option<SystemColor> {
     SystemColor::from_index(index as u32)
 }
 
+/// A caller's COLORREF (0x00BBGGRR) as the XRGB the session table stores, so
+/// a colour read back answers the COLORREF that was set. # C: O(1)
+pub(crate) const fn stored(colorref: u32) -> u32 {
+    ((colorref & 0xff) << 16) | (colorref & 0xff00) | ((colorref >> 16) & 0xff)
+}
+
 /// A count that is not positive names no colour to change. # C: O(1)
 pub(crate) const fn admitted(count: i32) -> bool { count > 0 }
 

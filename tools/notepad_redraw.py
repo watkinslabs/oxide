@@ -24,7 +24,7 @@ DRAG_DX, DRAG_DY, DRAG_STEPS = 260, 170, 12
 
 # A dialog's body is the 3D face colour; its title is the OCR line above it.
 FACE = (212, 208, 200)
-FACE_TOLERANCE = 14
+FACE_TOLERANCE = 5
 # Distance below the title text where the face begins (GNOME header height).
 BODY_PROBE = 16
 # Smallest face area accepted as a dialog body.
@@ -52,8 +52,13 @@ def dialog_rect(path, title):
         image = image.convert("RGB")
         px, (width, height) = image.load(), image.size
         x0, y0 = (box[0] + box[2]) // 2, box[3] + BODY_PROBE
-        face = lambda c: all(abs(c[i] - FACE[i]) <= FACE_TOLERANCE for i in range(3))
-        start = next(((x, y0) for x in range(x0 - 40, x0 + 40) if 0 <= x < width and y0 < height and face(px[x, y0])), None)
+        if y0 >= height:
+            return None
+        # The face colour is the theme's, read from the dialog itself just
+        # below its title; a flood of that colour is the dialog body.
+        sample = px[x0, y0]
+        face = lambda c: all(abs(c[i] - sample[i]) <= FACE_TOLERANCE for i in range(3))
+        start = (x0, y0)
         if start is None:
             return None
         seen, stack = {start}, [start]
@@ -69,14 +74,23 @@ def dialog_rect(path, title):
         return left, box[1] - 14, right + 1, bottom + 1
 
 
-def face_at(path, rect):
+def face_colour(path, rect):
+    """The dialog body's colour, sampled just inside its body."""
+    from PIL import Image
+    left, top, _, _ = rect
+    with Image.open(path) as image:
+        return image.convert("RGB").getpixel((left + 4, top + 45))
+
+
+def face_at(path, rect, face=FACE):
     """`rect` (a dialog found earlier) still shows its face-coloured body."""
     from PIL import Image
     left, top, right, bottom = rect
+    FACE_ = face
     with Image.open(path) as image:
         px = image.convert("RGB").load()
         probes = [(x, y) for x in range(left + 8, right - 8, 24) for y in range(top + 40, bottom - 4, 24)]
-        hits = sum(all(abs(px[x, y][i] - FACE[i]) <= FACE_TOLERANCE for i in range(3)) for x, y in probes)
+        hits = sum(all(abs(px[x, y][i] - FACE_[i]) <= FACE_TOLERANCE for i in range(3)) for x, y in probes)
     return hits * 2 >= len(probes)
 
 
@@ -141,7 +155,16 @@ class RedrawChecks:
             time.sleep(0.25)
 
     def dialog(self, label, title):
-        return self.wait(label, lambda path: dialog_rect(path, title))
+        """The dialog's rectangle once two consecutive frames agree on it: a
+        dialog whose controls are still drawing measures short."""
+        seen = [None]
+
+        def settled(path):
+            rect = dialog_rect(path, title)
+            stable = rect is not None and rect == seen[0]
+            seen[0] = rect
+            return rect if stable else None
+        return self.wait(label, settled)
 
     def clean(self, label, holes):
         """Wait until the client area outside `holes` matches the baseline."""
@@ -193,6 +216,7 @@ class RedrawChecks:
         # R1: a dialog opened over the document.
         self.key("ctrl", "f")
         path, find = self.dialog("redraw-find", "Find")
+        find_face = face_colour(path, find)
         self.clean("redraw-find-open", [find])
         print(f"windows-notepad-acceptance: R1 PASS (Find opened at {find}, nothing else disturbed)")
         # R2: the dialog dragged away; the area it vacated must be repainted.
@@ -221,7 +245,7 @@ class RedrawChecks:
         self.wait("redraw-about-closed", lambda frame: dialog_rect(frame, "About Notepad") is None)
         # An inactive title is too faint to read; the dialog has not moved, so
         # its body is checked where it was.
-        path, _ = self.wait("redraw-find-after-about", lambda frame: face_at(frame, find))
+        path, _ = self.wait("redraw-find-after-about", lambda frame: face_at(frame, find, find_face))
         find_again = find
         self.clean("redraw-about-vacated", [find_again])
         print("windows-notepad-acceptance: R3 PASS (About over Find closed, both repainted)")

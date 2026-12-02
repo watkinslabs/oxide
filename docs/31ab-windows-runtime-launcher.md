@@ -83,7 +83,9 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
 - User scope: profile folders (Desktop, Documents, AppData, ...) are created
   under the account's 0700 profile by shell folder resolution with the create
   flag, run by the account, resolving `HKCU` `User Shell Folders`, then the
-  machine value, then the `%USERPROFILE%` default. `HKCU` defaults come from
+  machine value, then the `%USERPROFILE%` default. A lookup without the
+  create flag (the desktop folder at shell start) finds the folder because
+  the profile was created from the Default profile template (`31x§2`). `HKCU` defaults come from
   the Default user hive, copied when the account hive is first created, as
   the Windows profile service copies the Default profile.
 - Installer directory ids of the shell-folder class resolve through the same

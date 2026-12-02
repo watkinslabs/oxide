@@ -1,6 +1,6 @@
 //! Device-independent bitmap headers, admission and sections; 31fk§4.
 use alloc::vec::Vec;
-use super::{Bitmap, GdiError, GdiManager, Rgb, dib_stride, pixels};
+use super::{Bitmap, GdiError, GdiManager, Rgb, SectionBits, Storage, dib_stride, pixels};
 
 /// Header compressions this owner names.
 pub const BI_RGB: u32 = 0;
@@ -130,16 +130,16 @@ impl GdiManager {
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let size = i64::from(stride).checked_mul(i64::from(height)).ok_or(GdiError::InvalidDimensions)?;
         if size > super::MAX_BITMAP_BYTES { return Err(GdiError::InvalidDimensions); }
-        let mut storage = Vec::new();
-        storage.try_reserve(size as usize).map_err(|_| GdiError::HandleLimit)?;
-        storage.resize(size as usize, 0);
+        // The bits live in a mappable run, as the reference keeps them in the
+        // creating process's own memory: GDI and the process share them.
+        let storage = SectionBits::alloc(size as usize).ok_or(GdiError::HandleLimit)?;
         let entries = header.color_table_len();
         let mut stored = Vec::new();
         stored.try_reserve_exact(entries as usize).map_err(|_| GdiError::HandleLimit)?;
         for index in 0..entries as usize { stored.push(table.get(index).copied().unwrap_or_default()); }
         header.clr_used = entries;
         self.push_bitmap(Bitmap { width: header.width, height, planes: u32::from(header.planes), bpp,
-            width_bytes, size: (0, 0), dib: Some(header), stride, bits: storage, table: stored, deleted: false })
+            width_bytes, size: (0, 0), dib: Some(header), stride, bits: Storage::Section(storage), table: stored, deleted: false })
     }
 
     /// Read the colour table of the DIB selected into one device context. # C: O(DCs + count)

@@ -23,6 +23,7 @@ pub mod user_paths;
 pub mod nt_names;
 pub mod profile;
 pub mod profile_list;
+pub mod default_profile;
 pub mod bootstrap;
 pub mod machine_setup;
 mod preflight;

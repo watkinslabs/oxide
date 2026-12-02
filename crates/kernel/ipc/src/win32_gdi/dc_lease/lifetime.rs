@@ -39,7 +39,7 @@ impl GdiManager {
             }else{index+=1;}
         }
     }
-    fn collect_lease_selections(&mut self){self.collect_deleted_fonts();self.collect_deleted_brushes();self.collect_deleted_pens();}
+    fn collect_lease_selections(&mut self){self.collect_deleted_fonts();self.collect_deleted_brushes();self.collect_deleted_pens();self.collect_deleted_bitmaps();}
 }
 
 #[cfg(test)]
